@@ -11,6 +11,9 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // reqwest uses rustls without a built-in provider; install ring once for every client.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     let config = AppConfig::from_env();
     tracing_subscriber::fmt()
         .with_env_filter(

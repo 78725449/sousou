@@ -30,6 +30,7 @@ serde_json.workspace = true
 grammers-client.workspace = true
 grammers-mtsender.workspace = true
 grammers-session.workspace = true
+rustls.workspace = true
 
 [dev-dependencies]
 axum.workspace = true

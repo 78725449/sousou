@@ -1,0 +1,21 @@
+# Runtime-only image for the locally cross-compiled binary.
+# Build context must contain:
+#   sousou                 - Linux x86_64 release binary
+#   ca-certificates.crt    - copied from the host at build time
+FROM debian:trixie-slim
+
+COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY sousou /usr/local/bin/sousou
+
+RUN chmod 755 /usr/local/bin/sousou \
+    && mkdir -p /app/data/tantivy_index /app/data/sessions
+
+WORKDIR /app
+ENV TANTIVY_INDEX_DIR=/app/data/tantivy_index
+ENV TG_SESSIONS_DIR=/app/data/sessions
+ENV RUST_LOG=info,sousou=info
+
+EXPOSE 8088
+HEALTHCHECK --interval=30s --timeout=3s --start-period=60s --retries=5 \
+  CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8088"]
+CMD ["/usr/local/bin/sousou"]

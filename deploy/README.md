@@ -1,0 +1,81 @@
+# PJBL single-VPS deployment
+
+This deployment is designed for the shared Caddy ingress on `10.0.0.194`.
+
+## Layout
+
+```text
+/opt/pjbl                 # git clone
+/opt/pjbl/deploy/.env     # secrets, never committed
+/opt/pjbl/deploy/sousou   # locally built Linux x86_64 binary
+```
+
+The app container listens on `127.0.0.1:18098`; the shared ingress maps
+`pjbl.ioi.net.cn` to it.
+
+## Build the binary locally
+
+The release binary is cross-compiled on the developer machine (no server-side
+Rust build). On Windows, `cargo-zigbuild` + Zig is used:
+
+```powershell
+cargo zigbuild --release -p sousou-server --bin sousou `
+  --target x86_64-unknown-linux-gnu.2.38
+```
+
+The default build uses the deterministic `hybrid_hash` / `cloud_api`
+embedding backends. Local ONNX is optional and is not compiled into the
+deployment binary; build with `--features sousou-index/local_onnx` if needed.
+
+Copy `target/x86_64-unknown-linux-gnu/release/sousou` to
+`/opt/pjbl/deploy/sousou` over the LAN.
+
+## Build and start the runtime image
+
+```bash
+cd /opt/pjbl/deploy
+chmod +x build-runtime-image.sh
+./build-runtime-image.sh
+docker compose -f docker-compose.server.yml up -d
+docker compose -f docker-compose.server.yml ps
+docker compose -f docker-compose.server.yml logs --tail=100 app
+```
+
+`build-runtime-image.sh` copies the host CA bundle into the build context and
+builds `pjbl-app:latest` from `Dockerfile.runtime`; it does not compile Rust on
+the server.
+
+## Ingress
+
+The shared ingress lives in the jizhang repository at
+`/opt/aaa/deploy/Caddyfile.ingress`. The PJBL block is:
+
+```caddyfile
+@pjbl host pjbl.ioi.net.cn
+handle @pjbl {
+    reverse_proxy 127.0.0.1:18098
+}
+```
+
+No-cache paths include `/api/payments/*` so EPUSDT callbacks are never cached.
+
+## EPUSDT
+
+PJBL uses the self-hosted GMPay v2 endpoint. The callback URL is:
+
+```text
+https://pjbl.ioi.net.cn/api/payments/epusdt/notify
+```
+
+Keep the PID and secret key only in `/opt/pjbl/deploy/.env` (mode `600`).
+`EPUSDT_SECRET_KEY` is the same value as `EPUSDT_API_KEY` in the jizhang env.
+
+## Notes
+
+- `CRAWLER_ENABLED=false` is the safe default for this host; enable only after
+  Telegram MTProto credentials and a rate-limit plan are in place.
+- `TELOXIDE_TOKEN` is intentionally empty in the initial deployment; the web
+  admin and HTTP search API run without a bot token. Add a dedicated token to
+  enable the Telegram bot and `/wallet`.
+- The deployment uses PostgreSQL 16, Redis 7 and Qdrant from
+  `docker-compose.server.yml`.

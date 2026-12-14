@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+#[cfg(feature = "local_onnx")]
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -8,6 +9,7 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 enum BackendInner {
+    #[cfg(feature = "local_onnx")]
     LocalOnnx(Arc<Mutex<fastembed::TextEmbedding>>),
     CloudApi {
         client: reqwest::Client,
@@ -35,6 +37,7 @@ pub struct MultiBackendEmbedder {
 impl MultiBackendEmbedder {
     pub fn from_config(cfg: &AppConfig) -> Arc<Self> {
         match cfg.embedding_mode {
+            #[cfg(feature = "local_onnx")]
             EmbeddingMode::LocalOnnx => {
                 let model_choice = if cfg.embedding_model_name.to_lowercase().contains("m3") {
                     fastembed::EmbeddingModel::BGEM3
@@ -72,6 +75,10 @@ impl MultiBackendEmbedder {
                         );
                     }
                 }
+            }
+            #[cfg(not(feature = "local_onnx"))]
+            EmbeddingMode::LocalOnnx => {
+                warn!("EMBEDDING_MODE=local_onnx requested, but this build lacks the local_onnx feature; using FeatureHash");
             }
             EmbeddingMode::CloudApi if !cfg.embedding_api_key.is_empty() => {
                 info!(
@@ -157,6 +164,7 @@ impl Embedder for MultiBackendEmbedder {
         }
 
         match &self.inner {
+            #[cfg(feature = "local_onnx")]
             BackendInner::LocalOnnx(model) => {
                 let model = model.clone();
                 let owned: Vec<String> = texts.to_vec();
