@@ -1,5 +1,5 @@
 # ============================================================================
-# MaoTan (猫探) Production Multi-Stage Dockerfile for Railway
+# PJBL (formerly MaoTan) Production Multi-Stage Dockerfile
 # ============================================================================
 # trixie (glibc 2.41 / GCC 14): the prebuilt ONNX Runtime static libs pulled by
 # `ort` reference glibc 2.38+ (__isoc23_strtol) and GCC 13+ libstdc++ symbols,
@@ -11,7 +11,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl-dev \
     ca-certificates \
     g++ \
+    cmake \
+    nasm \
+    perl \
     && rm -rf /var/lib/apt/lists/*
+
+# Keep peak memory bounded: this VPS also runs the production stack.
+ENV CARGO_BUILD_JOBS=2
+ENV CARGO_NET_RETRY=5
 
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
@@ -26,6 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libssl3t64 \
     libstdc++6 \
+    curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
