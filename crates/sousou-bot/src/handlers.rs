@@ -27,6 +27,27 @@ use teloxide::{
 /// overall) instead of running into 429s.
 pub type TgBot = Throttle<Bot>;
 
+/// Builds a Bot and applies the optional Telegram Bot API relay (`BOT_API_BASE` or
+/// `TELOXIDE_API_URL`). The relay keeps the bot working where api.telegram.org is blocked.
+fn bot_with_api_base(token: String) -> Bot {
+    let bot = Bot::new(token);
+    let base = std::env::var("BOT_API_BASE")
+        .or_else(|_| std::env::var("TELOXIDE_API_URL"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match base {
+        Some(base) => match Url::parse(&base) {
+            Ok(url) => bot.set_api_url(url),
+            Err(e) => {
+                warn!("Ignoring invalid BOT_API_BASE/TELOXIDE_API_URL: {e}");
+                bot
+            }
+        },
+        None => bot,
+    }
+}
+
 const GROUP_CARD_REFRESH: Duration = Duration::from_secs(6 * 3600);
 use url::Url;
 use tokio::sync::watch;
@@ -71,7 +92,7 @@ impl MultiBotOrchestrator {
         }
 
         for ep in &self.config.bot_endpoints {
-            let bot: TgBot = Bot::new(ep.token.clone()).throttle(Limits::default());
+            let bot: TgBot = bot_with_api_base(ep.token.clone()).throttle(Limits::default());
             let ctx = BotRuntimeContext {
                 endpoint: ep.clone(),
                 engine: self.engine.clone(),

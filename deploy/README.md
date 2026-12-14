@@ -79,3 +79,22 @@ Keep the PID and secret key only in `/opt/pjbl/deploy/.env` (mode `600`).
   enable the Telegram bot and `/wallet`.
 - The deployment uses PostgreSQL 16, Redis 7 and Qdrant from
   `docker-compose.server.yml`.
+## Telegram Bot
+
+`api.telegram.org` is blocked from this VPS. Set the relay base URL in
+`deploy/.env`; the relay path is a shared secret and must never be committed:
+
+```env
+BOT_API_BASE=https://your-relay.example/your-path
+TELOXIDE_TOKEN=<BotFather token>
+BOT_USERNAME=<bot username without @>
+BOT_MATRIX_CONFIG=
+```
+
+Restart the app after changing it. PJBL uses the relay for all Bot API calls,
+including long polling and the Mini App menu button. The bot sets its menu
+button to `PUBLIC_BASE_URL/feed` automatically; no webhook is needed.
+
+For group search, disable privacy mode for the bot in BotFather (`/setprivacy`
+-> Disable) and re-add it to existing groups. Inline search needs `/setinline`;
+it is not required for private or group search.
