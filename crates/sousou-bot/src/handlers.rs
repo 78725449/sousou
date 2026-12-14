@@ -18,7 +18,7 @@ use teloxide::{
         BotCommand, BotCommandScope, ChatMemberUpdated, ChosenInlineResult, InlineKeyboardButton,
         InlineKeyboardMarkup, InlineQueryResult, InlineQueryResultArticle, InlineQueryResultsButton,
         InlineQueryResultsButtonKind, InputMessageContent, InputMessageContentText, MenuButton,
-        ForceReply, MessageId, ParseMode, ReplyParameters, WebAppInfo,
+        MessageId, ParseMode, ReplyParameters, WebAppInfo,
     },
 };
 
@@ -148,12 +148,18 @@ async fn handle_message(
     let uid = msg.from.as_ref().map(|u| u.id.0 as i64);
     let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
 
-    // Custom recharge flow: a ForceReply prompt is active for this user in private chat.
+    // Custom recharge flow: the wallet message was edited into an amount prompt.
     if !is_group {
         if let Some(user_id) = uid {
             if trimmed.eq_ignore_ascii_case("/cancel") {
-                if ctx.recharge_prompts.remove(&user_id).is_some() {
-                    bot.send_message(msg.chat.id, "已取消充值。").await?;
+                if let Some((_, (prompt_id, _))) = ctx.recharge_prompts.remove(&user_id) {
+                    if bot
+                        .edit_message_text(msg.chat.id, MessageId(prompt_id), "已取消充值。")
+                        .await
+                        .is_err()
+                    {
+                        bot.send_message(msg.chat.id, "已取消充值。").await?;
+                    }
                     return Ok(());
                 }
             }
@@ -165,7 +171,7 @@ async fn handle_message(
                         .unwrap_or(false);
                     if created_at.elapsed() > std::time::Duration::from_secs(600) {
                         ctx.recharge_prompts.remove(&user_id);
-                    } else if is_reply {
+                    } else if parse_recharge_amount(trimmed).is_some() || is_reply {
                         let Some(payment) = &ctx.payment else {
                             ctx.recharge_prompts.remove(&user_id);
                             bot.send_message(msg.chat.id, "当前实例未配置在线支付。").await?;
@@ -194,7 +200,15 @@ async fn handle_message(
                             return Ok(());
                         }
                         ctx.recharge_prompts.remove(&user_id);
-                        send_recharge_order(&bot, payment, msg.chat.id, user_id, cents).await?;
+                        send_recharge_order(
+                            &bot,
+                            payment,
+                            msg.chat.id,
+                            user_id,
+                            cents,
+                            Some(MessageId(prompt_id)),
+                        )
+                        .await?;
                         return Ok(());
                     }
                 }
@@ -516,6 +530,11 @@ async fn handle_message(
         let Some(user_id) = uid else {
             return Ok(());
         };
+        if is_group {
+            bot.send_message(msg.chat.id, "🔒 请私聊机器人发送 /wallet 查看余额和充值。")
+                .await?;
+            return Ok(());
+        }
         let wallet = ctx.engine.storage.get_wallet(user_id).await.unwrap_or_default();
         let text = format!(
             "💰 <b>商业化推广与群主收益中心</b> (UID: <code>{}</code>)\n\n\
@@ -554,6 +573,11 @@ async fn handle_message(
         let Some(user_id) = uid else {
             return Ok(());
         };
+        if is_group {
+            bot.send_message(msg.chat.id, "🔒 请私聊机器人发送 /recharge 充值推广金。")
+                .await?;
+            return Ok(());
+        }
         let Some(payment) = &ctx.payment else {
             bot.send_message(msg.chat.id, "⚠️ 当前实例未配置在线支付，请联系管理员手动充值。")
                 .await?;
@@ -598,7 +622,7 @@ async fn handle_message(
             .await?;
             return Ok(());
         }
-        send_recharge_order(&bot, payment, msg.chat.id, user_id, cents).await?;
+        send_recharge_order(&bot, payment, msg.chat.id, user_id, cents, None).await?;
         return Ok(());
     }
 
@@ -1003,8 +1027,18 @@ async fn handle_callback(
             }
             let _ = bot.answer_callback_query(q.id.clone()).await;
         }
-        // Wallet custom amount: ForceReply prompt, then the user's reply creates the order.
+        // Wallet custom amount: edit the current message into an amount prompt.
         ["w", "recharge", "custom"] => {
+            if let Some(message) = q.regular_message() {
+                if message.chat.is_group() || message.chat.is_supergroup() {
+                    let _ = bot
+                        .answer_callback_query(q.id.clone())
+                        .text("请私聊机器人进行充值。")
+                        .show_alert(true)
+                        .await;
+                    return Ok(());
+                }
+            }
             let Some(payment) = &ctx.payment else {
                 let _ = bot
                     .answer_callback_query(q.id.clone())
@@ -1019,27 +1053,69 @@ async fn handle_callback(
                     payment.settings().min_cents as f64 / 100.0,
                     payment.settings().max_cents as f64 / 100.0,
                 );
-                let sent = bot
-                    .send_message(
-                        message.chat.id,
-                        format!(
-                            "✏️ <b>自定义充值金额</b>\n请直接回复本消息输入金额（USDT），例如 <code>12.5</code>。\n范围：<code>${:.2} – ${:.2}</code>，发 /cancel 取消。",
-                            min_usdt, max_usdt
-                        ),
-                    )
+                let prompt = format!(
+                    "✏️ <b>请输入要充值的金额（USDT）</b>
+
+直接发送数字即可，例如 <code>12.5</code> 或 <code>$20</code>。
+范围：<code>${:.2} – ${:.2}</code>。
+发送 /cancel 或点下方按钮取消。",
+                    min_usdt, max_usdt
+                );
+                let markup = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+                    "取消充值",
+                    "w|recharge|cancel",
+                )]]);
+                let mut prompt_id = None;
+                let edited = bot
+                    .edit_message_text(message.chat.id, message.id, prompt.clone())
                     .parse_mode(ParseMode::Html)
-                    .reply_markup(
-                        ForceReply::new().input_field_placeholder("例如 12.5".to_string()),
-                    )
+                    .reply_markup(markup.clone())
                     .await;
-                if let Ok(sent) = sent {
+                if edited.is_ok() {
+                    prompt_id = Some(message.id.0);
+                } else {
+                    let sent = bot
+                        .send_message(message.chat.id, prompt)
+                        .parse_mode(ParseMode::Html)
+                        .reply_markup(markup)
+                        .await;
+                    if let Ok(sent) = sent {
+                        prompt_id = Some(sent.id.0);
+                    }
+                }
+                if let Some(id) = prompt_id {
                     ctx.recharge_prompts
-                        .insert(q.from.id.0 as i64, (sent.id.0, std::time::Instant::now()));
+                        .retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(600));
+                    ctx.recharge_prompts
+                        .insert(q.from.id.0 as i64, (id, std::time::Instant::now()));
+                }
+            }
+        }
+
+        // Cancel the custom recharge prompt: w|recharge|cancel
+        ["w", "recharge", "cancel"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let user_id = q.from.id.0 as i64;
+            if let Some((_, (prompt_id, _))) = ctx.recharge_prompts.remove(&user_id) {
+                if let Some(message) = q.regular_message() {
+                    let _ = bot
+                        .edit_message_text(message.chat.id, MessageId(prompt_id), "已取消充值。")
+                        .await;
                 }
             }
         }
         // Wallet preset recharge buttons: w|recharge|<cents>
         ["w", "recharge", cents_str] => {
+            if let Some(message) = q.regular_message() {
+                if message.chat.is_group() || message.chat.is_supergroup() {
+                    let _ = bot
+                        .answer_callback_query(q.id.clone())
+                        .text("请私聊机器人进行充值。")
+                        .show_alert(true)
+                        .await;
+                    return Ok(());
+                }
+            }
             let Some(payment) = &ctx.payment else {
                 let _ = bot
                     .answer_callback_query(q.id.clone())
@@ -1221,6 +1297,7 @@ async fn send_recharge_order(
     chat_id: ChatId,
     user_id: i64,
     cents: i64,
+    edit_message: Option<MessageId>,
 ) -> std::result::Result<(), teloxide::RequestError> {
     match payment.create_order(user_id, cents).await {
         Ok(order) => {
@@ -1239,11 +1316,23 @@ async fn send_recharge_order(
                 order.amount_cents as f64 / 100.0,
                 expires
             );
+            let markup = (!rows.is_empty()).then(|| InlineKeyboardMarkup::new(rows));
+            if let Some(message_id) = edit_message {
+                let mut edit = bot
+                    .edit_message_text(chat_id, message_id, text.clone())
+                    .parse_mode(ParseMode::Html);
+                if let Some(kb) = markup.clone() {
+                    edit = edit.reply_markup(kb);
+                }
+                if edit.await.is_ok() {
+                    return Ok(());
+                }
+            }
             let mut request = bot
                 .send_message(chat_id, text)
                 .parse_mode(ParseMode::Html);
-            if !rows.is_empty() {
-                request = request.reply_markup(InlineKeyboardMarkup::new(rows));
+            if let Some(kb) = markup {
+                request = request.reply_markup(kb);
             }
             request.await?;
         }
