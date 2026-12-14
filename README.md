@@ -58,6 +58,13 @@ railway up --service maotan-server --detach
 - 配置了 `DATABASE_URL` 时默认不导入演示数据（演示频道的用户名是编的，可能撞上真实频道）；需要时设 `SEED_DEMO_DATA=true`。
 - Bot 用长轮询（getUpdates）：同一个 Token 同时只能有一个实例在跑，线上运行时本地不要再用同一套 Token 启动。
 
+### 单机部署（10.0.0.194 / pjbl.ioi.net.cn）
+
+生产环境采用「本地交叉编译 Linux 二进制 + 服务器仅构建运行时镜像」的方式，避免在低内存 VPS 上编译整个 Rust workspace。完整步骤见 [`deploy/README.md`](deploy/README.md)。
+
+默认 release 构建不再编译本地 ONNX Runtime；`EMBEDDING_MODE=local_onnx` 需要显式加
+`--features sousou-index/local_onnx`。搜索、Bot、后台和支付不依赖该 feature。
+
 ## 在线支付（EPUSDT / GM Pay）
 
 支付层抽象为 `PaymentProvider`（`crates/sousou-payments`），当前实现为 EPUSDT 的 GMPay JSON 接口（HMAC-SHA256，不再使用旧版 MD5 EPay）。

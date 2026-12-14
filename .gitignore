@@ -5,3 +5,7 @@
 .env
 .DS_Store
 *.onnx
+/deploy/sousou
+/deploy/ca-certificates.crt
+/deploy/*.log
+/deploy/*.pid
