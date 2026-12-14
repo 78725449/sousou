@@ -85,12 +85,14 @@ impl MultiBackendEmbedder {
                     "Initialized Cloud API embedding engine ({} -> {})",
                     cfg.embedding_api_base, cfg.embedding_api_model
                 );
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(60))
+                    .build()
+                    .unwrap_or_default();
                 return Arc::new(Self {
                     inner: BackendInner::CloudApi {
-                        client: reqwest::Client::builder()
-                            .timeout(std::time::Duration::from_secs(60))
-                            .build()
-                            .unwrap_or_default(),
+                        client,
                         base_url: cfg.embedding_api_base.trim_end_matches('/').to_string(),
                         api_key: cfg.embedding_api_key.clone(),
                         model: cfg.embedding_api_model.clone(),
