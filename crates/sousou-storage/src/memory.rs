@@ -863,6 +863,63 @@ impl StorageRepository for MemoryStorage {
         Ok(orders)
     }
 
+    async fn find_open_payment_order(&self, tg_user_id: i64, provider: &str) -> Result<Option<PaymentOrder>> {
+        let now = Utc::now();
+        let mut best: Option<PaymentOrder> = None;
+        for order in self.payment_orders.iter() {
+            let o = order.value();
+            let open = o.tg_user_id == tg_user_id
+                && o.provider == provider
+                && (o.status == "created" || o.status == "pending")
+                && o.payment_url.is_some()
+                && o.expires_at.map(|t| t > now).unwrap_or(true)
+                && o.created_at > now - Duration::minutes(15);
+            if open && best.as_ref().map(|b| o.created_at > b.created_at).unwrap_or(true) {
+                best = Some(o.clone());
+            }
+        }
+        Ok(best)
+    }
+
+    async fn expire_stale_payment_orders(&self) -> Result<usize> {
+        let now = Utc::now();
+        let mut expired = 0usize;
+        for mut entry in self.payment_orders.iter_mut() {
+            let o = entry.value_mut();
+            if o.status != "created" && o.status != "pending" {
+                continue;
+            }
+            let past_deadline = o.expires_at.map(|t| t < now).unwrap_or(false);
+            let too_old = o.created_at < now - Duration::minutes(15);
+            if past_deadline || too_old {
+                o.status = "expired".to_string();
+                expired += 1;
+            }
+        }
+        Ok(expired)
+    }
+
+    async fn mark_payment_order_expired(&self, order_id: &str) -> Result<()> {
+        if let Some(mut order) = self.payment_orders.get_mut(order_id) {
+            if order.status == "created" || order.status == "pending" {
+                order.status = "expired".to_string();
+            }
+        }
+        Ok(())
+    }
+
+    async fn list_pending_payment_orders(&self, limit: usize) -> Result<Vec<PaymentOrder>> {
+        let mut orders: Vec<PaymentOrder> = self
+            .payment_orders
+            .iter()
+            .filter(|o| o.status == "pending" && o.trade_id.is_some())
+            .map(|o| o.clone())
+            .collect();
+        orders.sort_by_key(|o| o.created_at);
+        orders.truncate(limit);
+        Ok(orders)
+    }
+
     async fn list_payment_orders(&self, limit: usize) -> Result<Vec<PaymentOrder>> {
         let mut orders: Vec<PaymentOrder> = self.payment_orders.iter().map(|o| o.clone()).collect();
         orders.sort_by_key(|o| std::cmp::Reverse(o.created_at));

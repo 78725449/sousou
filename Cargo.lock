@@ -4501,6 +4501,7 @@ name = "sousou-payments"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "chrono",
  "hex",
  "hmac 0.12.1",
@@ -4509,6 +4510,8 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sousou-core",
+ "sousou-storage",
+ "tokio",
  "tracing",
  "uuid",
 ]

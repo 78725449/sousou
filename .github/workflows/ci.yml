@@ -14,6 +14,41 @@ jobs:
       - name: Payment unit tests (EPUSDT signing)
         run: cargo test -p sousou-payments
 
+  storage:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sousou
+          POSTGRES_PASSWORD: sousou_secret
+          POSTGRES_DB: sousou_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sousou -d sousou_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://sousou:sousou_secret@127.0.0.1:5432/sousou_test
+      TEST_REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Payment order persistence (memory + PostgreSQL)
+        run: cargo test -p sousou-storage --test payment_orders
+
   frontend:
     runs-on: ubuntu-latest
     steps:

@@ -1301,6 +1301,59 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(rows.iter().map(Self::row_to_payment_order).collect())
     }
 
+    async fn find_open_payment_order(&self, tg_user_id: i64, provider: &str) -> Result<Option<PaymentOrder>> {
+        let row = sqlx::query(
+            r#"SELECT * FROM payment_orders
+               WHERE tg_user_id = $1 AND provider = $2
+                 AND status IN ('created','pending')
+                 AND payment_url IS NOT NULL
+                 AND (expires_at IS NULL OR expires_at > NOW())
+                 AND created_at > NOW() - INTERVAL '15 minutes'
+               ORDER BY created_at DESC LIMIT 1"#,
+        )
+        .bind(tg_user_id)
+        .bind(provider)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.as_ref().map(Self::row_to_payment_order))
+    }
+
+    async fn expire_stale_payment_orders(&self) -> Result<usize> {
+        let res = sqlx::query(
+            r#"UPDATE payment_orders SET status = 'expired'
+               WHERE status IN ('created','pending')
+                 AND ((expires_at IS NOT NULL AND expires_at < NOW())
+                      OR created_at < NOW() - INTERVAL '15 minutes')"#,
+        )
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(res.rows_affected() as usize)
+    }
+
+    async fn mark_payment_order_expired(&self, order_id: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE payment_orders SET status = 'expired' WHERE order_id = $1 AND status IN ('created','pending')",
+        )
+        .bind(order_id)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn list_pending_payment_orders(&self, limit: usize) -> Result<Vec<PaymentOrder>> {
+        let rows = sqlx::query(
+            "SELECT * FROM payment_orders WHERE status = 'pending' AND trade_id IS NOT NULL ORDER BY created_at ASC LIMIT $1",
+        )
+        .bind(limit as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_payment_order).collect())
+    }
+
     async fn list_payment_orders(&self, limit: usize) -> Result<Vec<PaymentOrder>> {
         let rows = sqlx::query("SELECT * FROM payment_orders ORDER BY created_at DESC LIMIT $1")
             .bind(limit as i64)

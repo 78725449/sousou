@@ -65,11 +65,6 @@ impl EpUsdtProvider {
                     .as_ref()
                     .map(|base| format!("{}/api/payments/epusdt/notify", base.trim_end_matches('/')))
             })?;
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(25))
-            .build()
-            .map_err(|e| warn!("EPUSDT HTTP client init failed: {e}"))
-            .ok()?;
         let cfg = EpUsdtConfig {
             base_url,
             pid,
@@ -89,7 +84,16 @@ impl EpUsdtProvider {
             network = cfg.network,
             "EPUSDT payment provider configured"
         );
-        Some(Self { http, cfg })
+        Self::from_settings(cfg).ok()
+    }
+
+    /// Build a provider from explicit settings (used by tests and future config UIs).
+    pub fn from_settings(cfg: EpUsdtConfig) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(25))
+            .build()
+            .map_err(|e| SousouError::Internal(format!("EPUSDT HTTP client init failed: {e}")))?;
+        Ok(Self { http, cfg })
     }
 
     pub fn config(&self) -> &EpUsdtConfig {

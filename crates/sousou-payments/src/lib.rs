@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sousou_core::{AppConfig, PaymentOrder, Result, SousouError, StorageRepository};
 use std::sync::Arc;
+use tokio::sync::watch;
+use tokio::time::{interval, Duration};
 use tracing::{info, warn};
 
 pub use epusdt::EpUsdtProvider;
@@ -115,6 +117,14 @@ pub struct PaymentService {
 }
 
 impl PaymentService {
+    pub fn new(
+        provider: Arc<dyn PaymentProvider>,
+        storage: Arc<dyn StorageRepository>,
+        settings: PaymentSettings,
+    ) -> Arc<Self> {
+        Arc::new(Self { provider, storage, settings })
+    }
+
     pub fn from_config(config: &AppConfig, storage: Arc<dyn StorageRepository>) -> Option<Arc<Self>> {
         if !config.payments_enabled {
             info!("Payments disabled (PAYMENTS_ENABLED=false)");
@@ -137,7 +147,7 @@ impl PaymentService {
             max_cents = settings.max_cents,
             "Payment provider initialized"
         );
-        Some(Arc::new(Self { provider, storage, settings }))
+        Some(Self::new(provider, storage, settings))
     }
 
     pub fn provider(&self) -> &Arc<dyn PaymentProvider> {
@@ -154,6 +164,19 @@ impl PaymentService {
                 "recharge amount must be between {} and {} cents",
                 self.settings.min_cents, self.settings.max_cents
             )));
+        }
+        if let Some(existing) = self
+            .storage
+            .find_open_payment_order(tg_user_id, self.provider.id())
+            .await?
+        {
+            if existing.amount_cents == amount_cents && existing.payment_url.is_some() {
+                info!(
+                    order_id = existing.order_id,
+                    "Reusing pending payment order"
+                );
+                return Ok(existing);
+            }
         }
         let order_id = generate_order_id();
         let now = Utc::now();
@@ -291,6 +314,59 @@ impl PaymentService {
 
     pub async fn get_order(&self, order_id: &str) -> Result<Option<PaymentOrder>> {
         self.storage.get_payment_order_by_order_id(order_id).await
+    }
+
+    /// Mark expired orders and return how many changed.
+    pub async fn expire_stale_orders(&self) -> Result<usize> {
+        let n = self.storage.expire_stale_payment_orders().await?;
+        if n > 0 {
+            info!(count = n, "Expired stale payment orders");
+        }
+        Ok(n)
+    }
+
+    /// Ask the gateway about pending orders. Only expiry is applied automatically;
+    /// a paid status without a callback is logged (settling needs the signed payload).
+    pub async fn sync_pending_orders(&self) -> Result<usize> {
+        let pending = self.storage.list_pending_payment_orders(50).await?;
+        let mut expired = 0usize;
+        for order in pending {
+            let Some(trade_id) = &order.trade_id else { continue };
+            match self.provider.query_status(trade_id).await {
+                Ok(status) if status.raw_status == 3 => {
+                    self.storage.mark_payment_order_expired(&order.order_id).await?;
+                    expired += 1;
+                    info!(order_id = order.order_id, "Payment order expired at gateway");
+                }
+                Ok(status) if status.raw_status == 2 => {
+                    warn!(
+                        order_id = order.order_id,
+                        trade_id,
+                        "Gateway reports paid but no callback was received; order left pending for manual review"
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => warn!(order_id = order.order_id, "Payment status query failed: {e}"),
+            }
+        }
+        Ok(expired)
+    }
+
+    /// Background maintenance: expire deadlines and reconcile pending orders every minute.
+    pub fn spawn_maintenance(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+        let service = self.clone();
+        tokio::spawn(async move {
+            let mut ticker = interval(Duration::from_secs(60));
+            loop {
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = ticker.tick() => {
+                        let _ = service.expire_stale_orders().await;
+                        let _ = service.sync_pending_orders().await;
+                    }
+                }
+            }
+        });
     }
 }
 

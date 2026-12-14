@@ -93,6 +93,8 @@ powershell -ExecutionPolicy Bypass -File scripts\run-maotan-webui.ps1
 - 配置：`PAYMENTS_*` / `EPUSDT_*`，回调地址必须是公网 HTTPS；旧 `/api/payments/usdt-webhook` 默认关闭。
 - 上游网关：https://github.com/GMWalletApp/epusdt （AGPL-3.0，自托管）。
 - 验证：`cargo test -p sousou-payments`（固定签名向量）+ 本地 mock 端到端（建单/回调/重放/坏签名）。
+- 生命周期：同金额 pending 复用；15 分钟过期；后台维护任务每分钟过期/对账（状态 3 过期，状态 2 缺回调只告警）。
+- CI：`.github/workflows/ci.yml` 跑支付单测/前端语法检查；storage job 用 Postgres 16 + Redis 7 跑 `payment_orders` 集成测试。
 
 ## 6. 修改规则
 

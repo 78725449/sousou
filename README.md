@@ -71,6 +71,8 @@ railway up --service maotan-server --detach
 
 配置见 `.env.example` 的 `PAYMENTS_*` / `EPUSDT_*`。`EPUSDT_CURRENCY=usd` 时按 1 USDT = 1 USD 入账；使用 `cny` 时通过 `EPUSDT_FIAT_PER_USD` 指定汇率。回调地址必须是公网 HTTPS。
 
+订单生命周期：同一用户同金额的未支付订单会复用；15 分钟未支付自动过期；后台每分钟对账（网关状态 3 标记过期，状态 2 但未收到回调只告警、不自动入账）。
+
 ## 后台管理 API
 
 所有 `/api/admin/*` 接口都需要请求头 `x-admin-token: <ADMIN_API_TOKEN>`。金额单位一律是美分（USDT × 100）。资金和内容治理类操作都会写入审计日志（`/api/admin/audit`）。

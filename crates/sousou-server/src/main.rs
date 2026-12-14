@@ -90,6 +90,9 @@ async fn main() -> anyhow::Result<()> {
 
     // 5. Multi-Bot Matrix Frontend (`SafeIos` Main Bot + `FullAccess` Unrestricted Video Sub-Bots)
     let payment = sousou_payments::PaymentService::from_config(&config, engine.storage.clone());
+    if let Some(service) = &payment {
+        service.spawn_maintenance(shutdown_rx.clone());
+    }
     let bot_orchestrator = MultiBotOrchestrator::new(config.clone(), engine.clone(), payment.clone());
     bot_orchestrator.spawn_all(shutdown_rx);
 
