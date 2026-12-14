@@ -18,7 +18,7 @@ use teloxide::{
         BotCommand, BotCommandScope, ChatMemberUpdated, ChosenInlineResult, InlineKeyboardButton,
         InlineKeyboardMarkup, InlineQueryResult, InlineQueryResultArticle, InlineQueryResultsButton,
         InlineQueryResultsButtonKind, InputMessageContent, InputMessageContentText, MenuButton,
-        MessageId, ParseMode, ReplyParameters, WebAppInfo,
+        ForceReply, MessageId, ParseMode, ReplyParameters, WebAppInfo,
     },
 };
 
@@ -41,6 +41,8 @@ pub struct BotRuntimeContext {
     pub public_base_url: Option<String>,
     pub withdraw_min_cents: i64,
     pub payment: Option<Arc<sousou_payments::PaymentService>>,
+    /// user id -> (ForceReply prompt message id, created at) for custom recharge amounts.
+    pub recharge_prompts: Arc<dashmap::DashMap<i64, (i32, std::time::Instant)>>,
     /// Last time each public group's card was refreshed from live chat activity.
     pub group_card_seen: Arc<dashmap::DashMap<i64, std::time::Instant>>,
 }
@@ -77,6 +79,7 @@ impl MultiBotOrchestrator {
                 public_base_url: self.config.public_base_url.clone(),
                 withdraw_min_cents: self.config.withdraw_min_cents,
                 payment: self.payment.clone(),
+                recharge_prompts: Arc::new(dashmap::DashMap::new()),
                 group_card_seen: Arc::new(dashmap::DashMap::new()),
             };
             let mut rx = shutdown.clone();
@@ -144,6 +147,60 @@ async fn handle_message(
 
     let uid = msg.from.as_ref().map(|u| u.id.0 as i64);
     let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
+
+    // Custom recharge flow: a ForceReply prompt is active for this user in private chat.
+    if !is_group {
+        if let Some(user_id) = uid {
+            if trimmed.eq_ignore_ascii_case("/cancel") {
+                if ctx.recharge_prompts.remove(&user_id).is_some() {
+                    bot.send_message(msg.chat.id, "已取消充值。").await?;
+                    return Ok(());
+                }
+            }
+            if !trimmed.starts_with('/') {
+                if let Some((prompt_id, created_at)) = ctx.recharge_prompts.get(&user_id).map(|e| *e) {
+                    let is_reply = msg
+                        .reply_to_message()
+                        .map(|m| m.id.0 == prompt_id)
+                        .unwrap_or(false);
+                    if created_at.elapsed() > std::time::Duration::from_secs(600) {
+                        ctx.recharge_prompts.remove(&user_id);
+                    } else if is_reply {
+                        let Some(payment) = &ctx.payment else {
+                            ctx.recharge_prompts.remove(&user_id);
+                            bot.send_message(msg.chat.id, "当前实例未配置在线支付。").await?;
+                            return Ok(());
+                        };
+                        let Some(cents) = parse_recharge_amount(trimmed) else {
+                            bot.send_message(
+                                msg.chat.id,
+                                "⚠️ 金额格式不正确，请输入数字，例如 <code>12.5</code>；发 /cancel 取消。",
+                            )
+                            .parse_mode(ParseMode::Html)
+                            .await?;
+                            return Ok(());
+                        };
+                        if cents < payment.settings().min_cents || cents > payment.settings().max_cents {
+                            bot.send_message(
+                                msg.chat.id,
+                                format!(
+                                    "⚠️ 单笔充值金额需在 ${:.2} – ${:.2} 之间，请重新输入或发 /cancel 取消。",
+                                    payment.settings().min_cents as f64 / 100.0,
+                                    payment.settings().max_cents as f64 / 100.0
+                                ),
+                            )
+                            .parse_mode(ParseMode::Html)
+                            .await?;
+                            return Ok(());
+                        }
+                        ctx.recharge_prompts.remove(&user_id);
+                        send_recharge_order(&bot, payment, msg.chat.id, user_id, cents).await?;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
 
     // Opportunistically index a public group's card while the bot is active in it, at most
     // once per GROUP_CARD_REFRESH per group (privacy-off bots see every message) and only
@@ -520,13 +577,7 @@ async fn handle_message(
             .await?;
             return Ok(());
         }
-        let token = arg.split_whitespace().next().unwrap_or("");
-        let cleaned = token
-            .trim_start_matches('$')
-            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
-            .replace(',', "");
-        let amount_usdt: f64 = cleaned.parse().unwrap_or(0.0);
-        if !amount_usdt.is_finite() || amount_usdt <= 0.0 {
+        let Some(cents) = parse_recharge_amount(arg) else {
             bot.send_message(
                 msg.chat.id,
                 "⚠️ 金额格式不正确，请发送如 <code>/recharge 12.5</code> 或 <code>/recharge 20 USDT</code>。",
@@ -534,8 +585,7 @@ async fn handle_message(
             .parse_mode(ParseMode::Html)
             .await?;
             return Ok(());
-        }
-        let cents = (amount_usdt * 100.0).round() as i64;
+        };
         if cents < payment.settings().min_cents || cents > payment.settings().max_cents {
             bot.send_message(
                 msg.chat.id,
@@ -548,34 +598,7 @@ async fn handle_message(
             .await?;
             return Ok(());
         }
-        match payment.create_order(user_id, cents).await {
-            Ok(order) => {
-                let url = order.payment_url.clone().unwrap_or_default();
-                let mut rows = Vec::new();
-                if let Ok(parsed) = Url::parse(&url) {
-                    rows.push(vec![InlineKeyboardButton::url("💳 打开收银台", parsed)]);
-                }
-                let expires = order
-                    .expires_at
-                    .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
-                    .unwrap_or_else(|| "以收银台显示为准".to_string());
-                let text = format!(
-                    "🧾 <b>支付订单已创建</b>\n订单号：<code>{}</code>\n金额：<code>${:.2}</code>\n到期：{}\n\n支付成功后会自动记入推广金余额，发 <code>/wallet</code> 查看。",
-                    order.order_id,
-                    order.amount_cents as f64 / 100.0,
-                    expires
-                );
-                let kb = InlineKeyboardMarkup::new(rows);
-                bot.send_message(msg.chat.id, text)
-                    .parse_mode(ParseMode::Html)
-                    .reply_markup(kb)
-                    .await?;
-            }
-            Err(e) => {
-                bot.send_message(msg.chat.id, format!("⚠️ 创建支付订单失败：{e}"))
-                    .await?;
-            }
-        }
+        send_recharge_order(&bot, payment, msg.chat.id, user_id, cents).await?;
         return Ok(());
     }
 
@@ -980,27 +1003,39 @@ async fn handle_callback(
             }
             let _ = bot.answer_callback_query(q.id.clone()).await;
         }
-        // Wallet custom amount: ask the user to send /recharge <amount>
+        // Wallet custom amount: ForceReply prompt, then the user's reply creates the order.
         ["w", "recharge", "custom"] => {
+            let Some(payment) = &ctx.payment else {
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text("当前实例未配置在线支付。")
+                    .show_alert(true)
+                    .await;
+                return Ok(());
+            };
             let _ = bot.answer_callback_query(q.id.clone()).await;
             if let Some(message) = q.regular_message() {
-                let (min_usdt, max_usdt) = match &ctx.payment {
-                    Some(payment) => (
-                        payment.settings().min_cents as f64 / 100.0,
-                        payment.settings().max_cents as f64 / 100.0,
-                    ),
-                    None => (0.0, 0.0),
-                };
-                let _ = bot
+                let (min_usdt, max_usdt) = (
+                    payment.settings().min_cents as f64 / 100.0,
+                    payment.settings().max_cents as f64 / 100.0,
+                );
+                let sent = bot
                     .send_message(
                         message.chat.id,
                         format!(
-                            "✏️ <b>自定义充值金额</b>\n请发送：<code>/recharge 12.5</code>\n范围：<code>${:.2} – ${:.2}</code>\n也可发送 <code>/recharge 20 USDT</code>。",
+                            "✏️ <b>自定义充值金额</b>\n请直接回复本消息输入金额（USDT），例如 <code>12.5</code>。\n范围：<code>${:.2} – ${:.2}</code>，发 /cancel 取消。",
                             min_usdt, max_usdt
                         ),
                     )
                     .parse_mode(ParseMode::Html)
+                    .reply_markup(
+                        ForceReply::new().input_field_placeholder("例如 12.5".to_string()),
+                    )
                     .await;
+                if let Ok(sent) = sent {
+                    ctx.recharge_prompts
+                        .insert(q.from.id.0 as i64, (sent.id.0, std::time::Instant::now()));
+                }
             }
         }
         // Wallet preset recharge buttons: w|recharge|<cents>
@@ -1180,6 +1215,62 @@ fn truncate_chars(s: &str, n: usize) -> String {
     out
 }
 
+async fn send_recharge_order(
+    bot: &TgBot,
+    payment: &sousou_payments::PaymentService,
+    chat_id: ChatId,
+    user_id: i64,
+    cents: i64,
+) -> std::result::Result<(), teloxide::RequestError> {
+    match payment.create_order(user_id, cents).await {
+        Ok(order) => {
+            let url = order.payment_url.clone().unwrap_or_default();
+            let mut rows = Vec::new();
+            if let Ok(parsed) = Url::parse(&url) {
+                rows.push(vec![InlineKeyboardButton::url("💳 打开收银台", parsed)]);
+            }
+            let expires = order
+                .expires_at
+                .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+                .unwrap_or_else(|| "以收银台显示为准".to_string());
+            let text = format!(
+                "🧾 <b>支付订单已创建</b>\n订单号：<code>{}</code>\n金额：<code>${:.2}</code>\n到期：{}\n\n支付成功后会自动记入推广金余额，发 <code>/wallet</code> 查看。",
+                order.order_id,
+                order.amount_cents as f64 / 100.0,
+                expires
+            );
+            let mut request = bot
+                .send_message(chat_id, text)
+                .parse_mode(ParseMode::Html);
+            if !rows.is_empty() {
+                request = request.reply_markup(InlineKeyboardMarkup::new(rows));
+            }
+            request.await?;
+        }
+        Err(e) => {
+            bot.send_message(chat_id, format!("⚠️ 创建支付订单失败：{e}"))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Parses a user-supplied recharge amount into USDT cents.
+/// Accepts 12.5, $12.5, 20 USDT, 20usdt and 1,000.5; rejects zero/negative/NaN.
+fn parse_recharge_amount(raw: &str) -> Option<i64> {
+    let token = raw.split_whitespace().next()?.trim();
+    let cleaned = token
+        .trim_start_matches('$')
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+        .replace(',', "");
+    let amount: f64 = cleaned.parse().ok()?;
+    if !amount.is_finite() || amount <= 0.0 {
+        return None;
+    }
+    let cents = (amount * 100.0).round() as i64;
+    (cents > 0).then_some(cents)
+}
+
 /// Infers the payout chain from a receiving address: TRON base58 (`T` + 33 chars) or
 /// TON (raw `0:<64 hex>` / user-friendly 48-char base64url).
 fn withdrawal_chain_for_address(addr: &str) -> Option<&'static str> {
@@ -1220,5 +1311,22 @@ mod withdraw_tests {
         );
         assert_eq!(withdrawal_chain_for_address("0xabc"), None);
         assert_eq!(withdrawal_chain_for_address("TOOSHORT"), None);
+    }
+}
+
+#[cfg(test)]
+mod recharge_tests {
+    use super::parse_recharge_amount;
+
+    #[test]
+    fn parses_custom_recharge_amounts() {
+        assert_eq!(parse_recharge_amount("12.5"), Some(1250));
+        assert_eq!(parse_recharge_amount("$20"), Some(2000));
+        assert_eq!(parse_recharge_amount("20 USDT"), Some(2000));
+        assert_eq!(parse_recharge_amount("20usdt"), Some(2000));
+        assert_eq!(parse_recharge_amount("1,000.5"), Some(100050));
+        assert_eq!(parse_recharge_amount("0"), None);
+        assert_eq!(parse_recharge_amount("-5"), None);
+        assert_eq!(parse_recharge_amount("abc"), None);
     }
 }
