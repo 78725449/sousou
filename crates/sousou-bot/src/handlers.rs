@@ -464,7 +464,7 @@ async fn handle_message(
             "💰 <b>商业化推广与群主收益中心</b> (UID: <code>{}</code>)\n\n\
              📢 <b>广告推广金余额</b>：<code>${:.2} USDT</code>\n\
              🏆 <b>群主装机分成余额</b>：<code>${:.2} USDT</code> (累计赚取 ${:.2})\n\n\
-             🚀 <b>拉新增长飞轮</b>：将本 Bot 拉入您的群聊并发送 <code>/group_settings</code> 绑定群主，群成员每次搜索均可为您累计有效 UV 收益！收益可提现，或<b>一键 1:1 免手续费转为广告金</b>购买关键词置顶推广自家频道！\n\n💳 <b>充值</b>：<code>/recharge 10</code> 打开 USDT 收银台，支付成功后自动到账。",
+             🚀 <b>拉新增长飞轮</b>：将本 Bot 拉入您的群聊并发送 <code>/group_settings</code> 绑定群主，群成员每次搜索均可为您累计有效 UV 收益！收益可提现，或<b>一键 1:1 免手续费转为广告金</b>购买关键词置顶推广自家频道！\n\n💳 <b>充值</b>：<code>/recharge 10</code> 打开 USDT 收银台；自定义金额直接发 <code>/recharge 12.5</code>，支付成功后自动到账。",
             user_id,
             wallet.ad_balance_cents as f64 / 100.0,
             wallet.earning_balance_cents as f64 / 100.0,
@@ -480,6 +480,10 @@ async fn handle_message(
                 InlineKeyboardButton::callback("💳 充值 $50", "w|recharge|5000"),
                 InlineKeyboardButton::callback("💳 充值 $100", "w|recharge|10000"),
             ]);
+            wallet_rows.push(vec![InlineKeyboardButton::callback(
+                "✏️ 自定义金额",
+                "w|recharge|custom",
+            )]);
         }
         let kb = InlineKeyboardMarkup::new(wallet_rows);
         bot.send_message(msg.chat.id, text)
@@ -516,7 +520,21 @@ async fn handle_message(
             .await?;
             return Ok(());
         }
-        let amount_usdt: f64 = arg.trim_start_matches('$').parse().unwrap_or(0.0);
+        let token = arg.split_whitespace().next().unwrap_or("");
+        let cleaned = token
+            .trim_start_matches('$')
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .replace(',', "");
+        let amount_usdt: f64 = cleaned.parse().unwrap_or(0.0);
+        if !amount_usdt.is_finite() || amount_usdt <= 0.0 {
+            bot.send_message(
+                msg.chat.id,
+                "⚠️ 金额格式不正确，请发送如 <code>/recharge 12.5</code> 或 <code>/recharge 20 USDT</code>。",
+            )
+            .parse_mode(ParseMode::Html)
+            .await?;
+            return Ok(());
+        }
         let cents = (amount_usdt * 100.0).round() as i64;
         if cents < payment.settings().min_cents || cents > payment.settings().max_cents {
             bot.send_message(
@@ -961,6 +979,29 @@ async fn handle_callback(
                 }
             }
             let _ = bot.answer_callback_query(q.id.clone()).await;
+        }
+        // Wallet custom amount: ask the user to send /recharge <amount>
+        ["w", "recharge", "custom"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            if let Some(message) = q.regular_message() {
+                let (min_usdt, max_usdt) = match &ctx.payment {
+                    Some(payment) => (
+                        payment.settings().min_cents as f64 / 100.0,
+                        payment.settings().max_cents as f64 / 100.0,
+                    ),
+                    None => (0.0, 0.0),
+                };
+                let _ = bot
+                    .send_message(
+                        message.chat.id,
+                        format!(
+                            "✏️ <b>自定义充值金额</b>\n请发送：<code>/recharge 12.5</code>\n范围：<code>${:.2} – ${:.2}</code>\n也可发送 <code>/recharge 20 USDT</code>。",
+                            min_usdt, max_usdt
+                        ),
+                    )
+                    .parse_mode(ParseMode::Html)
+                    .await;
+            }
         }
         // Wallet preset recharge buttons: w|recharge|<cents>
         ["w", "recharge", cents_str] => {
