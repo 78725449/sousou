@@ -1289,6 +1289,18 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(())
     }
 
+    async fn list_payment_orders_for_user(&self, tg_user_id: i64, limit: usize) -> Result<Vec<PaymentOrder>> {
+        let rows = sqlx::query(
+            "SELECT * FROM payment_orders WHERE tg_user_id = $1 ORDER BY created_at DESC LIMIT $2",
+        )
+        .bind(tg_user_id)
+        .bind(limit as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_payment_order).collect())
+    }
+
     async fn list_payment_orders(&self, limit: usize) -> Result<Vec<PaymentOrder>> {
         let rows = sqlx::query("SELECT * FROM payment_orders ORDER BY created_at DESC LIMIT $1")
             .bind(limit as i64)

@@ -153,6 +153,103 @@ function renderError() {
   document.getElementById('timeline').replaceChildren(h('div', { class: 'empty', text: '加载失败，下拉或稍后重试' }));
 }
 
+const PAY_STATUS = { created: '已创建', pending: '待支付', paid: '已支付', expired: '已过期', failed: '失败' };
+
+function money(cents) {
+  return `$${(Number(cents || 0) / 100).toFixed(2)}`;
+}
+
+function notify(message) {
+  if (tg && tg.showAlert) tg.showAlert(message);
+  else window.alert(message);
+}
+
+async function loadWallet() {
+  const box = document.getElementById('timeline');
+  if (!initData) {
+    box.replaceChildren(h('div', { class: 'empty', text: '请在 Telegram 内打开后使用钱包。' }));
+    return;
+  }
+  box.replaceChildren(h('div', { class: 'empty', text: '加载钱包…' }));
+  try {
+    const r = await api('/api/payments/webapp/wallet');
+    renderWallet(r);
+  } catch {
+    box.replaceChildren(h('div', { class: 'empty', text: '钱包加载失败，请稍后重试' }));
+  }
+}
+
+function renderWallet(r) {
+  const w = r.wallet || {};
+  const p = r.provider;
+  const orders = r.orders || [];
+  const nodes = [];
+
+  nodes.push(h('section', { class: 'wallet-card' },
+    h('div', { class: 'wallet-card-label', text: '广告推广金余额' }),
+    h('div', { class: 'wallet-card-value', text: money(w.ad_balance_cents) }),
+    h('div', { class: 'wallet-card-sub', text: `群主收益 ${money(w.earning_balance_cents)} · 累计充值 ${money(w.total_recharged_cents)}` })));
+
+  if (p) {
+    const quick = h('div', { class: 'wallet-quick' });
+    for (const cents of [1000, 5000, 10000]) {
+      quick.append(h('button', { type: 'button', class: 'wallet-btn', text: money(cents), onclick: () => createWalletOrder(cents) }));
+    }
+    const input = h('input', {
+      class: 'wallet-input', type: 'number', step: '0.01',
+      min: String(p.min_cents / 100), max: String(p.max_cents / 100),
+      placeholder: `自定义金额（${money(p.min_cents)} – ${money(p.max_cents)}）`,
+    });
+    const custom = h('button', {
+      type: 'button', class: 'wallet-btn primary', text: '充值',
+      onclick: () => {
+        const value = parseFloat(input.value);
+        if (!Number.isFinite(value) || value <= 0) return notify('请输入正确的充值金额');
+        createWalletOrder(Math.round(value * 100));
+      },
+    });
+    nodes.push(h('section', { class: 'wallet-section' },
+      h('h3', { text: '充值推广金' }),
+      quick,
+      h('div', { class: 'wallet-custom' }, input, custom),
+      h('p', { class: 'wallet-note', text: `${p.token.toUpperCase()} / ${p.network} · 支付成功后自动到账` })));
+  } else {
+    nodes.push(h('section', { class: 'wallet-section' },
+      h('p', { class: 'wallet-note', text: '当前实例未启用在线支付，请联系管理员充值。' })));
+  }
+
+  if (orders.length) {
+    const list = h('div', { class: 'wallet-orders' });
+    for (const o of orders) {
+      list.append(h('div', { class: 'wallet-order' },
+        h('div', { class: 'wallet-order-main' },
+          h('span', { class: 'wallet-order-id', text: o.order_id }),
+          h('span', { class: `wallet-status ${o.status}`, text: PAY_STATUS[o.status] || o.status })),
+        h('div', { class: 'wallet-order-sub', text: `${money(o.amount_cents)} · ${new Date(o.created_at).toLocaleString()}` })));
+    }
+    nodes.push(h('section', { class: 'wallet-section' },
+      h('h3', { text: '最近订单' }), list));
+  }
+
+  nodes.push(h('button', { type: 'button', class: 'wallet-refresh', text: '刷新', onclick: loadWallet }));
+  document.getElementById('timeline').replaceChildren(...nodes);
+}
+
+async function createWalletOrder(cents) {
+  try {
+    const r = await api('/api/payments/webapp/create', {
+      method: 'POST',
+      body: JSON.stringify({ amount_cents: cents }),
+    });
+    const url = safeUrl(r.payment_url || '');
+    if (url) openLink(url);
+    notify(`订单 ${r.order_id} 已创建，支付成功后自动到账。`);
+    window.setTimeout(loadWallet, 1500);
+  } catch {
+    notify('创建支付订单失败，请稍后重试');
+  }
+}
+
 async function loadFeed() {
   try {
     const r = await api(`/api/feed?tab=${encodeURIComponent(currentTab)}`);
@@ -186,7 +283,8 @@ for (const tab of document.querySelectorAll('.tab')) {
       t.classList.toggle('active', active);
       t.setAttribute('aria-selected', String(active));
     }
-    loadFeed();
+    if (currentTab === 'wallet') loadWallet();
+    else loadFeed();
   });
 }
 

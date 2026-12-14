@@ -64,7 +64,7 @@
   .search-pill:focus { border-color: var(--blue); background: #000; }
   .tabs {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     text-align: center;
   }
   .tab {
@@ -174,6 +174,28 @@
   .media-hint { font-size: 12px; color: #94a3b8; }
   .act-btn { font: inherit; background: none; border: 0; color: inherit; }
   .media-card { width: 100%; font: inherit; color: inherit; text-align: center; }
+  .wallet-card { margin: 16px; padding: 18px; border: 1px solid var(--border); border-radius: 16px; background: linear-gradient(145deg, #16181c, #0b1220); }
+  .wallet-card-label { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .wallet-card-value { font-size: 30px; font-weight: 800; letter-spacing: -0.02em; }
+  .wallet-card-sub { color: var(--muted); font-size: 12px; margin-top: 8px; line-height: 1.5; }
+  .wallet-section { margin: 16px; padding: 16px; border: 1px solid var(--border); border-radius: 16px; }
+  .wallet-section h3 { font-size: 14px; margin-bottom: 12px; }
+  .wallet-quick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+  .wallet-btn { border: 1px solid var(--border); background: #16181c; color: var(--text); border-radius: 10px; padding: 10px; font: inherit; font-weight: 700; cursor: pointer; }
+  .wallet-btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .wallet-custom { display: flex; gap: 8px; }
+  .wallet-input { flex: 1; min-width: 0; background: #202327; border: 1px solid var(--border); border-radius: 10px; color: var(--text); padding: 10px 12px; font: inherit; }
+  .wallet-note { color: var(--muted); font-size: 12px; margin-top: 10px; line-height: 1.5; }
+  .wallet-orders { display: flex; flex-direction: column; gap: 8px; }
+  .wallet-order { border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
+  .wallet-order-main { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+  .wallet-order-id { font-family: monospace; font-size: 11px; overflow-wrap: anywhere; }
+  .wallet-order-sub { color: var(--muted); font-size: 11.5px; margin-top: 4px; }
+  .wallet-status { font-size: 11px; padding: 2px 7px; border-radius: 99px; border: 1px solid var(--border); white-space: nowrap; }
+  .wallet-status.paid { color: #22c55e; border-color: #14532d; }
+  .wallet-status.pending, .wallet-status.created { color: var(--amber); border-color: #78350f; }
+  .wallet-status.failed { color: #ef4444; border-color: #7f1d1d; }
+  .wallet-refresh { display: block; margin: 0 16px 24px; width: calc(100% - 32px); border: 1px solid var(--border); background: none; color: var(--muted); border-radius: 10px; padding: 10px; font: inherit; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -186,6 +208,7 @@
     <button type="button" class="tab active" data-tab="foryou" role="tab" aria-selected="true">为你推荐</button>
     <button type="button" class="tab" data-tab="video" role="tab" aria-selected="false">🎬 纯享长片</button>
     <button type="button" class="tab" data-tab="hot" role="tab" aria-selected="false">🔥 24h 热榜</button>
+    <button type="button" class="tab" data-tab="wallet" role="tab" aria-selected="false">💰 钱包</button>
   </div>
 </div>
 

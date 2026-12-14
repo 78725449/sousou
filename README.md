@@ -65,7 +65,8 @@ railway up --service maotan-server --detach
 - 充值：Bot 内 `/recharge 10` 创建订单并返回托管收银台 `payment_url`
 - 回调：`POST /api/payments/epusdt/notify`，验签、核对金额/币种/网络、按 `trade_id` 幂等入账
 - 订单：`payment_orders` 表；后台可用 `/api/payments/orders` 查询（需 `x-admin-token`）
-- 后台 UI：新增「支付订单」页，展示订单/状态/实收/链上哈希/累计入账，并支持管理员手动建单
+- 后台 UI：「支付订单」页支持状态筛选、分页、CSV 导出、累计入账和手动建单
+- Mini App：`/feed` 新增「💰 钱包」tab，展示余额、$10/$50/$100 快捷充值、自定义金额和最近订单
 - 旧的 `/api/payments/usdt-webhook` 保留但默认关闭（`PAYMENTS_LEGACY_WEBHOOK_ENABLED=false`）
 
 配置见 `.env.example` 的 `PAYMENTS_*` / `EPUSDT_*`。`EPUSDT_CURRENCY=usd` 时按 1 USDT = 1 USD 入账；使用 `cny` 时通过 `EPUSDT_FIAT_PER_USD` 指定汇率。回调地址必须是公网 HTTPS。

@@ -851,6 +851,18 @@ impl StorageRepository for MemoryStorage {
         Ok(())
     }
 
+    async fn list_payment_orders_for_user(&self, tg_user_id: i64, limit: usize) -> Result<Vec<PaymentOrder>> {
+        let mut orders: Vec<PaymentOrder> = self
+            .payment_orders
+            .iter()
+            .filter(|o| o.tg_user_id == tg_user_id)
+            .map(|o| o.clone())
+            .collect();
+        orders.sort_by_key(|o| std::cmp::Reverse(o.created_at));
+        orders.truncate(limit);
+        Ok(orders)
+    }
+
     async fn list_payment_orders(&self, limit: usize) -> Result<Vec<PaymentOrder>> {
         let mut orders: Vec<PaymentOrder> = self.payment_orders.iter().map(|o| o.clone()).collect();
         orders.sort_by_key(|o| std::cmp::Reverse(o.created_at));

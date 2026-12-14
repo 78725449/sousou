@@ -162,6 +162,7 @@ pub trait StorageRepository: Send + Sync {
     ) -> Result<PaymentOrder>;
     async fn fail_payment_order(&self, order_id: &str, error: &str) -> Result<()>;
     async fn list_payment_orders(&self, limit: usize) -> Result<Vec<PaymentOrder>>;
+    async fn list_payment_orders_for_user(&self, tg_user_id: i64, limit: usize) -> Result<Vec<PaymentOrder>>;
 
     // --- Withdrawals (group-owner earnings payout) ---
     /// Atomically moves `amount_cents` out of the earning balance into a pending request.

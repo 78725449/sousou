@@ -1625,18 +1625,25 @@ async function renderAudit() {
 
 // ---------------------------------------------------------------------------- payments
 
-async function renderPayments() {
+async function renderPayments(params) {
   let provider = null;
   try {
     provider = await api('/api/payments/providers');
   } catch (err) {
     if (err.status !== 503) throw err;
   }
-  const data = await api('/api/payments/orders?limit=100');
-  const orders = data.orders || [];
-  const paid = orders.filter((o) => o.status === 'paid');
+  const data = await api('/api/payments/orders?limit=500');
+  const allOrders = data.orders || [];
+  const status = params.get('status') || 'all';
+  const page = Math.max(1, Number(params.get('page')) || 1);
+  const pageSize = 20;
+  const filtered = status === 'all' ? allOrders : allOrders.filter((o) => o.status === status);
+  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const current = Math.min(page, pages);
+  const orders = filtered.slice((current - 1) * pageSize, current * pageSize);
+  const paid = allOrders.filter((o) => o.status === 'paid');
   const paidCents = paid.reduce((sum, o) => sum + Number(o.paid_cents || 0), 0);
-  const pending = orders.filter((o) => o.status === 'pending').length;
+  const pending = allOrders.filter((o) => o.status === 'pending').length;
 
   const create = provider ? button('建充值订单', async () => {
     const r = await formDialog({
@@ -1658,6 +1665,33 @@ async function renderPayments() {
     }
   }, 'btn') : null;
 
+  const exportCsv = button('导出 CSV', () => {
+    const header = ['order_id', 'tg_user_id', 'amount_cents', 'paid_cents', 'status', 'trade_id', 'block_transaction_id', 'created_at', 'paid_at'];
+    const lines = [header.join(',')];
+    for (const o of filtered) {
+      lines.push(header.map((key) => `"${String(o[key] ?? '').replace(/"/g, '""')}"`).join(','));
+    }
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `payment-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }, 'btn');
+
+  const tabs = filterTabs('payments', status, [
+    ['all', '全部'],
+    ['pending', '待支付'],
+    ['paid', '已支付'],
+    ['expired', '已过期'],
+    ['failed', '失败'],
+  ], '支付状态');
+
+  const pager = h('div', { class: 'row section-gap' },
+    current > 1 ? h('a', { class: 'btn btn-sm', href: hashFor('payments', { status, page: current - 1 }), text: '上一页' }) : null,
+    h('span', { class: 'muted', text: `第 ${current}/${pages} 页 · 共 ${fmtNum(filtered.length)} 条` }),
+    current < pages ? h('a', { class: 'btn btn-sm', href: hashFor('payments', { status, page: current + 1 }), text: '下一页' }) : null);
+
   const providerPanel = panel('支付通道', provider
     ? kv([
       ['通道', `${provider.name}（${provider.provider}）`],
@@ -1668,28 +1702,31 @@ async function renderPayments() {
     : h('p', { class: 'empty', text: '当前实例未启用在线支付（PAYMENTS_ENABLED=false 或 EPUSDT_* 未配置）。' }));
 
   return {
-    actions: [create, refreshButton()].filter(Boolean),
+    actions: [create, exportCsv, refreshButton()].filter(Boolean),
     body: h('div', {},
       h('div', { class: 'tiles section-gap' },
-        tile('订单数', fmtNum(orders.length)),
+        tile('订单数', fmtNum(allOrders.length)),
         tile('待支付', fmtNum(pending)),
         tile('已支付', fmtNum(paid.length)),
         tile('累计入账', money(paidCents))),
       h('div', { class: 'section-gap' }, providerPanel),
-      panel('充值订单', dataTable({
-        caption: '充值订单',
-        rows: orders,
-        empty: '还没有充值订单。',
-        columns: [
-          { label: '订单', render: (o) => [h('span', { class: 'mono', text: o.order_id }), h('span', { class: 'sub' }, time(o.created_at))] },
-          { label: '用户', render: (o) => uidLink(o.tg_user_id) },
-          { label: '金额', num: true, render: (o) => [h('b', { text: money(o.amount_cents) }), o.paid_cents ? h('span', { class: 'sub' }, '实收 ', money(o.paid_cents)) : null] },
-          { label: '状态', render: (o) => badge(LABELS.payment, o.status) },
-          { label: '链 / 交易', render: (o) => [h('span', { class: 'sub', text: `${o.token.toUpperCase()} / ${o.network}` }), o.block_transaction_id ? h('span', { class: 'mono wrap-anywhere sub', text: o.block_transaction_id }) : null] },
-          { label: 'Trade ID', render: (o) => h('span', { class: 'mono wrap-anywhere small', text: o.trade_id || '—' }) },
-          { label: '支付时间', render: (o) => o.paid_at ? time(o.paid_at) : h('span', { class: 'muted', text: '—' }) },
-        ],
-      })),
+      panel('充值订单', h('div', {},
+        tabs,
+        dataTable({
+          caption: '充值订单',
+          rows: orders,
+          empty: status === 'all' ? '还没有充值订单。' : '这个状态下没有订单。',
+          columns: [
+            { label: '订单', render: (o) => [h('span', { class: 'mono', text: o.order_id }), h('span', { class: 'sub' }, time(o.created_at))] },
+            { label: '用户', render: (o) => uidLink(o.tg_user_id) },
+            { label: '金额', num: true, render: (o) => [h('b', { text: money(o.amount_cents) }), o.paid_cents ? h('span', { class: 'sub' }, '实收 ', money(o.paid_cents)) : null] },
+            { label: '状态', render: (o) => badge(LABELS.payment, o.status) },
+            { label: '链 / 交易', render: (o) => [h('span', { class: 'sub', text: `${o.token.toUpperCase()} / ${o.network}` }), o.block_transaction_id ? h('span', { class: 'mono wrap-anywhere sub', text: o.block_transaction_id }) : null] },
+            { label: 'Trade ID', render: (o) => h('span', { class: 'mono wrap-anywhere small', text: o.trade_id || '—' }) },
+            { label: '支付时间', render: (o) => o.paid_at ? time(o.paid_at) : h('span', { class: 'muted', text: '—' }) },
+          ],
+        }),
+        pager)),
     ),
   };
 }

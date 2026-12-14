@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  payments:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Payment unit tests (EPUSDT signing)
+        run: cargo test -p sousou-payments
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Check admin and Mini App JavaScript syntax
+        run: |
+          node --check crates/sousou-admin/src/admin/admin.js
+          node --check crates/sousou-admin/src/feed.js

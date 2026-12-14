@@ -68,10 +68,122 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/blacklist", get(list_blacklist).post(add_blacklist))
         .route("/api/payments/usdt-webhook", post(usdt_deposit_webhook))
         .route("/api/payments/epusdt/notify", post(epusdt_notify))
+        .route("/api/payments/webapp/wallet", get(webapp_wallet))
+        .route("/api/payments/webapp/create", post(webapp_create_order))
         .merge(payment_admin_routes(state.clone()))
         .merge(console::console_routes(state.clone()))
         .layer(CorsLayer::permissive())
         .with_state(state)
+}
+
+async fn webapp_wallet(headers: HeaderMap, State(st): State<AdminState>) -> impl IntoResponse {
+    let Some(uid) = webapp_user(&headers, &st.config) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing or invalid Telegram initData" })),
+        );
+    };
+    let wallet = match st.engine.storage.get_wallet(uid).await {
+        Ok(w) => w,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        }
+    };
+    let orders: Vec<serde_json::Value> = st
+        .engine
+        .storage
+        .list_payment_orders_for_user(uid, 10)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|o| {
+            json!({
+                "order_id": o.order_id,
+                "amount_cents": o.amount_cents,
+                "paid_cents": o.paid_cents,
+                "status": o.status,
+                "created_at": o.created_at,
+                "paid_at": o.paid_at,
+                "payment_url": if o.status == "pending" || o.status == "created" { o.payment_url } else { None },
+            })
+        })
+        .collect();
+    let provider = st.payment.as_ref().map(|payment| {
+        json!({
+            "provider": payment.provider().id(),
+            "name": payment.provider().display_name(),
+            "currency": payment.provider().currency(),
+            "token": payment.provider().token(),
+            "network": payment.provider().network(),
+            "min_cents": payment.settings().min_cents,
+            "max_cents": payment.settings().max_cents,
+        })
+    });
+    (
+        StatusCode::OK,
+        Json(json!({ "wallet": wallet, "orders": orders, "provider": provider })),
+    )
+}
+
+#[derive(Deserialize)]
+struct WebappCreateOrderReq {
+    amount_cents: i64,
+}
+
+async fn webapp_create_order(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Json(req): Json<WebappCreateOrderReq>,
+) -> impl IntoResponse {
+    let Some(uid) = webapp_user(&headers, &st.config) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing or invalid Telegram initData" })),
+        );
+    };
+    let Some(payment) = &st.payment else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "payments are not configured" })),
+        );
+    };
+    match payment.create_order(uid, req.amount_cents).await {
+        Ok(order) => {
+            let _ = st
+                .engine
+                .storage
+                .append_audit_log(
+                    "payment.create",
+                    &order.order_id,
+                    &json!({
+                        "tg_user_id": uid,
+                        "amount_cents": req.amount_cents,
+                        "provider": payment.provider().id(),
+                        "trade_id": order.trade_id,
+                        "source": "mini_app",
+                    }),
+                )
+                .await;
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "order_id": order.order_id,
+                    "trade_id": order.trade_id,
+                    "payment_url": order.payment_url,
+                    "status": order.status,
+                    "amount_cents": order.amount_cents,
+                    "expires_at": order.expires_at,
+                })),
+            )
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        ),
+    }
 }
 
 fn payment_admin_routes(state: AdminState) -> Router<AdminState> {
@@ -164,7 +276,7 @@ async fn list_payment_orders(
     State(st): State<AdminState>,
     UrlQuery(params): UrlQuery<LimitQuery>,
 ) -> impl IntoResponse {
-    let limit = params.limit.unwrap_or(50).clamp(1, 200);
+    let limit = params.limit.unwrap_or(50).clamp(1, 500);
     match st.engine.storage.list_payment_orders(limit).await {
         Ok(orders) => (StatusCode::OK, Json(json!({ "orders": orders }))),
         Err(e) => (
