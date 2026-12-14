@@ -9,6 +9,7 @@ sousou-core.workspace = true
 sousou-algo.workspace = true
 sousou-index.workspace = true
 sousou-crawler.workspace = true
+sousou-payments.workspace = true
 tokio.workspace = true
 teloxide.workspace = true
 dashmap.workspace = true

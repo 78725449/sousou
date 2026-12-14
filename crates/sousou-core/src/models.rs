@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// Category tabs supported in Telegram search UI and API.
@@ -555,6 +556,31 @@ pub struct WithdrawalRequest {
     pub reject_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     pub processed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaymentOrder {
+    pub order_id: String,
+    pub tg_user_id: i64,
+    pub provider: String,
+    pub amount_cents: i64,
+    pub fiat_currency: String,
+    pub fiat_amount: f64,
+    pub token: String,
+    pub network: String,
+    pub trade_id: Option<String>,
+    pub payment_url: Option<String>,
+    pub receive_address: Option<String>,
+    pub block_transaction_id: Option<String>,
+    /// created | pending | paid | expired | failed
+    pub status: String,
+    pub paid_cents: i64,
+    pub error: Option<String>,
+    pub raw_create: Option<Value>,
+    pub raw_callback: Option<Value>,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub paid_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

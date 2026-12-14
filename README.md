@@ -58,6 +58,18 @@ railway up --service maotan-server --detach
 - 配置了 `DATABASE_URL` 时默认不导入演示数据（演示频道的用户名是编的，可能撞上真实频道）；需要时设 `SEED_DEMO_DATA=true`。
 - Bot 用长轮询（getUpdates）：同一个 Token 同时只能有一个实例在跑，线上运行时本地不要再用同一套 Token 启动。
 
+## 在线支付（EPUSDT / GM Pay）
+
+支付层抽象为 `PaymentProvider`（`crates/sousou-payments`），当前实现为 EPUSDT 的 GMPay JSON 接口（HMAC-SHA256，不再使用旧版 MD5 EPay）。
+
+- 充值：Bot 内 `/recharge 10` 创建订单并返回托管收银台 `payment_url`
+- 回调：`POST /api/payments/epusdt/notify`，验签、核对金额/币种/网络、按 `trade_id` 幂等入账
+- 订单：`payment_orders` 表；后台可用 `/api/payments/orders` 查询（需 `x-admin-token`）
+- 后台 UI：新增「支付订单」页，展示订单/状态/实收/链上哈希/累计入账，并支持管理员手动建单
+- 旧的 `/api/payments/usdt-webhook` 保留但默认关闭（`PAYMENTS_LEGACY_WEBHOOK_ENABLED=false`）
+
+配置见 `.env.example` 的 `PAYMENTS_*` / `EPUSDT_*`。`EPUSDT_CURRENCY=usd` 时按 1 USDT = 1 USD 入账；使用 `cny` 时通过 `EPUSDT_FIAT_PER_USD` 指定汇率。回调地址必须是公网 HTTPS。
+
 ## 后台管理 API
 
 所有 `/api/admin/*` 接口都需要请求头 `x-admin-token: <ADMIN_API_TOKEN>`。金额单位一律是美分（USDT × 100）。资金和内容治理类操作都会写入审计日志（`/api/admin/audit`）。

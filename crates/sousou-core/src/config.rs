@@ -155,6 +155,26 @@ pub struct AppConfig {
     pub crawler_refresh_hours: i64,
     /// Smallest group-owner earnings withdrawal accepted by `/withdraw` (cents).
     pub withdraw_min_cents: i64,
+    /// Payment / recharge settings (provider-agnostic).
+    pub payments_enabled: bool,
+    pub payment_provider: String,
+    /// actual = credit the crypto amount received; fiat = credit the ordered fiat value.
+    pub payment_credit_mode: String,
+    pub recharge_min_cents: i64,
+    pub recharge_max_cents: i64,
+    /// Old shared-secret /api/payments/usdt-webhook. Disable once EPUSDT is live.
+    pub payment_legacy_webhook_enabled: bool,
+    pub epusdt_base_url: String,
+    pub epusdt_pid: String,
+    pub epusdt_secret_key: String,
+    pub epusdt_currency: String,
+    pub epusdt_token: String,
+    pub epusdt_network: String,
+    pub epusdt_notify_url: Option<String>,
+    pub epusdt_redirect_url: Option<String>,
+    pub epusdt_callback_version: i32,
+    /// How many units of EPUSDT_CURRENCY equal one USDT (usd -> 1.0, cny -> 7.2).
+    pub epusdt_fiat_per_usd: f64,
     pub weights: SharedWeights,
 }
 
@@ -350,6 +370,43 @@ impl AppConfig {
                 .and_then(|v| v.parse().ok())
                 .filter(|v: &i64| *v > 0)
                 .unwrap_or(1000),
+            payments_enabled: env::var("PAYMENTS_ENABLED")
+                .map(|v| v != "false" && v != "0")
+                .unwrap_or(false),
+            payment_provider: env::var("PAYMENT_PROVIDER")
+                .unwrap_or_else(|_| "epusdt".to_string()),
+            payment_credit_mode: env::var("PAYMENT_CREDIT_MODE")
+                .unwrap_or_else(|_| "actual".to_string()),
+            recharge_min_cents: env::var("RECHARGE_MIN_CENTS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|v: &i64| *v > 0)
+                .unwrap_or(100),
+            recharge_max_cents: env::var("RECHARGE_MAX_CENTS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|v: &i64| *v > 0)
+                .unwrap_or(100_000),
+            payment_legacy_webhook_enabled: env::var("PAYMENTS_LEGACY_WEBHOOK_ENABLED")
+                .map(|v| v != "false" && v != "0")
+                .unwrap_or(false),
+            epusdt_base_url: env::var("EPUSDT_BASE_URL").unwrap_or_default(),
+            epusdt_pid: env::var("EPUSDT_PID").unwrap_or_default(),
+            epusdt_secret_key: env::var("EPUSDT_SECRET_KEY").unwrap_or_default(),
+            epusdt_currency: env::var("EPUSDT_CURRENCY").unwrap_or_else(|_| "usd".to_string()),
+            epusdt_token: env::var("EPUSDT_TOKEN").unwrap_or_else(|_| "usdt".to_string()),
+            epusdt_network: env::var("EPUSDT_NETWORK").unwrap_or_else(|_| "tron".to_string()),
+            epusdt_notify_url: env::var("EPUSDT_NOTIFY_URL").ok().filter(|s| !s.trim().is_empty()),
+            epusdt_redirect_url: env::var("EPUSDT_REDIRECT_URL").ok().filter(|s| !s.trim().is_empty()),
+            epusdt_callback_version: env::var("EPUSDT_CALLBACK_VERSION")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(2),
+            epusdt_fiat_per_usd: env::var("EPUSDT_FIAT_PER_USD")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|v: &f64| *v > 0.0)
+                .unwrap_or(1.0),
             weights: Arc::new(RwLock::new(weights)),
         }
     }

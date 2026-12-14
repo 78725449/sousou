@@ -20,7 +20,7 @@ async fn keyword_lists_are_editable_live_and_persisted() {
     let storage = Arc::new(MemoryStorage::new());
     let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
     let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
-    let app = build_admin_router(AdminState { config, engine, crawler });
+    let app = build_admin_router(AdminState { config, engine, crawler, payment: None });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

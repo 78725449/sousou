@@ -40,6 +40,7 @@ pub struct BotRuntimeContext {
     pub group_prefixes: Vec<String>,
     pub public_base_url: Option<String>,
     pub withdraw_min_cents: i64,
+    pub payment: Option<Arc<sousou_payments::PaymentService>>,
     /// Last time each public group's card was refreshed from live chat activity.
     pub group_card_seen: Arc<dashmap::DashMap<i64, std::time::Instant>>,
 }
@@ -49,11 +50,16 @@ pub struct BotRuntimeContext {
 pub struct MultiBotOrchestrator {
     config: AppConfig,
     engine: Arc<SearchEngine>,
+    payment: Option<Arc<sousou_payments::PaymentService>>,
 }
 
 impl MultiBotOrchestrator {
-    pub fn new(config: AppConfig, engine: Arc<SearchEngine>) -> Self {
-        Self { config, engine }
+    pub fn new(
+        config: AppConfig,
+        engine: Arc<SearchEngine>,
+        payment: Option<Arc<sousou_payments::PaymentService>>,
+    ) -> Self {
+        Self { config, engine, payment }
     }
 
     pub fn spawn_all(&self, mut shutdown: watch::Receiver<bool>) {
@@ -70,6 +76,7 @@ impl MultiBotOrchestrator {
                 group_prefixes: self.config.group_search_prefixes.clone(),
                 public_base_url: self.config.public_base_url.clone(),
                 withdraw_min_cents: self.config.withdraw_min_cents,
+                payment: self.payment.clone(),
                 group_card_seen: Arc::new(dashmap::DashMap::new()),
             };
             let mut rx = shutdown.clone();
@@ -457,20 +464,100 @@ async fn handle_message(
             "💰 <b>商业化推广与群主收益中心</b> (UID: <code>{}</code>)\n\n\
              📢 <b>广告推广金余额</b>：<code>${:.2} USDT</code>\n\
              🏆 <b>群主装机分成余额</b>：<code>${:.2} USDT</code> (累计赚取 ${:.2})\n\n\
-             🚀 <b>拉新增长飞轮</b>：将本 Bot 拉入您的群聊并发送 <code>/group_settings</code> 绑定群主，群成员每次搜索均可为您累计有效 UV 收益！收益可提现，或<b>一键 1:1 免手续费转为广告金</b>购买关键词置顶推广自家频道！",
+             🚀 <b>拉新增长飞轮</b>：将本 Bot 拉入您的群聊并发送 <code>/group_settings</code> 绑定群主，群成员每次搜索均可为您累计有效 UV 收益！收益可提现，或<b>一键 1:1 免手续费转为广告金</b>购买关键词置顶推广自家频道！\n\n💳 <b>充值</b>：<code>/recharge 10</code> 打开 USDT 收银台，支付成功后自动到账。",
             user_id,
             wallet.ad_balance_cents as f64 / 100.0,
             wallet.earning_balance_cents as f64 / 100.0,
             wallet.total_earned_cents as f64 / 100.0,
         );
-        let kb = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+        let mut wallet_rows = vec![vec![InlineKeyboardButton::callback(
             "🔄 一键将群收益 1:1 转为广告推广金",
             "w|swap_all",
-        )]]);
+        )]];
+        if ctx.payment.is_some() {
+            wallet_rows.push(vec![
+                InlineKeyboardButton::callback("💳 充值 $10", "w|recharge|1000"),
+                InlineKeyboardButton::callback("💳 充值 $50", "w|recharge|5000"),
+                InlineKeyboardButton::callback("💳 充值 $100", "w|recharge|10000"),
+            ]);
+        }
+        let kb = InlineKeyboardMarkup::new(wallet_rows);
         bot.send_message(msg.chat.id, text)
             .parse_mode(ParseMode::Html)
             .reply_markup(kb)
             .await?;
+        return Ok(());
+    }
+
+    if let Some(arg) = trimmed.strip_prefix("/recharge") {
+        let Some(user_id) = uid else {
+            return Ok(());
+        };
+        let Some(payment) = &ctx.payment else {
+            bot.send_message(msg.chat.id, "⚠️ 当前实例未配置在线支付，请联系管理员手动充值。")
+                .await?;
+            return Ok(());
+        };
+        let min_usdt = payment.settings().min_cents as f64 / 100.0;
+        let max_usdt = payment.settings().max_cents as f64 / 100.0;
+        let arg = arg.trim();
+        if arg.is_empty() {
+            bot.send_message(
+                msg.chat.id,
+                format!(
+                    "💳 <b>推广金充值</b>\n<code>/recharge 金额USDT</code>\n例：<code>/recharge 10</code>\n\n• 支持 {} / {}\n• 单笔 ${:.2} – ${:.2}\n• 支付成功后自动到账，发 <code>/wallet</code> 查看余额",
+                    payment.provider().token().to_uppercase(),
+                    payment.provider().network(),
+                    min_usdt,
+                    max_usdt
+                ),
+            )
+            .parse_mode(ParseMode::Html)
+            .await?;
+            return Ok(());
+        }
+        let amount_usdt: f64 = arg.trim_start_matches('$').parse().unwrap_or(0.0);
+        let cents = (amount_usdt * 100.0).round() as i64;
+        if cents < payment.settings().min_cents || cents > payment.settings().max_cents {
+            bot.send_message(
+                msg.chat.id,
+                format!(
+                    "⚠️ 单笔充值金额需在 ${:.2} – ${:.2} 之间。",
+                    min_usdt, max_usdt
+                ),
+            )
+            .parse_mode(ParseMode::Html)
+            .await?;
+            return Ok(());
+        }
+        match payment.create_order(user_id, cents).await {
+            Ok(order) => {
+                let url = order.payment_url.clone().unwrap_or_default();
+                let mut rows = Vec::new();
+                if let Ok(parsed) = Url::parse(&url) {
+                    rows.push(vec![InlineKeyboardButton::url("💳 打开收银台", parsed)]);
+                }
+                let expires = order
+                    .expires_at
+                    .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+                    .unwrap_or_else(|| "以收银台显示为准".to_string());
+                let text = format!(
+                    "🧾 <b>支付订单已创建</b>\n订单号：<code>{}</code>\n金额：<code>${:.2}</code>\n到期：{}\n\n支付成功后会自动记入推广金余额，发 <code>/wallet</code> 查看。",
+                    order.order_id,
+                    order.amount_cents as f64 / 100.0,
+                    expires
+                );
+                let kb = InlineKeyboardMarkup::new(rows);
+                bot.send_message(msg.chat.id, text)
+                    .parse_mode(ParseMode::Html)
+                    .reply_markup(kb)
+                    .await?;
+            }
+            Err(e) => {
+                bot.send_message(msg.chat.id, format!("⚠️ 创建支付订单失败：{e}"))
+                    .await?;
+            }
+        }
         return Ok(());
     }
 
@@ -749,6 +836,7 @@ async fn configure_bot_profile(bot: &TgBot) {
         cmd("start", "🐱 打开猫探搜片与热推导航"),
         cmd("submit", "📥 自助提交频道/群组极速收录"),
         cmd("wallet", "💰 群主分成账本 & 1:1 兑换推广金"),
+        cmd("recharge", "💳 充值推广金（EPUSDT）"),
         cmd("withdraw", "🏦 群主收益提现"),
         cmd("newad", "📢 自助发布关键词竞价置顶广告"),
         cmd("report", "🚨 举报违规或诈骗频道"),
@@ -873,6 +961,52 @@ async fn handle_callback(
                 }
             }
             let _ = bot.answer_callback_query(q.id.clone()).await;
+        }
+        // Wallet preset recharge buttons: w|recharge|<cents>
+        ["w", "recharge", cents_str] => {
+            let Some(payment) = &ctx.payment else {
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text("当前实例未配置在线支付。")
+                    .show_alert(true)
+                    .await;
+                return Ok(());
+            };
+            let cents = cents_str.parse::<i64>().unwrap_or(0);
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            match payment.create_order(q.from.id.0 as i64, cents).await {
+                Ok(order) => {
+                    let url = order.payment_url.clone().unwrap_or_default();
+                    if let Ok(parsed) = Url::parse(&url) {
+                        let kb = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::url(
+                            "💳 打开收银台",
+                            parsed,
+                        )]]);
+                        if let Some(message) = q.regular_message() {
+                            let _ = bot
+                                .edit_message_text(
+                                    message.chat.id,
+                                    message.id,
+                                    format!(
+                                        "🧾 充值订单 <code>{}</code>\n金额 <code>${:.2}</code>\n支付成功后自动到账。",
+                                        order.order_id,
+                                        order.amount_cents as f64 / 100.0
+                                    ),
+                                )
+                                .parse_mode(ParseMode::Html)
+                                .reply_markup(kb)
+                                .await;
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = bot
+                        .answer_callback_query(q.id.clone())
+                        .text(format!("创建订单失败：{e}"))
+                        .show_alert(true)
+                        .await;
+                }
+            }
         }
         // Group settings toggles
         ["g", action, chat_id_str] => {
