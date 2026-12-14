@@ -90,6 +90,7 @@ impl EpUsdtProvider {
     /// Build a provider from explicit settings (used by tests and future config UIs).
     pub fn from_settings(cfg: EpUsdtConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
+            .user_agent("PJBL-epusdt/1.0")
             .timeout(Duration::from_secs(25))
             .build()
             .map_err(|e| SousouError::Internal(format!("EPUSDT HTTP client init failed: {e}")))?;
@@ -346,6 +347,9 @@ fn go_float(value: f64) -> String {
         return String::new();
     }
     let text = format!("{value}");
+    if text == "-0" {
+        return "0".to_string();
+    }
     if text.contains('e') || text.contains('E') {
         let mut fixed = format!("{value:.12}");
         while fixed.ends_with('0') {
@@ -404,6 +408,7 @@ mod tests {
         assert_eq!(go_float(100.0), "100");
         assert_eq!(go_float(14.2857), "14.2857");
         assert_eq!(go_float(0.15), "0.15");
+        assert_eq!(go_float(-0.0), "0");
     }
 
     #[test]

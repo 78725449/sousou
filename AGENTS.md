@@ -94,6 +94,7 @@ powershell -ExecutionPolicy Bypass -File scripts\run-maotan-webui.ps1
 - 上游网关：https://github.com/GMWalletApp/epusdt （AGPL-3.0，自托管）。
 - 验证：`cargo test -p sousou-payments`（固定签名向量）+ 本地 mock 端到端（建单/回调/重放/坏签名）。
 - 生命周期：同金额 pending 复用；15 分钟过期；后台维护任务每分钟过期/对账（状态 3 过期，状态 2 缺回调只告警）。
+- 真实联调经验（来自 jizhang）：只走 GMPay v2 HMAC-SHA256，禁止回退 MD5/旧 API；金额校验用法币 `amount`（误差 ≤0.01），`actual_amount` 是链上币数量；重复回调按订单/ledger 幂等；回调异常必须回滚；回调路径要绕过 Cloudflare WAF/Cache。
 - CI：`.github/workflows/ci.yml` 跑支付单测/前端语法检查；storage job 用 Postgres 16 + Redis 7 跑 `payment_orders` 集成测试。
 
 ## 6. 修改规则

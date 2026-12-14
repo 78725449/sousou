@@ -280,8 +280,7 @@ impl PaymentService {
         }
         let fiat_per_usd = self.provider.fiat_per_usd().max(0.000001);
         let expected_fiat = round_money(order.amount_cents as f64 / 100.0 * fiat_per_usd);
-        let tolerance = (expected_fiat * 0.01).max(0.01);
-        if (notification.fiat_amount - expected_fiat).abs() > tolerance {
+        if !fiat_amount_matches(expected_fiat, notification.fiat_amount) {
             return Err(SousouError::Internal(format!(
                 "payment amount mismatch: got {}, expected {}",
                 notification.fiat_amount, expected_fiat
@@ -378,4 +377,23 @@ fn generate_order_id() -> String {
 
 fn round_money(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+/// EPUSDT fiat amount must match the order within one cent. Do not use a
+/// percentage tolerance: $1000 with 1% would accept a $10 underpayment.
+fn fiat_amount_matches(expected: f64, actual: f64) -> bool {
+    (expected - actual).abs() <= 0.011
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fiat_amount_matches;
+
+    #[test]
+    fn fiat_amount_tolerance_is_one_cent() {
+        assert!(fiat_amount_matches(10.0, 10.0));
+        assert!(fiat_amount_matches(10.0, 10.01));
+        assert!(!fiat_amount_matches(10.0, 10.02));
+        assert!(!fiat_amount_matches(1000.0, 999.0));
+    }
 }
