@@ -84,6 +84,15 @@ powershell -ExecutionPolicy Bypass -File scripts\run-maotan-webui.ps1
 - 编译产物与数据：`scripts/runtime/maotan-webui/`（保留原任务目录名）
 - 停止：`Stop-Process -Id (Get-Content scripts\runtime\maotan-webui\run.pid)`
 
+## 5.1 支付层（PaymentProvider）
+
+- `crates/sousou-payments`：`PaymentProvider` trait + `PaymentService`；当前实现 `EpUsdtProvider`（GMPay JSON / HMAC-SHA256，非旧版 MD5 EPay）。
+- 订单：`payment_orders`（迁移 `0007_payment_orders.sql`）；建单 `POST /api/payments/epusdt/create`（需 `x-admin-token`），回调 `POST /api/payments/epusdt/notify`。
+- Bot：`/recharge 金额` 创建订单并返回托管收银台；`/wallet` 查看推广金余额。
+- 配置：`PAYMENTS_*` / `EPUSDT_*`，回调地址必须是公网 HTTPS；旧 `/api/payments/usdt-webhook` 默认关闭。
+- 上游网关：https://github.com/GMWalletApp/epusdt （AGPL-3.0，自托管）。
+- 验证：`cargo test -p sousou-payments`（固定签名向量）+ 本地 mock 端到端（建单/回调/重放/坏签名）。
+
 ## 6. 修改规则
 
 - 本目录是上游参考副本，**默认只读**；不要直接改业务代码。

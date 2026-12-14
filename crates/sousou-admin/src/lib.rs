@@ -10,6 +10,7 @@ use serde_json::json;
 use sousou_core::*;
 use sousou_crawler::{SnowballTarget, ThreeChannelCrawler};
 use sousou_index::SearchEngine;
+use sousou_payments::PaymentService;
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;
 use tracing::info;
@@ -43,6 +44,7 @@ pub struct AdminState {
     pub config: AppConfig,
     pub engine: Arc<SearchEngine>,
     pub crawler: Arc<ThreeChannelCrawler>,
+    pub payment: Option<Arc<PaymentService>>,
 }
 
 pub fn build_admin_router(state: AdminState) -> Router {
@@ -65,9 +67,134 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/ads", get(list_ads).post(create_ad))
         .route("/api/blacklist", get(list_blacklist).post(add_blacklist))
         .route("/api/payments/usdt-webhook", post(usdt_deposit_webhook))
+        .route("/api/payments/epusdt/notify", post(epusdt_notify))
+        .merge(payment_admin_routes(state.clone()))
         .merge(console::console_routes(state.clone()))
         .layer(CorsLayer::permissive())
         .with_state(state)
+}
+
+fn payment_admin_routes(state: AdminState) -> Router<AdminState> {
+    Router::new()
+        .route("/api/payments/providers", get(list_payment_providers))
+        .route("/api/payments/orders", get(list_payment_orders))
+        .route("/api/payments/orders/{order_id}", get(get_payment_order))
+        .route("/api/payments/epusdt/create", post(create_epusdt_order))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state,
+            console::require_admin,
+        ))
+}
+
+async fn list_payment_providers(State(st): State<AdminState>) -> impl IntoResponse {
+    match &st.payment {
+        Some(payment) => (
+            StatusCode::OK,
+            Json(json!({
+                "provider": payment.provider().id(),
+                "name": payment.provider().display_name(),
+                "currency": payment.provider().currency(),
+                "token": payment.provider().token(),
+                "network": payment.provider().network(),
+                "min_cents": payment.settings().min_cents,
+                "max_cents": payment.settings().max_cents,
+            })),
+        ),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "payments are not configured" })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct CreatePaymentOrderReq {
+    tg_user_id: i64,
+    amount_cents: i64,
+}
+
+async fn create_epusdt_order(
+    State(st): State<AdminState>,
+    Json(req): Json<CreatePaymentOrderReq>,
+) -> impl IntoResponse {
+    let Some(payment) = &st.payment else {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "payments are not configured" })));
+    };
+    if payment.provider().id() != "epusdt" {
+        return (StatusCode::CONFLICT, Json(json!({ "error": "active provider is not epusdt" })));
+    }
+    match payment.create_order(req.tg_user_id, req.amount_cents).await {
+        Ok(order) => (
+            StatusCode::OK,
+            Json(json!({
+                "order_id": order.order_id,
+                "trade_id": order.trade_id,
+                "payment_url": order.payment_url,
+                "status": order.status,
+                "amount_cents": order.amount_cents,
+                "fiat_currency": order.fiat_currency,
+                "fiat_amount": order.fiat_amount,
+                "expires_at": order.expires_at,
+            })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn list_payment_orders(
+    State(st): State<AdminState>,
+    UrlQuery(params): UrlQuery<LimitQuery>,
+) -> impl IntoResponse {
+    let limit = params.limit.unwrap_or(50).clamp(1, 200);
+    match st.engine.storage.list_payment_orders(limit).await {
+        Ok(orders) => (StatusCode::OK, Json(json!({ "orders": orders }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct LimitQuery {
+    limit: Option<usize>,
+}
+
+async fn get_payment_order(
+    State(st): State<AdminState>,
+    axum::extract::Path(order_id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match st.engine.storage.get_payment_order_by_order_id(&order_id).await {
+        Ok(Some(order)) => (StatusCode::OK, Json(json!({ "order": order }))),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": "order not found" }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn epusdt_notify(State(st): State<AdminState>, body: axum::body::Bytes) -> impl IntoResponse {
+    let Some(payment) = &st.payment else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "fail");
+    };
+    match payment.handle_notification("epusdt", &body).await {
+        Ok(order) => {
+            info!(
+                order_id = order.order_id,
+                paid_cents = order.paid_cents,
+                "EPUSDT payment settled"
+            );
+            (StatusCode::OK, "ok")
+        }
+        Err(e) => {
+            tracing::warn!("EPUSDT callback rejected: {e}");
+            (StatusCode::BAD_REQUEST, "fail")
+        }
+    }
 }
 
 pub async fn run_admin_server(state: AdminState) -> Result<()> {
@@ -518,6 +645,12 @@ async fn usdt_deposit_webhook(
     State(st): State<AdminState>,
     Json(payload): Json<UsdtWebhookPayload>,
 ) -> impl IntoResponse {
+    if !st.config.payment_legacy_webhook_enabled {
+        return (
+            StatusCode::GONE,
+            Json(json!({ "error": "legacy payment webhook is disabled; use /api/payments/epusdt/notify" })),
+        );
+    }
     if payload.secret != st.config.payment_webhook_secret {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid webhook secret" })));
     }

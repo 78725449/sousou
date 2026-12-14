@@ -89,7 +89,8 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // 5. Multi-Bot Matrix Frontend (`SafeIos` Main Bot + `FullAccess` Unrestricted Video Sub-Bots)
-    let bot_orchestrator = MultiBotOrchestrator::new(config.clone(), engine.clone());
+    let payment = sousou_payments::PaymentService::from_config(&config, engine.storage.clone());
+    let bot_orchestrator = MultiBotOrchestrator::new(config.clone(), engine.clone(), payment.clone());
     bot_orchestrator.spawn_all(shutdown_rx);
 
     // 6. Axum Web Admin API & White-Box Explain Console
@@ -97,6 +98,7 @@ async fn main() -> anyhow::Result<()> {
         config,
         engine,
         crawler,
+        payment,
     };
 
     tokio::select! {

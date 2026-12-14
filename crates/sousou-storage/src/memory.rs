@@ -37,6 +37,7 @@ pub struct MemoryStorage {
     search_logs: RwLock<Vec<MemSearchLog>>,
     crawl_finished_at: DashMap<String, DateTime<Utc>>,
     peer_reviews: DashMap<i64, PeerReview>,
+    payment_orders: DashMap<String, PaymentOrder>,
 }
 
 #[derive(Clone)]
@@ -87,6 +88,7 @@ impl MemoryStorage {
             search_logs: RwLock::new(Vec::new()),
             crawl_finished_at: DashMap::new(),
             peer_reviews: DashMap::new(),
+            payment_orders: DashMap::new(),
         }
     }
 
@@ -752,6 +754,108 @@ impl StorageRepository for MemoryStorage {
         ad.is_active = active;
         drop(ad);
         self.get_ad_campaign(id).await
+    }
+
+    async fn create_payment_order(&self, order: &PaymentOrder) -> Result<()> {
+        self.payment_orders.insert(order.order_id.clone(), order.clone());
+        Ok(())
+    }
+
+    async fn get_payment_order_by_order_id(&self, order_id: &str) -> Result<Option<PaymentOrder>> {
+        Ok(self.payment_orders.get(order_id).map(|o| o.clone()))
+    }
+
+    async fn update_payment_order_created(
+        &self,
+        order_id: &str,
+        trade_id: &str,
+        payment_url: &str,
+        receive_address: Option<&str>,
+        actual_amount_usdt: Option<f64>,
+        expires_at: Option<DateTime<Utc>>,
+        raw: &serde_json::Value,
+    ) -> Result<()> {
+        let _ = actual_amount_usdt;
+        if let Some(mut order) = self.payment_orders.get_mut(order_id) {
+            order.trade_id = Some(trade_id.to_string());
+            order.payment_url = Some(payment_url.to_string());
+            order.receive_address = receive_address.map(str::to_string);
+            order.status = "pending".to_string();
+            order.raw_create = Some(raw.clone());
+            order.expires_at = expires_at;
+        }
+        Ok(())
+    }
+
+    async fn settle_payment_order(
+        &self,
+        order_id: &str,
+        trade_id: &str,
+        credit_cents: i64,
+        block_transaction_id: Option<&str>,
+        raw_callback: &str,
+    ) -> Result<PaymentOrder> {
+        if credit_cents <= 0 {
+            return Err(SousouError::Internal("payment credit must be positive".into()));
+        }
+        let _guard = self.money_lock.lock();
+        let mut order = self
+            .payment_orders
+            .get(order_id)
+            .map(|o| o.clone())
+            .ok_or_else(|| SousouError::NotFound(format!("payment order {order_id}")))?;
+        if order.status == "paid" {
+            return Ok(order);
+        }
+        if let Some(existing) = &order.trade_id {
+            if existing != trade_id {
+                return Err(SousouError::Internal("payment trade_id mismatch".into()));
+            }
+        }
+        let tx_id = format!("epusdt:{}", trade_id);
+        if !self.seen_txs.contains_key(&tx_id) {
+            self.seen_txs.insert(tx_id.clone(), true);
+            {
+                let mut wallet = self.wallet_mut(order.tg_user_id);
+                wallet.ad_balance_cents += credit_cents;
+                wallet.total_recharged_cents += credit_cents;
+            }
+            self.bump_ledger(
+                &tx_id,
+                order.tg_user_id,
+                "usdt_deposit",
+                BalanceKind::Ad,
+                credit_cents,
+                &format!("{} recharge {}", order.provider, trade_id),
+            );
+        }
+        order.status = "paid".to_string();
+        order.trade_id = Some(trade_id.to_string());
+        order.paid_cents = credit_cents;
+        if let Some(block) = block_transaction_id {
+            order.block_transaction_id = Some(block.to_string());
+        }
+        order.raw_callback = serde_json::from_str(raw_callback).ok();
+        order.paid_at = Some(Utc::now());
+        self.payment_orders.insert(order_id.to_string(), order.clone());
+        Ok(order)
+    }
+
+    async fn fail_payment_order(&self, order_id: &str, error: &str) -> Result<()> {
+        if let Some(mut order) = self.payment_orders.get_mut(order_id) {
+            if order.status != "paid" {
+                order.status = "failed".to_string();
+                order.error = Some(error.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    async fn list_payment_orders(&self, limit: usize) -> Result<Vec<PaymentOrder>> {
+        let mut orders: Vec<PaymentOrder> = self.payment_orders.iter().map(|o| o.clone()).collect();
+        orders.sort_by_key(|o| std::cmp::Reverse(o.created_at));
+        orders.truncate(limit);
+        Ok(orders)
     }
 
     async fn adjust_wallet(

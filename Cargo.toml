@@ -8,6 +8,7 @@ members = [
     "crates/sousou-crawler",
     "crates/sousou-bot",
     "crates/sousou-admin",
+    "crates/sousou-payments",
     "crates/sousou-server",
 ]
 
@@ -26,6 +27,7 @@ sousou-index = { path = "crates/sousou-index" }
 sousou-crawler = { path = "crates/sousou-crawler" }
 sousou-bot = { path = "crates/sousou-bot" }
 sousou-admin = { path = "crates/sousou-admin" }
+sousou-payments = { path = "crates/sousou-payments" }
 
 # Async runtime & concurrency
 tokio = { version = "1.44", features = ["full"] }
@@ -43,6 +45,7 @@ url = { version = "2.5", features = ["serde"] }
 regex = "1.11"
 sha2 = "0.10"
 hex = "0.4"
+hmac = "0.12"
 
 # Observability & errors
 thiserror = "2.0"

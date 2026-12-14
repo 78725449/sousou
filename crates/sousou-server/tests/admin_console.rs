@@ -31,7 +31,7 @@ impl Harness {
         let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
         seed_demo_ecosystem(&engine).await.unwrap();
         let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
-        let app = build_admin_router(AdminState { config, engine: engine.clone(), crawler });
+        let app = build_admin_router(AdminState { config, engine: engine.clone(), crawler, payment: None });
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

@@ -14,6 +14,7 @@ const PEER_REVIEWS_SQL: &str = include_str!("../../../migrations/0003_peer_revie
 const PEER_TITLE_INDEX_SQL: &str = include_str!("../../../migrations/0004_peer_title_index.sql");
 const DOC_SIMHASH_INDEX_SQL: &str = include_str!("../../../migrations/0005_doc_simhash_index.sql");
 const PEER_QUALITY_SQL: &str = include_str!("../../../migrations/0006_peer_quality.sql");
+const PAYMENT_ORDERS_SQL: &str = include_str!("../../../migrations/0007_payment_orders.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -76,6 +77,7 @@ impl PostgresRedisStorage {
             ("0004_peer_title_index", PEER_TITLE_INDEX_SQL),
             ("0005_doc_simhash_index", DOC_SIMHASH_INDEX_SQL),
             ("0006_peer_quality", PEER_QUALITY_SQL),
+            ("0007_payment_orders", PAYMENT_ORDERS_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -193,6 +195,31 @@ impl PostgresRedisStorage {
             reject_reason: r.get("reject_reason"),
             created_at: r.get("created_at"),
             processed_at: r.get("processed_at"),
+        }
+    }
+
+    fn row_to_payment_order(r: &sqlx::postgres::PgRow) -> PaymentOrder {
+        PaymentOrder {
+            order_id: r.get("order_id"),
+            tg_user_id: r.get("tg_user_id"),
+            provider: r.get("provider"),
+            amount_cents: r.get("amount_cents"),
+            fiat_currency: r.get("fiat_currency"),
+            fiat_amount: r.get("fiat_amount"),
+            token: r.get("token"),
+            network: r.get("network"),
+            trade_id: r.get("trade_id"),
+            payment_url: r.get("payment_url"),
+            receive_address: r.get("receive_address"),
+            block_transaction_id: r.get("block_transaction_id"),
+            status: r.get("status"),
+            paid_cents: r.get("paid_cents"),
+            error: r.get("error"),
+            raw_create: r.get("raw_create"),
+            raw_callback: r.get("raw_callback"),
+            created_at: r.get("created_at"),
+            expires_at: r.get("expires_at"),
+            paid_at: r.get("paid_at"),
         }
     }
 
@@ -1093,6 +1120,182 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;
         Ok(row.map(|r| r.get("target_url")))
+    }
+
+    async fn create_payment_order(&self, order: &PaymentOrder) -> Result<()> {
+        sqlx::query(
+            r#"INSERT INTO payment_orders
+               (order_id, tg_user_id, provider, amount_cents, fiat_currency, fiat_amount,
+                token, network, trade_id, payment_url, receive_address, block_transaction_id,
+                status, paid_cents, error, raw_create, raw_callback, created_at, expires_at, paid_at)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"#,
+        )
+        .bind(&order.order_id)
+        .bind(order.tg_user_id)
+        .bind(&order.provider)
+        .bind(order.amount_cents)
+        .bind(&order.fiat_currency)
+        .bind(order.fiat_amount)
+        .bind(&order.token)
+        .bind(&order.network)
+        .bind(&order.trade_id)
+        .bind(&order.payment_url)
+        .bind(&order.receive_address)
+        .bind(&order.block_transaction_id)
+        .bind(&order.status)
+        .bind(order.paid_cents)
+        .bind(&order.error)
+        .bind(order.raw_create.clone())
+        .bind(order.raw_callback.clone())
+        .bind(order.created_at)
+        .bind(order.expires_at)
+        .bind(order.paid_at)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn get_payment_order_by_order_id(&self, order_id: &str) -> Result<Option<PaymentOrder>> {
+        let row = sqlx::query("SELECT * FROM payment_orders WHERE order_id = $1")
+            .bind(order_id)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.as_ref().map(Self::row_to_payment_order))
+    }
+
+    async fn update_payment_order_created(
+        &self,
+        order_id: &str,
+        trade_id: &str,
+        payment_url: &str,
+        receive_address: Option<&str>,
+        actual_amount_usdt: Option<f64>,
+        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        raw: &serde_json::Value,
+    ) -> Result<()> {
+        let _ = actual_amount_usdt;
+        sqlx::query(
+            r#"UPDATE payment_orders SET
+                 trade_id = $2, payment_url = $3, receive_address = $4,
+                 status = 'pending', raw_create = $5, expires_at = $6
+               WHERE order_id = $1"#,
+        )
+        .bind(order_id)
+        .bind(trade_id)
+        .bind(payment_url)
+        .bind(receive_address)
+        .bind(raw.clone())
+        .bind(expires_at)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn settle_payment_order(
+        &self,
+        order_id: &str,
+        trade_id: &str,
+        credit_cents: i64,
+        block_transaction_id: Option<&str>,
+        raw_callback: &str,
+    ) -> Result<PaymentOrder> {
+        if credit_cents <= 0 {
+            return Err(SousouError::Internal("payment credit must be positive".into()));
+        }
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let row = sqlx::query("SELECT * FROM payment_orders WHERE order_id = $1 FOR UPDATE")
+            .bind(order_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let Some(row) = row else {
+            return Err(SousouError::NotFound(format!("payment order {order_id}")));
+        };
+        let mut order = Self::row_to_payment_order(&row);
+        if order.status == "paid" {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(order);
+        }
+        if let Some(existing) = &order.trade_id {
+            if existing != trade_id {
+                return Err(SousouError::Internal("payment trade_id mismatch".into()));
+            }
+        }
+        let tx_id = format!("epusdt:{}", trade_id);
+        let fresh = Self::insert_ledger(
+            &mut tx,
+            &tx_id,
+            order.tg_user_id,
+            "usdt_deposit",
+            BalanceKind::Ad,
+            credit_cents,
+            &format!("{} recharge {}", order.provider, trade_id),
+        )
+        .await?;
+        if fresh {
+            sqlx::query(
+                r#"INSERT INTO wallets (tg_user_id, ad_balance_cents, total_recharged_cents)
+                   VALUES ($1, $2, $2)
+                   ON CONFLICT (tg_user_id) DO UPDATE SET
+                     ad_balance_cents = wallets.ad_balance_cents + $2,
+                     total_recharged_cents = wallets.total_recharged_cents + $2,
+                     updated_at = NOW()"#,
+            )
+            .bind(order.tg_user_id)
+            .bind(credit_cents)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        }
+        let raw: serde_json::Value = serde_json::from_str(raw_callback).unwrap_or(serde_json::Value::Null);
+        sqlx::query(
+            r#"UPDATE payment_orders SET
+                 status = 'paid', trade_id = COALESCE(trade_id, $2),
+                 paid_cents = $3, block_transaction_id = COALESCE($4::text, block_transaction_id),
+                 raw_callback = $5, paid_at = NOW()
+               WHERE order_id = $1"#,
+        )
+        .bind(order_id)
+        .bind(trade_id)
+        .bind(credit_cents)
+        .bind(block_transaction_id)
+        .bind(raw)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        order.status = "paid".to_string();
+        order.paid_cents = credit_cents;
+        order.trade_id = Some(trade_id.to_string());
+        if block_transaction_id.is_some() {
+            order.block_transaction_id = block_transaction_id.map(str::to_string);
+        }
+        order.paid_at = Some(Utc::now());
+        Ok(order)
+    }
+
+    async fn fail_payment_order(&self, order_id: &str, error: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE payment_orders SET status = 'failed', error = $2 WHERE order_id = $1 AND status <> 'paid'",
+        )
+        .bind(order_id)
+        .bind(error)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn list_payment_orders(&self, limit: usize) -> Result<Vec<PaymentOrder>> {
+        let rows = sqlx::query("SELECT * FROM payment_orders ORDER BY created_at DESC LIMIT $1")
+            .bind(limit as i64)
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_payment_order).collect())
     }
 
     async fn get_wallet(&self, tg_user_id: i64) -> Result<WalletAccount> {
