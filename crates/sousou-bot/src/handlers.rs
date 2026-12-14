@@ -470,10 +470,18 @@ async fn handle_message(
             wallet.earning_balance_cents as f64 / 100.0,
             wallet.total_earned_cents as f64 / 100.0,
         );
-        let kb = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+        let mut wallet_rows = vec![vec![InlineKeyboardButton::callback(
             "🔄 一键将群收益 1:1 转为广告推广金",
             "w|swap_all",
-        )]]);
+        )]];
+        if ctx.payment.is_some() {
+            wallet_rows.push(vec![
+                InlineKeyboardButton::callback("💳 充值 $10", "w|recharge|1000"),
+                InlineKeyboardButton::callback("💳 充值 $50", "w|recharge|5000"),
+                InlineKeyboardButton::callback("💳 充值 $100", "w|recharge|10000"),
+            ]);
+        }
+        let kb = InlineKeyboardMarkup::new(wallet_rows);
         bot.send_message(msg.chat.id, text)
             .parse_mode(ParseMode::Html)
             .reply_markup(kb)
@@ -953,6 +961,52 @@ async fn handle_callback(
                 }
             }
             let _ = bot.answer_callback_query(q.id.clone()).await;
+        }
+        // Wallet preset recharge buttons: w|recharge|<cents>
+        ["w", "recharge", cents_str] => {
+            let Some(payment) = &ctx.payment else {
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text("当前实例未配置在线支付。")
+                    .show_alert(true)
+                    .await;
+                return Ok(());
+            };
+            let cents = cents_str.parse::<i64>().unwrap_or(0);
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            match payment.create_order(q.from.id.0 as i64, cents).await {
+                Ok(order) => {
+                    let url = order.payment_url.clone().unwrap_or_default();
+                    if let Ok(parsed) = Url::parse(&url) {
+                        let kb = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::url(
+                            "💳 打开收银台",
+                            parsed,
+                        )]]);
+                        if let Some(message) = q.regular_message() {
+                            let _ = bot
+                                .edit_message_text(
+                                    message.chat.id,
+                                    message.id,
+                                    format!(
+                                        "🧾 充值订单 <code>{}</code>\n金额 <code>${:.2}</code>\n支付成功后自动到账。",
+                                        order.order_id,
+                                        order.amount_cents as f64 / 100.0
+                                    ),
+                                )
+                                .parse_mode(ParseMode::Html)
+                                .reply_markup(kb)
+                                .await;
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = bot
+                        .answer_callback_query(q.id.clone())
+                        .text(format!("创建订单失败：{e}"))
+                        .show_alert(true)
+                        .await;
+                }
+            }
         }
         // Group settings toggles
         ["g", action, chat_id_str] => {

@@ -118,6 +118,7 @@ const LABELS = {
   peerType: { channel: '频道', group: '群组', forum: '论坛群' },
   quality: { high: ['高质量', 'good'], normal: ['普通', ''], low: ['低质', 'warn'], invalid: ['无效', 'bad'] },
   docKind: { channel: '频道', group: '群组', video: '视频', file: '文件', audio: '音频', photo: '图片', post: '帖子', article: '文章' },
+  payment: { created: ['已创建', ''], pending: ['待支付', 'warn'], paid: ['已支付', 'good'], expired: ['已过期', ''], failed: ['失败', 'bad'] },
   txKind: {
     usdt_deposit: 'USDT 充值', admin_credit: '后台上分', admin_debit: '后台扣减', ad_spend: '广告消耗',
     group_uv_reward: '群 UV 分成', earning_to_ad_swap: '收益兑换推广金', withdraw_request: '提现冻结', withdraw_refund: '提现退回',
@@ -1622,6 +1623,77 @@ async function renderAudit() {
   };
 }
 
+// ---------------------------------------------------------------------------- payments
+
+async function renderPayments() {
+  let provider = null;
+  try {
+    provider = await api('/api/payments/providers');
+  } catch (err) {
+    if (err.status !== 503) throw err;
+  }
+  const data = await api('/api/payments/orders?limit=100');
+  const orders = data.orders || [];
+  const paid = orders.filter((o) => o.status === 'paid');
+  const paidCents = paid.reduce((sum, o) => sum + Number(o.paid_cents || 0), 0);
+  const pending = orders.filter((o) => o.status === 'pending').length;
+
+  const create = provider ? button('建充值订单', async () => {
+    const r = await formDialog({
+      title: '创建充值订单',
+      description: '为用户创建一笔推广金充值订单，返回 EPUSDT 收银台链接。',
+      fields: [
+        { name: 'uid', label: 'Telegram UID', type: 'number', required: true },
+        { name: 'amount', label: '金额（USDT）', type: 'number', required: true, min: String(provider.min_cents / 100), step: '0.01' },
+      ],
+      submitLabel: '创建',
+      onSubmit: (v) => api('/api/payments/epusdt/create', {
+        method: 'POST',
+        body: { tg_user_id: Number(v.uid), amount_cents: toCents(v.amount) },
+      }),
+    });
+    if (r) {
+      toast(`订单 ${r.order_id} 已创建${r.payment_url ? '，收银台：' + r.payment_url : ''}`);
+      await renderRoute();
+    }
+  }, 'btn') : null;
+
+  const providerPanel = panel('支付通道', provider
+    ? kv([
+      ['通道', `${provider.name}（${provider.provider}）`],
+      ['币种 / 网络', `${provider.token.toUpperCase()} / ${provider.network}`],
+      ['结算法币', provider.currency.toUpperCase()],
+      ['单笔范围', `${money(provider.min_cents)} – ${money(provider.max_cents)}`],
+    ])
+    : h('p', { class: 'empty', text: '当前实例未启用在线支付（PAYMENTS_ENABLED=false 或 EPUSDT_* 未配置）。' }));
+
+  return {
+    actions: [create, refreshButton()].filter(Boolean),
+    body: h('div', {},
+      h('div', { class: 'tiles section-gap' },
+        tile('订单数', fmtNum(orders.length)),
+        tile('待支付', fmtNum(pending)),
+        tile('已支付', fmtNum(paid.length)),
+        tile('累计入账', money(paidCents))),
+      h('div', { class: 'section-gap' }, providerPanel),
+      panel('充值订单', dataTable({
+        caption: '充值订单',
+        rows: orders,
+        empty: '还没有充值订单。',
+        columns: [
+          { label: '订单', render: (o) => [h('span', { class: 'mono', text: o.order_id }), h('span', { class: 'sub' }, time(o.created_at))] },
+          { label: '用户', render: (o) => uidLink(o.tg_user_id) },
+          { label: '金额', num: true, render: (o) => [h('b', { text: money(o.amount_cents) }), o.paid_cents ? h('span', { class: 'sub' }, '实收 ', money(o.paid_cents)) : null] },
+          { label: '状态', render: (o) => badge(LABELS.payment, o.status) },
+          { label: '链 / 交易', render: (o) => [h('span', { class: 'sub', text: `${o.token.toUpperCase()} / ${o.network}` }), o.block_transaction_id ? h('span', { class: 'mono wrap-anywhere sub', text: o.block_transaction_id }) : null] },
+          { label: 'Trade ID', render: (o) => h('span', { class: 'mono wrap-anywhere small', text: o.trade_id || '—' }) },
+          { label: '支付时间', render: (o) => o.paid_at ? time(o.paid_at) : h('span', { class: 'muted', text: '—' }) },
+        ],
+      })),
+    ),
+  };
+}
+
 // ============================================================================
 // Shell, router, counts
 // ============================================================================
@@ -1630,6 +1702,7 @@ const SECTIONS = [
   { id: 'overview', label: '概览', title: '概览', desc: '待处理事项、资金和索引状态一览。', render: renderOverview },
   { id: 'ads', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 提交的广告审核通过后才会投放，按千次展示出价从推广金实时扣费。', render: renderAds },
   { id: 'withdrawals', label: '提现', countKey: 'pending_withdrawals', title: '提现', desc: '群主收益提现。申请时已冻结对应金额；线下打款后标记已打款，驳回会自动退回。', render: renderWithdrawals },
+  { id: 'payments', label: '支付订单', title: '支付订单', desc: 'EPUSDT 充值订单、回调状态与到账金额。', render: renderPayments },
   { id: 'reports', label: '举报', countKey: 'open_reports', title: '举报', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
   { id: 'wallets', label: '钱包与流水', title: '钱包与流水', desc: '查询用户余额和流水，手动上分或扣减。每次调整都会写入流水和操作日志。', render: renderWallets },
   { id: 'content', label: '频道与下架', countKey: 'pending_peer_reviews', title: '频道与下架', desc: '检索已收录的频道，审核自动发现的频道，下架违规内容，管理黑名单。', render: renderContent },

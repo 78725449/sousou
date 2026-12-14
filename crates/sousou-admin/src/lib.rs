@@ -124,7 +124,22 @@ async fn create_epusdt_order(
         return (StatusCode::CONFLICT, Json(json!({ "error": "active provider is not epusdt" })));
     }
     match payment.create_order(req.tg_user_id, req.amount_cents).await {
-        Ok(order) => (
+        Ok(order) => {
+            let _ = st
+                .engine
+                .storage
+                .append_audit_log(
+                    "payment.create",
+                    &order.order_id,
+                    &json!({
+                        "tg_user_id": req.tg_user_id,
+                        "amount_cents": req.amount_cents,
+                        "provider": payment.provider().id(),
+                        "trade_id": order.trade_id,
+                    }),
+                )
+                .await;
+            (
             StatusCode::OK,
             Json(json!({
                 "order_id": order.order_id,
@@ -136,7 +151,8 @@ async fn create_epusdt_order(
                 "fiat_amount": order.fiat_amount,
                 "expires_at": order.expires_at,
             })),
-        ),
+            )
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
