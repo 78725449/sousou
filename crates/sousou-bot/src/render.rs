@@ -225,8 +225,10 @@ pub fn render_search_page(
     }
 
     let has_video = cat_code == "video" || resp.hits.iter().any(|h| h.document.doc_kind == DocKind::Video);
-    if ctx == PageContext::Private && has_video {
-        let vfilters = [("long", "长片 >15分钟"), ("hd", "高清"), ("sub", "中字")];
+    // Quick filters are profile-driven (R-16): the video profile keeps its three tabs,
+    // a generic vertical shows none.
+    let vfilters = sousou_algo::vertical::current().quick_filters();
+    if ctx == PageContext::Private && has_video && !vfilters.is_empty() {
         rows.push(
             vfilters
                 .iter()

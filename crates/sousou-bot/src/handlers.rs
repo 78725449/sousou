@@ -741,6 +741,7 @@ async fn send_search(
         raw_query: query_text.to_string(),
         category_filter: None,
         video_filter: VideoSubFilter::All,
+        facets: Default::default(),
         sort_mode: SortMode::Relevance,
         page: 1,
         page_size: 8,
@@ -973,7 +974,22 @@ async fn handle_callback(
             let req = SearchRequest {
                 raw_query,
                 category_filter: DocKind::from_str_lossy(cat_str),
-                video_filter: VideoSubFilter::from_code(vsub_str),
+                video_filter: {
+                    // Accept legacy codes (all/long/hd/sub/pack) plus profile-declared ones;
+                    // unknown/disabled codes degrade to `all` (R-16).
+                    let vsub: &str = vsub_str;
+                    let parsed = VideoSubFilter::from_code(vsub);
+                    let declared = sousou_algo::vertical::current()
+                        .quick_filters()
+                        .iter()
+                        .any(|(c, _)| *c == vsub);
+                    if vsub == "all" || parsed.code() == vsub || declared {
+                        parsed
+                    } else {
+                        VideoSubFilter::All
+                    }
+                },
+                facets: Default::default(),
                 sort_mode: SortMode::from_code(sort_str),
                 page: page_str.parse().unwrap_or(1),
                 page_size: 8,

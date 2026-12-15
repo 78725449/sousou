@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Category tabs supported in Telegram search UI and API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -303,7 +303,11 @@ pub struct GraphEdge {
 pub struct SearchRequest {
     pub raw_query: String,
     pub category_filter: Option<DocKind>,
+    /// Legacy video facet; `facets["video"]` takes precedence when set (R-11).
     pub video_filter: VideoSubFilter,
+    /// Generic facet selection: facet key -> facet code (e.g. {"video": "long"}).
+    #[serde(default)]
+    pub facets: BTreeMap<String, String>,
     pub sort_mode: SortMode,
     pub page: usize,
     pub page_size: usize,
@@ -319,6 +323,7 @@ impl Default for SearchRequest {
             raw_query: String::new(),
             category_filter: None,
             video_filter: VideoSubFilter::All,
+            facets: BTreeMap::new(),
             sort_mode: SortMode::Relevance,
             page: 1,
             page_size: 10,
@@ -327,6 +332,22 @@ impl Default for SearchRequest {
             bot_profile: BotProfileMode::FullAccess,
             explain: false,
         }
+    }
+}
+
+impl SearchRequest {
+    /// Effective facet code for `key`: the generic `facets` map wins; the legacy
+    /// `video_filter` field stays as the fallback for `"video"` (R-11).
+    pub fn facet_code(&self, key: &str) -> Option<&str> {
+        if let Some(code) = self.facets.get(key) {
+            if !code.is_empty() {
+                return Some(code.as_str());
+            }
+        }
+        if key == "video" {
+            return Some(self.video_filter.code());
+        }
+        None
     }
 }
 

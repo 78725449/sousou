@@ -22,6 +22,10 @@ pub trait VerticalProfile: Send + Sync {
     fn fingerprint(&self, kind: DocKind, meta: &MediaMeta) -> u64;
     /// Facet filter matching; `filter_code` is `VideoSubFilter::code()` today.
     fn matches_filter(&self, doc: &IndexedDocument, filter_code: &str) -> bool;
+    /// Quick filter tabs shown in the bot: (facet code, label). Empty = none.
+    fn quick_filters(&self) -> Vec<(&'static str, &'static str)> {
+        Vec::new()
+    }
 }
 
 /// 影视垂类（默认）：完全委托 `video_vertical` 里的既有实现，行为与 P0 基线一致。
@@ -70,6 +74,10 @@ impl VerticalProfile for VideoProfile {
             _ => true,
         }
     }
+
+    fn quick_filters(&self) -> Vec<(&'static str, &'static str)> {
+        vec![("long", "长片 >15分钟"), ("hd", "高清"), ("sub", "中字")]
+    }
 }
 
 /// 通用垂类：不做番号归一、不做影视质量/假片惩罚、不做片源指纹。
@@ -99,6 +107,10 @@ impl VerticalProfile for GenericProfile {
 
     fn matches_filter(&self, _doc: &IndexedDocument, filter_code: &str) -> bool {
         filter_code.is_empty() || filter_code == "all"
+    }
+
+    fn quick_filters(&self) -> Vec<(&'static str, &'static str)> {
+        Vec::new()
     }
 }
 
@@ -198,6 +210,12 @@ mod tests {
         assert!(VideoProfile.matches_filter(&d, "pack"));
         let post = doc(DocKind::Post, "长片 中字", "", meta(Some(4000), 1080, true));
         assert!(!VideoProfile.matches_filter(&post, "long"));
+    }
+
+    #[test]
+    fn quick_filters_follow_the_profile() {
+        assert_eq!(VideoProfile.quick_filters().len(), 3);
+        assert!(GenericProfile.quick_filters().is_empty());
     }
 
     #[test]

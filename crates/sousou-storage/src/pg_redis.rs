@@ -15,6 +15,8 @@ const PEER_TITLE_INDEX_SQL: &str = include_str!("../../../migrations/0004_peer_t
 const DOC_SIMHASH_INDEX_SQL: &str = include_str!("../../../migrations/0005_doc_simhash_index.sql");
 const PEER_QUALITY_SQL: &str = include_str!("../../../migrations/0006_peer_quality.sql");
 const PAYMENT_ORDERS_SQL: &str = include_str!("../../../migrations/0007_payment_orders.sql");
+const GENERALIZE_SQL: &str = include_str!("../../../migrations/0008_generalize.sql");
+const DIMENSIONS_SQL: &str = include_str!("../../../migrations/0009_dimensions.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -30,6 +32,13 @@ macro_rules! ad_columns {
 
 fn db_err(e: sqlx::Error) -> SousouError {
     SousouError::Storage(e.to_string())
+}
+
+/// `VERTICAL_PROFILE@1` written on every indexed document (R-14). Storage has no
+/// algo dependency, so the env var (the same source `AppConfig` reads) is the bridge.
+fn active_profile_version() -> String {
+    let name = std::env::var("VERTICAL_PROFILE").unwrap_or_else(|_| "video".to_string());
+    format!("{}@1", name.trim().to_ascii_lowercase())
 }
 
 /// Escapes LIKE/ILIKE wildcards in user-supplied search text.
@@ -78,6 +87,8 @@ impl PostgresRedisStorage {
             ("0005_doc_simhash_index", DOC_SIMHASH_INDEX_SQL),
             ("0006_peer_quality", PEER_QUALITY_SQL),
             ("0007_payment_orders", PAYMENT_ORDERS_SQL),
+            ("0008_generalize", GENERALIZE_SQL),
+            ("0009_dimensions", DIMENSIONS_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -473,13 +484,16 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO indexed_documents (
                 doc_id, doc_kind, peer_id, peer_username, peer_title, message_id, url, title, body,
                 media_codes, media_meta, media_fingerprint, is_nsfw, has_vector, views, forwards,
-                replies, impressions, clicks, simhash, published_at, indexed_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,NOW())
+                replies, impressions, clicks, simhash, published_at, entity_keys, profile_version,
+                indexed_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,NOW())
             ON CONFLICT (doc_id) DO UPDATE SET
                 title = EXCLUDED.title,
                 body = EXCLUDED.body,
                 media_codes = EXCLUDED.media_codes,
                 media_meta = EXCLUDED.media_meta,
+                entity_keys = EXCLUDED.entity_keys,
+                profile_version = EXCLUDED.profile_version,
                 media_fingerprint = EXCLUDED.media_fingerprint,
                 is_nsfw = EXCLUDED.is_nsfw,
                 has_vector = EXCLUDED.has_vector,
@@ -510,6 +524,8 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(doc.clicks as i64)
         .bind(doc.simhash as i64)
         .bind(doc.published_at)
+        .bind(&doc.media_codes)
+        .bind(active_profile_version())
         .execute(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;

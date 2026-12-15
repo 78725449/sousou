@@ -134,9 +134,11 @@ impl HomeMixerPipeline {
                 continue;
             }
 
-            // Targeted video vertical sub-filters
-            if !crate::vertical::current().matches_filter(doc, req.video_filter.code()) {
-                continue;
+            // Targeted vertical sub-filters (generic facets; legacy `video_filter` fallback)
+            if let Some(code) = req.facet_code("video") {
+                if !crate::vertical::current().matches_filter(doc, code) {
+                    continue;
+                }
             }
 
             visible_candidates.push(cand);
