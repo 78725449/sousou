@@ -842,11 +842,7 @@ function renderDiscover() {
       h('span', { class: 'disc-kw-go', text: '搜索 ›' })));
   });
 
-  const browserMain = h('div', { class: 'disc-browser-main' },
-    h('div', { class: 'disc-browser-head' },
-      h('div', { class: 'disc-browser-title', text: `${selCat.icon} ${selCat.name}` }),
-      h('div', { class: 'disc-browser-sub', text: `共 ${selCat.keywords.length} 个热点词` })),
-    kwList);
+  const browserMain = h('div', { class: 'disc-browser-main' }, kwList);
   nodes.push(h('section', { class: 'disc-browser' }, nav, browserMain));
 
   // 2) 三个入口
