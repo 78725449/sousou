@@ -1072,6 +1072,19 @@ async function applyGroupPolicy(chatId, strategy) {
   }
 }
 
+async function toggleGrowthAction(chatId, key, value, label) {
+  try {
+    await api('/api/groups/growth-toggle', {
+      method: 'POST',
+      body: JSON.stringify({ chat_id: chatId, key: key, value: value }),
+    });
+    notify('已' + (value ? '开启' : '关闭') + (key === 'self_recommend' ? '自动自荐' : '互推'));
+    await loadGroups();
+  } catch (_) {
+    notify((label || '增长开关') + '保存失败，请稍后重试');
+  }
+}
+
 function growthOverviewLines(item) {
   const lines = [];
   if (!item) return ['请先添加并选择一个群组或频道。'];
@@ -1116,12 +1129,12 @@ function growthIssuesFor(item) {
   }
   if (item.kind === 'channel') {
     if (!item.indexed) issues.push({ title: '内容收录暂不可用', desc: '等待频道收录通过后再开启内容收录。' });
-    if (!item.selfRecommend) issues.push({ title: '自动自荐未开启', desc: '开启后按周期自动推荐频道内容，提升搜索曝光。', action: '开启自动自荐' });
-    if (!item.mutualPush) issues.push({ title: '互推未开启', desc: '开启后可参与群频道互推。', action: '开启互推' });
+    if (!item.selfRecommend) issues.push({ title: '自动自荐未开启', desc: '开启后按周期自动推荐频道内容，提升搜索曝光。', action: '开启自动自荐', growthKey: 'self_recommend', growthValue: true });
+    if (!item.mutualPush) issues.push({ title: '互推未开启', desc: '开启后可参与群频道互推。', action: '开启互推', growthKey: 'mutual_push', growthValue: true });
   } else {
     issues.push({ title: '⚠️ 收录申请：' + (item.indexed ? '✅ 已收录' : '待核验实时人数（至少 50 人）'), desc: '' });
-    issues.push({ title: '⚠️ 猫探自动自荐：' + (item.selfRecommend ? '✅ 已开启' : '成员数需超过 100'), desc: '' });
-    issues.push({ title: '⚠️ 猫探互推：' + (item.mutualPush ? '✅ 已开启' : '成员数需超过 100'), desc: '' });
+    issues.push({ title: '⚠️ 猫探自动自荐：' + (item.selfRecommend ? '✅ 已开启' : '成员数需超过 100'), desc: '', action: item.selfRecommend ? '' : '开启自动自荐', growthKey: item.selfRecommend ? '' : 'self_recommend', growthValue: true });
+    issues.push({ title: '⚠️ 猫探互推：' + (item.mutualPush ? '✅ 已开启' : '成员数需超过 100'), desc: '', action: item.mutualPush ? '' : '开启互推', growthKey: item.mutualPush ? '' : 'mutual_push', growthValue: true });
     issues.push({ title: '⚠️ 相似推荐带出点击：累计 0', desc: '' });
     issues.push({ title: '⚠️ 相似推荐获得点击：累计 0', desc: '' });
     if (!(item.securityPolicy === 'robust' || item.securityPolicy === 'strict' || item.securityPolicy === 'growth')) {
@@ -1183,6 +1196,23 @@ function growthReportNodes(all, selected, onSelect) {
   diag.append(diagBody);
   nodes.push(diag);
 
+  const sumKey = (k) => all.reduce((n, x) => n + Number((x.growth || {})[k] || 0), 0);
+  const cum = h('div', { class: 'growth-card' },
+    h('div', { class: 'growth-card-title', text: '📊 累计数据' }));
+  const cumBody = h('div', { class: 'growth-lines' });
+  for (const line of [
+    '自荐累计发送：' + sumKey('self_sent'),
+    '自荐累计加分：' + sumKey('self_score').toFixed(3),
+    '互推累计发送：' + sumKey('mutual_sent'),
+    '互推去重点击：' + sumKey('mutual_click'),
+    '相似推荐带出点击：' + sumKey('similar_out'),
+    '相似推荐获得点击：' + sumKey('similar_in'),
+    '助力累计：' + sumKey('assist'),
+    '搜索分享带来搜索：' + sumKey('share_search'),
+  ]) cumBody.append(h('div', { class: 'growth-line', text: line }));
+  cum.append(cumBody);
+  nodes.push(cum);
+
   const trend = h('div', { class: 'growth-card' },
     h('div', { class: 'growth-card-title', text: '📈 近7天趋势' }));
   const trendBody = h('div', { class: 'growth-lines' });
@@ -1205,7 +1235,8 @@ function growthReportNodes(all, selected, onSelect) {
     topBody.append(h('div', { class: 'growth-line', text: '暂无数据' }));
   } else {
     all.slice(0, 3).forEach((item, i) => {
-      topBody.append(h('div', { class: 'growth-line', text: (i + 1) + '. ' + item.title + ' · 互推 0 / 相似带出 0 / 相似获得 0 / 助力 0' }));
+      const g = item.growth || {};
+      topBody.append(h('div', { class: 'growth-line', text: (i + 1) + '. ' + item.title + ' · 互推 ' + Number(g.mutual_click || 0) + ' / 相似带出 ' + Number(g.similar_out || 0) + ' / 相似获得 ' + Number(g.similar_in || 0) + ' / 助力 ' + Number(g.assist || 0) }));
     });
   }
   top.append(topBody);
@@ -1254,6 +1285,7 @@ function renderGroups() {
       admin: true,
       selfRecommend: !!x.self_recommend,
       mutualPush: !!x.mutual_push,
+      growth: x.growth && typeof x.growth === 'object' ? x.growth : {},
       securityPolicy: String(x.security_policy || ''),
       securityModules: x.security_modules && typeof x.security_modules === 'object' ? x.security_modules : {},
       createdAt: String(x.created_at || ''),
@@ -1361,6 +1393,12 @@ function renderGroups() {
       const panelBody = h('div', { class: 'growth-lines' });
       for (const line of panelIssues) {
         panelBody.append(h('div', { class: 'growth-line', text: line.title }));
+        if (line.growthKey) {
+          panelBody.append(h('button', {
+            type: 'button', class: 'growth-issue-btn', text: line.action,
+            onclick: () => toggleGrowthAction(selected.chatId, line.growthKey, !!line.growthValue, line.action),
+          }));
+        }
       }
       panelCard.append(panelBody);
       nodes.push(panelCard);
@@ -1404,6 +1442,10 @@ function renderGroups() {
                   const el = document.querySelector('.group-config-head');
                   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }, 30);
+                return;
+              }
+              if (issue.growthKey) {
+                toggleGrowthAction(selected.chatId, issue.growthKey, !!issue.growthValue, issue.action);
                 return;
               }
               if (data.bot) openLink('https://t.me/' + data.bot);

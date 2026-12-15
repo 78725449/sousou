@@ -519,47 +519,175 @@ async fn render_me_invite(
     (text, InlineKeyboardMarkup::new(rows))
 }
 
+async fn growth_state(ctx: &BotRuntimeContext, chat_id: i64) -> serde_json::Value {
+    ctx.engine
+        .storage
+        .get_setting(&format!("group_growth:{}", chat_id))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+async fn growth_flag(ctx: &BotRuntimeContext, chat_id: i64, key: &str) -> bool {
+    growth_state(ctx, chat_id)
+        .await
+        .get(key)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+async fn set_growth_flag(ctx: &BotRuntimeContext, chat_id: i64, key: &str, value: bool) -> bool {
+    let sk = format!("group_growth:{}", chat_id);
+    let mut cur = growth_state(ctx, chat_id).await;
+    if !cur.is_object() {
+        cur = serde_json::json!({});
+    }
+    cur[key] = serde_json::json!(value);
+    ctx.engine.storage.put_setting(&sk, &cur).await.is_ok()
+}
+
+async fn growth_is_indexed(ctx: &BotRuntimeContext, g: &GroupSettings) -> bool {
+    if let Some(u) = g.chat_username.as_deref() {
+        if let Ok(Some(p)) = ctx.engine.storage.find_peer_by_username(u).await {
+            return p.status == "active";
+        }
+    }
+    false
+}
+
+struct GrowthSnapshot {
+    indexed: usize,
+    self_on: usize,
+    mutual_on: usize,
+    self_off_first: Option<String>,
+    self_off_first_id: Option<i64>,
+    recall: Vec<(i64, String, String, &'static str)>,
+    self_sent: i64,
+    self_score: f64,
+    mutual_sent: i64,
+    mutual_click: i64,
+    similar_out: i64,
+    similar_in: i64,
+    assist: i64,
+    share_search: i64,
+    shareable: usize,
+}
+
+async fn growth_snapshot(ctx: &BotRuntimeContext, a: &MeAssets) -> GrowthSnapshot {
+    let mut snap = GrowthSnapshot {
+        indexed: 0,
+        self_on: 0,
+        mutual_on: 0,
+        self_off_first: None,
+        self_off_first_id: None,
+        recall: Vec::new(),
+        self_sent: 0,
+        self_score: 0.0,
+        mutual_sent: 0,
+        mutual_click: 0,
+        similar_out: 0,
+        similar_in: 0,
+        assist: 0,
+        share_search: 0,
+        shareable: 0,
+    };
+    for g in &a.owned {
+        let st = growth_state(ctx, g.chat_id).await;
+        let self_on = st.get("self_recommend").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mutual_on = st.get("mutual_push").and_then(|v| v.as_bool()).unwrap_or(false);
+        let indexed = growth_is_indexed(ctx, g).await;
+        if indexed {
+            snap.indexed += 1;
+        }
+        if self_on {
+            snap.self_on += 1;
+        }
+        if mutual_on {
+            snap.mutual_on += 1;
+        }
+        if g.chat_username.is_some() {
+            snap.shareable += 1;
+        }
+        snap.self_sent += st.get("self_sent").and_then(|v| v.as_i64()).unwrap_or(0);
+        snap.self_score += st.get("self_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        snap.mutual_sent += st.get("mutual_sent").and_then(|v| v.as_i64()).unwrap_or(0);
+        snap.mutual_click += st.get("mutual_click").and_then(|v| v.as_i64()).unwrap_or(0);
+        snap.similar_out += st.get("similar_out").and_then(|v| v.as_i64()).unwrap_or(0);
+        snap.similar_in += st.get("similar_in").and_then(|v| v.as_i64()).unwrap_or(0);
+        snap.assist += st.get("assist").and_then(|v| v.as_i64()).unwrap_or(0);
+        snap.share_search += st.get("share_search").and_then(|v| v.as_i64()).unwrap_or(0);
+        let is_channel = g.chat_type.eq_ignore_ascii_case("channel");
+        if !self_on && snap.self_off_first.is_none() {
+            snap.self_off_first = Some(g.chat_title.clone());
+            snap.self_off_first_id = Some(g.chat_id);
+        }
+        if !indexed {
+            let reason = if is_channel {
+                "频道待申请收录".to_string()
+            } else {
+                "群组收录人数待核验 · 满 50 人可申请收录".to_string()
+            };
+            snap.recall.push((g.chat_id, g.chat_title.clone(), reason, if is_channel { "channel" } else { "group" }));
+        } else if !self_on {
+            snap.recall.push((g.chat_id, g.chat_title.clone(), "可开启自动自荐，先补基础曝光".to_string(), if is_channel { "channel" } else { "group" }));
+        } else if !mutual_on {
+            snap.recall.push((g.chat_id, g.chat_title.clone(), "可开启互推，交换真实访客".to_string(), if is_channel { "channel" } else { "group" }));
+        }
+    }
+    snap
+}
+
 async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
     let a = me_assets(ctx, uid).await;
-    let auto = a.groups.len();
-    let assist_share = a.groups.iter().filter(|g| g.chat_username.is_some()).count();
-    let recall = a.owned.len();
-    let first_raw = a.owned.first().map(|g| g.chat_title.clone()).unwrap_or_default();
-    let first_html = html_escape(&first_raw);
+    let snap = growth_snapshot(ctx, &a).await;
+    let auto = a.owned.len().saturating_sub(snap.self_on);
+    let first_off = snap.self_off_first.clone().unwrap_or_default();
+    let first_html = html_escape(&first_off);
     let mut text = String::new();
     text.push_str("🚀 <b>猫探增长台</b>\n");
     text.push_str("把搜索曝光、免费增长、付费放大和商业承接放在一个地方。\n\n");
     text.push_str("📊 <b>经营总览</b>\n");
     text.push_str(&format!("管理资产：群组 {} · 频道 {}\n", a.groups.len(), a.channels.len()));
-    text.push_str("搜索流量：近7天曝光 0（群频道 0 · 频道内容 0）\n");
-    text.push_str("增长结果：相似推荐获得 0 次点击 · 互推点击 0\n");
-    text.push_str("增长动作：自动自荐 0 次 · 互推 0 次 · 助力 0\n\n");
+    text.push_str(&format!(
+        "搜索流量：近7天曝光 0（群频道 0 · 频道内容 0）\n"
+    ));
+    text.push_str(&format!(
+        "增长结果：相似推荐获得 {} 次点击 · 互推点击 {}\n",
+        snap.similar_in, snap.mutual_click
+    ));
+    text.push_str(&format!(
+        "增长动作：自动自荐 {} 次 · 互推 {} 次 · 助力 {}\n\n",
+        snap.self_on, snap.mutual_on, snap.assist
+    ));
     text.push_str("🩺 <b>经营诊断</b>\n");
-    text.push_str("待提交收录：0\n");
+    text.push_str(&format!("待提交收录：{}\n", a.owned.len().saturating_sub(snap.indexed)));
     text.push_str("待开通内容收录：0\n");
     text.push_str(&format!("可开启自动自荐：{}\n", auto));
-    text.push_str("可开启 猫探互推：0\n");
-    text.push_str(&format!("可分享助力链接：{}\n", assist_share));
-    text.push_str(&format!("待召回对象：{}\n", recall));
-    if !first_raw.is_empty() {
+    text.push_str(&format!("可开启 猫探互推：{}\n", a.owned.len().saturating_sub(snap.mutual_on)));
+    text.push_str(&format!("可分享助力链接：{}\n", snap.shareable));
+    text.push_str(&format!("待召回对象：{}\n", snap.recall.len()));
+    if !first_off.is_empty() {
         text.push_str(&format!("例如：{}\n", first_html));
     }
     text.push('\n');
     if auto > 0 {
         text.push_str(&format!("下一步：有 {} 个 chat 可以开启自动自荐，先补基础曝光。\n", auto));
-        if !first_raw.is_empty() {
+        if !first_off.is_empty() {
             text.push_str("\n🎯 <b>优先推进对象</b>\n");
             text.push_str(&format!("1. 自动自荐 · {}\n", first_html));
             text.push_str(&format!("2. 助力分享 · {}\n", first_html));
             text.push_str(&format!("\n已定位到「{}」，点击首个高亮按钮可直接处理。", first_html));
         }
-    } else {
+    } else if a.owned.is_empty() {
         text.push_str("下一步：添加群组或频道后，再开启自动自荐补充曝光。");
-    }
-    let action_label = if first_raw.is_empty() {
-        "📣 开启自动自荐".to_string()
     } else {
-        format!("📣 为「{}」开启自荐", first_raw)
+        text.push_str("下一步：当前没有待处理事项，保持运营节奏即可。");
+    }
+    let action_label = if first_off.is_empty() {
+        if snap.self_on > 0 { "📣 关闭自动自荐".to_string() } else { "📣 开启自动自荐".to_string() }
+    } else {
+        format!("📣 为「{}」开启自荐", first_off)
     };
     let rows = vec![
         vec![me_cb(action_label, "me|autoself")],
@@ -573,25 +701,36 @@ async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
 
 async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
     let a = me_assets(ctx, uid).await;
-    let recall = a.owned.len();
+    let snap = growth_snapshot(ctx, &a).await;
     let weekly_on = weekly_report_enabled(ctx, uid).await;
     let mut text = String::new();
     text.push_str("📈 <b>增长报表</b>\n");
     text.push_str(&format!("👥 群组资产：{}\n", a.groups.len()));
     text.push_str(&format!("📣 频道资产：{}\n", a.channels.len()));
     text.push_str("🟢 已开通内容收录频道：0\n");
-    text.push_str("🟢 已开启自动自荐：0（群组 0 / 频道 0）\n");
-    text.push_str("🤝 已开启 猫探互推：0\n\n");
+    text.push_str(&format!(
+        "🟢 已开启自动自荐：{}（群组 {} / 频道 {}）\n",
+        snap.self_on,
+        a.groups.len().min(snap.self_on),
+        snap.self_on.saturating_sub(a.groups.len())
+    ));
+    text.push_str(&format!("🤝 已开启 猫探互推：{}\n\n", snap.mutual_on));
     text.push_str("📊 <b>累计数据</b>\n");
-    text.push_str("自荐累计发送：0\n自荐累计加分：0.000\n互推累计发送：0\n互推去重点击：0\n");
-    text.push_str("相似推荐带出点击：0\n相似推荐获得点击：0\n助力累计：0\n搜索分享带来搜索：0\n");
-    text.push_str(&format!("待召回对象：{}\n", recall));
+    text.push_str(&format!(
+        "自荐累计发送：{}\n自荐累计加分：{:.3}\n互推累计发送：{}\n互推去重点击：{}\n",
+        snap.self_sent, snap.self_score, snap.mutual_sent, snap.mutual_click
+    ));
+    text.push_str(&format!(
+        "相似推荐带出点击：{}\n相似推荐获得点击：{}\n助力累计：{}\n搜索分享带来搜索：{}\n",
+        snap.similar_out, snap.similar_in, snap.assist, snap.share_search
+    ));
+    text.push_str(&format!("待召回对象：{}\n", snap.recall.len()));
     text.push_str("群运营周报：每周一，仅发群主\n\n");
     text.push_str("📊 <b>近7天趋势</b>\n");
     text.push_str("自动自荐：近7天 0 · 持平\n互推发送：近7天 0 · 持平\n互推点击：近7天 0 · 持平\n");
     text.push_str("相似带出：近7天 0 · 持平\n相似获得：近7天 0 · 持平\n助力：近7天 0 · 持平\n搜索分享：近7天 0 · 持平\n\n");
-    if recall > 0 {
-        text.push_str(&format!("📌 当前优先：有 {} 个 chat 待处理，先补基础曝光。\n\n", recall));
+    if !snap.recall.is_empty() {
+        text.push_str(&format!("📌 当前优先：有 {} 个 chat 待处理，先补基础曝光。\n\n", snap.recall.len()));
     } else {
         text.push_str("📌 当前优先：暂无待处理项。\n\n");
     }
@@ -601,9 +740,13 @@ async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
     } else {
         for (i, g) in a.owned.iter().take(3).enumerate() {
             text.push_str(&format!(
-                "{}. {} · 互推 0 / 相似带出 0 / 相似获得 0 / 助力 0\n",
+                "{}. {} · 互推 {} / 相似带出 {} / 相似获得 {} / 助力 {}\n",
                 i + 1,
-                html_escape(&g.chat_title)
+                html_escape(&g.chat_title),
+                snap.mutual_on,
+                snap.similar_out,
+                snap.similar_in,
+                snap.assist
             ));
         }
     }
@@ -618,40 +761,108 @@ async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
 
 async fn render_me_recall(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
     let a = me_assets(ctx, uid).await;
+    let snap = growth_snapshot(ctx, &a).await;
     let mut text = String::new();
     text.push_str("🔔 <b>召回提醒</b>\n\n");
-    text.push_str(&format!("待召回对象: {}\n\n优先处理\n", a.owned.len()));
-    if a.owned.is_empty() {
+    text.push_str(&format!("待召回对象: {}\n\n优先处理\n", snap.recall.len()));
+    if snap.recall.is_empty() {
         text.push_str("暂无待召回对象。");
     } else {
-        for (i, g) in a.owned.iter().enumerate() {
-            let title = html_escape(&g.chat_title);
-            if g.chat_type.eq_ignore_ascii_case("channel") {
-                text.push_str(&format!(
-                    "{}. 📣 频道可开自荐 · {}\n   ↳ 可开启自动自荐，先补基础曝光。\n",
-                    i + 1,
-                    title
-                ));
-            } else {
-                text.push_str(&format!(
-                    "{}. 👥 群组收录人数待核验 · {}\n   ↳ 在群组管理页核验实时人数，满 50 人可申请收录。\n",
-                    i + 1,
-                    title
-                ));
-            }
+        for (i, (_id, title, reason, kind)) in snap.recall.iter().enumerate() {
+            let icon = if *kind == "channel" { "📣" } else { "👥" };
+            text.push_str(&format!(
+                "{}. {} {} · {}\n   ↳ {}。\n",
+                i + 1,
+                icon,
+                html_escape(title),
+                if *kind == "channel" { "频道" } else { "群组" },
+                html_escape(reason)
+            ));
         }
     }
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
-    for (i, g) in a.owned.iter().take(6).enumerate() {
-        let kind = if g.chat_type.eq_ignore_ascii_case("channel") { "channel" } else { "group" };
+    for (i, (_id, title, _reason, kind)) in snap.recall.iter().take(6).enumerate() {
         rows.push(vec![me_cb(
-            format!("{}. {}", i + 1, g.chat_title),
+            format!("{}. {}", i + 1, title),
             format!("me|assets|{}", kind),
         )]);
     }
     rows.push(vec![me_cb("🚀 返回增长台", "me|growth"), me_cb("📈 增长报表", "me|report")]);
     rows.push(vec![me_cb("↩️ 返回用户中心", "menu|me")]);
     (text, InlineKeyboardMarkup::new(rows))
+}
+
+/// 昵称 / 简介推广奖励领取：检查 Telegram 资料 → 每日一次 → 记账入联盟余额。
+async fn claim_promo_reward(
+    bot: &TgBot,
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    kind: &str,
+) -> String {
+    let chat = match bot.get_chat(ChatId(uid)).await {
+        Ok(c) => c,
+        Err(_) => return "无法读取 Telegram 资料，请稍后重试。".to_string(),
+    };
+    let eligible = if kind == "badge" {
+        let mut name = chat.first_name().unwrap_or("").to_string();
+        if let Some(last) = chat.last_name() {
+            name.push(' ');
+            name.push_str(last);
+        }
+        let lower = name.to_lowercase();
+        lower.contains("猫探") || lower.contains("maotan")
+    } else {
+        let bio = chat.bio().unwrap_or("");
+        let lower = bio.to_lowercase();
+        lower.contains("t.me/") || lower.contains("猫探") || lower.contains("maotan")
+    };
+    if !eligible {
+        return if kind == "badge" {
+            "暂未满足领取条件：请先把昵称加入「猫探」后再领取。".to_string()
+        } else {
+            "暂未满足领取条件：请先把邀请链接挂到个人简介后再领取。".to_string()
+        };
+    }
+    let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+    let today = Utc::now().with_timezone(&tz).format("%Y-%m-%d").to_string();
+    let key = format!("promo_reward:{}", uid);
+    let mut cur = ctx
+        .engine
+        .storage
+        .get_setting(&key)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !cur.is_object() {
+        cur = serde_json::json!({});
+    }
+    let last_key = format!("{kind}_last");
+    let claims_key = format!("{kind}_claims");
+    if cur.get(&last_key).and_then(|v| v.as_str()) == Some(today.as_str()) {
+        return "今日已领取，明天再来。".to_string();
+    }
+    let claims = cur.get(&claims_key).and_then(|v| v.as_i64()).unwrap_or(0);
+    let cents: i64 = if claims == 0 {
+        50
+    } else {
+        (Utc::now().timestamp_subsec_nanos() as i64 % 5) + 1
+    };
+    let tx_id = format!("promo:{uid}:{kind}:{today}");
+    let memo = if kind == "badge" { "昵称推广奖励" } else { "简介推广奖励" };
+    match ctx
+        .engine
+        .storage
+        .adjust_wallet(uid, BalanceKind::Earning, cents, &tx_id, memo)
+        .await
+    {
+        Ok(_) => {}
+        Err(e) => return format!("发放失败：{e}"),
+    }
+    cur[&last_key] = serde_json::json!(today);
+    cur[&claims_key] = serde_json::json!(claims + 1);
+    let _ = ctx.engine.storage.put_setting(&key, &cur).await;
+    format!("✅ 已领取 {:.2} USDT，已计入联盟余额。", cents as f64 / 100.0)
 }
 
 async fn render_me_assets(
@@ -2119,12 +2330,15 @@ async fn handle_callback(
             let (text, kb) = render_earn_bio();
             show_callback_page(&bot, &q, &text, kb).await;
         }
-        ["earn", "claim_badge"] | ["earn", "claim_bio"] => {
-            let _ = bot
-                .answer_callback_query(q.id.clone())
-                .text("暂未满足领取条件：请先在昵称或简介中加入 猫探 推广信息，次日再领取。")
-                .show_alert(true)
-                .await;
+        ["earn", "claim_badge"] => {
+            let uid = q.from.id.0 as i64;
+            let msg = claim_promo_reward(&bot, &ctx, uid, "badge").await;
+            let _ = bot.answer_callback_query(q.id.clone()).text(msg).show_alert(true).await;
+        }
+        ["earn", "claim_bio"] => {
+            let uid = q.from.id.0 as i64;
+            let msg = claim_promo_reward(&bot, &ctx, uid, "bio").await;
+            let _ = bot.answer_callback_query(q.id.clone()).text(msg).show_alert(true).await;
         }
         ["me", "overview"] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
@@ -2218,11 +2432,44 @@ async fn handle_callback(
                 .await;
         }
         ["me", "autoself"] => {
-            let _ = bot
-                .answer_callback_query(q.id.clone())
-                .text("自动自荐功能待后台接入。")
-                .show_alert(true)
-                .await;
+            let uid = q.from.id.0 as i64;
+            let a = me_assets(&ctx, uid).await;
+            let mut target: Option<(i64, String, bool)> = None;
+            for g in &a.owned {
+                let on = growth_flag(&ctx, g.chat_id, "self_recommend").await;
+                if !on {
+                    target = Some((g.chat_id, g.chat_title.clone(), on));
+                    break;
+                }
+            }
+            if target.is_none() {
+                if let Some(g) = a.owned.first() {
+                    let on = growth_flag(&ctx, g.chat_id, "self_recommend").await;
+                    target = Some((g.chat_id, g.chat_title.clone(), on));
+                }
+            }
+            if let Some((cid, title, cur)) = target {
+                let next = !cur;
+                let ok = set_growth_flag(&ctx, cid, "self_recommend", next).await;
+                let msg = if ok {
+                    if next {
+                        format!("✅ 已为「{}」开启自动自荐", title)
+                    } else {
+                        format!("已关闭「{}」的自动自荐", title)
+                    }
+                } else {
+                    "自动自荐设置保存失败，请稍后重试。".to_string()
+                };
+                let _ = bot.answer_callback_query(q.id.clone()).text(msg).show_alert(true).await;
+                let (text, kb) = render_me_growth(&ctx, uid).await;
+                show_callback_page(&bot, &q, &text, kb).await;
+            } else {
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text("还没有可开启自动自荐的群组或频道，请先添加。")
+                    .show_alert(true)
+                    .await;
+            }
         }
         // In-Bot Secondary Channel Aggregation Preview: p|peer_id|back_qid
         ["p", peer_id_str, back_qid] => {
@@ -2737,6 +2984,18 @@ mod hot_page_tests {
 
         let (assets, _) = render_me_assets(&ctx, 42, "channel").await;
         assert!(assets.contains("频道管理"));
+    }
+
+    #[tokio::test]
+    async fn growth_flags_round_trip_in_settings() {
+        let ctx = test_ctx().await;
+        assert!(!growth_flag(&ctx, 777, "self_recommend").await);
+        assert!(set_growth_flag(&ctx, 777, "self_recommend", true).await);
+        assert!(growth_flag(&ctx, 777, "self_recommend").await);
+        assert!(set_growth_flag(&ctx, 777, "mutual_push", true).await);
+        assert!(growth_flag(&ctx, 777, "mutual_push").await);
+        assert!(set_growth_flag(&ctx, 777, "self_recommend", false).await);
+        assert!(!growth_flag(&ctx, 777, "self_recommend").await);
     }
 
     #[tokio::test]

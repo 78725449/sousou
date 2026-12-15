@@ -1820,6 +1820,27 @@ pub async fn public_my_groups(
         } else {
             "group"
         };
+        let growth = st
+            .engine
+            .storage
+            .get_setting(&format!("group_growth:{}", gs.chat_id))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| json!({}));
+        let self_recommend = growth.get("self_recommend").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mutual_push = growth.get("mutual_push").and_then(|v| v.as_bool()).unwrap_or(false);
+        let gnum = |k: &str| growth.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
+        let growth_json = json!({
+            "self_sent": gnum("self_sent"),
+            "self_score": growth.get("self_score").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            "mutual_sent": gnum("mutual_sent"),
+            "mutual_click": gnum("mutual_click"),
+            "similar_out": gnum("similar_out"),
+            "similar_in": gnum("similar_in"),
+            "assist": gnum("assist"),
+            "share_search": gnum("share_search"),
+        });
         let mut optimizable = 0i64;
         if gs.welcome_config.is_none() {
             optimizable += 1;
@@ -1853,8 +1874,9 @@ pub async fn public_my_groups(
             "timed_ads_configured": gs.timed_ads.is_some(),
             "allow_public_index": gs.allow_public_index,
             "menu_configured": gs.menu_config.is_some(),
-            "self_recommend": false,
-            "mutual_push": false,
+            "self_recommend": self_recommend,
+            "mutual_push": mutual_push,
+            "growth": growth_json,
             "security_policy": security_policy,
             "security_modules": security_modules,
             "created_at": fmt_ts(gs.created_at),
@@ -2016,4 +2038,50 @@ pub async fn set_group_security_policy(
     let payload = json!({ "strategy": strategy, "modules": modules });
     st.engine.storage.put_setting(&key, &payload).await?;
     Ok(Json(json!({ "ok": true, "chat_id": gs.chat_id, "strategy": strategy, "modules": modules })))
+}
+
+#[derive(Deserialize)]
+pub struct GroupGrowthToggleReq {
+    pub chat_id: i64,
+    pub key: String,
+    pub value: bool,
+}
+
+/// 切换群/频道的增长开关（自动自荐 / 互推），仅群主本人可操作。
+pub async fn toggle_group_growth(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Json(req): Json<GroupGrowthToggleReq>,
+) -> ApiResult {
+    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let Some(gs) = st.engine.storage.get_group_settings(req.chat_id).await? else {
+        return Err(ApiError::not_found(format!("chat {}", req.chat_id)));
+    };
+    if gs.owner_tg_uid != uid {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "not the owner of this chat"));
+    }
+    let key = req.key.trim().to_ascii_lowercase();
+    if key != "self_recommend" && key != "mutual_push" {
+        return Err(ApiError::bad_request(format!("unknown growth key: {key}")));
+    }
+    let setting_key = format!("group_growth:{}", gs.chat_id);
+    let mut cur = st
+        .engine
+        .storage
+        .get_setting(&setting_key)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}));
+    if !cur.is_object() {
+        cur = json!({});
+    }
+    cur[key.as_str()] = json!(req.value);
+    st.engine.storage.put_setting(&setting_key, &cur).await?;
+    Ok(Json(json!({ "ok": true, "chat_id": gs.chat_id, "key": key, "value": req.value, "growth": cur })))
 }

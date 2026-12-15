@@ -70,10 +70,14 @@
 - 邀请链接：`https://t.me/<bot_username>?start=a_<uid>`。
 - 充值：Bot 复用 `w|recharge|...` / `w|recharge|custom`。
 - 增长周报开关：Bot setting `weekly_report:<uid>`。
+- 增长开关与累计：Bot setting `group_growth:<chat_id>`（`self_recommend` / `mutual_push` / `self_sent` / `self_score` / `mutual_sent` / `mutual_click` / `similar_out` / `similar_in` / `assist` / `share_search`），Bot 增长台/报表/召回与 `/api/groups/mine` 共用该数据。
+- 增长开关写入：Miniapp `POST /api/groups/growth-toggle {chat_id,key,value}`（仅群主），Bot「为…开启自荐」按钮同样写 `group_growth:<chat_id>`。
+- 昵称/简介奖励：领取时用 Bot API `getChat` 校验昵称含「猫探」或简介含邀请链接/猫探，按上海时区每日一次；首次 0.50 USDT、后续 0.01–0.05 USDT，写入 `promo_reward:<uid>` 并以前缀幂等键 `promo:<uid>:<kind>:<date>` 计入联盟余额（`adjust_wallet` Earning）。
 
 ## 待接入占位
 
 - 自助广告投放、营销优惠码、邀请奖励/佣金/下级/提现/排行榜/红利计划。
-- 自动自荐、互推、相似推荐、助力、付费放大、Botgram 变现、群运营周报的真实统计与执行。
+- 自动自荐/互推的“真实执行”（定时发送、换量任务）；相似推荐、助力、搜索分享的日级趋势仍待采集管线回填（当前累计值可写 `group_growth:<chat_id>`，近 7 天趋势维持占位）。
+- 付费放大、Botgram 变现、群运营周报的真实统计与执行。
 - Okpay 付款。
 - 后续可接入独立营销/增长数据表与定时任务，页面结构无需重做。
