@@ -23,6 +23,7 @@ const DEFAULT_WINDOWS = [
   { code: 'month', label: '当月' },
 ];
 
+const SEGMENTS = ['hot', 'video', 'group', 'channel', 'content'];
 const SEG_LABELS = { video: '视频', group: '群组', channel: '频道', content: '内容' };
 
 const SEARCH_CHIPS = [
@@ -358,6 +359,13 @@ function updateChrome() {
   syncSearchClear();
   const top = document.getElementById('top');
   if (top) top.classList.toggle('hidden', state.nav !== 'search');
+  const seg = document.getElementById('home-segments');
+  if (seg) seg.classList.toggle('hidden', !(state.nav === 'search' && !state.query));
+  for (const b of document.querySelectorAll('#home-segments .home-tab')) {
+    const on = b.dataset.seg === state.segment;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  }
   for (const b of document.querySelectorAll('#bottom-nav .nav-item')) {
     b.classList.toggle('active', b.dataset.nav === state.nav);
   }
@@ -1355,6 +1363,17 @@ document.getElementById('search-clear').addEventListener('click', () => {
   if (state.query) goHome();
   else { renderHome(); qBox.focus(); }
 });
+
+for (const seg of document.querySelectorAll('#home-segments .home-tab')) {
+  seg.addEventListener('click', () => {
+    const next = seg.dataset.seg;
+    if (!SEGMENTS.includes(next) || state.segment === next) return;
+    state.segment = next;
+    updateChrome();
+    if (state.segment === 'hot') loadHot(false);
+    else loadSegment(state.segment);
+  });
+}
 
 for (const item of document.querySelectorAll('#bottom-nav .nav-item')) {
   item.addEventListener('click', () => switchNav(item.dataset.nav));
