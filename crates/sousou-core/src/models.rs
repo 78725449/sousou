@@ -990,7 +990,7 @@ pub struct RankingSnapshot {
 // 热搜词时间窗（Bot / Miniapp 共用）
 // ---------------------------------------------------------------------------
 
-/// 热搜词时间窗：今天 / 昨天 / 近三天 / 近七天 / 当月。
+/// 热搜词时间窗：今天 / 三天 / 七天 / 本月 / 三月。
 /// 边界按 Asia/Shanghai (UTC+8) 的本地自然日计算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotWindow {
@@ -999,17 +999,18 @@ pub enum HotWindow {
     ThreeDays,
     SevenDays,
     Month,
+    ThreeMonths,
 }
 
 impl HotWindow {
     pub const ALL: [HotWindow; 5] = [
         Self::Today,
-        Self::Yesterday,
         Self::ThreeDays,
         Self::SevenDays,
         Self::Month,
+        Self::ThreeMonths,
     ];
-    /// 默认时间窗：近三天（与筛选条的默认选中项一致）。
+    /// 默认时间窗：三天。
     pub const DEFAULT: HotWindow = Self::ThreeDays;
 
     pub fn code(self) -> &'static str {
@@ -1019,6 +1020,7 @@ impl HotWindow {
             Self::ThreeDays => "3d",
             Self::SevenDays => "7d",
             Self::Month => "month",
+            Self::ThreeMonths => "3m",
         }
     }
 
@@ -1026,9 +1028,10 @@ impl HotWindow {
         match self {
             Self::Today => "今天",
             Self::Yesterday => "昨天",
-            Self::ThreeDays => "近三天",
-            Self::SevenDays => "近七天",
-            Self::Month => "当月",
+            Self::ThreeDays => "三天",
+            Self::SevenDays => "七天",
+            Self::Month => "本月",
+            Self::ThreeMonths => "三月",
         }
     }
 
@@ -1039,6 +1042,7 @@ impl HotWindow {
             "3d" | "three_days" | "three" | "3" => Some(Self::ThreeDays),
             "7d" | "seven_days" | "seven" | "week" | "7" => Some(Self::SevenDays),
             "month" | "monthly" | "30d" | "30" => Some(Self::Month),
+            "3m" | "three_months" | "quarter" | "90d" | "90" => Some(Self::ThreeMonths),
             _ => None,
         }
     }
@@ -1051,8 +1055,10 @@ impl HotWindow {
             Self::ThreeDays
         } else if days <= 7 {
             Self::SevenDays
-        } else {
+        } else if days <= 31 {
             Self::Month
+        } else {
+            Self::ThreeMonths
         }
     }
 
@@ -1062,6 +1068,7 @@ impl HotWindow {
             Self::ThreeDays => 3,
             Self::SevenDays => 7,
             Self::Month => 30,
+            Self::ThreeMonths => 90,
         }
     }
 
@@ -1077,14 +1084,17 @@ impl HotWindow {
             Self::ThreeDays => (today_start - Duration::days(2), today_start + day),
             Self::SevenDays => (today_start - Duration::days(6), today_start + day),
             Self::Month => {
-                let first = NaiveDate::from_ymd_opt(local.year(), local.month(), 1)
-                    .expect("valid month");
-                let (ny, nm) = if local.month() == 12 {
-                    (local.year() + 1, 1)
-                } else {
-                    (local.year(), local.month() + 1)
-                };
-                let next = NaiveDate::from_ymd_opt(ny, nm, 1).expect("valid next month");
+                let first = add_months(local.date_naive(), 0);
+                let next = add_months(first, 1);
+                (
+                    local_midnight_utc(&offset, first),
+                    local_midnight_utc(&offset, next),
+                )
+            }
+            Self::ThreeMonths => {
+                // 含本月在内的最近三个自然月
+                let first = add_months(local.date_naive(), -2);
+                let next = add_months(local.date_naive(), 1);
                 (
                     local_midnight_utc(&offset, first),
                     local_midnight_utc(&offset, next),
@@ -1097,16 +1107,11 @@ impl HotWindow {
     pub fn previous_range(self, now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
         let (from, to) = self.range(now);
         match self {
-            Self::Month => {
+            Self::Month | Self::ThreeMonths => {
                 let offset = shanghai_offset();
                 let local_from = from.with_timezone(&offset);
-                let (py, pm) = if local_from.month() == 1 {
-                    (local_from.year() - 1, 12)
-                } else {
-                    (local_from.year(), local_from.month() - 1)
-                };
-                let prev_first =
-                    NaiveDate::from_ymd_opt(py, pm, 1).expect("valid prev month");
+                let back = if self == Self::Month { -1 } else { -3 };
+                let prev_first = add_months(local_from.date_naive(), back);
                 (local_midnight_utc(&offset, prev_first), from)
             }
             _ => {
@@ -1115,6 +1120,14 @@ impl HotWindow {
             }
         }
     }
+}
+
+/// 以 `date` 所在月份为基准平移 `delta` 个月，返回该月 1 日。
+fn add_months(date: NaiveDate, delta: i32) -> NaiveDate {
+    let total = date.year() * 12 + (date.month() as i32 - 1) + delta;
+    let year = total.div_euclid(12);
+    let month = total.rem_euclid(12) as u32 + 1;
+    NaiveDate::from_ymd_opt(year, month, 1).expect("valid month")
 }
 
 fn shanghai_offset() -> FixedOffset {
@@ -1178,8 +1191,12 @@ mod hot_window_tests {
         }
         assert_eq!(HotWindow::from_code("3D"), Some(HotWindow::ThreeDays));
         assert_eq!(HotWindow::from_code("unknown"), None);
+        let labels: Vec<&str> = HotWindow::ALL.iter().map(|w| w.label()).collect();
+        assert_eq!(labels, vec!["今天", "三天", "七天", "本月", "三月"]);
+        assert_eq!(HotWindow::from_code("3m"), Some(HotWindow::ThreeMonths));
         assert_eq!(HotWindow::from_legacy_days(1), HotWindow::Today);
         assert_eq!(HotWindow::from_legacy_days(7), HotWindow::SevenDays);
+        assert_eq!(HotWindow::from_legacy_days(90), HotWindow::ThreeMonths);
         assert_eq!(HotWindow::DEFAULT, HotWindow::ThreeDays);
     }
 
@@ -1216,6 +1233,14 @@ mod hot_window_tests {
         let (pm_from, pm_to) = HotWindow::Month.previous_range(now);
         assert_eq!(pm_to, m_from);
         assert_eq!(pm_from.to_rfc3339(), "2026-10-31T16:00:00+00:00");
+
+        // 三月 = 含本月在内的三个自然月；上一窗口为再往前三个月。
+        let (q_from, q_to) = HotWindow::ThreeMonths.range(now);
+        assert_eq!(q_from.to_rfc3339(), "2026-09-30T16:00:00+00:00");
+        assert_eq!(q_to.to_rfc3339(), "2026-12-31T16:00:00+00:00");
+        let (pq_from, pq_to) = HotWindow::ThreeMonths.previous_range(now);
+        assert_eq!(pq_to, q_from);
+        assert_eq!(pq_from.to_rfc3339(), "2026-06-30T16:00:00+00:00");
     }
 
     #[test]

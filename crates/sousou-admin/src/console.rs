@@ -1695,7 +1695,7 @@ pub async fn public_rankings(State(st): State<AdminState>) -> ApiResult {
 
 #[derive(Deserialize)]
 pub struct HotKeywordsQuery {
-    /// 时间窗：today | yesterday | 3d | 7d | month；缺省为 3d（近三天）。
+    /// 时间窗：today | 3d | 7d | month | 3m；缺省为 3d（三天）。
     pub window: Option<String>,
     /// 兼容旧参数 `?days=N`。
     pub days: Option<i64>,
@@ -1703,7 +1703,7 @@ pub struct HotKeywordsQuery {
 }
 
 /// 热搜词统计（按请求实时算，不进定时任务）：
-/// 支持今天 / 昨天 / 近三天 / 近七天 / 当月 五个时间窗，
+/// 支持今天 / 三天 / 七天 / 本月 / 三月 五个时间窗，
 /// 并与上一时间窗对比输出趋势标记（new/up/hot），供 Bot 与 Miniapp 共用。
 pub async fn public_hot_keywords(
     State(st): State<AdminState>,
