@@ -667,6 +667,15 @@ async fn render_me_assets(
     } else {
         String::from("👥 <b>群组管理</b>\n")
     };
+    if is_channel {
+        text.push_str(&format!(
+            "\n💰 待提现\n≈ {} USDT\n💡 提示：余额 >= 30 U 将在每月 5 日前自动提取到 Okpay 钱包。\n",
+            fmt_usdt4(a.wallet.earning_balance_cents)
+        ));
+        text.push_str("\n👇 以下是您的频道列表\n添加时请核对目标频道名；授权后会显示收录与增长条件。\n");
+    } else {
+        text.push_str("\n👇 以下是您的群组列表\n添加时请核对目标群名；授权后可查看收录条件，按需配置群管。\n");
+    }
     text.push_str(&format!("\n共 {} 个\n", list.len()));
     for g in list.iter().take(20) {
         let uname = g
@@ -686,6 +695,203 @@ async fn render_me_assets(
         &format!("https://t.me/{}?{}", ctx.endpoint.username, add_path),
     )]];
     rows.push(vec![me_cb("↩️ 返回用户中心", "menu|me")]);
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+
+// ---------------------------------------------------------------------------
+// 帮助中心（menu|help）
+// ---------------------------------------------------------------------------
+
+async fn render_help_home(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+    let mut text = String::new();
+    text.push_str("❓ <b>猫探 使用帮助</b>\n\n");
+    text.push_str("💡 最快的用法：直接给我发送一个关键词，立即搜索群组、频道、视频。\n\n");
+    text.push_str("猫探 也是群主和频道主的增长工具。选择你现在要做的事：\n\n");
+    text.push_str("🔍 找资源：搜索群组、频道、视频、音乐和帖子\n");
+    text.push_str("📥 收录群/频道：进入 猫探 搜索流量池，让更多用户能找到你\n");
+    text.push_str("🛡 管理群/频道：反垃圾、验证、统计与运营\n");
+    text.push_str("📈 增长与曝光：查看曝光、使用自荐、互推和助力\n");
+    text.push_str("💲 营销与赚钱：购买流量或参与推广收益\n\n");
+    text.push_str(&format!(
+        "认准 猫探 永久用户名：@{}",
+        html_escape(&ctx.endpoint.username)
+    ));
+    let rows = vec![
+        vec![me_cb("🔍 搜索教程", "help|search"), me_cb("📥 收录教程", "help|index")],
+        vec![me_cb("🛡 群主管理", "help|admin"), me_cb("📈 增长曝光", "help|growth")],
+        vec![me_cb("💲 营销中心", "me|marketing"), me_cb("🎁 赚钱", "menu|earn")],
+        vec![me_cb("⌨️ 常用命令", "help|commands"), me_cb("📞 联系客服", "help|support")],
+        vec![me_cb("📰 官方公告", "help|announce"), me_cb("🏠 返回首页", "menu|home")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+fn render_help_search(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+    let bot = html_escape(&ctx.endpoint.username);
+    let mut text = String::new();
+    text.push_str("🔍 <b>怎么使用 猫探 搜索</b>\n\n");
+    text.push_str("私聊搜索\n");
+    text.push_str("直接发送关键词，例如 电影、音乐、AI工具。结果支持群组、频道、视频、图片、音乐和帖子筛选。\n\n");
+    text.push_str("在任意聊天中搜索\n");
+    text.push_str(&format!("输入 @{} 关键词，从结果中点选并发送。\n\n", bot));
+    text.push_str("在群聊里搜索\n");
+    text.push_str("发送 /s 关键词 或 /so 关键词。群主开启群内搜索后，也可以直接发送普通关键词。\n\n");
+    text.push_str("查群/频道状态\n");
+    text.push_str("把公开链接或 @用户名 直接发给 猫探，即可查看收录、权重、曝光和相似推荐。");
+    let rows = vec![
+        vec![me_cb("🔥 查看热搜", "menu|hot"), me_cb("🗂 分类发现", "menu|discover")],
+        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+fn render_help_index(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+    let mut text = String::new();
+    text.push_str("📕 <b>怎么收录群组或频道</b>\n\n");
+    text.push_str("1. 群组或频道需要有可公开访问的链接\n");
+    text.push_str("2. 把 猫探 添加为管理员，让资料和内容保持更新\n");
+    text.push_str("3. 打开「群组管理」或「频道管理」检查状态\n");
+    text.push_str("4. 满足条件后点击「提交收录」，通过审核即可进入公开搜索\n\n");
+    text.push_str("频道还可以申请内容收录，让具体帖子、视频和图片直接获得搜索曝光。\n\n");
+    text.push_str("💡 直接把群/频道链接发给 猫探，也能立即查看当前缺少哪一步。");
+    let group_url = format!("https://t.me/{}?startgroup=add", ctx.endpoint.username);
+    let channel_url = format!("https://t.me/{}?startchannel=add", ctx.endpoint.username);
+    let rows = vec![
+        vec![me_url("➕ 添加到群组 ↗", &group_url), me_url("➕ 添加到频道 ↗", &channel_url)],
+        vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
+        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+fn render_help_admin() -> (String, InlineKeyboardMarkup) {
+    let mut text = String::new();
+    text.push_str("🛡 <b>群组与频道管理</b>\n\n");
+    text.push_str("群组\n");
+    text.push_str("反广告、入群验证、欢迎消息、新成员限制、警告/禁言/踢出、签到、红包、抽奖、群统计和群内搜索。\n\n");
+    text.push_str("频道\n");
+    text.push_str("收录状态、内容收录、定时发帖、自动按钮、互推、自荐、助力、曝光与转化数据。\n\n");
+    text.push_str("管理员常用命令\n");
+    text.push_str("/group_settings 打开群设置 · /wallet 查看群主收益\n");
+    text.push_str("/submit 提交收录 · /report 举报违规\n\n");
+    text.push_str("💡 管理命令需要在群内使用；处罚类命令请回复目标消息。");
+    let rows = vec![
+        vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
+        vec![me_cb("⚙️ 群设置指令", "help|cmd_group")],
+        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+fn render_help_growth() -> (String, InlineKeyboardMarkup) {
+    let mut text = String::new();
+    text.push_str("📈 <b>增长与曝光</b>\n\n");
+    text.push_str("猫探 把群主和频道主的增长动作集中在「猫探增长台」：\n\n");
+    text.push_str("📊 真实曝光：查看今日、昨日及近 7/30 天的群频道卡片曝光和频道内容曝光\n");
+    text.push_str("🎖 猫探 权重：公开显示 0-10 评级，值越高代表综合评级越高；具体公式不公开\n");
+    text.push_str("🔁 自动自荐：持续补充免费公开曝光\n");
+    text.push_str("🤝 猫探互推：和同类群频道交换真实访客\n");
+    text.push_str("⚡ 助力：邀请用户帮助目标获得更多曝光\n");
+    text.push_str("💲 营销中心：用关键词/广告等产品放大流量\n\n");
+    text.push_str("💡 先完成收录，再在增长台处理系统给出的唯一下一步。");
+    let rows = vec![
+        vec![me_cb("🚀 打开猫探增长台", "me|growth")],
+        vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
+        vec![me_cb("💲 付费放大流量", "me|marketing")],
+        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+fn render_help_commands() -> (String, InlineKeyboardMarkup) {
+    let mut text = String::new();
+    text.push_str("⌨️ <b>猫探 常用命令</b>\n\n");
+    text.push_str("私聊\n");
+    text.push_str("/start 首页 · /help 使用帮助\n");
+    text.push_str("/wallet 余额与收益 · /submit 提交群组或频道收录\n");
+    text.push_str("/report 举报违规内容 · /recharge 充值\n");
+    text.push_str("/withdraw 金额 地址 提现\n");
+    text.push_str("/newad 词|文案|链接|出价 关键词竞价\n\n");
+    text.push_str("群管理员\n");
+    text.push_str("/group_settings 打开群设置\n");
+    text.push_str("/cancel 取消当前输入\n\n");
+    text.push_str("💡 群内管理命令需要机器人具备管理员权限。");
+    let rows = vec![
+        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+fn render_help_announce() -> (String, InlineKeyboardMarkup) {
+    let mut text = String::new();
+    text.push_str("📰 <b>官方公告</b>\n\n");
+    text.push_str("• 猫探 搜索与收录持续开放，提交后进入审核队列。\n");
+    text.push_str("• 群主收益按日结算，满额可在小程序申请提现，管理员人工复核。\n");
+    text.push_str("• 官方防失联导航频道：@maotan_cn\n");
+    text.push_str("• 专享备用号：@maotan_vip_bot\n");
+    let rows = vec![
+        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+// ---------------------------------------------------------------------------
+// 赚钱（menu|earn）：奖励总览 + 个人简介 / 昵称奖励
+// ---------------------------------------------------------------------------
+
+async fn render_earn_home(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+    let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
+    let share_text = "来猫探搜索，发现更多频道与群组";
+    let tg_share = format!(
+        "https://t.me/share/url?url={}&text={}",
+        pct_encode(&link),
+        pct_encode(share_text)
+    );
+    let mut text = String::new();
+    text.push_str("🎁 <b>来 猫探 一起赚奖励</b>\n\n");
+    text.push_str("1) 邀请好友：每邀请 1 位有效好友 +0.2024 USDT，好友产生有效搜索后可获得持续奖励\n");
+    text.push_str("2) 新手推广奖励：简介挂个人邀请链接，昵称含 猫探，首次各 +0.5 USDT，参与期间每项每天最多领取一次\n");
+    text.push_str("3) 关注官方频道：新手奖励 +0.3 USDT，之后每日可领随机奖励\n\n");
+    text.push_str("邀请链接：\n");
+    text.push_str(&format!("<code>{}</code>", html_escape(&link)));
+    let group_url = format!("https://t.me/{}?startgroup=add", ctx.endpoint.username);
+    let rows = vec![
+        vec![me_url("🎁 一键分享赚 USDT ↗", &tg_share)],
+        vec![me_cb("📨 邀请好友", "earn|invite")],
+        vec![me_cb("🏅 个人简介奖励", "earn|bio"), me_cb("🏷 昵称奖励", "earn|badge")],
+        vec![me_cb("📢 关注官方频道", "help|announce")],
+        vec![me_url("➕ 添加到群组 ↗", &group_url)],
+        vec![me_cb("↩️ 返回", "menu|home")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+fn render_earn_badge() -> (String, InlineKeyboardMarkup) {
+    let mut text = String::new();
+    text.push_str("🏷 <b>昵称新手推广奖励</b>\n\n");
+    text.push_str("将 猫探 加入昵称，即可领取奖励。\n");
+    text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
+    text.push_str("轻触复制\n");
+    text.push_str("<code>猫探</code>");
+    let rows = vec![
+        vec![me_cb("🎁 领取奖励", "earn|claim_badge")],
+        vec![me_cb("↩️ 返回", "menu|earn")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+fn render_earn_bio() -> (String, InlineKeyboardMarkup) {
+    let mut text = String::new();
+    text.push_str("🏅 <b>个人简介推广奖励</b>\n\n");
+    text.push_str("把个人邀请链接挂到 Telegram 简介，即可领取奖励。\n");
+    text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
+    text.push_str("轻触复制\n");
+    text.push_str("<code>来猫探搜索，发现更多频道与群组</code>");
+    let rows = vec![
+        vec![me_cb("🎁 领取奖励", "earn|claim_bio")],
+        vec![me_cb("↩️ 返回", "menu|earn")],
+    ];
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1821,7 +2027,12 @@ async fn handle_callback(
             }
             if *key == "earn" {
                 let uid = q.from.id.0 as i64;
-                let (text, kb) = render_me_invite(&ctx, uid, "menu|home").await;
+                let (text, kb) = render_earn_home(&ctx, uid).await;
+                show_callback_page(&bot, &q, &text, kb).await;
+                return Ok(());
+            }
+            if *key == "help" {
+                let (text, kb) = render_help_home(&ctx).await;
                 show_callback_page(&bot, &q, &text, kb).await;
                 return Ok(());
             }
@@ -1847,6 +2058,73 @@ async fn handle_callback(
             if let Some(message) = q.regular_message() {
                 let _ = bot.send_message(message.chat.id, text).await;
             }
+        }
+        ["help", "search"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let (text, kb) = render_help_search(&ctx);
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["help", "index"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let (text, kb) = render_help_index(&ctx);
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["help", "admin"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let (text, kb) = render_help_admin();
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["help", "growth"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let (text, kb) = render_help_growth();
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["help", "commands"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let (text, kb) = render_help_commands();
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["help", "announce"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let (text, kb) = render_help_announce();
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["help", "support"] => {
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text("联系客服：请私聊 @maotan_vip_bot 或在本 Bot 内发送 /report 留言。")
+                .show_alert(true)
+                .await;
+        }
+        ["help", "cmd_group"] => {
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text("请在群内发送 /group_settings 打开群设置。")
+                .show_alert(true)
+                .await;
+        }
+        ["earn", "invite"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let uid = q.from.id.0 as i64;
+            let (text, kb) = render_me_invite(&ctx, uid, "menu|earn").await;
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["earn", "badge"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let (text, kb) = render_earn_badge();
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["earn", "bio"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let (text, kb) = render_earn_bio();
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["earn", "claim_badge"] | ["earn", "claim_bio"] => {
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text("暂未满足领取条件：请先在昵称或简介中加入 猫探 推广信息，次日再领取。")
+                .show_alert(true)
+                .await;
         }
         ["me", "overview"] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
@@ -2459,6 +2737,33 @@ mod hot_page_tests {
 
         let (assets, _) = render_me_assets(&ctx, 42, "channel").await;
         assert!(assets.contains("频道管理"));
+    }
+
+    #[tokio::test]
+    async fn help_and_earn_pages_render_with_buttons() {
+        let ctx = test_ctx().await;
+        let (help, kb) = render_help_home(&ctx).await;
+        assert!(help.contains("使用帮助"));
+        assert!(help.contains("@test_bot"));
+        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🔍 搜索教程")));
+        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🎁 赚钱")));
+
+        let (search, _) = render_help_search(&ctx);
+        assert!(search.contains("怎么使用 猫探 搜索"));
+        let (index, _) = render_help_index(&ctx);
+        assert!(index.contains("怎么收录群组或频道"));
+        let (cmds, _) = render_help_commands();
+        assert!(cmds.contains("/group_settings"));
+
+        let (earn, ekb) = render_earn_home(&ctx, 42).await;
+        assert!(earn.contains("一起赚奖励"));
+        assert!(ekb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "📨 邀请好友")));
+        assert!(ekb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🏷 昵称奖励")));
+
+        let (badge, _) = render_earn_badge();
+        assert!(badge.contains("昵称新手推广奖励"));
+        let (bio, _) = render_earn_bio();
+        assert!(bio.contains("个人简介推广奖励"));
     }
 
     #[tokio::test]

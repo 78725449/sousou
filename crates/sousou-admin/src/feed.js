@@ -984,6 +984,14 @@ function groupExtraConfigOn(item, key) {
   return false;
 }
 
+const CHANNEL_CONFIG_DETAILS = {
+  exposure: { title: '曝光与转化', items: ['今日曝光', '昨日曝光', '近7天曝光', '近30天曝光', '频道内容曝光'] },
+  content: { title: '内容运营', items: ['内容收录', '定时发帖', '自动按钮', '置顶内容'] },
+  growth: { title: '增长推广', items: ['自动自荐', '猫探互推', '助力链接', '搜索分享'] },
+  monetize: { title: '广告变现', items: ['频道广告', '置顶轮播', '收益账单'] },
+  base: { title: '基础与权限', items: ['管理员状态', '频道资料', '进入频道'] },
+};
+
 const GROUP_CONFIG_DETAILS = {
   security: { title: '安全治理', items: ['白名单', '违禁词(12)', '消息过滤', '风控日志', '高级安全', '操作审计'] },
   join: { title: '入群管理', items: ['申请验证', '身份验证', '强关频道', '新成员观察', '欢迎消息', '设置欢迎语'] },
@@ -1128,6 +1136,99 @@ function growthIssuesFor(item) {
   return issues;
 }
 
+function growthReportNodes(all, selected, onSelect) {
+  const nodes = [];
+  const groups = all.filter((x) => x.kind === 'group');
+  const channels = all.filter((x) => x.kind === 'channel');
+  const indexed = all.filter((x) => x.indexed);
+  const selfOn = all.filter((x) => x.selfRecommend);
+  const mutualOn = all.filter((x) => x.mutualPush);
+  const canSelf = all.filter((x) => !x.selfRecommend);
+  const canMutual = all.filter((x) => !x.mutualPush);
+  const shareable = all.filter((x) => !!x.username);
+  const recall = all.filter((x) => growthIssuesFor(x).length > 0);
+
+  const report = h('div', { class: 'growth-card' },
+    h('div', { class: 'growth-card-title', text: '📊 增长报表' }));
+  const lines = [
+    '👥 群组资产：' + groups.length,
+    '📣 频道资产：' + channels.length,
+    '📥 已开通收录：' + indexed.length + '（群 ' + groups.filter((x) => x.indexed).length + ' / 频道 ' + channels.filter((x) => x.indexed).length + '）',
+    '🔁 已开启自动自荐：' + selfOn.length,
+    '🤝 已开启 猫探互推：' + mutualOn.length,
+  ];
+  const body = h('div', { class: 'growth-lines' });
+  for (const line of lines) body.append(h('div', { class: 'growth-line', text: line }));
+  report.append(body);
+  nodes.push(report);
+
+  const diag = h('div', { class: 'growth-card' },
+    h('div', { class: 'growth-card-title', text: '🩺 经营诊断' }));
+  const diagBody = h('div', { class: 'growth-lines' });
+  const diagLines = [
+    '待提交收录：' + all.filter((x) => !x.indexed).length,
+    '待开通内容收录：' + channels.filter((x) => x.indexed === false).length,
+    '可开启自动自荐：' + canSelf.length,
+    '可开启 猫探互推：' + canMutual.length,
+    '可分享助力链接：' + shareable.length,
+    '待召回对象：' + recall.length,
+  ];
+  for (const line of diagLines) diagBody.append(h('div', { class: 'growth-line', text: line }));
+  if (recall.length) {
+    diagBody.append(h('div', { class: 'growth-line', text: '➡️ 下一步：有 ' + recall.length + ' 个群频道待处理，先补基础曝光。' }));
+    diagBody.append(h('div', { class: 'growth-line', text: '🥇 优先推进对象：' + recall.slice(0, 2).map((x) => x.title).join(' / ') }));
+  } else {
+    diagBody.append(h('div', { class: 'growth-line', text: '➡️ 下一步：当前没有待处理事项，保持运营节奏即可。' }));
+  }
+  diag.append(diagBody);
+  nodes.push(diag);
+
+  const trend = h('div', { class: 'growth-card' },
+    h('div', { class: 'growth-card-title', text: '📈 近7天趋势' }));
+  const trendBody = h('div', { class: 'growth-lines' });
+  for (const line of [
+    '自动自荐：近7天 0 · 持平',
+    '互推发送：近7天 0 · 持平',
+    '互推点击：近7天 0 · 持平',
+    '相似带出：近7天 0 · 持平',
+    '相似获得：近7天 0 · 持平',
+    '助力：近7天 0 · 持平',
+    '搜索分享：近7天 0 · 持平',
+  ]) trendBody.append(h('div', { class: 'growth-line', text: line }));
+  trend.append(trendBody);
+  nodes.push(trend);
+
+  const top = h('div', { class: 'growth-card' },
+    h('div', { class: 'growth-card-title', text: '🏆 当前带量前三' }));
+  const topBody = h('div', { class: 'growth-lines' });
+  if (!all.length) {
+    topBody.append(h('div', { class: 'growth-line', text: '暂无数据' }));
+  } else {
+    all.slice(0, 3).forEach((item, i) => {
+      topBody.append(h('div', { class: 'growth-line', text: (i + 1) + '. ' + item.title + ' · 互推 0 / 相似带出 0 / 相似获得 0 / 助力 0' }));
+    });
+  }
+  top.append(topBody);
+  nodes.push(top);
+
+  const recallCard = h('div', { class: 'growth-card' },
+    h('div', { class: 'growth-card-title', text: '🔔 召回提醒' }),
+    h('div', { class: 'growth-card-sub', text: '待召回对象：' + recall.length + '。点击条目切换对象后处理。' }));
+  nodes.push(recallCard);
+  for (const item of recall) {
+    const first = growthIssuesFor(item)[0];
+    const box = h('div', { class: 'growth-issue' },
+      h('div', { class: 'growth-issue-title', text: (item.kind === 'channel' ? '📣 ' : '👥 ') + item.title }),
+      h('div', { class: 'growth-issue-desc', text: first ? first.title + (first.desc ? ' · ' + first.desc : '') : '' }),
+      h('button', {
+        type: 'button', class: 'growth-issue-btn', text: '去处理',
+        onclick: () => onSelect(item),
+      }));
+    nodes.push(box);
+  }
+  return nodes;
+}
+
 function renderGroups() {
   const view = document.getElementById('view');
   const g = state.groups;
@@ -1165,7 +1266,7 @@ function renderGroups() {
   let selected = all.find((x) => x.chatId === Number(g.selectedChatId)) || all[0] || null;
   if (selected && Number(g.selectedChatId) !== selected.chatId) g.selectedChatId = selected.chatId;
   const issues = growthIssuesFor(selected);
-  const growthTab = g.growthTab === 'items' ? 'items' : 'overview';
+  const growthTab = g.growthTab === 'items' ? 'items' : (g.growthTab === 'report' ? 'report' : 'overview');
   const nodes = [];
 
   // 顶部：添加按钮 + 群组/频道选择器（同一容器）
@@ -1211,7 +1312,7 @@ function renderGroups() {
 
   // 下方：选中对象的经营概览 / 增长事项
   const gtabs = h('div', { class: 'growth-tabs', role: 'tablist', 'aria-label': '增长视图' });
-  for (const [code, label] of [['overview', '经营概览'], ['items', '增长事项 ' + issues.length]]) {
+  for (const [code, label] of [['overview', '经营概览'], ['items', '增长事项 ' + issues.length], ['report', '增长报表']]) {
     gtabs.append(h('button', {
       type: 'button',
       class: 'growth-tab' + (growthTab === code ? ' active' : ''),
@@ -1223,7 +1324,13 @@ function renderGroups() {
   }
   nodes.push(gtabs);
 
-  if (growthTab === 'overview') {
+  if (growthTab === 'report') {
+    nodes.push(...growthReportNodes(all, selected, (item) => {
+      g.selectedChatId = item.chatId;
+      g.growthTab = 'items';
+      renderGroups();
+    }));
+  } else if (growthTab === 'overview') {
     if (!selected) {
       nodes.push(h('div', { class: 'growth-card growth-empty-center' },
         h('div', { class: 'growth-empty-text', text: '请先添加群组或频道' })));
@@ -1406,6 +1513,68 @@ function renderGroups() {
         nodes.push(h('div', { class: 'group-config-panel' },
           h('div', { class: 'config-detail-empty', text: '该配置项内容待补充。' })));
       }
+    }
+  }
+
+  // 频道运营折叠容器（仅频道；与群组配置同构，追加在群组配置之外）
+  if (selected && selected.kind === 'channel') {
+    const chOpen = !!g.configChannelOpen;
+    const chActive = g.configChannelActive || 'exposure';
+    nodes.push(h('button', {
+      type: 'button',
+      class: 'group-config-head',
+      'aria-expanded': String(chOpen),
+      onclick: () => { g.configChannelOpen = !chOpen; renderGroups(); },
+    },
+      h('span', { class: 'group-config-title', text: '频道运营' }),
+      h('span', { class: 'group-config-state' + (selected.indexed ? ' on' : ''), text: selected.indexed ? '已收录 · 可运营' : '待申请收录' }),
+      h('span', { class: 'group-config-caret', text: chOpen ? '▴' : '▾' })));
+
+    if (chOpen) {
+      const panel = h('div', { class: 'group-config-panel' });
+      const split = h('div', { class: 'config-split' });
+      const menu = h('div', { class: 'config-menu' });
+      for (const [key, def] of Object.entries(CHANNEL_CONFIG_DETAILS)) {
+        menu.append(h('button', {
+          type: 'button',
+          class: 'growth-module' + (chActive === key ? ' selected' : ''),
+          text: def.title,
+          onclick: () => { g.configChannelActive = key; renderGroups(); },
+        }));
+      }
+      menu.append(h('button', {
+        type: 'button', class: 'growth-module action', text: '↩️ 返回群组列表',
+        onclick: () => {
+          g.configChannelOpen = false;
+          renderGroups();
+          const zone = document.querySelector('.grp-zone');
+          if (zone) zone.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        },
+      }));
+      const detail = h('div', { class: 'config-detail' });
+      const def = CHANNEL_CONFIG_DETAILS[chActive];
+      if (def) {
+        detail.append(h('div', { class: 'config-detail-title', text: def.title }));
+        const list = h('div', { class: 'config-detail-list' });
+        for (const sub of def.items) {
+          const selKey = selected.chatId + ':channel:' + chActive + ':' + sub;
+          const on = !!(g.configSel && g.configSel[selKey]);
+          list.append(h('button', {
+            type: 'button',
+            class: 'config-detail-item' + (on ? ' on' : ''),
+            text: (on ? '✅ ' : '▫️ ') + sub,
+            onclick: () => {
+              g.configSel = g.configSel || {};
+              g.configSel[selKey] = !on;
+              renderGroups();
+            },
+          }));
+        }
+        detail.append(list);
+      }
+      split.append(menu, detail);
+      panel.append(split);
+      nodes.push(panel);
     }
   }
 
