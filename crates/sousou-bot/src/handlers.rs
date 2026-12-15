@@ -228,7 +228,7 @@ async fn render_discover_keywords(
 }
 
 /// 🔥 热搜（menu|hot）：展示当前时间窗的热搜词 + 5 个时间窗筛选按钮
-/// （今天 / 三天 / 七天 / 本月 / 三月，默认三天）。
+/// （今天 / 近三天 / 近七天 / 近一月 / 近三月，默认近三天）。
 /// 关键词按钮走 /start q_<token> 深链，点一下直接发起搜索。
 async fn render_hot_page(
     ctx: &BotRuntimeContext,
@@ -1292,7 +1292,7 @@ async fn handle_callback(
                 }
             }
         }
-        // 编排菜单：热搜时间窗筛选（今天 / 三天 / 七天 / 本月 / 三月），原地刷新文本与键盘。
+        // 编排菜单：热搜时间窗筛选（今天 / 近三天 / 近七天 / 近一月 / 近三月），原地刷新文本与键盘。
         ["menu", "hot", win] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let window = HotWindow::from_code(win).unwrap_or(HotWindow::DEFAULT);
@@ -1852,12 +1852,12 @@ mod hot_page_tests {
     async fn hot_page_has_five_window_buttons_and_defaults_to_three_days() {
         let ctx = test_ctx().await;
         let (text, kb) = render_hot_page(&ctx, HotWindow::DEFAULT).await;
-        assert!(text.contains("热搜榜 · 三天"), "{text}");
+        assert!(text.contains("热搜榜 · 近三天"), "{text}");
         assert!(text.contains("星际穿越"), "{text}");
         let row0 = &kb.inline_keyboard[0];
         assert_eq!(row0.len(), 5);
         let labels: Vec<&str> = row0.iter().map(|b| b.text.as_str()).collect();
-        assert_eq!(labels, vec!["今天", "三天✓", "七天", "本月", "三月"]);
+        assert_eq!(labels, vec!["今天", "近三天✓", "近七天", "近一月", "近三月"]);
         assert_eq!(
             row0[1].kind,
             teloxide::types::InlineKeyboardButtonKind::CallbackData("menu|hot|3d".into())

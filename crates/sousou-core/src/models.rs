@@ -990,7 +990,7 @@ pub struct RankingSnapshot {
 // 热搜词时间窗（Bot / Miniapp 共用）
 // ---------------------------------------------------------------------------
 
-/// 热搜词时间窗：今天 / 三天 / 七天 / 本月 / 三月。
+/// 热搜词时间窗：今天 / 近三天 / 近七天 / 近一月 / 近三月。
 /// 边界按 Asia/Shanghai (UTC+8) 的本地自然日计算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotWindow {
@@ -1010,7 +1010,7 @@ impl HotWindow {
         Self::Month,
         Self::ThreeMonths,
     ];
-    /// 默认时间窗：三天。
+    /// 默认时间窗：近三天。
     pub const DEFAULT: HotWindow = Self::ThreeDays;
 
     pub fn code(self) -> &'static str {
@@ -1028,10 +1028,10 @@ impl HotWindow {
         match self {
             Self::Today => "今天",
             Self::Yesterday => "昨天",
-            Self::ThreeDays => "三天",
-            Self::SevenDays => "七天",
-            Self::Month => "本月",
-            Self::ThreeMonths => "三月",
+            Self::ThreeDays => "近三天",
+            Self::SevenDays => "近七天",
+            Self::Month => "近一月",
+            Self::ThreeMonths => "近三月",
         }
     }
 
@@ -1192,7 +1192,7 @@ mod hot_window_tests {
         assert_eq!(HotWindow::from_code("3D"), Some(HotWindow::ThreeDays));
         assert_eq!(HotWindow::from_code("unknown"), None);
         let labels: Vec<&str> = HotWindow::ALL.iter().map(|w| w.label()).collect();
-        assert_eq!(labels, vec!["今天", "三天", "七天", "本月", "三月"]);
+        assert_eq!(labels, vec!["今天", "近三天", "近七天", "近一月", "近三月"]);
         assert_eq!(HotWindow::from_code("3m"), Some(HotWindow::ThreeMonths));
         assert_eq!(HotWindow::from_legacy_days(1), HotWindow::Today);
         assert_eq!(HotWindow::from_legacy_days(7), HotWindow::SevenDays);
@@ -1234,7 +1234,7 @@ mod hot_window_tests {
         assert_eq!(pm_to, m_from);
         assert_eq!(pm_from.to_rfc3339(), "2026-10-31T16:00:00+00:00");
 
-        // 三月 = 含本月在内的三个自然月；上一窗口为再往前三个月。
+        // 近三月 = 含本月在内的三个自然月；上一窗口为再往前三个月。
         let (q_from, q_to) = HotWindow::ThreeMonths.range(now);
         assert_eq!(q_from.to_rfc3339(), "2026-09-30T16:00:00+00:00");
         assert_eq!(q_to.to_rfc3339(), "2026-12-31T16:00:00+00:00");

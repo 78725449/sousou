@@ -17,10 +17,10 @@ try {
 
 const DEFAULT_WINDOWS = [
   { code: 'today', label: '今天' },
-  { code: '3d', label: '三天' },
-  { code: '7d', label: '七天' },
-  { code: 'month', label: '本月' },
-  { code: '3m', label: '三月' },
+  { code: '3d', label: '近三天' },
+  { code: '7d', label: '近七天' },
+  { code: 'month', label: '近一月' },
+  { code: '3m', label: '近三月' },
 ];
 
 const SEG_LABELS = { video: '视频', group: '群组', channel: '频道', content: '内容' };
@@ -419,7 +419,7 @@ function openSegment(seg) {
 }
 
 // ---------------------------------------------------------------------------
-// 搜索首页：🔥 正在发生 (5 个时间窗：今天/三天/七天/本月/三月)
+// 搜索首页：🔥 正在发生 (5 个时间窗：今天/近三天/近七天/近一月/近三月)
 // ---------------------------------------------------------------------------
 
 async function loadHot(force) {

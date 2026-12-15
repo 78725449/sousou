@@ -629,11 +629,11 @@ async fn hot_keywords_count_recent_searches() {
             .await;
         assert_eq!(status, 200);
     }
-    // 默认时间窗 = 三天，并返回五个时间窗选项（今天/三天/七天/本月/三月）。
+    // 默认时间窗 = 近三天，并返回五个时间窗选项（今天/近三天/近七天/近一月/近三月）。
     let (status, body) = h.call("GET", "/api/hot-keywords?limit=10", None, None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["window"], "3d");
-    assert_eq!(body["label"], "三天");
+    assert_eq!(body["label"], "近三天");
     assert_eq!(body["windows"].as_array().unwrap().len(), 5);
     // Demo seed logs exist too, so find our query inside the ranking instead of assuming #1.
     let found = body["keywords"]
@@ -662,7 +662,7 @@ async fn hot_keywords_count_recent_searches() {
         .iter()
         .any(|k| k["keyword"] == "星际穿越"));
 
-    // 旧参数 days=7 仍可用（映射到七天）。
+    // 旧参数 days=7 仍可用（映射到近七天）。
     let (status, legacy) = h.call("GET", "/api/hot-keywords?days=7&limit=10", None, None).await;
     assert_eq!(status, 200, "{legacy}");
     assert_eq!(legacy["window"], "7d");
