@@ -837,6 +837,7 @@ async fn ensure_group_settings(
         auto_delete_secs: 60,
         allow_public_index: chat.username().is_some(),
         safe_mode: false,
+        ..Default::default()
     });
     if !owner_still_valid {
         if let Some(owner) = resolve_group_owner(bot, chat.id, acting_admin).await {

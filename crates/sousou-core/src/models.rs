@@ -481,6 +481,9 @@ pub struct ScoreBreakdown {
     pub user_affinity_component: f64,
     pub impersonation_penalty: f64,
     pub bait_clip_penalty: f64,
+    /// R-21: exact-keyword target boost (paid placement + sort weight).
+    #[serde(default)]
+    pub keyword_boost: f64,
     pub final_score: f64,
 }
 
@@ -520,8 +523,8 @@ pub struct SearchResponse {
     pub hits: Vec<RankedHit>,
 }
 
-/// Group bot configuration (anti-flood auto-delete & privacy opt-in).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Group bot configuration (anti-flood auto-delete & privacy opt-in) + R-23 modules.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GroupSettings {
     pub chat_id: i64,
     pub chat_title: String,
@@ -532,6 +535,21 @@ pub struct GroupSettings {
     pub auto_delete_secs: u32,
     pub allow_public_index: bool,
     pub safe_mode: bool,
+    /// Welcome message config (text / buttons / media), edited from the console/bot.
+    #[serde(default)]
+    pub welcome_config: Option<serde_json::Value>,
+    /// Join captcha gate switch.
+    #[serde(default)]
+    pub captcha_enabled: bool,
+    /// Words the group bot deletes on sight.
+    #[serde(default)]
+    pub shield_words: Vec<String>,
+    /// Timed ad slots config.
+    #[serde(default)]
+    pub timed_ads: Option<serde_json::Value>,
+    /// Bot menu overrides for this group.
+    #[serde(default)]
+    pub menu_config: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -835,4 +853,27 @@ pub struct QuickFilter {
     pub label: String,
     pub sort: i32,
     pub enabled: bool,
+}
+
+
+/// Keyword library row (R-20): an exact search term with an optional purchase price.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Keyword {
+    pub id: i64,
+    pub title: String,
+    pub money_cents: i64,
+    /// Times this exact keyword was searched (search demand signal).
+    pub sea: i64,
+    pub enabled: bool,
+}
+
+/// Keyword -> peer weight row (R-20). Active `paid_until` = paid top placement
+/// (kbindex `payadv`), `sort` = manual ordering weight (kbindex `sort`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct KeywordTarget {
+    pub id: i64,
+    pub keyword_id: i64,
+    pub peer_id: i64,
+    pub sort: i32,
+    pub paid_until: Option<DateTime<Utc>>,
 }

@@ -3,6 +3,7 @@ pub mod article;
 pub mod curation;
 pub mod discovery;
 pub mod mtproto_pool;
+pub mod resolver;
 pub mod scheduler;
 pub mod web_mirror;
 

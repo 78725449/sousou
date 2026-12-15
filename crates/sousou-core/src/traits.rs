@@ -227,6 +227,21 @@ pub trait StorageRepository: Send + Sync {
     /// Insert or update by unique `(vertical, facet_key, code)`.
     async fn upsert_quick_filter(&self, filter: &QuickFilter) -> Result<QuickFilter>;
 
+    // --- Keyword targeting (R-20) ---
+    async fn find_keyword(&self, title: &str) -> Result<Option<Keyword>>;
+    async fn upsert_keyword(&self, title: &str, money_cents: i64, enabled: bool) -> Result<Keyword>;
+    async fn list_keywords(&self, limit: usize) -> Result<Vec<Keyword>>;
+    async fn bump_keyword_search(&self, title: &str) -> Result<()>;
+    async fn list_keyword_targets(&self, keyword_title: &str) -> Result<Vec<KeywordTarget>>;
+    async fn upsert_keyword_target(
+        &self,
+        keyword_id: i64,
+        peer_id: i64,
+        sort: i32,
+        paid_until: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<KeywordTarget>;
+    async fn delete_keyword_target(&self, id: i64) -> Result<bool>;
+
     // --- Settings, audit trail, analytics ---
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>>;
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()>;
@@ -247,6 +262,36 @@ pub trait StorageRepository: Send + Sync {
         chat_type: &str,
     ) -> Result<()>;
     async fn get_user_recent_queries(&self, tg_user_id: i64, limit: usize) -> Result<Vec<String>>;
+    /// R-25: search log with branch / section / result source / bot profile.
+    #[allow(clippy::too_many_arguments)]
+    async fn record_search_log_ext(
+        &self,
+        tg_user_id: Option<i64>,
+        source_group_id: Option<i64>,
+        bot_username: &str,
+        query: &str,
+        category: &str,
+        result_count: usize,
+        latency_ms: u64,
+        chat_type: &str,
+        branch: &str,
+        bot_profile: &str,
+        section: &str,
+        result_source: &str,
+    ) -> Result<()> {
+        let _ = (branch, bot_profile, section, result_source);
+        self.record_search_log(
+            tg_user_id,
+            source_group_id,
+            bot_username,
+            query,
+            category,
+            result_count,
+            latency_ms,
+            chat_type,
+        )
+        .await
+    }
     /// Short-lived token -> query text map backing bot pagination buttons and deep links
     /// (callback_data and start parameters are capped at 64 bytes).
     async fn put_query_token(&self, token: &str, query: &str) -> Result<()>;

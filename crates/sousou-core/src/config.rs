@@ -39,6 +39,14 @@ pub struct RankingWeights {
     /// and adult searches never push adult results down.
     #[serde(default = "default_adult_interest_weight")]
     pub adult_interest_weight: f64,
+    /// R-21: exact-keyword target boost. A target with `sort > 0` gets up to this much
+    /// (sort/100 scaled); an active `paid_until` adds the full amount again.
+    #[serde(default = "default_keyword_target_weight")]
+    pub keyword_target_weight: f64,
+}
+
+fn default_keyword_target_weight() -> f64 {
+    0.35
 }
 
 fn default_adult_interest_weight() -> f64 {
@@ -78,6 +86,7 @@ impl Default for RankingWeights {
             min_vector_similarity: default_min_vector_similarity(),
             quality_weight: default_quality_weight(),
             adult_interest_weight: default_adult_interest_weight(),
+            keyword_target_weight: default_keyword_target_weight(),
         }
     }
 }

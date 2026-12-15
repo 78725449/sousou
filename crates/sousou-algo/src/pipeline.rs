@@ -185,6 +185,21 @@ impl HomeMixerPipeline {
             lexical_ok || vector_ok || code_hit(&c.document)
         });
 
+        // R-21: exact-keyword targets (paid placement + manual sort) boost matching peers.
+        let keyword_targets: HashMap<i64, (bool, i32)> = match self.storage.find_keyword(req.raw_query.trim()).await {
+            Ok(Some(kw)) => {
+                let _ = self.storage.bump_keyword_search(&kw.title).await;
+                self.storage
+                    .list_keyword_targets(&kw.title)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|t| (t.peer_id, (t.paid_until.is_some_and(|u| u > Utc::now()), t.sort)))
+                    .collect()
+            }
+            _ => HashMap::new(),
+        };
+
         let now = Utc::now();
         let mut scored_hits: Vec<RankedHit> = Vec::with_capacity(visible_candidates.len());
 
@@ -194,6 +209,22 @@ impl HomeMixerPipeline {
             let peer_tgcred = peer.map(|p| p.tgcred_score).unwrap_or(0.18);
             let peer_members = peer.map(|p| p.member_count).unwrap_or(0);
             let impersonation_warning = peer.map(|p| p.impersonation_risk).unwrap_or(false);
+
+            // R-21 keyword-target boost: paid placement adds the full weight; manual sort
+            // contributes up to the same amount scaled by sort/100.
+            let (kw_paid, kw_sort) = keyword_targets.get(&doc.peer_id).copied().unwrap_or((false, 0));
+            let keyword_boost = if kw_paid || kw_sort > 0 {
+                let mut b = 0.0;
+                if kw_sort > 0 {
+                    b += w.keyword_target_weight * (kw_sort.min(100) as f64 / 100.0);
+                }
+                if kw_paid {
+                    b += w.keyword_target_weight;
+                }
+                b
+            } else {
+                0.0
+            };
 
             // Reciprocal Rank Fusion baseline
             let rrf_lex = cand.lexical_rank.map(|r| 1.0 / (60.0 + r as f64)).unwrap_or(0.0);
@@ -275,6 +306,7 @@ impl HomeMixerPipeline {
                 + freshness_component
                 + bayesian_ctr_component
                 + user_affinity_component
+                + keyword_boost
                 - impersonation_penalty
                 - bait_clip_penalty)
                 .max(0.001);
@@ -305,6 +337,7 @@ impl HomeMixerPipeline {
                     user_affinity_component,
                     impersonation_penalty,
                     bait_clip_penalty,
+                    keyword_boost,
                     final_score,
                 })
             } else {
@@ -394,9 +427,15 @@ impl HomeMixerPipeline {
             .category_filter
             .map(|c| c.as_str())
             .unwrap_or("all");
+        let branch_label = req.branch().unwrap_or("all");
+        let bot_profile_label = if req.bot_profile == BotProfileMode::SafeIos {
+            "safe_ios"
+        } else {
+            "full_access"
+        };
         let _ = self
             .storage
-            .record_search_log(
+            .record_search_log_ext(
                 req.tg_user_id,
                 req.source_group_id,
                 if req.bot_profile == BotProfileMode::SafeIos {
@@ -413,6 +452,10 @@ impl HomeMixerPipeline {
                 } else {
                     "private"
                 },
+                branch_label,
+                bot_profile_label,
+                "own",
+                "own",
             )
             .await;
 

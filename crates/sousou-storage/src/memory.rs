@@ -41,6 +41,8 @@ pub struct MemoryStorage {
     categories: RwLock<Vec<Category>>,
     facets: RwLock<Vec<Facet>>,
     quick_filters: RwLock<Vec<QuickFilter>>,
+    keywords: RwLock<Vec<Keyword>>,
+    keyword_targets: RwLock<Vec<KeywordTarget>>,
 }
 
 #[derive(Clone)]
@@ -95,6 +97,8 @@ impl MemoryStorage {
             categories: RwLock::new(Vec::new()),
             facets: RwLock::new(Vec::new()),
             quick_filters: RwLock::new(Vec::new()),
+            keywords: RwLock::new(Vec::new()),
+            keyword_targets: RwLock::new(Vec::new()),
         }
     }
 
@@ -1425,6 +1429,113 @@ impl StorageRepository for MemoryStorage {
         let row = QuickFilter { id: self.next_id.fetch_add(1, Ordering::Relaxed), ..filter.clone() };
         rows.push(row.clone());
         Ok(row)
+    }
+
+    async fn find_keyword(&self, title: &str) -> Result<Option<Keyword>> {
+        let needle = title.trim().to_lowercase();
+        Ok(self
+            .keywords
+            .read()
+            .iter()
+            .find(|k| k.title.trim().to_lowercase() == needle)
+            .cloned())
+    }
+
+    async fn upsert_keyword(&self, title: &str, money_cents: i64, enabled: bool) -> Result<Keyword> {
+        let title = title.trim();
+        let mut rows = self.keywords.write();
+        if let Some(existing) = rows.iter_mut().find(|k| k.title.eq_ignore_ascii_case(title)) {
+            existing.money_cents = money_cents;
+            existing.enabled = enabled;
+            return Ok(existing.clone());
+        }
+        let row = Keyword {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            title: title.to_string(),
+            money_cents,
+            sea: 0,
+            enabled,
+        };
+        rows.push(row.clone());
+        Ok(row)
+    }
+
+    async fn list_keywords(&self, limit: usize) -> Result<Vec<Keyword>> {
+        let mut rows: Vec<Keyword> = self.keywords.read().clone();
+        rows.sort_by(|a, b| b.sea.cmp(&a.sea).then(a.id.cmp(&b.id)));
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
+    async fn bump_keyword_search(&self, title: &str) -> Result<()> {
+        let needle = title.trim().to_lowercase();
+        if let Some(k) = self
+            .keywords
+            .write()
+            .iter_mut()
+            .find(|k| k.title.trim().to_lowercase() == needle)
+        {
+            k.sea += 1;
+        }
+        Ok(())
+    }
+
+    async fn list_keyword_targets(&self, keyword_title: &str) -> Result<Vec<KeywordTarget>> {
+        let needle = keyword_title.trim().to_lowercase();
+        let Some(kw) = self
+            .keywords
+            .read()
+            .iter()
+            .find(|k| k.title.trim().to_lowercase() == needle)
+            .cloned()
+        else {
+            return Ok(Vec::new());
+        };
+        let now = Utc::now();
+        let mut rows: Vec<KeywordTarget> = self
+            .keyword_targets
+            .read()
+            .iter()
+            .filter(|t| t.keyword_id == kw.id)
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| {
+            let pa = a.paid_until.is_some_and(|u| u > now);
+            let pb = b.paid_until.is_some_and(|u| u > now);
+            pb.cmp(&pa).then(b.sort.cmp(&a.sort)).then(a.id.cmp(&b.id))
+        });
+        Ok(rows)
+    }
+
+    async fn upsert_keyword_target(
+        &self,
+        keyword_id: i64,
+        peer_id: i64,
+        sort: i32,
+        paid_until: Option<chrono::DateTime<Utc>>,
+    ) -> Result<KeywordTarget> {
+        let mut rows = self.keyword_targets.write();
+        if let Some(existing) = rows.iter_mut().find(|t| t.keyword_id == keyword_id && t.peer_id == peer_id) {
+            existing.sort = sort;
+            existing.paid_until = paid_until;
+            return Ok(existing.clone());
+        }
+        let row = KeywordTarget {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            keyword_id,
+            peer_id,
+            sort,
+            paid_until,
+        };
+        rows.push(row.clone());
+        Ok(row)
+    }
+
+    async fn delete_keyword_target(&self, id: i64) -> Result<bool> {
+        let mut rows = self.keyword_targets.write();
+        let before = rows.len();
+        rows.retain(|t| t.id != id);
+        Ok(rows.len() != before)
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {

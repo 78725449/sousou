@@ -100,6 +100,7 @@ async fn test_end_to_end_video_vertical_anti_bait_scam_and_monetization() {
             auto_delete_secs: 60,
             allow_public_index: true,
             safe_mode: false,
+            ..Default::default()
         })
         .await
         .unwrap();

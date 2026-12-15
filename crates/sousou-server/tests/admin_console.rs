@@ -389,3 +389,66 @@ async fn dimensions_roundtrip_through_admin_api() {
     assert_eq!(status, 200, "{body}");
     assert!(body["facets"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn keyword_targets_roundtrip_and_count_searches() {
+    let h = Harness::start().await;
+
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/target-keywords",
+            Some(json!({"title":"量子计算","money_cents":500,"enabled":true})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let kid = body["keyword"]["id"].as_i64().unwrap();
+
+    // Upsert target by keyword_id
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/keyword-targets",
+            Some(json!({"keyword_id": kid, "peer_id": 1001, "sort": 50})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let tid = body["target"]["id"].as_i64().unwrap();
+
+    // Upsert same (keyword, peer) updates in place, resolving keyword by title
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/keyword-targets",
+            Some(json!({"keyword": "量子计算", "peer_id": 1001, "sort": 80,
+                        "paid_until": "2099-01-01T00:00:00Z"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["target"]["sort"], 80);
+    assert_eq!(body["target"]["id"], tid);
+
+    let (status, body) = h.admin("GET", "/api/admin/keyword-targets?keyword=量子计算", None).await;
+    assert_eq!(status, 200, "{body}");
+    let targets = body["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0]["sort"], 80);
+
+    // An exact-keyword search bumps `sea` and succeeds.
+    let (status, body) = h
+        .call("POST", "/api/search/explain", Some(json!({"query": "量子计算"})), None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (_, body) = h.admin("GET", "/api/admin/target-keywords", None).await;
+    assert_eq!(body["keywords"][0]["sea"], 1);
+
+    // Delete is idempotent-ish: second delete is 404.
+    let (status, _) = h
+        .admin("DELETE", &format!("/api/admin/keyword-targets/{tid}"), None)
+        .await;
+    assert_eq!(status, 200);
+    let (status, _) = h
+        .admin("DELETE", &format!("/api/admin/keyword-targets/{tid}"), None)
+        .await;
+    assert_eq!(status, 404);
+}

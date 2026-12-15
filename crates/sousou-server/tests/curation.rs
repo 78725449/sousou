@@ -195,6 +195,7 @@ async fn rereview_retires_tiny_discovered_peers_but_keeps_groups_the_bot_serves(
             auto_delete_secs: 60,
             allow_public_index: true,
             safe_mode: false,
+            ..Default::default()
         })
         .await
         .unwrap();

@@ -18,6 +18,9 @@ const PAYMENT_ORDERS_SQL: &str = include_str!("../../../migrations/0007_payment_
 const GENERALIZE_SQL: &str = include_str!("../../../migrations/0008_generalize.sql");
 const DIMENSIONS_SQL: &str = include_str!("../../../migrations/0009_dimensions.sql");
 const BRANCHES_SQL: &str = include_str!("../../../migrations/0010_branches.sql");
+const KEYWORDS_SQL: &str = include_str!("../../../migrations/0011_keywords.sql");
+const GROUP_MODULES_SQL: &str = include_str!("../../../migrations/0012_group_modules.sql");
+const SEARCH_LOG_FIELDS_SQL: &str = include_str!("../../../migrations/0013_search_logs_fields.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -70,6 +73,26 @@ fn row_to_quick_filter(r: &sqlx::postgres::PgRow) -> QuickFilter {
         label: r.get("label"),
         sort: r.get("sort"),
         enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_keyword(r: &sqlx::postgres::PgRow) -> Keyword {
+    Keyword {
+        id: r.get("id"),
+        title: r.get("title"),
+        money_cents: r.get("money_cents"),
+        sea: r.get("sea"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_keyword_target(r: &sqlx::postgres::PgRow) -> KeywordTarget {
+    KeywordTarget {
+        id: r.get("id"),
+        keyword_id: r.get("keyword_id"),
+        peer_id: r.get("peer_id"),
+        sort: r.get("sort"),
+        paid_until: r.get("paid_until"),
     }
 }
 
@@ -127,6 +150,9 @@ impl PostgresRedisStorage {
             ("0008_generalize", GENERALIZE_SQL),
             ("0009_dimensions", DIMENSIONS_SQL),
             ("0010_branches", BRANCHES_SQL),
+            ("0011_keywords", KEYWORDS_SQL),
+            ("0012_group_modules", GROUP_MODULES_SQL),
+            ("0013_search_logs_fields", SEARCH_LOG_FIELDS_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -944,8 +970,12 @@ impl StorageRepository for PostgresRedisStorage {
     async fn upsert_group_settings(&self, s: &GroupSettings) -> Result<()> {
         sqlx::query(
             r#"
-            INSERT INTO group_settings (chat_id, chat_title, chat_username, owner_tg_uid, trigger_mode, auto_delete_secs, allow_public_index, safe_mode, updated_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
+            INSERT INTO group_settings (
+                chat_id, chat_title, chat_username, owner_tg_uid, trigger_mode, auto_delete_secs,
+                allow_public_index, safe_mode, welcome_config, captcha_enabled, shield_words,
+                timed_ads, menu_config, updated_at
+            )
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
             ON CONFLICT (chat_id) DO UPDATE SET
                 chat_title = EXCLUDED.chat_title,
                 chat_username = EXCLUDED.chat_username,
@@ -953,6 +983,11 @@ impl StorageRepository for PostgresRedisStorage {
                 auto_delete_secs = EXCLUDED.auto_delete_secs,
                 allow_public_index = EXCLUDED.allow_public_index,
                 safe_mode = EXCLUDED.safe_mode,
+                welcome_config = EXCLUDED.welcome_config,
+                captcha_enabled = EXCLUDED.captcha_enabled,
+                shield_words = EXCLUDED.shield_words,
+                timed_ads = EXCLUDED.timed_ads,
+                menu_config = EXCLUDED.menu_config,
                 updated_at = NOW()
             "#,
         )
@@ -964,6 +999,11 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(s.auto_delete_secs as i32)
         .bind(s.allow_public_index)
         .bind(s.safe_mode)
+        .bind(&s.welcome_config)
+        .bind(s.captcha_enabled)
+        .bind(&s.shield_words)
+        .bind(&s.timed_ads)
+        .bind(&s.menu_config)
         .execute(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;
@@ -985,6 +1025,11 @@ impl StorageRepository for PostgresRedisStorage {
             auto_delete_secs: r.get::<i32, _>("auto_delete_secs") as u32,
             allow_public_index: r.get("allow_public_index"),
             safe_mode: r.get("safe_mode"),
+            welcome_config: r.get("welcome_config"),
+            captcha_enabled: r.get("captcha_enabled"),
+            shield_words: r.get("shield_words"),
+            timed_ads: r.get("timed_ads"),
+            menu_config: r.get("menu_config"),
         }))
     }
 
@@ -1519,6 +1564,42 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(result_count as i32)
         .bind(latency_ms as i32)
         .bind(chat_type)
+        .execute(&self.pg)
+        .await;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_search_log_ext(
+        &self,
+        tg_user_id: Option<i64>,
+        source_group_id: Option<i64>,
+        bot_username: &str,
+        query: &str,
+        category: &str,
+        result_count: usize,
+        latency_ms: u64,
+        chat_type: &str,
+        branch: &str,
+        bot_profile: &str,
+        section: &str,
+        result_source: &str,
+    ) -> Result<()> {
+        let _ = sqlx::query(
+            "INSERT INTO search_logs (tg_user_id, source_group_id, bot_username, query_raw, category, result_count, latency_ms, source_chat_type, branch, bot_profile, section, result_source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+        )
+        .bind(tg_user_id)
+        .bind(source_group_id)
+        .bind(bot_username)
+        .bind(query)
+        .bind(category)
+        .bind(result_count as i32)
+        .bind(latency_ms as i32)
+        .bind(chat_type)
+        .bind(branch)
+        .bind(bot_profile)
+        .bind(section)
+        .bind(result_source)
         .execute(&self.pg)
         .await;
         Ok(())
@@ -2318,6 +2399,92 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(db_err)?;
         Ok(row_to_quick_filter(&row))
+    }
+
+    async fn find_keyword(&self, title: &str) -> Result<Option<Keyword>> {
+        let row = sqlx::query("SELECT * FROM keywords WHERE lower(title) = lower($1) LIMIT 1")
+            .bind(title.trim())
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.as_ref().map(row_to_keyword))
+    }
+
+    async fn upsert_keyword(&self, title: &str, money_cents: i64, enabled: bool) -> Result<Keyword> {
+        let row = sqlx::query(
+            "INSERT INTO keywords (title, money_cents, enabled) VALUES ($1, $2, $3) \
+             ON CONFLICT (title) DO UPDATE SET money_cents = EXCLUDED.money_cents, enabled = EXCLUDED.enabled, updated_at = NOW() \
+             RETURNING *",
+        )
+        .bind(title.trim())
+        .bind(money_cents)
+        .bind(enabled)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_keyword(&row))
+    }
+
+    async fn list_keywords(&self, limit: usize) -> Result<Vec<Keyword>> {
+        let rows = sqlx::query("SELECT * FROM keywords ORDER BY sea DESC, id LIMIT $1")
+            .bind(limit as i64)
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_keyword).collect())
+    }
+
+    async fn bump_keyword_search(&self, title: &str) -> Result<()> {
+        sqlx::query("UPDATE keywords SET sea = sea + 1, updated_at = NOW() WHERE lower(title) = lower($1)")
+            .bind(title.trim())
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn list_keyword_targets(&self, keyword_title: &str) -> Result<Vec<KeywordTarget>> {
+        let rows = sqlx::query(
+            "SELECT t.* FROM keyword_targets t JOIN keywords k ON k.id = t.keyword_id \
+             WHERE lower(k.title) = lower($1) \
+             ORDER BY (t.paid_until IS NOT NULL AND t.paid_until > NOW()) DESC, t.sort DESC, t.id",
+        )
+        .bind(keyword_title.trim())
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_keyword_target).collect())
+    }
+
+    async fn upsert_keyword_target(
+        &self,
+        keyword_id: i64,
+        peer_id: i64,
+        sort: i32,
+        paid_until: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<KeywordTarget> {
+        let row = sqlx::query(
+            "INSERT INTO keyword_targets (keyword_id, peer_id, sort, paid_until) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (keyword_id, peer_id) DO UPDATE SET sort = EXCLUDED.sort, paid_until = EXCLUDED.paid_until, updated_at = NOW() \
+             RETURNING *",
+        )
+        .bind(keyword_id)
+        .bind(peer_id)
+        .bind(sort)
+        .bind(paid_until)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_keyword_target(&row))
+    }
+
+    async fn delete_keyword_target(&self, id: i64) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM keyword_targets WHERE id = $1")
+            .bind(id)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {
