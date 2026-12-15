@@ -138,6 +138,7 @@ const state = {
     loaded: false,
     walletResp: null,
     groupsCount: 0,
+    bot: '',
     showBalance: true,
     assetOpen: false,
     digest: loadFlag('sousou_daily_digest'),
@@ -997,7 +998,7 @@ function renderGroups() {
 
   const nodes = [];
 
-  // 增长顶部：经营概览 / 增长事项 + 经营工具
+  // 增长顶部：经营概览 / 增长事项
   const growthTab = g.growthTab === 'items' ? 'items' : 'overview';
   const gtabs = h('div', { class: 'growth-tabs', role: 'tablist', 'aria-label': '增长视图' });
   for (const [code, label] of [['overview', '经营概览'], ['items', '增长事项 ' + all.length]]) {
@@ -1019,49 +1020,26 @@ function renderGroups() {
     nodes.push(h('div', { class: 'growth-card' },
       h('div', { class: 'growth-card-title', text: '近 7 天群组表现' }),
       h('div', { class: 'growth-card-sub', text: '暂未取得群组统计，有数据后会在这里更新。' })));
-    nodes.push(h('div', { class: 'growth-section-title', text: '经营工具' }));
-    const tools = h('div', { class: 'growth-tools' });
-    for (const [icon, title, meta, guide] of [
-      ['📈', '营销中心', '广告投放', '请在 Bot 中打开「我的 → 营销中心」。'],
-      ['📖', 'Botgram', '客服与经营', '请在 Bot 中打开「我的 → 增长台 → Botgram变现」。'],
-    ]) {
-      tools.append(h('button', {
-        type: 'button', class: 'growth-tool',
+
+  }
+
+  nodes.push(h('div', { class: 'grp-add-card' },
+    h('div', { class: 'grp-add-title', text: '添加新的群频道' }),
+    h('div', { class: 'grp-add-row' },
+      h('button', {
+        type: 'button', class: 'grp-add-btn primary', text: '添加到群组',
         onclick: () => {
-          if (data.bot) openLink('https://t.me/' + data.bot);
-          else notify(guide);
+          if (data.bot) openLink(`https://t.me/${data.bot}?startgroup=add`);
+          else notify('请在 Telegram 中打开机器人后再添加到群组');
         },
-      },
-        h('span', { class: 'growth-tool-ic', text: icon }),
-        h('span', { class: 'growth-tool-title', text: title }),
-        h('span', { class: 'growth-tool-meta' }, h('span', { text: meta }), h('span', { class: 'chev', text: '›' }))));
-    }
-    nodes.push(tools);
-  }
-
-  const tabs = h('div', { class: 'grp-tabs', role: 'tablist', 'aria-label': '群频道类型' });
-  for (const [code, label, n] of [['all', '全部', counts.all], ['group', '群组', counts.group], ['channel', '频道', counts.channel]]) {
-    tabs.append(h('button', {
-      type: 'button',
-      class: `grp-tab${g.tab === code ? ' active' : ''}`,
-      'aria-selected': String(g.tab === code),
-      text: `${label} ${n}`,
-      onclick: () => { if (g.tab === code) return; g.tab = code; renderGroups(); },
-    }));
-  }
-  nodes.push(tabs);
-
-  const issues = h('div', { class: 'grp-issue-row' });
-  issues.append(h('span', { class: 'grp-issue-label', text: '事项' }));
-  for (const [code, label] of [['all', '不限'], ['pending', `待处理 ${counts.pending}`], ['optimizable', `可优化 ${counts.optimizable}`]]) {
-    issues.append(h('button', {
-      type: 'button',
-      class: `grp-issue${g.issue === code ? ' active' : ''}`,
-      text: label,
-      onclick: () => { if (g.issue === code) return; g.issue = code; renderGroups(); },
-    }));
-  }
-  nodes.push(issues);
+      }),
+      h('button', {
+        type: 'button', class: 'grp-add-btn', text: '添加到频道',
+        onclick: () => {
+          if (data.bot) openLink(`https://t.me/${data.bot}?startchannel=add`);
+          else notify('请在 Telegram 中打开机器人后再添加到频道');
+        },
+      }))));
 
   nodes.push(h('div', { class: 'grp-head' },
     h('div', { class: 'grp-head-title', text: '我的群组与频道' }),
@@ -1071,7 +1049,7 @@ function renderGroups() {
   if (!visible.length) {
     let msg;
     if (!data.authenticated) msg = '在 Telegram 中打开并授权后可查看你管理的群组与频道。';
-    else if (!all.length) msg = '还没有管理的群组或频道，点击下方按钮把机器人拉进去。';
+    else if (!all.length) msg = '还没有管理的群组或频道，点击上方按钮把机器人拉进去。';
     else if (g.issue === 'pending') msg = '当前没有待处理的群频道事项。';
     else if (g.issue === 'optimizable') msg = '当前没有可优化的群频道。';
     else msg = '该分类下暂无群组或频道。';
@@ -1102,23 +1080,6 @@ function renderGroups() {
   }
   nodes.push(listCard);
 
-  nodes.push(h('div', { class: 'grp-add-card' },
-    h('div', { class: 'grp-add-title', text: '添加新的群频道' }),
-    h('div', { class: 'grp-add-row' },
-      h('button', {
-        type: 'button', class: 'grp-add-btn primary', text: '添加到群组',
-        onclick: () => {
-          if (data.bot) openLink(`https://t.me/${data.bot}?startgroup=add`);
-          else notify('请在 Telegram 中打开机器人后再添加到群组');
-        },
-      }),
-      h('button', {
-        type: 'button', class: 'grp-add-btn', text: '添加到频道',
-        onclick: () => {
-          if (data.bot) openLink(`https://t.me/${data.bot}?startchannel=add`);
-          else notify('请在 Telegram 中打开机器人后再添加到频道');
-        },
-      }))));
 
   // 由发现页迁入：群频道榜 / 发现分类
   nodes.push(...discoverExtraNodes(data));
@@ -1135,18 +1096,22 @@ async function loadMe() {
   view.replaceChildren(loadingNode('加载中…'));
   let walletResp = null;
   let groupsCount = 0;
+  let bot = '';
   try {
-    const [mine, wallet] = await Promise.all([
+    const [mine, wallet, menu] = await Promise.all([
       api('/api/groups/mine').catch(() => null),
       initData ? api('/api/payments/webapp/wallet').catch(() => null) : Promise.resolve(null),
+      api('/api/menu').catch(() => null),
     ]);
     if (mine && Array.isArray(mine.groups)) groupsCount = mine.groups.length;
     walletResp = wallet || null;
+    if (menu && menu.bot_username) bot = String(menu.bot_username).replace(/^@/, '');
   } catch (_) { /* ignore */ }
   if (state.nav !== 'me') return;
   state.me.loaded = true;
   state.me.walletResp = walletResp;
   state.me.groupsCount = groupsCount;
+  state.me.bot = bot;
   renderMe();
 }
 
@@ -1218,6 +1183,25 @@ function renderMe() {
         type: 'button', class: 'me-asset-link',
         onclick: () => notify(wallet ? `群主收益：${money(wallet.earning_balance_cents)}` : '请在 Telegram 内打开后查看邀请收益'),
       }, h('span', { text: '邀请收益' }), h('span', { class: 'chev', text: '›' })))));
+
+  nodes.push(h('div', { class: 'me-section-title', text: '经营工具' }));
+  const meToolsBox = h('div', { class: 'growth-tools' });
+  for (const [icon, title, meta, guide] of [
+    ['📈', '营销中心', '广告投放', '请在 Bot 中打开「我的 → 营销中心」。'],
+    ['📖', 'Botgram', '客服与经营', '请在 Bot 中打开「我的 → 增长台 → Botgram变现」。'],
+  ]) {
+    meToolsBox.append(h('button', {
+      type: 'button', class: 'growth-tool',
+      onclick: () => {
+        if (state.me.bot) openLink('https://t.me/' + state.me.bot);
+        else notify(guide);
+      },
+    },
+      h('span', { class: 'growth-tool-ic', text: icon }),
+      h('span', { class: 'growth-tool-title', text: title }),
+      h('span', { class: 'growth-tool-meta' }, h('span', { text: meta }), h('span', { class: 'chev', text: '›' }))));
+  }
+  nodes.push(meToolsBox);
 
   nodes.push(h('div', { class: 'me-section-title', text: '个人工具' }));
   nodes.push(h('div', { class: 'me-list-card' },
