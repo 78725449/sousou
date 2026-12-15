@@ -394,6 +394,89 @@ impl HomeMixerPipeline {
             selected.push(hit);
         }
 
+        // ---- P3: aggregate ("federated") results, appended AFTER own results ----
+        // Underlying order: ads (top_ad slot) -> own hits -> deduped snapshot items.
+        // The merged list is ONE flat stream (no visible section): pagination slices it as a whole.
+        if sousou_core::federation_enabled() {
+            if let Ok(Some((snap, items))) = self.storage.latest_keyword_snapshot(&req.raw_query).await {
+                let own_usernames: HashSet<String> = selected
+                    .iter()
+                    .filter_map(|h| h.document.peer_username.as_ref())
+                    .map(|u| u.trim_start_matches('@').to_ascii_lowercase())
+                    .collect();
+                // Aggregate items are channel/group cards: never part of the `content` branch,
+                // and excluded whenever a content-kind facet is selected.
+                let excludes_aggregate = req.branch() == Some("content") || req.kind_filter().is_some();
+                if !excludes_aggregate {
+                    let branch_filter = req.branch();
+                    let mut seen: HashSet<String> = HashSet::new();
+                    for item in items {
+                        let uname = item.username.trim().trim_start_matches('@').to_ascii_lowercase();
+                        if uname.is_empty() || !seen.insert(uname.clone()) {
+                            continue;
+                        }
+                        if own_usernames.contains(&uname) {
+                            continue;
+                        }
+                        let kind_l = item.kind.to_ascii_lowercase();
+                        let item_branch = if kind_l == "group" || kind_l == "forum" { "group" } else { "channel" };
+                        if let Some(b) = branch_filter {
+                            if item_branch != b {
+                                continue;
+                            }
+                        }
+                        // Already-collected peers never show up as federated.
+                        if self
+                            .storage
+                            .find_peer_by_username(&uname)
+                            .await
+                            .ok()
+                            .flatten()
+                            .is_some()
+                        {
+                            continue;
+                        }
+                        let now = Utc::now();
+                        let doc_kind = if item_branch == "group" { DocKind::Group } else { DocKind::Channel };
+                        let doc = IndexedDocument {
+                            doc_id: format!("fed:{}:{}", snap.id, item.position),
+                            doc_kind,
+                            peer_id: 0,
+                            peer_username: Some(uname.clone()),
+                            peer_title: item.title.clone(),
+                            message_id: None,
+                            url: format!("https://t.me/{uname}"),
+                            title: item.title.clone(),
+                            body: String::new(),
+                            media_codes: Vec::new(),
+                            media_meta: MediaMeta::default(),
+                            media_fingerprint: 0,
+                            is_nsfw: false,
+                            has_vector: false,
+                            views: 0,
+                            forwards: 0,
+                            replies: 0,
+                            impressions: 0,
+                            clicks: 0,
+                            simhash: 0,
+                            published_at: now,
+                            indexed_at: now,
+                        };
+                        selected.push(RankedHit {
+                            document: doc,
+                            peer_tgcred: 0.0,
+                            peer_member_count: item.member_count,
+                            impersonation_warning: false,
+                            is_short_preview_clip: false,
+                            folded_similar_count: 0,
+                            score: 0.0,
+                            breakdown: None,
+                        });
+                    }
+                }
+            }
+        }
+
         let total_candidates = selected.len();
         let start_idx = (page - 1) * page_size;
         let has_next_page = total_candidates > start_idx + page_size;

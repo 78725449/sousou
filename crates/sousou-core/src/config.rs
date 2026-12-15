@@ -93,6 +93,15 @@ impl Default for RankingWeights {
 
 pub type SharedWeights = Arc<RwLock<RankingWeights>>;
 
+/// Aggregate ("federated") search switch — bootstrap default ON.
+/// When on, a search appends deduped snapshot items after own results in one flat list;
+/// turn it off (`FEDERATION_ENABLED=false`) to deprecate aggregate search without code changes.
+pub fn federation_enabled() -> bool {
+    std::env::var("FEDERATION_ENABLED")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+        .unwrap_or(true)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmbeddingMode {
@@ -113,6 +122,8 @@ pub struct BotEndpointConfig {
 pub struct AppConfig {
     /// 垂类策略：video（默认，保护影视基线）| generic（通用）。P0/R-02 先落配置，P1 再接入 VerticalProfile。
     pub vertical_profile: String,
+    /// 聚合搜索总开关（默认开）；关闭后搜索只返回自有结果。
+    pub federation_enabled: bool,
     pub database_url: Option<String>,
     pub redis_url: Option<String>,
     pub qdrant_url: Option<String>,
@@ -281,6 +292,7 @@ impl AppConfig {
             .unwrap_or(database_url.is_none());
 
         Self {
+            federation_enabled: federation_enabled(),
             vertical_profile: {
                 let v = env::var("VERTICAL_PROFILE")
                     .unwrap_or_else(|_| "video".to_string())
