@@ -38,13 +38,7 @@ const RANK_TITLES = {
   channel: '🏆 频道排行榜',
   group: '🏆 群组排行榜',
   video: '🏆 视频排行榜',
-  new: '🏆 新秀排行榜',
-};
-const RANK_SUBTITLES = {
-  channel: '更新且数据达标',
-  group: '群组活跃度数据达标',
-  video: '群组/频道数据达标',
-  new: '新秀评级达标',
+  new: '⭐ 新秀排行榜',
 };
 
 const SEARCH_CHIPS = [
@@ -474,7 +468,6 @@ function renderHot() {
   if (!data) { loadHot(true); return; }
 
   const all = Array.isArray(data.keywords) ? data.keywords : [];
-  const total = all.length;
 
   const list = h('div', { class: 'hot-list' });
   if (!all.length) {
@@ -532,8 +525,7 @@ function renderHot() {
   view.replaceChildren(h('section', { class: 'card' },
     h('div', { class: 'card-head hot-head' },
       h('div', { class: 'hot-head-title' },
-        h('div', { class: 'card-title', text: '🔥 正在发生' }),
-        h('div', { class: 'card-sub', text: `共 ${total} 条热点` })),
+        h('div', { class: 'card-title', text: '🔥 正在发生' })),
       h('div', { class: 'hot-head-right' }, filter)),
     list));
 }
@@ -541,12 +533,9 @@ function renderHot() {
 function renderRanking(seg) {
   const view = document.getElementById('view');
   const title = RANK_TITLES[seg] || '🏆 排行榜';
-  const sub = RANK_SUBTITLES[seg] || '';
   view.replaceChildren(h('section', { class: 'card rank-card' },
     h('div', { class: 'card-head' },
-      h('div', {},
-        h('div', { class: 'card-title', text: title }),
-        h('div', { class: 'card-sub', text: sub }))),
+      h('div', {}, h('div', { class: 'card-title', text: title }))),
     h('div', { class: 'hot-list' },
       h('div', { class: 'empty', text: '暂无达标榜单数据' }))));
 }
