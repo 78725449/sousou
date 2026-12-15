@@ -3,8 +3,8 @@ use crate::gate::{GateDecision, ValueGate};
 use crate::lexical::TantivyLexicalIndex;
 use crate::vector::HybridVectorStore;
 use sousou_algo::{
-    compute_media_fingerprint, compute_simhash, compute_tgcred_and_scam_risk, extract_media_codes,
-    infer_nsfw_content, HomeMixerPipeline, SafetySentinel,
+    compute_simhash, compute_tgcred_and_scam_risk, infer_nsfw_content, vertical, HomeMixerPipeline,
+    SafetySentinel,
 };
 use sousou_core::*;
 use std::sync::Arc;
@@ -127,7 +127,7 @@ impl SearchEngine {
         }
 
         let card_text = format!("{} {}", peer.title, peer.about);
-        let codes = extract_media_codes(&card_text);
+        let codes = vertical::current().extract_entities(&card_text);
         // Sticky: the AI reviewer may have labelled it adult from posts a refresh no longer sees.
         let was_adult = self.storage.get_peer(peer.id).await.ok().flatten().is_some_and(|p| p.is_nsfw);
         peer.is_nsfw = peer.is_nsfw || was_adult || infer_nsfw_content(&card_text, &codes);
@@ -243,14 +243,14 @@ impl SearchEngine {
 
         let full_text = format!("{} {}", doc.title, doc.body);
         if doc.media_codes.is_empty() {
-            doc.media_codes = extract_media_codes(&full_text);
+            doc.media_codes = vertical::current().extract_entities(&full_text);
         }
         doc.is_nsfw = doc.is_nsfw || infer_nsfw_content(&full_text, &doc.media_codes);
         if doc.simhash == 0 {
             doc.simhash = compute_simhash(&full_text);
         }
         if doc.media_fingerprint == 0 {
-            doc.media_fingerprint = compute_media_fingerprint(doc.doc_kind, &doc.media_meta);
+            doc.media_fingerprint = vertical::current().fingerprint(doc.doc_kind, &doc.media_meta);
         }
         doc.has_vector = decision == GateDecision::FullHybridVector;
 

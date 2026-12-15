@@ -1,7 +1,6 @@
 use crate::ads::AdAuctionEngine;
 use crate::query::QueryHydrator;
 use crate::simhash::hamming_distance;
-use crate::video_vertical::evaluate_video_quality;
 use chrono::Utc;
 use futures::future::join_all;
 use sousou_core::*;
@@ -136,7 +135,7 @@ impl HomeMixerPipeline {
             }
 
             // Targeted video vertical sub-filters
-            if !passes_video_sub_filter(doc, req.video_filter) {
+            if !crate::vertical::current().matches_filter(doc, req.video_filter.code()) {
                 continue;
             }
 
@@ -199,7 +198,7 @@ impl HomeMixerPipeline {
             let tgcred_component = peer_tgcred.clamp(0.0, 1.0) * w.tgcred_weight;
 
             // Video full-feature quality vs 30s VIP bait penalty
-            let vid_eval = evaluate_video_quality(doc.doc_kind, &doc.title, &doc.body, &doc.media_meta);
+            let vid_eval = crate::vertical::current().quality(doc.doc_kind, &doc.title, &doc.body, &doc.media_meta);
             let video_quality_component = vid_eval.quality_score * w.video_quality_weight;
             let bait_clip_penalty = if vid_eval.is_bait_clip {
                 w.bait_clip_penalty
@@ -418,26 +417,6 @@ impl HomeMixerPipeline {
     }
 }
 
-fn passes_video_sub_filter(doc: &IndexedDocument, filter: VideoSubFilter) -> bool {
-    match filter {
-        VideoSubFilter::All => true,
-        VideoSubFilter::LongForm15m => {
-            doc.doc_kind == DocKind::Video && doc.media_meta.duration_secs.unwrap_or(0) >= 900
-        }
-        VideoSubFilter::Hd4K => doc.doc_kind == DocKind::Video && doc.media_meta.is_hd_or_4k(),
-        VideoSubFilter::Subtitled => {
-            doc.doc_kind == DocKind::Video
-                && (doc.media_meta.has_chinese_sub
-                    || doc.title.contains("中字")
-                    || doc.body.contains("中文字幕"))
-        }
-        VideoSubFilter::CollectionPack => {
-            doc.media_meta.is_collection_pack
-                || doc.title.contains("合集")
-                || doc.title.contains("全集")
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

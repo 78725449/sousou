@@ -24,6 +24,10 @@ async fn main() -> anyhow::Result<()> {
 
     info!("Booting SouSou (搜搜) Rust Hybrid Telegram Search Engine...");
 
+    // Vertical profile (R-10): defaults to `video` so the protected baseline is unchanged.
+    sousou_algo::vertical::init(&config.vertical_profile);
+    info!(profile = sousou_algo::vertical::current().name(), "Vertical profile active");
+
     // 1. Storage Layer (PostgreSQL + Redis, or seamless embedded MemoryStorage fallback)
     let storage = connect_or_fallback(&config).await;
 

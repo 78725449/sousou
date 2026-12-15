@@ -1,4 +1,4 @@
-use crate::video_vertical::{expand_synonyms, extract_media_codes, infer_nsfw_content, SafetySentinel};
+use crate::video_vertical::{infer_nsfw_content, SafetySentinel};
 use sousou_core::{Embedder, HydratedQuery, Result, SearchRequest, StorageRepository};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -88,9 +88,9 @@ impl QueryHydrator {
         }
         working = kept_parts.join(" ");
 
-        let extracted_codes = extract_media_codes(&working);
+        let extracted_codes = crate::vertical::current().extract_entities(&working);
         let normalized_text = normalize_cjk(&working);
-        let expanded_terms = expand_synonyms(&normalized_text);
+        let expanded_terms = crate::vertical::current().synonyms(&normalized_text);
         let inferred_nsfw_intent = infer_nsfw_content(&normalized_text, &extracted_codes);
 
         let user_category_affinity = if let Some(uid) = req.tg_user_id {
