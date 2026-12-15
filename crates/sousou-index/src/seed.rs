@@ -381,12 +381,12 @@ pub async fn seed_demo_ecosystem(engine: &SearchEngine) -> Result<()> {
         .create_ad_campaign(AdCampaign {
             id: 2,
             owner_tg_uid: 0,
-            advertiser: "猫探官方合作".into(),
+            advertiser: "搜搜官方合作".into(),
             placement: "button_sponsor".into(),
             keywords: vec![],
             match_mode: "broad".into(),
-            title: "💎 自助买词置顶推广 | 拉猫探进群立赚 USDT 分成".into(),
-            target_url: "https://t.me/maotan_bot?start=ad_center".into(),
+            title: "💎 自助买词置顶推广 | 拉搜搜进群立赚 USDT 分成".into(),
+            target_url: "https://t.me/sousou_bot?start=ad_center".into(),
             is_nsfw: false,
             bid_cpm_cents: 200,
             daily_budget_cents: 100_000,
@@ -438,7 +438,7 @@ async fn seed_demo_console(engine: &SearchEngine) -> Result<()> {
         ("fc2 3192841", 0), ("fc2 3192841", 0), ("中文字幕 合集", 0), ("网格交易", 1),
     ];
     for (i, (q, n)) in searches.iter().enumerate() {
-        st.record_search_log(Some(7_400_000 + i as i64 % 3), None, "maotan_bot", q, "all", *n, 18 + i as u64 * 3, "private")
+        st.record_search_log(Some(7_400_000 + i as i64 % 3), None, "sousou_bot", q, "all", *n, 18 + i as u64 * 3, "private")
             .await?;
     }
     Ok(())

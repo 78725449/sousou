@@ -107,7 +107,7 @@ async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboard
 }
 
 const START_WELCOME: &str = concat!(
-    "🐱 <b>欢迎使用【猫探 MaoTan】全网搜片 &amp; 热推引擎</b>\n\n",
+    "🐱 <b>欢迎使用【搜搜 SouSou】全网搜片 &amp; 热推引擎</b>\n\n",
     "直接发送任意<b>关键词 / 番号(如 SSNI-888) / 频道名 / 技术术语</b>即可毫秒级搜索：\n",
     "• 🎬 <b>视频专享增强</b>：自动置顶直出完整正片，重锤30秒VIP引流假片，支持 <code>长片&gt;15m / 高清 / 中字</code> 筛选\n",
     "• 🐾 <b>X 风格刷热推</b>：点击下方按钮或左下角菜单 <b>[🐾 刷热推]</b> 即可像刷 X 一样沉浸式刷遍 TG 长片与热榜\n",
@@ -116,7 +116,7 @@ const START_WELCOME: &str = concat!(
     "• 💰 <code>/wallet</code>：群主拉Bot进群赚分成（支持 1:1 免损兑换推广金）\n",
     "• 🏦 <code>/withdraw 金额 地址</code>：群主收益提现\n",
     "• 📢 <code>/newad 词|文案|链接|出价</code>：使用推广金自助开启关键词置顶竞价\n",
-    "• 📢 官方防失联导航频道：@maotan_cn | 专享备用号：@maotan_vip_bot"
+    "• 📢 官方防失联导航频道：@sousou_cn | 专享备用号：@sousou_vip_bot"
 );
 
 /// /start 主菜单键盘（含 web app 入口 + 编排层 menu_items）。
@@ -143,45 +143,43 @@ async fn start_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButto
 }
 
 /// 🧭 发现领域及关键词（Miniapp 发现页左侧领域导航与 Bot「发现」共用）。
-const DISCOVER_CATEGORIES: &[(&str, &str, &[&str])] = &[
-    ("🔍", "同城交友", &["同城交友", "同城群", "附近交友", "交友群", "同城约"]),
-    ("🔞", "成人内容", &["成人内容", "18+", "成人视频", "福利资源", "成人频道"]),
-    ("🧩", "兴趣社区", &["兴趣社区", "兴趣群", "爱好者", "同好", "交流群"]),
-    ("🍉", "新闻吃瓜", &["新闻吃瓜", "吃瓜", "爆料", "热搜", "资讯"]),
-    ("🎵", "音乐分享", &["音乐分享", "无损音乐", "音乐", "歌单", "MV"]),
-    ("🎬", "影视资源", &["影视资源", "高清电影", "电影", "电视剧", "中字"]),
-    ("₿", "币圈区块链", &["币圈区块链", "Web3", "比特币", "以太坊", "链上"]),
-    ("💻", "编程开发", &["编程开发", "Rust", "Python", "编程", "开源"]),
-    ("📌", "招聘求职", &["招聘求职", "招聘", "求职", "兼职", "远程工作"]),
-    ("🎮", "游戏娱乐", &["游戏娱乐", "游戏", "手游", "Steam", "开黑"]),
-    ("🌐", "科学上网", &["科学上网", "节点", "代理", "机场", "VPN"]),
-    ("🚀", "科技前沿", &["科技前沿", "AI", "科技", "数码", "前沿"]),
-    ("💰", "金融投资", &["金融投资", "股票", "外汇", "投资", "量化"]),
-    ("✨", "二次元动漫", &["二次元动漫", "二次元", "动漫", "番剧", "漫画"]),
-    ("📖", "小说阅读", &["小说阅读", "小说", "网文", "言情", "玄幻"]),
-    ("📺", "主播直播", &["主播直播", "直播", "主播", "才艺", "PK"]),
-    ("🤖", "人工智能", &["人工智能", "AI", "大模型", "ChatGPT", "DeepSeek"]),
-    ("🏛️", "政治时事", &["政治时事", "时事", "国际", "评论", "新闻"]),
-    ("🛍️", "电商好物", &["电商好物", "电商", "优惠", "好物", "折扣"]),
-    ("🧰", "软件工具", &["软件工具", "软件", "工具", "插件", "开源软件"]),
-    ("🎓", "教育学习", &["教育学习", "学习", "课程", "考研", "英语"]),
-    ("🏃", "健康运动", &["健康运动", "健身", "跑步", "运动", "养生"]),
-    ("🍜", "美食旅行", &["美食旅行", "美食", "旅行", "探店", "攻略"]),
-    ("🎨", "设计创意", &["设计创意", "设计", "创意", "UI", "PS"]),
-    ("❤️", "情感交流", &["情感交流", "情感", "恋爱", "树洞", "倾诉"]),
-    ("📦", "资源分享", &["资源分享", "资源", "网盘", "合集", "分享"]),
-    ("🤖", "机器人", &["机器人", "Bot", "TG机器人", "自动化", "脚本"]),
-];
+/// 发现领域的热度来源：近三天热搜池（先有搜索计数，再有领域归属）。
+async fn discover_hot_clusters(
+    ctx: &BotRuntimeContext,
+) -> (Vec<sousou_core::discover::DomainCluster>, Vec<(String, i64)>) {
+    let now = Utc::now();
+    let (from, to) = HotWindow::ThreeDays.range(now);
+    let rows = ctx
+        .engine
+        .storage
+        .hot_keywords(from, to, 300)
+        .await
+        .unwrap_or_default();
+    let sanitized: Vec<(String, i64)> = rows
+        .into_iter()
+        .filter(|(kw, _)| {
+            let compact: String = kw
+                .to_lowercase()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            sousou_algo::video_vertical::explicit_minor_age(&compact).is_none()
+        })
+        .collect();
+    sousou_core::discover::cluster_hot_keywords(&sanitized, 6)
+}
 
-/// 🧭 发现首页（menu|discover）：仅展示领域分类按钮；点击领域后再展开该领域的关键词。
-fn render_discover_categories() -> (String, InlineKeyboardMarkup) {
+/// 🧭 发现首页（menu|discover）：领域来自热搜词的聚类，按热度总量排序；
+/// 未归类的热搜词进入「新热词」桶。
+async fn render_discover_categories(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+    let (clusters, _unmatched) = discover_hot_clusters(ctx).await;
     let text = "🧭 发现领域\n\n点击领域查看关键词：".to_string();
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
-    for (i, (emoji, name, _)) in DISCOVER_CATEGORIES.iter().enumerate() {
+    for (idx, c) in clusters.iter().enumerate() {
         row.push(InlineKeyboardButton::callback(
-            format!("{} {}", emoji, name),
-            format!("menu|discover|{i}"),
+            format!("{} {}", c.emoji, c.name),
+            format!("menu|discover|{idx}"),
         ));
         if row.len() == 3 {
             rows.push(std::mem::take(&mut row));
@@ -194,27 +192,57 @@ fn render_discover_categories() -> (String, InlineKeyboardMarkup) {
     (text, InlineKeyboardMarkup::new(rows))
 }
 
-/// 🧭 领域关键词（menu|discover|<idx>）：点击领域后展开关键词按钮，点关键词才真正执行搜索。
+/// 🧭 领域关键词（menu|discover|<idx> / menu|discover|new）：
+/// 热搜词在前（按热度），策展词表兜底；点关键词才真正执行搜索。
 async fn render_discover_keywords(
     ctx: &BotRuntimeContext,
-    idx: usize,
+    sel: Option<usize>,
 ) -> (String, InlineKeyboardMarkup) {
-    let Some((emoji, name, keywords)) = DISCOVER_CATEGORIES.get(idx) else {
-        return render_discover_categories();
+    let (clusters, unmatched) = discover_hot_clusters(ctx).await;
+    let mut words: Vec<String> = Vec::new();
+    let text = match sel {
+        None => {
+            for (k, _) in &unmatched {
+                words.push(k.clone());
+            }
+            "🔥 新热词\n\n尚未归类的热搜词，下一个领域就从这里长出来：\n\n点击关键词即可搜索：".to_string()
+        }
+        Some(i) => {
+            let Some(c) = clusters.get(i) else {
+                return render_discover_categories(ctx).await;
+            };
+            for (k, _) in &c.hot {
+                words.push(k.clone());
+            }
+            let curated = sousou_core::discover::DISCOVER_DOMAINS
+                .iter()
+                .find(|d| d.name == c.name)
+                .map(|d| d.keywords)
+                .unwrap_or(&[]);
+            for kw in curated {
+                if !words.iter().any(|w| w == kw) {
+                    words.push((*kw).to_string());
+                }
+            }
+            format!(
+                "🧭 {} {}\n\n热搜词按热度排序，未命中的词表作为兜底。\n\n点击关键词即可搜索：",
+                c.emoji, c.name
+            )
+        }
     };
-    let text = format!("🧭 {} {}\n\n点击关键词即可搜索：", emoji, name);
+    words.truncate(12);
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
-    for kw in *keywords {
-        let token = query_token(kw);
-        if ctx.engine.storage.put_query_token(&token, kw).await.is_err() {
+    for kw in words {
+        let token = query_token(&kw);
+        if ctx.engine.storage.put_query_token(&token, &kw).await.is_err() {
             continue;
         }
         if let Ok(url) = Url::parse(&format!(
             "https://t.me/{}?start=q_{}",
             ctx.endpoint.username, token
         )) {
-            row.push(InlineKeyboardButton::url(*kw, url));
+            row.push(InlineKeyboardButton::url(kw, url));
             if row.len() == 3 {
                 rows.push(std::mem::take(&mut row));
             }
@@ -364,9 +392,9 @@ async fn render_me_overview(
         text.push_str(&format!("🎯 建议先做：为「{}」开启自荐", html_escape(&first)));
     }
     let growth_label = if auto > 0 {
-        format!("🚀 猫探增长台 · 自动自荐 {}", auto)
+        format!("🚀 搜搜增长台 · 自动自荐 {}", auto)
     } else {
-        "🚀 猫探增长台".to_string()
+        "🚀 搜搜增长台".to_string()
     };
     let rows = vec![
         vec![me_cb("📈 营销中心", "me|marketing"), me_cb("💳 充值", "me|recharge")],
@@ -382,7 +410,7 @@ async fn render_me_marketing(ctx: &BotRuntimeContext, uid: i64) -> (String, Inli
     let a = me_assets(ctx, uid).await;
     let analytics = ctx.engine.storage.query_analytics(30, 5).await.ok();
     let mut text = String::new();
-    text.push_str("📈 <b>猫探 营销中心</b>\n\n");
+    text.push_str("📈 <b>搜搜 营销中心</b>\n\n");
     text.push_str(&format!("🪙 营销余额: {} USDT\n\n", fmt_usdt2(a.wallet.ad_balance_cents)));
     text.push_str("📊 <b>平台搜索活跃（近30天）</b>\n");
     if let Some(an) = analytics {
@@ -483,7 +511,7 @@ async fn render_me_invite(
 ) -> (String, InlineKeyboardMarkup) {
     let a = me_assets(ctx, uid).await;
     let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
-    let share_text = "来猫探搜索，发现更多频道与群组";
+    let share_text = "来搜搜搜索，发现更多频道与群组";
     let tg_share = format!(
         "https://t.me/share/url?url={}&text={}",
         pct_encode(&link),
@@ -650,7 +678,7 @@ async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
     let first_off = snap.self_off_first.clone().unwrap_or_default();
     let first_html = html_escape(&first_off);
     let mut text = String::new();
-    text.push_str("🚀 <b>猫探增长台</b>\n");
+    text.push_str("🚀 <b>搜搜增长台</b>\n");
     text.push_str("把搜索曝光、免费增长、付费放大和商业承接放在一个地方。\n\n");
     text.push_str("📊 <b>经营总览</b>\n");
     text.push_str(&format!("管理资产：群组 {} · 频道 {}\n", a.groups.len(), a.channels.len()));
@@ -669,7 +697,7 @@ async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
     text.push_str(&format!("待提交收录：{}\n", a.owned.len().saturating_sub(snap.indexed)));
     text.push_str("待开通内容收录：0\n");
     text.push_str(&format!("可开启自动自荐：{}\n", auto));
-    text.push_str(&format!("可开启 猫探互推：{}\n", a.owned.len().saturating_sub(snap.mutual_on)));
+    text.push_str(&format!("可开启 搜搜互推：{}\n", a.owned.len().saturating_sub(snap.mutual_on)));
     text.push_str(&format!("可分享助力链接：{}\n", snap.shareable));
     text.push_str(&format!("待召回对象：{}\n", snap.recall.len()));
     if !first_off.is_empty() {
@@ -719,7 +747,7 @@ async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
         a.groups.len().min(snap.self_on),
         snap.self_on.saturating_sub(a.groups.len())
     ));
-    text.push_str(&format!("🤝 已开启 猫探互推：{}\n\n", snap.mutual_on));
+    text.push_str(&format!("🤝 已开启 搜搜互推：{}\n\n", snap.mutual_on));
     text.push_str("📊 <b>累计数据</b>\n");
     text.push_str(&format!(
         "自荐累计发送：{}\n自荐累计加分：{:.3}\n互推累计发送：{}\n互推去重点击：{}\n",
@@ -815,15 +843,15 @@ async fn claim_promo_reward(
             name.push_str(last);
         }
         let lower = name.to_lowercase();
-        lower.contains("猫探") || lower.contains("maotan")
+        lower.contains("搜搜") || lower.contains("sousou")
     } else {
         let bio = chat.bio().unwrap_or("");
         let lower = bio.to_lowercase();
-        lower.contains("t.me/") || lower.contains("猫探") || lower.contains("maotan")
+        lower.contains("t.me/") || lower.contains("搜搜") || lower.contains("sousou")
     };
     if !eligible {
         return if kind == "badge" {
-            "暂未满足领取条件：请先把昵称加入「猫探」后再领取。".to_string()
+            "暂未满足领取条件：请先把昵称加入「搜搜」后再领取。".to_string()
         } else {
             "暂未满足领取条件：请先把邀请链接挂到个人简介后再领取。".to_string()
         };
@@ -921,16 +949,16 @@ async fn render_me_assets(
 
 async fn render_help_home(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
     let mut text = String::new();
-    text.push_str("❓ <b>猫探 使用帮助</b>\n\n");
+    text.push_str("❓ <b>搜搜 使用帮助</b>\n\n");
     text.push_str("💡 最快的用法：直接给我发送一个关键词，立即搜索群组、频道、视频。\n\n");
-    text.push_str("猫探 也是群主和频道主的增长工具。选择你现在要做的事：\n\n");
+    text.push_str("搜搜 也是群主和频道主的增长工具。选择你现在要做的事：\n\n");
     text.push_str("🔍 找资源：搜索群组、频道、视频、音乐和帖子\n");
-    text.push_str("📥 收录群/频道：进入 猫探 搜索流量池，让更多用户能找到你\n");
+    text.push_str("📥 收录群/频道：进入 搜搜 搜索流量池，让更多用户能找到你\n");
     text.push_str("🛡 管理群/频道：反垃圾、验证、统计与运营\n");
     text.push_str("📈 增长与曝光：查看曝光、使用自荐、互推和助力\n");
     text.push_str("💲 营销与赚钱：购买流量或参与推广收益\n\n");
     text.push_str(&format!(
-        "认准 猫探 永久用户名：@{}",
+        "认准 搜搜 永久用户名：@{}",
         html_escape(&ctx.endpoint.username)
     ));
     let rows = vec![
@@ -946,7 +974,7 @@ async fn render_help_home(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMar
 fn render_help_search(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
     let bot = html_escape(&ctx.endpoint.username);
     let mut text = String::new();
-    text.push_str("🔍 <b>怎么使用 猫探 搜索</b>\n\n");
+    text.push_str("🔍 <b>怎么使用 搜搜 搜索</b>\n\n");
     text.push_str("私聊搜索\n");
     text.push_str("直接发送关键词，例如 电影、音乐、AI工具。结果支持群组、频道、视频、图片、音乐和帖子筛选。\n\n");
     text.push_str("在任意聊天中搜索\n");
@@ -954,7 +982,7 @@ fn render_help_search(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup)
     text.push_str("在群聊里搜索\n");
     text.push_str("发送 /s 关键词 或 /so 关键词。群主开启群内搜索后，也可以直接发送普通关键词。\n\n");
     text.push_str("查群/频道状态\n");
-    text.push_str("把公开链接或 @用户名 直接发给 猫探，即可查看收录、权重、曝光和相似推荐。");
+    text.push_str("把公开链接或 @用户名 直接发给 搜搜，即可查看收录、权重、曝光和相似推荐。");
     let rows = vec![
         vec![me_cb("🔥 查看热搜", "menu|hot"), me_cb("🗂 分类发现", "menu|discover")],
         vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
@@ -966,11 +994,11 @@ fn render_help_index(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) 
     let mut text = String::new();
     text.push_str("📕 <b>怎么收录群组或频道</b>\n\n");
     text.push_str("1. 群组或频道需要有可公开访问的链接\n");
-    text.push_str("2. 把 猫探 添加为管理员，让资料和内容保持更新\n");
+    text.push_str("2. 把 搜搜 添加为管理员，让资料和内容保持更新\n");
     text.push_str("3. 打开「群组管理」或「频道管理」检查状态\n");
     text.push_str("4. 满足条件后点击「提交收录」，通过审核即可进入公开搜索\n\n");
     text.push_str("频道还可以申请内容收录，让具体帖子、视频和图片直接获得搜索曝光。\n\n");
-    text.push_str("💡 直接把群/频道链接发给 猫探，也能立即查看当前缺少哪一步。");
+    text.push_str("💡 直接把群/频道链接发给 搜搜，也能立即查看当前缺少哪一步。");
     let group_url = format!("https://t.me/{}?startgroup=add", ctx.endpoint.username);
     let channel_url = format!("https://t.me/{}?startchannel=add", ctx.endpoint.username);
     let rows = vec![
@@ -1003,16 +1031,16 @@ fn render_help_admin() -> (String, InlineKeyboardMarkup) {
 fn render_help_growth() -> (String, InlineKeyboardMarkup) {
     let mut text = String::new();
     text.push_str("📈 <b>增长与曝光</b>\n\n");
-    text.push_str("猫探 把群主和频道主的增长动作集中在「猫探增长台」：\n\n");
+    text.push_str("搜搜 把群主和频道主的增长动作集中在「搜搜增长台」：\n\n");
     text.push_str("📊 真实曝光：查看今日、昨日及近 7/30 天的群频道卡片曝光和频道内容曝光\n");
-    text.push_str("🎖 猫探 权重：公开显示 0-10 评级，值越高代表综合评级越高；具体公式不公开\n");
+    text.push_str("🎖 搜搜 权重：公开显示 0-10 评级，值越高代表综合评级越高；具体公式不公开\n");
     text.push_str("🔁 自动自荐：持续补充免费公开曝光\n");
-    text.push_str("🤝 猫探互推：和同类群频道交换真实访客\n");
+    text.push_str("🤝 搜搜互推：和同类群频道交换真实访客\n");
     text.push_str("⚡ 助力：邀请用户帮助目标获得更多曝光\n");
     text.push_str("💲 营销中心：用关键词/广告等产品放大流量\n\n");
     text.push_str("💡 先完成收录，再在增长台处理系统给出的唯一下一步。");
     let rows = vec![
-        vec![me_cb("🚀 打开猫探增长台", "me|growth")],
+        vec![me_cb("🚀 打开搜搜增长台", "me|growth")],
         vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
         vec![me_cb("💲 付费放大流量", "me|marketing")],
         vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
@@ -1022,7 +1050,7 @@ fn render_help_growth() -> (String, InlineKeyboardMarkup) {
 
 fn render_help_commands() -> (String, InlineKeyboardMarkup) {
     let mut text = String::new();
-    text.push_str("⌨️ <b>猫探 常用命令</b>\n\n");
+    text.push_str("⌨️ <b>搜搜 常用命令</b>\n\n");
     text.push_str("私聊\n");
     text.push_str("/start 首页 · /help 使用帮助\n");
     text.push_str("/wallet 余额与收益 · /submit 提交群组或频道收录\n");
@@ -1042,10 +1070,10 @@ fn render_help_commands() -> (String, InlineKeyboardMarkup) {
 fn render_help_announce() -> (String, InlineKeyboardMarkup) {
     let mut text = String::new();
     text.push_str("📰 <b>官方公告</b>\n\n");
-    text.push_str("• 猫探 搜索与收录持续开放，提交后进入审核队列。\n");
+    text.push_str("• 搜搜 搜索与收录持续开放，提交后进入审核队列。\n");
     text.push_str("• 群主收益按日结算，满额可在小程序申请提现，管理员人工复核。\n");
-    text.push_str("• 官方防失联导航频道：@maotan_cn\n");
-    text.push_str("• 专享备用号：@maotan_vip_bot\n");
+    text.push_str("• 官方防失联导航频道：@sousou_cn\n");
+    text.push_str("• 专享备用号：@sousou_vip_bot\n");
     let rows = vec![
         vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
     ];
@@ -1058,16 +1086,16 @@ fn render_help_announce() -> (String, InlineKeyboardMarkup) {
 
 async fn render_earn_home(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
     let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
-    let share_text = "来猫探搜索，发现更多频道与群组";
+    let share_text = "来搜搜搜索，发现更多频道与群组";
     let tg_share = format!(
         "https://t.me/share/url?url={}&text={}",
         pct_encode(&link),
         pct_encode(share_text)
     );
     let mut text = String::new();
-    text.push_str("🎁 <b>来 猫探 一起赚奖励</b>\n\n");
+    text.push_str("🎁 <b>来 搜搜 一起赚奖励</b>\n\n");
     text.push_str("1) 邀请好友：每邀请 1 位有效好友 +0.2024 USDT，好友产生有效搜索后可获得持续奖励\n");
-    text.push_str("2) 新手推广奖励：简介挂个人邀请链接，昵称含 猫探，首次各 +0.5 USDT，参与期间每项每天最多领取一次\n");
+    text.push_str("2) 新手推广奖励：简介挂个人邀请链接，昵称含 搜搜，首次各 +0.5 USDT，参与期间每项每天最多领取一次\n");
     text.push_str("3) 关注官方频道：新手奖励 +0.3 USDT，之后每日可领随机奖励\n\n");
     text.push_str("邀请链接：\n");
     text.push_str(&format!("<code>{}</code>", html_escape(&link)));
@@ -1086,10 +1114,10 @@ async fn render_earn_home(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
 fn render_earn_badge() -> (String, InlineKeyboardMarkup) {
     let mut text = String::new();
     text.push_str("🏷 <b>昵称新手推广奖励</b>\n\n");
-    text.push_str("将 猫探 加入昵称，即可领取奖励。\n");
+    text.push_str("将 搜搜 加入昵称，即可领取奖励。\n");
     text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
     text.push_str("轻触复制\n");
-    text.push_str("<code>猫探</code>");
+    text.push_str("<code>搜搜</code>");
     let rows = vec![
         vec![me_cb("🎁 领取奖励", "earn|claim_badge")],
         vec![me_cb("↩️ 返回", "menu|earn")],
@@ -1103,7 +1131,7 @@ fn render_earn_bio() -> (String, InlineKeyboardMarkup) {
     text.push_str("把个人邀请链接挂到 Telegram 简介，即可领取奖励。\n");
     text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
     text.push_str("轻触复制\n");
-    text.push_str("<code>来猫探搜索，发现更多频道与群组</code>");
+    text.push_str("<code>来搜搜搜索，发现更多频道与群组</code>");
     let rows = vec![
         vec![me_cb("🎁 领取奖励", "earn|claim_bio")],
         vec![me_cb("↩️ 返回", "menu|earn")],
@@ -1847,7 +1875,7 @@ async fn handle_message(
 }
 
 const AD_CENTER_TEXT: &str = concat!(
-    "📢 <b>猫探广告中心</b>\n\n",
+    "📢 <b>搜搜广告中心</b>\n\n",
     "• 关键词置顶竞价：<code>/newad 关键词1,关键词2 | 广告标题 | https://t.me/你的频道 | CPM出价美分</code>\n",
     "• 广告需审核通过后投放，按千次展示从推广金实时扣费，余额用完自动停投\n",
     "• 发 /wallet 查看推广金余额；群主收益可 1:1 兑换推广金"
@@ -2026,7 +2054,7 @@ async fn handle_my_chat_member(
     bot.send_message(
         chat.id,
         format!(
-            "👋 猫探已加入本群！\n群成员发送「{prefixes} 关键词」即可搜索，结果 {} 秒后自动清理，不刷屏。\n{owner_line}",
+            "👋 搜搜已加入本群！\n群成员发送「{prefixes} 关键词」即可搜索，结果 {} 秒后自动清理，不刷屏。\n{owner_line}",
             gs.auto_delete_secs
         ),
     )
@@ -2057,7 +2085,7 @@ async fn handle_chosen_inline_result(
 async fn configure_bot_profile(bot: &TgBot) {
     let cmd = |c: &str, d: &str| BotCommand { command: c.into(), description: d.into() };
     let private = vec![
-        cmd("start", "🐱 打开猫探搜片与热推导航"),
+        cmd("start", "🐱 打开搜搜搜片与热推导航"),
         cmd("submit", "📥 自助提交频道/群组极速收录"),
         cmd("wallet", "💰 群主分成账本 & 1:1 兑换推广金"),
         cmd("recharge", "💳 充值推广金（EPUSDT）"),
@@ -2080,7 +2108,7 @@ async fn configure_bot_profile(bot: &TgBot) {
     let _ = bot
         .set_my_description()
         .description(
-            "猫探：Telegram 全网搜索引擎。\n\n发送关键词即可搜索频道、群组和视频；在任意聊天输入 @机器人 关键词 也能直接搜。\n\n把我拉进群，群成员发「搜 关键词」即可搜索，结果自动清理不刷屏，搜索分成归群主。",
+            "搜搜：Telegram 全网搜索引擎。\n\n发送关键词即可搜索频道、群组和视频；在任意聊天输入 @机器人 关键词 也能直接搜。\n\n把我拉进群，群成员发「搜 关键词」即可搜索，结果自动清理不刷屏，搜索分成归群主。",
         )
         .await;
 }
@@ -2203,7 +2231,7 @@ async fn handle_callback(
         // 发现领域 -> 展开该领域关键词（点关键词才真正搜索）
         ["menu", "discover", idx_str] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let idx = idx_str.parse::<usize>().unwrap_or(0);
+            let idx = idx_str.parse::<usize>().ok();
             let (text, kb) = render_discover_keywords(&ctx, idx).await;
             if let Some(message) = q.regular_message() {
                 let _ = bot
@@ -2226,7 +2254,7 @@ async fn handle_callback(
                 return Ok(());
             }
             if *key == "discover" {
-                let (text, kb) = render_discover_categories();
+                let (text, kb) = render_discover_categories(&ctx).await;
                 if let Some(message) = q.regular_message() {
                     let _ = bot
                         .edit_message_text(message.chat.id, message.id, text)
@@ -2308,7 +2336,7 @@ async fn handle_callback(
         ["help", "support"] => {
             let _ = bot
                 .answer_callback_query(q.id.clone())
-                .text("联系客服：请私聊 @maotan_vip_bot 或在本 Bot 内发送 /report 留言。")
+                .text("联系客服：请私聊 @sousou_vip_bot 或在本 Bot 内发送 /report 留言。")
                 .show_alert(true)
                 .await;
         }
@@ -2702,7 +2730,7 @@ async fn handle_inline_query(
         // No query yet: offer a shortcut into the bot instead of an empty list.
         bot.answer_inline_query(q.id, Vec::<InlineQueryResult>::new())
             .button(InlineQueryResultsButton {
-                text: "🐱 输入关键词搜索，或点此打开猫探".into(),
+                text: "🐱 输入关键词搜索，或点此打开搜搜".into(),
                 kind: InlineQueryResultsButtonKind::StartParameter("inline".into()),
             })
             .cache_time(300)
@@ -2956,7 +2984,7 @@ mod hot_page_tests {
         let (overview, kb) = render_me_overview(&ctx, 42, "测试用户").await;
         assert!(overview.contains("我的"));
         assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "📈 营销中心")));
-        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("猫探增长台"))));
+        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("搜搜增长台"))));
         assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "📨 邀请好友")));
 
         let (marketing, mkb) = render_me_marketing(&ctx, 42).await;
@@ -2976,7 +3004,7 @@ mod hot_page_tests {
         assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("电报分享"))));
 
         let (growth, _) = render_me_growth(&ctx, 42).await;
-        assert!(growth.contains("猫探增长台"));
+        assert!(growth.contains("搜搜增长台"));
         assert!(growth.contains("经营诊断"));
 
         let (report, kb) = render_me_report(&ctx, 42).await;
@@ -3020,7 +3048,7 @@ mod hot_page_tests {
         assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🎁 赚钱")));
 
         let (search, _) = render_help_search(&ctx);
-        assert!(search.contains("怎么使用 猫探 搜索"));
+        assert!(search.contains("怎么使用 搜搜 搜索"));
         let (index, _) = render_help_index(&ctx);
         assert!(index.contains("怎么收录群组或频道"));
         let (cmds, _) = render_help_commands();
@@ -3066,7 +3094,8 @@ mod hot_page_tests {
 
     #[tokio::test]
     async fn discover_page_lists_category_buttons_three_per_row() {
-        let (text, kb) = render_discover_categories();
+        let ctx = test_ctx().await;
+        let (text, kb) = render_discover_categories(&ctx).await;
         assert!(text.contains("发现领域"), "{text}");
         assert_eq!(kb.inline_keyboard.len(), 10); // 27 / 3 = 9 rows + back row
         let first: Vec<&str> = kb.inline_keyboard[0]
@@ -3089,7 +3118,7 @@ mod hot_page_tests {
     #[tokio::test]
     async fn discover_category_expands_keyword_buttons_then_search() {
         let ctx = test_ctx().await;
-        let (text, kb) = render_discover_keywords(&ctx, 0).await;
+        let (text, kb) = render_discover_keywords(&ctx, Some(0)).await;
         assert!(text.contains("同城交友"), "{text}");
         assert!(text.contains("点击关键词即可搜索"), "{text}");
         let first: Vec<&str> = kb.inline_keyboard[0]

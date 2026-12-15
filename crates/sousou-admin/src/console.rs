@@ -1773,6 +1773,68 @@ pub async fn public_hot_keywords(
     })))
 }
 
+#[derive(Deserialize)]
+pub struct DiscoverDomainsQuery {
+    pub window: Option<String>,
+    pub limit: Option<usize>,
+}
+
+/// 发现领域 = 热搜池的聚类视图：先有搜索计数，再有领域归属。
+pub async fn public_discover_domains(
+    State(st): State<AdminState>,
+    Query(q): Query<DiscoverDomainsQuery>,
+) -> ApiResult {
+    let window = q
+        .window
+        .as_deref()
+        .and_then(HotWindow::from_code)
+        .unwrap_or(HotWindow::DEFAULT);
+    let per_domain = q.limit.unwrap_or(8).clamp(1, 12);
+    let now = Utc::now();
+    let (from, to) = window.range(now);
+    let rows = st.engine.storage.hot_keywords(from, to, 500).await?;
+    let sanitized: Vec<(String, i64)> = rows
+        .into_iter()
+        .filter(|(kw, _)| {
+            let compact: String = kw
+                .to_lowercase()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            sousou_algo::video_vertical::explicit_minor_age(&compact).is_none()
+        })
+        .collect();
+    let total = sanitized.len();
+    let (clusters, unmatched) = sousou_core::discover::cluster_hot_keywords(&sanitized, per_domain);
+    let domains: Vec<serde_json::Value> = clusters
+        .into_iter()
+        .map(|c| {
+            json!({
+                "emoji": c.emoji,
+                "name": c.name,
+                "total": c.total,
+                "keywords": c
+                    .hot
+                    .into_iter()
+                    .map(|(k, n)| json!({ "keyword": k, "count": n }))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let new_hot: Vec<serde_json::Value> = unmatched
+        .into_iter()
+        .take(per_domain)
+        .map(|(k, n)| json!({ "keyword": k, "count": n }))
+        .collect();
+    Ok(Json(json!({
+        "window": window.code(),
+        "label": window.label(),
+        "total": total,
+        "domains": domains,
+        "new_hot": new_hot,
+    })))
+}
+
 // ---------------------------------------------------------------------------
 // 我的群频道（Mini App 群管页）：只返回签名 initData 对应用户绑定的群组/频道
 // ---------------------------------------------------------------------------

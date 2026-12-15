@@ -1,6 +1,6 @@
-# 猫探 MaoTan — Rust Telegram 混合搜索引擎机器人
+# 搜搜 SouSou — Rust Telegram 混合搜索引擎机器人
 
-**直接体验：** [@maotan_bot](https://t.me/maotan_bot) · 备用号 [@maotan_vip_bot](https://t.me/maotan_vip_bot)
+**直接体验：** [@sousou_bot](https://t.me/sousou_bot) · 备用号 [@sousou_vip_bot](https://t.me/sousou_vip_bot)
 
 代码内部名为 SouSou（搜搜），各 crate 以 `sousou-*` 命名。
 
@@ -48,12 +48,12 @@ cargo run -p sousou-server
 项目根目录的多阶段 `Dockerfile` 基于 Debian trixie（`ort` 预编译的 ONNX Runtime 静态库需要 glibc ≥ 2.38、GCC ≥ 13，bookworm 上会链接失败）。
 
 ```bash
-railway up --service maotan-server --detach
+railway up --service sousou-server --detach
 ```
 
 生产环境要点：
 
-- `ADMIN_API_TOKEN` 与 `PAYMENT_WEBHOOK_SECRET` 必须设成长随机串（`openssl rand -hex 32`）；默认值写在 `.env.example` 里，等于公开。查看当前值：`railway variables --service maotan-server --kv`。
+- `ADMIN_API_TOKEN` 与 `PAYMENT_WEBHOOK_SECRET` 必须设成长随机串（`openssl rand -hex 32`）；默认值写在 `.env.example` 里，等于公开。查看当前值：`railway variables --service sousou-server --kv`。
 - 给服务挂一个卷到 `/app/data`，否则每次重新部署 Tantivy 索引和 MTProto 会话文件都会丢失（Postgres 里的数据还在，但全文检索会搜不到旧内容）。
 - 配置了 `DATABASE_URL` 时默认不导入演示数据（演示频道的用户名是编的，可能撞上真实频道）；需要时设 `SEED_DEMO_DATA=true`。
 - Bot 用长轮询（getUpdates）：同一个 Token 同时只能有一个实例在跑，线上运行时本地不要再用同一套 Token 启动。
@@ -157,8 +157,8 @@ cargo test -p sousou-storage --test ledger
 2. 在本机项目目录运行 `cargo run -p sousou-server --bin mtproto-login`，按提示输入 api_id、api_hash、手机号、Telegram 发来的验证码（以及两步验证密码，如有）。会生成 `data/sessions/acc_<手机号>.json`。
 3. 把凭证放进 Railway 加密变量（凭证不经过任何聊天记录）：
    ```
-   railway variable set TG_API_ID=<api_id> TG_API_HASH=<api_hash> --service maotan-server --skip-deploys
-   railway variable set TG_SESSIONS_JSON --stdin --service maotan-server < data/sessions/acc_<手机号>.json
+   railway variable set TG_API_ID=<api_id> TG_API_HASH=<api_hash> --service sousou-server --skip-deploys
+   railway variable set TG_SESSIONS_JSON --stdin --service sousou-server < data/sessions/acc_<手机号>.json
    ```
 4. 服务重启后，后台「采集 → 协议号」里会出现这个账号。自动加入私密群默认关闭（`CRAWLER_JOIN_PRIVATE_INVITES=false`）。
 

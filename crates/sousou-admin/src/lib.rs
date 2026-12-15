@@ -65,6 +65,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/menu", get(console::public_menu))
         .route("/api/rankings", get(console::public_rankings))
         .route("/api/hot-keywords", get(console::public_hot_keywords))
+        .route("/api/discover/domains", get(console::public_discover_domains))
         .route("/api/groups/mine", get(console::public_my_groups))
         .route("/api/groups/security-policy", post(console::set_group_security_policy))
         .route("/api/groups/growth-toggle", post(console::toggle_group_growth))

@@ -1,4 +1,4 @@
-// 猫探运营后台 — single-module operator console.
+// 搜搜运营后台 — single-module operator console.
 //
 // Security: everything rendered here can contain crawled, attacker-controlled text
 // (channel titles, message bodies, ad creatives, report reasons). The page is served
@@ -153,7 +153,7 @@ function badge(map, key) {
 // Auth & API
 // ============================================================================
 
-const TOKEN_KEY = 'maotan_admin_token';
+const TOKEN_KEY = 'sousou_admin_token';
 let memoryToken = '';
 
 const auth = {
@@ -1776,7 +1776,7 @@ async function renderRoute({ focus = false } = {}) {
     if (a.dataset.section === section.id) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  document.title = `${section.label} · 猫探运营后台`;
+  document.title = `${section.label} · 搜搜运营后台`;
   const seq = ++renderSeq;
   if (focus || !main.childElementCount) main.replaceChildren(pageHead(section), h('p', { class: 'loading', text: '加载中…' }));
   try {
@@ -1813,7 +1813,7 @@ function renderShell() {
       h('span', { text: sec.label }),
       sec.countKey ? h('span', { class: 'count', hidden: true, dataset: { count: sec.countKey } }) : null)));
   const sidebar = h('aside', { class: 'sidebar' },
-    h('div', { class: 'brand' }, h('b', { text: '猫探' }), h('span', { text: '运营后台' })),
+    h('div', { class: 'brand' }, h('b', { text: '搜搜' }), h('span', { text: '运营后台' })),
     nav,
     h('div', { class: 'sidebar-foot' },
       h('a', { class: 'btn btn-quiet', href: '/feed', target: '_blank', rel: 'noopener', text: '打开热推页' }),
@@ -1848,7 +1848,7 @@ function renderLogin(message = '') {
       }
     },
   },
-  h('h1', { text: '猫探运营后台' }),
+  h('h1', { text: '搜搜运营后台' }),
   h('label', { class: 'field', for: 'login-token' }, h('span', { text: '管理口令' }), input),
   h('label', { class: 'check', for: 'login-remember' }, remember, '在这台设备上记住'),
   error,

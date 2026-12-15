@@ -1,4 +1,4 @@
-// 猫探 Mini App：首页「热搜 / 频道 / 群组 / 视频 / 新秀」+ 搜索（综合/8 类筛选/最新/未成年过滤）+ 发现 / 增长 / 我的。
+// 搜搜 Mini App：首页「热搜 / 频道 / 群组 / 视频 / 新秀」+ 搜索（综合/8 类筛选/最新/未成年过滤）+ 发现 / 增长 / 我的。
 //
 // Everything rendered here is crawled, untrusted text: nodes are built with
 // createElement/textContent only, and links pass through safeUrl(). The user's identity
@@ -784,15 +784,18 @@ async function loadDiscover() {
   let rankings = [];
   let dims = {};
   let menu = {};
+  let domains = { domains: [], new_hot: [] };
   try {
-    const [r1, r2, r3] = await Promise.all([
+    const [r1, r2, r3, r4] = await Promise.all([
       api('/api/rankings').catch(() => ({ rankings: [] })),
       api('/api/dimensions').catch(() => ({ categories: [], facets: [], quick_filters: [] })),
       api('/api/menu').catch(() => ({ menu_items: [], bot_username: null })),
+      api('/api/discover/domains?window=3d&limit=8').catch(() => ({ domains: [], new_hot: [] })),
     ]);
     rankings = (r1 && r1.rankings) || [];
     dims = r2 || {};
     menu = r3 || {};
+    domains = r4 || domains;
   } catch (_) {
     rankings = [];
     dims = {};
@@ -802,7 +805,12 @@ async function loadDiscover() {
   const prevSelected = state.discover && Number.isFinite(Number(state.discover.selected))
     ? Number(state.discover.selected)
     : 0;
-  state.discover = { rankings, dims, menu, selected: prevSelected };
+  state.discover = {
+    rankings, dims, menu,
+    domains: (domains && domains.domains) || [],
+    newHot: (domains && domains.new_hot) || [],
+    selected: prevSelected,
+  };
   renderDiscover();
 }
 
@@ -827,11 +835,27 @@ function renderDiscover() {
     h('div', { class: 'disc-hero-art', text: '🗺️' })));
 
   // 2) 群组分类浏览器：左侧胶囊导航 + 右侧该领域热门词
-  const catCount = DISCOVER_CATEGORIES.length;
-  const selIdx = Math.min(Math.max(Number(d.selected) || 0, 0), catCount - 1);
-  const selCat = DISCOVER_CATEGORIES[selIdx];
+  // 领域列是编排固定的 27 个分类，顺序不变；/api/discover/domains 只提供各领域内的热搜词。
+  const apiDomains = Array.isArray(d.domains) ? d.domains.filter((x) => x && x.name) : [];
+  const hotByDomain = {};
+  for (const x of apiDomains) {
+    hotByDomain[String(x.name)] = (Array.isArray(x.keywords) ? x.keywords : [])
+      .map((k) => (typeof k === 'string' ? k : (k && k.keyword) || ''))
+      .filter(Boolean);
+  }
+  const domainList = DISCOVER_CATEGORIES.map((c) => {
+    const seen = new Set();
+    const words = [];
+    for (const w of (hotByDomain[c.name] || []).concat(c.keywords)) {
+      if (!seen.has(w)) { seen.add(w); words.push(w); }
+    }
+    return { icon: c.icon, name: c.name, keywords: words };
+  });
+  const catCount = domainList.length;
+  const selIdx = Math.min(Math.max(Number(d.selected) || 0, 0), Math.max(catCount - 1, 0));
+  const selCat = domainList[selIdx] || { icon: '•', name: '领域', keywords: [] };
   const nav = h('div', { class: 'disc-nav', id: 'disc-nav', role: 'tablist', 'aria-label': '群组分类' });
-  DISCOVER_CATEGORIES.forEach((cat, i) => {
+  domainList.forEach((cat, i) => {
     const on = i === selIdx;
     nav.append(h('button', {
       type: 'button',
@@ -854,7 +878,7 @@ function renderDiscover() {
   });
 
   const kwList = h('div', { class: 'disc-kw-list' });
-  selCat.keywords.forEach((kw, i) => {
+  (selCat.keywords || []).forEach((kw, i) => {
     kwList.append(h('button', {
       type: 'button',
       class: 'disc-kw-row',
@@ -987,7 +1011,7 @@ function groupExtraConfigOn(item, key) {
 const CHANNEL_CONFIG_DETAILS = {
   exposure: { title: '曝光与转化', items: ['今日曝光', '昨日曝光', '近7天曝光', '近30天曝光', '频道内容曝光'] },
   content: { title: '内容运营', items: ['内容收录', '定时发帖', '自动按钮', '置顶内容'] },
-  growth: { title: '增长推广', items: ['自动自荐', '猫探互推', '助力链接', '搜索分享'] },
+  growth: { title: '增长推广', items: ['自动自荐', '搜搜互推', '助力链接', '搜索分享'] },
   monetize: { title: '广告变现', items: ['频道广告', '置顶轮播', '收益账单'] },
   base: { title: '基础与权限', items: ['管理员状态', '频道资料', '进入频道'] },
 };
@@ -1099,8 +1123,8 @@ function growthOverviewLines(item) {
   } else {
     lines.push('群组成员数：' + fmtCount(item.members || 0));
     lines.push('群组状态：机器人在群内且是管理员');
-    lines.push('📣 猫探自动自荐：' + (item.selfRecommend ? '✅ 每 ' + Number((item.growth || {}).self_interval_days || 1) + ' 天 1 次' : '❌ 未开启'));
-    lines.push('🤝 猫探互推：' + (item.mutualPush ? '✅ 已开启' : '❌ 未开启'));
+    lines.push('📣 搜搜自动自荐：' + (item.selfRecommend ? '✅ 每 ' + Number((item.growth || {}).self_interval_days || 1) + ' 天 1 次' : '❌ 未开启'));
+    lines.push('🤝 搜搜互推：' + (item.mutualPush ? '✅ 已开启' : '❌ 未开启'));
     lines.push('☁️ 互推搜索加成：' + (item.allowPublicIndex ? '✅ 已参与搜索加成' : '群组暂不参与搜索加成'));
     lines.push('📈 自荐加分：0.000');
     lines.push('🧾 自荐累计发送：0');
@@ -1133,8 +1157,8 @@ function growthIssuesFor(item) {
     if (!item.mutualPush) issues.push({ title: '互推未开启', desc: '开启后可参与群频道互推。', action: '开启互推', growthKey: 'mutual_push', growthValue: true });
   } else {
     issues.push({ title: '⚠️ 收录申请：' + (item.indexed ? '✅ 已收录' : '待核验实时人数（至少 50 人）'), desc: '' });
-    issues.push({ title: '⚠️ 猫探自动自荐：' + (item.selfRecommend ? '✅ 已开启' : '成员数需超过 100'), desc: '', action: item.selfRecommend ? '' : '开启自动自荐', growthKey: item.selfRecommend ? '' : 'self_recommend', growthValue: true });
-    issues.push({ title: '⚠️ 猫探互推：' + (item.mutualPush ? '✅ 已开启' : '成员数需超过 100'), desc: '', action: item.mutualPush ? '' : '开启互推', growthKey: item.mutualPush ? '' : 'mutual_push', growthValue: true });
+    issues.push({ title: '⚠️ 搜搜自动自荐：' + (item.selfRecommend ? '✅ 已开启' : '成员数需超过 100'), desc: '', action: item.selfRecommend ? '' : '开启自动自荐', growthKey: item.selfRecommend ? '' : 'self_recommend', growthValue: true });
+    issues.push({ title: '⚠️ 搜搜互推：' + (item.mutualPush ? '✅ 已开启' : '成员数需超过 100'), desc: '', action: item.mutualPush ? '' : '开启互推', growthKey: item.mutualPush ? '' : 'mutual_push', growthValue: true });
     issues.push({ title: '⚠️ 相似推荐带出点击：累计 0', desc: '' });
     issues.push({ title: '⚠️ 相似推荐获得点击：累计 0', desc: '' });
     if (!(item.securityPolicy === 'robust' || item.securityPolicy === 'strict' || item.securityPolicy === 'growth')) {
@@ -1168,7 +1192,7 @@ function growthReportNodes(all, selected, onSelect) {
     '📣 频道资产：' + channels.length,
     '📥 已开通收录：' + indexed.length + '（群 ' + groups.filter((x) => x.indexed).length + ' / 频道 ' + channels.filter((x) => x.indexed).length + '）',
     '🔁 已开启自动自荐：' + selfOn.length,
-    '🤝 已开启 猫探互推：' + mutualOn.length,
+    '🤝 已开启 搜搜互推：' + mutualOn.length,
   ];
   const body = h('div', { class: 'growth-lines' });
   for (const line of lines) body.append(h('div', { class: 'growth-line', text: line }));
@@ -1182,7 +1206,7 @@ function growthReportNodes(all, selected, onSelect) {
     '待提交收录：' + all.filter((x) => !x.indexed).length,
     '待开通内容收录：' + channels.filter((x) => x.indexed === false).length,
     '可开启自动自荐：' + canSelf.length,
-    '可开启 猫探互推：' + canMutual.length,
+    '可开启 搜搜互推：' + canMutual.length,
     '可分享助力链接：' + shareable.length,
     '待召回对象：' + recall.length,
   ];
@@ -1667,7 +1691,7 @@ function renderMe() {
   const user = tgUser();
   const displayName = user
     ? ([user.first_name, user.last_name].filter(Boolean).join(' ') || 'Telegram 用户')
-    : '猫探用户';
+    : '搜搜用户';
   const handle = user && user.username ? `@${user.username}` : '未登录 Telegram';
   const avatarUrl = user && user.photo_url ? safeUrl(user.photo_url) : null;
   const initial = Array.from(displayName)[0] || '🐱';

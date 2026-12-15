@@ -26,7 +26,7 @@ fn prompt(label: &str) -> anyhow::Result<String> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    println!("=== 猫探 (MaoTan) MTProto 协议小号登录生成器 ===");
+    println!("=== 搜搜 (SouSou) MTProto 协议小号登录生成器 ===");
     let api_id: i32 = std::env::var("TG_API_ID")
         .ok()
         .and_then(|v| v.parse().ok())

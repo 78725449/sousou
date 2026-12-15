@@ -1,5 +1,5 @@
 # ============================================================================
-# PJBL (formerly MaoTan) Production Multi-Stage Dockerfile
+# PJBL Production Multi-Stage Dockerfile
 # ============================================================================
 # trixie (glibc 2.41 / GCC 14): the prebuilt ONNX Runtime static libs pulled by
 # `ort` reference glibc 2.38+ (__isoc23_strtol) and GCC 13+ libstdc++ symbols,

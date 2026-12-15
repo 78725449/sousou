@@ -100,7 +100,7 @@ async fn ad_review_flow_gates_serving_and_is_audited() {
             owner_tg_uid: 5001,
             advertiser: "UID:5001".into(),
             placement: "top_keyword".into(),
-            keywords: vec!["猫探测试词".into()],
+            keywords: vec!["搜搜测试词".into()],
             match_mode: "broad".into(),
             title: "pending creative".into(),
             target_url: "https://t.me/example".into(),

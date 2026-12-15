@@ -37,10 +37,10 @@
 ├─ 增长曝光（增长台入口 + 付费放大）
 ├─ 营销中心 / 赚钱
 ├─ 常用命令（/start /help /wallet /submit /report /recharge /withdraw /newad /group_settings /cancel）
-└─ 联系客服（提示 @maotan_vip_bot）/ 官方公告
+└─ 联系客服（提示 @sousou_vip_bot）/ 官方公告
 
 赚钱（menu|earn）
-├─ 奖励总览（邀请好友 / 简介挂链 / 昵称含猫探 / 关注官方频道）
+├─ 奖励总览（邀请好友 / 简介挂链 / 昵称含搜搜 / 关注官方频道）
 ├─ 一键分享赚 USDT ↗
 ├─ 邀请好友（同「我的 → 邀请好友」）
 ├─ 个人简介奖励 / 昵称奖励（轻触复制 + 领取）
@@ -72,7 +72,7 @@
 - 增长周报开关：Bot setting `weekly_report:<uid>`。
 - 增长开关与累计：Bot setting `group_growth:<chat_id>`（`self_recommend` / `mutual_push` / `self_recommend_interval_days`（默认 1）/ `self_sent` / `self_score` / `mutual_sent` / `mutual_click` / `similar_out` / `similar_in` / `assist` / `share_search`），Bot 增长台/报表/召回与 `/api/groups/mine` 共用该数据。
 - 增长开关写入：Miniapp `POST /api/groups/growth-toggle {chat_id,key,value}`（仅群主），Bot「为…开启自荐」按钮同样写 `group_growth:<chat_id>`。
-- 昵称/简介奖励：领取时用 Bot API `getChat` 校验昵称含「猫探」或简介含邀请链接/猫探，按上海时区每日一次；首次 0.50 USDT、后续 0.01–0.05 USDT，写入 `promo_reward:<uid>` 并以前缀幂等键 `promo:<uid>:<kind>:<date>` 计入联盟余额（`adjust_wallet` Earning）。
+- 昵称/简介奖励：领取时用 Bot API `getChat` 校验昵称含「搜搜」或简介含邀请链接/搜搜，按上海时区每日一次；首次 0.50 USDT、后续 0.01–0.05 USDT，写入 `promo_reward:<uid>` 并以前缀幂等键 `promo:<uid>:<kind>:<date>` 计入联盟余额（`adjust_wallet` Earning）。
 
 ## 待接入占位
 
