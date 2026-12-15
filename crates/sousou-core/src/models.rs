@@ -794,3 +794,45 @@ pub struct FinanceSummary {
     #[serde(default)]
     pub pending_peer_reviews: i64,
 }
+
+
+// ---------------------------------------------------------------------------
+// Data-driven dimensions (R-15): categories / facets / quick_filters
+// ---------------------------------------------------------------------------
+
+/// A directory / content category (rows in `categories`, editable from the console).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Category {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub parent_id: Option<i64>,
+    pub vertical: String,
+    pub sort: i32,
+    pub enabled: bool,
+}
+
+/// A facet definition: `key` is the facet dimension (e.g. "kind", "video") and
+/// `code` is the selectable value (e.g. "video", "long").
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Facet {
+    pub id: i64,
+    pub vertical: String,
+    pub key: String,
+    pub code: String,
+    pub label: String,
+    pub sort: i32,
+    pub enabled: bool,
+}
+
+/// A quick-filter chip shown in the bot, bound to a facet (`facet_key` + `code`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct QuickFilter {
+    pub id: i64,
+    pub vertical: String,
+    pub facet_key: String,
+    pub code: String,
+    pub label: String,
+    pub sort: i32,
+    pub enabled: bool,
+}

@@ -37,6 +37,42 @@ fn db_err(e: sqlx::Error) -> SousouError {
 
 /// `VERTICAL_PROFILE@1` written on every indexed document (R-14). Storage has no
 /// algo dependency, so the env var (the same source `AppConfig` reads) is the bridge.
+fn row_to_category(r: &sqlx::postgres::PgRow) -> Category {
+    Category {
+        id: r.get("id"),
+        slug: r.get("slug"),
+        name: r.get("name"),
+        parent_id: r.get("parent_id"),
+        vertical: r.get("vertical"),
+        sort: r.get("sort"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_facet(r: &sqlx::postgres::PgRow) -> Facet {
+    Facet {
+        id: r.get("id"),
+        vertical: r.get("vertical"),
+        key: r.get("key"),
+        code: r.get("code"),
+        label: r.get("label"),
+        sort: r.get("sort"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_quick_filter(r: &sqlx::postgres::PgRow) -> QuickFilter {
+    QuickFilter {
+        id: r.get("id"),
+        vertical: r.get("vertical"),
+        facet_key: r.get("facet_key"),
+        code: r.get("code"),
+        label: r.get("label"),
+        sort: r.get("sort"),
+        enabled: r.get("enabled"),
+    }
+}
+
 fn active_profile_version() -> String {
     let name = std::env::var("VERTICAL_PROFILE").unwrap_or_else(|_| "video".to_string());
     format!("{}@1", name.trim().to_ascii_lowercase())
@@ -2190,6 +2226,98 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(db_err)?;
         Ok(())
+    }
+
+    async fn list_categories(&self, vertical: Option<&str>) -> Result<Vec<Category>> {
+        let rows = sqlx::query(
+            "SELECT * FROM categories WHERE ($1::text IS NULL OR vertical = $1) ORDER BY sort, id",
+        )
+        .bind(vertical)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_category).collect())
+    }
+
+    async fn upsert_category(&self, category: &Category) -> Result<Category> {
+        let vertical = if category.vertical.is_empty() { "generic" } else { category.vertical.as_str() };
+        let row = sqlx::query(
+            "INSERT INTO categories (slug, name, parent_id, vertical, sort, enabled) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, parent_id = EXCLUDED.parent_id, \
+                 vertical = EXCLUDED.vertical, sort = EXCLUDED.sort, enabled = EXCLUDED.enabled, updated_at = NOW() \
+             RETURNING *",
+        )
+        .bind(&category.slug)
+        .bind(&category.name)
+        .bind(category.parent_id)
+        .bind(vertical)
+        .bind(category.sort)
+        .bind(category.enabled)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_category(&row))
+    }
+
+    async fn list_facets(&self, vertical: Option<&str>) -> Result<Vec<Facet>> {
+        let rows = sqlx::query(
+            "SELECT * FROM facets WHERE ($1::text IS NULL OR vertical = $1) ORDER BY sort, id",
+        )
+        .bind(vertical)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_facet).collect())
+    }
+
+    async fn upsert_facet(&self, facet: &Facet) -> Result<Facet> {
+        let row = sqlx::query(
+            "INSERT INTO facets (vertical, key, code, label, sort, enabled) VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (vertical, key, code) DO UPDATE SET label = EXCLUDED.label, sort = EXCLUDED.sort, \
+                 enabled = EXCLUDED.enabled, updated_at = NOW() \
+             RETURNING *",
+        )
+        .bind(&facet.vertical)
+        .bind(&facet.key)
+        .bind(&facet.code)
+        .bind(&facet.label)
+        .bind(facet.sort)
+        .bind(facet.enabled)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_facet(&row))
+    }
+
+    async fn list_quick_filters(&self, vertical: Option<&str>) -> Result<Vec<QuickFilter>> {
+        let rows = sqlx::query(
+            "SELECT * FROM quick_filters WHERE ($1::text IS NULL OR vertical = $1) ORDER BY sort, id",
+        )
+        .bind(vertical)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_quick_filter).collect())
+    }
+
+    async fn upsert_quick_filter(&self, filter: &QuickFilter) -> Result<QuickFilter> {
+        let row = sqlx::query(
+            "INSERT INTO quick_filters (vertical, facet_key, code, label, sort, enabled) VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (vertical, facet_key, code) DO UPDATE SET label = EXCLUDED.label, sort = EXCLUDED.sort, \
+                 enabled = EXCLUDED.enabled, updated_at = NOW() \
+             RETURNING *",
+        )
+        .bind(&filter.vertical)
+        .bind(&filter.facet_key)
+        .bind(&filter.code)
+        .bind(&filter.label)
+        .bind(filter.sort)
+        .bind(filter.enabled)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_quick_filter(&row))
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {

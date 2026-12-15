@@ -60,6 +60,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/metrics", get(get_metrics))
         .route("/api/weights", get(get_weights).put(update_weights))
         .route("/api/search/explain", post(explain_search))
+        .route("/api/dimensions", get(console::public_dimensions))
         .route("/api/tgcred/recompute", post(trigger_tgcred))
         .route("/api/crawler/accounts", get(list_accounts))
         .route("/api/crawler/queue", get(list_queue))

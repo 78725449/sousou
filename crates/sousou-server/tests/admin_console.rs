@@ -324,3 +324,68 @@ async fn pasted_seed_lists_are_queued_once_as_ordinary_discoveries() {
     let alpha = subs.iter().find(|(_, t, _)| t.target == "@seed_alpha").expect("queued");
     assert_eq!(alpha.1.source, "tgstat");
 }
+
+#[tokio::test]
+async fn dimensions_roundtrip_through_admin_api() {
+    let h = Harness::start().await;
+
+    // Public read starts empty in the in-memory backend.
+    let (status, body) = h.call("GET", "/api/dimensions", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["facets"].as_array().unwrap().is_empty());
+
+    // Unauthenticated admin writes are rejected.
+    let (status, _) = h
+        .call(
+            "POST",
+            "/api/admin/facets",
+            Some(json!({"vertical":"video","key":"kind","code":"photo","label":"图片"})),
+            None,
+        )
+        .await;
+    assert_eq!(status, 401);
+
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/facets",
+            Some(json!({"vertical":"video","key":"kind","code":"video","label":"视频","sort":10})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    // Upsert by (vertical, key, code) updates in place instead of duplicating.
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/facets",
+            Some(json!({"vertical":"video","key":"kind","code":"video","label":"视频 2","sort":11})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["facet"]["label"], "视频 2");
+
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/quick-filters",
+            Some(json!({"vertical":"video","facet_key":"video","code":"long","label":"长片"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = h
+        .admin("POST", "/api/admin/categories", Some(json!({"slug":"video","name":"视频","vertical":"video"})))
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = h.call("GET", "/api/dimensions?vertical=video", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["facets"].as_array().unwrap().len(), 1);
+    assert_eq!(body["facets"][0]["label"], "视频 2");
+    assert_eq!(body["quick_filters"].as_array().unwrap().len(), 1);
+    assert_eq!(body["categories"].as_array().unwrap().len(), 1);
+
+    // Another vertical never sees the video rows.
+    let (status, body) = h.call("GET", "/api/dimensions?vertical=generic", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["facets"].as_array().unwrap().is_empty());
+}

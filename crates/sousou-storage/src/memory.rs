@@ -38,6 +38,9 @@ pub struct MemoryStorage {
     crawl_finished_at: DashMap<String, DateTime<Utc>>,
     peer_reviews: DashMap<i64, PeerReview>,
     payment_orders: DashMap<String, PaymentOrder>,
+    categories: RwLock<Vec<Category>>,
+    facets: RwLock<Vec<Facet>>,
+    quick_filters: RwLock<Vec<QuickFilter>>,
 }
 
 #[derive(Clone)]
@@ -89,6 +92,9 @@ impl MemoryStorage {
             crawl_finished_at: DashMap::new(),
             peer_reviews: DashMap::new(),
             payment_orders: DashMap::new(),
+            categories: RwLock::new(Vec::new()),
+            facets: RwLock::new(Vec::new()),
+            quick_filters: RwLock::new(Vec::new()),
         }
     }
 
@@ -1327,6 +1333,98 @@ impl StorageRepository for MemoryStorage {
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
         self.settings.insert(key.to_string(), value.clone());
         Ok(())
+    }
+
+    async fn list_categories(&self, vertical: Option<&str>) -> Result<Vec<Category>> {
+        let mut rows: Vec<Category> = self
+            .categories
+            .read()
+            .iter()
+            .filter(|c| vertical.is_none_or(|v| c.vertical == v))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| a.sort.cmp(&b.sort).then(a.id.cmp(&b.id)));
+        Ok(rows)
+    }
+
+    async fn upsert_category(&self, category: &Category) -> Result<Category> {
+        let vertical = if category.vertical.is_empty() { "generic".to_string() } else { category.vertical.clone() };
+        let mut rows = self.categories.write();
+        if let Some(existing) = rows.iter_mut().find(|c| c.slug == category.slug) {
+            existing.name = category.name.clone();
+            existing.parent_id = category.parent_id;
+            existing.vertical = vertical;
+            existing.sort = category.sort;
+            existing.enabled = category.enabled;
+            return Ok(existing.clone());
+        }
+        let row = Category {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            slug: category.slug.clone(),
+            name: category.name.clone(),
+            parent_id: category.parent_id,
+            vertical,
+            sort: category.sort,
+            enabled: category.enabled,
+        };
+        rows.push(row.clone());
+        Ok(row)
+    }
+
+    async fn list_facets(&self, vertical: Option<&str>) -> Result<Vec<Facet>> {
+        let mut rows: Vec<Facet> = self
+            .facets
+            .read()
+            .iter()
+            .filter(|f| vertical.is_none_or(|v| f.vertical == v))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| a.sort.cmp(&b.sort).then(a.id.cmp(&b.id)));
+        Ok(rows)
+    }
+
+    async fn upsert_facet(&self, facet: &Facet) -> Result<Facet> {
+        let mut rows = self.facets.write();
+        if let Some(existing) = rows
+            .iter_mut()
+            .find(|f| f.vertical == facet.vertical && f.key == facet.key && f.code == facet.code)
+        {
+            existing.label = facet.label.clone();
+            existing.sort = facet.sort;
+            existing.enabled = facet.enabled;
+            return Ok(existing.clone());
+        }
+        let row = Facet { id: self.next_id.fetch_add(1, Ordering::Relaxed), ..facet.clone() };
+        rows.push(row.clone());
+        Ok(row)
+    }
+
+    async fn list_quick_filters(&self, vertical: Option<&str>) -> Result<Vec<QuickFilter>> {
+        let mut rows: Vec<QuickFilter> = self
+            .quick_filters
+            .read()
+            .iter()
+            .filter(|f| vertical.is_none_or(|v| f.vertical == v))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| a.sort.cmp(&b.sort).then(a.id.cmp(&b.id)));
+        Ok(rows)
+    }
+
+    async fn upsert_quick_filter(&self, filter: &QuickFilter) -> Result<QuickFilter> {
+        let mut rows = self.quick_filters.write();
+        if let Some(existing) = rows
+            .iter_mut()
+            .find(|f| f.vertical == filter.vertical && f.facet_key == filter.facet_key && f.code == filter.code)
+        {
+            existing.label = filter.label.clone();
+            existing.sort = filter.sort;
+            existing.enabled = filter.enabled;
+            return Ok(existing.clone());
+        }
+        let row = QuickFilter { id: self.next_id.fetch_add(1, Ordering::Relaxed), ..filter.clone() };
+        rows.push(row.clone());
+        Ok(row)
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {

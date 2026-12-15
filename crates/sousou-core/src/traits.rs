@@ -216,6 +216,17 @@ pub trait StorageRepository: Send + Sync {
         offset: usize,
     ) -> Result<Vec<PeerAdminView>>;
 
+    // --- Data-driven dimensions (R-15) ---
+    async fn list_categories(&self, vertical: Option<&str>) -> Result<Vec<Category>>;
+    /// Insert or update by unique `slug`; returns the stored row.
+    async fn upsert_category(&self, category: &Category) -> Result<Category>;
+    async fn list_facets(&self, vertical: Option<&str>) -> Result<Vec<Facet>>;
+    /// Insert or update by unique `(vertical, key, code)`.
+    async fn upsert_facet(&self, facet: &Facet) -> Result<Facet>;
+    async fn list_quick_filters(&self, vertical: Option<&str>) -> Result<Vec<QuickFilter>>;
+    /// Insert or update by unique `(vertical, facet_key, code)`.
+    async fn upsert_quick_filter(&self, filter: &QuickFilter) -> Result<QuickFilter>;
+
     // --- Settings, audit trail, analytics ---
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>>;
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()>;
