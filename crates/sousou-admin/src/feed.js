@@ -1099,7 +1099,7 @@ function growthOverviewLines(item) {
   } else {
     lines.push('群组成员数：' + fmtCount(item.members || 0));
     lines.push('群组状态：机器人在群内且是管理员');
-    lines.push('📣 猫探自动自荐：' + (item.selfRecommend ? '✅ 已开启' : '❌ 未开启'));
+    lines.push('📣 猫探自动自荐：' + (item.selfRecommend ? '✅ 每 ' + Number((item.growth || {}).self_interval_days || 1) + ' 天 1 次' : '❌ 未开启'));
     lines.push('🤝 猫探互推：' + (item.mutualPush ? '✅ 已开启' : '❌ 未开启'));
     lines.push('☁️ 互推搜索加成：' + (item.allowPublicIndex ? '✅ 已参与搜索加成' : '群组暂不参与搜索加成'));
     lines.push('📈 自荐加分：0.000');

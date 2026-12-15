@@ -544,6 +544,11 @@ async fn set_growth_flag(ctx: &BotRuntimeContext, chat_id: i64, key: &str, value
         cur = serde_json::json!({});
     }
     cur[key] = serde_json::json!(value);
+    if key == "self_recommend" && value {
+        if cur.get("self_recommend_interval_days").and_then(|v| v.as_i64()).unwrap_or(0) <= 0 {
+            cur["self_recommend_interval_days"] = serde_json::json!(1);
+        }
+    }
     ctx.engine.storage.put_setting(&sk, &cur).await.is_ok()
 }
 
@@ -657,7 +662,7 @@ async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
         snap.similar_in, snap.mutual_click
     ));
     text.push_str(&format!(
-        "增长动作：自动自荐 {} 次 · 互推 {} 次 · 助力 {}\n\n",
+        "增长动作：自动自荐 {} 次（默认每 1 天 1 次） · 互推 {} 次 · 助力 {}\n\n",
         snap.self_on, snap.mutual_on, snap.assist
     ));
     text.push_str("🩺 <b>经营诊断</b>\n");
@@ -2992,6 +2997,13 @@ mod hot_page_tests {
         assert!(!growth_flag(&ctx, 777, "self_recommend").await);
         assert!(set_growth_flag(&ctx, 777, "self_recommend", true).await);
         assert!(growth_flag(&ctx, 777, "self_recommend").await);
+        assert_eq!(
+            growth_state(&ctx, 777)
+                .await
+                .get("self_recommend_interval_days")
+                .and_then(|v| v.as_i64()),
+            Some(1)
+        );
         assert!(set_growth_flag(&ctx, 777, "mutual_push", true).await);
         assert!(growth_flag(&ctx, 777, "mutual_push").await);
         assert!(set_growth_flag(&ctx, 777, "self_recommend", false).await);

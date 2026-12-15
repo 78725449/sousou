@@ -1832,6 +1832,10 @@ pub async fn public_my_groups(
         let mutual_push = growth.get("mutual_push").and_then(|v| v.as_bool()).unwrap_or(false);
         let gnum = |k: &str| growth.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
         let growth_json = json!({
+            "self_interval_days": growth
+                .get("self_recommend_interval_days")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1),
             "self_sent": gnum("self_sent"),
             "self_score": growth.get("self_score").and_then(|v| v.as_f64()).unwrap_or(0.0),
             "mutual_sent": gnum("mutual_sent"),
