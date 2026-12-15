@@ -994,6 +994,31 @@
     overflow: hidden;
     box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
   }
+  body.discover-lock { overflow: hidden; }
+  body.discover-lock .app {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    padding-bottom: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  body.discover-lock main {
+    flex: 1;
+    min-height: 0;
+    padding: 0 0 calc(74px + env(safe-area-inset-bottom, 0px));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  body.discover-lock .disc-hero { flex: none; }
+  body.discover-lock .disc-browser {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+    margin-bottom: 0;
+  }
   .disc-nav {
     flex: none;
     width: 112px;

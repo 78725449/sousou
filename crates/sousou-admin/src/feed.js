@@ -370,6 +370,7 @@ function updateChrome() {
   syncSearchClear();
   const top = document.getElementById('top');
   if (top) top.classList.toggle('hidden', state.nav !== 'search');
+  document.body.classList.toggle('discover-lock', state.nav === 'discover');
   syncTimeTabs();
   for (const b of document.querySelectorAll('#bottom-nav .nav-item')) {
     b.classList.toggle('active', b.dataset.nav === state.nav);
