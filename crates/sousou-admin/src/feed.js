@@ -46,15 +46,33 @@ const VIDEO_FILTERS = [
 ];
 
 const DISCOVER_CATEGORIES = [
-  ['🔍', '同城交友'], ['🔞', '成人内容'], ['🧩', '兴趣社区'],
-  ['🍉', '新闻吃瓜'], ['🎵', '音乐分享'], ['🎬', '影视资源'],
-  ['₿', '币圈区块链'], ['💻', '编程开发'], ['📌', '招聘求职'],
-  ['🎮', '游戏娱乐'], ['🌐', '科学上网'], ['🚀', '科技前沿'],
-  ['💰', '金融投资'], ['✨', '二次元动漫'], ['📖', '小说阅读'],
-  ['📺', '主播直播'], ['🤖', '人工智能'], ['🏛️', '政治时事'],
-  ['🛍️', '电商好物'], ['🧰', '软件工具'], ['🎓', '教育学习'],
-  ['🏃', '健康运动'], ['🍜', '美食旅行'], ['🎨', '设计创意'],
-  ['❤️', '情感交流'], ['📦', '资源分享'], ['🤖', '机器人'],
+  { icon: '🔍', name: '同城交友', keywords: ['同城交友', '同城群', '附近交友', '交友群', '同城约'] },
+  { icon: '🔞', name: '成人内容', keywords: ['成人内容', '18+', '成人视频', '福利资源', '成人频道'] },
+  { icon: '🧩', name: '兴趣社区', keywords: ['兴趣社区', '兴趣群', '爱好者', '同好', '交流群'] },
+  { icon: '🍉', name: '新闻吃瓜', keywords: ['新闻吃瓜', '吃瓜', '爆料', '热搜', '资讯'] },
+  { icon: '🎵', name: '音乐分享', keywords: ['音乐分享', '无损音乐', '音乐', '歌单', 'MV'] },
+  { icon: '🎬', name: '影视资源', keywords: ['影视资源', '高清电影', '电影', '电视剧', '中字'] },
+  { icon: '₿', name: '币圈区块链', keywords: ['币圈区块链', 'Web3', '比特币', '以太坊', '链上'] },
+  { icon: '💻', name: '编程开发', keywords: ['编程开发', 'Rust', 'Python', '编程', '开源'] },
+  { icon: '📌', name: '招聘求职', keywords: ['招聘求职', '招聘', '求职', '兼职', '远程工作'] },
+  { icon: '🎮', name: '游戏娱乐', keywords: ['游戏娱乐', '游戏', '手游', 'Steam', '开黑'] },
+  { icon: '🌐', name: '科学上网', keywords: ['科学上网', '节点', '代理', '机场', 'VPN'] },
+  { icon: '🚀', name: '科技前沿', keywords: ['科技前沿', 'AI', '科技', '数码', '前沿'] },
+  { icon: '💰', name: '金融投资', keywords: ['金融投资', '股票', '外汇', '投资', '量化'] },
+  { icon: '✨', name: '二次元动漫', keywords: ['二次元动漫', '二次元', '动漫', '番剧', '漫画'] },
+  { icon: '📖', name: '小说阅读', keywords: ['小说阅读', '小说', '网文', '言情', '玄幻'] },
+  { icon: '📺', name: '主播直播', keywords: ['主播直播', '直播', '主播', '才艺', 'PK'] },
+  { icon: '🤖', name: '人工智能', keywords: ['人工智能', 'AI', '大模型', 'ChatGPT', 'DeepSeek'] },
+  { icon: '🏛️', name: '政治时事', keywords: ['政治时事', '时事', '国际', '评论', '新闻'] },
+  { icon: '🛍️', name: '电商好物', keywords: ['电商好物', '电商', '优惠', '好物', '折扣'] },
+  { icon: '🧰', name: '软件工具', keywords: ['软件工具', '软件', '工具', '插件', '开源软件'] },
+  { icon: '🎓', name: '教育学习', keywords: ['教育学习', '学习', '课程', '考研', '英语'] },
+  { icon: '🏃', name: '健康运动', keywords: ['健康运动', '健身', '跑步', '运动', '养生'] },
+  { icon: '🍜', name: '美食旅行', keywords: ['美食旅行', '美食', '旅行', '探店', '攻略'] },
+  { icon: '🎨', name: '设计创意', keywords: ['设计创意', '设计', '创意', 'UI', 'PS'] },
+  { icon: '❤️', name: '情感交流', keywords: ['情感交流', '情感', '恋爱', '树洞', '倾诉'] },
+  { icon: '📦', name: '资源分享', keywords: ['资源分享', '资源', '网盘', '合集', '分享'] },
+  { icon: '🤖', name: '机器人', keywords: ['机器人', 'Bot', 'TG机器人', '自动化', '脚本'] },
 ];
 
 const KIND_LABELS = {
@@ -749,7 +767,10 @@ async function loadDiscover() {
     menu = {};
   }
   if (state.nav !== 'discover') return;
-  state.discover = { rankings, dims, menu };
+  const prevSelected = state.discover && Number.isFinite(Number(state.discover.selected))
+    ? Number(state.discover.selected)
+    : 0;
+  state.discover = { rankings, dims, menu, selected: prevSelected };
   renderDiscover();
 }
 
@@ -772,21 +793,7 @@ function renderDiscover() {
   const bot = d.menu && d.menu.bot_username ? String(d.menu.bot_username).replace(/^@/, '') : '';
   const nodes = [];
 
-  // 0) 群组分类（置顶，3 列排布）
-  const catGrid = h('div', { class: 'disc-cats', role: 'group', 'aria-label': '群组分类' });
-  for (const [icon, name] of DISCOVER_CATEGORIES) {
-    catGrid.append(h('button', {
-      type: 'button',
-      class: 'disc-cat-btn',
-      title: name,
-      onclick: () => runSearch(name),
-    },
-      h('span', { class: 'disc-cat-ic', text: icon }),
-      h('span', { class: 'disc-cat-label', text: name })));
-  }
-  nodes.push(catGrid);
-
-  // 1) 热点追踪 hero
+  // 1) 热点追踪 hero（置顶）
   nodes.push(h('button', {
     type: 'button', class: 'disc-hero',
     onclick: () => { state.segment = 'hot'; goHome(); },
@@ -795,6 +802,52 @@ function renderDiscover() {
       h('div', { class: 'disc-hero-title', text: '热点追踪' }),
       h('div', { class: 'disc-hero-sub', text: '查看事件进展与来源' })),
     h('div', { class: 'disc-hero-art', text: '🗺️' })));
+
+  // 2) 群组分类浏览器：左侧胶囊导航 + 右侧该领域热门词
+  const catCount = DISCOVER_CATEGORIES.length;
+  const selIdx = Math.min(Math.max(Number(d.selected) || 0, 0), catCount - 1);
+  const selCat = DISCOVER_CATEGORIES[selIdx];
+  const nav = h('div', { class: 'disc-nav', id: 'disc-nav', role: 'tablist', 'aria-label': '群组分类' });
+  DISCOVER_CATEGORIES.forEach((cat, i) => {
+    const on = i === selIdx;
+    nav.append(h('button', {
+      type: 'button',
+      class: `disc-cat-pill${on ? ' active' : ''}`,
+      role: 'tab',
+      'aria-selected': String(on),
+      title: cat.name,
+      onclick: () => {
+        if (on) return;
+        const scroller = document.getElementById('disc-nav');
+        const top = scroller ? scroller.scrollTop : 0;
+        state.discover = Object.assign({}, d, { selected: i });
+        renderDiscover();
+        const next = document.getElementById('disc-nav');
+        if (next) next.scrollTop = top;
+      },
+    },
+      h('span', { class: 'disc-cat-ic', text: cat.icon }),
+      h('span', { class: 'disc-cat-label', text: cat.name })));
+  });
+
+  const kwList = h('div', { class: 'disc-kw-list' });
+  selCat.keywords.forEach((kw, i) => {
+    kwList.append(h('button', {
+      type: 'button',
+      class: 'disc-kw-row',
+      onclick: () => runSearch(kw),
+    },
+      h('span', { class: `rank-badge${i < 3 ? ' top' : ''}`, text: String(i + 1) }),
+      h('span', { class: 'disc-kw-text', text: kw }),
+      h('span', { class: 'disc-kw-go', text: '搜索 ›' })));
+  });
+
+  const browserMain = h('div', { class: 'disc-browser-main' },
+    h('div', { class: 'disc-browser-head' },
+      h('div', { class: 'disc-browser-title', text: `${selCat.icon} ${selCat.name}` }),
+      h('div', { class: 'disc-browser-sub', text: `共 ${selCat.keywords.length} 个热点词` })),
+    kwList);
+  nodes.push(h('section', { class: 'disc-browser' }, nav, browserMain));
 
   // 2) 三个入口
   nodes.push(h('div', { class: 'disc-card' },

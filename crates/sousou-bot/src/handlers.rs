@@ -142,55 +142,79 @@ async fn start_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButto
     rows
 }
 
-/// 🧭 发现分类（图：同城交友 / 成人内容 / 兴趣社区 …），Miniapp 发现页顶部与 Bot
-/// 「发现」按钮共用同一份分类清单。
-const DISCOVER_CATEGORIES: &[(&str, &str)] = &[
-    ("🔍", "同城交友"),
-    ("🔞", "成人内容"),
-    ("🧩", "兴趣社区"),
-    ("🍉", "新闻吃瓜"),
-    ("🎵", "音乐分享"),
-    ("🎬", "影视资源"),
-    ("₿", "币圈区块链"),
-    ("💻", "编程开发"),
-    ("📌", "招聘求职"),
-    ("🎮", "游戏娱乐"),
-    ("🌐", "科学上网"),
-    ("🚀", "科技前沿"),
-    ("💰", "金融投资"),
-    ("✨", "二次元动漫"),
-    ("📖", "小说阅读"),
-    ("📺", "主播直播"),
-    ("🤖", "人工智能"),
-    ("🏛️", "政治时事"),
-    ("🛍️", "电商好物"),
-    ("🧰", "软件工具"),
-    ("🎓", "教育学习"),
-    ("🏃", "健康运动"),
-    ("🍜", "美食旅行"),
-    ("🎨", "设计创意"),
-    ("❤️", "情感交流"),
-    ("📦", "资源分享"),
-    ("🤖", "机器人"),
+/// 🧭 发现领域及关键词（Miniapp 发现页左侧领域导航与 Bot「发现」共用）。
+const DISCOVER_CATEGORIES: &[(&str, &str, &[&str])] = &[
+    ("🔍", "同城交友", &["同城交友", "同城群", "附近交友", "交友群", "同城约"]),
+    ("🔞", "成人内容", &["成人内容", "18+", "成人视频", "福利资源", "成人频道"]),
+    ("🧩", "兴趣社区", &["兴趣社区", "兴趣群", "爱好者", "同好", "交流群"]),
+    ("🍉", "新闻吃瓜", &["新闻吃瓜", "吃瓜", "爆料", "热搜", "资讯"]),
+    ("🎵", "音乐分享", &["音乐分享", "无损音乐", "音乐", "歌单", "MV"]),
+    ("🎬", "影视资源", &["影视资源", "高清电影", "电影", "电视剧", "中字"]),
+    ("₿", "币圈区块链", &["币圈区块链", "Web3", "比特币", "以太坊", "链上"]),
+    ("💻", "编程开发", &["编程开发", "Rust", "Python", "编程", "开源"]),
+    ("📌", "招聘求职", &["招聘求职", "招聘", "求职", "兼职", "远程工作"]),
+    ("🎮", "游戏娱乐", &["游戏娱乐", "游戏", "手游", "Steam", "开黑"]),
+    ("🌐", "科学上网", &["科学上网", "节点", "代理", "机场", "VPN"]),
+    ("🚀", "科技前沿", &["科技前沿", "AI", "科技", "数码", "前沿"]),
+    ("💰", "金融投资", &["金融投资", "股票", "外汇", "投资", "量化"]),
+    ("✨", "二次元动漫", &["二次元动漫", "二次元", "动漫", "番剧", "漫画"]),
+    ("📖", "小说阅读", &["小说阅读", "小说", "网文", "言情", "玄幻"]),
+    ("📺", "主播直播", &["主播直播", "直播", "主播", "才艺", "PK"]),
+    ("🤖", "人工智能", &["人工智能", "AI", "大模型", "ChatGPT", "DeepSeek"]),
+    ("🏛️", "政治时事", &["政治时事", "时事", "国际", "评论", "新闻"]),
+    ("🛍️", "电商好物", &["电商好物", "电商", "优惠", "好物", "折扣"]),
+    ("🧰", "软件工具", &["软件工具", "软件", "工具", "插件", "开源软件"]),
+    ("🎓", "教育学习", &["教育学习", "学习", "课程", "考研", "英语"]),
+    ("🏃", "健康运动", &["健康运动", "健身", "跑步", "运动", "养生"]),
+    ("🍜", "美食旅行", &["美食旅行", "美食", "旅行", "探店", "攻略"]),
+    ("🎨", "设计创意", &["设计创意", "设计", "创意", "UI", "PS"]),
+    ("❤️", "情感交流", &["情感交流", "情感", "恋爱", "树洞", "倾诉"]),
+    ("📦", "资源分享", &["资源分享", "资源", "网盘", "合集", "分享"]),
+    ("🤖", "机器人", &["机器人", "Bot", "TG机器人", "自动化", "脚本"]),
 ];
 
-/// 🧭 发现（menu|discover）：消息下方按 3 列展示群组分类按钮，点按钮直接搜索该分类。
-async fn render_discover_page(
-    ctx: &BotRuntimeContext,
-) -> (String, InlineKeyboardMarkup) {
-    let text = "🧭 发现群组分类\n\n点击下方分类即可搜索：".to_string();
+/// 🧭 发现首页（menu|discover）：仅展示领域分类按钮；点击领域后再展开该领域的关键词。
+fn render_discover_categories() -> (String, InlineKeyboardMarkup) {
+    let text = "🧭 发现领域\n\n点击领域查看关键词：".to_string();
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
-    for (emoji, name) in DISCOVER_CATEGORIES {
-        let token = query_token(name);
-        if ctx.engine.storage.put_query_token(&token, name).await.is_err() {
+    for (i, (emoji, name, _)) in DISCOVER_CATEGORIES.iter().enumerate() {
+        row.push(InlineKeyboardButton::callback(
+            format!("{} {}", emoji, name),
+            format!("menu|discover|{i}"),
+        ));
+        if row.len() == 3 {
+            rows.push(std::mem::take(&mut row));
+        }
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows.push(vec![InlineKeyboardButton::callback("🔙 返回菜单", "menu|home")]);
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+/// 🧭 领域关键词（menu|discover|<idx>）：点击领域后展开关键词按钮，点关键词才真正执行搜索。
+async fn render_discover_keywords(
+    ctx: &BotRuntimeContext,
+    idx: usize,
+) -> (String, InlineKeyboardMarkup) {
+    let Some((emoji, name, keywords)) = DISCOVER_CATEGORIES.get(idx) else {
+        return render_discover_categories();
+    };
+    let text = format!("🧭 {} {}\n\n点击关键词即可搜索：", emoji, name);
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    let mut row: Vec<InlineKeyboardButton> = Vec::new();
+    for kw in *keywords {
+        let token = query_token(kw);
+        if ctx.engine.storage.put_query_token(&token, kw).await.is_err() {
             continue;
         }
         if let Ok(url) = Url::parse(&format!(
             "https://t.me/{}?start=q_{}",
             ctx.endpoint.username, token
         )) {
-            row.push(InlineKeyboardButton::url(format!("{} {}", emoji, name), url));
+            row.push(InlineKeyboardButton::url(*kw, url));
             if row.len() == 3 {
                 rows.push(std::mem::take(&mut row));
             }
@@ -199,7 +223,10 @@ async fn render_discover_page(
     if !row.is_empty() {
         rows.push(row);
     }
-    rows.push(vec![InlineKeyboardButton::callback("🔙 返回菜单", "menu|home")]);
+    rows.push(vec![
+        InlineKeyboardButton::callback("🔙 返回领域", "menu|discover"),
+        InlineKeyboardButton::callback("🏠 主菜单", "menu|home"),
+    ]);
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1292,6 +1319,18 @@ async fn handle_callback(
                     .await;
             }
         }
+        // 发现领域 -> 展开该领域关键词（点关键词才真正搜索）
+        ["menu", "discover", idx_str] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let idx = idx_str.parse::<usize>().unwrap_or(0);
+            let (text, kb) = render_discover_keywords(&ctx, idx).await;
+            if let Some(message) = q.regular_message() {
+                let _ = bot
+                    .edit_message_text(message.chat.id, message.id, text)
+                    .reply_markup(kb)
+                    .await;
+            }
+        }
         // 编排菜单回调: menu|hot|discover|rank|help|me|earn
         ["menu", key] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
@@ -1306,7 +1345,7 @@ async fn handle_callback(
                 return Ok(());
             }
             if *key == "discover" {
-                let (text, kb) = render_discover_page(&ctx).await;
+                let (text, kb) = render_discover_categories();
                 if let Some(message) = q.regular_message() {
                     let _ = bot
                         .edit_message_text(message.chat.id, message.id, text)
@@ -1841,21 +1880,47 @@ mod hot_page_tests {
 
     #[tokio::test]
     async fn discover_page_lists_category_buttons_three_per_row() {
-        let ctx = test_ctx().await;
-        let (text, kb) = render_discover_page(&ctx).await;
-        assert!(text.contains("发现群组分类"), "{text}");
+        let (text, kb) = render_discover_categories();
+        assert!(text.contains("发现领域"), "{text}");
         assert_eq!(kb.inline_keyboard.len(), 10); // 27 / 3 = 9 rows + back row
         let first: Vec<&str> = kb.inline_keyboard[0]
             .iter()
             .map(|b| b.text.as_str())
             .collect();
         assert_eq!(first, vec!["🔍 同城交友", "🔞 成人内容", "🧩 兴趣社区"]);
+        assert_eq!(
+            kb.inline_keyboard[0][0].kind,
+            teloxide::types::InlineKeyboardButtonKind::CallbackData("menu|discover|0".into())
+        );
         assert!(kb
             .inline_keyboard
             .last()
             .unwrap()
             .iter()
             .any(|b| b.text == "🔙 返回菜单"));
+    }
+
+    #[tokio::test]
+    async fn discover_category_expands_keyword_buttons_then_search() {
+        let ctx = test_ctx().await;
+        let (text, kb) = render_discover_keywords(&ctx, 0).await;
+        assert!(text.contains("同城交友"), "{text}");
+        assert!(text.contains("点击关键词即可搜索"), "{text}");
+        let first: Vec<&str> = kb.inline_keyboard[0]
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect();
+        assert_eq!(first, vec!["同城交友", "同城群", "附近交友"]);
+        // 关键词按钮是 /start q_<token> 深链，点它才真正搜索。
+        match &kb.inline_keyboard[0][0].kind {
+            teloxide::types::InlineKeyboardButtonKind::Url(url) => {
+                assert!(url.as_str().contains("start=q_"), "{url}");
+            }
+            other => panic!("expected url button, got {other:?}"),
+        }
+        let last = kb.inline_keyboard.last().unwrap();
+        assert!(last.iter().any(|b| b.text == "🔙 返回领域"));
+        assert!(last.iter().any(|b| b.text == "🏠 主菜单"));
     }
 
     #[tokio::test]
