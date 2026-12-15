@@ -1737,6 +1737,8 @@ async function renderPayments(params) {
 
 const SECTIONS = [
   { id: 'overview', label: '概览', title: '概览', desc: '待处理事项、资金和索引状态一览。', render: renderOverview },
+  { id: 'hot-keywords', group: '热搜管理', label: '热搜榜', title: '热搜榜', desc: '创建与编排热搜词：调整顺序、归类到热点分类，并可置顶、隐藏或加权。', render: renderHotKeywords },
+  { id: 'hot-categories', group: '热搜管理', label: '热点分类', title: '热点分类', desc: '管理发现页的分类：顺序、名称、关键词与启用状态；分类固定编排，不随热度增删。', render: renderHotCategories },
   { id: 'ads', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 提交的广告审核通过后才会投放，按千次展示出价从推广金实时扣费。', render: renderAds },
   { id: 'withdrawals', label: '提现', countKey: 'pending_withdrawals', title: '提现', desc: '群主收益提现。申请时已冻结对应金额；线下打款后标记已打款，驳回会自动退回。', render: renderWithdrawals },
   { id: 'payments', label: '支付订单', title: '支付订单', desc: 'EPUSDT 充值订单、回调状态与到账金额。', render: renderPayments },
@@ -1807,11 +1809,227 @@ async function refreshCounts() {
   } catch { /* the page itself reports errors */ }
 }
 
+// ============================================================================
+// 热搜管理：热搜榜（词） / 热点分类
+// ============================================================================
+
+function splitHotWords(raw) {
+  return String(raw || '').split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+function hotWindowTabs(current) {
+  const windows = [['today', '今天'], ['3d', '近三天'], ['7d', '近七天'], ['month', '近一月']];
+  return h('nav', { class: 'tabs', 'aria-label': '热搜时间范围' },
+    windows.map(([code, label]) => h('a', {
+      href: `#hot-keywords?window=${code}`,
+      'aria-current': code === current ? 'page' : null,
+      text: label,
+    })));
+}
+
+async function renderHotKeywords(params) {
+  const windowCode = params.get('window') || '3d';
+  const q = (params.get('q') || '').trim();
+  const data = await api(`/api/admin/hot-keywords?window=${encodeURIComponent(windowCode)}&limit=300&q=${encodeURIComponent(q)}`);
+  const items = Array.isArray(data.items) ? data.items : [];
+  const categories = Array.isArray(data.categories) ? data.categories.filter((c) => c.enabled !== false) : [];
+  const order = items.map((i) => i.keyword);
+
+  const catOptions = [['', '未分类']].concat(categories.map((c) => [String(c.id), (c.emoji ? c.emoji + ' ' : '') + c.name]));
+  const saveMeta = async (item, patch) => {
+    await api('/api/admin/hot-keywords', {
+      method: 'POST',
+      body: Object.assign({
+        keyword: item.keyword,
+        category_id: item.category_id == null ? null : Number(item.category_id),
+        pinned: Boolean(item.pinned),
+        hidden: Boolean(item.hidden),
+        weight: Number(item.weight) || 0,
+        sort: Number(item.sort) || 0,
+      }, patch),
+    });
+  };
+
+  const move = async (idx, dir) => {
+    const j = idx + dir;
+    if (j < 0 || j >= order.length) return;
+    const next = order.slice();
+    [next[idx], next[j]] = [next[j], next[idx]];
+    await api('/api/admin/hot-keywords/reorder', { method: 'POST', body: { keywords: next } });
+    toast('顺序已保存');
+    await afterMutation();
+  };
+
+  const create = button('新建热搜词', async () => {
+    const done = await formDialog({
+      title: '新建热搜词',
+      description: '没有搜索量的词也可以先创建；分类来自「热点分类」。',
+      fields: [
+        { name: 'keyword', label: '热搜词', required: true, maxlength: 40 },
+        { name: 'category', label: '分类', type: 'select', options: catOptions, value: '' },
+        { name: 'pinned', label: '置顶', type: 'checkbox', value: false },
+        { name: 'hidden', label: '隐藏（不出现在发现页）', type: 'checkbox', value: false },
+        { name: 'weight', label: '权重加成（可负）', type: 'number', value: 0 },
+        { name: 'sort', label: '排序（留空自动追加到末尾）', type: 'number', value: '' },
+      ],
+      submitLabel: '创建',
+      onSubmit: async (v) => {
+        const body = {
+          keyword: v.keyword.trim(),
+          category_id: v.category === '' ? null : Number(v.category),
+          pinned: Boolean(v.pinned),
+          hidden: Boolean(v.hidden),
+          weight: Number(v.weight) || 0,
+        };
+        if (String(v.sort).trim() !== '') body.sort = Number(v.sort);
+        await api('/api/admin/hot-keywords', { method: 'POST', body });
+      },
+    });
+    if (done !== null) { toast('已创建热搜词'); await afterMutation(); }
+  }, 'btn btn-primary');
+
+  const searchInput = h('input', { type: 'search', placeholder: '搜索词', value: q, 'aria-label': '搜索热搜词' });
+  const searchForm = h('form', {
+    class: 'row',
+    onsubmit: (e) => {
+      e.preventDefault();
+      const next = searchInput.value.trim();
+      location.hash = `#hot-keywords?window=${windowCode}${next ? '&q=' + encodeURIComponent(next) : ''}`;
+    },
+  }, searchInput, h('button', { type: 'submit', class: 'btn', text: '查找' }));
+
+  const head = h('tr', {},
+    h('th', { text: '顺序' }), h('th', { text: '#' }), h('th', { text: '热搜词' }),
+    h('th', { text: '搜索次数' }), h('th', { text: '分类' }), h('th', { text: '置顶' }),
+    h('th', { text: '隐藏' }), h('th', { text: '权重' }));
+
+  const rows = items.map((item, i) => {
+    const catSelect = h('select', {
+      'aria-label': `${item.keyword} 分类`,
+      onchange: (e) => run(e.target, async () => {
+        await saveMeta(item, { category_id: e.target.value === '' ? null : Number(e.target.value) });
+        toast(`已调整「${item.keyword}」的分类`);
+        await afterMutation();
+      }),
+    }, catOptions.map(([v, label]) => h('option', { value: v, selected: String(item.category_id ?? '') === v, text: label })));
+    const pinned = h('input', {
+      type: 'checkbox', checked: Boolean(item.pinned),
+      onchange: (e) => run(e.target, async () => {
+        await saveMeta(item, { pinned: e.target.checked });
+        await afterMutation();
+      }),
+    });
+    const hidden = h('input', {
+      type: 'checkbox', checked: Boolean(item.hidden),
+      onchange: (e) => run(e.target, async () => {
+        await saveMeta(item, { hidden: e.target.checked });
+        await afterMutation();
+      }),
+    });
+    const weight = h('input', {
+      type: 'number', value: String(item.weight || 0), class: 'w-20',
+      onchange: (e) => run(e.target, async () => {
+        await saveMeta(item, { weight: Number(e.target.value) || 0 });
+        toast(`已更新「${item.keyword}」权重`);
+        await afterMutation();
+      }),
+    });
+    return h('tr', {},
+      h('td', {}, h('div', { class: 'row' },
+        button('↑', async () => move(i, -1), 'btn btn-sm'),
+        button('↓', async () => move(i, 1), 'btn btn-sm'))),
+      h('td', { text: String(i + 1) }),
+      h('td', {}, h('b', { text: item.keyword }), item.managed ? h('span', { class: 'muted', text: ' · 已编排' }) : null),
+      h('td', { text: String(item.count || 0) }),
+      h('td', {}, catSelect),
+      h('td', {}, pinned),
+      h('td', {}, hidden),
+      h('td', {}, weight));
+  });
+
+  const table = h('div', { class: 'table-wrap' },
+    h('table', {}, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 8, text: '暂无热搜词' })))));
+  return {
+    body: h('div', { class: 'stack' },
+      hotWindowTabs(windowCode),
+      h('div', { class: 'row' }, searchForm, create),
+      table),
+  };
+}
+
+async function renderHotCategories() {
+  const data = await api('/api/admin/hot-categories');
+  const cats = Array.isArray(data.categories) ? data.categories : [];
+
+  const editor = (cat) => formDialog({
+    title: cat ? `编辑分类「${cat.name}」` : '新建热点分类',
+    description: '分类是发现页的固定编排；关键词用于把热搜词归入该分类。',
+    fields: [
+      { name: 'emoji', label: '图标', value: cat ? cat.emoji : '🔥', maxlength: 8 },
+      { name: 'name', label: '名称', required: true, value: cat ? cat.name : '', maxlength: 20 },
+      { name: 'keywords', label: '关键词（逗号或换行分隔）', type: 'textarea', value: cat ? (cat.keywords || []).join('，') : '' },
+      { name: 'enabled', label: '启用（在发现页显示）', type: 'checkbox', value: cat ? cat.enabled : true },
+    ],
+    submitLabel: cat ? '保存' : '创建',
+    onSubmit: (v) => api('/api/admin/hot-categories', {
+      method: 'POST',
+      body: {
+        slug: cat ? cat.slug : null,
+        emoji: v.emoji.trim(),
+        name: v.name.trim(),
+        keywords: splitHotWords(v.keywords),
+        enabled: Boolean(v.enabled),
+      },
+    }),
+  });
+
+  const move = async (idx, dir) => {
+    const j = idx + dir;
+    if (j < 0 || j >= cats.length) return;
+    const order = cats.map((c) => c.slug);
+    [order[idx], order[j]] = [order[j], order[idx]];
+    await api('/api/admin/hot-categories/reorder', { method: 'POST', body: { slugs: order } });
+    toast('分类顺序已保存');
+    await afterMutation();
+  };
+
+  const create = button('新建分类', async () => {
+    const done = await editor(null);
+    if (done !== null) { toast('已创建分类'); await afterMutation(); }
+  }, 'btn btn-primary');
+
+  const head = h('tr', {},
+    h('th', { text: '顺序' }), h('th', { text: '图标' }), h('th', { text: '名称' }),
+    h('th', { text: '关键词数' }), h('th', { text: '状态' }), h('th', { text: '操作' }));
+  const rows = cats.map((c, i) => h('tr', {},
+    h('td', {}, h('div', { class: 'row' },
+      button('↑', async () => move(i, -1), 'btn btn-sm'),
+      button('↓', async () => move(i, 1), 'btn btn-sm'))),
+    h('td', { text: c.emoji || '•' }),
+    h('td', {}, h('b', { text: c.name }), h('div', { class: 'muted', text: c.slug })),
+    h('td', { text: String((c.keywords || []).length) }),
+    h('td', { text: c.enabled ? '启用' : '停用' }),
+    h('td', {}, button('编辑', async () => {
+      const done = await editor(c);
+      if (done !== null) { toast(`已保存「${c.name}」`); await afterMutation(); }
+    }))));
+  const table = h('div', { class: 'table-wrap' },
+    h('table', {}, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 6, text: '暂无分类' })))));
+  return { body: h('div', { class: 'stack' }, h('div', { class: 'row' }, create), table) };
+}
+
 function renderShell() {
-  const nav = h('nav', { class: 'nav', 'aria-label': '后台导航' },
-    SECTIONS.map((sec) => h('a', { href: `#${sec.id}`, dataset: { section: sec.id } },
+  const nav = h('nav', { class: 'nav', 'aria-label': '后台导航' });
+  let lastGroup = '';
+  for (const sec of SECTIONS) {
+    if (sec.group && sec.group !== lastGroup) {
+      nav.append(h('div', { class: 'nav-group-title', text: sec.group }));
+      lastGroup = sec.group;
+    }
+    nav.append(h('a', { href: `#${sec.id}`, dataset: { section: sec.id }, class: sec.group ? 'sub' : null },
       h('span', { text: sec.label }),
-      sec.countKey ? h('span', { class: 'count', hidden: true, dataset: { count: sec.countKey } }) : null)));
+      sec.countKey ? h('span', { class: 'count', hidden: true, dataset: { count: sec.countKey } }) : null));
+  }
   const sidebar = h('aside', { class: 'sidebar' },
     h('div', { class: 'brand' }, h('b', { text: '搜搜' }), h('span', { text: '运营后台' })),
     nav,

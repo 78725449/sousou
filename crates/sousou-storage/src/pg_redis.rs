@@ -57,6 +57,33 @@ fn row_to_category(r: &sqlx::postgres::PgRow) -> Category {
     }
 }
 
+fn row_to_hot_category(r: &sqlx::postgres::PgRow) -> HotCategory {
+    let keywords: serde_json::Value = r.get("keywords");
+    HotCategory {
+        id: r.get("id"),
+        slug: r.get("slug"),
+        emoji: r.get("emoji"),
+        name: r.get("name"),
+        keywords: keywords
+            .as_array()
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default(),
+        sort: r.get("sort"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_hot_keyword_meta(r: &sqlx::postgres::PgRow) -> HotKeywordMeta {
+    HotKeywordMeta {
+        keyword: r.get("keyword"),
+        category_id: r.get("category_id"),
+        pinned: r.get("pinned"),
+        hidden: r.get("hidden"),
+        weight: r.get("weight"),
+        sort: r.get("sort"),
+    }
+}
+
 fn row_to_facet(r: &sqlx::postgres::PgRow) -> Facet {
     Facet {
         id: r.get("id"),
@@ -2463,6 +2490,91 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(db_err)?;
         Ok(row_to_category(&row))
+    }
+
+    async fn list_hot_categories(&self) -> Result<Vec<HotCategory>> {
+        let rows = sqlx::query("SELECT * FROM hot_categories ORDER BY sort, id")
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_hot_category).collect())
+    }
+
+    async fn upsert_hot_category(&self, category: &HotCategory) -> Result<HotCategory> {
+        let keywords = serde_json::Value::Array(
+            category
+                .keywords
+                .iter()
+                .map(|k| serde_json::Value::String(k.clone()))
+                .collect(),
+        );
+        let row = sqlx::query("INSERT INTO hot_categories (slug, emoji, name, keywords, sort, enabled) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (slug) DO UPDATE SET emoji = EXCLUDED.emoji, name = EXCLUDED.name, keywords = EXCLUDED.keywords, sort = EXCLUDED.sort, enabled = EXCLUDED.enabled, updated_at = NOW() RETURNING *")
+        .bind(&category.slug)
+        .bind(&category.emoji)
+        .bind(&category.name)
+        .bind(keywords)
+        .bind(category.sort)
+        .bind(category.enabled)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_hot_category(&row))
+    }
+
+    async fn reorder_hot_categories(&self, slugs: &[String]) -> Result<usize> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let mut updated = 0usize;
+        for (i, slug) in slugs.iter().enumerate() {
+            let res = sqlx::query("UPDATE hot_categories SET sort = $1, updated_at = NOW() WHERE slug = $2")
+                .bind(((i + 1) * 10) as i32)
+                .bind(slug)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            updated += res.rows_affected() as usize;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(updated)
+    }
+
+    async fn list_hot_keyword_meta(&self, limit: usize) -> Result<Vec<HotKeywordMeta>> {
+        let rows = sqlx::query("SELECT * FROM hot_keyword_meta ORDER BY CASE WHEN sort > 0 THEN sort ELSE 2147483647 END, keyword LIMIT $1")
+        .bind(limit as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_hot_keyword_meta).collect())
+    }
+
+    async fn reorder_hot_keywords(&self, keywords: &[String]) -> Result<usize> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let mut updated = 0usize;
+        for (i, kw) in keywords.iter().enumerate() {
+            let res = sqlx::query("UPDATE hot_keyword_meta SET sort = $1, updated_at = NOW() WHERE keyword = $2")
+                .bind(((i + 1) * 10) as i32)
+                .bind(kw.to_lowercase())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            updated += res.rows_affected() as usize;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(updated)
+    }
+
+    async fn upsert_hot_keyword_meta(&self, meta: &HotKeywordMeta) -> Result<HotKeywordMeta> {
+        let keyword = meta.keyword.to_lowercase();
+        let row = sqlx::query("INSERT INTO hot_keyword_meta (keyword, category_id, pinned, hidden, weight, sort) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (keyword) DO UPDATE SET category_id = EXCLUDED.category_id, pinned = EXCLUDED.pinned, hidden = EXCLUDED.hidden, weight = EXCLUDED.weight, sort = EXCLUDED.sort, updated_at = NOW() RETURNING *")
+        .bind(&keyword)
+        .bind(meta.category_id)
+        .bind(meta.pinned)
+        .bind(meta.hidden)
+        .bind(meta.weight)
+        .bind(meta.sort)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_hot_keyword_meta(&row))
     }
 
     async fn list_facets(&self, vertical: Option<&str>) -> Result<Vec<Facet>> {

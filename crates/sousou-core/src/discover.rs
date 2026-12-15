@@ -41,10 +41,30 @@ pub const DISCOVER_DOMAINS: &[DiscoverDomain] = &[
     DiscoverDomain { emoji: "🤖", name: "机器人", keywords: &["机器人", "Bot", "TG机器人", "自动化", "脚本"] },
 ];
 
+/// 运行时可配置的领域定义（来自 hot_categories 表；为空时退回内置 DISCOVER_DOMAINS）。
+#[derive(Clone, Debug, Default)]
+pub struct DomainSpec {
+    pub emoji: String,
+    pub name: String,
+    pub keywords: Vec<String>,
+}
+
+/// 热搜词的运营覆盖规则（来自 hot_keyword_meta 表）。
+#[derive(Clone, Debug, Default)]
+pub struct ClusterRule {
+    pub keyword: String,
+    pub category_index: Option<usize>,
+    pub pinned: bool,
+    pub hidden: bool,
+    pub weight: i64,
+    /// 手动排序（越小越靠前；0 表示未编排，按热度）。
+    pub sort: i64,
+}
+
 #[derive(Clone, Debug)]
 pub struct DomainCluster {
-    pub emoji: &'static str,
-    pub name: &'static str,
+    pub emoji: String,
+    pub name: String,
     pub total: i64,
     pub hot: Vec<(String, i64)>,
 }
@@ -92,10 +112,85 @@ pub fn cluster_hot_keywords(
             let total: i64 = hot.iter().map(|(_, c)| *c).sum();
             hot.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
             hot.truncate(per_domain);
-            DomainCluster { emoji: d.emoji, name: d.name, total, hot }
+            DomainCluster {
+                emoji: d.emoji.to_string(),
+                name: d.name.to_string(),
+                total,
+                hot,
+            }
         })
         .collect();
     // 领域列是人工编排的固定顺序，热度只影响领域内的词序，绝不重排领域。
+    (clusters, unmatched)
+}
+
+/// 内置领域转成运行时结构（用于首次启动/DB 为空时的兜底）。
+pub fn builtin_domain_specs() -> Vec<DomainSpec> {
+    DISCOVER_DOMAINS
+        .iter()
+        .map(|d| DomainSpec {
+            emoji: d.emoji.to_string(),
+            name: d.name.to_string(),
+            keywords: d.keywords.iter().map(|k| (*k).to_string()).collect(),
+        })
+        .collect()
+}
+
+/// 聚类（带运营覆盖）：显式归类优先于词表匹配；隐藏词不参与；置顶优先、权重计入热度。
+pub fn cluster_with_rules(
+    hot: &[(String, i64)],
+    domains: &[DomainSpec],
+    rules: &[ClusterRule],
+    per_domain: usize,
+) -> (Vec<DomainCluster>, Vec<(String, i64)>) {
+    let per_domain = per_domain.max(1);
+    let mut rule_map: std::collections::HashMap<String, &ClusterRule> = std::collections::HashMap::new();
+    for r in rules {
+        rule_map.insert(r.keyword.to_lowercase(), r);
+    }
+    let mut buckets: Vec<Vec<(String, i64, bool, i64)>> = vec![Vec::new(); domains.len()];
+    let mut unmatched: Vec<(String, i64)> = Vec::new();
+    for (kw, count) in hot {
+        let lower = kw.to_lowercase();
+        let rule = rule_map.get(&lower).copied();
+        if rule.map(|r| r.hidden).unwrap_or(false) {
+            continue;
+        }
+        let score = *count + rule.map(|r| r.weight as i64).unwrap_or(0);
+        let pinned = rule.map(|r| r.pinned).unwrap_or(false);
+        let sort = rule.map(|r| r.sort as i64).filter(|s| *s > 0).unwrap_or(i64::MAX);
+        let explicit = rule.and_then(|r| r.category_index).filter(|i| *i < domains.len());
+        if let Some(i) = explicit {
+            buckets[i].push((kw.clone(), score, pinned, sort));
+            continue;
+        }
+        let mut placed = false;
+        for (i, domain) in domains.iter().enumerate() {
+            if domain.keywords.iter().any(|dk| keyword_matches(dk, kw)) {
+                buckets[i].push((kw.clone(), score, pinned, sort));
+                placed = true;
+                break;
+            }
+        }
+        if !placed {
+            unmatched.push((kw.clone(), score));
+        }
+    }
+    let clusters: Vec<DomainCluster> = domains
+        .iter()
+        .zip(buckets.into_iter())
+        .map(|(d, mut hot)| {
+            hot.sort_by(|a, b| {
+                b.2.cmp(&a.2)
+                    .then(a.3.cmp(&b.3))
+                    .then(b.1.cmp(&a.1))
+                    .then(a.0.cmp(&b.0))
+            });
+            let total: i64 = hot.iter().map(|(_, c, _, _)| (*c).max(0)).sum();
+            let words: Vec<(String, i64)> = hot.into_iter().take(per_domain).map(|(k, c, _, _)| (k, c)).collect();
+            DomainCluster { emoji: d.emoji.clone(), name: d.name.clone(), total, hot: words }
+        })
+        .collect();
     (clusters, unmatched)
 }
 
@@ -119,10 +214,52 @@ mod tests {
         assert_eq!(coin.total, 3);
         assert_eq!(unmatched, vec![("完全未知词".to_string(), 5)]);
         // 领域列保持编排顺序：同城交友恒为第一，热度不会重排领域。
-        assert_eq!(clusters.first().map(|c| c.name), Some("同城交友"));
+        assert_eq!(clusters.first().map(|c| c.name.as_str()), Some("同城交友"));
         let film_idx = clusters.iter().position(|c| c.name == "影视资源").unwrap();
         let coin_idx = clusters.iter().position(|c| c.name == "币圈区块链").unwrap();
         assert!(film_idx < coin_idx);
+    }
+
+    #[test]
+    fn rules_override_membership_and_manual_order() {
+        let hot = vec![
+            ("电影".to_string(), 1),
+            ("自定义词".to_string(), 2),
+            ("隐藏词".to_string(), 9),
+        ];
+        let domains = builtin_domain_specs();
+        let rules = vec![
+            ClusterRule {
+                keyword: "电影".to_string(),
+                category_index: Some(5),
+                pinned: false,
+                hidden: false,
+                weight: 0,
+                sort: 1,
+            },
+            ClusterRule {
+                keyword: "自定义词".to_string(),
+                category_index: Some(5),
+                pinned: false,
+                hidden: false,
+                weight: 0,
+                sort: 0,
+            },
+            ClusterRule {
+                keyword: "隐藏词".to_string(),
+                category_index: None,
+                pinned: false,
+                hidden: true,
+                weight: 0,
+                sort: 0,
+            },
+        ];
+        let (clusters, unmatched) = cluster_with_rules(&hot, &domains, &rules, 5);
+        assert!(unmatched.is_empty());
+        let film = clusters.iter().find(|c| c.name == "影视资源").unwrap();
+        assert_eq!(film.hot.first().map(|(k, _)| k.as_str()), Some("电影"));
+        assert!(film.hot.iter().any(|(k, _)| k == "自定义词"));
+        assert!(!clusters.iter().any(|c| c.hot.iter().any(|(k, _)| k == "隐藏词")));
     }
 
     #[test]

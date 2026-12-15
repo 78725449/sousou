@@ -858,6 +858,30 @@ pub struct Category {
     pub enabled: bool,
 }
 
+/// 热点分类（热搜管理）：编排资产，顺序固定，可人工新增/停用。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HotCategory {
+    pub id: i64,
+    pub slug: String,
+    pub emoji: String,
+    pub name: String,
+    pub keywords: Vec<String>,
+    pub sort: i32,
+    pub enabled: bool,
+}
+
+/// 热搜词的运营覆盖：归类、置顶、隐藏与权重加成。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HotKeywordMeta {
+    pub keyword: String,
+    pub category_id: Option<i64>,
+    pub pinned: bool,
+    pub hidden: bool,
+    pub weight: i32,
+    /// 手动排序（越小越靠前；0 表示未编排，按热度）。
+    pub sort: i32,
+}
+
 /// A facet definition: `key` is the facet dimension (e.g. "kind", "video") and
 /// `code` is the selectable value (e.g. "video", "long").
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

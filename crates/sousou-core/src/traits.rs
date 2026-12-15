@@ -223,6 +223,17 @@ pub trait StorageRepository: Send + Sync {
     async fn list_categories(&self, vertical: Option<&str>) -> Result<Vec<Category>>;
     /// Insert or update by unique `slug`; returns the stored row.
     async fn upsert_category(&self, category: &Category) -> Result<Category>;
+    // --- 热搜管理：热点分类与关键词运营覆盖 ---
+    async fn list_hot_categories(&self) -> Result<Vec<HotCategory>>;
+    /// Insert or update by unique `slug`.
+    async fn upsert_hot_category(&self, category: &HotCategory) -> Result<HotCategory>;
+    /// 按给定 slug 顺序重排（10, 20, 30 ...），返回更新条数。
+    async fn reorder_hot_categories(&self, slugs: &[String]) -> Result<usize>;
+    async fn list_hot_keyword_meta(&self, limit: usize) -> Result<Vec<HotKeywordMeta>>;
+    async fn upsert_hot_keyword_meta(&self, meta: &HotKeywordMeta) -> Result<HotKeywordMeta>;
+    /// 按给定关键词顺序重排（10, 20, 30 ...），返回更新条数。
+    async fn reorder_hot_keywords(&self, keywords: &[String]) -> Result<usize>;
+
     async fn list_facets(&self, vertical: Option<&str>) -> Result<Vec<Facet>>;
     /// Insert or update by unique `(vertical, key, code)`.
     async fn upsert_facet(&self, facet: &Facet) -> Result<Facet>;

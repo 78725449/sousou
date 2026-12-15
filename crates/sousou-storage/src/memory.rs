@@ -39,6 +39,8 @@ pub struct MemoryStorage {
     peer_reviews: DashMap<i64, PeerReview>,
     payment_orders: DashMap<String, PaymentOrder>,
     categories: RwLock<Vec<Category>>,
+    hot_categories: RwLock<Vec<HotCategory>>,
+    hot_keyword_meta: RwLock<HashMap<String, HotKeywordMeta>>,
     facets: RwLock<Vec<Facet>>,
     quick_filters: RwLock<Vec<QuickFilter>>,
     keywords: RwLock<Vec<Keyword>>,
@@ -71,6 +73,19 @@ impl Default for MemoryStorage {
 
 impl MemoryStorage {
     pub fn new() -> Self {
+        let hot_categories: Vec<HotCategory> = sousou_core::discover::builtin_domain_specs()
+            .into_iter()
+            .enumerate()
+            .map(|(i, d)| HotCategory {
+                id: (i + 1) as i64,
+                slug: format!("hot-{:02}", i + 1),
+                emoji: d.emoji,
+                name: d.name,
+                keywords: d.keywords,
+                sort: ((i + 1) * 10) as i32,
+                enabled: true,
+            })
+            .collect();
         Self {
             peers: DashMap::new(),
             docs: DashMap::new(),
@@ -101,6 +116,8 @@ impl MemoryStorage {
             peer_reviews: DashMap::new(),
             payment_orders: DashMap::new(),
             categories: RwLock::new(Vec::new()),
+            hot_categories: RwLock::new(hot_categories),
+            hot_keyword_meta: RwLock::new(HashMap::new()),
             facets: RwLock::new(Vec::new()),
             quick_filters: RwLock::new(Vec::new()),
             keywords: RwLock::new(Vec::new()),
@@ -1381,6 +1398,80 @@ impl StorageRepository for MemoryStorage {
         Ok(rows)
     }
 
+    async fn list_hot_categories(&self) -> Result<Vec<HotCategory>> {
+        let mut rows = self.hot_categories.read().clone();
+        rows.sort_by(|a, b| a.sort.cmp(&b.sort).then(a.id.cmp(&b.id)));
+        Ok(rows)
+    }
+
+    async fn upsert_hot_category(&self, category: &HotCategory) -> Result<HotCategory> {
+        let mut rows = self.hot_categories.write();
+        if let Some(existing) = rows.iter_mut().find(|c| c.slug == category.slug) {
+            existing.emoji = category.emoji.clone();
+            existing.name = category.name.clone();
+            existing.keywords = category.keywords.clone();
+            existing.sort = category.sort;
+            existing.enabled = category.enabled;
+            return Ok(existing.clone());
+        }
+        let row = HotCategory {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            slug: category.slug.clone(),
+            emoji: category.emoji.clone(),
+            name: category.name.clone(),
+            keywords: category.keywords.clone(),
+            sort: category.sort,
+            enabled: category.enabled,
+        };
+        rows.push(row.clone());
+        Ok(row)
+    }
+
+    async fn reorder_hot_categories(&self, slugs: &[String]) -> Result<usize> {
+        let mut rows = self.hot_categories.write();
+        let mut updated = 0usize;
+        for (i, slug) in slugs.iter().enumerate() {
+            if let Some(row) = rows.iter_mut().find(|c| &c.slug == slug) {
+                row.sort = ((i + 1) * 10) as i32;
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+
+    async fn list_hot_keyword_meta(&self, limit: usize) -> Result<Vec<HotKeywordMeta>> {
+        let mut rows: Vec<HotKeywordMeta> =
+            self.hot_keyword_meta.read().values().cloned().collect();
+        rows.sort_by(|a, b| {
+            let ka = if a.sort > 0 { a.sort } else { i32::MAX };
+            let kb = if b.sort > 0 { b.sort } else { i32::MAX };
+            ka.cmp(&kb).then(a.keyword.cmp(&b.keyword))
+        });
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
+    async fn reorder_hot_keywords(&self, keywords: &[String]) -> Result<usize> {
+        let mut updated = 0usize;
+        let mut rows = self.hot_keyword_meta.write();
+        for (i, kw) in keywords.iter().enumerate() {
+            let key = kw.to_lowercase();
+            if let Some(row) = rows.get_mut(&key) {
+                row.sort = ((i + 1) * 10) as i32;
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+
+    async fn upsert_hot_keyword_meta(&self, meta: &HotKeywordMeta) -> Result<HotKeywordMeta> {
+        let key = meta.keyword.to_lowercase();
+        let mut row = meta.clone();
+        row.keyword = key.clone();
+        self.hot_keyword_meta.write().insert(key, row.clone());
+        Ok(row)
+    }
+
     async fn upsert_category(&self, category: &Category) -> Result<Category> {
         let vertical = if category.vertical.is_empty() { "generic".to_string() } else { category.vertical.clone() };
         let mut rows = self.categories.write();
@@ -1879,6 +1970,52 @@ mod hot_window_storage_tests {
     use super::*;
     use chrono::Duration;
     use sousou_core::HotWindow;
+
+    #[tokio::test]
+    async fn hot_taxonomy_roundtrip_and_reorder() {
+        let storage = MemoryStorage::new();
+        let cats = storage.list_hot_categories().await.unwrap();
+        assert_eq!(cats.len(), 27);
+        assert_eq!(cats.first().map(|c| c.name.as_str()), Some("同城交友"));
+
+        storage
+            .upsert_hot_category(&HotCategory {
+                id: 0,
+                slug: "hot-custom".to_string(),
+                emoji: "🧪".to_string(),
+                name: "测试分类".to_string(),
+                keywords: vec!["测试词".to_string()],
+                sort: 260,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let cats2 = storage.list_hot_categories().await.unwrap();
+        let custom = cats2.iter().find(|c| c.slug == "hot-custom").unwrap();
+        assert_eq!(custom.name, "测试分类");
+
+        let mut slugs: Vec<String> = cats2.iter().map(|c| c.slug.clone()).collect();
+        slugs.swap(0, 1);
+        let updated = storage.reorder_hot_categories(&slugs).await.unwrap();
+        assert!(updated >= 27);
+        let cats3 = storage.list_hot_categories().await.unwrap();
+        assert_eq!(cats3.first().map(|c| c.slug.as_str()), Some(slugs[0].as_str()));
+
+        storage
+            .upsert_hot_keyword_meta(&HotKeywordMeta {
+                keyword: "电影".to_string(),
+                category_id: Some(custom.id),
+                pinned: true,
+                hidden: false,
+                weight: 5,
+                sort: 10,
+            })
+            .await
+            .unwrap();
+        let meta = storage.list_hot_keyword_meta(10).await.unwrap();
+        assert_eq!(meta.first().map(|m| m.keyword.as_str()), Some("电影"));
+        assert_eq!(meta.first().map(|m| m.sort), Some(10));
+    }
 
     fn push_log(storage: &MemoryStorage, at: DateTime<Utc>, query: &str) {
         storage.search_logs.write().push(MemSearchLog {

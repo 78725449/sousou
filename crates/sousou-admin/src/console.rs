@@ -65,6 +65,10 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/menu-items/{id}", delete(delete_menu_item_admin))
         .route("/api/admin/rankings", get(list_rankings_admin).post(upsert_ranking_def_admin))
         .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))
+        .route("/api/admin/hot-categories", get(admin_list_hot_categories).post(admin_upsert_hot_category))
+        .route("/api/admin/hot-categories/reorder", post(admin_reorder_hot_categories))
+        .route("/api/admin/hot-keywords", get(admin_list_hot_keywords).post(admin_upsert_hot_keyword))
+        .route("/api/admin/hot-keywords/reorder", post(admin_reorder_hot_keywords))
         .route_layer(middleware::from_fn_with_state(state, require_admin))
 }
 
@@ -1721,6 +1725,40 @@ pub async fn public_hot_keywords(
     // 多取一些用于 total 计数与趋势对比，最后再按 limit 截断。
     let fetch = limit.max(300);
     let rows = st.engine.storage.hot_keywords(from, to, fetch).await?;
+    // 后台「热搜榜」可以创建/排序/隐藏热搜词：把运营覆盖合并进自然热搜。
+    let meta = st.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
+    let meta_map: std::collections::HashMap<String, &sousou_core::HotKeywordMeta> =
+        meta.iter().map(|m| (m.keyword.to_lowercase(), m)).collect();
+    let mut merged: Vec<(String, i64)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (kw, c) in rows {
+        let lower = kw.to_lowercase();
+        if meta_map.get(&lower).map(|m| m.hidden).unwrap_or(false) {
+            continue;
+        }
+        if seen.insert(lower) {
+            merged.push((kw, c));
+        }
+    }
+    for m in meta.iter() {
+        if m.hidden {
+            continue;
+        }
+        let lower = m.keyword.to_lowercase();
+        if seen.insert(lower) {
+            merged.push((m.keyword.clone(), 0));
+        }
+    }
+    merged.sort_by(|a, b| {
+        let ma = meta_map.get(&a.0.to_lowercase());
+        let mb = meta_map.get(&b.0.to_lowercase());
+        let pa = ma.map(|m| m.pinned).unwrap_or(false);
+        let pb = mb.map(|m| m.pinned).unwrap_or(false);
+        let sa = ma.map(|m| if m.sort > 0 { m.sort as i64 } else { i64::MAX }).unwrap_or(i64::MAX);
+        let sb = mb.map(|m| if m.sort > 0 { m.sort as i64 } else { i64::MAX }).unwrap_or(i64::MAX);
+        pb.cmp(&pa).then(sa.cmp(&sb)).then(b.1.cmp(&a.1)).then(a.0.cmp(&b.0))
+    });
+    let rows = merged;
     let (pfrom, pto) = window.previous_range(now);
     let previous = st
         .engine
@@ -1805,8 +1843,40 @@ pub async fn public_discover_domains(
         })
         .collect();
     let total = sanitized.len();
-    let (clusters, unmatched) = sousou_core::discover::cluster_hot_keywords(&sanitized, per_domain);
-    let domains: Vec<serde_json::Value> = clusters
+
+    // 分类与运营覆盖来自后台「热搜管理」；DB 为空时退回内置编排。
+    let stored = st.engine.storage.list_hot_categories().await.ok().unwrap_or_default();
+    let (domains, id_to_index): (Vec<sousou_core::discover::DomainSpec>, std::collections::HashMap<i64, usize>) =
+        if stored.iter().any(|c| c.enabled) {
+            let mut map = std::collections::HashMap::new();
+            let mut specs = Vec::new();
+            for c in stored.iter().filter(|c| c.enabled) {
+                map.insert(c.id, specs.len());
+                specs.push(sousou_core::discover::DomainSpec {
+                    emoji: c.emoji.clone(),
+                    name: c.name.clone(),
+                    keywords: c.keywords.clone(),
+                });
+            }
+            (specs, map)
+        } else {
+            (sousou_core::discover::builtin_domain_specs(), std::collections::HashMap::new())
+        };
+    let meta = st.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
+    let rules: Vec<sousou_core::discover::ClusterRule> = meta
+        .iter()
+        .map(|m| sousou_core::discover::ClusterRule {
+            keyword: m.keyword.clone(),
+            category_index: m.category_id.and_then(|id| id_to_index.get(&id).copied()),
+            pinned: m.pinned,
+            hidden: m.hidden,
+            weight: m.weight as i64,
+            sort: m.sort as i64,
+        })
+        .collect();
+    let (clusters, unmatched) =
+        sousou_core::discover::cluster_with_rules(&sanitized, &domains, &rules, per_domain);
+    let domains_json: Vec<serde_json::Value> = clusters
         .into_iter()
         .map(|c| {
             json!({
@@ -1830,9 +1900,289 @@ pub async fn public_discover_domains(
         "window": window.code(),
         "label": window.label(),
         "total": total,
-        "domains": domains,
+        "domains": domains_json,
         "new_hot": new_hot,
     })))
+}
+
+// ---------------------------------------------------------------------------
+// 热搜管理（后台）：热点分类 CRUD/排序 + 热搜词归类/置顶/隐藏/权重
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct HotCategoryReq {
+    pub slug: Option<String>,
+    pub emoji: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub keywords: Option<Vec<String>>,
+    pub sort: Option<i32>,
+    pub enabled: Option<bool>,
+}
+
+pub async fn admin_list_hot_categories(State(st): State<AdminState>) -> ApiResult {
+    let categories = st.engine.storage.list_hot_categories().await?;
+    Ok(Json(json!({ "categories": categories })))
+}
+
+pub async fn admin_upsert_hot_category(
+    State(st): State<AdminState>,
+    Json(body): Json<HotCategoryReq>,
+) -> ApiResult {
+    let name = body.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("name is required"));
+    }
+    let existing = st.engine.storage.list_hot_categories().await.unwrap_or_default();
+    let slug = body
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            existing
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.slug.clone())
+                .unwrap_or_else(|| format!("hot-{}", Utc::now().timestamp_millis()))
+        });
+    let sort = body.sort.unwrap_or_else(|| {
+        existing
+            .iter()
+            .find(|c| c.slug == slug)
+            .map(|c| c.sort)
+            .unwrap_or_else(|| existing.iter().map(|c| c.sort).max().unwrap_or(0) + 10)
+    });
+    let enabled = body.enabled.unwrap_or_else(|| {
+        existing.iter().find(|c| c.slug == slug).map(|c| c.enabled).unwrap_or(true)
+    });
+    let cat = st
+        .engine
+        .storage
+        .upsert_hot_category(&sousou_core::HotCategory {
+            id: 0,
+            slug: slug.clone(),
+            emoji: body.emoji.unwrap_or_default(),
+            name: name.to_string(),
+            keywords: body.keywords.unwrap_or_default(),
+            sort,
+            enabled,
+        })
+        .await?;
+    let _ = st
+        .engine
+        .storage
+        .append_audit_log("hot_category.upsert", &slug, &json!({ "name": cat.name }))
+        .await;
+    Ok(Json(json!({ "ok": true, "category": cat })))
+}
+
+#[derive(Deserialize)]
+pub struct ReorderHotCategoriesReq {
+    pub slugs: Vec<String>,
+}
+
+pub async fn admin_reorder_hot_categories(
+    State(st): State<AdminState>,
+    Json(body): Json<ReorderHotCategoriesReq>,
+) -> ApiResult {
+    let updated = st.engine.storage.reorder_hot_categories(&body.slugs).await?;
+    let _ = st
+        .engine
+        .storage
+        .append_audit_log("hot_category.reorder", "hot_categories", &json!({ "count": updated }))
+        .await;
+    Ok(Json(json!({ "ok": true, "updated": updated })))
+}
+
+#[derive(Deserialize)]
+pub struct HotKeywordsAdminQuery {
+    pub window: Option<String>,
+    pub limit: Option<usize>,
+    pub q: Option<String>,
+}
+
+pub async fn admin_list_hot_keywords(
+    State(st): State<AdminState>,
+    Query(q): Query<HotKeywordsAdminQuery>,
+) -> ApiResult {
+    let window = q
+        .window
+        .as_deref()
+        .and_then(HotWindow::from_code)
+        .unwrap_or(HotWindow::DEFAULT);
+    let limit = q.limit.unwrap_or(200).clamp(1, 1000);
+    let now = Utc::now();
+    let (from, to) = window.range(now);
+    let rows = st.engine.storage.hot_keywords(from, to, limit.max(300)).await?;
+    let categories = st.engine.storage.list_hot_categories().await.unwrap_or_default();
+    let meta = st.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
+    let meta_map: std::collections::HashMap<String, &sousou_core::HotKeywordMeta> =
+        meta.iter().map(|m| (m.keyword.to_lowercase(), m)).collect();
+    let cat_names: std::collections::HashMap<i64, String> =
+        categories.iter().map(|c| (c.id, c.name.clone())).collect();
+
+    let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_lowercase());
+    let mut seen = std::collections::HashSet::new();
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    for (kw, count) in rows {
+        let lower = kw.to_lowercase();
+        if !seen.insert(lower.clone()) {
+            continue;
+        }
+        if let Some(n) = &needle {
+            if !lower.contains(n) {
+                continue;
+            }
+        }
+        let m = meta_map.get(&lower);
+        items.push(json!({
+            "keyword": kw,
+            "count": count,
+            "category_id": m.and_then(|x| x.category_id),
+            "category_name": m.and_then(|x| x.category_id).and_then(|id| cat_names.get(&id).cloned()),
+            "pinned": m.map(|x| x.pinned).unwrap_or(false),
+            "hidden": m.map(|x| x.hidden).unwrap_or(false),
+            "weight": m.map(|x| x.weight).unwrap_or(0),
+            "sort": m.map(|x| x.sort).unwrap_or(0),
+            "managed": m.is_some(),
+        }));
+    }
+    // 只有运营覆盖、暂时没有搜索量的词也列出来，便于预先归类。
+    for m in meta.iter() {
+        let lower = m.keyword.to_lowercase();
+        if seen.contains(&lower) {
+            continue;
+        }
+        if let Some(n) = &needle {
+            if !lower.contains(n) {
+                continue;
+            }
+        }
+        items.push(json!({
+            "keyword": m.keyword,
+            "count": 0,
+            "category_id": m.category_id,
+            "category_name": m.category_id.and_then(|id| cat_names.get(&id).cloned()),
+            "pinned": m.pinned,
+            "hidden": m.hidden,
+            "weight": m.weight,
+            "sort": m.sort,
+            "managed": true,
+        }));
+    }
+    items.sort_by(|a, b| {
+        let sa = a.get("sort").and_then(|v| v.as_i64()).unwrap_or(0);
+        let sb = b.get("sort").and_then(|v| v.as_i64()).unwrap_or(0);
+        let ka = if sa > 0 { sa } else { i64::MAX };
+        let kb = if sb > 0 { sb } else { i64::MAX };
+        let ca = a.get("count").and_then(|v| v.as_i64()).unwrap_or(0);
+        let cb = b.get("count").and_then(|v| v.as_i64()).unwrap_or(0);
+        ka.cmp(&kb).then(cb.cmp(&ca)).then(
+            a.get("keyword")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .cmp(b.get("keyword").and_then(|v| v.as_str()).unwrap_or("")),
+        )
+    });
+    items.truncate(limit);
+    let cats: Vec<serde_json::Value> = categories
+        .iter()
+        .map(|c| json!({ "id": c.id, "slug": c.slug, "emoji": c.emoji, "name": c.name, "sort": c.sort, "enabled": c.enabled, "keywords": c.keywords }))
+        .collect();
+    Ok(Json(json!({
+        "window": window.code(),
+        "label": window.label(),
+        "items": items,
+        "categories": cats,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct HotKeywordUpsertReq {
+    pub keyword: String,
+    pub category_id: Option<i64>,
+    pub pinned: Option<bool>,
+    pub hidden: Option<bool>,
+    pub weight: Option<i32>,
+    pub sort: Option<i32>,
+}
+
+pub async fn admin_upsert_hot_keyword(
+    State(st): State<AdminState>,
+    Json(body): Json<HotKeywordUpsertReq>,
+) -> ApiResult {
+    let keyword = body.keyword.trim();
+    if keyword.is_empty() {
+        return Err(ApiError::bad_request("keyword is required"));
+    }
+    let existing = st.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
+    let key = keyword.to_lowercase();
+    let current = existing.iter().find(|m| m.keyword == key);
+    let sort = body.sort.unwrap_or_else(|| {
+        current
+            .map(|m| m.sort)
+            .filter(|s| *s > 0)
+            .unwrap_or_else(|| existing.iter().map(|m| m.sort).max().unwrap_or(0) + 10)
+    });
+    let saved = st
+        .engine
+        .storage
+        .upsert_hot_keyword_meta(&sousou_core::HotKeywordMeta {
+            keyword: keyword.to_string(),
+            category_id: body.category_id,
+            pinned: body.pinned.unwrap_or(false),
+            hidden: body.hidden.unwrap_or(false),
+            weight: body.weight.unwrap_or(0),
+            sort,
+        })
+        .await?;
+    let _ = st
+        .engine
+        .storage
+        .append_audit_log("hot_keyword.upsert", &saved.keyword, &json!({ "category_id": saved.category_id }))
+        .await;
+    Ok(Json(json!({ "ok": true, "meta": saved })))
+}
+
+#[derive(Deserialize)]
+pub struct ReorderHotKeywordsReq {
+    pub keywords: Vec<String>,
+}
+
+pub async fn admin_reorder_hot_keywords(
+    State(st): State<AdminState>,
+    Json(body): Json<ReorderHotKeywordsReq>,
+) -> ApiResult {
+    // 热搜页里的自然热搜词可能还没有运营覆盖行；排序前先补一行默认 meta。
+    let existing = st.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
+    let known: std::collections::HashSet<String> =
+        existing.iter().map(|m| m.keyword.to_lowercase()).collect();
+    for kw in &body.keywords {
+        let key = kw.to_lowercase();
+        if !known.contains(&key) {
+            let _ = st
+                .engine
+                .storage
+                .upsert_hot_keyword_meta(&sousou_core::HotKeywordMeta {
+                    keyword: kw.clone(),
+                    category_id: None,
+                    pinned: false,
+                    hidden: false,
+                    weight: 0,
+                    sort: 0,
+                })
+                .await;
+        }
+    }
+    let updated = st.engine.storage.reorder_hot_keywords(&body.keywords).await?;
+    let _ = st
+        .engine
+        .storage
+        .append_audit_log("hot_keyword.reorder", "hot_keywords", &json!({ "count": updated }))
+        .await;
+    Ok(Json(json!({ "ok": true, "updated": updated })))
 }
 
 // ---------------------------------------------------------------------------

@@ -20,6 +20,24 @@ cluster_hot_keywords()          ← sousou-core::discover
 Bot 发现页（menu|discover）+ Miniapp 发现页（信息地图下方领域导航，领域列顺序固定）
 ```
 
+## 后台配置（热搜管理）
+
+后台侧边栏在「概览」下方新增父导航 **热搜管理**，下含两个子导航：
+
+1. **热搜榜**：创建热搜词、上下移动调整顺序、选择热点分类、置顶/隐藏、设置权重。热搜词可来自真实搜索，也可运营新建（`count = 0`）。
+2. **热点分类**：查看/新增/编辑分类（图标、名称、关键词、启用状态），并调整分类顺序。
+
+存储：
+
+- `hot_categories`：分类（`sort` 决定发现页固定顺序，后台可调）。
+- `hot_keyword_meta`：热搜词运营覆盖（`category_id` / `pinned` / `hidden` / `weight` / `sort`）。
+- 迁移：`0020_hot_taxonomy.sql`；内存模式启动时自动按内置 27 个分类播种。
+
+公开侧合并规则：
+
+- Bot / Miniapp 热搜榜 = 自然热搜 ∪ 运营热搜词；`hidden` 的词不出现；`pinned` 置顶，其次按 `sort` 手动顺序，再按搜索次数。
+- 发现页领域 = `hot_categories`（启用项，按 `sort`）；领域内先放热搜词（`pinned`/`sort`/次数），再用分类关键词兜底。
+
 ## 聚类规则（当前实现）
 
 - 领域词表放在 `sousou-core/src/discover.rs`（`DISCOVER_DOMAINS`），Bot 与 API 共用同一份，不再各自维护。

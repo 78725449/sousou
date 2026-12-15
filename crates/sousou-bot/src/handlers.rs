@@ -166,7 +166,42 @@ async fn discover_hot_clusters(
             sousou_algo::video_vertical::explicit_minor_age(&compact).is_none()
         })
         .collect();
-    sousou_core::discover::cluster_hot_keywords(&sanitized, 6)
+    // 分类与运营覆盖来自后台「热搜管理」；DB 为空时退回内置编排。
+    let stored = ctx.engine.storage.list_hot_categories().await.unwrap_or_default();
+    let (domains, id_to_index): (
+        Vec<sousou_core::discover::DomainSpec>,
+        std::collections::HashMap<i64, usize>,
+    ) = if stored.iter().any(|c| c.enabled) {
+        let mut map = std::collections::HashMap::new();
+        let mut specs = Vec::new();
+        for c in stored.iter().filter(|c| c.enabled) {
+            map.insert(c.id, specs.len());
+            specs.push(sousou_core::discover::DomainSpec {
+                emoji: c.emoji.clone(),
+                name: c.name.clone(),
+                keywords: c.keywords.clone(),
+            });
+        }
+        (specs, map)
+    } else {
+        (
+            sousou_core::discover::builtin_domain_specs(),
+            std::collections::HashMap::new(),
+        )
+    };
+    let meta = ctx.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
+    let rules: Vec<sousou_core::discover::ClusterRule> = meta
+        .iter()
+        .map(|m| sousou_core::discover::ClusterRule {
+            keyword: m.keyword.clone(),
+            category_index: m.category_id.and_then(|id| id_to_index.get(&id).copied()),
+            pinned: m.pinned,
+            hidden: m.hidden,
+            weight: m.weight as i64,
+            sort: m.sort as i64,
+        })
+        .collect();
+    sousou_core::discover::cluster_with_rules(&sanitized, &domains, &rules, 6)
 }
 
 /// 🧭 发现首页（menu|discover）：领域来自热搜词的聚类，按热度总量排序；
@@ -1151,9 +1186,43 @@ async fn render_hot_page(
     let rows = ctx
         .engine
         .storage
-        .hot_keywords(from, to, 10)
+        .hot_keywords(from, to, 50)
         .await
         .unwrap_or_default();
+    // 后台「热搜榜」可以创建/排序/隐藏热搜词：把运营覆盖合并进自然热搜。
+    let meta = ctx.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
+    let meta_map: std::collections::HashMap<String, &sousou_core::HotKeywordMeta> =
+        meta.iter().map(|m| (m.keyword.to_lowercase(), m)).collect();
+    let mut merged: Vec<(String, i64)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (kw, c) in rows {
+        let lower = kw.to_lowercase();
+        if meta_map.get(&lower).map(|m| m.hidden).unwrap_or(false) {
+            continue;
+        }
+        if seen.insert(lower) {
+            merged.push((kw, c));
+        }
+    }
+    for m in meta.iter() {
+        if m.hidden {
+            continue;
+        }
+        let lower = m.keyword.to_lowercase();
+        if seen.insert(lower) {
+            merged.push((m.keyword.clone(), 0));
+        }
+    }
+    merged.sort_by(|a, b| {
+        let ma = meta_map.get(&a.0.to_lowercase());
+        let mb = meta_map.get(&b.0.to_lowercase());
+        let pa = ma.map(|m| m.pinned).unwrap_or(false);
+        let pb = mb.map(|m| m.pinned).unwrap_or(false);
+        let sa = ma.map(|m| if m.sort > 0 { m.sort as i64 } else { i64::MAX }).unwrap_or(i64::MAX);
+        let sb = mb.map(|m| if m.sort > 0 { m.sort as i64 } else { i64::MAX }).unwrap_or(i64::MAX);
+        pb.cmp(&pa).then(sa.cmp(&sb)).then(b.1.cmp(&a.1)).then(a.0.cmp(&b.0))
+    });
+    let rows = merged;
     let (pfrom, pto) = window.previous_range(now);
     let previous = ctx
         .engine
@@ -3136,6 +3205,40 @@ mod hot_page_tests {
         let last = kb.inline_keyboard.last().unwrap();
         assert_eq!(last.len(), 1);
         assert_eq!(last[0].text, "🔙 返回");
+    }
+
+    #[tokio::test]
+    async fn managed_hot_words_are_merged_and_hidden_words_dropped() {
+        let ctx = test_ctx().await;
+        ctx.engine
+            .storage
+            .upsert_hot_keyword_meta(&HotKeywordMeta {
+                keyword: "运营热词".to_string(),
+                category_id: None,
+                pinned: true,
+                hidden: false,
+                weight: 0,
+                sort: 10,
+            })
+            .await
+            .unwrap();
+        ctx.engine
+            .storage
+            .upsert_hot_keyword_meta(&HotKeywordMeta {
+                keyword: "隐藏热词".to_string(),
+                category_id: None,
+                pinned: false,
+                hidden: true,
+                weight: 0,
+                sort: 20,
+            })
+            .await
+            .unwrap();
+        let (text, _) = render_hot_page(&ctx, HotWindow::ThreeDays).await;
+        assert!(text.contains("运营热词"), "{text}");
+        assert!(!text.contains("隐藏热词"), "{text}");
+        let first = text.lines().find(|l| l.starts_with("1.")).unwrap_or("");
+        assert!(first.contains("运营热词"), "{first}");
     }
 
     #[tokio::test]
