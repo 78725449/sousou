@@ -23,7 +23,6 @@ const DEFAULT_WINDOWS = [
   { code: 'month', label: '当月' },
 ];
 
-const SEGMENTS = ['hot', 'video', 'group', 'channel', 'content'];
 const SEG_LABELS = { video: '视频', group: '群组', channel: '频道', content: '内容' };
 
 const SEARCH_CHIPS = [
@@ -355,17 +354,23 @@ function syncSearchClear() {
   searchBtn.classList.toggle('hidden', showClear);
 }
 
+function syncTimeTabs() {
+  const tabs = document.getElementById('time-tabs');
+  if (tabs) {
+    tabs.classList.toggle('hidden', !(state.nav === 'search' && !state.query && state.segment === 'hot'));
+  }
+  for (const b of document.querySelectorAll('#time-tabs .time-tab')) {
+    const on = b.dataset.window === state.hotWindow;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  }
+}
+
 function updateChrome() {
   syncSearchClear();
   const top = document.getElementById('top');
   if (top) top.classList.toggle('hidden', state.nav !== 'search');
-  const seg = document.getElementById('home-segments');
-  if (seg) seg.classList.toggle('hidden', !(state.nav === 'search' && !state.query));
-  for (const b of document.querySelectorAll('#home-segments .home-tab')) {
-    const on = b.dataset.seg === state.segment;
-    b.classList.toggle('active', on);
-    b.setAttribute('aria-selected', String(on));
-  }
+  syncTimeTabs();
   for (const b of document.querySelectorAll('#bottom-nav .nav-item')) {
     b.classList.toggle('active', b.dataset.nav === state.nav);
   }
@@ -443,47 +448,8 @@ function renderHot() {
   const data = (state.hot.data && state.hot.data.window === state.hotWindow) ? state.hot.data : null;
   if (!data) { loadHot(true); return; }
 
-  const windows = (Array.isArray(data.windows) && data.windows.length) ? data.windows : DEFAULT_WINDOWS;
   const all = Array.isArray(data.keywords) ? data.keywords : [];
   const total = all.length;
-  const current = windows.find((w) => w.code === state.hotWindow) || windows[0] || { code: 'today', label: '今天' };
-
-  const filterWrap = h('div', { class: 'hot-filter-wrap' });
-  filterWrap.append(h('button', {
-    type: 'button',
-    class: `hot-filter-btn${state.hotMenuOpen ? ' open' : ''}`,
-    'aria-haspopup': 'listbox',
-    'aria-expanded': String(!!state.hotMenuOpen),
-    onclick: () => { state.hotMenuOpen = !state.hotMenuOpen; renderHot(); },
-  },
-    h('span', { text: current.label }),
-    h('span', { class: 'hot-filter-caret', text: state.hotMenuOpen ? '⌃' : '⌄' })));
-  if (state.hotMenuOpen) {
-    const menu = h('div', { class: 'hot-filter-menu', role: 'listbox', 'aria-label': '热搜时间窗' });
-    for (const w of windows) {
-      const on = w.code === state.hotWindow;
-      menu.append(h('button', {
-        type: 'button',
-        class: `hot-filter-item${on ? ' active' : ''}`,
-        role: 'option',
-        'aria-selected': String(on),
-        text: w.label,
-        onclick: (e) => {
-          e.stopPropagation();
-          state.hotMenuOpen = false;
-          if (state.hotWindow === w.code) { renderHot(); return; }
-          state.hotWindow = w.code;
-          loadHot(true);
-        },
-      }));
-    }
-    filterWrap.append(
-      h('div', {
-        class: 'hot-filter-backdrop',
-        onclick: () => { state.hotMenuOpen = false; renderHot(); },
-      }),
-      menu);
-  }
 
   const list = h('div', { class: 'hot-list' });
   if (!all.length) {
@@ -507,12 +473,12 @@ function renderHot() {
     });
   }
 
+  syncTimeTabs();
   view.replaceChildren(h('section', { class: 'card' },
     h('div', { class: 'card-head hot-head' },
       h('div', { class: 'hot-head-title' },
         h('div', { class: 'card-title', text: '🔥 正在发生' }),
-        h('div', { class: 'card-sub', text: `共 ${total} 条热点` })),
-      h('div', { class: 'hot-head-right' }, filterWrap)),
+        h('div', { class: 'card-sub', text: `共 ${total} 条热点` }))),
     list));
 }
 
@@ -1364,14 +1330,14 @@ document.getElementById('search-clear').addEventListener('click', () => {
   else { renderHome(); qBox.focus(); }
 });
 
-for (const seg of document.querySelectorAll('#home-segments .home-tab')) {
-  seg.addEventListener('click', () => {
-    const next = seg.dataset.seg;
-    if (!SEGMENTS.includes(next) || state.segment === next) return;
-    state.segment = next;
-    updateChrome();
-    if (state.segment === 'hot') loadHot(false);
-    else loadSegment(state.segment);
+for (const tab of document.querySelectorAll('#time-tabs .time-tab')) {
+  tab.addEventListener('click', () => {
+    const win = tab.dataset.window;
+    if (!win || state.hotWindow === win) return;
+    state.hotWindow = win;
+    state.hotMenuOpen = false;
+    syncTimeTabs();
+    loadHot(true);
   });
 }
 
