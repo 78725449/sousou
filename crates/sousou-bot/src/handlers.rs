@@ -168,27 +168,17 @@ async fn discover_hot_clusters(
         .collect();
     // 分类与运营覆盖来自后台「热搜管理」；DB 为空时退回内置编排。
     let stored = ctx.engine.storage.list_hot_categories().await.unwrap_or_default();
-    let (domains, id_to_index): (
-        Vec<sousou_core::discover::DomainSpec>,
-        std::collections::HashMap<i64, usize>,
-    ) = if stored.iter().any(|c| c.enabled) {
-        let mut map = std::collections::HashMap::new();
-        let mut specs = Vec::new();
-        for c in stored.iter().filter(|c| c.enabled) {
-            map.insert(c.id, specs.len());
-            specs.push(sousou_core::discover::DomainSpec {
-                emoji: c.emoji.clone(),
-                name: c.name.clone(),
-                keywords: c.keywords.clone(),
-            });
-        }
-        (specs, map)
-    } else {
-        (
-            sousou_core::discover::builtin_domain_specs(),
-            std::collections::HashMap::new(),
-        )
-    };
+    // 分类完全由后台编排：删空就是没有分类，不再回退到内置列表。
+    let mut domains: Vec<sousou_core::discover::DomainSpec> = Vec::new();
+    let mut id_to_index: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    for c in stored.iter().filter(|c| c.enabled) {
+        id_to_index.insert(c.id, domains.len());
+        domains.push(sousou_core::discover::DomainSpec {
+            emoji: c.emoji.clone(),
+            name: c.name.clone(),
+            keywords: c.keywords.clone(),
+        });
+    }
     let meta = ctx.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
     let rules: Vec<sousou_core::discover::ClusterRule> = meta
         .iter()
@@ -208,7 +198,11 @@ async fn discover_hot_clusters(
 /// 未归类的热搜词进入「新热词」桶。
 async fn render_discover_categories(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
     let (clusters, _unmatched) = discover_hot_clusters(ctx).await;
-    let text = "🧭 发现领域\n\n点击领域查看关键词：".to_string();
+    let text = if clusters.is_empty() {
+        "🧭 发现领域\n\n暂无分类，请在后台「热搜管理 → 热点分类」创建。".to_string()
+    } else {
+        "🧭 发现领域\n\n点击领域查看关键词：".to_string()
+    };
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
     for (idx, c) in clusters.iter().enumerate() {
@@ -3205,6 +3199,18 @@ mod hot_page_tests {
         let last = kb.inline_keyboard.last().unwrap();
         assert_eq!(last.len(), 1);
         assert_eq!(last[0].text, "🔙 返回");
+    }
+
+    #[tokio::test]
+    async fn discover_page_has_no_builtin_fallback_when_categories_are_deleted() {
+        let ctx = test_ctx().await;
+        for c in ctx.engine.storage.list_hot_categories().await.unwrap() {
+            ctx.engine.storage.delete_hot_category(&c.slug).await.unwrap();
+        }
+        let (text, kb) = render_discover_categories(&ctx).await;
+        assert!(text.contains("暂无分类"), "{text}");
+        assert_eq!(kb.inline_keyboard.len(), 1);
+        assert_eq!(kb.inline_keyboard[0][0].text, "🔙 返回");
     }
 
     #[tokio::test]

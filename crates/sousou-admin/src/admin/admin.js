@@ -2001,18 +2001,32 @@ async function renderHotCategories() {
   const head = h('tr', {},
     h('th', { text: '顺序' }), h('th', { text: '图标' }), h('th', { text: '名称' }),
     h('th', { text: '关键词数' }), h('th', { text: '状态' }), h('th', { text: '操作' }));
-  const rows = cats.map((c, i) => h('tr', {},
-    h('td', {}, h('div', { class: 'row' },
+  const rows = cats.map((c, i) => {
+    const orderCell = h('td', {}, h('div', { class: 'row' },
       button('↑', async () => move(i, -1), 'btn btn-sm'),
-      button('↓', async () => move(i, 1), 'btn btn-sm'))),
-    h('td', { text: c.emoji || '•' }),
-    h('td', {}, h('b', { text: c.name }), h('div', { class: 'muted', text: c.slug })),
-    h('td', { text: String((c.keywords || []).length) }),
-    h('td', { text: c.enabled ? '启用' : '停用' }),
-    h('td', {}, button('编辑', async () => {
+      button('↓', async () => move(i, 1), 'btn btn-sm')));
+    const editBtn = button('编辑', async () => {
       const done = await editor(c);
       if (done !== null) { toast(`已保存「${c.name}」`); await afterMutation(); }
-    }))));
+    });
+    const deleteBtn = button('删除', async () => {
+      const done = await formDialog({
+        title: `删除分类「${c.name}」？`,
+        description: '删除后从发现页与热搜分类选项中移除；该分类下的热搜词会变为「未分类」，不会留下引用。',
+        submitLabel: '删除',
+        tone: 'danger',
+        onSubmit: () => api(`/api/admin/hot-categories/${encodeURIComponent(c.slug)}`, { method: 'DELETE' }),
+      });
+      if (done !== null) { toast(`已删除「${c.name}」`); await afterMutation(); }
+    }, 'btn btn-sm btn-quiet');
+    return h('tr', {},
+      orderCell,
+      h('td', { text: c.emoji || '•' }),
+      h('td', {}, h('b', { text: c.name }), h('div', { class: 'muted', text: c.slug })),
+      h('td', { text: String((c.keywords || []).length) }),
+      h('td', { text: c.enabled ? '启用' : '停用' }),
+      h('td', {}, h('div', { class: 'row' }, editBtn, deleteBtn)));
+  });
   const table = h('div', { class: 'table-wrap' },
     h('table', {}, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 6, text: '暂无分类' })))));
   return { body: h('div', { class: 'stack' }, h('div', { class: 'row' }, create), table) };

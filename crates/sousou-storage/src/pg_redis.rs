@@ -2537,6 +2537,16 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(updated)
     }
 
+    async fn delete_hot_category(&self, slug: &str) -> Result<bool> {
+        // hot_keyword_meta.category_id 是 ON DELETE SET NULL，删除后不残留引用。
+        let res = sqlx::query("DELETE FROM hot_categories WHERE slug = $1")
+            .bind(slug)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn list_hot_keyword_meta(&self, limit: usize) -> Result<Vec<HotKeywordMeta>> {
         let rows = sqlx::query("SELECT * FROM hot_keyword_meta ORDER BY CASE WHEN sort > 0 THEN sort ELSE 2147483647 END, keyword LIMIT $1")
         .bind(limit as i64)

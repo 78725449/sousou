@@ -229,6 +229,8 @@ pub trait StorageRepository: Send + Sync {
     async fn upsert_hot_category(&self, category: &HotCategory) -> Result<HotCategory>;
     /// 按给定 slug 顺序重排（10, 20, 30 ...），返回更新条数。
     async fn reorder_hot_categories(&self, slugs: &[String]) -> Result<usize>;
+    /// 删除分类（含内置播种的分类）；关联热搜词的 category_id 置空，不留引用。
+    async fn delete_hot_category(&self, slug: &str) -> Result<bool>;
     async fn list_hot_keyword_meta(&self, limit: usize) -> Result<Vec<HotKeywordMeta>>;
     async fn upsert_hot_keyword_meta(&self, meta: &HotKeywordMeta) -> Result<HotKeywordMeta>;
     /// 按给定关键词顺序重排（10, 20, 30 ...），返回更新条数。

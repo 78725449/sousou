@@ -1439,6 +1439,21 @@ impl StorageRepository for MemoryStorage {
         Ok(updated)
     }
 
+    async fn delete_hot_category(&self, slug: &str) -> Result<bool> {
+        let mut rows = self.hot_categories.write();
+        let Some(id) = rows.iter().find(|c| c.slug == slug).map(|c| c.id) else {
+            return Ok(false);
+        };
+        rows.retain(|c| c.slug != slug);
+        let mut meta = self.hot_keyword_meta.write();
+        for m in meta.values_mut() {
+            if m.category_id == Some(id) {
+                m.category_id = None;
+            }
+        }
+        Ok(true)
+    }
+
     async fn list_hot_keyword_meta(&self, limit: usize) -> Result<Vec<HotKeywordMeta>> {
         let mut rows: Vec<HotKeywordMeta> =
             self.hot_keyword_meta.read().values().cloned().collect();
@@ -1970,6 +1985,31 @@ mod hot_window_storage_tests {
     use super::*;
     use chrono::Duration;
     use sousou_core::HotWindow;
+
+    #[tokio::test]
+    async fn deleting_a_hot_category_leaves_no_reference() {
+        let storage = MemoryStorage::new();
+        let cats = storage.list_hot_categories().await.unwrap();
+        let first = cats.first().unwrap().clone();
+        storage
+            .upsert_hot_keyword_meta(&HotKeywordMeta {
+                keyword: "归类词".to_string(),
+                category_id: Some(first.id),
+                pinned: false,
+                hidden: false,
+                weight: 0,
+                sort: 10,
+            })
+            .await
+            .unwrap();
+        assert!(storage.delete_hot_category(&first.slug).await.unwrap());
+        let after = storage.list_hot_categories().await.unwrap();
+        assert_eq!(after.len(), 26);
+        assert!(!after.iter().any(|c| c.slug == first.slug));
+        let meta = storage.list_hot_keyword_meta(10).await.unwrap();
+        assert_eq!(meta[0].category_id, None);
+        assert!(!storage.delete_hot_category(&first.slug).await.unwrap());
+    }
 
     #[tokio::test]
     async fn hot_taxonomy_roundtrip_and_reorder() {

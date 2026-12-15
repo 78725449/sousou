@@ -60,35 +60,6 @@ const VIDEO_FILTERS = [
   { code: 'sub', label: '中字' },
 ];
 
-const DISCOVER_CATEGORIES = [
-  { icon: '🔍', name: '同城交友', keywords: ['同城交友', '同城群', '附近交友', '交友群', '同城约'] },
-  { icon: '🔞', name: '成人内容', keywords: ['成人内容', '18+', '成人视频', '福利资源', '成人频道'] },
-  { icon: '🧩', name: '兴趣社区', keywords: ['兴趣社区', '兴趣群', '爱好者', '同好', '交流群'] },
-  { icon: '🍉', name: '新闻吃瓜', keywords: ['新闻吃瓜', '吃瓜', '爆料', '热搜', '资讯'] },
-  { icon: '🎵', name: '音乐分享', keywords: ['音乐分享', '无损音乐', '音乐', '歌单', 'MV'] },
-  { icon: '🎬', name: '影视资源', keywords: ['影视资源', '高清电影', '电影', '电视剧', '中字'] },
-  { icon: '₿', name: '币圈区块链', keywords: ['币圈区块链', 'Web3', '比特币', '以太坊', '链上'] },
-  { icon: '💻', name: '编程开发', keywords: ['编程开发', 'Rust', 'Python', '编程', '开源'] },
-  { icon: '📌', name: '招聘求职', keywords: ['招聘求职', '招聘', '求职', '兼职', '远程工作'] },
-  { icon: '🎮', name: '游戏娱乐', keywords: ['游戏娱乐', '游戏', '手游', 'Steam', '开黑'] },
-  { icon: '🌐', name: '科学上网', keywords: ['科学上网', '节点', '代理', '机场', 'VPN'] },
-  { icon: '🚀', name: '科技前沿', keywords: ['科技前沿', 'AI', '科技', '数码', '前沿'] },
-  { icon: '💰', name: '金融投资', keywords: ['金融投资', '股票', '外汇', '投资', '量化'] },
-  { icon: '✨', name: '二次元动漫', keywords: ['二次元动漫', '二次元', '动漫', '番剧', '漫画'] },
-  { icon: '📖', name: '小说阅读', keywords: ['小说阅读', '小说', '网文', '言情', '玄幻'] },
-  { icon: '📺', name: '主播直播', keywords: ['主播直播', '直播', '主播', '才艺', 'PK'] },
-  { icon: '🤖', name: '人工智能', keywords: ['人工智能', 'AI', '大模型', 'ChatGPT', 'DeepSeek'] },
-  { icon: '🏛️', name: '政治时事', keywords: ['政治时事', '时事', '国际', '评论', '新闻'] },
-  { icon: '🛍️', name: '电商好物', keywords: ['电商好物', '电商', '优惠', '好物', '折扣'] },
-  { icon: '🧰', name: '软件工具', keywords: ['软件工具', '软件', '工具', '插件', '开源软件'] },
-  { icon: '🎓', name: '教育学习', keywords: ['教育学习', '学习', '课程', '考研', '英语'] },
-  { icon: '🏃', name: '健康运动', keywords: ['健康运动', '健身', '跑步', '运动', '养生'] },
-  { icon: '🍜', name: '美食旅行', keywords: ['美食旅行', '美食', '旅行', '探店', '攻略'] },
-  { icon: '🎨', name: '设计创意', keywords: ['设计创意', '设计', '创意', 'UI', 'PS'] },
-  { icon: '❤️', name: '情感交流', keywords: ['情感交流', '情感', '恋爱', '树洞', '倾诉'] },
-  { icon: '📦', name: '资源分享', keywords: ['资源分享', '资源', '网盘', '合集', '分享'] },
-  { icon: '🤖', name: '机器人', keywords: ['机器人', 'Bot', 'TG机器人', '自动化', '脚本'] },
-];
 
 const KIND_LABELS = {
   channel: '频道', group: '群组', video: '视频', photo: '图片', audio: '音乐',
@@ -835,22 +806,29 @@ function renderDiscover() {
     h('div', { class: 'disc-hero-art', text: '🗺️' })));
 
   // 2) 群组分类浏览器：左侧胶囊导航 + 右侧该领域热门词
-  // 领域列是编排固定的 27 个分类，顺序不变；/api/discover/domains 只提供各领域内的热搜词。
+  // 分类完全由后台编排（热搜管理 → 热点分类）：新增/删除/排序同时作用于 Bot 与 Miniapp；
+  // API 不可用时才退回本地内置词表。
   const apiDomains = Array.isArray(d.domains) ? d.domains.filter((x) => x && x.name) : [];
-  const hotByDomain = {};
-  for (const x of apiDomains) {
-    hotByDomain[String(x.name)] = (Array.isArray(x.keywords) ? x.keywords : [])
-      .map((k) => (typeof k === 'string' ? k : (k && k.keyword) || ''))
-      .filter(Boolean);
+  const domainList = apiDomains.length
+    ? apiDomains.map((x) => {
+      const seen = new Set();
+      const words = [];
+      const hot = (Array.isArray(x.keywords) ? x.keywords : [])
+        .map((k) => (typeof k === 'string' ? k : (k && k.keyword) || ''))
+        .filter(Boolean);
+      const catalog = (Array.isArray(x.catalog) ? x.catalog : []).map(String);
+      for (const w of hot.concat(catalog)) {
+        if (!seen.has(w)) { seen.add(w); words.push(w); }
+      }
+      return { icon: x.emoji || '•', name: String(x.name), keywords: words };
+    })
+    : [];
+  if (!domainList.length) {
+    nodes.push(h('section', { class: 'disc-browser' },
+      h('div', { class: 'empty', text: '暂无分类，请在后台「热搜管理 → 热点分类」创建。' })));
+    view.replaceChildren(...nodes);
+    return;
   }
-  const domainList = DISCOVER_CATEGORIES.map((c) => {
-    const seen = new Set();
-    const words = [];
-    for (const w of (hotByDomain[c.name] || []).concat(c.keywords)) {
-      if (!seen.has(w)) { seen.add(w); words.push(w); }
-    }
-    return { icon: c.icon, name: c.name, keywords: words };
-  });
   const catCount = domainList.length;
   const selIdx = Math.min(Math.max(Number(d.selected) || 0, 0), Math.max(catCount - 1, 0));
   const selCat = domainList[selIdx] || { icon: '•', name: '领域', keywords: [] };

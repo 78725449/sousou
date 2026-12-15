@@ -67,6 +67,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))
         .route("/api/admin/hot-categories", get(admin_list_hot_categories).post(admin_upsert_hot_category))
         .route("/api/admin/hot-categories/reorder", post(admin_reorder_hot_categories))
+        .route("/api/admin/hot-categories/{slug}", delete(admin_delete_hot_category))
         .route("/api/admin/hot-keywords", get(admin_list_hot_keywords).post(admin_upsert_hot_keyword))
         .route("/api/admin/hot-keywords/reorder", post(admin_reorder_hot_keywords))
         .route_layer(middleware::from_fn_with_state(state, require_admin))
@@ -1846,22 +1847,17 @@ pub async fn public_discover_domains(
 
     // 分类与运营覆盖来自后台「热搜管理」；DB 为空时退回内置编排。
     let stored = st.engine.storage.list_hot_categories().await.ok().unwrap_or_default();
-    let (domains, id_to_index): (Vec<sousou_core::discover::DomainSpec>, std::collections::HashMap<i64, usize>) =
-        if stored.iter().any(|c| c.enabled) {
-            let mut map = std::collections::HashMap::new();
-            let mut specs = Vec::new();
-            for c in stored.iter().filter(|c| c.enabled) {
-                map.insert(c.id, specs.len());
-                specs.push(sousou_core::discover::DomainSpec {
-                    emoji: c.emoji.clone(),
-                    name: c.name.clone(),
-                    keywords: c.keywords.clone(),
-                });
-            }
-            (specs, map)
-        } else {
-            (sousou_core::discover::builtin_domain_specs(), std::collections::HashMap::new())
-        };
+    // 分类完全由后台编排：删空就是没有分类，不再回退到内置列表。
+    let mut domains: Vec<sousou_core::discover::DomainSpec> = Vec::new();
+    let mut id_to_index: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    for c in stored.iter().filter(|c| c.enabled) {
+        id_to_index.insert(c.id, domains.len());
+        domains.push(sousou_core::discover::DomainSpec {
+            emoji: c.emoji.clone(),
+            name: c.name.clone(),
+            keywords: c.keywords.clone(),
+        });
+    }
     let meta = st.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
     let rules: Vec<sousou_core::discover::ClusterRule> = meta
         .iter()
@@ -1878,7 +1874,12 @@ pub async fn public_discover_domains(
         sousou_core::discover::cluster_with_rules(&sanitized, &domains, &rules, per_domain);
     let domains_json: Vec<serde_json::Value> = clusters
         .into_iter()
-        .map(|c| {
+        .enumerate()
+        .map(|(i, c)| {
+            let catalog: Vec<String> = domains
+                .get(i)
+                .map(|d| d.keywords.clone())
+                .unwrap_or_default();
             json!({
                 "emoji": c.emoji,
                 "name": c.name,
@@ -1888,6 +1889,7 @@ pub async fn public_discover_domains(
                     .into_iter()
                     .map(|(k, n)| json!({ "keyword": k, "count": n }))
                     .collect::<Vec<_>>(),
+                "catalog": catalog,
             })
         })
         .collect();
@@ -1994,6 +1996,26 @@ pub async fn admin_reorder_hot_categories(
         .append_audit_log("hot_category.reorder", "hot_categories", &json!({ "count": updated }))
         .await;
     Ok(Json(json!({ "ok": true, "updated": updated })))
+}
+
+pub async fn admin_delete_hot_category(
+    State(st): State<AdminState>,
+    axum::extract::Path(slug): axum::extract::Path<String>,
+) -> ApiResult {
+    let slug = slug.trim();
+    if slug.is_empty() {
+        return Err(ApiError::bad_request("slug is required"));
+    }
+    let deleted = st.engine.storage.delete_hot_category(slug).await?;
+    if !deleted {
+        return Err(ApiError::not_found(format!("hot category {slug}")));
+    }
+    let _ = st
+        .engine
+        .storage
+        .append_audit_log("hot_category.delete", slug, &json!({}))
+        .await;
+    Ok(Json(json!({ "ok": true, "slug": slug })))
 }
 
 #[derive(Deserialize)]

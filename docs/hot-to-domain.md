@@ -31,12 +31,14 @@ Bot 发现页（menu|discover）+ Miniapp 发现页（信息地图下方领域�
 
 - `hot_categories`：分类（`sort` 决定发现页固定顺序，后台可调）。
 - `hot_keyword_meta`：热搜词运营覆盖（`category_id` / `pinned` / `hidden` / `weight` / `sort`）。
-- 迁移：`0020_hot_taxonomy.sql`；内存模式启动时自动按内置 27 个分类播种。
+- 迁移：`0020_hot_taxonomy.sql` 只播种一次初始 27 个分类；之后分类完全由后台数据决定，运行时不回退内置列表。
+- 内存模式启动时按内置 27 个分类做初始播种（仅作为“首次迁移”的等价物，接口层不使用内置列表兜底）。
 
 公开侧合并规则：
 
 - Bot / Miniapp 热搜榜 = 自然热搜 ∪ 运营热搜词；`hidden` 的词不出现；`pinned` 置顶，其次按 `sort` 手动顺序，再按搜索次数。
-- 发现页领域 = `hot_categories`（启用项，按 `sort`）；领域内先放热搜词（`pinned`/`sort`/次数），再用分类关键词兜底。
+- 发现页领域 = `hot_categories`（启用项，按 `sort`）；**新增分类会同时出现在 Bot 与 Miniapp，排序修改同时作用于两端**；删空分类就是没有领域。
+- 删除分类为硬删除（`DELETE /api/admin/hot-categories/{slug}`）；关联热搜词的 `category_id` 由外键置空，不留引用。
 
 ## 聚类规则（当前实现）
 
@@ -49,7 +51,7 @@ Bot 发现页（menu|discover）+ Miniapp 发现页（信息地图下方领域�
 ## 兜底
 
 - 某领域没有热搜命中时，Bot 使用该领域策展词表作为兜底按钮（保证冷启动可用）。
-- Miniapp 在 `/api/discover/domains` 不可用时退回内置词表（视觉不变，仅数据源降级）。
+- Miniapp 在 `/api/discover/domains` 不可用时显示空态，不再退回内置词表（分类只来自后台编排）。
 
 ## 与其他模块的关系
 
