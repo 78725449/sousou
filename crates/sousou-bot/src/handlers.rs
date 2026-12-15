@@ -908,6 +908,7 @@ async fn send_search(
         source_group_id: group.map(|(gid, _, _)| gid),
         bot_profile: ctx.endpoint.profile_mode,
         explain: false,
+        record_search_log: true,
     };
 
     match ctx.engine.search(req.clone()).await {
@@ -1003,6 +1004,7 @@ async fn ensure_group_settings(
         }
     }
     gs.chat_title = chat.title().unwrap_or(&gs.chat_title).to_string();
+    gs.chat_type = if chat.is_channel() { "channel".to_string() } else { "group".to_string() };
     if gs.owner_tg_uid != 0 {
         let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
     }
@@ -1016,7 +1018,8 @@ async fn handle_my_chat_member(
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
     let chat = &upd.chat;
-    if !(chat.is_group() || chat.is_supergroup()) {
+    let is_channel = chat.is_channel();
+    if !(chat.is_group() || chat.is_supergroup() || is_channel) {
         return Ok(());
     }
     let joined = upd.new_chat_member.is_present() && !upd.old_chat_member.is_present();
@@ -1035,6 +1038,11 @@ async fn handle_my_chat_member(
     let adder = upd.from.id.0 as i64;
     let adder_is_admin = is_chat_admin(&bot, chat.id, adder).await;
     let mut gs = ensure_group_settings(&bot, &ctx, chat, adder_is_admin.then_some(adder)).await;
+    if is_channel {
+        // 频道只记录归属（供 Miniapp「我的群频道」与后台使用），不发送群欢迎语。
+        info!("@{} joined channel {} (owner {})", ctx.endpoint.username, chat.id.0, gs.owner_tg_uid);
+        return Ok(());
+    }
     if gs.trigger_mode == "off" {
         gs.trigger_mode = "prefix".to_string();
         let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
@@ -1178,6 +1186,7 @@ async fn handle_callback(
                 source_group_id: None,
                 bot_profile: ctx.endpoint.profile_mode,
                 explain: false,
+                record_search_log: false,
             };
             if let Ok(resp) = ctx.engine.search(req.clone()).await {
                 let in_group = q.regular_message().map(|m| m.chat.is_group() || m.chat.is_supergroup()).unwrap_or(false);
@@ -1514,6 +1523,7 @@ async fn handle_inline_query(
         page_size: 20,
         tg_user_id: Some(q.from.id.0 as i64),
         bot_profile: ctx.endpoint.profile_mode,
+        record_search_log: false,
         ..Default::default()
     };
 

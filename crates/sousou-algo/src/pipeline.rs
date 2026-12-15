@@ -531,31 +531,33 @@ impl HomeMixerPipeline {
         } else {
             "full_access"
         };
-        let _ = self
-            .storage
-            .record_search_log_ext(
-                req.tg_user_id,
-                req.source_group_id,
-                if req.bot_profile == BotProfileMode::SafeIos {
-                    "safe_ios"
-                } else {
-                    "full_access"
-                },
-                &req.raw_query,
-                cat_label,
-                total_candidates,
-                latency_ms,
-                if req.source_group_id.is_some() {
-                    "group"
-                } else {
-                    "private"
-                },
-                branch_label,
-                bot_profile_label,
-                "own",
-                "own",
-            )
-            .await;
+        if req.record_search_log {
+            let _ = self
+                .storage
+                .record_search_log_ext(
+                    req.tg_user_id,
+                    req.source_group_id,
+                    if req.bot_profile == BotProfileMode::SafeIos {
+                        "safe_ios"
+                    } else {
+                        "full_access"
+                    },
+                    &req.raw_query,
+                    cat_label,
+                    total_candidates,
+                    latency_ms,
+                    if req.source_group_id.is_some() {
+                        "group"
+                    } else {
+                        "private"
+                    },
+                    branch_label,
+                    bot_profile_label,
+                    "own",
+                    "own",
+                )
+                .await;
+        }
 
         Ok(SearchResponse {
             query: req.raw_query,

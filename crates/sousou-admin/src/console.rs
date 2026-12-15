@@ -6,7 +6,7 @@ use crate::AdminState;
 use chrono::Utc;
 use axum::{
     extract::{Path, Query, Request, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -1771,4 +1771,52 @@ pub async fn public_hot_keywords(
         "windows": windows,
         "keywords": keywords,
     })))
+}
+
+// ---------------------------------------------------------------------------
+// 我的群频道（Mini App 群管页）：只返回签名 initData 对应用户绑定的群组/频道
+// ---------------------------------------------------------------------------
+
+pub async fn public_my_groups(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+) -> ApiResult {
+    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+        return Ok(Json(json!({ "authenticated": false, "groups": [] })));
+    };
+    let settings = st.engine.storage.list_group_settings_by_owner(uid).await?;
+    let mut groups = Vec::new();
+    for gs in settings {
+        let kind = if gs.chat_type.eq_ignore_ascii_case("channel") {
+            "channel"
+        } else {
+            "group"
+        };
+        let mut optimizable = 0i64;
+        if gs.welcome_config.is_none() {
+            optimizable += 1;
+        }
+        if !gs.captcha_enabled {
+            optimizable += 1;
+        }
+        if gs.shield_words.is_empty() {
+            optimizable += 1;
+        }
+        if gs.timed_ads.is_none() {
+            optimizable += 1;
+        }
+        groups.push(json!({
+            "chat_id": gs.chat_id,
+            "title": gs.chat_title,
+            "username": gs.chat_username,
+            "kind": kind,
+            "members": 0,
+            "trigger_mode": gs.trigger_mode,
+            "pending": 0,
+            "optimizable": optimizable,
+            "safe_mode": gs.safe_mode,
+            "auto_delete_secs": gs.auto_delete_secs,
+        }));
+    }
+    Ok(Json(json!({ "authenticated": true, "groups": groups })))
 }

@@ -689,3 +689,12 @@ async fn explain_search_accepts_sort_page_and_minor_filter() {
     assert_eq!(body["page"], 1);
     assert_eq!(body["page_size"], 5);
 }
+
+#[tokio::test]
+async fn my_groups_is_empty_without_telegram_init_data() {
+    let h = Harness::start().await;
+    let (status, body) = h.call("GET", "/api/groups/mine", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["authenticated"], false);
+    assert_eq!(body["groups"].as_array().unwrap().len(), 0);
+}

@@ -96,6 +96,8 @@ pub trait StorageRepository: Send + Sync {
     // --- Group Settings & Viral Flywheel ---
     async fn upsert_group_settings(&self, settings: &GroupSettings) -> Result<()>;
     async fn get_group_settings(&self, chat_id: i64) -> Result<Option<GroupSettings>>;
+    /// 某位用户的「我的群频道」：按其 owner_tg_uid 列出已绑定的群组/频道。
+    async fn list_group_settings_by_owner(&self, owner_tg_uid: i64) -> Result<Vec<GroupSettings>>;
     async fn record_group_search_uv(
         &self,
         group_id: i64,

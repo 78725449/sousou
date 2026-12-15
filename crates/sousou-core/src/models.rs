@@ -365,6 +365,13 @@ pub struct SearchRequest {
     /// 过滤未成年内容（结果页 🔞/🔄 过滤按钮）。
     #[serde(default)]
     pub minor_filter: bool,
+    /// 是否计入 search_logs（热搜统计）；翻页 / 筛选 / feed 预置查询不重复记。
+    #[serde(default = "default_search_log_on")]
+    pub record_search_log: bool,
+}
+
+fn default_search_log_on() -> bool {
+    true
 }
 
 impl Default for SearchRequest {
@@ -383,6 +390,7 @@ impl Default for SearchRequest {
             explain: false,
             branch_filter: None,
             minor_filter: false,
+            record_search_log: true,
         }
     }
 }
@@ -542,6 +550,9 @@ pub struct GroupSettings {
     pub chat_title: String,
     pub chat_username: Option<String>,
     pub owner_tg_uid: i64,
+    /// "group" | "channel"（0019）；默认按群组处理。
+    #[serde(default)]
+    pub chat_type: String,
     /// "all" | "prefix" | "off"
     pub trigger_mode: String,
     pub auto_delete_secs: u32,

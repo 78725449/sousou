@@ -65,6 +65,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/menu", get(console::public_menu))
         .route("/api/rankings", get(console::public_rankings))
         .route("/api/hot-keywords", get(console::public_hot_keywords))
+        .route("/api/groups/mine", get(console::public_my_groups))
         .route("/api/agent/heartbeat", post(console::agent_heartbeat))
         .route("/api/agent/tasks/claim", post(console::agent_claim_task))
         .route("/api/agent/tasks/{id}/complete", post(console::agent_complete_task))
@@ -504,6 +505,7 @@ async fn get_feed_timeline(
             page_size: 20,
             tg_user_id: uid,
             bot_profile: BotProfileMode::FullAccess,
+            record_search_log: false,
             ..Default::default()
         },
         "channel" => SearchRequest {
@@ -514,6 +516,7 @@ async fn get_feed_timeline(
             page_size: 20,
             tg_user_id: uid,
             bot_profile: BotProfileMode::FullAccess,
+            record_search_log: false,
             ..Default::default()
         },
         "content" => SearchRequest {
@@ -524,6 +527,7 @@ async fn get_feed_timeline(
             page_size: 20,
             tg_user_id: uid,
             bot_profile: BotProfileMode::FullAccess,
+            record_search_log: false,
             ..Default::default()
         },
         "video" => SearchRequest {
@@ -535,6 +539,7 @@ async fn get_feed_timeline(
             page_size: 20,
             tg_user_id: uid,
             bot_profile: BotProfileMode::FullAccess,
+            record_search_log: false,
             ..Default::default()
         },
         "hot" => SearchRequest {
@@ -544,6 +549,7 @@ async fn get_feed_timeline(
             page_size: 20,
             tg_user_id: uid,
             bot_profile: BotProfileMode::FullAccess,
+            record_search_log: false,
             ..Default::default()
         },
         _ => {
@@ -562,7 +568,8 @@ async fn get_feed_timeline(
                 page_size: 20,
                 tg_user_id: uid,
                 bot_profile: BotProfileMode::FullAccess,
-                ..Default::default()
+                record_search_log: false,
+            ..Default::default()
             }
         }
     };
@@ -662,6 +669,9 @@ pub struct ExplainReq {
     /// 是否过滤未成年内容（结果页开关）。
     #[serde(default)]
     pub minor_filter: bool,
+    /// Miniapp 仅在新搜索的首个请求传 true；翻页/筛选/切分类不重复计入热搜。
+    #[serde(default)]
+    pub record_search: Option<bool>,
 }
 
 async fn explain_search(
@@ -686,6 +696,7 @@ async fn explain_search(
         sort_mode: SortMode::from_code(body.sort.as_deref().unwrap_or("rel")),
         page: body.page.unwrap_or(1).max(1),
         page_size: body.page_size.unwrap_or(15).clamp(1, 50),
+        record_search_log: body.record_search.unwrap_or(true),
         tg_user_id: None,
         source_group_id: None,
         bot_profile: profile,

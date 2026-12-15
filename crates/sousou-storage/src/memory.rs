@@ -475,6 +475,17 @@ impl StorageRepository for MemoryStorage {
         Ok(self.groups.get(&chat_id).map(|g| g.clone()))
     }
 
+    async fn list_group_settings_by_owner(&self, owner_tg_uid: i64) -> Result<Vec<GroupSettings>> {
+        let mut out: Vec<GroupSettings> = self
+            .groups
+            .iter()
+            .filter(|g| g.value().owner_tg_uid == owner_tg_uid)
+            .map(|g| g.value().clone())
+            .collect();
+        out.sort_by(|a, b| a.chat_title.cmp(&b.chat_title));
+        Ok(out)
+    }
+
     async fn record_group_search_uv(
         &self,
         group_id: i64,
@@ -1925,5 +1936,29 @@ mod hot_window_storage_tests {
         let rows = storage.hot_keywords(from, to, 2).await.unwrap();
         assert_eq!(rows, vec![("a".to_string(), 2), ("c".to_string(), 2)]);
     }
-}
 
+    #[tokio::test]
+    async fn group_settings_are_listed_by_owner() {
+        let storage = MemoryStorage::new();
+        for (id, title, owner, kind) in [
+            (-1001i64, "频道A", 42i64, "channel"),
+            (-1002, "群组B", 42, "group"),
+            (-1003, "别人的群", 43, "group"),
+        ] {
+            storage
+                .upsert_group_settings(&GroupSettings {
+                    chat_id: id,
+                    chat_title: title.to_string(),
+                    owner_tg_uid: owner,
+                    chat_type: kind.to_string(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        }
+        let mine = storage.list_group_settings_by_owner(42).await.unwrap();
+        assert_eq!(mine.len(), 2);
+        assert!(mine.iter().any(|g| g.chat_title == "频道A" && g.chat_type == "channel"));
+        assert!(mine.iter().any(|g| g.chat_title == "群组B" && g.chat_type == "group"));
+    }
+}

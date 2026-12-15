@@ -1061,9 +1061,9 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO group_settings (
                 chat_id, chat_title, chat_username, owner_tg_uid, trigger_mode, auto_delete_secs,
                 allow_public_index, safe_mode, welcome_config, captcha_enabled, shield_words,
-                timed_ads, menu_config, updated_at
+                timed_ads, menu_config, chat_type, updated_at
             )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW())
             ON CONFLICT (chat_id) DO UPDATE SET
                 chat_title = EXCLUDED.chat_title,
                 chat_username = EXCLUDED.chat_username,
@@ -1076,6 +1076,7 @@ impl StorageRepository for PostgresRedisStorage {
                 shield_words = EXCLUDED.shield_words,
                 timed_ads = EXCLUDED.timed_ads,
                 menu_config = EXCLUDED.menu_config,
+                chat_type = EXCLUDED.chat_type,
                 updated_at = NOW()
             "#,
         )
@@ -1092,6 +1093,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(&s.shield_words)
         .bind(&s.timed_ads)
         .bind(&s.menu_config)
+        .bind(if s.chat_type.is_empty() { "group" } else { s.chat_type.as_str() })
         .execute(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;
@@ -1118,7 +1120,37 @@ impl StorageRepository for PostgresRedisStorage {
             shield_words: r.get("shield_words"),
             timed_ads: r.get("timed_ads"),
             menu_config: r.get("menu_config"),
+            chat_type: r.try_get::<String, _>("chat_type").unwrap_or_default(),
         }))
+    }
+
+    async fn list_group_settings_by_owner(&self, owner_tg_uid: i64) -> Result<Vec<GroupSettings>> {
+        let rows = sqlx::query(
+            "SELECT * FROM group_settings WHERE owner_tg_uid = $1 ORDER BY updated_at DESC",
+        )
+        .bind(owner_tg_uid)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| GroupSettings {
+                chat_id: r.get("chat_id"),
+                chat_title: r.get("chat_title"),
+                chat_username: r.get("chat_username"),
+                owner_tg_uid: r.get("owner_tg_uid"),
+                chat_type: r.try_get::<String, _>("chat_type").unwrap_or_default(),
+                trigger_mode: r.get("trigger_mode"),
+                auto_delete_secs: r.get::<i32, _>("auto_delete_secs") as u32,
+                allow_public_index: r.get("allow_public_index"),
+                safe_mode: r.get("safe_mode"),
+                welcome_config: r.get("welcome_config"),
+                captcha_enabled: r.get("captcha_enabled"),
+                shield_words: r.get("shield_words"),
+                timed_ads: r.get("timed_ads"),
+                menu_config: r.get("menu_config"),
+            })
+            .collect())
     }
 
     async fn record_group_search_uv(
