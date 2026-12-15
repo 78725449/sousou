@@ -73,6 +73,7 @@ const state = {
   segment: 'hot',       // hot | video | group | channel | content
   hotWindow: 'today',   // today | yesterday | 3d | 7d | month (default: 今天)
   hotAll: false,        // 成人热点 click switches to the 全部热点 menu
+  hotMenuOpen: false,   // hot time-window dropdown
   query: '',            // active search query; empty = home view
   hot: { window: null, data: null },
   search: freshSearch(),
@@ -305,9 +306,13 @@ function hitPost(hit) {
 
 function syncSearchClear() {
   const box = document.getElementById('q-box');
-  const btn = document.getElementById('search-clear');
-  if (!box || !btn) return;
-  btn.classList.toggle('hidden', box.value.length === 0);
+  const clearBtn = document.getElementById('search-clear');
+  const searchBtn = document.getElementById('search-btn');
+  if (!box || !clearBtn || !searchBtn) return;
+  const hasText = box.value.length > 0;
+  // 搜索按钮与清空按钮互斥：有输入时显示 ×，无输入时显示「搜索」。
+  clearBtn.classList.toggle('hidden', !hasText);
+  searchBtn.classList.toggle('hidden', hasText);
 }
 
 function updateChrome() {
@@ -342,6 +347,7 @@ function switchNav(next) {
   state.hotSeq++;
   state.feedSeq++;
   state.reqSeq++;
+  state.hotMenuOpen = false;
   if (next === 'search') state.segment = 'hot';
   const input = document.getElementById('q-box');
   if (input) input.value = '';
@@ -360,6 +366,7 @@ function openSegment(seg) {
   state.hotSeq++;
   state.feedSeq++;
   state.reqSeq++;
+  state.hotMenuOpen = false;
   const input = document.getElementById('q-box');
   if (input) input.value = '';
   window.scrollTo({ top: 0 });
@@ -399,21 +406,43 @@ function renderHot() {
   const windows = (Array.isArray(data.windows) && data.windows.length) ? data.windows : DEFAULT_WINDOWS;
   const all = Array.isArray(data.keywords) ? data.keywords : [];
   const total = all.length;
+  const current = windows.find((w) => w.code === state.hotWindow) || windows[0] || { code: 'today', label: '今天' };
 
-  const winRow = h('div', { class: 'window-row compact', role: 'tablist', 'aria-label': '热搜时间窗' });
-  for (const w of windows) {
-    const on = w.code === state.hotWindow;
-    winRow.append(h('button', {
-      type: 'button',
-      class: `win-btn${on ? ' active' : ''}`,
-      'aria-selected': String(on),
-      text: w.label,
-      onclick: () => {
-        if (state.hotWindow === w.code) return;
-        state.hotWindow = w.code;
-        loadHot(true);
-      },
-    }));
+  const filterWrap = h('div', { class: 'hot-filter-wrap' });
+  filterWrap.append(h('button', {
+    type: 'button',
+    class: `hot-filter-btn${state.hotMenuOpen ? ' open' : ''}`,
+    'aria-haspopup': 'listbox',
+    'aria-expanded': String(!!state.hotMenuOpen),
+    onclick: () => { state.hotMenuOpen = !state.hotMenuOpen; renderHot(); },
+  },
+    h('span', { text: current.label }),
+    h('span', { class: 'hot-filter-caret', text: state.hotMenuOpen ? '⌃' : '⌄' })));
+  if (state.hotMenuOpen) {
+    const menu = h('div', { class: 'hot-filter-menu', role: 'listbox', 'aria-label': '热搜时间窗' });
+    for (const w of windows) {
+      const on = w.code === state.hotWindow;
+      menu.append(h('button', {
+        type: 'button',
+        class: `hot-filter-item${on ? ' active' : ''}`,
+        role: 'option',
+        'aria-selected': String(on),
+        text: w.label,
+        onclick: (e) => {
+          e.stopPropagation();
+          state.hotMenuOpen = false;
+          if (state.hotWindow === w.code) { renderHot(); return; }
+          state.hotWindow = w.code;
+          loadHot(true);
+        },
+      }));
+    }
+    filterWrap.append(
+      h('div', {
+        class: 'hot-filter-backdrop',
+        onclick: () => { state.hotMenuOpen = false; renderHot(); },
+      }),
+      menu);
   }
 
   const list = h('div', { class: 'hot-list' });
@@ -443,7 +472,7 @@ function renderHot() {
       h('div', { class: 'hot-head-title' },
         h('div', { class: 'card-title', text: '🔥 正在发生' }),
         h('div', { class: 'card-sub', text: `共 ${total} 条热点` })),
-      h('div', { class: 'hot-head-right' }, winRow)),
+      h('div', { class: 'hot-head-right' }, filterWrap)),
     list));
 }
 
@@ -562,9 +591,6 @@ function renderSearchResults(data) {
   const s = state.search;
   const nodes = [];
 
-  nodes.push(h('div', { class: 'results-meta' },
-    h('span', { class: 'results-count', text: `共 ${Number(data.total_candidates) || 0} 条` })));
-
   const chips = h('div', { class: 'chips', role: 'tablist', 'aria-label': '结果分类' });
   for (const c of SEARCH_CHIPS) {
     const on = (s.chip || 'all') === c.code;
@@ -643,7 +669,6 @@ function renderSearchResults(data) {
   }
 
   const page = Number(data.page) || 1;
-  const total = Number(data.total_candidates) || 0;
   const hasNext = !!data.has_next_page;
   if (page > 1 || hasNext) {
     nodes.push(h('div', { class: 'pager' },
@@ -662,7 +687,7 @@ function renderSearchResults(data) {
           fetchSearch().then(() => window.scrollTo({ top: 0 }));
         },
       }),
-      h('span', { class: 'pager-info', text: `第 ${page} 页 · 共 ${total} 条` }),
+      h('span', { class: 'pager-info', text: `第 ${page} 页` }),
       h('button', {
         type: 'button',
         class: 'pager-btn',
