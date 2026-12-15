@@ -4216,6 +4216,7 @@ dependencies = [
  "chrono",
  "dashmap",
  "hex",
+ "serde_json",
  "sha2 0.10.9",
  "sousou-algo",
  "sousou-core",
