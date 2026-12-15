@@ -1792,6 +1792,24 @@ pub async fn public_my_groups(
         } else {
             None
         };
+        let sec = st
+            .engine
+            .storage
+            .get_setting(&format!("group_security:{}", gs.chat_id))
+            .await
+            .ok()
+            .flatten();
+        let security_policy = sec
+            .as_ref()
+            .and_then(|v| v.get("strategy"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let security_modules = sec
+            .as_ref()
+            .and_then(|v| v.get("modules"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
         let kind = if gs.chat_type.eq_ignore_ascii_case("channel") {
             "channel"
         } else {
@@ -1832,7 +1850,163 @@ pub async fn public_my_groups(
             "menu_configured": gs.menu_config.is_some(),
             "self_recommend": false,
             "mutual_push": false,
+            "security_policy": security_policy,
+            "security_modules": security_modules,
         }));
     }
     Ok(Json(json!({ "authenticated": true, "groups": groups })))
+}
+
+#[derive(Deserialize)]
+pub struct GroupSecurityPolicyReq {
+    pub chat_id: i64,
+    pub strategy: String,
+}
+
+/// 通过 Miniapp 为群组应用一键安全/增长策略（仅群主本人可操作）。
+pub async fn set_group_security_policy(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Json(req): Json<GroupSecurityPolicyReq>,
+) -> ApiResult {
+    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let Some(mut gs) = st.engine.storage.get_group_settings(req.chat_id).await? else {
+        return Err(ApiError::not_found(format!("chat {}", req.chat_id)));
+    };
+    if gs.owner_tg_uid != uid {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "not the owner of this chat"));
+    }
+    if gs.chat_type.eq_ignore_ascii_case("channel") {
+        return Err(ApiError::bad_request("security policies are only for groups"));
+    }
+    let strategy = req.strategy.trim().to_ascii_lowercase();
+    let default_words: Vec<String> = vec![
+        "加微信".into(),
+        "加QQ".into(),
+        "刷单".into(),
+        "兼职".into(),
+        "博彩".into(),
+        "色情".into(),
+        "代开发票".into(),
+        "贷款".into(),
+        "返利".into(),
+        "USDT".into(),
+        "空投".into(),
+        "免费领取".into(),
+    ];
+    let modules = match strategy.as_str() {
+        "robust" => {
+            gs.safe_mode = true;
+            gs.captcha_enabled = true;
+            if gs.shield_words.len() < 12 {
+                gs.shield_words = default_words.clone();
+            }
+            json!({
+                "safe_governance": true,
+                "join_management": true,
+                "welcome": false,
+                "quick_menu": false,
+                "keyword_reply": false,
+                "timed_message": false,
+                "points_checkin": false,
+                "lottery": false,
+                "search_earnings": false,
+                "index_promotion": false,
+                "stats": false,
+                "permissions": false,
+                "profile": false,
+                "basic_anti_spam": true,
+                "channel_alias_cleanup": true,
+                "join_verification": true,
+                "new_member_restriction": true,
+                "shield_words": 12,
+                "link_cleanup": false,
+                "forward_cleanup": false,
+                "anti_flood": false,
+            })
+        }
+        "strict" => {
+            gs.safe_mode = true;
+            gs.captcha_enabled = true;
+            if gs.shield_words.len() < 12 {
+                gs.shield_words = default_words.clone();
+            }
+            json!({
+                "safe_governance": true,
+                "join_management": true,
+                "welcome": false,
+                "quick_menu": false,
+                "keyword_reply": false,
+                "timed_message": false,
+                "points_checkin": false,
+                "lottery": false,
+                "search_earnings": false,
+                "index_promotion": false,
+                "stats": false,
+                "permissions": false,
+                "profile": false,
+                "basic_anti_spam": true,
+                "channel_alias_cleanup": true,
+                "join_verification": true,
+                "new_member_restriction": true,
+                "shield_words": 12,
+                "link_cleanup": true,
+                "forward_cleanup": true,
+                "anti_flood": true,
+            })
+        }
+        "growth" => {
+            if gs.welcome_config.is_none() {
+                gs.welcome_config = Some(json!({
+                    "text": "欢迎加入本群！请先阅读群规，友好交流。",
+                    "delete_after_secs": 60
+                }));
+            }
+            if gs.auto_delete_secs == 0 {
+                gs.auto_delete_secs = 60;
+            }
+            json!({
+                "safe_governance": false,
+                "join_management": false,
+                "welcome": true,
+                "quick_menu": false,
+                "keyword_reply": false,
+                "timed_message": false,
+                "points_checkin": true,
+                "lottery": true,
+                "search_earnings": false,
+                "index_promotion": false,
+                "stats": false,
+                "permissions": false,
+                "profile": false,
+                "basic_anti_spam": false,
+                "channel_alias_cleanup": false,
+                "join_verification": false,
+                "new_member_restriction": false,
+                "shield_words": gs.shield_words.len(),
+                "link_cleanup": false,
+                "forward_cleanup": false,
+                "anti_flood": false,
+                "welcome_auto_delete_secs": 60,
+                "checkin_points": true,
+                "speak_points": true,
+                "invite_points": true,
+                "service_msg_cleanup": true,
+                "public_index": false,
+                "self_recommend": false,
+                "mutual_push": false,
+            })
+        }
+        other => return Err(ApiError::bad_request(format!("unknown strategy: {other}"))),
+    };
+    st.engine.storage.upsert_group_settings(&gs).await?;
+    let key = format!("group_security:{}", gs.chat_id);
+    let payload = json!({ "strategy": strategy, "modules": modules });
+    st.engine.storage.put_setting(&key, &payload).await?;
+    Ok(Json(json!({ "ok": true, "chat_id": gs.chat_id, "strategy": strategy, "modules": modules })))
 }

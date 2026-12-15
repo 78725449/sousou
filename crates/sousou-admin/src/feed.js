@@ -966,6 +966,80 @@ async function loadGroups() {
   renderGroups();
 }
 
+const GROUP_SECURITY_STRATEGIES = [
+  {
+    code: 'robust', icon: '🛡', title: '稳健守群',
+    desc: '兼顾正常聊天与基础防护，适合大多数群',
+    changes: [
+      '基础反垃圾：关闭 → 开启',
+      '频道马甲清理：关闭 → 开启',
+      '入群验证：关闭 → 开启',
+      '新成员限制：关闭 → 开启',
+      '违禁词：0 项 → 12 项',
+    ],
+  },
+  {
+    code: 'strict', icon: '🚨', title: '严格反广告',
+    desc: '链接和转发较多、广告攻击频繁的群',
+    changes: [
+      '基础反垃圾：关闭 → 开启',
+      '频道马甲清理：关闭 → 开启',
+      '入群验证：关闭 → 开启',
+      '新成员限制：关闭 → 开启',
+      '违禁词：0 项 → 12 项',
+      '链接清理：关闭 → 开启',
+      '转发清理：关闭 → 开启',
+      '反刷屏：关闭 → 开启',
+    ],
+  },
+  {
+    code: 'growth', icon: '🚀', title: '拉新活跃',
+    desc: '用欢迎、签到积分和邀请奖励提升留存',
+    changes: [
+      '开启默认欢迎消息与 1 分钟自动清理',
+      '开启签到积分、发言积分与邀请积分',
+      '开启积分抽奖入口和服务消息清理',
+      '不自动开启群内搜索、自荐或互推',
+    ],
+  },
+];
+
+function groupModuleItems(item) {
+  const m = item.securityModules || {};
+  const policy = item.securityPolicy || '';
+  const securePolicy = policy === 'robust' || policy === 'strict';
+  const growthPolicy = policy === 'growth';
+  return [
+    { icon: '🛡', label: '安全治理', on: !!(m.safe_governance || securePolicy || item.safeMode || item.captchaEnabled || item.shieldWordsCount > 0) },
+    { icon: '📙', label: '入群管理', on: !!(m.join_management || securePolicy || item.captchaEnabled || item.autoDeleteSecs > 0) },
+    { icon: '👋', label: '欢迎消息', on: !!(m.welcome || growthPolicy || item.welcomeConfigured) },
+    { icon: '⌨️', label: '快捷菜单', on: !!(m.quick_menu || item.menuConfigured) },
+    { icon: '💬', label: '关键词回复', on: !!(m.keyword_reply) },
+    { icon: '⏰', label: '定时消息', on: !!(m.timed_message || item.timedAdsConfigured) },
+    { icon: '🎯', label: '积分/签到', on: !!(m.points_checkin || growthPolicy) },
+    { icon: '🎲', label: '抽奖', on: !!(m.lottery || growthPolicy) },
+    { icon: '🔍', label: '搜索与收益', on: !!(m.search_earnings || (item.triggerMode && item.triggerMode !== 'off')) },
+    { icon: '📈', label: '收录与推广', on: !!(m.index_promotion || item.allowPublicIndex) },
+    { icon: '📊', label: '群统计', on: !!(m.stats) },
+    { icon: '🔒', label: '设置权限', on: !!(m.permissions) },
+    { icon: '📋', label: '群资料', on: !!(m.profile) },
+  ];
+}
+
+async function applyGroupPolicy(chatId, strategy) {
+  const meta = GROUP_SECURITY_STRATEGIES.find((s) => s.code === strategy);
+  try {
+    await api('/api/groups/security-policy', {
+      method: 'POST',
+      body: JSON.stringify({ chat_id: chatId, strategy: strategy }),
+    });
+    notify('已应用策略：' + (meta ? meta.title : strategy));
+    await loadGroups();
+  } catch (_) {
+    notify('安全策略保存失败，请稍后重试');
+  }
+}
+
 function growthOverviewLines(item) {
   const lines = [];
   if (!item) return ['请先添加并选择一个群组或频道。'];
@@ -1004,11 +1078,24 @@ function growthIssuesFor(item) {
     if (!item.selfRecommend) issues.push({ title: '自动自荐未开启', desc: '开启后按周期自动推荐频道内容，提升搜索曝光。', action: '开启自动自荐' });
     if (!item.mutualPush) issues.push({ title: '互推未开启', desc: '开启后可参与群频道互推。', action: '开启互推' });
   } else {
-    if (!item.safeMode) issues.push({ title: '反垃圾未开启', desc: '开启反垃圾保护，自动清理广告与刷屏。', action: '开启反垃圾' });
-    if ((item.shieldWordsCount || 0) === 0) issues.push({ title: '违禁规则待配置', desc: '添加违禁词规则，命中后自动删除。', action: '配置违禁规则' });
-    if (!item.autoDeleteSecs) issues.push({ title: '入群保护未开启', desc: '开启入群保护，降低广告和骚扰账号影响。', action: '开启入群保护' });
-    if (!item.welcomeConfigured) issues.push({ title: '欢迎消息未配置', desc: '设置入群欢迎消息或按钮。', action: '配置欢迎消息' });
-    if (!item.menuConfigured) issues.push({ title: '快捷菜单 / 关键词回复未配置', desc: '配置群内快捷菜单与关键词回复。', action: '配置菜单' });
+    const policy = item.securityPolicy || '';
+    const hasPolicy = policy === 'robust' || policy === 'strict' || policy === 'growth';
+    if (!hasPolicy) {
+      issues.unshift({
+        title: '安全配置',
+        desc: '尚未配置群安全策略，选择快捷策略即可一键完成基础防护与增长设置。',
+        action: '选择策略',
+        focusSecurity: true,
+      });
+    } else {
+      if (!item.safeMode && !item.captchaEnabled && (item.shieldWordsCount || 0) === 0) {
+        issues.push({ title: '反垃圾未开启', desc: '开启反垃圾保护，自动清理广告与刷屏。', action: '开启反垃圾' });
+      }
+      if ((item.shieldWordsCount || 0) === 0) issues.push({ title: '违禁规则待配置', desc: '添加违禁词规则，命中后自动删除。', action: '配置违禁规则' });
+      if (!item.captchaEnabled && !item.autoDeleteSecs) issues.push({ title: '入群保护未开启', desc: '开启入群保护，降低广告和骚扰账号影响。', action: '开启入群保护' });
+      if (!item.welcomeConfigured) issues.push({ title: '欢迎消息未配置', desc: '设置入群欢迎消息或按钮。', action: '配置欢迎消息' });
+      if (!item.menuConfigured) issues.push({ title: '快捷菜单 / 关键词回复未配置', desc: '配置群内快捷菜单与关键词回复。', action: '配置菜单' });
+    }
     if (!item.allowPublicIndex) issues.push({ title: '公开收录未开启', desc: '开启公开收录后群组可被搜索发现。', action: '开启公开收录' });
     if (!item.mutualPush) issues.push({ title: '互推未开启', desc: '开启后可参与群频道互推。', action: '开启互推' });
   }
@@ -1040,6 +1127,8 @@ function renderGroups() {
       admin: true,
       selfRecommend: !!x.self_recommend,
       mutualPush: !!x.mutual_push,
+      securityPolicy: String(x.security_policy || ''),
+      securityModules: x.security_modules && typeof x.security_modules === 'object' ? x.security_modules : {},
       pending: Number(x.pending) || 0,
       optimizable: Number(x.optimizable) || 0,
       triggerMode: String(x.trigger_mode || ''),
@@ -1119,8 +1208,51 @@ function renderGroups() {
       const body = h('div', { class: 'growth-lines' });
       for (const line of lines) body.append(h('div', { class: 'growth-line', text: line }));
       card.append(body);
+      if (selected.kind === 'group') {
+        const grid = h('div', { class: 'growth-modules' });
+        for (const mod of groupModuleItems(selected)) {
+          grid.append(h('button', {
+            type: 'button',
+            class: 'growth-module' + (mod.on ? ' on' : ''),
+            text: mod.icon + ' ' + mod.label,
+            onclick: () => notify('请在 Bot 的群设置中管理「' + mod.label + '」。'),
+          }));
+        }
+        grid.append(h('button', {
+          type: 'button', class: 'growth-module action', text: '↩️ 返回群组列表',
+          onclick: () => {
+            const zone = document.querySelector('.grp-zone');
+            if (zone) zone.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          },
+        }));
+        card.append(grid);
+      }
     }
     nodes.push(card);
+    if (selected && selected.kind === 'group') {
+      const current = GROUP_SECURITY_STRATEGIES.find((s) => s.code === selected.securityPolicy);
+      const secCard = h('div', { class: 'growth-security' },
+        h('div', { class: 'growth-card-title', text: '🛡 安全配置' + (current ? ' · 当前：' + current.title : '') }),
+        h('div', { class: 'growth-card-sub', text: current ? '可切换其他策略，点击后会立即应用对应配置。' : '尚未配置，选择一种策略即可一键完成群安全设置。' }));
+      for (const strat of GROUP_SECURITY_STRATEGIES) {
+        const active = selected.securityPolicy === strat.code;
+        const itemBox = h('div', { class: 'growth-strategy' + (active ? ' active' : '') });
+        itemBox.append(
+          h('div', { class: 'growth-strategy-head' },
+            h('span', { class: 'growth-strategy-title', text: strat.icon + ' ' + strat.title }),
+            active ? h('span', { class: 'growth-strategy-badge', text: '当前策略' }) : null),
+          h('div', { class: 'growth-strategy-desc', text: strat.desc }),
+          h('div', { class: 'growth-strategy-changes' }, strat.changes.map((c) => h('div', { class: 'growth-strategy-change', text: '• ' + c }))),
+          h('button', {
+            type: 'button',
+            class: 'growth-strategy-btn' + (active ? ' active' : ''),
+            text: active ? '已应用' : '应用此策略',
+            onclick: () => { if (!active) applyGroupPolicy(selected.chatId, strat.code); },
+          }));
+        secCard.append(itemBox);
+      }
+      nodes.push(secCard);
+    }
   } else {
     if (!selected) {
       nodes.push(h('div', { class: 'growth-card' },
@@ -1142,6 +1274,15 @@ function renderGroups() {
           box.append(h('button', {
             type: 'button', class: 'growth-issue-btn', text: issue.action,
             onclick: () => {
+              if (issue.focusSecurity) {
+                g.growthTab = 'overview';
+                renderGroups();
+                window.setTimeout(() => {
+                  const el = document.querySelector('.growth-security');
+                  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 30);
+                return;
+              }
               if (data.bot) openLink('https://t.me/' + data.bot);
               else notify('请在 Bot 中处理：' + issue.title);
             },
