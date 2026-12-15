@@ -570,10 +570,15 @@ async fn federation_snapshot_menu_rankings_and_agent_roundtrip() {
     assert_eq!(status, 200, "{body}");
     let (status, body) = h.admin("POST", "/api/admin/rankings/recompute", None).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["recomputed"], 1);
+    assert!(body["recomputed"].as_i64().unwrap_or(0) >= 1, "{body}");
     let (status, body) = h.call("GET", "/api/rankings", None, None).await;
     assert_eq!(status, 200, "{body}");
-    assert!(body["rankings"][0]["snapshot"]["items"].is_array());
+    let ranked = body["rankings"].as_array().unwrap();
+    let target = ranked
+        .iter()
+        .find(|r| r["def"]["key"] == "most_active_group")
+        .expect("ranking def present");
+    assert!(target["snapshot"]["items"].is_array());
 
     // 4) Agent heartbeat / lease claim / complete.
     let (status, body) = h

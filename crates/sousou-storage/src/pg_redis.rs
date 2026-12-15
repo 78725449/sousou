@@ -198,6 +198,21 @@ fn row_to_ranking_def(r: &sqlx::postgres::PgRow) -> RankingDef {
     }
 }
 
+fn row_to_ranking_entry(r: &sqlx::postgres::PgRow) -> RankingEntry {
+    RankingEntry {
+        id: r.get("id"),
+        def_key: r.get("def_key"),
+        target: r.get("target"),
+        title: r.get("title"),
+        kind: r.get("kind"),
+        sort: r.get("sort"),
+        pinned: r.get("pinned"),
+        hidden: r.get("hidden"),
+        score: r.get("score"),
+        meta: r.get("meta"),
+    }
+}
+
 fn row_to_ranking_snapshot(r: &sqlx::postgres::PgRow) -> RankingSnapshot {
     RankingSnapshot {
         rank_key: r.get("rank_key"),
@@ -3003,6 +3018,58 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(db_err)?;
         Ok(row_to_ranking_def(&row))
+    }
+
+    async fn list_ranking_entries(&self, def_key: &str) -> Result<Vec<RankingEntry>> {
+        let rows = sqlx::query("SELECT * FROM ranking_entries WHERE def_key = $1 ORDER BY CASE WHEN pinned THEN 0 ELSE 1 END, CASE WHEN sort > 0 THEN sort ELSE 2147483647 END, score DESC, id")
+        .bind(def_key)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_ranking_entry).collect())
+    }
+
+    async fn upsert_ranking_entry(&self, entry: &RankingEntry) -> Result<RankingEntry> {
+        let row = sqlx::query("INSERT INTO ranking_entries (def_key, target, title, kind, sort, pinned, hidden, score, meta) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (def_key, target) DO UPDATE SET title = EXCLUDED.title, kind = EXCLUDED.kind, sort = EXCLUDED.sort, pinned = EXCLUDED.pinned, hidden = EXCLUDED.hidden, score = EXCLUDED.score, meta = EXCLUDED.meta, updated_at = NOW() RETURNING *")
+        .bind(&entry.def_key)
+        .bind(&entry.target)
+        .bind(&entry.title)
+        .bind(&entry.kind)
+        .bind(entry.sort)
+        .bind(entry.pinned)
+        .bind(entry.hidden)
+        .bind(entry.score)
+        .bind(&entry.meta)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_ranking_entry(&row))
+    }
+
+    async fn reorder_ranking_entries(&self, def_key: &str, ids: &[i64]) -> Result<usize> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let mut updated = 0usize;
+        for (i, id) in ids.iter().enumerate() {
+            let res = sqlx::query("UPDATE ranking_entries SET sort = $1, updated_at = NOW() WHERE id = $2 AND def_key = $3")
+                .bind(((i + 1) * 10) as i32)
+                .bind(id)
+                .bind(def_key)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            updated += res.rows_affected() as usize;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(updated)
+    }
+
+    async fn delete_ranking_entry(&self, id: i64) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM ranking_entries WHERE id = $1")
+            .bind(id)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
     }
 
     async fn save_ranking_snapshot(&self, rank_key: &str, items: &serde_json::Value) -> Result<()> {

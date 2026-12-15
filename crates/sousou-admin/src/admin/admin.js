@@ -1739,6 +1739,10 @@ const SECTIONS = [
   { id: 'overview', label: '概览', title: '概览', desc: '待处理事项、资金和索引状态一览。', render: renderOverview },
   { id: 'hot-keywords', group: '热搜管理', label: '热搜榜', title: '热搜榜', desc: '创建与编排热搜词：调整顺序、归类到热点分类，并可置顶、隐藏或加权。', render: renderHotKeywords },
   { id: 'hot-categories', group: '热搜管理', label: '热点分类', title: '热点分类', desc: '管理发现页的分类：顺序、名称、关键词与启用状态；分类固定编排，不随热度增删。', render: renderHotCategories },
+  { id: 'ranking-newcomer', group: '热搜管理', subgroup: '榜单管理', label: '新秀榜', title: '新秀榜', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('newcomer', p) },
+  { id: 'ranking-group', group: '热搜管理', subgroup: '榜单管理', label: '群组榜', title: '群组榜', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('group', p) },
+  { id: 'ranking-channel', group: '热搜管理', subgroup: '榜单管理', label: '频道榜', title: '频道榜', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('channel', p) },
+  { id: 'ranking-video', group: '热搜管理', subgroup: '榜单管理', label: '视频榜', title: '视频榜', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('video', p) },
   { id: 'ads', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 提交的广告审核通过后才会投放，按千次展示出价从推广金实时扣费。', render: renderAds },
   { id: 'withdrawals', label: '提现', countKey: 'pending_withdrawals', title: '提现', desc: '群主收益提现。申请时已冻结对应金额；线下打款后标记已打款，驳回会自动退回。', render: renderWithdrawals },
   { id: 'payments', label: '支付订单', title: '支付订单', desc: 'EPUSDT 充值订单、回调状态与到账金额。', render: renderPayments },
@@ -2032,15 +2036,138 @@ async function renderHotCategories() {
   return { body: h('div', { class: 'stack' }, h('div', { class: 'row' }, create), table) };
 }
 
+async function renderRankingBoard(defKey) {
+  const data = await api(`/api/admin/ranking-entries?key=${encodeURIComponent(defKey)}`);
+  const entries = Array.isArray(data.entries) ? data.entries : [];
+  const ids = entries.map((e) => e.id);
+  const kindOptions = [['channel', '频道'], ['group', '群组'], ['video', '视频'], ['newcomer', '新秀']];
+
+  const saveEntry = async (entry, patch) => {
+    await api('/api/admin/ranking-entries', {
+      method: 'POST',
+      body: Object.assign({
+        def_key: defKey,
+        target: entry.target,
+        title: entry.title || '',
+        kind: entry.kind || 'channel',
+        sort: Number(entry.sort) || 0,
+        pinned: Boolean(entry.pinned),
+        hidden: Boolean(entry.hidden),
+        score: Number(entry.score) || 0,
+        meta: entry.meta || {},
+      }, patch),
+    });
+  };
+
+  const editor = (entry) => formDialog({
+    title: entry ? `编辑「${entry.title || entry.target}」` : '新建榜单条目',
+    description: '默认顺序将来由算法计算；现在可手工创建与排序。',
+    fields: [
+      { name: 'title', label: '展示名称', required: true, value: entry ? entry.title : '', maxlength: 60 },
+      { name: 'target', label: '目标（@用户名 / t.me 链接 / ID）', required: !entry, value: entry ? entry.target : '', maxlength: 120 },
+      { name: 'kind', label: '类型', type: 'select', options: kindOptions, value: entry ? entry.kind : 'channel' },
+      { name: 'pinned', label: '置顶', type: 'checkbox', value: entry ? entry.pinned : false },
+      { name: 'hidden', label: '隐藏（不进入公开榜单）', type: 'checkbox', value: entry ? entry.hidden : false },
+      { name: 'sort', label: '排序（留空自动追加末尾）', type: 'number', value: entry && entry.sort > 0 ? entry.sort : '' },
+    ],
+    submitLabel: entry ? '保存' : '创建',
+    onSubmit: async (v) => {
+      const body = {
+        def_key: defKey,
+        target: v.target.trim(),
+        title: v.title.trim(),
+        kind: v.kind,
+        pinned: Boolean(v.pinned),
+        hidden: Boolean(v.hidden),
+      };
+      if (String(v.sort).trim() !== '') body.sort = Number(v.sort);
+      await api('/api/admin/ranking-entries', { method: 'POST', body });
+    },
+  });
+
+  const create = button('新建榜单条目', async () => {
+    const done = await editor(null);
+    if (done !== null) { toast('已创建榜单条目'); await afterMutation(); }
+  }, 'btn btn-primary');
+
+  const move = async (idx, dir) => {
+    const j = idx + dir;
+    if (j < 0 || j >= ids.length) return;
+    const next = ids.slice();
+    [next[idx], next[j]] = [next[j], next[idx]];
+    await api('/api/admin/ranking-entries/reorder', {
+      method: 'POST',
+      body: { def_key: defKey, ids: next },
+    });
+    toast('榜单顺序已保存');
+    await afterMutation();
+  };
+
+  const head = h('tr', {},
+    h('th', { text: '顺序' }), h('th', { text: '#' }), h('th', { text: '条目' }),
+    h('th', { text: '类型' }), h('th', { text: '置顶' }), h('th', { text: '隐藏' }),
+    h('th', { text: '算法分' }), h('th', { text: '操作' }));
+  const rows = entries.map((entry, i) => {
+    const pinned = h('input', {
+      type: 'checkbox', checked: Boolean(entry.pinned),
+      onchange: (e) => run(e.target, async () => {
+        await saveEntry(entry, { pinned: e.target.checked });
+        await afterMutation();
+      }),
+    });
+    const hidden = h('input', {
+      type: 'checkbox', checked: Boolean(entry.hidden),
+      onchange: (e) => run(e.target, async () => {
+        await saveEntry(entry, { hidden: e.target.checked });
+        await afterMutation();
+      }),
+    });
+    const editBtn = button('编辑', async () => {
+      const done = await editor(entry);
+      if (done !== null) { toast('已保存榜单条目'); await afterMutation(); }
+    });
+    const delBtn = button('删除', async () => {
+      const done = await formDialog({
+        title: `删除「${entry.title || entry.target}」？`,
+        description: '从该榜单移除，不影响其它榜单。',
+        submitLabel: '删除',
+        tone: 'danger',
+        onSubmit: () => api(`/api/admin/ranking-entries/${entry.id}`, { method: 'DELETE' }),
+      });
+      if (done !== null) { toast('已删除榜单条目'); await afterMutation(); }
+    }, 'btn btn-sm btn-quiet');
+    return h('tr', {},
+      h('td', {}, h('div', { class: 'row' },
+        button('↑', async () => move(i, -1), 'btn btn-sm'),
+        button('↓', async () => move(i, 1), 'btn btn-sm'))),
+      h('td', { text: String(i + 1) }),
+      h('td', {}, h('b', { text: entry.title || entry.target }), h('div', { class: 'muted', text: entry.target })),
+      h('td', { text: ({ channel: '频道', group: '群组', video: '视频', newcomer: '新秀' })[entry.kind] || entry.kind }),
+      h('td', {}, pinned),
+      h('td', {}, hidden),
+      h('td', { text: '待算法' }),
+      h('td', {}, h('div', { class: 'row' }, editBtn, delBtn)));
+  });
+  const table = h('div', { class: 'table-wrap' },
+    h('table', {}, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 8, text: '暂无条目，点击右上角「新建榜单条目」。' })))));
+  return { body: h('div', { class: 'stack' }, h('div', { class: 'row' }, create), table) };
+}
+
 function renderShell() {
   const nav = h('nav', { class: 'nav', 'aria-label': '后台导航' });
   let lastGroup = '';
+  let lastSub = '';
   for (const sec of SECTIONS) {
     if (sec.group && sec.group !== lastGroup) {
       nav.append(h('div', { class: 'nav-group-title', text: sec.group }));
       lastGroup = sec.group;
+      lastSub = '';
     }
-    nav.append(h('a', { href: `#${sec.id}`, dataset: { section: sec.id }, class: sec.group ? 'sub' : null },
+    if (sec.subgroup && sec.subgroup !== lastSub) {
+      nav.append(h('div', { class: 'nav-group-title sub', text: sec.subgroup }));
+      lastSub = sec.subgroup;
+    }
+    nav.append(h('a', { href: `#${sec.id}`, dataset: { section: sec.id }, class: sec.subgroup ? 'sub2' : (sec.group ? 'sub' : null) },
       h('span', { text: sec.label }),
       sec.countKey ? h('span', { class: 'count', hidden: true, dataset: { count: sec.countKey } }) : null));
   }

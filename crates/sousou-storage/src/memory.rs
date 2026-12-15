@@ -51,6 +51,7 @@ pub struct MemoryStorage {
     menu_items: RwLock<Vec<MenuItem>>,
     ranking_defs: RwLock<Vec<RankingDef>>,
     ranking_snapshots: RwLock<HashMap<String, RankingSnapshot>>,
+    ranking_entries: RwLock<Vec<RankingEntry>>,
 }
 
 #[derive(Clone)]
@@ -73,6 +74,22 @@ impl Default for MemoryStorage {
 
 impl MemoryStorage {
     pub fn new() -> Self {
+        let ranking_defs: Vec<RankingDef> = [
+            ("newcomer", "新秀榜", "newcomer"),
+            ("group", "群组榜", "group"),
+            ("channel", "频道榜", "channel"),
+            ("video", "视频榜", "video"),
+        ]
+        .into_iter()
+        .map(|(key, title, branch)| RankingDef {
+            key: key.to_string(),
+            title: title.to_string(),
+            metric: "manual".to_string(),
+            filter: serde_json::json!({ "branch": branch }),
+            limit_n: 20,
+            enabled: true,
+        })
+        .collect();
         let hot_categories: Vec<HotCategory> = sousou_core::discover::builtin_domain_specs()
             .into_iter()
             .enumerate()
@@ -126,8 +143,9 @@ impl MemoryStorage {
             snapshots: RwLock::new(Vec::new()),
             collector_nodes: RwLock::new(Vec::new()),
             menu_items: RwLock::new(Vec::new()),
-            ranking_defs: RwLock::new(Vec::new()),
+            ranking_defs: RwLock::new(ranking_defs),
             ranking_snapshots: RwLock::new(HashMap::new()),
+            ranking_entries: RwLock::new(Vec::new()),
         }
     }
 
@@ -1857,6 +1875,76 @@ impl StorageRepository for MemoryStorage {
         Ok(def.clone())
     }
 
+    async fn list_ranking_entries(&self, def_key: &str) -> Result<Vec<RankingEntry>> {
+        let mut rows: Vec<RankingEntry> = self
+            .ranking_entries
+            .read()
+            .iter()
+            .filter(|e| e.def_key == def_key)
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| {
+            let sa = if a.sort > 0 { a.sort as i64 } else { i64::MAX };
+            let sb = if b.sort > 0 { b.sort as i64 } else { i64::MAX };
+            b.pinned
+                .cmp(&a.pinned)
+                .then(sa.cmp(&sb))
+                .then(b.score.total_cmp(&a.score))
+                .then(a.id.cmp(&b.id))
+        });
+        Ok(rows)
+    }
+
+    async fn upsert_ranking_entry(&self, entry: &RankingEntry) -> Result<RankingEntry> {
+        let mut rows = self.ranking_entries.write();
+        if let Some(existing) = rows
+            .iter_mut()
+            .find(|e| e.def_key == entry.def_key && e.target == entry.target)
+        {
+            existing.title = entry.title.clone();
+            existing.kind = entry.kind.clone();
+            existing.sort = entry.sort;
+            existing.pinned = entry.pinned;
+            existing.hidden = entry.hidden;
+            existing.score = entry.score;
+            existing.meta = entry.meta.clone();
+            return Ok(existing.clone());
+        }
+        let row = RankingEntry {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            def_key: entry.def_key.clone(),
+            target: entry.target.clone(),
+            title: entry.title.clone(),
+            kind: entry.kind.clone(),
+            sort: entry.sort,
+            pinned: entry.pinned,
+            hidden: entry.hidden,
+            score: entry.score,
+            meta: entry.meta.clone(),
+        };
+        rows.push(row.clone());
+        Ok(row)
+    }
+
+    async fn reorder_ranking_entries(&self, def_key: &str, ids: &[i64]) -> Result<usize> {
+        let mut rows = self.ranking_entries.write();
+        let mut updated = 0usize;
+        for (i, id) in ids.iter().enumerate() {
+            if let Some(row) = rows.iter_mut().find(|e| e.id == *id && e.def_key == def_key) {
+                row.sort = ((i + 1) * 10) as i32;
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+
+    async fn delete_ranking_entry(&self, id: i64) -> Result<bool> {
+        let mut rows = self.ranking_entries.write();
+        let before = rows.len();
+        rows.retain(|e| e.id != id);
+        Ok(rows.len() != before)
+    }
+
     async fn save_ranking_snapshot(&self, rank_key: &str, items: &serde_json::Value) -> Result<()> {
         self.ranking_snapshots.write().insert(
             rank_key.to_string(),
@@ -1985,6 +2073,51 @@ mod hot_window_storage_tests {
     use super::*;
     use chrono::Duration;
     use sousou_core::HotWindow;
+
+    #[tokio::test]
+    async fn ranking_entries_roundtrip_and_reorder() {
+        let storage = MemoryStorage::new();
+        let defs = storage.list_ranking_defs().await.unwrap();
+        assert!(defs.iter().any(|d| d.key == "group"));
+        let a = storage
+            .upsert_ranking_entry(&RankingEntry {
+                id: 0,
+                def_key: "group".to_string(),
+                target: "@a".to_string(),
+                title: "A群".to_string(),
+                kind: "group".to_string(),
+                sort: 10,
+                pinned: false,
+                hidden: false,
+                score: 0.0,
+                meta: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        let b = storage
+            .upsert_ranking_entry(&RankingEntry {
+                id: 0,
+                def_key: "group".to_string(),
+                target: "@b".to_string(),
+                title: "B群".to_string(),
+                kind: "group".to_string(),
+                sort: 20,
+                pinned: false,
+                hidden: false,
+                score: 0.0,
+                meta: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        let updated = storage.reorder_ranking_entries("group", &[b.id, a.id]).await.unwrap();
+        assert_eq!(updated, 2);
+        let rows = storage.list_ranking_entries("group").await.unwrap();
+        assert_eq!(rows.first().map(|e| e.target.as_str()), Some("@b"));
+        assert!(storage.delete_ranking_entry(a.id).await.unwrap());
+        let rows = storage.list_ranking_entries("group").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!storage.delete_ranking_entry(a.id).await.unwrap());
+    }
 
     #[tokio::test]
     async fn deleting_a_hot_category_leaves_no_reference() {

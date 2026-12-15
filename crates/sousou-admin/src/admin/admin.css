@@ -177,6 +177,8 @@ input[type="range"] { padding: 0; border: 0; background: none; min-height: 0; }
   color: var(--muted); text-transform: uppercase;
 }
 .nav a.sub { padding-left: 22px; }
+.nav-group-title.sub { margin-top: 4px; padding-left: 22px; font-size: 10.5px; letter-spacing: 0.1em; }
+.nav a.sub2 { padding-left: 34px; }
 .nav a:hover { background: var(--surface-2); color: var(--text); }
 .nav a[aria-current="page"] { background: var(--surface-2); color: var(--text); font-weight: 650; }
 .nav .count {

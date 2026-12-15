@@ -1008,6 +1008,21 @@ pub struct RankingDef {
     pub enabled: bool,
 }
 
+/// 榜单条目：可手工创建与排序；`score` 预留给后续算法计算（快照/排序权重）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RankingEntry {
+    pub id: i64,
+    pub def_key: String,
+    pub target: String,
+    pub title: String,
+    pub kind: String,
+    pub sort: i32,
+    pub pinned: bool,
+    pub hidden: bool,
+    pub score: f64,
+    pub meta: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RankingSnapshot {
     pub rank_key: String,

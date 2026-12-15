@@ -65,6 +65,9 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/menu-items/{id}", delete(delete_menu_item_admin))
         .route("/api/admin/rankings", get(list_rankings_admin).post(upsert_ranking_def_admin))
         .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))
+        .route("/api/admin/ranking-entries", get(admin_list_ranking_entries).post(admin_upsert_ranking_entry))
+        .route("/api/admin/ranking-entries/reorder", post(admin_reorder_ranking_entries))
+        .route("/api/admin/ranking-entries/{id}", delete(admin_delete_ranking_entry))
         .route("/api/admin/hot-categories", get(admin_list_hot_categories).post(admin_upsert_hot_category))
         .route("/api/admin/hot-categories/reorder", post(admin_reorder_hot_categories))
         .route("/api/admin/hot-categories/{slug}", delete(admin_delete_hot_category))
@@ -1282,6 +1285,147 @@ async fn harvest_discovery_links_admin(State(st): State<AdminState>) -> ApiResul
 
 
 // ----------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 榜单管理（后台）：四个榜单的人工条目 / 排序 / 删除（算法后置写 score）
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct RankingEntriesQuery {
+    pub key: String,
+    #[serde(default)]
+    pub q: Option<String>,
+}
+
+pub async fn admin_list_ranking_entries(
+    State(st): State<AdminState>,
+    Query(q): Query<RankingEntriesQuery>,
+) -> ApiResult {
+    let key = q.key.trim();
+    if key.is_empty() {
+        return Err(ApiError::bad_request("key is required"));
+    }
+    let defs = st.engine.storage.list_ranking_defs().await.unwrap_or_default();
+    let def = defs.iter().find(|d| d.key == key).cloned();
+    let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_lowercase());
+    let mut entries = st.engine.storage.list_ranking_entries(key).await?;
+    if let Some(n) = &needle {
+        entries.retain(|e| {
+            e.title.to_lowercase().contains(n) || e.target.to_lowercase().contains(n)
+        });
+    }
+    Ok(Json(json!({ "key": key, "def": def, "entries": entries })))
+}
+
+#[derive(Deserialize)]
+pub struct RankingEntryReq {
+    pub def_key: String,
+    pub target: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub sort: Option<i32>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub hidden: Option<bool>,
+    #[serde(default)]
+    pub score: Option<f64>,
+    #[serde(default)]
+    pub meta: Option<serde_json::Value>,
+}
+
+pub async fn admin_upsert_ranking_entry(
+    State(st): State<AdminState>,
+    Json(body): Json<RankingEntryReq>,
+) -> ApiResult {
+    let def_key = body.def_key.trim();
+    let target = body.target.trim();
+    if def_key.is_empty() || target.is_empty() {
+        return Err(ApiError::bad_request("def_key and target are required"));
+    }
+    let defs = st.engine.storage.list_ranking_defs().await.unwrap_or_default();
+    if !defs.iter().any(|d| d.key == def_key) {
+        return Err(ApiError::bad_request(format!("unknown ranking: {def_key}")));
+    }
+    let existing = st.engine.storage.list_ranking_entries(def_key).await.unwrap_or_default();
+    let current = existing.iter().find(|e| e.target == target);
+    let sort = body.sort.unwrap_or_else(|| {
+        current
+            .map(|e| e.sort)
+            .filter(|s| *s > 0)
+            .unwrap_or_else(|| existing.iter().map(|e| e.sort).max().unwrap_or(0) + 10)
+    });
+    let saved = st
+        .engine
+        .storage
+        .upsert_ranking_entry(&sousou_core::RankingEntry {
+            id: 0,
+            def_key: def_key.to_string(),
+            target: target.to_string(),
+            title: body
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(target)
+                .to_string(),
+            kind: body.kind.unwrap_or_else(|| "channel".to_string()),
+            sort,
+            pinned: body.pinned.unwrap_or(false),
+            hidden: body.hidden.unwrap_or(false),
+            score: body.score.unwrap_or(0.0),
+            meta: body.meta.unwrap_or_else(|| json!({})),
+        })
+        .await?;
+    let _ = st
+        .engine
+        .storage
+        .append_audit_log("ranking_entry.upsert", &format!("{def_key}:{target}"), &json!({ "id": saved.id }))
+        .await;
+    Ok(Json(json!({ "ok": true, "entry": saved })))
+}
+
+#[derive(Deserialize)]
+pub struct ReorderRankingEntriesReq {
+    pub def_key: String,
+    pub ids: Vec<i64>,
+}
+
+pub async fn admin_reorder_ranking_entries(
+    State(st): State<AdminState>,
+    Json(body): Json<ReorderRankingEntriesReq>,
+) -> ApiResult {
+    let def_key = body.def_key.trim();
+    if def_key.is_empty() {
+        return Err(ApiError::bad_request("def_key is required"));
+    }
+    let updated = st.engine.storage.reorder_ranking_entries(def_key, &body.ids).await?;
+    let _ = st
+        .engine
+        .storage
+        .append_audit_log("ranking_entry.reorder", def_key, &json!({ "count": updated }))
+        .await;
+    Ok(Json(json!({ "ok": true, "updated": updated })))
+}
+
+pub async fn admin_delete_ranking_entry(
+    State(st): State<AdminState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> ApiResult {
+    let deleted = st.engine.storage.delete_ranking_entry(id).await?;
+    if !deleted {
+        return Err(ApiError::not_found(format!("ranking entry {id}")));
+    }
+    let _ = st
+        .engine
+        .storage
+        .append_audit_log("ranking_entry.delete", &id.to_string(), &json!({}))
+        .await;
+    Ok(Json(json!({ "ok": true, "id": id })))
+}
+
 // P3: federation snapshots (aggregate section), collector nodes, agent tasks
 // ----------------------------------------------------------------------------
 
@@ -1688,7 +1832,27 @@ pub async fn public_rankings(State(st): State<AdminState>) -> ApiResult {
     let mut out = Vec::new();
     for d in defs.into_iter().filter(|d| d.enabled) {
         let snapshot = st.engine.storage.get_ranking_snapshot(&d.key).await?;
-        out.push(json!({ "def": d, "snapshot": snapshot }));
+        // 榜单管理的人工条目：算法后置前先作为公开榜单数据；hidden 的不返回。
+        let entries: Vec<serde_json::Value> = st
+            .engine
+            .storage
+            .list_ranking_entries(&d.key)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| !e.hidden)
+            .map(|e| json!({
+                "id": e.id,
+                "target": e.target,
+                "title": if e.title.is_empty() { e.target.clone() } else { e.title },
+                "kind": e.kind,
+                "sort": e.sort,
+                "pinned": e.pinned,
+                "score": e.score,
+                "meta": e.meta,
+            }))
+            .collect();
+        out.push(json!({ "def": d, "snapshot": snapshot, "entries": entries }));
     }
     Ok(Json(json!({ "rankings": out })))
 }

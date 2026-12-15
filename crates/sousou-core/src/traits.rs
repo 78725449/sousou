@@ -292,6 +292,13 @@ pub trait StorageRepository: Send + Sync {
     async fn upsert_ranking_def(&self, def: &RankingDef) -> Result<RankingDef>;
     async fn save_ranking_snapshot(&self, rank_key: &str, items: &serde_json::Value) -> Result<()>;
     async fn get_ranking_snapshot(&self, rank_key: &str) -> Result<Option<RankingSnapshot>>;
+    // --- 榜单管理：人工条目与手动排序（算法后置写 score/快照） ---
+    async fn list_ranking_entries(&self, def_key: &str) -> Result<Vec<RankingEntry>>;
+    /// Insert or update by unique `(def_key, target)`.
+    async fn upsert_ranking_entry(&self, entry: &RankingEntry) -> Result<RankingEntry>;
+    /// 按给定 id 顺序重排（10, 20, 30 ...），返回更新条数。
+    async fn reorder_ranking_entries(&self, def_key: &str, ids: &[i64]) -> Result<usize>;
+    async fn delete_ranking_entry(&self, id: i64) -> Result<bool>;
 
     // --- Settings, audit trail, analytics ---
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>>;

@@ -24,8 +24,10 @@
 ## 当前实现状态
 
 - 首页 5 个标签及卡片标题已恢复：频道/群组/视频/新秀分别显示 🏆 频道排行榜 / 🏆 群组排行榜 / 🏆 视频排行榜 / ⭐ 新秀排行榜。
-- 四个榜单卡片当前只展示标题、显示条件和空态「暂无达标榜单数据」，不进行计算。
-- 评级算法、达标阈值、定时计算任务先挂起，待调研参考项目后再决定实现方式。
+- 后台新增 **热搜管理 → 榜单管理**（新秀榜 / 群组榜 / 频道榜 / 视频榜）：可人工创建条目、上下调整排序、置顶/隐藏、删除；数据落在 `ranking_entries`（迁移 `0021_ranking_entries.sql`）。
+- 公开 `GET /api/rankings` 会在每个榜单的 `entries` 字段附带人工条目（隐藏的不返回），供 Miniapp 在算法落地前展示。
+- 默认排序规则（架构已定）：`pinned` 优先 → 手动 `sort`（>0）→ 算法 `score` 降序。算法后置：由计算任务写入 `ranking_entries.score` 与 `ranking_snapshots.items`。
+- 评级算法、达标阈值、定时计算任务仍挂起，待调研参考项目后再决定实现方式。
 
 ## 待办（挂起）
 
@@ -38,6 +40,6 @@
 
 ## 可复用的现有基础
 
-- 表：`ranking_defs`、`ranking_snapshots`（`migrations/0017_menu_rankings.sql`）。
+- 表：`ranking_defs`、`ranking_snapshots`（`0017_menu_rankings.sql`）与 `ranking_entries`（`0021_ranking_entries.sql`）。
 - 接口：`GET /api/rankings`、管理后台榜单重算接口。
 - 现有指标占位：`most_active`、`hot_updating`、`new_quality`，仅基于 `tg_peers` 的简单排序，尚未实现达标评级与视频榜。
