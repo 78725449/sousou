@@ -54,46 +54,6 @@ use tokio::sync::watch;
 use tokio::time::{sleep, Duration};
 use tracing::{info, warn};
 
-/// Content-kind chips (video / photo / audio / file / article) loaded from the `facets`
-/// table (`key = "kind"`, vertical = active vertical). Cached for 60s; falls back to the
-/// built-in list when the table is empty (fresh install, in-memory tests).
-async fn content_kind_chips(ctx: &BotRuntimeContext) -> Vec<(String, String)> {
-    use std::sync::{LazyLock, Mutex};
-    static CACHE: LazyLock<Mutex<Option<(std::time::Instant, Vec<(String, String)>)>>> =
-        LazyLock::new(|| Mutex::new(None));
-    if let Some((at, cached)) = CACHE.lock().ok().and_then(|g| (*g).clone()) {
-        if at.elapsed() < std::time::Duration::from_secs(60) {
-            return cached;
-        }
-    }
-    let vertical = sousou_algo::vertical::current().name().to_string();
-    let chips: Vec<(String, String)> = ctx
-        .engine
-        .storage
-        .list_facets(Some(&vertical))
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|f| f.enabled && f.key == "kind")
-        .map(|f| (f.code, f.label))
-        .collect();
-    let chips = if chips.is_empty() {
-        vec![
-            ("video".to_string(), "视频".to_string()),
-            ("photo".to_string(), "图片".to_string()),
-            ("audio".to_string(), "音频".to_string()),
-            ("file".to_string(), "文件".to_string()),
-            ("article".to_string(), "文章".to_string()),
-        ]
-    } else {
-        chips
-    };
-    if let Ok(mut guard) = CACHE.lock() {
-        *guard = Some((std::time::Instant::now(), chips.clone()));
-    }
-    chips
-}
-
 /// Menu rows from the data-driven `menu_items` table (编排层). Empty when unconfigured.
 async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButton>> {
     let mut items: Vec<MenuItem> = ctx
@@ -844,6 +804,7 @@ async fn send_search(
         video_filter: VideoSubFilter::All,
         facets: Default::default(),
         branch_filter: None,
+        minor_filter: false,
         sort_mode: SortMode::Relevance,
         page: 1,
         page_size: 8,
@@ -859,14 +820,12 @@ async fn send_search(
             if let Err(e) = ctx.engine.storage.put_query_token(&qid, query_text).await {
                 warn!("could not persist query token: {e}");
             }
-            let kind_chips = content_kind_chips(&ctx).await;
             let (html, kb) = render_search_page(
                 &resp,
                 &req,
                 &qid,
                 ctx.endpoint.companion_bot_username.as_deref(),
                 if group.is_some() { PageContext::Group } else { PageContext::Private },
-                &kind_chips,
             );
             let mut send = bot
                 .send_message(chat_id, html)
@@ -1069,6 +1028,7 @@ async fn handle_callback(
         // s|qid|cat|vsub|sort|page[|kind]
         ["s", qid, cat_str, vsub_str, sort_str, page_str, kind_rest @ ..] => {
             let kind_str: &str = kind_rest.first().copied().unwrap_or("all");
+            let minor_filter = kind_rest.get(1).copied() == Some("1");
             let Some(raw_query) = ctx.engine.storage.get_query_token(qid).await.ok().flatten() else {
                 let _ = bot
                     .answer_callback_query(q.id.clone())
@@ -1114,6 +1074,7 @@ async fn handle_callback(
                     }
                 },
                 facets,
+                minor_filter,
                 sort_mode: SortMode::from_code(sort_str),
                 page: page_str.parse().unwrap_or(1),
                 page_size: 8,
@@ -1124,14 +1085,12 @@ async fn handle_callback(
             };
             if let Ok(resp) = ctx.engine.search(req.clone()).await {
                 let in_group = q.regular_message().map(|m| m.chat.is_group() || m.chat.is_supergroup()).unwrap_or(false);
-                let kind_chips = content_kind_chips(&ctx).await;
                 let (html, kb) = render_search_page(
                     &resp,
                     &req,
                     qid,
                     ctx.endpoint.companion_bot_username.as_deref(),
                     if in_group { PageContext::Group } else { PageContext::Private },
-                    &kind_chips,
                 );
                 if let Some(message) = q.regular_message() {
                     let _ = bot
@@ -1148,15 +1107,24 @@ async fn handle_callback(
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let text = match *key {
                 "hot" => {
-                    let kws = ctx.engine.storage.list_keywords(10).await.unwrap_or_default();
-                    if kws.is_empty() {
-                        "暂无热搜词（还没有搜索记录）。".to_string()
-                    } else {
-                        let mut s = String::from("🔥 热搜榜\n");
-                        for (i, k) in kws.iter().enumerate() {
-                            s.push_str(&format!("{}. {} · {}次\n", i + 1, k.title, k.sea));
+                    let hot = ctx.engine.storage.hot_keywords(7, 10).await.unwrap_or_default();
+                    if !hot.is_empty() {
+                        let mut s = String::from("🔥 热搜榜（近 7 天）\n");
+                        for (i, (kw, n)) in hot.iter().enumerate() {
+                            s.push_str(&format!("{}. {} · {}次\n", i + 1, kw, n));
                         }
                         s
+                    } else {
+                        let kws = ctx.engine.storage.list_keywords(10).await.unwrap_or_default();
+                        if kws.is_empty() {
+                            "暂无热搜词（还没有搜索记录）。".to_string()
+                        } else {
+                            let mut s = String::from("🔥 热搜榜\n");
+                            for (i, k) in kws.iter().enumerate() {
+                                s.push_str(&format!("{}. {} · {}次\n", i + 1, k.title, k.sea));
+                            }
+                            s
+                        }
                     }
                 }
                 "discover" => {

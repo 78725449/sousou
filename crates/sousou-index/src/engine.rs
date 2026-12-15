@@ -144,6 +144,8 @@ impl SearchEngine {
 
         let kind = if peer.peer_type == "group" || peer.peer_type == "forum" {
             DocKind::Group
+        } else if peer.peer_type == "bot" {
+            DocKind::Bot
         } else {
             DocKind::Channel
         };

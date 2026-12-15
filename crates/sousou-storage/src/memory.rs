@@ -1749,6 +1749,20 @@ impl StorageRepository for MemoryStorage {
         Ok(self.ranking_snapshots.read().get(rank_key).cloned())
     }
 
+    async fn hot_keywords(&self, days: i64, limit: usize) -> Result<Vec<(String, i64)>> {
+        let cutoff = Utc::now() - Duration::days(days.max(1));
+        let mut counts: HashMap<String, i64> = HashMap::new();
+        for log in self.search_logs.read().iter() {
+            if log.at >= cutoff {
+                *counts.entry(log.query.trim().to_string()).or_insert(0) += 1;
+            }
+        }
+        let mut rows: Vec<(String, i64)> = counts.into_iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.audit.write().push(AdminAuditEntry {

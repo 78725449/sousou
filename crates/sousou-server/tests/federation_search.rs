@@ -133,3 +133,83 @@ async fn federated_items_append_after_own_and_dedupe_in_one_flat_list() {
         .unwrap();
     assert!(none.hits.is_empty());
 }
+
+
+fn peer(id: i64, username: &str, peer_type: &str, title: &str, about: &str) -> TgPeer {
+    TgPeer {
+        id,
+        username: Some(username.into()),
+        invite_hash: None,
+        peer_type: peer_type.into(),
+        title: title.into(),
+        about: about.into(),
+        member_count: 300,
+        online_count: 0,
+        avg_views: 0.0,
+        active_posters_ratio: 0.0,
+        tgcred_score: 0.2,
+        quality_score: 0.5,
+        impersonation_risk: false,
+        is_nsfw: false,
+        simhash: 0,
+        status: "active".into(),
+        resident_account_id: None,
+        last_crawled_msg_id: 0,
+        last_message_at: None,
+        updated_at: chrono::Utc::now(),
+    }
+}
+
+#[tokio::test]
+async fn bot_kind_filter_and_minor_filter_toggle() {
+    let storage = Arc::new(MemoryStorage::new());
+    let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
+    engine
+        .ingest_peer(peer(5555, "helper_bot", "bot", "检索机器人助手", "机器人 助手 工具"))
+        .await
+        .unwrap();
+    engine
+        .ingest_peer(peer(6666, "tutor_chan", "channel", "补习资讯频道", "15岁 高中生 补习 资料"))
+        .await
+        .unwrap();
+
+    // 机器人 category = facets["kind"] = "bot" → only the bot peer card.
+    let bots = engine
+        .search(SearchRequest {
+            raw_query: "机器人".into(),
+            facets: [("kind".to_string(), "bot".to_string())].into_iter().collect(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(bots.hits.len(), 1);
+    assert_eq!(bots.hits[0].document.doc_kind, DocKind::Bot);
+    assert_eq!(bots.hits[0].document.peer_username.as_deref(), Some("helper_bot"));
+
+    // Same query under 频道 excludes the bot.
+    let chans = engine
+        .search(SearchRequest {
+            raw_query: "机器人".into(),
+            facets: [("kind".to_string(), "channel".to_string())].into_iter().collect(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(chans.hits.iter().all(|h| h.document.doc_kind != DocKind::Bot));
+
+    // 过滤 (minor content) toggle: default shows the 15-year-old study post; filter hides it.
+    let unfiltered = engine
+        .search(SearchRequest { raw_query: "补习".into(), ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(unfiltered.hits.len(), 1);
+    let filtered = engine
+        .search(SearchRequest {
+            raw_query: "补习".into(),
+            minor_filter: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(filtered.hits.is_empty());
+}

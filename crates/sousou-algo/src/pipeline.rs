@@ -134,9 +134,24 @@ impl HomeMixerPipeline {
                 }
             }
 
-            // Content sub-type facet: facets["kind"] = video|photo|audio|file|article|post|sticker
+            // Content sub-type facet: facets["kind"] = video|photo|audio|file|article|post|sticker|bot
             if let Some(kind) = req.kind_filter() {
                 if doc.doc_kind != kind {
+                    continue;
+                }
+            }
+
+            // 🔞/🔄 过滤 toggle: hide documents that carry minor-age signals.
+            if req.minor_filter {
+                let text = format!("{} {}", doc.title, doc.body);
+                let compact: String = text
+                    .to_lowercase()
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                if crate::video_vertical::explicit_minor_age(&compact).is_some()
+                    || crate::video_vertical::SafetySentinel::needs_age_review(&text).is_some()
+                {
                     continue;
                 }
             }

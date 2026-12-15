@@ -25,6 +25,7 @@ const KIND_FACETS_SQL: &str = include_str!("../../../migrations/0014_kind_facets
 const DISCOVERY_LINKS_SQL: &str = include_str!("../../../migrations/0015_discovery_links.sql");
 const FEDERATION_NODES_SQL: &str = include_str!("../../../migrations/0016_federation_nodes.sql");
 const MENU_RANKINGS_SQL: &str = include_str!("../../../migrations/0017_menu_rankings.sql");
+const BOT_DOC_KIND_SQL: &str = include_str!("../../../migrations/0018_bot_doc_kind.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -239,6 +240,7 @@ impl PostgresRedisStorage {
             ("0015_discovery_links", DISCOVERY_LINKS_SQL),
             ("0016_federation_nodes", FEDERATION_NODES_SQL),
             ("0017_menu_rankings", MENU_RANKINGS_SQL),
+            ("0018_bot_doc_kind", BOT_DOC_KIND_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -2865,6 +2867,20 @@ impl StorageRepository for PostgresRedisStorage {
             .await
             .map_err(db_err)?;
         Ok(row.as_ref().map(row_to_ranking_snapshot))
+    }
+
+    async fn hot_keywords(&self, days: i64, limit: usize) -> Result<Vec<(String, i64)>> {
+        let rows = sqlx::query(
+            "SELECT query_raw, COUNT(*)::bigint AS n FROM search_logs \
+             WHERE created_at >= NOW() - ($1 || ' days')::interval \
+             GROUP BY query_raw ORDER BY n DESC, query_raw ASC LIMIT $2",
+        )
+        .bind(days.max(1).to_string())
+        .bind(limit as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(|r| (r.get::<String, _>("query_raw"), r.get::<i64, _>("n"))).collect())
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {

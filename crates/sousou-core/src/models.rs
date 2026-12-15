@@ -10,6 +10,7 @@ pub enum DocKind {
     #[default]
     Channel,
     Group,
+    Bot,
     Video,
     File,
     Audio,
@@ -24,6 +25,7 @@ impl DocKind {
         match self {
             Self::Channel => "channel",
             Self::Group => "group",
+            Self::Bot => "bot",
             Self::Video => "video",
             Self::File => "file",
             Self::Audio => "audio",
@@ -40,6 +42,7 @@ impl DocKind {
         match self {
             Self::Channel => "channel",
             Self::Group => "group",
+            Self::Bot => "bot",
             Self::Video
             | Self::File
             | Self::Audio
@@ -55,6 +58,7 @@ impl DocKind {
         match branch {
             "channel" => Some(&[DocKind::Channel]),
             "group" => Some(&[DocKind::Group]),
+            "bot" => Some(&[DocKind::Bot]),
             "content" => Some(&[
                 DocKind::Video,
                 DocKind::File,
@@ -72,6 +76,7 @@ impl DocKind {
         match s.trim().to_ascii_lowercase().as_str() {
             "channel" => Some(Self::Channel),
             "group" => Some(Self::Group),
+            "bot" => Some(Self::Bot),
             "video" => Some(Self::Video),
             "file" => Some(Self::File),
             "audio" => Some(Self::Audio),
@@ -87,6 +92,7 @@ impl DocKind {
         match self {
             Self::Channel => "📢",
             Self::Group => "👥",
+            Self::Bot => "🤖",
             Self::Video => "🎬",
             Self::File => "📁",
             Self::Audio => "🎵",
@@ -356,6 +362,9 @@ pub struct SearchRequest {
     /// 对外分支筛选：channel | group | video | content | sticker（R-11 规范化）。
     #[serde(default)]
     pub branch_filter: Option<String>,
+    /// 过滤未成年内容（结果页 🔞/🔄 过滤按钮）。
+    #[serde(default)]
+    pub minor_filter: bool,
 }
 
 impl Default for SearchRequest {
@@ -373,6 +382,7 @@ impl Default for SearchRequest {
             bot_profile: BotProfileMode::FullAccess,
             explain: false,
             branch_filter: None,
+            minor_filter: false,
         }
     }
 }
@@ -414,6 +424,8 @@ mod branch_tests {
     fn branches_are_three_and_content_holds_the_subtypes() {
         assert_eq!(DocKind::Channel.branch(), "channel");
         assert_eq!(DocKind::Group.branch(), "group");
+        assert_eq!(DocKind::Bot.branch(), "bot");
+        assert_eq!(DocKind::kinds_for_branch("bot"), Some(&[DocKind::Bot][..]));
         for k in [
             DocKind::Video,
             DocKind::File,

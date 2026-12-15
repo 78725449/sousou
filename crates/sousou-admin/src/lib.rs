@@ -64,6 +64,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/federation/snapshot", get(console::public_federation_snapshot))
         .route("/api/menu", get(console::public_menu))
         .route("/api/rankings", get(console::public_rankings))
+        .route("/api/hot-keywords", get(console::public_hot_keywords))
         .route("/api/agent/heartbeat", post(console::agent_heartbeat))
         .route("/api/agent/tasks/claim", post(console::agent_claim_task))
         .route("/api/agent/tasks/{id}/complete", post(console::agent_complete_task))
@@ -642,6 +643,7 @@ async fn explain_search(
             .unwrap_or(VideoSubFilter::All),
         facets: body.facets.unwrap_or_default(),
         branch_filter: body.branch,
+        minor_filter: false,
         sort_mode: SortMode::Relevance,
         page: 1,
         page_size: 15,

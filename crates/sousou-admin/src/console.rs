@@ -1679,3 +1679,29 @@ pub async fn public_rankings(State(st): State<AdminState>) -> ApiResult {
     }
     Ok(Json(json!({ "rankings": out })))
 }
+
+
+// ----------------------------------------------------------------------------
+// 热搜词统计 (from search_logs, on demand — no scheduled task)
+// ----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct HotKeywordsQuery {
+    pub days: Option<i64>,
+    pub limit: Option<usize>,
+}
+
+pub async fn public_hot_keywords(
+    State(st): State<AdminState>,
+    Query(q): Query<HotKeywordsQuery>,
+) -> ApiResult {
+    let days = q.days.unwrap_or(7).clamp(1, 90);
+    let limit = q.limit.unwrap_or(20).clamp(1, 100);
+    let rows = st.engine.storage.hot_keywords(days, limit).await?;
+    let keywords: Vec<serde_json::Value> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, (keyword, count))| json!({ "rank": i + 1, "keyword": keyword, "count": count }))
+        .collect();
+    Ok(Json(json!({ "days": days, "keywords": keywords })))
+}

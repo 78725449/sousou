@@ -619,3 +619,24 @@ async fn federation_snapshot_menu_rankings_and_agent_roundtrip() {
         .await;
     assert!(body["task"].is_null());
 }
+
+#[tokio::test]
+async fn hot_keywords_count_recent_searches() {
+    let h = Harness::start().await;
+    for _ in 0..2 {
+        let (status, _) = h
+            .call("POST", "/api/search/explain", Some(json!({"query": "星际穿越"})), None)
+            .await;
+        assert_eq!(status, 200);
+    }
+    let (status, body) = h.call("GET", "/api/hot-keywords?days=7&limit=10", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    // Demo seed logs exist too, so find our query inside the ranking instead of assuming #1.
+    let found = body["keywords"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["keyword"] == "星际穿越")
+        .expect("searched keyword should be in hot keywords");
+    assert_eq!(found["count"], 2);
+}

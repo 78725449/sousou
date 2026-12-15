@@ -91,6 +91,7 @@ fn kind_label(kind: DocKind) -> (&'static str, &'static str) {
         DocKind::Photo => ("🖼", "图片"),
         DocKind::Article => ("📰", "文章"),
         DocKind::Post => ("📄", "帖子"),
+        DocKind::Bot => ("🤖", "机器人"),
         DocKind::Sticker => ("🏷", "贴纸"),
     }
 }
@@ -157,9 +158,6 @@ pub fn render_search_page(
     qid: &str,
     companion_video_bot: Option<&str>,
     ctx: PageContext,
-    // Content-kind chips `(code, label)` — loaded from the `facets` table
-    // (`key = "kind"`, `/api/dimensions`), never hard-coded here.
-    kind_chips: &[(String, String)],
 ) -> (String, InlineKeyboardMarkup) {
     let mut html = String::with_capacity(2048);
     let query = escape_html(&truncate(resp.query.trim(), 30));
@@ -209,102 +207,101 @@ pub fn render_search_page(
         html.push('\n');
     }
 
-    // ---- keyboard ----
-    // Tabs are the three result branches: all / channel / group / content.
-    // Video / photo / audio / file / article are content sub-type facets (`facets["kind"]`).
-    let cat_code_owned: String = req
-        .branch()
-        .map(str::to_string)
-        .or_else(|| req.category_filter.map(|c| c.branch().to_string()))
-        .unwrap_or_else(|| "all".to_string());
-    let cat_code: &str = &cat_code_owned;
-    let vsub_code = req.video_filter.code();
-    let sort_code = req.sort_mode.code();
-    let mark = |on: bool, label: &str| if on { format!("✓ {label}") } else { label.to_string() };
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
-
-    let cats = [
-        ("all", "全部"),
-        ("channel", "频道"),
-        ("group", "群组"),
-        ("content", "内容"),
-    ];
+    // ---- keyboard (极搜-style layout) ----
+    // Row 1: 8 category buttons (emoji only) → filter results by `facets["kind"]`.
+    // Row 2: [综合/最新 toggle] [🔞/🔄 过滤 toggle (minor content)] [‹ 上一页] [下一页].
     let kind_code = req.kind_filter().map(|k| k.as_str()).unwrap_or("all");
-    // No results at all: tabs are noise. Inside a filtered tab, keep them to switch back.
-    if !(resp.hits.is_empty() && cat_code == "all") {
-        rows.push(
-        cats.iter()
-            .map(|(code, label)| {
-                InlineKeyboardButton::callback(mark(*code == cat_code, label), format!("s|{qid}|{code}|all|{sort_code}|1|all"))
-            })
-            .collect(),
-        );
-    }
+    let sort_code = req.sort_mode.code();
+    let minor_code = if req.minor_filter { "1" } else { "0" };
+    let vsub_code = req.video_filter.code();
+    let mark = |on: bool, label: &str| if on { format!("✓{label}") } else { label.to_string() };
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    let cb = |kind: &str, vsub: &str, sort: &str, page: usize, minor: &str| {
+        format!("s|{qid}|all|{vsub}|{sort}|{page}|{kind}|{minor}")
+    };
 
-    // Content sub-type facet chips (video / photo / audio / file / article).
-    let has_content = cat_code == "content"
-        || resp.hits.iter().any(|h| !matches!(h.document.doc_kind, DocKind::Channel | DocKind::Group));
-    if ctx == PageContext::Private && has_content && !kind_chips.is_empty() {
+    const CATEGORY_BUTTONS: &[(&str, &str)] = &[
+        ("channel", "📢"),
+        ("group", "👥"),
+        ("video", "🎬"),
+        ("photo", "🖼"),
+        ("audio", "🎧"),
+        ("post", "💬"),
+        ("bot", "🤖"),
+        ("file", "📁"),
+    ];
+    // No results at all: category row is noise. Inside a category, keep it to switch back.
+    if !(resp.hits.is_empty() && kind_code == "all") {
         rows.push(
-            kind_chips
+            CATEGORY_BUTTONS
                 .iter()
-                .map(|(kc, label)| {
-                    let kc_s = kc.as_str();
-                    let on = kind_code == kc_s;
-                    // tapping an active chip clears it -> back to all content
-                    let next = if on { "all" } else { kc_s };
-                    InlineKeyboardButton::callback(mark(on, label), format!("s|{qid}|content|all|{sort_code}|1|{next}"))
+                .map(|(code, emoji)| {
+                    let on = kind_code == *code;
+                    let next = if on { "all" } else { *code };
+                    InlineKeyboardButton::callback(
+                        mark(on, emoji),
+                        cb(next, "all", sort_code, 1, minor_code),
+                    )
                 })
                 .collect(),
         );
     }
 
-    let has_video = kind_code == "video" || cat_code == "video" || resp.hits.iter().any(|h| h.document.doc_kind == DocKind::Video);
-    // Quick filters are profile-driven (R-16): the video profile keeps its three tabs,
-    // a generic vertical shows none.
-    let vfilters = sousou_algo::vertical::current().quick_filters();
-    if ctx == PageContext::Private && has_video && !vfilters.is_empty() {
-        rows.push(
-            vfilters
-                .iter()
-                .map(|(vc, label)| {
-                    let on = kind_code == "video" && *vc == vsub_code;
-                    // tapping an active filter clears it
-                    let next = if on { "all" } else { vc };
-                    InlineKeyboardButton::callback(mark(on, label), format!("s|{qid}|content|{next}|{sort_code}|1|video"))
-                })
-                .collect(),
-        );
+    // Video profile quick filters stay under the 视频 category only.
+    if ctx == PageContext::Private && kind_code == "video" {
+        let vfilters = sousou_algo::vertical::current().quick_filters();
+        if !vfilters.is_empty() {
+            rows.push(
+                vfilters
+                    .iter()
+                    .map(|(vc, label)| {
+                        let on = *vc == vsub_code;
+                        let next = if on { "all" } else { *vc };
+                        InlineKeyboardButton::callback(
+                            mark(on, label),
+                            cb("video", next, sort_code, 1, minor_code),
+                        )
+                    })
+                    .collect(),
+            );
+        }
     }
 
-    if ctx == PageContext::Private && !resp.hits.is_empty() {
-        let sorts = [(SortMode::Relevance, "rel", "综合"), (SortMode::Newest, "new", "最新"), (SortMode::Popular, "hot", "最热")];
-        rows.push(
-            sorts
-                .iter()
-                .map(|(mode, code, label)| {
-                    InlineKeyboardButton::callback(mark(req.sort_mode == *mode, label), format!("s|{qid}|{cat_code}|{vsub_code}|{code}|1|{kind_code}"))
-                })
-                .collect(),
-        );
-    }
-
-    if pages > 1 {
-        let mut nav = Vec::new();
+    if ctx == PageContext::Private {
+        let mut controls: Vec<InlineKeyboardButton> = Vec::new();
+        // 综合 <-> 最新 toggle: the label shows the mode you would switch TO.
+        let (next_sort, sort_label) = if sort_code == "new" {
+            ("rel", "♻️ 综合")
+        } else {
+            ("new", "🆕 最新")
+        };
+        controls.push(InlineKeyboardButton::callback(
+            sort_label,
+            cb(kind_code, vsub_code, next_sort, 1, minor_code),
+        ));
+        // 过滤 (minor content) toggle: 🔞 off -> on, 🔄 on -> off.
+        let (next_minor, minor_label) = if req.minor_filter {
+            ("0", "🔄 过滤")
+        } else {
+            ("1", "🔞 过滤")
+        };
+        controls.push(InlineKeyboardButton::callback(
+            minor_label,
+            cb(kind_code, vsub_code, sort_code, 1, next_minor),
+        ));
         if resp.page > 1 {
-            nav.push(InlineKeyboardButton::callback(
+            controls.push(InlineKeyboardButton::callback(
                 "‹ 上一页",
-                format!("s|{qid}|{cat_code}|{vsub_code}|{sort_code}|{}|{kind_code}", resp.page - 1),
+                cb(kind_code, vsub_code, sort_code, resp.page - 1, minor_code),
             ));
         }
-        nav.push(InlineKeyboardButton::callback(format!("{}/{pages}", resp.page), "n"));
         if resp.has_next_page {
-            nav.push(InlineKeyboardButton::callback(
-                "下一页 ›",
-                format!("s|{qid}|{cat_code}|{vsub_code}|{sort_code}|{}|{kind_code}", resp.page + 1),
+            controls.push(InlineKeyboardButton::callback(
+                "下一页",
+                cb(kind_code, vsub_code, sort_code, resp.page + 1, minor_code),
             ));
         }
-        rows.push(nav);
+        rows.push(controls);
     }
 
     // The top result is a channel or group: offer its detail card.
