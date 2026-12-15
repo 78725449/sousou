@@ -133,7 +133,7 @@ const state = {
   feedSeq: 0,
   reqSeq: 0,
   discover: null,
-  groups: { tab: 'all', issue: 'all', growthTab: 'overview', selectedChatId: null, configOpen: false, configActive: 'security', configSel: {}, data: null },
+  groups: { tab: 'all', issue: 'all', growthTab: 'overview', selectedChatId: null, configOpen: false, configActive: 'security', configSel: {}, configExtraOpen: {}, data: null },
   me: {
     loaded: false,
     walletResp: null,
@@ -966,6 +966,24 @@ async function loadGroups() {
   renderGroups();
 }
 
+const GROUP_EXTRA_CONFIGS = [
+  { key: 'quick_button', title: '输入快捷按钮' },
+  { key: 'keyword_reply', title: '关键词回复' },
+  { key: 'timed_message', title: '定时消息' },
+  { key: 'search_earnings', title: '搜索与收益' },
+  { key: 'index_promotion', title: '收录与推广' },
+];
+
+function groupExtraConfigOn(item, key) {
+  const m = item.securityModules || {};
+  if (key === 'quick_button') return !!(item.menuConfigured || m.quick_menu);
+  if (key === 'keyword_reply') return !!m.keyword_reply;
+  if (key === 'timed_message') return !!(item.timedAdsConfigured || m.timed_message);
+  if (key === 'search_earnings') return !!(m.search_earnings || (item.triggerMode && item.triggerMode !== 'off'));
+  if (key === 'index_promotion') return !!(m.index_promotion || item.allowPublicIndex);
+  return false;
+}
+
 const GROUP_CONFIG_DETAILS = {
   security: { title: '安全治理', items: ['白名单', '违禁词(12)', '消息过滤', '风控日志', '高级安全', '操作审计'] },
   join: { title: '入群管理', items: ['申请验证', '身份验证', '强关频道', '新成员观察', '欢迎消息', '设置欢迎语'] },
@@ -1335,6 +1353,28 @@ function renderGroups() {
       split.append(menu, detail);
       panel.append(split);
       nodes.push(panel);
+    }
+
+    for (const cfg of GROUP_EXTRA_CONFIGS) {
+      const extraOpen = !!(g.configExtraOpen && g.configExtraOpen[cfg.key]);
+      const on = groupExtraConfigOn(selected, cfg.key);
+      nodes.push(h('button', {
+        type: 'button',
+        class: 'group-config-head',
+        'aria-expanded': String(extraOpen),
+        onclick: () => {
+          g.configExtraOpen = g.configExtraOpen || {};
+          g.configExtraOpen[cfg.key] = !extraOpen;
+          renderGroups();
+        },
+      },
+        h('span', { class: 'group-config-title', text: cfg.title }),
+        h('span', { class: 'group-config-state' + (on ? ' on' : ''), text: on ? '已配置' : '未配置' }),
+        h('span', { class: 'group-config-caret', text: extraOpen ? '▴' : '▾' })));
+      if (extraOpen) {
+        nodes.push(h('div', { class: 'group-config-panel' },
+          h('div', { class: 'config-detail-empty', text: '该配置项内容待补充。' })));
+      }
     }
   }
 
