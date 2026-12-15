@@ -1,4 +1,4 @@
-// 猫探 Mini App：首页「正在发生」热点 + 搜索（综合/8 类筛选/最新/未成年过滤）+ 发现 / 群管 / 我的。
+// 猫探 Mini App：首页「正在发生」热点 + 搜索（综合/8 类筛选/最新/未成年过滤）+ 发现 / 管理 / 我的。
 //
 // Everything rendered here is crawled, untrusted text: nodes are built with
 // createElement/textContent only, and links pass through safeUrl(). The user's identity
@@ -709,7 +709,7 @@ function renderSearchResults(data) {
 }
 
 // ---------------------------------------------------------------------------
-// 发现页：热点追踪 + 创作者动态 / 群频道榜 / 贴纸库 + 猫探生态 + 我的发现
+// 发现页：信息地图 + 领域热门词浏览器
 // ---------------------------------------------------------------------------
 
 async function loadDiscover() {
@@ -811,6 +811,18 @@ function renderDiscover() {
   const browserMain = h('div', { class: 'disc-browser-main' }, kwList);
   nodes.push(h('section', { class: 'disc-browser' }, nav, browserMain));
 
+  view.replaceChildren(...nodes);
+}
+
+function discoverExtraNodes(data, all) {
+  const d = state.discover || {};
+  const rankings = Array.isArray(data.rankings) ? data.rankings : (Array.isArray(d.rankings) ? d.rankings : []);
+  const cats = (data.dims && Array.isArray(data.dims.categories))
+    ? data.dims.categories.filter((c) => c && c.enabled !== false)
+    : [];
+  const bot = data.bot || (data.menu && data.menu.bot_username ? String(data.menu.bot_username).replace(/^@/, '') : '');
+  const nodes = [];
+
   // 2) 三个入口
   nodes.push(h('div', { class: 'disc-card' },
     discLinkRow('📖', 'ic-blue', '创作者动态', '观点、经验与新作品', () => openSegment('content')),
@@ -841,7 +853,7 @@ function renderDiscover() {
   nodes.push(h('div', { class: 'disc-section-head' },
     h('div', {},
       h('div', { class: 'disc-section-title', text: '我的发现' }),
-      h('div', { class: 'disc-section-sub', text: '根据搜索、收藏、最近浏览和群管状态生成' })),
+      h('div', { class: 'disc-section-sub', text: '根据搜索、收藏、最近浏览和管理状态生成' })),
     h('button', {
       type: 'button', class: 'disc-mini-btn', text: '管理提醒',
       onclick: () => notify(state.me.digest ? '每日发现榜提醒已开启，可在下方卡片关闭。' : '每日发现榜提醒未开启，可在下方卡片开启。'),
@@ -852,7 +864,7 @@ function renderDiscover() {
     ? String(state.hot.data.keywords[0].keyword || '')
     : '';
   const suggestKw = recentKw || hotKw || '高清';
-  const grpCount = Number(state.me.groupsCount) || 0;
+  const grpCount = Array.isArray(all) ? all.length : (Number(state.me.groupsCount) || 0);
 
   const cards = [
     {
@@ -878,7 +890,7 @@ function renderDiscover() {
       onAction: () => {
         state.me.digest = !state.me.digest;
         saveFlag('sousou_daily_digest', state.me.digest);
-        renderDiscover();
+        renderGroups();
       },
     },
     {
@@ -953,37 +965,47 @@ function renderDiscover() {
     nodes.push(wrap);
   }
 
-  view.replaceChildren(...nodes);
+
+  return nodes;
 }
 
 // ---------------------------------------------------------------------------
-// 群管页：全部/群组/频道 + 事项筛选 + 我的群组与频道 + 添加新的群频道
+// 管理页：全部/群组/频道 + 事项筛选 + 我的群组与频道 + 添加新的群频道 + 发现页迁入组件
 // ---------------------------------------------------------------------------
 
 async function loadGroups() {
   const view = document.getElementById('view');
-  view.replaceChildren(loadingNode('加载群管…'));
+  view.replaceChildren(loadingNode('加载管理…'));
   let bot = '';
   let groups = [];
   let authenticated = false;
+  let rankings = [];
+  let dims = {};
+  let menu = {};
   try {
-    const [menu, mine] = await Promise.all([
-      api('/api/menu').catch(() => ({})),
+    const [r1, r2, r3, mine] = await Promise.all([
+      api('/api/rankings').catch(() => ({ rankings: [] })),
+      api('/api/dimensions').catch(() => ({ categories: [], facets: [], quick_filters: [] })),
+      api('/api/menu').catch(() => ({ menu_items: [], bot_username: null })),
       api('/api/groups/mine').catch(() => ({ authenticated: false, groups: [] })),
     ]);
+    rankings = (r1 && r1.rankings) || [];
+    dims = r2 || {};
+    menu = r3 || {};
     if (menu && menu.bot_username) bot = String(menu.bot_username).replace(/^@/, '');
     if (mine && Array.isArray(mine.groups)) groups = mine.groups;
     authenticated = !!(mine && mine.authenticated);
   } catch (_) { /* keep empty */ }
   if (state.nav !== 'groups') return;
-  state.groups.data = { bot, groups, authenticated };
+  state.groups.data = { bot, groups, authenticated, rankings, dims, menu };
+  state.me.groupsCount = groups.length;
   renderGroups();
 }
 
 function renderGroups() {
   const view = document.getElementById('view');
   const g = state.groups;
-  const data = g.data || { bot: '', groups: [], authenticated: false };
+  const data = g.data || { bot: '', groups: [], authenticated: false, rankings: [], dims: {}, menu: {} };
   const all = Array.isArray(data.groups)
     ? data.groups.map((x) => ({
       chatId: Number(x.chat_id) || 0,
@@ -1092,6 +1114,9 @@ function renderGroups() {
           else notify('请在 Telegram 中打开机器人后再添加到频道');
         },
       }))));
+
+  // 由发现页迁入：三个入口 / 猫探生态 / 我的发现 / 群频道榜 / 发现分类
+  nodes.push(...discoverExtraNodes(data, all));
 
   view.replaceChildren(...nodes);
 }
