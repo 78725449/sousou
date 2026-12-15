@@ -190,7 +190,7 @@ fn render_discover_categories() -> (String, InlineKeyboardMarkup) {
     if !row.is_empty() {
         rows.push(row);
     }
-    rows.push(vec![InlineKeyboardButton::callback("🔙 返回菜单", "menu|home")]);
+    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "menu|home")]);
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -223,10 +223,7 @@ async fn render_discover_keywords(
     if !row.is_empty() {
         rows.push(row);
     }
-    rows.push(vec![
-        InlineKeyboardButton::callback("🔙 返回领域", "menu|discover"),
-        InlineKeyboardButton::callback("🏠 主菜单", "menu|home"),
-    ]);
+    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "menu|discover")]);
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1897,7 +1894,7 @@ mod hot_page_tests {
             .last()
             .unwrap()
             .iter()
-            .any(|b| b.text == "🔙 返回菜单"));
+            .any(|b| b.text == "🔙 返回"));
     }
 
     #[tokio::test]
@@ -1919,8 +1916,8 @@ mod hot_page_tests {
             other => panic!("expected url button, got {other:?}"),
         }
         let last = kb.inline_keyboard.last().unwrap();
-        assert!(last.iter().any(|b| b.text == "🔙 返回领域"));
-        assert!(last.iter().any(|b| b.text == "🏠 主菜单"));
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].text, "🔙 返回");
     }
 
     #[tokio::test]
