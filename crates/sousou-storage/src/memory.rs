@@ -467,7 +467,14 @@ impl StorageRepository for MemoryStorage {
     }
 
     async fn upsert_group_settings(&self, settings: &GroupSettings) -> Result<()> {
-        self.groups.insert(settings.chat_id, settings.clone());
+        let now = Utc::now();
+        let mut s = settings.clone();
+        if s.created_at.is_none() {
+            let prev = self.groups.get(&s.chat_id).and_then(|g| g.created_at);
+            s.created_at = prev.or(Some(now));
+        }
+        s.updated_at = Some(now);
+        self.groups.insert(s.chat_id, s);
         Ok(())
     }
 

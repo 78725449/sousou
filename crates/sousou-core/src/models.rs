@@ -573,6 +573,11 @@ pub struct GroupSettings {
     /// Bot menu overrides for this group.
     #[serde(default)]
     pub menu_config: Option<serde_json::Value>,
+    /// Timestamps (memory storage fills on upsert; Postgres reads columns).
+    #[serde(default)]
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

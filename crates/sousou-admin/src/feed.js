@@ -1076,14 +1076,20 @@ function growthOverviewLines(item) {
     lines.push('📣 自动自荐：' + (item.selfRecommend ? '✅ 已开启' : '⬜️ 未开启'));
     lines.push('🤝 互推：' + (item.mutualPush ? '✅ 已开启' : '⬜️ 未开启'));
   } else {
-    lines.push('👥 成员：' + fmtCount(item.members || 0) + (item.onlineCount ? ' · 在线 ' + fmtCount(item.onlineCount) : ''));
-    const completed = groupModuleItems(item).filter((m) => m.on);
-    if (completed.length) {
-      for (const m of completed) lines.push('✅ ' + m.icon + ' ' + m.label + '：已开启');
-    } else {
-      lines.push('暂未完成群组配置，未配置项已列在「增长事项」。');
-    }
-    if (item.indexed) lines.push('收录状态：✅ 已收录');
+    lines.push('群组成员数：' + fmtCount(item.members || 0));
+    lines.push('群组状态：机器人在群内且是管理员');
+    lines.push('📣 猫探自动自荐：' + (item.selfRecommend ? '✅ 已开启' : '❌ 未开启'));
+    lines.push('🤝 猫探互推：' + (item.mutualPush ? '✅ 已开启' : '❌ 未开启'));
+    lines.push('☁️ 互推搜索加成：' + (item.allowPublicIndex ? '✅ 已参与搜索加成' : '群组暂不参与搜索加成'));
+    lines.push('📈 自荐加分：0.000');
+    lines.push('🧾 自荐累计发送：0');
+    lines.push('☁️ 互推累计发送：0');
+    lines.push('👆 互推去重点击：0');
+    lines.push('群组分类：🥲 未分类');
+    lines.push('🔍 相似推荐带出点击：0');
+    lines.push('🎯 相似推荐获得点击：0');
+    lines.push('群组创建时间：' + (item.createdAt || '-'));
+    lines.push('群组更新时间：' + (item.updatedAt || '-'));
   }
   return lines;
 }
@@ -1105,26 +1111,19 @@ function growthIssuesFor(item) {
     if (!item.selfRecommend) issues.push({ title: '自动自荐未开启', desc: '开启后按周期自动推荐频道内容，提升搜索曝光。', action: '开启自动自荐' });
     if (!item.mutualPush) issues.push({ title: '互推未开启', desc: '开启后可参与群频道互推。', action: '开启互推' });
   } else {
-    const policy = item.securityPolicy || '';
-    const hasPolicy = policy === 'robust' || policy === 'strict' || policy === 'growth';
-    if (!hasPolicy) {
-      issues.unshift({
+    issues.push({ title: '⚠️ 收录申请：' + (item.indexed ? '✅ 已收录' : '待核验实时人数（至少 50 人）'), desc: '' });
+    issues.push({ title: '⚠️ 猫探自动自荐：' + (item.selfRecommend ? '✅ 已开启' : '成员数需超过 100'), desc: '' });
+    issues.push({ title: '⚠️ 猫探互推：' + (item.mutualPush ? '✅ 已开启' : '成员数需超过 100'), desc: '' });
+    issues.push({ title: '⚠️ 相似推荐带出点击：累计 0', desc: '' });
+    issues.push({ title: '⚠️ 相似推荐获得点击：累计 0', desc: '' });
+    if (!(item.securityPolicy === 'robust' || item.securityPolicy === 'strict' || item.securityPolicy === 'growth')) {
+      issues.push({
         title: '安全配置',
         desc: '尚未配置群安全策略，选择快捷策略即可一键完成基础防护与增长设置。',
         action: '选择策略',
         focusSecurity: true,
       });
-    } else {
-      if (!item.safeMode && !item.captchaEnabled && (item.shieldWordsCount || 0) === 0) {
-        issues.push({ title: '反垃圾未开启', desc: '开启反垃圾保护，自动清理广告与刷屏。', action: '开启反垃圾' });
-      }
-      if ((item.shieldWordsCount || 0) === 0) issues.push({ title: '违禁规则待配置', desc: '添加违禁词规则，命中后自动删除。', action: '配置违禁规则' });
-      if (!item.captchaEnabled && !item.autoDeleteSecs) issues.push({ title: '入群保护未开启', desc: '开启入群保护，降低广告和骚扰账号影响。', action: '开启入群保护' });
-      if (!item.welcomeConfigured) issues.push({ title: '欢迎消息未配置', desc: '设置入群欢迎消息或按钮。', action: '配置欢迎消息' });
-      if (!item.menuConfigured) issues.push({ title: '快捷菜单 / 关键词回复未配置', desc: '配置群内快捷菜单与关键词回复。', action: '配置菜单' });
     }
-    if (!item.allowPublicIndex) issues.push({ title: '公开收录未开启', desc: '开启公开收录后群组可被搜索发现。', action: '开启公开收录' });
-    if (!item.mutualPush) issues.push({ title: '互推未开启', desc: '开启后可参与群频道互推。', action: '开启互推' });
   }
   return issues;
 }
@@ -1156,6 +1155,8 @@ function renderGroups() {
       mutualPush: !!x.mutual_push,
       securityPolicy: String(x.security_policy || ''),
       securityModules: x.security_modules && typeof x.security_modules === 'object' ? x.security_modules : {},
+      createdAt: String(x.created_at || ''),
+      updatedAt: String(x.updated_at || ''),
       pending: Number(x.pending) || 0,
       optimizable: Number(x.optimizable) || 0,
       triggerMode: String(x.trigger_mode || ''),
@@ -1245,6 +1246,36 @@ function renderGroups() {
       nodes.push(h('div', { class: 'growth-card' },
         h('div', { class: 'growth-card-title', text: '增长事项' }),
         h('div', { class: 'growth-card-sub', text: '暂无增长事项，当前功能均已开启。' })));
+    } else if (selected.kind === 'group') {
+      const panelIssues = issues.filter((i) => !i.focusSecurity);
+      const secIssue = issues.find((i) => i.focusSecurity);
+      const panelCard = h('div', { class: 'growth-card' },
+        h('div', { class: 'growth-card-title', text: '🚀 当前增长面板' }));
+      const panelBody = h('div', { class: 'growth-lines' });
+      for (const line of panelIssues) {
+        panelBody.append(h('div', { class: 'growth-line', text: line.title }));
+      }
+      panelCard.append(panelBody);
+      nodes.push(panelCard);
+      if (secIssue) {
+        const box = h('div', { class: 'growth-issue' },
+          h('div', { class: 'growth-issue-title', text: secIssue.title }),
+          h('div', { class: 'growth-issue-desc', text: secIssue.desc }),
+          h('button', {
+            type: 'button', class: 'growth-issue-btn', text: secIssue.action,
+            onclick: () => {
+              g.growthTab = 'overview';
+              g.configOpen = true;
+              g.configActive = 'security';
+              renderGroups();
+              window.setTimeout(() => {
+                const el = document.querySelector('.group-config-head');
+                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 30);
+            },
+          }));
+        nodes.push(box);
+      }
     } else {
       nodes.push(h('div', { class: 'growth-card' },
         h('div', { class: 'growth-card-title', text: '增长事项' }),

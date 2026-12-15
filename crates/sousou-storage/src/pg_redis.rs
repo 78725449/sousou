@@ -1121,6 +1121,8 @@ impl StorageRepository for PostgresRedisStorage {
             timed_ads: r.get("timed_ads"),
             menu_config: r.get("menu_config"),
             chat_type: r.try_get::<String, _>("chat_type").unwrap_or_default(),
+            created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),
+            updated_at: r.try_get::<DateTime<Utc>, _>("updated_at").ok(),
         }))
     }
 
@@ -1149,6 +1151,8 @@ impl StorageRepository for PostgresRedisStorage {
                 shield_words: r.get("shield_words"),
                 timed_ads: r.get("timed_ads"),
                 menu_config: r.get("menu_config"),
+                created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),
+                updated_at: r.try_get::<DateTime<Utc>, _>("updated_at").ok(),
             })
             .collect())
     }

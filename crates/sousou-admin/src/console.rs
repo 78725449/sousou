@@ -1786,6 +1786,11 @@ pub async fn public_my_groups(
     };
     let settings = st.engine.storage.list_group_settings_by_owner(uid).await?;
     let mut groups = Vec::new();
+    let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+    let fmt_ts = |t: Option<chrono::DateTime<Utc>>| {
+        t.map(|x| x.with_timezone(&tz).format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_default()
+    };
     for gs in settings {
         let peer = if let Some(uname) = gs.chat_username.as_deref() {
             st.engine.storage.find_peer_by_username(uname).await.ok().flatten()
@@ -1852,6 +1857,8 @@ pub async fn public_my_groups(
             "mutual_push": false,
             "security_policy": security_policy,
             "security_modules": security_modules,
+            "created_at": fmt_ts(gs.created_at),
+            "updated_at": fmt_ts(gs.updated_at),
         }));
     }
     Ok(Json(json!({ "authenticated": true, "groups": groups })))
