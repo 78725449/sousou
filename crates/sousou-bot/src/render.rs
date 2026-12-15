@@ -207,7 +207,8 @@ pub fn render_search_page(
     }
 
     // ---- keyboard ----
-    // Tabs are normalized result branches (R-11): all / video / group / channel / content / sticker.
+    // Tabs are the three result branches: all / channel / group / content.
+    // Video / photo / audio / file / article are content sub-type facets (`facets["kind"]`).
     let cat_code_owned: String = req
         .branch()
         .map(str::to_string)
@@ -221,24 +222,41 @@ pub fn render_search_page(
 
     let cats = [
         ("all", "全部"),
-        ("video", "视频"),
-        ("group", "群组"),
         ("channel", "频道"),
+        ("group", "群组"),
         ("content", "内容"),
-        ("sticker", "贴纸"),
     ];
+    let kind_code = req.kind_filter().map(|k| k.as_str()).unwrap_or("all");
     // No results at all: tabs are noise. Inside a filtered tab, keep them to switch back.
     if !(resp.hits.is_empty() && cat_code == "all") {
         rows.push(
         cats.iter()
             .map(|(code, label)| {
-                InlineKeyboardButton::callback(mark(*code == cat_code, label), format!("s|{qid}|{code}|all|{sort_code}|1"))
+                InlineKeyboardButton::callback(mark(*code == cat_code, label), format!("s|{qid}|{code}|all|{sort_code}|1|all"))
             })
             .collect(),
         );
     }
 
-    let has_video = cat_code == "video" || resp.hits.iter().any(|h| h.document.doc_kind == DocKind::Video);
+    // Content sub-type facet chips (video / photo / audio / file / article).
+    let has_content = cat_code == "content"
+        || resp.hits.iter().any(|h| !matches!(h.document.doc_kind, DocKind::Channel | DocKind::Group));
+    if ctx == PageContext::Private && has_content {
+        let kinds = [("video", "视频"), ("photo", "图片"), ("audio", "音频"), ("file", "文件"), ("article", "文章")];
+        rows.push(
+            kinds
+                .iter()
+                .map(|(kc, label)| {
+                    let on = kind_code == *kc;
+                    // tapping an active chip clears it -> back to all content
+                    let next = if on { "all" } else { kc };
+                    InlineKeyboardButton::callback(mark(on, label), format!("s|{qid}|content|all|{sort_code}|1|{next}"))
+                })
+                .collect(),
+        );
+    }
+
+    let has_video = kind_code == "video" || cat_code == "video" || resp.hits.iter().any(|h| h.document.doc_kind == DocKind::Video);
     // Quick filters are profile-driven (R-16): the video profile keeps its three tabs,
     // a generic vertical shows none.
     let vfilters = sousou_algo::vertical::current().quick_filters();
@@ -247,10 +265,10 @@ pub fn render_search_page(
             vfilters
                 .iter()
                 .map(|(vc, label)| {
-                    let on = cat_code == "video" && *vc == vsub_code;
+                    let on = kind_code == "video" && *vc == vsub_code;
                     // tapping an active filter clears it
                     let next = if on { "all" } else { vc };
-                    InlineKeyboardButton::callback(mark(on, label), format!("s|{qid}|video|{next}|{sort_code}|1"))
+                    InlineKeyboardButton::callback(mark(on, label), format!("s|{qid}|content|{next}|{sort_code}|1|video"))
                 })
                 .collect(),
         );
@@ -262,7 +280,7 @@ pub fn render_search_page(
             sorts
                 .iter()
                 .map(|(mode, code, label)| {
-                    InlineKeyboardButton::callback(mark(req.sort_mode == *mode, label), format!("s|{qid}|{cat_code}|{vsub_code}|{code}|1"))
+                    InlineKeyboardButton::callback(mark(req.sort_mode == *mode, label), format!("s|{qid}|{cat_code}|{vsub_code}|{code}|1|{kind_code}"))
                 })
                 .collect(),
         );
@@ -273,14 +291,14 @@ pub fn render_search_page(
         if resp.page > 1 {
             nav.push(InlineKeyboardButton::callback(
                 "‹ 上一页",
-                format!("s|{qid}|{cat_code}|{vsub_code}|{sort_code}|{}", resp.page - 1),
+                format!("s|{qid}|{cat_code}|{vsub_code}|{sort_code}|{}|{kind_code}", resp.page - 1),
             ));
         }
         nav.push(InlineKeyboardButton::callback(format!("{}/{pages}", resp.page), "n"));
         if resp.has_next_page {
             nav.push(InlineKeyboardButton::callback(
                 "下一页 ›",
-                format!("s|{qid}|{cat_code}|{vsub_code}|{sort_code}|{}", resp.page + 1),
+                format!("s|{qid}|{cat_code}|{vsub_code}|{sort_code}|{}|{kind_code}", resp.page + 1),
             ));
         }
         rows.push(nav);

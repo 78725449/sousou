@@ -34,14 +34,19 @@ impl DocKind {
         }
     }
 
-    /// 对外结果分支：channel | group | video | content | sticker
+    /// 对外结果分支：只有三支 — channel | group | content。
+    /// 视频 / 贴纸 / 图片 / 音频 / 文件 / 文章 / 帖子 都是 content 的子类型（用 facet 筛选）。
     pub fn branch(&self) -> &'static str {
         match self {
             Self::Channel => "channel",
             Self::Group => "group",
-            Self::Video => "video",
-            Self::Sticker => "sticker",
-            Self::File | Self::Audio | Self::Photo | Self::Post | Self::Article => "content",
+            Self::Video
+            | Self::File
+            | Self::Audio
+            | Self::Photo
+            | Self::Post
+            | Self::Article
+            | Self::Sticker => "content",
         }
     }
 
@@ -50,14 +55,14 @@ impl DocKind {
         match branch {
             "channel" => Some(&[DocKind::Channel]),
             "group" => Some(&[DocKind::Group]),
-            "video" => Some(&[DocKind::Video]),
-            "sticker" => Some(&[DocKind::Sticker]),
             "content" => Some(&[
+                DocKind::Video,
                 DocKind::File,
                 DocKind::Audio,
                 DocKind::Photo,
                 DocKind::Post,
                 DocKind::Article,
+                DocKind::Sticker,
             ]),
             _ => None,
         }
@@ -394,6 +399,11 @@ impl SearchRequest {
             .map(str::trim)
             .filter(|b| !b.is_empty() && *b != "all")
     }
+
+    /// Content sub-type facet: `facets["kind"]` = video | photo | audio | file | article | post | sticker.
+    pub fn kind_filter(&self) -> Option<DocKind> {
+        self.facets.get("kind").and_then(|c| DocKind::from_str_lossy(c))
+    }
 }
 
 #[cfg(test)]
@@ -401,18 +411,36 @@ mod branch_tests {
     use super::DocKind;
 
     #[test]
-    fn branches_cover_all_doc_kinds() {
+    fn branches_are_three_and_content_holds_the_subtypes() {
         assert_eq!(DocKind::Channel.branch(), "channel");
         assert_eq!(DocKind::Group.branch(), "group");
-        assert_eq!(DocKind::Video.branch(), "video");
-        assert_eq!(DocKind::Sticker.branch(), "sticker");
-        for k in [DocKind::Post, DocKind::Article, DocKind::File, DocKind::Audio, DocKind::Photo] {
+        for k in [
+            DocKind::Video,
+            DocKind::File,
+            DocKind::Audio,
+            DocKind::Photo,
+            DocKind::Post,
+            DocKind::Article,
+            DocKind::Sticker,
+        ] {
             assert_eq!(k.branch(), "content");
         }
         let content = DocKind::kinds_for_branch("content").unwrap();
+        assert!(content.contains(&DocKind::Video));
         assert!(content.contains(&DocKind::Post));
+        assert!(DocKind::kinds_for_branch("video").is_none());
+        assert!(DocKind::kinds_for_branch("sticker").is_none());
         assert!(DocKind::kinds_for_branch("nope").is_none());
         assert_eq!(DocKind::from_str_lossy("sticker"), Some(DocKind::Sticker));
+    }
+
+    #[test]
+    fn kind_facet_selects_a_content_subtype() {
+        let mut req = super::SearchRequest::default();
+        req.facets.insert("kind".into(), "video".into());
+        assert_eq!(req.kind_filter(), Some(DocKind::Video));
+        req.facets.insert("kind".into(), "nope".into());
+        assert_eq!(req.kind_filter(), None);
     }
 }
 

@@ -244,9 +244,14 @@ impl CandidateSource for TantivyLexicalIndex {
         }
 
         let text_bool = BooleanQuery::new(clauses);
+        let single_kind = request.kind_filter().map(|k| [k]);
         let branch_kinds: Option<&'static [DocKind]> =
             request.branch().and_then(DocKind::kinds_for_branch);
-        let root_query: Box<dyn Query> = if let Some(kinds) = branch_kinds {
+        let kind_slice: Option<&[DocKind]> = single_kind
+            .as_ref()
+            .map(|a| a.as_slice())
+            .or(branch_kinds);
+        let root_query: Box<dyn Query> = if let Some(kinds) = kind_slice {
             let kind_should: Vec<(Occur, Box<dyn Query>)> = kinds
                 .iter()
                 .map(|k| {

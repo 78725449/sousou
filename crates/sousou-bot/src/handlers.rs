@@ -961,8 +961,10 @@ async fn handle_callback(
     let parts: Vec<&str> = data.split('|').collect();
 
     match parts.as_slice() {
-        // Pagination / Tab / Video Sub-Filter / Sort switch: s|qid|cat|vsub|sort|page
-        ["s", qid, cat_str, vsub_str, sort_str, page_str] => {
+        // Pagination / Branch Tab / Video Sub-Filter / Sort / Content-kind facet:
+        // s|qid|cat|vsub|sort|page[|kind]
+        ["s", qid, cat_str, vsub_str, sort_str, page_str, kind_rest @ ..] => {
+            let kind_str: &str = kind_rest.first().copied().unwrap_or("all");
             let Some(raw_query) = ctx.engine.storage.get_query_token(qid).await.ok().flatten() else {
                 let _ = bot
                     .answer_callback_query(q.id.clone())
@@ -972,17 +974,26 @@ async fn handle_callback(
                 return Ok(());
             };
             let _ = bot.answer_callback_query(q.id.clone()).await;
+            // Branch: channel | group | content. Legacy `video` tab -> content + kind=video.
+            let cat: &str = cat_str;
+            let (branch_filter, kind_from_legacy) = match cat {
+                "" | "all" => (None, None),
+                "video" => (Some("content".to_string()), Some("video")),
+                other => (Some(other.to_string()), None),
+            };
+            let kind_eff: &str = if !kind_str.is_empty() && kind_str != "all" {
+                kind_str
+            } else {
+                kind_from_legacy.unwrap_or("")
+            };
+            let mut facets = std::collections::BTreeMap::new();
+            if !kind_eff.is_empty() {
+                facets.insert("kind".to_string(), kind_eff.to_string());
+            }
             let req = SearchRequest {
                 raw_query,
                 category_filter: DocKind::from_str_lossy(cat_str),
-                branch_filter: {
-                    let cat: &str = cat_str;
-                    if cat == "all" || cat.is_empty() {
-                        None
-                    } else {
-                        Some(cat.to_string())
-                    }
-                },
+                branch_filter,
                 video_filter: {
                     // Accept legacy codes (all/long/hd/sub/pack) plus profile-declared ones;
                     // unknown/disabled codes degrade to `all` (R-16).
@@ -998,7 +1009,7 @@ async fn handle_callback(
                         VideoSubFilter::All
                     }
                 },
-                facets: Default::default(),
+                facets,
                 sort_mode: SortMode::from_code(sort_str),
                 page: page_str.parse().unwrap_or(1),
                 page_size: 8,

@@ -177,7 +177,12 @@ impl CandidateSource for HybridVectorStore {
                 "limit": limit,
                 "with_payload": true
             });
-            if let Some(kinds) = request.branch().and_then(DocKind::kinds_for_branch) {
+            let single_kind = request.kind_filter().map(|k| [k]);
+            let kinds_opt: Option<&[DocKind]> = single_kind
+                .as_ref()
+                .map(|a| a.as_slice())
+                .or_else(|| request.branch().and_then(DocKind::kinds_for_branch));
+            if let Some(kinds) = kinds_opt {
                 let cond = if kinds.len() == 1 {
                     json!({ "key": "doc_kind", "match": { "value": kinds[0].as_str() } })
                 } else {

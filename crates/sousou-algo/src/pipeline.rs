@@ -127,9 +127,16 @@ impl HomeMixerPipeline {
                 }
             }
 
-            // Normalized result branches: channel / group / video / content / sticker
+            // Normalized result branches: channel / group / content
             if let Some(branch) = req.branch() {
                 if doc.doc_kind.branch() != branch {
+                    continue;
+                }
+            }
+
+            // Content sub-type facet: facets["kind"] = video|photo|audio|file|article|post|sticker
+            if let Some(kind) = req.kind_filter() {
+                if doc.doc_kind != kind {
                     continue;
                 }
             }
