@@ -663,7 +663,7 @@ function renderSearchResults(data) {
 
   const hits = data.hits || [];
   if (!hits.length) {
-    nodes.push(h('div', { class: 'empty', text: '没有找到相关结果，换个关键词或分类试试' }));
+    nodes.push(h('div', { class: 'empty results-empty', text: '没有找到相关结果，换个关键词或分类试试' }));
   } else {
     nodes.push(...hits.map(hitPost));
   }
