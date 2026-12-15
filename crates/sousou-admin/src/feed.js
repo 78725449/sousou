@@ -656,52 +656,23 @@ function renderSearchResults(data) {
   chipBar.append(h('div', { class: 'chip-fixed' }, sortBtn, minorBtn));
   nodes.push(chipBar);
 
-  // 视频分类的筛选抽屉（排序 / 未成年过滤已固定在分类行右侧）
+  // 视频分类：规格选项直接平铺在分类行下方（无标题、无折叠、无重置）
   if (s.chip === 'video') {
-    const vOpen = !!s.filtersOpen;
-    const cur = VIDEO_FILTERS.find((f) => f.code === (s.videoFilter || 'all')) || VIDEO_FILTERS[0];
-    const vSummary = cur.code === 'all' ? '时长和清晰度不限' : cur.label;
-    const vHead = h('button', {
-      type: 'button',
-      class: 'filter-head',
-      'aria-expanded': String(vOpen),
-      onclick: () => { s.filtersOpen = !s.filtersOpen; renderSearchResults(data); },
-    },
-      h('span', { class: 'filter-head-left' },
-        h('span', { class: 'filter-ic', text: '☰' }),
-        h('span', { class: 'filter-title', text: '视频筛选' })),
-      h('span', { class: 'filter-head-right' },
-        h('span', { class: 'filter-summary', text: vSummary }),
-        h('span', { class: 'filter-chev', text: vOpen ? '⌃' : '⌄' })));
-    const vDrawer = h('div', { class: 'filter-drawer' }, vHead);
-    if (vOpen) {
-      const opts = h('div', { class: 'filter-opts' });
-      for (const f of VIDEO_FILTERS) {
-        const on = (s.videoFilter || 'all') === f.code;
-        opts.append(h('button', {
-          type: 'button',
-          class: `filter-opt${on ? ' active' : ''}`,
-          text: f.label,
-          onclick: () => {
-            if ((s.videoFilter || 'all') === f.code) return;
-            rerunSearch((x) => { x.videoFilter = f.code; });
-          },
-        }));
-      }
-      vDrawer.append(h('div', { class: 'filter-body' },
-        h('div', { class: 'filter-row' },
-          h('span', { class: 'filter-label', text: '规格' }),
-          opts),
-        h('div', { class: 'filter-reset-row' },
-          h('button', {
-            type: 'button', class: 'filter-reset', text: '重置筛选',
-            onclick: () => {
-              if ((s.videoFilter || 'all') === 'all') return;
-              rerunSearch((x) => { x.videoFilter = 'all'; });
-            },
-          }))));
+    const vRow = h('div', { class: 'video-filter-row', role: 'group', 'aria-label': '视频规格' });
+    for (const f of VIDEO_FILTERS) {
+      const on = (s.videoFilter || 'all') === f.code;
+      vRow.append(h('button', {
+        type: 'button',
+        class: `filter-opt${on ? ' active' : ''}`,
+        'aria-pressed': String(on),
+        text: f.label,
+        onclick: () => {
+          if ((s.videoFilter || 'all') === f.code) return;
+          rerunSearch((x) => { x.videoFilter = f.code; });
+        },
+      }));
     }
-    nodes.push(vDrawer);
+    nodes.push(vRow);
   }
 
   if (data.top_ad) nodes.push(promotedPost(data.top_ad));
