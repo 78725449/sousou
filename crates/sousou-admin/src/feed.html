@@ -1007,16 +1007,17 @@
   body.discover-lock main {
     flex: 1;
     min-height: 0;
-    padding: 0 0 calc(74px + env(safe-area-inset-bottom, 0px));
+    padding: 0 0 calc(86px + env(safe-area-inset-bottom, 0px));
     display: flex;
     flex-direction: column;
     overflow: hidden;
   }
-  body.discover-lock .disc-hero { flex: none; }
+  body.discover-lock .disc-hero { flex: none; margin-bottom: 8px; }
   body.discover-lock .disc-browser {
     flex: 1;
     height: auto;
     min-height: 0;
+    margin-top: 0;
     margin-bottom: 0;
   }
   .disc-nav {
