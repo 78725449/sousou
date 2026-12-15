@@ -133,7 +133,7 @@ const state = {
   feedSeq: 0,
   reqSeq: 0,
   discover: null,
-  groups: { tab: 'all', issue: 'all', growthTab: 'overview', data: null },
+  groups: { tab: 'all', issue: 'all', growthTab: 'overview', selectedChatId: null, data: null },
   me: {
     loaded: false,
     walletResp: null,
@@ -966,6 +966,55 @@ async function loadGroups() {
   renderGroups();
 }
 
+function growthOverviewLines(item) {
+  const lines = [];
+  if (!item) return ['请先添加并选择一个群组或频道。'];
+  if (item.kind === 'channel') {
+    lines.push('👥 成员：' + fmtCount(item.members || 0) + (item.onlineCount ? ' · 在线 ' + fmtCount(item.onlineCount) : ''));
+    lines.push('🤖 ' + (item.admin ? '✅ 管理员' : '管理员：待确认'));
+    lines.push('🔎 频道收录：' + (item.indexed ? '✅ 已收录' : '💡 待申请收录'));
+    lines.push('📚 内容收录：' + (item.indexed ? '✅ 可用' : '⚠️ 暂不可用'));
+    lines.push('📊 近7天搜索曝光：' + Math.round(Number(item.avgViews) || 0));
+    lines.push('📣 自动自荐：' + (item.selfRecommend ? '✅ 已开启' : '⬜️ 未开启'));
+    lines.push('🤝 互推：' + (item.mutualPush ? '✅ 已开启' : '⬜️ 未开启'));
+  } else {
+    lines.push('👥 成员：' + fmtCount(item.members || 0) + (item.onlineCount ? ' · 在线 ' + fmtCount(item.onlineCount) : ''));
+    lines.push('收录状态：' + (item.indexed ? '✅ 已收录' : '💡 待申请收录'));
+    lines.push('🛡 安全：反垃圾' + (item.safeMode ? '✅' : '⬜️') + ' · 违禁规则 ' + (item.shieldWordsCount || 0) + ' 条 · 入群保护' + (item.autoDeleteSecs > 0 ? '✅' : '⬜️'));
+    lines.push('⚙️ 自动化：欢迎消息' + (item.welcomeConfigured ? '✅' : '⬜️') + ' · 关键词回复 ' + (item.menuConfigured ? '已配置' : '0 条') + ' · 快捷菜单' + (item.menuConfigured ? '✅' : '⬜️'));
+    lines.push('📊 经营：' + (item.allowPublicIndex ? '📈 公开增长中' : '⬜️ 未公开') + ' · 公开收录' + (item.allowPublicIndex ? '✅' : '⬜️') + ' · 互推' + (item.mutualPush ? '✅' : '⬜️'));
+  }
+  return lines;
+}
+
+function growthIssuesFor(item) {
+  if (!item) return [];
+  const issues = [];
+  if (!item.indexed) {
+    issues.push({
+      title: item.kind === 'channel' ? '频道收录待申请' : '收录状态：待申请收录',
+      desc: item.kind === 'channel'
+        ? '提交频道收录申请，审核通过后会进入观察期。'
+        : '点击「核验人数并申请」，系统会读取 Telegram 实时人数。达到 50 人可提交审核。',
+      action: item.kind === 'channel' ? '申请收录' : '核验人数并申请',
+    });
+  }
+  if (item.kind === 'channel') {
+    if (!item.indexed) issues.push({ title: '内容收录暂不可用', desc: '等待频道收录通过后再开启内容收录。' });
+    if (!item.selfRecommend) issues.push({ title: '自动自荐未开启', desc: '开启后按周期自动推荐频道内容，提升搜索曝光。', action: '开启自动自荐' });
+    if (!item.mutualPush) issues.push({ title: '互推未开启', desc: '开启后可参与群频道互推。', action: '开启互推' });
+  } else {
+    if (!item.safeMode) issues.push({ title: '反垃圾未开启', desc: '开启反垃圾保护，自动清理广告与刷屏。', action: '开启反垃圾' });
+    if ((item.shieldWordsCount || 0) === 0) issues.push({ title: '违禁规则待配置', desc: '添加违禁词规则，命中后自动删除。', action: '配置违禁规则' });
+    if (!item.autoDeleteSecs) issues.push({ title: '入群保护未开启', desc: '开启入群保护，降低广告和骚扰账号影响。', action: '开启入群保护' });
+    if (!item.welcomeConfigured) issues.push({ title: '欢迎消息未配置', desc: '设置入群欢迎消息或按钮。', action: '配置欢迎消息' });
+    if (!item.menuConfigured) issues.push({ title: '快捷菜单 / 关键词回复未配置', desc: '配置群内快捷菜单与关键词回复。', action: '配置菜单' });
+    if (!item.allowPublicIndex) issues.push({ title: '公开收录未开启', desc: '开启公开收录后群组可被搜索发现。', action: '开启公开收录' });
+    if (!item.mutualPush) issues.push({ title: '互推未开启', desc: '开启后可参与群频道互推。', action: '开启互推' });
+  }
+  return issues;
+}
+
 function renderGroups() {
   const view = document.getElementById('view');
   const g = state.groups;
@@ -977,31 +1026,75 @@ function renderGroups() {
       username: x.username ? String(x.username) : '',
       kind: x.kind === 'channel' ? 'channel' : 'group',
       members: Number(x.members) || 0,
+      onlineCount: Number(x.online_count) || 0,
+      avgViews: Number(x.avg_views) || 0,
+      indexed: !!x.indexed,
+      welcomeConfigured: !!x.welcome_configured,
+      captchaEnabled: !!x.captcha_enabled,
+      shieldWordsCount: Number(x.shield_words_count) || 0,
+      timedAdsConfigured: !!x.timed_ads_configured,
+      allowPublicIndex: !!x.allow_public_index,
+      menuConfigured: !!x.menu_configured,
+      safeMode: !!x.safe_mode,
+      autoDeleteSecs: Number(x.auto_delete_secs) || 0,
+      admin: true,
+      selfRecommend: !!x.self_recommend,
+      mutualPush: !!x.mutual_push,
       pending: Number(x.pending) || 0,
       optimizable: Number(x.optimizable) || 0,
       triggerMode: String(x.trigger_mode || ''),
     }))
     : [];
-  const counts = {
-    all: all.length,
-    group: all.filter((x) => x.kind === 'group').length,
-    channel: all.filter((x) => x.kind === 'channel').length,
-    pending: all.reduce((n, x) => n + x.pending, 0),
-    optimizable: all.reduce((n, x) => n + x.optimizable, 0),
-  };
-  const visible = all.filter((x) => {
-    if (g.tab !== 'all' && x.kind !== g.tab) return false;
-    if (g.issue === 'pending' && x.pending <= 0) return false;
-    if (g.issue === 'optimizable' && x.optimizable <= 0) return false;
-    return true;
-  });
-
+  let selected = all.find((x) => x.chatId === Number(g.selectedChatId)) || all[0] || null;
+  if (selected && Number(g.selectedChatId) !== selected.chatId) g.selectedChatId = selected.chatId;
+  const issues = growthIssuesFor(selected);
+  const growthTab = g.growthTab === 'items' ? 'items' : 'overview';
   const nodes = [];
 
-  // 增长顶部：经营概览 / 增长事项
-  const growthTab = g.growthTab === 'items' ? 'items' : 'overview';
+  // 顶部：添加按钮 + 群组/频道选择器（同一容器）
+  const zone = h('div', { class: 'grp-zone' });
+  zone.append(h('div', { class: 'grp-add-row' },
+    h('button', {
+      type: 'button', class: 'grp-add-btn primary', text: '添加到群组',
+      onclick: () => {
+        if (data.bot) openLink('https://t.me/' + data.bot + '?startgroup=add');
+        else notify('请在 Telegram 中打开机器人后再添加到群组');
+      },
+    }),
+    h('button', {
+      type: 'button', class: 'grp-add-btn', text: '添加到频道',
+      onclick: () => {
+        if (data.bot) openLink('https://t.me/' + data.bot + '?startchannel=add');
+        else notify('请在 Telegram 中打开机器人后再添加到频道');
+      },
+    })));
+  const picker = h('div', { class: 'grp-picker' });
+  if (!all.length) {
+    picker.append(h('div', { class: 'empty', text: data.authenticated ? '还没有管理的群组或频道，点击上方按钮把机器人拉进去。' : '在 Telegram 中打开并授权后可查看你管理的群组与频道。' }));
+  } else {
+    for (const item of all) {
+      const initial = Array.from(item.title)[0] || '';
+      const kindLabel = item.kind === 'channel' ? '频道' : '群组';
+      const countText = item.members > 0 ? ' · ' + fmtCount(item.members) + (item.kind === 'channel' ? ' 订阅者' : ' 成员') : '';
+      const active = selected && item.chatId === selected.chatId;
+      picker.append(h('button', {
+        type: 'button',
+        class: 'grp-pick' + (active ? ' active' : ''),
+        'aria-pressed': String(!!active),
+        onclick: () => { g.selectedChatId = item.chatId; renderGroups(); },
+      },
+        h('span', { class: 'grp-avatar', text: initial }),
+        h('span', { class: 'grp-row-body' },
+          h('div', { class: 'grp-row-title', text: item.title }),
+          h('div', { class: 'grp-row-meta', text: kindLabel + countText }))));
+    }
+  }
+  zone.append(picker);
+  nodes.push(zone);
+
+  // 下方：选中对象的经营概览 / 增长事项
   const gtabs = h('div', { class: 'growth-tabs', role: 'tablist', 'aria-label': '增长视图' });
-  for (const [code, label] of [['overview', '经营概览'], ['items', '增长事项 ' + all.length]]) {
+  for (const [code, label] of [['overview', '经营概览'], ['items', '增长事项 ' + issues.length]]) {
     gtabs.append(h('button', {
       type: 'button',
       class: 'growth-tab' + (growthTab === code ? ' active' : ''),
@@ -1012,74 +1105,52 @@ function renderGroups() {
     }));
   }
   nodes.push(gtabs);
-  if (growthTab === 'items') {
-    nodes.push(h('div', { class: 'growth-card' },
-      h('div', { class: 'growth-card-title', text: '增长事项' }),
-      h('div', { class: 'growth-card-sub', text: all.length ? '已定位到 ' + all.length + ' 个群频道，增长建议将在这里跟进。' : '暂未取得增长事项，有数据后会在这里更新。' })));
+
+  if (growthTab === 'overview') {
+    const title = selected
+      ? (selected.kind === 'channel' ? '📣 ' : '👥 ') + selected.title
+      : '经营概览';
+    const card = h('div', { class: 'growth-card' },
+      h('div', { class: 'growth-card-title', text: title }));
+    if (!selected) {
+      card.append(h('div', { class: 'growth-card-sub', text: '请先添加群组或频道。' }));
+    } else {
+      const lines = growthOverviewLines(selected);
+      const body = h('div', { class: 'growth-lines' });
+      for (const line of lines) body.append(h('div', { class: 'growth-line', text: line }));
+      card.append(body);
+    }
+    nodes.push(card);
   } else {
-    nodes.push(h('div', { class: 'growth-card' },
-      h('div', { class: 'growth-card-title', text: '近 7 天群组表现' }),
-      h('div', { class: 'growth-card-sub', text: '暂未取得群组统计，有数据后会在这里更新。' })));
-
-  }
-
-  nodes.push(h('div', { class: 'grp-add-card' },
-    h('div', { class: 'grp-add-title', text: '添加新的群频道' }),
-    h('div', { class: 'grp-add-row' },
-      h('button', {
-        type: 'button', class: 'grp-add-btn primary', text: '添加到群组',
-        onclick: () => {
-          if (data.bot) openLink(`https://t.me/${data.bot}?startgroup=add`);
-          else notify('请在 Telegram 中打开机器人后再添加到群组');
-        },
-      }),
-      h('button', {
-        type: 'button', class: 'grp-add-btn', text: '添加到频道',
-        onclick: () => {
-          if (data.bot) openLink(`https://t.me/${data.bot}?startchannel=add`);
-          else notify('请在 Telegram 中打开机器人后再添加到频道');
-        },
-      }))));
-
-  nodes.push(h('div', { class: 'grp-head' },
-    h('div', { class: 'grp-head-title', text: '我的群组与频道' }),
-    h('div', { class: 'grp-head-count', text: `共 ${visible.length} 个` })));
-
-  const listCard = h('div', { class: 'grp-card' });
-  if (!visible.length) {
-    let msg;
-    if (!data.authenticated) msg = '在 Telegram 中打开并授权后可查看你管理的群组与频道。';
-    else if (!all.length) msg = '还没有管理的群组或频道，点击上方按钮把机器人拉进去。';
-    else if (g.issue === 'pending') msg = '当前没有待处理的群频道事项。';
-    else if (g.issue === 'optimizable') msg = '当前没有可优化的群频道。';
-    else msg = '该分类下暂无群组或频道。';
-    listCard.append(h('div', { class: 'empty', text: msg }));
-  } else {
-    for (const item of visible) {
-      const initial = Array.from(item.title)[0] || '';
-      const kindLabel = item.kind === 'channel' ? '频道' : '群组';
-      const countText = item.members > 0
-        ? ` · ${fmtCount(item.members)} ${item.kind === 'channel' ? '订阅者' : '成员'}`
-        : '';
-      const note = item.pending > 0 ? `${item.pending} 项待处理` : `${item.optimizable} 项可优化`;
-      listCard.append(h('button', {
-        type: 'button',
-        class: 'grp-row',
-        onclick: () => {
-          if (item.username) openLink(`https://t.me/${item.username}`);
-          else notify(`${item.title} · ${kindLabel}${item.triggerMode ? ` · ${item.triggerMode}` : ''}`);
-        },
-      },
-        h('span', { class: 'grp-avatar', text: initial }),
-        h('span', { class: 'grp-row-body' },
-          h('div', { class: 'grp-row-title', text: item.title }),
-          h('div', { class: 'grp-row-meta', text: `${kindLabel}${countText}` }),
-          h('div', { class: 'grp-row-note', text: note })),
-        h('span', { class: 'chev', text: '›' })));
+    if (!selected) {
+      nodes.push(h('div', { class: 'growth-card' },
+        h('div', { class: 'growth-card-title', text: '增长事项' }),
+        h('div', { class: 'growth-card-sub', text: '请先添加群组或频道后查看增长事项。' })));
+    } else if (!issues.length) {
+      nodes.push(h('div', { class: 'growth-card' },
+        h('div', { class: 'growth-card-title', text: '增长事项' }),
+        h('div', { class: 'growth-card-sub', text: '暂无增长事项，当前功能均已开启。' })));
+    } else {
+      nodes.push(h('div', { class: 'growth-card' },
+        h('div', { class: 'growth-card-title', text: '增长事项' }),
+        h('div', { class: 'growth-card-sub', text: '以下事项待完善，完成后将转入经营概览。' })));
+      for (const issue of issues) {
+        const box = h('div', { class: 'growth-issue' },
+          h('div', { class: 'growth-issue-title', text: issue.title }),
+          h('div', { class: 'growth-issue-desc', text: issue.desc }));
+        if (issue.action) {
+          box.append(h('button', {
+            type: 'button', class: 'growth-issue-btn', text: issue.action,
+            onclick: () => {
+              if (data.bot) openLink('https://t.me/' + data.bot);
+              else notify('请在 Bot 中处理：' + issue.title);
+            },
+          }));
+        }
+        nodes.push(box);
+      }
     }
   }
-  nodes.push(listCard);
-
 
   // 由发现页迁入：群频道榜 / 发现分类
   nodes.push(...discoverExtraNodes(data));

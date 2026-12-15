@@ -1787,6 +1787,11 @@ pub async fn public_my_groups(
     let settings = st.engine.storage.list_group_settings_by_owner(uid).await?;
     let mut groups = Vec::new();
     for gs in settings {
+        let peer = if let Some(uname) = gs.chat_username.as_deref() {
+            st.engine.storage.find_peer_by_username(uname).await.ok().flatten()
+        } else {
+            None
+        };
         let kind = if gs.chat_type.eq_ignore_ascii_case("channel") {
             "channel"
         } else {
@@ -1810,12 +1815,23 @@ pub async fn public_my_groups(
             "title": gs.chat_title,
             "username": gs.chat_username,
             "kind": kind,
-            "members": 0,
+            "members": peer.as_ref().map(|p| p.member_count).unwrap_or(0),
+            "online_count": peer.as_ref().map(|p| p.online_count).unwrap_or(0),
+            "avg_views": peer.as_ref().map(|p| p.avg_views).unwrap_or(0.0),
+            "indexed": peer.as_ref().map(|p| p.status == "active").unwrap_or(false),
             "trigger_mode": gs.trigger_mode,
             "pending": 0,
             "optimizable": optimizable,
             "safe_mode": gs.safe_mode,
             "auto_delete_secs": gs.auto_delete_secs,
+            "welcome_configured": gs.welcome_config.is_some(),
+            "captcha_enabled": gs.captcha_enabled,
+            "shield_words_count": gs.shield_words.len(),
+            "timed_ads_configured": gs.timed_ads.is_some(),
+            "allow_public_index": gs.allow_public_index,
+            "menu_configured": gs.menu_config.is_some(),
+            "self_recommend": false,
+            "mutual_push": false,
         }));
     }
     Ok(Json(json!({ "authenticated": true, "groups": groups })))
