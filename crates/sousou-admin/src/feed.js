@@ -27,7 +27,7 @@ const SEGMENTS = ['hot', 'video', 'group', 'channel', 'content'];
 const SEG_LABELS = { video: '视频', group: '群组', channel: '频道', content: '内容' };
 
 const SEARCH_CHIPS = [
-  { code: 'all', label: '综合' },
+  { code: 'all', label: '全部' },
   { code: 'channel', label: '频道' },
   { code: 'group', label: '群组' },
   { code: 'video', label: '视频' },
@@ -44,7 +44,7 @@ const KIND_LABELS = {
 };
 
 function freshSearch() {
-  return { chip: 'all', sort: 'rel', minor: false, page: 1, data: null, record: true };
+  return { chip: 'all', sort: 'rel', minor: false, page: 1, data: null, record: true, filtersOpen: false };
 }
 
 function loadFlag(key) {
@@ -103,6 +103,23 @@ function fmtCount(n) {
 function usdt(cents) {
   const v = (Number(cents || 0)) / 100;
   return Number.isInteger(v) ? String(v) : v.toFixed(2);
+}
+
+function fmtRelative(iso) {
+  if (!iso) return '';
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return '';
+  const diff = Math.max(0, Date.now() - t);
+  const min = Math.floor(diff / 60000);
+  if (min < 1) return '刚刚';
+  if (min < 60) return `${min}分钟前`;
+  const hours = Math.floor(min / 60);
+  if (hours < 24) return `${hours}小时前`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}天前`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months}个月前`;
+  return `${Math.floor(months / 12)}年前`;
 }
 
 function tgUser() {
@@ -225,12 +242,42 @@ function promotedPost(p) {
       h('button', { type: 'button', class: 'act-btn open-tg', text: '👉 立即查看详情 ↗', onclick: () => openLink(p.target_url) })) : null);
 }
 
-function hitPost(hit) {
+function videoHitCard(hit) {
   const d = hit.document || {};
   const m = d.media_meta || {};
-  const isVideo = d.doc_kind === 'video';
-  const spec = [m.height >= 1080 ? '1080P+' : '', m.has_chinese_sub ? '🈵中字' : '', fmtSize(m.file_size_bytes)]
-    .filter(Boolean).join(' · ');
+  const dur = fmtDur(m.duration_secs);
+  const meta = fmtRelative(d.published_at) || (d.peer_title || '');
+  const favKey = `sousou_fav_${d.doc_id || ''}`;
+  let fav = loadFlag(favKey);
+  const favBtn = h('button', { type: 'button', class: `v-act${fav ? ' on' : ''}`, text: fav ? '★ 已收藏' : '☆ 收藏' });
+  favBtn.addEventListener('click', () => {
+    fav = !fav;
+    saveFlag(favKey, fav);
+    favBtn.classList.toggle('on', fav);
+    favBtn.textContent = fav ? '★ 已收藏' : '☆ 收藏';
+  });
+  const shareBtn = h('button', {
+    type: 'button', class: 'v-act', text: '↗ 分享',
+    onclick: () => {
+      if (!d.url) return;
+      openLink(`https://t.me/share/url?url=${encodeURIComponent(d.url)}&text=${encodeURIComponent(d.title || '')}`);
+    },
+  });
+  return h('article', { class: 'video-card' },
+    h('div', { class: 'v-badges' },
+      h('span', { class: 'v-pill', text: '▶ 视频' }),
+      dur ? h('span', { class: 'v-pill dur', text: `⏱ ${dur}` }) : null),
+    h('button', { type: 'button', class: 'v-title', onclick: () => openLink(d.url) },
+      h('span', { text: d.title || d.peer_title || '未命名视频' }),
+      h('span', { class: 'v-open', text: '↗' })),
+    h('div', { class: 'v-foot' },
+      h('span', { class: 'v-meta', text: meta }),
+      h('div', { class: 'v-acts' }, shareBtn, favBtn)));
+}
+
+function hitPost(hit) {
+  const d = hit.document || {};
+  if (d.doc_kind === 'video') return videoHitCard(hit);
   const open = h('button', { type: 'button', class: 'open-tg act-btn', text: '原帖 ↗', onclick: () => openLink(d.url) });
   const kindLabel = KIND_LABELS[d.doc_kind] || d.doc_kind || '';
 
@@ -246,12 +293,6 @@ function hitPost(hit) {
       open),
     h('div', { class: 'post-title', text: d.title || '' }),
     d.body ? h('div', { class: 'post-body', text: d.body }) : null,
-    isVideo ? h('button', { type: 'button', class: 'media-card', onclick: () => openLink(d.url) },
-      h('div', { class: 'play-btn', text: '▶' }),
-      h('div', { class: 'media-hint', text: '点击跳转 Telegram 原频道播放' }),
-      h('div', { class: 'media-badges' },
-        h('span', { class: 'mbadge', text: `⏱ ${fmtDur(m.duration_secs) || '正片'}` }),
-        h('span', { class: 'mbadge', text: spec || '视频' }))) : null,
     h('div', { class: 'actions' },
       likeButton(d),
       h('span', { class: 'act-btn', text: `🔁 ${Number(d.forwards) || 0}` }),
@@ -262,7 +303,15 @@ function hitPost(hit) {
 // 顶部搜索框 / 分类胶囊 / 底部导航
 // ---------------------------------------------------------------------------
 
+function syncSearchClear() {
+  const box = document.getElementById('q-box');
+  const btn = document.getElementById('search-clear');
+  if (!box || !btn) return;
+  btn.classList.toggle('hidden', box.value.length === 0);
+}
+
 function updateChrome() {
+  syncSearchClear();
   const top = document.getElementById('top');
   if (top) top.classList.toggle('hidden', state.nav !== 'search');
   const seg = document.getElementById('home-segments');
@@ -529,7 +578,6 @@ function renderSearchResults(data) {
   const nodes = [];
 
   nodes.push(h('div', { class: 'results-bar' },
-    h('button', { type: 'button', class: 'back-btn', text: '‹ 返回', onclick: () => goHome() }),
     h('div', { class: 'results-q', text: `“${state.query}”` }),
     h('div', { class: 'results-count', text: `共 ${Number(data.total_candidates) || 0} 条` })));
 
@@ -549,28 +597,57 @@ function renderSearchResults(data) {
   }
   nodes.push(chips);
 
-  const sortBox = h('div', { class: 'sort-toggle' },
-    h('button', {
-      type: 'button',
-      class: `sort-btn${s.sort === 'rel' ? ' active' : ''}`,
-      text: '♻️ 综合',
-      onclick: () => { if (s.sort !== 'rel') rerunSearch((x) => { x.sort = 'rel'; }); },
-    }),
-    h('button', {
-      type: 'button',
-      class: `sort-btn${s.sort === 'new' ? ' active' : ''}`,
-      text: '🆕 最新',
-      onclick: () => { if (s.sort !== 'new') rerunSearch((x) => { x.sort = 'new'; }); },
-    }));
-
-  const minor = h('button', {
+  const summaryParts = [s.sort === 'new' ? '最新' : '综合'];
+  if (s.minor) summaryParts.push('过滤未成年');
+  const summary = (s.sort === 'rel' && !s.minor) ? '排序和过滤不限' : summaryParts.join(' · ');
+  const open = !!s.filtersOpen;
+  const filterHead = h('button', {
     type: 'button',
-    class: `minor-btn${s.minor ? ' active' : ''}`,
-    'aria-pressed': String(!!s.minor),
-    text: s.minor ? '✅ 已过滤未成年' : '🔞 过滤未成年',
-    onclick: () => rerunSearch((x) => { x.minor = !x.minor; }),
-  });
-  nodes.push(h('div', { class: 'controls' }, sortBox, minor));
+    class: 'filter-head',
+    'aria-expanded': String(open),
+    onclick: () => { s.filtersOpen = !s.filtersOpen; renderSearchResults(data); },
+  },
+    h('span', { class: 'filter-head-left' },
+      h('span', { class: 'filter-ic', text: '☰' }),
+      h('span', { class: 'filter-title', text: '筛选' })),
+    h('span', { class: 'filter-head-right' },
+      h('span', { class: 'filter-summary', text: summary }),
+      h('span', { class: 'filter-chev', text: open ? '⌃' : '⌄' })));
+  const drawer = h('div', { class: 'filter-drawer' }, filterHead);
+  if (open) {
+    const sortRow = h('div', { class: 'filter-row' },
+      h('span', { class: 'filter-label', text: '排序' }),
+      h('div', { class: 'filter-opts' },
+        h('button', {
+          type: 'button', class: `filter-opt${s.sort === 'rel' ? ' active' : ''}`, text: '综合',
+          onclick: () => { if (s.sort !== 'rel') rerunSearch((x) => { x.sort = 'rel'; }); },
+        }),
+        h('button', {
+          type: 'button', class: `filter-opt${s.sort === 'new' ? ' active' : ''}`, text: '最新',
+          onclick: () => { if (s.sort !== 'new') rerunSearch((x) => { x.sort = 'new'; }); },
+        })));
+    const minorRow = h('div', { class: 'filter-row' },
+      h('span', { class: 'filter-label', text: '未成年' }),
+      h('div', { class: 'filter-opts' },
+        h('button', {
+          type: 'button', class: `filter-opt${!s.minor ? ' active' : ''}`, text: '不过滤',
+          onclick: () => { if (s.minor) rerunSearch((x) => { x.minor = false; }); },
+        }),
+        h('button', {
+          type: 'button', class: `filter-opt${s.minor ? ' active' : ''}`, text: '过滤未成年',
+          onclick: () => { if (!s.minor) rerunSearch((x) => { x.minor = true; }); },
+        })));
+    const resetRow = h('div', { class: 'filter-reset-row' },
+      h('button', {
+        type: 'button', class: 'filter-reset', text: '重置筛选',
+        onclick: () => {
+          if (s.sort === 'rel' && !s.minor) return;
+          rerunSearch((x) => { x.sort = 'rel'; x.minor = false; });
+        },
+      }));
+    drawer.append(h('div', { class: 'filter-body' }, sortRow, minorRow, resetRow));
+  }
+  nodes.push(drawer);
 
   if (data.top_ad) nodes.push(promotedPost(data.top_ad));
 
@@ -1180,11 +1257,23 @@ document.getElementById('search-btn').addEventListener('click', () => {
   else goHome();
 });
 
-document.getElementById('q-box').addEventListener('keydown', (e) => {
+const qBox = document.getElementById('q-box');
+qBox.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
     document.getElementById('search-btn').click();
   }
+});
+qBox.addEventListener('input', () => {
+  syncSearchClear();
+  // 清空输入即自动回退到首页（不再需要返回按钮）。
+  if (!qBox.value.trim() && state.query) goHome();
+});
+document.getElementById('search-clear').addEventListener('click', () => {
+  qBox.value = '';
+  syncSearchClear();
+  if (state.query) goHome();
+  else { renderHome(); qBox.focus(); }
 });
 
 for (const seg of document.querySelectorAll('#home-segments .seg')) {
