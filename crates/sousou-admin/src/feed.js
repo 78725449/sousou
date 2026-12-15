@@ -462,6 +462,38 @@ async function loadHot(force) {
   renderHot();
 }
 
+function windowFilterNode(rerender, onSelect) {
+  const winLabel = (DEFAULT_WINDOWS.find((w) => w.code === state.hotWindow) || DEFAULT_WINDOWS[0]).label;
+  return h('div', { class: 'hot-filter-wrap' },
+    state.hotMenuOpen ? h('div', {
+      class: 'hot-filter-backdrop',
+      onclick: () => { state.hotMenuOpen = false; rerender(); },
+    }) : null,
+    h('button', {
+      type: 'button',
+      class: `hot-filter-btn${state.hotMenuOpen ? ' open' : ''}`,
+      'aria-haspopup': 'listbox',
+      'aria-expanded': String(!!state.hotMenuOpen),
+      'aria-label': `时间筛选：${winLabel}`,
+      onclick: () => { state.hotMenuOpen = !state.hotMenuOpen; rerender(); },
+    },
+      h('span', { text: winLabel }),
+      h('span', { class: 'hot-filter-caret', text: state.hotMenuOpen ? '▴' : '▾' })),
+    state.hotMenuOpen ? h('div', { class: 'hot-filter-menu', role: 'listbox', 'aria-label': '时间筛选' },
+      ...DEFAULT_WINDOWS.map((w) => h('button', {
+        type: 'button',
+        class: `hot-filter-item${state.hotWindow === w.code ? ' active' : ''}`,
+        role: 'option',
+        'aria-selected': String(state.hotWindow === w.code),
+        text: w.label,
+        onclick: () => {
+          state.hotMenuOpen = false;
+          if (state.hotWindow === w.code) { rerender(); return; }
+          onSelect(w.code);
+        },
+      }))) : null);
+}
+
 function renderHot() {
   const view = document.getElementById('view');
   const data = (state.hot.data && state.hot.data.window === state.hotWindow) ? state.hot.data : null;
@@ -491,36 +523,7 @@ function renderHot() {
     });
   }
 
-  const winLabel = (DEFAULT_WINDOWS.find((w) => w.code === state.hotWindow) || DEFAULT_WINDOWS[0]).label;
-  const filter = h('div', { class: 'hot-filter-wrap' },
-    state.hotMenuOpen ? h('div', {
-      class: 'hot-filter-backdrop',
-      onclick: () => { state.hotMenuOpen = false; renderHot(); },
-    }) : null,
-    h('button', {
-      type: 'button',
-      class: `hot-filter-btn${state.hotMenuOpen ? ' open' : ''}`,
-      'aria-haspopup': 'listbox',
-      'aria-expanded': String(!!state.hotMenuOpen),
-      'aria-label': `热搜时间窗：${winLabel}`,
-      onclick: () => { state.hotMenuOpen = !state.hotMenuOpen; renderHot(); },
-    },
-      h('span', { text: winLabel }),
-      h('span', { class: 'hot-filter-caret', text: state.hotMenuOpen ? '▴' : '▾' })),
-    state.hotMenuOpen ? h('div', { class: 'hot-filter-menu', role: 'listbox', 'aria-label': '热搜时间窗' },
-      ...DEFAULT_WINDOWS.map((w) => h('button', {
-        type: 'button',
-        class: `hot-filter-item${state.hotWindow === w.code ? ' active' : ''}`,
-        role: 'option',
-        'aria-selected': String(state.hotWindow === w.code),
-        text: w.label,
-        onclick: () => {
-          state.hotMenuOpen = false;
-          if (state.hotWindow === w.code) { renderHot(); return; }
-          state.hotWindow = w.code;
-          loadHot(true);
-        },
-      }))) : null);
+  const filter = windowFilterNode(renderHot, (code) => { state.hotWindow = code; loadHot(true); });
 
   view.replaceChildren(h('section', { class: 'card' },
     h('div', { class: 'card-head hot-head' },
@@ -533,11 +536,15 @@ function renderHot() {
 function renderRanking(seg) {
   const view = document.getElementById('view');
   const title = RANK_TITLES[seg] || '🏆 排行榜';
+  const filter = windowFilterNode(() => renderRanking(seg), (code) => { state.hotWindow = code; renderRanking(seg); });
   view.replaceChildren(h('section', { class: 'card rank-card' },
-    h('div', { class: 'card-head' },
-      h('div', {}, h('div', { class: 'card-title', text: title }))),
-    h('div', { class: 'hot-list' },
-      h('div', { class: 'empty', text: '暂无达标榜单数据' }))));
+    h('div', { class: 'card-head hot-head' },
+      h('div', { class: 'hot-head-title' },
+        h('div', { class: 'card-title', text: title })),
+      h('div', { class: 'hot-head-right' }, filter)),
+    h('div', { class: 'hot-list rank-list' },
+      h('div', { class: 'rank-empty' },
+        h('div', { class: 'empty', text: '暂无达标榜单数据' })))));
 }
 
 // ---------------------------------------------------------------------------
