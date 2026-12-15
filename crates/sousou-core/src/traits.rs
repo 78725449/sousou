@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::models::*;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
 /// Raw candidate recalled by Tantivy (lexical) or Qdrant (semantic vector).
@@ -297,8 +298,13 @@ pub trait StorageRepository: Send + Sync {
         chat_type: &str,
     ) -> Result<()>;
     async fn get_user_recent_queries(&self, tg_user_id: i64, limit: usize) -> Result<Vec<String>>;
-    /// 热搜词统计：search_logs 里最近 `days` 天的 query_raw 按次数排行。
-    async fn hot_keywords(&self, days: i64, limit: usize) -> Result<Vec<(String, i64)>>;
+    /// 热搜词统计：search_logs 中 `[from, to)` 内的非空 query_raw 按次数排行。
+    async fn hot_keywords(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<(String, i64)>>;
     /// R-25: search log with branch / section / result source / bot profile.
     #[allow(clippy::too_many_arguments)]
     async fn record_search_log_ext(

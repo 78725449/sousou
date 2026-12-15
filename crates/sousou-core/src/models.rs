@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -973,4 +973,251 @@ pub struct RankingSnapshot {
     pub rank_key: String,
     pub computed_at: Option<DateTime<Utc>>,
     pub items: serde_json::Value,
+}
+
+// ---------------------------------------------------------------------------
+// 热搜词时间窗（Bot / Miniapp 共用）
+// ---------------------------------------------------------------------------
+
+/// 热搜词时间窗：今天 / 昨天 / 近三天 / 近七天 / 当月。
+/// 边界按 Asia/Shanghai (UTC+8) 的本地自然日计算。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotWindow {
+    Today,
+    Yesterday,
+    ThreeDays,
+    SevenDays,
+    Month,
+}
+
+impl HotWindow {
+    pub const ALL: [HotWindow; 5] = [
+        Self::Today,
+        Self::Yesterday,
+        Self::ThreeDays,
+        Self::SevenDays,
+        Self::Month,
+    ];
+    /// 默认时间窗：近三天（与筛选条的默认选中项一致）。
+    pub const DEFAULT: HotWindow = Self::ThreeDays;
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Yesterday => "yesterday",
+            Self::ThreeDays => "3d",
+            Self::SevenDays => "7d",
+            Self::Month => "month",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Today => "今天",
+            Self::Yesterday => "昨天",
+            Self::ThreeDays => "近三天",
+            Self::SevenDays => "近七天",
+            Self::Month => "当月",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code.trim().to_ascii_lowercase().as_str() {
+            "today" | "day" | "1d" | "1" => Some(Self::Today),
+            "yesterday" | "prev_day" | "2" => Some(Self::Yesterday),
+            "3d" | "three_days" | "three" | "3" => Some(Self::ThreeDays),
+            "7d" | "seven_days" | "seven" | "week" | "7" => Some(Self::SevenDays),
+            "month" | "monthly" | "30d" | "30" => Some(Self::Month),
+            _ => None,
+        }
+    }
+
+    /// 兼容旧接口 `?days=N`。
+    pub fn from_legacy_days(days: i64) -> Self {
+        if days <= 1 {
+            Self::Today
+        } else if days <= 3 {
+            Self::ThreeDays
+        } else if days <= 7 {
+            Self::SevenDays
+        } else {
+            Self::Month
+        }
+    }
+
+    pub fn days_span(self) -> i64 {
+        match self {
+            Self::Today | Self::Yesterday => 1,
+            Self::ThreeDays => 3,
+            Self::SevenDays => 7,
+            Self::Month => 30,
+        }
+    }
+
+    /// 当前时间窗 `[from, to)`（UTC）。
+    pub fn range(self, now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
+        let offset = shanghai_offset();
+        let local = now.with_timezone(&offset);
+        let today_start = local_midnight_utc(&offset, local.date_naive());
+        let day = Duration::days(1);
+        match self {
+            Self::Today => (today_start, today_start + day),
+            Self::Yesterday => (today_start - day, today_start),
+            Self::ThreeDays => (today_start - Duration::days(2), today_start + day),
+            Self::SevenDays => (today_start - Duration::days(6), today_start + day),
+            Self::Month => {
+                let first = NaiveDate::from_ymd_opt(local.year(), local.month(), 1)
+                    .expect("valid month");
+                let (ny, nm) = if local.month() == 12 {
+                    (local.year() + 1, 1)
+                } else {
+                    (local.year(), local.month() + 1)
+                };
+                let next = NaiveDate::from_ymd_opt(ny, nm, 1).expect("valid next month");
+                (
+                    local_midnight_utc(&offset, first),
+                    local_midnight_utc(&offset, next),
+                )
+            }
+        }
+    }
+
+    /// 紧邻当前窗口之前的等长窗口，用来计算「升 / 新 / 热」趋势标记。
+    pub fn previous_range(self, now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
+        let (from, to) = self.range(now);
+        match self {
+            Self::Month => {
+                let offset = shanghai_offset();
+                let local_from = from.with_timezone(&offset);
+                let (py, pm) = if local_from.month() == 1 {
+                    (local_from.year() - 1, 12)
+                } else {
+                    (local_from.year(), local_from.month() - 1)
+                };
+                let prev_first =
+                    NaiveDate::from_ymd_opt(py, pm, 1).expect("valid prev month");
+                (local_midnight_utc(&offset, prev_first), from)
+            }
+            _ => {
+                let span = to - from;
+                (from - span, from)
+            }
+        }
+    }
+}
+
+fn shanghai_offset() -> FixedOffset {
+    FixedOffset::east_opt(8 * 3600).expect("UTC+8 is a valid fixed offset")
+}
+
+fn local_midnight_utc(offset: &FixedOffset, date: NaiveDate) -> DateTime<Utc> {
+    offset
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0).expect("valid midnight"))
+        .single()
+        .expect("unambiguous local midnight")
+        .with_timezone(&Utc)
+}
+
+/// 一条带趋势标记的热搜词。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HotKeywordRow {
+    pub keyword: String,
+    pub count: i64,
+    /// `new`（上期没有）/ `up`（比上期增长）/ `hot`（高位持平）/ None
+    pub trend: Option<String>,
+    /// 成人/NSFW 信号（由调用方按需填充），Miniapp「18+ 成人热点」开关据此筛选。
+    #[serde(default)]
+    pub adult: bool,
+}
+
+/// 用上一时间窗的数据给当前热搜词打趋势标记。
+pub fn compute_hot_trends(
+    current: Vec<(String, i64)>,
+    previous: &[(String, i64)],
+) -> Vec<HotKeywordRow> {
+    let prev: HashMap<&str, i64> = previous.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+    current
+        .into_iter()
+        .map(|(keyword, count)| {
+            let before = prev.get(keyword.as_str()).copied().unwrap_or(0);
+            let trend = if before == 0 {
+                Some("new".to_string())
+            } else if count > before {
+                Some("up".to_string())
+            } else if count >= 3 {
+                Some("hot".to_string())
+            } else {
+                None
+            };
+            HotKeywordRow { keyword, count, trend, adult: false }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod hot_window_tests {
+    use super::*;
+
+    #[test]
+    fn window_codes_labels_and_legacy_days_roundtrip() {
+        assert_eq!(HotWindow::ALL.len(), 5);
+        for w in HotWindow::ALL {
+            assert_eq!(HotWindow::from_code(w.code()), Some(w));
+            assert!(!w.label().is_empty());
+        }
+        assert_eq!(HotWindow::from_code("3D"), Some(HotWindow::ThreeDays));
+        assert_eq!(HotWindow::from_code("unknown"), None);
+        assert_eq!(HotWindow::from_legacy_days(1), HotWindow::Today);
+        assert_eq!(HotWindow::from_legacy_days(7), HotWindow::SevenDays);
+        assert_eq!(HotWindow::DEFAULT, HotWindow::ThreeDays);
+    }
+
+    #[test]
+    fn ranges_use_shanghai_midnight_and_are_contiguous() {
+        // 2026-12-15 03:00 UTC == 2026-12-15 11:00 Asia/Shanghai
+        let now = DateTime::parse_from_rfc3339("2026-12-15T03:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let (today_from, today_to) = HotWindow::Today.range(now);
+        assert_eq!(today_from.to_rfc3339(), "2026-12-14T16:00:00+00:00");
+        assert_eq!(today_to.to_rfc3339(), "2026-12-15T16:00:00+00:00");
+
+        let (y_from, y_to) = HotWindow::Yesterday.range(now);
+        assert_eq!(y_to, today_from);
+        assert_eq!((y_to - y_from).num_hours(), 24);
+
+        let (d3_from, d3_to) = HotWindow::ThreeDays.range(now);
+        assert_eq!(d3_to, today_to);
+        assert_eq!((d3_to - d3_from).num_hours(), 72);
+
+        let (d7_from, d7_to) = HotWindow::SevenDays.range(now);
+        assert_eq!((d7_to - d7_from).num_hours(), 24 * 7);
+        assert!(d7_from < d3_from);
+
+        let (m_from, m_to) = HotWindow::Month.range(now);
+        assert_eq!(m_from.to_rfc3339(), "2026-11-30T16:00:00+00:00");
+        assert_eq!(m_to.to_rfc3339(), "2026-12-31T16:00:00+00:00");
+
+        // Previous window is contiguous with the current one.
+        let (p_from, p_to) = HotWindow::ThreeDays.previous_range(now);
+        assert_eq!(p_to, d3_from);
+        assert_eq!((p_to - p_from).num_hours(), 72);
+        let (pm_from, pm_to) = HotWindow::Month.previous_range(now);
+        assert_eq!(pm_to, m_from);
+        assert_eq!(pm_from.to_rfc3339(), "2026-10-31T16:00:00+00:00");
+    }
+
+    #[test]
+    fn trends_mark_new_up_and_hot() {
+        let current = vec![
+            ("新词".to_string(), 5),
+            ("上升".to_string(), 8),
+            ("老热词".to_string(), 4),
+        ];
+        let prev = vec![("上升".to_string(), 3), ("老热词".to_string(), 10)];
+        let rows = compute_hot_trends(current, &prev);
+        assert_eq!(rows[0].trend.as_deref(), Some("new"));
+        assert_eq!(rows[1].trend.as_deref(), Some("up"));
+        assert_eq!(rows[2].trend.as_deref(), Some("hot"));
+    }
 }

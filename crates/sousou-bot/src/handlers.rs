@@ -106,6 +106,131 @@ async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboard
     rows
 }
 
+const START_WELCOME: &str = concat!(
+    "🐱 <b>欢迎使用【猫探 MaoTan】全网搜片 &amp; 热推引擎</b>\n\n",
+    "直接发送任意<b>关键词 / 番号(如 SSNI-888) / 频道名 / 技术术语</b>即可毫秒级搜索：\n",
+    "• 🎬 <b>视频专享增强</b>：自动置顶直出完整正片，重锤30秒VIP引流假片，支持 <code>长片&gt;15m / 高清 / 中字</code> 筛选\n",
+    "• 🐾 <b>X 风格刷热推</b>：点击下方按钮或左下角菜单 <b>[🐾 刷热推]</b> 即可像刷 X 一样沉浸式刷遍 TG 长片与热榜\n",
+    "• 🔎 在任意聊天输入 <code>@机器人用户名 关键词</code> 也能直接搜\n",
+    "• 📥 <code>/submit @频道或链接</code>：自助提交群组/频道极速收录\n",
+    "• 💰 <code>/wallet</code>：群主拉Bot进群赚分成（支持 1:1 免损兑换推广金）\n",
+    "• 🏦 <code>/withdraw 金额 地址</code>：群主收益提现\n",
+    "• 📢 <code>/newad 词|文案|链接|出价</code>：使用推广金自助开启关键词置顶竞价\n",
+    "• 📢 官方防失联导航频道：@maotan_cn | 专享备用号：@maotan_vip_bot"
+);
+
+/// /start 主菜单键盘（含 web app 入口 + 编排层 menu_items）。
+async fn start_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButton>> {
+    let mut rows = Vec::new();
+    if let Some(base) = &ctx.public_base_url {
+        if base.starts_with("https://") {
+            if let Ok(feed_url) = Url::parse(&format!("{}/feed", base.trim_end_matches('/'))) {
+                rows.push(vec![InlineKeyboardButton::web_app(
+                    "🐾 全屏打开 X 风格刷片热推流",
+                    WebAppInfo { url: feed_url },
+                )]);
+            }
+        }
+    }
+    // startgroup deep link: Telegram asks the user to pick a group and adds the bot.
+    if let Ok(add_url) = Url::parse(&format!("https://t.me/{}?startgroup=add", ctx.endpoint.username)) {
+        rows.push(vec![InlineKeyboardButton::url("➕ 拉我进群（群主赚搜索分成）", add_url)]);
+    }
+    rows.push(vec![InlineKeyboardButton::switch_inline_query_current_chat("🔎 试试内联搜索", "")]);
+    // 编排层：menu_items 表配置的菜单（极搜式 热搜 / 发现 / 群频道榜 / 我的 / 帮助 / 赚钱 / 拉群拉频道）
+    rows.extend(configured_menu_rows(ctx).await);
+    rows
+}
+
+/// 🔥 热搜（menu|hot）：展示当前时间窗的热搜词 + 5 个时间窗筛选按钮
+/// （今天 / 昨天 / 近三天 / 近七天 / 当月，默认近三天）。
+/// 关键词按钮走 /start q_<token> 深链，点一下直接发起搜索。
+async fn render_hot_page(
+    ctx: &BotRuntimeContext,
+    window: HotWindow,
+) -> (String, InlineKeyboardMarkup) {
+    let now = Utc::now();
+    let (from, to) = window.range(now);
+    let rows = ctx
+        .engine
+        .storage
+        .hot_keywords(from, to, 10)
+        .await
+        .unwrap_or_default();
+    let (pfrom, pto) = window.previous_range(now);
+    let previous = ctx
+        .engine
+        .storage
+        .hot_keywords(pfrom, pto, 200)
+        .await
+        .unwrap_or_default();
+    let mut hot = compute_hot_trends(rows, &previous);
+    hot.truncate(10);
+
+    let mut text = format!("🔥 热搜榜 · {}\n", window.label());
+    if hot.is_empty() {
+        let fallback = ctx.engine.storage.list_keywords(10).await.unwrap_or_default();
+        if fallback.is_empty() {
+            text.push_str("\n该时间窗暂无搜索记录。\n直接发送关键词即可搜索。");
+        } else {
+            text.push_str("\n暂无搜索记录，先看看运营配置热词：\n");
+            for (i, k) in fallback.iter().enumerate() {
+                text.push_str(&format!("{}. {} · {}次\n", i + 1, k.title, k.sea));
+            }
+        }
+    } else {
+        text.push('\n');
+        for (i, r) in hot.iter().enumerate() {
+            let mark = match r.trend.as_deref() {
+                Some("new") => " 🆕",
+                Some("up") => " ↑",
+                Some("hot") => " 🔥",
+                _ => "",
+            };
+            text.push_str(&format!("{}. {} · {}次{}\n", i + 1, r.keyword, r.count, mark));
+        }
+    }
+
+    let mut kb_rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    kb_rows.push(
+        HotWindow::ALL
+            .iter()
+            .map(|w| {
+                let label = if *w == window {
+                    format!("{}✓", w.label())
+                } else {
+                    w.label().to_string()
+                };
+                InlineKeyboardButton::callback(label, format!("menu|hot|{}", w.code()))
+            })
+            .collect(),
+    );
+    let mut kw_row: Vec<InlineKeyboardButton> = Vec::new();
+    for (i, r) in hot.iter().enumerate() {
+        let token = query_token(&r.keyword);
+        if ctx.engine.storage.put_query_token(&token, &r.keyword).await.is_err() {
+            continue;
+        }
+        if let Ok(url) = Url::parse(&format!(
+            "https://t.me/{}?start=q_{}",
+            ctx.endpoint.username, token
+        )) {
+            kw_row.push(InlineKeyboardButton::url(
+                format!("{}. {}", i + 1, truncate_chars(&r.keyword, 22)),
+                url,
+            ));
+            if kw_row.len() == 2 {
+                kb_rows.push(std::mem::take(&mut kw_row));
+            }
+        }
+    }
+    if !kw_row.is_empty() {
+        kb_rows.push(kw_row);
+    }
+    kb_rows.push(vec![InlineKeyboardButton::callback("🔙 返回菜单", "menu|home")]);
+    (text, InlineKeyboardMarkup::new(kb_rows))
+}
+
 #[derive(Clone)]
 pub struct BotRuntimeContext {
     pub endpoint: BotEndpointConfig,
@@ -369,37 +494,8 @@ async fn handle_message(
             // onboarding itself happens in the my_chat_member handler.
             return Ok(());
         }
-        let welcome = concat!(
-            "🐱 <b>欢迎使用【猫探 MaoTan】全网搜片 &amp; 热推引擎</b>\n\n",
-            "直接发送任意<b>关键词 / 番号(如 SSNI-888) / 频道名 / 技术术语</b>即可毫秒级搜索：\n",
-            "• 🎬 <b>视频专享增强</b>：自动置顶直出完整正片，重锤30秒VIP引流假片，支持 <code>长片&gt;15m / 高清 / 中字</code> 筛选\n",
-            "• 🐾 <b>X 风格刷热推</b>：点击下方按钮或左下角菜单 <b>[🐾 刷热推]</b> 即可像刷 X 一样沉浸式刷遍 TG 长片与热榜\n",
-            "• 🔎 在任意聊天输入 <code>@机器人用户名 关键词</code> 也能直接搜\n",
-            "• 📥 <code>/submit @频道或链接</code>：自助提交群组/频道极速收录\n",
-            "• 💰 <code>/wallet</code>：群主拉Bot进群赚分成（支持 1:1 免损兑换推广金）\n",
-            "• 🏦 <code>/withdraw 金额 地址</code>：群主收益提现\n",
-            "• 📢 <code>/newad 词|文案|链接|出价</code>：使用推广金自助开启关键词置顶竞价\n",
-            "• 📢 官方防失联导航频道：@maotan_cn | 专享备用号：@maotan_vip_bot"
-        );
-        let mut rows = Vec::new();
-        if let Some(base) = &ctx.public_base_url {
-            if base.starts_with("https://") {
-                if let Ok(feed_url) = Url::parse(&format!("{}/feed", base.trim_end_matches('/'))) {
-                    rows.push(vec![InlineKeyboardButton::web_app(
-                        "🐾 全屏打开 X 风格刷片热推流",
-                        WebAppInfo { url: feed_url },
-                    )]);
-                }
-            }
-        }
-        // startgroup deep link: Telegram asks the user to pick a group and adds the bot.
-        if let Ok(add_url) = Url::parse(&format!("https://t.me/{}?startgroup=add", ctx.endpoint.username)) {
-            rows.push(vec![InlineKeyboardButton::url("➕ 拉我进群（群主赚搜索分成）", add_url)]);
-        }
-        rows.push(vec![InlineKeyboardButton::switch_inline_query_current_chat("🔎 试试内联搜索", "")]);
-        // 编排层：menu_items 表配置的菜单（极搜式 热搜 / 发现 / 群频道榜 / 我的 / 帮助 / 赚钱 / 拉群拉频道）
-        rows.extend(configured_menu_rows(&ctx).await);
-        bot.send_message(msg.chat.id, welcome)
+        let rows = start_menu_rows(&ctx).await;
+        bot.send_message(msg.chat.id, START_WELCOME)
             .parse_mode(ParseMode::Html)
             .reply_markup(InlineKeyboardMarkup::new(rows))
             .await?;
@@ -1102,31 +1198,45 @@ async fn handle_callback(
                 }
             }
         }
+        // 编排菜单：热搜时间窗筛选（今天 / 昨天 / 近三天 / 近七天 / 当月），原地刷新文本与键盘。
+        ["menu", "hot", win] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let window = HotWindow::from_code(win).unwrap_or(HotWindow::DEFAULT);
+            let (text, kb) = render_hot_page(&ctx, window).await;
+            if let Some(message) = q.regular_message() {
+                let _ = bot
+                    .edit_message_text(message.chat.id, message.id, text)
+                    .reply_markup(kb)
+                    .await;
+            }
+        }
+        // 返回 /start 主菜单。
+        ["menu", "home"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            if let Some(message) = q.regular_message() {
+                let rows = start_menu_rows(&ctx).await;
+                let _ = bot
+                    .edit_message_text(message.chat.id, message.id, START_WELCOME)
+                    .parse_mode(ParseMode::Html)
+                    .reply_markup(InlineKeyboardMarkup::new(rows))
+                    .await;
+            }
+        }
         // 编排菜单回调: menu|hot|discover|rank|help|me|earn
         ["menu", key] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let text = match *key {
-                "hot" => {
-                    let hot = ctx.engine.storage.hot_keywords(7, 10).await.unwrap_or_default();
-                    if !hot.is_empty() {
-                        let mut s = String::from("🔥 热搜榜（近 7 天）\n");
-                        for (i, (kw, n)) in hot.iter().enumerate() {
-                            s.push_str(&format!("{}. {} · {}次\n", i + 1, kw, n));
-                        }
-                        s
-                    } else {
-                        let kws = ctx.engine.storage.list_keywords(10).await.unwrap_or_default();
-                        if kws.is_empty() {
-                            "暂无热搜词（还没有搜索记录）。".to_string()
-                        } else {
-                            let mut s = String::from("🔥 热搜榜\n");
-                            for (i, k) in kws.iter().enumerate() {
-                                s.push_str(&format!("{}. {} · {}次\n", i + 1, k.title, k.sea));
-                            }
-                            s
-                        }
-                    }
+            if *key == "hot" {
+                let (text, kb) = render_hot_page(&ctx, HotWindow::DEFAULT).await;
+                if let Some(message) = q.regular_message() {
+                    let _ = bot
+                        .edit_message_text(message.chat.id, message.id, text)
+                        .reply_markup(kb)
+                        .await;
                 }
+                return Ok(());
+            }
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let text = match *key {
                 "discover" => {
                     let cats = ctx.engine.storage.list_categories(None).await.unwrap_or_default();
                     let enabled: Vec<Category> = cats.into_iter().filter(|c| c.enabled).collect();
@@ -1601,3 +1711,73 @@ mod recharge_tests {
         assert_eq!(parse_recharge_amount("abc"), None);
     }
 }
+
+#[cfg(test)]
+mod hot_page_tests {
+    use super::*;
+    use sousou_index::SearchEngine;
+    use sousou_storage::MemoryStorage;
+    use std::sync::Arc;
+
+    async fn test_ctx() -> BotRuntimeContext {
+        let storage = Arc::new(MemoryStorage::new());
+        let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
+        for _ in 0..3 {
+            storage
+                .record_search_log(None, None, "test_bot", "星际穿越", "all", 1, 10, "private")
+                .await
+                .unwrap();
+        }
+        BotRuntimeContext {
+            endpoint: BotEndpointConfig {
+                token: "t".into(),
+                username: "test_bot".into(),
+                profile_mode: BotProfileMode::FullAccess,
+                companion_bot_username: None,
+            },
+            engine,
+            group_prefixes: vec![],
+            public_base_url: None,
+            withdraw_min_cents: 0,
+            payment: None,
+            recharge_prompts: Arc::new(dashmap::DashMap::new()),
+            group_card_seen: Arc::new(dashmap::DashMap::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn hot_page_has_five_window_buttons_and_defaults_to_three_days() {
+        let ctx = test_ctx().await;
+        let (text, kb) = render_hot_page(&ctx, HotWindow::DEFAULT).await;
+        assert!(text.contains("热搜榜 · 近三天"), "{text}");
+        assert!(text.contains("星际穿越"), "{text}");
+        let row0 = &kb.inline_keyboard[0];
+        assert_eq!(row0.len(), 5);
+        let labels: Vec<&str> = row0.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(labels, vec!["今天", "昨天", "近三天✓", "近七天", "当月"]);
+        assert_eq!(
+            row0[2].kind,
+            teloxide::types::InlineKeyboardButtonKind::CallbackData("menu|hot|3d".into())
+        );
+        // keyword deep-link button + back button are present
+        assert!(kb
+            .inline_keyboard
+            .iter()
+            .any(|row| row.iter().any(|b| b.text.contains("星际穿越"))));
+        assert!(kb
+            .inline_keyboard
+            .last()
+            .unwrap()
+            .iter()
+            .any(|b| b.text == "🔙 返回菜单"));
+    }
+
+    #[tokio::test]
+    async fn hot_page_yesterday_window_is_empty_for_fresh_searches() {
+        let ctx = test_ctx().await;
+        let (text, _) = render_hot_page(&ctx, HotWindow::Yesterday).await;
+        assert!(text.contains("热搜榜 · 昨天"), "{text}");
+        assert!(!text.contains("星际穿越"), "{text}");
+    }
+}
+

@@ -2869,13 +2869,19 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(row.as_ref().map(row_to_ranking_snapshot))
     }
 
-    async fn hot_keywords(&self, days: i64, limit: usize) -> Result<Vec<(String, i64)>> {
+    async fn hot_keywords(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<(String, i64)>> {
         let rows = sqlx::query(
-            "SELECT query_raw, COUNT(*)::bigint AS n FROM search_logs \
-             WHERE created_at >= NOW() - ($1 || ' days')::interval \
-             GROUP BY query_raw ORDER BY n DESC, query_raw ASC LIMIT $2",
+            "SELECT query_raw, COUNT(*)::bigint AS n FROM search_logs
+             WHERE created_at >= $1 AND created_at < $2 AND btrim(query_raw) <> ''
+             GROUP BY query_raw ORDER BY n DESC, query_raw ASC LIMIT $3",
         )
-        .bind(days.max(1).to_string())
+        .bind(from)
+        .bind(to)
         .bind(limit as i64)
         .fetch_all(&self.pg)
         .await

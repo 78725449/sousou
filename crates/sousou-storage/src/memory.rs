@@ -1749,12 +1749,19 @@ impl StorageRepository for MemoryStorage {
         Ok(self.ranking_snapshots.read().get(rank_key).cloned())
     }
 
-    async fn hot_keywords(&self, days: i64, limit: usize) -> Result<Vec<(String, i64)>> {
-        let cutoff = Utc::now() - Duration::days(days.max(1));
+    async fn hot_keywords(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<(String, i64)>> {
         let mut counts: HashMap<String, i64> = HashMap::new();
         for log in self.search_logs.read().iter() {
-            if log.at >= cutoff {
-                *counts.entry(log.query.trim().to_string()).or_insert(0) += 1;
+            if log.at >= from && log.at < to {
+                let kw = log.query.trim();
+                if !kw.is_empty() {
+                    *counts.entry(kw.to_string()).or_insert(0) += 1;
+                }
             }
         }
         let mut rows: Vec<(String, i64)> = counts.into_iter().collect();
@@ -1848,3 +1855,75 @@ impl StorageRepository for MemoryStorage {
         })
     }
 }
+
+#[cfg(test)]
+mod hot_window_storage_tests {
+    use super::*;
+    use chrono::Duration;
+    use sousou_core::HotWindow;
+
+    fn push_log(storage: &MemoryStorage, at: DateTime<Utc>, query: &str) {
+        storage.search_logs.write().push(MemSearchLog {
+            at,
+            tg_user_id: None,
+            bot_username: "bot".to_string(),
+            query: query.to_string(),
+            result_count: 0,
+            latency_ms: 0,
+        });
+    }
+
+    #[tokio::test]
+    async fn hot_keywords_respect_each_window_boundary() {
+        let storage = MemoryStorage::new();
+        let now = Utc::now();
+        let (today_from, today_to) = HotWindow::Today.range(now);
+        push_log(&storage, today_from + Duration::minutes(1), "今天词");
+        push_log(&storage, today_from - Duration::minutes(1), "昨天词");
+        push_log(&storage, today_from - Duration::days(1) - Duration::minutes(1), "前天词");
+        push_log(&storage, today_from - Duration::days(5), "七天词");
+        push_log(&storage, today_from + Duration::minutes(2), "   ");
+        let (month_from, _) = HotWindow::Month.range(now);
+        push_log(&storage, month_from - Duration::minutes(1), "上月词");
+
+        let rows = storage.hot_keywords(today_from, today_to, 10).await.unwrap();
+        assert!(rows.iter().any(|(k, c)| k == "今天词" && *c == 1));
+        assert!(!rows.iter().any(|(k, _)| k == "昨天词"));
+        assert!(!rows.iter().any(|(k, _)| k.trim().is_empty()));
+
+        let (yf, yt) = HotWindow::Yesterday.range(now);
+        let rows = storage.hot_keywords(yf, yt, 10).await.unwrap();
+        assert_eq!(rows.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), vec!["昨天词"]);
+
+        let (d3f, d3t) = HotWindow::ThreeDays.range(now);
+        let rows = storage.hot_keywords(d3f, d3t, 10).await.unwrap();
+        let keys: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains(&"今天词") && keys.contains(&"昨天词") && keys.contains(&"前天词"));
+        assert!(!keys.contains(&"七天词"));
+
+        let (d7f, d7t) = HotWindow::SevenDays.range(now);
+        let rows = storage.hot_keywords(d7f, d7t, 10).await.unwrap();
+        assert!(rows.iter().any(|(k, _)| k == "七天词"));
+
+        let (mf, mt) = HotWindow::Month.range(now);
+        let rows = storage.hot_keywords(mf, mt, 10).await.unwrap();
+        assert!(rows.iter().any(|(k, _)| k == "今天词"));
+        assert!(!rows.iter().any(|(k, _)| k == "上月词"));
+    }
+
+    #[tokio::test]
+    async fn hot_keywords_sort_by_count_then_keyword_and_respect_limit() {
+        let storage = MemoryStorage::new();
+        let now = Utc::now();
+        let (from, to) = HotWindow::Today.range(now);
+        let at = from + Duration::minutes(5);
+        push_log(&storage, at, "b");
+        push_log(&storage, at, "a");
+        push_log(&storage, at, "a");
+        push_log(&storage, at, "c");
+        push_log(&storage, at, "c");
+        let rows = storage.hot_keywords(from, to, 2).await.unwrap();
+        assert_eq!(rows, vec![("a".to_string(), 2), ("c".to_string(), 2)]);
+    }
+}
+

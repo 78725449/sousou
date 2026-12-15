@@ -4222,6 +4222,7 @@ dependencies = [
  "sousou-crawler",
  "sousou-index",
  "sousou-payments",
+ "sousou-storage",
  "teloxide",
  "tokio",
  "tracing",

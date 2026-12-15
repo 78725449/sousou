@@ -496,6 +496,36 @@ async fn get_feed_timeline(
     let tab = params.tab.as_deref().unwrap_or("foryou");
     let uid = webapp_user(&headers, &st.config);
     let req = match tab {
+        "group" => SearchRequest {
+            raw_query: "群组 交流 讨论 资源 社群".to_string(),
+            branch_filter: Some("group".to_string()),
+            sort_mode: SortMode::Relevance,
+            page: 1,
+            page_size: 20,
+            tg_user_id: uid,
+            bot_profile: BotProfileMode::FullAccess,
+            ..Default::default()
+        },
+        "channel" => SearchRequest {
+            raw_query: "频道 更新 资讯 资源 发布".to_string(),
+            branch_filter: Some("channel".to_string()),
+            sort_mode: SortMode::Relevance,
+            page: 1,
+            page_size: 20,
+            tg_user_id: uid,
+            bot_profile: BotProfileMode::FullAccess,
+            ..Default::default()
+        },
+        "content" => SearchRequest {
+            raw_query: "高清 正片 视频 内容 图文".to_string(),
+            branch_filter: Some("content".to_string()),
+            sort_mode: SortMode::Relevance,
+            page: 1,
+            page_size: 20,
+            tg_user_id: uid,
+            bot_profile: BotProfileMode::FullAccess,
+            ..Default::default()
+        },
         "video" => SearchRequest {
             raw_query: "高清 中字 视频 实战 正片".to_string(),
             category_filter: Some(DocKind::Video),
@@ -623,6 +653,15 @@ pub struct ExplainReq {
     pub facets: Option<std::collections::BTreeMap<String, String>>,
     /// Result branch: all | video | group | channel | content | sticker.
     pub branch: Option<String>,
+    /// 排序方式：rel（综合，默认）| new（最新）| hot（最热）。
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub page: Option<usize>,
+    #[serde(default)]
+    pub page_size: Option<usize>,
+    /// 是否过滤未成年内容（结果页开关）。
+    #[serde(default)]
+    pub minor_filter: bool,
 }
 
 async fn explain_search(
@@ -643,10 +682,10 @@ async fn explain_search(
             .unwrap_or(VideoSubFilter::All),
         facets: body.facets.unwrap_or_default(),
         branch_filter: body.branch,
-        minor_filter: false,
-        sort_mode: SortMode::Relevance,
-        page: 1,
-        page_size: 15,
+        minor_filter: body.minor_filter,
+        sort_mode: SortMode::from_code(body.sort.as_deref().unwrap_or("rel")),
+        page: body.page.unwrap_or(1).max(1),
+        page_size: body.page_size.unwrap_or(15).clamp(1, 50),
         tg_user_id: None,
         source_group_id: None,
         bot_profile: profile,

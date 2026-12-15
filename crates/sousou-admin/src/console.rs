@@ -3,6 +3,7 @@
 //! Every route here sits behind [`require_admin`].
 
 use crate::AdminState;
+use chrono::Utc;
 use axum::{
     extract::{Path, Query, Request, State},
     http::StatusCode,
@@ -1666,7 +1667,14 @@ pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
         .filter(|m| m.enabled)
         .collect();
     let defs = st.engine.storage.list_ranking_defs().await?;
-    Ok(Json(json!({ "menu_items": items, "ranking_defs": defs })))
+    let bot_username = st
+        .config
+        .bot_endpoints
+        .iter()
+        .find(|b| b.profile_mode == BotProfileMode::FullAccess)
+        .or_else(|| st.config.bot_endpoints.first())
+        .map(|b| b.username.clone());
+    Ok(Json(json!({ "menu_items": items, "ranking_defs": defs, "bot_username": bot_username })))
 }
 
 /// Public: latest ranking snapshots.
@@ -1687,21 +1695,80 @@ pub async fn public_rankings(State(st): State<AdminState>) -> ApiResult {
 
 #[derive(Deserialize)]
 pub struct HotKeywordsQuery {
+    /// 时间窗：today | yesterday | 3d | 7d | month；缺省为 3d（近三天）。
+    pub window: Option<String>,
+    /// 兼容旧参数 `?days=N`。
     pub days: Option<i64>,
     pub limit: Option<usize>,
 }
 
+/// 热搜词统计（按请求实时算，不进定时任务）：
+/// 支持今天 / 昨天 / 近三天 / 近七天 / 当月 五个时间窗，
+/// 并与上一时间窗对比输出趋势标记（new/up/hot），供 Bot 与 Miniapp 共用。
 pub async fn public_hot_keywords(
     State(st): State<AdminState>,
     Query(q): Query<HotKeywordsQuery>,
 ) -> ApiResult {
-    let days = q.days.unwrap_or(7).clamp(1, 90);
+    let window = q
+        .window
+        .as_deref()
+        .and_then(HotWindow::from_code)
+        .or_else(|| q.days.map(HotWindow::from_legacy_days))
+        .unwrap_or(HotWindow::DEFAULT);
     let limit = q.limit.unwrap_or(20).clamp(1, 100);
-    let rows = st.engine.storage.hot_keywords(days, limit).await?;
-    let keywords: Vec<serde_json::Value> = rows
+    let now = Utc::now();
+    let (from, to) = window.range(now);
+    // 多取一些用于 total 计数与趋势对比，最后再按 limit 截断。
+    let fetch = limit.max(300);
+    let rows = st.engine.storage.hot_keywords(from, to, fetch).await?;
+    let (pfrom, pto) = window.previous_range(now);
+    let previous = st
+        .engine
+        .storage
+        .hot_keywords(pfrom, pto, fetch)
+        .await
+        .unwrap_or_default();
+    // 永不把涉及未成年的词放进热搜；其余照常统计，成人标记交给前端 18+ 开关筛选。
+    let sanitized: Vec<(String, i64)> = rows
+        .into_iter()
+        .filter(|(kw, _)| {
+            let compact: String = kw
+                .to_lowercase()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            sousou_algo::video_vertical::explicit_minor_age(&compact).is_none()
+        })
+        .collect();
+    let total = sanitized.len();
+    let mut annotated = compute_hot_trends(sanitized, &previous);
+    for row in annotated.iter_mut() {
+        row.adult = sousou_algo::video_vertical::infer_nsfw_content(&row.keyword, &[]);
+    }
+    annotated.truncate(limit);
+    let keywords: Vec<serde_json::Value> = annotated
         .into_iter()
         .enumerate()
-        .map(|(i, (keyword, count))| json!({ "rank": i + 1, "keyword": keyword, "count": count }))
+        .map(|(i, r)| {
+            json!({
+                "rank": i + 1,
+                "keyword": r.keyword,
+                "count": r.count,
+                "trend": r.trend,
+                "adult": r.adult,
+            })
+        })
         .collect();
-    Ok(Json(json!({ "days": days, "keywords": keywords })))
+    let windows: Vec<serde_json::Value> = HotWindow::ALL
+        .iter()
+        .map(|w| json!({ "code": w.code(), "label": w.label() }))
+        .collect();
+    Ok(Json(json!({
+        "window": window.code(),
+        "label": window.label(),
+        "days": window.days_span(),
+        "total": total,
+        "windows": windows,
+        "keywords": keywords,
+    })))
 }

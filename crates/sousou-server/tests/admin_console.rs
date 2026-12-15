@@ -629,8 +629,12 @@ async fn hot_keywords_count_recent_searches() {
             .await;
         assert_eq!(status, 200);
     }
-    let (status, body) = h.call("GET", "/api/hot-keywords?days=7&limit=10", None, None).await;
+    // 默认时间窗 = 近三天，并返回五个时间窗选项（今天/昨天/近三天/近七天/当月）。
+    let (status, body) = h.call("GET", "/api/hot-keywords?limit=10", None, None).await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(body["window"], "3d");
+    assert_eq!(body["label"], "近三天");
+    assert_eq!(body["windows"].as_array().unwrap().len(), 5);
     // Demo seed logs exist too, so find our query inside the ranking instead of assuming #1.
     let found = body["keywords"]
         .as_array()
@@ -639,4 +643,49 @@ async fn hot_keywords_count_recent_searches() {
         .find(|k| k["keyword"] == "星际穿越")
         .expect("searched keyword should be in hot keywords");
     assert_eq!(found["count"], 2);
+    assert!(found["adult"].is_boolean());
+    assert!(found["trend"].is_string() || found["trend"].is_null());
+
+    // 今天窗口包含刚发生的搜索；昨天窗口不包含。
+    let (status, today) = h.call("GET", "/api/hot-keywords?window=today&limit=10", None, None).await;
+    assert_eq!(status, 200, "{today}");
+    assert!(today["keywords"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|k| k["keyword"] == "星际穿越"));
+    let (status, yesterday) = h.call("GET", "/api/hot-keywords?window=yesterday&limit=10", None, None).await;
+    assert_eq!(status, 200, "{yesterday}");
+    assert!(!yesterday["keywords"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|k| k["keyword"] == "星际穿越"));
+
+    // 旧参数 days=7 仍可用（映射到近七天）。
+    let (status, legacy) = h.call("GET", "/api/hot-keywords?days=7&limit=10", None, None).await;
+    assert_eq!(status, 200, "{legacy}");
+    assert_eq!(legacy["window"], "7d");
+}
+
+#[tokio::test]
+async fn explain_search_accepts_sort_page_and_minor_filter() {
+    let h = Harness::start().await;
+    let (status, body) = h
+        .call(
+            "POST",
+            "/api/search/explain",
+            Some(json!({
+                "query": "高清",
+                "sort": "new",
+                "page": 1,
+                "page_size": 5,
+                "minor_filter": true
+            })),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["page"], 1);
+    assert_eq!(body["page_size"], 5);
 }
