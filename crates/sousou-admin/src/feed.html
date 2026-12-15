@@ -1724,6 +1724,112 @@
     border-color: #3d8a48;
     background: linear-gradient(180deg, #347a3d, #286130);
   }
+  .growth-empty-center {
+    min-height: 160px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+  .growth-empty-text { color: #8194a8; font-size: 14px; }
+  .group-config-head {
+    width: calc(100% - 28px);
+    margin: 8px 14px 12px;
+    padding: 13px 14px;
+    border: 1px solid #223347;
+    border-radius: 14px;
+    background: linear-gradient(180deg, #121c28, #0f1722);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .group-config-head[aria-expanded="true"] {
+    margin-bottom: 0;
+    border-radius: 14px 14px 0 0;
+    border-bottom-color: #1b2837;
+  }
+  .group-config-title { flex: 1; font-size: 15px; font-weight: 800; color: #f0f6fc; }
+  .group-config-state { font-size: 12px; color: #8194a8; }
+  .group-config-state.on { color: #75c985; }
+  .group-config-caret { font-size: 12px; color: #8aa2bc; }
+  .group-config-panel {
+    width: calc(100% - 28px);
+    margin: 0 14px 12px;
+    padding: 12px;
+    border: 1px solid #223347;
+    border-top: 0;
+    border-radius: 0 0 14px 14px;
+    background: linear-gradient(180deg, #0f1722, #0c141e);
+  }
+  .config-strategies { display: flex; gap: 6px; margin-bottom: 10px; }
+  .config-strategy-btn {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    padding: 0 6px;
+    border-radius: 10px;
+    border: 1px solid #2a4058;
+    background: #142130;
+    color: #cfe0f1;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .config-strategy-btn.active {
+    border-color: #3d8a48;
+    background: linear-gradient(180deg, #347a3d, #286130);
+    color: #fff;
+  }
+  .config-split { display: flex; gap: 8px; align-items: flex-start; }
+  .config-menu {
+    flex: 1.15;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+  }
+  .config-menu .growth-module {
+    height: 34px;
+    padding: 0 4px;
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .growth-module.selected { box-shadow: inset 0 0 0 1.5px #7fb4ff; }
+  .config-detail {
+    flex: 1;
+    min-width: 0;
+    min-height: 120px;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid #223347;
+    background: rgba(15, 23, 34, 0.85);
+  }
+  .config-detail-title { font-size: 13.5px; font-weight: 800; color: #eef4fb; margin-bottom: 8px; }
+  .config-detail-list { display: flex; flex-direction: column; gap: 5px; }
+  .config-detail-item {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid #26384c;
+    background: #132030;
+    color: #cfe0f1;
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .config-detail-item.on {
+    border-color: #3d8a48;
+    background: rgba(52, 122, 61, 0.35);
+    color: #fff;
+  }
+  .config-detail-empty { color: #8194a8; font-size: 12.5px; line-height: 1.5; }
 </style>
 </head>
 <body>

@@ -133,7 +133,7 @@ const state = {
   feedSeq: 0,
   reqSeq: 0,
   discover: null,
-  groups: { tab: 'all', issue: 'all', growthTab: 'overview', selectedChatId: null, data: null },
+  groups: { tab: 'all', issue: 'all', growthTab: 'overview', selectedChatId: null, configOpen: false, configActive: 'security', configSel: {}, data: null },
   me: {
     loaded: false,
     walletResp: null,
@@ -966,6 +966,12 @@ async function loadGroups() {
   renderGroups();
 }
 
+const GROUP_CONFIG_DETAILS = {
+  security: { title: '安全治理', items: ['白名单', '违禁词(12)', '消息过滤', '风控日志', '高级安全', '操作审计'] },
+  join: { title: '入群管理', items: ['申请验证', '身份验证', '强关频道', '新成员观察', '欢迎消息', '设置欢迎语'] },
+  welcome: { title: '欢迎消息', items: ['设置欢迎文字', '设置欢迎按钮'] },
+};
+
 const GROUP_SECURITY_STRATEGIES = [
   {
     code: 'robust', icon: '🛡', title: '稳健守群',
@@ -1010,19 +1016,19 @@ function groupModuleItems(item) {
   const securePolicy = policy === 'robust' || policy === 'strict';
   const growthPolicy = policy === 'growth';
   return [
-    { icon: '🛡', label: '安全治理', on: !!(m.safe_governance || securePolicy || item.safeMode || item.captchaEnabled || item.shieldWordsCount > 0) },
-    { icon: '📙', label: '入群管理', on: !!(m.join_management || securePolicy || item.captchaEnabled || item.autoDeleteSecs > 0) },
-    { icon: '👋', label: '欢迎消息', on: !!(m.welcome || growthPolicy || item.welcomeConfigured) },
-    { icon: '⌨️', label: '快捷菜单', on: !!(m.quick_menu || item.menuConfigured) },
-    { icon: '💬', label: '关键词回复', on: !!(m.keyword_reply) },
-    { icon: '⏰', label: '定时消息', on: !!(m.timed_message || item.timedAdsConfigured) },
-    { icon: '🎯', label: '积分/签到', on: !!(m.points_checkin || growthPolicy) },
-    { icon: '🎲', label: '抽奖', on: !!(m.lottery || growthPolicy) },
-    { icon: '🔍', label: '搜索与收益', on: !!(m.search_earnings || (item.triggerMode && item.triggerMode !== 'off')) },
-    { icon: '📈', label: '收录与推广', on: !!(m.index_promotion || item.allowPublicIndex) },
-    { icon: '📊', label: '群统计', on: !!(m.stats) },
-    { icon: '🔒', label: '设置权限', on: !!(m.permissions) },
-    { icon: '📋', label: '群资料', on: !!(m.profile) },
+    { key: 'security', icon: '🛡', label: '安全治理', on: !!(m.safe_governance || securePolicy || item.safeMode || item.captchaEnabled || item.shieldWordsCount > 0) },
+    { key: 'join', icon: '📙', label: '入群管理', on: !!(m.join_management || securePolicy || item.captchaEnabled || item.autoDeleteSecs > 0) },
+    { key: 'welcome', icon: '👋', label: '欢迎消息', on: !!(m.welcome || growthPolicy || item.welcomeConfigured) },
+    { key: 'menu', icon: '⌨️', label: '快捷菜单', on: !!(m.quick_menu || item.menuConfigured) },
+    { key: 'keyword', icon: '💬', label: '关键词回复', on: !!(m.keyword_reply) },
+    { key: 'timed', icon: '⏰', label: '定时消息', on: !!(m.timed_message || item.timedAdsConfigured) },
+    { key: 'points', icon: '🎯', label: '积分/签到', on: !!(m.points_checkin || growthPolicy) },
+    { key: 'lottery', icon: '🎲', label: '抽奖', on: !!(m.lottery || growthPolicy) },
+    { key: 'search', icon: '🔍', label: '搜索与收益', on: !!(m.search_earnings || (item.triggerMode && item.triggerMode !== 'off')) },
+    { key: 'index', icon: '📈', label: '收录与推广', on: !!(m.index_promotion || item.allowPublicIndex) },
+    { key: 'stats', icon: '📊', label: '群统计', on: !!(m.stats) },
+    { key: 'perms', icon: '🔒', label: '设置权限', on: !!(m.permissions) },
+    { key: 'profile', icon: '📋', label: '群资料', on: !!(m.profile) },
   ];
 }
 
@@ -1053,10 +1059,13 @@ function growthOverviewLines(item) {
     lines.push('🤝 互推：' + (item.mutualPush ? '✅ 已开启' : '⬜️ 未开启'));
   } else {
     lines.push('👥 成员：' + fmtCount(item.members || 0) + (item.onlineCount ? ' · 在线 ' + fmtCount(item.onlineCount) : ''));
-    lines.push('收录状态：' + (item.indexed ? '✅ 已收录' : '💡 待申请收录'));
-    lines.push('🛡 安全：反垃圾' + (item.safeMode ? '✅' : '⬜️') + ' · 违禁规则 ' + (item.shieldWordsCount || 0) + ' 条 · 入群保护' + (item.autoDeleteSecs > 0 ? '✅' : '⬜️'));
-    lines.push('⚙️ 自动化：欢迎消息' + (item.welcomeConfigured ? '✅' : '⬜️') + ' · 关键词回复 ' + (item.menuConfigured ? '已配置' : '0 条') + ' · 快捷菜单' + (item.menuConfigured ? '✅' : '⬜️'));
-    lines.push('📊 经营：' + (item.allowPublicIndex ? '📈 公开增长中' : '⬜️ 未公开') + ' · 公开收录' + (item.allowPublicIndex ? '✅' : '⬜️') + ' · 互推' + (item.mutualPush ? '✅' : '⬜️'));
+    const completed = groupModuleItems(item).filter((m) => m.on);
+    if (completed.length) {
+      for (const m of completed) lines.push('✅ ' + m.icon + ' ' + m.label + '：已开启');
+    } else {
+      lines.push('暂未完成群组配置，未配置项已列在「增长事项」。');
+    }
+    if (item.indexed) lines.push('收录状态：✅ 已收录');
   }
   return lines;
 }
@@ -1196,68 +1205,24 @@ function renderGroups() {
   nodes.push(gtabs);
 
   if (growthTab === 'overview') {
-    const title = selected
-      ? (selected.kind === 'channel' ? '📣 ' : '👥 ') + selected.title
-      : '经营概览';
-    const card = h('div', { class: 'growth-card' },
-      h('div', { class: 'growth-card-title', text: title }));
     if (!selected) {
-      card.append(h('div', { class: 'growth-card-sub', text: '请先添加群组或频道。' }));
+      nodes.push(h('div', { class: 'growth-card growth-empty-center' },
+        h('div', { class: 'growth-empty-text', text: '请先添加群组或频道' })));
     } else {
-      const lines = growthOverviewLines(selected);
+      const title = (selected.kind === 'channel' ? '📣 ' : '👥 ') + selected.title;
+      const card = h('div', { class: 'growth-card' },
+        h('div', { class: 'growth-card-title', text: title }));
       const body = h('div', { class: 'growth-lines' });
-      for (const line of lines) body.append(h('div', { class: 'growth-line', text: line }));
+      for (const line of growthOverviewLines(selected)) {
+        body.append(h('div', { class: 'growth-line', text: line }));
+      }
       card.append(body);
-      if (selected.kind === 'group') {
-        const grid = h('div', { class: 'growth-modules' });
-        for (const mod of groupModuleItems(selected)) {
-          grid.append(h('button', {
-            type: 'button',
-            class: 'growth-module' + (mod.on ? ' on' : ''),
-            text: mod.icon + ' ' + mod.label,
-            onclick: () => notify('请在 Bot 的群设置中管理「' + mod.label + '」。'),
-          }));
-        }
-        grid.append(h('button', {
-          type: 'button', class: 'growth-module action', text: '↩️ 返回群组列表',
-          onclick: () => {
-            const zone = document.querySelector('.grp-zone');
-            if (zone) zone.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          },
-        }));
-        card.append(grid);
-      }
-    }
-    nodes.push(card);
-    if (selected && selected.kind === 'group') {
-      const current = GROUP_SECURITY_STRATEGIES.find((s) => s.code === selected.securityPolicy);
-      const secCard = h('div', { class: 'growth-security' },
-        h('div', { class: 'growth-card-title', text: '🛡 安全配置' + (current ? ' · 当前：' + current.title : '') }),
-        h('div', { class: 'growth-card-sub', text: current ? '可切换其他策略，点击后会立即应用对应配置。' : '尚未配置，选择一种策略即可一键完成群安全设置。' }));
-      for (const strat of GROUP_SECURITY_STRATEGIES) {
-        const active = selected.securityPolicy === strat.code;
-        const itemBox = h('div', { class: 'growth-strategy' + (active ? ' active' : '') });
-        itemBox.append(
-          h('div', { class: 'growth-strategy-head' },
-            h('span', { class: 'growth-strategy-title', text: strat.icon + ' ' + strat.title }),
-            active ? h('span', { class: 'growth-strategy-badge', text: '当前策略' }) : null),
-          h('div', { class: 'growth-strategy-desc', text: strat.desc }),
-          h('div', { class: 'growth-strategy-changes' }, strat.changes.map((c) => h('div', { class: 'growth-strategy-change', text: '• ' + c }))),
-          h('button', {
-            type: 'button',
-            class: 'growth-strategy-btn' + (active ? ' active' : ''),
-            text: active ? '已应用' : '应用此策略',
-            onclick: () => { if (!active) applyGroupPolicy(selected.chatId, strat.code); },
-          }));
-        secCard.append(itemBox);
-      }
-      nodes.push(secCard);
+      nodes.push(card);
     }
   } else {
     if (!selected) {
-      nodes.push(h('div', { class: 'growth-card' },
-        h('div', { class: 'growth-card-title', text: '增长事项' }),
-        h('div', { class: 'growth-card-sub', text: '请先添加群组或频道后查看增长事项。' })));
+      nodes.push(h('div', { class: 'growth-card growth-empty-center' },
+        h('div', { class: 'growth-empty-text', text: '请先添加群组或频道' })));
     } else if (!issues.length) {
       nodes.push(h('div', { class: 'growth-card' },
         h('div', { class: 'growth-card-title', text: '增长事项' }),
@@ -1276,9 +1241,11 @@ function renderGroups() {
             onclick: () => {
               if (issue.focusSecurity) {
                 g.growthTab = 'overview';
+                g.configOpen = true;
+                g.configActive = 'security';
                 renderGroups();
                 window.setTimeout(() => {
-                  const el = document.querySelector('.growth-security');
+                  const el = document.querySelector('.group-config-head');
                   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }, 30);
                 return;
@@ -1290,6 +1257,84 @@ function renderGroups() {
         }
         nodes.push(box);
       }
+    }
+  }
+
+  // 群组配置折叠容器（位于经营概览 / 增长事项下方）
+  if (selected && selected.kind === 'group') {
+    const current = GROUP_SECURITY_STRATEGIES.find((s) => s.code === selected.securityPolicy);
+    nodes.push(h('button', {
+      type: 'button',
+      class: 'group-config-head',
+      'aria-expanded': String(!!g.configOpen),
+      onclick: () => { g.configOpen = !g.configOpen; renderGroups(); },
+    },
+      h('span', { class: 'group-config-title', text: '群组配置' }),
+      h('span', { class: 'group-config-state' + (current ? ' on' : ''), text: current ? '已配置 · ' + current.title : '未配置' }),
+      h('span', { class: 'group-config-caret', text: g.configOpen ? '▴' : '▾' })));
+
+    if (g.configOpen) {
+      const panel = h('div', { class: 'group-config-panel' });
+      const stratRow = h('div', { class: 'config-strategies' });
+      for (const strat of GROUP_SECURITY_STRATEGIES) {
+        const active = selected.securityPolicy === strat.code;
+        stratRow.append(h('button', {
+          type: 'button',
+          class: 'config-strategy-btn' + (active ? ' active' : ''),
+          text: strat.icon + ' ' + strat.title,
+          title: strat.desc,
+          onclick: () => { if (!active) applyGroupPolicy(selected.chatId, strat.code); },
+        }));
+      }
+      panel.append(stratRow);
+
+      const split = h('div', { class: 'config-split' });
+      const menu = h('div', { class: 'config-menu' });
+      for (const mod of groupModuleItems(selected)) {
+        const active = g.configActive === mod.key;
+        menu.append(h('button', {
+          type: 'button',
+          class: 'growth-module' + (mod.on ? ' on' : '') + (active ? ' selected' : ''),
+          text: mod.icon + ' ' + mod.label,
+          onclick: () => { g.configActive = mod.key; renderGroups(); },
+        }));
+      }
+      menu.append(h('button', {
+        type: 'button', class: 'growth-module action', text: '↩️ 返回群组列表',
+        onclick: () => {
+          g.configOpen = false;
+          renderGroups();
+          const zone = document.querySelector('.grp-zone');
+          if (zone) zone.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        },
+      }));
+      const detail = h('div', { class: 'config-detail' });
+      const activeKey = g.configActive || 'security';
+      const def = GROUP_CONFIG_DETAILS[activeKey];
+      if (def) {
+        detail.append(h('div', { class: 'config-detail-title', text: def.title }));
+        const list = h('div', { class: 'config-detail-list' });
+        for (const sub of def.items) {
+          const selKey = selected.chatId + ':' + activeKey + ':' + sub;
+          const on = !!(g.configSel && g.configSel[selKey]);
+          list.append(h('button', {
+            type: 'button',
+            class: 'config-detail-item' + (on ? ' on' : ''),
+            text: (on ? '✅ ' : '▫️ ') + sub,
+            onclick: () => {
+              g.configSel = g.configSel || {};
+              g.configSel[selKey] = !on;
+              renderGroups();
+            },
+          }));
+        }
+        detail.append(list);
+      } else {
+        detail.append(h('div', { class: 'config-detail-empty', text: '该配置项内容待补充。' }));
+      }
+      split.append(menu, detail);
+      panel.append(split);
+      nodes.push(panel);
     }
   }
 
