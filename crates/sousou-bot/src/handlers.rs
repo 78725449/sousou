@@ -142,6 +142,67 @@ async fn start_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButto
     rows
 }
 
+/// 🧭 发现分类（图：同城交友 / 成人内容 / 兴趣社区 …），Miniapp 发现页顶部与 Bot
+/// 「发现」按钮共用同一份分类清单。
+const DISCOVER_CATEGORIES: &[(&str, &str)] = &[
+    ("🔍", "同城交友"),
+    ("🔞", "成人内容"),
+    ("🧩", "兴趣社区"),
+    ("🍉", "新闻吃瓜"),
+    ("🎵", "音乐分享"),
+    ("🎬", "影视资源"),
+    ("₿", "币圈区块链"),
+    ("💻", "编程开发"),
+    ("📌", "招聘求职"),
+    ("🎮", "游戏娱乐"),
+    ("🌐", "科学上网"),
+    ("🚀", "科技前沿"),
+    ("💰", "金融投资"),
+    ("✨", "二次元动漫"),
+    ("📖", "小说阅读"),
+    ("📺", "主播直播"),
+    ("🤖", "人工智能"),
+    ("🏛️", "政治时事"),
+    ("🛍️", "电商好物"),
+    ("🧰", "软件工具"),
+    ("🎓", "教育学习"),
+    ("🏃", "健康运动"),
+    ("🍜", "美食旅行"),
+    ("🎨", "设计创意"),
+    ("❤️", "情感交流"),
+    ("📦", "资源分享"),
+    ("🤖", "机器人"),
+];
+
+/// 🧭 发现（menu|discover）：消息下方按 3 列展示群组分类按钮，点按钮直接搜索该分类。
+async fn render_discover_page(
+    ctx: &BotRuntimeContext,
+) -> (String, InlineKeyboardMarkup) {
+    let text = "🧭 发现群组分类\n\n点击下方分类即可搜索：".to_string();
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    let mut row: Vec<InlineKeyboardButton> = Vec::new();
+    for (emoji, name) in DISCOVER_CATEGORIES {
+        let token = query_token(name);
+        if ctx.engine.storage.put_query_token(&token, name).await.is_err() {
+            continue;
+        }
+        if let Ok(url) = Url::parse(&format!(
+            "https://t.me/{}?start=q_{}",
+            ctx.endpoint.username, token
+        )) {
+            row.push(InlineKeyboardButton::url(format!("{} {}", emoji, name), url));
+            if row.len() == 3 {
+                rows.push(std::mem::take(&mut row));
+            }
+        }
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows.push(vec![InlineKeyboardButton::callback("🔙 返回菜单", "menu|home")]);
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
 /// 🔥 热搜（menu|hot）：展示当前时间窗的热搜词 + 5 个时间窗筛选按钮
 /// （今天 / 昨天 / 近三天 / 近七天 / 当月，默认近三天）。
 /// 关键词按钮走 /start q_<token> 深链，点一下直接发起搜索。
@@ -1244,21 +1305,17 @@ async fn handle_callback(
                 }
                 return Ok(());
             }
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let text = match *key {
-                "discover" => {
-                    let cats = ctx.engine.storage.list_categories(None).await.unwrap_or_default();
-                    let enabled: Vec<Category> = cats.into_iter().filter(|c| c.enabled).collect();
-                    if enabled.is_empty() {
-                        "🧭 发现：后台还没有配置分类（categories）。".to_string()
-                    } else {
-                        let mut s = String::from("🧭 发现分类\n");
-                        for c in enabled {
-                            s.push_str(&format!("• {} ({})\n", c.name, c.slug));
-                        }
-                        s
-                    }
+            if *key == "discover" {
+                let (text, kb) = render_discover_page(&ctx).await;
+                if let Some(message) = q.regular_message() {
+                    let _ = bot
+                        .edit_message_text(message.chat.id, message.id, text)
+                        .reply_markup(kb)
+                        .await;
                 }
+                return Ok(());
+            }
+            let text = match *key {
                 "rank" => {
                     let defs = ctx.engine.storage.list_ranking_defs().await.unwrap_or_default();
                     let mut s = String::from("🏆 群频道榜\n");
@@ -1774,6 +1831,25 @@ mod hot_page_tests {
             .inline_keyboard
             .iter()
             .any(|row| row.iter().any(|b| b.text.contains("星际穿越"))));
+        assert!(kb
+            .inline_keyboard
+            .last()
+            .unwrap()
+            .iter()
+            .any(|b| b.text == "🔙 返回菜单"));
+    }
+
+    #[tokio::test]
+    async fn discover_page_lists_category_buttons_three_per_row() {
+        let ctx = test_ctx().await;
+        let (text, kb) = render_discover_page(&ctx).await;
+        assert!(text.contains("发现群组分类"), "{text}");
+        assert_eq!(kb.inline_keyboard.len(), 10); // 27 / 3 = 9 rows + back row
+        let first: Vec<&str> = kb.inline_keyboard[0]
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect();
+        assert_eq!(first, vec!["🔍 同城交友", "🔞 成人内容", "🧩 兴趣社区"]);
         assert!(kb
             .inline_keyboard
             .last()

@@ -428,9 +428,11 @@
   .chips::-webkit-scrollbar { display: none; }
   .chip-bar { position: relative; padding: 2px 0 10px; }
   .chip-bar .chips {
-    padding: 0 174px 0 14px;
+    padding: 0 200px 0 14px;
     overflow-x: auto;
     scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 200px), transparent calc(100% - 200px));
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 200px), transparent calc(100% - 200px));
   }
   .chip-bar .chips::-webkit-scrollbar { display: none; }
   .chip-fixed {
@@ -453,9 +455,9 @@
     height: 32px;
     padding: 0 11px;
     border-radius: 999px;
-    border: 1px solid #2b3f55;
-    background: #131e2b;
-    color: #c3d5e8;
+    border: 1px solid #3a6394;
+    background: linear-gradient(180deg, #214064, #18304d);
+    color: #dcebff;
     font-size: 12.5px;
     font-weight: 600;
     cursor: pointer;
@@ -463,20 +465,10 @@
   }
   .chip-sort-ic,
   .chip-minor-ic { font-size: 12px; line-height: 1; }
-  .chip-sort {
-    border-color: #3a6394;
-    background: linear-gradient(180deg, #214064, #18304d);
-    color: #dcebff;
-  }
-  .chip-minor {
-    padding: 0 10px;
-    border-color: #52313c;
-    background: linear-gradient(180deg, #33212a, #281a21);
-    color: #efd4dc;
-  }
+  .chip-minor { padding: 0 10px; }
   .chip-minor.active {
-    background: linear-gradient(180deg, #8c3a4d, #652735);
-    border-color: #b65a6d;
+    background: linear-gradient(180deg, #a03d52, #742838);
+    border-color: #c9677b;
     color: #fff;
   }
   .chip {
@@ -956,6 +948,32 @@
   .nav-item.active .nav-label { color: #a8cdff; }
 
   /* ---------- 发现页 ---------- */
+  .disc-cats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    margin: 8px 14px 12px;
+  }
+  .disc-cat-btn {
+    height: 40px;
+    padding: 0 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border-radius: 9px;
+    border: 1px solid #223247;
+    background: #162230;
+    color: #e8f1fb;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .disc-cat-btn:active { background: #1d2e42; }
+  .disc-cat-ic { flex: none; font-size: 13px; line-height: 1; }
+  .disc-cat-label { overflow: hidden; text-overflow: ellipsis; }
   .disc-hero {
     width: calc(100% - 28px);
     margin: 8px 14px 12px;

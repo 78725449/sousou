@@ -45,6 +45,18 @@ const VIDEO_FILTERS = [
   { code: 'sub', label: '中字' },
 ];
 
+const DISCOVER_CATEGORIES = [
+  ['🔍', '同城交友'], ['🔞', '成人内容'], ['🧩', '兴趣社区'],
+  ['🍉', '新闻吃瓜'], ['🎵', '音乐分享'], ['🎬', '影视资源'],
+  ['₿', '币圈区块链'], ['💻', '编程开发'], ['📌', '招聘求职'],
+  ['🎮', '游戏娱乐'], ['🌐', '科学上网'], ['🚀', '科技前沿'],
+  ['💰', '金融投资'], ['✨', '二次元动漫'], ['📖', '小说阅读'],
+  ['📺', '主播直播'], ['🤖', '人工智能'], ['🏛️', '政治时事'],
+  ['🛍️', '电商好物'], ['🧰', '软件工具'], ['🎓', '教育学习'],
+  ['🏃', '健康运动'], ['🍜', '美食旅行'], ['🎨', '设计创意'],
+  ['❤️', '情感交流'], ['📦', '资源分享'], ['🤖', '机器人'],
+];
+
 const KIND_LABELS = {
   channel: '频道', group: '群组', video: '视频', photo: '图片', audio: '音乐',
   post: '消息', bot: '机器人', file: '文件', article: '文章', sticker: '贴纸',
@@ -788,6 +800,20 @@ function renderDiscover() {
     : [];
   const bot = d.menu && d.menu.bot_username ? String(d.menu.bot_username).replace(/^@/, '') : '';
   const nodes = [];
+
+  // 0) 群组分类（置顶，3 列排布）
+  const catGrid = h('div', { class: 'disc-cats', role: 'group', 'aria-label': '群组分类' });
+  for (const [icon, name] of DISCOVER_CATEGORIES) {
+    catGrid.append(h('button', {
+      type: 'button',
+      class: 'disc-cat-btn',
+      title: name,
+      onclick: () => runSearch(name),
+    },
+      h('span', { class: 'disc-cat-ic', text: icon }),
+      h('span', { class: 'disc-cat-label', text: name })));
+  }
+  nodes.push(catGrid);
 
   // 1) 热点追踪 hero
   nodes.push(h('button', {
