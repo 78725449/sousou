@@ -1,109 +1,99 @@
-# AGENTS.md — PJBL（原 maotan / SouSou）
+# AGENTS.md — Sousou（搜搜）
 
-> 本文件是本地调研注解，不属于上游仓库；上游代码保持只读。
-> 本目录是 `suoyin/PJBL`（2026-12-13 由 `suoyin/maotan` 改名而来），不是 `suoyin/` 本身。
+> 本文件是 **sousou 工作仓库** 的约束与约定（不是上游只读副本）。
+> 任何 agent / 开发者在本仓库动手前先读完本文件；与根目录 `../AGENTS.md` 冲突时，本文件优先。
 
-## 1. 上游仓库来源
+## 1. 仓库身份
 
 | 项 | 值 |
 |---|---|
-| 上游仓库 | https://github.com/ranyu696/maotan |
-| 拉取方式 | `git clone --depth 1`（浅克隆，`.git/shallow` 存在） |
-| 基线分支 | `main` |
-| 基线 commit | `90d29f668285cc1d0a8b301083c136d040fe99ec` |
-| 上游提交 | 2026-12-05 `ranyu696` — `MaoTan: Rust Telegram hybrid search engine bot` |
-| 项目名 | 猫探 MaoTan（README）；代码内部名 SouSou，crate 前缀 `sousou-*` |
-| 许可证 | AGPL-3.0-only（见 `LICENSE`） |
-| 本地目录 | `suoyin/PJBL`（原 `suoyin/maotan`） |
-| 说明 | 本 AGENTS.md 为本地新增，上游仓库没有该文件；上游更新时不要覆盖本地注解 |
+| 仓库 | https://github.com/78725449/sousou （private） |
+| 远端 | `origin` = 78725449/sousou；`upstream` = ranyu696/maotan（原 PJBL 上游，只读） |
+| 基线 | `main` @ `308943b`（复制自 `../suoyin/PJBL`） |
+| 许可证 | AGPL-3.0-only（见 `LICENSE`）—— 对外提供网络服务须履行 AGPL 义务 |
+| 只读参考 | `../suoyin/` 下所有项目一律只读，不要修改 |
 
-需要完整历史时：
+## 2. 第一阶段硬约束：保护视频垂类基线
+
+1. **默认 `VERTICAL_PROFILE=video`**；未配置时走 video。泛化只能新增（`GenericProfile`），不得替换默认、不得改变 video 行为。
+2. **任何改动不得改变 video 输出**：同一批查询，`VERTICAL_PROFILE=video` 下排序、过滤、得分拆解须与改造前逐条一致；不一致即回滚该提交。
+3. **`SafetySentinel` / 违法红线 / NSFW 判定属于全局安全策略**：任何重构不得删除、弱化或绕过。
+4. **视频垂类逻辑（番号归一 `extract_media_codes`、片源指纹 `compute_media_fingerprint`、`evaluate_video_quality`、快捷筛选）只能“委托旧函数”式迁移**到 `VerticalProfile`，不得借重构之名重写算法。
+5. 改动前先跑基线：`cargo test --workspace`；不绿不动手。
+
+### 提交前必过
 
 ```bash
-git -C suoyin/PJBL fetch --unshallow
+cargo fmt --check
+cargo check --workspace
+cargo test --workspace
+cargo test -p sousou-payments      # 涉及支付时
 ```
 
-## 2. 项目初衷：它想解决的五类痛点
+## 3. 架构约定（泛化与扩展）
 
-1. **Telegram 官方搜索不可用**：只能搜已加入会话或已知用户名的公开频道，番号、字幕片、文件包、长文散落在海量频道与私密群。
-2. **资源发现成本高**：用户靠人肉转发和互推找内容，没有统一索引。
-3. **搜索流量无法变现**：需要把查询流量转成广告、充值、分成。
-4. **群主缺少增长动力**：需要一套“拉 Bot 进群 → 群内搜索 → 赚分成 → 换推广金”的飞轮。
-5. **采集与合规风险**：账号易封、内容易跑偏（网赌/诈骗/未成年），需要防封、审核、风控。
+- 四类扩展契约：`VerticalProfile`（垂类）、`SourceAdapter` / `Resolver`（采集源）、`RankingStage` / `FeatureProvider`（排序阶段）、数据驱动维度（`categories` / `facets` / `quick_filters`）。
+- 插件注册用**编译期静态分派 + 配置开关**；不做动态热加载 / WASM 插件（除非明确立项）。
+- 索引文档必须写 `profile_version`；新字段走 **additive migration + 双写 + 回填**，不直接删旧列。
+- 搜索分页只走 `cursor` + `section`（`own` / `federated` / 未来 `recommend`，用可扩展字符串）；不要用固定页码。
+- 服务面不直接调外部；采集面不直接写服务层表（只经队列 / ingest）。
+- 权限判定用 `can(user, action, resource)`，不要硬编码“角色”。
+- 账本 append-only；所有扣费必须带幂等键（订单号 / `update_id`）。
+- 领域事件先写 `outbox` 表，后续再接消息总线。
 
-产品假设押在**视频垂类**：番号归一化、长片 vs 30 秒引流假片、片源指纹去重、TGCred 反高仿群、白盒排序调试。
+## 4. 明确不做 / 需明确批准才做（scope guard）
 
-## 3. 我们发现的缺陷 → 它们卡住了哪个痛点
+默认**不要**引入：MinIO/S3 对象存储、ClickHouse、Vue/Nuxt 前端重写、动态插件框架、Bot 切 webhook、Meilisearch/ES 替换 Tantivy、提前拆 `collector-control` / `management-service` 微服务、独立广告类型/提现新表（已有 `ad_campaigns` / `wallets` / `withdrawals`）。
 
-### 3.1 六个 P0（会直接导致业务不成立）
+新增第三方依赖或新 crate，必须在 commit message 里说明理由；优先复用 workspace 依赖。
 
-| 缺陷 | 对应痛点 | 现状证据 | 为什么痛点没被解决 |
-|---|---|---|---|
-| 广告点击闭环断裂 | 变现 | 广告按钮是 `InlineKeyboardButton::url`（`sousou-bot/src/render.rs`）；`record_ad_click` 有实现但**全仓库无调用方**；`AD_CLICK_SHARE_RATIO` 只定义未使用；曝光在 `select_ads()` 渲染前就扣费且 `let _ =` 吞错 | 广告主拿不到点击反馈，CTR 恒为 0；点击分成承诺不成立；扣费可被刷、失败可白嫖 |
-| UV 分成无上限 | 增长 + 变现 | `pg_redis.rs::record_group_search_uv` 只用 `PFADD` 做“每人每群每天”去重；无每群/每人/全局日上限；实时入账；HLL key 无 TTL | 单账号刷不动，但多账号 Sybil 可规模化套现；2¢/UV ≈ $20 CPM，对比 $1 CPM 广告底价严重倒挂 |
-| 索引逐条提交 | 搜索体验 + 稳定 | `sousou-index/src/lexical.rs` 每篇文档 `commit()`；`vector.rs` 每篇一次 `PUT ?wait=true` | 抓 300 条 = 300 次 fsync + 300 次 HTTP，采集规模上不去，索引延迟高 |
-| 队列会丢任务 | 稳定 | `enqueue_crawl_task` PG+Redis 双写，`pop_crawl_task` 只读 Redis ZSET；`requeue_stale_crawls` 不覆盖 `queued` | Redis 重启后 PG 里 `queued` 任务永久搁浅；目标一旦入队，雪球无法再次入队 |
-| 删除/编辑不对账 | 合规 + 信任 | `web_mirror.rs::crawl_history` 只抓比 `last_crawled_msg_id` 更新的消息；无 tombstone、无文本变更检测 | 频道删帖/改标题/转私密后索引仍保留旧内容 → 死链、侵权、违规内容无法自动下架 |
-| 语义召回与评估缺失 | 搜索质量 | 默认 `EMBEDDING_MODE=hybrid_hash`，实测为 Jieba + N-gram FeatureHash；无离线评估集、无 AB、无回归保护 | 22% 的向量权重是词面噪声，搜“中字/中文字幕”等近义查询召回差；12 维权重只能靠手感调 |
+## 5. 数据与迁移
 
-### 3.2 其他已确认缺陷（P1/P2）
+- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**下一个从 `0008` 开始**。
+- 只增不删；改类型先加新列 → 双写 → 回填 → 切换读取 → 再清理。
+- 时间字段用 `TIMESTAMPTZ`，不要新增 `varchar` 时间。
+- 新表带 `created_at` / `updated_at`；资金流水类表只追加。
+- 队列任务统一用租约字段（`lease_until / owner_node / attempts`），PostgreSQL 用 `FOR UPDATE SKIP LOCKED`。
 
-| 缺陷 | 对应痛点 | 现状证据 |
-|---|---|---|
-| 公开群只能抓卡片，MTProto 无历史读取 | 内容覆盖 | `t.me/s/` 对 group 只返回名片；`acquire_public_slot` 是 dead code；无 `messages.getHistory` |
-| `/feed` 是假推荐流 | 留存 | `get_feed_timeline` 使用硬编码查询词 + 用户最近查询拼接，无分页/已读抑制/负反馈 |
-| 没有公开 Web 搜索页 | 增长/SEO | 只有 `/admin` 后台和 Telegram Mini App，无站外落地页、无 sitemap |
-| 管理台安全薄弱 | 运营安全 | 单 token、无 2FA/RBAC/限流；`CorsLayer::permissive()` 覆盖 `/api/admin/*`；默认 token 公开 |
-| 充值 webhook 可伪造 | 资金安全 | secret 放在 JSON body，无 HMAC/时间窗；仅靠 tx_hash 幂等 |
-| 无 KYC/AML | 合规 | 提现只校验地址格式（TRC20/TON），无制裁名单、无实名、无金额分层 |
-| 大量 `let _ =` 吞错 | 可运维性 | 计费、向量写入、UV 发奖、审核落库失败均静默 |
-| 无 CI / 无分位指标 / 无告警 | 可运维性 | 无 `.github`；只有 `/api/metrics` 快照与 heartbeat |
-| 无媒体缓存、死链 | 内容体验 | 视频只存元数据，播放跳回 Telegram；频道删除即失效 |
-| 广告位半成品 | 变现 | `inline_top` 在模型中存在，拍卖只实现 `top_keyword` 与 `button_sponsor` |
+## 6. 运行与密钥
 
-## 4. 整改方案与优先级
+- 运行时产物（`data/`、Tantivy 索引、session、日志、测试输出）不入库；本地调试输出放 `../scripts/runtime/<task>/`。
+- `.env` 不入库，只维护 `.env.example`。
+- 禁止把 token / session / `BOT_API_BASE` 等密钥写进代码、日志与 commit。
+- `ADMIN_API_TOKEN`、`PAYMENT_WEBHOOK_SECRET` 必须为随机长串。
 
-完整方案见：`docs/maotan-remediation-plan.md`。
+## 7. 构建注意
 
-建议顺序：**#3 索引批量写 → #4 队列单一事实源 → #2 UV 上限与 T+1 → #1 广告点击归因/频控 → #5 删除对账 → #6 真语义 + 评估集**。
+- Rust edition 2024 workspace（9 个 crate）；`sousou-server` 产出 `sousou` 与 `mtproto-login` 两个 bin。
+- 所有 HTTP 客户端创建前必须先 `rustls::crypto::ring::default_provider().install_default()`（见 `crates/sousou-server/src/main.rs`）。
+- ONNX 为可选 feature：`sousou-index/local_onnx`，默认不启用；启用时 Docker 基础镜像需 glibc ≥ 2.38（debian trixie）。
+- 未来低配采集节点 `sousou-agent` 禁止引入 `axum / tantivy / qdrant / fastembed / ort`。
 
-三处需要先拍板的产品决策：
+## 8. Crate 速查
 
-1. UV 收益是否允许提现（决定上限与 KYC 强度）。
-2. 广告按曝光还是点击计费（决定跳转域名与归因链路）。
-3. 云端 embedding 是否允许上传频道正文（决定默认语义后端）。
+| crate | 职责 |
+|---|---|
+| `sousou-core` | 模型（`tg_peers` / `indexed_documents` / `SearchRequest` / `ScoreBreakdown`）、配置、trait |
+| `sousou-storage` | PostgreSQL + Redis（含内存 fallback） |
+| `sousou-algo` | 排序管线 `HomeMixerPipeline`、广告、关键词、质量、TGCred、垂类 `video_vertical.rs` |
+| `sousou-index` | Tantivy（Jieba/CJK）+ Qdrant 向量 + 引擎 |
+| `sousou-crawler` | 三通道采集（`web_mirror` / `mtproto_pool` / 驻留池）、`scheduler`、`curation`、`ai_review` |
+| `sousou-bot` | teloxide handlers + render（多 Bot 矩阵 `MultiBotOrchestrator`） |
+| `sousou-admin` | axum 后台 API + 嵌入 HTML/JS 后台 + `/feed` Mini App |
+| `sousou-payments` | EPUSDT / GMPay 支付 |
+| `sousou-server` | 组合根：装配 storage / engine / crawler / bot / admin |
 
-## 5. 本地运行
+## 9. 改造路线（ID 追踪）
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\run-maotan-webui.ps1
-```
+- **P0 基线保护**：R-01 golden tests · R-02 `VERTICAL_PROFILE` 默认 video · R-03 分支 `refactor/generalize`
+- **P1 泛化契约（行为不变）**：R-10 `VerticalProfile` trait · R-11 `SearchRequest` 去 `video_filter` 改 `facets` · R-12 管线阶段化 · R-13 索引入口 · R-14 `0008_generalize.sql` · R-15 `categories/facets` · R-16 bot 快捷筛选配置化
+- **P2 极搜业务模型**：R-20 `keywords/keyword_targets` · R-21 关键词权重进排序 · R-22 后台关键词/菜单/群管页面 · R-23 群内运营模块 · R-24 统一 `resolve_peer()`（t.me 卡片 → Bot API getChat → MTProto）· R-25 `search_logs` 扩列
+- **P3 聚合与分布式采集**：R-30 `sousou-federation` · R-31 快照表 · R-32 cursor + section 搜索接口 · R-33 `tasks` 租约 + `collector_nodes` · R-34 `sousou-agent` · R-35 拆 `collector-control`
+- **P4 预留扩展缝**：R-40 outbox 事件 · R-41 `profile_version` · R-42 `resource_owner` + 能力权限 · R-43 指标/API 版本化 · R-44 `bot_instances.profile`
 
-- 后台：`http://127.0.0.1:8088`，口令默认 `maotan-local-dev-token`
-- 运行模式：无 `DATABASE_URL` → 内存存储 + 演示数据；爬虫关闭（`CRAWLER_ENABLED=false`）
-- 编译产物与数据：`scripts/runtime/maotan-webui/`（保留原任务目录名）
-- 停止：`Stop-Process -Id (Get-Content scripts\runtime\maotan-webui\run.pid)`
+## 10. 协作规则
 
-## 5.1 支付层（PaymentProvider）
-
-- `crates/sousou-payments`：`PaymentProvider` trait + `PaymentService`；当前实现 `EpUsdtProvider`（GMPay JSON / HMAC-SHA256，非旧版 MD5 EPay）。
-- 订单：`payment_orders`（迁移 `0007_payment_orders.sql`）；建单 `POST /api/payments/epusdt/create`（需 `x-admin-token`），回调 `POST /api/payments/epusdt/notify`。
-- Bot：`/recharge 金额` 或 `/wallet` 的快捷/自定义按钮创建订单；自定义金额会把当前消息原地变成输入提示。
-- Mini App：`/feed` 的「钱包」tab 通过 initData 鉴权展示余额、快捷/自定义充值和最近订单。
-- 配置：`PAYMENTS_*` / `EPUSDT_*`，回调地址必须是公网 HTTPS；旧 `/api/payments/usdt-webhook` 默认关闭。
-- 上游网关：https://github.com/GMWalletApp/epusdt （AGPL-3.0，自托管）。
-- 验证：`cargo test -p sousou-payments`（固定签名向量）+ 本地 mock 端到端（建单/回调/重放/坏签名）。
-- 生命周期：同金额 pending 复用；15 分钟过期；后台维护任务每分钟过期/对账（状态 3 过期，状态 2 缺回调只告警）。
-- 真实联调经验（来自 jizhang）：只走 GMPay v2 HMAC-SHA256，禁止回退 MD5/旧 API；金额校验用法币 `amount`（误差 ≤0.01），`actual_amount` 是链上币数量；重复回调按订单/ledger 幂等；回调异常必须回滚；回调路径要绕过 Cloudflare WAF/Cache。
-- CI：`.github/workflows/ci.yml` 跑支付单测/前端语法检查；storage job 用 Postgres 16 + Redis 7 跑 `payment_orders` 集成测试。
-
-## 6. 修改规则
-
-- 本目录是上游参考副本，**默认只读**；不要直接改业务代码。
-- 需要修改时复制到 `scripts/runtime/pjbl-rework/`，在副本上改，并记录差异。
-- 运行时文件（日志、索引、session、测试输出）一律放 `scripts/runtime/`，不要写回本目录。
-- 本 AGENTS.md 可随调研更新；上游代码保持原样。
-
-## 7. 变更记录
-
-- 2026-12-13：目录由 `suoyin/maotan` 改名为 `suoyin/PJBL`；新增本 AGENTS.md；同步更新根 AGENTS.md、整改方案、调研文档与启动脚本中的路径引用。
+- 功能开发从 `main` 开 `feat/...` 或 `refactor/...`；`main` 只接受已验证提交。
+- commit：`<type>(<scope>): <summary>`，scope 用 crate 名或 `R-xx`，例如 `refactor(algo): R-10 introduce VerticalProfile trait`。
+- 不改写已推送历史；禁止 `git push --force` 到 `main`。
+- 同步上游：`git fetch upstream && git merge upstream/main`，解决冲突时不得覆盖本地约束（`VERTICAL_PROFILE=video` 默认、SafetySentinel 等）。
