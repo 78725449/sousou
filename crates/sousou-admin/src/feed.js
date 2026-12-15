@@ -71,7 +71,7 @@ function rememberQuery(q) {
 const state = {
   nav: 'search',        // search | discover | groups | me
   segment: 'hot',       // hot | video | group | channel | content
-  hotWindow: '3d',      // today | yesterday | 3d | 7d | month
+  hotWindow: 'today',   // today | yesterday | 3d | 7d | month (default: 今天)
   hotAll: false,        // 成人热点 click switches to the 全部热点 menu
   query: '',            // active search query; empty = home view
   hot: { window: null, data: null },
@@ -398,48 +398,34 @@ function renderHot() {
 
   const windows = (Array.isArray(data.windows) && data.windows.length) ? data.windows : DEFAULT_WINDOWS;
   const all = Array.isArray(data.keywords) ? data.keywords : [];
-  const visible = state.hotAll ? all : all.filter((k) => !k.adult);
-  const total = visible.length;
+  const total = all.length;
 
-  const adultBtn = h('button', {
-    type: 'button',
-    class: `adult-pill${state.hotAll ? ' on' : ''}`,
-    'aria-pressed': String(state.hotAll),
-    onclick: () => { state.hotAll = !state.hotAll; renderHot(); },
-  },
-    h('span', { class: 'adult-ic', text: '18+' }),
-    h('span', { text: state.hotAll ? '全部热点 ✓' : '成人热点' }));
-
-  const winRow = h('div', { class: 'window-row', role: 'tablist', 'aria-label': '热搜时间窗' });
+  const winRow = h('div', { class: 'window-row compact', role: 'tablist', 'aria-label': '热搜时间窗' });
   for (const w of windows) {
     const on = w.code === state.hotWindow;
     winRow.append(h('button', {
       type: 'button',
       class: `win-btn${on ? ' active' : ''}`,
       'aria-selected': String(on),
+      text: w.label,
       onclick: () => {
         if (state.hotWindow === w.code) return;
         state.hotWindow = w.code;
         loadHot(true);
       },
-    },
-      h('span', { text: w.label }),
-      on ? h('span', { class: 'win-check', text: '✓' }) : null));
+    }));
   }
 
   const list = h('div', { class: 'hot-list' });
-  if (!visible.length) {
-    list.append(h('div', {
-      class: 'empty',
-      text: state.hotAll ? '该时间窗还没有搜索热点。' : '该时间窗还没有可展示的热点（成人热点已折叠）。',
-    }));
+  if (!all.length) {
+    list.append(h('div', { class: 'empty', text: '该时间窗还没有搜索热点。' }));
   } else {
-    visible.forEach((item, idx) => {
+    all.forEach((item, idx) => {
       const badges = [];
       if (item.trend === 'up') badges.push(h('span', { class: 'trend up', text: '升' }));
       else if (item.trend === 'new') badges.push(h('span', { class: 'trend new', text: '新' }));
       else if (item.trend === 'hot') badges.push(h('span', { class: 'trend hot', text: '热' }));
-      const rank = idx + 1; // display ranks without gaps after adult filtering
+      const rank = idx + 1;
       list.append(h('button', {
         type: 'button',
         class: 'hot-row',
@@ -453,12 +439,11 @@ function renderHot() {
   }
 
   view.replaceChildren(h('section', { class: 'card' },
-    h('div', { class: 'card-head' },
-      h('div', {},
-        h('div', { class: 'card-title', text: state.hotAll ? '🔥 全部热点' : '🔥 正在发生' }),
+    h('div', { class: 'card-head hot-head' },
+      h('div', { class: 'hot-head-title' },
+        h('div', { class: 'card-title', text: '🔥 正在发生' }),
         h('div', { class: 'card-sub', text: `共 ${total} 条热点` })),
-      adultBtn),
-    winRow,
+      h('div', { class: 'hot-head-right' }, winRow)),
     list));
 }
 
@@ -577,9 +562,8 @@ function renderSearchResults(data) {
   const s = state.search;
   const nodes = [];
 
-  nodes.push(h('div', { class: 'results-bar' },
-    h('div', { class: 'results-q', text: `“${state.query}”` }),
-    h('div', { class: 'results-count', text: `共 ${Number(data.total_candidates) || 0} 条` })));
+  nodes.push(h('div', { class: 'results-meta' },
+    h('span', { class: 'results-count', text: `共 ${Number(data.total_candidates) || 0} 条` })));
 
   const chips = h('div', { class: 'chips', role: 'tablist', 'aria-label': '结果分类' });
   for (const c of SEARCH_CHIPS) {

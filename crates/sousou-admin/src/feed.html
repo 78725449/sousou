@@ -308,6 +308,35 @@
   }
 
   /* ---------- search results ---------- */
+  .hot-head { align-items: flex-start; flex-wrap: wrap; row-gap: 8px; }
+  .hot-head-right { margin-left: auto; }
+  .window-row.compact {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 3px;
+    margin: 0;
+  }
+  .window-row.compact .win-btn {
+    height: 28px;
+    padding: 0 6px;
+    border-radius: 8px;
+    font-size: 10.5px;
+    letter-spacing: -0.2px;
+    background: #182635;
+    border-color: #243649;
+    color: #9db1c6;
+  }
+  .window-row.compact .win-btn.active {
+    background: linear-gradient(180deg, #307f96, #266678);
+    border-color: #3f95ac;
+    color: #fff;
+    box-shadow: none;
+  }
+  .results-meta {
+    display: flex;
+    justify-content: flex-end;
+    padding: 2px 16px 6px;
+  }
   .results-bar {
     display: flex;
     align-items: center;
