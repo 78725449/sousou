@@ -870,96 +870,13 @@ function renderDiscover() {
   view.replaceChildren(...nodes);
 }
 
-function discoverExtraNodes(data, all) {
+function discoverExtraNodes(data) {
   const d = state.discover || {};
   const rankings = Array.isArray(data.rankings) ? data.rankings : (Array.isArray(d.rankings) ? d.rankings : []);
   const cats = (data.dims && Array.isArray(data.dims.categories))
     ? data.dims.categories.filter((c) => c && c.enabled !== false)
     : [];
-  const bot = data.bot || (data.menu && data.menu.bot_username ? String(data.menu.bot_username).replace(/^@/, '') : '');
   const nodes = [];
-
-  // 3) 猫探生态
-  nodes.push(h('div', { class: 'disc-section-head' }, h('div', { class: 'disc-section-title', text: '猫探生态' })));
-  nodes.push(h('button', {
-    type: 'button', class: 'disc-eco-card',
-    onclick: () => {
-      if (bot) openLink(`https://t.me/${bot}`);
-      else notify('请在 Telegram 中打开官方机器人');
-    },
-  },
-    h('span', { class: 'disc-eco-ic', text: '🎮' }),
-    h('span', { class: 'disc-eco-text' },
-      h('span', { class: 'disc-eco-eyebrow', text: '猫探生态 · 官方导航' }),
-      h('span', { class: 'disc-eco-title', text: '发现 Telegram 里的热门群组与频道' }),
-      h('span', { class: 'disc-eco-desc', text: '聚合搜索、频道群榜与收录入口，前往官方机器人查看。' })),
-    h('span', { class: 'chev', text: '›' })));
-
-  // 4) 我的发现
-  nodes.push(h('div', { class: 'disc-section-head' },
-    h('div', {},
-      h('div', { class: 'disc-section-title', text: '我的发现' }),
-      h('div', { class: 'disc-section-sub', text: '根据搜索、收藏、最近浏览和管理状态生成' })),
-    h('button', {
-      type: 'button', class: 'disc-mini-btn', text: '管理提醒',
-      onclick: () => notify(state.me.digest ? '每日发现榜提醒已开启，可在下方卡片关闭。' : '每日发现榜提醒未开启，可在下方卡片开启。'),
-    })));
-
-  const recentKw = state.recent && state.recent.length ? state.recent[0] : '';
-  const hotKw = state.hot.data && Array.isArray(state.hot.data.keywords) && state.hot.data.keywords.length
-    ? String(state.hot.data.keywords[0].keyword || '')
-    : '';
-  const suggestKw = recentKw || hotKw || '高清';
-  const grpCount = Array.isArray(all) ? all.length : (Number(state.me.groupsCount) || 0);
-
-  const cards = [
-    {
-      tag: '增长',
-      title: grpCount > 0 ? `${grpCount} 个群频道可继续优化` : '1 项增长机会可优化',
-      desc: '分享频道助力链接给更多成员，继续拉升收录与排名。',
-      action: '增长台',
-      onAction: () => switchNav('groups'),
-    },
-    {
-      tag: '发现',
-      title: `继续发现：${suggestKw}`,
-      desc: '根据最近搜索和浏览行为生成，只作为搜索入口，不替你直接下结论。',
-      action: '搜索',
-      onAction: () => runSearch(suggestKw),
-    },
-    {
-      tag: '提醒',
-      title: state.me.digest ? '已订阅每日发现榜' : '订阅每日发现榜',
-      desc: '把热搜和发现入口合并成一条每日提醒，减少重复推送。',
-      action: state.me.digest ? '已开启' : '去开启',
-      active: state.me.digest,
-      onAction: () => {
-        state.me.digest = !state.me.digest;
-        saveFlag('sousou_daily_digest', state.me.digest);
-        renderGroups();
-      },
-    },
-    {
-      tag: '贴纸',
-      title: '看看热门贴纸库',
-      desc: '贴纸和 Custom Emoji 仍是 Telegram 内高频发现入口。',
-      action: '贴纸库',
-      onAction: () => notify('贴纸库正在整理中，敬请期待'),
-    },
-  ];
-  for (const card of cards) {
-    nodes.push(h('div', { class: 'disc-card-2' },
-      h('div', { class: 'disc-card-body' },
-        h('span', { class: 'disc-tag', text: card.tag }),
-        h('div', { class: 'disc-card-title', text: card.title }),
-        h('div', { class: 'disc-card-desc', text: card.desc })),
-      h('button', {
-        type: 'button',
-        class: `disc-card-btn${card.active ? ' on' : ''}`,
-        text: card.action,
-        onclick: card.onAction,
-      })));
-  }
 
   // 5) 群频道榜（有快照时展示）
   let hasRanking = false;
@@ -1161,8 +1078,8 @@ function renderGroups() {
         },
       }))));
 
-  // 由发现页迁入：猫探生态 / 我的发现 / 群频道榜 / 发现分类
-  nodes.push(...discoverExtraNodes(data, all));
+  // 由发现页迁入：群频道榜 / 发现分类
+  nodes.push(...discoverExtraNodes(data));
 
   view.replaceChildren(...nodes);
 }
