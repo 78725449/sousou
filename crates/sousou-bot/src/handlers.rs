@@ -227,6 +227,468 @@ async fn render_discover_keywords(
     (text, InlineKeyboardMarkup::new(rows))
 }
 
+// ============================================================================
+// 我的 / 营销中心 / 充值 / 邀请 / 增长台 / 增长报表 / 召回提醒
+// ============================================================================
+
+fn me_cb(label: impl Into<String>, data: impl Into<String>) -> InlineKeyboardButton {
+    InlineKeyboardButton::callback(label.into(), data.into())
+}
+
+fn me_url(label: impl Into<String>, raw: &str) -> InlineKeyboardButton {
+    match Url::parse(raw) {
+        Ok(u) => InlineKeyboardButton::url(label.into(), u),
+        Err(_) => InlineKeyboardButton::callback(label.into(), "me|soon|链接"),
+    }
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn fmt_usdt4(cents: i64) -> String {
+    format!("{:.4}", cents as f64 / 100.0)
+}
+
+fn fmt_usdt2(cents: i64) -> String {
+    format!("{:.2}", cents as f64 / 100.0)
+}
+
+fn tg_display_name(u: &teloxide::types::User) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if !u.first_name.trim().is_empty() {
+        parts.push(u.first_name.as_str());
+    }
+    if let Some(last) = u.last_name.as_deref() {
+        if !last.trim().is_empty() {
+            parts.push(last);
+        }
+    }
+    let full = parts.join(" ");
+    if !full.is_empty() {
+        full
+    } else if let Some(un) = &u.username {
+        format!("@{}", un)
+    } else {
+        format!("用户 {}", u.id.0)
+    }
+}
+
+struct MeAssets {
+    wallet: WalletAccount,
+    owned: Vec<GroupSettings>,
+    groups: Vec<GroupSettings>,
+    channels: Vec<GroupSettings>,
+}
+
+async fn me_assets(ctx: &BotRuntimeContext, uid: i64) -> MeAssets {
+    let wallet = ctx.engine.storage.get_wallet(uid).await.unwrap_or_default();
+    let owned = ctx
+        .engine
+        .storage
+        .list_group_settings_by_owner(uid)
+        .await
+        .unwrap_or_default();
+    let channels: Vec<GroupSettings> = owned
+        .iter()
+        .filter(|g| g.chat_type.eq_ignore_ascii_case("channel"))
+        .cloned()
+        .collect();
+    let groups: Vec<GroupSettings> = owned
+        .iter()
+        .filter(|g| !g.chat_type.eq_ignore_ascii_case("channel"))
+        .cloned()
+        .collect();
+    MeAssets { wallet, owned, groups, channels }
+}
+
+async fn show_callback_page(
+    bot: &TgBot,
+    q: &teloxide::types::CallbackQuery,
+    text: &str,
+    kb: InlineKeyboardMarkup,
+) {
+    if let Some(message) = q.regular_message() {
+        let _ = bot
+            .edit_message_text(message.chat.id, message.id, text.to_string())
+            .parse_mode(ParseMode::Html)
+            .disable_link_preview(true)
+            .reply_markup(kb)
+            .await;
+    }
+}
+
+async fn weekly_report_enabled(ctx: &BotRuntimeContext, uid: i64) -> bool {
+    let key = format!("weekly_report:{}", uid);
+    ctx.engine
+        .storage
+        .get_setting(&key)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+async fn render_me_overview(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    display_name: &str,
+) -> (String, InlineKeyboardMarkup) {
+    let a = me_assets(ctx, uid).await;
+    let first = a.owned.first().map(|g| g.chat_title.clone()).unwrap_or_default();
+    let auto = a.groups.len();
+    let assist = a.channels.len();
+    let mut text = String::new();
+    text.push_str("👤 <b>我的</b>\n");
+    text.push_str(&format!("🆔 {} · {}\n\n", uid, html_escape(display_name)));
+    text.push_str("💰 余额\n");
+    text.push_str(&format!(
+        "营销 {} · 联盟 {} · 邀请 0.0000\n",
+        fmt_usdt4(a.wallet.ad_balance_cents),
+        fmt_usdt4(a.wallet.earning_balance_cents)
+    ));
+    text.push_str("💸 提现：小程序提交，管理员审核。\n\n");
+    text.push_str(&format!("👨‍👩‍👧 我的群 {} · 频道 {}\n", a.groups.len(), a.channels.len()));
+    text.push_str(&format!("📌 待办：自动自荐 {} · 助力 {}\n", auto, assist));
+    if first.is_empty() {
+        text.push_str("🎯 建议先做：添加群组或频道后生成增长建议");
+    } else {
+        text.push_str(&format!("🎯 建议先做：为「{}」开启自荐", html_escape(&first)));
+    }
+    let growth_label = if auto > 0 {
+        format!("🚀 猫探增长台 · 自动自荐 {}", auto)
+    } else {
+        "🚀 猫探增长台".to_string()
+    };
+    let rows = vec![
+        vec![me_cb("📈 营销中心", "me|marketing"), me_cb("💳 充值", "me|recharge")],
+        vec![me_cb("📨 邀请好友", "me|invite")],
+        vec![me_cb(growth_label, "me|growth")],
+        vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
+        vec![me_cb("🏠 返回首页", "menu|home")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+async fn render_me_marketing(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+    let a = me_assets(ctx, uid).await;
+    let analytics = ctx.engine.storage.query_analytics(30, 5).await.ok();
+    let mut text = String::new();
+    text.push_str("📈 <b>猫探 营销中心</b>\n\n");
+    text.push_str(&format!("🪙 营销余额: {} USDT\n\n", fmt_usdt2(a.wallet.ad_balance_cents)));
+    text.push_str("📊 <b>平台搜索活跃（近30天）</b>\n");
+    if let Some(an) = analytics {
+        text.push_str(&format!("• 总搜索：{}\n• 活跃用户：{}\n", an.total_queries, an.unique_users));
+        for (bot, cnt) in an.by_bot.iter().take(6) {
+            text.push_str(&format!("• @{} 搜索：{}\n", html_escape(bot), cnt));
+        }
+    } else {
+        text.push_str("• 暂无统计数据\n");
+    }
+    text.push_str("\n👇 请选择广告类型");
+    let rows = vec![
+        vec![me_cb("🥇 关键词排名广告", "me|ad|关键词排名广告")],
+        vec![me_cb("🔵 品牌认证广告", "me|ad|品牌认证广告")],
+        vec![me_cb("🔍 搜索结果顶部轮播广告", "me|ad|搜索结果顶部轮播广告")],
+        vec![me_cb("⚪ 搜索结果底部按钮", "me|ad|搜索结果底部按钮")],
+        vec![me_cb("📌 群组置顶轮播广告", "me|ad|群组置顶轮播广告")],
+        vec![me_cb("📣 频道广告", "me|ad|频道广告")],
+        vec![me_cb("💳 充值", "me|recharge|marketing"), me_cb("📜 历史账单", "me|bills")],
+        vec![me_cb("🎫 营销优惠码", "me|soon|营销优惠码")],
+        vec![me_cb("↩️ 返回", "me|overview")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+async fn render_me_bills(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+    let orders = ctx
+        .engine
+        .storage
+        .list_payment_orders_for_user(uid, 10)
+        .await
+        .unwrap_or_default();
+    let mut text = String::from("📜 <b>历史账单</b>\n");
+    if orders.is_empty() {
+        text.push_str("\n暂无充值订单。");
+    } else {
+        for o in &orders {
+            let st = match o.status.as_str() {
+                "paid" => "已支付",
+                "pending" | "created" => "待支付",
+                "expired" => "已过期",
+                "failed" => "失败",
+                other => other,
+            };
+            text.push_str(&format!(
+                "\n🧾 <code>{}</code>\n{} · {}\n",
+                html_escape(&o.order_id),
+                fmt_usdt2(o.amount_cents),
+                st
+            ));
+        }
+    }
+    let rows = vec![vec![me_cb("↩️ 返回", "me|marketing")]];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+fn render_me_recharge(back_cb: &str) -> (String, InlineKeyboardMarkup) {
+    let rows = vec![
+        vec![me_cb("⚪ USDT (TRC20)", "me|usdt")],
+        vec![me_cb("💰 Okpay 付款", "me|okpay")],
+        vec![me_cb("↩️ 返回", back_cb)],
+    ];
+    ("👇 请选择存款方式".to_string(), InlineKeyboardMarkup::new(rows))
+}
+
+fn render_me_usdt(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+    let back = vec![vec![me_cb("↩️ 返回", "me|recharge")]];
+    let Some(pay) = &ctx.payment else {
+        return (
+            "⚠️ 当前实例未配置在线支付，请联系管理员手动充值。".to_string(),
+            InlineKeyboardMarkup::new(back),
+        );
+    };
+    let p = pay.provider();
+    let s = pay.settings();
+    let text = format!(
+        "💳 <b>USDT (TRC20) 充值</b>\n\n支持 {} / {}\n单笔 {} – {} USDT\n支付成功后自动到账。\n\n请选择充值金额：",
+        p.token().to_uppercase(),
+        p.network(),
+        fmt_usdt2(s.min_cents),
+        fmt_usdt2(s.max_cents)
+    );
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    for cents in [1000_i64, 5000, 10000] {
+        if cents >= s.min_cents && cents <= s.max_cents {
+            rows.push(vec![me_cb(format!("💳 充值 {}", cents / 100), format!("w|recharge|{}", cents))]);
+        }
+    }
+    rows.push(vec![me_cb("✏️ 自定义金额", "w|recharge|custom")]);
+    rows.push(vec![me_cb("↩️ 返回", "me|recharge")]);
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+async fn render_me_invite(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    back_cb: &str,
+) -> (String, InlineKeyboardMarkup) {
+    let a = me_assets(ctx, uid).await;
+    let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
+    let share_text = "来猫探搜索，发现更多频道与群组";
+    let tg_share = format!(
+        "https://t.me/share/url?url={}&text={}",
+        pct_encode(&link),
+        pct_encode(share_text)
+    );
+    let x_share = format!(
+        "https://twitter.com/intent/tweet?url={}&text={}",
+        pct_encode(&link),
+        pct_encode(share_text)
+    );
+    let mut text = String::new();
+    text.push_str("💌 <b>邀请好友</b>\n\n");
+    text.push_str("🎁 分享奖励：每邀请 1 个有效用户，奖励 0.2024 USDT\n");
+    text.push_str("🎁 二级分享奖励：好友再邀请 1 个有效用户，奖励 0.002 USDT\n");
+    text.push_str("🎁 搜索奖励：好友每次使用搜索，最高奖励 0.03 USDT\n");
+    text.push_str("🎁 二级搜索奖励：好友的好友搜索，奖励 0.0009 USDT\n\n");
+    text.push_str("💡 奖励余额满 30 USDT 可在小程序申请提现，管理员人工审核后处理\n");
+    text.push_str("🛡️ 正常收益会继续累计；异常流量会在提现审核时复核\n");
+    text.push_str("⚠️ 虚假用户/刷量会被封禁并取消违规收益\n\n");
+    text.push_str("💰 奖励余额: 0.0000\n");
+    text.push_str("💰 预计今日搜索收益: 0（次日发放到奖励余额）\n");
+    text.push_str(&format!("👛 群主收益余额: {}\n\n", fmt_usdt4(a.wallet.earning_balance_cents)));
+    text.push_str("🔗 邀请链接（点击复制）：\n");
+    text.push_str(&format!("<code>{}</code>", html_escape(&link)));
+    let rows = vec![
+        vec![me_url("📨 电报分享 ↗", &tg_share), me_url("𝕏 分享到 X ↗", &x_share)],
+        vec![me_cb("📊 佣金账单", "me|soon|佣金账单"), me_cb("👫 下级列表", "me|soon|下级列表")],
+        vec![me_cb("💸 申请提现", "me|soon|申请提现")],
+        vec![me_cb("🏆 今日邀请排行榜", "me|soon|今日邀请排行榜")],
+        vec![me_cb("🎁 红利计划1 ↗", "me|soon|红利计划1"), me_cb("🎁 红利计划2 ↗", "me|soon|红利计划2")],
+        vec![me_cb("↩️ 返回", back_cb)],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+    let a = me_assets(ctx, uid).await;
+    let auto = a.groups.len();
+    let assist_share = a.groups.iter().filter(|g| g.chat_username.is_some()).count();
+    let recall = a.owned.len();
+    let first_raw = a.owned.first().map(|g| g.chat_title.clone()).unwrap_or_default();
+    let first_html = html_escape(&first_raw);
+    let mut text = String::new();
+    text.push_str("🚀 <b>猫探增长台</b>\n");
+    text.push_str("把搜索曝光、免费增长、付费放大和商业承接放在一个地方。\n\n");
+    text.push_str("📊 <b>经营总览</b>\n");
+    text.push_str(&format!("管理资产：群组 {} · 频道 {}\n", a.groups.len(), a.channels.len()));
+    text.push_str("搜索流量：近7天曝光 0（群频道 0 · 频道内容 0）\n");
+    text.push_str("增长结果：相似推荐获得 0 次点击 · 互推点击 0\n");
+    text.push_str("增长动作：自动自荐 0 次 · 互推 0 次 · 助力 0\n\n");
+    text.push_str("🩺 <b>经营诊断</b>\n");
+    text.push_str("待提交收录：0\n");
+    text.push_str("待开通内容收录：0\n");
+    text.push_str(&format!("可开启自动自荐：{}\n", auto));
+    text.push_str("可开启 猫探互推：0\n");
+    text.push_str(&format!("可分享助力链接：{}\n", assist_share));
+    text.push_str(&format!("待召回对象：{}\n", recall));
+    if !first_raw.is_empty() {
+        text.push_str(&format!("例如：{}\n", first_html));
+    }
+    text.push('\n');
+    if auto > 0 {
+        text.push_str(&format!("下一步：有 {} 个 chat 可以开启自动自荐，先补基础曝光。\n", auto));
+        if !first_raw.is_empty() {
+            text.push_str("\n🎯 <b>优先推进对象</b>\n");
+            text.push_str(&format!("1. 自动自荐 · {}\n", first_html));
+            text.push_str(&format!("2. 助力分享 · {}\n", first_html));
+            text.push_str(&format!("\n已定位到「{}」，点击首个高亮按钮可直接处理。", first_html));
+        }
+    } else {
+        text.push_str("下一步：添加群组或频道后，再开启自动自荐补充曝光。");
+    }
+    let action_label = if first_raw.is_empty() {
+        "📣 开启自动自荐".to_string()
+    } else {
+        format!("📣 为「{}」开启自荐", first_raw)
+    };
+    let rows = vec![
+        vec![me_cb(action_label, "me|autoself")],
+        vec![me_cb("📈 增长报表", "me|report"), me_cb("🔔 召回提醒", "me|recall")],
+        vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
+        vec![me_cb("📈 付费放大", "me|soon|付费放大"), me_cb("🧧 Botgram变现 ↗", "me|soon|Botgram变现")],
+        vec![me_cb("↩️ 返回用户中心", "menu|me")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+    let a = me_assets(ctx, uid).await;
+    let recall = a.owned.len();
+    let weekly_on = weekly_report_enabled(ctx, uid).await;
+    let mut text = String::new();
+    text.push_str("📈 <b>增长报表</b>\n");
+    text.push_str(&format!("👥 群组资产：{}\n", a.groups.len()));
+    text.push_str(&format!("📣 频道资产：{}\n", a.channels.len()));
+    text.push_str("🟢 已开通内容收录频道：0\n");
+    text.push_str("🟢 已开启自动自荐：0（群组 0 / 频道 0）\n");
+    text.push_str("🤝 已开启 猫探互推：0\n\n");
+    text.push_str("📊 <b>累计数据</b>\n");
+    text.push_str("自荐累计发送：0\n自荐累计加分：0.000\n互推累计发送：0\n互推去重点击：0\n");
+    text.push_str("相似推荐带出点击：0\n相似推荐获得点击：0\n助力累计：0\n搜索分享带来搜索：0\n");
+    text.push_str(&format!("待召回对象：{}\n", recall));
+    text.push_str("群运营周报：每周一，仅发群主\n\n");
+    text.push_str("📊 <b>近7天趋势</b>\n");
+    text.push_str("自动自荐：近7天 0 · 持平\n互推发送：近7天 0 · 持平\n互推点击：近7天 0 · 持平\n");
+    text.push_str("相似带出：近7天 0 · 持平\n相似获得：近7天 0 · 持平\n助力：近7天 0 · 持平\n搜索分享：近7天 0 · 持平\n\n");
+    if recall > 0 {
+        text.push_str(&format!("📌 当前优先：有 {} 个 chat 待处理，先补基础曝光。\n\n", recall));
+    } else {
+        text.push_str("📌 当前优先：暂无待处理项。\n\n");
+    }
+    text.push_str("🏆 <b>当前带量前三</b>\n");
+    if a.owned.is_empty() {
+        text.push_str("暂无数据");
+    } else {
+        for (i, g) in a.owned.iter().take(3).enumerate() {
+            text.push_str(&format!(
+                "{}. {} · 互推 0 / 相似带出 0 / 相似获得 0 / 助力 0\n",
+                i + 1,
+                html_escape(&g.chat_title)
+            ));
+        }
+    }
+    let weekly_label = if weekly_on { "🔕 关闭群周报" } else { "🔔 开启群周报" };
+    let rows = vec![
+        vec![me_cb(weekly_label, "me|weekly")],
+        vec![me_cb("🚀 返回增长台", "me|growth"), me_cb("🔔 召回提醒", "me|recall")],
+        vec![me_cb("↩️ 返回用户中心", "menu|me")],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+async fn render_me_recall(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+    let a = me_assets(ctx, uid).await;
+    let mut text = String::new();
+    text.push_str("🔔 <b>召回提醒</b>\n\n");
+    text.push_str(&format!("待召回对象: {}\n\n优先处理\n", a.owned.len()));
+    if a.owned.is_empty() {
+        text.push_str("暂无待召回对象。");
+    } else {
+        for (i, g) in a.owned.iter().enumerate() {
+            let title = html_escape(&g.chat_title);
+            if g.chat_type.eq_ignore_ascii_case("channel") {
+                text.push_str(&format!(
+                    "{}. 📣 频道可开自荐 · {}\n   ↳ 可开启自动自荐，先补基础曝光。\n",
+                    i + 1,
+                    title
+                ));
+            } else {
+                text.push_str(&format!(
+                    "{}. 👥 群组收录人数待核验 · {}\n   ↳ 在群组管理页核验实时人数，满 50 人可申请收录。\n",
+                    i + 1,
+                    title
+                ));
+            }
+        }
+    }
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    for (i, g) in a.owned.iter().take(6).enumerate() {
+        let kind = if g.chat_type.eq_ignore_ascii_case("channel") { "channel" } else { "group" };
+        rows.push(vec![me_cb(
+            format!("{}. {}", i + 1, g.chat_title),
+            format!("me|assets|{}", kind),
+        )]);
+    }
+    rows.push(vec![me_cb("🚀 返回增长台", "me|growth"), me_cb("📈 增长报表", "me|report")]);
+    rows.push(vec![me_cb("↩️ 返回用户中心", "menu|me")]);
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+async fn render_me_assets(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    kind: &str,
+) -> (String, InlineKeyboardMarkup) {
+    let a = me_assets(ctx, uid).await;
+    let is_channel = kind == "channel";
+    let list = if is_channel { &a.channels } else { &a.groups };
+    let mut text = if is_channel {
+        String::from("📣 <b>频道管理</b>\n")
+    } else {
+        String::from("👥 <b>群组管理</b>\n")
+    };
+    text.push_str(&format!("\n共 {} 个\n", list.len()));
+    for g in list.iter().take(20) {
+        let uname = g
+            .chat_username
+            .as_deref()
+            .map(|u| format!(" (@{})", u))
+            .unwrap_or_default();
+        text.push_str(&format!("\n• {}{}", html_escape(&g.chat_title), html_escape(&uname)));
+    }
+    if list.is_empty() {
+        text.push_str("\n还没有管理中的群组或频道。");
+    }
+    let add_path = if is_channel { "startchannel=add" } else { "startgroup=add" };
+    let add_label = if is_channel { "➕ 添加频道" } else { "➕ 添加群组" };
+    let mut rows = vec![vec![me_url(
+        add_label,
+        &format!("https://t.me/{}?{}", ctx.endpoint.username, add_path),
+    )]];
+    rows.push(vec![me_cb("↩️ 返回用户中心", "menu|me")]);
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
 /// 🔥 热搜（menu|hot）：展示当前时间窗的热搜词 + 5 个时间窗筛选按钮
 /// （今天 / 近三天 / 近七天 / 近一月 / 近三月，默认近三天）。
 /// 关键词按钮走 /start q_<token> 深链，点一下直接发起搜索。
@@ -1351,6 +1813,18 @@ async fn handle_callback(
                 }
                 return Ok(());
             }
+            if *key == "me" {
+                let uid = q.from.id.0 as i64;
+                let (text, kb) = render_me_overview(&ctx, uid, &tg_display_name(&q.from)).await;
+                show_callback_page(&bot, &q, &text, kb).await;
+                return Ok(());
+            }
+            if *key == "earn" {
+                let uid = q.from.id.0 as i64;
+                let (text, kb) = render_me_invite(&ctx, uid, "menu|home").await;
+                show_callback_page(&bot, &q, &text, kb).await;
+                return Ok(());
+            }
             let text = match *key {
                 "rank" => {
                     let defs = ctx.engine.storage.list_ranking_defs().await.unwrap_or_default();
@@ -1373,6 +1847,104 @@ async fn handle_callback(
             if let Some(message) = q.regular_message() {
                 let _ = bot.send_message(message.chat.id, text).await;
             }
+        }
+        ["me", "overview"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let uid = q.from.id.0 as i64;
+            let (text, kb) = render_me_overview(&ctx, uid, &tg_display_name(&q.from)).await;
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["me", "marketing"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let uid = q.from.id.0 as i64;
+            let (text, kb) = render_me_marketing(&ctx, uid).await;
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["me", "bills"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let uid = q.from.id.0 as i64;
+            let (text, kb) = render_me_bills(&ctx, uid).await;
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["me", "recharge", rest @ ..] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let back = if rest.first().copied() == Some("marketing") { "me|marketing" } else { "me|overview" };
+            let (text, kb) = render_me_recharge(back);
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["me", "usdt"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let (text, kb) = render_me_usdt(&ctx);
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["me", "okpay"] => {
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text("Okpay 付款即将上线，请选择 USDT (TRC20)。")
+                .show_alert(true)
+                .await;
+        }
+        ["me", "invite"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let uid = q.from.id.0 as i64;
+            let (text, kb) = render_me_invite(&ctx, uid, "menu|me").await;
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["me", "growth"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let uid = q.from.id.0 as i64;
+            let (text, kb) = render_me_growth(&ctx, uid).await;
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["me", "report"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let uid = q.from.id.0 as i64;
+            let (text, kb) = render_me_report(&ctx, uid).await;
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["me", "recall"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let uid = q.from.id.0 as i64;
+            let (text, kb) = render_me_recall(&ctx, uid).await;
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["me", "weekly"] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let uid = q.from.id.0 as i64;
+            let current = weekly_report_enabled(&ctx, uid).await;
+            let key = format!("weekly_report:{}", uid);
+            let _ = ctx.engine.storage.put_setting(&key, &serde_json::json!(!current)).await;
+            let (text, kb) = render_me_report(&ctx, uid).await;
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["me", "assets", kind] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let uid = q.from.id.0 as i64;
+            let (text, kb) = render_me_assets(&ctx, uid, kind).await;
+            show_callback_page(&bot, &q, &text, kb).await;
+        }
+        ["me", "ad", label] => {
+            let msg = format!("{}：请在管理后台创建广告计划。", label);
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text(msg)
+                .show_alert(true)
+                .await;
+        }
+        ["me", "soon", label] => {
+            let msg = format!("{}即将上线", label);
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text(msg)
+                .show_alert(true)
+                .await;
+        }
+        ["me", "autoself"] => {
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text("自动自荐功能待后台接入。")
+                .show_alert(true)
+                .await;
         }
         // In-Bot Secondary Channel Aggregation Preview: p|peer_id|back_qid
         ["p", peer_id_str, back_qid] => {
@@ -1846,6 +2418,47 @@ mod hot_page_tests {
             recharge_prompts: Arc::new(dashmap::DashMap::new()),
             group_card_seen: Arc::new(dashmap::DashMap::new()),
         }
+    }
+
+    #[tokio::test]
+    async fn me_chain_pages_render_with_buttons() {
+        let ctx = test_ctx().await;
+        let (overview, kb) = render_me_overview(&ctx, 42, "测试用户").await;
+        assert!(overview.contains("我的"));
+        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "📈 营销中心")));
+        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("猫探增长台"))));
+        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "📨 邀请好友")));
+
+        let (marketing, mkb) = render_me_marketing(&ctx, 42).await;
+        assert!(marketing.contains("营销余额"));
+        assert!(mkb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("关键词排名广告"))));
+
+        let (recharge, kb) = render_me_recharge("me|overview");
+        assert!(recharge.contains("请选择存款方式"));
+        assert_eq!(kb.inline_keyboard.len(), 3);
+
+        let (usdt, kb) = render_me_usdt(&ctx);
+        assert!(usdt.contains("未配置在线支付") || usdt.contains("USDT"));
+        assert_eq!(kb.inline_keyboard.len(), 1);
+
+        let (invite, kb) = render_me_invite(&ctx, 42, "menu|me").await;
+        assert!(invite.contains("start=a_42"), "{invite}");
+        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("电报分享"))));
+
+        let (growth, _) = render_me_growth(&ctx, 42).await;
+        assert!(growth.contains("猫探增长台"));
+        assert!(growth.contains("经营诊断"));
+
+        let (report, kb) = render_me_report(&ctx, 42).await;
+        assert!(report.contains("增长报表"));
+        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🔕 关闭群周报")));
+        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🔔 召回提醒")));
+
+        let (recall, _) = render_me_recall(&ctx, 42).await;
+        assert!(recall.contains("召回提醒"));
+
+        let (assets, _) = render_me_assets(&ctx, 42, "channel").await;
+        assert!(assets.contains("频道管理"));
     }
 
     #[tokio::test]

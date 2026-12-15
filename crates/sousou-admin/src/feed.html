@@ -1521,6 +1521,66 @@
   .me-row-meta { flex: none; font-size: 12px; color: #8194a8; }
   .me-wallet-panel { margin-top: 2px; }
 
+
+  /* ---------- 我的页：综合链路 ---------- */
+  .me-card {
+    margin: 8px 14px 12px;
+    padding: 15px 14px;
+    border-radius: 18px;
+    border: 1px solid #223347;
+    background: linear-gradient(180deg, #121c28, #0f1722);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+  }
+  .me-card-title { font-size: 19px; font-weight: 800; color: #f4f8fc; margin-bottom: 10px; }
+  .me-lines {
+    color: #dbe8f5;
+    font-size: 13.5px;
+    line-height: 1.78;
+    white-space: pre-line;
+    word-break: break-word;
+  }
+  .me-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin: 8px 14px 12px;
+  }
+  .me-action {
+    min-height: 44px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    border: 1px solid #26384c;
+    background: linear-gradient(180deg, #162435, #101a26);
+    color: #dce8f5;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    line-height: 1.35;
+  }
+  .me-action:active { transform: translateY(1px); }
+  .me-action.wide { grid-column: 1 / -1; }
+  .me-action.teal {
+    background: linear-gradient(180deg, #1c6170, #174955);
+    border-color: #2f7e8e;
+    color: #fff;
+  }
+  .me-invite-link {
+    width: calc(100% - 28px);
+    margin: 0 14px 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px dashed #31506f;
+    background: #0f1a27;
+    color: #79b4ff;
+    font-size: 12.5px;
+    text-align: left;
+    word-break: break-all;
+    cursor: pointer;
+  }
 </style>
 </head>
 <body>
