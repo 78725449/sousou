@@ -94,6 +94,58 @@ async fn content_kind_chips(ctx: &BotRuntimeContext) -> Vec<(String, String)> {
     chips
 }
 
+/// Menu rows from the data-driven `menu_items` table (编排层). Empty when unconfigured.
+async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButton>> {
+    let mut items: Vec<MenuItem> = ctx
+        .engine
+        .storage
+        .list_menu_items()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.enabled && (m.visibility == "all" || m.visibility == "private"))
+        .collect();
+    if items.is_empty() {
+        return Vec::new();
+    }
+    items.sort_by(|a, b| a.slot.cmp(&b.slot).then(a.sort.cmp(&b.sort)).then(a.id.cmp(&b.id)));
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    let mut current_slot = i32::MIN;
+    for it in items {
+        let label = if it.icon.is_empty() {
+            it.label.clone()
+        } else {
+            format!("{} {}", it.icon, it.label)
+        };
+        let btn = match it.kind.as_str() {
+            "hot_keywords" => InlineKeyboardButton::callback(label, "menu|hot"),
+            "category_list" => InlineKeyboardButton::callback(label, "menu|discover"),
+            "ranking_index" => InlineKeyboardButton::callback(label, "menu|rank"),
+            "page" => InlineKeyboardButton::callback(label, "menu|help"),
+            "action" => match it.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+                "add_to_group" => Url::parse(&format!("https://t.me/{}?startgroup=add", ctx.endpoint.username))
+                    .map(|u| InlineKeyboardButton::url(label.clone(), u))
+                    .unwrap_or_else(|_| InlineKeyboardButton::callback(label.clone(), "menu|help")),
+                "add_to_channel" => Url::parse(&format!("https://t.me/{}?startchannel=add", ctx.endpoint.username))
+                    .map(|u| InlineKeyboardButton::url(label.clone(), u))
+                    .unwrap_or_else(|_| InlineKeyboardButton::callback(label.clone(), "menu|help")),
+                "me" => InlineKeyboardButton::callback(label, "menu|me"),
+                "earn" => InlineKeyboardButton::callback(label, "menu|earn"),
+                _ => InlineKeyboardButton::callback(label, "menu|help"),
+            },
+            _ => InlineKeyboardButton::callback(label, "menu|help"),
+        };
+        if it.slot != current_slot {
+            rows.push(Vec::new());
+            current_slot = it.slot;
+        }
+        if let Some(row) = rows.last_mut() {
+            row.push(btn);
+        }
+    }
+    rows
+}
+
 #[derive(Clone)]
 pub struct BotRuntimeContext {
     pub endpoint: BotEndpointConfig,
@@ -198,6 +250,13 @@ async fn handle_message(
     msg: Message,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
+    // R-23 group modules: shield words / captcha / welcome.
+    if msg.chat.is_group() || msg.chat.is_supergroup() {
+        if crate::group_modules::handle_group_message(&bot, &ctx, &msg).await? {
+            return Ok(());
+        }
+    }
+
     let Some(raw_text) = msg.text() else {
         return Ok(());
     };
@@ -378,6 +437,8 @@ async fn handle_message(
             rows.push(vec![InlineKeyboardButton::url("➕ 拉我进群（群主赚搜索分成）", add_url)]);
         }
         rows.push(vec![InlineKeyboardButton::switch_inline_query_current_chat("🔎 试试内联搜索", "")]);
+        // 编排层：menu_items 表配置的菜单（极搜式 热搜 / 发现 / 群频道榜 / 我的 / 帮助 / 赚钱 / 拉群拉频道）
+        rows.extend(configured_menu_rows(&ctx).await);
         bot.send_message(msg.chat.id, welcome)
             .parse_mode(ParseMode::Html)
             .reply_markup(InlineKeyboardMarkup::new(rows))
@@ -1080,6 +1141,57 @@ async fn handle_callback(
                         .reply_markup(kb)
                         .await;
                 }
+            }
+        }
+        // 编排菜单回调: menu|hot|discover|rank|help|me|earn
+        ["menu", key] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let text = match *key {
+                "hot" => {
+                    let kws = ctx.engine.storage.list_keywords(10).await.unwrap_or_default();
+                    if kws.is_empty() {
+                        "暂无热搜词（还没有搜索记录）。".to_string()
+                    } else {
+                        let mut s = String::from("🔥 热搜榜\n");
+                        for (i, k) in kws.iter().enumerate() {
+                            s.push_str(&format!("{}. {} · {}次\n", i + 1, k.title, k.sea));
+                        }
+                        s
+                    }
+                }
+                "discover" => {
+                    let cats = ctx.engine.storage.list_categories(None).await.unwrap_or_default();
+                    let enabled: Vec<Category> = cats.into_iter().filter(|c| c.enabled).collect();
+                    if enabled.is_empty() {
+                        "🧭 发现：后台还没有配置分类（categories）。".to_string()
+                    } else {
+                        let mut s = String::from("🧭 发现分类\n");
+                        for c in enabled {
+                            s.push_str(&format!("• {} ({})\n", c.name, c.slug));
+                        }
+                        s
+                    }
+                }
+                "rank" => {
+                    let defs = ctx.engine.storage.list_ranking_defs().await.unwrap_or_default();
+                    let mut s = String::from("🏆 群频道榜\n");
+                    for d in defs.into_iter().filter(|d| d.enabled) {
+                        s.push_str(&format!("\n【{}】\n", d.title));
+                        if let Ok(Some(snap)) = ctx.engine.storage.get_ranking_snapshot(&d.key).await {
+                            for it in snap.items.as_array().into_iter().flatten().take(3) {
+                                let title = it.get("title").and_then(|v| v.as_str()).unwrap_or("?");
+                                s.push_str(&format!("• {}\n", title));
+                            }
+                        }
+                    }
+                    s
+                }
+                "me" => "👤 我的：/wallet 查看余额，/submit 提交收录，/report 举报。".to_string(),
+                "earn" => "🎁 赚钱：把 Bot 拉进群，群成员每次搜索都能为群主累计 UV 收益（/wallet 查看、1:1 兑换推广金）。".to_string(),
+                _ => "🤝 直接发送关键词即可搜索；/submit 提交群组或频道收录。".to_string(),
+            };
+            if let Some(message) = q.regular_message() {
+                let _ = bot.send_message(message.chat.id, text).await;
             }
         }
         // In-Bot Secondary Channel Aggregation Preview: p|peer_id|back_qid

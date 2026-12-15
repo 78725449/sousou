@@ -4178,6 +4178,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sousou-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dotenvy",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sousou-core",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "sousou-algo"
 version = "0.1.0"
 dependencies = [

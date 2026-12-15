@@ -896,3 +896,69 @@ pub struct DiscoveryLink {
     pub harvest_state: String,
     pub discovered_at: Option<DateTime<Utc>>,
 }
+
+
+// ---------------------------------------------------------------------------
+// P3: federation snapshots, collector nodes, menu orchestration, rankings
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct KeywordSnapshot {
+    pub id: i64,
+    pub keyword: String,
+    pub engine: String,
+    pub fetched_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FederatedItem {
+    pub id: i64,
+    pub snapshot_id: i64,
+    pub position: i32,
+    pub username: String,
+    pub title: String,
+    pub member_count: i32,
+    pub kind: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CollectorNode {
+    pub node_id: String,
+    pub capabilities: Vec<String>,
+    pub last_heartbeat: Option<DateTime<Utc>>,
+}
+
+/// A bot/web menu entry (编排层): slot = row, sort = order inside the row.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MenuItem {
+    pub id: i64,
+    pub slot: i32,
+    pub sort: i32,
+    pub label: String,
+    pub icon: String,
+    /// hot_keywords | category_list | ranking_index | page | action
+    pub kind: String,
+    pub payload: serde_json::Value,
+    pub visibility: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RankingDef {
+    pub key: String,
+    pub title: String,
+    /// most_active | hot_updating | new_quality
+    pub metric: String,
+    pub filter: serde_json::Value,
+    pub limit_n: i32,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RankingSnapshot {
+    pub rank_key: String,
+    pub computed_at: Option<DateTime<Utc>>,
+    pub items: serde_json::Value,
+}

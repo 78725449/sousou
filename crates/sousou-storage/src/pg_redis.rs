@@ -23,6 +23,8 @@ const GROUP_MODULES_SQL: &str = include_str!("../../../migrations/0012_group_mod
 const SEARCH_LOG_FIELDS_SQL: &str = include_str!("../../../migrations/0013_search_logs_fields.sql");
 const KIND_FACETS_SQL: &str = include_str!("../../../migrations/0014_kind_facets.sql");
 const DISCOVERY_LINKS_SQL: &str = include_str!("../../../migrations/0015_discovery_links.sql");
+const FEDERATION_NODES_SQL: &str = include_str!("../../../migrations/0016_federation_nodes.sql");
+const MENU_RANKINGS_SQL: &str = include_str!("../../../migrations/0017_menu_rankings.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -112,6 +114,70 @@ fn row_to_discovery_link(r: &sqlx::postgres::PgRow) -> DiscoveryLink {
     }
 }
 
+fn row_to_keyword_snapshot(r: &sqlx::postgres::PgRow) -> KeywordSnapshot {
+    KeywordSnapshot {
+        id: r.get("id"),
+        keyword: r.get("keyword"),
+        engine: r.get("engine"),
+        fetched_at: r.get("fetched_at"),
+        expires_at: r.get("expires_at"),
+    }
+}
+
+fn row_to_federated_item(r: &sqlx::postgres::PgRow) -> FederatedItem {
+    FederatedItem {
+        id: r.get("id"),
+        snapshot_id: r.get("snapshot_id"),
+        position: r.get("position"),
+        username: r.get("username"),
+        title: r.get("title"),
+        member_count: r.get("member_count"),
+        kind: r.get("kind"),
+        state: r.get("state"),
+    }
+}
+
+fn row_to_collector_node(r: &sqlx::postgres::PgRow) -> CollectorNode {
+    CollectorNode {
+        node_id: r.get("node_id"),
+        capabilities: r.get("capabilities"),
+        last_heartbeat: r.get("last_heartbeat"),
+    }
+}
+
+fn row_to_menu_item(r: &sqlx::postgres::PgRow) -> MenuItem {
+    MenuItem {
+        id: r.get("id"),
+        slot: r.get("slot"),
+        sort: r.get("sort"),
+        label: r.get("label"),
+        icon: r.get("icon"),
+        kind: r.get("kind"),
+        payload: r.get("payload"),
+        visibility: r.get("visibility"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_ranking_def(r: &sqlx::postgres::PgRow) -> RankingDef {
+    RankingDef {
+        key: r.get("key"),
+        title: r.get("title"),
+        metric: r.get("metric"),
+        filter: r.get("filter"),
+        limit_n: r.get("limit_n"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_ranking_snapshot(r: &sqlx::postgres::PgRow) -> RankingSnapshot {
+    RankingSnapshot {
+        rank_key: r.get("rank_key"),
+        computed_at: r.get("computed_at"),
+        items: r.get("items"),
+    }
+}
+
 fn active_profile_version() -> String {
     let name = std::env::var("VERTICAL_PROFILE").unwrap_or_else(|_| "video".to_string());
     format!("{}@1", name.trim().to_ascii_lowercase())
@@ -171,6 +237,8 @@ impl PostgresRedisStorage {
             ("0013_search_logs_fields", SEARCH_LOG_FIELDS_SQL),
             ("0014_kind_facets", KIND_FACETS_SQL),
             ("0015_discovery_links", DISCOVERY_LINKS_SQL),
+            ("0016_federation_nodes", FEDERATION_NODES_SQL),
+            ("0017_menu_rankings", MENU_RANKINGS_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -2563,6 +2631,240 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(db_err)?;
         Ok(rows.iter().map(row_to_discovery_link).collect())
+    }
+
+    async fn save_keyword_snapshot(
+        &self,
+        keyword: &str,
+        engine: &str,
+        items: &[FederatedItem],
+        ttl_secs: i64,
+    ) -> Result<i64> {
+        let row = sqlx::query(
+            "INSERT INTO keyword_snapshots (keyword, engine, expires_at) VALUES ($1, $2, NOW() + ($3 || ' seconds')::interval) RETURNING id",
+        )
+        .bind(keyword.trim())
+        .bind(engine)
+        .bind(ttl_secs.max(1).to_string())
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        let id: i64 = row.get("id");
+        for (idx, item) in items.iter().enumerate() {
+            let kind = if item.kind.is_empty() { "channel" } else { item.kind.as_str() };
+            let state = if item.state.is_empty() { "federated" } else { item.state.as_str() };
+            sqlx::query(
+                "INSERT INTO federated_items (snapshot_id, position, username, title, member_count, kind, state) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (snapshot_id, position) DO NOTHING",
+            )
+            .bind(id)
+            .bind(idx as i32)
+            .bind(&item.username)
+            .bind(&item.title)
+            .bind(item.member_count)
+            .bind(kind)
+            .bind(state)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        }
+        Ok(id)
+    }
+
+    async fn latest_keyword_snapshot(&self, keyword: &str) -> Result<Option<(KeywordSnapshot, Vec<FederatedItem>)>> {
+        let snap = sqlx::query(
+            "SELECT * FROM keyword_snapshots WHERE lower(keyword) = lower($1) AND expires_at > NOW() ORDER BY id DESC LIMIT 1",
+        )
+        .bind(keyword.trim())
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        let Some(snap) = snap else {
+            return Ok(None);
+        };
+        let snapshot = row_to_keyword_snapshot(&snap);
+        let rows = sqlx::query("SELECT * FROM federated_items WHERE snapshot_id = $1 ORDER BY position")
+            .bind(snapshot.id)
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(Some((snapshot, rows.iter().map(row_to_federated_item).collect())))
+    }
+
+    async fn upsert_collector_node(&self, node_id: &str, capabilities: &[String]) -> Result<CollectorNode> {
+        let row = sqlx::query(
+            "INSERT INTO collector_nodes (node_id, capabilities) VALUES ($1, $2) \
+             ON CONFLICT (node_id) DO UPDATE SET capabilities = EXCLUDED.capabilities, last_heartbeat = NOW() \
+             RETURNING *",
+        )
+        .bind(node_id)
+        .bind(capabilities)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_collector_node(&row))
+    }
+
+    async fn list_collector_nodes(&self, limit: usize) -> Result<Vec<CollectorNode>> {
+        let rows = sqlx::query("SELECT * FROM collector_nodes ORDER BY last_heartbeat DESC LIMIT $1")
+            .bind(limit as i64)
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_collector_node).collect())
+    }
+
+    async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(i64, CrawlTask)>> {
+        let row = sqlx::query(
+            "UPDATE crawl_submissions \
+             SET state = 'processing', owner_node = $1, \
+                 lease_until = NOW() + ($2 || ' seconds')::interval, \
+                 attempts = attempts + 1, processed_at = NOW() \
+             WHERE id = ( \
+                 SELECT id FROM crawl_submissions \
+                 WHERE state = 'queued' \
+                    OR (state = 'processing' AND lease_until IS NOT NULL AND lease_until < NOW()) \
+                 ORDER BY priority DESC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED \
+             ) \
+             RETURNING id, raw_target, source, priority, submitted_by_tg_uid",
+        )
+        .bind(node_id)
+        .bind(lease_secs.max(5).to_string())
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(|r| {
+            let id: i64 = r.get("id");
+            (
+                id,
+                CrawlTask {
+                    target: r.get("raw_target"),
+                    source: r.get("source"),
+                    priority: r.get("priority"),
+                    submitted_by: r.get("submitted_by_tg_uid"),
+                },
+            )
+        }))
+    }
+
+    async fn complete_crawl_task_by_id(&self, id: i64, state: &str, reason: Option<&str>) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE crawl_submissions SET state = $2, reject_reason = $3, processed_at = NOW(), lease_until = NULL WHERE id = $1",
+        )
+        .bind(id)
+        .bind(state)
+        .bind(reason)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn list_menu_items(&self) -> Result<Vec<MenuItem>> {
+        let rows = sqlx::query("SELECT * FROM menu_items ORDER BY slot, sort, id")
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_menu_item).collect())
+    }
+
+    async fn upsert_menu_item(&self, item: &MenuItem) -> Result<MenuItem> {
+        let visibility = if item.visibility.is_empty() { "all" } else { item.visibility.as_str() };
+        if item.id > 0 {
+            let updated = sqlx::query(
+                "UPDATE menu_items SET slot = $2, sort = $3, label = $4, icon = $5, kind = $6, payload = $7, \
+                     visibility = $8, enabled = $9, updated_at = NOW() WHERE id = $1 RETURNING *",
+            )
+            .bind(item.id)
+            .bind(item.slot)
+            .bind(item.sort)
+            .bind(&item.label)
+            .bind(&item.icon)
+            .bind(&item.kind)
+            .bind(&item.payload)
+            .bind(visibility)
+            .bind(item.enabled)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+            if let Some(row) = updated {
+                return Ok(row_to_menu_item(&row));
+            }
+        }
+        let row = sqlx::query(
+            "INSERT INTO menu_items (slot, sort, label, icon, kind, payload, visibility, enabled) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
+        )
+        .bind(item.slot)
+        .bind(item.sort)
+        .bind(&item.label)
+        .bind(&item.icon)
+        .bind(&item.kind)
+        .bind(&item.payload)
+        .bind(visibility)
+        .bind(item.enabled)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_menu_item(&row))
+    }
+
+    async fn delete_menu_item(&self, id: i64) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM menu_items WHERE id = $1")
+            .bind(id)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn list_ranking_defs(&self) -> Result<Vec<RankingDef>> {
+        let rows = sqlx::query("SELECT * FROM ranking_defs ORDER BY key")
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_ranking_def).collect())
+    }
+
+    async fn upsert_ranking_def(&self, def: &RankingDef) -> Result<RankingDef> {
+        let row = sqlx::query(
+            "INSERT INTO ranking_defs (key, title, metric, filter, limit_n, enabled) VALUES ($1,$2,$3,$4,$5,$6) \
+             ON CONFLICT (key) DO UPDATE SET title = EXCLUDED.title, metric = EXCLUDED.metric, \
+                 filter = EXCLUDED.filter, limit_n = EXCLUDED.limit_n, enabled = EXCLUDED.enabled, updated_at = NOW() \
+             RETURNING *",
+        )
+        .bind(&def.key)
+        .bind(&def.title)
+        .bind(&def.metric)
+        .bind(&def.filter)
+        .bind(def.limit_n)
+        .bind(def.enabled)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_ranking_def(&row))
+    }
+
+    async fn save_ranking_snapshot(&self, rank_key: &str, items: &serde_json::Value) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO ranking_snapshots (rank_key, items, computed_at) VALUES ($1, $2, NOW()) \
+             ON CONFLICT (rank_key) DO UPDATE SET items = EXCLUDED.items, computed_at = NOW()",
+        )
+        .bind(rank_key)
+        .bind(items)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn get_ranking_snapshot(&self, rank_key: &str) -> Result<Option<RankingSnapshot>> {
+        let row = sqlx::query("SELECT * FROM ranking_snapshots WHERE rank_key = $1")
+            .bind(rank_key)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.as_ref().map(row_to_ranking_snapshot))
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {

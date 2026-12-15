@@ -511,3 +511,111 @@ async fn discovery_links_are_recorded_without_harvesting_by_default() {
             .unwrap();
     assert_eq!(queued_again, 0);
 }
+
+#[tokio::test]
+async fn federation_snapshot_menu_rankings_and_agent_roundtrip() {
+    let h = Harness::start().await;
+
+    // 1) Aggregate snapshot (section=federated) + automatic discovery-link recording.
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/federation/snapshots",
+            Some(json!({
+                "keyword": "星际穿越",
+                "items": [
+                    {"username": "@gamma_chan", "title": "Gamma", "member_count": 900},
+                    {"username": "delta_group", "title": "Delta", "member_count": 40, "kind": "group"}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let snap_id = body["snapshot_id"].as_i64().unwrap();
+    assert!(snap_id > 0);
+    assert_eq!(body["items"], 2);
+
+    let (status, body) = h.call("GET", "/api/federation/snapshot?keyword=星际穿越", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["available"], true);
+    assert_eq!(body["items"].as_array().unwrap().len(), 2);
+    assert_eq!(body["items"][0]["username"], "gamma_chan");
+    // Querying another keyword has no snapshot.
+    let (_, body) = h.call("GET", "/api/federation/snapshot?keyword=nothing", None, None).await;
+    assert_eq!(body["available"], false);
+
+    // 2) Menu orchestration (menu_items) — public read + admin upsert.
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/menu-items",
+            Some(json!({"slot":0,"sort":10,"label":"热搜","icon":"🔥","kind":"hot_keywords"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = h.call("GET", "/api/menu", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["menu_items"].as_array().unwrap().len(), 1);
+    assert_eq!(body["menu_items"][0]["kind"], "hot_keywords");
+
+    // 3) Ranking defs + recompute from peers + public snapshots.
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/rankings",
+            Some(json!({"key":"most_active_group","title":"最活跃群","metric":"most_active",
+                        "filter":{"branch":"group"},"limit_n":5})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = h.admin("POST", "/api/admin/rankings/recompute", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["recomputed"], 1);
+    let (status, body) = h.call("GET", "/api/rankings", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["rankings"][0]["snapshot"]["items"].is_array());
+
+    // 4) Agent heartbeat / lease claim / complete.
+    let (status, body) = h
+        .call(
+            "POST",
+            "/api/agent/heartbeat",
+            Some(json!({"node_id":"node-1","capabilities":["tme"]})),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = h.admin("GET", "/api/admin/collector/nodes", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["nodes"].as_array().unwrap().len(), 1);
+
+    h.storage
+        .enqueue_crawl_task(CrawlTask {
+            target: "@agent_target".into(),
+            source: "test".into(),
+            priority: 99,
+            submitted_by: None,
+        })
+        .await
+        .unwrap();
+    let (status, body) = h
+        .call("POST", "/api/agent/tasks/claim", Some(json!({"node_id":"node-1"})), None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let tid = body["task"]["id"].as_i64().unwrap();
+    assert_eq!(body["task"]["target"], "@agent_target");
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/agent/tasks/{tid}/complete"),
+            Some(json!({"state":"indexed"})),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    // Nothing left to claim.
+    let (_, body) = h
+        .call("POST", "/api/agent/tasks/claim", Some(json!({"node_id":"node-1"})), None)
+        .await;
+    assert!(body["task"].is_null());
+}

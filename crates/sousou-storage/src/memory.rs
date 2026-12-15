@@ -44,6 +44,11 @@ pub struct MemoryStorage {
     keywords: RwLock<Vec<Keyword>>,
     keyword_targets: RwLock<Vec<KeywordTarget>>,
     discovery_links: RwLock<Vec<DiscoveryLink>>,
+    snapshots: RwLock<Vec<(KeywordSnapshot, Vec<FederatedItem>)>>,
+    collector_nodes: RwLock<Vec<CollectorNode>>,
+    menu_items: RwLock<Vec<MenuItem>>,
+    ranking_defs: RwLock<Vec<RankingDef>>,
+    ranking_snapshots: RwLock<HashMap<String, RankingSnapshot>>,
 }
 
 #[derive(Clone)]
@@ -101,6 +106,11 @@ impl MemoryStorage {
             keywords: RwLock::new(Vec::new()),
             keyword_targets: RwLock::new(Vec::new()),
             discovery_links: RwLock::new(Vec::new()),
+            snapshots: RwLock::new(Vec::new()),
+            collector_nodes: RwLock::new(Vec::new()),
+            menu_items: RwLock::new(Vec::new()),
+            ranking_defs: RwLock::new(Vec::new()),
+            ranking_snapshots: RwLock::new(HashMap::new()),
         }
     }
 
@@ -1584,6 +1594,159 @@ impl StorageRepository for MemoryStorage {
             }
         }
         Ok(out)
+    }
+
+    async fn save_keyword_snapshot(
+        &self,
+        keyword: &str,
+        engine: &str,
+        items: &[FederatedItem],
+        ttl_secs: i64,
+    ) -> Result<i64> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let now = Utc::now();
+        let mut stored: Vec<FederatedItem> = Vec::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            let mut row = item.clone();
+            row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            row.snapshot_id = id;
+            row.position = idx as i32;
+            if row.state.is_empty() {
+                row.state = "federated".to_string();
+            }
+            if row.kind.is_empty() {
+                row.kind = "channel".to_string();
+            }
+            stored.push(row);
+        }
+        let snap = KeywordSnapshot {
+            id,
+            keyword: keyword.trim().to_string(),
+            engine: engine.to_string(),
+            fetched_at: Some(now),
+            expires_at: Some(now + Duration::seconds(ttl_secs.max(1))),
+        };
+        self.snapshots.write().push((snap, stored));
+        Ok(id)
+    }
+
+    async fn latest_keyword_snapshot(&self, keyword: &str) -> Result<Option<(KeywordSnapshot, Vec<FederatedItem>)>> {
+        let needle = keyword.trim().to_lowercase();
+        let now = Utc::now();
+        let snapshots = self.snapshots.read();
+        let found = snapshots
+            .iter()
+            .rev()
+            .find(|(s, _)| s.keyword.trim().to_lowercase() == needle && s.expires_at.is_some_and(|e| e > now));
+        Ok(found.cloned())
+    }
+
+    async fn upsert_collector_node(&self, node_id: &str, capabilities: &[String]) -> Result<CollectorNode> {
+        let mut rows = self.collector_nodes.write();
+        let now = Utc::now();
+        if let Some(existing) = rows.iter_mut().find(|n| n.node_id == node_id) {
+            existing.capabilities = capabilities.to_vec();
+            existing.last_heartbeat = Some(now);
+            return Ok(existing.clone());
+        }
+        let node = CollectorNode {
+            node_id: node_id.to_string(),
+            capabilities: capabilities.to_vec(),
+            last_heartbeat: Some(now),
+        };
+        rows.push(node.clone());
+        Ok(node)
+    }
+
+    async fn list_collector_nodes(&self, limit: usize) -> Result<Vec<CollectorNode>> {
+        let mut rows: Vec<CollectorNode> = self.collector_nodes.read().clone();
+        rows.sort_by(|a, b| b.last_heartbeat.cmp(&a.last_heartbeat));
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
+    async fn claim_crawl_task_for_node(&self, _node_id: &str, _lease_secs: i64) -> Result<Option<(i64, CrawlTask)>> {
+        let mut q = self.crawl_queue.write();
+        if let Some(item) = q.iter_mut().find(|x| x.2 == "queued") {
+            item.2 = "processing".to_string();
+            return Ok(Some((item.0, item.1.clone())));
+        }
+        Ok(None)
+    }
+
+    async fn complete_crawl_task_by_id(&self, id: i64, state: &str, _reason: Option<&str>) -> Result<bool> {
+        let mut q = self.crawl_queue.write();
+        if let Some(item) = q.iter_mut().find(|x| x.0 == id) {
+            item.2 = state.to_string();
+            self.crawl_finished_at
+                .insert(item.1.target.to_ascii_lowercase(), Utc::now());
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn list_menu_items(&self) -> Result<Vec<MenuItem>> {
+        let mut rows = self.menu_items.read().clone();
+        rows.sort_by(|a, b| a.slot.cmp(&b.slot).then(a.sort.cmp(&b.sort)).then(a.id.cmp(&b.id)));
+        Ok(rows)
+    }
+
+    async fn upsert_menu_item(&self, item: &MenuItem) -> Result<MenuItem> {
+        let mut rows = self.menu_items.write();
+        if item.id > 0 {
+            if let Some(existing) = rows.iter_mut().find(|m| m.id == item.id) {
+                *existing = item.clone();
+                return Ok(existing.clone());
+            }
+        }
+        let mut row = item.clone();
+        row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        row.visibility = if row.visibility.is_empty() {
+            "all".to_string()
+        } else {
+            row.visibility.clone()
+        };
+        rows.push(row.clone());
+        Ok(row)
+    }
+
+    async fn delete_menu_item(&self, id: i64) -> Result<bool> {
+        let mut rows = self.menu_items.write();
+        let before = rows.len();
+        rows.retain(|m| m.id != id);
+        Ok(rows.len() != before)
+    }
+
+    async fn list_ranking_defs(&self) -> Result<Vec<RankingDef>> {
+        let mut rows = self.ranking_defs.read().clone();
+        rows.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(rows)
+    }
+
+    async fn upsert_ranking_def(&self, def: &RankingDef) -> Result<RankingDef> {
+        let mut rows = self.ranking_defs.write();
+        if let Some(existing) = rows.iter_mut().find(|d| d.key == def.key) {
+            *existing = def.clone();
+            return Ok(existing.clone());
+        }
+        rows.push(def.clone());
+        Ok(def.clone())
+    }
+
+    async fn save_ranking_snapshot(&self, rank_key: &str, items: &serde_json::Value) -> Result<()> {
+        self.ranking_snapshots.write().insert(
+            rank_key.to_string(),
+            RankingSnapshot {
+                rank_key: rank_key.to_string(),
+                computed_at: Some(Utc::now()),
+                items: items.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    async fn get_ranking_snapshot(&self, rank_key: &str) -> Result<Option<RankingSnapshot>> {
+        Ok(self.ranking_snapshots.read().get(rank_key).cloned())
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {

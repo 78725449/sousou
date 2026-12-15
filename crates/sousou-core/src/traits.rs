@@ -249,6 +249,34 @@ pub trait StorageRepository: Send + Sync {
     /// Move up to `limit` pending links to `queued` and return them.
     async fn queue_pending_discovery_links(&self, limit: usize) -> Result<Vec<DiscoveryLink>>;
 
+    // --- Federation snapshots (P3 aggregate section) ---
+    /// Persist an immutable keyword snapshot (with its ordered items, TTL in seconds).
+    async fn save_keyword_snapshot(
+        &self,
+        keyword: &str,
+        engine: &str,
+        items: &[FederatedItem],
+        ttl_secs: i64,
+    ) -> Result<i64>;
+    /// Latest non-expired snapshot + items for a keyword.
+    async fn latest_keyword_snapshot(&self, keyword: &str) -> Result<Option<(KeywordSnapshot, Vec<FederatedItem>)>>;
+
+    // --- Collector nodes & crawl task lease (P3 agent) ---
+    async fn upsert_collector_node(&self, node_id: &str, capabilities: &[String]) -> Result<CollectorNode>;
+    async fn list_collector_nodes(&self, limit: usize) -> Result<Vec<CollectorNode>>;
+    /// Agent claim: moves one queued (or lease-expired) crawl task to processing.
+    async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(i64, CrawlTask)>>;
+    async fn complete_crawl_task_by_id(&self, id: i64, state: &str, reason: Option<&str>) -> Result<bool>;
+
+    // --- Menu orchestration & rankings (P3) ---
+    async fn list_menu_items(&self) -> Result<Vec<MenuItem>>;
+    async fn upsert_menu_item(&self, item: &MenuItem) -> Result<MenuItem>;
+    async fn delete_menu_item(&self, id: i64) -> Result<bool>;
+    async fn list_ranking_defs(&self) -> Result<Vec<RankingDef>>;
+    async fn upsert_ranking_def(&self, def: &RankingDef) -> Result<RankingDef>;
+    async fn save_ranking_snapshot(&self, rank_key: &str, items: &serde_json::Value) -> Result<()>;
+    async fn get_ranking_snapshot(&self, rank_key: &str) -> Result<Option<RankingSnapshot>>;
+
     // --- Settings, audit trail, analytics ---
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>>;
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()>;

@@ -57,6 +57,13 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/keyword-targets/{id}", delete(delete_keyword_target_admin))
         .route("/api/admin/discovery/links", get(list_discovery_links_admin).post(record_discovery_links_admin))
         .route("/api/admin/discovery/harvest", post(harvest_discovery_links_admin))
+        .route("/api/admin/federation/snapshots", post(create_federation_snapshot))
+        .route("/api/admin/federation/snapshot", get(get_federation_snapshot_admin))
+        .route("/api/admin/collector/nodes", get(list_collector_nodes_admin))
+        .route("/api/admin/menu-items", get(list_menu_items_admin).post(upsert_menu_item_admin))
+        .route("/api/admin/menu-items/{id}", delete(delete_menu_item_admin))
+        .route("/api/admin/rankings", get(list_rankings_admin).post(upsert_ranking_def_admin))
+        .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))
         .route_layer(middleware::from_fn_with_state(state, require_admin))
 }
 
@@ -1090,8 +1097,8 @@ async fn upsert_target_keyword(State(st): State<AdminState>, Json(body): Json<Ta
 }
 
 #[derive(Deserialize)]
-struct KeywordTargetQuery {
-    keyword: Option<String>,
+pub struct KeywordTargetQuery {
+    pub keyword: Option<String>,
 }
 
 async fn list_keyword_targets_admin(
@@ -1265,4 +1272,410 @@ async fn harvest_discovery_links_admin(State(st): State<AdminState>) -> ApiResul
     .await?;
     audit(&st, "discovery.harvest", "discovery_links", json!({ "queued": queued })).await;
     Ok(Json(json!({ "recorded": recorded, "queued": queued })))
+}
+
+
+// ----------------------------------------------------------------------------
+// P3: federation snapshots (aggregate section), collector nodes, agent tasks
+// ----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct FederationItemReq {
+    username: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    member_count: i32,
+    #[serde(default)]
+    kind: String,
+}
+
+#[derive(Deserialize)]
+struct FederationSnapshotReq {
+    keyword: String,
+    #[serde(default)]
+    engine: String,
+    #[serde(default)]
+    ttl_secs: Option<i64>,
+    items: Vec<FederationItemReq>,
+}
+
+async fn create_federation_snapshot(
+    State(st): State<AdminState>,
+    Json(body): Json<FederationSnapshotReq>,
+) -> ApiResult {
+    let keyword = body.keyword.trim();
+    if keyword.is_empty() {
+        return Err(ApiError::bad_request("keyword is required"));
+    }
+    let engine = if body.engine.trim().is_empty() {
+        "aggregate".to_string()
+    } else {
+        body.engine.trim().to_string()
+    };
+    let ttl_secs = body.ttl_secs.unwrap_or(3600).clamp(60, 7 * 24 * 3600);
+    let items: Vec<FederatedItem> = body
+        .items
+        .into_iter()
+        .filter(|i| !i.username.trim().trim_start_matches('@').is_empty())
+        .map(|i| FederatedItem {
+            id: 0,
+            snapshot_id: 0,
+            position: 0,
+            username: i.username.trim().trim_start_matches('@').to_string(),
+            title: i.title,
+            member_count: i.member_count,
+            kind: if i.kind.trim().is_empty() { "channel".into() } else { i.kind.trim().to_string() },
+            state: "federated".to_string(),
+        })
+        .collect();
+    let snapshot_id = st.engine.storage.save_keyword_snapshot(keyword, &engine, &items, ttl_secs).await?;
+
+    // Every aggregated result is also a discovered link (link-only; harvest gated by switch).
+    let links: Vec<DiscoveryLink> = items
+        .iter()
+        .map(|i| DiscoveryLink {
+            id: 0,
+            keyword: keyword.to_string(),
+            source: "aggregate".to_string(),
+            username: i.username.clone(),
+            title: i.title.clone(),
+            member_count: i.member_count,
+            kind: i.kind.clone(),
+            harvest_state: "pending".to_string(),
+            discovered_at: None,
+        })
+        .collect();
+    let harvest = sousou_crawler::discovery_queue::harvest_enabled();
+    let (recorded, queued) = sousou_crawler::discovery_queue::record_and_maybe_harvest(
+        st.engine.storage.as_ref(),
+        &links,
+        50,
+        harvest,
+    )
+    .await?;
+
+    audit(
+        &st,
+        "federation.snapshot.create",
+        &format!("snapshot:{snapshot_id}"),
+        json!({ "keyword": keyword, "items": items.len(), "recorded_links": recorded, "queued": queued }),
+    )
+    .await;
+    Ok(Json(json!({
+        "snapshot_id": snapshot_id,
+        "keyword": keyword,
+        "items": items.len(),
+        "ttl_secs": ttl_secs,
+        "recorded_links": recorded,
+        "queued": queued,
+    })))
+}
+
+/// Public: the aggregate ("federated") section for a keyword reads the latest snapshot only.
+pub async fn public_federation_snapshot(
+    State(st): State<AdminState>,
+    Query(q): Query<KeywordTargetQuery>,
+) -> ApiResult {
+    let Some(keyword) = q.keyword.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(ApiError::bad_request("keyword query parameter is required"));
+    };
+    match st.engine.storage.latest_keyword_snapshot(keyword).await? {
+        Some((snap, items)) => Ok(Json(json!({
+            "section": "federated",
+            "available": true,
+            "keyword": keyword,
+            "snapshot_id": snap.id,
+            "engine": snap.engine,
+            "fetched_at": snap.fetched_at,
+            "expires_at": snap.expires_at,
+            "items": items,
+        }))),
+        None => Ok(Json(json!({
+            "section": "federated",
+            "available": false,
+            "keyword": keyword,
+            "items": [],
+        }))),
+    }
+}
+
+async fn get_federation_snapshot_admin(
+    State(st): State<AdminState>,
+    Query(q): Query<KeywordTargetQuery>,
+) -> ApiResult {
+    public_federation_snapshot(State(st), Query(q)).await
+}
+
+async fn list_collector_nodes_admin(State(st): State<AdminState>) -> ApiResult {
+    let nodes = st.engine.storage.list_collector_nodes(200).await?;
+    Ok(Json(json!({ "nodes": nodes })))
+}
+
+#[derive(Deserialize)]
+pub struct AgentHeartbeatReq {
+    pub node_id: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+/// Public (agent-facing): node heartbeat.
+pub async fn agent_heartbeat(
+    State(st): State<AdminState>,
+    Json(body): Json<AgentHeartbeatReq>,
+) -> ApiResult {
+    let node_id = body.node_id.trim();
+    if node_id.is_empty() {
+        return Err(ApiError::bad_request("node_id is required"));
+    }
+    let node = st.engine.storage.upsert_collector_node(node_id, &body.capabilities).await?;
+    Ok(Json(json!({ "ok": true, "node": node })))
+}
+
+#[derive(Deserialize)]
+pub struct AgentClaimReq {
+    pub node_id: String,
+    #[serde(default)]
+    pub lease_secs: Option<i64>,
+}
+
+/// Public (agent-facing): claim one crawl task with a lease.
+pub async fn agent_claim_task(
+    State(st): State<AdminState>,
+    Json(body): Json<AgentClaimReq>,
+) -> ApiResult {
+    let node_id = body.node_id.trim();
+    if node_id.is_empty() {
+        return Err(ApiError::bad_request("node_id is required"));
+    }
+    let lease_secs = body.lease_secs.unwrap_or(300).clamp(30, 3600);
+    match st.engine.storage.claim_crawl_task_for_node(node_id, lease_secs).await? {
+        Some((id, task)) => Ok(Json(json!({
+            "task": { "id": id, "target": task.target, "source": task.source, "priority": task.priority }
+        }))),
+        None => Ok(Json(json!({ "task": null }))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AgentCompleteReq {
+    pub state: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Public (agent-facing): report a claimed task's outcome (`resolved`/`failed`/…).
+pub async fn agent_complete_task(
+    State(st): State<AdminState>,
+    Path(id): Path<i64>,
+    Json(body): Json<AgentCompleteReq>,
+) -> ApiResult {
+    let state = body.state.trim();
+    if state.is_empty() {
+        return Err(ApiError::bad_request("state is required"));
+    }
+    let ok = st
+        .engine
+        .storage
+        .complete_crawl_task_by_id(id, state, body.reason.as_deref())
+        .await?;
+    if !ok {
+        return Err(ApiError::not_found(format!("crawl task {id}")));
+    }
+    Ok(Json(json!({ "ok": true, "id": id, "state": state })))
+}
+
+// ----------------------------------------------------------------------------
+// P3: menu orchestration + rankings
+// ----------------------------------------------------------------------------
+
+async fn list_menu_items_admin(State(st): State<AdminState>) -> ApiResult {
+    Ok(Json(json!({ "menu_items": st.engine.storage.list_menu_items().await? })))
+}
+
+#[derive(Deserialize)]
+struct MenuItemReq {
+    #[serde(default)]
+    id: i64,
+    #[serde(default)]
+    slot: i32,
+    #[serde(default)]
+    sort: i32,
+    label: String,
+    #[serde(default)]
+    icon: String,
+    kind: String,
+    #[serde(default)]
+    payload: Option<serde_json::Value>,
+    #[serde(default)]
+    visibility: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<MenuItemReq>) -> ApiResult {
+    if body.label.trim().is_empty() || body.kind.trim().is_empty() {
+        return Err(ApiError::bad_request("label and kind are required"));
+    }
+    let saved = st
+        .engine
+        .storage
+        .upsert_menu_item(&MenuItem {
+            id: body.id,
+            slot: body.slot,
+            sort: body.sort,
+            label: body.label.trim().to_string(),
+            icon: body.icon,
+            kind: body.kind.trim().to_string(),
+            payload: body.payload.unwrap_or_else(|| json!({})),
+            visibility: if body.visibility.trim().is_empty() {
+                "all".to_string()
+            } else {
+                body.visibility.trim().to_string()
+            },
+            enabled: body.enabled,
+        })
+        .await?;
+    audit(&st, "menu.item.upsert", &format!("menu_item:{}", saved.id), json!({ "label": saved.label })).await;
+    Ok(Json(json!({ "menu_item": saved })))
+}
+
+async fn delete_menu_item_admin(State(st): State<AdminState>, Path(id): Path<i64>) -> ApiResult {
+    if !st.engine.storage.delete_menu_item(id).await? {
+        return Err(ApiError::not_found(format!("menu item {id}")));
+    }
+    audit(&st, "menu.item.delete", &format!("menu_item:{id}"), json!({})).await;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn list_rankings_admin(State(st): State<AdminState>) -> ApiResult {
+    let defs = st.engine.storage.list_ranking_defs().await?;
+    let mut out = Vec::new();
+    for d in defs {
+        let snapshot = st.engine.storage.get_ranking_snapshot(&d.key).await?;
+        out.push(json!({ "def": d, "snapshot": snapshot }));
+    }
+    Ok(Json(json!({ "rankings": out })))
+}
+
+#[derive(Deserialize)]
+struct RankingDefReq {
+    key: String,
+    title: String,
+    metric: String,
+    #[serde(default)]
+    filter: Option<serde_json::Value>,
+    #[serde(default)]
+    limit_n: Option<i32>,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+async fn upsert_ranking_def_admin(State(st): State<AdminState>, Json(body): Json<RankingDefReq>) -> ApiResult {
+    let key = body.key.trim();
+    if key.is_empty() || body.title.trim().is_empty() || body.metric.trim().is_empty() {
+        return Err(ApiError::bad_request("key, title and metric are required"));
+    }
+    let saved = st
+        .engine
+        .storage
+        .upsert_ranking_def(&RankingDef {
+            key: key.to_string(),
+            title: body.title.trim().to_string(),
+            metric: body.metric.trim().to_string(),
+            filter: body.filter.unwrap_or_else(|| json!({})),
+            limit_n: body.limit_n.unwrap_or(20).clamp(1, 200),
+            enabled: body.enabled,
+        })
+        .await?;
+    audit(&st, "ranking.def.upsert", &format!("ranking:{}", saved.key), json!({ "metric": saved.metric })).await;
+    Ok(Json(json!({ "def": saved })))
+}
+
+/// Recompute every enabled ranking snapshot from `tg_peers` (simple deterministic metrics).
+async fn recompute_rankings_admin(State(st): State<AdminState>) -> ApiResult {
+    let peers = st.engine.storage.list_all_peers().await?;
+    let defs = st.engine.storage.list_ranking_defs().await?;
+    let branch_of = |p: &TgPeer| -> &'static str {
+        match p.peer_type.as_str() {
+            "group" | "forum" => "group",
+            "bot" => "bot",
+            _ => "channel",
+        }
+    };
+    let mut recomputed = 0usize;
+    for def in defs.iter().filter(|d| d.enabled) {
+        let branch = def.filter.get("branch").and_then(|v| v.as_str()).unwrap_or("all");
+        let mut rows: Vec<&TgPeer> = peers
+            .iter()
+            .filter(|p| branch == "all" || branch_of(p) == branch)
+            .filter(|p| p.status == "active")
+            .collect();
+        match def.metric.as_str() {
+            "most_active" => rows.sort_by(|a, b| {
+                (b.online_count, b.avg_views.round() as i64, b.member_count)
+                    .cmp(&(a.online_count, a.avg_views.round() as i64, a.member_count))
+            }),
+            "hot_updating" => rows.sort_by(|a, b| {
+                (b.avg_views.round() as i64, b.member_count)
+                    .cmp(&(a.avg_views.round() as i64, a.member_count))
+            }),
+            _ => rows.sort_by(|a, b| {
+                let sa = a.quality_score * 0.5 + a.tgcred_score * 0.5;
+                let sb = b.quality_score * 0.5 + b.tgcred_score * 0.5;
+                sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+            }),
+        }
+        rows.truncate(def.limit_n.max(1) as usize);
+        let items: Vec<serde_json::Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                json!({
+                    "rank": i + 1,
+                    "peer_id": p.id,
+                    "username": p.username,
+                    "title": p.title,
+                    "peer_type": p.peer_type,
+                    "member_count": p.member_count,
+                    "online_count": p.online_count,
+                    "avg_views": p.avg_views,
+                    "quality_score": p.quality_score,
+                    "tgcred_score": p.tgcred_score,
+                })
+            })
+            .collect();
+        st.engine
+            .storage
+            .save_ranking_snapshot(&def.key, &serde_json::Value::Array(items))
+            .await?;
+        recomputed += 1;
+    }
+    audit(&st, "ranking.recompute", "rankings", json!({ "recomputed": recomputed })).await;
+    Ok(Json(json!({ "recomputed": recomputed })))
+}
+
+/// Public: menu configuration (bot / web / mini-app).
+pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
+    let items: Vec<MenuItem> = st
+        .engine
+        .storage
+        .list_menu_items()
+        .await?
+        .into_iter()
+        .filter(|m| m.enabled)
+        .collect();
+    let defs = st.engine.storage.list_ranking_defs().await?;
+    Ok(Json(json!({ "menu_items": items, "ranking_defs": defs })))
+}
+
+/// Public: latest ranking snapshots.
+pub async fn public_rankings(State(st): State<AdminState>) -> ApiResult {
+    let defs = st.engine.storage.list_ranking_defs().await?;
+    let mut out = Vec::new();
+    for d in defs.into_iter().filter(|d| d.enabled) {
+        let snapshot = st.engine.storage.get_ranking_snapshot(&d.key).await?;
+        out.push(json!({ "def": d, "snapshot": snapshot }));
+    }
+    Ok(Json(json!({ "rankings": out })))
 }
