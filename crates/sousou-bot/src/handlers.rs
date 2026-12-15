@@ -742,6 +742,7 @@ async fn send_search(
         category_filter: None,
         video_filter: VideoSubFilter::All,
         facets: Default::default(),
+        branch_filter: None,
         sort_mode: SortMode::Relevance,
         page: 1,
         page_size: 8,
@@ -974,6 +975,14 @@ async fn handle_callback(
             let req = SearchRequest {
                 raw_query,
                 category_filter: DocKind::from_str_lossy(cat_str),
+                branch_filter: {
+                    let cat: &str = cat_str;
+                    if cat == "all" || cat.is_empty() {
+                        None
+                    } else {
+                        Some(cat.to_string())
+                    }
+                },
                 video_filter: {
                     // Accept legacy codes (all/long/hd/sub/pack) plus profile-declared ones;
                     // unknown/disabled codes degrade to `all` (R-16).

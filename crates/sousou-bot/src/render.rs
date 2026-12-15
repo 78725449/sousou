@@ -91,6 +91,7 @@ fn kind_label(kind: DocKind) -> (&'static str, &'static str) {
         DocKind::Photo => ("🖼", "图片"),
         DocKind::Article => ("📰", "文章"),
         DocKind::Post => ("📄", "帖子"),
+        DocKind::Sticker => ("🏷", "贴纸"),
     }
 }
 
@@ -206,13 +207,26 @@ pub fn render_search_page(
     }
 
     // ---- keyboard ----
-    let cat_code = req.category_filter.map(|c| c.as_str()).unwrap_or("all");
+    // Tabs are normalized result branches (R-11): all / video / group / channel / content / sticker.
+    let cat_code_owned: String = req
+        .branch()
+        .map(str::to_string)
+        .or_else(|| req.category_filter.map(|c| c.branch().to_string()))
+        .unwrap_or_else(|| "all".to_string());
+    let cat_code: &str = &cat_code_owned;
     let vsub_code = req.video_filter.code();
     let sort_code = req.sort_mode.code();
     let mark = |on: bool, label: &str| if on { format!("✓ {label}") } else { label.to_string() };
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
 
-    let cats = [("all", "全部"), ("video", "视频"), ("channel", "频道"), ("group", "群组")];
+    let cats = [
+        ("all", "全部"),
+        ("video", "视频"),
+        ("group", "群组"),
+        ("channel", "频道"),
+        ("content", "内容"),
+        ("sticker", "贴纸"),
+    ];
     // No results at all: tabs are noise. Inside a filtered tab, keep them to switch back.
     if !(resp.hits.is_empty() && cat_code == "all") {
         rows.push(

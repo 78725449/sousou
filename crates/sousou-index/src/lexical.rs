@@ -244,12 +244,29 @@ impl CandidateSource for TantivyLexicalIndex {
         }
 
         let text_bool = BooleanQuery::new(clauses);
-        let root_query: Box<dyn Query> = if let Some(cat) = request.category_filter {
+        let branch_kinds: Option<&'static [DocKind]> =
+            request.branch().and_then(DocKind::kinds_for_branch);
+        let root_query: Box<dyn Query> = if let Some(kinds) = branch_kinds {
+            let kind_should: Vec<(Occur, Box<dyn Query>)> = kinds
+                .iter()
+                .map(|k| {
+                    let t = Term::from_field_text(self.f_doc_kind, k.as_str());
+                    (
+                        Occur::Should,
+                        Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>,
+                    )
+                })
+                .collect();
+            Box::new(BooleanQuery::new(vec![
+                (Occur::Must, Box::new(text_bool) as Box<dyn Query>),
+                (Occur::Must, Box::new(BooleanQuery::new(kind_should)) as Box<dyn Query>),
+            ]))
+        } else if let Some(cat) = request.category_filter {
             let cat_term = Term::from_field_text(self.f_doc_kind, cat.as_str());
             let cat_q = TermQuery::new(cat_term, IndexRecordOption::Basic);
             Box::new(BooleanQuery::new(vec![
-                (Occur::Must, Box::new(text_bool)),
-                (Occur::Must, Box::new(cat_q)),
+                (Occur::Must, Box::new(text_bool) as Box<dyn Query>),
+                (Occur::Must, Box::new(cat_q) as Box<dyn Query>),
             ]))
         } else {
             Box::new(text_bool)

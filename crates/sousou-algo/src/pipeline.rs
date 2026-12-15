@@ -127,6 +127,13 @@ impl HomeMixerPipeline {
                 }
             }
 
+            // Normalized result branches: channel / group / video / content / sticker
+            if let Some(branch) = req.branch() {
+                if doc.doc_kind.branch() != branch {
+                    continue;
+                }
+            }
+
             // Safe-iOS bot protection: shield main bot from explicit NSFW items
             let adult_peer = peers_map.get(&doc.peer_id).is_some_and(|p| p.is_nsfw);
             if req.bot_profile == BotProfileMode::SafeIos && (doc.is_nsfw || adult_peer) {

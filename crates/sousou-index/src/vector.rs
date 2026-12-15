@@ -177,7 +177,18 @@ impl CandidateSource for HybridVectorStore {
                 "limit": limit,
                 "with_payload": true
             });
-            if let Some(cat) = request.category_filter {
+            if let Some(kinds) = request.branch().and_then(DocKind::kinds_for_branch) {
+                let cond = if kinds.len() == 1 {
+                    json!({ "key": "doc_kind", "match": { "value": kinds[0].as_str() } })
+                } else {
+                    let any: Vec<_> = kinds
+                        .iter()
+                        .map(|k| json!({ "key": "doc_kind", "match": { "value": k.as_str() } }))
+                        .collect();
+                    json!({ "should": any })
+                };
+                search_req["filter"] = json!({ "must": [cond] });
+            } else if let Some(cat) = request.category_filter {
                 search_req["filter"] = json!({
                     "must": [{ "key": "doc_kind", "match": { "value": cat.as_str() } }]
                 });

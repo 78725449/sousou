@@ -16,6 +16,7 @@ pub enum DocKind {
     Photo,
     Post,
     Article,
+    Sticker,
 }
 
 impl DocKind {
@@ -29,6 +30,36 @@ impl DocKind {
             Self::Photo => "photo",
             Self::Post => "post",
             Self::Article => "article",
+            Self::Sticker => "sticker",
+        }
+    }
+
+    /// 对外结果分支：channel | group | video | content | sticker
+    pub fn branch(&self) -> &'static str {
+        match self {
+            Self::Channel => "channel",
+            Self::Group => "group",
+            Self::Video => "video",
+            Self::Sticker => "sticker",
+            Self::File | Self::Audio | Self::Photo | Self::Post | Self::Article => "content",
+        }
+    }
+
+    /// All doc kinds belonging to a branch code (None for unknown codes).
+    pub fn kinds_for_branch(branch: &str) -> Option<&'static [DocKind]> {
+        match branch {
+            "channel" => Some(&[DocKind::Channel]),
+            "group" => Some(&[DocKind::Group]),
+            "video" => Some(&[DocKind::Video]),
+            "sticker" => Some(&[DocKind::Sticker]),
+            "content" => Some(&[
+                DocKind::File,
+                DocKind::Audio,
+                DocKind::Photo,
+                DocKind::Post,
+                DocKind::Article,
+            ]),
+            _ => None,
         }
     }
 
@@ -42,6 +73,7 @@ impl DocKind {
             "photo" => Some(Self::Photo),
             "post" => Some(Self::Post),
             "article" => Some(Self::Article),
+            "sticker" => Some(Self::Sticker),
             _ => None,
         }
     }
@@ -56,6 +88,7 @@ impl DocKind {
             Self::Photo => "🖼",
             Self::Post => "💬",
             Self::Article => "📄",
+            Self::Sticker => "🏷",
         }
     }
 }
@@ -315,6 +348,9 @@ pub struct SearchRequest {
     pub source_group_id: Option<i64>,
     pub bot_profile: BotProfileMode,
     pub explain: bool,
+    /// 对外分支筛选：channel | group | video | content | sticker（R-11 规范化）。
+    #[serde(default)]
+    pub branch_filter: Option<String>,
 }
 
 impl Default for SearchRequest {
@@ -331,6 +367,7 @@ impl Default for SearchRequest {
             source_group_id: None,
             bot_profile: BotProfileMode::FullAccess,
             explain: false,
+            branch_filter: None,
         }
     }
 }
@@ -348,6 +385,34 @@ impl SearchRequest {
             return Some(self.video_filter.code());
         }
         None
+    }
+
+    /// The selected result branch (`all`/empty/none => None).
+    pub fn branch(&self) -> Option<&str> {
+        self.branch_filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty() && *b != "all")
+    }
+}
+
+#[cfg(test)]
+mod branch_tests {
+    use super::DocKind;
+
+    #[test]
+    fn branches_cover_all_doc_kinds() {
+        assert_eq!(DocKind::Channel.branch(), "channel");
+        assert_eq!(DocKind::Group.branch(), "group");
+        assert_eq!(DocKind::Video.branch(), "video");
+        assert_eq!(DocKind::Sticker.branch(), "sticker");
+        for k in [DocKind::Post, DocKind::Article, DocKind::File, DocKind::Audio, DocKind::Photo] {
+            assert_eq!(k.branch(), "content");
+        }
+        let content = DocKind::kinds_for_branch("content").unwrap();
+        assert!(content.contains(&DocKind::Post));
+        assert!(DocKind::kinds_for_branch("nope").is_none());
+        assert_eq!(DocKind::from_str_lossy("sticker"), Some(DocKind::Sticker));
     }
 }
 

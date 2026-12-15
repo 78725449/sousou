@@ -613,6 +613,8 @@ pub struct ExplainReq {
     pub bot_profile: Option<String>,
     /// Generic facet map (R-11), e.g. {"video":"long"}.
     pub facets: Option<std::collections::BTreeMap<String, String>>,
+    /// Result branch: all | video | group | channel | content | sticker.
+    pub branch: Option<String>,
 }
 
 async fn explain_search(
@@ -632,6 +634,7 @@ async fn explain_search(
             .map(VideoSubFilter::from_code)
             .unwrap_or(VideoSubFilter::All),
         facets: body.facets.unwrap_or_default(),
+        branch_filter: body.branch,
         sort_mode: SortMode::Relevance,
         page: 1,
         page_size: 15,

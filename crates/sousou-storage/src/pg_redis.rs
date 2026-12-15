@@ -17,6 +17,7 @@ const PEER_QUALITY_SQL: &str = include_str!("../../../migrations/0006_peer_quali
 const PAYMENT_ORDERS_SQL: &str = include_str!("../../../migrations/0007_payment_orders.sql");
 const GENERALIZE_SQL: &str = include_str!("../../../migrations/0008_generalize.sql");
 const DIMENSIONS_SQL: &str = include_str!("../../../migrations/0009_dimensions.sql");
+const BRANCHES_SQL: &str = include_str!("../../../migrations/0010_branches.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -89,6 +90,7 @@ impl PostgresRedisStorage {
             ("0007_payment_orders", PAYMENT_ORDERS_SQL),
             ("0008_generalize", GENERALIZE_SQL),
             ("0009_dimensions", DIMENSIONS_SQL),
+            ("0010_branches", BRANCHES_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
