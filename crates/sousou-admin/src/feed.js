@@ -759,14 +759,14 @@ function renderDiscover() {
   const bot = d.menu && d.menu.bot_username ? String(d.menu.bot_username).replace(/^@/, '') : '';
   const nodes = [];
 
-  // 1) 领域追踪 hero（置顶）
+  // 1) 发现更多 hero（置顶）
   nodes.push(h('button', {
     type: 'button', class: 'disc-hero',
     onclick: () => { state.segment = 'hot'; goHome(); },
   },
     h('div', {},
-      h('div', { class: 'disc-hero-title', text: '领域追踪' }),
-      h('div', { class: 'disc-hero-sub', text: '查看领域内的热门搜索' })),
+      h('div', { class: 'disc-hero-title', text: '发现更多' }),
+      h('div', { class: 'disc-hero-sub', text: '查看各领域的热门信息' })),
     h('div', { class: 'disc-hero-art', text: '🗺️' })));
 
   // 2) 群组分类浏览器：左侧胶囊导航 + 右侧该领域热门词
