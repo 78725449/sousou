@@ -1,4 +1,4 @@
-// 猫探 Mini App：首页「热搜 / 频道 / 群组 / 视频 / 新秀」+ 搜索（综合/8 类筛选/最新/未成年过滤）+ 发现 / 管理 / 我的。
+// 猫探 Mini App：首页「热搜 / 频道 / 群组 / 视频 / 新秀」+ 搜索（综合/8 类筛选/最新/未成年过滤）+ 发现 / 增长 / 我的。
 //
 // Everything rendered here is crawled, untrusted text: nodes are built with
 // createElement/textContent only, and links pass through safeUrl(). The user's identity
@@ -133,20 +133,14 @@ const state = {
   feedSeq: 0,
   reqSeq: 0,
   discover: null,
-  groups: { tab: 'all', issue: 'all', data: null },
+  groups: { tab: 'all', issue: 'all', growthTab: 'overview', data: null },
   me: {
     loaded: false,
-    page: 'main',        // main | marketing | bills | recharge | recharge_usdt | invite | growth | report | recall
     walletResp: null,
     groupsCount: 0,
-    mine: [],
-    metrics: null,
-    bot: '',
-    rechargeBack: 'main',
     showBalance: true,
     assetOpen: false,
     digest: loadFlag('sousou_daily_digest'),
-    weeklyReport: (() => { try { return localStorage.getItem('sousou_weekly_report') !== '0'; } catch (_) { return true; } })(),
   },
   recent: loadRecentQueries(),
 };
@@ -425,7 +419,7 @@ function switchNav(next) {
   if (next === 'search') renderHome();
   else if (next === 'discover') { updateChrome(); loadDiscover(); }
   else if (next === 'groups') { updateChrome(); loadGroups(); }
-  else { state.me.page = 'main'; updateChrome(); loadMe(); }
+  else { updateChrome(); loadMe(); }
 }
 
 function openSegment(seg) {
@@ -939,12 +933,12 @@ function discoverExtraNodes(data) {
 }
 
 // ---------------------------------------------------------------------------
-// 管理页：全部/群组/频道 + 事项筛选 + 我的群组与频道 + 添加新的群频道 + 发现页迁入组件
+// 增长页：经营概览/增长事项 + 群频道管理 + 添加新的群频道 + 发现页迁入组件
 // ---------------------------------------------------------------------------
 
 async function loadGroups() {
   const view = document.getElementById('view');
-  view.replaceChildren(loadingNode('加载管理…'));
+  view.replaceChildren(loadingNode('加载增长…'));
   let bot = '';
   let groups = [];
   let authenticated = false;
@@ -1002,6 +996,48 @@ function renderGroups() {
   });
 
   const nodes = [];
+
+  // 增长顶部：经营概览 / 增长事项 + 经营工具
+  const growthTab = g.growthTab === 'items' ? 'items' : 'overview';
+  const gtabs = h('div', { class: 'growth-tabs', role: 'tablist', 'aria-label': '增长视图' });
+  for (const [code, label] of [['overview', '经营概览'], ['items', '增长事项 ' + all.length]]) {
+    gtabs.append(h('button', {
+      type: 'button',
+      class: 'growth-tab' + (growthTab === code ? ' active' : ''),
+      role: 'tab',
+      'aria-selected': String(growthTab === code),
+      text: label,
+      onclick: () => { if (growthTab === code) return; g.growthTab = code; renderGroups(); },
+    }));
+  }
+  nodes.push(gtabs);
+  if (growthTab === 'items') {
+    nodes.push(h('div', { class: 'growth-card' },
+      h('div', { class: 'growth-card-title', text: '增长事项' }),
+      h('div', { class: 'growth-card-sub', text: all.length ? '已定位到 ' + all.length + ' 个群频道，增长建议将在这里跟进。' : '暂未取得增长事项，有数据后会在这里更新。' })));
+  } else {
+    nodes.push(h('div', { class: 'growth-card' },
+      h('div', { class: 'growth-card-title', text: '近 7 天群组表现' }),
+      h('div', { class: 'growth-card-sub', text: '暂未取得群组统计，有数据后会在这里更新。' })));
+    nodes.push(h('div', { class: 'growth-section-title', text: '经营工具' }));
+    const tools = h('div', { class: 'growth-tools' });
+    for (const [icon, title, meta, guide] of [
+      ['📈', '营销中心', '广告投放', '请在 Bot 中打开「我的 → 营销中心」。'],
+      ['📖', 'Botgram', '客服与经营', '请在 Bot 中打开「我的 → 增长台 → Botgram变现」。'],
+    ]) {
+      tools.append(h('button', {
+        type: 'button', class: 'growth-tool',
+        onclick: () => {
+          if (data.bot) openLink('https://t.me/' + data.bot);
+          else notify(guide);
+        },
+      },
+        h('span', { class: 'growth-tool-ic', text: icon }),
+        h('span', { class: 'growth-tool-title', text: title }),
+        h('span', { class: 'growth-tool-meta' }, h('span', { text: meta }), h('span', { class: 'chev', text: '›' }))));
+    }
+    nodes.push(tools);
+  }
 
   const tabs = h('div', { class: 'grp-tabs', role: 'tablist', 'aria-label': '群频道类型' });
   for (const [code, label, n] of [['all', '全部', counts.all], ['group', '群组', counts.group], ['channel', '频道', counts.channel]]) {
@@ -1098,28 +1134,19 @@ async function loadMe() {
   const view = document.getElementById('view');
   view.replaceChildren(loadingNode('加载中…'));
   let walletResp = null;
-  let mineGroups = [];
-  let metrics = null;
-  let bot = '';
+  let groupsCount = 0;
   try {
-    const [mine, wallet, met, menu] = await Promise.all([
+    const [mine, wallet] = await Promise.all([
       api('/api/groups/mine').catch(() => null),
       initData ? api('/api/payments/webapp/wallet').catch(() => null) : Promise.resolve(null),
-      api('/api/metrics').catch(() => null),
-      api('/api/menu').catch(() => null),
     ]);
-    if (mine && Array.isArray(mine.groups)) mineGroups = mine.groups;
+    if (mine && Array.isArray(mine.groups)) groupsCount = mine.groups.length;
     walletResp = wallet || null;
-    metrics = met || null;
-    if (menu && menu.bot_username) bot = String(menu.bot_username).replace(/^@/, '');
   } catch (_) { /* ignore */ }
   if (state.nav !== 'me') return;
   state.me.loaded = true;
   state.me.walletResp = walletResp;
-  state.me.mine = mineGroups;
-  state.me.groupsCount = mineGroups.length;
-  state.me.metrics = metrics;
-  state.me.bot = bot;
+  state.me.groupsCount = groupsCount;
   renderMe();
 }
 
@@ -1131,377 +1158,161 @@ function meRow(icon, iconClass, title, meta, onClick) {
     h('span', { class: 'chev', text: '›' }));
 }
 
-const PAY_STATUS = { created: '已创建', pending: '待支付', paid: '已支付', expired: '已过期', failed: '失败' };
-
-function meStats() {
-  const list = Array.isArray(state.me.mine) ? state.me.mine : [];
-  const groups = list.filter((x) => x && x.kind !== 'channel');
-  const channels = list.filter((x) => x && x.kind === 'channel');
-  return { list, groups, channels };
-}
-function meWallet() {
-  return state.me.walletResp && state.me.walletResp.wallet ? state.me.walletResp.wallet : null;
-}
-function usdt2(cents) { return (Number(cents || 0) / 100).toFixed(2); }
-function usdt4(cents) { return (Number(cents || 0) / 100).toFixed(4); }
-function goMe(page, extra) {
-  if (page) state.me.page = page;
-  if (extra) Object.assign(state.me, extra);
-  window.scrollTo({ top: 0 });
-  renderMe();
-}
-function meAction(label, onClick, cls) {
-  return h('button', { type: 'button', class: 'me-action' + (cls ? ' ' + cls : ''), text: label, onclick: onClick });
-}
-function meLines(lines) {
-  return h('div', { class: 'me-lines', text: lines.join('\n') });
-}
-function meCard(title, lines) {
-  return h('div', { class: 'me-card' },
-    title ? h('div', { class: 'me-card-title', text: title }) : null,
-    meLines(lines));
-}
-function meActions(nodes) {
-  return h('div', { class: 'me-actions' }, nodes);
-}
-function copyText(text) {
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => notify('邀请链接已复制')).catch(() => notify(text));
-      return;
-    }
-  } catch (_) {}
-  notify(text);
-}
-
 function renderMe() {
   const view = document.getElementById('view');
-  const page = state.me.page || 'main';
-  let nodes;
-  if (page === 'marketing') nodes = renderMeMarketing();
-  else if (page === 'bills') nodes = renderMeBills();
-  else if (page === 'recharge') nodes = renderMeRecharge();
-  else if (page === 'recharge_usdt') nodes = renderMeRechargeUsdt();
-  else if (page === 'invite') nodes = renderMeInvite();
-  else if (page === 'growth') nodes = renderMeGrowth();
-  else if (page === 'report') nodes = renderMeReport();
-  else if (page === 'recall') nodes = renderMeRecall();
-  else nodes = renderMeMain();
+  const user = tgUser();
+  const displayName = user
+    ? ([user.first_name, user.last_name].filter(Boolean).join(' ') || 'Telegram 用户')
+    : '猫探用户';
+  const handle = user && user.username ? `@${user.username}` : '未登录 Telegram';
+  const avatarUrl = user && user.photo_url ? safeUrl(user.photo_url) : null;
+  const initial = Array.from(displayName)[0] || '🐱';
+  const avatar = h('span', { class: 'me-avatar' },
+    avatarUrl ? h('img', { src: avatarUrl, alt: '' }) : initial);
+
+  const wallet = state.me.walletResp && state.me.walletResp.wallet ? state.me.walletResp.wallet : null;
+  const totalCents = wallet
+    ? (Number(wallet.ad_balance_cents) || 0) + (Number(wallet.earning_balance_cents) || 0)
+    : 0;
+  const shown = state.me.showBalance ? usdt(totalCents) : '****';
+
+  const nodes = [];
+
+  nodes.push(h('div', { class: 'me-profile' },
+    avatar,
+    h('div', { class: 'me-profile-body' },
+      h('div', { class: 'me-name', text: displayName }),
+      h('div', { class: 'me-handle', text: handle })),
+    h('button', {
+      type: 'button', class: 'me-profile-btn', text: '资料 ›',
+      onclick: () => notify(user && user.username ? `Telegram 账号：@${user.username}` : '请在 Telegram 内打开以查看资料'),
+    })));
+
+  nodes.push(h('section', { class: 'me-asset' },
+    h('div', { class: 'me-asset-top' },
+      h('div', { class: 'me-asset-label', text: '账户总资产' }),
+      h('button', {
+        type: 'button',
+        class: 'me-asset-eye',
+        text: state.me.showBalance ? '👁' : '🙈',
+        'aria-label': state.me.showBalance ? '隐藏金额' : '显示金额',
+        onclick: () => { state.me.showBalance = !state.me.showBalance; renderMe(); },
+      })),
+    h('div', { class: 'me-asset-value' },
+      h('span', { text: shown }),
+      h('small', { text: 'USDT' })),
+    h('div', { class: 'me-asset-divider' }),
+    h('div', { class: 'me-asset-links' },
+      h('button', {
+        type: 'button', class: 'me-asset-link',
+        onclick: () => {
+          state.me.assetOpen = !state.me.assetOpen;
+          renderMe();
+          if (state.me.assetOpen) {
+            const el = document.getElementById('me-wallet-panel');
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        },
+      }, h('span', { text: '资产中心' }), h('span', { class: 'chev', text: '›' })),
+      h('button', {
+        type: 'button', class: 'me-asset-link',
+        onclick: () => notify(wallet ? `群主收益：${money(wallet.earning_balance_cents)}` : '请在 Telegram 内打开后查看邀请收益'),
+      }, h('span', { text: '邀请收益' }), h('span', { class: 'chev', text: '›' })))));
+
+  nodes.push(h('div', { class: 'me-section-title', text: '个人工具' }));
+  nodes.push(h('div', { class: 'me-list-card' },
+    meRow('⭐', 'ic-purple', '我的收藏', '0 个收藏', () => notify('收藏功能即将上线')),
+    meRow('🔔', 'ic-blue', '情报与提醒', state.me.digest ? '已订阅' : '未订阅', () => {
+      state.me.digest = !state.me.digest;
+      saveFlag('sousou_daily_digest', state.me.digest);
+      renderMe();
+    })));
+
+  nodes.push(h('div', { class: 'me-section-title', text: '管理与活动' }));
+  nodes.push(h('div', { class: 'me-list-card' },
+    meRow('👥', 'ic-teal', '我的群频道', `${state.me.groupsCount} 个`, () => switchNav('groups')),
+    meRow('📈', 'ic-green', '增长台', '1 项建议', () => switchNav('groups')),
+    meRow('👤', 'ic-blue', '邀请中心', '0 位好友', () => notify('邀请中心即将上线')),
+    meRow('📋', 'ic-purple', '任务中心', '', () => notify('任务中心即将上线'))));
+
+  const recentKw = state.recent && state.recent.length ? state.recent[0] : '高清';
+  nodes.push(h('div', { class: 'me-section-title', text: '继续浏览' }));
+  nodes.push(h('div', { class: 'me-list-card' },
+    meRow('🔎', 'ic-blue', recentKw, '搜索', () => runSearch(recentKw)),
+    meRow('😀', 'ic-amber', '看看热门贴纸库', '贴纸库', () => notify('贴纸库正在整理中，敬请期待'))));
+
+  if (state.me.assetOpen) {
+    nodes.push(h('div', { class: 'me-section-title', id: 'me-wallet-panel', text: '资产中心' }));
+    nodes.push(...buildWalletNodes(state.me.walletResp));
+  }
+
   view.replaceChildren(...nodes);
 }
 
-function renderMeMain() {
-  const user = tgUser();
-  const uid = user && user.id != null ? String(user.id) : '未登录';
-  const name = user ? ([user.first_name, user.last_name].filter(Boolean).join(' ') || user.username || 'Telegram 用户') : '猫探用户';
-  const wallet = meWallet();
-  const st = meStats();
-  const ad = wallet ? wallet.ad_balance_cents : 0;
-  const earn = wallet ? wallet.earning_balance_cents : 0;
-  const first = st.list[0];
-  const firstTitle = first && first.title ? String(first.title) : '';
-  const auto = st.groups.length;
-  const assist = st.channels.length;
-  const lines = [
-    '👤 我的',
-    '🆔 ' + uid + ' · ' + name,
-    '',
-    '💰 余额',
-    '营销 ' + usdt4(ad) + ' · 联盟 ' + usdt4(earn) + ' · 邀请 0.0000',
-    '💸 提现：小程序提交，管理员审核。',
-    '',
-    '👨‍👩‍👧 我的群 ' + st.groups.length + ' · 频道 ' + st.channels.length,
-    '📌 待办：自动自荐 ' + auto + ' · 助力 ' + assist,
-    '🎯 建议先做：' + (firstTitle ? '为「' + firstTitle + '」开启自荐' : '添加群组或频道后生成增长建议'),
-  ];
-  const nodes = [meCard('', lines)];
-  nodes.push(meActions([
-    meAction('📈 营销中心', () => goMe('marketing')),
-    meAction('💳 充值', () => goMe('recharge', { rechargeBack: 'main' })),
-    meAction('📨 邀请好友', () => goMe('invite'), 'wide'),
-    meAction('🚀 猫探增长台' + (auto ? ' · 自动自荐 ' + auto : ''), () => goMe('growth'), 'wide teal'),
-    meAction('👥 群组管理', () => { state.groups.tab = 'group'; switchNav('groups'); }),
-    meAction('📣 频道管理', () => { state.groups.tab = 'channel'; switchNav('groups'); }),
-    meAction('🏠 返回首页', () => switchNav('search'), 'wide'),
-  ]));
-  return nodes;
-}
+// ---------------------------------------------------------------------------
+// 钱包 / 充值面板（资产中心展开）
+// ---------------------------------------------------------------------------
 
-function renderMeMarketing() {
-  const wallet = meWallet();
-  const ad = wallet ? wallet.ad_balance_cents : 0;
-  const m = state.me.metrics || {};
-  const lines = [
-    '📈 猫探 营销中心',
-    '',
-    '🪙 营销余额: ' + usdt2(ad) + ' USDT',
-    '',
-    '📊 平台搜索活跃',
-    '• 收录群频道：' + fmtCount(m.total_peers || 0),
-    '• 收录内容：' + fmtCount(m.total_documents || 0),
-    '• 今日搜索：' + fmtCount(m.queries_today || 0),
-    '• 投放中广告：' + fmtCount(m.active_ad_campaigns || 0),
-    '',
-    '👇 请选择广告类型',
-  ];
-  const nodes = [meCard('', lines)];
-  const ads = [
-    ['🥇', '关键词排名广告'],
-    ['🔵', '品牌认证广告'],
-    ['🔍', '搜索结果顶部轮播广告'],
-    ['⚪', '搜索结果底部按钮'],
-    ['📌', '群组置顶轮播广告'],
-    ['📣', '频道广告'],
-  ];
-  nodes.push(meActions(ads.map((a) => meAction(a[0] + ' ' + a[1], () => notify(a[1] + '：请在管理后台创建广告计划。'), 'wide'))));
-  nodes.push(meActions([
-    meAction('💳 充值', () => goMe('recharge', { rechargeBack: 'marketing' })),
-    meAction('📜 历史账单', () => goMe('bills')),
-    meAction('🎫 营销优惠码', () => notify('营销优惠码即将上线'), 'wide'),
-    meAction('↩️ 返回', () => goMe('main'), 'wide'),
-  ]));
-  return nodes;
-}
+const PAY_STATUS = { created: '已创建', pending: '待支付', paid: '已支付', expired: '已过期', failed: '失败' };
 
-function renderMeBills() {
-  const orders = state.me.walletResp && Array.isArray(state.me.walletResp.orders) ? state.me.walletResp.orders : [];
-  const lines = ['📜 历史账单'];
-  if (!orders.length) {
-    lines.push('', '暂无充值订单。');
-  } else {
-    lines.push('');
-    for (const o of orders.slice(0, 10)) {
-      lines.push('🧾 ' + o.order_id + ' · ' + money(o.amount_cents) + ' · ' + (PAY_STATUS[o.status] || o.status || ''));
-    }
+function buildWalletNodes(r) {
+  const nodes = [];
+  if (!r) {
+    nodes.push(h('section', { class: 'wallet-section' },
+      h('p', { class: 'wallet-note', text: '请在 Telegram 内打开后使用钱包与充值。' })));
+    return nodes;
   }
-  return [meCard('', lines), meActions([meAction('↩️ 返回', () => goMe('marketing'), 'wide')])];
-}
+  const w = r.wallet || {};
+  const p = r.provider;
+  const orders = r.orders || [];
 
-function renderMeRecharge() {
-  const nodes = [meCard('', ['👇 请选择存款方式'])];
-  nodes.push(meActions([
-    meAction('⚪ USDT (TRC20)', () => goMe('recharge_usdt'), 'wide'),
-    meAction('💰 Okpay 付款', () => notify('Okpay 付款即将上线，请选择 USDT (TRC20)。'), 'wide'),
-    meAction('↩️ 返回', () => goMe(state.me.rechargeBack || 'main'), 'wide'),
-  ]));
-  return nodes;
-}
+  nodes.push(h('section', { class: 'wallet-card' },
+    h('div', { class: 'wallet-card-label', text: '广告推广金余额' }),
+    h('div', { class: 'wallet-card-value', text: money(w.ad_balance_cents) }),
+    h('div', { class: 'wallet-card-sub', text: `群主收益 ${money(w.earning_balance_cents)} · 累计充值 ${money(w.total_recharged_cents)}` })));
 
-function renderMeRechargeUsdt() {
-  const r = state.me.walletResp;
-  const provider = r && r.provider;
-  const nodes = [meCard('', ['💳 USDT (TRC20) 充值'])];
-  if (!provider) {
-    nodes.push(meCard('', ['当前实例未启用在线支付，请联系管理员充值。']));
-  } else {
-    const body = h('div', { class: 'me-card' },
-      h('div', { class: 'me-card-title', text: '选择充值金额' }),
-      h('p', { class: 'wallet-note', text: String(provider.token || 'USDT').toUpperCase() + ' / ' + String(provider.network || 'TRC20') + ' · 支付成功后自动到账' }));
+  if (p) {
     const quick = h('div', { class: 'wallet-quick' });
     for (const cents of [1000, 5000, 10000]) {
       quick.append(h('button', { type: 'button', class: 'wallet-btn', text: money(cents), onclick: () => createWalletOrder(cents) }));
     }
-    const min = Number(provider.min_cents) || 0;
-    const max = Number(provider.max_cents) || 0;
     const input = h('input', {
       class: 'wallet-input', type: 'number', step: '0.01',
-      min: String(min / 100), max: String(max / 100),
-      placeholder: '自定义金额（' + money(min) + ' – ' + money(max) + '）',
+      min: String(p.min_cents / 100), max: String(p.max_cents / 100),
+      placeholder: `自定义金额（${money(p.min_cents)} – ${money(p.max_cents)}）`,
     });
     const custom = h('button', {
-      type: 'button', class: 'wallet-btn primary', text: '立即充值',
+      type: 'button', class: 'wallet-btn primary', text: '充值',
       onclick: () => {
         const value = parseFloat(input.value);
         if (!Number.isFinite(value) || value <= 0) return notify('请输入正确的充值金额');
         createWalletOrder(Math.round(value * 100));
       },
     });
-    body.append(quick, h('div', { class: 'wallet-custom' }, input, custom));
-    nodes.push(body);
-  }
-  nodes.push(meActions([meAction('↩️ 返回', () => goMe('recharge'), 'wide')]));
-  return nodes;
-}
-
-function renderMeInvite() {
-  const user = tgUser();
-  const uid = user && user.id != null ? String(user.id) : '';
-  const bot = state.me.bot || 'sousou';
-  const link = 'https://t.me/' + bot + '?start=a_' + uid;
-  const wallet = meWallet();
-  const earning = wallet ? wallet.earning_balance_cents : 0;
-  const lines = [
-    '💌 邀请好友',
-    '',
-    '🎁 分享奖励：每邀请 1 个有效用户，奖励 0.2024 USDT',
-    '🎁 二级分享奖励：好友再邀请 1 个有效用户，奖励 0.002 USDT',
-    '🎁 搜索奖励：好友每次使用搜索，最高奖励 0.03 USDT',
-    '🎁 二级搜索奖励：好友的好友搜索，奖励 0.0009 USDT',
-    '',
-    '💡 奖励余额满 30 USDT 可在小程序申请提现，管理员人工审核后处理',
-    '🛡️ 正常收益会继续累计；异常流量会在提现审核时复核',
-    '⚠️ 虚假用户/刷量会被封禁并取消违规收益',
-    '',
-    '💰 奖励余额: 0.0000',
-    '💰 预计今日搜索收益: 0（次日发放到奖励余额）',
-    '👛 群主收益余额: ' + usdt4(earning),
-    '',
-    '🔗 邀请链接（点击复制）：',
-  ];
-  const nodes = [meCard('', lines), h('button', { type: 'button', class: 'me-invite-link', text: link, onclick: () => copyText(link) })];
-  const shareText = encodeURIComponent('来猫探搜索，发现更多频道与群组');
-  nodes.push(meActions([
-    meAction('📨 电报分享 ↗', () => openLink('https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + shareText)),
-    meAction('𝕏 分享到 X ↗', () => openLink('https://twitter.com/intent/tweet?url=' + encodeURIComponent(link) + '&text=' + shareText)),
-    meAction('📊 佣金账单', () => notify('暂无佣金记录')),
-    meAction('👫 下级列表', () => notify('暂无下级邀请记录')),
-    meAction('💸 申请提现', () => notify('奖励余额满 30 USDT 后可申请提现'), 'wide'),
-    meAction('🏆 今日邀请排行榜', () => notify('今日邀请排行榜暂无数据'), 'wide'),
-    meAction('🎁 红利计划1 ↗', () => notify('红利计划即将上线')),
-    meAction('🎁 红利计划2 ↗', () => notify('红利计划即将上线')),
-    meAction('↩️ 返回', () => goMe('main'), 'wide'),
-  ]));
-  return nodes;
-}
-
-function renderMeGrowth() {
-  const st = meStats();
-  const first = st.list[0];
-  const firstTitle = first && first.title ? String(first.title) : '';
-  const auto = st.groups.length;
-  const assistShare = st.groups.filter((g) => g.username).length;
-  const recall = st.list.length;
-  const lines = [
-    '🚀 猫探增长台',
-    '把搜索曝光、免费增长、付费放大和商业承接放在一个地方。',
-    '',
-    '📊 经营总览',
-    '管理资产：群组 ' + st.groups.length + ' · 频道 ' + st.channels.length,
-    '搜索流量：近7天曝光 0（群频道 0 · 频道内容 0）',
-    '增长结果：相似推荐获得 0 次点击 · 互推点击 0',
-    '增长动作：自动自荐 0 次 · 互推 0 次 · 助力 0',
-    '',
-    '🩺 经营诊断',
-    '待提交收录：0',
-    '待开通内容收录：0',
-    '可开启自动自荐：' + auto,
-    '可开启 猫探互推：0',
-    '可分享助力链接：' + assistShare,
-    '待召回对象：' + recall,
-  ];
-  if (firstTitle) lines.push('例如：' + firstTitle);
-  lines.push('');
-  if (auto > 0) lines.push('下一步：有 ' + auto + ' 个 chat 可以开启自动自荐，先补基础曝光。');
-  else lines.push('下一步：添加群组或频道后，再开启自动自荐补充曝光。');
-  if (firstTitle) {
-    lines.push('');
-    lines.push('🎯 优先推进对象');
-    lines.push('1. 自动自荐 · ' + firstTitle);
-    lines.push('2. 助力分享 · ' + firstTitle);
-    lines.push('');
-    lines.push('已定位到「' + firstTitle + '」，点击首个高亮按钮可直接处理。');
-  }
-  const nodes = [meCard('', lines)];
-  nodes.push(meActions([
-    meAction('📣 ' + (firstTitle ? '为「' + firstTitle + '」开启自荐' : '开启自动自荐'), () => notify('自动自荐功能待后台接入'), 'wide teal'),
-    meAction('📈 增长报表', () => goMe('report')),
-    meAction('🔔 召回提醒', () => goMe('recall')),
-    meAction('👥 群组管理', () => { state.groups.tab = 'group'; switchNav('groups'); }),
-    meAction('📣 频道管理', () => { state.groups.tab = 'channel'; switchNav('groups'); }),
-    meAction('📈 付费放大', () => notify('付费放大即将上线')),
-    meAction('🧧 Botgram变现 ↗', () => notify('Botgram变现即将上线')),
-    meAction('↩️ 返回用户中心', () => goMe('main'), 'wide'),
-  ]));
-  return nodes;
-}
-
-function renderMeReport() {
-  const st = meStats();
-  const recall = st.list.length;
-  const lines = [
-    '📈 增长报表',
-    '👥 群组资产：' + st.groups.length,
-    '📣 频道资产：' + st.channels.length,
-    '🟢 已开通内容收录频道：0',
-    '🟢 已开启自动自荐：0（群组 0 / 频道 0）',
-    '🤝 已开启 猫探互推：0',
-    '',
-    '📊 累计数据',
-    '自荐累计发送：0',
-    '自荐累计加分：0.000',
-    '互推累计发送：0',
-    '互推去重点击：0',
-    '相似推荐带出点击：0',
-    '相似推荐获得点击：0',
-    '助力累计：0',
-    '搜索分享带来搜索：0',
-    '待召回对象：' + recall,
-    '群运营周报：每周一，仅发群主',
-    '',
-    '📊 近7天趋势',
-    '自动自荐：近7天 0 · 持平',
-    '互推发送：近7天 0 · 持平',
-    '互推点击：近7天 0 · 持平',
-    '相似带出：近7天 0 · 持平',
-    '相似获得：近7天 0 · 持平',
-    '助力：近7天 0 · 持平',
-    '搜索分享：近7天 0 · 持平',
-    '',
-  ];
-  if (recall > 0) lines.push('📌 当前优先：有 ' + recall + ' 个 chat 待处理，先补基础曝光。');
-  else lines.push('📌 当前优先：暂无待处理项。');
-  lines.push('');
-  lines.push('🏆 当前带量前三');
-  if (st.list.length) {
-    st.list.slice(0, 3).forEach((g, i) => {
-      lines.push((i + 1) + '. ' + String(g.title || '未命名') + ' · 互推 0 / 相似带出 0 / 相似获得 0 / 助力 0');
-    });
+    nodes.push(h('section', { class: 'wallet-section' },
+      h('h3', { text: '充值推广金' }),
+      quick,
+      h('div', { class: 'wallet-custom' }, input, custom),
+      h('p', { class: 'wallet-note', text: `${String(p.token || '').toUpperCase()} / ${p.network} · 支付成功后自动到账` })));
   } else {
-    lines.push('暂无数据');
+    nodes.push(h('section', { class: 'wallet-section' },
+      h('p', { class: 'wallet-note', text: '当前实例未启用在线支付，请联系管理员充值。' })));
   }
-  const nodes = [meCard('', lines)];
-  nodes.push(meActions([
-    meAction(state.me.weeklyReport ? '🔕 关闭群周报' : '🔔 开启群周报', () => {
-      state.me.weeklyReport = !state.me.weeklyReport;
-      try { localStorage.setItem('sousou_weekly_report', state.me.weeklyReport ? '1' : '0'); } catch (_) {}
-      renderMe();
-    }, 'wide'),
-    meAction('🚀 返回增长台', () => goMe('growth')),
-    meAction('🔔 召回提醒', () => goMe('recall')),
-    meAction('↩️ 返回用户中心', () => goMe('main'), 'wide'),
-  ]));
-  return nodes;
-}
 
-function renderMeRecall() {
-  const st = meStats();
-  const lines = ['🔔 召回提醒', '', '待召回对象: ' + st.list.length, '', '优先处理'];
-  if (!st.list.length) {
-    lines.push('暂无待召回对象。');
-  } else {
-    st.list.forEach((g, i) => {
-      const title = String(g.title || '未命名');
-      if (g.kind === 'channel') {
-        lines.push((i + 1) + '. 📣 频道可开自荐 · ' + title);
-        lines.push('   ↳ 可开启自动自荐，先补基础曝光。');
-      } else {
-        lines.push((i + 1) + '. 👥 群组收录人数待核验 · ' + title);
-        lines.push('   ↳ 在群组管理页核验实时人数，满 50 人可申请收录。');
-      }
-    });
+  if (orders.length) {
+    const list = h('div', { class: 'wallet-orders' });
+    for (const o of orders) {
+      list.append(h('div', { class: 'wallet-order' },
+        h('div', { class: 'wallet-order-main' },
+          h('span', { class: 'wallet-order-id', text: o.order_id }),
+          h('span', { class: `wallet-status ${o.status}`, text: PAY_STATUS[o.status] || o.status })),
+        h('div', { class: 'wallet-order-sub', text: `${money(o.amount_cents)} · ${new Date(o.created_at).toLocaleString()}` })));
+    }
+    nodes.push(h('section', { class: 'wallet-section' },
+      h('h3', { text: '最近订单' }), list));
   }
-  const nodes = [meCard('', lines)];
-  if (st.list.length) {
-    nodes.push(meActions(st.list.slice(0, 6).map((g, i) => meAction((i + 1) + '. ' + String(g.title || '未命名'), () => {
-      state.groups.tab = g.kind === 'channel' ? 'channel' : 'group';
-      switchNav('groups');
-    }, 'wide'))));
-  }
-  nodes.push(meActions([
-    meAction('🚀 返回增长台', () => goMe('growth')),
-    meAction('📈 增长报表', () => goMe('report')),
-    meAction('↩️ 返回用户中心', () => goMe('main'), 'wide'),
-  ]));
+
+  nodes.push(h('button', { type: 'button', class: 'wallet-refresh', text: '刷新', onclick: loadMe }));
   return nodes;
 }
 

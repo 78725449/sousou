@@ -1294,7 +1294,7 @@
   }
   .disc-card-btn.on { background: #24415f; border-color: #3f6c9b; color: #d9ebff; }
 
-  /* ---------- 管理页 ---------- */
+  /* ---------- 增长页 ---------- */
   .grp-tabs {
     display: flex;
     gap: 4px;
@@ -1522,65 +1522,78 @@
   .me-wallet-panel { margin-top: 2px; }
 
 
-  /* ---------- 我的页：综合链路 ---------- */
-  .me-card {
-    margin: 8px 14px 12px;
-    padding: 15px 14px;
-    border-radius: 18px;
-    border: 1px solid #223347;
-    background: linear-gradient(180deg, #121c28, #0f1722);
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+  /* ---------- 增长页顶部 ---------- */
+  .growth-tabs {
+    display: flex;
+    gap: 4px;
+    margin: 8px 14px 10px;
+    padding: 4px;
+    border-radius: 999px;
+    background: #121c28;
+    border: 1px solid #1f2e40;
   }
-  .me-card-title { font-size: 19px; font-weight: 800; color: #f4f8fc; margin-bottom: 10px; }
-  .me-lines {
-    color: #dbe8f5;
+  .growth-tab {
+    flex: 1;
+    height: 36px;
+    border: 0;
+    border-radius: 999px;
+    background: none;
+    color: #9db0c5;
     font-size: 13.5px;
-    line-height: 1.78;
-    white-space: pre-line;
-    word-break: break-word;
-  }
-  .me-actions {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-    margin: 8px 14px 12px;
-  }
-  .me-action {
-    min-height: 44px;
-    padding: 8px 10px;
-    border-radius: 12px;
-    border: 1px solid #26384c;
-    background: linear-gradient(180deg, #162435, #101a26);
-    color: #dce8f5;
-    font-size: 13px;
     font-weight: 700;
     cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  .growth-tab.active {
+    background: linear-gradient(180deg, #2f4c6f, #223a59);
+    color: #fff;
+    box-shadow: inset 0 0 0 1px #3b608b;
+  }
+  .growth-card {
+    margin: 8px 14px 10px;
+    padding: 14px;
+    border-radius: 16px;
+    border: 1px solid #223347;
+    background: linear-gradient(180deg, #121c28, #0f1722);
+  }
+  .growth-card-title { font-size: 16px; font-weight: 800; color: #f4f8fc; }
+  .growth-card-sub { margin-top: 6px; font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+  .growth-section-title { padding: 8px 16px 6px; font-size: 17px; font-weight: 800; color: #f0f6fc; }
+  .growth-tools {
+    margin: 0 14px 12px;
+    border-radius: 16px;
+    border: 1px solid #223347;
+    background: linear-gradient(180deg, #121c28, #0f1722);
+    overflow: hidden;
+  }
+  .growth-tool {
+    width: 100%;
     display: flex;
     align-items: center;
-    justify-content: center;
-    text-align: center;
-    line-height: 1.35;
-  }
-  .me-action:active { transform: translateY(1px); }
-  .me-action.wide { grid-column: 1 / -1; }
-  .me-action.teal {
-    background: linear-gradient(180deg, #1c6170, #174955);
-    border-color: #2f7e8e;
-    color: #fff;
-  }
-  .me-invite-link {
-    width: calc(100% - 28px);
-    margin: 0 14px 10px;
-    padding: 10px 12px;
-    border-radius: 12px;
-    border: 1px dashed #31506f;
-    background: #0f1a27;
-    color: #79b4ff;
-    font-size: 12.5px;
+    gap: 12px;
+    padding: 13px 14px;
+    border: 0;
+    border-top: 1px solid #1b2837;
+    background: none;
+    color: inherit;
     text-align: left;
-    word-break: break-all;
     cursor: pointer;
   }
+  .growth-tool:first-child { border-top: 0; }
+  .growth-tool:hover { background: rgba(47, 124, 246, 0.05); }
+  .growth-tool-ic {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    background: #1b2e45;
+  }
+  .growth-tool-title { flex: 1; min-width: 0; font-size: 14.5px; font-weight: 700; color: #eef4fb; }
+  .growth-tool-meta { flex: none; display: flex; align-items: center; gap: 4px; font-size: 12px; color: #8194a8; }
 </style>
 </head>
 <body>
@@ -1620,7 +1633,7 @@
     <button type="button" class="nav-item" data-nav="groups">
       <span class="nav-pill">
         <span class="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.4-3.2 2.5-5 5.5-5s5.1 1.8 5.5 5"/><circle cx="17" cy="9.5" r="2.5"/><path d="M16 14.5c2.3.2 3.8 1.6 4.2 4"/></svg></span>
-        <span class="nav-label">管理</span>
+        <span class="nav-label">增长</span>
       </span>
     </button>
     <button type="button" class="nav-item" data-nav="me">
