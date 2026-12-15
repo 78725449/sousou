@@ -21,11 +21,16 @@ struct Harness {
 
 impl Harness {
     async fn start() -> Self {
+        // reqwest is built with rustls-no-provider: install ring once for every test client.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let mut config = AppConfig::from_env();
         config.bot_endpoints.clear();
         config.database_url = None;
         config.admin_api_token = TOKEN.into();
         config.payment_webhook_secret = HOOK_SECRET.into();
+        // The legacy shared-secret webhook is off by default since EPUSDT went live;
+        // this harness still exercises its validation/dedupe path.
+        config.payment_legacy_webhook_enabled = true;
 
         let storage = Arc::new(MemoryStorage::new());
         let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();

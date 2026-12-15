@@ -64,6 +64,7 @@ pub struct WebMirrorScraper {
 
 impl WebMirrorScraper {
     pub fn new(max_messages: usize) -> Self {
+        sousou_core::ensure_tls_provider();
         let http = reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 Chrome/128.0 Safari/537.36")
             .timeout(Duration::from_secs(15))

@@ -102,6 +102,8 @@ pub struct BotEndpointConfig {
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
+    /// 垂类策略：video（默认，保护影视基线）| generic（通用）。P0/R-02 先落配置，P1 再接入 VerticalProfile。
+    pub vertical_profile: String,
     pub database_url: Option<String>,
     pub redis_url: Option<String>,
     pub qdrant_url: Option<String>,
@@ -270,6 +272,13 @@ impl AppConfig {
             .unwrap_or(database_url.is_none());
 
         Self {
+            vertical_profile: {
+                let v = env::var("VERTICAL_PROFILE")
+                    .unwrap_or_else(|_| "video".to_string())
+                    .trim()
+                    .to_ascii_lowercase();
+                if v.is_empty() { "video".to_string() } else { v }
+            },
             database_url,
             redis_url: env::var("REDIS_URL").ok().filter(|s| !s.is_empty()),
             qdrant_url: env::var("QDRANT_URL").ok().filter(|s| !s.is_empty()),

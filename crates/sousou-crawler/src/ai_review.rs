@@ -62,6 +62,7 @@ impl AiReviewer {
         let key = env("REVIEW_API_KEY").or_else(|| env("EMBEDDING_API_KEY"))?;
         let secondary = env("REVIEW_API_MODEL_SECONDARY");
         // Reasoning models take 5-20 s per channel.
+        sousou_core::ensure_tls_provider();
         let http = reqwest::Client::builder().timeout(Duration::from_secs(90)).build().ok()?;
         Some(Self { http, base: base.trim_end_matches('/').to_string(), key, model, secondary })
     }

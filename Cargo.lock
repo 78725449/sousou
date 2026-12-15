@@ -4222,6 +4222,7 @@ dependencies = [
  "chrono",
  "dotenvy",
  "parking_lot",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

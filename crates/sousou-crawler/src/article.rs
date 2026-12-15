@@ -17,6 +17,7 @@ impl Default for ArticleExtractor {
 
 impl ArticleExtractor {
     pub fn new() -> Self {
+        sousou_core::ensure_tls_provider();
         let http = reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (compatible; SouSouBot/1.0; +https://t.me)")
             .timeout(Duration::from_secs(12))

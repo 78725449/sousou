@@ -90,6 +90,7 @@ impl EpUsdtProvider {
     /// Build a provider from explicit settings (used by tests and future config UIs).
     pub fn from_settings(cfg: EpUsdtConfig) -> Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
+        sousou_core::ensure_tls_provider();
         let http = reqwest::Client::builder()
             .user_agent("PJBL-epusdt/1.0")
             .timeout(Duration::from_secs(25))

@@ -21,14 +21,14 @@
 4. **视频垂类逻辑（番号归一 `extract_media_codes`、片源指纹 `compute_media_fingerprint`、`evaluate_video_quality`、快捷筛选）只能“委托旧函数”式迁移**到 `VerticalProfile`，不得借重构之名重写算法。
 5. 改动前先跑基线：`cargo test --workspace`；不绿不动手。
 
-### 提交前必过
+### 迭代节奏（批量编译）与提交前必过
 
-```bash
-cargo fmt --check
-cargo check --workspace
-cargo test --workspace
-cargo test -p sousou-payments      # 涉及支付时
-```
+- 迭代期不要每改一行就全量编译：一个逻辑单元（一个文件 / 一组函数）写完再 `cargo check -p <crate>`（只类型检查不链接，最快）。
+- 一个改造项（R-xx）涉及的文件全部写完，统一 `cargo test -p <crate>`；跨 crate 改动或提交前再 `cargo test --workspace`。
+- 改 `sousou-core` 会触发全 workspace 重编译：尽量把 core 的改动攒成一批，一次编译。
+- 不要 `cargo clean`（D 盘空间紧张）；Windows 本地构建用 `CARGO_PROFILE_DEV_DEBUG=0` / `CARGO_PROFILE_TEST_DEBUG=0`，避免 PDB 过大导致 LNK1201/LNK1318。
+- 仓库基线在 rustfmt 1.100 下并非全绿：**不要全量 `cargo fmt`**，只格式化本次改动的文件；提交前检查 diff 不夹带无关格式改动。
+- 提交前必过：`cargo check --workspace` + `cargo test --workspace` 全绿；涉及支付再跑 `cargo test -p sousou-payments`。
 
 ## 3. 架构约定（泛化与扩展）
 
