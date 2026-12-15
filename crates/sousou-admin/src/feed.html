@@ -128,7 +128,7 @@
     stroke-linecap: round;
   }
   .search-go:active { transform: translateY(1px); }
-  .time-tabs {
+  .home-tabs {
     display: flex;
     gap: 2px;
     margin-top: 10px;
@@ -137,7 +137,7 @@
     background: #121c28;
     border: 1px solid #1f2e40;
   }
-  .time-tab {
+  .home-tab {
     flex: 1;
     height: 34px;
     border: 0;
@@ -149,7 +149,7 @@
     cursor: pointer;
     transition: background 0.15s, color 0.15s;
   }
-  .time-tab.active {
+  .home-tab.active {
     background: linear-gradient(180deg, #2f4c6f, #223a59);
     color: #fff;
     box-shadow: inset 0 0 0 1px #3b608b;
@@ -1524,12 +1524,12 @@
         <button type="button" class="search-go" id="search-btn" aria-label="搜索" title="搜索"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4.2-4.2"/></svg></button>
       </div>
     </div>
-    <div class="time-tabs" id="time-tabs" role="tablist" aria-label="热搜时间窗">
-      <button type="button" class="time-tab active" data-window="today" role="tab" aria-selected="true">今天</button>
-      <button type="button" class="time-tab" data-window="3d" role="tab" aria-selected="false">近三天</button>
-      <button type="button" class="time-tab" data-window="7d" role="tab" aria-selected="false">近七天</button>
-      <button type="button" class="time-tab" data-window="month" role="tab" aria-selected="false">近一月</button>
-      <button type="button" class="time-tab" data-window="3m" role="tab" aria-selected="false">近三月</button>
+    <div class="home-tabs" id="home-segments" role="tablist" aria-label="首页榜单">
+      <button type="button" class="home-tab active" data-seg="hot" role="tab" aria-selected="true">🔥热搜</button>
+      <button type="button" class="home-tab" data-seg="new" role="tab" aria-selected="false">⭐新秀</button>
+      <button type="button" class="home-tab" data-seg="channel" role="tab" aria-selected="false">🏆频道</button>
+      <button type="button" class="home-tab" data-seg="group" role="tab" aria-selected="false">🏆群组</button>
+      <button type="button" class="home-tab" data-seg="video" role="tab" aria-selected="false">🏆视频</button>
     </div>
   </header>
 

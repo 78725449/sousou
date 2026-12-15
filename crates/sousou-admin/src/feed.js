@@ -1,4 +1,4 @@
-// 猫探 Mini App：首页「正在发生」热点 + 搜索（综合/8 类筛选/最新/未成年过滤）+ 发现 / 管理 / 我的。
+// 猫探 Mini App：首页「热搜 / 频道 / 群组 / 视频 / 新秀」+ 搜索（综合/8 类筛选/最新/未成年过滤）+ 发现 / 管理 / 我的。
 //
 // Everything rendered here is crawled, untrusted text: nodes are built with
 // createElement/textContent only, and links pass through safeUrl(). The user's identity
@@ -24,6 +24,28 @@ const DEFAULT_WINDOWS = [
 ];
 
 const SEG_LABELS = { video: '视频', group: '群组', channel: '频道', content: '内容' };
+
+const HOME_TABS = [
+  { code: 'hot', label: '🔥热搜' },
+  { code: 'new', label: '⭐新秀' },
+  { code: 'channel', label: '🏆频道' },
+  { code: 'group', label: '🏆群组' },
+  { code: 'video', label: '🏆视频' },
+];
+const HOME_SEGMENTS = HOME_TABS.map((t) => t.code);
+
+const RANK_TITLES = {
+  channel: '🏆 频道排行榜',
+  group: '🏆 群组排行榜',
+  video: '🏆 视频排行榜',
+  new: '🏆 新秀排行榜',
+};
+const RANK_SUBTITLES = {
+  channel: '更新且数据达标',
+  group: '群组活跃度数据达标',
+  video: '群组/频道数据达标',
+  new: '新秀评级达标',
+};
 
 const SEARCH_CHIPS = [
   { code: 'all', label: '全部' },
@@ -106,7 +128,7 @@ function rememberQuery(q) {
 
 const state = {
   nav: 'search',        // search | discover | groups | me
-  segment: 'hot',       // hot | video | group | channel | content
+  segment: 'hot',       // hot | channel | group | video | new（content 为创作者动态兼容入口）
   hotWindow: 'today',   // today | yesterday | 3d | 7d | month (default: 今天)
   hotAll: false,        // 成人热点 click switches to the 全部热点 menu
   hotMenuOpen: false,   // hot time-window dropdown
@@ -354,13 +376,13 @@ function syncSearchClear() {
   searchBtn.classList.toggle('hidden', showClear);
 }
 
-function syncTimeTabs() {
-  const tabs = document.getElementById('time-tabs');
+function syncHomeTabs() {
+  const tabs = document.getElementById('home-segments');
   if (tabs) {
-    tabs.classList.toggle('hidden', !(state.nav === 'search' && !state.query && state.segment === 'hot'));
+    tabs.classList.toggle('hidden', !(state.nav === 'search' && !state.query));
   }
-  for (const b of document.querySelectorAll('#time-tabs .time-tab')) {
-    const on = b.dataset.window === state.hotWindow;
+  for (const b of document.querySelectorAll('#home-segments .home-tab')) {
+    const on = b.dataset.seg === state.segment;
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', String(on));
   }
@@ -371,8 +393,8 @@ function updateChrome() {
   const top = document.getElementById('top');
   if (top) top.classList.toggle('hidden', state.nav !== 'search');
   document.body.classList.toggle('discover-lock', state.nav === 'discover');
-  document.body.classList.toggle('home-lock', state.nav === 'search' && !state.query && state.segment === 'hot');
-  syncTimeTabs();
+  document.body.classList.toggle('home-lock', state.nav === 'search' && !state.query && HOME_SEGMENTS.includes(state.segment));
+  syncHomeTabs();
   for (const b of document.querySelectorAll('#bottom-nav .nav-item')) {
     b.classList.toggle('active', b.dataset.nav === state.nav);
   }
@@ -383,6 +405,7 @@ function renderHome() {
   if (state.nav !== 'search') return;
   if (state.query) { fetchSearch(); return; }
   if (state.segment === 'hot') { loadHot(false); return; }
+  if (HOME_SEGMENTS.includes(state.segment)) { renderRanking(state.segment); return; }
   loadSegment(state.segment);
 }
 
@@ -475,13 +498,57 @@ function renderHot() {
     });
   }
 
-  syncTimeTabs();
+  const winLabel = (DEFAULT_WINDOWS.find((w) => w.code === state.hotWindow) || DEFAULT_WINDOWS[0]).label;
+  const filter = h('div', { class: 'hot-filter-wrap' },
+    state.hotMenuOpen ? h('div', {
+      class: 'hot-filter-backdrop',
+      onclick: () => { state.hotMenuOpen = false; renderHot(); },
+    }) : null,
+    h('button', {
+      type: 'button',
+      class: `hot-filter-btn${state.hotMenuOpen ? ' open' : ''}`,
+      'aria-haspopup': 'listbox',
+      'aria-expanded': String(!!state.hotMenuOpen),
+      'aria-label': `热搜时间窗：${winLabel}`,
+      onclick: () => { state.hotMenuOpen = !state.hotMenuOpen; renderHot(); },
+    },
+      h('span', { text: winLabel }),
+      h('span', { class: 'hot-filter-caret', text: state.hotMenuOpen ? '▴' : '▾' })),
+    state.hotMenuOpen ? h('div', { class: 'hot-filter-menu', role: 'listbox', 'aria-label': '热搜时间窗' },
+      ...DEFAULT_WINDOWS.map((w) => h('button', {
+        type: 'button',
+        class: `hot-filter-item${state.hotWindow === w.code ? ' active' : ''}`,
+        role: 'option',
+        'aria-selected': String(state.hotWindow === w.code),
+        text: w.label,
+        onclick: () => {
+          state.hotMenuOpen = false;
+          if (state.hotWindow === w.code) { renderHot(); return; }
+          state.hotWindow = w.code;
+          loadHot(true);
+        },
+      }))) : null);
+
   view.replaceChildren(h('section', { class: 'card' },
     h('div', { class: 'card-head hot-head' },
       h('div', { class: 'hot-head-title' },
         h('div', { class: 'card-title', text: '🔥 正在发生' }),
-        h('div', { class: 'card-sub', text: `共 ${total} 条热点` }))),
+        h('div', { class: 'card-sub', text: `共 ${total} 条热点` })),
+      h('div', { class: 'hot-head-right' }, filter)),
     list));
+}
+
+function renderRanking(seg) {
+  const view = document.getElementById('view');
+  const title = RANK_TITLES[seg] || '🏆 排行榜';
+  const sub = RANK_SUBTITLES[seg] || '';
+  view.replaceChildren(h('section', { class: 'card rank-card' },
+    h('div', { class: 'card-head' },
+      h('div', {},
+        h('div', { class: 'card-title', text: title }),
+        h('div', { class: 'card-sub', text: sub }))),
+    h('div', { class: 'hot-list' },
+      h('div', { class: 'empty', text: '暂无达标榜单数据' }))));
 }
 
 // ---------------------------------------------------------------------------
@@ -1357,14 +1424,17 @@ document.getElementById('search-clear').addEventListener('click', () => {
   else { renderHome(); qBox.focus(); }
 });
 
-for (const tab of document.querySelectorAll('#time-tabs .time-tab')) {
+for (const tab of document.querySelectorAll('#home-segments .home-tab')) {
   tab.addEventListener('click', () => {
-    const win = tab.dataset.window;
-    if (!win || state.hotWindow === win) return;
-    state.hotWindow = win;
+    const seg = tab.dataset.seg;
+    if (!seg || !HOME_SEGMENTS.includes(seg) || state.segment === seg) return;
+    state.segment = seg;
     state.hotMenuOpen = false;
-    syncTimeTabs();
-    loadHot(true);
+    state.hotSeq++;
+    state.feedSeq++;
+    state.reqSeq++;
+    window.scrollTo({ top: 0 });
+    renderHome();
   });
 }
 
