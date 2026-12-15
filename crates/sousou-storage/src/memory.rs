@@ -43,6 +43,7 @@ pub struct MemoryStorage {
     quick_filters: RwLock<Vec<QuickFilter>>,
     keywords: RwLock<Vec<Keyword>>,
     keyword_targets: RwLock<Vec<KeywordTarget>>,
+    discovery_links: RwLock<Vec<DiscoveryLink>>,
 }
 
 #[derive(Clone)]
@@ -99,6 +100,7 @@ impl MemoryStorage {
             quick_filters: RwLock::new(Vec::new()),
             keywords: RwLock::new(Vec::new()),
             keyword_targets: RwLock::new(Vec::new()),
+            discovery_links: RwLock::new(Vec::new()),
         }
     }
 
@@ -1536,6 +1538,52 @@ impl StorageRepository for MemoryStorage {
         let before = rows.len();
         rows.retain(|t| t.id != id);
         Ok(rows.len() != before)
+    }
+
+    async fn record_discovery_link(&self, link: &DiscoveryLink) -> Result<bool> {
+        let mut rows = self.discovery_links.write();
+        if let Some(existing) = rows.iter_mut().find(|l| {
+            l.keyword == link.keyword && l.source == link.source && l.username.eq_ignore_ascii_case(&link.username)
+        }) {
+            existing.title = link.title.clone();
+            existing.member_count = link.member_count;
+            existing.kind = link.kind.clone();
+            existing.discovered_at = Some(Utc::now());
+            return Ok(false);
+        }
+        let mut row = link.clone();
+        row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        if row.harvest_state.is_empty() {
+            row.harvest_state = "pending".to_string();
+        }
+        row.discovered_at = Some(Utc::now());
+        rows.push(row);
+        Ok(true)
+    }
+
+    async fn list_discovery_links(&self, state: Option<&str>, limit: usize) -> Result<Vec<DiscoveryLink>> {
+        let mut rows: Vec<DiscoveryLink> = self
+            .discovery_links
+            .read()
+            .iter()
+            .filter(|l| state.is_none_or(|s| l.harvest_state == s))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.id.cmp(&a.id));
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
+    async fn queue_pending_discovery_links(&self, limit: usize) -> Result<Vec<DiscoveryLink>> {
+        let mut rows = self.discovery_links.write();
+        let mut out = Vec::new();
+        for link in rows.iter_mut() {
+            if link.harvest_state == "pending" && out.len() < limit {
+                link.harvest_state = "queued".to_string();
+                out.push(link.clone());
+            }
+        }
+        Ok(out)
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {

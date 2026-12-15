@@ -54,6 +54,46 @@ use tokio::sync::watch;
 use tokio::time::{sleep, Duration};
 use tracing::{info, warn};
 
+/// Content-kind chips (video / photo / audio / file / article) loaded from the `facets`
+/// table (`key = "kind"`, vertical = active vertical). Cached for 60s; falls back to the
+/// built-in list when the table is empty (fresh install, in-memory tests).
+async fn content_kind_chips(ctx: &BotRuntimeContext) -> Vec<(String, String)> {
+    use std::sync::{LazyLock, Mutex};
+    static CACHE: LazyLock<Mutex<Option<(std::time::Instant, Vec<(String, String)>)>>> =
+        LazyLock::new(|| Mutex::new(None));
+    if let Some((at, cached)) = CACHE.lock().ok().and_then(|g| (*g).clone()) {
+        if at.elapsed() < std::time::Duration::from_secs(60) {
+            return cached;
+        }
+    }
+    let vertical = sousou_algo::vertical::current().name().to_string();
+    let chips: Vec<(String, String)> = ctx
+        .engine
+        .storage
+        .list_facets(Some(&vertical))
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| f.enabled && f.key == "kind")
+        .map(|f| (f.code, f.label))
+        .collect();
+    let chips = if chips.is_empty() {
+        vec![
+            ("video".to_string(), "视频".to_string()),
+            ("photo".to_string(), "图片".to_string()),
+            ("audio".to_string(), "音频".to_string()),
+            ("file".to_string(), "文件".to_string()),
+            ("article".to_string(), "文章".to_string()),
+        ]
+    } else {
+        chips
+    };
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((std::time::Instant::now(), chips.clone()));
+    }
+    chips
+}
+
 #[derive(Clone)]
 pub struct BotRuntimeContext {
     pub endpoint: BotEndpointConfig,
@@ -758,12 +798,14 @@ async fn send_search(
             if let Err(e) = ctx.engine.storage.put_query_token(&qid, query_text).await {
                 warn!("could not persist query token: {e}");
             }
+            let kind_chips = content_kind_chips(&ctx).await;
             let (html, kb) = render_search_page(
                 &resp,
                 &req,
                 &qid,
                 ctx.endpoint.companion_bot_username.as_deref(),
                 if group.is_some() { PageContext::Group } else { PageContext::Private },
+                &kind_chips,
             );
             let mut send = bot
                 .send_message(chat_id, html)
@@ -1021,12 +1063,14 @@ async fn handle_callback(
             };
             if let Ok(resp) = ctx.engine.search(req.clone()).await {
                 let in_group = q.regular_message().map(|m| m.chat.is_group() || m.chat.is_supergroup()).unwrap_or(false);
+                let kind_chips = content_kind_chips(&ctx).await;
                 let (html, kb) = render_search_page(
                     &resp,
                     &req,
                     qid,
                     ctx.endpoint.companion_bot_username.as_deref(),
                     if in_group { PageContext::Group } else { PageContext::Private },
+                    &kind_chips,
                 );
                 if let Some(message) = q.regular_message() {
                     let _ = bot

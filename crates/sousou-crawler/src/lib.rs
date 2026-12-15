@@ -2,6 +2,7 @@ pub mod ai_review;
 pub mod article;
 pub mod curation;
 pub mod discovery;
+pub mod discovery_queue;
 pub mod mtproto_pool;
 pub mod resolver;
 pub mod scheduler;

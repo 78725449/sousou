@@ -877,3 +877,22 @@ pub struct KeywordTarget {
     pub sort: i32,
     pub paid_until: Option<DateTime<Utc>>,
 }
+
+
+/// A candidate channel/group link discovered for a keyword (P3). Discovery only records
+/// links; harvesting their content is gated by an explicit switch (no auto crawl).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DiscoveryLink {
+    pub id: i64,
+    pub keyword: String,
+    /// aggregate | submission | snowball | directory | manual
+    pub source: String,
+    pub username: String,
+    pub title: String,
+    pub member_count: i32,
+    /// channel | group | bot
+    pub kind: String,
+    /// pending | queued | harvested | skipped
+    pub harvest_state: String,
+    pub discovered_at: Option<DateTime<Utc>>,
+}

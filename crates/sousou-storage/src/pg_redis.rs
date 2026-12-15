@@ -21,6 +21,8 @@ const BRANCHES_SQL: &str = include_str!("../../../migrations/0010_branches.sql")
 const KEYWORDS_SQL: &str = include_str!("../../../migrations/0011_keywords.sql");
 const GROUP_MODULES_SQL: &str = include_str!("../../../migrations/0012_group_modules.sql");
 const SEARCH_LOG_FIELDS_SQL: &str = include_str!("../../../migrations/0013_search_logs_fields.sql");
+const KIND_FACETS_SQL: &str = include_str!("../../../migrations/0014_kind_facets.sql");
+const DISCOVERY_LINKS_SQL: &str = include_str!("../../../migrations/0015_discovery_links.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -96,6 +98,20 @@ fn row_to_keyword_target(r: &sqlx::postgres::PgRow) -> KeywordTarget {
     }
 }
 
+fn row_to_discovery_link(r: &sqlx::postgres::PgRow) -> DiscoveryLink {
+    DiscoveryLink {
+        id: r.get("id"),
+        keyword: r.get("keyword"),
+        source: r.get("source"),
+        username: r.get("username"),
+        title: r.get("title"),
+        member_count: r.get("member_count"),
+        kind: r.get("kind"),
+        harvest_state: r.get("harvest_state"),
+        discovered_at: r.get("discovered_at"),
+    }
+}
+
 fn active_profile_version() -> String {
     let name = std::env::var("VERTICAL_PROFILE").unwrap_or_else(|_| "video".to_string());
     format!("{}@1", name.trim().to_ascii_lowercase())
@@ -153,6 +169,8 @@ impl PostgresRedisStorage {
             ("0011_keywords", KEYWORDS_SQL),
             ("0012_group_modules", GROUP_MODULES_SQL),
             ("0013_search_logs_fields", SEARCH_LOG_FIELDS_SQL),
+            ("0014_kind_facets", KIND_FACETS_SQL),
+            ("0015_discovery_links", DISCOVERY_LINKS_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -2485,6 +2503,66 @@ impl StorageRepository for PostgresRedisStorage {
             .await
             .map_err(db_err)?;
         Ok(res.rows_affected() > 0)
+    }
+
+    async fn record_discovery_link(&self, link: &DiscoveryLink) -> Result<bool> {
+        let inserted = sqlx::query(
+            "INSERT INTO discovery_links (keyword, source, username, title, member_count, kind) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (keyword, source, username) DO NOTHING",
+        )
+        .bind(&link.keyword)
+        .bind(&link.source)
+        .bind(&link.username)
+        .bind(&link.title)
+        .bind(link.member_count)
+        .bind(if link.kind.is_empty() { "channel" } else { link.kind.as_str() })
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        if inserted.rows_affected() > 0 {
+            return Ok(true);
+        }
+        sqlx::query(
+            "UPDATE discovery_links SET title = $4, member_count = $5, kind = $6, updated_at = NOW() \
+             WHERE keyword = $1 AND source = $2 AND username = $3",
+        )
+        .bind(&link.keyword)
+        .bind(&link.source)
+        .bind(&link.username)
+        .bind(&link.title)
+        .bind(link.member_count)
+        .bind(if link.kind.is_empty() { "channel" } else { link.kind.as_str() })
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(false)
+    }
+
+    async fn list_discovery_links(&self, state: Option<&str>, limit: usize) -> Result<Vec<DiscoveryLink>> {
+        let rows = sqlx::query(
+            "SELECT * FROM discovery_links WHERE ($1::text IS NULL OR harvest_state = $1) \
+             ORDER BY id DESC LIMIT $2",
+        )
+        .bind(state)
+        .bind(limit as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_discovery_link).collect())
+    }
+
+    async fn queue_pending_discovery_links(&self, limit: usize) -> Result<Vec<DiscoveryLink>> {
+        let rows = sqlx::query(
+            "UPDATE discovery_links SET harvest_state = 'queued', updated_at = NOW() \
+             WHERE id IN (SELECT id FROM discovery_links WHERE harvest_state = 'pending' ORDER BY id LIMIT $1) \
+             RETURNING *",
+        )
+        .bind(limit as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_discovery_link).collect())
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {

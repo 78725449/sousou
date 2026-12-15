@@ -157,6 +157,9 @@ pub fn render_search_page(
     qid: &str,
     companion_video_bot: Option<&str>,
     ctx: PageContext,
+    // Content-kind chips `(code, label)` — loaded from the `facets` table
+    // (`key = "kind"`, `/api/dimensions`), never hard-coded here.
+    kind_chips: &[(String, String)],
 ) -> (String, InlineKeyboardMarkup) {
     let mut html = String::with_capacity(2048);
     let query = escape_html(&truncate(resp.query.trim(), 30));
@@ -241,15 +244,15 @@ pub fn render_search_page(
     // Content sub-type facet chips (video / photo / audio / file / article).
     let has_content = cat_code == "content"
         || resp.hits.iter().any(|h| !matches!(h.document.doc_kind, DocKind::Channel | DocKind::Group));
-    if ctx == PageContext::Private && has_content {
-        let kinds = [("video", "视频"), ("photo", "图片"), ("audio", "音频"), ("file", "文件"), ("article", "文章")];
+    if ctx == PageContext::Private && has_content && !kind_chips.is_empty() {
         rows.push(
-            kinds
+            kind_chips
                 .iter()
                 .map(|(kc, label)| {
-                    let on = kind_code == *kc;
+                    let kc_s = kc.as_str();
+                    let on = kind_code == kc_s;
                     // tapping an active chip clears it -> back to all content
-                    let next = if on { "all" } else { kc };
+                    let next = if on { "all" } else { kc_s };
                     InlineKeyboardButton::callback(mark(on, label), format!("s|{qid}|content|all|{sort_code}|1|{next}"))
                 })
                 .collect(),

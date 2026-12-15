@@ -55,6 +55,8 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/target-keywords", get(list_target_keywords).post(upsert_target_keyword))
         .route("/api/admin/keyword-targets", get(list_keyword_targets_admin).post(upsert_keyword_target_admin))
         .route("/api/admin/keyword-targets/{id}", delete(delete_keyword_target_admin))
+        .route("/api/admin/discovery/links", get(list_discovery_links_admin).post(record_discovery_links_admin))
+        .route("/api/admin/discovery/harvest", post(harvest_discovery_links_admin))
         .route_layer(middleware::from_fn_with_state(state, require_admin))
 }
 
@@ -1157,4 +1159,110 @@ async fn delete_keyword_target_admin(
     }
     audit(&st, "keyword.target.target.delete", &format!("keyword_target:{id}"), json!({})).await;
     Ok(Json(json!({ "deleted": true })))
+}
+
+
+// ----------------------------------------------------------------------------
+// Discovery links (P3): link-only candidates; harvesting is a separate switch
+// ----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct DiscoveryLinksQuery {
+    state: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn list_discovery_links_admin(
+    State(st): State<AdminState>,
+    Query(q): Query<DiscoveryLinksQuery>,
+) -> ApiResult {
+    let state = q.state.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let limit = q.limit.unwrap_or(100).min(500);
+    let links = st.engine.storage.list_discovery_links(state, limit).await?;
+    Ok(Json(json!({ "links": links })))
+}
+
+#[derive(Deserialize)]
+struct DiscoveryLinkReq {
+    keyword: String,
+    #[serde(default)]
+    source: String,
+    username: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    member_count: i32,
+    #[serde(default)]
+    kind: String,
+}
+
+#[derive(Deserialize)]
+struct DiscoveryLinksReq {
+    links: Vec<DiscoveryLinkReq>,
+}
+
+async fn record_discovery_links_admin(
+    State(st): State<AdminState>,
+    Json(body): Json<DiscoveryLinksReq>,
+) -> ApiResult {
+    let mut links = Vec::new();
+    for l in body.links {
+        let username = l.username.trim().trim_start_matches('@').to_string();
+        let keyword = l.keyword.trim().to_string();
+        if username.is_empty() || keyword.is_empty() {
+            continue;
+        }
+        links.push(DiscoveryLink {
+            id: 0,
+            keyword,
+            source: if l.source.trim().is_empty() {
+                "manual".to_string()
+            } else {
+                l.source.trim().to_string()
+            },
+            username,
+            title: l.title,
+            member_count: l.member_count,
+            kind: if l.kind.trim().is_empty() {
+                "channel".to_string()
+            } else {
+                l.kind.trim().to_string()
+            },
+            harvest_state: "pending".to_string(),
+            discovered_at: None,
+        });
+    }
+    let harvest = sousou_crawler::discovery_queue::harvest_enabled();
+    let (recorded, queued) = sousou_crawler::discovery_queue::record_and_maybe_harvest(
+        st.engine.storage.as_ref(),
+        &links,
+        50,
+        harvest,
+    )
+    .await?;
+    audit(
+        &st,
+        "discovery.links.record",
+        "discovery_links",
+        json!({ "recorded": recorded, "queued": queued, "harvest_enabled": harvest }),
+    )
+    .await;
+    Ok(Json(json!({ "recorded": recorded, "queued": queued, "harvest_enabled": harvest })))
+}
+
+async fn harvest_discovery_links_admin(State(st): State<AdminState>) -> ApiResult {
+    if !sousou_crawler::discovery_queue::harvest_enabled() {
+        return Err(ApiError::bad_request(
+            "DISCOVERY_HARVEST_ENABLED is off: discovery only records links",
+        ));
+    }
+    let (recorded, queued) = sousou_crawler::discovery_queue::record_and_maybe_harvest(
+        st.engine.storage.as_ref(),
+        &[],
+        50,
+        true,
+    )
+    .await?;
+    audit(&st, "discovery.harvest", "discovery_links", json!({ "queued": queued })).await;
+    Ok(Json(json!({ "recorded": recorded, "queued": queued })))
 }

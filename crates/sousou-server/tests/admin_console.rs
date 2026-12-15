@@ -452,3 +452,62 @@ async fn keyword_targets_roundtrip_and_count_searches() {
         .await;
     assert_eq!(status, 404);
 }
+
+#[tokio::test]
+async fn discovery_links_are_recorded_without_harvesting_by_default() {
+    let h = Harness::start().await;
+
+    // Recording links never harvests while the switch is off (default).
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/discovery/links",
+            Some(json!({"links": [
+                {"keyword":"ai", "source":"aggregate", "username":"@alpha_chan", "title":"Alpha", "member_count":1200},
+                {"keyword":"ai", "source":"aggregate", "username":"beta_group", "member_count":30, "kind":"group"}
+            ]})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["recorded"], 2);
+    assert_eq!(body["queued"], 0);
+
+    let (status, body) = h.admin("GET", "/api/admin/discovery/links?state=pending", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["links"].as_array().unwrap().len(), 2);
+
+    // Same (keyword, source, username) updates in place instead of duplicating.
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/discovery/links",
+            Some(json!({"links": [{"keyword":"ai", "source":"aggregate", "username":"alpha_chan", "title":"Alpha 2"}]})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["recorded"], 0);
+    let (_, body) = h.admin("GET", "/api/admin/discovery/links?state=pending", None).await;
+    assert_eq!(body["links"].as_array().unwrap().len(), 2);
+
+    // Manual harvest is refused while the switch is off.
+    let (status, _) = h.admin("POST", "/api/admin/discovery/harvest", None).await;
+    assert_eq!(status, 400);
+
+    // With harvest explicitly on, pending links are moved into the crawl queue.
+    let (recorded, queued) =
+        sousou_crawler::discovery_queue::record_and_maybe_harvest(&*h.storage, &[], 50, true)
+            .await
+            .unwrap();
+    assert_eq!(recorded, 0);
+    assert_eq!(queued, 2);
+    let task = h.storage.pop_crawl_task().await.unwrap().expect("queued crawl task");
+    assert!(task.target.starts_with('@'));
+    assert_eq!(task.source, "discovery");
+
+    // Once queued, a second harvest finds nothing pending.
+    let (_, queued_again) =
+        sousou_crawler::discovery_queue::record_and_maybe_harvest(&*h.storage, &[], 50, true)
+            .await
+            .unwrap();
+    assert_eq!(queued_again, 0);
+}

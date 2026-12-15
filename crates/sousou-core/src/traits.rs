@@ -242,6 +242,13 @@ pub trait StorageRepository: Send + Sync {
     ) -> Result<KeywordTarget>;
     async fn delete_keyword_target(&self, id: i64) -> Result<bool>;
 
+    // --- Discovery links (P3, link-only; harvesting is a separate switch) ---
+    /// Upsert a discovered link by `(keyword, source, username)`; true when newly inserted.
+    async fn record_discovery_link(&self, link: &DiscoveryLink) -> Result<bool>;
+    async fn list_discovery_links(&self, state: Option<&str>, limit: usize) -> Result<Vec<DiscoveryLink>>;
+    /// Move up to `limit` pending links to `queued` and return them.
+    async fn queue_pending_discovery_links(&self, limit: usize) -> Result<Vec<DiscoveryLink>>;
+
     // --- Settings, audit trail, analytics ---
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>>;
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()>;
