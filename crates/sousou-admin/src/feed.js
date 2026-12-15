@@ -805,15 +805,6 @@ async function loadDiscover() {
   renderDiscover();
 }
 
-function discLinkRow(icon, iconClass, title, sub, onClick) {
-  return h('button', { type: 'button', class: 'disc-link-row', onclick: onClick },
-    h('span', { class: `disc-link-ic ${iconClass}`, text: icon }),
-    h('span', { class: 'disc-link-text' },
-      h('span', { class: 'disc-link-title', text: title }),
-      h('span', { class: 'disc-link-sub', text: sub })),
-    h('span', { class: 'chev', text: '›' }));
-}
-
 function renderDiscover() {
   const view = document.getElementById('view');
   const d = state.discover || { rankings: [], dims: {}, menu: {} };
@@ -887,16 +878,6 @@ function discoverExtraNodes(data, all) {
     : [];
   const bot = data.bot || (data.menu && data.menu.bot_username ? String(data.menu.bot_username).replace(/^@/, '') : '');
   const nodes = [];
-
-  // 2) 三个入口
-  nodes.push(h('div', { class: 'disc-card' },
-    discLinkRow('📖', 'ic-blue', '创作者动态', '观点、经验与新作品', () => openSegment('content')),
-    discLinkRow('📊', 'ic-green', '群频道榜', '活跃群组与更新频道', () => {
-      const target = document.getElementById('discover-rankings');
-      if (target && !target.classList.contains('hidden')) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      else notify('暂无榜单快照，管理员重算榜单后展示');
-    }),
-    discLinkRow('😀', 'ic-amber', '贴纸库', '贴纸包与自定义 Emoji', () => notify('贴纸库正在整理中，敬请期待'))));
 
   // 3) 猫探生态
   nodes.push(h('div', { class: 'disc-section-head' }, h('div', { class: 'disc-section-title', text: '猫探生态' })));
@@ -1180,7 +1161,7 @@ function renderGroups() {
         },
       }))));
 
-  // 由发现页迁入：三个入口 / 猫探生态 / 我的发现 / 群频道榜 / 发现分类
+  // 由发现页迁入：猫探生态 / 我的发现 / 群频道榜 / 发现分类
   nodes.push(...discoverExtraNodes(data, all));
 
   view.replaceChildren(...nodes);
