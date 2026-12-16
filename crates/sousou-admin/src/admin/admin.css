@@ -639,3 +639,10 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .form-grid > * { min-width: 0; }
 .form-actions { position: sticky; bottom: 10px; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 -6px 18px rgba(0,0,0,.10); }
 .form-actions .btn { min-width: 120px; }
+
+
+/* List layout: flatten card chrome so every list page shares one skeleton. */
+.list-layout .panel { border: 0; background: transparent; padding: 0; }
+.list-layout .panel .panel-head { display: none; }
+.list-layout .tiles { display: none; }
+.list-layout .group-title { margin-top: 4px; }

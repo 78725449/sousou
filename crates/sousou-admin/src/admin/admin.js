@@ -398,15 +398,53 @@ function kv(pairs) {
 // Building blocks
 // ============================================================================
 
-function dataTable({ caption, columns, rows, empty = '暂无数据' }) {
+function dataTable({
+  caption, columns, rows, empty = '暂无数据',
+  selectable = false, bulkActions = [],
+}) {
   if (!rows.length) return h('div', { class: 'table-wrap' }, h('p', { class: 'empty', text: empty }));
   const capId = nextId('tbl');
-  return h('div', { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-labelledby': capId },
+  const selected = new Set();
+  const bulkbar = h('div', { class: 'bulkbar', hidden: true });
+
+  const sync = () => {
+    tableWrap.querySelectorAll('input.row-pick').forEach((box) => {
+      const i = Number(box.dataset.index);
+      box.checked = selected.has(i);
+      box.closest('tr').classList.toggle('is-selected', selected.has(i));
+    });
+    bulkbar.hidden = selected.size === 0;
+    bulkbar.replaceChildren(
+      h('strong', { text: `已选 ${selected.size} 项` }),
+      ...bulkActions.map((a) => button(a.label, () => a.run([...selected].map((i) => rows[i])), `btn btn-sm ${a.tone === 'danger' ? 'btn-danger' : ''}`.trim())),
+      button('取消选择', () => { selected.clear(); sync(); }, 'btn btn-sm btn-quiet'),
+    );
+  };
+
+  const head = h('tr', {},
+    selectable ? h('th', { class: 'tight' }, h('input', {
+      type: 'checkbox', 'aria-label': '全选',
+      onchange: (e) => {
+        selected.clear();
+        if (e.target.checked) rows.forEach((_, i) => selected.add(i));
+        sync();
+      },
+    })) : null,
+    columns.map((c) => h('th', { scope: 'col', class: c.num ? 'num' : null }, c.label)));
+
+  const body = rows.map((row, index) => h('tr', {},
+    selectable ? h('td', { class: 'tight' }, h('input', {
+      type: 'checkbox', class: 'row-pick', dataset: { index }, 'aria-label': `选择第 ${index + 1} 行`,
+      onchange: (e) => { if (e.target.checked) selected.add(index); else selected.delete(index); sync(); },
+    })) : null,
+    columns.map((c) => h('td', { class: [c.num ? 'num' : '', c.class || ''].join(' ').trim() || null, 'data-label': c.label }, c.render(row)))));
+
+  const tableWrap = h('div', { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-labelledby': capId },
     h('table', { class: 'table-modern' },
       h('caption', { id: capId, class: 'sr-only', text: caption }),
-      h('thead', {}, h('tr', {}, columns.map((c) => h('th', { scope: 'col', class: c.num ? 'num' : null }, c.label)))),
-      h('tbody', {}, rows.map((row) => h('tr', {}, columns.map((c) =>
-        h('td', { class: [c.num ? 'num' : '', c.class || ''].join(' ').trim() || null, 'data-label': c.label }, c.render(row))))))));
+      h('thead', {}, head),
+      h('tbody', {}, body)));
+  return selectable ? h('div', { class: 'stack' }, tableWrap, bulkbar) : tableWrap;
 }
 
 function panel(title, body, { hint, actions } = {}) {
@@ -2001,6 +2039,27 @@ function pageHead(section, actions = []) {
     actions.length ? h('div', { class: 'row' }, actions) : null);
 }
 
+const LIST_SECTIONS = new Set([
+  'user-list', 'ads-list', 'ads-review', 'reports', 'content', 'keywords',
+  'withdrawals', 'payments', 'transactions', 'audit',
+  'crawl-queue', 'crawl-accounts', 'crawl-nodes', 'bots',
+  'hot-keywords', 'hot-categories',
+  'ranking-newcomer', 'ranking-group', 'ranking-channel', 'ranking-video',
+]);
+
+function listShell(body, actions) {
+  const existing = body.querySelector(':scope > .toolbar');
+  if (existing) return body;
+  const tabs = body.querySelector(':scope > .tabs');
+  if (tabs) tabs.remove();
+  const toolbar = h('div', { class: 'toolbar' },
+    tabs || null,
+    h('span', { class: 'grow' }),
+    ...actions);
+  const wrap = h('div', { class: 'stack list-layout' }, toolbar, body);
+  return wrap;
+}
+
 let renderSeq = 0;
 let firstRoute = true;
 async function renderRoute({ focus = false } = {}) {
@@ -2017,8 +2076,14 @@ async function renderRoute({ focus = false } = {}) {
   const seq = ++renderSeq;
   if (focus || !main.childElementCount) main.replaceChildren(pageHead(section), h('p', { class: 'loading', text: '加载中…' }));
   try {
-    const { body, actions = [] } = await section.render(params);
+    const rendered = await section.render(params);
     if (seq !== renderSeq) return;
+    let { body } = rendered;
+    let actions = rendered.actions || [];
+    if (LIST_SECTIONS.has(section.id)) {
+      body = listShell(body, actions);
+      actions = [];
+    }
     main.replaceChildren(pageHead(section, actions), body);
   } catch (err) {
     if (seq !== renderSeq || err.status === 401) return;
