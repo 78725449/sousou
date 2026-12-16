@@ -618,3 +618,11 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 
 .day-list { display: flex; flex-direction: column; gap: 2px; }
 .day-list .sub { white-space: nowrap; }
+
+
+/* Review queue: match the collection table's rhythm. */
+.queue-table td { padding: 12px 12px; }
+.queue-table .cell-main { gap: 5px; }
+.queue-table .chip { align-self: flex-start; }
+
+.actions-nowrap { flex-wrap: nowrap; }

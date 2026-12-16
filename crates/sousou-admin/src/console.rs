@@ -2413,6 +2413,7 @@ pub async fn admin_claim_peer(State(st): State<AdminState>, Path(chat_id): Path<
         shield_words: Vec::new(),
         timed_ads: None,
         menu_config: None,
+        capabilities: serde_json::json!({}),
         bot_is_admin: false,
         self_promo_enabled: false,
         created_at: None,
@@ -2492,6 +2493,7 @@ pub async fn admin_quick_peer(
                     shield_words: Vec::new(),
                     timed_ads: None,
                     menu_config: None,
+                    capabilities: serde_json::json!({}),
                     bot_is_admin: false,
                     self_promo_enabled: false,
                     created_at: None,
@@ -2523,16 +2525,19 @@ pub struct SubmissionReviewsQuery {
 fn submission_capabilities(gs: Option<&GroupSettings>) -> Vec<Value> {
     let flag = |key: &str, label: &str, on: bool| json!({ "key": key, "label": label, "on": on });
     match gs {
-        Some(g) => vec![
-            flag("group_search", "群内搜索", g.trigger_mode != "off"),
-            flag("self_promo", "自荐", g.self_promo_enabled),
-            flag("timed_ads", "定时广告", g.timed_ads.is_some()),
-            flag("welcome", "欢迎语", g.welcome_config.is_some()),
-            flag("captcha", "入群验证", g.captcha_enabled),
-            flag("ad_top", "置顶广告", false),
-            flag("cross_promo", "互推", false),
-            flag("boost", "助力", false),
-        ],
+        Some(g) => {
+            let cap = |key: &str| g.capabilities.get(key).and_then(Value::as_bool);
+            vec![
+                flag("group_search", "群内搜索", cap("group_search").unwrap_or(g.trigger_mode != "off")),
+                flag("self_promo", "自荐", cap("self_promo").unwrap_or(g.self_promo_enabled)),
+                flag("timed_ads", "定时广告", g.timed_ads.is_some()),
+                flag("welcome", "欢迎语", g.welcome_config.is_some()),
+                flag("captcha", "入群验证", g.captcha_enabled),
+                flag("ad_top", "置顶广告", cap("ad_top").unwrap_or(false)),
+                flag("cross_promo", "互推", cap("cross_promo").unwrap_or(false)),
+                flag("boost", "助力", cap("boost").unwrap_or(false)),
+            ]
+        }
         None => Vec::new(),
     }
 }
@@ -2559,11 +2564,27 @@ pub async fn admin_list_submission_reviews(
 ) -> ApiResult {
     let status = q.status.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
     let kind = q.kind.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
-    let rows = st
-        .engine
-        .storage
-        .list_submission_reviews(status, kind, q.limit.unwrap_or(200).min(500), 0)
-        .await?;
+    let limit = q.limit.unwrap_or(200).min(500);
+    let rows = if status == Some("pending") {
+        let mut rows = st
+            .engine
+            .storage
+            .list_submission_reviews(Some("pending"), kind, limit, 0)
+            .await?;
+        let observing = st
+            .engine
+            .storage
+            .list_submission_reviews(Some("observing"), kind, limit, 0)
+            .await?;
+        rows.extend(observing);
+        rows.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        rows
+    } else {
+        st.engine
+            .storage
+            .list_submission_reviews(status, kind, limit, 0)
+            .await?
+    };
     let ids: Vec<i64> = rows.iter().map(|r| r.chat_id).collect();
     let metrics = st
         .engine

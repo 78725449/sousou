@@ -1125,9 +1125,9 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO group_settings (
                 chat_id, chat_title, chat_username, owner_tg_uid, trigger_mode, auto_delete_secs,
                 allow_public_index, safe_mode, welcome_config, captcha_enabled, shield_words,
-                timed_ads, menu_config, chat_type, bot_is_admin, self_promo_enabled, updated_at
+                timed_ads, menu_config, chat_type, bot_is_admin, self_promo_enabled, capabilities, updated_at
             )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW())
             ON CONFLICT (chat_id) DO UPDATE SET
                 chat_title = EXCLUDED.chat_title,
                 chat_username = EXCLUDED.chat_username,
@@ -1143,6 +1143,7 @@ impl StorageRepository for PostgresRedisStorage {
                 chat_type = EXCLUDED.chat_type,
                 bot_is_admin = EXCLUDED.bot_is_admin,
                 self_promo_enabled = EXCLUDED.self_promo_enabled,
+                capabilities = EXCLUDED.capabilities,
                 updated_at = NOW()
             "#,
         )
@@ -1162,6 +1163,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(if s.chat_type.is_empty() { "group" } else { s.chat_type.as_str() })
         .bind(s.bot_is_admin)
         .bind(s.self_promo_enabled)
+        .bind(&s.capabilities)
         .execute(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;
@@ -1188,6 +1190,7 @@ impl StorageRepository for PostgresRedisStorage {
             shield_words: r.get("shield_words"),
             timed_ads: r.get("timed_ads"),
             menu_config: r.get("menu_config"),
+            capabilities: r.try_get("capabilities").unwrap_or(serde_json::json!({})),
             chat_type: r.try_get::<String, _>("chat_type").unwrap_or_default(),
             bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
             self_promo_enabled: r.try_get::<bool, _>("self_promo_enabled").unwrap_or(false),
@@ -1217,6 +1220,7 @@ impl StorageRepository for PostgresRedisStorage {
                 shield_words: r.get("shield_words"),
                 timed_ads: r.get("timed_ads"),
                 menu_config: r.get("menu_config"),
+                capabilities: r.try_get("capabilities").unwrap_or(serde_json::json!({})),
                 chat_type: r.try_get::<String, _>("chat_type").unwrap_or_default(),
                 bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
                 self_promo_enabled: r.try_get::<bool, _>("self_promo_enabled").unwrap_or(false),
@@ -1251,6 +1255,7 @@ impl StorageRepository for PostgresRedisStorage {
                 shield_words: r.get("shield_words"),
                 timed_ads: r.get("timed_ads"),
                 menu_config: r.get("menu_config"),
+                capabilities: r.try_get("capabilities").unwrap_or(serde_json::json!({})),
                 bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
                 self_promo_enabled: r.try_get::<bool, _>("self_promo_enabled").unwrap_or(false),
                 created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),

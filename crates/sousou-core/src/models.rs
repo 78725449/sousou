@@ -573,6 +573,9 @@ pub struct GroupSettings {
     /// Bot menu overrides for this group.
     #[serde(default)]
     pub menu_config: Option<serde_json::Value>,
+    /// 能力开关字典（cross_promo / boost / group_search / self_promo / ad_top …）。
+    #[serde(default)]
+    pub capabilities: serde_json::Value,
     /// 机器人当前是否为该群/频道的管理员（由 my_chat_member 更新维护）。
     #[serde(default)]
     pub bot_is_admin: bool,

@@ -210,6 +210,37 @@ impl MemoryStorage {
                 decided_at: None,
             },
         );
+        for (chat_id, title, kind, caps) in [
+            (
+                1002_i64,
+                "Rust 高性能后端与搜索引擎技术群",
+                "group",
+                serde_json::json!({ "group_search": true, "self_promo": true, "cross_promo": true, "boost": false, "ad_top": false }),
+            ),
+            (
+                2001_i64,
+                "蓝光原盘中字正片直出库 4K",
+                "channel",
+                serde_json::json!({ "group_search": true, "self_promo": false, "cross_promo": false, "boost": true, "ad_top": true }),
+            ),
+        ] {
+            self.groups.insert(
+                chat_id,
+                GroupSettings {
+                    chat_id,
+                    chat_title: title.to_string(),
+                    chat_username: None,
+                    owner_tg_uid: 7100001,
+                    chat_type: kind.to_string(),
+                    trigger_mode: "prefix".to_string(),
+                    allow_public_index: true,
+                    bot_is_admin: true,
+                    capabilities: caps,
+                    ..Default::default()
+                },
+            );
+        }
+
         self.submission_observations.insert(
             2,
             SubmissionObservation {
