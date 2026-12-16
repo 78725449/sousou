@@ -628,3 +628,14 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .actions-nowrap { flex-wrap: nowrap; }
 
 .table-modern thead th.num { text-align: right; }
+
+
+/* Unified form contract: section card + responsive grid + sticky action bar. */
+.form-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 16px; }
+.form-card-head { margin-bottom: 14px; }
+.form-card-head h3 { margin: 0 0 4px; font-size: 14px; font-weight: 650; }
+.form-card-head p { margin: 0; font-size: 12px; color: var(--text-2); line-height: 1.5; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+.form-grid > * { min-width: 0; }
+.form-actions { position: sticky; bottom: 10px; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 -6px 18px rgba(0,0,0,.10); }
+.form-actions .btn { min-width: 120px; }

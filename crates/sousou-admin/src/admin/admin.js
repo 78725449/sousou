@@ -826,30 +826,25 @@ async function renderAdPricing() {
       }
     },
   });
-  const placementPanel = (key, label) => panel(label, h('div', { class: 'stack' },
+
+  const placementCard = (key, label) => formCard(label, '底价用于审核参考，建议价用于新建广告预填。', [
     adPriceInput(`${key}_floor`, '底价 CPM（美元）', placements[key]?.floor_cents),
     adPriceInput(`${key}_suggested`, '建议价 CPM（美元）', placements[key]?.suggested_cents),
-  ), { hint: '底价用于审核/运营参考，建议价用于新建广告预填。' });
+  ]);
+
   form.append(
-    h('div', { class: 'tiles' },
-      tile('最低 CPM', money(p.min_bid_cents), '自助 /newad 的最低起投出价'),
-      tile('默认日预算', money(p.default_daily_budget_cents), '钱包余额足够时的默认日预算上限')),
-    panel('全局定价', h('div', { class: 'cols' },
+    formCard('全局定价', '自助广告创建时读取；最低 CPM 同时作为出价下限。', [
       adPriceInput('min_bid', '最低 CPM 出价（美元）', p.min_bid_cents),
       adPriceInput('default_budget', '默认每日预算（美元）', p.default_daily_budget_cents),
-    ), { hint: '自助广告创建时会读取这两个值；最低 CPM 同时作为出价下限。' }),
+    ]),
     h('h2', { class: 'group-title', text: '广告位价格' }),
     h('div', { class: 'cols' },
-      placementPanel('top_keyword', '关键词置顶'),
-      placementPanel('button_sponsor', '底部赞助按钮'),
-      placementPanel('inline_top', '内联置顶')),
-    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary', text: '保存广告定价' })));
-  return {
-    actions: [refreshButton()],
-    body: h('div', { class: 'stack' },
-      h('p', { class: 'muted', text: '价格以美元/千次展示计。保存后，Bot /newad 的最低出价和默认日预算立即按新配置执行。' }),
-      form),
-  };
+      placementCard('top_keyword', '关键词置顶'),
+      placementCard('button_sponsor', '底部赞助按钮'),
+      placementCard('inline_top', '内联置顶')),
+    formActions(h('button', { type: 'submit', class: 'btn btn-primary', text: '保存广告定价' })));
+
+  return { actions: [], body: form };
 }
 
 // ---------------------------------------------------------------------------- withdrawals
@@ -1789,41 +1784,33 @@ async function renderPaymentChannels() {
 
   form.append(
     runtimeNotice,
-    h('div', { class: 'tiles' },
-      tile('通道状态', c.enabled ? '已启用' : '已停用', c.enabled ? '用户可发起充值' : '充值入口对用户关闭'),
-      tile('单笔范围', `${usd(c.min_cents)} – ${usd(c.max_cents)} USD`, '按订单法币金额计算'),
-      tile('记账模式', c.credit_mode === 'fiat' ? '按订单法币' : '按实际到账',
-        c.credit_mode === 'fiat' ? '以订单金额入账，汇率波动不影响到账' : '以链上实际收到的金额折算入账')),
-    panel('通道开关与额度', h('div', { class: 'stack' },
+    formCard('通道开关与额度', '保存后立即生效，无需重启。', [
       fieldEl({ type: 'checkbox', name: 'enabled', label: '启用收款通道（关闭后用户无法创建充值订单）', value: c.enabled }, 'paychan'),
-      h('div', { class: 'cols' },
-        fieldEl({ type: 'number', name: 'min_usd', label: '单笔充值下限（美元）', value: usd(c.min_cents), min: 0.01, step: '0.01' }, 'paychan'),
-        fieldEl({ type: 'number', name: 'max_usd', label: '单笔充值上限（美元）', value: usd(c.max_cents), min: 0.01, step: '0.01' }, 'paychan')),
+      fieldEl({ type: 'number', name: 'min_usd', label: '单笔充值下限（美元）', value: usd(c.min_cents), min: 0.01, step: '0.01' }, 'paychan'),
+      fieldEl({ type: 'number', name: 'max_usd', label: '单笔充值上限（美元）', value: usd(c.max_cents), min: 0.01, step: '0.01' }, 'paychan'),
       fieldEl({
         type: 'select', name: 'credit_mode', label: '到账记账模式', value: c.credit_mode,
         options: [['actual', '按链上实际到账（推荐）'], ['fiat', '按订单法币金额']],
         help: '实际到账按收到的结算币数量折算；法币金额按用户下单时的美元金额入账。',
-      }, 'paychan')), { hint: '保存后立即生效，无需重启。' }),
-    panel('网关信息（只读）', kv([
-      ['服务商', `${c.display_name || c.provider || '—'}${c.provider ? `（${c.provider}）` : ''}`],
-      ['运行时配置', c.runtime_configured ? '已加载' : '未加载'],
-      ['结算币种 / 网络', `${(c.token || '—').toUpperCase()} · ${(c.network || '—').toUpperCase()}`],
-      ['法币汇率', c.fiat_per_usd ? `1 USD ≈ ${c.fiat_per_usd} ${(c.currency || '').toUpperCase()}` : '—'],
-      ['PID', c.pid_configured ? '已配置' : '未配置'],
-      ['密钥', c.secret_configured ? '已配置' : '未配置'],
-      ['网关地址', h('code', { class: 'wrap-anywhere', text: c.base_url || '—' })],
-      ['回调地址', h('code', { class: 'wrap-anywhere', text: c.notify_url || '—' })],
-      ['支付完成跳转', h('code', { class: 'wrap-anywhere', text: c.redirect_url || '—' })],
-      ['旧版 Webhook', c.legacy_webhook_enabled ? '已启用' : '未启用'],
-    ]), { hint: '以上字段来自服务端环境变量，修改后需重启；密钥不会回显。' }),
-    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary', text: '保存收款通道' })));
+      }, 'paychan'),
+    ]),
+    formCard('网关信息（只读）', '以上字段来自服务端环境变量，修改后需重启；密钥不会回显。', [
+      kv([
+        ['服务商', `${c.display_name || c.provider || '—'}${c.provider ? `（${c.provider}）` : ''}`],
+        ['运行时配置', c.runtime_configured ? '已加载' : '未加载'],
+        ['结算币种 / 网络', `${(c.token || '—').toUpperCase()} · ${(c.network || '—').toUpperCase()}`],
+        ['法币汇率', c.fiat_per_usd ? `1 USD ≈ ${c.fiat_per_usd} ${(c.currency || '').toUpperCase()}` : '—'],
+        ['PID', c.pid_configured ? '已配置' : '未配置'],
+        ['密钥', c.secret_configured ? '已配置' : '未配置'],
+        ['网关地址', h('code', { class: 'wrap-anywhere', text: c.base_url || '—' })],
+        ['回调地址', h('code', { class: 'wrap-anywhere', text: c.notify_url || '—' })],
+        ['支付完成跳转', h('code', { class: 'wrap-anywhere', text: c.redirect_url || '—' })],
+        ['旧版 Webhook', c.legacy_webhook_enabled ? '已启用' : '未启用'],
+      ]),
+    ]),
+    formActions(h('button', { type: 'submit', class: 'btn btn-primary', text: '保存收款通道' })));
 
-  return {
-    actions: [refreshButton()],
-    body: h('div', { class: 'stack' },
-      h('p', { class: 'muted', text: '收款通道决定用户能否充值、单笔金额范围，以及到账后如何记账。' }),
-      form),
-  };
+  return { actions: [], body: form };
 }
 
 // ---------------------------------------------------------------------------- payments
@@ -2437,6 +2424,22 @@ function showTip(anchor, text) {
   tip.style.top = `${r.bottom + 8}px`;
   clearTimeout(showTip.timer);
   showTip.timer = setTimeout(() => { tip.hidden = true; }, 4000);
+}
+
+function formCard(title, hint, children) {
+  const body = Array.isArray(children) ? children : [children];
+  return h('section', { class: 'form-card' },
+    (title || hint)
+      ? h('header', { class: 'form-card-head' },
+        title ? h('h3', { text: title }) : null,
+        hint ? h('p', { text: hint }) : null)
+      : null,
+    h('div', { class: 'form-grid' }, body.filter(Boolean)));
+}
+
+function formActions(children) {
+  const items = Array.isArray(children) ? children : [children];
+  return h('div', { class: 'form-actions' }, items.filter(Boolean));
 }
 
 function kpiRow(items) {
@@ -3127,21 +3130,23 @@ async function renderAlgorithmWeights() {
       }
     },
   });
+
+  const weightCard = (title, key, defs, values, hint) => formCard(title, hint, defs.map(([k, label, def]) =>
+    weightInput(`${key}.${k}`, label, values[k] ?? def)));
+
   form.append(
-    weightPanel('频道榜', 'channel', [['quality', '质量分权重', 0.6], ['freshness', '更新权重', 0.4], ['tgcred_share', '质量分内 TGCred 占比', 0.2], ['freshness_half_life_hours', '更新半衰期（小时）', 72]], channel, 'score = 质量 × 质量权重 + 更新 × 更新权重'),
-    weightPanel('群组榜', 'group', [['online', '在线权重', 0.5], ['activity', '活跃权重', 0.35], ['freshness', '新鲜度权重', 0.15], ['freshness_half_life_hours', '活跃半衰期（小时）', 168]], group, '在线 + 活跃用户 + 最近活跃'),
-    weightPanel('视频榜', 'video', [['quality', '内容质量权重', 0.6], ['engagement', '互动权重', 0.4]], video, '视频质量 + 浏览/转发/点击互动'),
-    weightPanel('新秀榜', 'newcomer', [['recency', '收录时间权重', 0.4], ['quality', '评级权重', 0.6], ['tgcred_share', '评级内 TGCred 占比', 0.3], ['window_days', '新秀窗口（天）', 30]], newcomer, '收录时间窗 + 内容评级'),
-    panel('准入门槛', h('div', { class: 'stack' },
+    weightCard('频道榜', 'channel', [['quality', '质量分权重', 0.6], ['freshness', '更新权重', 0.4], ['tgcred_share', '质量分内 TGCred 占比', 0.2], ['freshness_half_life_hours', '更新半衰期（小时）', 72]], channel, 'score = 质量 × 质量权重 + 更新 × 更新权重'),
+    weightCard('群组榜', 'group', [['online', '在线权重', 0.5], ['activity', '活跃权重', 0.35], ['freshness', '新鲜度权重', 0.15], ['freshness_half_life_hours', '活跃半衰期（小时）', 168]], group, '在线 + 活跃用户 + 最近活跃'),
+    weightCard('视频榜', 'video', [['quality', '内容质量权重', 0.6], ['engagement', '互动权重', 0.4]], video, '视频质量 + 浏览/转发/点击互动'),
+    weightCard('新秀榜', 'newcomer', [['recency', '收录时间权重', 0.4], ['quality', '评级权重', 0.6], ['tgcred_share', '评级内 TGCred 占比', 0.3], ['window_days', '新秀窗口（天）', 30]], newcomer, '收录时间窗 + 内容评级'),
+    formCard('准入门槛', '审核通过时按这些门槛决定进入哪些榜；未达门槛的申请仍保留在收录列表。', [
       weightInput('thresholds.group_min_members', '群组最低成员数', thresholds.group_min_members ?? 50),
       weightInput('thresholds.channel_min_members', '频道最低成员数', thresholds.channel_min_members ?? 100),
       weightInput('thresholds.newcomer_min_members', '新秀最低成员数', thresholds.newcomer_min_members ?? 50),
-    ), { hint: '审核通过时按这些门槛决定进入哪些榜；未达门槛的申请仍保留在收录列表。' }),
-    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary', text: '保存收录规则' })),
-  );
-  return { body: h('div', { class: 'stack' },
-    h('p', { class: 'muted', text: '权重是数据配置，不是硬编码；保存后立即用于下一次审核/重算。' }), form),
-    actions: [refreshButton()] };
+    ]),
+    formActions(h('button', { type: 'submit', class: 'btn btn-primary', text: '保存收录规则' })));
+
+  return { actions: [], body: form };
 }
 
 // ----------------------------------------------------------------------------
