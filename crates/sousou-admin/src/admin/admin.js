@@ -683,9 +683,7 @@ async function renderOverview(params = new URLSearchParams()) {
   ].filter(Boolean);
 
   const analyticsSummary = h('div', {},
-    h('div', { class: 'section-head' },
-      h('h2', { class: 'group-title', text: '搜索分析' }),
-      rangeTabs),
+    h('h2', { class: 'group-title', text: '搜索分析' }),
     h('div', { class: 'tiles' },
       tile('搜索次数', fmtCompact(an.total_queries)),
       tile('搜索用户', fmtCompact(an.unique_users)),
@@ -694,7 +692,7 @@ async function renderOverview(params = new URLSearchParams()) {
 
   const analyticsDetails = h('div', {},
     h('div', { class: 'cols section-gap' },
-      panel(`近 ${days} 天搜索量`, h('div', { class: 'chart-box' }, searchChart(an.daily, days))),
+      panel(`近 ${days} 天搜索量`, h('div', { class: 'chart-box' }, searchChart(an.daily, days)), { actions: [rangeTabs] }),
       panel('零结果搜索词', dataTable({
         caption: '零结果搜索词', rows: an.zero_result_queries, columns: qCols(false), empty: '没有零结果搜索。', selectable: false,
       }), { hint: '有需求但索引里没有：优先采集相关频道' })),
