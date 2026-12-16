@@ -1583,7 +1583,25 @@ async fn handle_message(
             .collect();
         let title = parts[1].to_string();
         let target_url = parts[2].to_string();
-        let bid_cpm: i32 = parts[3].parse().unwrap_or(100).max(100);
+        let pricing = ctx
+            .engine
+            .storage
+            .get_setting("ad_pricing")
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let min_bid = pricing
+            .get("min_bid_cents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(100)
+            .max(1) as i32;
+        let default_budget = pricing
+            .get("default_daily_budget_cents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(100_000)
+            .max(min_bid as i64);
+        let bid_cpm: i32 = parts[3].parse().unwrap_or(min_bid).max(min_bid);
 
         if SafetySentinel::check_text(&title).is_err() || !target_url.starts_with("https://") {
             bot.send_message(msg.chat.id, "⛔ 广告标题触碰红线或链接非 https:// 格式，无法创建。")
@@ -1615,7 +1633,7 @@ async fn handle_message(
             target_url,
             is_nsfw: false,
             bid_cpm_cents: bid_cpm,
-            daily_budget_cents: wallet.ad_balance_cents.min(100_000) as i32,
+            daily_budget_cents: wallet.ad_balance_cents.min(default_budget) as i32,
             spent_today_cents: 0,
             impressions: 0,
             clicks: 0,

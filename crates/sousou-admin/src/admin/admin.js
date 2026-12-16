@@ -786,6 +786,72 @@ async function newHouseAd(sectionId = 'ads-list') {
   }
 }
 
+function adPriceInput(name, label, cents, help) {
+  return h('label', { class: 'field' },
+    h('span', { text: label }),
+    h('input', {
+      type: 'number', name, min: '0.01', step: '0.01',
+      value: (Number(cents || 0) / 100).toFixed(2),
+    }),
+    help ? h('small', { class: 'help', text: help }) : null);
+}
+
+async function renderAdPricing() {
+  const data = await api('/api/admin/ad-pricing');
+  const p = data.pricing || {};
+  const placements = p.placements || {};
+  const form = h('form', {
+    class: 'stack',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const usd = (name) => toCents(form.elements.namedItem(name)?.value || '0');
+      const body = {
+        pricing: {
+          currency: 'USD',
+          min_bid_cents: usd('min_bid'),
+          default_daily_budget_cents: usd('default_budget'),
+          placements: {
+            top_keyword: { label: '关键词置顶', floor_cents: usd('top_keyword_floor'), suggested_cents: usd('top_keyword_suggested') },
+            button_sponsor: { label: '底部赞助按钮', floor_cents: usd('button_sponsor_floor'), suggested_cents: usd('button_sponsor_suggested') },
+            inline_top: { label: '内联置顶', floor_cents: usd('inline_top_floor'), suggested_cents: usd('inline_top_suggested') },
+          },
+        },
+      };
+      try {
+        await api('/api/admin/ad-pricing', { method: 'POST', body });
+        toast('广告定价已保存');
+        await afterMutation();
+      } catch (err) {
+        toast(`保存失败：${errorMessage(err)}`);
+      }
+    },
+  });
+  const placementPanel = (key, label) => panel(label, h('div', { class: 'stack' },
+    adPriceInput(`${key}_floor`, '底价 CPM（美元）', placements[key]?.floor_cents),
+    adPriceInput(`${key}_suggested`, '建议价 CPM（美元）', placements[key]?.suggested_cents),
+  ), { hint: '底价用于审核/运营参考，建议价用于新建广告预填。' });
+  form.append(
+    h('div', { class: 'tiles' },
+      tile('最低 CPM', money(p.min_bid_cents), '自助 /newad 的最低起投出价'),
+      tile('默认日预算', money(p.default_daily_budget_cents), '钱包余额足够时的默认日预算上限')),
+    panel('全局定价', h('div', { class: 'cols' },
+      adPriceInput('min_bid', '最低 CPM 出价（美元）', p.min_bid_cents),
+      adPriceInput('default_budget', '默认每日预算（美元）', p.default_daily_budget_cents),
+    ), { hint: '自助广告创建时会读取这两个值；最低 CPM 同时作为出价下限。' }),
+    h('h2', { class: 'group-title', text: '广告位价格' }),
+    h('div', { class: 'cols' },
+      placementPanel('top_keyword', '关键词置顶'),
+      placementPanel('button_sponsor', '底部赞助按钮'),
+      placementPanel('inline_top', '内联置顶')),
+    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary', text: '保存广告定价' })));
+  return {
+    actions: [refreshButton()],
+    body: h('div', { class: 'stack' },
+      h('p', { class: 'muted', text: '价格以美元/千次展示计。保存后，Bot /newad 的最低出价和默认日预算立即按新配置执行。' }),
+      form),
+  };
+}
+
 // ---------------------------------------------------------------------------- withdrawals
 
 async function renderWithdrawals(params) {
@@ -1744,7 +1810,7 @@ const SECTIONS = [
   { id: 'ranking-newcomer', group: '榜单管理', label: '新秀榜单', title: '新秀榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('newcomer', p) },
   { id: 'ranking-group', group: '榜单管理', label: '群组榜单', title: '群组榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('group', p) },
   { id: 'ranking-channel', group: '榜单管理', label: '频道榜单', title: '频道榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('channel', p) },
-  { id: 'ranking-video', group: '榜单管理', label: '视频榜', title: '视频榜', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('video', p) },
+  { id: 'ranking-video', group: '榜单管理', label: '视频榜单', title: '视频榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('video', p) },
   { id: 'collection', group: '收录管理', label: '收录列表', title: '收录列表', desc: '已收录的频道、群组与内容；默认综合展示，可按分类筛选。', render: renderCollection },
   { id: 'submission-queue', group: '收录管理', label: '审核队列', title: '审核队列', desc: '群主/频道主把机器人设为管理员后提交的收录申请；通过后自动进入采集与榜单。', render: renderSubmissionQueue },
   { id: 'algorithm-weights', group: '收录管理', label: '算法权重', title: '算法权重', desc: '配置四榜评分权重与准入门槛；算法按此权重计算评级。', render: renderAlgorithmWeights },
@@ -1752,6 +1818,7 @@ const SECTIONS = [
   { id: 'content', group: '内容治理', label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
   { id: 'ads-list', group: '营销管理', label: '广告列表', title: '广告列表', desc: '全部广告计划与投放状态；可暂停、恢复或新建官方广告。', render: (p) => renderAds(p, { review: false, sectionId: 'ads-list' }) },
   { id: 'ads-review', group: '营销管理', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 或 Miniapp 购买广告的审核列表；通过后才会投放。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
+  { id: 'ad-pricing', group: '营销管理', label: '广告定价', title: '广告定价', desc: '配置自助广告最低 CPM、默认日预算与各广告位建议价。', render: renderAdPricing },
   { id: 'ads', hidden: true, label: '广告审核（旧）', title: '广告审核', desc: '旧入口，已迁移到「营销管理 → 广告审核」。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
   { id: 'finance-overview', group: '财务管理', label: '财务概览', title: '财务概览', desc: '收入、支出、余额与待结算金额一览。', render: renderFinanceOverview },
   { id: 'withdrawals', group: '财务管理', label: '提现管理', countKey: 'pending_withdrawals', title: '提现管理', desc: '群主收益提现。申请时已冻结对应金额；线下打款后标记已打款，驳回会自动退回。', render: renderWithdrawals },
@@ -1777,7 +1844,7 @@ const NAV_GROUPS = [
   { id: 'rankings', label: '榜单管理', sections: ['ranking-newcomer', 'ranking-group', 'ranking-channel', 'ranking-video'] },
   { id: 'collection', label: '收录管理', sections: ['collection', 'submission-queue', 'algorithm-weights'] },
   { id: 'content', label: '内容治理', sections: ['reports', 'content', 'keywords'] },
-  { id: 'marketing', label: '营销管理', sections: ['ads-list', 'ads-review'] },
+  { id: 'marketing', label: '营销管理', sections: ['ads-list', 'ads-review', 'ad-pricing'] },
   { id: 'finance', label: '财务管理', sections: ['finance-overview', 'withdrawals', 'payments', 'wallets', 'transactions'] },
   { id: 'crawler', label: '采集管理', sections: ['crawler', 'crawl-queue', 'crawl-accounts', 'crawl-nodes'] },
   { id: 'bots', label: 'BOT管理', sections: ['bots'] },

@@ -28,6 +28,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/ads", get(list_ads))
         .route("/api/admin/ads/{id}/review", post(review_ad))
         .route("/api/admin/ads/{id}/active", post(set_ad_active))
+        .route("/api/admin/ad-pricing", get(admin_get_ad_pricing).post(admin_set_ad_pricing))
         .route("/api/admin/wallets", get(list_wallets))
         .route("/api/admin/wallets/{uid}", get(wallet_detail))
         .route("/api/admin/wallets/{uid}/adjust", post(adjust_wallet))
@@ -248,6 +249,85 @@ async fn set_ad_active(
         .ok_or_else(|| ApiError::not_found(format!("ad campaign #{id}")))?;
     audit(&st, if body.active { "ad.resume" } else { "ad.pause" }, &format!("ad:{id}"), json!({})).await;
     Ok(Json(json!(ad)))
+}
+
+const AD_PRICING_KEY: &str = "ad_pricing";
+
+fn default_ad_pricing() -> Value {
+    json!({
+        "currency": "USD",
+        "min_bid_cents": 100,
+        "default_daily_budget_cents": 100000,
+        "placements": {
+            "top_keyword": { "label": "关键词置顶", "floor_cents": 100, "suggested_cents": 300 },
+            "button_sponsor": { "label": "底部赞助按钮", "floor_cents": 200, "suggested_cents": 500 },
+            "inline_top": { "label": "内联置顶", "floor_cents": 300, "suggested_cents": 800 }
+        }
+    })
+}
+
+fn validate_ad_pricing(v: &Value) -> std::result::Result<(), String> {
+    let min_bid = v
+        .get("min_bid_cents")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "min_bid_cents must be an integer".to_string())?;
+    if min_bid < 1 {
+        return Err("min_bid_cents must be at least 1".to_string());
+    }
+    let budget = v
+        .get("default_daily_budget_cents")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "default_daily_budget_cents must be an integer".to_string())?;
+    if budget < min_bid {
+        return Err("default_daily_budget_cents must be >= min_bid_cents".to_string());
+    }
+    let placements = v
+        .get("placements")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "placements must be an object".to_string())?;
+    for (key, p) in placements {
+        let floor = p
+            .get("floor_cents")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| format!("placements.{key}.floor_cents must be an integer"))?;
+        let suggested = p
+            .get("suggested_cents")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| format!("placements.{key}.suggested_cents must be an integer"))?;
+        if floor < 1 || suggested < floor {
+            return Err(format!("placements.{key} requires 1 <= floor <= suggested"));
+        }
+    }
+    Ok(())
+}
+
+async fn load_ad_pricing(st: &AdminState) -> Value {
+    let mut out = default_ad_pricing();
+    if let Ok(Some(stored)) = st.engine.storage.get_setting(AD_PRICING_KEY).await {
+        deep_merge(&mut out, &stored);
+    }
+    out
+}
+
+pub async fn admin_get_ad_pricing(State(st): State<AdminState>) -> ApiResult {
+    Ok(Json(json!({ "pricing": load_ad_pricing(&st).await })))
+}
+
+pub async fn admin_set_ad_pricing(
+    State(st): State<AdminState>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let pricing = match body.get("pricing") {
+        Some(v) => v.clone(),
+        None => body.clone(),
+    };
+    validate_ad_pricing(&pricing).map_err(ApiError::bad_request)?;
+    st.engine
+        .storage
+        .put_setting(AD_PRICING_KEY, &pricing)
+        .await?;
+    audit(&st, "ad_pricing.update", AD_PRICING_KEY, pricing.clone()).await;
+    Ok(Json(json!({ "ok": true, "pricing": pricing })))
 }
 
 // ----------------------------------------------------------------------------
@@ -3385,5 +3465,16 @@ mod submission_weight_tests {
         let mut weights = default_algorithm_weights();
         weights["channel"]["quality"] = json!(0.9);
         assert!(validate_algorithm_weights(&weights).is_err());
+    }
+
+    #[test]
+    fn ad_pricing_requires_floor_at_or_below_suggested() {
+        let mut pricing = default_ad_pricing();
+        validate_ad_pricing(&pricing).unwrap();
+        pricing["placements"]["top_keyword"]["suggested_cents"] = json!(50);
+        assert!(validate_ad_pricing(&pricing).is_err());
+        pricing = default_ad_pricing();
+        pricing["default_daily_budget_cents"] = json!(10);
+        assert!(validate_ad_pricing(&pricing).is_err());
     }
 }
