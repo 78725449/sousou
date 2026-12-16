@@ -2062,8 +2062,8 @@ async function renderPayments(params) {
 
 const SECTIONS = [
   { id: 'overview', group: '控制中心', label: '控制中心', title: '控制中心', desc: '待处理事项、搜索分析、资金与索引状态一览。', render: renderOverview },
-  { id: 'hot-keywords', group: '热搜管理', label: '热搜榜单', title: '热搜榜单', desc: '创建与编排热搜词：调整顺序、归类到热点分类，并可置顶、隐藏或加权。', render: renderHotKeywords },
-  { id: 'hot-categories', group: '热搜管理', label: '热点分类', title: '热点分类', desc: '管理发现页的分类：顺序、名称、关键词与启用状态；分类固定编排，不随热度增删。', render: renderHotCategories },
+  { id: 'hot-keywords', group: '热搜管理', label: '热搜榜单', title: '热搜榜单', desc: '创建与编排热搜词：调整顺序、命中分类与启用状态。', render: renderHotKeywords },
+  { id: 'hot-categories', group: '热搜管理', label: '热点分类', title: '热点分类', desc: '管理发现页的分类：顺序、图标、名称与启用状态。', render: renderHotCategories },
   { id: 'ranking-newcomer', group: '榜单管理', label: '新秀榜单', title: '新秀榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('newcomer', p) },
   { id: 'ranking-group', group: '榜单管理', label: '群组榜单', title: '群组榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('group', p) },
   { id: 'ranking-channel', group: '榜单管理', label: '频道榜单', title: '频道榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('channel', p) },
@@ -2275,9 +2275,6 @@ async function refreshCounts() {
 // 热搜管理：热搜榜（词） / 热点分类
 // ============================================================================
 
-function splitHotWords(raw) {
-  return String(raw || '').split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
-}
 
 function hotWindowTabs(current, q = '') {
   const windows = [['today', '今天'], ['3d', '近三天'], ['7d', '近七天'], ['month', '近一月'], ['3m', '近三月']];
@@ -2330,7 +2327,7 @@ async function renderHotKeywords(params) {
       description: '没有搜索量的词也可以先创建；创建后默认追加到榜单末尾。',
       fields: [
         { name: 'keyword', label: '热搜词', required: true, maxlength: 40 },
-        { name: 'category', label: '分类', type: 'select', options: catOptions, value: '' },
+        { name: 'category', label: '命中分类', type: 'select', options: catOptions, value: '' },
         { name: 'enabled', label: '启用（在 Bot / MiniApp 展示）', type: 'checkbox', value: true },
       ],
       submitLabel: '创建',
@@ -2358,11 +2355,11 @@ async function renderHotKeywords(params) {
   const catSelectFor = (item) => selectMenu({
     value: String(item.category_id ?? ''),
     options: catOptions,
-    ariaLabel: `「${item.keyword}」的分类`,
+    ariaLabel: `「${item.keyword}」的命中分类`,
     className: 'select-sm select-cat',
     onChange: (v) => run(null, async () => {
       await saveMeta(item, { category_id: v === '' ? null : Number(v) });
-      toast(`已调整「${item.keyword}」的分类`);
+      toast(`已调整「${item.keyword}」的命中分类`);
       await afterMutation();
     }),
   });
@@ -2387,7 +2384,7 @@ async function renderHotKeywords(params) {
       ],
     },
     { label: '搜索次数', num: true, class: 'col-count', render: (item) => fmtNum(item.count || 0) },
-    { label: '分类', render: catSelectFor },
+    { label: '命中分类', render: catSelectFor },
     { label: '状态', render: enabledFor },
   ];
 
@@ -2415,20 +2412,16 @@ async function renderHotCategories() {
       slug: cat.slug,
       emoji: cat.emoji || '',
       name: cat.name,
-      keywords: Array.isArray(cat.keywords) ? cat.keywords : [],
-      enabled: cat.enabled !== false,
       ...patch,
     },
   });
 
   const editor = (cat) => formDialog({
     title: cat ? `编辑分类「${cat.name}」` : '新建热点分类',
-    description: '分类由后台人工编排，顺序与状态会同步到 Bot 和 MiniApp。',
+    description: '分类由后台人工编排，顺序、图标与状态会同步到 Bot 和 MiniApp。',
     fields: [
       { name: 'emoji', label: '图标', value: cat ? cat.emoji : '🔥', maxlength: 8 },
       { name: 'name', label: '名称', required: true, value: cat ? cat.name : '', maxlength: 20 },
-      { name: 'keywords', label: '关键词（逗号或换行分隔）', type: 'textarea', value: cat ? (cat.keywords || []).join('，') : '' },
-      { name: 'enabled', label: '启用（在发现页显示）', type: 'checkbox', value: cat ? cat.enabled !== false : true },
     ],
     submitLabel: cat ? '保存' : '创建',
     onSubmit: (v) => api('/api/admin/hot-categories', {
@@ -2437,8 +2430,6 @@ async function renderHotCategories() {
         slug: cat ? cat.slug : null,
         emoji: v.emoji.trim(),
         name: v.name.trim(),
-        keywords: splitHotWords(v.keywords),
-        enabled: Boolean(v.enabled),
       },
     }),
   });
@@ -2488,7 +2479,6 @@ async function renderHotCategories() {
     { label: '#', class: 'seq', render: (c) => String(cats.indexOf(c) + 1) },
     { label: '图标', render: (c) => c.emoji || '•' },
     { label: '名称', render: (c) => [h('b', { text: c.name }), h('div', { class: 'muted', text: c.slug })] },
-    { label: '关键词数', num: true, class: 'col-count', render: (c) => String((c.keywords || []).length) },
     { label: '操作', render: (c) => h('div', { class: 'row actions-nowrap' }, editBtn(c), deleteBtn(c)) },
     { label: '状态', render: enabledFor },
   ];

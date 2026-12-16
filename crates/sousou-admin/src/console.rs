@@ -3531,7 +3531,7 @@ pub async fn public_discover_domains(
 }
 
 // ---------------------------------------------------------------------------
-// 热搜管理（后台）：热点分类 CRUD/排序 + 热搜词归类/置顶/隐藏/权重
+// 热搜管理（后台）：热点分类 CRUD/排序 + 热搜词命中分类/状态/排序
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -3582,6 +3582,14 @@ pub async fn admin_upsert_hot_category(
     let enabled = body.enabled.unwrap_or_else(|| {
         existing.iter().find(|c| c.slug == slug).map(|c| c.enabled).unwrap_or(true)
     });
+    // 后台新建/编辑只维护名称与图标；关键词种子是内部匹配数据，编辑时不得被清空。
+    let keywords = body.keywords.unwrap_or_else(|| {
+        existing
+            .iter()
+            .find(|c| c.slug == slug)
+            .map(|c| c.keywords.clone())
+            .unwrap_or_default()
+    });
     let cat = st
         .engine
         .storage
@@ -3590,7 +3598,7 @@ pub async fn admin_upsert_hot_category(
             slug: slug.clone(),
             emoji: body.emoji.unwrap_or_default(),
             name: name.to_string(),
-            keywords: body.keywords.unwrap_or_default(),
+            keywords,
             sort,
             enabled,
         })
