@@ -12,7 +12,7 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sousou_algo::{keywords, SafetySentinel};
 use sousou_core::*;
@@ -29,6 +29,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/ads/{id}/review", post(review_ad))
         .route("/api/admin/ads/{id}/active", post(set_ad_active))
         .route("/api/admin/ad-pricing", get(admin_get_ad_pricing).post(admin_set_ad_pricing))
+        .route("/api/admin/users", get(admin_list_users))
         .route("/api/admin/wallets", get(list_wallets))
         .route("/api/admin/wallets/{uid}", get(wallet_detail))
         .route("/api/admin/wallets/{uid}/adjust", post(adjust_wallet))
@@ -333,6 +334,99 @@ pub async fn admin_set_ad_pricing(
 // ----------------------------------------------------------------------------
 // Wallets & ledger
 // ----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct UsersQuery {
+    sort: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Default, Serialize)]
+struct AdminUserRow {
+    tg_user_id: i64,
+    ad_balance_cents: i64,
+    earning_balance_cents: i64,
+    total_balance_cents: i64,
+    total_recharged_cents: i64,
+    total_earned_cents: i64,
+    search_count: i64,
+    last_search_at: Option<chrono::DateTime<Utc>>,
+    group_count: usize,
+    ad_count: usize,
+    recent_queries: Vec<String>,
+}
+
+async fn admin_list_users(
+    State(st): State<AdminState>,
+    Query(q): Query<UsersQuery>,
+) -> ApiResult {
+    let limit = q.limit.unwrap_or(200).min(500);
+    let sort = q.sort.as_deref().unwrap_or("balance_desc");
+    let wallets = st.engine.storage.list_wallets(2000).await?;
+    let search_users = st.engine.storage.list_search_users(1000).await?;
+    let ads = st.engine.storage.list_ads_admin(None, 2000).await.unwrap_or_default();
+    let mut users: std::collections::HashMap<i64, AdminUserRow> = std::collections::HashMap::new();
+    for w in wallets {
+        let row = users.entry(w.tg_user_id).or_default();
+        row.tg_user_id = w.tg_user_id;
+        row.ad_balance_cents = w.ad_balance_cents;
+        row.earning_balance_cents = w.earning_balance_cents;
+        row.total_balance_cents = w.ad_balance_cents + w.earning_balance_cents;
+        row.total_recharged_cents = w.total_recharged_cents;
+        row.total_earned_cents = w.total_earned_cents;
+    }
+    for (uid, count, last) in search_users {
+        let row = users.entry(uid).or_default();
+        row.tg_user_id = uid;
+        row.search_count = count;
+        row.last_search_at = Some(last);
+    }
+    for ad in ads {
+        if ad.owner_tg_uid != 0 {
+            let row = users.entry(ad.owner_tg_uid).or_default();
+            row.tg_user_id = ad.owner_tg_uid;
+            row.ad_count += 1;
+        }
+    }
+    let mut rows: Vec<AdminUserRow> = users.into_values().collect();
+    match sort {
+        "balance_asc" => rows.sort_by_key(|r| r.total_balance_cents),
+        "recent" => rows.sort_by(|a, b| b.last_search_at.cmp(&a.last_search_at)),
+        "searches" => rows.sort_by(|a, b| b.search_count.cmp(&a.search_count)),
+        "id" => rows.sort_by_key(|r| r.tg_user_id),
+        _ => rows.sort_by(|a, b| b.total_balance_cents.cmp(&a.total_balance_cents)),
+    }
+    rows.truncate(limit);
+    for row in &mut rows {
+        row.recent_queries = st
+            .engine
+            .storage
+            .get_user_recent_queries(row.tg_user_id, 8)
+            .await
+            .unwrap_or_default();
+        row.group_count = st
+            .engine
+            .storage
+            .list_group_settings_by_owner(row.tg_user_id)
+            .await
+            .map(|v| v.len())
+            .unwrap_or(0);
+    }
+    let users = rows
+        .into_iter()
+        .map(|r| {
+            let roles = json!({
+                "advertiser": r.ad_count > 0,
+                "group_owner": r.group_count > 0,
+                "searcher": r.search_count > 0,
+            });
+            let mut value = serde_json::to_value(&r).unwrap_or_else(|_| json!({}));
+            value["roles"] = roles;
+            value
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "users": users, "sort": sort })))
+}
 
 async fn list_wallets(State(st): State<AdminState>, Query(p): Query<ListParams>) -> ApiResult {
     let wallets = st.engine.storage.list_wallets(clamp_limit(p.limit, 100, 500)).await?;

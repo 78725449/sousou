@@ -1051,6 +1051,25 @@ impl StorageRepository for MemoryStorage {
         Ok(all)
     }
 
+    async fn list_search_users(&self, limit: usize) -> Result<Vec<(i64, i64, DateTime<Utc>)>> {
+        let mut users: HashMap<i64, (i64, DateTime<Utc>)> = HashMap::new();
+        for log in self.search_logs.read().iter() {
+            let Some(uid) = log.tg_user_id else { continue };
+            let entry = users.entry(uid).or_insert((0, log.at));
+            entry.0 += 1;
+            if log.at > entry.1 {
+                entry.1 = log.at;
+            }
+        }
+        let mut rows: Vec<(i64, i64, DateTime<Utc>)> = users
+            .into_iter()
+            .map(|(uid, (count, last))| (uid, count, last))
+            .collect();
+        rows.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
     async fn list_wallet_transactions(&self, tg_user_id: Option<i64>, limit: usize) -> Result<Vec<WalletTransaction>> {
         Ok(self
             .ledger
@@ -2316,6 +2335,28 @@ mod hot_window_storage_tests {
         assert_eq!(again.status, "pending");
         assert!(again.reviewed_by.is_none());
         assert!(again.corrected_kind.is_none());
+    }
+
+    #[tokio::test]
+    async fn search_users_are_aggregated_by_recent_activity() {
+        let storage = MemoryStorage::new();
+        for (q, uid) in [("rust", 42i64), ("web3", 42i64), ("python", 7i64)] {
+            storage
+                .record_search_log(Some(uid), None, "bot", q, "all", 1, 1, "private")
+                .await
+                .unwrap();
+        }
+        storage
+            .record_search_log(None, None, "bot", "anonymous", "all", 1, 1, "private")
+            .await
+            .unwrap();
+        let rows = storage.list_search_users(10).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, 7);
+        assert_eq!(rows[1].0, 42);
+        assert_eq!(rows[1].1, 2);
+        let recent = storage.get_user_recent_queries(42, 10).await.unwrap();
+        assert_eq!(recent, vec!["web3".to_string(), "rust".to_string()]);
     }
 
     #[tokio::test]

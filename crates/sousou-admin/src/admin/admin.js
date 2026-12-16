@@ -404,7 +404,7 @@ function dataTable({ caption, columns, rows, empty = '暂无数据' }) {
   return h('div', { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-labelledby': capId },
     h('table', {},
       h('caption', { id: capId, class: 'sr-only', text: caption }),
-      h('thead', {}, h('tr', {}, columns.map((c) => h('th', { scope: 'col', class: c.num ? 'num' : null, text: c.label })))),
+      h('thead', {}, h('tr', {}, columns.map((c) => h('th', { scope: 'col', class: c.num ? 'num' : null }, c.label)))),
       h('tbody', {}, rows.map((row) => h('tr', {}, columns.map((c) =>
         h('td', { class: [c.num ? 'num' : '', c.class || ''].join(' ').trim() || null, 'data-label': c.label }, c.render(row))))))));
 }
@@ -1030,6 +1030,59 @@ function adjustWallet(uidValue, balance, wallet) {
       },
     }),
   });
+}
+
+async function renderUserList(params) {
+  const sort = params.get('sort') || 'balance_desc';
+  const data = await api('/api/admin/users?sort=' + encodeURIComponent(sort) + '&limit=300');
+  const users = Array.isArray(data.users) ? data.users : [];
+  const totalBalance = users.reduce((sum, u) => sum + Number(u.total_balance_cents || 0), 0);
+  const advertisers = users.filter((u) => u.roles && u.roles.advertiser).length;
+  const owners = users.filter((u) => u.roles && u.roles.group_owner).length;
+  const nextSort = sort === 'balance_desc' ? 'balance_asc' : 'balance_desc';
+  const balanceLabel = h('a', {
+    class: 'sort-link', href: hashFor('user-list', { sort: nextSort }),
+    title: '点击切换余额排序',
+  }, sort === 'balance_desc' ? '余额 ↓' : '余额 ↑');
+  const columns = [    { label: '用户 ID', render: (u) => uidLink(u.tg_user_id) },
+    {
+      label: '身份',
+      render: (u) => {
+        const roles = u.roles || {};
+        const labels = [];
+        if (roles.advertiser) labels.push('广告主');
+        if (roles.group_owner) labels.push('群主/频道主');
+        if (roles.searcher) labels.push('搜索用户');
+        return labels.length ? labels.map((x) => h('span', { class: 'chip', text: x })) : h('span', { class: 'muted', text: '普通用户' });
+      },
+    },
+    { label: balanceLabel, num: true, render: (u) => h('b', { text: money(u.total_balance_cents) }) },
+    { label: '推广金', num: true, render: (u) => money(u.ad_balance_cents) },
+    { label: '群收益', num: true, render: (u) => money(u.earning_balance_cents) },
+    { label: '累计充值', num: true, render: (u) => money(u.total_recharged_cents) },
+    { label: '累计收益', num: true, render: (u) => money(u.total_earned_cents) },
+    { label: '搜索次数', num: true, render: (u) => fmtNum(u.search_count) },
+    {
+      label: '近期搜索关键词',
+      render: (u) => (u.recent_queries || []).length
+        ? u.recent_queries.map((q) => h('span', { class: 'chip', text: q }))
+        : h('span', { class: 'muted', text: '—' }),
+    },
+    { label: '群 / 频道', num: true, render: (u) => fmtNum(u.group_count) },
+    { label: '广告', num: true, render: (u) => fmtNum(u.ad_count) },
+    { label: '最近搜索', render: (u) => u.last_search_at ? time(u.last_search_at) : h('span', { class: 'muted', text: '—' }) },
+    { label: '操作', render: (u) => h('a', { class: 'btn btn-sm', href: hashFor('wallets', { uid: u.tg_user_id }), text: '钱包与流水' }) },];
+  return {
+    actions: [refreshButton()],
+    body: h('div', { class: 'stack' },
+      h('div', { class: 'tiles' },
+        tile('用户数', fmtNum(users.length), '有余额、搜索或广告记录的用户'),
+        tile('余额合计', money(totalBalance), '推广金 + 群收益'),
+        tile('广告主', fmtNum(advertisers)),
+        tile('群主 / 频道主', fmtNum(owners))),
+      panel('用户列表', dataTable({ caption: '用户列表', rows: users, empty: '还没有用户数据。', columns }),
+        { hint: '余额列可点击排序；近期关键词来自 search_logs 的最近去重记录。' })),
+  };
 }
 
 async function renderWallets(params) {
@@ -1814,6 +1867,7 @@ const SECTIONS = [
   { id: 'collection', group: '收录管理', label: '收录列表', title: '收录列表', desc: '已收录的频道、群组与内容；默认综合展示，可按分类筛选。', render: renderCollection },
   { id: 'submission-queue', group: '收录管理', label: '审核队列', title: '审核队列', desc: '群主/频道主把机器人设为管理员后提交的收录申请；通过后自动进入采集与榜单。', render: renderSubmissionQueue },
   { id: 'algorithm-weights', group: '收录管理', label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAlgorithmWeights },
+  { id: 'user-list', group: '用户管理', label: '用户列表', title: '用户列表', desc: '用户 ID、余额、近期搜索关键词与运营画像；点击余额列可排序。', render: renderUserList },
   { id: 'reports', group: '内容治理', label: '举报处理', countKey: 'open_reports', title: '举报处理', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
   { id: 'content', group: '内容治理', label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
   { id: 'ads-list', group: '营销管理', label: '广告列表', title: '广告列表', desc: '全部广告计划与投放状态；可暂停、恢复或新建官方广告。', render: (p) => renderAds(p, { review: false, sectionId: 'ads-list' }) },
@@ -1823,7 +1877,7 @@ const SECTIONS = [
   { id: 'finance-overview', group: '财务管理', label: '财务概览', title: '财务概览', desc: '收入、支出、余额与待结算金额一览。', render: renderFinanceOverview },
   { id: 'withdrawals', group: '财务管理', label: '提现管理', countKey: 'pending_withdrawals', title: '提现管理', desc: '群主收益提现。申请时已冻结对应金额；线下打款后标记已打款，驳回会自动退回。', render: renderWithdrawals },
   { id: 'payments', group: '财务管理', label: '支付订单', title: '支付订单', desc: 'EPUSDT 充值订单、回调状态与到账金额。', render: renderPayments },
-  { id: 'wallets', group: '财务管理', label: '钱包与流水', title: '钱包与流水', desc: '查询用户余额和流水，手动上分或扣减。每次调整都会写入流水和操作日志。', render: renderWallets },
+  { id: 'wallets', group: '财务管理', hidden: true, label: '钱包与流水', title: '钱包与流水', desc: '查询用户余额和流水，手动上分或扣减。每次调整都会写入流水和操作日志。', render: renderWallets },
   { id: 'transactions', group: '财务管理', label: '收支明细', title: '收支明细', desc: '全站钱包流水：充值、广告消耗、群分成、提现冻结/退回与余额兑换。', render: renderTransactions },
   { id: 'crawler', group: '采集管理', label: '采集总览', title: '采集总览', desc: '投喂公开频道，查看采集队列、协议号和运行状态。', render: renderCrawler },
   { id: 'crawl-queue', group: '采集管理', label: '采集队列', title: '采集队列', desc: '当前排队、处理中、已收录与失败的采集任务。', render: renderCrawlQueue },
@@ -1843,9 +1897,10 @@ const NAV_GROUPS = [
   { id: 'hot', label: '热搜管理', sections: ['hot-keywords', 'hot-categories'] },
   { id: 'rankings', label: '榜单管理', sections: ['ranking-newcomer', 'ranking-group', 'ranking-channel', 'ranking-video'] },
   { id: 'collection', label: '收录管理', sections: ['collection', 'submission-queue', 'algorithm-weights'] },
+  { id: 'users', label: '用户管理', sections: ['user-list'] },
   { id: 'content', label: '内容治理', sections: ['reports', 'content', 'keywords'] },
   { id: 'marketing', label: '营销管理', sections: ['ads-list', 'ads-review', 'ad-pricing'] },
-  { id: 'finance', label: '财务管理', sections: ['finance-overview', 'withdrawals', 'payments', 'wallets', 'transactions'] },
+  { id: 'finance', label: '财务管理', sections: ['finance-overview', 'withdrawals', 'payments', 'transactions'] },
   { id: 'crawler', label: '采集管理', sections: ['crawler', 'crawl-queue', 'crawl-accounts', 'crawl-nodes'] },
   { id: 'bots', label: 'BOT管理', sections: ['bots'] },
   {
@@ -2501,7 +2556,7 @@ async function renderFinanceOverview() {
       h('div', { class: 'row' },
         h('a', { class: 'btn', href: hashFor('withdrawals', { status: 'pending' }), text: '提现管理' }),
         h('a', { class: 'btn', href: hashFor('payments'), text: '支付订单' }),
-        h('a', { class: 'btn', href: hashFor('wallets'), text: '钱包与流水' }),
+        h('a', { class: 'btn', href: hashFor('user-list'), text: '用户列表' }),
         h('a', { class: 'btn', href: hashFor('transactions'), text: '收支明细' })),
       panel('最近流水', dataTable({
         caption: '最近流水', rows: Array.isArray(txs) ? txs : [], columns: txColumns(true), empty: '还没有流水。',

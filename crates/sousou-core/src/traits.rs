@@ -137,6 +137,8 @@ pub trait StorageRepository: Send + Sync {
         memo: &str,
     ) -> Result<WalletAccount>;
     async fn list_wallets(&self, limit: usize) -> Result<Vec<WalletAccount>>;
+    /// 用户列表用：有搜索记录的用户、搜索次数与最近搜索时间。
+    async fn list_search_users(&self, limit: usize) -> Result<Vec<(i64, i64, DateTime<Utc>)>>;
     async fn list_wallet_transactions(&self, tg_user_id: Option<i64>, limit: usize) -> Result<Vec<WalletTransaction>>;
     async fn finance_summary(&self) -> Result<FinanceSummary>;
 

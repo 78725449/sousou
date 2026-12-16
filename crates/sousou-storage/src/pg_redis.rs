@@ -2003,6 +2003,27 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(rows.iter().map(Self::row_to_wallet).collect())
     }
 
+    async fn list_search_users(&self, limit: usize) -> Result<Vec<(i64, i64, DateTime<Utc>)>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT tg_user_id AS uid, COUNT(*) AS c, MAX(created_at) AS last_at
+            FROM search_logs
+            WHERE tg_user_id IS NOT NULL
+            GROUP BY 1
+            ORDER BY last_at DESC, c DESC
+            LIMIT $1
+            "#,
+        )
+        .bind(limit as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| (r.get("uid"), r.get("c"), r.get("last_at")))
+            .collect())
+    }
+
     async fn list_wallet_transactions(&self, tg_user_id: Option<i64>, limit: usize) -> Result<Vec<WalletTransaction>> {
         let rows = sqlx::query(
             "SELECT tx_id, tg_user_id, tx_kind, amount_cents, balance_kind, memo, created_at FROM wallet_transactions \
