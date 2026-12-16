@@ -616,6 +616,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .chip.good { background: var(--good-bg); color: var(--good-fg); }
 .revenue-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .revenue-chips .chip { margin: 0; }
+.metric-cell { flex-wrap: nowrap; gap: 6px; align-items: center; }
 .chip.warn { background: var(--warn-bg); color: var(--warn-fg); }
 .chip.bad  { background: var(--bad-bg);  color: var(--bad-fg); }
 .chip.info { background: color-mix(in oklab, var(--focus) 15%, transparent); color: var(--focus); }

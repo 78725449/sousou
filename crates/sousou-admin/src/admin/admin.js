@@ -2065,8 +2065,8 @@ const SECTIONS = [
   { id: 'hot-keywords', group: '热搜管理', label: '热搜榜单', title: '热搜榜单', desc: '创建与编排热搜词：调整顺序、命中分类与启用状态。', render: renderHotKeywords },
   { id: 'hot-categories', group: '热搜管理', label: '内容分类', title: '内容分类', desc: '管理发现页的分类：顺序、图标、名称与启用状态。', render: renderHotCategories },
   { id: 'ranking-newcomer', group: '榜单管理', label: '新秀榜单', title: '新秀榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('newcomer', p) },
-  { id: 'ranking-group', group: '榜单管理', label: '群组榜单', title: '群组榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('group', p) },
   { id: 'ranking-channel', group: '榜单管理', label: '频道榜单', title: '频道榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('channel', p) },
+  { id: 'ranking-group', group: '榜单管理', label: '群组榜单', title: '群组榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('group', p) },
   { id: 'ranking-video', group: '榜单管理', label: '视频榜单', title: '视频榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('video', p) },
   { id: 'collection', group: '收录管理', label: '收录列表', title: '收录列表', desc: '已收录的频道、群组与内容；默认综合展示，可按分类筛选。', render: renderCollection },
   { id: 'submission-queue', group: '收录管理', label: '审核队列', title: '审核队列', desc: '群主/频道主把机器人设为管理员后提交的收录申请；通过后自动进入采集与榜单。', render: renderSubmissionQueue },
@@ -2151,7 +2151,7 @@ function navIcon(name) {
 const NAV_GROUPS = [
   { id: 'control', label: '控制中心', icon: 'control', direct: true, sections: ['overview'] },
   { id: 'hot', label: '热搜管理', icon: 'hot', sections: ['hot-keywords', 'hot-categories'] },
-  { id: 'rankings', label: '榜单管理', icon: 'rankings', sections: ['ranking-newcomer', 'ranking-group', 'ranking-channel', 'ranking-video'] },
+  { id: 'rankings', label: '榜单管理', icon: 'rankings', sections: ['ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video'] },
   { id: 'collection', label: '收录管理', icon: 'collection', sections: ['collection', 'submission-queue', 'algorithm-weights'] },
   { id: 'users', label: '用户管理', icon: 'users', sections: ['user-list'] },
   { id: 'content', label: '内容治理', icon: 'content', sections: ['reports', 'content', 'keywords'] },
@@ -2189,7 +2189,7 @@ const LIST_SECTIONS = new Set([
   'withdrawals', 'payments', 'transactions', 'audit',
   'crawl-queue', 'crawl-accounts', 'crawl-nodes', 'bots',
   'hot-keywords', 'hot-categories',
-  'ranking-newcomer', 'ranking-group', 'ranking-channel', 'ranking-video',
+  'ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video',
 ]);
 
 function normalizeListBody(body) {
@@ -2532,12 +2532,12 @@ async function renderRankingBoard(defKey) {
   const isNewcomer = defKey === 'newcomer';
   const isVideo = defKey === 'video';
   const boardTitle = { newcomer: '新秀榜单', group: '群组榜单', channel: '频道榜单', video: '视频榜单' }[defKey] || '榜单';
-  const metricTitle = defKey === 'channel' || defKey === 'video' ? '质量' : defKey === 'group' ? '活跃' : '质量 / 活跃';
+  const metricTitle = isVideo ? '质量' : '评级';
   const kindOptions = [['channel', '📣 频道'], ['group', '👥 群组']];
 
   const editor = (entry) => formDialog({
     title: entry ? `编辑「${entry.title || entry.target}」` : '新建榜单条目',
-    description: '四榜条目支持人工新建与拖拽排序；算法重算结果落在质量 / 活跃列。',
+    description: '四榜条目支持人工新建；评级与质量分由系统计算。',
     fields: [
       { name: 'title', label: '展示名称', required: true, value: entry ? entry.title : '', maxlength: 60 },
       { name: 'target', label: '目标（@用户名 / t.me 链接 / ID）', required: true, value: entry ? entry.target : '', maxlength: 120 },
@@ -2562,32 +2562,16 @@ async function renderRankingBoard(defKey) {
     if (done !== null) { toast('已创建榜单条目'); await afterMutation(); }
   }, 'btn btn-primary');
 
-  const move = async (from, to) => {
-    const next = entries.slice();
-    const [row] = next.splice(from, 1);
-    next.splice(to, 0, row);
-    await api('/api/admin/ranking-entries/reorder', {
-      method: 'POST',
-      body: { def_key: defKey, ids: next.map((e) => e.id) },
-    });
-    toast('榜单顺序已保存');
-    await afterMutation();
-  };
-
-  const editBtn = (entry) => button('编辑', async () => {
-    const done = await editor(entry);
-    if (done !== null) { toast('已保存榜单条目'); await afterMutation(); }
-  }, 'btn btn-sm');
-  const delBtn = (entry) => button('删除', async () => {
+  const offBtn = (entry) => button('下架', async () => {
     const done = await formDialog({
-      title: `删除「${entry.title || entry.target}」？`,
-      description: '从该榜单移除，不影响其它榜单。',
-      submitLabel: '删除',
+      title: `下架「${entry.title || entry.target}」？`,
+      description: '下架后从该榜单移除，不影响资源收录状态。',
+      submitLabel: '下架',
       tone: 'danger',
       onSubmit: () => api(`/api/admin/ranking-entries/${entry.id}`, { method: 'DELETE' }),
     });
-    if (done !== null) { toast('已删除榜单条目'); await afterMutation(); }
-  }, 'btn btn-sm btn-quiet');
+    if (done !== null) { toast('已下架榜单条目'); await afterMutation(); }
+  }, 'btn btn-sm btn-danger');
 
   const resourceCell = (entry) => {
     const p = entry.peer || {};
@@ -2619,11 +2603,20 @@ async function renderRankingBoard(defKey) {
       caps.length ? h('span', { class: 'sub', title: tip, text: `${on}/${caps.length}` }) : h('span', { class: 'sub', text: '—' }));
   };
   const memberCell = (entry) => (entry.peer && entry.peer.member_count != null ? fmtCompact(entry.peer.member_count) : '—');
+  const nsfwIcon = (entry) => (entry.is_nsfw === true
+    ? h('span', { class: 'filter-glyph', title: '成人内容', 'aria-label': '成人内容', text: '🔞' })
+    : h('span', { class: 'filter-dot', title: '非成人内容', 'aria-label': '非成人内容' }));
   const metricCell = (entry) => {
     const m = entry.metric;
     if (!m || m.value == null) return h('span', { class: 'muted', text: '—' });
     const val = Number(m.value).toFixed(3);
-    return isNewcomer ? `${m.label} ${val}` : val;
+    if (isVideo) {
+      return h('div', { class: 'row metric-cell' }, nsfwIcon(entry), h('span', { text: val }));
+    }
+    const grade = m.grade || collectionTier(m.value);
+    return h('div', { class: 'row metric-cell' },
+      h('span', { class: `chip grade-${String(grade).toLowerCase()}`, text: String(grade) }),
+      h('span', { class: 'muted', text: `${m.label} ${val}` }));
   };
   const beneficiaryCell = (entry) => (entry.beneficiary_uid == null
     ? h('span', { class: 'muted', text: '—' })
@@ -2645,10 +2638,10 @@ async function renderRankingBoard(defKey) {
     ...(isVideo ? [{ label: '来源频道/群组', render: sourceCell }] : []),
     { label: 'BOT', render: botCell },
     { label: '人数', num: true, render: memberCell },
-    { label: metricTitle, num: true, render: metricCell },
+    { label: metricTitle, render: metricCell },
     { label: '受益人', render: beneficiaryCell },
     { label: '收益功能', render: revenueCell },
-    { label: '操作', render: (entry) => h('div', { class: 'row actions-nowrap' }, editBtn(entry), delBtn(entry)) },
+    { label: '操作', render: (entry) => h('div', { class: 'row actions-nowrap' }, offBtn(entry)) },
   ];
 
   const table = dataTable({
@@ -2656,7 +2649,6 @@ async function renderRankingBoard(defKey) {
     rows: entries,
     columns,
     empty: '暂无条目，点击「新建榜单条目」。',
-    dragSort: { onReorder: move },
   });
   const toolbar = h('div', { class: 'toolbar' }, h('span', { class: 'grow' }), create);
   return { body: h('div', { class: 'stack' }, toolbar, table) };

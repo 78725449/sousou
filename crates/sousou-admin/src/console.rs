@@ -1706,25 +1706,31 @@ pub async fn admin_list_ranking_entries(
             None if key == "channel" => "channel",
             None => "group",
         };
-        let metric = match (&peer, key) {
-            (Some(p), "channel") => Some(json!({ "label": "质量", "value": clamp01(p.quality_score) })),
-            (Some(p), "group") => Some(json!({
-                "label": "活跃",
-                "value": score_for_submission("group", Some(p), p.member_count.max(1), &weights)
-            })),
-            (Some(p), "video") => Some(json!({
-                "label": "质量",
-                "value": score_for_submission("video", Some(p), p.member_count.max(1), &weights)
-            })),
-            (Some(p), "newcomer") if resource_type == "channel" => {
-                Some(json!({ "label": "质量", "value": clamp01(p.quality_score) }))
-            }
-            (Some(p), "newcomer") => Some(json!({
-                "label": "活跃",
-                "value": score_for_submission("group", Some(p), p.member_count.max(1), &weights)
-            })),
+        let metric_input = match (&peer, key) {
+            (Some(p), "channel") => Some(("质量", clamp01(p.quality_score))),
+            (Some(p), "group") => Some((
+                "活跃",
+                score_for_submission("group", Some(p), p.member_count.max(1), &weights),
+            )),
+            (Some(p), "video") => Some((
+                "质量",
+                score_for_submission("video", Some(p), p.member_count.max(1), &weights),
+            )),
+            (Some(p), "newcomer") if resource_type == "channel" => Some(("质量", clamp01(p.quality_score))),
+            (Some(p), "newcomer") => Some((
+                "活跃",
+                score_for_submission("group", Some(p), p.member_count.max(1), &weights),
+            )),
             _ => None,
         };
+        // 收录过的频道/群组/新秀展示当前评级（A-E）+ 对应参数；视频不评级，仅展示质量分与成人过滤图标。
+        let metric = metric_input.map(|(label, value)| {
+            let mut obj = json!({ "label": label, "value": value });
+            if key != "video" {
+                obj["grade"] = json!(grade_of(value));
+            }
+            obj
+        });
         let beneficiary_uid = settings.as_ref().map(|g| g.owner_tg_uid).filter(|uid| *uid > 0);
         enriched.push(json!({
             "id": e.id,
@@ -1748,7 +1754,9 @@ pub async fn admin_list_ranking_entries(
                 "quality_score": p.quality_score,
                 "active_posters_ratio": p.active_posters_ratio,
                 "avg_views": p.avg_views,
+                "is_nsfw": p.is_nsfw,
             })),
+            "is_nsfw": peer.as_ref().map(|p| p.is_nsfw).unwrap_or(false),
             "source_peer": if key == "video" {
                 peer.as_ref().map(|p| json!({
                     "id": p.id,
