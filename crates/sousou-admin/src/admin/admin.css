@@ -167,6 +167,19 @@ input[type="range"] { padding: 0; border: 0; background: none; min-height: 0; }
 .brand b { display: block; font-size: 17px; letter-spacing: .02em; }
 .brand span { font-size: 12px; color: var(--text-2); }
 .nav { display: grid; gap: 2px; }
+.nav-group { display: grid; gap: 2px; }
+.nav-group + .nav-group { margin-top: 5px; }
+.nav-group-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 8px 10px; border: 0; border-radius: var(--radius);
+  background: transparent; color: var(--text-2); font: inherit; font-weight: 650;
+  text-align: left; cursor: pointer;
+}
+.nav-group-toggle:hover { background: var(--surface-2); color: var(--text); }
+.nav-group-toggle[aria-expanded="true"] { color: var(--text); }
+.nav-group-chevron { color: var(--muted); font-size: 11px; line-height: 1; }
+.nav-children { display: grid; gap: 2px; }
+.nav-children[hidden] { display: none; }
 .nav a {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 7px 10px; border-radius: var(--radius); text-decoration: none; color: var(--text-2); font-weight: 500;

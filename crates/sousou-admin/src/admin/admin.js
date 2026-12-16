@@ -1738,7 +1738,7 @@ async function renderPayments(params) {
 // ============================================================================
 
 const SECTIONS = [
-  { id: 'overview', label: '概览', title: '概览', desc: '待处理事项、资金和索引状态一览。', render: renderOverview },
+  { id: 'overview', group: '工作台', label: '工作台', title: '工作台', desc: '待处理事项、资金和索引状态一览。', render: renderOverview },
   { id: 'hot-keywords', group: '热搜管理', label: '热搜榜', title: '热搜榜', desc: '创建与编排热搜词：调整顺序、归类到热点分类，并可置顶、隐藏或加权。', render: renderHotKeywords },
   { id: 'hot-categories', group: '热搜管理', label: '热点分类', title: '热点分类', desc: '管理发现页的分类：顺序、名称、关键词与启用状态；分类固定编排，不随热度增删。', render: renderHotCategories },
   { id: 'ranking-newcomer', group: '榜单管理', label: '新秀榜', title: '新秀榜', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('newcomer', p) },
@@ -1748,19 +1748,42 @@ const SECTIONS = [
   { id: 'collection', group: '收录管理', label: '收录列表', title: '收录列表', desc: '已收录的频道、群组与内容；默认综合展示，可按分类筛选。', render: renderCollection },
   { id: 'submission-queue', group: '收录管理', label: '审核队列', title: '审核队列', desc: '群主/频道主把机器人设为管理员后提交的收录申请；通过后自动进入采集与榜单。', render: renderSubmissionQueue },
   { id: 'algorithm-weights', group: '收录管理', label: '算法权重', title: '算法权重', desc: '配置四榜评分权重与准入门槛；算法按此权重计算评级。', render: renderAlgorithmWeights },
-  { id: 'ads-list', group: '广告管理', label: '广告列表', title: '广告列表', desc: '全部广告计划与投放状态；可暂停、恢复或新建官方广告。', render: (p) => renderAds(p, { review: false, sectionId: 'ads-list' }) },
-  { id: 'ads-review', group: '广告管理', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 或 Miniapp 购买广告的审核列表；通过后才会投放。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
-  { id: 'ads', hidden: true, label: '广告审核（旧）', title: '广告审核', desc: '旧入口，已迁移到「广告管理 → 广告审核」。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
-  { id: 'withdrawals', label: '提现', countKey: 'pending_withdrawals', title: '提现', desc: '群主收益提现。申请时已冻结对应金额；线下打款后标记已打款，驳回会自动退回。', render: renderWithdrawals },
-  { id: 'payments', label: '支付订单', title: '支付订单', desc: 'EPUSDT 充值订单、回调状态与到账金额。', render: renderPayments },
-  { id: 'reports', label: '举报', countKey: 'open_reports', title: '举报', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
-  { id: 'wallets', label: '钱包与流水', title: '钱包与流水', desc: '查询用户余额和流水，手动上分或扣减。每次调整都会写入流水和操作日志。', render: renderWallets },
-  { id: 'content', label: '频道与下架', countKey: 'pending_peer_reviews', title: '频道与下架', desc: '检索已收录的频道，审核自动发现的频道，下架违规内容，管理黑名单。', render: renderContent },
-  { id: 'crawler', label: '采集', title: '采集', desc: '投喂公开频道，查看采集队列和协议号状态。', render: renderCrawler },
-  { id: 'analytics', label: '搜索分析', title: '搜索分析', desc: '搜索量趋势、热门词和零结果词。', render: renderAnalytics },
-  { id: 'keywords', label: '违禁词', title: '违禁词', desc: '搜索过滤、内容入库和频道审核共用的词表。修改后立即生效，所有改动记入操作日志。', render: renderKeywords },
-  { id: 'ranking', label: '排序调试', title: '排序调试', desc: '调整排序权重，并用真实查询查看每条结果的得分构成。', render: renderRanking },
-  { id: 'audit', label: '操作日志', title: '操作日志', desc: '资金和内容治理操作的记录。', render: renderAudit },
+  { id: 'reports', group: '内容治理', label: '举报处理', countKey: 'open_reports', title: '举报处理', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
+  { id: 'content', group: '内容治理', label: '频道与下架', countKey: 'pending_peer_reviews', title: '频道与下架', desc: '检索已收录的频道，审核自动发现的频道，下架违规内容，管理黑名单。', render: renderContent },
+  { id: 'ads-list', group: '营销管理', label: '广告列表', title: '广告列表', desc: '全部广告计划与投放状态；可暂停、恢复或新建官方广告。', render: (p) => renderAds(p, { review: false, sectionId: 'ads-list' }) },
+  { id: 'ads-review', group: '营销管理', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 或 Miniapp 购买广告的审核列表；通过后才会投放。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
+  { id: 'ads', hidden: true, label: '广告审核（旧）', title: '广告审核', desc: '旧入口，已迁移到「营销管理 → 广告审核」。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
+  { id: 'finance-overview', group: '财务管理', label: '财务概览', title: '财务概览', desc: '收入、支出、余额与待结算金额一览。', render: renderFinanceOverview },
+  { id: 'withdrawals', group: '财务管理', label: '提现管理', countKey: 'pending_withdrawals', title: '提现管理', desc: '群主收益提现。申请时已冻结对应金额；线下打款后标记已打款，驳回会自动退回。', render: renderWithdrawals },
+  { id: 'payments', group: '财务管理', label: '支付订单', title: '支付订单', desc: 'EPUSDT 充值订单、回调状态与到账金额。', render: renderPayments },
+  { id: 'wallets', group: '财务管理', label: '钱包与流水', title: '钱包与流水', desc: '查询用户余额和流水，手动上分或扣减。每次调整都会写入流水和操作日志。', render: renderWallets },
+  { id: 'transactions', group: '财务管理', label: '收支明细', title: '收支明细', desc: '全站钱包流水：充值、广告消耗、群分成、提现冻结/退回与余额兑换。', render: renderTransactions },
+  { id: 'crawler', group: '采集管理', label: '采集总览', title: '采集总览', desc: '投喂公开频道，查看采集队列、协议号和运行状态。', render: renderCrawler },
+  { id: 'crawl-queue', group: '采集管理', label: '采集队列', title: '采集队列', desc: '当前排队、处理中、已收录与失败的采集任务。', render: renderCrawlQueue },
+  { id: 'crawl-accounts', group: '采集管理', label: '采集账号', title: '采集账号', desc: '协议号健康度、限流状态、已加群数量与累计采集量。', render: renderCrawlAccounts },
+  { id: 'crawl-nodes', group: '采集管理', label: '采集节点', title: '采集节点', desc: '分布式采集节点的心跳、能力与在线状态。', render: renderCrawlNodes },
+  { id: 'system-settings', group: '系统管理', label: '系统设置', title: '系统设置', desc: '服务状态、索引指标与后台任务心跳；敏感配置由环境变量管理。', render: renderSystemSettings },
+  { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
+  { id: 'bots', group: '系统管理', label: 'BOT管理', title: 'BOT管理', desc: '已配置的 Bot 端点、运行模式与 Telegram 入口。', render: renderBots },
+  { id: 'keywords', group: '系统管理', label: '违禁词', title: '违禁词', desc: '搜索过滤、内容入库和频道审核共用的词表。修改后立即生效，所有改动记入操作日志。', render: renderKeywords },
+  { id: 'analytics', group: '系统管理', label: '搜索分析', title: '搜索分析', desc: '搜索量趋势、热门词和零结果词。', render: renderAnalytics },
+  { id: 'ranking', group: '系统管理', label: '排序调试', title: '排序调试', desc: '调整排序权重，并用真实查询查看每条结果的得分构成。', render: renderRanking },
+  { id: 'audit', group: '系统管理', label: '操作日志', title: '操作日志', desc: '资金、内容治理、收录审核和系统操作的记录。', render: renderAudit },
+];
+
+const NAV_GROUPS = [
+  { id: 'workspace', label: '工作台', sections: ['overview'] },
+  { id: 'hot', label: '热搜管理', sections: ['hot-keywords', 'hot-categories'] },
+  { id: 'rankings', label: '榜单管理', sections: ['ranking-newcomer', 'ranking-group', 'ranking-channel', 'ranking-video'] },
+  { id: 'collection', label: '收录管理', sections: ['collection', 'submission-queue', 'algorithm-weights'] },
+  { id: 'content', label: '内容治理', sections: ['reports', 'content'] },
+  { id: 'marketing', label: '营销管理', sections: ['ads-list', 'ads-review'] },
+  { id: 'finance', label: '财务管理', sections: ['finance-overview', 'withdrawals', 'payments', 'wallets', 'transactions'] },
+  { id: 'crawler', label: '采集管理', sections: ['crawler', 'crawl-queue', 'crawl-accounts', 'crawl-nodes'] },
+  {
+    id: 'system', label: '系统管理',
+    sections: ['system-settings', 'permissions', 'bots', 'keywords', 'analytics', 'ranking', 'audit'],
+  },
 ];
 
 function refreshButton() {
@@ -1790,6 +1813,7 @@ async function renderRoute({ focus = false } = {}) {
     if (a.dataset.section === section.id) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
+  syncNavGroup(section.id);
   document.title = `${section.label} · 搜搜运营后台`;
   const seq = ++renderSeq;
   if (focus || !main.childElementCount) main.replaceChildren(pageHead(section), h('p', { class: 'loading', text: '加载中…' }));
@@ -2384,24 +2408,230 @@ async function renderAlgorithmWeights() {
     actions: [refreshButton()] };
 }
 
+// ----------------------------------------------------------------------------
+// 财务管理
+// ----------------------------------------------------------------------------
+
+async function renderFinanceOverview() {
+  const [ov, txs] = await Promise.all([
+    api('/api/admin/overview'),
+    api('/api/admin/transactions?limit=20').catch(() => []),
+  ]);
+  const f = ov.finance || {};
+  return {
+    actions: [refreshButton()],
+    body: h('div', { class: 'stack' },
+      h('div', { class: 'tiles' },
+        tile('推广金余额', money(f.total_ad_balance_cents), '广告主尚未消耗的预付款'),
+        tile('群主收益余额', money(f.total_earning_balance_cents), '可提现或兑换，属于应付款'),
+        tile('累计充值', money(f.total_recharged_cents)),
+        tile('今日广告消耗', money(f.ad_spend_cents || f.ad_spend_today_cents), '按 UTC 自然日'),
+        tile('待打款提现', fmtNum(f.pending_withdrawals), f.pending_withdrawals ? `合计 ${money(f.pending_withdrawal_cents)}` : '没有待处理')),
+      h('h2', { class: 'group-title', text: '资金入口' }),
+      h('div', { class: 'row' },
+        h('a', { class: 'btn', href: hashFor('withdrawals', { status: 'pending' }), text: '提现管理' }),
+        h('a', { class: 'btn', href: hashFor('payments'), text: '支付订单' }),
+        h('a', { class: 'btn', href: hashFor('wallets'), text: '钱包与流水' }),
+        h('a', { class: 'btn', href: hashFor('transactions'), text: '收支明细' })),
+      panel('最近流水', dataTable({
+        caption: '最近流水', rows: Array.isArray(txs) ? txs : [], columns: txColumns(true), empty: '还没有流水。',
+      }), { hint: '充值、广告消耗、群分成、提现冻结/退回与余额兑换都在这里汇总。' })),
+  };
+}
+
+async function renderTransactions() {
+  const txs = await api('/api/admin/transactions?limit=500');
+  return {
+    actions: [refreshButton()],
+    body: dataTable({
+      caption: '全站收支明细', rows: Array.isArray(txs) ? txs : [], columns: txColumns(true), empty: '还没有流水。',
+    }),
+  };
+}
+
+// ----------------------------------------------------------------------------
+// 采集管理
+// ----------------------------------------------------------------------------
+
+async function renderCrawlQueue() {
+  const queue = await api('/api/crawler/queue');
+  return {
+    actions: [refreshButton()],
+    body: dataTable({
+      caption: '采集队列', rows: queue, empty: '队列是空的。',
+      columns: [
+        { label: '目标', render: ([id, task]) => [h('span', { class: 'mono muted', text: `#${id} ` }), h('span', { class: 'wrap-anywhere', text: task.target })] },
+        { label: '来源', render: ([, task]) => [task.source, task.submitted_by ? h('span', { class: 'sub' }, '提交人 ', uidLink(task.submitted_by)) : null] },
+        { label: '优先级', num: true, render: ([, task]) => fmtNum(task.priority) },
+        { label: '状态', render: ([, , state]) => badge(LABELS.queue, state) },
+      ],
+    }),
+  };
+}
+
+async function renderCrawlAccounts() {
+  const accounts = await api('/api/crawler/accounts');
+  return {
+    actions: [refreshButton()],
+    body: dataTable({
+      caption: '采集账号', rows: accounts, empty: '还没有协议号。没有协议号也能通过 t.me/s/ 采集公开频道。',
+      columns: [
+        { label: '账号', render: (a) => [h('span', { class: 'mono', text: a.phone_masked }), h('span', { class: 'sub', text: a.proxy_url ? '已配置代理' : '直连' })] },
+        { label: '状态', render: (a) => [badge(LABELS.account, a.status), a.flood_wait_until ? h('span', { class: 'sub' }, '限流至 ', time(a.flood_wait_until)) : null] },
+        { label: '已加群', num: true, render: (a) => `${fmtNum(a.joined_groups_count)} / 450` },
+        { label: '累计采集', num: true, render: (a) => fmtCompact(a.total_crawled) },
+        { label: '健康度', num: true, render: (a) => Number(a.health_score || 0).toFixed(0) },
+      ],
+    }),
+  };
+}
+
+async function renderCrawlNodes() {
+  const data = await api('/api/admin/collector/nodes');
+  const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+  return {
+    actions: [refreshButton()],
+    body: dataTable({
+      caption: '采集节点', rows: nodes, empty: '还没有采集节点上报心跳。',
+      columns: [
+        { label: '节点', render: (n) => h('span', { class: 'mono wrap-anywhere', text: n.node_id }) },
+        { label: '能力', render: (n) => (n.capabilities || []).length ? n.capabilities.map((c) => h('span', { class: 'chip', text: c })) : h('span', { class: 'muted', text: '未上报' }) },
+        { label: '最近心跳', render: (n) => n.last_heartbeat ? time(n.last_heartbeat) : h('span', { class: 'muted', text: '—' }) },
+        { label: '状态', render: (n) => n.last_heartbeat && Date.now() - new Date(n.last_heartbeat).getTime() < 5 * 60_000 ? h('span', { class: 'badge good', text: '在线' }) : h('span', { class: 'badge warn', text: '离线/超时' }) },
+      ],
+    }),
+  };
+}
+
+// ----------------------------------------------------------------------------
+// 系统管理
+// ----------------------------------------------------------------------------
+
+async function renderSystemSettings() {
+  const [health, ov] = await Promise.all([
+    api('/api/health').catch(() => ({ status: 'error' })),
+    api('/api/admin/overview'),
+  ]);
+  const m = ov.metrics || {};
+  return {
+    actions: [refreshButton()],
+    body: h('div', { class: 'stack' },
+      h('div', { class: 'tiles' },
+        tile('服务状态', health.status === 'ok' ? '✅ 正常' : '⚠️ 异常', health.service || ''),
+        tile('索引文档', fmtCompact(m.total_documents), `其中视频 ${fmtCompact(m.total_videos)}`),
+        tile('收录频道 / 群组', fmtCompact(m.total_peers)),
+        tile('待采集任务', fmtCompact(m.queued_crawl_tasks)),
+        tile('今日搜索', fmtCompact(m.queries_today))),
+      h('h2', { class: 'group-title', text: '后台任务' }),
+      h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, (ov.jobs || {})[key], staleMin))),
+      panel('配置边界', h('div', { class: 'stack' },
+        h('p', { class: 'muted', text: '敏感配置由服务端环境变量管理，后台只读展示运行状态；排序权重在「收录管理 → 算法权重」维护，违禁词在「违禁词」维护。' }),
+        h('div', { class: 'row' },
+          h('a', { class: 'btn', href: '#algorithm-weights', text: '算法权重' }),
+          h('a', { class: 'btn', href: '#keywords', text: '违禁词' }),
+          h('a', { class: 'btn', href: '#ranking', text: '排序调试' }))),
+        { hint: '不在页面暴露 Token、支付密钥或数据库连接串。' }),
+      panel('建议扩展', h('ul', { class: 'ranked' },
+        ['API 密钥与 Webhook', '通知与告警', '备份与恢复', '数据字典 / 维度管理', '定时任务调度', '版本与发布记录'].map((x) => h('li', { text: x }))),
+        { hint: '这些能力后续可继续收敛到系统管理，但仍应复用现有 app_settings / audit 架构。' })),
+  };
+}
+
+async function renderPermissions() {
+  const rows = [
+    { role: '后台运营', auth: 'x-admin-token', scope: '全站', can: '审核、榜单/热搜编排、资金调整、系统配置' },
+    { role: 'Miniapp 群主 / 频道主', auth: 'Telegram initData', scope: '自己绑定的群组/频道', can: '增长开关、安全策略、提交收录、查看经营数据' },
+    { role: 'Bot 群管理员', auth: 'Telegram 管理员身份', scope: '当前群组/频道', can: '群设置、提交收录、举报与群管操作' },
+    { role: '普通用户', auth: 'Telegram 用户', scope: '公开搜索与广告', can: '搜索、浏览、购买广告、举报' },
+  ];
+  return {
+    actions: [refreshButton()],
+    body: h('div', { class: 'stack' },
+      dataTable({
+        caption: '权限矩阵', rows,
+        columns: [
+          { label: '角色', render: (r) => h('b', { text: r.role }) },
+          { label: '认证方式', render: (r) => h('span', { class: 'mono', text: r.auth }) },
+          { label: '作用域', render: (r) => r.scope },
+          { label: '可执行动作', render: (r) => r.can },
+        ],
+      }),
+      panel('设计建议', h('p', { class: 'muted', text: '当前后台是单管理员口令模式；后续接入 can(user, action, resource) 后，可在本页配置角色、资源范围与审批策略，而不是在路由里硬编码角色。' }))),
+  };
+}
+
+async function renderBots() {
+  const ov = await api('/api/admin/overview');
+  const bots = Array.isArray(ov.bots) ? ov.bots : [];
+  return {
+    actions: [refreshButton()],
+    body: h('div', { class: 'stack' },
+      dataTable({
+        caption: 'Bot 端点', rows: bots, empty: '没有配置 Bot Token。',
+        columns: [
+          { label: 'Bot', render: (b) => extLink(`https://t.me/${b.username}`, `@${b.username}`) },
+          { label: '模式', render: (b) => LABELS.mode[b.mode] || b.mode },
+          { label: '入口', render: () => h('span', { class: 'muted', text: 'Telegram / Miniapp' }) },
+        ],
+      }),
+      panel('说明', h('p', { class: 'muted', text: 'Bot Token 与端点由环境变量 / 组合根配置，后台不展示密钥。后续可在本页扩展 Bot 启停、菜单编排与 Webhook 状态。' }))),
+  };
+}
+
+const navState = { initialized: false, open: new Set() };
+
+function setNavGroupOpen(groupId, open) {
+  navState.open.clear();
+  if (open && groupId) navState.open.add(groupId);
+  for (const children of document.querySelectorAll('[data-nav-children]')) {
+    const id = children.dataset.navChildren;
+    const isOpen = navState.open.has(id);
+    children.hidden = !isOpen;
+    const header = document.querySelector(`[data-nav-toggle="${id}"]`);
+    if (header) {
+      header.setAttribute('aria-expanded', String(isOpen));
+      const chevron = header.querySelector('.nav-group-chevron');
+      if (chevron) chevron.textContent = isOpen ? '▾' : '▸';
+    }
+  }
+}
+
+function syncNavGroup(sectionId) {
+  const group = NAV_GROUPS.find((g) => g.sections.includes(sectionId));
+  if (group) setNavGroupOpen(group.id, true);
+}
+
 function renderShell() {
+  const { section: active } = parseRoute();
+  const activeGroup = NAV_GROUPS.find((g) => g.sections.includes(active.id));
+  if (!navState.initialized) {
+    navState.initialized = true;
+    if (activeGroup) navState.open.add(activeGroup.id);
+  }
   const nav = h('nav', { class: 'nav', 'aria-label': '后台导航' });
-  let lastGroup = '';
-  let lastSub = '';
-  for (const sec of SECTIONS) {
-    if (sec.hidden) continue;
-    if (sec.group && sec.group !== lastGroup) {
-      nav.append(h('div', { class: 'nav-group-title', text: sec.group }));
-      lastGroup = sec.group;
-      lastSub = '';
-    }
-    if (sec.subgroup && sec.subgroup !== lastSub) {
-      nav.append(h('div', { class: 'nav-group-title sub', text: sec.subgroup }));
-      lastSub = sec.subgroup;
-    }
-    nav.append(h('a', { href: `#${sec.id}`, dataset: { section: sec.id }, class: sec.subgroup ? 'sub2' : (sec.group ? 'sub' : null) },
+  for (const group of NAV_GROUPS) {
+    const sections = group.sections
+      .map((id) => SECTIONS.find((sec) => sec.id === id))
+      .filter((sec) => sec && !sec.hidden);
+    if (!sections.length) continue;
+    const open = navState.open.has(group.id);
+    const children = h('div', {
+      class: 'nav-children', id: `nav-children-${group.id}`,
+      dataset: { navChildren: group.id }, hidden: !open,
+    }, sections.map((sec) => h('a', {
+      href: `#${sec.id}`, dataset: { section: sec.id }, class: 'sub',
+    },
       h('span', { text: sec.label }),
-      sec.countKey ? h('span', { class: 'count', hidden: true, dataset: { count: sec.countKey } }) : null));
+      sec.countKey ? h('span', { class: 'count', hidden: true, dataset: { count: sec.countKey } }) : null)));
+    const chevron = h('span', { class: 'nav-group-chevron', text: open ? '▾' : '▸' });
+    const header = h('button', {
+      type: 'button', class: 'nav-group-toggle', 'aria-expanded': String(open),
+      'aria-controls': `nav-children-${group.id}`, dataset: { navToggle: group.id },
+    }, h('span', { class: 'nav-group-label', text: group.label }), chevron);
+    header.addEventListener('click', () => {
+      setNavGroupOpen(group.id, !navState.open.has(group.id));
+    });
+    nav.append(h('div', { class: 'nav-group' }, header, children));
   }
   const sidebar = h('aside', { class: 'sidebar' },
     h('div', { class: 'brand' }, h('b', { text: '搜搜' }), h('span', { text: '运营后台' })),
