@@ -29,6 +29,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/ads/{id}/review", post(review_ad))
         .route("/api/admin/ads/{id}/active", post(set_ad_active))
         .route("/api/admin/ad-pricing", get(admin_get_ad_pricing).post(admin_set_ad_pricing))
+        .route("/api/admin/payment-channels", get(admin_get_payment_channels).post(admin_set_payment_channels))
         .route("/api/admin/users", get(admin_list_users))
         .route("/api/admin/wallets", get(list_wallets))
         .route("/api/admin/wallets/{uid}", get(wallet_detail))
@@ -329,6 +330,168 @@ pub async fn admin_set_ad_pricing(
         .await?;
     audit(&st, "ad_pricing.update", AD_PRICING_KEY, pricing.clone()).await;
     Ok(Json(json!({ "ok": true, "pricing": pricing })))
+}
+
+const PAYMENT_CHANNELS_KEY: &str = "payment_channels";
+
+async fn payment_channel_view(st: &AdminState) -> Value {
+    let configured = st.payment.is_some();
+    let stored = st
+        .engine
+        .storage
+        .get_setting(PAYMENT_CHANNELS_KEY)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}));
+    let mut provider = st.config.payment_provider.clone();
+    let mut display_name = String::new();
+    let mut currency = st.config.epusdt_currency.clone();
+    let mut token = st.config.epusdt_token.clone();
+    let mut network = st.config.epusdt_network.clone();
+    let mut fiat_per_usd = st.config.epusdt_fiat_per_usd;
+    let mut min_cents = st.config.recharge_min_cents.max(1);
+    let mut max_cents = st.config.recharge_max_cents.max(min_cents);
+    let mut credit_mode = st.config.payment_credit_mode.clone();
+    if let Some(payment) = &st.payment {
+        provider = payment.provider().id().to_string();
+        display_name = payment.provider().display_name().to_string();
+        currency = payment.provider().currency().to_string();
+        token = payment.provider().token().to_string();
+        network = payment.provider().network().to_string();
+        fiat_per_usd = payment.provider().fiat_per_usd();
+        let s = payment.settings();
+        min_cents = s.min_cents;
+        max_cents = s.max_cents;
+        credit_mode = match s.credit_mode {
+            sousou_payments::CreditMode::Fiat => "fiat".to_string(),
+            _ => "actual".to_string(),
+        };
+    }
+    if let Some(v) = stored.get("min_cents").and_then(Value::as_i64) {
+        min_cents = v.max(1);
+    }
+    if let Some(v) = stored.get("max_cents").and_then(Value::as_i64) {
+        max_cents = v.max(min_cents);
+    }
+    if let Some(v) = stored.get("credit_mode").and_then(Value::as_str) {
+        credit_mode = v.to_string();
+    }
+    let enabled = stored
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(configured);
+    let notify_url = st
+        .config
+        .epusdt_notify_url
+        .clone()
+        .or_else(|| {
+            st.config
+                .public_base_url
+                .as_ref()
+                .map(|base| format!("{}/api/payments/epusdt/notify", base.trim_end_matches("/")))
+        })
+        .unwrap_or_default();
+    json!({
+        "provider": provider,
+        "display_name": display_name,
+        "runtime_configured": configured,
+        "enabled": enabled,
+        "min_cents": min_cents,
+        "max_cents": max_cents,
+        "credit_mode": credit_mode,
+        "currency": currency,
+        "token": token,
+        "network": network,
+        "fiat_per_usd": fiat_per_usd,
+        "base_url": st.config.epusdt_base_url,
+        "pid_configured": !st.config.epusdt_pid.trim().is_empty(),
+        "secret_configured": !st.config.epusdt_secret_key.trim().is_empty(),
+        "notify_url": notify_url,
+        "redirect_url": st.config.epusdt_redirect_url,
+        "legacy_webhook_enabled": st.config.payment_legacy_webhook_enabled,
+    })
+}
+
+pub async fn admin_get_payment_channels(State(st): State<AdminState>) -> ApiResult {
+    Ok(Json(json!({ "channel": payment_channel_view(&st).await })))
+}
+
+#[derive(Deserialize)]
+pub struct PaymentChannelsReq {
+    pub enabled: Option<bool>,
+    pub min_cents: Option<i64>,
+    pub max_cents: Option<i64>,
+    pub credit_mode: Option<String>,
+}
+
+pub async fn admin_set_payment_channels(
+    State(st): State<AdminState>,
+    Json(body): Json<PaymentChannelsReq>,
+) -> ApiResult {
+    let stored = st
+        .engine
+        .storage
+        .get_setting(PAYMENT_CHANNELS_KEY)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}));
+    let mut merged = stored.as_object().cloned().unwrap_or_default();
+
+    let mut min_cents = merged
+        .get("min_cents")
+        .and_then(Value::as_i64)
+        .unwrap_or(st.config.recharge_min_cents.max(1));
+    let mut max_cents = merged
+        .get("max_cents")
+        .and_then(Value::as_i64)
+        .unwrap_or(st.config.recharge_max_cents.max(1));
+    if let Some(min) = body.min_cents {
+        min_cents = min;
+    }
+    if let Some(max) = body.max_cents {
+        max_cents = max;
+    }
+    if min_cents < 1 {
+        return Err(ApiError::bad_request("单笔充值下限必须大于 0"));
+    }
+    if max_cents < min_cents {
+        return Err(ApiError::bad_request("单笔充值上限不能小于下限"));
+    }
+    merged.insert("min_cents".into(), json!(min_cents));
+    merged.insert("max_cents".into(), json!(max_cents));
+
+    if let Some(enabled) = body.enabled {
+        if enabled && st.payment.is_none() {
+            return Err(ApiError::bad_request(
+                "无法启用：服务端未配置收款通道，请设置 PAYMENTS_ENABLED=true 与 EPUSDT_* 环境变量后重启",
+            ));
+        }
+        merged.insert("enabled".into(), json!(enabled));
+    }
+
+    if let Some(mode) = body.credit_mode {
+        let mode = mode.trim().to_ascii_lowercase();
+        if mode != "actual" && mode != "fiat" {
+            return Err(ApiError::bad_request("credit_mode 只能是 actual 或 fiat"));
+        }
+        merged.insert("credit_mode".into(), json!(mode));
+    }
+
+    let merged = Value::Object(merged);
+    st.engine
+        .storage
+        .put_setting(PAYMENT_CHANNELS_KEY, &merged)
+        .await?;
+    audit(
+        &st,
+        "payment_channels.update",
+        PAYMENT_CHANNELS_KEY,
+        merged.clone(),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "channel": payment_channel_view(&st).await })))
 }
 
 // ----------------------------------------------------------------------------

@@ -60,6 +60,7 @@ fn service(
         provider,
         storage,
         PaymentSettings {
+            enabled: true,
             provider: "fake".into(),
             min_cents: 100,
             max_cents: 100_000,
@@ -87,6 +88,31 @@ async fn reuses_pending_order_for_same_amount() {
     // A different amount is a different order.
     let third = svc.create_order(42, 5000).await.unwrap();
     assert_ne!(first.order_id, third.order_id);
+}
+
+#[tokio::test]
+async fn runtime_settings_gate_and_limit_orders() {
+    let storage = Arc::new(MemoryStorage::new());
+    let svc = service(provider(1, false), storage.clone());
+
+    storage
+        .put_setting("payment_channels", &json!({ "enabled": false }))
+        .await
+        .unwrap();
+    assert!(svc.create_order(45, 1000).await.is_err());
+    assert!(storage.list_payment_orders(10).await.unwrap().is_empty());
+
+    storage
+        .put_setting(
+            "payment_channels",
+            &json!({ "enabled": true, "min_cents": 500, "max_cents": 2000 }),
+        )
+        .await
+        .unwrap();
+    assert!(svc.create_order(45, 100).await.is_err());
+    assert!(svc.create_order(45, 5000).await.is_err());
+    let ok = svc.create_order(45, 1500).await.unwrap();
+    assert_eq!(ok.amount_cents, 1500);
 }
 
 #[tokio::test]

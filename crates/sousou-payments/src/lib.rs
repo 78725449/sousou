@@ -88,6 +88,7 @@ pub enum CreditMode {
 
 #[derive(Debug, Clone)]
 pub struct PaymentSettings {
+    pub enabled: bool,
     pub provider: String,
     pub min_cents: i64,
     pub max_cents: i64,
@@ -101,6 +102,7 @@ impl PaymentSettings {
             _ => CreditMode::Actual,
         };
         Self {
+            enabled: true,
             provider: cfg.payment_provider.trim().to_ascii_lowercase(),
             min_cents: cfg.recharge_min_cents.max(1),
             max_cents: cfg.recharge_max_cents.max(cfg.recharge_min_cents.max(1)),
@@ -158,11 +160,39 @@ impl PaymentService {
         &self.settings
     }
 
+    async fn effective_settings(&self) -> PaymentSettings {
+        let mut settings = self.settings.clone();
+        let Ok(Some(stored)) = self.storage.get_setting("payment_channels").await else {
+            return settings;
+        };
+        if let Some(enabled) = stored.get("enabled").and_then(Value::as_bool) {
+            settings.enabled = enabled;
+        }
+        if let Some(min) = stored.get("min_cents").and_then(Value::as_i64) {
+            settings.min_cents = min.max(1);
+        }
+        if let Some(max) = stored.get("max_cents").and_then(Value::as_i64) {
+            settings.max_cents = max.max(settings.min_cents);
+        }
+        if let Some(mode) = stored.get("credit_mode").and_then(Value::as_str) {
+            settings.credit_mode = if mode.eq_ignore_ascii_case("fiat") {
+                CreditMode::Fiat
+            } else {
+                CreditMode::Actual
+            };
+        }
+        settings
+    }
+
     pub async fn create_order(&self, tg_user_id: i64, amount_cents: i64) -> Result<PaymentOrder> {
-        if amount_cents < self.settings.min_cents || amount_cents > self.settings.max_cents {
+        let settings = self.effective_settings().await;
+        if !settings.enabled {
+            return Err(SousouError::Internal("payment channel is disabled".into()));
+        }
+        if amount_cents < settings.min_cents || amount_cents > settings.max_cents {
             return Err(SousouError::Internal(format!(
                 "recharge amount must be between {} and {} cents",
-                self.settings.min_cents, self.settings.max_cents
+                settings.min_cents, settings.max_cents
             )));
         }
         if let Some(existing) = self
@@ -286,7 +316,8 @@ impl PaymentService {
                 notification.fiat_amount, expected_fiat
             )));
         }
-        let credit_cents = match self.settings.credit_mode {
+        let settings = self.effective_settings().await;
+        let credit_cents = match settings.credit_mode {
             CreditMode::Actual if notification.actual_amount > 0.0 => {
                 (notification.actual_amount * 100.0).round() as i64
             }

@@ -1744,6 +1744,88 @@ async function renderAudit() {
   };
 }
 
+// ---------------------------------------------------------------------------- payment channels
+
+async function renderPaymentChannels() {
+  const data = await api('/api/admin/payment-channels');
+  const c = data.channel || {};
+  const usd = (cents) => (Number(cents || 0) / 100).toFixed(2);
+  const form = h('form', {
+    class: 'stack',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const read = (name) => form.elements.namedItem(name);
+      const body = {
+        enabled: Boolean(read('enabled')?.checked),
+        min_cents: toCents(read('min_usd')?.value || '0'),
+        max_cents: toCents(read('max_usd')?.value || '0'),
+        credit_mode: read('credit_mode')?.value || 'actual',
+      };
+      if (!Number.isFinite(body.min_cents) || body.min_cents < 1) {
+        toast('单笔充值下限必须大于 0');
+        return;
+      }
+      if (body.max_cents < body.min_cents) {
+        toast('单笔充值上限不能小于下限');
+        return;
+      }
+      try {
+        await api('/api/admin/payment-channels', { method: 'POST', body });
+        toast('收款通道已保存');
+        await afterMutation();
+      } catch (err) {
+        toast(`保存失败：${errorMessage(err)}`);
+      }
+    },
+  });
+
+  const runtimeNotice = c.runtime_configured
+    ? h('div', { class: 'callout' },
+      h('b', { text: '收款网关已加载。' }),
+      h('span', { text: ' 密钥与网关地址由环境变量管理；本页控制启停、单笔额度与记账模式。' }))
+    : h('div', { class: 'callout' },
+      h('b', { text: '⚠️ 收款网关尚未配置。' }),
+      h('span', { text: ' 需在服务端设置 PAYMENTS_ENABLED=true 与 EPUSDT_PID / EPUSDT_SECRET_KEY / EPUSDT_BASE_URL 后重启，否则无法启用收款通道。' }));
+
+  form.append(
+    runtimeNotice,
+    h('div', { class: 'tiles' },
+      tile('通道状态', c.enabled ? '已启用' : '已停用', c.enabled ? '用户可发起充值' : '充值入口对用户关闭'),
+      tile('单笔范围', `${usd(c.min_cents)} – ${usd(c.max_cents)} USD`, '按订单法币金额计算'),
+      tile('记账模式', c.credit_mode === 'fiat' ? '按订单法币' : '按实际到账',
+        c.credit_mode === 'fiat' ? '以订单金额入账，汇率波动不影响到账' : '以链上实际收到的金额折算入账')),
+    panel('通道开关与额度', h('div', { class: 'stack' },
+      fieldEl({ type: 'checkbox', name: 'enabled', label: '启用收款通道（关闭后用户无法创建充值订单）', value: c.enabled }, 'paychan'),
+      h('div', { class: 'cols' },
+        fieldEl({ type: 'number', name: 'min_usd', label: '单笔充值下限（美元）', value: usd(c.min_cents), min: 0.01, step: '0.01' }, 'paychan'),
+        fieldEl({ type: 'number', name: 'max_usd', label: '单笔充值上限（美元）', value: usd(c.max_cents), min: 0.01, step: '0.01' }, 'paychan')),
+      fieldEl({
+        type: 'select', name: 'credit_mode', label: '到账记账模式', value: c.credit_mode,
+        options: [['actual', '按链上实际到账（推荐）'], ['fiat', '按订单法币金额']],
+        help: '实际到账按收到的结算币数量折算；法币金额按用户下单时的美元金额入账。',
+      }, 'paychan')), { hint: '保存后立即生效，无需重启。' }),
+    panel('网关信息（只读）', kv([
+      ['服务商', `${c.display_name || c.provider || '—'}${c.provider ? `（${c.provider}）` : ''}`],
+      ['运行时配置', c.runtime_configured ? '已加载' : '未加载'],
+      ['结算币种 / 网络', `${(c.token || '—').toUpperCase()} · ${(c.network || '—').toUpperCase()}`],
+      ['法币汇率', c.fiat_per_usd ? `1 USD ≈ ${c.fiat_per_usd} ${(c.currency || '').toUpperCase()}` : '—'],
+      ['PID', c.pid_configured ? '已配置' : '未配置'],
+      ['密钥', c.secret_configured ? '已配置' : '未配置'],
+      ['网关地址', h('code', { class: 'wrap-anywhere', text: c.base_url || '—' })],
+      ['回调地址', h('code', { class: 'wrap-anywhere', text: c.notify_url || '—' })],
+      ['支付完成跳转', h('code', { class: 'wrap-anywhere', text: c.redirect_url || '—' })],
+      ['旧版 Webhook', c.legacy_webhook_enabled ? '已启用' : '未启用'],
+    ]), { hint: '以上字段来自服务端环境变量，修改后需重启；密钥不会回显。' }),
+    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary', text: '保存收款通道' })));
+
+  return {
+    actions: [refreshButton()],
+    body: h('div', { class: 'stack' },
+      h('p', { class: 'muted', text: '收款通道决定用户能否充值、单笔金额范围，以及到账后如何记账。' }),
+      form),
+  };
+}
+
 // ---------------------------------------------------------------------------- payments
 
 async function renderPayments(params) {
@@ -1877,6 +1959,7 @@ const SECTIONS = [
   { id: 'finance-overview', group: '财务管理', label: '财务概览', title: '财务概览', desc: '收入、支出、余额与待结算金额一览。', render: renderFinanceOverview },
   { id: 'withdrawals', group: '财务管理', label: '提现管理', countKey: 'pending_withdrawals', title: '提现管理', desc: '群主收益提现。申请时已冻结对应金额；线下打款后标记已打款，驳回会自动退回。', render: renderWithdrawals },
   { id: 'payments', group: '财务管理', label: '支付订单', title: '支付订单', desc: 'EPUSDT 充值订单、回调状态与到账金额。', render: renderPayments },
+  { id: 'payment-channels', group: '财务管理', label: '收款通道', title: '收款通道', desc: '配置收款通道启停、单笔充值范围与记账模式；密钥由环境变量管理。', render: renderPaymentChannels },
   { id: 'wallets', group: '财务管理', hidden: true, label: '钱包与流水', title: '钱包与流水', desc: '查询用户余额和流水，手动上分或扣减。每次调整都会写入流水和操作日志。', render: renderWallets },
   { id: 'transactions', group: '财务管理', label: '收支明细', title: '收支明细', desc: '全站钱包流水：充值、广告消耗、群分成、提现冻结/退回与余额兑换。', render: renderTransactions },
   { id: 'crawler', group: '采集管理', label: '采集总览', title: '采集总览', desc: '投喂公开频道，查看采集队列、协议号和运行状态。', render: renderCrawler },
@@ -1900,7 +1983,7 @@ const NAV_GROUPS = [
   { id: 'users', label: '用户管理', sections: ['user-list'] },
   { id: 'content', label: '内容治理', sections: ['reports', 'content', 'keywords'] },
   { id: 'marketing', label: '营销管理', sections: ['ads-list', 'ads-review', 'ad-pricing'] },
-  { id: 'finance', label: '财务管理', sections: ['finance-overview', 'withdrawals', 'payments', 'transactions'] },
+  { id: 'finance', label: '财务管理', sections: ['finance-overview', 'withdrawals', 'payments', 'payment-channels', 'transactions'] },
   { id: 'crawler', label: '采集管理', sections: ['crawler', 'crawl-queue', 'crawl-accounts', 'crawl-nodes'] },
   { id: 'bots', label: 'BOT管理', sections: ['bots'] },
   {
