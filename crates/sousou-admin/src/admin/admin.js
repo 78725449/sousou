@@ -1805,6 +1805,7 @@ function pageHead(section, actions = []) {
 }
 
 let renderSeq = 0;
+let firstRoute = true;
 async function renderRoute({ focus = false } = {}) {
   const main = $('#main');
   if (!main) return;
@@ -1813,7 +1814,8 @@ async function renderRoute({ focus = false } = {}) {
     if (a.dataset.section === section.id) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  syncNavGroup(section.id);
+  if (firstRoute) firstRoute = false;
+  else syncNavGroup(section.id);
   document.title = `${section.label} · 搜搜运营后台`;
   const seq = ++renderSeq;
   if (focus || !main.childElementCount) main.replaceChildren(pageHead(section), h('p', { class: 'loading', text: '加载中…' }));
@@ -2578,7 +2580,7 @@ async function renderBots() {
   };
 }
 
-const navState = { initialized: false, open: new Set() };
+const navState = { open: new Set() };
 
 function setNavGroupOpen(groupId, open) {
   navState.open.clear();
@@ -2602,12 +2604,6 @@ function syncNavGroup(sectionId) {
 }
 
 function renderShell() {
-  const { section: active } = parseRoute();
-  const activeGroup = NAV_GROUPS.find((g) => g.sections.includes(active.id));
-  if (!navState.initialized) {
-    navState.initialized = true;
-    if (activeGroup) navState.open.add(activeGroup.id);
-  }
   const nav = h('nav', { class: 'nav', 'aria-label': '后台导航' });
   for (const group of NAV_GROUPS) {
     const sections = group.sections
