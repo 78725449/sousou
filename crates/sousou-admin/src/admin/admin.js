@@ -398,9 +398,85 @@ function kv(pairs) {
 // Building blocks
 // ============================================================================
 
+function enableDragSort(tbody, onReorder) {
+  let dragRow = null;
+  let startIndex = -1;
+  let moved = false;
+  let prevSelect = '';
+  let ghostTable = null;
+  let grabX = 0;
+  let grabY = 0;
+
+  const onPointerMove = (e) => {
+    if (!dragRow) return;
+    if (ghostTable) {
+      ghostTable.style.left = `${e.clientX - grabX}px`;
+      ghostTable.style.top = `${e.clientY - grabY}px`;
+    }
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const target = el && el.closest('tr');
+    if (!target || target === dragRow || target.parentElement !== tbody) return;
+    const rect = target.getBoundingClientRect();
+    const before = e.clientY < rect.top + rect.height / 2;
+    tbody.insertBefore(dragRow, before ? target : target.nextSibling);
+    moved = true;
+  };
+
+  const finish = async () => {
+    if (!dragRow) return;
+    const row = dragRow;
+    dragRow = null;
+    row.classList.remove('is-dragging');
+    ghostTable?.remove();
+    ghostTable = null;
+    document.removeEventListener('pointermove', onPointerMove);
+    document.removeEventListener('pointerup', finish);
+    document.removeEventListener('pointercancel', finish);
+    document.body.style.userSelect = prevSelect;
+    const endIndex = Array.from(tbody.children).indexOf(row);
+    if (!moved || startIndex === endIndex || startIndex < 0) return;
+    try {
+      await onReorder(startIndex, endIndex);
+    } catch (err) {
+      toast(`排序保存失败：${errorMessage(err)}`);
+      await renderRoute();
+    }
+  };
+
+  tbody.addEventListener('pointerdown', (e) => {
+    const handle = e.target.closest('.drag-handle');
+    if (!handle || e.button !== 0) return;
+    e.preventDefault();
+    dragRow = handle.closest('tr');
+    if (!dragRow) return;
+    startIndex = Array.from(tbody.children).indexOf(dragRow);
+    moved = false;
+    const rect = dragRow.getBoundingClientRect();
+    grabX = e.clientX - rect.left;
+    grabY = e.clientY - rect.top;
+    const ghostRow = dragRow.cloneNode(true);
+    ghostRow.classList.remove('is-dragging');
+    ghostTable = document.createElement('table');
+    ghostTable.className = 'table-modern drag-ghost';
+    const ghostBody = document.createElement('tbody');
+    ghostBody.append(ghostRow);
+    ghostTable.append(ghostBody);
+    ghostTable.style.width = `${rect.width}px`;
+    ghostTable.style.left = `${rect.left}px`;
+    ghostTable.style.top = `${rect.top}px`;
+    document.body.append(ghostTable);
+    dragRow.classList.add('is-dragging');
+    prevSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+    document.addEventListener('pointermove', onPointerMove);
+    document.addEventListener('pointerup', finish);
+    document.addEventListener('pointercancel', finish);
+  });
+}
+
 function dataTable({
   caption, columns, rows, empty = '暂无数据',
-  selectable = true, bulkActions = [], sortable = null,
+  selectable = true, bulkActions = [], sortable = null, dragSort = null, tableClass = '',
 }) {
   if (!rows.length) return h('div', { class: 'table-wrap' }, h('p', { class: 'empty', text: empty }));
   const capId = nextId('tbl');
@@ -421,8 +497,9 @@ function dataTable({
     );
   };
 
-  const allColumns = sortable
-    ? [...columns, {
+  const allColumns = [
+    ...columns,
+    ...(sortable ? [{
       label: '排序', class: 'tight',
       render: (row) => {
         const i = rows.indexOf(row);
@@ -430,10 +507,16 @@ function dataTable({
           button('↑', async () => sortable.onMove(i, -1), 'btn btn-sm'),
           button('↓', async () => sortable.onMove(i, 1), 'btn btn-sm'));
       },
-    }]
-    : columns;
+    }] : []),
+    ...(dragSort ? [{
+      label: '排序', class: 'tight drag-col',
+      render: () => h('button', {
+        type: 'button', class: 'drag-handle', title: '按住拖动排序', 'aria-label': '按住拖动排序',
+      }, '⋮⋮'),
+    }] : []),
+  ];
   const head = h('tr', {},
-    selectable ? h('th', { class: 'tight' }, h('input', {
+    selectable ? h('th', { class: 'tight pick-col' }, h('input', {
       type: 'checkbox', 'aria-label': '全选',
       onchange: (e) => {
         selected.clear();
@@ -441,20 +524,27 @@ function dataTable({
         sync();
       },
     })) : null,
-    allColumns.map((c) => h('th', { scope: 'col', class: c.num ? 'num' : null }, c.label)));
+    allColumns.map((c) => h('th', {
+      scope: 'col',
+      class: [c.num ? 'num' : '', c.class || ''].join(' ').trim() || null,
+      style: c.width ? { width: c.width } : null,
+    }, c.label)));
 
-  const body = rows.map((row, index) => h('tr', {},
+  const body = rows.map((row, index) => h('tr', { dataset: { index } },
     selectable ? h('td', { class: 'tight' }, h('input', {
       type: 'checkbox', class: 'row-pick', dataset: { index }, 'aria-label': `选择第 ${index + 1} 行`,
       onchange: (e) => { if (e.target.checked) selected.add(index); else selected.delete(index); sync(); },
     })) : null,
     allColumns.map((c) => h('td', { class: [c.num ? 'num' : '', c.class || ''].join(' ').trim() || null, 'data-label': c.label }, c.render(row)))));
 
+  const tbody = h('tbody', {}, body);
+  if (dragSort) enableDragSort(tbody, dragSort.onReorder);
+
   const tableWrap = h('div', { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-labelledby': capId },
-    h('table', { class: 'table-modern' },
+    h('table', { class: `table-modern ${tableClass}`.trim() },
       h('caption', { id: capId, class: 'sr-only', text: caption }),
       h('thead', {}, head),
-      h('tbody', {}, body)));
+      tbody));
   return selectable ? h('div', { class: 'stack' }, tableWrap, bulkbar) : tableWrap;
 }
 
@@ -2189,14 +2279,19 @@ function splitHotWords(raw) {
   return String(raw || '').split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
 }
 
-function hotWindowTabs(current) {
-  const windows = [['today', '今天'], ['3d', '近三天'], ['7d', '近七天'], ['month', '近一月']];
-  return h('nav', { class: 'tabs', 'aria-label': '热搜时间范围' },
-    windows.map(([code, label]) => h('a', {
-      href: `#hot-keywords?window=${code}`,
-      'aria-current': code === current ? 'page' : null,
-      text: label,
-    })));
+function hotWindowTabs(current, q = '') {
+  const windows = [['today', '今天'], ['3d', '近三天'], ['7d', '近七天'], ['month', '近一月'], ['3m', '近三月']];
+  const go = (code) => {
+    const params = new URLSearchParams({ window: code });
+    if (q) params.set('q', q);
+    location.hash = `#hot-keywords?${params}`;
+  };
+  return h('div', { class: 'seg', role: 'tablist', 'aria-label': '热搜时间范围' },
+    windows.map(([code, label]) => h('button', {
+      type: 'button',
+      'aria-pressed': String(code === current),
+      onclick: () => go(code),
+    }, label)));
 }
 
 async function renderHotKeywords(params) {
@@ -2205,107 +2300,85 @@ async function renderHotKeywords(params) {
   const data = await api(`/api/admin/hot-keywords?window=${encodeURIComponent(windowCode)}&limit=300&q=${encodeURIComponent(q)}`);
   const items = Array.isArray(data.items) ? data.items : [];
   const categories = Array.isArray(data.categories) ? data.categories.filter((c) => c.enabled !== false) : [];
-  const order = items.map((i) => i.keyword);
-
   const catOptions = [['', '未分类']].concat(categories.map((c) => [String(c.id), (c.emoji ? c.emoji + ' ' : '') + c.name]));
+
   const saveMeta = async (item, patch) => {
     await api('/api/admin/hot-keywords', {
       method: 'POST',
       body: Object.assign({
         keyword: item.keyword,
         category_id: item.category_id == null ? null : Number(item.category_id),
-        pinned: Boolean(item.pinned),
-        hidden: Boolean(item.hidden),
-        weight: Number(item.weight) || 0,
-        sort: Number(item.sort) || 0,
+        enabled: item.enabled !== false,
       }, patch),
     });
   };
 
-  const move = async (idx, dir) => {
-    const j = idx + dir;
-    if (j < 0 || j >= order.length) return;
-    const next = order.slice();
-    [next[idx], next[j]] = [next[j], next[idx]];
-    await api('/api/admin/hot-keywords/reorder', { method: 'POST', body: { keywords: next } });
-    toast('顺序已保存');
+  const move = async (from, to) => {
+    const next = items.slice();
+    const [row] = next.splice(from, 1);
+    next.splice(to, 0, row);
+    await api('/api/admin/hot-keywords/reorder', {
+      method: 'POST', body: { keywords: next.map((item) => item.keyword) },
+    });
+    toast('热搜顺序已保存');
     await afterMutation();
   };
 
   const create = button('新建热搜词', async () => {
     const done = await formDialog({
       title: '新建热搜词',
-      description: '没有搜索量的词也可以先创建；分类来自「热点分类」。',
+      description: '没有搜索量的词也可以先创建；创建后默认追加到榜单末尾。',
       fields: [
         { name: 'keyword', label: '热搜词', required: true, maxlength: 40 },
         { name: 'category', label: '分类', type: 'select', options: catOptions, value: '' },
-        { name: 'pinned', label: '置顶', type: 'checkbox', value: false },
-        { name: 'hidden', label: '隐藏（不出现在发现页）', type: 'checkbox', value: false },
-        { name: 'weight', label: '权重加成（可负）', type: 'number', value: 0 },
-        { name: 'sort', label: '排序（留空自动追加到末尾）', type: 'number', value: '' },
+        { name: 'enabled', label: '启用（在 Bot / MiniApp 展示）', type: 'checkbox', value: true },
       ],
       submitLabel: '创建',
       onSubmit: async (v) => {
-        const body = {
-          keyword: v.keyword.trim(),
-          category_id: v.category === '' ? null : Number(v.category),
-          pinned: Boolean(v.pinned),
-          hidden: Boolean(v.hidden),
-          weight: Number(v.weight) || 0,
-        };
-        if (String(v.sort).trim() !== '') body.sort = Number(v.sort);
-        await api('/api/admin/hot-keywords', { method: 'POST', body });
+        await api('/api/admin/hot-keywords', {
+          method: 'POST',
+          body: {
+            keyword: v.keyword.trim(),
+            category_id: v.category === '' ? null : Number(v.category),
+            enabled: Boolean(v.enabled),
+          },
+        });
       },
     });
     if (done !== null) { toast('已创建热搜词'); await afterMutation(); }
   }, 'btn btn-primary');
 
-  const searchInput = h('input', { type: 'search', placeholder: '搜索词', value: q, 'aria-label': '搜索热搜词' });
-  const searchForm = h('form', {
-    class: 'toolbar',
-    onsubmit: (e) => {
-      e.preventDefault();
-      const next = searchInput.value.trim();
-      location.hash = `#hot-keywords?window=${windowCode}${next ? '&q=' + encodeURIComponent(next) : ''}`;
-    },
-  }, searchInput, h('button', { type: 'submit', class: 'btn', text: '查找' }));
+  const searchInput = h('input', { type: 'search', placeholder: '搜索热搜词', value: q, 'aria-label': '搜索热搜词' });
+  const doSearch = () => {
+    const next = searchInput.value.trim();
+    location.hash = `#hot-keywords?window=${windowCode}${next ? '&q=' + encodeURIComponent(next) : ''}`;
+  };
+  searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
 
-  const catSelectFor = (item) => h('select', {
-    'aria-label': `${item.keyword} 分类`,
-    onchange: (e) => run(e.target, async () => {
-      await saveMeta(item, { category_id: e.target.value === '' ? null : Number(e.target.value) });
+  const catSelectFor = (item) => selectMenu({
+    value: String(item.category_id ?? ''),
+    options: catOptions,
+    ariaLabel: `「${item.keyword}」的分类`,
+    className: 'select-sm select-cat',
+    onChange: (v) => run(null, async () => {
+      await saveMeta(item, { category_id: v === '' ? null : Number(v) });
       toast(`已调整「${item.keyword}」的分类`);
       await afterMutation();
     }),
-  }, catOptions.map(([v, label]) => h('option', { value: v, selected: String(item.category_id ?? '') === v, text: label })));
-
-  const pinnedFor = (item) => h('input', {
-    type: 'checkbox', checked: Boolean(item.pinned),
-    onchange: (e) => run(e.target, async () => {
-      await saveMeta(item, { pinned: e.target.checked });
-      await afterMutation();
-    }),
   });
 
-  const hiddenFor = (item) => h('input', {
-    type: 'checkbox', checked: Boolean(item.hidden),
-    onchange: (e) => run(e.target, async () => {
-      await saveMeta(item, { hidden: e.target.checked });
+  const enabledFor = (item) => switchEl({
+    checked: item.enabled !== false,
+    label: `启用「${item.keyword}」`,
+    onChange: async (next) => {
+      await saveMeta(item, { enabled: next });
+      toast(`「${item.keyword}」已${next ? '开启' : '关闭'}`);
       await afterMutation();
-    }),
-  });
-
-  const weightFor = (item) => h('input', {
-    type: 'number', value: String(item.weight || 0), class: 'w-20',
-    onchange: (e) => run(e.target, async () => {
-      await saveMeta(item, { weight: Number(e.target.value) || 0 });
-      toast(`已更新「${item.keyword}」权重`);
-      await afterMutation();
-    }),
+    },
   });
 
   const columns = [
-    { label: '#', num: true, render: (item) => String(items.indexOf(item) + 1) },
+    { label: '#', class: 'seq', render: (item) => String(items.indexOf(item) + 1) },
     {
       label: '热搜词',
       render: (item) => [
@@ -2313,34 +2386,18 @@ async function renderHotKeywords(params) {
         item.managed ? h('span', { class: 'muted', text: ' · 已编排' }) : null,
       ],
     },
-    { label: '搜索次数', num: true, render: (item) => String(item.count || 0) },
+    { label: '搜索次数', num: true, class: 'col-count', render: (item) => fmtNum(item.count || 0) },
     { label: '分类', render: catSelectFor },
-    { label: '置顶', render: pinnedFor },
-    { label: '隐藏', render: hiddenFor },
-    { label: '权重', render: weightFor },
-    {
-      label: '排序', class: 'tight',
-      render: (item) => {
-        const i = items.indexOf(item);
-        return h('div', { class: 'row-actions actions-nowrap' },
-          button('↑', async () => move(i, -1), 'btn btn-sm'),
-          button('↓', async () => move(i, 1), 'btn btn-sm'));
-      },
-    },
+    { label: '状态', render: enabledFor },
   ];
 
   const table = dataTable({
     caption: '热搜词', rows: items, columns, empty: '暂无热搜词',
+    tableClass: 'hot-table', dragSort: { onReorder: move },
   });
 
-  const doSearch = () => {
-    const next = searchInput.value.trim();
-    location.hash = `#hot-keywords?window=${windowCode}${next ? '&q=' + encodeURIComponent(next) : ''}`;
-  };
-  searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
-
   const toolbar = h('div', { class: 'toolbar' },
-    hotWindowTabs(windowCode),
+    hotWindowTabs(windowCode, q),
     h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), searchInput),
     button('查找', doSearch, 'btn btn-sm btn-primary'),
     create);
@@ -2352,14 +2409,26 @@ async function renderHotCategories() {
   const data = await api('/api/admin/hot-categories');
   const cats = Array.isArray(data.categories) ? data.categories : [];
 
+  const saveCategory = (cat, patch) => api('/api/admin/hot-categories', {
+    method: 'POST',
+    body: {
+      slug: cat.slug,
+      emoji: cat.emoji || '',
+      name: cat.name,
+      keywords: Array.isArray(cat.keywords) ? cat.keywords : [],
+      enabled: cat.enabled !== false,
+      ...patch,
+    },
+  });
+
   const editor = (cat) => formDialog({
     title: cat ? `编辑分类「${cat.name}」` : '新建热点分类',
-    description: '分类是发现页的固定编排；关键词用于把热搜词归入该分类。',
+    description: '分类由后台人工编排，顺序与状态会同步到 Bot 和 MiniApp。',
     fields: [
       { name: 'emoji', label: '图标', value: cat ? cat.emoji : '🔥', maxlength: 8 },
       { name: 'name', label: '名称', required: true, value: cat ? cat.name : '', maxlength: 20 },
       { name: 'keywords', label: '关键词（逗号或换行分隔）', type: 'textarea', value: cat ? (cat.keywords || []).join('，') : '' },
-      { name: 'enabled', label: '启用（在发现页显示）', type: 'checkbox', value: cat ? cat.enabled : true },
+      { name: 'enabled', label: '启用（在发现页显示）', type: 'checkbox', value: cat ? cat.enabled !== false : true },
     ],
     submitLabel: cat ? '保存' : '创建',
     onSubmit: (v) => api('/api/admin/hot-categories', {
@@ -2374,12 +2443,13 @@ async function renderHotCategories() {
     }),
   });
 
-  const move = async (idx, dir) => {
-    const j = idx + dir;
-    if (j < 0 || j >= cats.length) return;
-    const order = cats.map((c) => c.slug);
-    [order[idx], order[j]] = [order[j], order[idx]];
-    await api('/api/admin/hot-categories/reorder', { method: 'POST', body: { slugs: order } });
+  const move = async (from, to) => {
+    const next = cats.slice();
+    const [row] = next.splice(from, 1);
+    next.splice(to, 0, row);
+    await api('/api/admin/hot-categories/reorder', {
+      method: 'POST', body: { slugs: next.map((c) => c.slug) },
+    });
     toast('分类顺序已保存');
     await afterMutation();
   };
@@ -2396,7 +2466,7 @@ async function renderHotCategories() {
   const deleteBtn = (c) => button('删除', async () => {
     const done = await formDialog({
       title: `删除分类「${c.name}」？`,
-      description: '删除后从发现页与热搜分类选项中移除；该分类下的热搜词会变为「未分类」，不会留下引用。',
+      description: '删除后从 Bot / MiniApp 发现页移除；该分类下的热搜词会变为「未分类」，不会留下引用。',
       submitLabel: '删除',
       tone: 'danger',
       onSubmit: () => api(`/api/admin/hot-categories/${encodeURIComponent(c.slug)}`, { method: 'DELETE' }),
@@ -2404,24 +2474,29 @@ async function renderHotCategories() {
     if (done !== null) { toast(`已删除「${c.name}」`); await afterMutation(); }
   }, 'btn btn-sm btn-quiet');
 
+  const enabledFor = (c) => switchEl({
+    checked: c.enabled !== false,
+    label: `启用分类「${c.name}」`,
+    onChange: async (next) => {
+      await saveCategory(c, { enabled: next });
+      toast(`分类「${c.name}」已${next ? '开启' : '关闭'}`);
+      await afterMutation();
+    },
+  });
+
   const columns = [
+    { label: '#', class: 'seq', render: (c) => String(cats.indexOf(c) + 1) },
     { label: '图标', render: (c) => c.emoji || '•' },
     { label: '名称', render: (c) => [h('b', { text: c.name }), h('div', { class: 'muted', text: c.slug })] },
-    { label: '关键词数', num: true, render: (c) => String((c.keywords || []).length) },
-    { label: '状态', render: (c) => (c.enabled ? '启用' : '停用') },
+    { label: '关键词数', num: true, class: 'col-count', render: (c) => String((c.keywords || []).length) },
     { label: '操作', render: (c) => h('div', { class: 'row actions-nowrap' }, editBtn(c), deleteBtn(c)) },
-    {
-      label: '排序', class: 'tight',
-      render: (c) => {
-        const i = cats.indexOf(c);
-        return h('div', { class: 'row-actions actions-nowrap' },
-          button('↑', async () => move(i, -1), 'btn btn-sm'),
-          button('↓', async () => move(i, 1), 'btn btn-sm'));
-      },
-    },
+    { label: '状态', render: enabledFor },
   ];
 
-  const table = dataTable({ caption: '热点分类', rows: cats, columns, empty: '暂无分类' });
+  const table = dataTable({
+    caption: '热点分类', rows: cats, columns, empty: '暂无分类',
+    tableClass: 'cat-table', dragSort: { onReorder: move },
+  });
   const toolbar = h('div', { class: 'toolbar' }, h('span', { class: 'grow' }), create);
   return { body: h('div', { class: 'stack' }, toolbar, table) };
 }
@@ -2902,7 +2977,7 @@ async function renderCollection(params) {
     value: String(row.hot_category_id ?? ''),
     options: [['', '未分类']].concat(
       categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()])),
-    ariaLabel: '分类', className: 'select-cat', width: 120,
+    ariaLabel: '分类', className: 'select-cat',
     onChange: async (v) => {
       try {
         await quick(row, { hot_category_id: v === '' ? null : Number(v) });

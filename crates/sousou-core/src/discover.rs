@@ -41,7 +41,7 @@ pub const DISCOVER_DOMAINS: &[DiscoverDomain] = &[
     DiscoverDomain { emoji: "🤖", name: "机器人", keywords: &["机器人", "Bot", "TG机器人", "自动化", "脚本"] },
 ];
 
-/// 运行时可配置的领域定义（来自 hot_categories 表；为空时退回内置 DISCOVER_DOMAINS）。
+/// 运行时可配置的领域定义（只来自 hot_categories 表；不使用内置兜底）。
 #[derive(Clone, Debug, Default)]
 pub struct DomainSpec {
     pub emoji: String,
@@ -54,9 +54,7 @@ pub struct DomainSpec {
 pub struct ClusterRule {
     pub keyword: String,
     pub category_index: Option<usize>,
-    pub pinned: bool,
-    pub hidden: bool,
-    pub weight: i64,
+    pub enabled: bool,
     /// 手动排序（越小越靠前；0 表示未编排，按热度）。
     pub sort: i64,
 }
@@ -67,6 +65,8 @@ pub struct DomainCluster {
     pub name: String,
     pub total: i64,
     pub hot: Vec<(String, i64)>,
+    /// 分类自身的关键词种子（来自数据库），用于前端兜底展示。
+    pub catalog: Vec<String>,
 }
 
 fn keyword_matches(domain_kw: &str, hot_kw: &str) -> bool {
@@ -117,6 +117,7 @@ pub fn cluster_hot_keywords(
                 name: d.name.to_string(),
                 total,
                 hot,
+                catalog: d.keywords.iter().map(|k| (*k).to_string()).collect(),
             }
         })
         .collect();
@@ -124,7 +125,7 @@ pub fn cluster_hot_keywords(
     (clusters, unmatched)
 }
 
-/// 内置领域转成运行时结构（用于首次启动/DB 为空时的兜底）。
+/// 内置领域只用于内存演示数据与单元测试；生产运行时不得作为分类兜底。
 pub fn builtin_domain_specs() -> Vec<DomainSpec> {
     DISCOVER_DOMAINS
         .iter()
@@ -136,7 +137,8 @@ pub fn builtin_domain_specs() -> Vec<DomainSpec> {
         .collect()
 }
 
-/// 聚类（带运营覆盖）：显式归类优先于词表匹配；隐藏词不参与；置顶优先、权重计入热度。
+/// 聚类（带运营覆盖）：显式归类优先于词表匹配；停用词不参与；
+/// 人工 `sort` 优先于自然热度，剩余按搜索次数降序。
 pub fn cluster_with_rules(
     hot: &[(String, i64)],
     domains: &[DomainSpec],
@@ -148,32 +150,30 @@ pub fn cluster_with_rules(
     for r in rules {
         rule_map.insert(r.keyword.to_lowercase(), r);
     }
-    let mut buckets: Vec<Vec<(String, i64, bool, i64)>> = vec![Vec::new(); domains.len()];
+    let mut buckets: Vec<Vec<(String, i64, i64)>> = vec![Vec::new(); domains.len()];
     let mut unmatched: Vec<(String, i64)> = Vec::new();
     for (kw, count) in hot {
         let lower = kw.to_lowercase();
         let rule = rule_map.get(&lower).copied();
-        if rule.map(|r| r.hidden).unwrap_or(false) {
+        if rule.map(|r| !r.enabled).unwrap_or(false) {
             continue;
         }
-        let score = *count + rule.map(|r| r.weight as i64).unwrap_or(0);
-        let pinned = rule.map(|r| r.pinned).unwrap_or(false);
-        let sort = rule.map(|r| r.sort as i64).filter(|s| *s > 0).unwrap_or(i64::MAX);
+        let sort = rule.map(|r| r.sort).filter(|s| *s > 0).unwrap_or(i64::MAX);
         let explicit = rule.and_then(|r| r.category_index).filter(|i| *i < domains.len());
         if let Some(i) = explicit {
-            buckets[i].push((kw.clone(), score, pinned, sort));
+            buckets[i].push((kw.clone(), *count, sort));
             continue;
         }
         let mut placed = false;
         for (i, domain) in domains.iter().enumerate() {
             if domain.keywords.iter().any(|dk| keyword_matches(dk, kw)) {
-                buckets[i].push((kw.clone(), score, pinned, sort));
+                buckets[i].push((kw.clone(), *count, sort));
                 placed = true;
                 break;
             }
         }
         if !placed {
-            unmatched.push((kw.clone(), score));
+            unmatched.push((kw.clone(), *count));
         }
     }
     let clusters: Vec<DomainCluster> = domains
@@ -181,14 +181,19 @@ pub fn cluster_with_rules(
         .zip(buckets.into_iter())
         .map(|(d, mut hot)| {
             hot.sort_by(|a, b| {
-                b.2.cmp(&a.2)
-                    .then(a.3.cmp(&b.3))
+                a.2.cmp(&b.2)
                     .then(b.1.cmp(&a.1))
-                    .then(a.0.cmp(&b.0))
+                    .then(a.0.to_lowercase().cmp(&b.0.to_lowercase()))
             });
-            let total: i64 = hot.iter().map(|(_, c, _, _)| (*c).max(0)).sum();
-            let words: Vec<(String, i64)> = hot.into_iter().take(per_domain).map(|(k, c, _, _)| (k, c)).collect();
-            DomainCluster { emoji: d.emoji.clone(), name: d.name.clone(), total, hot: words }
+            let total: i64 = hot.iter().map(|(_, c, _)| (*c).max(0)).sum();
+            let words: Vec<(String, i64)> = hot.into_iter().take(per_domain).map(|(k, c, _)| (k, c)).collect();
+            DomainCluster {
+                emoji: d.emoji.clone(),
+                name: d.name.clone(),
+                total,
+                hot: words,
+                catalog: d.keywords.clone(),
+            }
         })
         .collect();
     (clusters, unmatched)
@@ -232,25 +237,19 @@ mod tests {
             ClusterRule {
                 keyword: "电影".to_string(),
                 category_index: Some(5),
-                pinned: false,
-                hidden: false,
-                weight: 0,
+                enabled: true,
                 sort: 1,
             },
             ClusterRule {
                 keyword: "自定义词".to_string(),
                 category_index: Some(5),
-                pinned: false,
-                hidden: false,
-                weight: 0,
+                enabled: true,
                 sort: 0,
             },
             ClusterRule {
                 keyword: "隐藏词".to_string(),
                 category_index: None,
-                pinned: false,
-                hidden: true,
-                weight: 0,
+                enabled: false,
                 sort: 0,
             },
         ];

@@ -77,9 +77,7 @@ fn row_to_hot_keyword_meta(r: &sqlx::postgres::PgRow) -> HotKeywordMeta {
     HotKeywordMeta {
         keyword: r.get("keyword"),
         category_id: r.get("category_id"),
-        pinned: r.get("pinned"),
-        hidden: r.get("hidden"),
-        weight: r.get("weight"),
+        enabled: r.get("enabled"),
         sort: r.get("sort"),
     }
 }
@@ -2708,12 +2706,10 @@ impl StorageRepository for PostgresRedisStorage {
 
     async fn upsert_hot_keyword_meta(&self, meta: &HotKeywordMeta) -> Result<HotKeywordMeta> {
         let keyword = meta.keyword.to_lowercase();
-        let row = sqlx::query("INSERT INTO hot_keyword_meta (keyword, category_id, pinned, hidden, weight, sort) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (keyword) DO UPDATE SET category_id = EXCLUDED.category_id, pinned = EXCLUDED.pinned, hidden = EXCLUDED.hidden, weight = EXCLUDED.weight, sort = EXCLUDED.sort, updated_at = NOW() RETURNING *")
+        let row = sqlx::query("INSERT INTO hot_keyword_meta (keyword, category_id, enabled, sort) VALUES ($1, $2, $3, $4) ON CONFLICT (keyword) DO UPDATE SET category_id = EXCLUDED.category_id, enabled = EXCLUDED.enabled, sort = EXCLUDED.sort, updated_at = NOW() RETURNING *")
         .bind(&keyword)
         .bind(meta.category_id)
-        .bind(meta.pinned)
-        .bind(meta.hidden)
-        .bind(meta.weight)
+        .bind(meta.enabled)
         .bind(meta.sort)
         .fetch_one(&self.pg)
         .await

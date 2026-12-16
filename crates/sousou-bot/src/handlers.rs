@@ -185,9 +185,7 @@ async fn discover_hot_clusters(
         .map(|m| sousou_core::discover::ClusterRule {
             keyword: m.keyword.clone(),
             category_index: m.category_id.and_then(|id| id_to_index.get(&id).copied()),
-            pinned: m.pinned,
-            hidden: m.hidden,
-            weight: m.weight as i64,
+            enabled: m.enabled,
             sort: m.sort as i64,
         })
         .collect();
@@ -243,18 +241,13 @@ async fn render_discover_keywords(
             for (k, _) in &c.hot {
                 words.push(k.clone());
             }
-            let curated = sousou_core::discover::DISCOVER_DOMAINS
-                .iter()
-                .find(|d| d.name == c.name)
-                .map(|d| d.keywords)
-                .unwrap_or(&[]);
-            for kw in curated {
+            for kw in &c.catalog {
                 if !words.iter().any(|w| w == kw) {
-                    words.push((*kw).to_string());
+                    words.push(kw.clone());
                 }
             }
             format!(
-                "🧭 {} {}\n\n热搜词按热度排序，未命中的词表作为兜底。\n\n点击关键词即可搜索：",
+                "🧭 {} {}\n\n热搜词按热度排序，分类词表作为补充。\n\n点击关键词即可搜索：",
                 c.emoji, c.name
             )
         }
@@ -1180,43 +1173,12 @@ async fn render_hot_page(
     let rows = ctx
         .engine
         .storage
-        .hot_keywords(from, to, 50)
+        .hot_keywords(from, to, 300)
         .await
         .unwrap_or_default();
-    // 后台「热搜榜」可以创建/排序/隐藏热搜词：把运营覆盖合并进自然热搜。
+    // 自然热度 + 后台人工顺序，与管理后台 / MiniApp 共用同一套规则。
     let meta = ctx.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
-    let meta_map: std::collections::HashMap<String, &sousou_core::HotKeywordMeta> =
-        meta.iter().map(|m| (m.keyword.to_lowercase(), m)).collect();
-    let mut merged: Vec<(String, i64)> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (kw, c) in rows {
-        let lower = kw.to_lowercase();
-        if meta_map.get(&lower).map(|m| m.hidden).unwrap_or(false) {
-            continue;
-        }
-        if seen.insert(lower) {
-            merged.push((kw, c));
-        }
-    }
-    for m in meta.iter() {
-        if m.hidden {
-            continue;
-        }
-        let lower = m.keyword.to_lowercase();
-        if seen.insert(lower) {
-            merged.push((m.keyword.clone(), 0));
-        }
-    }
-    merged.sort_by(|a, b| {
-        let ma = meta_map.get(&a.0.to_lowercase());
-        let mb = meta_map.get(&b.0.to_lowercase());
-        let pa = ma.map(|m| m.pinned).unwrap_or(false);
-        let pb = mb.map(|m| m.pinned).unwrap_or(false);
-        let sa = ma.map(|m| if m.sort > 0 { m.sort as i64 } else { i64::MAX }).unwrap_or(i64::MAX);
-        let sb = mb.map(|m| if m.sort > 0 { m.sort as i64 } else { i64::MAX }).unwrap_or(i64::MAX);
-        pb.cmp(&pa).then(sa.cmp(&sb)).then(b.1.cmp(&a.1)).then(a.0.cmp(&b.0))
-    });
-    let rows = merged;
+    let rows = sousou_core::hot::merge_hot_keywords(rows, &meta, false);
     let (pfrom, pto) = window.previous_range(now);
     let previous = ctx
         .engine
@@ -3381,16 +3343,14 @@ mod hot_page_tests {
     }
 
     #[tokio::test]
-    async fn managed_hot_words_are_merged_and_hidden_words_dropped() {
+    async fn managed_hot_words_are_merged_and_disabled_words_dropped() {
         let ctx = test_ctx().await;
         ctx.engine
             .storage
             .upsert_hot_keyword_meta(&HotKeywordMeta {
                 keyword: "运营热词".to_string(),
                 category_id: None,
-                pinned: true,
-                hidden: false,
-                weight: 0,
+                enabled: true,
                 sort: 10,
             })
             .await
@@ -3400,9 +3360,7 @@ mod hot_page_tests {
             .upsert_hot_keyword_meta(&HotKeywordMeta {
                 keyword: "隐藏热词".to_string(),
                 category_id: None,
-                pinned: false,
-                hidden: true,
-                weight: 0,
+                enabled: false,
                 sort: 20,
             })
             .await

@@ -1,4 +1,5 @@
 pub mod discover;
+pub mod hot;
 pub mod config;
 pub mod error;
 pub mod heartbeat;

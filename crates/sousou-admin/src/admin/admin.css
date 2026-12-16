@@ -41,6 +41,9 @@
   --mute-bg: var(--mute-bg-l); --mute-fg: var(--mute-fg-l);
   --series-1: var(--series-1-l); --series-2: var(--series-2-l); --grid: var(--grid-l);
 
+  /* Shared control sizes: category selectors use one global width everywhere. */
+  --select-cat-w: 132px;
+
   @media (prefers-color-scheme: dark) {
     --bg: var(--bg-d); --surface: var(--surface-d); --surface-2: var(--surface-2-d);
     --border: var(--border-d); --text: var(--text-d); --text-2: var(--text-2-d);
@@ -576,6 +579,31 @@ dialog.dlg footer { display: flex; justify-content: flex-end; gap: 8px; margin-t
 .table-modern tbody tr.is-selected { background: color-mix(in oklab, var(--focus) 9%, transparent); }
 .table-modern td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .table-modern td.tight { width: 1%; white-space: nowrap; }
+.table-modern th.seq, .table-modern td.seq { text-align: center; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.table-modern.drag-ghost {
+  position: fixed; z-index: 100; margin: 0; pointer-events: none;
+  border-collapse: separate; border-spacing: 0; table-layout: fixed;
+  background: var(--surface); border: 1px solid var(--focus);
+  border-radius: 10px; overflow: hidden;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, .38), 0 0 0 1px color-mix(in oklab, var(--focus) 35%, transparent);
+  opacity: .96;
+}
+.table-modern.drag-ghost td { background: var(--surface); border-bottom: 1px solid var(--border); }
+.table-modern tbody tr { transition: background .12s ease, opacity .12s ease; }
+.drag-handle {
+  width: 30px; min-width: 30px; height: 28px; min-height: 28px; padding: 0;
+  border: 1px solid transparent; border-radius: 6px; background: transparent;
+  color: var(--text-2); font-size: 16px; line-height: 1; letter-spacing: -2px;
+  cursor: grab; touch-action: none; user-select: none;
+}
+.drag-handle:hover { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+.drag-handle:active { cursor: grabbing; }
+.table-modern tbody tr.is-dragging {
+  opacity: .30; background: color-mix(in oklab, var(--focus) 16%, transparent);
+  outline: 2px dashed color-mix(in oklab, var(--focus) 70%, transparent); outline-offset: -2px;
+}
+.table-modern tbody tr.is-dragging td { border-bottom-color: transparent; }
+
 
 .cell-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .cell-main b { font-weight: 600; }
@@ -660,7 +688,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 
 /* Row selects: narrower type/category + centred text. */
 .table-modern .select-sm.select-type { width: 78px; max-width: 78px; padding: 5px 4px; }
-.table-modern .select-sm.select-cat { width: 88px; max-width: 88px; padding: 5px 4px; }
+.table-modern .select-menu.select-cat { width: var(--select-cat-w); max-width: var(--select-cat-w); padding: 5px 8px; }
 .table-modern .select-sm { text-align: center; text-align-last: center; }
 
 
@@ -754,6 +782,10 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .actions-nowrap { flex-wrap: nowrap; }
 
 .table-modern thead th.num { text-align: right; }
+
+/* Numeric stat columns get fixed breathing room and optical centring so digits
+   never sit flush against the next column. */
+.table-modern th.col-count, .table-modern td.col-count { width: 108px; min-width: 108px; text-align: center; }
 
 
 /* Unified form contract: section card + responsive grid + sticky action bar. */

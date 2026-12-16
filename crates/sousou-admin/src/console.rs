@@ -3385,40 +3385,9 @@ pub async fn public_hot_keywords(
     // 多取一些用于 total 计数与趋势对比，最后再按 limit 截断。
     let fetch = limit.max(300);
     let rows = st.engine.storage.hot_keywords(from, to, fetch).await?;
-    // 后台「热搜榜」可以创建/排序/隐藏热搜词：把运营覆盖合并进自然热搜。
+    // 自然热度 + 后台人工顺序；停用词不进入公开热搜。
     let meta = st.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
-    let meta_map: std::collections::HashMap<String, &sousou_core::HotKeywordMeta> =
-        meta.iter().map(|m| (m.keyword.to_lowercase(), m)).collect();
-    let mut merged: Vec<(String, i64)> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (kw, c) in rows {
-        let lower = kw.to_lowercase();
-        if meta_map.get(&lower).map(|m| m.hidden).unwrap_or(false) {
-            continue;
-        }
-        if seen.insert(lower) {
-            merged.push((kw, c));
-        }
-    }
-    for m in meta.iter() {
-        if m.hidden {
-            continue;
-        }
-        let lower = m.keyword.to_lowercase();
-        if seen.insert(lower) {
-            merged.push((m.keyword.clone(), 0));
-        }
-    }
-    merged.sort_by(|a, b| {
-        let ma = meta_map.get(&a.0.to_lowercase());
-        let mb = meta_map.get(&b.0.to_lowercase());
-        let pa = ma.map(|m| m.pinned).unwrap_or(false);
-        let pb = mb.map(|m| m.pinned).unwrap_or(false);
-        let sa = ma.map(|m| if m.sort > 0 { m.sort as i64 } else { i64::MAX }).unwrap_or(i64::MAX);
-        let sb = mb.map(|m| if m.sort > 0 { m.sort as i64 } else { i64::MAX }).unwrap_or(i64::MAX);
-        pb.cmp(&pa).then(sa.cmp(&sb)).then(b.1.cmp(&a.1)).then(a.0.cmp(&b.0))
-    });
-    let rows = merged;
+    let rows = sousou_core::hot::merge_hot_keywords(rows, &meta, false);
     let (pfrom, pto) = window.previous_range(now);
     let previous = st
         .engine
@@ -3523,9 +3492,7 @@ pub async fn public_discover_domains(
         .map(|m| sousou_core::discover::ClusterRule {
             keyword: m.keyword.clone(),
             category_index: m.category_id.and_then(|id| id_to_index.get(&id).copied()),
-            pinned: m.pinned,
-            hidden: m.hidden,
-            weight: m.weight as i64,
+            enabled: m.enabled,
             sort: m.sort as i64,
         })
         .collect();
@@ -3534,11 +3501,8 @@ pub async fn public_discover_domains(
     let domains_json: Vec<serde_json::Value> = clusters
         .into_iter()
         .enumerate()
-        .map(|(i, c)| {
-            let catalog: Vec<String> = domains
-                .get(i)
-                .map(|d| d.keywords.clone())
-                .unwrap_or_default();
+        .map(|(_i, c)| {
+            let catalog = c.catalog.clone();
             json!({
                 "emoji": c.emoji,
                 "name": c.name,
@@ -3705,69 +3669,24 @@ pub async fn admin_list_hot_keywords(
         categories.iter().map(|c| (c.id, c.name.clone())).collect();
 
     let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_lowercase());
-    let mut seen = std::collections::HashSet::new();
-    let mut items: Vec<serde_json::Value> = Vec::new();
-    for (kw, count) in rows {
-        let lower = kw.to_lowercase();
-        if !seen.insert(lower.clone()) {
-            continue;
-        }
-        if let Some(n) = &needle {
-            if !lower.contains(n) {
-                continue;
-            }
-        }
-        let m = meta_map.get(&lower);
-        items.push(json!({
-            "keyword": kw,
-            "count": count,
-            "category_id": m.and_then(|x| x.category_id),
-            "category_name": m.and_then(|x| x.category_id).and_then(|id| cat_names.get(&id).cloned()),
-            "pinned": m.map(|x| x.pinned).unwrap_or(false),
-            "hidden": m.map(|x| x.hidden).unwrap_or(false),
-            "weight": m.map(|x| x.weight).unwrap_or(0),
-            "sort": m.map(|x| x.sort).unwrap_or(0),
-            "managed": m.is_some(),
-        }));
-    }
-    // 只有运营覆盖、暂时没有搜索量的词也列出来，便于预先归类。
-    for m in meta.iter() {
-        let lower = m.keyword.to_lowercase();
-        if seen.contains(&lower) {
-            continue;
-        }
-        if let Some(n) = &needle {
-            if !lower.contains(n) {
-                continue;
-            }
-        }
-        items.push(json!({
-            "keyword": m.keyword,
-            "count": 0,
-            "category_id": m.category_id,
-            "category_name": m.category_id.and_then(|id| cat_names.get(&id).cloned()),
-            "pinned": m.pinned,
-            "hidden": m.hidden,
-            "weight": m.weight,
-            "sort": m.sort,
-            "managed": true,
-        }));
-    }
-    items.sort_by(|a, b| {
-        let sa = a.get("sort").and_then(|v| v.as_i64()).unwrap_or(0);
-        let sb = b.get("sort").and_then(|v| v.as_i64()).unwrap_or(0);
-        let ka = if sa > 0 { sa } else { i64::MAX };
-        let kb = if sb > 0 { sb } else { i64::MAX };
-        let ca = a.get("count").and_then(|v| v.as_i64()).unwrap_or(0);
-        let cb = b.get("count").and_then(|v| v.as_i64()).unwrap_or(0);
-        ka.cmp(&kb).then(cb.cmp(&ca)).then(
-            a.get("keyword")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .cmp(b.get("keyword").and_then(|v| v.as_str()).unwrap_or("")),
-        )
-    });
-    items.truncate(limit);
+    let merged = sousou_core::hot::merge_hot_keywords(rows, &meta, true);
+    let items: Vec<serde_json::Value> = merged
+        .into_iter()
+        .filter(|(kw, _)| needle.as_ref().map(|n| kw.to_lowercase().contains(n)).unwrap_or(true))
+        .take(limit)
+        .map(|(kw, count)| {
+            let m = meta_map.get(&kw.to_lowercase());
+            json!({
+                "keyword": kw,
+                "count": count,
+                "category_id": m.and_then(|x| x.category_id),
+                "category_name": m.and_then(|x| x.category_id).and_then(|id| cat_names.get(&id).cloned()),
+                "enabled": m.map(|x| x.enabled).unwrap_or(true),
+                "sort": m.map(|x| x.sort).unwrap_or(0),
+                "managed": m.is_some(),
+            })
+        })
+        .collect();
     let cats: Vec<serde_json::Value> = categories
         .iter()
         .map(|c| json!({ "id": c.id, "slug": c.slug, "emoji": c.emoji, "name": c.name, "sort": c.sort, "enabled": c.enabled, "keywords": c.keywords }))
@@ -3784,9 +3703,7 @@ pub async fn admin_list_hot_keywords(
 pub struct HotKeywordUpsertReq {
     pub keyword: String,
     pub category_id: Option<i64>,
-    pub pinned: Option<bool>,
-    pub hidden: Option<bool>,
-    pub weight: Option<i32>,
+    pub enabled: Option<bool>,
     pub sort: Option<i32>,
 }
 
@@ -3813,9 +3730,7 @@ pub async fn admin_upsert_hot_keyword(
         .upsert_hot_keyword_meta(&sousou_core::HotKeywordMeta {
             keyword: keyword.to_string(),
             category_id: body.category_id,
-            pinned: body.pinned.unwrap_or(false),
-            hidden: body.hidden.unwrap_or(false),
-            weight: body.weight.unwrap_or(0),
+            enabled: body.enabled.unwrap_or_else(|| current.map(|m| m.enabled).unwrap_or(true)),
             sort,
         })
         .await?;
@@ -3849,9 +3764,7 @@ pub async fn admin_reorder_hot_keywords(
                 .upsert_hot_keyword_meta(&sousou_core::HotKeywordMeta {
                     keyword: kw.clone(),
                     category_id: None,
-                    pinned: false,
-                    hidden: false,
-                    weight: 0,
+                    enabled: true,
                     sort: 0,
                 })
                 .await;

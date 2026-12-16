@@ -2489,6 +2489,8 @@ mod hot_window_storage_tests {
     #[tokio::test]
     async fn submission_review_roundtrip_and_approval() {
         let storage = MemoryStorage::new();
+        // 该测试验证单条申请的状态机，不依赖演示种子数据。
+        storage.submission_reviews.write().clear();
         let pending = storage
             .upsert_submission_review(&SubmissionReview {
                 id: 0,
@@ -2584,9 +2586,7 @@ mod hot_window_storage_tests {
             .upsert_hot_keyword_meta(&HotKeywordMeta {
                 keyword: "归类词".to_string(),
                 category_id: Some(first.id),
-                pinned: false,
-                hidden: false,
-                weight: 0,
+                enabled: true,
                 sort: 10,
             })
             .await
@@ -2634,9 +2634,7 @@ mod hot_window_storage_tests {
             .upsert_hot_keyword_meta(&HotKeywordMeta {
                 keyword: "电影".to_string(),
                 category_id: Some(custom.id),
-                pinned: true,
-                hidden: false,
-                weight: 5,
+                enabled: true,
                 sort: 10,
             })
             .await

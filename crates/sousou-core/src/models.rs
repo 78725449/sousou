@@ -962,16 +962,21 @@ pub struct HotCategory {
     pub enabled: bool,
 }
 
-/// 热搜词的运营覆盖：归类、置顶、隐藏与权重加成。
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// 热搜词的运营覆盖：归类、启停与人工排序。
+/// 默认按自然热度；`sort > 0` 时人工排序优先。
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HotKeywordMeta {
     pub keyword: String,
     pub category_id: Option<i64>,
-    pub pinned: bool,
-    pub hidden: bool,
-    pub weight: i32,
+    pub enabled: bool,
     /// 手动排序（越小越靠前；0 表示未编排，按热度）。
     pub sort: i32,
+}
+
+impl Default for HotKeywordMeta {
+    fn default() -> Self {
+        Self { keyword: String::new(), category_id: None, enabled: true, sort: 0 }
+    }
 }
 
 /// A facet definition: `key` is the facet dimension (e.g. "kind", "video") and
