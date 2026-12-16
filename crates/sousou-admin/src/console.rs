@@ -2519,6 +2519,7 @@ pub async fn admin_quick_peer(
 pub struct SubmissionReviewsQuery {
     pub status: Option<String>,
     pub kind: Option<String>,
+    pub q: Option<String>,
     pub limit: Option<usize>,
 }
 
@@ -2584,6 +2585,27 @@ pub async fn admin_list_submission_reviews(
             .storage
             .list_submission_reviews(status, kind, limit, 0)
             .await?
+    };
+    let needle = q
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| v.trim_start_matches('@').to_lowercase());
+    let rows: Vec<_> = match needle {
+        Some(needle) => rows
+            .into_iter()
+            .filter(|r| {
+                r.chat_title.to_lowercase().contains(&needle)
+                    || r.chat_username
+                        .as_deref()
+                        .map(|u| u.to_lowercase().contains(&needle))
+                        .unwrap_or(false)
+                    || r.chat_id.to_string().contains(&needle)
+                    || r.submitted_by.to_string().contains(&needle)
+            })
+            .collect(),
+        None => rows,
     };
     let ids: Vec<i64> = rows.iter().map(|r| r.chat_id).collect();
     let metrics = st

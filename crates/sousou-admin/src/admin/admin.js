@@ -2885,15 +2885,26 @@ async function renderCollection(params) {
   };
 }
 
-function submissionTabs(current) {
+function submissionTabs(current, q = '') {
   const options = [['pending', '待处理'], ['approved', '已通过'], ['rejected', '已驳回'], ['all', '全部']];
+  const input = h('input', {
+    type: 'search', value: q, placeholder: '标题 / @用户名 / 提交人',
+    'aria-label': '搜索收录申请',
+  });
+  const go = (status) => {
+    location.hash = hashFor('submission-queue', { status, q: input.value.trim() });
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(current); });
   return h('div', { class: 'toolbar' },
     h('div', { class: 'seg', role: 'tablist', 'aria-label': '收录审核状态' },
       options.map(([value, label]) => h('button', {
         type: 'button',
         'aria-pressed': String(value === current),
-        onclick: () => { location.hash = hashFor('submission-queue', { status: value }); },
-      }, label))));
+        onclick: () => go(value),
+      }, label))),
+    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), input),
+    button('搜索', () => go(current), 'btn btn-sm btn-primary'),
+    button('刷新', () => afterMutation(), 'btn btn-sm'));
 }
 
 function hoursLeft(observation) {
@@ -2904,7 +2915,8 @@ function hoursLeft(observation) {
 
 async function renderSubmissionQueue(params) {
   const status = params.get('status') || 'pending';
-  const data = await api(`/api/admin/submission-reviews?status=${encodeURIComponent(status)}&limit=300`);
+  const q = params.get('q') || '';
+  const data = await api(`/api/admin/submission-reviews?status=${encodeURIComponent(status)}&q=${encodeURIComponent(q)}&limit=300`);
   const rows = Array.isArray(data.reviews) ? data.reviews : [];
   const selected = new Map();
 
@@ -3058,8 +3070,8 @@ async function renderSubmissionQueue(params) {
   };
 
   return {
-    body: h('div', { class: 'stack' }, submissionTabs(status), table, bulk),
-    actions: [refreshButton()],
+    body: h('div', { class: 'stack' }, submissionTabs(status, q), table, bulk),
+    actions: [],
   };
 }
 

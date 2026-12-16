@@ -626,3 +626,5 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .queue-table .chip { align-self: flex-start; }
 
 .actions-nowrap { flex-wrap: nowrap; }
+
+.table-modern thead th.num { text-align: right; }
