@@ -787,6 +787,13 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
    never sit flush against the next column. */
 .table-modern thead th.col-count, .table-modern tbody td.col-count { width: 108px; min-width: 108px; text-align: left; }
 
+/* Inline double-click editing for compact tables (hot categories). */
+.inline-edit { display: inline-flex; align-items: center; min-height: 30px; min-width: 32px; padding: 2px 4px; margin: -2px -4px; border-radius: 6px; cursor: text; }
+.inline-edit:hover { background: var(--surface-2); }
+.inline-edit:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.inline-edit-input { width: 100%; min-width: 60px; height: 28px; padding: 2px 8px; border: 1px solid var(--focus); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
+.inline-edit-input:focus { outline: none; }
+
 
 /* Unified form contract: section card + responsive grid + sticky action bar. */
 .form-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 16px; }

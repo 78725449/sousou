@@ -2450,10 +2450,6 @@ async function renderHotCategories() {
     if (done !== null) { toast('已创建分类'); await afterMutation(); }
   }, 'btn btn-primary');
 
-  const editBtn = (c) => button('编辑', async () => {
-    const done = await editor(c);
-    if (done !== null) { toast(`已保存「${c.name}」`); await afterMutation(); }
-  }, 'btn btn-sm');
   const deleteBtn = (c) => button('删除', async () => {
     const done = await formDialog({
       title: `删除分类「${c.name}」？`,
@@ -2475,11 +2471,50 @@ async function renderHotCategories() {
     },
   });
 
+  const inlineCell = (cat, field, value, { maxlength, label, multiline = false }) => {
+    const cell = h('div', { class: 'inline-edit', title: `双击编辑${label}`, tabindex: '0', role: 'button' },
+      multiline
+        ? h('div', {}, h('b', { text: cat.name }), h('div', { class: 'muted', text: cat.slug }))
+        : h('span', { text: value || '•' }));
+    const start = () => {
+      if (cell.querySelector('input')) return;
+      const input = h('input', {
+        type: 'text', class: 'inline-edit-input', value: value || '', maxlength,
+        'aria-label': `编辑${label}`,
+      });
+      const finish = async (commit) => {
+        if (!input.isConnected) return;
+        const next = input.value.trim();
+        if (!commit || next === (value || '')) { await afterMutation(); return; }
+        if (field === 'name' && !next) { toast('名称不能为空', 'error'); await afterMutation(); return; }
+        try {
+          await saveCategory(cat, { [field]: next });
+          toast(`已保存「${field === 'name' ? next : cat.name}」`);
+        } catch (err) {
+          toast(`保存失败：${errorMessage(err)}`, 'error');
+        }
+        await afterMutation();
+      };
+      let settled = false;
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); if (!settled) { settled = true; finish(true); } }
+        else if (e.key === 'Escape') { e.preventDefault(); if (!settled) { settled = true; finish(false); } }
+      });
+      input.addEventListener('blur', () => { setTimeout(() => { if (!settled) { settled = true; finish(true); } }, 0); });
+      cell.replaceChildren(input);
+      input.focus();
+      input.select();
+    };
+    cell.addEventListener('dblclick', start);
+    cell.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); start(); } });
+    return cell;
+  };
+
   const columns = [
     { label: '#', class: 'seq', render: (c) => String(cats.indexOf(c) + 1) },
-    { label: '图标', render: (c) => c.emoji || '•' },
-    { label: '名称', render: (c) => [h('b', { text: c.name }), h('div', { class: 'muted', text: c.slug })] },
-    { label: '操作', render: (c) => h('div', { class: 'row actions-nowrap' }, editBtn(c), deleteBtn(c)) },
+    { label: '图标', render: (c) => inlineCell(c, 'emoji', c.emoji, { maxlength: 8, label: '图标' }) },
+    { label: '名称', render: (c) => inlineCell(c, 'name', c.name, { maxlength: 20, label: '名称', multiline: true }) },
+    { label: '操作', render: (c) => h('div', { class: 'row actions-nowrap' }, deleteBtn(c)) },
     { label: '状态', render: enabledFor },
   ];
 
