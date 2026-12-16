@@ -584,3 +584,21 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
   content: ""; width: 14px; height: 14px; border-radius: 50%;
   background: var(--text); opacity: .75;
 }
+
+
+/* Grade palette — deliberately avoids status colours (green / amber / red). */
+.chip.cyan { background: color-mix(in oklab, #06b6d4 20%, transparent); color: #22d3ee; }
+.chip.pink { background: color-mix(in oklab, #ec4899 22%, transparent); color: #f472b6; }
+
+/* Switch: make the off state visible (track tint + white knob + border). */
+.switch .track {
+  background: color-mix(in oklab, var(--text) 26%, transparent);
+  border: 1px solid color-mix(in oklab, var(--text) 22%, transparent);
+  width: 36px; height: 20px;
+}
+.switch .track::after {
+  background: #ffffff; width: 16px; height: 16px; top: 1px; left: 1px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .35);
+}
+.switch input:checked + .track { background: var(--pos); border-color: var(--pos); }
+.switch input:checked + .track::after { transform: translateX(16px); }

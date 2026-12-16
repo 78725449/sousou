@@ -2534,9 +2534,11 @@ async function renderCollectionDocs(params, kind) {
 
 function collectionTier(score) {
   const n = Number(score || 0);
-  if (n >= 0.7) return 'A';
-  if (n >= 0.45) return 'B';
-  return 'C';
+  if (n >= 0.8) return 'A';
+  if (n >= 0.65) return 'B';
+  if (n >= 0.5) return 'C';
+  if (n >= 0.35) return 'D';
+  return 'E';
 }
 
 function selectMenu({ value, options, onChange, ariaLabel, className = '', width = null }) {
@@ -2749,11 +2751,11 @@ async function renderCollection(params) {
 
   const nsfwChip = (row) => (row.is_nsfw
     ? h('span', { class: 'filter-glyph', title: '成人内容', 'aria-label': '成人内容', text: '🔞' })
-    : h('span', { class: 'filter-dot', title: '非成人内容', 'aria-label': '非成人内容', text: '•' }));
+    : h('span', { class: 'filter-dot', title: '非成人内容', 'aria-label': '非成人内容' }));
 
   const tierChip = (row) => {
     const tier = collectionTier(row.quality_score);
-    const tone = { A: 'info', B: 'purple', C: 'mute' }[tier] || 'mute';
+    const tone = { A: 'info', B: 'cyan', C: 'purple', D: 'pink', E: 'mute' }[tier] || 'mute';
     return h('span', { class: `chip ${tone}`, text: `${tier} · ${row.doc_count ?? 0}条` });
   };
 
