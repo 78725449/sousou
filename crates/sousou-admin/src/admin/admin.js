@@ -2005,8 +2005,12 @@ function parseRoute() {
 }
 
 function pageHead(section, actions = []) {
-  return h('div', { class: 'page-head' },
-    h('div', {}, h('h1', { tabindex: '-1', text: section.title }), h('p', { text: section.desc })),
+  const group = NAV_GROUPS.find((g) => g.sections.includes(section.id));
+  return h('div', { class: 'page-bar', tabindex: '-1' },
+    h('nav', { class: 'crumbs', 'aria-label': '当前位置' },
+      h('span', { text: group ? group.label : '后台' }),
+      h('span', { class: 'crumb-sep', text: '/' }),
+      h('strong', { 'aria-current': 'page', text: section.label })),
     actions.length ? h('div', { class: 'row' }, actions) : null);
 }
 
@@ -2035,7 +2039,7 @@ async function renderRoute({ focus = false } = {}) {
       h('p', { text: `加载失败：${errorMessage(err)}` }),
       h('button', { type: 'button', class: 'btn', text: '重试', onclick: () => renderRoute() })));
   }
-  if (focus) $('#main h1')?.focus();
+  if (focus) $('#main .page-bar')?.focus();
 }
 
 function updateCounts(finance) {
@@ -2404,6 +2408,33 @@ const COLLECTION_KINDS = [
 
 const PEER_KINDS = new Set(['all', 'channel', 'group']);
 
+function infoDot(text) {
+  const dot = h('button', { type: 'button', class: 'info-dot', 'aria-label': text, title: text, text: 'i' });
+  dot.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    showTip(dot, text);
+  });
+  return dot;
+}
+
+function showTip(anchor, text) {
+  let tip = document.getElementById('ui-tip');
+  if (!tip) {
+    tip = h('div', { id: 'ui-tip', role: 'tooltip', hidden: true });
+    document.body.append(tip);
+  }
+  tip.textContent = text;
+  tip.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  const width = tip.offsetWidth;
+  const left = Math.min(window.innerWidth - width - 12, Math.max(12, r.left + r.width / 2 - width / 2));
+  tip.style.left = `${left}px`;
+  tip.style.top = `${r.bottom + 8}px`;
+  clearTimeout(showTip.timer);
+  showTip.timer = setTimeout(() => { tip.hidden = true; }, 4000);
+}
+
 function kpiRow(items) {
   return h('div', { class: 'kpi-row' }, items.map((it) => {
     const node = it.href ? h('a', { class: 'kpi is-click', href: it.href }) : h('div', { class: 'kpi' });
@@ -2491,9 +2522,9 @@ async function renderCollectionDocs(params, kind) {
     body: h('div', { class: 'stack' },
       h('div', { class: 'toolbar' }, segmented(COLLECTION_KINDS, kind, (v) => {
         location.hash = hashFor('collection', { kind: v });
-      }), h('p', { class: 'muted', text: '内容类条目来自 indexed_documents，只读；频道/群组请切到对应分类做运营配置。' })),
+      }), h('span', { class: 'grow' }), refreshButton()),
       table),
-    actions: [refreshButton()],
+    actions: [],
   };
 }
 
@@ -2603,16 +2634,16 @@ async function renderCollection(params) {
         syncSelection();
       },
     })),
-    h('th', { text: '频道 / 群组' }),
-    h('th', { text: '类型' }),
-    h('th', { text: '状态' }),
-    h('th', { text: '归属' }),
-    h('th', { class: 'num', text: '成员 / 在线' }),
-    h('th', { class: 'hide-md', text: '质量' }),
-    h('th', { text: '公开收录' }),
-    h('th', { class: 'hide-md', text: '安全模式' }),
-    h('th', { class: 'hide-md', text: '触发模式' }),
-    h('th', { text: '' })));
+    h('th', {}, '频道 / 群组', infoDot('已收录的频道或群组。点“详情”看完整信息；点“接管”后才可以配置下面的开关。')),
+    h('th', {}, '类型', infoDot('频道（单向广播）或群组（多人聊天）。类型决定可用能力：群组才有成员发言、群管与在线人数。')),
+    h('th', {}, '状态', infoDot('正常＝参与搜索与采集；待审＝等待人工审核；已拉黑＝永久排除；已下线＝保留数据但不对外。')),
+    h('th', {}, '归属', infoDot('机器人是否已接管该条目。未接管时只能查看；接管后会生成运营配置，开关才可修改。')),
+    h('th', { class: 'num' }, '成员 / 在线', infoDot('成员数为最近一次采集的 Telegram 成员数；在线为最近一次统计的在线人数，频道通常为 0。')),
+    h('th', { class: 'hide-md' }, '质量', infoDot('0–1 的内容质量分（活跃度、互动、内容实质），参与榜单与搜索排序；低于 0.3 建议复查。')),
+    h('th', {}, '公开收录', infoDot('开启：该频道/群组出现在对外搜索结果与榜单。关闭：立即从结果中移除，但数据与采集保留。')),
+    h('th', { class: 'hide-md' }, '安全模式', infoDot('开启后启用反垃圾、违禁词与入群验证等默认策略；关闭则只保留人工规则。')),
+    h('th', { class: 'hide-md' }, '触发模式', infoDot('群内搜索的响应方式：全量＝任意消息都尝试搜索；前缀＝仅以指定前缀开头时响应；关闭＝群内不响应。')),
+    h('th', {}, '操作', infoDot('接管：为未接管的条目创建运营配置。详情：查看概览、开关状态与关联入口。'))));
 
   const body = h('tbody');
   for (const row of rows) {
@@ -2681,9 +2712,8 @@ async function renderCollection(params) {
       ]),
       toolbar,
       table,
-      bulk,
-      h('p', { class: 'muted', text: '开关即时生效：关闭公开收录后，该频道/群组不再出现在对外结果；触发模式决定群内搜索如何响应（全量 / 仅前缀 / 关闭）。' })),
-    actions: [refreshButton()],
+      bulk),
+    actions: [],
   };
 }
 

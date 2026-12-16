@@ -490,3 +490,17 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .drawer-section > h3 { margin: 0 0 8px; font-size: 12px; letter-spacing: .04em; color: var(--text-2); text-transform: uppercase; }
 
 @media (max-width: 1100px) { .table-modern .hide-md { display: none; } }
+
+
+/* Page bar: replace heavy h1+desc with a slim breadcrumb; explanations live on column ⓘ. */
+.page-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; min-height: 26px; }
+.crumbs { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+.crumbs strong { color: var(--text); font-weight: 600; }
+.crumb-sep { opacity: .5; }
+
+.info-dot { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; margin-left: 4px; padding: 0; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font: 600 9px/1 ui-sans-serif, system-ui; cursor: help; vertical-align: 1px; }
+.info-dot:hover, .info-dot:focus-visible { border-color: var(--ink); color: var(--text); }
+.info-dot:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+#ui-tip { position: fixed; z-index: 60; max-width: 280px; padding: 8px 10px; border-radius: 8px; background: var(--ink); color: var(--on-ink); font-size: 12px; line-height: 1.5; box-shadow: 0 8px 24px rgba(0,0,0,.22); pointer-events: none; }
+#ui-tip[hidden] { display: none; }
