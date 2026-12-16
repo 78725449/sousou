@@ -2407,6 +2407,10 @@ const COLLECTION_KINDS = [
 ];
 
 const PEER_KINDS = new Set(['all', 'channel', 'group']);
+const KIND_ICONS = {
+  channel: '📣', group: '👥', video: '🎬', photo: '🖼️',
+  music: '🎧', message: '💬', bot: '🤖', file: '📁',
+};
 
 function infoDot(text) {
   const dot = h('button', { type: 'button', class: 'info-dot', 'aria-label': text, title: text, text: 'i' });
@@ -2571,7 +2575,7 @@ async function renderCollection(params) {
     categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
 
   const toolbar = h('div', { class: 'toolbar list-toolbar' },
-    filterSelect('kind', kind, COLLECTION_KINDS.map(([v, t]) => [v, v === 'all' ? '全部类型' : v === 'channel' ? '📣 频道' : v === 'group' ? '👥 群组' : t]), '类型', (v) => go({ kind: v })),
+    filterSelect('kind', kind, COLLECTION_KINDS.map(([v, t]) => [v, v === 'all' ? '全部类型' : `${KIND_ICONS[v] || ''} ${t}`.trim()]), '类型', (v) => go({ kind: v })),
     filterSelect('status', status, [['all', '全部状态'], ['active', '已收录'], ['pending', '待审核'], ['down', '已下架']], '状态', (v) => go({ status: v })),
     filterSelect('category', category, categoryOptions, '分类', (v) => go({ category: v })),
     filterSelect('nsfw', nsfw, [['all', '全部内容'], ['restricted', '成人内容'], ['normal', '过滤成人']], '成人内容', (v) => go({ nsfw: v })),
@@ -2653,7 +2657,7 @@ async function renderCollection(params) {
   };
 
   const typeCell = (row) => {
-    const el = h('select', { class: 'select-sm', 'aria-label': '类型' },
+    const el = h('select', { class: 'select-sm select-type', 'aria-label': '类型' },
       [['channel', '📣 频道'], ['group', '👥 群组']]
         .map(([v, t]) => h('option', { value: v, selected: row.kind === v, text: t })));
     el.addEventListener('change', async () => {
@@ -2678,7 +2682,7 @@ async function renderCollection(params) {
   const categoryCell = (row) => {
     const options = [['', '未分类']].concat(
       categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
-    const el = h('select', { class: 'select-sm', 'aria-label': '分类' },
+    const el = h('select', { class: 'select-sm select-cat', 'aria-label': '分类' },
       options.map(([v, t]) => h('option', { value: v, selected: String(row.hot_category_id ?? '') === v, text: t })));
     el.addEventListener('change', async () => {
       try {
@@ -2693,13 +2697,13 @@ async function renderCollection(params) {
   };
 
   const nsfwChip = (row) => h('span', {
-    class: `chip ${row.is_nsfw ? 'warn' : 'good'}`,
+    class: `chip ${row.is_nsfw ? 'bad' : 'mute'}`,
     text: row.is_nsfw ? '是' : '否',
   });
 
   const tierChip = (row) => {
     const tier = collectionTier(row.quality_score);
-    const tone = { S: 'good', A: 'info', B: 'warn', C: 'bad' }[tier] || 'mute';
+    const tone = { S: 'good', A: 'good', B: 'warn', C: 'bad' }[tier] || 'mute';
     return h('span', { class: `chip ${tone}`, text: `${tier} · ${row.doc_count ?? 0}条` });
   };
 

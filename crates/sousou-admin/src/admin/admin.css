@@ -522,3 +522,17 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 
 .bulkbar { flex-wrap: wrap; row-gap: 8px; }
 .bulk-label { font-size: 12px; color: var(--text-2); margin-left: 6px; }
+
+
+/* Info dot: global button sets min-height 32px — reset it so the dot stays a circle. */
+.info-dot {
+  min-width: 16px; min-height: 16px; width: 16px; height: 16px;
+  padding: 0; border-radius: 50%; display: inline-flex;
+  align-items: center; justify-content: center; line-height: 1;
+  font-size: 10px; font-weight: 700; flex: none; box-sizing: border-box;
+}
+
+/* Row selects: narrower type/category + centred text. */
+.table-modern .select-sm.select-type { width: 78px; max-width: 78px; padding: 5px 4px; }
+.table-modern .select-sm.select-cat { width: 88px; max-width: 88px; padding: 5px 4px; }
+.table-modern .select-sm { text-align: center; text-align-last: center; }
