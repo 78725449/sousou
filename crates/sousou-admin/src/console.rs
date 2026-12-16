@@ -81,6 +81,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/peers/manage", get(admin_list_peers))
         .route("/api/admin/peers/{id}/settings", post(admin_update_peer_settings))
         .route("/api/admin/peers/{id}/claim", post(admin_claim_peer))
+        .route("/api/admin/peers/{id}/quick", post(admin_quick_peer))
         .route("/api/admin/submission-reviews", get(admin_list_submission_reviews))
         .route("/api/admin/submission-reviews/{id}/review", post(admin_review_submission))
         .route("/api/admin/algorithm-weights", get(admin_get_algorithm_weights).post(admin_set_algorithm_weights))
@@ -2172,6 +2173,9 @@ pub struct PeersQuery {
     kind: Option<String>,
     status: Option<String>,
     q: Option<String>,
+    category: Option<String>,
+    nsfw: Option<String>,
+    blacklist: Option<String>,
     limit: Option<usize>,
     offset: Option<usize>,
 }
@@ -2186,6 +2190,24 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let offset = q.offset.unwrap_or(0);
     let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let category_filter = q
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_string);
+    let nsfw_filter = q
+        .nsfw
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("all")
+        .to_string();
+    let blacklist_filter = q
+        .blacklist
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("all")
+        .to_string();
 
     // P0：一次取足再在内存里按类型过滤/分页；数据量上来后下推到 SQL。
     let peers = st
@@ -2203,6 +2225,10 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
         .map(|g| (g.chat_id, g))
         .collect();
 
+    let categories = st.engine.storage.list_categories(None).await.unwrap_or_default();
+    let category_names: std::collections::HashMap<i64, String> =
+        categories.iter().map(|c| (c.id, c.name.clone())).collect();
+
     let mut rows: Vec<Value> = Vec::new();
     let mut total = 0usize;
     let mut channels = 0usize;
@@ -2210,6 +2236,7 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
     let mut managed = 0usize;
     let mut pending = 0usize;
     for view in peers {
+        let category_id = view.category_id;
         let p = view.peer;
         total += 1;
         if p.peer_type == "channel" {
@@ -2227,6 +2254,26 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
         if kind != "all" && p.peer_type != kind {
             continue;
         }
+        if let Some(cat) = category_filter.as_deref() {
+            let ok = if cat == "none" {
+                category_id.is_none()
+            } else {
+                category_id.map(|id| id.to_string() == cat).unwrap_or(false)
+            };
+            if !ok {
+                continue;
+            }
+        }
+        match nsfw_filter.as_str() {
+            "normal" if p.is_nsfw => continue,
+            "restricted" if !p.is_nsfw => continue,
+            _ => {}
+        }
+        match blacklist_filter.as_str() {
+            "yes" if p.status != "blacklisted" => continue,
+            "no" if p.status == "blacklisted" => continue,
+            _ => {}
+        }
         rows.push(json!({
             "id": p.id,
             "username": p.username,
@@ -2238,6 +2285,9 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
             "quality_score": p.quality_score,
             "is_nsfw": p.is_nsfw,
             "doc_count": view.doc_count,
+            "avg_views": p.avg_views,
+            "category_id": category_id,
+            "category_name": category_id.and_then(|id| category_names.get(&id).cloned()),
             "last_message_at": p.last_message_at,
             "updated_at": p.updated_at,
             "settings": match gs {
@@ -2252,6 +2302,7 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
                     "shield_words": g.shield_words.len(),
                     "has_welcome": g.welcome_config.is_some(),
                     "has_timed_ads": g.timed_ads.is_some(),
+                    "self_promo_enabled": g.self_promo_enabled,
                 }),
                 None => json!({ "managed": false }),
             },
@@ -2272,6 +2323,7 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
             "managed": managed,
             "pending": pending,
         },
+        "categories": categories.iter().map(|c| json!({ "id": c.id, "name": c.name })).collect::<Vec<_>>(),
     })))
 }
 
@@ -2357,6 +2409,7 @@ pub async fn admin_claim_peer(State(st): State<AdminState>, Path(chat_id): Path<
         timed_ads: None,
         menu_config: None,
         bot_is_admin: false,
+        self_promo_enabled: false,
         created_at: None,
         updated_at: None,
     };
@@ -2369,6 +2422,48 @@ pub async fn admin_claim_peer(State(st): State<AdminState>, Path(chat_id): Path<
     )
     .await;
     Ok(Json(json!({ "ok": true })))
+}
+
+
+pub async fn admin_quick_peer(
+    State(st): State<AdminState>,
+    Path(peer_id): Path<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let mut changed: Vec<String> = Vec::new();
+    if let Some(status) = body.get("status").and_then(Value::as_str) {
+        let status = status.trim();
+        if !["pending", "active", "blacklisted", "dead"].contains(&status) {
+            return Err(ApiError::bad_request("status 只能是 pending/active/blacklisted/dead"));
+        }
+        st.engine.storage.set_peer_status(peer_id, status).await?;
+        changed.push(format!("status={status}"));
+    }
+    if let Some(v) = body.get("category_id") {
+        let category = if v.is_null() { None } else { v.as_i64() };
+        st.engine.storage.set_peer_category(peer_id, category).await?;
+        changed.push(format!("category={category:?}"));
+    }
+    if let Some(is_nsfw) = body.get("is_nsfw").and_then(Value::as_bool) {
+        st.engine.storage.set_peer_nsfw(peer_id, is_nsfw).await?;
+        changed.push(format!("nsfw={is_nsfw}"));
+    }
+    if let Some(promo) = body.get("self_promo").and_then(Value::as_bool) {
+        let Some(mut gs) = st.engine.storage.get_group_settings(peer_id).await? else {
+            return Err(ApiError::bad_request("该条目尚未接管，无法设置推送"));
+        };
+        gs.self_promo_enabled = promo;
+        st.engine.storage.upsert_group_settings(&gs).await?;
+        changed.push(format!("self_promo={promo}"));
+    }
+    audit(
+        &st,
+        "peer.quick",
+        &format!("peer:{peer_id}"),
+        json!({ "changes": changed }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "changes": changed })))
 }
 
 #[derive(Deserialize)]

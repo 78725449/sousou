@@ -2528,38 +2528,58 @@ async function renderCollectionDocs(params, kind) {
   };
 }
 
+function collectionTier(score) {
+  const n = Number(score || 0);
+  if (n >= 0.8) return 'S';
+  if (n >= 0.65) return 'A';
+  if (n >= 0.45) return 'B';
+  return 'C';
+}
+
+function filterSelect(name, value, options, label, onPick) {
+  const el = h('select', { class: 'select-sm', 'aria-label': label, name },
+    options.map(([v, text]) => h('option', { value: v, selected: v === value, text })));
+  el.addEventListener('change', () => onPick(el.value));
+  return el;
+}
+
 async function renderCollection(params) {
   const kind = params.get('kind') || 'all';
   const q = params.get('q') || '';
   const status = params.get('status') || 'all';
+  const category = params.get('category') || 'all';
+  const nsfw = params.get('nsfw') || 'all';
+  const blacklist = params.get('blacklist') || 'all';
   if (!PEER_KINDS.has(kind)) return renderCollectionDocs(params, kind);
 
-  const data = await api(`/api/admin/peers/manage?kind=${encodeURIComponent(kind)}&status=${encodeURIComponent(status)}&q=${encodeURIComponent(q)}&limit=100`);
+  const qs = new URLSearchParams({ kind, status, q, category, nsfw, blacklist, limit: '100' });
+  const data = await api(`/api/admin/peers/manage?${qs.toString()}`);
   const rows = Array.isArray(data.rows) ? data.rows : [];
   const summary = data.summary || {};
+  const categories = Array.isArray(data.categories) ? data.categories : [];
   const selected = new Map();
 
   const go = (patch) => {
-    location.hash = hashFor('collection', { kind, q, status, ...patch });
+    location.hash = hashFor('collection', { kind, q, status, category, nsfw, blacklist, ...patch });
   };
 
   const search = h('input', {
-    type: 'search', value: q, placeholder: '标题 / @用户名 / ID',
-    'aria-label': '搜索频道或群组',
+    type: 'search', value: q, placeholder: '用户名 / 标题', 'aria-label': '搜索用户名或标题',
   });
   search.addEventListener('keydown', (e) => { if (e.key === 'Enter') go({ q: search.value.trim() }); });
 
-  const statusSelect = h('select', { class: 'select-sm', 'aria-label': '状态筛选' },
-    [['all', '全部状态'], ['active', '正常'], ['pending', '待审'], ['blacklisted', '已拉黑'], ['dead', '已下线']]
-      .map(([v, label]) => h('option', { value: v, selected: v === status, text: label })));
-  statusSelect.addEventListener('change', () => go({ status: statusSelect.value }));
+  const categoryOptions = [['all', '全部分类'], ['none', '未分类']].concat(
+    categories.map((c) => [String(c.id), c.name]));
 
-  const toolbar = h('div', { class: 'toolbar' },
-    segmented(COLLECTION_KINDS, kind, (v) => go({ kind: v })),
+  const toolbar = h('div', { class: 'toolbar list-toolbar' },
+    filterSelect('kind', kind, COLLECTION_KINDS.map(([v, t]) => [v, v === 'all' ? '全部类型' : t]), '类型', (v) => go({ kind: v })),
+    filterSelect('status', status, [['all', '全部状态'], ['active', '正常'], ['pending', '待审'], ['blacklisted', '已拉黑'], ['dead', '已下线']], '状态', (v) => go({ status: v })),
+    filterSelect('category', category, categoryOptions, '分类', (v) => go({ category: v })),
+    filterSelect('nsfw', nsfw, [['all', '成人：全部'], ['normal', '成人：正常'], ['restricted', '成人：限制']], '成人内容', (v) => go({ nsfw: v })),
+    filterSelect('blacklist', blacklist, [['all', '拉黑：全部'], ['yes', '拉黑：已拉黑'], ['no', '拉黑：未拉黑']], '拉黑状态', (v) => go({ blacklist: v })),
     h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
-    statusSelect,
     button('搜索', () => go({ q: search.value.trim() }), 'btn btn-sm btn-primary'),
-    button('刷新', async () => { await afterMutation(); }));
+    button('刷新', () => afterMutation(), 'btn btn-sm'));
 
   const bulk = h('div', { class: 'bulkbar', hidden: true });
   const renderBulk = () => {
@@ -2571,17 +2591,15 @@ async function renderCollection(params) {
       button('取消选择', () => { selected.clear(); syncSelection(); }, 'btn btn-sm btn-quiet'),
     );
   };
-
   const syncSelection = () => {
     document.querySelectorAll('tr[data-peer]').forEach((tr) => {
       const on = selected.has(Number(tr.dataset.peer));
       tr.classList.toggle('is-selected', on);
-      const box = tr.querySelector('input[type="checkbox"]');
+      const box = tr.querySelector('input.row-pick');
       if (box) box.checked = on;
     });
     renderBulk();
   };
-
   const bulkApply = async (value) => {
     const targets = [...selected.values()].filter((r) => r.settings?.managed);
     if (!targets.length) { toast('所选条目都未由机器人接管，无法设置'); return; }
@@ -2593,7 +2611,96 @@ async function renderCollection(params) {
     await afterMutation();
   };
 
-  const patchSettings = (row, body) => api(`/api/admin/peers/${row.id}/settings`, { method: 'POST', body });
+  const quick = (row, body) => api(`/api/admin/peers/${row.id}/quick`, { method: 'POST', body });
+
+  const confirmBlacklist = async (row) => {
+    const ok = await formDialog({
+      title: `拉黑「${row.title || row.id}」？`,
+      description: '拉黑后立即从搜索与榜单移除，并加入黑名单；可在“拉黑：已拉黑”里恢复。',
+      fields: [{ name: 'note', label: '原因（可选）', maxlength: 200 }],
+      submitLabel: '确认拉黑',
+      onSubmit: async () => true,
+    });
+    if (!ok) return;
+    await quick(row, { status: 'blacklisted' });
+    toast('已拉黑');
+    await afterMutation();
+  };
+
+  const statusCell = (row) => {
+    const el = h('select', { class: 'select-sm', 'aria-label': '状态' },
+      [['active', '正常'], ['pending', '待审'], ['blacklisted', '已拉黑'], ['dead', '已下线']]
+        .map(([v, t]) => h('option', { value: v, selected: row.status === v, text: t })));
+    el.addEventListener('change', async () => {
+      const next = el.value;
+      try {
+        if (next === 'blacklisted') {
+          const ok = await formDialog({
+            title: `拉黑「${row.title || row.id}」？`,
+            description: '拉黑后立即从搜索与榜单移除，并加入黑名单。',
+            submitLabel: '确认拉黑',
+            onSubmit: async () => true,
+          });
+          if (!ok) { el.value = row.status; return; }
+        }
+        await quick(row, { status: next });
+        toast('状态已更新');
+        await afterMutation();
+      } catch (err) {
+        el.value = row.status;
+        toast(`保存失败：${errorMessage(err)}`);
+      }
+    });
+    return el;
+  };
+
+  const categoryCell = (row) => {
+    const options = [['', '未分类']].concat(categories.map((c) => [String(c.id), c.name]));
+    const el = h('select', { class: 'select-sm', 'aria-label': '分类' },
+      options.map(([v, t]) => h('option', { value: v, selected: String(row.category_id ?? '') === v, text: t })));
+    el.addEventListener('change', async () => {
+      try {
+        await quick(row, { category_id: el.value === '' ? null : Number(el.value) });
+        toast('分类已更新');
+      } catch (err) { toast(`保存失败：${errorMessage(err)}`); await afterMutation(); }
+    });
+    return el;
+  };
+
+  const nsfwCell = (row) => {
+    const el = h('select', { class: 'select-sm', 'aria-label': '成人内容' },
+      [['normal', '正常'], ['restricted', '限制']]
+        .map(([v, t]) => h('option', { value: v, selected: (row.is_nsfw ? 'restricted' : 'normal') === v, text: t })));
+    el.addEventListener('change', async () => {
+      try {
+        await quick(row, { is_nsfw: el.value === 'restricted' });
+        toast('成人标记已更新');
+      } catch (err) { toast(`保存失败：${errorMessage(err)}`); await afterMutation(); }
+    });
+    return el;
+  };
+
+  const promoCell = (row, managed) => {
+    if (!managed) {
+      return h('button', {
+        type: 'button', class: 'btn btn-sm', text: '接管',
+        onclick: async () => {
+          try {
+            await api(`/api/admin/peers/${row.id}/claim`, { method: 'POST' });
+            toast('已接管，可配置推送');
+            await afterMutation();
+          } catch (err) { toast(`接管失败：${errorMessage(err)}`); }
+        },
+      });
+    }
+    return switchEl({
+      checked: Boolean(row.settings?.self_promo_enabled), label: '拉新推送',
+      onChange: async (v) => {
+        await quick(row, { self_promo: v });
+        toast(v ? '已开启拉新推送' : '已关闭拉新推送');
+      },
+    });
+  };
 
   const openDetail = (row) => {
     const s = row.settings || {};
@@ -2602,9 +2709,12 @@ async function renderCollection(params) {
         ['ID', h('code', { text: String(row.id) })],
         ['用户名', row.username ? `@${row.username}` : '—'],
         ['类型', row.kind === 'channel' ? '频道' : '群组'],
-        ['状态', h('span', { class: `chip ${row.status === 'active' ? 'good' : row.status === 'pending' ? 'warn' : 'bad'}`, text: LABELS.peer?.[row.status]?.[0] || row.status })],
+        ['状态', LABELS.peer?.[row.status]?.[0] || row.status],
         ['成员 / 在线', `${fmtCompact(row.member_count)} / ${fmtCompact(row.online_count)}`],
+        ['曝光（均浏览）', fmtCompact(Math.round(Number(row.avg_views || 0)))],
         ['质量分', Number(row.quality_score || 0).toFixed(3)],
+        ['等级', `${collectionTier(row.quality_score)} · ${row.doc_count ?? 0} 条`],
+        ['分类', row.category_name || '未分类'],
         ['索引内容', String(row.doc_count ?? 0)],
         ['最近消息', row.last_message_at ? time(row.last_message_at) : '—'],
         ['更新时间', time(row.updated_at)],
@@ -2613,11 +2723,12 @@ async function renderCollection(params) {
         ['归属用户', String(s.owner_tg_uid ?? '—')],
         ['机器人管理员', s.bot_is_admin ? '是' : '否'],
         ['公开收录', s.allow_public_index ? '开启' : '关闭'],
+        ['拉新推送', s.self_promo_enabled ? '开启' : '关闭'],
         ['安全模式', s.safe_mode ? '开启' : '关闭'],
         ['触发模式', s.trigger_mode],
         ['自动删除', `${s.auto_delete_secs || 0} 秒`],
         ['屏蔽词', `${s.shield_words || 0} 条`],
-      ]) : h('p', { class: 'muted', text: '该条目尚未由机器人接管：把机器人拉进群/频道并设为管理员后，才能配置运营开关。' })),
+      ]) : h('p', { class: 'muted', text: '该条目尚未由机器人接管：把机器人拉进群/频道并设为管理员，或点「接管」。' })),
       drawerSection('关联', h('div', { class: 'row' },
         h('a', { class: 'btn btn-sm', href: hashFor('submission-queue'), text: '审核队列' }),
         h('a', { class: 'btn btn-sm', href: hashFor('crawl-queue'), text: '采集队列' }),
@@ -2634,72 +2745,55 @@ async function renderCollection(params) {
         syncSelection();
       },
     })),
-    h('th', {}, '频道 / 群组', infoDot('已收录的频道或群组。点“详情”看完整信息；点“接管”后才可以配置下面的开关。')),
-    h('th', {}, '类型', infoDot('频道（单向广播）或群组（多人聊天）。类型决定可用能力：群组才有成员发言、群管与在线人数。')),
-    h('th', {}, '状态', infoDot('正常＝参与搜索与采集；待审＝等待人工审核；已拉黑＝永久排除；已下线＝保留数据但不对外。')),
-    h('th', {}, '归属', infoDot('机器人是否已接管该条目。未接管时只能查看；接管后会生成运营配置，开关才可修改。')),
-    h('th', { class: 'num' }, '成员 / 在线', infoDot('成员数为最近一次采集的 Telegram 成员数；在线为最近一次统计的在线人数，频道通常为 0。')),
-    h('th', { class: 'hide-md' }, '质量', infoDot('0–1 的内容质量分（活跃度、互动、内容实质），参与榜单与搜索排序；低于 0.3 建议复查。')),
-    h('th', {}, '公开收录', infoDot('开启：该频道/群组出现在对外搜索结果与榜单。关闭：立即从结果中移除，但数据与采集保留。')),
-    h('th', { class: 'hide-md' }, '安全模式', infoDot('开启后启用反垃圾、违禁词与入群验证等默认策略；关闭则只保留人工规则。')),
-    h('th', { class: 'hide-md' }, '触发模式', infoDot('群内搜索的响应方式：全量＝任意消息都尝试搜索；前缀＝仅以指定前缀开头时响应；关闭＝群内不响应。')),
-    h('th', {}, '操作', infoDot('接管：为未接管的条目创建运营配置。详情：查看概览、开关状态与关联入口。'))));
+    h('th', {}, '资源', infoDot('标题与 @用户名；ID 显示在第二行，用于排查。')),
+    h('th', {}, '类型', infoDot('频道或群组，由 Telegram 采集数据决定，后台不改写。')),
+    h('th', { class: 'num' }, '人数', infoDot('最近一次采集到的成员数。')),
+    h('th', { class: 'num hide-md' }, '曝光', infoDot('平均浏览（avg_views），用于判断内容触达；不是搜索曝光。')),
+    h('th', {}, '状态', infoDot('正常＝参与搜索与采集；待审＝等待审核；已拉黑＝永久排除；已下线＝保留数据但不对外。')),
+    h('th', { class: 'hide-md' }, '等级', infoDot('按质量分映射的等级（S≥0.8 / A≥0.65 / B≥0.45 / C）+ 已索引条数。')),
+    h('th', {}, '分类', infoDot('人工归类；未接管时不可改。分类用于发现页与榜单筛选。')),
+    h('th', {}, '成人', infoDot('标记为“限制”的内容不出现在默认结果，需开启过滤或明确搜索才展示。')),
+    h('th', {}, '推送', infoDot('开启后该频道/群组参与拉新推送；未接管时点“接管”。')),
+    h('th', {}, '拉黑', infoDot('一键拉黑：立即移出搜索与榜单并加入黑名单，可在“拉黑：已拉黑”中恢复。')),
+    h('th', {}, '详情', infoDot('查看完整概览、运营开关与关联入口。'))));
 
   const body = h('tbody');
   for (const row of rows) {
     const s = row.settings || {};
     const managed = Boolean(s.managed);
-    const box = h('input', {
-      type: 'checkbox', 'aria-label': `选择 ${row.title}`,
+    const pick = h('input', {
+      type: 'checkbox', class: 'row-pick', 'aria-label': `选择 ${row.title}`,
       onchange: (e) => { if (e.target.checked) selected.set(row.id, row); else selected.delete(row.id); syncSelection(); },
     });
     const tr = h('tr', { dataset: { peer: String(row.id) } },
-      h('td', { class: 'tight' }, box),
+      h('td', { class: 'tight' }, pick),
       h('td', {}, h('div', { class: 'cell-main' },
         h('b', { text: row.title || `#${row.id}` }),
         h('span', { text: `${row.username ? `@${row.username} · ` : ''}${row.id}` }))),
       h('td', {}, h('span', { class: 'chip', text: row.kind === 'channel' ? '频道' : '群组' })),
-      h('td', {}, h('span', { class: `chip ${row.status === 'active' ? 'good' : row.status === 'pending' ? 'warn' : 'bad'}`, text: LABELS.peer?.[row.status]?.[0] || row.status })),
-      h('td', {}, managed
-        ? h('span', { class: `chip ${s.bot_is_admin ? 'info' : 'warn'}`, text: s.bot_is_admin ? '机器人管理员' : '已接管' })
-        : h('span', { class: 'chip warn', text: '未接管' })),
-      h('td', { class: 'num' }, `${fmtCompact(row.member_count)} / ${fmtCompact(row.online_count)}`),
-      h('td', { class: 'hide-md' }, h('span', { class: 'meter', title: `质量分 ${Number(row.quality_score || 0).toFixed(3)}` },
-        h('i', { style: { width: `${Math.round(Math.min(1, Math.max(0, Number(row.quality_score || 0))) * 100)}%` } }))),
-      h('td', {}, switchEl({
-        checked: Boolean(s.allow_public_index), disabled: !managed, label: '公开收录',
-        onChange: async (v) => { await patchSettings(row, { allow_public_index: v }); toast(v ? '已设为公开收录' : '已取消公开收录'); },
-      })),
-      h('td', { class: 'hide-md' }, switchEl({
-        checked: Boolean(s.safe_mode), disabled: !managed, label: '安全模式',
-        onChange: async (v) => { await patchSettings(row, { safe_mode: v }); toast(v ? '已开启安全模式' : '已关闭安全模式'); },
-      })),
-      h('td', { class: 'hide-md' }, h('select', {
-        class: 'select-sm', disabled: !managed, 'aria-label': '触发模式',
-        onchange: async (e) => {
-          try { await patchSettings(row, { trigger_mode: e.target.value }); toast('触发模式已更新'); }
-          catch (err) { toast(`保存失败：${errorMessage(err)}`); await afterMutation(); }
-        },
-      }, [['all', '全量'], ['prefix', '前缀'], ['off', '关闭']]
-        .map(([v, label]) => h('option', { value: v, selected: (s.trigger_mode || 'off') === v, text: label })))),
-      h('td', { class: 'tight' }, h('div', { class: 'row-actions' },
-        managed
-          ? null
-          : button('接管', async () => {
-            try {
-              await api(`/api/admin/peers/${row.id}/claim`, { method: 'POST' });
-              toast('已接管，可配置运营开关');
-              await afterMutation();
-            } catch (err) { toast(`接管失败：${errorMessage(err)}`); }
-          }, 'btn btn-sm'),
-        button('详情', () => openDetail(row), 'btn btn-sm btn-quiet'))));
+      h('td', { class: 'num' }, fmtCompact(row.member_count)),
+      h('td', { class: 'num hide-md' }, fmtCompact(Math.round(Number(row.avg_views || 0)))),
+      h('td', {}, statusCell(row)),
+      h('td', { class: 'hide-md' }, h('span', { class: 'chip info', text: `${collectionTier(row.quality_score)} · ${row.doc_count ?? 0}条` })),
+      h('td', {}, categoryCell(row)),
+      h('td', {}, nsfwCell(row)),
+      h('td', {}, promoCell(row, managed)),
+      h('td', {}, row.status === 'blacklisted'
+        ? button('恢复', async () => {
+          try { await quick(row, { status: 'active' }); toast('已恢复'); await afterMutation(); }
+          catch (err) { toast(`操作失败：${errorMessage(err)}`); }
+        }, 'btn btn-sm')
+        : h('button', { type: 'button', class: 'btn btn-sm btn-danger', text: '拉黑', onclick: () => confirmBlacklist(row) })),
+      h('td', { class: 'tight' }, h('a', { href: '#', class: 'link-quiet', text: '详情', onclick: (e) => { e.preventDefault(); openDetail(row); } })));
     body.append(tr);
   }
 
   const table = rows.length
     ? h('div', { class: 'table-wrap' }, h('table', { class: 'table-modern' }, head, body))
     : h('div', { class: 'table-wrap' },
-      h('p', { class: 'empty', text: q || status !== 'all' ? '没有匹配的频道/群组，换个筛选试试。' : '还没有收录频道或群组：把机器人拉进群后提交收录，或在采集总览投喂链接。' }));
+      h('p', { class: 'empty', text: q || status !== 'all' || category !== 'all'
+        ? '没有匹配的频道/群组，换个筛选试试。'
+        : '还没有收录频道或群组：把机器人拉进群后提交收录，或在采集总览投喂链接。' }));
 
   return {
     body: h('div', { class: 'stack' },

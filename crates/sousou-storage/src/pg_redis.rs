@@ -1125,9 +1125,9 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO group_settings (
                 chat_id, chat_title, chat_username, owner_tg_uid, trigger_mode, auto_delete_secs,
                 allow_public_index, safe_mode, welcome_config, captcha_enabled, shield_words,
-                timed_ads, menu_config, chat_type, bot_is_admin, updated_at
+                timed_ads, menu_config, chat_type, bot_is_admin, self_promo_enabled, updated_at
             )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
             ON CONFLICT (chat_id) DO UPDATE SET
                 chat_title = EXCLUDED.chat_title,
                 chat_username = EXCLUDED.chat_username,
@@ -1142,6 +1142,7 @@ impl StorageRepository for PostgresRedisStorage {
                 menu_config = EXCLUDED.menu_config,
                 chat_type = EXCLUDED.chat_type,
                 bot_is_admin = EXCLUDED.bot_is_admin,
+                self_promo_enabled = EXCLUDED.self_promo_enabled,
                 updated_at = NOW()
             "#,
         )
@@ -1160,6 +1161,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(&s.menu_config)
         .bind(if s.chat_type.is_empty() { "group" } else { s.chat_type.as_str() })
         .bind(s.bot_is_admin)
+        .bind(s.self_promo_enabled)
         .execute(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;
@@ -1188,6 +1190,7 @@ impl StorageRepository for PostgresRedisStorage {
             menu_config: r.get("menu_config"),
             chat_type: r.try_get::<String, _>("chat_type").unwrap_or_default(),
             bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
+            self_promo_enabled: r.try_get::<bool, _>("self_promo_enabled").unwrap_or(false),
             created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),
             updated_at: r.try_get::<DateTime<Utc>, _>("updated_at").ok(),
         }))
@@ -1216,6 +1219,7 @@ impl StorageRepository for PostgresRedisStorage {
                 menu_config: r.get("menu_config"),
                 chat_type: r.try_get::<String, _>("chat_type").unwrap_or_default(),
                 bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
+                self_promo_enabled: r.try_get::<bool, _>("self_promo_enabled").unwrap_or(false),
                 created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),
                 updated_at: r.try_get::<DateTime<Utc>, _>("updated_at").ok(),
             })
@@ -1248,6 +1252,7 @@ impl StorageRepository for PostgresRedisStorage {
                 timed_ads: r.get("timed_ads"),
                 menu_config: r.get("menu_config"),
                 bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
+                self_promo_enabled: r.try_get::<bool, _>("self_promo_enabled").unwrap_or(false),
                 created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),
                 updated_at: r.try_get::<DateTime<Utc>, _>("updated_at").ok(),
             })
@@ -2325,6 +2330,16 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(r.rows_affected() > 0)
     }
 
+    async fn set_peer_category(&self, peer_id: i64, category_id: Option<i64>) -> Result<bool> {
+        let res = sqlx::query("UPDATE tg_peers SET category_id = $2, updated_at = NOW() WHERE id = $1")
+            .bind(peer_id)
+            .bind(category_id)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn find_peer_by_username(&self, username: &str) -> Result<Option<TgPeer>> {
         let row = sqlx::query("SELECT * FROM tg_peers WHERE LOWER(username) = LOWER($1) LIMIT 1")
             .bind(username.trim_start_matches('@'))
@@ -2489,7 +2504,8 @@ impl StorageRepository for PostgresRedisStorage {
         let pattern = q.map(|q| format!("%{}%", escape_like(q.trim_start_matches('@'))));
         let rows = sqlx::query(
             r#"
-            SELECT p.*, (SELECT COUNT(*) FROM indexed_documents d WHERE d.peer_id = p.id) AS doc_count,
+            SELECT p.*, p.category_id AS p_category_id,
+                   (SELECT COUNT(*) FROM indexed_documents d WHERE d.peer_id = p.id) AS doc_count,
                    r.verdict AS r_verdict, r.reason_code AS r_reason, r.source AS r_source,
                    r.note AS r_note, r.reviewed_at AS r_at
             FROM tg_peers p
@@ -2513,6 +2529,7 @@ impl StorageRepository for PostgresRedisStorage {
             .map(|r| PeerAdminView {
                 peer: Self::row_to_peer(r),
                 doc_count: r.get("doc_count"),
+                category_id: r.try_get::<Option<i64>, _>("p_category_id").unwrap_or(None),
                 review: r.get::<Option<String>, _>("r_verdict").map(|verdict| PeerReview {
                     peer_id: r.get("id"),
                     verdict,

@@ -200,6 +200,8 @@ pub trait StorageRepository: Send + Sync {
     async fn remove_blacklist_rule(&self, id: i64) -> Result<bool>;
     async fn set_peer_status(&self, peer_id: i64, status: &str) -> Result<bool>;
     async fn set_peer_nsfw(&self, peer_id: i64, is_nsfw: bool) -> Result<bool>;
+    /// Manual category override from the console (`None` clears it).
+    async fn set_peer_category(&self, peer_id: i64, category_id: Option<i64>) -> Result<bool>;
     async fn find_peer_by_username(&self, username: &str) -> Result<Option<TgPeer>>;
     /// Per-peer post statistics (cards excluded) for the content-quality score.
     async fn peer_content_stats(&self) -> Result<HashMap<i64, ContentStats>>;

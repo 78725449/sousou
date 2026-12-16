@@ -576,6 +576,9 @@ pub struct GroupSettings {
     /// 机器人当前是否为该群/频道的管理员（由 my_chat_member 更新维护）。
     #[serde(default)]
     pub bot_is_admin: bool,
+    /// 是否参与「拉新推送」（后台行内开关）。
+    #[serde(default)]
+    pub self_promo_enabled: bool,
     /// Timestamps (memory storage fills on upsert; Postgres reads columns).
     #[serde(default)]
     pub created_at: Option<DateTime<Utc>>,
@@ -773,6 +776,9 @@ pub struct PeerAdminView {
     #[serde(flatten)]
     pub peer: TgPeer,
     pub doc_count: i64,
+    /// Manual category override (`tg_peers.category_id`).
+    #[serde(default)]
+    pub category_id: Option<i64>,
     pub review: Option<PeerReview>,
 }
 

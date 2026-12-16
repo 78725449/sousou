@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 pub struct MemoryStorage {
     user_adult: DashMap<i64, (u64, u64)>,
     peers: DashMap<i64, TgPeer>,
+    peer_categories: DashMap<i64, Option<i64>>,
     docs: DashMap<String, IndexedDocument>,
     edges: RwLock<HashMap<(i64, i64, EdgeKind), f64>>,
     user_clicks: DashMap<i64, HashMap<DocKind, u64>>,
@@ -106,6 +107,7 @@ impl MemoryStorage {
             .collect();
         Self {
             peers: DashMap::new(),
+            peer_categories: DashMap::new(),
             docs: DashMap::new(),
             edges: RwLock::new(HashMap::new()),
             user_clicks: DashMap::new(),
@@ -1289,6 +1291,14 @@ impl StorageRepository for MemoryStorage {
         Ok(true)
     }
 
+    async fn set_peer_category(&self, peer_id: i64, category_id: Option<i64>) -> Result<bool> {
+        if !self.peers.contains_key(&peer_id) {
+            return Ok(false);
+        }
+        self.peer_categories.insert(peer_id, category_id);
+        Ok(true)
+    }
+
     async fn find_peer_by_username(&self, username: &str) -> Result<Option<TgPeer>> {
         let uname = username.trim_start_matches('@').to_ascii_lowercase();
         Ok(self
@@ -1416,8 +1426,10 @@ impl StorageRepository for MemoryStorage {
             .take(limit)
             .map(|peer| {
                 let doc_count = self.docs.iter().filter(|d| d.peer_id == peer.id).count() as i64;
+                let category_id = self.peer_categories.get(&peer.id).and_then(|v| *v);
                 let review = self.peer_reviews.get(&peer.id).map(|r| r.clone());
-                PeerAdminView { peer, doc_count, review }
+                PeerAdminView { peer, doc_count,
+                    category_id, review }
             })
             .collect())
     }
