@@ -2047,7 +2047,19 @@ const LIST_SECTIONS = new Set([
   'ranking-newcomer', 'ranking-group', 'ranking-channel', 'ranking-video',
 ]);
 
+function normalizeListBody(body) {
+  body.querySelectorAll('.panel').forEach((panel) => {
+    const frag = document.createDocumentFragment();
+    for (const child of [...panel.children]) {
+      if (!child.classList.contains('panel-head')) frag.append(child);
+    }
+    panel.replaceWith(frag);
+  });
+  body.querySelectorAll('.tiles').forEach((t) => t.remove());
+}
+
 function listShell(body, actions) {
+  normalizeListBody(body);
   const tabs = body.querySelector(':scope > .tabs');
   let toolbar = body.querySelector(':scope > .toolbar');
   if (!toolbar) {
