@@ -565,7 +565,10 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .select-menu-option.is-selected { background: color-mix(in oklab, var(--focus) 16%, transparent); font-weight: 600; }
 
 .chip.purple { background: color-mix(in oklab, #8b5cf6 22%, transparent); color: #a78bfa; }
-.filter-glyph { font-size: 15px; line-height: 1; display: inline-block; vertical-align: middle; }
+.filter-glyph {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; font-size: 15px; line-height: 1; vertical-align: middle;
+}
 
 
 /* Narrow type menu: smaller type to keep 📣 频道 legible at 78px. */
@@ -573,4 +576,11 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .table-modern .select-menu.select-type .select-menu-chevron { font-size: 8px; }
 
 
-.filter-dot { color: var(--text); opacity: .7; font-size: 18px; line-height: 1; display: inline-block; vertical-align: middle; }
+.filter-dot {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; vertical-align: middle;
+}
+.filter-dot::before {
+  content: ""; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--text); opacity: .75;
+}
