@@ -536,3 +536,38 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .table-modern .select-sm.select-type { width: 78px; max-width: 78px; padding: 5px 4px; }
 .table-modern .select-sm.select-cat { width: 88px; max-width: 88px; padding: 5px 4px; }
 .table-modern .select-sm { text-align: center; text-align-last: center; }
+
+
+/* Custom select menu: centred options, no scrollbar, fixed widths. */
+.select-menu {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 6px;
+  height: 30px; min-height: 30px; padding: 0 8px; flex: none;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px;
+  cursor: pointer; white-space: nowrap;
+}
+.select-menu:hover { background: var(--surface-2); }
+.select-menu-label { overflow: hidden; text-overflow: ellipsis; text-align: center; flex: 1; }
+.select-menu-chevron { color: var(--text-2); font-size: 10px; flex: none; }
+.select-menu-pop {
+  position: fixed; z-index: 70; max-height: 280px; overflow-y: auto; padding: 4px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(0,0,0,.28);
+  scrollbar-width: none; -ms-overflow-style: none;
+}
+.select-menu-pop::-webkit-scrollbar { display: none; }
+.select-menu-option {
+  display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--text); font: inherit; font-size: 12.5px;
+  text-align: center; cursor: pointer; white-space: nowrap;
+}
+.select-menu-option:hover { background: var(--surface-2); }
+.select-menu-option.is-selected { background: color-mix(in oklab, var(--focus) 16%, transparent); font-weight: 600; }
+
+.chip.purple { background: color-mix(in oklab, #8b5cf6 22%, transparent); color: #a78bfa; }
+.filter-glyph { font-size: 15px; line-height: 1; display: inline-block; vertical-align: middle; }
+
+
+/* Narrow type menu: smaller type to keep 📣 频道 legible at 78px. */
+.table-modern .select-menu.select-type { font-size: 11.5px; padding: 0 6px; gap: 2px; }
+.table-modern .select-menu.select-type .select-menu-chevron { font-size: 8px; }

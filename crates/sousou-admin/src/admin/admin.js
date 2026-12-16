@@ -2534,17 +2534,63 @@ async function renderCollectionDocs(params, kind) {
 
 function collectionTier(score) {
   const n = Number(score || 0);
-  if (n >= 0.8) return 'S';
-  if (n >= 0.65) return 'A';
+  if (n >= 0.7) return 'A';
   if (n >= 0.45) return 'B';
   return 'C';
 }
 
+function selectMenu({ value, options, onChange, ariaLabel, className = '', width = null }) {
+  let current = value;
+  const labelOf = (v) => (options.find(([k]) => k === v) || options[0] || ['', ''])[1];
+  const btn = h('button', {
+    type: 'button', class: `select-menu ${className}`.trim(),
+    'aria-haspopup': 'listbox', 'aria-label': ariaLabel,
+  });
+  if (width) btn.style.width = `${width}px`;
+
+  const paint = () => btn.replaceChildren(
+    h('span', { class: 'select-menu-label', text: labelOf(current) }),
+    h('span', { class: 'select-menu-chevron', text: '▾' }),
+  );
+  paint();
+
+  let pop = null;
+  const onDoc = (e) => { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) close(); };
+  const onEsc = (e) => { if (e.key === 'Escape') close(); };
+  function close() {
+    pop?.remove();
+    pop = null;
+    document.removeEventListener('click', onDoc, true);
+    document.removeEventListener('keydown', onEsc);
+  }
+  btn.addEventListener('click', () => {
+    if (pop) { close(); return; }
+    pop = h('div', { class: 'select-menu-pop', role: 'listbox', 'aria-label': ariaLabel },
+      options.map(([v, text]) => h('button', {
+        type: 'button', role: 'option',
+        class: `select-menu-option${v === current ? ' is-selected' : ''}`,
+        'aria-selected': String(v === current),
+        onclick: () => {
+          current = v;
+          paint();
+          close();
+          onChange(v);
+        },
+      }, text)));
+    document.body.append(pop);
+    const r = btn.getBoundingClientRect();
+    const w = pop.offsetWidth;
+    pop.style.left = `${Math.min(window.innerWidth - w - 8, Math.max(8, r.left))}px`;
+    pop.style.top = `${r.bottom + 4}px`;
+    pop.style.minWidth = `${r.width}px`;
+    document.addEventListener('click', onDoc, true);
+    document.addEventListener('keydown', onEsc);
+  });
+  return btn;
+}
+
 function filterSelect(name, value, options, label, onPick) {
-  const el = h('select', { class: 'select-sm', 'aria-label': label, name },
-    options.map(([v, text]) => h('option', { value: v, selected: v === value, text })));
-  el.addEventListener('change', () => onPick(el.value));
-  return el;
+  return selectMenu({ value, options, onChange: onPick, ariaLabel: label, className: 'filter-menu', width: 132 });
 }
 
 async function renderCollection(params) {
@@ -2584,26 +2630,33 @@ async function renderCollection(params) {
     button('刷新', () => afterMutation(), 'btn btn-sm'));
 
   const bulk = h('div', { class: 'bulkbar', hidden: true });
-  const bulkType = h('select', { class: 'select-sm', 'aria-label': '批量类型' },
-    [['channel', '📣 频道'], ['group', '👥 群组']]
-      .map(([v, t]) => h('option', { value: v, text: t })));
-  const bulkCat = h('select', { class: 'select-sm', 'aria-label': '批量分类' });
-  const bulkPromo = h('select', { class: 'select-sm', 'aria-label': '批量拉新推送' },
-    [['on', '开启'], ['off', '关闭']].map(([v, t]) => h('option', { value: v, text: t })));
+  let bulkTypeValue = 'channel';
+  let bulkCatValue = '';
+  let bulkPromoValue = 'on';
+  const bulkType = selectMenu({
+    value: 'channel', options: [['channel', '📣 频道'], ['group', '👥 群组']],
+    ariaLabel: '批量类型', width: 100, onChange: (v) => { bulkTypeValue = v; },
+  });
+  const bulkCat = selectMenu({
+    value: '',
+    options: [['', '未分类']].concat(categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()])),
+    ariaLabel: '批量分类', width: 120, onChange: (v) => { bulkCatValue = v; },
+  });
+  const bulkPromo = selectMenu({
+    value: 'on', options: [['on', '开启'], ['off', '关闭']],
+    ariaLabel: '批量拉新推送', width: 96, onChange: (v) => { bulkPromoValue = v; },
+  });
 
   const renderBulk = () => {
     bulk.hidden = selected.size === 0;
-    bulkCat.replaceChildren(...[['', '未分类']]
-      .concat(categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]))
-      .map(([v, t]) => h('option', { value: v, text: t })));
     bulk.replaceChildren(
       h('strong', { text: `已选 ${selected.size} 项` }),
       h('span', { class: 'bulk-label', text: '类型' }), bulkType,
-      button('应用', () => bulkApply((r) => quick(r, { peer_type: bulkType.value })), 'btn btn-sm'),
+      button('应用', () => bulkApply((r) => quick(r, { peer_type: bulkTypeValue })), 'btn btn-sm'),
       h('span', { class: 'bulk-label', text: '分类' }), bulkCat,
-      button('应用', () => bulkApply((r) => quick(r, { hot_category_id: bulkCat.value === '' ? null : Number(bulkCat.value) })), 'btn btn-sm'),
+      button('应用', () => bulkApply((r) => quick(r, { hot_category_id: bulkCatValue === '' ? null : Number(bulkCatValue) })), 'btn btn-sm'),
       h('span', { class: 'bulk-label', text: '拉新推送' }), bulkPromo,
-      button('应用', () => bulkApply((r) => quick(r, { self_promo: bulkPromo.value === 'on' })), 'btn btn-sm'),
+      button('应用', () => bulkApply((r) => quick(r, { self_promo: bulkPromoValue === 'on' })), 'btn btn-sm'),
       button('全部下架', bulkDown, 'btn btn-sm btn-danger'),
       button('取消选择', () => { selected.clear(); syncSelection(); }, 'btn btn-sm btn-quiet'),
     );
@@ -2656,22 +2709,21 @@ async function renderCollection(params) {
     await afterMutation();
   };
 
-  const typeCell = (row) => {
-    const el = h('select', { class: 'select-sm select-type', 'aria-label': '类型' },
-      [['channel', '📣 频道'], ['group', '👥 群组']]
-        .map(([v, t]) => h('option', { value: v, selected: row.kind === v, text: t })));
-    el.addEventListener('change', async () => {
+  const typeCell = (row) => selectMenu({
+    value: row.kind,
+    options: [['channel', '📣 频道'], ['group', '👥 群组']],
+    ariaLabel: '类型', className: 'select-type', width: 78,
+    onChange: async (v) => {
       try {
-        await quick(row, { peer_type: el.value });
+        await quick(row, { peer_type: v });
         toast('类型已更新');
         await afterMutation();
       } catch (err) {
         toast(`保存失败：${errorMessage(err)}`);
         await afterMutation();
       }
-    });
-    return el;
-  };
+    },
+  });
 
   const statusChip = (row) => {
     const map = { active: ['已收录', 'good'], pending: ['待审核', 'warn'] };
@@ -2679,31 +2731,32 @@ async function renderCollection(params) {
     return h('span', { class: `chip ${tone}`, text });
   };
 
-  const categoryCell = (row) => {
-    const options = [['', '未分类']].concat(
-      categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
-    const el = h('select', { class: 'select-sm select-cat', 'aria-label': '分类' },
-      options.map(([v, t]) => h('option', { value: v, selected: String(row.hot_category_id ?? '') === v, text: t })));
-    el.addEventListener('change', async () => {
+  const categoryCell = (row) => selectMenu({
+    value: String(row.hot_category_id ?? ''),
+    options: [['', '未分类']].concat(
+      categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()])),
+    ariaLabel: '分类', className: 'select-cat', width: 120,
+    onChange: async (v) => {
       try {
-        await quick(row, { hot_category_id: el.value === '' ? null : Number(el.value) });
+        await quick(row, { hot_category_id: v === '' ? null : Number(v) });
         toast('分类已更新');
       } catch (err) {
         toast(`保存失败：${errorMessage(err)}`);
         await afterMutation();
       }
-    });
-    return el;
-  };
+    },
+  });
 
   const nsfwChip = (row) => h('span', {
-    class: `chip ${row.is_nsfw ? 'bad' : 'mute'}`,
-    text: row.is_nsfw ? '是' : '否',
+    class: 'filter-glyph',
+    title: row.is_nsfw ? '成人内容（已过滤）' : '已过滤',
+    'aria-label': row.is_nsfw ? '成人内容' : '已过滤',
+    text: row.is_nsfw ? '🚫' : '✅',
   });
 
   const tierChip = (row) => {
     const tier = collectionTier(row.quality_score);
-    const tone = { S: 'good', A: 'good', B: 'warn', C: 'bad' }[tier] || 'mute';
+    const tone = { A: 'info', B: 'purple', C: 'mute' }[tier] || 'mute';
     return h('span', { class: `chip ${tone}`, text: `${tier} · ${row.doc_count ?? 0}条` });
   };
 
