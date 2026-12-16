@@ -2755,8 +2755,10 @@ async function renderCollection(params) {
 
   const tierChip = (row) => {
     const tier = collectionTier(row.quality_score);
-    const tone = { A: 'info', B: 'cyan', C: 'purple', D: 'pink', E: 'mute' }[tier] || 'mute';
-    return h('span', { class: `chip ${tone}`, text: `${tier} · ${row.doc_count ?? 0}条` });
+    return h('span', {
+      class: `chip grade-${tier.toLowerCase()}`,
+      text: `${tier} · ${row.doc_count ?? 0}条`,
+    });
   };
 
   const promoCell = (row) => switchEl({

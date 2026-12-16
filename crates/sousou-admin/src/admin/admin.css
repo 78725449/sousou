@@ -602,3 +602,11 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 }
 .switch input:checked + .track { background: var(--pos); border-color: var(--pos); }
 .switch input:checked + .track::after { transform: translateX(16px); }
+
+
+/* Grade chips: A/B/C are solid and prominent; D/E recede to tint/outline. */
+.chip.grade-a { background: #2563eb; color: #ffffff; font-weight: 700; }
+.chip.grade-b { background: #7c3aed; color: #ffffff; font-weight: 700; }
+.chip.grade-c { background: #0e7490; color: #ffffff; font-weight: 650; }
+.chip.grade-d { background: color-mix(in oklab, #64748b 22%, transparent); color: #a8b3c4; font-weight: 600; }
+.chip.grade-e { background: transparent; color: var(--text-2); border: 1px solid var(--border); font-weight: 500; }
