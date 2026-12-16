@@ -854,6 +854,17 @@ pub struct SubmissionObservation {
     pub decided_at: Option<DateTime<Utc>>,
 }
 
+/// 逐日指标（审核队列按天展示）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PeerDayStats {
+    pub day: chrono::NaiveDate,
+    pub posts: i64,
+    pub views: i64,
+    pub forwards: i64,
+    pub replies: i64,
+    pub searches: i64,
+}
+
 /// 3 天观察窗口内的采集指标（审核队列「质量/活跃」列）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PeerWindowStats {

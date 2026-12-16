@@ -2942,22 +2942,28 @@ async function renderSubmissionQueue(params) {
   }, 'btn btn-sm btn-danger');
 
   const qualityCell = (r) => {
-    const m = r.metrics || {};
-    const left = r.status === 'observing' ? hoursLeft(r.observation) : null;
-    const text = r.kind === 'group'
-      ? `${m.posts ?? 0} 条 · 🔍 ${m.searches ?? 0}`
-      : `${m.posts ?? 0} 条 · ${fmtCompact(m.views ?? 0)} 浏览`;
-    return h('div', { class: 'cell-main' },
-      h('span', { text }),
-      h('span', { class: 'row' },
-        r.grade && r.grade !== '-' ? h('span', { class: `chip grade-${r.grade.toLowerCase()}`, text: r.grade }) : null,
-        left !== null ? h('span', { class: 'sub', text: `剩余 ${left.toFixed(1)}h` }) : null));
+    const days = (r.daily || []).slice(-3);
+    if (!days.length) return h('span', { class: 'muted', text: '暂无数据' });
+    return h('div', { class: 'day-list' }, days.map((d) => {
+      const date = String(d.day || '').slice(5);
+      const text = r.kind === 'group'
+        ? `${date} · ${d.posts} 条 · 🔍 ${d.searches}`
+        : `${date} · ${d.posts} 条 · ${fmtCompact(d.views)} 浏览`;
+      return h('span', { class: 'sub', text });
+    }));
   };
 
-  const capsCell = (r) => {
-    const caps = (r.capabilities || []).filter((c) => c.on);
-    if (!caps.length) return h('span', { class: 'muted', text: '—' });
-    return h('div', { class: 'caps' }, caps.map((c) => h('span', { class: 'chip', text: c.label })));
+  const botCell = (r) => {
+    const caps = r.capabilities || [];
+    const on = caps.filter((c) => c.on).length;
+    const tip = caps.length
+      ? caps.map((c) => `${c.on ? '✅' : '⛔'} ${c.label}`).join('\n')
+      : '暂无已接入能力';
+    return h('div', { class: 'cell-main' },
+      h('span', { class: `chip ${r.live_bot_admin ? 'good' : 'bad'}`, text: r.live_bot_admin ? '管理员' : '非管理员' }),
+      caps.length
+        ? h('span', { class: 'sub', title: tip, text: `${on}/${caps.length}` })
+        : h('span', { class: 'sub', text: '—' }));
   };
 
   const table = dataTable({
@@ -2976,16 +2982,9 @@ async function renderSubmissionQueue(params) {
           status === 'all' ? h('span', { class: 'chip', text: LABELS.submission?.[r.status]?.[0] || r.status }) : null),
       },
       { label: '类型', render: (r) => h('span', { class: 'chip', text: r.kind === 'channel' ? '📣 频道' : '👥 群组' }) },
-      {
-        label: 'BOT',
-        render: (r) => h('span', {
-          class: `chip ${r.live_bot_admin ? 'good' : 'bad'}`,
-          text: r.live_bot_admin ? '管理员' : '非管理员',
-        }),
-      },
+      { label: 'BOT', render: botCell },
       { label: '人数', num: true, render: (r) => fmtCompact(r.member_count) },
-      { label: '质量 / 活跃（3天）', render: qualityCell },
-      { label: '功能使用', render: capsCell },
+      { label: '质量 / 活跃（按天）', render: qualityCell },
       {
         label: '成人',
         render: (r) => (r.is_nsfw
@@ -2993,12 +2992,10 @@ async function renderSubmissionQueue(params) {
           : h('span', { class: 'filter-dot', title: '非成人内容' })),
       },
       {
-        label: '收录',
-        render: (r) => (r.status === 'observing' || r.status === 'pending') ? approve(r) : h('span', { class: 'muted', text: '—' }),
-      },
-      {
-        label: '驳回',
-        render: (r) => (r.status === 'observing' || r.status === 'pending') ? reject(r) : h('span', { class: 'muted', text: '—' }),
+        label: '操作',
+        render: (r) => (r.status === 'observing' || r.status === 'pending')
+          ? h('div', { class: 'row' }, approve(r), reject(r))
+          : h('span', { class: 'muted', text: '—' }),
       },
     ],
   });

@@ -3440,6 +3440,84 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(out)
     }
 
+    async fn peer_daily_stats(
+        &self,
+        peer_ids: &[i64],
+        days: i32,
+    ) -> Result<HashMap<i64, Vec<PeerDayStats>>> {
+        if peer_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut out: HashMap<i64, std::collections::BTreeMap<chrono::NaiveDate, PeerDayStats>> =
+            HashMap::new();
+        let rows = sqlx::query(
+            r#"
+            SELECT peer_id, (published_at AT TIME ZONE 'UTC')::date AS day,
+                   COUNT(*)::bigint AS posts,
+                   COALESCE(SUM(views), 0)::bigint AS views,
+                   COALESCE(SUM(forwards), 0)::bigint AS forwards,
+                   COALESCE(SUM(replies), 0)::bigint AS replies
+            FROM indexed_documents
+            WHERE peer_id = ANY($1)
+              AND published_at >= NOW() - ($2::int * INTERVAL '1 day')
+            GROUP BY peer_id, day
+            ORDER BY day ASC
+            "#,
+        )
+        .bind(peer_ids)
+        .bind(days)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        for r in &rows {
+            let peer_id: i64 = r.get("peer_id");
+            let day: chrono::NaiveDate = r.get("day");
+            out.entry(peer_id)
+                .or_default()
+                .entry(day)
+                .or_insert_with(|| PeerDayStats {
+                    day,
+                    ..Default::default()
+                })
+                .posts = r.get("posts");
+            let entry = out.get_mut(&peer_id).unwrap().get_mut(&day).unwrap();
+            entry.views = r.get("views");
+            entry.forwards = r.get("forwards");
+            entry.replies = r.get("replies");
+        }
+        let rows = sqlx::query(
+            r#"
+            SELECT source_group_id AS peer_id, (created_at AT TIME ZONE 'UTC')::date AS day,
+                   COUNT(*)::bigint AS searches
+            FROM search_logs
+            WHERE source_group_id = ANY($1)
+              AND created_at >= NOW() - ($2::int * INTERVAL '1 day')
+            GROUP BY peer_id, day
+            "#,
+        )
+        .bind(peer_ids)
+        .bind(days)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        for r in &rows {
+            let peer_id: i64 = r.get("peer_id");
+            let day: chrono::NaiveDate = r.get("day");
+            out.entry(peer_id)
+                .or_default()
+                .entry(day)
+                .or_insert_with(|| PeerDayStats {
+                    day,
+                    ..Default::default()
+                })
+                .searches = r.get("searches");
+        }
+        Ok(out
+            .into_iter()
+            .map(|(peer_id, days)| (peer_id, days.into_values().collect()))
+            .collect())
+    }
+
     async fn list_documents_admin(
         &self,
         kinds: &[DocKind],

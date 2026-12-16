@@ -614,3 +614,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 
 .caps { display: flex; flex-wrap: wrap; gap: 4px; max-width: 220px; }
 .caps .chip { font-size: 10.5px; padding: 1px 6px; }
+
+
+.day-list { display: flex; flex-direction: column; gap: 2px; }
+.day-list .sub { white-space: nowrap; }

@@ -337,6 +337,12 @@ pub trait StorageRepository: Send + Sync {
     async fn list_open_submission_observations(&self) -> Result<Vec<SubmissionObservation>>;
     /// 3-day window metrics for the given peers (posts / views / forwards / replies / searches).
     async fn peer_window_stats(&self, peer_ids: &[i64], days: i32) -> Result<HashMap<i64, PeerWindowStats>>;
+    /// Per-day metrics for the last `days` days (oldest first).
+    async fn peer_daily_stats(
+        &self,
+        peer_ids: &[i64],
+        days: i32,
+    ) -> Result<HashMap<i64, Vec<PeerDayStats>>>;
 
     /// 管理后台「收录列表」用：按 doc_kind 取已入库内容，`kinds` 为空表示全部。
     async fn list_documents_admin(

@@ -2571,6 +2571,12 @@ pub async fn admin_list_submission_reviews(
         .peer_window_stats(&ids, 3)
         .await
         .unwrap_or_default();
+    let daily = st
+        .engine
+        .storage
+        .peer_daily_stats(&ids, 3)
+        .await
+        .unwrap_or_default();
     let now = Utc::now();
     let mut out: Vec<Value> = Vec::with_capacity(rows.len());
     for review in rows {
@@ -2607,6 +2613,10 @@ pub async fn admin_list_submission_reviews(
         if let Some(obj) = value.as_object_mut() {
             obj.insert("observation".into(), json!(observation));
             obj.insert("metrics".into(), json!(window));
+            obj.insert(
+                "daily".into(),
+                json!(daily.get(&review.chat_id).cloned().unwrap_or_default()),
+            );
             obj.insert("capabilities".into(), json!(submission_capabilities(settings.as_ref())));
             obj.insert("live_bot_admin".into(), json!(live_bot_admin));
             obj.insert("wait_hours".into(), json!(wait_hours));

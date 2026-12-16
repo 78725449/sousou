@@ -2233,6 +2233,38 @@ impl StorageRepository for MemoryStorage {
         Ok(out)
     }
 
+    async fn peer_daily_stats(
+        &self,
+        peer_ids: &[i64],
+        days: i32,
+    ) -> Result<HashMap<i64, Vec<PeerDayStats>>> {
+        let since = Utc::now() - chrono::Duration::days(days as i64);
+        let mut out: HashMap<i64, std::collections::BTreeMap<chrono::NaiveDate, PeerDayStats>> =
+            HashMap::new();
+        for doc in self.docs.iter() {
+            if !peer_ids.contains(&doc.peer_id) || doc.published_at < since {
+                continue;
+            }
+            let day = doc.published_at.date_naive();
+            let entry = out
+                .entry(doc.peer_id)
+                .or_default()
+                .entry(day)
+                .or_insert_with(|| PeerDayStats {
+                    day,
+                    ..Default::default()
+                });
+            entry.posts += 1;
+            entry.views += doc.views as i64;
+            entry.forwards += doc.forwards as i64;
+            entry.replies += doc.replies as i64;
+        }
+        Ok(out
+            .into_iter()
+            .map(|(peer_id, days)| (peer_id, days.into_values().collect()))
+            .collect())
+    }
+
     async fn list_documents_admin(
         &self,
         kinds: &[DocKind],
