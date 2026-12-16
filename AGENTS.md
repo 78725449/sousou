@@ -49,7 +49,7 @@
 
 ## 5. 数据与迁移
 
-- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**下一个从 `0008` 开始**。
+- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0026_group_capabilities.sql`，下一个从 `0027` 开始**。
 - 只增不删；改类型先加新列 → 双写 → 回填 → 切换读取 → 再清理。
 - 时间字段用 `TIMESTAMPTZ`，不要新增 `varchar` 时间。
 - 新表带 `created_at` / `updated_at`；资金流水类表只追加。
@@ -64,7 +64,7 @@
 
 ## 7. 构建注意
 
-- Rust edition 2024 workspace（9 个 crate）；`sousou-server` 产出 `sousou` 与 `mtproto-login` 两个 bin。
+- Rust edition 2024 workspace（10 个 crate，含 `sousou-agent`）；`sousou-server` 产出 `sousou` 与 `mtproto-login` 两个 bin。
 - 所有 HTTP 客户端创建前必须先 `rustls::crypto::ring::default_provider().install_default()`（见 `crates/sousou-server/src/main.rs`）。
 - ONNX 为可选 feature：`sousou-index/local_onnx`，默认不启用；启用时 Docker 基础镜像需 glibc ≥ 2.38（debian trixie）。
 - 未来低配采集节点 `sousou-agent` 禁止引入 `axum / tantivy / qdrant / fastembed / ort`。
@@ -97,3 +97,58 @@
 - commit：`<type>(<scope>): <summary>`，scope 用 crate 名或 `R-xx`，例如 `refactor(algo): R-10 introduce VerticalProfile trait`。
 - 不改写已推送历史；禁止 `git push --force` 到 `main`。
 - 同步上游：`git fetch upstream && git merge upstream/main`，解决冲突时不得覆盖本地约束（`VERTICAL_PROFILE=video` 默认、SafetySentinel 等）。
+
+## 11. 运营后台交付契约（2026-12 阶段）
+
+### 11.1 页面骨架
+
+- **列表页唯一实现 `dataTable(...)`**：禁止在新页面手写 `<table>`、自绘行或第二套勾选/批量条。已有自绘表也必须迁移到 `dataTable`。
+- 列表页统一结构：`toolbar → table-modern → bulkbar`。页面级动作（刷新、新建、导出、批量）全部收进首行 `toolbar`，右上角不再单独放刷新。
+- 表单页统一 `formCard / form-grid / form-actions`；分区卡片 + 响应式两列 + 吸底操作条。
+- 页面不写大标题和说明段落：位置由 `pageBar` 面包屑表达；口径解释放在列头 `infoDot` 的 hover/点击提示里。
+- 空态、加载态、错误态必须复用现有组件，不各页自造。
+
+### 11.2 行内控件与批量
+
+- 列表优先行内控件：下拉、开关、输入、状态、评级、操作按钮。能行内解决就不弹窗。
+- `selectMenu` 是唯一下拉实现：选项居中、无滚动条、点击外部 / Esc 关闭。
+- 勾选后才出现 `bulkbar`；未定稿的批量动作只做基础交互，**不要提前接后端**，等页面需求冻结后逐页接入。
+- 类型、状态、分类、评级、能力等必须来自后端字典或 `app_settings`，**禁止在 UI 写死分类/枚举**。
+- 数字列用 `num` 右对齐；排序按钮放行末列，不为排序单独改布局。
+
+### 11.3 视觉语义
+
+- 单色 chrome；颜色只表达含义（状态、金额方向、评级）。不做渐变、重阴影。
+- 状态三色：**已收录绿 / 待审核黄 / 已下架红**。
+- 评级 A–E 不与状态撞色：**A 橙、B 紫、C 青、D 灰蓝、E 蓝**；浅底 + 同色描边，A/B/C 更突出，D/E 后退。
+- 内容过滤：🔞 与白点都放在 20×20 同盒子里，垂直对齐。
+- 导航图标用内联 SVG，不用 emoji；侧栏一级多子项默认折叠（一次只开一个），单页一级项直接跳转（如「控制中心」）。
+- 侧栏可收起为图标栏；折叠状态存 `localStorage` 的 `sousou.admin.nav.collapsed`，移动端不启用折叠。
+- 列表不显示「共 N 条」这类统计文案；空态放容器中心。
+
+### 11.4 搜索分析展示
+
+- **控制中心是搜索分析唯一入口**；`#analytics` 作为旧链接自动回落到 `#overview`。
+- 时间范围切换放在「近 N 天搜索量」面板标题右侧；KPI、图表、热门词、零结果词共用同一 `days` 数据源。
+- 控制中心顺序固定为：待处理 → 搜索分析 KPI → 资金 → 内容与流量 → 后台任务 → 近 N 天搜索量 / 零结果词 / 热门词 → 机器人。
+- 搜索分析不再单开子导航，避免同一份数据出现两套视图。
+
+## 12. 已知坑与恢复手册
+
+1. **前端资源是 `include_str!` 嵌入的**：改 `admin.js` / `admin.css` 后必须 `cargo build -p sousou-server` 并重启；浏览器还要 cache-bust（`?v=...`）或开新标签，否则会看到旧界面。
+2. **Windows 构建**：先 `vcvars64.bat`，再 `CARGO_PROFILE_DEV_DEBUG=0`，只构建 `-p sousou-server`；不要 `cargo clean`（D 盘空间紧张）。
+3. **重启竞态**：服务停机时打开的后台会落到 `data:` 错误页，之后导航可能被浏览器策略拦截；关掉错误页或开新标签，不要在错误页上反复 `goto`。
+4. **`node --check` 路径**：在 SuperTG 根目录执行 `node --check sousou\crates\sousou-admin\src\admin\admin.js`；不要在 `sousou` 子目录里用相对路径。
+5. **旧文档会过期**：导航、迁移编号、权限说明变更时，同步更新 `docs/admin-navigation.md`、`docs/release-notes.md` 本节；不要只改代码。
+6. **迁移编号**：当前最新 `0026_group_capabilities.sql`，下一个从 `0027` 开始；旧文档里的 0008 已过期。
+7. **前端路由**：新增/改名页面必须同步 `SECTIONS`、`NAV_GROUPS`、`pageHead` 面包屑与旧 hash 回落，否则会出现“页面能开但导航不亮/面包屑错位”。
+
+## 13. 协作与交付偏好
+
+- 中文、简洁、先结论后证据；交付时给出改动文件、验证命令、commit。
+- 架构优先「可编排、数据驱动、单一实现」；不为一次性需求写第二套组件。
+- 先批量改完再统一编译/测试，避免反复编译拖慢进度；提交前至少 `cargo check --workspace`，跨 crate 改动再 `cargo test --workspace`。
+- 不扩大范围：未明确要求不引入新依赖、不重写前端框架、不拆微服务、不改 video 基线、不弱化 SafetySentinel。
+- 参考项目 `../suoyin/` 只读；运行时文件统一放 `../scripts/runtime/<task>/`。
+- 用户偏好：页面干净、少说明文字；列表以观察+操作为导向；能行内解决就不弹窗；能配置就不硬编码。
+

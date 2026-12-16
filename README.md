@@ -4,7 +4,10 @@
 
 代码内部名为 SouSou（搜搜），各 crate 以 `sousou-*` 命名。
 
-基于 **Rust 2024 Workspace (8 Crates)** 构建的高并发 Telegram 群聊 / 频道 / 视频资源 / 长文混合搜索引擎，融合 **Twitter (X) 开源 `Home-Mixer` 管线与 `Tweepcred` 图权威思想** 及针对中文 TG 视频垂类的深度自研算法。
+基于 **Rust 2024 Workspace (10 Crates)** 构建的高并发 Telegram 群聊 / 频道 / 视频资源 / 长文混合搜索引擎，融合 **Twitter (X) 开源 `Home-Mixer` 管线与 `Tweepcred` 图权威思想** 及针对中文 TG 视频垂类的深度自研算法。
+
+> **发布状态（2026-12-16）**：`v0.1` 内部可用，当前分支 `refactor/generalize`。  
+> 开发目标、当前阶段、已取得里程碑与下一步计划见 **[docs/release-notes.md](docs/release-notes.md)**；后台交互与已知坑见 **[AGENTS.md](AGENTS.md)**。
 
 ## 核心特性
 
