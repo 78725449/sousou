@@ -402,7 +402,7 @@ function dataTable({ caption, columns, rows, empty = '暂无数据' }) {
   if (!rows.length) return h('div', { class: 'table-wrap' }, h('p', { class: 'empty', text: empty }));
   const capId = nextId('tbl');
   return h('div', { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-labelledby': capId },
-    h('table', {},
+    h('table', { class: 'table-modern' },
       h('caption', { id: capId, class: 'sr-only', text: caption }),
       h('thead', {}, h('tr', {}, columns.map((c) => h('th', { scope: 'col', class: c.num ? 'num' : null }, c.label)))),
       h('tbody', {}, rows.map((row) => h('tr', {}, columns.map((c) =>
@@ -1083,7 +1083,7 @@ async function renderUserList(params) {
 async function renderWallets(params) {
   const uidParam = (params.get('uid') || '').trim();
   const lookup = h('input', { type: 'text', name: 'uid', inputmode: 'numeric', pattern: '-?\\d+', required: true, placeholder: 'Telegram 用户 ID', value: uidParam, class: 'grow', 'aria-label': '用户 ID' });
-  const lookupForm = h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); location.hash = hashFor('wallets', { uid: lookup.value.trim() }); } },
+  const lookupForm = h('form', { class: 'toolbar', onsubmit: (e) => { e.preventDefault(); location.hash = hashFor('wallets', { uid: lookup.value.trim() }); } },
     lookup, h('button', { type: 'submit', class: 'btn btn-primary', text: '查询' }));
 
   const [top, recent, detail] = await Promise.all([
@@ -1178,7 +1178,7 @@ async function renderContent(params) {
 
   const target = h('input', { type: 'text', name: 'target', required: true, class: 'grow', placeholder: '@频道用户名、t.me 链接、t.me/频道/消息ID 或频道 ID', 'aria-label': '下架对象' });
   const takedownForm = h('form', {
-    class: 'row',
+    class: 'toolbar',
     onsubmit: async (e) => {
       e.preventDefault();
       const res = await takedownDialog({ target: target.value.trim() });
@@ -1191,7 +1191,7 @@ async function renderContent(params) {
     [['all', '全部状态'], ['pending', '待审核'], ['active', '正常'], ['blacklisted', '已拉黑'], ['dead', '已退役']]
       .map(([v, l]) => h('option', { value: v, selected: v === status, text: l })));
   const searchForm = h('form', {
-    class: 'row',
+    class: 'toolbar',
     onsubmit: (e) => { e.preventDefault(); location.hash = hashFor('content', { q: qInput.value.trim(), status: statusSelect.value }); },
   }, qInput, statusSelect, h('button', { type: 'submit', class: 'btn', text: '搜索' }));
 
@@ -1553,7 +1553,7 @@ async function renderRanking(params) {
       out.replaceChildren(h('p', { class: 'neg', text: errorMessage(err) }));
     }
   };
-  const explainForm = h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); runExplain(); } },
+  const explainForm = h('form', { class: 'toolbar', onsubmit: (e) => { e.preventDefault(); runExplain(); } },
     q, vf, profile, h('button', { type: 'submit', class: 'btn btn-primary', text: '检索' }));
 
   const weightsForm = h('form', {
@@ -1644,7 +1644,7 @@ async function renderKeywords() {
 
     const input = h('input', { type: 'text', maxlength: 40, class: 'grow', placeholder: '新增词，多个用逗号或空格分开', 'aria-label': `新增${cat.label}` });
     const addForm = h('form', {
-      class: 'row',
+      class: 'toolbar',
       onsubmit: async (e) => {
         e.preventDefault();
         const added = input.value.split(/[,，\s]+/).map((t) => t.trim()).filter(Boolean);
@@ -2125,7 +2125,7 @@ async function renderHotKeywords(params) {
 
   const searchInput = h('input', { type: 'search', placeholder: '搜索词', value: q, 'aria-label': '搜索热搜词' });
   const searchForm = h('form', {
-    class: 'row',
+    class: 'toolbar',
     onsubmit: (e) => {
       e.preventDefault();
       const next = searchInput.value.trim();
