@@ -76,3 +76,10 @@
 - 审核队列 BOT 列下方挂的是「机器人能力」（当前 `submission_capabilities()` 8 项）；榜单这里关联到「变现能力 / 收益功能」，两套能力目前没有统一字典与映射，后期需适配补齐。
 - `ranking_entries` 目前只有 `target/title/kind/score/meta`，缺少 BOT、人数、质量/活跃、受益人、收益功能、来源频道/群组、类型的聚合查询/落库字段。
 - 收益功能的完整清单（哪些 capability 属于收入功能）尚未定义，需要与钱包/广告/互推/自荐/拉新等收益链路对齐。
+
+## 6. 三端展示（2026-12-16 接入）
+
+- **后台**：榜单管理四页读取 `ranking_entries`（算法重算同步），支持人工新建、下架（算法条目软隐藏）。
+- **MiniApp 首页**：`hot / new / channel / group / video` 5 个标签；后 4 个分别映射 `newcomer / channel / group / video` 的 `snapshot.items`，按 `hotWindow` 前端时间筛选（today=本地自然日起，其余 3/7/30/90 天），显示排名、标题、摘要（`@username · 人数 · 评级` / 视频 `来源 · 观看`），点击 `rank-item` 触发搜索；无数据居中显示「暂无达标榜单数据」。
+- **Bot 群频道榜**：`menu|rank` 总览（每榜前 3 名 + 榜单详情按钮），`rank|<key>` 单榜详情（前 10 名 + 前 5 条搜索按钮 + `🔙 返回榜单 / 🏠 首页`）。
+- **快照时间字段**：peer 条目 `activity_at`（最近发帖/活跃时间）、新秀额外 `first_indexed_at`；视频条目 `published_at`；用于客户端时间筛选与展示，算法排序本身仍按 `score`。

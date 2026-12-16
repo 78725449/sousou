@@ -3572,6 +3572,7 @@ fn peer_snapshot_value(
     kind: &str,
     score: f64,
     first_indexed: Option<DateTime<Utc>>,
+    activity_at: Option<DateTime<Utc>>,
 ) -> Value {
     let mut v = json!({
         "peer_id": p.id,
@@ -3590,6 +3591,9 @@ fn peer_snapshot_value(
     });
     if let Some(t) = first_indexed {
         v["first_indexed_at"] = json!(t.to_rfc3339());
+    }
+    if let Some(t) = activity_at {
+        v["activity_at"] = json!(t.to_rfc3339());
     }
     v
 }
@@ -3615,6 +3619,7 @@ fn video_snapshot_value(doc: &IndexedDocument, source: Option<&TgPeer>, score: f
         "score": score,
         "is_nsfw": doc.is_nsfw,
         "url": doc.url,
+        "published_at": doc.published_at.to_rfc3339(),
         "source_peer_title": source.map(|p| p.title.clone()),
         "source_peer_username": source.and_then(|p| p.username.clone()),
     })
@@ -3749,6 +3754,7 @@ fn snapshot_from_entries(
                 "target": e.target,
                 "peer_id": peer.map(|p| p.id),
                 "is_nsfw": peer.map(|p| p.is_nsfw).unwrap_or(false),
+                "activity_at": peer.and_then(|p| p.last_message_at).map(|t| t.to_rfc3339()),
             })
         };
         item["rank"] = json!(items.len() + 1);
@@ -3793,6 +3799,7 @@ pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSumma
     let mut newcomer_cands: Vec<RankCandidate> = Vec::new();
     for p in &peers_all {
         let ps = stats.get(&p.id);
+        let activity_at = ps.and_then(|s| s.last_post).or(p.last_message_at).unwrap_or(p.updated_at);
         let ch = rank_algo::evaluate_channel(p, ps, now, &weights);
         if ch.qualified {
             channel_cands.push(RankCandidate {
@@ -3801,7 +3808,7 @@ pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSumma
                 kind: "channel".to_string(),
                 score: ch.score,
                 tie: (p.tgcred_score, p.quality_score, p.member_count as i64),
-                snapshot: peer_snapshot_value(p, "channel", ch.score, None),
+                snapshot: peer_snapshot_value(p, "channel", ch.score, None, Some(activity_at)),
                 meta: json!({ "peer_id": p.id }),
             });
         }
@@ -3814,7 +3821,7 @@ pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSumma
                 kind: "group".to_string(),
                 score: gr.score,
                 tie: (p.online_count as f64, p.active_posters_ratio, p.member_count as i64),
-                snapshot: peer_snapshot_value(p, "group", gr.score, None),
+                snapshot: peer_snapshot_value(p, "group", gr.score, None, Some(activity_at)),
                 meta: json!({ "peer_id": p.id }),
             });
         }
@@ -3832,7 +3839,7 @@ pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSumma
                     p.quality_score,
                     p.member_count as i64,
                 ),
-                snapshot: peer_snapshot_value(p, kind, nw.score, fi),
+                snapshot: peer_snapshot_value(p, kind, nw.score, fi, Some(activity_at)),
                 meta: json!({ "peer_id": p.id, "first_indexed_at": fi.map(|t| t.to_rfc3339()) }),
             });
         }

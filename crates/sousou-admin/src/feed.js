@@ -34,6 +34,8 @@ const HOME_TABS = [
 ];
 const HOME_SEGMENTS = HOME_TABS.map((t) => t.code);
 
+const RANK_DEF_KEY = { new: 'newcomer', channel: 'channel', group: 'group', video: 'video' };
+
 const RANK_TITLES = {
   channel: '🏆 频道排行榜',
   group: '🏆 群组排行榜',
@@ -101,6 +103,8 @@ const state = {
   hot: { window: null, data: null },
   search: freshSearch(),
   hotSeq: 0,
+  rankSeq: 0,
+  rankings: null,
   feedSeq: 0,
   reqSeq: 0,
   discover: null,
@@ -371,7 +375,11 @@ function renderHome() {
   if (state.nav !== 'search') return;
   if (state.query) { fetchSearch(); return; }
   if (state.segment === 'hot') { loadHot(false); return; }
-  if (HOME_SEGMENTS.includes(state.segment)) { renderRanking(state.segment); return; }
+  if (HOME_SEGMENTS.includes(state.segment)) {
+    if (state.rankings) renderRanking(state.segment);
+    else loadRanking(state.segment);
+    return;
+  }
   loadSegment(state.segment);
 }
 
@@ -381,6 +389,8 @@ function switchNav(next) {
   state.query = '';
   state.search = freshSearch();
   state.hotSeq++;
+  state.rankSeq++;
+  state.rankings = null;
   state.feedSeq++;
   state.reqSeq++;
   state.hotMenuOpen = false;
@@ -400,6 +410,8 @@ function openSegment(seg) {
   state.segment = seg;
   state.search = freshSearch();
   state.hotSeq++;
+  state.rankSeq++;
+  state.rankings = null;
   state.feedSeq++;
   state.reqSeq++;
   state.hotMenuOpen = false;
@@ -505,20 +517,105 @@ function renderHot() {
     list));
 }
 
+function rankWindowCutoff(code) {
+  if (code === 'today') {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+  const days = { '3d': 3, '7d': 7, month: 30, '3m': 90 }[code] || 3;
+  return Date.now() - days * 86400000;
+}
+
+function rankingItemTime(seg, it) {
+  const raw = seg === 'new'
+    ? (it && (it.first_indexed_at || it.activity_at))
+    : seg === 'video'
+      ? (it && (it.published_at || it.activity_at))
+      : (it && (it.activity_at || it.last_message_at));
+  const t = raw ? Date.parse(raw) : NaN;
+  return Number.isFinite(t) ? t : null;
+}
+
+function rankingSub(seg, it) {
+  const parts = [];
+  if (seg === 'video') {
+    const src = it.source_peer_title || (it.source_peer_username ? `@${it.source_peer_username}` : '');
+    if (src) parts.push(`来源 ${src}`);
+    const views = Number(it.views != null ? it.views : it.avg_views) || 0;
+    if (views > 0) parts.push(`${fmtCount(views)} 次观看`);
+    return parts.join(' · ');
+  }
+  if (it.username) parts.push(`@${it.username}`);
+  if (Number(it.member_count) > 0) parts.push(`${fmtCount(it.member_count)} 人`);
+  if (it.grade && it.grade !== '-') parts.push(`评级 ${it.grade}`);
+  return parts.join(' · ');
+}
+
+async function loadRanking(seg) {
+  const view = document.getElementById('view');
+  const seq = ++state.rankSeq;
+  const title = RANK_TITLES[seg] || '🏆 排行榜';
+  view.replaceChildren(h('section', { class: 'card rank-card' },
+    h('div', { class: 'card-head hot-head' },
+      h('div', { class: 'hot-head-title' },
+        h('div', { class: 'card-title', text: title }))),
+    loadingNode('加载榜单中…')));
+  try {
+    const data = await api('/api/rankings');
+    if (seq !== state.rankSeq) return;
+    state.rankings = data;
+  } catch {
+    if (seq !== state.rankSeq) return;
+    view.replaceChildren(errorNode('榜单加载失败，请稍后重试'));
+    return;
+  }
+  if (state.nav !== 'search' || state.query || state.segment !== seg) return;
+  renderRanking(seg);
+}
+
 function renderRanking(seg) {
+  if (!state.rankings) { loadRanking(seg); return; }
   const view = document.getElementById('view');
   const title = RANK_TITLES[seg] || '🏆 排行榜';
   const filter = windowFilterNode(() => renderRanking(seg), (code) => { state.hotWindow = code; renderRanking(seg); });
+  const defKey = RANK_DEF_KEY[seg] || seg;
+  const rankings = Array.isArray(state.rankings.rankings) ? state.rankings.rankings : [];
+  const def = rankings.find((r) => r && r.def && r.def.key === defKey);
+  const all = (def && def.snapshot && Array.isArray(def.snapshot.items)) ? def.snapshot.items : [];
+  const cutoff = rankWindowCutoff(state.hotWindow);
+  const items = all.filter((it) => {
+    const t = rankingItemTime(seg, it);
+    return t == null || t >= cutoff;
+  });
+  const list = h('div', { class: 'hot-list rank-list' });
+  if (!items.length) {
+    list.append(h('div', { class: 'rank-empty' },
+      h('div', { class: 'empty', text: '暂无达标榜单数据' })));
+  } else {
+    items.forEach((it, idx) => {
+      const rank = idx + 1;
+      const name = String(it.title || it.username || it.target || '未命名');
+      const sub = rankingSub(seg, it);
+      const keyword = String(it.title || it.username || it.target || '').trim();
+      list.append(h('button', {
+        type: 'button', class: 'rank-item',
+        onclick: () => { if (keyword) runSearch(keyword); },
+      },
+        h('span', { class: `rank-badge${rank <= 3 ? ' top' : ''}`, text: String(rank) }),
+        h('span', { class: 'rank-meta' },
+          h('div', { class: 'rank-title', text: name }),
+          sub ? h('div', { class: 'rank-sub', text: sub }) : null),
+        h('span', { class: 'chev', text: '›' })));
+    });
+  }
   view.replaceChildren(h('section', { class: 'card rank-card' },
     h('div', { class: 'card-head hot-head' },
       h('div', { class: 'hot-head-title' },
         h('div', { class: 'card-title', text: title })),
       h('div', { class: 'hot-head-right' }, filter)),
-    h('div', { class: 'hot-list rank-list' },
-      h('div', { class: 'rank-empty' },
-        h('div', { class: 'empty', text: '暂无达标榜单数据' })))));
+    list));
 }
-
 // ---------------------------------------------------------------------------
 // 首页分类胶囊 (视频 / 群组 / 频道 / 内容) -> 对应分支的实时收录结果
 // ---------------------------------------------------------------------------
@@ -579,6 +676,7 @@ async function goHome() {
   state.nav = 'search';
   state.query = '';
   state.search = freshSearch();
+  state.rankSeq++;
   state.reqSeq++;
   const input = document.getElementById('q-box');
   if (input) input.value = '';
@@ -1934,6 +2032,7 @@ for (const tab of document.querySelectorAll('#home-segments .home-tab')) {
     state.segment = seg;
     state.hotMenuOpen = false;
     state.hotSeq++;
+    state.rankSeq++;
     state.feedSeq++;
     state.reqSeq++;
     window.scrollTo({ top: 0 });

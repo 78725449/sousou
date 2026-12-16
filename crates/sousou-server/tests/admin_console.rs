@@ -727,6 +727,7 @@ async fn ranking_algorithms_populate_four_boards_and_takedown_persists() {
     assert!(!ch_users.contains(&"web3_alpha_vip888"), "impersonator leaked: {ch_users:?}");
     assert!(ch_items[0]["score"].as_f64().unwrap() > 0.0);
     assert!(ch_items[0]["grade"].is_string());
+    assert!(ch_items[0]["activity_at"].is_string(), "channel snapshot should carry activity_at: {ch_items:?}");
 
     // 群组榜：活跃群达标并带评级。
     let gr_items = find("group")["snapshot"]["items"].as_array().unwrap();
@@ -734,7 +735,8 @@ async fn ranking_algorithms_populate_four_boards_and_takedown_persists() {
 
     // 视频榜：完整长片入榜，38 秒诱饵短片被剔除。
     let vd_items = find("video")["snapshot"]["items"].as_array().unwrap();
-    assert!(vd_items.iter().any(|i| i["doc_id"] == "msg:2001:888"), "{vd_items:?}");
+    let vd_top = vd_items.iter().find(|i| i["doc_id"] == "msg:2001:888").expect("video snapshot item");
+    assert!(vd_top["published_at"].is_string(), "video snapshot should carry published_at: {vd_top:?}");
     assert!(!vd_items.iter().any(|i| i["doc_id"] == "msg:2002:44"), "bait clip leaked: {vd_items:?}");
 
     // 新秀榜：有首次收录时间且在窗口内的频道/群组。

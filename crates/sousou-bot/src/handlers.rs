@@ -278,6 +278,207 @@ async fn render_discover_keywords(
 }
 
 // ============================================================================
+// 群频道榜（Bot）：总览 + 单榜详情（与 MiniApp / 后台共用 ranking_snapshots）
+// ============================================================================
+
+fn rank_board_icon(key: &str) -> &'static str {
+    match key {
+        "newcomer" => "⭐",
+        "channel" | "group" | "video" => "🏆",
+        _ => "📊",
+    }
+}
+
+fn ordered_ranking_defs(defs: &[RankingDef]) -> Vec<RankingDef> {
+    const ORDER: [&str; 4] = ["newcomer", "channel", "group", "video"];
+    let mut out: Vec<RankingDef> = Vec::new();
+    for key in ORDER {
+        if let Some(d) = defs.iter().find(|d| d.enabled && d.key == key) {
+            out.push(d.clone());
+        }
+    }
+    for d in defs.iter().filter(|d| d.enabled) {
+        if !out.iter().any(|x| x.key == d.key) {
+            out.push(d.clone());
+        }
+    }
+    out
+}
+
+fn rank_item_title(it: &serde_json::Value) -> String {
+    it.get("title")
+        .and_then(|v| v.as_str())
+        .or_else(|| it.get("username").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+fn rank_item_sub(it: &serde_json::Value, def_key: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if def_key == "video" {
+        if let Some(t) = it
+            .get("source_peer_title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("来源 {}", t));
+        } else if let Some(u) = it
+            .get("source_peer_username")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("来源 @{}", u.trim_start_matches('@')));
+        }
+        let views = it
+            .get("views")
+            .and_then(|v| v.as_i64())
+            .or_else(|| it.get("avg_views").and_then(|v| v.as_i64()))
+            .unwrap_or(0);
+        if views > 0 {
+            parts.push(format!("{} 次观看", views));
+        }
+        return parts.join(" · ");
+    }
+    if let Some(u) = it
+        .get("username")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("@{}", u.trim_start_matches('@')));
+    }
+    let members = it.get("member_count").and_then(|v| v.as_i64()).unwrap_or(0);
+    if members > 0 {
+        parts.push(format!("{} 人", members));
+    }
+    if let Some(g) = it
+        .get("grade")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty() && *s != "-")
+    {
+        parts.push(format!("评级 {}", g));
+    }
+    parts.join(" · ")
+}
+
+fn short_button_label(text: &str, max_chars: usize) -> String {
+    let mut out: String = text.chars().take(max_chars).collect();
+    if text.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+async fn render_rank_overview(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+    let defs = ordered_ranking_defs(&ctx.engine.storage.list_ranking_defs().await.unwrap_or_default());
+    let mut text = String::from("<b>🏆 群频道榜</b>\n按收录与运营数据定时重算；点下方按钮查看完整榜单。\n");
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    let mut btn_row: Vec<InlineKeyboardButton> = Vec::new();
+    for d in &defs {
+        let items = ctx
+            .engine
+            .storage
+            .get_ranking_snapshot(&d.key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|s| s.items.as_array().cloned())
+            .unwrap_or_default();
+        text.push_str(&format!(
+            "\n<b>{} {}</b>\n",
+            rank_board_icon(&d.key),
+            escape_html(&d.title)
+        ));
+        if items.is_empty() {
+            text.push_str("暂无达标榜单数据\n");
+        } else {
+            for (i, it) in items.iter().take(3).enumerate() {
+                let title = rank_item_title(it);
+                text.push_str(&format!(
+                    "{}. {}\n",
+                    i + 1,
+                    escape_html(if title.is_empty() { "—" } else { title.as_str() })
+                ));
+            }
+        }
+        btn_row.push(InlineKeyboardButton::callback(
+            format!("{} {}", rank_board_icon(&d.key), d.title),
+            format!("rank|{}", d.key),
+        ));
+        if btn_row.len() == 2 {
+            rows.push(std::mem::take(&mut btn_row));
+        }
+    }
+    if !btn_row.is_empty() {
+        rows.push(btn_row);
+    }
+    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "menu|home")]);
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> (String, InlineKeyboardMarkup) {
+    let defs = ordered_ranking_defs(&ctx.engine.storage.list_ranking_defs().await.unwrap_or_default());
+    let Some(def) = defs.iter().find(|d| d.key == key) else {
+        return render_rank_overview(ctx).await;
+    };
+    let items = ctx
+        .engine
+        .storage
+        .get_ranking_snapshot(&def.key)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|s| s.items.as_array().cloned())
+        .unwrap_or_default();
+    let mut text = format!(
+        "<b>{} {}</b>\n",
+        rank_board_icon(&def.key),
+        escape_html(&def.title)
+    );
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    if items.is_empty() {
+        text.push_str("\n暂无达标榜单数据");
+    } else {
+        text.push('\n');
+        for (i, it) in items.iter().take(10).enumerate() {
+            let title = rank_item_title(it);
+            let title_disp = if title.is_empty() {
+                format!("条目 {}", i + 1)
+            } else {
+                title.clone()
+            };
+            let sub = rank_item_sub(it, &def.key);
+            text.push_str(&format!(
+                "{}. <b>{}</b>{}\n",
+                i + 1,
+                escape_html(&title_disp),
+                if sub.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n   <i>{}</i>", escape_html(&sub))
+                }
+            ));
+            if i < 5 && !title.is_empty() {
+                let token = query_token(&title);
+                if ctx.engine.storage.put_query_token(&token, &title).await.is_ok() {
+                    rows.push(vec![InlineKeyboardButton::callback(
+                        format!("🔎 {}", short_button_label(&title_disp, 18)),
+                        format!("s|{token}|all|all|rel|1|all|0"),
+                    )]);
+                }
+            }
+        }
+    }
+    rows.push(vec![
+        InlineKeyboardButton::callback("🔙 返回榜单", "menu|rank"),
+        InlineKeyboardButton::callback("🏠 首页", "menu|home"),
+    ]);
+    (text, InlineKeyboardMarkup::new(rows))
+}
+// ============================================================================
 // 我的 / 营销中心 / 充值 / 邀请 / 增长台 / 增长报表 / 召回提醒
 // ============================================================================
 
@@ -2435,6 +2636,11 @@ async fn handle_callback(
         // 编排菜单回调: menu|hot|discover|rank|help|me|earn
         ["menu", key] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
+            if *key == "rank" {
+                let (text, kb) = render_rank_overview(&ctx).await;
+                show_callback_page(&bot, &q, &text, kb).await;
+                return Ok(());
+            }
             if *key == "hot" {
                 let (text, kb) = render_hot_page(&ctx, HotWindow::DEFAULT).await;
                 if let Some(message) = q.regular_message() {
@@ -2473,20 +2679,6 @@ async fn handle_callback(
                 return Ok(());
             }
             let text = match *key {
-                "rank" => {
-                    let defs = ctx.engine.storage.list_ranking_defs().await.unwrap_or_default();
-                    let mut s = String::from("🏆 群频道榜\n");
-                    for d in defs.into_iter().filter(|d| d.enabled) {
-                        s.push_str(&format!("\n【{}】\n", d.title));
-                        if let Ok(Some(snap)) = ctx.engine.storage.get_ranking_snapshot(&d.key).await {
-                            for it in snap.items.as_array().into_iter().flatten().take(3) {
-                                let title = it.get("title").and_then(|v| v.as_str()).unwrap_or("?");
-                                s.push_str(&format!("• {}\n", title));
-                            }
-                        }
-                    }
-                    s
-                }
                 "me" => "👤 我的：/wallet 查看余额，/submit 提交收录，/report 举报。".to_string(),
                 "earn" => "🎁 赚钱：把 Bot 拉进群，群成员每次搜索都能为群主累计 UV 收益（/wallet 查看、1:1 兑换推广金）。".to_string(),
                 _ => "🤝 直接发送关键词即可搜索；/submit 提交群组或频道收录。".to_string(),
@@ -2494,6 +2686,12 @@ async fn handle_callback(
             if let Some(message) = q.regular_message() {
                 let _ = bot.send_message(message.chat.id, text).await;
             }
+        }
+        // 群频道榜详情（点条目前 5 可直达搜索）
+        ["rank", def_key] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let (text, kb) = render_rank_board(&ctx, def_key).await;
+            show_callback_page(&bot, &q, &text, kb).await;
         }
         ["help", "search"] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
@@ -3380,4 +3578,35 @@ mod hot_page_tests {
         assert!(!text.contains("星际穿越"), "{text}");
     }
 }
+#[cfg(test)]
+mod rank_render_tests {
+    use super::*;
+    use serde_json::json;
 
+    fn def(key: &str) -> RankingDef {
+        RankingDef {
+            key: key.into(),
+            title: format!("{key}榜"),
+            metric: "manual".into(),
+            filter: json!({}),
+            limit_n: 20,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn rank_item_sub_formats_peer_and_video() {
+        let peer = json!({"username": "web3_alpha_cn", "member_count": 46800, "grade": "A"});
+        assert_eq!(rank_item_sub(&peer, "channel"), "@web3_alpha_cn · 46800 人 · 评级 A");
+        let video = json!({"source_peer_title": "蓝光原盘", "views": 68400});
+        assert_eq!(rank_item_sub(&video, "video"), "来源 蓝光原盘 · 68400 次观看");
+    }
+
+    #[test]
+    fn ordered_ranking_defs_follow_contract_order() {
+        let defs = vec![def("video"), def("group"), def("channel"), def("newcomer")];
+        let ordered = ordered_ranking_defs(&defs);
+        let keys: Vec<&str> = ordered.iter().map(|d| d.key.as_str()).collect();
+        assert_eq!(keys, vec!["newcomer", "channel", "group", "video"]);
+    }
+}
