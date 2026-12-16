@@ -417,3 +417,76 @@ dialog.dlg footer { display: flex; justify-content: flex-end; gap: 8px; margin-t
 .term .lock { font-size: 11px; color: var(--text-2); margin-left: 4px; }
 .term-btn { min-height: 24px; padding: 0 6px; border: 0; background: transparent; color: var(--text-2); font-weight: 500; }
 .term-btn:hover:not(:disabled) { background: var(--surface); color: var(--text); }
+
+
+/* ==========================================================================
+   Modern list surface (2026-12): KPI row, toolbar, segmented filters,
+   inline switches, bulk bar, drawer. Built on the tokens above.
+   ========================================================================== */
+
+.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; text-decoration: none; color: inherit; }
+.kpi.is-click:hover { border-color: var(--ink); }
+.kpi-label { font-size: 12px; color: var(--text-2); }
+.kpi-value { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.kpi-hint { font-size: 11px; color: var(--text-2); }
+
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); margin-bottom: 10px; }
+.toolbar .grow { flex: 1 1 220px; min-width: 160px; }
+
+.seg { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.seg button { border: 0; background: transparent; color: var(--text-2); padding: 6px 12px; border-radius: 8px; font: inherit; font-size: 13px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.07); }
+.seg button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+.searchbox { position: relative; display: flex; align-items: center; }
+.searchbox input { width: 100%; padding: 8px 12px 8px 32px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
+.searchbox .ico { position: absolute; left: 10px; color: var(--text-2); font-size: 13px; pointer-events: none; }
+
+.table-modern { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.table-modern thead th { position: sticky; top: 0; z-index: 2; background: var(--surface); text-align: left; font-size: 12px; font-weight: 600; color: var(--text-2); padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.table-modern tbody td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.table-modern tbody tr:hover { background: var(--surface-2); }
+.table-modern tbody tr.is-selected { background: color-mix(in oklab, var(--focus) 9%, transparent); }
+.table-modern td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.table-modern td.tight { width: 1%; white-space: nowrap; }
+
+.cell-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.cell-main b { font-weight: 600; }
+.cell-main span { color: var(--text-2); font-size: 12px; }
+
+.row-actions { display: flex; gap: 6px; justify-content: flex-end; opacity: .45; transition: opacity .15s; }
+tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
+
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--mute-bg); color: var(--mute-fg); white-space: nowrap; }
+.chip.good { background: var(--good-bg); color: var(--good-fg); }
+.chip.warn { background: var(--warn-bg); color: var(--warn-fg); }
+.chip.bad  { background: var(--bad-bg);  color: var(--bad-fg); }
+.chip.info { background: color-mix(in oklab, var(--focus) 15%, transparent); color: var(--focus); }
+
+.switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; vertical-align: middle; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch .track { width: 34px; height: 20px; border-radius: 999px; background: var(--mute-bg); position: relative; transition: background .15s; flex: none; }
+.switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s; }
+.switch input:checked + .track { background: var(--pos); }
+.switch input:checked + .track::after { transform: translateX(14px); }
+.switch input:disabled + .track { opacity: .4; }
+.switch input:focus-visible + .track { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.meter { width: 68px; height: 6px; border-radius: 999px; background: var(--mute-bg); overflow: hidden; display: inline-block; vertical-align: middle; }
+.meter > i { display: block; height: 100%; background: var(--pos); }
+
+.select-sm, .input-sm { padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 12px; }
+
+.bulkbar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-top: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 -6px 20px rgba(0,0,0,.08); position: sticky; bottom: 0; }
+.bulkbar[hidden] { display: none; }
+
+.drawer-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.34); z-index: 40; }
+.drawer { position: fixed; top: 0; right: 0; height: 100%; width: min(580px, 94vw); background: var(--surface); border-left: 1px solid var(--border); z-index: 41; display: flex; flex-direction: column; animation: drawer-in .18s ease-out; }
+@keyframes drawer-in { from { transform: translateX(24px); opacity: .5; } to { transform: none; opacity: 1; } }
+.drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.drawer-title { font-size: 15px; margin: 0; }
+.drawer-body { padding: 16px; overflow: auto; display: flex; flex-direction: column; gap: 16px; }
+.drawer-section > h3 { margin: 0 0 8px; font-size: 12px; letter-spacing: .04em; color: var(--text-2); text-transform: uppercase; }
+
+@media (max-width: 1100px) { .table-modern .hide-md { display: none; } }

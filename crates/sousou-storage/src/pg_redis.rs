@@ -1193,6 +1193,35 @@ impl StorageRepository for PostgresRedisStorage {
         }))
     }
 
+    async fn list_group_settings(&self) -> Result<Vec<GroupSettings>> {
+        let rows = sqlx::query("SELECT * FROM group_settings ORDER BY updated_at DESC NULLS LAST")
+            .fetch_all(&self.pg)
+            .await
+            .map_err(|e| SousouError::Storage(e.to_string()))?;
+        Ok(rows
+            .iter()
+            .map(|r| GroupSettings {
+                chat_id: r.get("chat_id"),
+                chat_title: r.get("chat_title"),
+                chat_username: r.get("chat_username"),
+                owner_tg_uid: r.get("owner_tg_uid"),
+                trigger_mode: r.get("trigger_mode"),
+                auto_delete_secs: r.get::<i32, _>("auto_delete_secs") as u32,
+                allow_public_index: r.get("allow_public_index"),
+                safe_mode: r.get("safe_mode"),
+                welcome_config: r.get("welcome_config"),
+                captcha_enabled: r.get("captcha_enabled"),
+                shield_words: r.get("shield_words"),
+                timed_ads: r.get("timed_ads"),
+                menu_config: r.get("menu_config"),
+                chat_type: r.try_get::<String, _>("chat_type").unwrap_or_default(),
+                bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
+                created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),
+                updated_at: r.try_get::<DateTime<Utc>, _>("updated_at").ok(),
+            })
+            .collect())
+    }
+
     async fn list_group_settings_by_owner(&self, owner_tg_uid: i64) -> Result<Vec<GroupSettings>> {
         let rows = sqlx::query(
             "SELECT * FROM group_settings WHERE owner_tg_uid = $1 ORDER BY updated_at DESC",

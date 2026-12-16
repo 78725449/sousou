@@ -78,6 +78,9 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/hot-keywords", get(admin_list_hot_keywords).post(admin_upsert_hot_keyword))
         .route("/api/admin/hot-keywords/reorder", post(admin_reorder_hot_keywords))
         .route("/api/admin/collection-items", get(admin_collection_items))
+        .route("/api/admin/peers/manage", get(admin_list_peers))
+        .route("/api/admin/peers/{id}/settings", post(admin_update_peer_settings))
+        .route("/api/admin/peers/{id}/claim", post(admin_claim_peer))
         .route("/api/admin/submission-reviews", get(admin_list_submission_reviews))
         .route("/api/admin/submission-reviews/{id}/review", post(admin_review_submission))
         .route("/api/admin/algorithm-weights", get(admin_get_algorithm_weights).post(admin_set_algorithm_weights))
@@ -2158,6 +2161,214 @@ pub async fn admin_collection_items(
         "kind": kind,
         "items": rows.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
     })))
+}
+
+// ----------------------------------------------------------------------------
+// Peers (频道/群组 运营列表 + 设置)
+// ----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct PeersQuery {
+    kind: Option<String>,
+    status: Option<String>,
+    q: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<PeersQuery>) -> ApiResult {
+    let kind = q.kind.as_deref().unwrap_or("all").trim().to_ascii_lowercase();
+    let status = q
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0);
+    let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    // P0：一次取足再在内存里按类型过滤/分页；数据量上来后下推到 SQL。
+    let peers = st
+        .engine
+        .storage
+        .search_peers_admin(needle, status, 500, 0)
+        .await?;
+    let settings: std::collections::HashMap<i64, GroupSettings> = st
+        .engine
+        .storage
+        .list_group_settings()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|g| (g.chat_id, g))
+        .collect();
+
+    let mut rows: Vec<Value> = Vec::new();
+    let mut total = 0usize;
+    let mut channels = 0usize;
+    let mut groups = 0usize;
+    let mut managed = 0usize;
+    let mut pending = 0usize;
+    for view in peers {
+        let p = view.peer;
+        total += 1;
+        if p.peer_type == "channel" {
+            channels += 1;
+        } else if p.peer_type == "group" {
+            groups += 1;
+        }
+        if p.status == "pending" {
+            pending += 1;
+        }
+        let gs = settings.get(&p.id);
+        if gs.is_some() {
+            managed += 1;
+        }
+        if kind != "all" && p.peer_type != kind {
+            continue;
+        }
+        rows.push(json!({
+            "id": p.id,
+            "username": p.username,
+            "title": p.title,
+            "kind": p.peer_type,
+            "status": p.status,
+            "member_count": p.member_count,
+            "online_count": p.online_count,
+            "quality_score": p.quality_score,
+            "is_nsfw": p.is_nsfw,
+            "doc_count": view.doc_count,
+            "last_message_at": p.last_message_at,
+            "updated_at": p.updated_at,
+            "settings": match gs {
+                Some(g) => json!({
+                    "managed": true,
+                    "owner_tg_uid": g.owner_tg_uid,
+                    "bot_is_admin": g.bot_is_admin,
+                    "allow_public_index": g.allow_public_index,
+                    "safe_mode": g.safe_mode,
+                    "trigger_mode": g.trigger_mode,
+                    "auto_delete_secs": g.auto_delete_secs,
+                    "shield_words": g.shield_words.len(),
+                    "has_welcome": g.welcome_config.is_some(),
+                    "has_timed_ads": g.timed_ads.is_some(),
+                }),
+                None => json!({ "managed": false }),
+            },
+        }));
+    }
+
+    let total_filtered = rows.len();
+    let page: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
+    Ok(Json(json!({
+        "rows": page,
+        "total": total_filtered,
+        "offset": offset,
+        "limit": limit,
+        "summary": {
+            "total": total,
+            "channel": channels,
+            "group": groups,
+            "managed": managed,
+            "pending": pending,
+        },
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct PeerSettingsReq {
+    pub allow_public_index: Option<bool>,
+    pub safe_mode: Option<bool>,
+    pub trigger_mode: Option<String>,
+    pub auto_delete_secs: Option<u32>,
+}
+
+pub async fn admin_update_peer_settings(
+    State(st): State<AdminState>,
+    Path(chat_id): Path<i64>,
+    Json(body): Json<PeerSettingsReq>,
+) -> ApiResult {
+    let Some(mut gs) = st.engine.storage.get_group_settings(chat_id).await? else {
+        return Err(ApiError::bad_request(
+            "该频道/群组尚未由机器人接管，无法修改设置",
+        ));
+    };
+    let before = json!({
+        "allow_public_index": gs.allow_public_index,
+        "safe_mode": gs.safe_mode,
+        "trigger_mode": gs.trigger_mode,
+        "auto_delete_secs": gs.auto_delete_secs,
+    });
+    if let Some(v) = body.allow_public_index {
+        gs.allow_public_index = v;
+    }
+    if let Some(v) = body.safe_mode {
+        gs.safe_mode = v;
+    }
+    if let Some(mode) = body.trigger_mode {
+        let mode = mode.trim().to_ascii_lowercase();
+        if mode != "all" && mode != "prefix" && mode != "off" {
+            return Err(ApiError::bad_request("trigger_mode 只能是 all/prefix/off"));
+        }
+        gs.trigger_mode = mode;
+    }
+    if let Some(secs) = body.auto_delete_secs {
+        if secs > 86_400 {
+            return Err(ApiError::bad_request("自动删除时长不能超过 24 小时"));
+        }
+        gs.auto_delete_secs = secs;
+    }
+    st.engine.storage.upsert_group_settings(&gs).await?;
+    audit(
+        &st,
+        "peer.settings.update",
+        &format!("peer:{chat_id}"),
+        json!({ "before": before, "after": {
+            "allow_public_index": gs.allow_public_index,
+            "safe_mode": gs.safe_mode,
+            "trigger_mode": gs.trigger_mode,
+            "auto_delete_secs": gs.auto_delete_secs,
+        }}),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_claim_peer(State(st): State<AdminState>, Path(chat_id): Path<i64>) -> ApiResult {
+    if st.engine.storage.get_group_settings(chat_id).await?.is_some() {
+        return Err(ApiError::bad_request("该频道/群组已被接管"));
+    }
+    let Some(peer) = st.engine.storage.get_peer(chat_id).await? else {
+        return Err(ApiError::not_found("频道/群组不存在"));
+    };
+    let settings = GroupSettings {
+        chat_id,
+        chat_title: peer.title.clone(),
+        chat_username: peer.username.clone(),
+        owner_tg_uid: 0,
+        chat_type: peer.peer_type.clone(),
+        trigger_mode: "off".to_string(),
+        auto_delete_secs: 0,
+        allow_public_index: false,
+        safe_mode: false,
+        welcome_config: None,
+        captcha_enabled: false,
+        shield_words: Vec::new(),
+        timed_ads: None,
+        menu_config: None,
+        bot_is_admin: false,
+        created_at: None,
+        updated_at: None,
+    };
+    st.engine.storage.upsert_group_settings(&settings).await?;
+    audit(
+        &st,
+        "peer.claim",
+        &format!("peer:{chat_id}"),
+        json!({ "title": peer.title, "username": peer.username }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]

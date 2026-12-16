@@ -519,6 +519,12 @@ impl StorageRepository for MemoryStorage {
         Ok(self.groups.get(&chat_id).map(|g| g.clone()))
     }
 
+    async fn list_group_settings(&self) -> Result<Vec<GroupSettings>> {
+        let mut out: Vec<GroupSettings> = self.groups.iter().map(|g| g.value().clone()).collect();
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        Ok(out)
+    }
+
     async fn list_group_settings_by_owner(&self, owner_tg_uid: i64) -> Result<Vec<GroupSettings>> {
         let mut out: Vec<GroupSettings> = self
             .groups

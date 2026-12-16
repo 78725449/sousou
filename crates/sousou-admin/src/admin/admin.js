@@ -2402,23 +2402,76 @@ const COLLECTION_KINDS = [
   ['photo', '图片'], ['music', '音乐'], ['message', '消息'], ['bot', '机器人'], ['file', '文件'],
 ];
 
-function collectionTabs(current) {
-  return h('nav', { class: 'tabs', 'aria-label': '收录分类' },
-    COLLECTION_KINDS.map(([value, label]) => h('a', {
-      href: hashFor('collection', { kind: value }),
-      'aria-current': value === current ? 'page' : null,
-      text: label,
-    })));
+const PEER_KINDS = new Set(['all', 'channel', 'group']);
+
+function kpiRow(items) {
+  return h('div', { class: 'kpi-row' }, items.map((it) => {
+    const node = it.href ? h('a', { class: 'kpi is-click', href: it.href }) : h('div', { class: 'kpi' });
+    node.append(...[
+      h('span', { class: 'kpi-label', text: it.label }),
+      h('strong', { class: 'kpi-value', text: String(it.value ?? '—') }),
+      it.hint ? h('span', { class: 'kpi-hint', text: it.hint }) : null,
+    ].filter(Boolean));
+    return node;
+  }));
 }
 
-async function renderCollection(params) {
-  const kind = params.get('kind') || 'all';
+function segmented(options, current, onPick, label = '视图') {
+  return h('div', { class: 'seg', role: 'tablist', 'aria-label': label }, options.map(([value, text]) => h('button', {
+    type: 'button', 'aria-pressed': String(value === current),
+    onclick: () => onPick(value),
+  }, text)));
+}
+
+function switchEl({ checked, disabled = false, label = '', onChange }) {
+  const input = h('input', { type: 'checkbox', checked: Boolean(checked), disabled, 'aria-label': label });
+  input.addEventListener('change', async () => {
+    const next = input.checked;
+    input.disabled = true;
+    try {
+      await onChange(next);
+    } catch (err) {
+      input.checked = !next;
+      toast(`保存失败：${errorMessage(err)}`);
+    } finally {
+      input.disabled = false;
+    }
+  });
+  return h('label', { class: 'switch', title: label }, input, h('span', { class: 'track' }));
+}
+
+function openDrawer(title, body) {
+  closeDrawer();
+  const backdrop = h('div', { class: 'drawer-backdrop' });
+  backdrop.addEventListener('click', closeDrawer);
+  const panel = h('aside', { class: 'drawer', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+    h('div', { class: 'drawer-head' },
+      h('h2', { class: 'drawer-title', text: title }),
+      button('关闭', closeDrawer, 'btn btn-sm btn-quiet')),
+    h('div', { class: 'drawer-body' }, body));
+  document.body.append(backdrop, panel);
+  document.addEventListener('keydown', drawerEsc);
+  setTimeout(() => panel.querySelector('button')?.focus(), 0);
+}
+
+function drawerEsc(e) { if (e.key === 'Escape') closeDrawer(); }
+
+function closeDrawer() {
+  document.querySelectorAll('.drawer, .drawer-backdrop').forEach((el) => el.remove());
+  document.removeEventListener('keydown', drawerEsc);
+}
+
+function drawerSection(title, node) {
+  return h('div', { class: 'drawer-section' }, h('h3', { text: title }), node);
+}
+
+async function renderCollectionDocs(params, kind) {
   const data = await api(`/api/admin/collection-items?kind=${encodeURIComponent(kind)}&limit=300`);
   const items = Array.isArray(data.items) ? data.items : [];
   const table = dataTable({
     caption: '已收录内容',
     rows: items,
-    empty: kind === 'all' ? '还没有收录内容。' : '该分类暂无收录内容。',
+    empty: '该分类暂无收录内容。',
     columns: [
       { label: '分类', render: (r) => badge(LABELS.docKind, r.kind) },
       {
@@ -2429,24 +2482,207 @@ async function renderCollection(params) {
           r.detail ? h('span', { class: 'sub wrap-anywhere', text: r.detail }) : null,
         ],
       },
-      {
-        label: '指标', num: true,
-        render: (r) => r.kind === 'channel' || r.kind === 'group'
-          ? `${fmtCompact(r.metric)} 成员${Number(r.online) > 0 ? ` · ${fmtCompact(r.online)} 在线` : ''}`
-          : `${fmtCompact(r.metric)} 浏览`,
-      },
-      {
-        label: '状态',
-        render: (r) => r.kind === 'channel' || r.kind === 'group'
-          ? badge(LABELS.peer, r.status)
-          : h('span', { class: 'badge good', text: '已收录' }),
-      },
+      { label: '指标', num: true, render: (r) => `${fmtCompact(r.metric)} 浏览` },
+      { label: '状态', render: () => h('span', { class: 'chip good', text: '已收录' }) },
       { label: '更新时间', render: (r) => time(r.updated_at) },
     ],
   });
   return {
-    body: h('div', { class: 'stack' }, collectionTabs(kind), table,
-      h('p', { class: 'muted', text: '提示：频道/群组来自 tg_peers，视频/图片/音乐/消息/机器人/文件来自 indexed_documents。' })),
+    body: h('div', { class: 'stack' },
+      h('div', { class: 'toolbar' }, segmented(COLLECTION_KINDS, kind, (v) => {
+        location.hash = hashFor('collection', { kind: v });
+      }), h('p', { class: 'muted', text: '内容类条目来自 indexed_documents，只读；频道/群组请切到对应分类做运营配置。' })),
+      table),
+    actions: [refreshButton()],
+  };
+}
+
+async function renderCollection(params) {
+  const kind = params.get('kind') || 'all';
+  const q = params.get('q') || '';
+  const status = params.get('status') || 'all';
+  if (!PEER_KINDS.has(kind)) return renderCollectionDocs(params, kind);
+
+  const data = await api(`/api/admin/peers/manage?kind=${encodeURIComponent(kind)}&status=${encodeURIComponent(status)}&q=${encodeURIComponent(q)}&limit=100`);
+  const rows = Array.isArray(data.rows) ? data.rows : [];
+  const summary = data.summary || {};
+  const selected = new Map();
+
+  const go = (patch) => {
+    location.hash = hashFor('collection', { kind, q, status, ...patch });
+  };
+
+  const search = h('input', {
+    type: 'search', value: q, placeholder: '标题 / @用户名 / ID',
+    'aria-label': '搜索频道或群组',
+  });
+  search.addEventListener('keydown', (e) => { if (e.key === 'Enter') go({ q: search.value.trim() }); });
+
+  const statusSelect = h('select', { class: 'select-sm', 'aria-label': '状态筛选' },
+    [['all', '全部状态'], ['active', '正常'], ['pending', '待审'], ['blacklisted', '已拉黑'], ['dead', '已下线']]
+      .map(([v, label]) => h('option', { value: v, selected: v === status, text: label })));
+  statusSelect.addEventListener('change', () => go({ status: statusSelect.value }));
+
+  const toolbar = h('div', { class: 'toolbar' },
+    segmented(COLLECTION_KINDS, kind, (v) => go({ kind: v })),
+    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
+    statusSelect,
+    button('搜索', () => go({ q: search.value.trim() }), 'btn btn-sm btn-primary'),
+    button('刷新', async () => { await afterMutation(); }));
+
+  const bulk = h('div', { class: 'bulkbar', hidden: true });
+  const renderBulk = () => {
+    bulk.hidden = selected.size === 0;
+    bulk.replaceChildren(
+      h('strong', { text: `已选 ${selected.size} 项` }),
+      button('设为公开收录', () => bulkApply(true), 'btn btn-sm'),
+      button('取消公开收录', () => bulkApply(false), 'btn btn-sm'),
+      button('取消选择', () => { selected.clear(); syncSelection(); }, 'btn btn-sm btn-quiet'),
+    );
+  };
+
+  const syncSelection = () => {
+    document.querySelectorAll('tr[data-peer]').forEach((tr) => {
+      const on = selected.has(Number(tr.dataset.peer));
+      tr.classList.toggle('is-selected', on);
+      const box = tr.querySelector('input[type="checkbox"]');
+      if (box) box.checked = on;
+    });
+    renderBulk();
+  };
+
+  const bulkApply = async (value) => {
+    const targets = [...selected.values()].filter((r) => r.settings?.managed);
+    if (!targets.length) { toast('所选条目都未由机器人接管，无法设置'); return; }
+    for (const row of targets) {
+      await api(`/api/admin/peers/${row.id}/settings`, { method: 'POST', body: { allow_public_index: value } });
+    }
+    toast(`已更新 ${targets.length} 项`);
+    selected.clear();
+    await afterMutation();
+  };
+
+  const patchSettings = (row, body) => api(`/api/admin/peers/${row.id}/settings`, { method: 'POST', body });
+
+  const openDetail = (row) => {
+    const s = row.settings || {};
+    openDrawer(row.title || `#${row.id}`, h('div', { class: 'stack' },
+      drawerSection('概览', kv([
+        ['ID', h('code', { text: String(row.id) })],
+        ['用户名', row.username ? `@${row.username}` : '—'],
+        ['类型', row.kind === 'channel' ? '频道' : '群组'],
+        ['状态', h('span', { class: `chip ${row.status === 'active' ? 'good' : row.status === 'pending' ? 'warn' : 'bad'}`, text: LABELS.peer?.[row.status]?.[0] || row.status })],
+        ['成员 / 在线', `${fmtCompact(row.member_count)} / ${fmtCompact(row.online_count)}`],
+        ['质量分', Number(row.quality_score || 0).toFixed(3)],
+        ['索引内容', String(row.doc_count ?? 0)],
+        ['最近消息', row.last_message_at ? time(row.last_message_at) : '—'],
+        ['更新时间', time(row.updated_at)],
+      ])),
+      drawerSection('运营开关', s.managed ? kv([
+        ['归属用户', String(s.owner_tg_uid ?? '—')],
+        ['机器人管理员', s.bot_is_admin ? '是' : '否'],
+        ['公开收录', s.allow_public_index ? '开启' : '关闭'],
+        ['安全模式', s.safe_mode ? '开启' : '关闭'],
+        ['触发模式', s.trigger_mode],
+        ['自动删除', `${s.auto_delete_secs || 0} 秒`],
+        ['屏蔽词', `${s.shield_words || 0} 条`],
+      ]) : h('p', { class: 'muted', text: '该条目尚未由机器人接管：把机器人拉进群/频道并设为管理员后，才能配置运营开关。' })),
+      drawerSection('关联', h('div', { class: 'row' },
+        h('a', { class: 'btn btn-sm', href: hashFor('submission-queue'), text: '审核队列' }),
+        h('a', { class: 'btn btn-sm', href: hashFor('crawl-queue'), text: '采集队列' }),
+        h('a', { class: 'btn btn-sm', href: hashFor('ranking-channel'), text: '频道榜单' }))),
+    ));
+  };
+
+  const head = h('thead', {}, h('tr', {},
+    h('th', { class: 'tight' }, h('input', {
+      type: 'checkbox', 'aria-label': '全选',
+      onchange: (e) => {
+        selected.clear();
+        if (e.target.checked) rows.forEach((r) => selected.set(r.id, r));
+        syncSelection();
+      },
+    })),
+    h('th', { text: '频道 / 群组' }),
+    h('th', { text: '类型' }),
+    h('th', { text: '状态' }),
+    h('th', { text: '归属' }),
+    h('th', { class: 'num', text: '成员 / 在线' }),
+    h('th', { class: 'hide-md', text: '质量' }),
+    h('th', { text: '公开收录' }),
+    h('th', { class: 'hide-md', text: '安全模式' }),
+    h('th', { class: 'hide-md', text: '触发模式' }),
+    h('th', { text: '' })));
+
+  const body = h('tbody');
+  for (const row of rows) {
+    const s = row.settings || {};
+    const managed = Boolean(s.managed);
+    const box = h('input', {
+      type: 'checkbox', 'aria-label': `选择 ${row.title}`,
+      onchange: (e) => { if (e.target.checked) selected.set(row.id, row); else selected.delete(row.id); syncSelection(); },
+    });
+    const tr = h('tr', { dataset: { peer: String(row.id) } },
+      h('td', { class: 'tight' }, box),
+      h('td', {}, h('div', { class: 'cell-main' },
+        h('b', { text: row.title || `#${row.id}` }),
+        h('span', { text: `${row.username ? `@${row.username} · ` : ''}${row.id}` }))),
+      h('td', {}, h('span', { class: 'chip', text: row.kind === 'channel' ? '频道' : '群组' })),
+      h('td', {}, h('span', { class: `chip ${row.status === 'active' ? 'good' : row.status === 'pending' ? 'warn' : 'bad'}`, text: LABELS.peer?.[row.status]?.[0] || row.status })),
+      h('td', {}, managed
+        ? h('span', { class: `chip ${s.bot_is_admin ? 'info' : 'warn'}`, text: s.bot_is_admin ? '机器人管理员' : '已接管' })
+        : h('span', { class: 'chip warn', text: '未接管' })),
+      h('td', { class: 'num' }, `${fmtCompact(row.member_count)} / ${fmtCompact(row.online_count)}`),
+      h('td', { class: 'hide-md' }, h('span', { class: 'meter', title: `质量分 ${Number(row.quality_score || 0).toFixed(3)}` },
+        h('i', { style: { width: `${Math.round(Math.min(1, Math.max(0, Number(row.quality_score || 0))) * 100)}%` } }))),
+      h('td', {}, switchEl({
+        checked: Boolean(s.allow_public_index), disabled: !managed, label: '公开收录',
+        onChange: async (v) => { await patchSettings(row, { allow_public_index: v }); toast(v ? '已设为公开收录' : '已取消公开收录'); },
+      })),
+      h('td', { class: 'hide-md' }, switchEl({
+        checked: Boolean(s.safe_mode), disabled: !managed, label: '安全模式',
+        onChange: async (v) => { await patchSettings(row, { safe_mode: v }); toast(v ? '已开启安全模式' : '已关闭安全模式'); },
+      })),
+      h('td', { class: 'hide-md' }, h('select', {
+        class: 'select-sm', disabled: !managed, 'aria-label': '触发模式',
+        onchange: async (e) => {
+          try { await patchSettings(row, { trigger_mode: e.target.value }); toast('触发模式已更新'); }
+          catch (err) { toast(`保存失败：${errorMessage(err)}`); await afterMutation(); }
+        },
+      }, [['all', '全量'], ['prefix', '前缀'], ['off', '关闭']]
+        .map(([v, label]) => h('option', { value: v, selected: (s.trigger_mode || 'off') === v, text: label })))),
+      h('td', { class: 'tight' }, h('div', { class: 'row-actions' },
+        managed
+          ? null
+          : button('接管', async () => {
+            try {
+              await api(`/api/admin/peers/${row.id}/claim`, { method: 'POST' });
+              toast('已接管，可配置运营开关');
+              await afterMutation();
+            } catch (err) { toast(`接管失败：${errorMessage(err)}`); }
+          }, 'btn btn-sm'),
+        button('详情', () => openDetail(row), 'btn btn-sm btn-quiet'))));
+    body.append(tr);
+  }
+
+  const table = rows.length
+    ? h('div', { class: 'table-wrap' }, h('table', { class: 'table-modern' }, head, body))
+    : h('div', { class: 'table-wrap' },
+      h('p', { class: 'empty', text: q || status !== 'all' ? '没有匹配的频道/群组，换个筛选试试。' : '还没有收录频道或群组：把机器人拉进群后提交收录，或在采集总览投喂链接。' }));
+
+  return {
+    body: h('div', { class: 'stack' },
+      kpiRow([
+        { label: '收录总数', value: summary.total ?? 0, hint: '频道 + 群组' },
+        { label: '频道', value: summary.channel ?? 0, href: hashFor('collection', { kind: 'channel' }) },
+        { label: '群组', value: summary.group ?? 0, href: hashFor('collection', { kind: 'group' }) },
+        { label: '机器人已接管', value: summary.managed ?? 0, hint: '可配置运营开关' },
+        { label: '待审', value: summary.pending ?? 0, href: hashFor('submission-queue') },
+      ]),
+      toolbar,
+      table,
+      bulk,
+      h('p', { class: 'muted', text: '开关即时生效：关闭公开收录后，该频道/群组不再出现在对外结果；触发模式决定群内搜索如何响应（全量 / 仅前缀 / 关闭）。' })),
     actions: [refreshButton()],
   };
 }
