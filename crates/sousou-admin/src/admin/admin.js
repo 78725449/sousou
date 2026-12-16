@@ -2938,72 +2938,61 @@ async function renderCollection(params) {
     ));
   };
 
-  const head = h('thead', {}, h('tr', {},
-    h('th', { class: 'tight' }, h('input', {
-      type: 'checkbox', 'aria-label': '全选',
-      onchange: (e) => {
-        selected.clear();
-        if (e.target.checked) rows.forEach((r) => selected.set(r.id, r));
-        syncSelection();
-      },
-    })),
-    h('th', {}, '资源', infoDot('标题与 @用户名；ID 显示在第二行，用于排查。')),
-    h('th', {}, '类型', infoDot('资源链接的归类（频道/群组），可人工校正；改动只影响本系统的分类与筛选。')),
-    h('th', { class: 'num' }, '人数', infoDot('最近一次采集到的成员数。')),
-    h('th', { class: 'num hide-md' }, '曝光', infoDot('平均浏览（avg_views），用于判断内容触达；不是搜索曝光。')),
-    h('th', {}, '状态', infoDot('由收录与治理流程决定：已收录 / 待审核 / 已下架；本列表只读，下架请用右侧操作。')),
-    h('th', { class: 'hide-md' }, '等级', infoDot('按质量分映射的等级（S≥0.8 / A≥0.65 / B≥0.45 / C）+ 已索引条数。')),
-    h('th', {}, '分类', infoDot('归属的热点分类（与发现页、榜单同源），可人工调整。')),
-    h('th', {}, '内容过滤', infoDot('由审核队列判定：🔞 = 成人内容，默认不出现在结果里；• = 非成人内容。只读。')),
-    h('th', {}, '拉新推送', infoDot('开启后，通过我们渠道进入该频道的流量会为收录提交人推送。')),
-    h('th', {}, '操作', infoDot('下架：移出搜索与榜单，数据保留；已下架的条目可恢复。')),
-    h('th', {}, '详情', infoDot('查看完整概览、运营开关与关联入口。'))));
+  const bulkPublic = async (targets, value) => {
+    const managed = targets.filter((r) => r.settings?.managed);
+    if (!managed.length) { toast('所选条目都未由机器人接管，无法设置'); return; }
+    for (const row of managed) {
+      await api(`/api/admin/peers/${row.id}/settings`, { method: 'POST', body: { allow_public_index: value } });
+    }
+    toast(`已更新 ${managed.length} 项`);
+    await afterMutation();
+  };
 
-  const body = h('tbody');
-  for (const row of rows) {
-    const s = row.settings || {};
-    const managed = Boolean(s.managed);
-    const pick = h('input', {
-      type: 'checkbox', class: 'row-pick', 'aria-label': `选择 ${row.title}`,
-      onchange: (e) => { if (e.target.checked) selected.set(row.id, row); else selected.delete(row.id); syncSelection(); },
-    });
-    const tr = h('tr', { dataset: { peer: String(row.id) } },
-      h('td', { class: 'tight' }, pick),
-      h('td', {}, h('div', { class: 'cell-main' },
+  const columns = [
+    {
+      label: '资源',
+      render: (row) => h('div', { class: 'cell-main' },
         h('b', { text: row.title || `#${row.id}` }),
-        h('span', { text: `${row.username ? `@${row.username} · ` : ''}${row.id}` }))),
-      h('td', {}, typeCell(row)),
-      h('td', { class: 'num' }, fmtCompact(row.member_count)),
-      h('td', { class: 'num hide-md' }, fmtCompact(Math.round(Number(row.avg_views || 0)))),
-      h('td', {}, statusChip(row)),
-      h('td', { class: 'hide-md' }, tierChip(row)),
-      h('td', {}, categoryCell(row)),
-      h('td', {}, nsfwChip(row)),
-      h('td', {}, promoCell(row)),
-      h('td', {}, row.status === 'active' || row.status === 'pending'
+        h('span', { text: `${row.username ? `@${row.username} · ` : ''}${row.id}` })),
+    },
+    { label: '类型', render: typeCell },
+    { label: '人数', num: true, render: (row) => fmtCompact(row.member_count) },
+    { label: '曝光', num: true, class: 'hide-md', render: (row) => fmtCompact(Math.round(Number(row.avg_views || 0))) },
+    { label: '状态', render: statusChip },
+    { label: '等级', class: 'hide-md', render: tierChip },
+    { label: '分类', render: categoryCell },
+    { label: '内容过滤', render: nsfwChip },
+    { label: '拉新推送', render: promoCell },
+    {
+      label: '操作',
+      render: (row) => (row.status === 'active' || row.status === 'pending'
         ? h('button', { type: 'button', class: 'btn btn-sm btn-danger', text: '下架', onclick: () => confirmDown(row) })
         : button('恢复', async () => {
           try { await quick(row, { status: 'active' }); toast('已恢复'); await afterMutation(); }
           catch (err) { toast(`操作失败：${errorMessage(err)}`); }
         }, 'btn btn-sm')),
-      h('td', { class: 'tight' }, h('a', { href: '#', class: 'link-quiet', text: '详情', onclick: (e) => { e.preventDefault(); openDetail(row); } })));
-    body.append(tr);
-  }
+    },
+    {
+      label: '详情', class: 'tight',
+      render: (row) => h('a', { href: '#', class: 'link-quiet', text: '详情', onclick: (e) => { e.preventDefault(); openDetail(row); } }),
+    },
+  ];
 
-  const table = rows.length
-    ? h('div', { class: 'table-wrap' }, h('table', { class: 'table-modern' }, head, body))
-    : h('div', { class: 'table-wrap' },
-      h('p', { class: 'empty', text: q || status !== 'all' || category !== 'all'
-        ? '没有匹配的频道/群组，换个筛选试试。'
-        : '还没有收录频道或群组：把机器人拉进群后提交收录，或在采集总览投喂链接。' }));
+  const table = dataTable({
+    caption: '收录列表',
+    rows,
+    columns,
+    empty: q || status !== 'all' || category !== 'all'
+      ? '没有匹配的频道/群组，换个筛选试试。'
+      : '还没有收录频道或群组：把机器人拉进群后提交收录，或在采集总览投喂链接。',
+    selectable: true,
+    bulkActions: [
+      { label: '设为公开收录', run: (rowsSel) => bulkPublic(rowsSel, true) },
+      { label: '取消公开收录', run: (rowsSel) => bulkPublic(rowsSel, false) },
+    ],
+  });
 
-  return {
-    body: h('div', { class: 'stack' },
-      toolbar,
-      table,
-      bulk),
-    actions: [],
-  };
+  return { body: h('div', { class: 'stack' }, toolbar, table) };
 }
 
 function submissionTabs(current, q = '') {
