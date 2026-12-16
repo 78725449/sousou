@@ -806,7 +806,7 @@ function renderDiscover() {
     h('div', { class: 'disc-hero-art', text: '🗺️' })));
 
   // 2) 群组分类浏览器：左侧胶囊导航 + 右侧该领域热门词
-  // 分类完全由后台编排（热搜管理 → 热点分类）：新增/删除/排序同时作用于 Bot 与 Miniapp；
+  // 分类完全由后台编排（热搜管理 → 内容分类）：新增/删除/排序同时作用于 Bot 与 Miniapp；
   // API 不可用时才退回本地内置词表。
   const apiDomains = Array.isArray(d.domains) ? d.domains.filter((x) => x && x.name) : [];
   const domainList = apiDomains.length
@@ -825,7 +825,7 @@ function renderDiscover() {
     : [];
   if (!domainList.length) {
     nodes.push(h('section', { class: 'disc-browser' },
-      h('div', { class: 'empty', text: '暂无分类，请在后台「热搜管理 → 热点分类」创建。' })));
+      h('div', { class: 'empty', text: '暂无分类，请在后台「热搜管理 → 内容分类」创建。' })));
     view.replaceChildren(...nodes);
     return;
   }

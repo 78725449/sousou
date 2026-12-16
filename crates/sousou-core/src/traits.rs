@@ -204,7 +204,7 @@ pub trait StorageRepository: Send + Sync {
     async fn set_peer_category(&self, peer_id: i64, category_id: Option<i64>) -> Result<bool>;
     /// Manual resource-type override (`channel` / `group`).
     async fn set_peer_type(&self, peer_id: i64, peer_type: &str) -> Result<bool>;
-    /// 收录分类 = 热点分类（hot_categories.id）。
+    /// 收录分类 = 内容分类（hot_categories.id）。
     async fn set_peer_hot_category(&self, peer_id: i64, category_id: Option<i64>) -> Result<bool>;
     async fn find_peer_by_username(&self, username: &str) -> Result<Option<TgPeer>>;
     /// Per-peer post statistics (cards excluded) for the content-quality score.
@@ -233,7 +233,7 @@ pub trait StorageRepository: Send + Sync {
     async fn list_categories(&self, vertical: Option<&str>) -> Result<Vec<Category>>;
     /// Insert or update by unique `slug`; returns the stored row.
     async fn upsert_category(&self, category: &Category) -> Result<Category>;
-    // --- 热搜管理：热点分类与关键词运营覆盖 ---
+    // --- 热搜管理：内容分类与关键词运营覆盖 ---
     async fn list_hot_categories(&self) -> Result<Vec<HotCategory>>;
     /// Insert or update by unique `slug`.
     async fn upsert_hot_category(&self, category: &HotCategory) -> Result<HotCategory>;

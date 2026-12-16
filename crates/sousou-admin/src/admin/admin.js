@@ -2063,7 +2063,7 @@ async function renderPayments(params) {
 const SECTIONS = [
   { id: 'overview', group: '控制中心', label: '控制中心', title: '控制中心', desc: '待处理事项、搜索分析、资金与索引状态一览。', render: renderOverview },
   { id: 'hot-keywords', group: '热搜管理', label: '热搜榜单', title: '热搜榜单', desc: '创建与编排热搜词：调整顺序、命中分类与启用状态。', render: renderHotKeywords },
-  { id: 'hot-categories', group: '热搜管理', label: '热点分类', title: '热点分类', desc: '管理发现页的分类：顺序、图标、名称与启用状态。', render: renderHotCategories },
+  { id: 'hot-categories', group: '热搜管理', label: '内容分类', title: '内容分类', desc: '管理发现页的分类：顺序、图标、名称与启用状态。', render: renderHotCategories },
   { id: 'ranking-newcomer', group: '榜单管理', label: '新秀榜单', title: '新秀榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('newcomer', p) },
   { id: 'ranking-group', group: '榜单管理', label: '群组榜单', title: '群组榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('group', p) },
   { id: 'ranking-channel', group: '榜单管理', label: '频道榜单', title: '频道榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('channel', p) },
@@ -2272,7 +2272,7 @@ async function refreshCounts() {
 }
 
 // ============================================================================
-// 热搜管理：热搜榜（词） / 热点分类
+// 热搜管理：热搜榜（词） / 内容分类
 // ============================================================================
 
 
@@ -2417,7 +2417,7 @@ async function renderHotCategories() {
   });
 
   const editor = (cat) => formDialog({
-    title: cat ? `编辑分类「${cat.name}」` : '新建热点分类',
+    title: cat ? `编辑分类「${cat.name}」` : '新建内容分类',
     description: '分类由后台人工编排，顺序、图标与状态会同步到 Bot 和 MiniApp。',
     fields: [
       { name: 'emoji', label: '图标', value: cat ? cat.emoji : '🔥', maxlength: 8 },
@@ -2519,7 +2519,7 @@ async function renderHotCategories() {
   ];
 
   const table = dataTable({
-    caption: '热点分类', rows: cats, columns, empty: '暂无分类',
+    caption: '内容分类', rows: cats, columns, empty: '暂无分类',
     tableClass: 'cat-table', dragSort: { onReorder: move },
   });
   const toolbar = h('div', { class: 'toolbar' }, h('span', { class: 'grow' }), create);

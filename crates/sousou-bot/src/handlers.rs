@@ -197,7 +197,7 @@ async fn discover_hot_clusters(
 async fn render_discover_categories(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
     let (clusters, _unmatched) = discover_hot_clusters(ctx).await;
     let text = if clusters.is_empty() {
-        "🧭 发现领域\n\n暂无分类，请在后台「热搜管理 → 热点分类」创建。".to_string()
+        "🧭 发现领域\n\n暂无分类，请在后台「热搜管理 → 内容分类」创建。".to_string()
     } else {
         "🧭 发现领域\n\n点击领域查看关键词：".to_string()
     };
