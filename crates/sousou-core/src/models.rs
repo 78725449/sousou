@@ -573,6 +573,9 @@ pub struct GroupSettings {
     /// Bot menu overrides for this group.
     #[serde(default)]
     pub menu_config: Option<serde_json::Value>,
+    /// 机器人当前是否为该群/频道的管理员（由 my_chat_member 更新维护）。
+    #[serde(default)]
+    pub bot_is_admin: bool,
     /// Timestamps (memory storage fills on upsert; Postgres reads columns).
     #[serde(default)]
     pub created_at: Option<DateTime<Utc>>,
@@ -785,6 +788,50 @@ pub struct PeerReview {
     pub source: String,
     pub note: String,
     pub reviewed_at: DateTime<Utc>,
+}
+
+/// 用户提交的收录申请：必须先把机器人拉进群/频道并设为管理员，才会进入审核队列。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SubmissionReview {
+    #[serde(default)]
+    pub id: i64,
+    pub chat_id: i64,
+    #[serde(default)]
+    pub chat_username: Option<String>,
+    #[serde(default)]
+    pub chat_title: String,
+    /// channel | group
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub submitted_by: i64,
+    #[serde(default)]
+    pub member_count: i32,
+    /// 提交/审核时机器人是否仍为管理员（前置条件）。
+    #[serde(default)]
+    pub bot_admin: bool,
+    /// pending | approved | rejected
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub review_note: String,
+    /// 人工矫正算法不贴切的分类（channel / group / video）。
+    #[serde(default)]
+    pub corrected_kind: Option<String>,
+    /// 人工矫正评级（0..1），优先级高于算法分。
+    #[serde(default)]
+    pub corrected_score: Option<f64>,
+    /// 提交时按算法权重计算的初评分，审核时可覆盖。
+    #[serde(default)]
+    pub algorithm_score: f64,
+    #[serde(default)]
+    pub reviewed_by: Option<i64>,
+    #[serde(default)]
+    pub reviewed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

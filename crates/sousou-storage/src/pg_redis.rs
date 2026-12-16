@@ -213,6 +213,28 @@ fn row_to_ranking_entry(r: &sqlx::postgres::PgRow) -> RankingEntry {
     }
 }
 
+fn row_to_submission_review(r: &sqlx::postgres::PgRow) -> SubmissionReview {
+    SubmissionReview {
+        id: r.get("id"),
+        chat_id: r.get("chat_id"),
+        chat_username: r.get("chat_username"),
+        chat_title: r.get("chat_title"),
+        kind: r.get("kind"),
+        submitted_by: r.get("submitted_by"),
+        member_count: r.get("member_count"),
+        bot_admin: r.get("bot_admin"),
+        status: r.get("status"),
+        review_note: r.get("review_note"),
+        corrected_kind: r.get("corrected_kind"),
+        corrected_score: r.get("corrected_score"),
+        algorithm_score: r.get("algorithm_score"),
+        reviewed_by: r.get("reviewed_by"),
+        reviewed_at: r.get("reviewed_at"),
+        created_at: r.get("created_at"),
+        updated_at: r.get("updated_at"),
+    }
+}
+
 fn row_to_ranking_snapshot(r: &sqlx::postgres::PgRow) -> RankingSnapshot {
     RankingSnapshot {
         rank_key: r.get("rank_key"),
@@ -1103,9 +1125,9 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO group_settings (
                 chat_id, chat_title, chat_username, owner_tg_uid, trigger_mode, auto_delete_secs,
                 allow_public_index, safe_mode, welcome_config, captcha_enabled, shield_words,
-                timed_ads, menu_config, chat_type, updated_at
+                timed_ads, menu_config, chat_type, bot_is_admin, updated_at
             )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW())
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
             ON CONFLICT (chat_id) DO UPDATE SET
                 chat_title = EXCLUDED.chat_title,
                 chat_username = EXCLUDED.chat_username,
@@ -1119,6 +1141,7 @@ impl StorageRepository for PostgresRedisStorage {
                 timed_ads = EXCLUDED.timed_ads,
                 menu_config = EXCLUDED.menu_config,
                 chat_type = EXCLUDED.chat_type,
+                bot_is_admin = EXCLUDED.bot_is_admin,
                 updated_at = NOW()
             "#,
         )
@@ -1136,6 +1159,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(&s.timed_ads)
         .bind(&s.menu_config)
         .bind(if s.chat_type.is_empty() { "group" } else { s.chat_type.as_str() })
+        .bind(s.bot_is_admin)
         .execute(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;
@@ -1163,6 +1187,7 @@ impl StorageRepository for PostgresRedisStorage {
             timed_ads: r.get("timed_ads"),
             menu_config: r.get("menu_config"),
             chat_type: r.try_get::<String, _>("chat_type").unwrap_or_default(),
+            bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
             created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),
             updated_at: r.try_get::<DateTime<Utc>, _>("updated_at").ok(),
         }))
@@ -1193,6 +1218,7 @@ impl StorageRepository for PostgresRedisStorage {
                 shield_words: r.get("shield_words"),
                 timed_ads: r.get("timed_ads"),
                 menu_config: r.get("menu_config"),
+                bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
                 created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),
                 updated_at: r.try_get::<DateTime<Utc>, _>("updated_at").ok(),
             })
@@ -3070,6 +3096,154 @@ impl StorageRepository for PostgresRedisStorage {
             .await
             .map_err(db_err)?;
         Ok(res.rows_affected() > 0)
+    }
+
+    async fn upsert_submission_review(&self, review: &SubmissionReview) -> Result<SubmissionReview> {
+        let status = if review.status.is_empty() { "pending" } else { review.status.as_str() };
+        let row = sqlx::query(
+            r#"
+            INSERT INTO submission_reviews (
+                chat_id, chat_username, chat_title, kind, submitted_by, member_count,
+                bot_admin, status, review_note, corrected_kind, corrected_score, algorithm_score,
+                reviewed_by, reviewed_at, updated_at
+            )
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW())
+            ON CONFLICT (chat_id) DO UPDATE SET
+                chat_username = EXCLUDED.chat_username,
+                chat_title = EXCLUDED.chat_title,
+                kind = EXCLUDED.kind,
+                submitted_by = EXCLUDED.submitted_by,
+                member_count = EXCLUDED.member_count,
+                bot_admin = EXCLUDED.bot_admin,
+                status = EXCLUDED.status,
+                review_note = EXCLUDED.review_note,
+                corrected_kind = EXCLUDED.corrected_kind,
+                corrected_score = EXCLUDED.corrected_score,
+                algorithm_score = EXCLUDED.algorithm_score,
+                reviewed_by = EXCLUDED.reviewed_by,
+                reviewed_at = EXCLUDED.reviewed_at,
+                updated_at = NOW()
+            RETURNING *
+            "#,
+        )
+        .bind(review.chat_id)
+        .bind(&review.chat_username)
+        .bind(&review.chat_title)
+        .bind(&review.kind)
+        .bind(review.submitted_by)
+        .bind(review.member_count)
+        .bind(review.bot_admin)
+        .bind(status)
+        .bind(&review.review_note)
+        .bind(&review.corrected_kind)
+        .bind(review.corrected_score)
+        .bind(review.algorithm_score)
+        .bind(review.reviewed_by)
+        .bind(review.reviewed_at)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_submission_review(&row))
+    }
+
+    async fn get_submission_review(&self, id: i64) -> Result<Option<SubmissionReview>> {
+        let row = sqlx::query("SELECT * FROM submission_reviews WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.as_ref().map(row_to_submission_review))
+    }
+
+    async fn get_submission_review_by_chat(&self, chat_id: i64) -> Result<Option<SubmissionReview>> {
+        let row = sqlx::query("SELECT * FROM submission_reviews WHERE chat_id = $1")
+            .bind(chat_id)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.as_ref().map(row_to_submission_review))
+    }
+
+    async fn list_submission_reviews(
+        &self,
+        status: Option<&str>,
+        kind: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<SubmissionReview>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT * FROM submission_reviews
+            WHERE ($1::text IS NULL OR status = $1)
+              AND ($2::text IS NULL OR kind = $2)
+            ORDER BY updated_at DESC, id DESC
+            LIMIT $3 OFFSET $4
+            "#,
+        )
+        .bind(status)
+        .bind(kind)
+        .bind(limit as i64)
+        .bind(offset as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_submission_review).collect())
+    }
+
+    async fn review_submission(
+        &self,
+        id: i64,
+        status: &str,
+        corrected_kind: Option<&str>,
+        corrected_score: Option<f64>,
+        note: &str,
+        reviewed_by: i64,
+    ) -> Result<Option<SubmissionReview>> {
+        let row = sqlx::query(
+            r#"
+            UPDATE submission_reviews
+            SET status = $2, corrected_kind = $3, corrected_score = $4, review_note = $5,
+                reviewed_by = $6, reviewed_at = NOW(), updated_at = NOW()
+            WHERE id = $1
+            RETURNING *
+            "#,
+        )
+        .bind(id)
+        .bind(status)
+        .bind(corrected_kind)
+        .bind(corrected_score)
+        .bind(note)
+        .bind(reviewed_by)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.as_ref().map(row_to_submission_review))
+    }
+
+    async fn list_documents_admin(
+        &self,
+        kinds: &[DocKind],
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<IndexedDocument>> {
+        let rows = if kinds.is_empty() {
+            sqlx::query("SELECT * FROM indexed_documents ORDER BY indexed_at DESC, doc_id DESC LIMIT $1 OFFSET $2")
+                .bind(limit as i64)
+                .bind(offset as i64)
+                .fetch_all(&self.pg)
+                .await
+                .map_err(db_err)?
+        } else {
+            let kind_names: Vec<String> = kinds.iter().map(|k| k.as_str().to_string()).collect();
+            sqlx::query("SELECT * FROM indexed_documents WHERE doc_kind = ANY($1) ORDER BY indexed_at DESC, doc_id DESC LIMIT $2 OFFSET $3")
+                .bind(kind_names)
+                .bind(limit as i64)
+                .bind(offset as i64)
+                .fetch_all(&self.pg)
+                .await
+                .map_err(db_err)?
+        };
+        Ok(rows.iter().map(Self::row_to_doc).collect())
     }
 
     async fn save_ranking_snapshot(&self, rank_key: &str, items: &serde_json::Value) -> Result<()> {

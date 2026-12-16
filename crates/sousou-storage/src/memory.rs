@@ -52,6 +52,7 @@ pub struct MemoryStorage {
     ranking_defs: RwLock<Vec<RankingDef>>,
     ranking_snapshots: RwLock<HashMap<String, RankingSnapshot>>,
     ranking_entries: RwLock<Vec<RankingEntry>>,
+    submission_reviews: RwLock<Vec<SubmissionReview>>,
 }
 
 #[derive(Clone)]
@@ -146,6 +147,7 @@ impl MemoryStorage {
             ranking_defs: RwLock::new(ranking_defs),
             ranking_snapshots: RwLock::new(HashMap::new()),
             ranking_entries: RwLock::new(Vec::new()),
+            submission_reviews: RwLock::new(Vec::new()),
         }
     }
 
@@ -1945,6 +1947,136 @@ impl StorageRepository for MemoryStorage {
         Ok(rows.len() != before)
     }
 
+    async fn upsert_submission_review(&self, review: &SubmissionReview) -> Result<SubmissionReview> {
+        let now = Utc::now();
+        let mut rows = self.submission_reviews.write();
+        if let Some(existing) = rows.iter_mut().find(|r| r.chat_id == review.chat_id) {
+            existing.chat_username = review.chat_username.clone();
+            existing.chat_title = review.chat_title.clone();
+            existing.kind = review.kind.clone();
+            existing.submitted_by = review.submitted_by;
+            existing.member_count = review.member_count;
+            existing.bot_admin = review.bot_admin;
+            existing.status = if review.status.is_empty() {
+                "pending".to_string()
+            } else {
+                review.status.clone()
+            };
+            existing.review_note = review.review_note.clone();
+            existing.corrected_kind = review.corrected_kind.clone();
+            existing.corrected_score = review.corrected_score;
+            existing.algorithm_score = review.algorithm_score;
+            existing.reviewed_by = review.reviewed_by;
+            existing.reviewed_at = review.reviewed_at;
+            existing.updated_at = Some(now);
+            if existing.created_at.is_none() {
+                existing.created_at = Some(now);
+            }
+            return Ok(existing.clone());
+        }
+        let row = SubmissionReview {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            chat_id: review.chat_id,
+            chat_username: review.chat_username.clone(),
+            chat_title: review.chat_title.clone(),
+            kind: review.kind.clone(),
+            submitted_by: review.submitted_by,
+            member_count: review.member_count,
+            bot_admin: review.bot_admin,
+            status: if review.status.is_empty() {
+                "pending".to_string()
+            } else {
+                review.status.clone()
+            },
+            review_note: review.review_note.clone(),
+            corrected_kind: review.corrected_kind.clone(),
+            corrected_score: review.corrected_score,
+            algorithm_score: review.algorithm_score,
+            reviewed_by: review.reviewed_by,
+            reviewed_at: review.reviewed_at,
+            created_at: Some(now),
+            updated_at: Some(now),
+        };
+        rows.push(row.clone());
+        Ok(row)
+    }
+
+    async fn get_submission_review(&self, id: i64) -> Result<Option<SubmissionReview>> {
+        Ok(self
+            .submission_reviews
+            .read()
+            .iter()
+            .find(|r| r.id == id)
+            .cloned())
+    }
+
+    async fn get_submission_review_by_chat(&self, chat_id: i64) -> Result<Option<SubmissionReview>> {
+        Ok(self
+            .submission_reviews
+            .read()
+            .iter()
+            .find(|r| r.chat_id == chat_id)
+            .cloned())
+    }
+
+    async fn list_submission_reviews(
+        &self,
+        status: Option<&str>,
+        kind: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<SubmissionReview>> {
+        let mut rows: Vec<SubmissionReview> = self
+            .submission_reviews
+            .read()
+            .iter()
+            .filter(|r| status.is_none_or(|s| r.status == s))
+            .filter(|r| kind.is_none_or(|k| r.kind == k))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
+        Ok(rows.into_iter().skip(offset).take(limit).collect())
+    }
+
+    async fn review_submission(
+        &self,
+        id: i64,
+        status: &str,
+        corrected_kind: Option<&str>,
+        corrected_score: Option<f64>,
+        note: &str,
+        reviewed_by: i64,
+    ) -> Result<Option<SubmissionReview>> {
+        let mut rows = self.submission_reviews.write();
+        let Some(row) = rows.iter_mut().find(|r| r.id == id) else {
+            return Ok(None);
+        };
+        row.status = status.to_string();
+        row.corrected_kind = corrected_kind.map(str::to_string);
+        row.corrected_score = corrected_score;
+        row.review_note = note.to_string();
+        row.reviewed_by = Some(reviewed_by);
+        row.reviewed_at = Some(Utc::now());
+        row.updated_at = Some(Utc::now());
+        Ok(Some(row.clone()))
+    }
+
+    async fn list_documents_admin(
+        &self,
+        kinds: &[DocKind],
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<IndexedDocument>> {
+        let mut rows: Vec<IndexedDocument> = self
+            .docs
+            .iter()
+            .filter(|d| kinds.is_empty() || kinds.contains(&d.value().doc_kind))
+            .map(|d| d.value().clone())
+            .collect();
+        rows.sort_by(|a, b| b.indexed_at.cmp(&a.indexed_at).then(b.doc_id.cmp(&a.doc_id)));
+        Ok(rows.into_iter().skip(offset).take(limit).collect())
+    }
+
     async fn save_ranking_snapshot(&self, rank_key: &str, items: &serde_json::Value) -> Result<()> {
         self.ranking_snapshots.write().insert(
             rank_key.to_string(),
@@ -2117,6 +2249,73 @@ mod hot_window_storage_tests {
         let rows = storage.list_ranking_entries("group").await.unwrap();
         assert_eq!(rows.len(), 1);
         assert!(!storage.delete_ranking_entry(a.id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn submission_review_roundtrip_and_approval() {
+        let storage = MemoryStorage::new();
+        let pending = storage
+            .upsert_submission_review(&SubmissionReview {
+                id: 0,
+                chat_id: -100123,
+                chat_username: Some("demo_channel".to_string()),
+                chat_title: "演示频道".to_string(),
+                kind: "channel".to_string(),
+                submitted_by: 42,
+                member_count: 120,
+                bot_admin: true,
+                status: "pending".to_string(),
+                algorithm_score: 0.5,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(pending.status, "pending");
+        let list = storage
+            .list_submission_reviews(Some("pending"), Some("channel"), 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].chat_id, -100123);
+
+        let approved = storage
+            .review_submission(pending.id, "approved", Some("channel"), Some(0.88), "人工校正", 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(approved.status, "approved");
+        assert_eq!(approved.corrected_kind.as_deref(), Some("channel"));
+        assert_eq!(approved.corrected_score, Some(0.88));
+        let by_chat = storage
+            .get_submission_review_by_chat(-100123)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(by_chat.status, "approved");
+        assert!(storage
+            .list_submission_reviews(Some("pending"), None, 10, 0)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let again = storage
+            .upsert_submission_review(&SubmissionReview {
+                id: 0,
+                chat_id: -100123,
+                chat_username: Some("demo_channel".to_string()),
+                chat_title: "演示频道".to_string(),
+                kind: "channel".to_string(),
+                submitted_by: 42,
+                member_count: 130,
+                bot_admin: true,
+                status: "pending".to_string(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(again.status, "pending");
+        assert!(again.reviewed_by.is_none());
+        assert!(again.corrected_kind.is_none());
     }
 
     #[tokio::test]

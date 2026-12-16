@@ -300,6 +300,35 @@ pub trait StorageRepository: Send + Sync {
     async fn reorder_ranking_entries(&self, def_key: &str, ids: &[i64]) -> Result<usize>;
     async fn delete_ranking_entry(&self, id: i64) -> Result<bool>;
 
+    // --- 收录管理：用户申请、人工复核与收录内容列表 ---
+    /// 按 `chat_id` 唯一写入；重复提交会刷新申请内容。
+    async fn upsert_submission_review(&self, review: &SubmissionReview) -> Result<SubmissionReview>;
+    async fn get_submission_review(&self, id: i64) -> Result<Option<SubmissionReview>>;
+    async fn get_submission_review_by_chat(&self, chat_id: i64) -> Result<Option<SubmissionReview>>;
+    async fn list_submission_reviews(
+        &self,
+        status: Option<&str>,
+        kind: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<SubmissionReview>>;
+    async fn review_submission(
+        &self,
+        id: i64,
+        status: &str,
+        corrected_kind: Option<&str>,
+        corrected_score: Option<f64>,
+        note: &str,
+        reviewed_by: i64,
+    ) -> Result<Option<SubmissionReview>>;
+    /// 管理后台「收录列表」用：按 doc_kind 取已入库内容，`kinds` 为空表示全部。
+    async fn list_documents_admin(
+        &self,
+        kinds: &[DocKind],
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<IndexedDocument>>;
+
     // --- Settings, audit trail, analytics ---
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>>;
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()>;
