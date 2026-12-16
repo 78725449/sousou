@@ -2187,6 +2187,8 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "all");
+    let down_filter = status == Some("down");
+    let status_param = if down_filter { None } else { status };
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let offset = q.offset.unwrap_or(0);
     let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -2213,7 +2215,7 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
     let peers = st
         .engine
         .storage
-        .search_peers_admin(needle, status, 500, 0)
+        .search_peers_admin(needle, status_param, 500, 0)
         .await?;
     let settings: std::collections::HashMap<i64, GroupSettings> = st
         .engine
@@ -2225,9 +2227,9 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
         .map(|g| (g.chat_id, g))
         .collect();
 
-    let categories = st.engine.storage.list_categories(None).await.unwrap_or_default();
+    let hot_categories = st.engine.storage.list_hot_categories().await.unwrap_or_default();
     let category_names: std::collections::HashMap<i64, String> =
-        categories.iter().map(|c| (c.id, c.name.clone())).collect();
+        hot_categories.iter().map(|c| (c.id, c.name.clone())).collect();
 
     let mut rows: Vec<Value> = Vec::new();
     let mut total = 0usize;
@@ -2236,7 +2238,7 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
     let mut managed = 0usize;
     let mut pending = 0usize;
     for view in peers {
-        let category_id = view.category_id;
+        let hot_category_id = view.hot_category_id;
         let p = view.peer;
         total += 1;
         if p.peer_type == "channel" {
@@ -2254,11 +2256,14 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
         if kind != "all" && p.peer_type != kind {
             continue;
         }
+        if down_filter && p.status != "dead" && p.status != "blacklisted" {
+            continue;
+        }
         if let Some(cat) = category_filter.as_deref() {
             let ok = if cat == "none" {
-                category_id.is_none()
+                hot_category_id.is_none()
             } else {
-                category_id.map(|id| id.to_string() == cat).unwrap_or(false)
+                hot_category_id.map(|id| id.to_string() == cat).unwrap_or(false)
             };
             if !ok {
                 continue;
@@ -2286,8 +2291,8 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
             "is_nsfw": p.is_nsfw,
             "doc_count": view.doc_count,
             "avg_views": p.avg_views,
-            "category_id": category_id,
-            "category_name": category_id.and_then(|id| category_names.get(&id).cloned()),
+            "hot_category_id": hot_category_id,
+            "hot_category_name": hot_category_id.and_then(|id| category_names.get(&id).cloned()),
             "last_message_at": p.last_message_at,
             "updated_at": p.updated_at,
             "settings": match gs {
@@ -2323,7 +2328,7 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
             "managed": managed,
             "pending": pending,
         },
-        "categories": categories.iter().map(|c| json!({ "id": c.id, "name": c.name })).collect::<Vec<_>>(),
+        "categories": hot_categories.iter().map(|c| json!({ "id": c.id, "name": c.name, "emoji": c.emoji })).collect::<Vec<_>>(),
     })))
 }
 
@@ -2448,9 +2453,51 @@ pub async fn admin_quick_peer(
         st.engine.storage.set_peer_nsfw(peer_id, is_nsfw).await?;
         changed.push(format!("nsfw={is_nsfw}"));
     }
+    if let Some(peer_type) = body.get("peer_type").and_then(Value::as_str) {
+        let peer_type = peer_type.trim();
+        if peer_type != "channel" && peer_type != "group" {
+            return Err(ApiError::bad_request("peer_type 只能是 channel 或 group"));
+        }
+        st.engine.storage.set_peer_type(peer_id, peer_type).await?;
+        changed.push(format!("type={peer_type}"));
+    }
+    if let Some(v) = body.get("hot_category_id") {
+        let category = if v.is_null() { None } else { v.as_i64() };
+        st.engine
+            .storage
+            .set_peer_hot_category(peer_id, category)
+            .await?;
+        changed.push(format!("hot_category={category:?}"));
+    }
     if let Some(promo) = body.get("self_promo").and_then(Value::as_bool) {
-        let Some(mut gs) = st.engine.storage.get_group_settings(peer_id).await? else {
-            return Err(ApiError::bad_request("该条目尚未接管，无法设置推送"));
+        let gs = st.engine.storage.get_group_settings(peer_id).await?;
+        let mut gs = match gs {
+            Some(g) => g,
+            None => {
+                let Some(peer) = st.engine.storage.get_peer(peer_id).await? else {
+                    return Err(ApiError::not_found("频道/群组不存在"));
+                };
+                GroupSettings {
+                    chat_id: peer_id,
+                    chat_title: peer.title.clone(),
+                    chat_username: peer.username.clone(),
+                    owner_tg_uid: 0,
+                    chat_type: peer.peer_type.clone(),
+                    trigger_mode: "off".to_string(),
+                    auto_delete_secs: 0,
+                    allow_public_index: false,
+                    safe_mode: false,
+                    welcome_config: None,
+                    captcha_enabled: false,
+                    shield_words: Vec::new(),
+                    timed_ads: None,
+                    menu_config: None,
+                    bot_is_admin: false,
+                    self_promo_enabled: false,
+                    created_at: None,
+                    updated_at: None,
+                }
+            }
         };
         gs.self_promo_enabled = promo;
         st.engine.storage.upsert_group_settings(&gs).await?;

@@ -2549,10 +2549,9 @@ async function renderCollection(params) {
   const status = params.get('status') || 'all';
   const category = params.get('category') || 'all';
   const nsfw = params.get('nsfw') || 'all';
-  const blacklist = params.get('blacklist') || 'all';
   if (!PEER_KINDS.has(kind)) return renderCollectionDocs(params, kind);
 
-  const qs = new URLSearchParams({ kind, status, q, category, nsfw, blacklist, limit: '100' });
+  const qs = new URLSearchParams({ kind, status, q, category, nsfw, limit: '100' });
   const data = await api(`/api/admin/peers/manage?${qs.toString()}`);
   const rows = Array.isArray(data.rows) ? data.rows : [];
   const summary = data.summary || {};
@@ -2560,7 +2559,7 @@ async function renderCollection(params) {
   const selected = new Map();
 
   const go = (patch) => {
-    location.hash = hashFor('collection', { kind, q, status, category, nsfw, blacklist, ...patch });
+    location.hash = hashFor('collection', { kind, q, status, category, nsfw, ...patch });
   };
 
   const search = h('input', {
@@ -2569,14 +2568,13 @@ async function renderCollection(params) {
   search.addEventListener('keydown', (e) => { if (e.key === 'Enter') go({ q: search.value.trim() }); });
 
   const categoryOptions = [['all', '全部分类'], ['none', '未分类']].concat(
-    categories.map((c) => [String(c.id), c.name]));
+    categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
 
   const toolbar = h('div', { class: 'toolbar list-toolbar' },
     filterSelect('kind', kind, COLLECTION_KINDS.map(([v, t]) => [v, v === 'all' ? '全部类型' : t]), '类型', (v) => go({ kind: v })),
-    filterSelect('status', status, [['all', '全部状态'], ['active', '正常'], ['pending', '待审'], ['blacklisted', '已拉黑'], ['dead', '已下线']], '状态', (v) => go({ status: v })),
+    filterSelect('status', status, [['all', '全部状态'], ['active', '已收录'], ['pending', '待审核'], ['down', '已下架']], '状态', (v) => go({ status: v })),
     filterSelect('category', category, categoryOptions, '分类', (v) => go({ category: v })),
-    filterSelect('nsfw', nsfw, [['all', '成人：全部'], ['normal', '成人：正常'], ['restricted', '成人：限制']], '成人内容', (v) => go({ nsfw: v })),
-    filterSelect('blacklist', blacklist, [['all', '拉黑：全部'], ['yes', '拉黑：已拉黑'], ['no', '拉黑：未拉黑']], '拉黑状态', (v) => go({ blacklist: v })),
+    filterSelect('nsfw', nsfw, [['all', '全部内容'], ['restricted', '成人内容'], ['normal', '过滤成人']], '成人内容', (v) => go({ nsfw: v })),
     h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
     button('搜索', () => go({ q: search.value.trim() }), 'btn btn-sm btn-primary'),
     button('刷新', () => afterMutation(), 'btn btn-sm'));
@@ -2627,79 +2625,68 @@ async function renderCollection(params) {
     await afterMutation();
   };
 
-  const statusCell = (row) => {
-    const el = h('select', { class: 'select-sm', 'aria-label': '状态' },
-      [['active', '正常'], ['pending', '待审'], ['blacklisted', '已拉黑'], ['dead', '已下线']]
-        .map(([v, t]) => h('option', { value: v, selected: row.status === v, text: t })));
+  const typeCell = (row) => {
+    const el = h('select', { class: 'select-sm', 'aria-label': '类型' },
+      [['channel', '频道'], ['group', '群组']]
+        .map(([v, t]) => h('option', { value: v, selected: row.kind === v, text: t })));
     el.addEventListener('change', async () => {
-      const next = el.value;
       try {
-        if (next === 'blacklisted') {
-          const ok = await formDialog({
-            title: `拉黑「${row.title || row.id}」？`,
-            description: '拉黑后立即从搜索与榜单移除，并加入黑名单。',
-            submitLabel: '确认拉黑',
-            onSubmit: async () => true,
-          });
-          if (!ok) { el.value = row.status; return; }
-        }
-        await quick(row, { status: next });
-        toast('状态已更新');
+        await quick(row, { peer_type: el.value });
+        toast('类型已更新');
         await afterMutation();
       } catch (err) {
-        el.value = row.status;
         toast(`保存失败：${errorMessage(err)}`);
+        await afterMutation();
       }
     });
     return el;
   };
 
+  const statusChip = (row) => {
+    const map = { active: ['已收录', 'good'], pending: ['待审核', 'warn'] };
+    const [text, tone] = map[row.status] || ['已下架', 'bad'];
+    return h('span', { class: `chip ${tone}`, text });
+  };
+
   const categoryCell = (row) => {
-    const options = [['', '未分类']].concat(categories.map((c) => [String(c.id), c.name]));
+    const options = [['', '未分类']].concat(
+      categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
     const el = h('select', { class: 'select-sm', 'aria-label': '分类' },
-      options.map(([v, t]) => h('option', { value: v, selected: String(row.category_id ?? '') === v, text: t })));
+      options.map(([v, t]) => h('option', { value: v, selected: String(row.hot_category_id ?? '') === v, text: t })));
     el.addEventListener('change', async () => {
       try {
-        await quick(row, { category_id: el.value === '' ? null : Number(el.value) });
+        await quick(row, { hot_category_id: el.value === '' ? null : Number(el.value) });
         toast('分类已更新');
-      } catch (err) { toast(`保存失败：${errorMessage(err)}`); await afterMutation(); }
+      } catch (err) {
+        toast(`保存失败：${errorMessage(err)}`);
+        await afterMutation();
+      }
     });
     return el;
   };
 
-  const nsfwCell = (row) => {
-    const el = h('select', { class: 'select-sm', 'aria-label': '成人内容' },
-      [['normal', '正常'], ['restricted', '限制']]
-        .map(([v, t]) => h('option', { value: v, selected: (row.is_nsfw ? 'restricted' : 'normal') === v, text: t })));
-    el.addEventListener('change', async () => {
-      try {
-        await quick(row, { is_nsfw: el.value === 'restricted' });
-        toast('成人标记已更新');
-      } catch (err) { toast(`保存失败：${errorMessage(err)}`); await afterMutation(); }
-    });
-    return el;
-  };
+  const nsfwChip = (row) => h('span', { class: 'chip', text: row.is_nsfw ? '是' : '否' });
 
-  const promoCell = (row, managed) => {
-    if (!managed) {
-      return h('button', {
-        type: 'button', class: 'btn btn-sm', text: '接管',
-        onclick: async () => {
-          try {
-            await api(`/api/admin/peers/${row.id}/claim`, { method: 'POST' });
-            toast('已接管，可配置推送');
-            await afterMutation();
-          } catch (err) { toast(`接管失败：${errorMessage(err)}`); }
-        },
-      });
-    }
-    return switchEl({
-      checked: Boolean(row.settings?.self_promo_enabled), label: '拉新推送',
-      onChange: async (v) => {
-        await quick(row, { self_promo: v });
-        toast(v ? '已开启拉新推送' : '已关闭拉新推送');
-      },
+  const promoCell = (row) => switchEl({
+    checked: Boolean(row.settings?.self_promo_enabled), label: '拉新推送',
+    onChange: async (v) => {
+      await quick(row, { self_promo: v });
+      toast(v ? '已开启拉新推送' : '已关闭拉新推送');
+    },
+  });
+
+  const confirmDown = async (row) => {
+    const ok = await formDialog({
+      title: `下架「${row.title || row.id}」？`,
+      description: '下架后立即移出搜索结果与榜单，数据保留；可在“状态：已下架”里恢复。',
+      fields: [{ name: 'note', label: '原因（可选）', maxlength: 200 }],
+      submitLabel: '确认下架',
+      onSubmit: async () => true,
     });
+    if (!ok) return;
+    await quick(row, { status: 'dead' });
+    toast('已下架');
+    await afterMutation();
   };
 
   const openDetail = (row) => {
@@ -2714,7 +2701,7 @@ async function renderCollection(params) {
         ['曝光（均浏览）', fmtCompact(Math.round(Number(row.avg_views || 0)))],
         ['质量分', Number(row.quality_score || 0).toFixed(3)],
         ['等级', `${collectionTier(row.quality_score)} · ${row.doc_count ?? 0} 条`],
-        ['分类', row.category_name || '未分类'],
+        ['分类', row.hot_category_name || '未分类'],
         ['索引内容', String(row.doc_count ?? 0)],
         ['最近消息', row.last_message_at ? time(row.last_message_at) : '—'],
         ['更新时间', time(row.updated_at)],
@@ -2746,15 +2733,15 @@ async function renderCollection(params) {
       },
     })),
     h('th', {}, '资源', infoDot('标题与 @用户名；ID 显示在第二行，用于排查。')),
-    h('th', {}, '类型', infoDot('频道或群组，由 Telegram 采集数据决定，后台不改写。')),
+    h('th', {}, '类型', infoDot('资源链接的归类（频道/群组），可人工校正；改动只影响本系统的分类与筛选。')),
     h('th', { class: 'num' }, '人数', infoDot('最近一次采集到的成员数。')),
     h('th', { class: 'num hide-md' }, '曝光', infoDot('平均浏览（avg_views），用于判断内容触达；不是搜索曝光。')),
-    h('th', {}, '状态', infoDot('正常＝参与搜索与采集；待审＝等待审核；已拉黑＝永久排除；已下线＝保留数据但不对外。')),
+    h('th', {}, '状态', infoDot('由收录与治理流程决定：已收录 / 待审核 / 已下架；本列表只读，下架请用右侧操作。')),
     h('th', { class: 'hide-md' }, '等级', infoDot('按质量分映射的等级（S≥0.8 / A≥0.65 / B≥0.45 / C）+ 已索引条数。')),
-    h('th', {}, '分类', infoDot('人工归类；未接管时不可改。分类用于发现页与榜单筛选。')),
-    h('th', {}, '成人', infoDot('标记为“限制”的内容不出现在默认结果，需开启过滤或明确搜索才展示。')),
-    h('th', {}, '推送', infoDot('开启后该频道/群组参与拉新推送；未接管时点“接管”。')),
-    h('th', {}, '拉黑', infoDot('一键拉黑：立即移出搜索与榜单并加入黑名单，可在“拉黑：已拉黑”中恢复。')),
+    h('th', {}, '分类', infoDot('归属的热点分类（与发现页、榜单同源），可人工调整。')),
+    h('th', {}, '成人', infoDot('由审核队列判定的结果，只读：是 = 限制内容，默认不出现在结果里。')),
+    h('th', {}, '拉新推送', infoDot('开启后，通过我们渠道进入该频道的流量会为收录提交人推送。')),
+    h('th', {}, '操作', infoDot('下架：移出搜索与榜单，数据保留；已下架的条目可恢复。')),
     h('th', {}, '详情', infoDot('查看完整概览、运营开关与关联入口。'))));
 
   const body = h('tbody');
@@ -2770,20 +2757,20 @@ async function renderCollection(params) {
       h('td', {}, h('div', { class: 'cell-main' },
         h('b', { text: row.title || `#${row.id}` }),
         h('span', { text: `${row.username ? `@${row.username} · ` : ''}${row.id}` }))),
-      h('td', {}, h('span', { class: 'chip', text: row.kind === 'channel' ? '频道' : '群组' })),
+      h('td', {}, typeCell(row)),
       h('td', { class: 'num' }, fmtCompact(row.member_count)),
       h('td', { class: 'num hide-md' }, fmtCompact(Math.round(Number(row.avg_views || 0)))),
-      h('td', {}, statusCell(row)),
+      h('td', {}, statusChip(row)),
       h('td', { class: 'hide-md' }, h('span', { class: 'chip info', text: `${collectionTier(row.quality_score)} · ${row.doc_count ?? 0}条` })),
       h('td', {}, categoryCell(row)),
-      h('td', {}, nsfwCell(row)),
-      h('td', {}, promoCell(row, managed)),
-      h('td', {}, row.status === 'blacklisted'
-        ? button('恢复', async () => {
+      h('td', {}, nsfwChip(row)),
+      h('td', {}, promoCell(row)),
+      h('td', {}, row.status === 'active' || row.status === 'pending'
+        ? h('button', { type: 'button', class: 'btn btn-sm btn-danger', text: '下架', onclick: () => confirmDown(row) })
+        : button('恢复', async () => {
           try { await quick(row, { status: 'active' }); toast('已恢复'); await afterMutation(); }
           catch (err) { toast(`操作失败：${errorMessage(err)}`); }
-        }, 'btn btn-sm')
-        : h('button', { type: 'button', class: 'btn btn-sm btn-danger', text: '拉黑', onclick: () => confirmBlacklist(row) })),
+        }, 'btn btn-sm')),
       h('td', { class: 'tight' }, h('a', { href: '#', class: 'link-quiet', text: '详情', onclick: (e) => { e.preventDefault(); openDetail(row); } })));
     body.append(tr);
   }
@@ -2797,13 +2784,6 @@ async function renderCollection(params) {
 
   return {
     body: h('div', { class: 'stack' },
-      kpiRow([
-        { label: '收录总数', value: summary.total ?? 0, hint: '频道 + 群组' },
-        { label: '频道', value: summary.channel ?? 0, href: hashFor('collection', { kind: 'channel' }) },
-        { label: '群组', value: summary.group ?? 0, href: hashFor('collection', { kind: 'group' }) },
-        { label: '机器人已接管', value: summary.managed ?? 0, hint: '可配置运营开关' },
-        { label: '待审', value: summary.pending ?? 0, href: hashFor('submission-queue') },
-      ]),
       toolbar,
       table,
       bulk),

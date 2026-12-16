@@ -202,6 +202,10 @@ pub trait StorageRepository: Send + Sync {
     async fn set_peer_nsfw(&self, peer_id: i64, is_nsfw: bool) -> Result<bool>;
     /// Manual category override from the console (`None` clears it).
     async fn set_peer_category(&self, peer_id: i64, category_id: Option<i64>) -> Result<bool>;
+    /// Manual resource-type override (`channel` / `group`).
+    async fn set_peer_type(&self, peer_id: i64, peer_type: &str) -> Result<bool>;
+    /// 收录分类 = 热点分类（hot_categories.id）。
+    async fn set_peer_hot_category(&self, peer_id: i64, category_id: Option<i64>) -> Result<bool>;
     async fn find_peer_by_username(&self, username: &str) -> Result<Option<TgPeer>>;
     /// Per-peer post statistics (cards excluded) for the content-quality score.
     async fn peer_content_stats(&self) -> Result<HashMap<i64, ContentStats>>;

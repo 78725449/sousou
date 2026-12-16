@@ -779,6 +779,9 @@ pub struct PeerAdminView {
     /// Manual category override (`tg_peers.category_id`).
     #[serde(default)]
     pub category_id: Option<i64>,
+    /// 收录分类（热点分类 `tg_peers.hot_category_id`）。
+    #[serde(default)]
+    pub hot_category_id: Option<i64>,
     pub review: Option<PeerReview>,
 }
 

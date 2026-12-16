@@ -2340,6 +2340,26 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(res.rows_affected() > 0)
     }
 
+    async fn set_peer_type(&self, peer_id: i64, peer_type: &str) -> Result<bool> {
+        let res = sqlx::query("UPDATE tg_peers SET peer_type = $2, updated_at = NOW() WHERE id = $1")
+            .bind(peer_id)
+            .bind(peer_type)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn set_peer_hot_category(&self, peer_id: i64, category_id: Option<i64>) -> Result<bool> {
+        let res = sqlx::query("UPDATE tg_peers SET hot_category_id = $2, updated_at = NOW() WHERE id = $1")
+            .bind(peer_id)
+            .bind(category_id)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn find_peer_by_username(&self, username: &str) -> Result<Option<TgPeer>> {
         let row = sqlx::query("SELECT * FROM tg_peers WHERE LOWER(username) = LOWER($1) LIMIT 1")
             .bind(username.trim_start_matches('@'))
@@ -2504,7 +2524,7 @@ impl StorageRepository for PostgresRedisStorage {
         let pattern = q.map(|q| format!("%{}%", escape_like(q.trim_start_matches('@'))));
         let rows = sqlx::query(
             r#"
-            SELECT p.*, p.category_id AS p_category_id,
+            SELECT p.*, p.category_id AS p_category_id, p.hot_category_id AS p_hot_category_id,
                    (SELECT COUNT(*) FROM indexed_documents d WHERE d.peer_id = p.id) AS doc_count,
                    r.verdict AS r_verdict, r.reason_code AS r_reason, r.source AS r_source,
                    r.note AS r_note, r.reviewed_at AS r_at
@@ -2530,6 +2550,7 @@ impl StorageRepository for PostgresRedisStorage {
                 peer: Self::row_to_peer(r),
                 doc_count: r.get("doc_count"),
                 category_id: r.try_get::<Option<i64>, _>("p_category_id").unwrap_or(None),
+                hot_category_id: r.try_get::<Option<i64>, _>("p_hot_category_id").unwrap_or(None),
                 review: r.get::<Option<String>, _>("r_verdict").map(|verdict| PeerReview {
                     peer_id: r.get("id"),
                     verdict,
