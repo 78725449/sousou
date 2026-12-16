@@ -783,9 +783,9 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 
 .table-modern thead th.num { text-align: right; }
 
-/* Numeric stat columns get fixed breathing room and optical centring so digits
+/* Numeric stat columns get fixed breathing room, aligned left so digits
    never sit flush against the next column. */
-.table-modern th.col-count, .table-modern td.col-count { width: 108px; min-width: 108px; text-align: center; }
+.table-modern thead th.col-count, .table-modern tbody td.col-count { width: 108px; min-width: 108px; text-align: left; }
 
 
 /* Unified form contract: section card + responsive grid + sticky action bar. */
