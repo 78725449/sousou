@@ -400,7 +400,7 @@ function kv(pairs) {
 
 function dataTable({
   caption, columns, rows, empty = '暂无数据',
-  selectable = true, bulkActions = [],
+  selectable = true, bulkActions = [], sortable = null,
 }) {
   if (!rows.length) return h('div', { class: 'table-wrap' }, h('p', { class: 'empty', text: empty }));
   const capId = nextId('tbl');
@@ -421,6 +421,17 @@ function dataTable({
     );
   };
 
+  const allColumns = sortable
+    ? [...columns, {
+      label: '排序', class: 'tight',
+      render: (row) => {
+        const i = rows.indexOf(row);
+        return h('div', { class: 'row-actions actions-nowrap' },
+          button('↑', async () => sortable.onMove(i, -1), 'btn btn-sm'),
+          button('↓', async () => sortable.onMove(i, 1), 'btn btn-sm'));
+      },
+    }]
+    : columns;
   const head = h('tr', {},
     selectable ? h('th', { class: 'tight' }, h('input', {
       type: 'checkbox', 'aria-label': '全选',
@@ -430,14 +441,14 @@ function dataTable({
         sync();
       },
     })) : null,
-    columns.map((c) => h('th', { scope: 'col', class: c.num ? 'num' : null }, c.label)));
+    allColumns.map((c) => h('th', { scope: 'col', class: c.num ? 'num' : null }, c.label)));
 
   const body = rows.map((row, index) => h('tr', {},
     selectable ? h('td', { class: 'tight' }, h('input', {
       type: 'checkbox', class: 'row-pick', dataset: { index }, 'aria-label': `选择第 ${index + 1} 行`,
       onchange: (e) => { if (e.target.checked) selected.add(index); else selected.delete(index); sync(); },
     })) : null,
-    columns.map((c) => h('td', { class: [c.num ? 'num' : '', c.class || ''].join(' ').trim() || null, 'data-label': c.label }, c.render(row)))));
+    allColumns.map((c) => h('td', { class: [c.num ? 'num' : '', c.class || ''].join(' ').trim() || null, 'data-label': c.label }, c.render(row)))));
 
   const tableWrap = h('div', { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-labelledby': capId },
     h('table', { class: 'table-modern' },
@@ -3028,7 +3039,6 @@ async function renderSubmissionQueue(params) {
   const q = params.get('q') || '';
   const data = await api(`/api/admin/submission-reviews?status=${encodeURIComponent(status)}&q=${encodeURIComponent(q)}&limit=300`);
   const rows = Array.isArray(data.reviews) ? data.reviews : [];
-  const selected = new Map();
 
   const reviewApi = (r, body) => api(`/api/admin/submission-reviews/${r.id}/review`, { method: 'POST', body });
 
@@ -3036,9 +3046,7 @@ async function renderSubmissionQueue(params) {
     const left = hoursLeft(r.observation);
     const done = await formDialog({
       title: `立即收录「${r.chat_title || r.chat_username || r.chat_id}」？`,
-      description: left === null
-        ? '通过后写入榜单并进入采集队列。'
-        : `将跳过剩余 ${left.toFixed(1)} 小时观察期，立即通过。`,
+      description: left === null ? '通过后写入榜单并进入采集队列。' : `将跳过剩余 ${left.toFixed(1)} 小时观察期，立即通过。`,
       summary: kv([
         ['目标', r.chat_username ? `@${r.chat_username}` : String(r.chat_id)],
         ['类型', LABELS.peerType[r.kind] || r.kind],
@@ -3056,12 +3064,20 @@ async function renderSubmissionQueue(params) {
       title: `驳回「${r.chat_title || r.chat_username || r.chat_id}」`,
       description: '驳回原因会通知提交人，并记录在审核队列。',
       fields: [{ name: 'note', label: '驳回原因', type: 'textarea', required: true }],
-      submitLabel: '驳回',
-      tone: 'danger',
+      submitLabel: '驳回', tone: 'danger',
       onSubmit: (v) => reviewApi(r, { approve: false, note: v.note }),
     });
     if (done !== null) { toast('已驳回'); await afterMutation(); }
   }, 'btn btn-sm btn-danger');
+
+  const botCell = (r) => {
+    const caps = r.capabilities || [];
+    const on = caps.filter((c) => c.on).length;
+    const tip = caps.length ? caps.map((c) => `${c.on ? '✅' : '⛔'} ${c.label}`).join('\n') : '暂无已接入能力';
+    return h('div', { class: 'cell-main' },
+      h('span', { class: `chip ${r.live_bot_admin ? 'good' : 'bad'}`, text: r.live_bot_admin ? '管理员' : '非管理员' }),
+      caps.length ? h('span', { class: 'sub', title: tip, text: `${on}/${caps.length}` }) : h('span', { class: 'sub', text: '—' }));
+  };
 
   const qualityCell = (r) => {
     const days = (r.daily || []).slice(-3);
@@ -3075,114 +3091,39 @@ async function renderSubmissionQueue(params) {
     }));
   };
 
-  const botCell = (r) => {
-    const caps = r.capabilities || [];
-    const on = caps.filter((c) => c.on).length;
-    const tip = caps.length ? caps.map((c) => `${c.on ? '✅' : '⛔'} ${c.label}`).join('\n') : '暂无已接入能力';
-    return h('div', { class: 'cell-main' },
-      h('span', { class: `chip ${r.live_bot_admin ? 'good' : 'bad'}`, text: r.live_bot_admin ? '管理员' : '非管理员' }),
-      caps.length
-        ? h('span', { class: 'sub', title: tip, text: `${on}/${caps.length}` })
-        : h('span', { class: 'sub', text: '—' }));
-  };
-
-  const head = h('thead', {}, h('tr', {},
-    h('th', { class: 'tight' }, h('input', {
-      type: 'checkbox', 'aria-label': '全选',
-      onchange: (e) => {
-        selected.clear();
-        if (e.target.checked) rows.forEach((r) => selected.set(r.id, r));
-        syncSelection();
-      },
-    })),
-    h('th', {}, '提交人', infoDot('发起收录申请的用户 ID。')),
-    h('th', {}, '资源', infoDot('申请收录的频道/群组：标题、@用户名与 chat_id。')),
-    h('th', {}, '类型', infoDot('频道或群组；两者的观察指标与榜单不同。')),
-    h('th', {}, 'BOT', infoDot('机器人是否管理员；第二行 x/8 为已开启能力数，悬停查看明细。')),
-    h('th', { class: 'num' }, '人数', infoDot('最近一次采集到的成员数。')),
-    h('th', {}, '质量 / 活跃（按天）', infoDot('按天展示：频道=发布条数 + 浏览；群组=消息条数 + 群内搜索。不满 3 天不做评级。')),
-    h('th', {}, '成人', infoDot('审核队列标记：🔞 = 成人内容，白点 = 非成人内容。')),
-    h('th', {}, '操作', infoDot('收录=跳过剩余观察期立即通过；驳回=随时终止并通知提交人。'))));
-
-  const body = h('tbody');
-  for (const row of rows) {
-    const tr = h('tr', { dataset: { review: String(row.id) } },
-      h('td', { class: 'tight' }, h('input', {
-        type: 'checkbox', class: 'row-pick', 'aria-label': `选择 ${row.chat_title}`,
-        onchange: (e) => { if (e.target.checked) selected.set(row.id, row); else selected.delete(row.id); syncSelection(); },
-      })),
-      h('td', {}, uidLink(row.submitted_by)),
-      h('td', {}, h('div', { class: 'cell-main' },
-        h('b', { text: row.chat_title || row.chat_username || String(row.chat_id) }),
-        h('span', { text: row.chat_username ? `@${row.chat_username} · ${row.chat_id}` : String(row.chat_id) }),
-        status === 'all' ? h('span', { class: 'chip', text: LABELS.submission?.[row.status]?.[0] || row.status }) : null)),
-      h('td', {}, h('span', { class: 'chip', text: row.kind === 'channel' ? '📣 频道' : '👥 群组' })),
-      h('td', {}, botCell(row)),
-      h('td', { class: 'num' }, fmtCompact(row.member_count)),
-      h('td', {}, qualityCell(row)),
-      h('td', {}, row.is_nsfw
+  const columns = [
+    { label: '提交人', render: (r) => uidLink(r.submitted_by) },
+    {
+      label: '资源',
+      render: (r) => h('div', { class: 'cell-main' },
+        h('b', { text: r.chat_title || r.chat_username || String(r.chat_id) }),
+        h('span', { text: r.chat_username ? `@${r.chat_username} · ${r.chat_id}` : String(r.chat_id) }),
+        status === 'all' ? h('span', { class: 'chip', text: LABELS.submission?.[r.status]?.[0] || r.status }) : null),
+    },
+    { label: '类型', render: (r) => h('span', { class: 'chip', text: r.kind === 'channel' ? '📣 频道' : '👥 群组' }) },
+    { label: 'BOT', render: botCell },
+    { label: '人数', num: true, render: (r) => fmtCompact(r.member_count) },
+    { label: '质量 / 活跃（按天）', render: qualityCell },
+    {
+      label: '成人',
+      render: (r) => (r.is_nsfw
         ? h('span', { class: 'filter-glyph', title: '成人内容', text: '🔞' })
         : h('span', { class: 'filter-dot', title: '非成人内容' })),
-      h('td', {}, (row.status === 'observing' || row.status === 'pending')
-        ? h('div', { class: 'row actions-nowrap' }, approve(row), reject(row))
-        : h('span', { class: 'muted', text: '—' })));
-    body.append(tr);
-  }
+    },
+    {
+      label: '操作',
+      render: (r) => (r.status === 'observing' || r.status === 'pending')
+        ? h('div', { class: 'row actions-nowrap' }, approve(r), reject(r))
+        : h('span', { class: 'muted', text: '—' }),
+    },
+  ];
 
-  const table = rows.length
-    ? h('div', { class: 'table-wrap' }, h('table', { class: 'table-modern queue-table' }, head, body))
-    : h('div', { class: 'table-wrap' }, h('p', { class: 'empty', text: status === 'pending' ? '没有待处理的申请。' : '没有符合条件的申请。' }));
+  const table = dataTable({
+    caption: '收录观察队列', rows, columns,
+    empty: status === 'pending' ? '没有待处理的申请。' : '没有符合条件的申请。',
+  });
 
-  const bulk = h('div', { class: 'bulkbar', hidden: true });
-  const renderBulk = () => {
-    bulk.hidden = selected.size === 0;
-    bulk.replaceChildren(
-      h('strong', { text: `已选 ${selected.size} 项` }),
-      button('批量收录', () => bulkApprove(), 'btn btn-sm btn-primary'),
-      button('批量驳回', () => bulkReject(), 'btn btn-sm btn-danger'),
-      button('取消选择', () => { selected.clear(); syncSelection(); }, 'btn btn-sm btn-quiet'),
-    );
-  };
-  const syncSelection = () => {
-    document.querySelectorAll('tr[data-review]').forEach((tr) => {
-      const on = selected.has(Number(tr.dataset.review));
-      tr.classList.toggle('is-selected', on);
-      const box = tr.querySelector('input.row-pick');
-      if (box) box.checked = on;
-    });
-    renderBulk();
-  };
-  const bulkApprove = async () => {
-    const targets = [...selected.values()];
-    for (const row of targets) {
-      await reviewApi(row, { approve: true, note: '批量收录（跳过观察期）' });
-    }
-    toast(`已收录 ${targets.length} 项`);
-    selected.clear();
-    await afterMutation();
-  };
-  const bulkReject = async () => {
-    const targets = [...selected.values()];
-    const done = await formDialog({
-      title: `批量驳回 ${targets.length} 项？`,
-      description: '同一条原因会通知所有提交人。',
-      fields: [{ name: 'note', label: '驳回原因', type: 'textarea', required: true }],
-      submitLabel: '确认驳回',
-      tone: 'danger',
-      onSubmit: async (v) => {
-        for (const row of targets) {
-          await reviewApi(row, { approve: false, note: v.note });
-        }
-        return true;
-      },
-    });
-    if (done !== null) { toast(`已驳回 ${targets.length} 项`); selected.clear(); await afterMutation(); }
-  };
-
-  return {
-    body: h('div', { class: 'stack' }, submissionTabs(status, q), table, bulk),
-    actions: [],
-  };
+  return { body: h('div', { class: 'stack' }, submissionTabs(status, q), table) };
 }
 
 function weightInput(name, label, value, help) {
