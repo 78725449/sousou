@@ -2571,7 +2571,7 @@ async function renderCollection(params) {
     categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
 
   const toolbar = h('div', { class: 'toolbar list-toolbar' },
-    filterSelect('kind', kind, COLLECTION_KINDS.map(([v, t]) => [v, v === 'all' ? '全部类型' : t]), '类型', (v) => go({ kind: v })),
+    filterSelect('kind', kind, COLLECTION_KINDS.map(([v, t]) => [v, v === 'all' ? '全部类型' : v === 'channel' ? '📣 频道' : v === 'group' ? '👥 群组' : t]), '类型', (v) => go({ kind: v })),
     filterSelect('status', status, [['all', '全部状态'], ['active', '已收录'], ['pending', '待审核'], ['down', '已下架']], '状态', (v) => go({ status: v })),
     filterSelect('category', category, categoryOptions, '分类', (v) => go({ category: v })),
     filterSelect('nsfw', nsfw, [['all', '全部内容'], ['restricted', '成人内容'], ['normal', '过滤成人']], '成人内容', (v) => go({ nsfw: v })),
@@ -2580,15 +2580,31 @@ async function renderCollection(params) {
     button('刷新', () => afterMutation(), 'btn btn-sm'));
 
   const bulk = h('div', { class: 'bulkbar', hidden: true });
+  const bulkType = h('select', { class: 'select-sm', 'aria-label': '批量类型' },
+    [['channel', '📣 频道'], ['group', '👥 群组']]
+      .map(([v, t]) => h('option', { value: v, text: t })));
+  const bulkCat = h('select', { class: 'select-sm', 'aria-label': '批量分类' });
+  const bulkPromo = h('select', { class: 'select-sm', 'aria-label': '批量拉新推送' },
+    [['on', '开启'], ['off', '关闭']].map(([v, t]) => h('option', { value: v, text: t })));
+
   const renderBulk = () => {
     bulk.hidden = selected.size === 0;
+    bulkCat.replaceChildren(...[['', '未分类']]
+      .concat(categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]))
+      .map(([v, t]) => h('option', { value: v, text: t })));
     bulk.replaceChildren(
       h('strong', { text: `已选 ${selected.size} 项` }),
-      button('设为公开收录', () => bulkApply(true), 'btn btn-sm'),
-      button('取消公开收录', () => bulkApply(false), 'btn btn-sm'),
+      h('span', { class: 'bulk-label', text: '类型' }), bulkType,
+      button('应用', () => bulkApply((r) => quick(r, { peer_type: bulkType.value })), 'btn btn-sm'),
+      h('span', { class: 'bulk-label', text: '分类' }), bulkCat,
+      button('应用', () => bulkApply((r) => quick(r, { hot_category_id: bulkCat.value === '' ? null : Number(bulkCat.value) })), 'btn btn-sm'),
+      h('span', { class: 'bulk-label', text: '拉新推送' }), bulkPromo,
+      button('应用', () => bulkApply((r) => quick(r, { self_promo: bulkPromo.value === 'on' })), 'btn btn-sm'),
+      button('全部下架', bulkDown, 'btn btn-sm btn-danger'),
       button('取消选择', () => { selected.clear(); syncSelection(); }, 'btn btn-sm btn-quiet'),
     );
   };
+
   const syncSelection = () => {
     document.querySelectorAll('tr[data-peer]').forEach((tr) => {
       const on = selected.has(Number(tr.dataset.peer));
@@ -2598,15 +2614,26 @@ async function renderCollection(params) {
     });
     renderBulk();
   };
-  const bulkApply = async (value) => {
-    const targets = [...selected.values()].filter((r) => r.settings?.managed);
-    if (!targets.length) { toast('所选条目都未由机器人接管，无法设置'); return; }
-    for (const row of targets) {
-      await api(`/api/admin/peers/${row.id}/settings`, { method: 'POST', body: { allow_public_index: value } });
-    }
+
+  const bulkApply = async (fn) => {
+    const targets = [...selected.values()];
+    if (!targets.length) return;
+    for (const row of targets) await fn(row);
     toast(`已更新 ${targets.length} 项`);
     selected.clear();
     await afterMutation();
+  };
+
+  const bulkDown = async () => {
+    if (!selected.size) return;
+    const ok = await formDialog({
+      title: `下架所选的 ${selected.size} 项？`,
+      description: '下架后立即移出搜索与榜单，数据保留；可在“状态：已下架”里恢复。',
+      submitLabel: '确认下架',
+      onSubmit: async () => true,
+    });
+    if (!ok) return;
+    await bulkApply((r) => quick(r, { status: 'dead' }));
   };
 
   const quick = (row, body) => api(`/api/admin/peers/${row.id}/quick`, { method: 'POST', body });
@@ -2627,7 +2654,7 @@ async function renderCollection(params) {
 
   const typeCell = (row) => {
     const el = h('select', { class: 'select-sm', 'aria-label': '类型' },
-      [['channel', '频道'], ['group', '群组']]
+      [['channel', '📣 频道'], ['group', '👥 群组']]
         .map(([v, t]) => h('option', { value: v, selected: row.kind === v, text: t })));
     el.addEventListener('change', async () => {
       try {
@@ -2665,7 +2692,16 @@ async function renderCollection(params) {
     return el;
   };
 
-  const nsfwChip = (row) => h('span', { class: 'chip', text: row.is_nsfw ? '是' : '否' });
+  const nsfwChip = (row) => h('span', {
+    class: `chip ${row.is_nsfw ? 'warn' : 'good'}`,
+    text: row.is_nsfw ? '是' : '否',
+  });
+
+  const tierChip = (row) => {
+    const tier = collectionTier(row.quality_score);
+    const tone = { S: 'good', A: 'info', B: 'warn', C: 'bad' }[tier] || 'mute';
+    return h('span', { class: `chip ${tone}`, text: `${tier} · ${row.doc_count ?? 0}条` });
+  };
 
   const promoCell = (row) => switchEl({
     checked: Boolean(row.settings?.self_promo_enabled), label: '拉新推送',
@@ -2739,7 +2775,7 @@ async function renderCollection(params) {
     h('th', {}, '状态', infoDot('由收录与治理流程决定：已收录 / 待审核 / 已下架；本列表只读，下架请用右侧操作。')),
     h('th', { class: 'hide-md' }, '等级', infoDot('按质量分映射的等级（S≥0.8 / A≥0.65 / B≥0.45 / C）+ 已索引条数。')),
     h('th', {}, '分类', infoDot('归属的热点分类（与发现页、榜单同源），可人工调整。')),
-    h('th', {}, '成人', infoDot('由审核队列判定的结果，只读：是 = 限制内容，默认不出现在结果里。')),
+    h('th', {}, '过滤', infoDot('由审核队列判定：是 = 成人内容，默认不出现在结果里；否 = 已过滤。只读。')),
     h('th', {}, '拉新推送', infoDot('开启后，通过我们渠道进入该频道的流量会为收录提交人推送。')),
     h('th', {}, '操作', infoDot('下架：移出搜索与榜单，数据保留；已下架的条目可恢复。')),
     h('th', {}, '详情', infoDot('查看完整概览、运营开关与关联入口。'))));
@@ -2761,7 +2797,7 @@ async function renderCollection(params) {
       h('td', { class: 'num' }, fmtCompact(row.member_count)),
       h('td', { class: 'num hide-md' }, fmtCompact(Math.round(Number(row.avg_views || 0)))),
       h('td', {}, statusChip(row)),
-      h('td', { class: 'hide-md' }, h('span', { class: 'chip info', text: `${collectionTier(row.quality_score)} · ${row.doc_count ?? 0}条` })),
+      h('td', { class: 'hide-md' }, tierChip(row)),
       h('td', {}, categoryCell(row)),
       h('td', {}, nsfwChip(row)),
       h('td', {}, promoCell(row)),
