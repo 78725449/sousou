@@ -105,6 +105,7 @@ const LABELS = {
   withdrawal: { pending: ['待打款', 'warn'], paid: ['已打款', 'good'], rejected: ['已驳回', 'bad'] },
   report: { open: ['待处理', 'warn'], resolved: ['已下架', 'good'], dismissed: ['已忽略', ''] },
   peer: { active: ['正常', 'good'], pending: ['待审核', 'warn'], blacklisted: ['已拉黑', 'bad'], dead: ['已下线', ''] },
+  submission: { pending: ['待审核', 'warn'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
   verdict: { accept: ['通过', 'good'], reject: ['拒绝', 'bad'], review: ['待人工', 'warn'] },
   reviewSource: { rules: '规则', ai: 'AI', admin: '人工' },
   reason: {
@@ -117,7 +118,7 @@ const LABELS = {
   queue: { queued: ['排队中', 'warn'], processing: ['采集中', 'warn'], indexed: ['已收录', 'good'], rejected: ['不可收录', ''], failed: ['失败，稍后重试', 'bad'] },
   peerType: { channel: '频道', group: '群组', forum: '论坛群' },
   quality: { high: ['高质量', 'good'], normal: ['普通', ''], low: ['低质', 'warn'], invalid: ['无效', 'bad'] },
-  docKind: { channel: '频道', group: '群组', video: '视频', file: '文件', audio: '音频', photo: '图片', post: '帖子', article: '文章' },
+  docKind: { channel: '频道', group: '群组', video: '视频', file: '文件', audio: '音乐', photo: '图片', post: '消息', article: '消息', bot: '机器人', music: '音乐', message: '消息' },
   payment: { created: ['已创建', ''], pending: ['待支付', 'warn'], paid: ['已支付', 'good'], expired: ['已过期', ''], failed: ['失败', 'bad'] },
   txKind: {
     usdt_deposit: 'USDT 充值', admin_credit: '后台上分', admin_debit: '后台扣减', ad_spend: '广告消耗',
@@ -145,7 +146,8 @@ function qualityTier(q) {
 }
 
 function badge(map, key) {
-  const [text, tone] = map[key] || [key || '—', ''];
+  const entry = map[key] ?? key ?? '—';
+  const [text, tone] = Array.isArray(entry) ? entry : [entry, ''];
   return h('span', { class: `badge ${tone}`.trim(), text });
 }
 
@@ -625,7 +627,7 @@ async function renderOverview() {
       : null,
     h('h2', { class: 'group-title', text: '待处理' }),
     h('div', { class: 'tiles' },
-      todoTile('待审广告', f.pending_ad_reviews, hashFor('ads', { status: 'pending' })),
+      todoTile('待审广告', f.pending_ad_reviews, hashFor('ads-review', { status: 'pending' })),
       todoTile('待处理提现', f.pending_withdrawals, hashFor('withdrawals', { status: 'pending' }),
         f.pending_withdrawals > 0 ? `合计 ${money(f.pending_withdrawal_cents)}` : null),
       todoTile('未处理举报', f.open_reports, hashFor('reports', { status: 'open' })),
@@ -661,8 +663,8 @@ async function renderOverview() {
 
 // ---------------------------------------------------------------------------- ads
 
-async function renderAds(params) {
-  const status = params.get('status') || 'pending';
+async function renderAds(params, opts = {}) {
+  const status = params.get('status') || (opts.review ? 'pending' : 'all');
   const ads = await api(`/api/admin/ads?status=${encodeURIComponent(status)}&limit=200`);
 
   const actionsFor = (ad) => {
@@ -741,14 +743,14 @@ async function renderAds(params) {
   });
 
   return {
-    actions: [h('button', { type: 'button', class: 'btn btn-primary', text: '新建官方广告', onclick: newHouseAd })],
+    actions: [h('button', { type: 'button', class: 'btn btn-primary', text: '新建官方广告', onclick: () => newHouseAd(opts.sectionId || 'ads-list') })],
     body: h('div', { class: 'stack' },
-      filterTabs('ads', status, [['pending', '待审核'], ['approved', '已通过'], ['rejected', '已驳回'], ['all', '全部']], '按审核状态筛选'),
+      filterTabs(opts.sectionId || 'ads', status, [['pending', '待审核'], ['approved', '已通过'], ['rejected', '已驳回'], ['all', '全部']], '按审核状态筛选'),
       table),
   };
 }
 
-async function newHouseAd() {
+async function newHouseAd(sectionId = 'ads-list') {
   const id = await formDialog({
     title: '新建官方广告',
     description: '官方 / 线下结算的赞助位：不从任何钱包扣费，创建后直接投放。',
@@ -780,7 +782,7 @@ async function newHouseAd() {
   });
   if (id) {
     toast(`官方广告 #${id} 已创建并开始投放`);
-    location.hash = hashFor('ads', { status: 'approved' });
+    location.hash = hashFor(sectionId, { status: 'approved' });
   }
 }
 
@@ -1743,7 +1745,12 @@ const SECTIONS = [
   { id: 'ranking-group', group: '榜单管理', label: '群组榜', title: '群组榜', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('group', p) },
   { id: 'ranking-channel', group: '榜单管理', label: '频道榜', title: '频道榜', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('channel', p) },
   { id: 'ranking-video', group: '榜单管理', label: '视频榜', title: '视频榜', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('video', p) },
-  { id: 'ads', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 提交的广告审核通过后才会投放，按千次展示出价从推广金实时扣费。', render: renderAds },
+  { id: 'collection', group: '收录管理', label: '收录列表', title: '收录列表', desc: '已收录的频道、群组与内容；默认综合展示，可按分类筛选。', render: renderCollection },
+  { id: 'submission-queue', group: '收录管理', label: '审核队列', title: '审核队列', desc: '群主/频道主把机器人设为管理员后提交的收录申请；通过后自动进入采集与榜单。', render: renderSubmissionQueue },
+  { id: 'algorithm-weights', group: '收录管理', label: '算法权重', title: '算法权重', desc: '配置四榜评分权重与准入门槛；算法按此权重计算评级。', render: renderAlgorithmWeights },
+  { id: 'ads-list', group: '广告管理', label: '广告列表', title: '广告列表', desc: '全部广告计划与投放状态；可暂停、恢复或新建官方广告。', render: (p) => renderAds(p, { review: false, sectionId: 'ads-list' }) },
+  { id: 'ads-review', group: '广告管理', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 或 Miniapp 购买广告的审核列表；通过后才会投放。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
+  { id: 'ads', hidden: true, label: '广告审核（旧）', title: '广告审核', desc: '旧入口，已迁移到「广告管理 → 广告审核」。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
   { id: 'withdrawals', label: '提现', countKey: 'pending_withdrawals', title: '提现', desc: '群主收益提现。申请时已冻结对应金额；线下打款后标记已打款，驳回会自动退回。', render: renderWithdrawals },
   { id: 'payments', label: '支付订单', title: '支付订单', desc: 'EPUSDT 充值订单、回调状态与到账金额。', render: renderPayments },
   { id: 'reports', label: '举报', countKey: 'open_reports', title: '举报', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
@@ -1763,7 +1770,8 @@ function refreshButton() {
 function parseRoute() {
   const raw = location.hash.replace(/^#\/?/, '');
   const [id, qs] = raw.split('?');
-  const section = SECTIONS.find((sec) => sec.id === id) || SECTIONS[0];
+  const normalizedId = id === 'ads' ? 'ads-review' : id;
+  const section = SECTIONS.find((sec) => sec.id === normalizedId) || SECTIONS[0];
   return { section, params: new URLSearchParams(qs || '') };
 }
 
@@ -2145,7 +2153,7 @@ async function renderRankingBoard(defKey) {
       h('td', { text: ({ channel: '频道', group: '群组', video: '视频', newcomer: '新秀' })[entry.kind] || entry.kind }),
       h('td', {}, pinned),
       h('td', {}, hidden),
-      h('td', { text: '待算法' }),
+      h('td', { text: Number(entry.score) > 0 ? Number(entry.score).toFixed(3) : '待算法' }),
       h('td', {}, h('div', { class: 'row' }, editBtn, delBtn)));
   });
   const table = h('div', { class: 'table-wrap' },
@@ -2153,11 +2161,235 @@ async function renderRankingBoard(defKey) {
   return { body: h('div', { class: 'stack' }, h('div', { class: 'row' }, create), table) };
 }
 
+// ----------------------------------------------------------------------------
+// 收录管理：收录列表 / 审核队列 / 算法权重
+// ----------------------------------------------------------------------------
+
+const COLLECTION_KINDS = [
+  ['all', '全部'], ['channel', '频道'], ['group', '群组'], ['video', '视频'],
+  ['photo', '图片'], ['music', '音乐'], ['message', '消息'], ['bot', '机器人'], ['file', '文件'],
+];
+
+function collectionTabs(current) {
+  return h('nav', { class: 'tabs', 'aria-label': '收录分类' },
+    COLLECTION_KINDS.map(([value, label]) => h('a', {
+      href: hashFor('collection', { kind: value }),
+      'aria-current': value === current ? 'page' : null,
+      text: label,
+    })));
+}
+
+async function renderCollection(params) {
+  const kind = params.get('kind') || 'all';
+  const data = await api(`/api/admin/collection-items?kind=${encodeURIComponent(kind)}&limit=300`);
+  const items = Array.isArray(data.items) ? data.items : [];
+  const table = dataTable({
+    caption: '已收录内容',
+    rows: items,
+    empty: kind === 'all' ? '还没有收录内容。' : '该分类暂无收录内容。',
+    columns: [
+      { label: '分类', render: (r) => badge(LABELS.docKind, r.kind) },
+      {
+        label: '标题 / 来源',
+        render: (r) => [
+          h('b', { text: r.title || r.target || '—' }),
+          h('span', { class: 'sub', text: r.subtitle || r.target || '' }),
+          r.detail ? h('span', { class: 'sub wrap-anywhere', text: r.detail }) : null,
+        ],
+      },
+      {
+        label: '指标', num: true,
+        render: (r) => r.kind === 'channel' || r.kind === 'group'
+          ? `${fmtCompact(r.metric)} 成员${Number(r.online) > 0 ? ` · ${fmtCompact(r.online)} 在线` : ''}`
+          : `${fmtCompact(r.metric)} 浏览`,
+      },
+      {
+        label: '状态',
+        render: (r) => r.kind === 'channel' || r.kind === 'group'
+          ? badge(LABELS.peer, r.status)
+          : h('span', { class: 'badge good', text: '已收录' }),
+      },
+      { label: '更新时间', render: (r) => time(r.updated_at) },
+    ],
+  });
+  return {
+    body: h('div', { class: 'stack' }, collectionTabs(kind), table,
+      h('p', { class: 'muted', text: '提示：频道/群组来自 tg_peers，视频/图片/音乐/消息/机器人/文件来自 indexed_documents。' })),
+    actions: [refreshButton()],
+  };
+}
+
+function submissionTabs(current) {
+  return h('nav', { class: 'tabs', 'aria-label': '审核状态' },
+    [['pending', '待审核'], ['approved', '已通过'], ['rejected', '已驳回'], ['all', '全部']].map(([value, label]) => h('a', {
+      href: hashFor('submission-queue', { status: value }),
+      'aria-current': value === current ? 'page' : null,
+      text: label,
+    })));
+}
+
+async function renderSubmissionQueue(params) {
+  const status = params.get('status') || 'pending';
+  const data = await api(`/api/admin/submission-reviews?status=${encodeURIComponent(status)}&limit=300`);
+  const rows = Array.isArray(data.reviews) ? data.reviews : [];
+
+  const approve = (r) => button('通过', async () => {
+    const done = await formDialog({
+      title: `通过收录「${r.chat_title || r.chat_username || r.chat_id}」`,
+      description: '通过后会把账号写入对应榜单，并按算法权重排名；分类/评级可在这里人工矫正。',
+      summary: kv([
+        ['目标', r.chat_username ? `@${r.chat_username}` : String(r.chat_id)],
+        ['类型', LABELS.peerType[r.kind] || r.kind],
+        ['成员数', fmtCompact(r.member_count)],
+        ['机器人管理员', r.bot_admin ? '✅' : '❌'],
+      ]),
+      fields: [
+        { name: 'corrected_kind', label: '分类（留空按原分类）', type: 'select', value: '', options: [['', '按原分类'], ['channel', '频道'], ['group', '群组'], ['video', '视频']] },
+        { name: 'corrected_score', label: '人工评级（0–1，留空用算法分）', type: 'number', min: '0', max: '1', step: '0.01' },
+        { name: 'note', label: '审核备注', type: 'textarea' },
+      ],
+      submitLabel: '通过并进入榜单',
+      onSubmit: (v) => api(`/api/admin/submission-reviews/${r.id}/review`, {
+        method: 'POST',
+        body: {
+          approve: true,
+          corrected_kind: v.corrected_kind || null,
+          corrected_score: String(v.corrected_score).trim() === '' ? null : Number(v.corrected_score),
+          note: v.note,
+        },
+      }),
+    });
+    if (done !== null) { toast('已通过收录申请'); await afterMutation(); }
+  }, 'btn btn-sm btn-primary');
+
+  const reject = (r) => button('驳回', async () => {
+    const done = await formDialog({
+      title: `驳回收录「${r.chat_title || r.chat_username || r.chat_id}」`,
+      description: '驳回原因会记录在审核队列，方便下次重新提交时参考。',
+      fields: [{ name: 'note', label: '驳回原因', type: 'textarea', required: true }],
+      submitLabel: '驳回',
+      tone: 'danger',
+      onSubmit: (v) => api(`/api/admin/submission-reviews/${r.id}/review`, {
+        method: 'POST', body: { approve: false, note: v.note },
+      }),
+    });
+    if (done !== null) { toast('已驳回收录申请'); await afterMutation(); }
+  });
+
+  const table = dataTable({
+    caption: '收录审核队列',
+    rows,
+    empty: status === 'pending' ? '没有待审核的收录申请。' : '没有符合条件的申请。',
+    columns: [
+      {
+        label: '申请对象',
+        render: (r) => [
+          h('b', { text: r.chat_title || r.chat_username || String(r.chat_id) }),
+          h('span', { class: 'sub' },
+            r.chat_username ? extLink(`https://t.me/${r.chat_username}`, `@${r.chat_username}`) : String(r.chat_id)),
+        ],
+      },
+      { label: '类型', render: (r) => LABELS.peerType[r.kind] || r.kind },
+      { label: '提交人', render: (r) => uidLink(r.submitted_by) },
+      { label: '成员数', num: true, render: (r) => fmtCompact(r.member_count) },
+      { label: '机器人管理员', render: (r) => r.bot_admin ? h('span', { class: 'badge good', text: '✅ 是' }) : h('span', { class: 'badge bad', text: '❌ 否' }) },
+      { label: '算法分', num: true, render: (r) => Number(r.algorithm_score || 0).toFixed(3) },
+      {
+        label: '状态',
+        render: (r) => [badge(LABELS.submission, r.status),
+          r.corrected_kind ? h('span', { class: 'sub', text: `矫正：${LABELS.peerType[r.corrected_kind] || r.corrected_kind}` }) : null,
+          r.review_note ? h('span', { class: 'sub wrap-anywhere', text: r.review_note }) : null],
+      },
+      { label: '提交时间', render: (r) => time(r.created_at) },
+      {
+        label: '操作',
+        render: (r) => r.status === 'pending'
+          ? h('div', { class: 'actions' }, approve(r), reject(r))
+          : h('span', { class: 'muted', text: r.reviewed_at ? `已处理 ${fmtTime(r.reviewed_at)}` : '—' }),
+      },
+    ],
+  });
+  return {
+    body: h('div', { class: 'stack' }, submissionTabs(status), table),
+    actions: [refreshButton()],
+  };
+}
+
+function weightInput(name, label, value, help) {
+  return h('label', { class: 'field' },
+    h('span', { text: label }),
+    h('input', { type: 'number', name, min: '0', step: '0.01', value: value == null ? '' : String(value) }),
+    help ? h('small', { class: 'help', text: help }) : null);
+}
+
+function weightPanel(title, key, keys, section, hint) {
+  return panel(title, h('div', { class: 'stack' },
+    keys.map(([field, label, fallback]) => weightInput(
+      `${key}.${field}`, label, section[field] ?? fallback,
+      ['freshness_half_life_hours', 'window_days'].includes(field) ? '' : '同一榜内各项之和应为 1.00',
+    )),
+  ), { hint });
+}
+
+async function renderAlgorithmWeights() {
+  const data = await api('/api/admin/algorithm-weights');
+  const w = data.weights || {};
+  const channel = w.channel || {};
+  const group = w.group || {};
+  const video = w.video || {};
+  const newcomer = w.newcomer || {};
+  const thresholds = w.thresholds || {};
+  const form = h('form', {
+    class: 'stack',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const n = (name) => Number(form.elements.namedItem(name)?.value || 0);
+      const body = {
+        weights: {
+          version: 1,
+          channel: { quality: n('channel.quality'), freshness: n('channel.freshness'), tgcred_share: n('channel.tgcred_share'), freshness_half_life_hours: n('channel.freshness_half_life_hours') },
+          group: { online: n('group.online'), activity: n('group.activity'), freshness: n('group.freshness'), freshness_half_life_hours: n('group.freshness_half_life_hours') },
+          video: { quality: n('video.quality'), engagement: n('video.engagement') },
+          newcomer: { recency: n('newcomer.recency'), quality: n('newcomer.quality'), tgcred_share: n('newcomer.tgcred_share'), window_days: n('newcomer.window_days') },
+          thresholds: {
+            group_min_members: Math.round(n('thresholds.group_min_members')),
+            channel_min_members: Math.round(n('thresholds.channel_min_members')),
+            newcomer_min_members: Math.round(n('thresholds.newcomer_min_members')),
+          },
+        },
+      };
+      try {
+        await api('/api/admin/algorithm-weights', { method: 'POST', body });
+        toast('算法权重已保存');
+        await afterMutation();
+      } catch (err) {
+        toast(`保存失败：${errorMessage(err)}`);
+      }
+    },
+  });
+  form.append(
+    weightPanel('频道榜', 'channel', [['quality', '质量分权重', 0.6], ['freshness', '更新权重', 0.4], ['tgcred_share', '质量分内 TGCred 占比', 0.2], ['freshness_half_life_hours', '更新半衰期（小时）', 72]], channel, 'score = 质量 × 质量权重 + 更新 × 更新权重'),
+    weightPanel('群组榜', 'group', [['online', '在线权重', 0.5], ['activity', '活跃权重', 0.35], ['freshness', '新鲜度权重', 0.15], ['freshness_half_life_hours', '活跃半衰期（小时）', 168]], group, '在线 + 活跃用户 + 最近活跃'),
+    weightPanel('视频榜', 'video', [['quality', '内容质量权重', 0.6], ['engagement', '互动权重', 0.4]], video, '视频质量 + 浏览/转发/点击互动'),
+    weightPanel('新秀榜', 'newcomer', [['recency', '收录时间权重', 0.4], ['quality', '评级权重', 0.6], ['tgcred_share', '评级内 TGCred 占比', 0.3], ['window_days', '新秀窗口（天）', 30]], newcomer, '收录时间窗 + 内容评级'),
+    panel('准入门槛', h('div', { class: 'stack' },
+      weightInput('thresholds.group_min_members', '群组最低成员数', thresholds.group_min_members ?? 50),
+      weightInput('thresholds.channel_min_members', '频道最低成员数', thresholds.channel_min_members ?? 100),
+      weightInput('thresholds.newcomer_min_members', '新秀最低成员数', thresholds.newcomer_min_members ?? 50),
+    ), { hint: '审核通过时按这些门槛决定进入哪些榜；未达门槛的申请仍保留在收录列表。' }),
+    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary', text: '保存算法权重' })),
+  );
+  return { body: h('div', { class: 'stack' },
+    h('p', { class: 'muted', text: '权重是数据配置，不是硬编码；保存后立即用于下一次审核/重算。' }), form),
+    actions: [refreshButton()] };
+}
+
 function renderShell() {
   const nav = h('nav', { class: 'nav', 'aria-label': '后台导航' });
   let lastGroup = '';
   let lastSub = '';
   for (const sec of SECTIONS) {
+    if (sec.hidden) continue;
     if (sec.group && sec.group !== lastGroup) {
       nav.append(h('div', { class: 'nav-group-title', text: sec.group }));
       lastGroup = sec.group;

@@ -1093,14 +1093,16 @@ function growthOverviewLines(item) {
   if (item.kind === 'channel') {
     lines.push('👥 成员：' + fmtCount(item.members || 0) + (item.onlineCount ? ' · 在线 ' + fmtCount(item.onlineCount) : ''));
     lines.push('🤖 ' + (item.admin ? '✅ 管理员' : '管理员：待确认'));
-    lines.push('🔎 频道收录：' + (item.indexed ? '✅ 已收录' : '💡 待申请收录'));
+    lines.push('🔎 频道收录：' + (item.indexed ? '✅ 已收录' : item.submissionStatus === 'pending' ? '⏳ 审核中' : item.submissionStatus === 'rejected' ? '❌ 已驳回' : '💡 待申请收录'));
+    lines.push('🤖 机器人管理员：' + (item.botAdmin ? '✅ 已就绪' : '❌ 请先在频道设置管理员'));
     lines.push('📚 内容收录：' + (item.indexed ? '✅ 可用' : '⚠️ 暂不可用'));
     lines.push('📊 近7天搜索曝光：' + Math.round(Number(item.avgViews) || 0));
     lines.push('📣 自动自荐：' + (item.selfRecommend ? '✅ 已开启' : '⬜️ 未开启'));
     lines.push('🤝 互推：' + (item.mutualPush ? '✅ 已开启' : '⬜️ 未开启'));
   } else {
     lines.push('群组成员数：' + fmtCount(item.members || 0));
-    lines.push('群组状态：机器人在群内且是管理员');
+    lines.push('群组状态：' + (item.botAdmin ? '机器人在群内且是管理员' : '机器人尚未设为管理员'));
+    lines.push('🔎 群组收录：' + (item.indexed ? '✅ 已收录' : item.submissionStatus === 'pending' ? '⏳ 审核中' : item.submissionStatus === 'rejected' ? '❌ 已驳回' : '💡 待申请收录'));
     lines.push('📣 搜搜自动自荐：' + (item.selfRecommend ? '✅ 每 ' + Number((item.growth || {}).self_interval_days || 1) + ' 天 1 次' : '❌ 未开启'));
     lines.push('🤝 搜搜互推：' + (item.mutualPush ? '✅ 已开启' : '❌ 未开启'));
     lines.push('☁️ 互推搜索加成：' + (item.allowPublicIndex ? '✅ 已参与搜索加成' : '群组暂不参与搜索加成'));
@@ -1121,20 +1123,33 @@ function growthIssuesFor(item) {
   if (!item) return [];
   const issues = [];
   if (!item.indexed) {
-    issues.push({
-      title: item.kind === 'channel' ? '频道收录待申请' : '收录状态：待申请收录',
-      desc: item.kind === 'channel'
-        ? '提交频道收录申请，审核通过后会进入观察期。'
-        : '点击「核验人数并申请」，系统会读取 Telegram 实时人数。达到 50 人可提交审核。',
-      action: item.kind === 'channel' ? '申请收录' : '核验人数并申请',
-    });
+    if (item.submissionStatus === 'pending') {
+      issues.push({
+        title: '收录状态：⏳ 审核中',
+        desc: '申请已进入审核队列，审核通过后会按算法权重进入对应榜单。',
+      });
+    } else {
+      issues.push({
+        title: item.kind === 'channel' ? '频道收录待申请' : '收录状态：待申请收录',
+        desc: item.kind === 'channel'
+          ? '提交频道收录申请，审核通过后会进入观察期。'
+          : '点击「核验人数并申请」，系统会读取 Telegram 实时人数。达到 50 人可提交审核。',
+        action: item.kind === 'channel' ? '申请收录' : '核验人数并申请',
+        applyIndex: true,
+      });
+    }
   }
   if (item.kind === 'channel') {
     if (!item.indexed) issues.push({ title: '内容收录暂不可用', desc: '等待频道收录通过后再开启内容收录。' });
     if (!item.selfRecommend) issues.push({ title: '自动自荐未开启', desc: '开启后按周期自动推荐频道内容，提升搜索曝光。', action: '开启自动自荐', growthKey: 'self_recommend', growthValue: true });
     if (!item.mutualPush) issues.push({ title: '互推未开启', desc: '开启后可参与群频道互推。', action: '开启互推', growthKey: 'mutual_push', growthValue: true });
   } else {
-    issues.push({ title: '⚠️ 收录申请：' + (item.indexed ? '✅ 已收录' : '待核验实时人数（至少 50 人）'), desc: '' });
+    issues.push({
+      title: '⚠️ 收录申请：' + (item.indexed ? '✅ 已收录' : item.submissionStatus === 'pending' ? '⏳ 审核中' : '待核验实时人数（至少 50 人）'),
+      desc: '',
+      action: !item.indexed && item.submissionStatus !== 'pending' ? '申请收录' : '',
+      applyIndex: !item.indexed && item.submissionStatus !== 'pending',
+    });
     issues.push({ title: '⚠️ 搜搜自动自荐：' + (item.selfRecommend ? '✅ 已开启' : '成员数需超过 100'), desc: '', action: item.selfRecommend ? '' : '开启自动自荐', growthKey: item.selfRecommend ? '' : 'self_recommend', growthValue: true });
     issues.push({ title: '⚠️ 搜搜互推：' + (item.mutualPush ? '✅ 已开启' : '成员数需超过 100'), desc: '', action: item.mutualPush ? '' : '开启互推', growthKey: item.mutualPush ? '' : 'mutual_push', growthValue: true });
     issues.push({ title: '⚠️ 相似推荐带出点击：累计 0', desc: '' });
@@ -1262,6 +1277,16 @@ function growthReportNodes(all, selected, onSelect) {
   return nodes;
 }
 
+async function applyIndexing(chatId) {
+  try {
+    const r = await api('/api/groups/apply-indexing', { method: 'POST', body: { chat_id: chatId } });
+    notify(r.queued ? '已提交收录申请，并加入日常采集队列' : '已提交收录申请，等待审核');
+    await loadGroups();
+  } catch (err) {
+    notify('提交失败：' + (err && err.message ? err.message : '请稍后重试'));
+  }
+}
+
 function renderGroups() {
   const view = document.getElementById('view');
   const g = state.groups;
@@ -1276,6 +1301,8 @@ function renderGroups() {
       onlineCount: Number(x.online_count) || 0,
       avgViews: Number(x.avg_views) || 0,
       indexed: !!x.indexed,
+      botAdmin: !!x.bot_admin,
+      submissionStatus: String(x.submission_status || ''),
       welcomeConfigured: !!x.welcome_configured,
       captchaEnabled: !!x.captcha_enabled,
       shieldWordsCount: Number(x.shield_words_count) || 0,
@@ -1377,6 +1404,16 @@ function renderGroups() {
         body.append(h('div', { class: 'growth-line', text: line }));
       }
       card.append(body);
+      if (!selected.indexed) {
+        const pending = selected.submissionStatus === 'pending';
+        card.append(h('button', {
+          type: 'button',
+          class: 'growth-issue-btn',
+          disabled: pending,
+          text: pending ? '⏳ 收录审核中' : (selected.submissionStatus === 'rejected' ? '重新申请收录' : '📥 申请收录'),
+          onclick: () => applyIndexing(selected.chatId),
+        }));
+      }
       nodes.push(card);
     }
   } else {
@@ -1399,6 +1436,11 @@ function renderGroups() {
           panelBody.append(h('button', {
             type: 'button', class: 'growth-issue-btn', text: line.action,
             onclick: () => toggleGrowthAction(selected.chatId, line.growthKey, !!line.growthValue, line.action),
+          }));
+        } else if (line.applyIndex) {
+          panelBody.append(h('button', {
+            type: 'button', class: 'growth-issue-btn', text: line.action,
+            onclick: () => applyIndexing(selected.chatId),
           }));
         }
       }

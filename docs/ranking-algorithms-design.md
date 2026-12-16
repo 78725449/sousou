@@ -151,3 +151,9 @@ score = 0.40 * T + 0.60 * R
 - osiris：`lib/gpindex_common.js`
 - tg-directory-bot：`tg_directory_bot/storage.py`（group_speaker_ranking / search_keyword_rankings）、`templates/groups.html`
 - 我们自己的算法：`crates/sousou-algo/src/quality.rs`、`tgcred.rs`、`video_vertical.rs`、`pipeline.rs`
+
+## 6. 已落地（0022 收录管理）
+
+- 权重配置存 `app_settings.ranking_weights`，后台「收录管理 → 算法权重」可改四榜分项权重与准入门槛。
+- 审核通过时按当前权重计算 `ranking_entries.score`，并用 `meta.source=algorithm`、`submission_id`、`scope=peer/peer_video` 标识来源；人工条目不会被覆盖。
+- `migrations/0022_submission_reviews.sql` 新增审核队列表与 `group_settings.bot_is_admin`。

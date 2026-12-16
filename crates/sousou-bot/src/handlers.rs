@@ -112,7 +112,7 @@ const START_WELCOME: &str = concat!(
     "• 🎬 <b>视频专享增强</b>：自动置顶直出完整正片，重锤30秒VIP引流假片，支持 <code>长片&gt;15m / 高清 / 中字</code> 筛选\n",
     "• 🐾 <b>X 风格刷热推</b>：点击下方按钮或左下角菜单 <b>[🐾 刷热推]</b> 即可像刷 X 一样沉浸式刷遍 TG 长片与热榜\n",
     "• 🔎 在任意聊天输入 <code>@机器人用户名 关键词</code> 也能直接搜\n",
-    "• 📥 <code>/submit @频道或链接</code>：自助提交群组/频道极速收录\n",
+    "• 📥 <code>/submit @频道或链接</code>：先把机器人设为管理员，再提交群组/频道收录\n",
     "• 💰 <code>/wallet</code>：群主拉Bot进群赚分成（支持 1:1 免损兑换推广金）\n",
     "• 🏦 <code>/withdraw 金额 地址</code>：群主收益提现\n",
     "• 📢 <code>/newad 词|文案|链接|出价</code>：使用推广金自助开启关键词置顶竞价\n",
@@ -1047,7 +1047,7 @@ fn render_help_admin() -> (String, InlineKeyboardMarkup) {
     text.push_str("收录状态、内容收录、定时发帖、自动按钮、互推、自荐、助力、曝光与转化数据。\n\n");
     text.push_str("管理员常用命令\n");
     text.push_str("/group_settings 打开群设置 · /wallet 查看群主收益\n");
-    text.push_str("/submit 提交收录 · /report 举报违规\n\n");
+    text.push_str("/submit 提交收录（需机器人管理员）· /report 举报违规\n\n");
     text.push_str("💡 管理命令需要在群内使用；处罚类命令请回复目标消息。");
     let rows = vec![
         vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
@@ -1738,29 +1738,152 @@ async fn handle_message(
                 .await?;
             return Ok(());
         }
-        if let Some(parsed) = SnowballTarget::parse_single(target_str) {
-            let task = parsed.to_crawl_task("user_submit", 85, uid);
-            let added = ctx
-                .engine
-                .storage
-                .enqueue_crawl_task(task)
-                .await
-                .unwrap_or(false);
-            let reply = if added {
-                format!(
-                    "✅ 已加入高优采集队列：<code>{}</code>，验证通过后将自动纳入混合索引！",
-                    escape_html(&parsed.canonical_string())
-                )
-            } else {
-                "ℹ️ 该频道/链接已在收录队列或索引库中。".to_string()
-            };
-            bot.send_message(msg.chat.id, reply)
-                .parse_mode(ParseMode::Html)
-                .await?;
+        let Some(uid) = uid else {
+            bot.send_message(msg.chat.id, "⚠️ 无法识别提交人，请从个人账号或群管理员账号提交。").await?;
+            return Ok(());
+        };
+
+        // 前置条件：机器人必须已在目标群/频道，且提交人必须是群主或管理员。
+        // 私聊提交只接受公开 @username；群内提交优先使用当前群。
+        let parsed = SnowballTarget::parse_single(target_str);
+        let current_chat = target_str.is_empty()
+            && (msg.chat.is_group() || msg.chat.is_supergroup() || msg.chat.is_channel());
+        let target_info = if current_chat {
+            None
         } else {
-            bot.send_message(msg.chat.id, "⚠️ 未识别到有效的 Telegram 用户名、邀请链接或 Telegraph 文章地址。")
-                .await?;
+            match parsed.as_ref() {
+                Some(SnowballTarget::PublicUsername(u)) => {
+                    bot.get_chat(format!("@{u}")).await.ok()
+                }
+                _ => None,
+            }
+        };
+        let (chat_id, chat_title, chat_username, is_channel) = if current_chat {
+            (
+                msg.chat.id,
+                msg.chat.title().unwrap_or("未命名群组").to_string(),
+                msg.chat.username().map(str::to_string),
+                msg.chat.is_channel(),
+            )
+        } else if let Some(info) = target_info {
+            (
+                info.id,
+                info.title().unwrap_or("未命名频道").to_string(),
+                info.username().map(str::to_string),
+                info.is_channel(),
+            )
+        } else {
+            bot.send_message(
+                msg.chat.id,
+                "⚠️ 无法从私聊核验目标。请先在目标群/频道内把机器人设为管理员，再在群内发送 <code>/submit</code>；或使用公开的 <code>@username</code>。",
+            )
+            .parse_mode(ParseMode::Html)
+            .await?;
+            return Ok(());
+        };
+
+        let bot_id = bot.get_me().await.map(|m| m.id.0 as i64).unwrap_or(0);
+        let bot_admin = bot_id != 0 && is_chat_admin(&bot, chat_id, bot_id).await;
+        let requester_admin = is_chat_admin(&bot, chat_id, uid).await;
+        if !bot_admin || !requester_admin {
+            bot.send_message(
+                msg.chat.id,
+                "⛔ 收录前置条件未满足：请先把机器人拉进群组/频道并设为管理员，再由群主或管理员提交。",
+            )
+            .await?;
+            return Ok(());
         }
+
+        let Some(username) = chat_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        else {
+            bot.send_message(
+                msg.chat.id,
+                "⚠️ 该群组/频道没有公开用户名，暂不能加入日常采集队列。请先设置公开链接后再提交。",
+            )
+            .await?;
+            return Ok(());
+        };
+
+        let members = bot
+            .get_chat_member_count(chat_id)
+            .await
+            .map(|n| n as i32)
+            .unwrap_or(0);
+        if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(chat_id.0).await {
+            if !gs.bot_is_admin {
+                gs.bot_is_admin = true;
+                let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+            }
+        }
+
+        let existing = ctx
+            .engine
+            .storage
+            .get_submission_review_by_chat(chat_id.0)
+            .await
+            .ok()
+            .flatten();
+        if let Some(existing) = existing {
+            if existing.status == "approved" {
+                bot.send_message(msg.chat.id, "ℹ️ 该群组/频道已经收录，无需重复提交。").await?;
+                return Ok(());
+            }
+            if existing.status == "pending" {
+                bot.send_message(msg.chat.id, "⏳ 该群组/频道的收录申请已在审核队列中，请等待审核。").await?;
+                return Ok(());
+            }
+        }
+
+        let review = match ctx
+            .engine
+            .storage
+            .upsert_submission_review(&SubmissionReview {
+                id: 0,
+                chat_id: chat_id.0,
+                chat_username: Some(username.to_string()),
+                chat_title: chat_title.clone(),
+                kind: if is_channel { "channel" } else { "group" }.to_string(),
+                submitted_by: uid,
+                member_count: members,
+                bot_admin: true,
+                status: "pending".to_string(),
+                review_note: String::new(),
+                corrected_kind: None,
+                corrected_score: None,
+                algorithm_score: 0.0,
+                reviewed_by: None,
+                reviewed_at: None,
+                created_at: None,
+                updated_at: None,
+            })
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                bot.send_message(msg.chat.id, format!("⚠️ 写入审核队列失败：{e}")).await?;
+                return Ok(());
+            }
+        };
+
+        let queue_target = SnowballTarget::PublicUsername(username.to_ascii_lowercase());
+        let queued = ctx
+            .engine
+            .storage
+            .enqueue_crawl_task(queue_target.to_crawl_task("owner_submit", 90, Some(uid)))
+            .await
+            .unwrap_or(false);
+        let reply = format!(
+            "✅ 已提交收录申请 <code>@{}</code>\n📥 已自动加入日常采集队列：{}\n🧾 审核编号：<code>#{}</code>\n审核通过后会按算法权重进入对应榜单。",
+            escape_html(username),
+            if queued { "已入队" } else { "已在队列/索引中" },
+            review.id
+        );
+        bot.send_message(msg.chat.id, reply)
+            .parse_mode(ParseMode::Html)
+            .await?;
         return Ok(());
     }
 
@@ -2084,20 +2207,28 @@ async fn handle_my_chat_member(
     }
     let joined = upd.new_chat_member.is_present() && !upd.old_chat_member.is_present();
     let left = !upd.new_chat_member.is_present() && upd.old_chat_member.is_present();
+    // Telegram also sends my_chat_member when the bot is promoted/demoted; keep this
+    // flag in sync so the Mini App can enforce the "bot must be an admin" precondition.
+    let bot_admin = upd.new_chat_member.is_present() && upd.new_chat_member.is_privileged();
     if left {
         if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(chat.id.0).await {
             gs.trigger_mode = "off".to_string();
+            gs.bot_is_admin = false;
             let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
         }
         info!("@{} was removed from group {}", ctx.endpoint.username, chat.id.0);
         return Ok(());
     }
-    if !joined {
-        return Ok(());
-    }
     let adder = upd.from.id.0 as i64;
     let adder_is_admin = is_chat_admin(&bot, chat.id, adder).await;
     let mut gs = ensure_group_settings(&bot, &ctx, chat, adder_is_admin.then_some(adder)).await;
+    if gs.bot_is_admin != bot_admin {
+        gs.bot_is_admin = bot_admin;
+        let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+    }
+    if !joined {
+        return Ok(());
+    }
     if is_channel {
         // 频道只记录归属（供 Miniapp「我的群频道」与后台使用），不发送群欢迎语。
         info!("@{} joined channel {} (owner {})", ctx.endpoint.username, chat.id.0, gs.owner_tg_uid);

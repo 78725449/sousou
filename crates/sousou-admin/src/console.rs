@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sousou_algo::{keywords, SafetySentinel};
 use sousou_core::*;
+use sousou_crawler::SnowballTarget;
 use tracing::info;
 
 /// Upper bound for a single manual wallet adjustment ($100k), a guard against typos.
@@ -73,6 +74,10 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/hot-categories/{slug}", delete(admin_delete_hot_category))
         .route("/api/admin/hot-keywords", get(admin_list_hot_keywords).post(admin_upsert_hot_keyword))
         .route("/api/admin/hot-keywords/reorder", post(admin_reorder_hot_keywords))
+        .route("/api/admin/collection-items", get(admin_collection_items))
+        .route("/api/admin/submission-reviews", get(admin_list_submission_reviews))
+        .route("/api/admin/submission-reviews/{id}/review", post(admin_review_submission))
+        .route("/api/admin/algorithm-weights", get(admin_get_algorithm_weights).post(admin_set_algorithm_weights))
         .route_layer(middleware::from_fn_with_state(state, require_admin))
 }
 
@@ -1426,6 +1431,655 @@ pub async fn admin_delete_ranking_entry(
     Ok(Json(json!({ "ok": true, "id": id })))
 }
 
+// ---------------------------------------------------------------------------
+// 收录管理：算法权重 / 收录列表 / 审核队列 / 用户提交
+// ---------------------------------------------------------------------------
+
+const RANKING_WEIGHTS_KEY: &str = "ranking_weights";
+
+fn default_algorithm_weights() -> Value {
+    json!({
+        "version": 1,
+        "channel": { "quality": 0.60, "freshness": 0.40, "tgcred_share": 0.20, "freshness_half_life_hours": 72.0 },
+        "group": { "online": 0.50, "activity": 0.35, "freshness": 0.15, "freshness_half_life_hours": 168.0 },
+        "video": { "quality": 0.60, "engagement": 0.40 },
+        "newcomer": { "recency": 0.40, "quality": 0.60, "tgcred_share": 0.30, "window_days": 30.0 },
+        "thresholds": {
+            "group_min_members": 50,
+            "channel_min_members": 100,
+            "newcomer_min_members": 50
+        }
+    })
+}
+
+fn deep_merge(base: &mut Value, over: &Value) {
+    match (base, over) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, v) in b {
+                deep_merge(a.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+        (slot, v) => *slot = v.clone(),
+    }
+}
+
+async fn load_algorithm_weights(st: &AdminState) -> Value {
+    let mut out = default_algorithm_weights();
+    if let Ok(Some(stored)) = st.engine.storage.get_setting(RANKING_WEIGHTS_KEY).await {
+        deep_merge(&mut out, &stored);
+    }
+    out
+}
+
+fn weight(section: &Value, key: &str, fallback: f64) -> f64 {
+    section
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .unwrap_or(fallback)
+}
+
+fn threshold(weights: &Value, key: &str, fallback: i32) -> i32 {
+    weights
+        .get("thresholds")
+        .and_then(|v| v.get(key))
+        .and_then(Value::as_i64)
+        .unwrap_or(fallback as i64) as i32
+}
+
+fn clamp01(v: f64) -> f64 {
+    if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
+}
+
+fn freshness_hours(peer: Option<&TgPeer>, fallback_hours: f64) -> f64 {
+    let Some(peer) = peer else { return 1.0 };
+    let at = peer.last_message_at.unwrap_or(peer.updated_at);
+    let hours = (Utc::now() - at).num_minutes().max(0) as f64 / 60.0;
+    let half_life = fallback_hours.max(1.0);
+    (-std::f64::consts::LN_2 * hours / half_life).exp()
+}
+
+fn peer_rating(peer: Option<&TgPeer>, members: i32, tgcred_share: f64) -> (f64, f64) {
+    let members = members.max(1) as f64;
+    let audience = ((members + 1.0).log10() - 2.0).clamp(0.0, 1.0) / 4.0;
+    let quality = peer.map(|p| clamp01(p.quality_score)).unwrap_or(audience.max(0.35));
+    let cred = peer.map(|p| clamp01(p.tgcred_score)).unwrap_or(0.5);
+    let rating = clamp01((1.0 - tgcred_share) * quality + tgcred_share * cred);
+    (quality, rating)
+}
+
+fn score_for_submission(
+    kind: &str,
+    peer: Option<&TgPeer>,
+    members: i32,
+    weights: &Value,
+) -> f64 {
+    let channel = weights.get("channel").cloned().unwrap_or(Value::Null);
+    let group = weights.get("group").cloned().unwrap_or(Value::Null);
+    let newcomer = weights.get("newcomer").cloned().unwrap_or(Value::Null);
+    match kind {
+        "channel" => {
+            let (_, rating) = peer_rating(peer, members, weight(&channel, "tgcred_share", 0.2));
+            let fresh = freshness_hours(peer, weight(&channel, "freshness_half_life_hours", 72.0));
+            clamp01(weight(&channel, "quality", 0.6) * rating + weight(&channel, "freshness", 0.4) * fresh)
+        }
+        "group" => {
+            let members_n = members.max(1) as f64;
+            let online_ratio = peer
+                .map(|p| p.online_count.max(0) as f64 / members_n)
+                .unwrap_or(0.0)
+                .max(1e-4);
+            let online = ((online_ratio.log10() + 2.5) / 1.5).clamp(0.0, 1.0);
+            let active = peer.map(|p| clamp01(p.active_posters_ratio)).unwrap_or(0.5);
+            let activity = (0.6 * active + 0.4 * 0.5).clamp(0.0, 1.0);
+            let fresh = freshness_hours(peer, weight(&group, "freshness_half_life_hours", 168.0));
+            clamp01(
+                weight(&group, "online", 0.5) * online
+                    + weight(&group, "activity", 0.35) * activity
+                    + weight(&group, "freshness", 0.15) * fresh,
+            )
+        }
+        "video" => {
+            let (quality, _) = peer_rating(peer, members, 0.2);
+            let video = weights.get("video").cloned().unwrap_or(Value::Null);
+            clamp01(weight(&video, "quality", 0.6) * quality + weight(&video, "engagement", 0.4) * 0.5)
+        }
+        _ => {
+            let (_, rating) = peer_rating(peer, members, weight(&newcomer, "tgcred_share", 0.3));
+            let recency = 1.0;
+            clamp01(weight(&newcomer, "recency", 0.4) * recency + weight(&newcomer, "quality", 0.6) * rating)
+        }
+    }
+}
+
+fn ranking_targets_for(kind: &str, members: i32, has_video_signal: bool, weights: &Value) -> Vec<&'static str> {
+    let group_min = threshold(weights, "group_min_members", 50);
+    let channel_min = threshold(weights, "channel_min_members", 100);
+    let newcomer_min = threshold(weights, "newcomer_min_members", 50);
+    let mut out = Vec::new();
+    match kind {
+        "channel" => {
+            if members >= channel_min {
+                out.push("channel");
+            }
+            if has_video_signal && members >= newcomer_min {
+                out.push("video");
+            }
+            if members >= newcomer_min {
+                out.push("newcomer");
+            }
+        }
+        "group" => {
+            if members >= group_min {
+                out.push("group");
+            }
+            if has_video_signal && members >= newcomer_min {
+                out.push("video");
+            }
+            if members >= newcomer_min {
+                out.push("newcomer");
+            }
+        }
+        "video" => {
+            out.push("video");
+            if members >= newcomer_min {
+                out.push("newcomer");
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn validate_algorithm_weights(v: &Value) -> std::result::Result<(), String> {
+    if !v.is_object() {
+        return Err("weights must be a JSON object".to_string());
+    }
+    for (section, keys) in [
+        ("channel", &["quality", "freshness"][..]),
+        ("group", &["online", "activity", "freshness"][..]),
+        ("video", &["quality", "engagement"][..]),
+        ("newcomer", &["recency", "quality"][..]),
+    ] {
+        let obj = v
+            .get(section)
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("missing section: {section}"))?;
+        let mut sum = 0.0;
+        for key in keys {
+            let n = obj
+                .get(*key)
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("{section}.{key} must be a number"))?;
+            if !(0.0..=1.0).contains(&n) {
+                return Err(format!("{section}.{key} must be within 0..1"));
+            }
+            sum += n;
+        }
+        if (sum - 1.0).abs() > 0.051 {
+            return Err(format!("{section} weights must sum to 1.0 (got {sum:.2})"));
+        }
+    }
+    Ok(())
+}
+
+async fn apply_submission_to_rankings(
+    st: &AdminState,
+    review: &SubmissionReview,
+    weights: &Value,
+) -> Result<Vec<String>> {
+    let mut peer = st.engine.storage.get_peer(review.chat_id).await?;
+    if peer.is_none() {
+        if let Some(uname) = review.chat_username.as_deref() {
+            peer = st.engine.storage.find_peer_by_username(uname).await?;
+        }
+    }
+    let kind = review
+        .corrected_kind
+        .as_deref()
+        .unwrap_or(review.kind.as_str())
+        .trim()
+        .to_ascii_lowercase();
+    let members = peer
+        .as_ref()
+        .map(|p| p.member_count)
+        .unwrap_or(review.member_count)
+        .max(review.member_count);
+    let score = review
+        .corrected_score
+        .map(clamp01)
+        .unwrap_or_else(|| score_for_submission(&kind, peer.as_ref(), members, weights));
+    let has_video_signal = peer
+        .as_ref()
+        .map(|p| p.avg_views > 0.0 || p.quality_score > 0.25)
+        .unwrap_or(false);
+    let video_score = score_for_submission("video", peer.as_ref(), members, weights);
+    let target = review
+        .chat_username
+        .as_deref()
+        .map(|u| format!("@{}", u.trim().trim_start_matches('@')))
+        .filter(|u| u.len() > 1)
+        .unwrap_or_else(|| review.chat_id.to_string());
+    let title = if review.chat_title.trim().is_empty() {
+        target.clone()
+    } else {
+        review.chat_title.clone()
+    };
+
+    if let Some(mut p) = peer {
+        if kind == "channel" || kind == "group" {
+            p.peer_type = kind.clone();
+        }
+        p.status = "active".to_string();
+        p.member_count = members;
+        p.updated_at = Utc::now();
+        let _ = st.engine.storage.upsert_peer(&p).await;
+    }
+
+    let mut applied = Vec::new();
+    for def_key in ranking_targets_for(&kind, members, has_video_signal, weights) {
+        let existing = st.engine.storage.list_ranking_entries(def_key).await.unwrap_or_default();
+        if existing.iter().any(|e| {
+            e.target == target
+                && e.meta
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or("manual")
+                    != "algorithm"
+        }) {
+            continue;
+        }
+        let entry_kind = if def_key == "video" { "video" } else { kind.as_str() };
+        let entry_title = if def_key == "video" {
+            format!("{title} · 视频内容")
+        } else {
+            title.clone()
+        };
+        let entry_score = if def_key == "video" { video_score } else { score };
+        st.engine
+            .storage
+            .upsert_ranking_entry(&RankingEntry {
+                id: 0,
+                def_key: def_key.to_string(),
+                target: target.clone(),
+                title: entry_title,
+                kind: entry_kind.to_string(),
+                sort: 0,
+                pinned: false,
+                hidden: false,
+                score: entry_score,
+                meta: json!({
+                    "source": "algorithm",
+                    "submission_id": review.id,
+                    "scope": if def_key == "video" { "peer_video" } else { "peer" },
+                    "algorithm_score": review.algorithm_score,
+                    "corrected_score": review.corrected_score,
+                    "weights_version": weights.get("version").cloned().unwrap_or(json!(1)),
+                }),
+            })
+            .await?;
+        applied.push(def_key.to_string());
+    }
+    Ok(applied)
+}
+
+fn doc_kinds_for_collection(kind: &str) -> Vec<DocKind> {
+    match kind {
+        "video" => vec![DocKind::Video],
+        "photo" => vec![DocKind::Photo],
+        "music" => vec![DocKind::Audio],
+        "message" => vec![DocKind::Post, DocKind::Article],
+        "bot" => vec![DocKind::Bot],
+        "file" => vec![DocKind::File],
+        "all" => vec![
+            DocKind::Video,
+            DocKind::Photo,
+            DocKind::Audio,
+            DocKind::Post,
+            DocKind::Article,
+            DocKind::Bot,
+            DocKind::File,
+        ],
+        _ => vec![],
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CollectionItemsQuery {
+    pub kind: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub async fn admin_collection_items(
+    State(st): State<AdminState>,
+    Query(q): Query<CollectionItemsQuery>,
+) -> ApiResult {
+    let kind = q.kind.as_deref().unwrap_or("all").trim().to_ascii_lowercase();
+    let limit = q.limit.unwrap_or(200).min(500);
+    let mut rows: Vec<(chrono::DateTime<Utc>, Value)> = Vec::new();
+
+    if kind == "all" || kind == "channel" || kind == "group" {
+        let peers = st
+            .engine
+            .storage
+            .search_peers_admin(None, Some("active"), limit, 0)
+            .await?;
+        for view in peers {
+            let p = view.peer;
+            if kind != "all" && p.peer_type != kind {
+                continue;
+            }
+            rows.push((
+                p.updated_at,
+                json!({
+                    "id": p.id,
+                    "kind": p.peer_type,
+                    "title": p.title,
+                    "target": p.username.as_deref().map(|u| format!("@{u}")).unwrap_or_else(|| p.id.to_string()),
+                    "subtitle": p.username.as_deref().map(|u| format!("@{u}")).unwrap_or_default(),
+                    "detail": if p.about.is_empty() { String::new() } else { p.about.chars().take(160).collect() },
+                    "metric": p.member_count,
+                    "online": p.online_count,
+                    "score": p.quality_score,
+                    "status": p.status,
+                    "updated_at": p.updated_at,
+                }),
+            ));
+        }
+    }
+
+    let doc_kinds = doc_kinds_for_collection(&kind);
+    if !doc_kinds.is_empty() {
+        for d in st.engine.storage.list_documents_admin(&doc_kinds, limit, 0).await? {
+            let category = match d.doc_kind {
+                DocKind::Audio => "music",
+                DocKind::Post | DocKind::Article => "message",
+                other => other.as_str(),
+            };
+            rows.push((
+                d.indexed_at,
+                json!({
+                    "id": d.doc_id,
+                    "kind": category,
+                    "title": if d.title.is_empty() { d.peer_title.clone() } else { d.title.clone() },
+                    "target": d.url,
+                    "subtitle": d.peer_username.as_deref().map(|u| format!("@{u}")).unwrap_or_else(|| d.peer_title.clone()),
+                    "detail": d.body.chars().take(160).collect::<String>(),
+                    "metric": d.views,
+                    "online": 0,
+                    "score": d.clicks as f64,
+                    "status": "indexed",
+                    "updated_at": d.indexed_at,
+                }),
+            ));
+        }
+    }
+
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.truncate(limit);
+    Ok(Json(json!({
+        "kind": kind,
+        "items": rows.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct SubmissionReviewsQuery {
+    pub status: Option<String>,
+    pub kind: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub async fn admin_list_submission_reviews(
+    State(st): State<AdminState>,
+    Query(q): Query<SubmissionReviewsQuery>,
+) -> ApiResult {
+    let status = q.status.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+    let kind = q.kind.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+    let rows = st
+        .engine
+        .storage
+        .list_submission_reviews(status, kind, q.limit.unwrap_or(200).min(500), 0)
+        .await?;
+    Ok(Json(json!({ "reviews": rows })))
+}
+
+#[derive(Deserialize)]
+pub struct ReviewSubmissionReq {
+    pub approve: bool,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub corrected_kind: Option<String>,
+    #[serde(default)]
+    pub corrected_score: Option<f64>,
+}
+
+pub async fn admin_review_submission(
+    State(st): State<AdminState>,
+    Path(id): Path<i64>,
+    Json(body): Json<ReviewSubmissionReq>,
+) -> ApiResult {
+    if !body.approve && body.note.trim().is_empty() {
+        return Err(ApiError::bad_request("驳回必须填写原因"));
+    }
+    let review = st
+        .engine
+        .storage
+        .get_submission_review(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("submission review #{id}")))?;
+    if review.status != "pending" {
+        return Err(ApiError::bad_request("该申请已经处理过"));
+    }
+    if body.approve && !review.bot_admin {
+        return Err(ApiError::bad_request("机器人不是群组/频道管理员，不能通过收录"));
+    }
+    if body.approve {
+        if let Some(gs) = st.engine.storage.get_group_settings(review.chat_id).await? {
+            if !gs.bot_is_admin {
+                return Err(ApiError::bad_request("机器人已被取消管理员，不能通过收录"));
+            }
+        }
+    }
+    let corrected_kind = body
+        .corrected_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    if let Some(k) = corrected_kind.as_deref() {
+        if !matches!(k, "channel" | "group" | "video") {
+            return Err(ApiError::bad_request("corrected_kind must be channel/group/video"));
+        }
+    }
+    if let Some(score) = body.corrected_score {
+        if !(0.0..=1.0).contains(&score) {
+            return Err(ApiError::bad_request("corrected_score must be within 0..1"));
+        }
+    }
+    let status = if body.approve { "approved" } else { "rejected" };
+    let updated = st
+        .engine
+        .storage
+        .review_submission(
+            id,
+            status,
+            corrected_kind.as_deref(),
+            body.corrected_score,
+            body.note.trim(),
+            0,
+        )
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("submission review #{id}")))?;
+
+    let _ = st
+        .engine
+        .storage
+        .record_peer_review(&PeerReview {
+            peer_id: review.chat_id,
+            verdict: if body.approve { "accept" } else { "reject" }.to_string(),
+            reason_code: "admin".to_string(),
+            source: "admin".to_string(),
+            note: body.note.trim().to_string(),
+            reviewed_at: Utc::now(),
+        })
+        .await;
+
+    let weights = load_algorithm_weights(&st).await;
+    let ranking_targets = if body.approve {
+        apply_submission_to_rankings(&st, &updated, &weights).await?
+    } else {
+        Vec::new()
+    };
+    audit(
+        &st,
+        if body.approve { "submission.approve" } else { "submission.reject" },
+        &format!("submission:{id}"),
+        json!({ "chat_id": review.chat_id, "kind": review.kind, "ranking_targets": ranking_targets }),
+    )
+    .await;
+    Ok(Json(json!({
+        "ok": true,
+        "review": updated,
+        "ranking_targets": ranking_targets,
+    })))
+}
+
+pub async fn admin_get_algorithm_weights(State(st): State<AdminState>) -> ApiResult {
+    Ok(Json(json!({ "weights": load_algorithm_weights(&st).await })))
+}
+
+pub async fn admin_set_algorithm_weights(
+    State(st): State<AdminState>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let weights = match body.get("weights") {
+        Some(v) => v.clone(),
+        None => body.clone(),
+    };
+    validate_algorithm_weights(&weights).map_err(ApiError::bad_request)?;
+    st.engine
+        .storage
+        .put_setting(RANKING_WEIGHTS_KEY, &weights)
+        .await?;
+    audit(&st, "ranking_weights.update", RANKING_WEIGHTS_KEY, weights.clone()).await;
+    Ok(Json(json!({ "ok": true, "weights": weights })))
+}
+
+#[derive(Deserialize)]
+pub struct ApplyIndexingReq {
+    pub chat_id: i64,
+}
+
+/// Miniapp：群主/频道主在确认机器人已是管理员后提交收录申请。
+pub async fn apply_group_indexing(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Json(req): Json<ApplyIndexingReq>,
+) -> ApiResult {
+    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let Some(gs) = st.engine.storage.get_group_settings(req.chat_id).await? else {
+        return Err(ApiError::not_found(format!("chat {}", req.chat_id)));
+    };
+    if gs.owner_tg_uid != uid {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "not the owner of this chat"));
+    }
+    if !gs.bot_is_admin {
+        return Err(ApiError::bad_request(
+            "请先把机器人拉进群组/频道并设为管理员，再提交收录申请",
+        ));
+    }
+    let username = gs
+        .chat_username
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::bad_request("频道/群组需要公开用户名才能提交收录"))?;
+    let target = format!("@{}", username.trim_start_matches('@'));
+    let parsed = SnowballTarget::parse_single(&target)
+        .ok_or_else(|| ApiError::bad_request("无法识别的频道/群组用户名"))?;
+    let kind = if gs.chat_type.eq_ignore_ascii_case("channel") {
+        "channel"
+    } else {
+        "group"
+    };
+    if let Some(existing) = st
+        .engine
+        .storage
+        .get_submission_review_by_chat(gs.chat_id)
+        .await?
+    {
+        if existing.status == "approved" {
+            return Ok(Json(json!({ "ok": true, "status": "approved", "queued": false, "already": true })));
+        }
+        if existing.status == "pending" {
+            return Ok(Json(json!({ "ok": true, "status": "pending", "queued": false, "already": true })));
+        }
+    }
+    let peer = st
+        .engine
+        .storage
+        .find_peer_by_username(username)
+        .await
+        .ok()
+        .flatten();
+    let members = peer
+        .as_ref()
+        .map(|p| p.member_count)
+        .unwrap_or(0)
+        .max(0);
+    let weights = load_algorithm_weights(&st).await;
+    let score = score_for_submission(kind, peer.as_ref(), members, &weights);
+    let review = st
+        .engine
+        .storage
+        .upsert_submission_review(&SubmissionReview {
+            id: 0,
+            chat_id: gs.chat_id,
+            chat_username: Some(username.trim_start_matches('@').to_string()),
+            chat_title: gs.chat_title.clone(),
+            kind: kind.to_string(),
+            submitted_by: uid,
+            member_count: members,
+            bot_admin: true,
+            status: "pending".to_string(),
+            review_note: String::new(),
+            corrected_kind: None,
+            corrected_score: None,
+            algorithm_score: score,
+            reviewed_by: None,
+            reviewed_at: None,
+            created_at: None,
+            updated_at: None,
+        })
+        .await?;
+    let queued = st
+        .engine
+        .storage
+        .enqueue_crawl_task(parsed.to_crawl_task("owner_submit", 90, Some(uid)))
+        .await
+        .unwrap_or(false);
+    audit(
+        &st,
+        "submission.create",
+        &format!("chat:{}", gs.chat_id),
+        json!({ "kind": kind, "queued": queued, "member_count": members }),
+    )
+    .await;
+    Ok(Json(json!({
+        "ok": true,
+        "status": review.status,
+        "queued": queued,
+        "member_count": members,
+    })))
+}
+
 // P3: federation snapshots (aggregate section), collector nodes, agent tasks
 // ----------------------------------------------------------------------------
 
@@ -2443,6 +3097,17 @@ pub async fn public_my_groups(
             "assist": gnum("assist"),
             "share_search": gnum("share_search"),
         });
+        let submission = st
+            .engine
+            .storage
+            .get_submission_review_by_chat(gs.chat_id)
+            .await
+            .ok()
+            .flatten();
+        let submission_status = submission
+            .as_ref()
+            .map(|s| s.status.clone())
+            .unwrap_or_default();
         let mut optimizable = 0i64;
         if gs.welcome_config.is_none() {
             optimizable += 1;
@@ -2467,6 +3132,8 @@ pub async fn public_my_groups(
             "indexed": peer.as_ref().map(|p| p.status == "active").unwrap_or(false),
             "trigger_mode": gs.trigger_mode,
             "pending": 0,
+            "bot_admin": gs.bot_is_admin,
+            "submission_status": submission_status,
             "optimizable": optimizable,
             "safe_mode": gs.safe_mode,
             "auto_delete_secs": gs.auto_delete_secs,
@@ -2686,4 +3353,37 @@ pub async fn toggle_group_growth(
     cur[key.as_str()] = json!(req.value);
     st.engine.storage.put_setting(&setting_key, &cur).await?;
     Ok(Json(json!({ "ok": true, "chat_id": gs.chat_id, "key": key, "value": req.value, "growth": cur })))
+}
+
+#[cfg(test)]
+mod submission_weight_tests {
+    use super::*;
+
+    #[test]
+    fn default_weights_are_valid_and_normalized() {
+        let weights = default_algorithm_weights();
+        validate_algorithm_weights(&weights).unwrap();
+        assert!((weight(&weights["channel"], "quality", 0.0) + weight(&weights["channel"], "freshness", 0.0) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn submission_score_and_targets_follow_thresholds() {
+        let weights = default_algorithm_weights();
+        let channel = score_for_submission("channel", None, 120, &weights);
+        let group = score_for_submission("group", None, 120, &weights);
+        assert!((0.0..=1.0).contains(&channel));
+        assert!((0.0..=1.0).contains(&group));
+        let targets = ranking_targets_for("channel", 120, true, &weights);
+        assert!(targets.contains(&"channel"));
+        assert!(targets.contains(&"newcomer"));
+        assert!(targets.contains(&"video"));
+        assert!(ranking_targets_for("channel", 10, false, &weights).is_empty());
+    }
+
+    #[test]
+    fn invalid_weight_sum_is_rejected() {
+        let mut weights = default_algorithm_weights();
+        weights["channel"]["quality"] = json!(0.9);
+        assert!(validate_algorithm_weights(&weights).is_err());
+    }
 }

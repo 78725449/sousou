@@ -69,6 +69,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/groups/mine", get(console::public_my_groups))
         .route("/api/groups/security-policy", post(console::set_group_security_policy))
         .route("/api/groups/growth-toggle", post(console::toggle_group_growth))
+        .route("/api/groups/apply-indexing", post(console::apply_group_indexing))
         .route("/api/agent/heartbeat", post(console::agent_heartbeat))
         .route("/api/agent/tasks/claim", post(console::agent_claim_task))
         .route("/api/agent/tasks/{id}/complete", post(console::agent_complete_task))
