@@ -48,3 +48,8 @@
 - 表：`ranking_defs`、`ranking_snapshots`（`0017_menu_rankings.sql`）与 `ranking_entries`（`0021_ranking_entries.sql`）。
 - 接口：`GET /api/rankings`、管理后台榜单重算接口。
 - 现有指标占位：`most_active`、`hot_updating`、`new_quality`，仅基于 `tg_peers` 的简单排序，尚未实现达标评级与视频榜。
+## 四榜后台列表列契约（2026-12-16 设计锁定）
+
+见 [`ranking-board-contract.md`](./ranking-board-contract.md)：通用列为 资源 / BOT / 人数 / 质量（频道）或活跃（群组）/ 受益人 / 收益功能；新秀榜资源后增加类型（频道/群组），视频榜资源后增加来源频道/群组。
+
+相关能力适配技术债见 [`tech-debt.md`](./tech-debt.md)（TD-001 审核队列 BOT 能力与榜单收益功能未统一；TD-002 榜单新列缺少 enrich；TD-003 四榜算法未落地；TD-004 受益人映射待确认）。
