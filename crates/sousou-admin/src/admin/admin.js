@@ -662,11 +662,53 @@ function queryList(items, emptyText) {
 // Sections
 // ============================================================================
 
-async function renderOverview() {
-  const [ov, an] = await Promise.all([api('/api/admin/overview'), api('/api/admin/analytics?days=7&top=8')]);
+async function renderOverview(params = new URLSearchParams()) {
+  const days = [1, 7, 30].includes(Number(params.get('days'))) ? Number(params.get('days')) : 7;
+  const [ov, an] = await Promise.all([
+    api('/api/admin/overview'),
+    api(`/api/admin/analytics?days=${days}&top=50`),
+  ]);
   updateCounts(ov.finance);
   const f = ov.finance;
   const m = ov.metrics;
+
+  const rangeTabs = h('nav', { class: 'tabs', 'aria-label': '搜索统计时间范围' },
+    [[1, '近 1 天'], [7, '近 7 天'], [30, '近 30 天']].map(([d, label]) =>
+      h('a', { href: hashFor('overview', { days: d }), 'aria-current': d === days ? 'true' : null, text: label })));
+
+  const qCols = (withAvg) => [
+    { label: '搜索词', render: (q) => h('span', { class: 'wrap-anywhere', text: q.query }) },
+    { label: '次数', num: true, render: (q) => fmtNum(q.count) },
+    withAvg ? { label: '平均结果数', num: true, render: (q) => q.avg_results.toFixed(1) } : null,
+  ].filter(Boolean);
+
+  const analyticsSummary = h('div', {},
+    h('div', { class: 'section-head' },
+      h('h2', { class: 'group-title', text: '搜索分析' }),
+      rangeTabs),
+    h('div', { class: 'tiles' },
+      tile('搜索次数', fmtCompact(an.total_queries)),
+      tile('搜索用户', fmtCompact(an.unique_users)),
+      tile('平均耗时', `${Math.round(an.avg_latency_ms)} ms`),
+      tile('零结果率', `${(an.zero_result_rate * 100).toFixed(1)}%`, '越低越好')));
+
+  const analyticsDetails = h('div', {},
+    h('div', { class: 'cols section-gap' },
+      panel(`近 ${days} 天搜索量`, h('div', { class: 'chart-box' }, searchChart(an.daily, days))),
+      panel('零结果搜索词', dataTable({
+        caption: '零结果搜索词', rows: an.zero_result_queries, columns: qCols(false), empty: '没有零结果搜索。', selectable: false,
+      }), { hint: '有需求但索引里没有：优先采集相关频道' })),
+    h('div', { class: 'section-gap' }, panel('热门搜索词', dataTable({
+      caption: '热门搜索词', rows: an.top_queries, columns: qCols(true), empty: '还没有搜索记录。', selectable: false,
+    }))),
+    an.by_bot.length > 1 ? h('div', { class: 'section-gap' }, panel('按机器人', dataTable({
+      caption: '按机器人统计', rows: an.by_bot, selectable: false,
+      columns: [
+        { label: '机器人', render: ([bot]) => `@${bot}` },
+        { label: '搜索次数', num: true, render: ([, c]) => fmtNum(c) },
+        { label: '占比', num: true, render: ([, c]) => fmtPct(c, an.total_queries) },
+      ],
+    }))) : null);
 
   const body = h('div', {},
     m.total_documents === 0
@@ -681,6 +723,7 @@ async function renderOverview() {
         f.pending_withdrawals > 0 ? `合计 ${money(f.pending_withdrawal_cents)}` : null),
       todoTile('未处理举报', f.open_reports, hashFor('reports', { status: 'open' })),
       todoTile('待审频道', f.pending_peer_reviews || 0, hashFor('content', { status: 'pending' }))),
+    analyticsSummary,
     h('h2', { class: 'group-title', text: '资金' }),
     h('div', { class: 'tiles' },
       tile('推广金余额', money(f.total_ad_balance_cents), '广告主尚未消耗的预付款'),
@@ -691,16 +734,12 @@ async function renderOverview() {
     h('div', { class: 'tiles' },
       tile('收录频道 / 群组', fmtCompact(m.total_peers)),
       tile('索引内容', fmtCompact(m.total_documents), `其中视频 ${fmtCompact(m.total_videos)}`),
-      tile('近 24 小时搜索', fmtCompact(m.queries_today)),
       tile('待采集任务', fmtCompact(m.queued_crawl_tasks)),
       tile('可用协议号', fmtNum(m.healthy_crawler_accounts)),
       tile('投放中广告', fmtNum(m.active_ad_campaigns))),
     h('h2', { class: 'group-title', text: '后台任务' }),
     h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, (ov.jobs || {})[key], staleMin))),
-    h('div', { class: 'cols section-gap' },
-      panel('近 7 天搜索量', searchChart(an.daily, 7), { actions: [h('a', { class: 'btn btn-sm', href: '#analytics', text: '搜索分析' })] }),
-      panel('零结果搜索词', queryList(an.zero_result_queries, '近 7 天没有零结果搜索。'),
-        { hint: '有人搜、但索引里没有：优先采集相关频道' })),
+    analyticsDetails,
     h('div', { class: 'section-gap' },
       panel('机器人', ov.bots.length
         ? h('ul', { class: 'ranked' }, ov.bots.map((b) => h('li', {},
@@ -1444,47 +1483,6 @@ async function renderCrawler() {
   };
 }
 
-// ---------------------------------------------------------------------------- analytics
-
-async function renderAnalytics(params) {
-  const days = [1, 7, 30].includes(Number(params.get('days'))) ? Number(params.get('days')) : 7;
-  const a = await api(`/api/admin/analytics?days=${days}&top=50`);
-
-  const tabs = h('nav', { class: 'tabs', 'aria-label': '时间范围' },
-    [[1, '近 1 天'], [7, '近 7 天'], [30, '近 30 天']].map(([d, label]) =>
-      h('a', { href: hashFor('analytics', { days: d }), 'aria-current': d === days ? 'true' : null, text: label })));
-
-  const qCols = (withAvg) => [
-    { label: '搜索词', render: (q) => h('span', { class: 'wrap-anywhere', text: q.query }) },
-    { label: '次数', num: true, render: (q) => fmtNum(q.count) },
-    withAvg ? { label: '平均结果数', num: true, render: (q) => q.avg_results.toFixed(1) } : null,
-  ].filter(Boolean);
-
-  return {
-    body: h('div', {},
-      h('div', { class: 'row' }, tabs),
-      h('div', { class: 'tiles section-gap' },
-        tile('搜索次数', fmtCompact(a.total_queries)),
-        tile('搜索用户', fmtCompact(a.unique_users)),
-        tile('平均耗时', `${Math.round(a.avg_latency_ms)} ms`),
-        tile('零结果率', `${(a.zero_result_rate * 100).toFixed(1)}%`, '越低越好')),
-      days > 1 ? h('div', { class: 'section-gap' }, panel('每日搜索量', searchChart(a.daily, days))) : null,
-      h('div', { class: 'cols section-gap' },
-        panel('零结果搜索词', dataTable({ caption: '零结果搜索词', rows: a.zero_result_queries, columns: qCols(false), empty: '没有零结果搜索。' }),
-          { hint: '有需求但索引里没有：去采集对应的频道' }),
-        panel('热门搜索词', dataTable({ caption: '热门搜索词', rows: a.top_queries, columns: qCols(true), empty: '还没有搜索记录。' }))),
-      a.by_bot.length > 1 ? h('div', { class: 'section-gap' }, panel('按机器人', dataTable({
-        caption: '按机器人统计',
-        rows: a.by_bot,
-        columns: [
-          { label: '机器人', render: ([bot]) => `@${bot}` },
-          { label: '搜索次数', num: true, render: ([, c]) => fmtNum(c) },
-          { label: '占比', num: true, render: ([, c]) => fmtPct(c, a.total_queries) },
-        ],
-      }))) : null),
-  };
-}
-
 // ---------------------------------------------------------------------------- ranking
 
 const WEIGHT_GROUPS = [
@@ -1975,7 +1973,7 @@ async function renderPayments(params) {
 // ============================================================================
 
 const SECTIONS = [
-  { id: 'overview', group: '工作台', label: '工作台', title: '工作台', desc: '待处理事项、资金和索引状态一览。', render: renderOverview },
+  { id: 'overview', group: '控制中心', label: '控制中心', title: '控制中心', desc: '待处理事项、搜索分析、资金与索引状态一览。', render: renderOverview },
   { id: 'hot-keywords', group: '热搜管理', label: '热搜榜单', title: '热搜榜单', desc: '创建与编排热搜词：调整顺序、归类到热点分类，并可置顶、隐藏或加权。', render: renderHotKeywords },
   { id: 'hot-categories', group: '热搜管理', label: '热点分类', title: '热点分类', desc: '管理发现页的分类：顺序、名称、关键词与启用状态；分类固定编排，不随热度增删。', render: renderHotCategories },
   { id: 'ranking-newcomer', group: '榜单管理', label: '新秀榜单', title: '新秀榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('newcomer', p) },
@@ -2006,26 +2004,74 @@ const SECTIONS = [
   { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
   { id: 'bots', group: 'BOT管理', label: 'BOT管理', title: 'BOT管理', desc: '已配置的 Bot 端点、运行模式与 Telegram 入口。', render: renderBots },
   { id: 'keywords', group: '内容治理', label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderKeywords },
-  { id: 'analytics', group: '工作台', label: '搜索分析', title: '搜索分析', desc: '搜索量趋势、热门词和零结果词。', render: renderAnalytics },
   { id: 'ranking', group: '系统管理', label: '排序调试', title: '排序调试', desc: '调整排序权重，并用真实查询查看每条结果的得分构成。', render: renderRanking },
   { id: 'audit', group: '系统管理', label: '操作日志', title: '操作日志', desc: '资金、内容治理、收录审核和系统操作的记录。', render: renderAudit },
 ];
 
+const NAV_ICONS = {
+  search: [['circle', { cx: 11, cy: 11, r: 7 }], ['path', { d: 'm21 21-4.3-4.3' }]],
+  control: [
+    ['path', { d: 'M3.34 19a10 10 0 1 1 17.32 0' }],
+    ['path', { d: 'M12 14l4-4' }],
+    ['circle', { cx: 12, cy: 14, r: 1 }],
+  ],
+  hot: [['path', { d: 'M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z' }]],
+  rankings: [
+    ['path', { d: 'M8 21h8' }],
+    ['path', { d: 'M12 17v4' }],
+    ['path', { d: 'M7 4h10v5a5 5 0 0 1-10 0z' }],
+    ['path', { d: 'M7 5H4.5a1.5 1.5 0 0 0 0 3H7' }],
+    ['path', { d: 'M17 5h2.5a1.5 1.5 0 0 1 0 3H17' }],
+  ],
+  collection: [
+    ['path', { d: 'M22 12h-6l-2 3h-4l-2-3H2' }],
+    ['path', { d: 'M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z' }],
+  ],
+  users: [['path', { d: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2' }], ['circle', { cx: 12, cy: 7, r: 4 }]],
+  content: [['path', { d: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z' }], ['path', { d: 'm9 12 2 2 4-4' }]],
+  marketing: [['path', { d: 'm3 11 18-5v12L3 14v-3z' }], ['path', { d: 'M11.6 16.8a3 3 0 1 1-5.8-1.6' }]],
+  finance: [['rect', { x: 2, y: 5, width: 20, height: 14, rx: 2 }], ['path', { d: 'M2 10h20' }]],
+  crawler: [
+    ['ellipse', { cx: 12, cy: 5, rx: 8, ry: 3 }],
+    ['path', { d: 'M4 5v7c0 1.66 3.58 3 8 3s8-1.34 8-3V5' }],
+    ['path', { d: 'M4 12v7c0 1.66 3.58 3 8 3s8-1.34 8-3v-7' }],
+  ],
+  bots: [
+    ['rect', { x: 4, y: 7, width: 16, height: 13, rx: 2 }],
+    ['path', { d: 'M12 7V4' }],
+    ['path', { d: 'M9 12h.01M15 12h.01M9 16h6' }],
+    ['path', { d: 'M2 12h2M20 12h2' }],
+  ],
+  system: [
+    ['path', { d: 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3' }],
+    ['path', { d: 'M1 14h6M9 8h6M17 16h6' }],
+  ],
+  external: [['path', { d: 'M7 17 17 7' }], ['path', { d: 'M7 7h10v10' }]],
+  logout: [['path', { d: 'M18.36 6.64a9 9 0 1 1-12.73 0' }], ['path', { d: 'M12 2v10' }]],
+};
+
+function navIcon(name) {
+  const parts = NAV_ICONS[name] || NAV_ICONS.control;
+  const svg = s('svg', {
+    viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7,
+    'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+  });
+  for (const [tag, attrs] of parts) svg.append(s(tag, attrs));
+  return svg;
+}
+
 const NAV_GROUPS = [
-  { id: 'workspace', label: '工作台', sections: ['overview', 'analytics'] },
-  { id: 'hot', label: '热搜管理', sections: ['hot-keywords', 'hot-categories'] },
-  { id: 'rankings', label: '榜单管理', sections: ['ranking-newcomer', 'ranking-group', 'ranking-channel', 'ranking-video'] },
-  { id: 'collection', label: '收录管理', sections: ['collection', 'submission-queue', 'algorithm-weights'] },
-  { id: 'users', label: '用户管理', sections: ['user-list'] },
-  { id: 'content', label: '内容治理', sections: ['reports', 'content', 'keywords'] },
-  { id: 'marketing', label: '营销管理', sections: ['ads-list', 'ads-review', 'ad-pricing'] },
-  { id: 'finance', label: '财务管理', sections: ['finance-overview', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
-  { id: 'crawler', label: '采集管理', sections: ['crawler', 'crawl-queue', 'crawl-accounts', 'crawl-nodes'] },
-  { id: 'bots', label: 'BOT管理', sections: ['bots'] },
-  {
-    id: 'system', label: '系统管理',
-    sections: ['system-settings', 'permissions', 'ranking', 'audit'],
-  },
+  { id: 'control', label: '控制中心', icon: 'control', direct: true, sections: ['overview'] },
+  { id: 'hot', label: '热搜管理', icon: 'hot', sections: ['hot-keywords', 'hot-categories'] },
+  { id: 'rankings', label: '榜单管理', icon: 'rankings', sections: ['ranking-newcomer', 'ranking-group', 'ranking-channel', 'ranking-video'] },
+  { id: 'collection', label: '收录管理', icon: 'collection', sections: ['collection', 'submission-queue', 'algorithm-weights'] },
+  { id: 'users', label: '用户管理', icon: 'users', sections: ['user-list'] },
+  { id: 'content', label: '内容治理', icon: 'content', sections: ['reports', 'content', 'keywords'] },
+  { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ads-list', 'ads-review', 'ad-pricing'] },
+  { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
+  { id: 'crawler', label: '采集管理', icon: 'crawler', sections: ['crawler', 'crawl-queue', 'crawl-accounts', 'crawl-nodes'] },
+  { id: 'bots', label: 'BOT管理', icon: 'bots', sections: ['bots'] },
+  { id: 'system', label: '系统管理', icon: 'system', sections: ['system-settings', 'permissions', 'ranking', 'audit'] },
 ];
 
 function refreshButton() {
@@ -2042,11 +2088,11 @@ function parseRoute() {
 
 function pageHead(section, actions = []) {
   const group = NAV_GROUPS.find((g) => g.sections.includes(section.id));
+  const crumbs = group && !group.direct
+    ? [h('span', { text: group.label }), h('span', { class: 'crumb-sep', text: '/' }), h('strong', { 'aria-current': 'page', text: section.label })]
+    : [h('strong', { 'aria-current': 'page', text: section.label })];
   return h('div', { class: 'page-bar', tabindex: '-1' },
-    h('nav', { class: 'crumbs', 'aria-label': '当前位置' },
-      h('span', { text: group ? group.label : '后台' }),
-      h('span', { class: 'crumb-sep', text: '/' }),
-      h('strong', { 'aria-current': 'page', text: section.label })),
+    h('nav', { class: 'crumbs', 'aria-label': '当前位置' }, crumbs),
     actions.length ? h('div', { class: 'row' }, actions) : null);
 }
 
@@ -3356,7 +3402,34 @@ async function renderBots() {
   };
 }
 
-const navState = { open: new Set() };
+const NAV_COLLAPSE_KEY = 'sousou.admin.nav.collapsed';
+const navDesktop = window.matchMedia('(min-width: 860px)');
+const navState = {
+  open: new Set(),
+  collapsed: (() => {
+    try { return localStorage.getItem(NAV_COLLAPSE_KEY) === '1'; } catch { return false; }
+  })(),
+};
+
+function setNavCollapsed(collapsed) {
+  navState.collapsed = collapsed;
+  try { localStorage.setItem(NAV_COLLAPSE_KEY, collapsed ? '1' : '0'); } catch { /* private mode */ }
+  syncShellCollapse();
+}
+
+function syncShellCollapse() {
+  const on = navState.collapsed && navDesktop.matches;
+  const shell = $('.shell');
+  if (shell) shell.classList.toggle('is-nav-collapsed', on);
+  const btn = $('.sidebar-collapse');
+  if (!btn) return;
+  btn.textContent = on ? '›' : '‹';
+  const label = on ? '展开导航' : '收起导航';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+}
+
+navDesktop.addEventListener('change', syncShellCollapse);
 
 function setNavGroupOpen(groupId, open) {
   navState.open.clear();
@@ -3366,11 +3439,7 @@ function setNavGroupOpen(groupId, open) {
     const isOpen = navState.open.has(id);
     children.hidden = !isOpen;
     const header = document.querySelector(`[data-nav-toggle="${id}"]`);
-    if (header) {
-      header.setAttribute('aria-expanded', String(isOpen));
-      const chevron = header.querySelector('.nav-group-chevron');
-      if (chevron) chevron.textContent = isOpen ? '▾' : '▸';
-    }
+    if (header) header.setAttribute('aria-expanded', String(isOpen));
   }
 }
 
@@ -3386,35 +3455,67 @@ function renderShell() {
       .map((id) => SECTIONS.find((sec) => sec.id === id))
       .filter((sec) => sec && !sec.hidden);
     if (!sections.length) continue;
+    if (group.direct) {
+      const sec = sections[0];
+      nav.append(h('a', {
+        href: `#${sec.id}`, dataset: { section: sec.id }, class: 'nav-top', title: group.label,
+      },
+        h('span', { class: 'nav-group-icon', 'aria-hidden': 'true' }, navIcon(group.icon)),
+        h('span', { class: 'nav-group-label', text: group.label })));
+      continue;
+    }
     const open = navState.open.has(group.id);
     const children = h('div', {
       class: 'nav-children', id: `nav-children-${group.id}`,
       dataset: { navChildren: group.id }, hidden: !open,
     }, sections.map((sec) => h('a', {
-      href: `#${sec.id}`, dataset: { section: sec.id }, class: 'sub',
+      href: `#${sec.id}`, dataset: { section: sec.id }, class: 'sub', title: sec.label,
     },
-      h('span', { text: sec.label }),
+      h('span', { class: 'nav-link-label', text: sec.label }),
       sec.countKey ? h('span', { class: 'count', hidden: true, dataset: { count: sec.countKey } }) : null)));
-    const chevron = h('span', { class: 'nav-group-chevron', text: open ? '▾' : '▸' });
+    const chevron = h('span', { class: 'nav-group-chevron', 'aria-hidden': 'true' }, s('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, s('path', { d: 'm9 6 6 6-6 6' })));
     const header = h('button', {
       type: 'button', class: 'nav-group-toggle', 'aria-expanded': String(open),
-      'aria-controls': `nav-children-${group.id}`, dataset: { navToggle: group.id },
-    }, h('span', { class: 'nav-group-label', text: group.label }), chevron);
+      'aria-controls': `nav-children-${group.id}`, dataset: { navToggle: group.id }, title: group.label,
+    },
+      h('span', { class: 'nav-group-icon', 'aria-hidden': 'true' }, navIcon(group.icon)),
+      h('span', { class: 'nav-group-label', text: group.label }),
+      chevron);
     header.addEventListener('click', () => {
+      if (!navDesktop.matches) { location.hash = `#${sections[0].id}`; return; }
+      if (navState.collapsed) { setNavCollapsed(false); setNavGroupOpen(group.id, true); return; }
       setNavGroupOpen(group.id, !navState.open.has(group.id));
     });
     nav.append(h('div', { class: 'nav-group' }, header, children));
   }
+
+  const collapse = h('button', {
+    type: 'button', class: 'sidebar-collapse', title: '收起导航', 'aria-label': '收起导航', text: '‹',
+  });
+  collapse.addEventListener('click', () => setNavCollapsed(!navState.collapsed));
+
+  const brand = h('div', { class: 'brand' },
+    h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, navIcon('search')),
+    h('div', { class: 'brand-text' }, h('b', { text: '搜搜' }), h('span', { text: '运营后台' })),
+    h('span', { class: 'brand-version', text: 'v0.1' }),
+    collapse);
+
   const sidebar = h('aside', { class: 'sidebar' },
-    h('div', { class: 'brand' }, h('b', { text: '搜搜' }), h('span', { text: '运营后台' })),
+    brand,
     nav,
     h('div', { class: 'sidebar-foot' },
-      h('a', { class: 'btn btn-quiet', href: '/feed', target: '_blank', rel: 'noopener', text: '打开热推页' }),
-      h('button', {
-        type: 'button', class: 'btn-quiet', text: '退出登录',
-        onclick: () => { auth.clear(); renderLogin(); },
-      })));
+      h('a', { class: 'sidebar-tool', href: '/feed', target: '_blank', rel: 'noopener' },
+        navIcon('external'), h('span', { text: 'MiniApp' })),
+      h('div', { class: 'sidebar-user' },
+        h('span', { class: 'avatar', 'aria-hidden': 'true', text: '管' }),
+        h('span', { class: 'user-meta' }, h('b', { text: '管理员' }), h('small', { text: '全站权限' })),
+        h('button', {
+          type: 'button', class: 'logout-btn', title: '退出登录', 'aria-label': '退出登录',
+          onclick: () => { auth.clear(); renderLogin(); },
+        }, navIcon('logout')))));
+
   $('#app').replaceChildren(h('div', { class: 'shell' }, sidebar, h('main', { class: 'main', id: 'main', tabindex: '-1' })));
+  syncShellCollapse();
 }
 
 function renderLogin(message = '') {
