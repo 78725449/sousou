@@ -400,7 +400,7 @@ function kv(pairs) {
 
 function dataTable({
   caption, columns, rows, empty = '暂无数据',
-  selectable = false, bulkActions = [],
+  selectable = true, bulkActions = [],
 }) {
   if (!rows.length) return h('div', { class: 'table-wrap' }, h('p', { class: 'empty', text: empty }));
   const capId = nextId('tbl');
@@ -2048,16 +2048,21 @@ const LIST_SECTIONS = new Set([
 ]);
 
 function listShell(body, actions) {
-  const existing = body.querySelector(':scope > .toolbar');
-  if (existing) return body;
   const tabs = body.querySelector(':scope > .tabs');
-  if (tabs) tabs.remove();
-  const toolbar = h('div', { class: 'toolbar' },
-    tabs || null,
-    h('span', { class: 'grow' }),
-    ...actions);
-  const wrap = h('div', { class: 'stack list-layout' }, toolbar, body);
-  return wrap;
+  let toolbar = body.querySelector(':scope > .toolbar');
+  if (!toolbar) {
+    toolbar = h('div', { class: 'toolbar' });
+    body.prepend(toolbar);
+  }
+  if (tabs) {
+    tabs.remove();
+    toolbar.prepend(tabs);
+  }
+  if (actions.length) {
+    toolbar.append(h('span', { class: 'grow' }), ...actions);
+  }
+  body.classList.add('list-layout');
+  return body;
 }
 
 let renderSeq = 0;
@@ -2248,7 +2253,7 @@ async function renderHotKeywords(params) {
   });
 
   const table = h('div', { class: 'table-wrap' },
-    h('table', {}, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 8, text: '暂无热搜词' })))));
+    h('table', { class: 'table-modern' }, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 8, text: '暂无热搜词' })))));
   return {
     body: h('div', { class: 'stack' },
       hotWindowTabs(windowCode),
@@ -2328,7 +2333,7 @@ async function renderHotCategories() {
       h('td', {}, h('div', { class: 'row' }, editBtn, deleteBtn)));
   });
   const table = h('div', { class: 'table-wrap' },
-    h('table', {}, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 6, text: '暂无分类' })))));
+    h('table', { class: 'table-modern' }, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 6, text: '暂无分类' })))));
   return { body: h('div', { class: 'stack' }, h('div', { class: 'row' }, create), table) };
 }
 
@@ -2445,7 +2450,7 @@ async function renderRankingBoard(defKey) {
       h('td', {}, h('div', { class: 'row' }, editBtn, delBtn)));
   });
   const table = h('div', { class: 'table-wrap' },
-    h('table', {}, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 8, text: '暂无条目，点击右上角「新建榜单条目」。' })))));
+    h('table', { class: 'table-modern' }, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 8, text: '暂无条目，点击右上角「新建榜单条目」。' })))));
   return { body: h('div', { class: 'stack' }, h('div', { class: 'row' }, create), table) };
 }
 
