@@ -2747,12 +2747,9 @@ async function renderCollection(params) {
     },
   });
 
-  const nsfwChip = (row) => h('span', {
-    class: 'filter-glyph',
-    title: row.is_nsfw ? '成人内容（已过滤）' : '已过滤',
-    'aria-label': row.is_nsfw ? '成人内容' : '已过滤',
-    text: row.is_nsfw ? '🚫' : '✅',
-  });
+  const nsfwChip = (row) => (row.is_nsfw
+    ? h('span', { class: 'filter-glyph', title: '成人内容', 'aria-label': '成人内容', text: '🔞' })
+    : h('span', { class: 'filter-dot', title: '非成人内容', 'aria-label': '非成人内容', text: '•' }));
 
   const tierChip = (row) => {
     const tier = collectionTier(row.quality_score);
@@ -2832,7 +2829,7 @@ async function renderCollection(params) {
     h('th', {}, '状态', infoDot('由收录与治理流程决定：已收录 / 待审核 / 已下架；本列表只读，下架请用右侧操作。')),
     h('th', { class: 'hide-md' }, '等级', infoDot('按质量分映射的等级（S≥0.8 / A≥0.65 / B≥0.45 / C）+ 已索引条数。')),
     h('th', {}, '分类', infoDot('归属的热点分类（与发现页、榜单同源），可人工调整。')),
-    h('th', {}, '过滤', infoDot('由审核队列判定：是 = 成人内容，默认不出现在结果里；否 = 已过滤。只读。')),
+    h('th', {}, '内容过滤', infoDot('由审核队列判定：🔞 = 成人内容，默认不出现在结果里；• = 非成人内容。只读。')),
     h('th', {}, '拉新推送', infoDot('开启后，通过我们渠道进入该频道的流量会为收录提交人推送。')),
     h('th', {}, '操作', infoDot('下架：移出搜索与榜单，数据保留；已下架的条目可恢复。')),
     h('th', {}, '详情', infoDot('查看完整概览、运营开关与关联入口。'))));

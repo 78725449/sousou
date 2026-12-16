@@ -571,3 +571,6 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 /* Narrow type menu: smaller type to keep 📣 频道 legible at 78px. */
 .table-modern .select-menu.select-type { font-size: 11.5px; padding: 0 6px; gap: 2px; }
 .table-modern .select-menu.select-type .select-menu-chevron { font-size: 8px; }
+
+
+.filter-dot { color: var(--text); opacity: .7; font-size: 18px; line-height: 1; display: inline-block; vertical-align: middle; }
