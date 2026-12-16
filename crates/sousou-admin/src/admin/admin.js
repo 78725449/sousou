@@ -2203,63 +2203,82 @@ async function renderHotKeywords(params) {
     },
   }, searchInput, h('button', { type: 'submit', class: 'btn', text: '查找' }));
 
-  const head = h('tr', {},
-    h('th', { text: '顺序' }), h('th', { text: '#' }), h('th', { text: '热搜词' }),
-    h('th', { text: '搜索次数' }), h('th', { text: '分类' }), h('th', { text: '置顶' }),
-    h('th', { text: '隐藏' }), h('th', { text: '权重' }));
+  const catSelectFor = (item) => h('select', {
+    'aria-label': `${item.keyword} 分类`,
+    onchange: (e) => run(e.target, async () => {
+      await saveMeta(item, { category_id: e.target.value === '' ? null : Number(e.target.value) });
+      toast(`已调整「${item.keyword}」的分类`);
+      await afterMutation();
+    }),
+  }, catOptions.map(([v, label]) => h('option', { value: v, selected: String(item.category_id ?? '') === v, text: label })));
 
-  const rows = items.map((item, i) => {
-    const catSelect = h('select', {
-      'aria-label': `${item.keyword} 分类`,
-      onchange: (e) => run(e.target, async () => {
-        await saveMeta(item, { category_id: e.target.value === '' ? null : Number(e.target.value) });
-        toast(`已调整「${item.keyword}」的分类`);
-        await afterMutation();
-      }),
-    }, catOptions.map(([v, label]) => h('option', { value: v, selected: String(item.category_id ?? '') === v, text: label })));
-    const pinned = h('input', {
-      type: 'checkbox', checked: Boolean(item.pinned),
-      onchange: (e) => run(e.target, async () => {
-        await saveMeta(item, { pinned: e.target.checked });
-        await afterMutation();
-      }),
-    });
-    const hidden = h('input', {
-      type: 'checkbox', checked: Boolean(item.hidden),
-      onchange: (e) => run(e.target, async () => {
-        await saveMeta(item, { hidden: e.target.checked });
-        await afterMutation();
-      }),
-    });
-    const weight = h('input', {
-      type: 'number', value: String(item.weight || 0), class: 'w-20',
-      onchange: (e) => run(e.target, async () => {
-        await saveMeta(item, { weight: Number(e.target.value) || 0 });
-        toast(`已更新「${item.keyword}」权重`);
-        await afterMutation();
-      }),
-    });
-    return h('tr', {},
-      h('td', {}, h('div', { class: 'row' },
-        button('↑', async () => move(i, -1), 'btn btn-sm'),
-        button('↓', async () => move(i, 1), 'btn btn-sm'))),
-      h('td', { text: String(i + 1) }),
-      h('td', {}, h('b', { text: item.keyword }), item.managed ? h('span', { class: 'muted', text: ' · 已编排' }) : null),
-      h('td', { text: String(item.count || 0) }),
-      h('td', {}, catSelect),
-      h('td', {}, pinned),
-      h('td', {}, hidden),
-      h('td', {}, weight));
+  const pinnedFor = (item) => h('input', {
+    type: 'checkbox', checked: Boolean(item.pinned),
+    onchange: (e) => run(e.target, async () => {
+      await saveMeta(item, { pinned: e.target.checked });
+      await afterMutation();
+    }),
   });
 
-  const table = h('div', { class: 'table-wrap' },
-    h('table', { class: 'table-modern' }, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 8, text: '暂无热搜词' })))));
-  return {
-    body: h('div', { class: 'stack' },
-      hotWindowTabs(windowCode),
-      h('div', { class: 'row' }, searchForm, create),
-      table),
+  const hiddenFor = (item) => h('input', {
+    type: 'checkbox', checked: Boolean(item.hidden),
+    onchange: (e) => run(e.target, async () => {
+      await saveMeta(item, { hidden: e.target.checked });
+      await afterMutation();
+    }),
+  });
+
+  const weightFor = (item) => h('input', {
+    type: 'number', value: String(item.weight || 0), class: 'w-20',
+    onchange: (e) => run(e.target, async () => {
+      await saveMeta(item, { weight: Number(e.target.value) || 0 });
+      toast(`已更新「${item.keyword}」权重`);
+      await afterMutation();
+    }),
+  });
+
+  const columns = [
+    { label: '#', num: true, render: (item) => String(items.indexOf(item) + 1) },
+    {
+      label: '热搜词',
+      render: (item) => [
+        h('b', { text: item.keyword }),
+        item.managed ? h('span', { class: 'muted', text: ' · 已编排' }) : null,
+      ],
+    },
+    { label: '搜索次数', num: true, render: (item) => String(item.count || 0) },
+    { label: '分类', render: catSelectFor },
+    { label: '置顶', render: pinnedFor },
+    { label: '隐藏', render: hiddenFor },
+    { label: '权重', render: weightFor },
+    {
+      label: '排序', class: 'tight',
+      render: (item) => {
+        const i = items.indexOf(item);
+        return h('div', { class: 'row-actions actions-nowrap' },
+          button('↑', async () => move(i, -1), 'btn btn-sm'),
+          button('↓', async () => move(i, 1), 'btn btn-sm'));
+      },
+    },
+  ];
+
+  const table = dataTable({
+    caption: '热搜词', rows: items, columns, empty: '暂无热搜词',
+  });
+
+  const doSearch = () => {
+    const next = searchInput.value.trim();
+    location.hash = `#hot-keywords?window=${windowCode}${next ? '&q=' + encodeURIComponent(next) : ''}`;
   };
+  searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+
+  const toolbar = h('div', { class: 'toolbar' },
+    hotWindowTabs(windowCode),
+    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), searchInput),
+    button('查找', doSearch, 'btn btn-sm btn-primary'),
+    create);
+
+  return { body: h('div', { class: 'stack' }, toolbar, table) };
 }
 
 async function renderHotCategories() {
@@ -2303,38 +2322,41 @@ async function renderHotCategories() {
     if (done !== null) { toast('已创建分类'); await afterMutation(); }
   }, 'btn btn-primary');
 
-  const head = h('tr', {},
-    h('th', { text: '顺序' }), h('th', { text: '图标' }), h('th', { text: '名称' }),
-    h('th', { text: '关键词数' }), h('th', { text: '状态' }), h('th', { text: '操作' }));
-  const rows = cats.map((c, i) => {
-    const orderCell = h('td', {}, h('div', { class: 'row' },
-      button('↑', async () => move(i, -1), 'btn btn-sm'),
-      button('↓', async () => move(i, 1), 'btn btn-sm')));
-    const editBtn = button('编辑', async () => {
-      const done = await editor(c);
-      if (done !== null) { toast(`已保存「${c.name}」`); await afterMutation(); }
+  const editBtn = (c) => button('编辑', async () => {
+    const done = await editor(c);
+    if (done !== null) { toast(`已保存「${c.name}」`); await afterMutation(); }
+  }, 'btn btn-sm');
+  const deleteBtn = (c) => button('删除', async () => {
+    const done = await formDialog({
+      title: `删除分类「${c.name}」？`,
+      description: '删除后从发现页与热搜分类选项中移除；该分类下的热搜词会变为「未分类」，不会留下引用。',
+      submitLabel: '删除',
+      tone: 'danger',
+      onSubmit: () => api(`/api/admin/hot-categories/${encodeURIComponent(c.slug)}`, { method: 'DELETE' }),
     });
-    const deleteBtn = button('删除', async () => {
-      const done = await formDialog({
-        title: `删除分类「${c.name}」？`,
-        description: '删除后从发现页与热搜分类选项中移除；该分类下的热搜词会变为「未分类」，不会留下引用。',
-        submitLabel: '删除',
-        tone: 'danger',
-        onSubmit: () => api(`/api/admin/hot-categories/${encodeURIComponent(c.slug)}`, { method: 'DELETE' }),
-      });
-      if (done !== null) { toast(`已删除「${c.name}」`); await afterMutation(); }
-    }, 'btn btn-sm btn-quiet');
-    return h('tr', {},
-      orderCell,
-      h('td', { text: c.emoji || '•' }),
-      h('td', {}, h('b', { text: c.name }), h('div', { class: 'muted', text: c.slug })),
-      h('td', { text: String((c.keywords || []).length) }),
-      h('td', { text: c.enabled ? '启用' : '停用' }),
-      h('td', {}, h('div', { class: 'row' }, editBtn, deleteBtn)));
-  });
-  const table = h('div', { class: 'table-wrap' },
-    h('table', { class: 'table-modern' }, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 6, text: '暂无分类' })))));
-  return { body: h('div', { class: 'stack' }, h('div', { class: 'row' }, create), table) };
+    if (done !== null) { toast(`已删除「${c.name}」`); await afterMutation(); }
+  }, 'btn btn-sm btn-quiet');
+
+  const columns = [
+    { label: '图标', render: (c) => c.emoji || '•' },
+    { label: '名称', render: (c) => [h('b', { text: c.name }), h('div', { class: 'muted', text: c.slug })] },
+    { label: '关键词数', num: true, render: (c) => String((c.keywords || []).length) },
+    { label: '状态', render: (c) => (c.enabled ? '启用' : '停用') },
+    { label: '操作', render: (c) => h('div', { class: 'row actions-nowrap' }, editBtn(c), deleteBtn(c)) },
+    {
+      label: '排序', class: 'tight',
+      render: (c) => {
+        const i = cats.indexOf(c);
+        return h('div', { class: 'row-actions actions-nowrap' },
+          button('↑', async () => move(i, -1), 'btn btn-sm'),
+          button('↓', async () => move(i, 1), 'btn btn-sm'));
+      },
+    },
+  ];
+
+  const table = dataTable({ caption: '热点分类', rows: cats, columns, empty: '暂无分类' });
+  const toolbar = h('div', { class: 'toolbar' }, h('span', { class: 'grow' }), create);
+  return { body: h('div', { class: 'stack' }, toolbar, table) };
 }
 
 async function renderRankingBoard(defKey) {
@@ -2404,54 +2426,57 @@ async function renderRankingBoard(defKey) {
     await afterMutation();
   };
 
-  const head = h('tr', {},
-    h('th', { text: '顺序' }), h('th', { text: '#' }), h('th', { text: '条目' }),
-    h('th', { text: '类型' }), h('th', { text: '置顶' }), h('th', { text: '隐藏' }),
-    h('th', { text: '算法分' }), h('th', { text: '操作' }));
-  const rows = entries.map((entry, i) => {
-    const pinned = h('input', {
-      type: 'checkbox', checked: Boolean(entry.pinned),
-      onchange: (e) => run(e.target, async () => {
-        await saveEntry(entry, { pinned: e.target.checked });
-        await afterMutation();
-      }),
-    });
-    const hidden = h('input', {
-      type: 'checkbox', checked: Boolean(entry.hidden),
-      onchange: (e) => run(e.target, async () => {
-        await saveEntry(entry, { hidden: e.target.checked });
-        await afterMutation();
-      }),
-    });
-    const editBtn = button('编辑', async () => {
-      const done = await editor(entry);
-      if (done !== null) { toast('已保存榜单条目'); await afterMutation(); }
-    });
-    const delBtn = button('删除', async () => {
-      const done = await formDialog({
-        title: `删除「${entry.title || entry.target}」？`,
-        description: '从该榜单移除，不影响其它榜单。',
-        submitLabel: '删除',
-        tone: 'danger',
-        onSubmit: () => api(`/api/admin/ranking-entries/${entry.id}`, { method: 'DELETE' }),
-      });
-      if (done !== null) { toast('已删除榜单条目'); await afterMutation(); }
-    }, 'btn btn-sm btn-quiet');
-    return h('tr', {},
-      h('td', {}, h('div', { class: 'row' },
-        button('↑', async () => move(i, -1), 'btn btn-sm'),
-        button('↓', async () => move(i, 1), 'btn btn-sm'))),
-      h('td', { text: String(i + 1) }),
-      h('td', {}, h('b', { text: entry.title || entry.target }), h('div', { class: 'muted', text: entry.target })),
-      h('td', { text: ({ channel: '频道', group: '群组', video: '视频', newcomer: '新秀' })[entry.kind] || entry.kind }),
-      h('td', {}, pinned),
-      h('td', {}, hidden),
-      h('td', { text: Number(entry.score) > 0 ? Number(entry.score).toFixed(3) : '待算法' }),
-      h('td', {}, h('div', { class: 'row' }, editBtn, delBtn)));
+  const pinnedFor = (entry) => h('input', {
+    type: 'checkbox', checked: Boolean(entry.pinned),
+    onchange: (e) => run(e.target, async () => {
+      await saveEntry(entry, { pinned: e.target.checked });
+      await afterMutation();
+    }),
   });
-  const table = h('div', { class: 'table-wrap' },
-    h('table', { class: 'table-modern' }, h('thead', {}, head), h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 8, text: '暂无条目，点击右上角「新建榜单条目」。' })))));
-  return { body: h('div', { class: 'stack' }, h('div', { class: 'row' }, create), table) };
+  const hiddenFor = (entry) => h('input', {
+    type: 'checkbox', checked: Boolean(entry.hidden),
+    onchange: (e) => run(e.target, async () => {
+      await saveEntry(entry, { hidden: e.target.checked });
+      await afterMutation();
+    }),
+  });
+  const editBtn = (entry) => button('编辑', async () => {
+    const done = await editor(entry);
+    if (done !== null) { toast('已保存榜单条目'); await afterMutation(); }
+  }, 'btn btn-sm');
+  const delBtn = (entry) => button('删除', async () => {
+    const done = await formDialog({
+      title: `删除「${entry.title || entry.target}」？`,
+      description: '从该榜单移除，不影响其它榜单。',
+      submitLabel: '删除',
+      tone: 'danger',
+      onSubmit: () => api(`/api/admin/ranking-entries/${entry.id}`, { method: 'DELETE' }),
+    });
+    if (done !== null) { toast('已删除榜单条目'); await afterMutation(); }
+  }, 'btn btn-sm btn-quiet');
+
+  const columns = [
+    { label: '#', num: true, render: (entry) => String(entries.indexOf(entry) + 1) },
+    { label: '条目', render: (entry) => [h('b', { text: entry.title || entry.target }), h('div', { class: 'muted', text: entry.target })] },
+    { label: '类型', render: (entry) => ({ channel: '频道', group: '群组', video: '视频', newcomer: '新秀' })[entry.kind] || entry.kind },
+    { label: '置顶', render: pinnedFor },
+    { label: '隐藏', render: hiddenFor },
+    { label: '算法分', num: true, render: (entry) => (Number(entry.score) > 0 ? Number(entry.score).toFixed(3) : '待算法') },
+    { label: '操作', render: (entry) => h('div', { class: 'row actions-nowrap' }, editBtn(entry), delBtn(entry)) },
+    {
+      label: '排序', class: 'tight',
+      render: (entry) => {
+        const i = entries.indexOf(entry);
+        return h('div', { class: 'row-actions actions-nowrap' },
+          button('↑', async () => move(i, -1), 'btn btn-sm'),
+          button('↓', async () => move(i, 1), 'btn btn-sm'));
+      },
+    },
+  ];
+
+  const table = dataTable({ caption: '榜单条目', rows: entries, columns, empty: '暂无条目，点击「新建榜单条目」。' });
+  const toolbar = h('div', { class: 'toolbar' }, h('span', { class: 'grow' }), create);
+  return { body: h('div', { class: 'stack' }, toolbar, table) };
 }
 
 // ----------------------------------------------------------------------------
