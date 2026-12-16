@@ -3,7 +3,7 @@
 //! Every route here sits behind [`require_admin`].
 
 use crate::AdminState;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use axum::{
     extract::{Path, Query, Request, State},
     http::{HeaderMap, StatusCode},
@@ -14,7 +14,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sousou_algo::{keywords, SafetySentinel};
+use std::collections::{HashMap, HashSet};
+use sousou_algo::{keywords, rankings as rank_algo, SafetySentinel};
 use sousou_core::*;
 use sousou_crawler::SnowballTarget;
 use tracing::info;
@@ -1662,6 +1663,42 @@ async fn resolve_ranking_entry_peer(st: &AdminState, target: &str) -> Option<TgP
     None
 }
 
+fn ranking_weights_from_value(v: &Value) -> rank_algo::BoardWeights {
+    let channel = v.get("channel").cloned().unwrap_or(Value::Null);
+    let group = v.get("group").cloned().unwrap_or(Value::Null);
+    let video = v.get("video").cloned().unwrap_or(Value::Null);
+    let newcomer = v.get("newcomer").cloned().unwrap_or(Value::Null);
+    rank_algo::BoardWeights {
+        channel: rank_algo::ChannelBoardWeights {
+            quality: weight(&channel, "quality", 0.60),
+            freshness: weight(&channel, "freshness", 0.40),
+            tgcred_share: weight(&channel, "tgcred_share", 0.20),
+            freshness_half_life_hours: weight(&channel, "freshness_half_life_hours", 72.0),
+        },
+        group: rank_algo::GroupBoardWeights {
+            online: weight(&group, "online", 0.50),
+            activity: weight(&group, "activity", 0.35),
+            freshness: weight(&group, "freshness", 0.15),
+            freshness_half_life_hours: weight(&group, "freshness_half_life_hours", 168.0),
+        },
+        video: rank_algo::VideoBoardWeights {
+            quality: weight(&video, "quality", 0.60),
+            engagement: weight(&video, "engagement", 0.40),
+        },
+        newcomer: rank_algo::NewcomerBoardWeights {
+            recency: weight(&newcomer, "recency", 0.40),
+            quality: weight(&newcomer, "quality", 0.60),
+            tgcred_share: weight(&newcomer, "tgcred_share", 0.30),
+            window_days: weight(&newcomer, "window_days", 30.0),
+        },
+        thresholds: rank_algo::BoardThresholds {
+            group_min_members: threshold(v, "group_min_members", 50),
+            channel_min_members: threshold(v, "channel_min_members", 100),
+            newcomer_min_members: threshold(v, "newcomer_min_members", 50),
+        },
+    }
+}
+
 pub async fn admin_list_ranking_entries(
     State(st): State<AdminState>,
     Query(q): Query<RankingEntriesQuery>,
@@ -1672,17 +1709,63 @@ pub async fn admin_list_ranking_entries(
     }
     let defs = st.engine.storage.list_ranking_defs().await.unwrap_or_default();
     let def = defs.iter().find(|d| d.key == key).cloned();
-    let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_lowercase());
+    let needle = q
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase());
     let mut entries = st.engine.storage.list_ranking_entries(key).await?;
+    // 已下架的条目（hidden）不回到后台列表。
+    entries.retain(|e| !e.hidden);
     if let Some(n) = &needle {
-        entries.retain(|e| {
-            e.title.to_lowercase().contains(n) || e.target.to_lowercase().contains(n)
-        });
+        entries.retain(|e| e.title.to_lowercase().contains(n) || e.target.to_lowercase().contains(n));
     }
-    let weights = load_algorithm_weights(&st).await;
-    let mut enriched: Vec<Value> = Vec::with_capacity(entries.len());
+    let now = Utc::now();
+    let weights_json = load_algorithm_weights(&st).await;
+    let weights = ranking_weights_from_value(&weights_json);
+    let stats = st.engine.storage.peer_content_stats().await.unwrap_or_default();
+
+    struct ResolvedEntry {
+        entry: RankingEntry,
+        doc: Option<IndexedDocument>,
+        peer: Option<TgPeer>,
+    }
+    let mut resolved: Vec<ResolvedEntry> = Vec::with_capacity(entries.len());
     for e in entries {
-        let peer = resolve_ranking_entry_peer(&st, &e.target).await;
+        let mut doc: Option<IndexedDocument> = None;
+        let mut peer: Option<TgPeer> = None;
+        if key == "video" {
+            // 算法视频条目以视频文档 doc_id 为 target；人工视频条目仍按 peer 目标兼容解析。
+            if let Ok(Some(d)) = st.engine.storage.get_document(&e.target).await {
+                if let Ok(Some(p)) = st.engine.storage.get_peer(d.peer_id).await {
+                    peer = Some(p);
+                } else if let Some(u) = d.peer_username.as_deref() {
+                    peer = st.engine.storage.find_peer_by_username(u).await.ok().flatten();
+                }
+                doc = Some(d);
+            }
+        }
+        if peer.is_none() {
+            peer = resolve_ranking_entry_peer(&st, &e.target).await;
+        }
+        resolved.push(ResolvedEntry { entry: e, doc, peer });
+    }
+    let peer_ids: Vec<i64> = resolved.iter().filter_map(|r| r.peer.as_ref().map(|p| p.id)).collect();
+    let window = if peer_ids.is_empty() {
+        HashMap::new()
+    } else {
+        st.engine.storage.peer_window_stats(&peer_ids, 3).await.unwrap_or_default()
+    };
+    let first_indexed = if peer_ids.is_empty() {
+        HashMap::new()
+    } else {
+        st.engine.storage.peer_first_indexed(&peer_ids).await.unwrap_or_default()
+    };
+
+    let mut enriched: Vec<Value> = Vec::with_capacity(resolved.len());
+    for r in resolved {
+        let ResolvedEntry { entry: e, doc, peer } = r;
         let settings = match &peer {
             Some(p) => st.engine.storage.get_group_settings(p.id).await.ok().flatten(),
             None => None,
@@ -1699,28 +1782,47 @@ pub async fn admin_list_ranking_entries(
             })
             .cloned()
             .collect();
-        let resource_type = match &peer {
-            Some(p) if p.peer_type == "channel" => "channel",
-            Some(_) => "group",
-            None if e.kind == "channel" || e.kind == "group" => e.kind.as_str(),
-            None if key == "channel" => "channel",
-            None => "group",
+        let resource_type = match (&peer, &doc) {
+            (_, Some(_)) => "video",
+            (Some(p), None) if p.peer_type == "channel" => "channel",
+            (Some(_), None) => "group",
+            (None, None) if e.kind == "channel" || e.kind == "group" => e.kind.as_str(),
+            (None, None) if key == "channel" => "channel",
+            _ => "group",
         };
-        let metric_input = match (&peer, key) {
-            (Some(p), "channel") => Some(("质量", clamp01(p.quality_score))),
-            (Some(p), "group") => Some((
-                "活跃",
-                score_for_submission("group", Some(p), p.member_count.max(1), &weights),
-            )),
-            (Some(p), "video") => Some((
-                "质量",
-                score_for_submission("video", Some(p), p.member_count.max(1), &weights),
-            )),
-            (Some(p), "newcomer") if resource_type == "channel" => Some(("质量", clamp01(p.quality_score))),
-            (Some(p), "newcomer") => Some((
-                "活跃",
-                score_for_submission("group", Some(p), p.member_count.max(1), &weights),
-            )),
+        let metric_input: Option<(&str, f64)> = match key {
+            "channel" => peer.as_ref().map(|p| {
+                let ev = rank_algo::evaluate_channel(p, stats.get(&p.id), now, &weights);
+                ("质量", ev.score)
+            }),
+            "group" => peer.as_ref().map(|p| {
+                let daily = window.get(&p.id).map(|w| w.posts as f64 / 3.0);
+                let ev = rank_algo::evaluate_group(p, stats.get(&p.id), daily, now, &weights);
+                ("活跃", ev.score)
+            }),
+            "video" => match (&doc, &peer) {
+                (Some(d), Some(p)) => {
+                    let src_q = Some(clamp01(sousou_algo::content_quality(p, stats.get(&p.id), now)));
+                    let ev = rank_algo::evaluate_video(d, Some(p), src_q, &weights);
+                    Some(("质量", ev.score))
+                }
+                (None, Some(p)) => Some((
+                    "质量",
+                    score_for_submission("video", Some(p), p.member_count.max(1), &weights_json),
+                )),
+                _ => None,
+            },
+            "newcomer" => peer.as_ref().map(|p| {
+                let label = if resource_type == "channel" { "质量" } else { "活跃" };
+                let ev = rank_algo::evaluate_newcomer(
+                    p,
+                    stats.get(&p.id),
+                    first_indexed.get(&p.id).copied(),
+                    now,
+                    &weights,
+                );
+                (label, ev.score)
+            }),
             _ => None,
         };
         // 收录过的频道/群组/新秀展示当前评级（A-E）+ 对应参数；视频不评级，仅展示质量分与成人过滤图标。
@@ -1732,11 +1834,25 @@ pub async fn admin_list_ranking_entries(
             obj
         });
         let beneficiary_uid = settings.as_ref().map(|g| g.owner_tg_uid).filter(|uid| *uid > 0);
+        let is_nsfw = match (&doc, &peer) {
+            (Some(d), _) => d.is_nsfw,
+            (None, Some(p)) => p.is_nsfw,
+            _ => false,
+        };
+        let title = if e.title.trim().is_empty() {
+            doc.as_ref()
+                .map(|d| d.title.clone())
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| peer.as_ref().map(|p| p.title.clone()))
+                .unwrap_or_else(|| e.target.clone())
+        } else {
+            e.title.clone()
+        };
         enriched.push(json!({
             "id": e.id,
             "def_key": e.def_key,
             "target": e.target,
-            "title": e.title,
+            "title": title,
             "kind": e.kind,
             "sort": e.sort,
             "pinned": e.pinned,
@@ -1756,7 +1872,7 @@ pub async fn admin_list_ranking_entries(
                 "avg_views": p.avg_views,
                 "is_nsfw": p.is_nsfw,
             })),
-            "is_nsfw": peer.as_ref().map(|p| p.is_nsfw).unwrap_or(false),
+            "is_nsfw": is_nsfw,
             "source_peer": if key == "video" {
                 peer.as_ref().map(|p| json!({
                     "id": p.id,
@@ -1766,6 +1882,13 @@ pub async fn admin_list_ranking_entries(
             } else {
                 None
             },
+            "doc": doc.as_ref().map(|d| json!({
+                "doc_id": d.doc_id,
+                "url": d.url,
+                "views": d.views,
+                "forwards": d.forwards,
+                "clicks": d.clicks,
+            })),
             "bot_is_admin": settings.as_ref().map(|g| g.bot_is_admin),
             "capabilities": capabilities,
             "revenue_features": revenue_features,
@@ -1775,7 +1898,6 @@ pub async fn admin_list_ranking_entries(
     }
     Ok(Json(json!({ "key": key, "def": def, "entries": enriched })))
 }
-
 #[derive(Deserialize)]
 pub struct RankingEntryReq {
     pub def_key: String,
@@ -1843,7 +1965,7 @@ pub async fn admin_upsert_ranking_entry(
             kind,
             sort,
             pinned: body.pinned.unwrap_or_else(|| current.map(|e| e.pinned).unwrap_or(false)),
-            hidden: body.hidden.unwrap_or_else(|| current.map(|e| e.hidden).unwrap_or(false)),
+            hidden: body.hidden.unwrap_or(false),
             score: body.score.unwrap_or_else(|| current.map(|e| e.score).unwrap_or(0.0)),
             meta: body
                 .meta
@@ -1885,18 +2007,64 @@ pub async fn admin_delete_ranking_entry(
     State(st): State<AdminState>,
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> ApiResult {
-    let deleted = st.engine.storage.delete_ranking_entry(id).await?;
-    if !deleted {
-        return Err(ApiError::not_found(format!("ranking entry {id}")));
+    // 找到条目，算法条目「下架」写 hidden=true 以在后续重算后仍保持下架；人工条目直接删除。
+    let defs = st.engine.storage.list_ranking_defs().await.unwrap_or_default();
+    let mut found: Option<RankingEntry> = None;
+    for d in &defs {
+        if let Ok(rows) = st.engine.storage.list_ranking_entries(&d.key).await {
+            if let Some(e) = rows.into_iter().find(|e| e.id == id) {
+                found = Some(e);
+                break;
+            }
+        }
     }
-    let _ = st
-        .engine
-        .storage
-        .append_audit_log("ranking_entry.delete", &id.to_string(), &json!({}))
-        .await;
+    let Some(entry) = found else {
+        return Err(ApiError::not_found(format!("ranking entry {id}")));
+    };
+    let source = entry
+        .meta
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("manual");
+    if source == "algorithm" {
+        let mut meta = entry.meta.clone();
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert("dismissed".to_string(), json!(true));
+            obj.insert("dismissed_at".to_string(), json!(Utc::now().to_rfc3339()));
+        }
+        st.engine
+            .storage
+            .upsert_ranking_entry(&RankingEntry {
+                id: 0,
+                def_key: entry.def_key.clone(),
+                target: entry.target.clone(),
+                title: entry.title.clone(),
+                kind: entry.kind.clone(),
+                sort: entry.sort,
+                pinned: entry.pinned,
+                hidden: true,
+                score: entry.score,
+                meta,
+            })
+            .await?;
+        let _ = st
+            .engine
+            .storage
+            .append_audit_log("ranking_entry.dismiss", &format!("{}:{}", entry.def_key, entry.target), &json!({ "id": id }))
+            .await;
+    } else {
+        let deleted = st.engine.storage.delete_ranking_entry(id).await?;
+        if !deleted {
+            return Err(ApiError::not_found(format!("ranking entry {id}")));
+        }
+        let _ = st
+            .engine
+            .storage
+            .append_audit_log("ranking_entry.delete", &id.to_string(), &json!({}))
+            .await;
+    }
     Ok(Json(json!({ "ok": true, "id": id })))
 }
-
 // ---------------------------------------------------------------------------
 // 收录管理：算法权重 / 收录列表 / 审核队列 / 用户提交
 // ---------------------------------------------------------------------------
@@ -2669,19 +2837,7 @@ fn submission_capabilities(gs: Option<&GroupSettings>) -> Vec<Value> {
 }
 
 fn grade_of(score: f64) -> &'static str {
-    if score >= 0.80 {
-        "A"
-    } else if score >= 0.65 {
-        "B"
-    } else if score >= 0.50 {
-        "C"
-    } else if score >= 0.35 {
-        "D"
-    } else if score >= 0.20 {
-        "E"
-    } else {
-        "-"
-    }
+    rank_algo::grade_of(score)
 }
 
 pub async fn admin_list_submission_reviews(
@@ -3362,21 +3518,414 @@ async fn upsert_ranking_def_admin(State(st): State<AdminState>, Json(body): Json
     Ok(Json(json!({ "def": saved })))
 }
 
-/// Recompute every enabled ranking snapshot from `tg_peers` (simple deterministic metrics).
-async fn recompute_rankings_admin(State(st): State<AdminState>) -> ApiResult {
-    let peers = st.engine.storage.list_all_peers().await?;
-    let defs = st.engine.storage.list_ranking_defs().await?;
-    let branch_of = |p: &TgPeer| -> &'static str {
-        match p.peer_type.as_str() {
-            "group" | "forum" => "group",
-            "bot" => "bot",
-            _ => "channel",
-        }
+// ---------------------------------------------------------------------------
+// 四榜算法重算（频道 / 群组 / 视频 / 新秀）
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+pub struct RankingRecomputeSummary {
+    pub recomputed: usize,
+    pub entries_upserted: usize,
+    pub entries_pruned: usize,
+}
+
+#[derive(Debug, Clone)]
+struct RankCandidate {
+    target: String,
+    title: String,
+    kind: String,
+    score: f64,
+    tie: (f64, f64, i64),
+    snapshot: Value,
+    meta: Value,
+}
+
+/// 四榜识别：先看显式 metric，再看四个种子 key（种子 metric 仍是 manual，但语义就是四榜算法）。
+fn ranking_board_kind(def: &RankingDef) -> Option<&'static str> {
+    match def.metric.as_str() {
+        "channel" | "channel_score" => return Some("channel"),
+        "group" | "group_score" => return Some("group"),
+        "video" | "video_score" => return Some("video"),
+        "newcomer" | "newcomer_score" => return Some("newcomer"),
+        _ => {}
+    }
+    match def.key.as_str() {
+        "channel" => Some("channel"),
+        "group" => Some("group"),
+        "video" => Some("video"),
+        "newcomer" => Some("newcomer"),
+        _ => None,
+    }
+}
+
+fn peer_ranking_target(p: &TgPeer) -> String {
+    p.username
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(|u| format!("@{}", u.trim_start_matches('@')))
+        .unwrap_or_else(|| p.id.to_string())
+}
+
+fn peer_snapshot_value(
+    p: &TgPeer,
+    kind: &str,
+    score: f64,
+    first_indexed: Option<DateTime<Utc>>,
+) -> Value {
+    let mut v = json!({
+        "peer_id": p.id,
+        "username": p.username,
+        "title": p.title,
+        "peer_type": p.peer_type,
+        "kind": kind,
+        "member_count": p.member_count,
+        "online_count": p.online_count,
+        "avg_views": p.avg_views,
+        "quality_score": p.quality_score,
+        "tgcred_score": p.tgcred_score,
+        "score": score,
+        "grade": rank_algo::grade_of(score),
+        "is_nsfw": p.is_nsfw,
+    });
+    if let Some(t) = first_indexed {
+        v["first_indexed_at"] = json!(t.to_rfc3339());
+    }
+    v
+}
+
+fn video_snapshot_value(doc: &IndexedDocument, source: Option<&TgPeer>, score: f64) -> Value {
+    let title = if doc.title.trim().is_empty() {
+        doc.url.clone()
+    } else {
+        doc.title.clone()
     };
-    let mut recomputed = 0usize;
+    json!({
+        "doc_id": doc.doc_id,
+        "peer_id": doc.peer_id,
+        "source_peer_id": doc.peer_id,
+        "username": source.and_then(|p| p.username.clone()),
+        "title": title,
+        "peer_type": "video",
+        "member_count": source.map(|p| p.member_count).unwrap_or(0),
+        "avg_views": doc.views,
+        "views": doc.views,
+        "forwards": doc.forwards,
+        "quality_score": score,
+        "score": score,
+        "is_nsfw": doc.is_nsfw,
+        "url": doc.url,
+        "source_peer_title": source.map(|p| p.title.clone()),
+        "source_peer_username": source.and_then(|p| p.username.clone()),
+    })
+}
+
+fn sort_rank_candidates(rows: &mut [RankCandidate]) {
+    rows.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then(b.tie.0.total_cmp(&a.tie.0))
+            .then(b.tie.1.total_cmp(&a.tie.1))
+            .then(b.tie.2.cmp(&a.tie.2))
+            .then(a.target.cmp(&b.target))
+    });
+}
+
+/// 把算法候选同步进 `ranking_entries`：升级已有算法条目、创建缺失条目、清理过期的非 hidden 算法条目。
+/// 人工条目（meta.source 不是 algorithm）保持原样，人工优先。
+async fn sync_algorithm_entries(
+    st: &AdminState,
+    def_key: &str,
+    top: &[&RankCandidate],
+    now: DateTime<Utc>,
+) -> Result<(usize, usize)> {
+    let existing = st.engine.storage.list_ranking_entries(def_key).await.unwrap_or_default();
+    let top_targets: HashSet<&str> = top.iter().map(|c| c.target.as_str()).collect();
+    let mut upserted = 0usize;
+    for c in top {
+        let current = existing.iter().find(|e| e.target == c.target);
+        if let Some(e) = current {
+            let source = e.meta.get("source").and_then(Value::as_str).unwrap_or("manual");
+            if source != "algorithm" {
+                continue;
+            }
+            let mut meta = c.meta.clone();
+            if let (Some(dst), Some(src)) = (meta.as_object_mut(), e.meta.as_object()) {
+                for (k, v) in src {
+                    if !matches!(k.as_str(), "score" | "computed_at" | "dismissed" | "dismissed_at") {
+                        dst.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+                dst.insert("source".to_string(), json!("algorithm"));
+                dst.insert("score".to_string(), json!(c.score));
+                dst.insert("computed_at".to_string(), json!(now.to_rfc3339()));
+            }
+            st.engine
+                .storage
+                .upsert_ranking_entry(&RankingEntry {
+                    id: 0,
+                    def_key: def_key.to_string(),
+                    target: c.target.clone(),
+                    title: c.title.clone(),
+                    kind: c.kind.clone(),
+                    sort: e.sort,
+                    pinned: e.pinned,
+                    hidden: e.hidden,
+                    score: c.score,
+                    meta,
+                })
+                .await?;
+            upserted += 1;
+        } else {
+            let mut meta = c.meta.clone();
+            if let Some(obj) = meta.as_object_mut() {
+                obj.insert("source".to_string(), json!("algorithm"));
+                obj.insert("score".to_string(), json!(c.score));
+                obj.insert("computed_at".to_string(), json!(now.to_rfc3339()));
+            }
+            st.engine
+                .storage
+                .upsert_ranking_entry(&RankingEntry {
+                    id: 0,
+                    def_key: def_key.to_string(),
+                    target: c.target.clone(),
+                    title: c.title.clone(),
+                    kind: c.kind.clone(),
+                    sort: 0,
+                    pinned: false,
+                    hidden: false,
+                    score: c.score,
+                    meta,
+                })
+                .await?;
+            upserted += 1;
+        }
+    }
+    let mut pruned = 0usize;
+    for e in &existing {
+        let source = e.meta.get("source").and_then(Value::as_str).unwrap_or("manual");
+        if source == "algorithm" && !e.hidden && !top_targets.contains(e.target.as_str()) {
+            if st.engine.storage.delete_ranking_entry(e.id).await.unwrap_or(false) {
+                pruned += 1;
+            }
+        }
+    }
+    Ok((upserted, pruned))
+}
+
+/// 公开快照按最终条目序列（pinned → 人工 sort → 算法 score）生成，保证三个端点看到同一顺序。
+fn snapshot_from_entries(
+    entries: &[RankingEntry],
+    limit: usize,
+    candidate_snapshots: &HashMap<String, Value>,
+    peers_by_id: &HashMap<i64, &TgPeer>,
+    peers_by_name: &HashMap<String, &TgPeer>,
+) -> Value {
+    let mut items: Vec<Value> = Vec::new();
+    for e in entries.iter().filter(|e| !e.hidden).take(limit.max(1)) {
+        let mut item = if let Some(s) = candidate_snapshots.get(&e.target) {
+            s.clone()
+        } else {
+            let peer = e
+                .meta
+                .get("peer_id")
+                .and_then(Value::as_i64)
+                .and_then(|id| peers_by_id.get(&id).copied())
+                .or_else(|| {
+                    let name = e.target.trim().trim_start_matches('@').to_ascii_lowercase();
+                    peers_by_name.get(&name).copied()
+                });
+            json!({
+                "title": if e.title.trim().is_empty() { e.target.clone() } else { e.title.clone() },
+                "username": peer.and_then(|p| p.username.clone()),
+                "peer_type": e.kind,
+                "member_count": peer.map(|p| p.member_count).unwrap_or(0),
+                "online_count": peer.map(|p| p.online_count).unwrap_or(0),
+                "avg_views": peer.map(|p| p.avg_views).unwrap_or(0.0),
+                "quality_score": peer.map(|p| p.quality_score).unwrap_or(0.0),
+                "tgcred_score": peer.map(|p| p.tgcred_score).unwrap_or(0.0),
+                "score": e.score,
+                "grade": rank_algo::grade_of(e.score),
+                "target": e.target,
+                "peer_id": peer.map(|p| p.id),
+                "is_nsfw": peer.map(|p| p.is_nsfw).unwrap_or(false),
+            })
+        };
+        item["rank"] = json!(items.len() + 1);
+        items.push(item);
+    }
+    Value::Array(items)
+}
+
+/// 计算四榜并写 `ranking_snapshots` 与 `ranking_entries`；同时兼容旧 metric 定义。
+/// HTTP 手动重算与后台定时任务共用该入口。
+pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSummary> {
+    let now = Utc::now();
+    let peers_all = st.engine.storage.list_all_peers().await?;
+    let defs = st.engine.storage.list_ranking_defs().await?;
+    let weights_json = load_algorithm_weights(st).await;
+    let weights = ranking_weights_from_value(&weights_json);
+    let stats = st.engine.storage.peer_content_stats().await.unwrap_or_default();
+    let peer_ids: Vec<i64> = peers_all.iter().map(|p| p.id).collect();
+    let window = if peer_ids.is_empty() {
+        HashMap::new()
+    } else {
+        st.engine.storage.peer_window_stats(&peer_ids, 3).await.unwrap_or_default()
+    };
+    let first_indexed = if peer_ids.is_empty() {
+        HashMap::new()
+    } else {
+        st.engine.storage.peer_first_indexed(&peer_ids).await.unwrap_or_default()
+    };
+    let peers_by_id: HashMap<i64, &TgPeer> = peers_all.iter().map(|p| (p.id, p)).collect();
+    let mut peers_by_name: HashMap<String, &TgPeer> = HashMap::new();
+    for p in &peers_all {
+        if let Some(u) = p.username.as_deref() {
+            let key = u.trim().trim_start_matches('@').to_ascii_lowercase();
+            if !key.is_empty() {
+                peers_by_name.entry(key).or_insert(p);
+            }
+        }
+    }
+
+    let mut channel_cands: Vec<RankCandidate> = Vec::new();
+    let mut group_cands: Vec<RankCandidate> = Vec::new();
+    let mut newcomer_cands: Vec<RankCandidate> = Vec::new();
+    for p in &peers_all {
+        let ps = stats.get(&p.id);
+        let ch = rank_algo::evaluate_channel(p, ps, now, &weights);
+        if ch.qualified {
+            channel_cands.push(RankCandidate {
+                target: peer_ranking_target(p),
+                title: p.title.clone(),
+                kind: "channel".to_string(),
+                score: ch.score,
+                tie: (p.tgcred_score, p.quality_score, p.member_count as i64),
+                snapshot: peer_snapshot_value(p, "channel", ch.score, None),
+                meta: json!({ "peer_id": p.id }),
+            });
+        }
+        let daily = window.get(&p.id).map(|w| w.posts as f64 / 3.0);
+        let gr = rank_algo::evaluate_group(p, ps, daily, now, &weights);
+        if gr.qualified {
+            group_cands.push(RankCandidate {
+                target: peer_ranking_target(p),
+                title: p.title.clone(),
+                kind: "group".to_string(),
+                score: gr.score,
+                tie: (p.online_count as f64, p.active_posters_ratio, p.member_count as i64),
+                snapshot: peer_snapshot_value(p, "group", gr.score, None),
+                meta: json!({ "peer_id": p.id }),
+            });
+        }
+        let fi = first_indexed.get(&p.id).copied();
+        let nw = rank_algo::evaluate_newcomer(p, ps, fi, now, &weights);
+        if nw.qualified {
+            let kind = if p.peer_type == "channel" { "channel" } else { "group" };
+            newcomer_cands.push(RankCandidate {
+                target: peer_ranking_target(p),
+                title: p.title.clone(),
+                kind: kind.to_string(),
+                score: nw.score,
+                tie: (
+                    fi.map(|t| t.timestamp() as f64).unwrap_or(0.0),
+                    p.quality_score,
+                    p.member_count as i64,
+                ),
+                snapshot: peer_snapshot_value(p, kind, nw.score, fi),
+                meta: json!({ "peer_id": p.id, "first_indexed_at": fi.map(|t| t.to_rfc3339()) }),
+            });
+        }
+    }
+    sort_rank_candidates(&mut channel_cands);
+    sort_rank_candidates(&mut group_cands);
+    sort_rank_candidates(&mut newcomer_cands);
+
+    // 视频候选：取最近 2000 条视频文档作为有界候选窗口（后续可换为 SQL 聚合）。
+    const VIDEO_CANDIDATE_WINDOW: usize = 2000;
+    let videos = st
+        .engine
+        .storage
+        .list_documents_admin(&[DocKind::Video], VIDEO_CANDIDATE_WINDOW, 0)
+        .await
+        .unwrap_or_default();
+    let mut video_cands: Vec<RankCandidate> = Vec::new();
+    for d in &videos {
+        let src = peers_by_id.get(&d.peer_id).copied();
+        let src_q = src.map(|p| clamp01(sousou_algo::content_quality(p, stats.get(&p.id), now)));
+        let ev = rank_algo::evaluate_video(d, src, src_q, &weights);
+        if ev.qualified {
+            let title = if d.title.trim().is_empty() {
+                d.url.clone()
+            } else {
+                d.title.clone()
+            };
+            video_cands.push(RankCandidate {
+                target: d.doc_id.clone(),
+                title,
+                kind: "video".to_string(),
+                score: ev.score,
+                tie: (d.views as f64, d.forwards as f64, d.clicks as i64),
+                snapshot: video_snapshot_value(d, src, ev.score),
+                meta: json!({ "doc_id": d.doc_id, "peer_id": d.peer_id, "url": d.url }),
+            });
+        }
+    }
+    sort_rank_candidates(&mut video_cands);
+
+    let mut summary = RankingRecomputeSummary::default();
     for def in defs.iter().filter(|d| d.enabled) {
+        let limit = def.limit_n.clamp(1, 200) as usize;
+        let board = ranking_board_kind(def);
+        let candidates: Option<&Vec<RankCandidate>> = match board {
+            Some("channel") => Some(&channel_cands),
+            Some("group") => Some(&group_cands),
+            Some("video") => Some(&video_cands),
+            Some("newcomer") => Some(&newcomer_cands),
+            _ => None,
+        };
+        if let Some(cands) = candidates {
+            let existing = st.engine.storage.list_ranking_entries(&def.key).await.unwrap_or_default();
+            let dismissed: HashSet<String> = existing
+                .iter()
+                .filter(|e| e.hidden)
+                .map(|e| e.target.clone())
+                .collect();
+            let eligible: Vec<&RankCandidate> = cands
+                .iter()
+                .filter(|c| !dismissed.contains(&c.target))
+                .take(limit)
+                .collect();
+            let (upserted, pruned) = sync_algorithm_entries(st, &def.key, &eligible, now).await?;
+            summary.entries_upserted += upserted;
+            summary.entries_pruned += pruned;
+            let candidate_snapshots: HashMap<String, Value> = eligible
+                .iter()
+                .map(|c| (c.target.clone(), c.snapshot.clone()))
+                .collect();
+            let entries = st.engine.storage.list_ranking_entries(&def.key).await.unwrap_or_default();
+            let snapshot = snapshot_from_entries(
+                &entries,
+                limit,
+                &candidate_snapshots,
+                &peers_by_id,
+                &peers_by_name,
+            );
+            st.engine.storage.save_ranking_snapshot(&def.key, &snapshot).await?;
+            summary.recomputed += 1;
+            continue;
+        }
+
+        // 旧 metric 兼容：保持原有确定性排序（most_active / hot_updating / 默认质量+TGCred）。
         let branch = def.filter.get("branch").and_then(|v| v.as_str()).unwrap_or("all");
-        let mut rows: Vec<&TgPeer> = peers
+        let branch_of = |p: &TgPeer| -> &'static str {
+            match p.peer_type.as_str() {
+                "group" | "forum" => "group",
+                "bot" => "bot",
+                _ => "channel",
+            }
+        };
+        let mut rows: Vec<&TgPeer> = peers_all
             .iter()
             .filter(|p| branch == "all" || branch_of(p) == branch)
             .filter(|p| p.status == "active")
@@ -3396,8 +3945,8 @@ async fn recompute_rankings_admin(State(st): State<AdminState>) -> ApiResult {
                 sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
             }),
         }
-        rows.truncate(def.limit_n.max(1) as usize);
-        let items: Vec<serde_json::Value> = rows
+        rows.truncate(limit);
+        let items: Vec<Value> = rows
             .iter()
             .enumerate()
             .map(|(i, p)| {
@@ -3415,16 +3964,31 @@ async fn recompute_rankings_admin(State(st): State<AdminState>) -> ApiResult {
                 })
             })
             .collect();
-        st.engine
-            .storage
-            .save_ranking_snapshot(&def.key, &serde_json::Value::Array(items))
-            .await?;
-        recomputed += 1;
+        st.engine.storage.save_ranking_snapshot(&def.key, &Value::Array(items)).await?;
+        summary.recomputed += 1;
     }
-    audit(&st, "ranking.recompute", "rankings", json!({ "recomputed": recomputed })).await;
-    Ok(Json(json!({ "recomputed": recomputed })))
+    Ok(summary)
 }
 
+async fn recompute_rankings_admin(State(st): State<AdminState>) -> ApiResult {
+    let summary = recompute_rankings(&st).await?;
+    audit(
+        &st,
+        "ranking.recompute",
+        "rankings",
+        json!({
+            "recomputed": summary.recomputed,
+            "entries_upserted": summary.entries_upserted,
+            "entries_pruned": summary.entries_pruned,
+        }),
+    )
+    .await;
+    Ok(Json(json!({
+        "recomputed": summary.recomputed,
+        "entries_upserted": summary.entries_upserted,
+        "entries_pruned": summary.entries_pruned,
+    })))
+}
 /// Public: menu configuration (bot / web / mini-app).
 pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
     let items: Vec<MenuItem> = st

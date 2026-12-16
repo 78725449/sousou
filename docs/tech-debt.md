@@ -18,21 +18,41 @@
   3. 审核队列与四榜共用同一能力接口，不再各写一份列表。
 - **关联契约**：`docs/ranking-board-contract.md`
 
-## TD-002 `ranking_entries` 缺少四榜新列的数据字段/聚合查询
+## TD-002 `ranking_entries` 四榜新列数据字段/聚合查询（已缓解）
 
-- **状态**：后台列表已适配（2026-12-16：`admin_list_ranking_entries` 按 target 实时回查 peer/settings 并 enrich）；快照/公开榜单仍未固化，后续按需补齐
+- **状态**：已适配（2026-12-16：`admin_list_ranking_entries` 实时 enrich；四榜算法重算已把 `score/title/meta` 固化进 `ranking_entries` 与 `ranking_snapshots`，BOT/人数/受益人/收益功能仍按 target 实时回查）
 - **位置**：`ranking_entries`（`0021_ranking_entries.sql` / `RankingEntry`）；`admin_list_ranking_entries`、`public_rankings`
 - **现状**：条目只有 `def_key / target / title / kind / sort / pinned / hidden / score / meta`。四榜新列需要的 BOT、人数、质量/活跃、受益人、收益功能、来源频道/群组、类型都需要按 `target` 回查 `tg_peers` / `group_settings` / `indexed_documents` 或写入快照。
 - **影响**：四榜页面目前无法直接渲染新列表。
 - **处理方向**：后台 `admin_list_ranking_entries` 已实时 enrich（peer、BOT 能力、人数、质量/活跃、受益人、收益功能、视频来源 peer）；后续如需高性能可改为批量查询或固化进 `ranking_snapshots`。
 
-## TD-003 四榜算法/指标口径尚未落地
+## TD-003 四榜算法/指标口径（已落地）
 
-- **状态**：待适配（算法后置）
-- **位置**：`console.rs::recompute_rankings_admin`、`ranking_defs.metric`
-- **现状**：当前 `ranking_defs` 种子 `metric = manual`，`recompute_rankings_admin` 只有简单排序（most_active/hot_updating/default）；四榜口径（频道：更新+质量；群组：活跃+在线；视频：内容质量+互动；新秀：收录时间窗+评级）只在 `docs/ranking-algorithms-design.md` 设计，未实现与定时调度。
-- **影响**：质量 / 活跃列与榜单默认排序无法自动产出，只能依赖人工条目。
-- **处理方向**：按 `docs/ranking-algorithms-design.md` 实现评分与定时重算，并把结果写入 `ranking_entries.score` 与 `ranking_snapshots.items`。
+- **状态**：已落地（2026-12-16）
+- **位置**：`crates/sousou-algo/src/rankings.rs`；`console.rs::recompute_rankings`；`sousou-server/src/main.rs` 600s 调度
+- **现状**：四榜公式与硬门槛按 `docs/ranking-algorithms-design.md` 实现，权重/门槛读取 `ranking_weights`；重算同步 `ranking_entries`（人工条目优先）并写 `ranking_snapshots`；算法条目下架为软隐藏持久化，重算不复活。
+- **剩余**：见 TD-005（群活跃 `daily_posts` 为 3 天文档数代理）与 TD-006（视频候选窗口 2000 条）。
+
+## TD-005 群组榜「今日消息数」暂无真实群消息聚合源
+
+- **状态**：待适配
+- **位置**：`console.rs::recompute_rankings`（`daily_posts = peer_window_stats.posts / 3`）、`rankings.rs::evaluate_group`
+- **现状**：群组榜活跃公式的 `M = clamp(daily_posts / members / 0.05)` 当前用最近 3 天 `indexed_documents` 的日均帖数代理，不是群内真实消息数；Bot 群管模块尚未落 `today_messages / today_active` 日表。
+- **处理方向**：Bot 群管按日聚合去重活跃用户与消息数写入日表后，换成真实 `today_messages`；权重公式不变。
+
+## TD-006 视频榜候选为最近 2000 条视频文档的有界窗口
+
+- **状态**：待适配（可接受的有界实现）
+- **位置**：`console.rs::recompute_rankings`（`VIDEO_CANDIDATE_WINDOW = 2000`）
+- **现状**：通过 `list_documents_admin(&[DocKind::Video], 2000, 0)` 取最近入库的 2000 条视频评分；更早的视频若未进入窗口不会出现在算法榜（人工条目不受影响）。
+- **处理方向**：后续需要时可加 SQL 聚合/预筛（按 views/forwards 排名取候选）再交给评分函数；保持纯函数评分不变。
+
+## TD-007 新秀榜「首次收录时间」当前取最早文档 `indexed_at`
+
+- **状态**：待确认
+- **位置**：`StorageRepository::peer_first_indexed`（`MIN(indexed_documents.indexed_at)`）
+- **现状**：已通过审核但尚未产出文档的 peer 不进新秀榜；已有历史文档后被审核通过的 peer 以历史文档时间为准，不算新收录。
+- **处理方向**：如需把「人工审核通过时间」也计入首次收录，可在 `submission_reviews` 审核通过时补写 `peers.first_indexed_at` 或在 `load_first_indexed` 中合并 `reviewed_at`。
 
 ## TD-004 榜单「受益人」的收益归属映射未完整实现
 

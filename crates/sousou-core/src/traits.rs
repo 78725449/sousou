@@ -209,6 +209,8 @@ pub trait StorageRepository: Send + Sync {
     async fn find_peer_by_username(&self, username: &str) -> Result<Option<TgPeer>>;
     /// Per-peer post statistics (cards excluded) for the content-quality score.
     async fn peer_content_stats(&self) -> Result<HashMap<i64, ContentStats>>;
+    /// Earliest `indexed_at` per peer (first time indexed), used by the newcomer ranking.
+    async fn peer_first_indexed(&self, peer_ids: &[i64]) -> Result<HashMap<i64, DateTime<Utc>>>;
     /// Stores recomputed content-quality scores; leaves `updated_at` alone (derived data).
     async fn update_peer_quality(&self, updates: &[(i64, f64)]) -> Result<()>;
     /// Posts (not channel/group cards) carrying exactly this text fingerprint, any peer.

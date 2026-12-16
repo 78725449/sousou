@@ -703,3 +703,78 @@ async fn my_groups_is_empty_without_telegram_init_data() {
     assert_eq!(body["authenticated"], false);
     assert_eq!(body["groups"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn ranking_algorithms_populate_four_boards_and_takedown_persists() {
+    let h = Harness::start().await;
+
+    let (status, body) = h.admin("POST", "/api/admin/rankings/recompute", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["recomputed"].as_i64().unwrap_or(0) >= 4, "{body}");
+    assert!(body["entries_upserted"].as_i64().unwrap_or(0) >= 1, "{body}");
+
+    let (status, body) = h.call("GET", "/api/rankings", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    let rankings = body["rankings"].as_array().unwrap();
+    let find = |k: &str| rankings.iter().find(|r| r["def"]["key"] == k).unwrap();
+
+    // 频道榜：按分数包含正常频道，排除高仿频道。
+    let ch_items = find("channel")["snapshot"]["items"].as_array().unwrap();
+    assert!(!ch_items.is_empty(), "channel snapshot empty: {body}");
+    let ch_users: Vec<&str> = ch_items.iter().filter_map(|i| i["username"].as_str()).collect();
+    assert!(ch_users.contains(&"web3_alpha_cn"), "{ch_users:?}");
+    assert!(ch_users.contains(&"hd_cinema_archive"), "{ch_users:?}");
+    assert!(!ch_users.contains(&"web3_alpha_vip888"), "impersonator leaked: {ch_users:?}");
+    assert!(ch_items[0]["score"].as_f64().unwrap() > 0.0);
+    assert!(ch_items[0]["grade"].is_string());
+
+    // 群组榜：活跃群达标并带评级。
+    let gr_items = find("group")["snapshot"]["items"].as_array().unwrap();
+    assert!(gr_items.iter().any(|i| i["username"] == "rust_zh_group"), "{body}");
+
+    // 视频榜：完整长片入榜，38 秒诱饵短片被剔除。
+    let vd_items = find("video")["snapshot"]["items"].as_array().unwrap();
+    assert!(vd_items.iter().any(|i| i["doc_id"] == "msg:2001:888"), "{vd_items:?}");
+    assert!(!vd_items.iter().any(|i| i["doc_id"] == "msg:2002:44"), "bait clip leaked: {vd_items:?}");
+
+    // 新秀榜：有首次收录时间且在窗口内的频道/群组。
+    let nw_items = find("newcomer")["snapshot"]["items"].as_array().unwrap();
+    assert!(!nw_items.is_empty(), "newcomer snapshot empty: {body}");
+
+    // 后台频道榜单：算法条目已落库，指标列带真实分数与评级。
+    let (status, board) = h.admin("GET", "/api/admin/ranking-entries?key=channel", None).await;
+    assert_eq!(status, 200, "{board}");
+    let entries = board["entries"].as_array().unwrap();
+    assert!(!entries.is_empty(), "{board}");
+    assert!(entries.iter().all(|e| e["hidden"] == false));
+    assert!(entries.iter().any(|e| e["meta"]["source"] == "algorithm"), "{board}");
+    assert!(entries.iter().any(|e| e["metric"]["value"].as_f64().unwrap_or(0.0) > 0.0), "{board}");
+
+    // 视频榜单：算法条目 target 为 doc_id，来源频道/群组可解析。
+    let (status, vboard) = h.admin("GET", "/api/admin/ranking-entries?key=video", None).await;
+    assert_eq!(status, 200, "{vboard}");
+    let ventries = vboard["entries"].as_array().unwrap();
+    assert!(ventries.iter().any(|e| e["target"] == "msg:2001:888" && e["source_peer"]["username"] == "hd_cinema_archive"), "{vboard}");
+
+    // 下架（软删除）后：后台列表与公开榜单都不再出现，重算也不会复活。
+    let first_id = entries[0]["id"].as_i64().unwrap();
+    let first_target = entries[0]["target"].as_str().unwrap().to_string();
+    let (status, _) = h
+        .admin("DELETE", &format!("/api/admin/ranking-entries/{first_id}"), None)
+        .await;
+    assert_eq!(status, 200);
+    let (_, board) = h.admin("GET", "/api/admin/ranking-entries?key=channel", None).await;
+    assert!(board["entries"].as_array().unwrap().iter().all(|e| e["id"] != first_id), "{board}");
+    let (_, body) = h.call("GET", "/api/rankings", None, None).await;
+    let ch = body["rankings"].as_array().unwrap().iter().find(|r| r["def"]["key"] == "channel").unwrap();
+    assert!(ch["entries"].as_array().unwrap().iter().all(|e| e["id"] != first_id), "{body}");
+
+    let (status, body) = h.admin("POST", "/api/admin/rankings/recompute", None).await;
+    assert_eq!(status, 200, "{body}");
+    let (_, board) = h.admin("GET", "/api/admin/ranking-entries?key=channel", None).await;
+    assert!(board["entries"].as_array().unwrap().iter().all(|e| e["id"] != first_id), "{board}");
+    let (_, body) = h.call("GET", "/api/rankings", None, None).await;
+    let ch = body["rankings"].as_array().unwrap().iter().find(|r| r["def"]["key"] == "channel").unwrap();
+    let items = ch["snapshot"]["items"].as_array().unwrap();
+    assert!(items.iter().all(|i| i["username"].as_str() != Some(first_target.trim_start_matches('@'))), "dismissed item resurrected: {items:?}");
+}

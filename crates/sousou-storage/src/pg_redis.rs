@@ -2408,6 +2408,27 @@ impl StorageRepository for PostgresRedisStorage {
             .collect())
     }
 
+    async fn peer_first_indexed(&self, peer_ids: &[i64]) -> Result<HashMap<i64, DateTime<Utc>>> {
+        if peer_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query(
+            "SELECT peer_id, MIN(indexed_at) AS first_indexed FROM indexed_documents \
+             WHERE peer_id = ANY($1) GROUP BY peer_id",
+        )
+        .bind(peer_ids)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                let peer_id: i64 = r.try_get("peer_id").ok()?;
+                let at: DateTime<Utc> = r.try_get("first_indexed").ok()?;
+                Some((peer_id, at))
+            })
+            .collect())
+    }
     async fn update_peer_quality(&self, updates: &[(i64, f64)]) -> Result<()> {
         if updates.is_empty() {
             return Ok(());

@@ -195,3 +195,14 @@
 - 四榜（新秀/群组/频道/视频）后台列表契约见 `docs/ranking-board-contract.md`；技术债登记见 `docs/tech-debt.md`。
 - 通用业务列：资源 / BOT / 人数 / 评级（新秀/频道/群组，A-E + 对应参数）或质量（视频，含成人过滤图标） / 受益人 / 收益功能 / 操作（仅下架）；不设排序列。新秀榜在资源后加「类型」（频道/群组），视频榜在资源后加「来源频道/群组」。
 - 审核队列 BOT 列下方展示的机器人能力，在榜单侧关联「收益功能（变现能力）」；两套能力尚未统一，TD-001 待后期适配补齐。
+
+## 15. 四榜算法与定时重算契约（2026-12-16 锁定）
+
+- 四榜评分唯一实现：`crates/sousou-algo/src/rankings.rs`（纯函数 `evaluate_channel/evaluate_group/evaluate_video/evaluate_newcomer` + `grade_of`）；后台与重算都必须调用它，禁止另写一套。
+- 权重/门槛唯一来源：`app_settings.ranking_weights`（后台「收录管理 → 收录规则」）；默认值 `BoardWeights::default()`。
+- 统一排序优先级：`pinned` → 人工 `sort`（>0）→ 算法 `score` 降序；算法条目 `sort=0`、`meta.source="algorithm"`；人工条目 `meta.source != "algorithm"` 时算法重算不得覆盖其 title/kind/meta。
+- 重算入口唯一：`sousou-admin::console::recompute_rankings(&AdminState)`；HTTP `POST /api/admin/rankings/recompute` 与 `sousou-server/src/main.rs` 的 600s 定时任务共用。
+- 重算结果同时写：`ranking_entries`（四榜条目同步，清理过期非 hidden 算法条目）与 `ranking_snapshots`（按最终条目序列生成，供 Bot `/rank` 与 MiniApp `/feed` 读取）。快照字段至少保留 `rank / title / username / member_count / avg_views / score`。
+- 下架语义：后台「下架」算法条目 = 写 `hidden=true` + `meta.dismissed`（不是物理删除），后续重算跳过且快照排除；人工条目下架仍为删除。人工重新创建同 target 条目时 `hidden` 默认置 false。
+- 视频榜算法条目 `target` 是视频文档 `doc_id`（不是 @username），后台列表按 `get_document(doc_id)` 解析来源频道/群组；旧 peer 目标人工条目仍兼容。
+- 已知有界/代理口径登记在 `docs/tech-debt.md` TD-005（群活跃用 3 天文档数代理）、TD-006（视频候选窗口 2000 条）、TD-007（首次收录时间取最早 `indexed_at`）。

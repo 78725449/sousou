@@ -1457,6 +1457,24 @@ impl StorageRepository for MemoryStorage {
             .collect())
     }
 
+    async fn peer_first_indexed(&self, peer_ids: &[i64]) -> Result<HashMap<i64, DateTime<Utc>>> {
+        let wanted: std::collections::HashSet<i64> = peer_ids.iter().copied().collect();
+        let mut out: HashMap<i64, DateTime<Utc>> = HashMap::new();
+        for e in self.docs.iter() {
+            let d = e.value();
+            if !wanted.contains(&d.peer_id) {
+                continue;
+            }
+            out.entry(d.peer_id)
+                .and_modify(|cur| {
+                    if d.indexed_at < *cur {
+                        *cur = d.indexed_at;
+                    }
+                })
+                .or_insert(d.indexed_at);
+        }
+        Ok(out)
+    }
     async fn update_peer_quality(&self, updates: &[(i64, f64)]) -> Result<()> {
         for (id, q) in updates {
             if let Some(mut p) = self.peers.get_mut(id) {

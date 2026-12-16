@@ -4,6 +4,7 @@ pub mod pipeline;
 pub mod query;
 pub mod simhash;
 pub mod quality;
+pub mod rankings;
 pub mod tgcred;
 pub mod vertical;
 pub mod video_vertical;

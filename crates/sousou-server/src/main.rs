@@ -118,6 +118,15 @@ async fn main() -> anyhow::Result<()> {
             loop {
                 ticker.tick().await;
                 sousou_admin::console::evaluate_observations(&observer).await;
+                match sousou_admin::console::recompute_rankings(&observer).await {
+                    Ok(summary) => tracing::debug!(
+                        "Rankings recomputed: {} boards, {} entries upserted, {} pruned",
+                        summary.recomputed,
+                        summary.entries_upserted,
+                        summary.entries_pruned
+                    ),
+                    Err(e) => tracing::warn!("Rankings recompute failed: {e}"),
+                }
             }
         });
     }

@@ -157,3 +157,25 @@ score = 0.40 * T + 0.60 * R
 - 权重配置存 `app_settings.ranking_weights`，后台「收录管理 → 算法权重」可改四榜分项权重与准入门槛。
 - 审核通过时按当前权重计算 `ranking_entries.score`，并用 `meta.source=algorithm`、`submission_id`、`scope=peer/peer_video` 标识来源；人工条目不会被覆盖。
 - `migrations/0022_submission_reviews.sql` 新增审核队列表与 `group_settings.bot_is_admin`。
+
+## 7. 已落地（2026-12-16：四榜评分 + 定时重算）
+
+- **算法文件**：`sousou/crates/sousou-algo/src/rankings.rs`（纯函数 + 单元测试）
+  - `evaluate_channel` / `evaluate_group` / `evaluate_video` / `evaluate_newcomer` 返回 `BoardEval { score, qualified }`。
+  - 评级统一 `grade_of`：A ≥0.80 / B ≥0.65 / C ≥0.50 / D ≥0.35 / E ≥0.20 / 否则 `-`（后台 `collectionTier` 与后端一致）。
+  - 权重与门槛来自 `app_settings.ranking_weights`（后台「收录管理 → 收录规则」仍可调）；默认值与 0021 种子一致。
+- **实际公式口径**（与第 2 节一致，按可配置权重执行）：
+  - 频道：`Q=(1-tgcred_share)*content_quality + tgcred_share*tgcred`，`U=exp(-ln2*idle/72h)`，`score=quality*Q+freshness*U`；gate：channel / active / 非高仿 / 成员 ≥ `channel_min_members` / `content_quality≥0.20` / 综合 ≥0.20。
+  - 群组：`O` 在线率对数归一，`P` 活跃发言占比对数归一，`M=daily_posts/members/0.05`，`A=0.6P+0.4M`，`score=online*O+activity*A+freshness*U`；gate：group|forum / active / 非高仿 / 成员 ≥ `group_min_members` / 非僵尸群（成员≥5000 且在线<0.3% 且活跃发言<0.2%）/ 综合 ≥0.20。
+  - 视频：`V=evaluate_video_quality`，`E=(ln(views+1)/12+ln(forwards+1)/10+ln(clicks+1)/8)/3`，`score=quality*V+engagement*E`；`is_short_preview`（<90s）综合分 ×0.7；gate：video / 非 `is_bait_clip` / 来源 peer active 非高仿且内容质量 ≥0.20 / 综合 ≥0.20。
+  - 新秀：`T=clamp(1-age_days/window_days)`（首次收录时间来自 `MIN(indexed_documents.indexed_at)`），`R=(1-tgcred_share)*content_quality+tgcred_share*tgcred`，`score=recency*T+quality*R`；gate：窗口内 / channel|group|forum / active / 非高仿 / 成员 ≥ `newcomer_min_members` / `content_quality≥0.20` / 综合 ≥0.20。
+  - 群组 `daily_posts` 当前用最近 3 天 `peer_window_stats.posts / 3` 作为有界活跃代理（见 `docs/tech-debt.md` TD-005）。
+- **重算与落盘**：`sousou-admin::console::recompute_rankings(&AdminState)`
+  1. 读取 `tg_peers`、`peer_content_stats`、`peer_window_stats(3d)`、`peer_first_indexed`、最近 2000 条视频文档（有界候选窗口，TD-006）。
+  2. 对四榜分别评分、排序（`score DESC`，并列按指标分量/时间/ID）。
+  3. 同步 `ranking_entries`：`meta.source="algorithm"` 的条目 upsert score/title/meta；**人工条目（非 algorithm）保持原样**；不再在榜上的非 hidden 算法条目被清理。
+  4. 生成 `ranking_snapshots.items`：按最终条目顺序（pinned → 人工 sort → 算法 score）输出；快照与后台四榜列表都排除 `hidden` 条目。
+  5. 每条包含 `rank / title / username / member_count / avg_views / score / grade ...`，视频条目额外含 `doc_id / url / source_peer_*`，保持 Bot `/rank` 与 MiniApp `feed.js` 兼容。
+- **下架持久化**：后台「下架」算法条目写 `hidden=true` + `meta.dismissed`（软下架），后续重算跳过它并在快照中排除；人工条目仍是直接删除。人工重新创建同 target 条目会清除 hidden。
+- **调度**：`sousou-server/src/main.rs` 在后台维护任务中每 600 秒调用 `evaluate_observations` 后调用 `recompute_rankings`（启动后立即首跑）；HTTP 手动入口 `POST /api/admin/rankings/recompute` 与定时任务共用同一函数。
+- **测试**：`sousou-algo` 单元测试覆盖四榜公式/门槛/权重变化；`sousou-server/tests/admin_console.rs::ranking_algorithms_populate_four_boards_and_takedown_persists` 覆盖演示生态四榜生成、视频诱饵剔除、下架持久化与重算不复活。
