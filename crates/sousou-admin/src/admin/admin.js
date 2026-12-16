@@ -1813,7 +1813,7 @@ const SECTIONS = [
   { id: 'ranking-video', group: '榜单管理', label: '视频榜单', title: '视频榜单', desc: '人工创建与排序；默认排列算法后置实现（先做 UI 与架构）。', render: (p) => renderRankingBoard('video', p) },
   { id: 'collection', group: '收录管理', label: '收录列表', title: '收录列表', desc: '已收录的频道、群组与内容；默认综合展示，可按分类筛选。', render: renderCollection },
   { id: 'submission-queue', group: '收录管理', label: '审核队列', title: '审核队列', desc: '群主/频道主把机器人设为管理员后提交的收录申请；通过后自动进入采集与榜单。', render: renderSubmissionQueue },
-  { id: 'algorithm-weights', group: '收录管理', label: '算法权重', title: '算法权重', desc: '配置四榜评分权重与准入门槛；算法按此权重计算评级。', render: renderAlgorithmWeights },
+  { id: 'algorithm-weights', group: '收录管理', label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAlgorithmWeights },
   { id: 'reports', group: '内容治理', label: '举报处理', countKey: 'open_reports', title: '举报处理', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
   { id: 'content', group: '内容治理', label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
   { id: 'ads-list', group: '营销管理', label: '广告列表', title: '广告列表', desc: '全部广告计划与投放状态；可暂停、恢复或新建官方广告。', render: (p) => renderAds(p, { review: false, sectionId: 'ads-list' }) },
@@ -2256,7 +2256,7 @@ async function renderRankingBoard(defKey) {
 }
 
 // ----------------------------------------------------------------------------
-// 收录管理：收录列表 / 审核队列 / 算法权重
+// 收录管理：收录列表 / 审核队列 / 收录规则
 // ----------------------------------------------------------------------------
 
 const COLLECTION_KINDS = [
@@ -2330,7 +2330,7 @@ async function renderSubmissionQueue(params) {
   const approve = (r) => button('通过', async () => {
     const done = await formDialog({
       title: `通过收录「${r.chat_title || r.chat_username || r.chat_id}」`,
-      description: '通过后会把账号写入对应榜单，并按算法权重排名；分类/评级可在这里人工矫正。',
+      description: '通过后会把账号写入对应榜单，并按收录规则排名；分类/评级可在这里人工矫正。',
       summary: kv([
         ['目标', r.chat_username ? `@${r.chat_username}` : String(r.chat_id)],
         ['类型', LABELS.peerType[r.kind] || r.kind],
@@ -2454,7 +2454,7 @@ async function renderAlgorithmWeights() {
       };
       try {
         await api('/api/admin/algorithm-weights', { method: 'POST', body });
-        toast('算法权重已保存');
+        toast('收录规则已保存');
         await afterMutation();
       } catch (err) {
         toast(`保存失败：${errorMessage(err)}`);
@@ -2471,7 +2471,7 @@ async function renderAlgorithmWeights() {
       weightInput('thresholds.channel_min_members', '频道最低成员数', thresholds.channel_min_members ?? 100),
       weightInput('thresholds.newcomer_min_members', '新秀最低成员数', thresholds.newcomer_min_members ?? 50),
     ), { hint: '审核通过时按这些门槛决定进入哪些榜；未达门槛的申请仍保留在收录列表。' }),
-    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary', text: '保存算法权重' })),
+    h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn btn-primary', text: '保存收录规则' })),
   );
   return { body: h('div', { class: 'stack' },
     h('p', { class: 'muted', text: '权重是数据配置，不是硬编码；保存后立即用于下一次审核/重算。' }), form),
@@ -2595,9 +2595,9 @@ async function renderSystemSettings() {
       h('h2', { class: 'group-title', text: '后台任务' }),
       h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, (ov.jobs || {})[key], staleMin))),
       panel('配置边界', h('div', { class: 'stack' },
-        h('p', { class: 'muted', text: '敏感配置由服务端环境变量管理，后台只读展示运行状态；排序权重在「收录管理 → 算法权重」维护，命中规则在「内容治理 → 命中规则」维护。' }),
+        h('p', { class: 'muted', text: '敏感配置由服务端环境变量管理，后台只读展示运行状态；收录规则在「收录管理 → 收录规则」维护，命中规则在「内容治理 → 命中规则」维护。' }),
         h('div', { class: 'row' },
-          h('a', { class: 'btn', href: '#algorithm-weights', text: '算法权重' }),
+          h('a', { class: 'btn', href: '#algorithm-weights', text: '收录规则' }),
           h('a', { class: 'btn', href: '#keywords', text: '命中规则' }),
           h('a', { class: 'btn', href: '#ranking', text: '排序调试' }))),
         { hint: '不在页面暴露 Token、支付密钥或数据库连接串。' }),
