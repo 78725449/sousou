@@ -2,7 +2,7 @@
 
 > 锁定日期：2026-12-16
 > 适用页面：榜单管理 → 新秀榜单 / 群组榜单 / 频道榜单 / 视频榜单
-> 状态：契约锁定，列数据需要的后端 enrich 与技术债见文末与 `docs/tech-debt.md`
+> 状态：**已落地**（2026-12-16，后台 admin 列表与 `admin_list_ranking_entries` enrich）；算法口径与能力字典统一见 `docs/tech-debt.md`
 
 ## 1. 核心原则
 
@@ -70,7 +70,7 @@
 
 ## 5. 技术债（本契约引发的适配）
 
-详见 `docs/tech-debt.md` 的 TD-001 / TD-002 / TD-003：
+详见 `docs/tech-debt.md` 的 TD-001 / TD-003 / TD-004（TD-002 已由后台列表实时 enrich 落地，后续可视需要固化进快照）：
 
 - 审核队列 BOT 列下方挂的是「机器人能力」（当前 `submission_capabilities()` 8 项）；榜单这里关联到「变现能力 / 收益功能」，两套能力目前没有统一字典与映射，后期需适配补齐。
 - `ranking_entries` 目前只有 `target/title/kind/score/meta`，缺少 BOT、人数、质量/活跃、受益人、收益功能、来源频道/群组、类型的聚合查询/落库字段。

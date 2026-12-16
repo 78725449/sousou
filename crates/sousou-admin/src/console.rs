@@ -1642,6 +1642,26 @@ pub struct RankingEntriesQuery {
     pub q: Option<String>,
 }
 
+async fn resolve_ranking_entry_peer(st: &AdminState, target: &str) -> Option<TgPeer> {
+    if let Some(parsed) = parse_takedown_target(target) {
+        let found = match parsed {
+            TakedownTarget::PeerId(id) => st.engine.storage.get_peer(id).await.ok().flatten(),
+            TakedownTarget::Username(u) => st.engine.storage.find_peer_by_username(&u).await.ok().flatten(),
+            TakedownTarget::Message { username, .. } => {
+                st.engine.storage.find_peer_by_username(&username).await.ok().flatten()
+            }
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    let name = target.trim().trim_start_matches('@');
+    if !name.is_empty() {
+        return st.engine.storage.find_peer_by_username(name).await.ok().flatten();
+    }
+    None
+}
+
 pub async fn admin_list_ranking_entries(
     State(st): State<AdminState>,
     Query(q): Query<RankingEntriesQuery>,
@@ -1659,7 +1679,93 @@ pub async fn admin_list_ranking_entries(
             e.title.to_lowercase().contains(n) || e.target.to_lowercase().contains(n)
         });
     }
-    Ok(Json(json!({ "key": key, "def": def, "entries": entries })))
+    let weights = load_algorithm_weights(&st).await;
+    let mut enriched: Vec<Value> = Vec::with_capacity(entries.len());
+    for e in entries {
+        let peer = resolve_ranking_entry_peer(&st, &e.target).await;
+        let settings = match &peer {
+            Some(p) => st.engine.storage.get_group_settings(p.id).await.ok().flatten(),
+            None => None,
+        };
+        let capabilities = submission_capabilities(settings.as_ref());
+        // 收益功能：当前从机器人能力字典中临时筛选变现相关项（TD-001 待统一能力字典）。
+        let revenue_features: Vec<Value> = capabilities
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.get("key").and_then(Value::as_str),
+                    Some("self_promo" | "timed_ads" | "ad_top" | "cross_promo" | "boost")
+                )
+            })
+            .cloned()
+            .collect();
+        let resource_type = match &peer {
+            Some(p) if p.peer_type == "channel" => "channel",
+            Some(_) => "group",
+            None if e.kind == "channel" || e.kind == "group" => e.kind.as_str(),
+            None if key == "channel" => "channel",
+            None => "group",
+        };
+        let metric = match (&peer, key) {
+            (Some(p), "channel") => Some(json!({ "label": "质量", "value": clamp01(p.quality_score) })),
+            (Some(p), "group") => Some(json!({
+                "label": "活跃",
+                "value": score_for_submission("group", Some(p), p.member_count.max(1), &weights)
+            })),
+            (Some(p), "video") => Some(json!({
+                "label": "质量",
+                "value": score_for_submission("video", Some(p), p.member_count.max(1), &weights)
+            })),
+            (Some(p), "newcomer") if resource_type == "channel" => {
+                Some(json!({ "label": "质量", "value": clamp01(p.quality_score) }))
+            }
+            (Some(p), "newcomer") => Some(json!({
+                "label": "活跃",
+                "value": score_for_submission("group", Some(p), p.member_count.max(1), &weights)
+            })),
+            _ => None,
+        };
+        let beneficiary_uid = settings.as_ref().map(|g| g.owner_tg_uid).filter(|uid| *uid > 0);
+        enriched.push(json!({
+            "id": e.id,
+            "def_key": e.def_key,
+            "target": e.target,
+            "title": e.title,
+            "kind": e.kind,
+            "sort": e.sort,
+            "pinned": e.pinned,
+            "hidden": e.hidden,
+            "score": e.score,
+            "meta": e.meta,
+            "resource_type": resource_type,
+            "peer": peer.as_ref().map(|p| json!({
+                "id": p.id,
+                "title": p.title,
+                "username": p.username,
+                "peer_type": p.peer_type,
+                "member_count": p.member_count,
+                "online_count": p.online_count,
+                "quality_score": p.quality_score,
+                "active_posters_ratio": p.active_posters_ratio,
+                "avg_views": p.avg_views,
+            })),
+            "source_peer": if key == "video" {
+                peer.as_ref().map(|p| json!({
+                    "id": p.id,
+                    "title": p.title,
+                    "username": p.username,
+                }))
+            } else {
+                None
+            },
+            "bot_is_admin": settings.as_ref().map(|g| g.bot_is_admin),
+            "capabilities": capabilities,
+            "revenue_features": revenue_features,
+            "beneficiary_uid": beneficiary_uid,
+            "metric": metric,
+        }));
+    }
+    Ok(Json(json!({ "key": key, "def": def, "entries": enriched })))
 }
 
 #[derive(Deserialize)]
@@ -1703,6 +1809,21 @@ pub async fn admin_upsert_ranking_entry(
             .filter(|s| *s > 0)
             .unwrap_or_else(|| existing.iter().map(|e| e.sort).max().unwrap_or(0) + 10)
     });
+    // 后台未提交的字段（pinned / hidden / score / meta / kind）保留数据库当前值，避免编辑时被清空。
+    let kind = body
+        .kind
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .or_else(|| current.map(|e| e.kind.clone()))
+        .unwrap_or_else(|| "channel".to_string());
+    let title = body
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| current.map(|e| e.title.clone()))
+        .unwrap_or_else(|| target.to_string());
     let saved = st
         .engine
         .storage
@@ -1710,19 +1831,15 @@ pub async fn admin_upsert_ranking_entry(
             id: 0,
             def_key: def_key.to_string(),
             target: target.to_string(),
-            title: body
-                .title
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(target)
-                .to_string(),
-            kind: body.kind.unwrap_or_else(|| "channel".to_string()),
+            title,
+            kind,
             sort,
-            pinned: body.pinned.unwrap_or(false),
-            hidden: body.hidden.unwrap_or(false),
-            score: body.score.unwrap_or(0.0),
-            meta: body.meta.unwrap_or_else(|| json!({})),
+            pinned: body.pinned.unwrap_or_else(|| current.map(|e| e.pinned).unwrap_or(false)),
+            hidden: body.hidden.unwrap_or_else(|| current.map(|e| e.hidden).unwrap_or(false)),
+            score: body.score.unwrap_or_else(|| current.map(|e| e.score).unwrap_or(0.0)),
+            meta: body
+                .meta
+                .unwrap_or_else(|| current.map(|e| e.meta.clone()).unwrap_or_else(|| json!({}))),
         })
         .await?;
     let _ = st

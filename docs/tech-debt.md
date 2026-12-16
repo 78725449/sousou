@@ -4,7 +4,7 @@
 
 ## TD-001 审核队列 BOT 能力 vs 榜单「收益功能」能力未统一
 
-- **状态**：待适配（后期补齐）
+- **状态**：待适配（后期补齐）；当前「收益功能」列先复用 `submission_capabilities()` 并按 key 临时筛选 5 项（自荐/定时广告/置顶广告/互推/助力）
 - **发现时间**：2026-12-16
 - **位置**：收录管理 → 审核队列 BOT 列（`console.rs::submission_capabilities`）；榜单管理 → 四榜「BOT 列」与「收益功能列」（`crates/sousou-admin/src/admin/admin.js`）
 - **现状**：
@@ -20,11 +20,11 @@
 
 ## TD-002 `ranking_entries` 缺少四榜新列的数据字段/聚合查询
 
-- **状态**：待适配
+- **状态**：后台列表已适配（2026-12-16：`admin_list_ranking_entries` 按 target 实时回查 peer/settings 并 enrich）；快照/公开榜单仍未固化，后续按需补齐
 - **位置**：`ranking_entries`（`0021_ranking_entries.sql` / `RankingEntry`）；`admin_list_ranking_entries`、`public_rankings`
 - **现状**：条目只有 `def_key / target / title / kind / sort / pinned / hidden / score / meta`。四榜新列需要的 BOT、人数、质量/活跃、受益人、收益功能、来源频道/群组、类型都需要按 `target` 回查 `tg_peers` / `group_settings` / `indexed_documents` 或写入快照。
 - **影响**：四榜页面目前无法直接渲染新列表。
-- **处理方向**：在榜单列表接口做批量 enrichment（避免逐行查询）；或在算法重算快照中直接固化展示字段。
+- **处理方向**：后台 `admin_list_ranking_entries` 已实时 enrich（peer、BOT 能力、人数、质量/活跃、受益人、收益功能、视频来源 peer）；后续如需高性能可改为批量查询或固化进 `ranking_snapshots`。
 
 ## TD-003 四榜算法/指标口径尚未落地
 
