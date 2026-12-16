@@ -331,6 +331,13 @@ pub trait StorageRepository: Send + Sync {
         note: &str,
         reviewed_by: i64,
     ) -> Result<Option<SubmissionReview>>;
+    // --- Submission observation (3-day review window) ---
+    async fn upsert_submission_observation(&self, observation: &SubmissionObservation) -> Result<()>;
+    async fn get_submission_observation(&self, submission_id: i64) -> Result<Option<SubmissionObservation>>;
+    async fn list_open_submission_observations(&self) -> Result<Vec<SubmissionObservation>>;
+    /// 3-day window metrics for the given peers (posts / views / forwards / replies / searches).
+    async fn peer_window_stats(&self, peer_ids: &[i64], days: i32) -> Result<HashMap<i64, PeerWindowStats>>;
+
     /// 管理后台「收录列表」用：按 doc_kind 取已入库内容，`kinds` 为空表示全部。
     async fn list_documents_admin(
         &self,

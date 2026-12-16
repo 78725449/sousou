@@ -1849,8 +1849,12 @@ async fn handle_message(
                 bot.send_message(msg.chat.id, "ℹ️ 该群组/频道已经收录，无需重复提交。").await?;
                 return Ok(());
             }
-            if existing.status == "pending" {
-                bot.send_message(msg.chat.id, "⏳ 该群组/频道的收录申请已在审核队列中，请等待审核。").await?;
+            if existing.status == "pending" || existing.status == "observing" {
+                bot.send_message(
+                    msg.chat.id,
+                    "⏳ 该群组/频道已进入 3 天观察期，达标后会自动收录；期间请保持机器人为管理员。",
+                )
+                .await?;
                 return Ok(());
             }
         }
@@ -1867,7 +1871,7 @@ async fn handle_message(
                 submitted_by: uid,
                 member_count: members,
                 bot_admin: true,
-                status: "pending".to_string(),
+                status: "observing".to_string(),
                 review_note: String::new(),
                 corrected_kind: None,
                 corrected_score: None,
@@ -1885,6 +1889,20 @@ async fn handle_message(
                 return Ok(());
             }
         };
+
+        let _ = ctx
+            .engine
+            .storage
+            .upsert_submission_observation(&sousou_core::SubmissionObservation {
+                submission_id: review.id,
+                started_at: chrono::Utc::now(),
+                last_checked_at: None,
+                sample_posts: 0,
+                metric_score: 0.0,
+                decision_source: String::new(),
+                decided_at: None,
+            })
+            .await;
 
         let queue_target = SnowballTarget::PublicUsername(username.to_ascii_lowercase());
         let queued = ctx

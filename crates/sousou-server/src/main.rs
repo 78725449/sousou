@@ -111,6 +111,17 @@ async fn main() -> anyhow::Result<()> {
         payment,
     };
 
+    {
+        let observer = admin_state.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(600));
+            loop {
+                ticker.tick().await;
+                sousou_admin::console::evaluate_observations(&observer).await;
+            }
+        });
+    }
+
     tokio::select! {
         res = run_admin_server(admin_state) => {
             res?;

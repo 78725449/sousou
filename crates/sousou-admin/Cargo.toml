@@ -11,6 +11,7 @@ sousou-index.workspace = true
 sousou-crawler.workspace = true
 sousou-payments.workspace = true
 tokio.workspace = true
+reqwest.workspace = true
 axum.workspace = true
 tower-http.workspace = true
 serde.workspace = true

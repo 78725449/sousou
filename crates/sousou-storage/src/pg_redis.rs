@@ -3308,6 +3308,138 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(row.as_ref().map(row_to_submission_review))
     }
 
+    async fn upsert_submission_observation(&self, o: &SubmissionObservation) -> Result<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO submission_observation
+                (submission_id, started_at, last_checked_at, sample_posts, metric_score, decision_source, decided_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)
+            ON CONFLICT (submission_id) DO UPDATE SET
+                last_checked_at = EXCLUDED.last_checked_at,
+                sample_posts = EXCLUDED.sample_posts,
+                metric_score = EXCLUDED.metric_score,
+                decision_source = EXCLUDED.decision_source,
+                decided_at = EXCLUDED.decided_at
+            "#,
+        )
+        .bind(o.submission_id)
+        .bind(o.started_at)
+        .bind(o.last_checked_at)
+        .bind(o.sample_posts)
+        .bind(o.metric_score)
+        .bind(&o.decision_source)
+        .bind(o.decided_at)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn get_submission_observation(
+        &self,
+        submission_id: i64,
+    ) -> Result<Option<SubmissionObservation>> {
+        let row = sqlx::query("SELECT * FROM submission_observation WHERE submission_id = $1")
+            .bind(submission_id)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.as_ref().map(|r| SubmissionObservation {
+            submission_id: r.get("submission_id"),
+            started_at: r.get("started_at"),
+            last_checked_at: r.try_get("last_checked_at").ok(),
+            sample_posts: r.get("sample_posts"),
+            metric_score: r.get("metric_score"),
+            decision_source: r.get("decision_source"),
+            decided_at: r.try_get("decided_at").ok(),
+        }))
+    }
+
+    async fn list_open_submission_observations(&self) -> Result<Vec<SubmissionObservation>> {
+        let rows = sqlx::query(
+            "SELECT * FROM submission_observation WHERE decided_at IS NULL ORDER BY started_at ASC",
+        )
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| SubmissionObservation {
+                submission_id: r.get("submission_id"),
+                started_at: r.get("started_at"),
+                last_checked_at: r.try_get("last_checked_at").ok(),
+                sample_posts: r.get("sample_posts"),
+                metric_score: r.get("metric_score"),
+                decision_source: r.get("decision_source"),
+                decided_at: r.try_get("decided_at").ok(),
+            })
+            .collect())
+    }
+
+    async fn peer_window_stats(
+        &self,
+        peer_ids: &[i64],
+        days: i32,
+    ) -> Result<HashMap<i64, PeerWindowStats>> {
+        if peer_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut out: HashMap<i64, PeerWindowStats> = HashMap::new();
+        let rows = sqlx::query(
+            r#"
+            SELECT peer_id,
+                   COUNT(*)::bigint AS posts,
+                   COALESCE(SUM(views), 0)::bigint AS views,
+                   COALESCE(SUM(forwards), 0)::bigint AS forwards,
+                   COALESCE(SUM(replies), 0)::bigint AS replies
+            FROM indexed_documents
+            WHERE peer_id = ANY($1)
+              AND published_at >= NOW() - ($2::int * INTERVAL '1 day')
+            GROUP BY peer_id
+            "#,
+        )
+        .bind(peer_ids)
+        .bind(days)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        for r in &rows {
+            let peer_id: i64 = r.get("peer_id");
+            out.insert(
+                peer_id,
+                PeerWindowStats {
+                    peer_id,
+                    posts: r.get("posts"),
+                    views: r.get("views"),
+                    forwards: r.get("forwards"),
+                    replies: r.get("replies"),
+                    searches: 0,
+                },
+            );
+        }
+        let rows = sqlx::query(
+            r#"
+            SELECT source_group_id AS peer_id, COUNT(*)::bigint AS searches
+            FROM search_logs
+            WHERE source_group_id = ANY($1)
+              AND created_at >= NOW() - ($2::int * INTERVAL '1 day')
+            GROUP BY source_group_id
+            "#,
+        )
+        .bind(peer_ids)
+        .bind(days)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        for r in &rows {
+            let peer_id: i64 = r.get("peer_id");
+            out.entry(peer_id)
+                .or_insert_with(|| PeerWindowStats { peer_id, ..Default::default() })
+                .searches = r.get("searches");
+        }
+        Ok(out)
+    }
+
     async fn list_documents_admin(
         &self,
         kinds: &[DocKind],

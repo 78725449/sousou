@@ -843,6 +843,28 @@ pub struct SubmissionReview {
     pub updated_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SubmissionObservation {
+    pub submission_id: i64,
+    pub started_at: DateTime<Utc>,
+    pub last_checked_at: Option<DateTime<Utc>>,
+    pub sample_posts: i32,
+    pub metric_score: f64,
+    pub decision_source: String,
+    pub decided_at: Option<DateTime<Utc>>,
+}
+
+/// 3 天观察窗口内的采集指标（审核队列「质量/活跃」列）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PeerWindowStats {
+    pub peer_id: i64,
+    pub posts: i64,
+    pub views: i64,
+    pub forwards: i64,
+    pub replies: i64,
+    pub searches: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminAuditEntry {
     pub id: i64,

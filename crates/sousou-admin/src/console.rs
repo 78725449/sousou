@@ -2520,6 +2520,39 @@ pub struct SubmissionReviewsQuery {
     pub limit: Option<usize>,
 }
 
+fn submission_capabilities(gs: Option<&GroupSettings>) -> Vec<Value> {
+    let flag = |key: &str, label: &str, on: bool| json!({ "key": key, "label": label, "on": on });
+    match gs {
+        Some(g) => vec![
+            flag("group_search", "群内搜索", g.trigger_mode != "off"),
+            flag("self_promo", "自荐", g.self_promo_enabled),
+            flag("timed_ads", "定时广告", g.timed_ads.is_some()),
+            flag("welcome", "欢迎语", g.welcome_config.is_some()),
+            flag("captcha", "入群验证", g.captcha_enabled),
+            flag("ad_top", "置顶广告", false),
+            flag("cross_promo", "互推", false),
+            flag("boost", "助力", false),
+        ],
+        None => Vec::new(),
+    }
+}
+
+fn grade_of(score: f64) -> &'static str {
+    if score >= 0.80 {
+        "A"
+    } else if score >= 0.65 {
+        "B"
+    } else if score >= 0.50 {
+        "C"
+    } else if score >= 0.35 {
+        "D"
+    } else if score >= 0.20 {
+        "E"
+    } else {
+        "-"
+    }
+}
+
 pub async fn admin_list_submission_reviews(
     State(st): State<AdminState>,
     Query(q): Query<SubmissionReviewsQuery>,
@@ -2531,7 +2564,65 @@ pub async fn admin_list_submission_reviews(
         .storage
         .list_submission_reviews(status, kind, q.limit.unwrap_or(200).min(500), 0)
         .await?;
-    Ok(Json(json!({ "reviews": rows })))
+    let ids: Vec<i64> = rows.iter().map(|r| r.chat_id).collect();
+    let metrics = st
+        .engine
+        .storage
+        .peer_window_stats(&ids, 3)
+        .await
+        .unwrap_or_default();
+    let now = Utc::now();
+    let mut out: Vec<Value> = Vec::with_capacity(rows.len());
+    for review in rows {
+        let observation = st
+            .engine
+            .storage
+            .get_submission_observation(review.id)
+            .await
+            .ok()
+            .flatten();
+        let settings = st
+            .engine
+            .storage
+            .get_group_settings(review.chat_id)
+            .await
+            .ok()
+            .flatten();
+        let live_bot_admin = settings
+            .as_ref()
+            .map(|g| g.bot_is_admin)
+            .unwrap_or(review.bot_admin);
+        let peer = st.engine.storage.get_peer(review.chat_id).await.ok().flatten();
+        let window = metrics.get(&review.chat_id);
+        let score = observation
+            .as_ref()
+            .map(|o| o.metric_score)
+            .filter(|s| *s > 0.0)
+            .unwrap_or(review.algorithm_score);
+        let wait_hours = review
+            .created_at
+            .map(|t| (now - t).num_minutes() as f64 / 60.0)
+            .unwrap_or(0.0);
+        let mut value = serde_json::to_value(&review).unwrap_or_else(|_| json!({}));
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("observation".into(), json!(observation));
+            obj.insert("metrics".into(), json!(window));
+            obj.insert("capabilities".into(), json!(submission_capabilities(settings.as_ref())));
+            obj.insert("live_bot_admin".into(), json!(live_bot_admin));
+            obj.insert("wait_hours".into(), json!(wait_hours));
+            obj.insert("grade".into(), json!(grade_of(score)));
+            obj.insert(
+                "is_nsfw".into(),
+                json!(peer.as_ref().map(|p| p.is_nsfw).unwrap_or(false)),
+            );
+            obj.insert(
+                "avg_views".into(),
+                json!(peer.as_ref().map(|p| p.avg_views).unwrap_or(0.0)),
+            );
+        }
+        out.push(value);
+    }
+    Ok(Json(json!({ "reviews": out })))
 }
 
 #[derive(Deserialize)]
@@ -2559,7 +2650,7 @@ pub async fn admin_review_submission(
         .get_submission_review(id)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("submission review #{id}")))?;
-    if review.status != "pending" {
+    if review.status != "pending" && review.status != "observing" {
         return Err(ApiError::bad_request("该申请已经处理过"));
     }
     if body.approve && !review.bot_admin {
@@ -2602,6 +2693,13 @@ pub async fn admin_review_submission(
         )
         .await?
         .ok_or_else(|| ApiError::not_found(format!("submission review #{id}")))?;
+
+    if let Ok(Some(mut obs)) = st.engine.storage.get_submission_observation(review.id).await {
+        obs.decided_at = Some(Utc::now());
+        obs.last_checked_at = Some(Utc::now());
+        obs.decision_source = "manual".to_string();
+        let _ = st.engine.storage.upsert_submission_observation(&obs).await;
+    }
 
     let _ = st
         .engine
@@ -4086,5 +4184,224 @@ mod submission_weight_tests {
         pricing = default_ad_pricing();
         pricing["default_daily_budget_cents"] = json!(10);
         assert!(validate_ad_pricing(&pricing).is_err());
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 收录观察期：3 天窗口 → 自动收录 / 自动驳回 / 掉管理员即时驳回
+// ----------------------------------------------------------------------------
+
+const OBSERVATION_HOURS: i64 = 72;
+const OBSERVATION_MIN_POSTS: i64 = 10;
+const OBSERVATION_MIN_SCORE: f64 = 0.20;
+
+fn window_score(peer: Option<&TgPeer>, stats: &PeerWindowStats) -> f64 {
+    let quality = peer.map(|p| p.quality_score).unwrap_or(0.5);
+    let avg_views = if stats.posts > 0 {
+        stats.views as f64 / stats.posts as f64
+    } else {
+        0.0
+    };
+    let reach = (avg_views / 5000.0).clamp(0.0, 1.0);
+    let engage_raw = if stats.views > 0 {
+        (stats.forwards + stats.replies * 2) as f64 / stats.views as f64
+    } else {
+        0.0
+    };
+    let engage = (engage_raw * 20.0).clamp(0.0, 1.0);
+    (0.6 * quality + 0.25 * reach + 0.15 * engage).clamp(0.0, 1.0)
+}
+
+async fn notify_submitter(st: &AdminState, tg_uid: i64, text: &str) {
+    if tg_uid <= 0 {
+        return;
+    }
+    let Some(endpoint) = st.config.bot_endpoints.first() else {
+        return;
+    };
+    let base = std::env::var("TELOXIDE_API_URL")
+        .unwrap_or_else(|_| "https://api.telegram.org".to_string());
+    let url = format!("{}/bot{}/sendMessage", base.trim_end_matches('/'), endpoint.token);
+    let body = json!({ "chat_id": tg_uid, "text": text });
+    match reqwest::Client::new().post(&url).json(&body).send().await {
+        Ok(resp) if resp.status().is_success() => {}
+        Ok(resp) => tracing::warn!("notify submitter failed: {}", resp.status()),
+        Err(e) => tracing::warn!("notify submitter error: {e}"),
+    }
+}
+
+async fn reject_submission(st: &AdminState, review: &SubmissionReview, note: &str, source: &str) {
+    let _ = st
+        .engine
+        .storage
+        .review_submission(review.id, "rejected", None, None, note, 0)
+        .await;
+    let _ = st
+        .engine
+        .storage
+        .record_peer_review(&PeerReview {
+            peer_id: review.chat_id,
+            verdict: "reject".to_string(),
+            reason_code: source.to_string(),
+            source: "system".to_string(),
+            note: note.to_string(),
+            reviewed_at: Utc::now(),
+        })
+        .await;
+    audit(
+        st,
+        "submission.reject",
+        &format!("submission:{}", review.id),
+        json!({ "source": source, "note": note }),
+    )
+    .await;
+    notify_submitter(st, review.submitted_by, note).await;
+}
+
+async fn approve_submission(
+    st: &AdminState,
+    review: &SubmissionReview,
+    score: f64,
+    source: &str,
+) -> Result<Vec<String>> {
+    let updated = st
+        .engine
+        .storage
+        .review_submission(review.id, "approved", None, Some(score), "", 0)
+        .await?
+        .ok_or_else(|| SousouError::NotFound(format!("submission {}", review.id)))?;
+    let _ = st
+        .engine
+        .storage
+        .record_peer_review(&PeerReview {
+            peer_id: review.chat_id,
+            verdict: "accept".to_string(),
+            reason_code: source.to_string(),
+            source: "system".to_string(),
+            note: String::new(),
+            reviewed_at: Utc::now(),
+        })
+        .await;
+    let weights = load_algorithm_weights(st).await;
+    let targets = apply_submission_to_rankings(st, &updated, &weights).await?;
+    audit(
+        st,
+        "submission.approve",
+        &format!("submission:{}", review.id),
+        json!({ "source": source, "score": score, "ranking_targets": targets }),
+    )
+    .await;
+    notify_submitter(
+        st,
+        review.submitted_by,
+        &format!(
+            "✅ 你的收录申请已通过（综合分 {:.2}，{} 级），已加入榜单和采集队列。",
+            score,
+            grade_of(score)
+        ),
+    )
+    .await;
+    Ok(targets)
+}
+
+pub async fn evaluate_observations(st: &AdminState) {
+    let observations = match st.engine.storage.list_open_submission_observations().await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("load observations failed: {e}");
+            return;
+        }
+    };
+    for mut observation in observations {
+        let Some(review) = st
+            .engine
+            .storage
+            .get_submission_review(observation.submission_id)
+            .await
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        if review.status != "observing" {
+            observation.decided_at = Some(Utc::now());
+            observation.decision_source = "stale".to_string();
+            let _ = st
+                .engine
+                .storage
+                .upsert_submission_observation(&observation)
+                .await;
+            continue;
+        }
+        let settings = st
+            .engine
+            .storage
+            .get_group_settings(review.chat_id)
+            .await
+            .ok()
+            .flatten();
+        let is_admin = settings
+            .as_ref()
+            .map(|g| g.bot_is_admin)
+            .unwrap_or(review.bot_admin);
+        if !is_admin {
+            let note = format!(
+                "检测到「{}」被解除了管理员权限，本次收录申请失败，请在目标频道/群组将机器人设为管理员后重新提交收录申请。",
+                if review.chat_title.trim().is_empty() {
+                    review.chat_id.to_string()
+                } else {
+                    review.chat_title.clone()
+                }
+            );
+            reject_submission(st, &review, &note, "admin_lost").await;
+            observation.last_checked_at = Some(Utc::now());
+            observation.decided_at = Some(Utc::now());
+            observation.decision_source = "admin_lost".to_string();
+            let _ = st
+                .engine
+                .storage
+                .upsert_submission_observation(&observation)
+                .await;
+            continue;
+        }
+        if Utc::now() - observation.started_at < chrono::Duration::hours(OBSERVATION_HOURS) {
+            continue;
+        }
+        let stats = st
+            .engine
+            .storage
+            .peer_window_stats(&[review.chat_id], 3)
+            .await
+            .unwrap_or_default()
+            .get(&review.chat_id)
+            .cloned()
+            .unwrap_or_default();
+        let peer = st.engine.storage.get_peer(review.chat_id).await.ok().flatten();
+        let score = window_score(peer.as_ref(), &stats);
+        observation.last_checked_at = Some(Utc::now());
+        observation.sample_posts = stats.posts as i32;
+        observation.metric_score = score;
+        if stats.posts < OBSERVATION_MIN_POSTS || score < OBSERVATION_MIN_SCORE {
+            let note = format!(
+                "3 天观察期结束：综合分 {:.2}（{} 级），样本 {} 条，未达到收录门槛（≥{:.2} 且样本 ≥{} 条），本次申请自动驳回。",
+                score,
+                grade_of(score),
+                stats.posts,
+                OBSERVATION_MIN_SCORE,
+                OBSERVATION_MIN_POSTS
+            );
+            reject_submission(st, &review, &note, "auto_reject").await;
+            observation.decided_at = Some(Utc::now());
+            observation.decision_source = "auto_reject".to_string();
+        } else {
+            let _ = approve_submission(st, &review, score, "auto_approve").await;
+            observation.decided_at = Some(Utc::now());
+            observation.decision_source = "auto_approve".to_string();
+        }
+        let _ = st
+            .engine
+            .storage
+            .upsert_submission_observation(&observation)
+            .await;
     }
 }

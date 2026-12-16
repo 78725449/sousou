@@ -610,3 +610,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .chip.grade-c { background: color-mix(in oklab, #22d3ee 26%, transparent); color: #a5f3fc; font-weight: 650; border: 1px solid color-mix(in oklab, #22d3ee 55%, transparent); }
 .chip.grade-d { background: color-mix(in oklab, #94a3b8 24%, transparent); color: #cbd5e1; font-weight: 600; border: 1px solid color-mix(in oklab, #94a3b8 55%, transparent); }
 .chip.grade-e { background: color-mix(in oklab, #60a5fa 30%, transparent); color: #bfdbfe; font-weight: 600; border: 1px solid color-mix(in oklab, #60a5fa 55%, transparent); }
+
+
+.caps { display: flex; flex-wrap: wrap; gap: 4px; max-width: 220px; }
+.caps .chip { font-size: 10.5px; padding: 1px 6px; }

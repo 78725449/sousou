@@ -11,6 +11,7 @@ pub struct MemoryStorage {
     peers: DashMap<i64, TgPeer>,
     peer_categories: DashMap<i64, Option<i64>>,
     peer_hot_categories: DashMap<i64, Option<i64>>,
+    submission_observations: DashMap<i64, SubmissionObservation>,
     docs: DashMap<String, IndexedDocument>,
     edges: RwLock<HashMap<(i64, i64, EdgeKind), f64>>,
     user_clicks: DashMap<i64, HashMap<DocKind, u64>>,
@@ -106,10 +107,11 @@ impl MemoryStorage {
                 enabled: true,
             })
             .collect();
-        Self {
+        let store = Self {
             peers: DashMap::new(),
             peer_categories: DashMap::new(),
             peer_hot_categories: DashMap::new(),
+            submission_observations: DashMap::new(),
             docs: DashMap::new(),
             edges: RwLock::new(HashMap::new()),
             user_clicks: DashMap::new(),
@@ -152,7 +154,74 @@ impl MemoryStorage {
             ranking_snapshots: RwLock::new(HashMap::new()),
             ranking_entries: RwLock::new(Vec::new()),
             submission_reviews: RwLock::new(Vec::new()),
-        }
+        };
+        store.seed_demo_submissions();
+        store
+    }
+
+    /// Demo console data: a few submissions across every status so the review
+    /// queue is explorable without a live bot.
+    fn seed_demo_submissions(&self) {
+        let now = Utc::now();
+        let make = |id: i64,
+                    chat_id: i64,
+                    username: &str,
+                    title: &str,
+                    kind: &str,
+                    members: i32,
+                    status: &str,
+                    score: f64,
+                    hours_ago: i64| SubmissionReview {
+            id,
+            chat_id,
+            chat_username: Some(username.to_string()),
+            chat_title: title.to_string(),
+            kind: kind.to_string(),
+            submitted_by: 7100001,
+            member_count: members,
+            bot_admin: true,
+            status: status.to_string(),
+            review_note: String::new(),
+            corrected_kind: None,
+            corrected_score: None,
+            algorithm_score: score,
+            reviewed_by: None,
+            reviewed_at: None,
+            created_at: Some(now - chrono::Duration::hours(hours_ago)),
+            updated_at: Some(now),
+        };
+        let rows = vec![
+            make(1, 1002, "rust_zh_group", "Rust 高性能后端与搜索引擎技术群", "group", 21_500, "observing", 0.72, 30),
+            make(2, 2001, "hd_cinema_archive", "蓝光原盘中字正片直出库 4K", "channel", 128_000, "observing", 0.81, 10),
+            make(3, 2003, "repost_clone_mirror", "搬运号镜像影院", "channel", 9_400, "pending", 0.55, 2),
+            make(4, 1999, "web3_alpha_vip888", "Web3 链上阿尔法研究院【官方客服带单VIP】", "channel", 89_000, "approved", 0.61, 96),
+            make(5, 2002, "vip_bait_spammer", "每日热门资源预览馆", "channel", 35_000, "rejected", 0.28, 120),
+        ];
+        *self.submission_reviews.write() = rows;
+        self.submission_observations.insert(
+            1,
+            SubmissionObservation {
+                submission_id: 1,
+                started_at: now - chrono::Duration::hours(30),
+                last_checked_at: None,
+                sample_posts: 0,
+                metric_score: 0.0,
+                decision_source: String::new(),
+                decided_at: None,
+            },
+        );
+        self.submission_observations.insert(
+            2,
+            SubmissionObservation {
+                submission_id: 2,
+                started_at: now - chrono::Duration::hours(10),
+                last_checked_at: None,
+                sample_posts: 0,
+                metric_score: 0.0,
+                decision_source: String::new(),
+                decided_at: None,
+            },
+        );
     }
 
     fn today() -> NaiveDate {
@@ -2116,6 +2185,52 @@ impl StorageRepository for MemoryStorage {
         row.reviewed_at = Some(Utc::now());
         row.updated_at = Some(Utc::now());
         Ok(Some(row.clone()))
+    }
+
+    async fn upsert_submission_observation(&self, o: &SubmissionObservation) -> Result<()> {
+        self.submission_observations.insert(o.submission_id, o.clone());
+        Ok(())
+    }
+
+    async fn get_submission_observation(
+        &self,
+        submission_id: i64,
+    ) -> Result<Option<SubmissionObservation>> {
+        Ok(self.submission_observations.get(&submission_id).map(|v| v.clone()))
+    }
+
+    async fn list_open_submission_observations(&self) -> Result<Vec<SubmissionObservation>> {
+        let mut out: Vec<SubmissionObservation> = self
+            .submission_observations
+            .iter()
+            .filter(|o| o.decided_at.is_none())
+            .map(|o| o.value().clone())
+            .collect();
+        out.sort_by_key(|o| o.started_at);
+        Ok(out)
+    }
+
+    async fn peer_window_stats(
+        &self,
+        peer_ids: &[i64],
+        days: i32,
+    ) -> Result<HashMap<i64, PeerWindowStats>> {
+        let since = Utc::now() - chrono::Duration::days(days as i64);
+        let mut out: HashMap<i64, PeerWindowStats> = HashMap::new();
+        for doc in self.docs.iter() {
+            if !peer_ids.contains(&doc.peer_id) || doc.published_at < since {
+                continue;
+            }
+            let entry = out.entry(doc.peer_id).or_insert_with(|| PeerWindowStats {
+                peer_id: doc.peer_id,
+                ..Default::default()
+            });
+            entry.posts += 1;
+            entry.views += doc.views as i64;
+            entry.forwards += doc.forwards as i64;
+            entry.replies += doc.replies as i64;
+        }
+        Ok(out)
     }
 
     async fn list_documents_admin(

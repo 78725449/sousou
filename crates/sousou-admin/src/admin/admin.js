@@ -105,7 +105,7 @@ const LABELS = {
   withdrawal: { pending: ['待打款', 'warn'], paid: ['已打款', 'good'], rejected: ['已驳回', 'bad'] },
   report: { open: ['待处理', 'warn'], resolved: ['已下架', 'good'], dismissed: ['已忽略', ''] },
   peer: { active: ['正常', 'good'], pending: ['待审核', 'warn'], blacklisted: ['已拉黑', 'bad'], dead: ['已下线', ''] },
-  submission: { pending: ['待审核', 'warn'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
+  submission: { observing: ['观察中', 'warn'], pending: ['待审核', 'warn'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
   verdict: { accept: ['通过', 'good'], reject: ['拒绝', 'bad'], review: ['待人工', 'warn'] },
   reviewSource: { rules: '规则', ai: 'AI', admin: '人工' },
   reason: {
@@ -2886,52 +2886,51 @@ async function renderCollection(params) {
 }
 
 function submissionTabs(current) {
-  return h('nav', { class: 'tabs', 'aria-label': '审核状态' },
-    [['pending', '待审核'], ['approved', '已通过'], ['rejected', '已驳回'], ['all', '全部']].map(([value, label]) => h('a', {
+  return h('nav', { class: 'tabs', 'aria-label': '收录审核状态' },
+    [['observing', '观察中'], ['pending', '待处理'], ['approved', '已通过'], ['rejected', '已驳回'], ['all', '全部']].map(([value, label]) => h('a', {
       href: hashFor('submission-queue', { status: value }),
       'aria-current': value === current ? 'page' : null,
       text: label,
     })));
 }
 
+function hoursLeft(observation) {
+  if (!observation?.started_at) return null;
+  const elapsed = (Date.now() - new Date(observation.started_at).getTime()) / 3600000;
+  return Math.max(0, 72 - elapsed);
+}
+
 async function renderSubmissionQueue(params) {
-  const status = params.get('status') || 'pending';
+  const status = params.get('status') || 'observing';
   const data = await api(`/api/admin/submission-reviews?status=${encodeURIComponent(status)}&limit=300`);
   const rows = Array.isArray(data.reviews) ? data.reviews : [];
 
-  const approve = (r) => button('通过', async () => {
+  const approve = (r) => button('收录', async () => {
+    const left = hoursLeft(r.observation);
     const done = await formDialog({
-      title: `通过收录「${r.chat_title || r.chat_username || r.chat_id}」`,
-      description: '通过后会把账号写入对应榜单，并按收录规则排名；分类/评级可在这里人工矫正。',
+      title: `立即收录「${r.chat_title || r.chat_username || r.chat_id}」？`,
+      description: left === null
+        ? '通过后写入榜单并进入采集队列。'
+        : `将跳过剩余 ${left.toFixed(1)} 小时观察期，立即通过。`,
       summary: kv([
         ['目标', r.chat_username ? `@${r.chat_username}` : String(r.chat_id)],
         ['类型', LABELS.peerType[r.kind] || r.kind],
         ['成员数', fmtCompact(r.member_count)],
-        ['机器人管理员', r.bot_admin ? '✅' : '❌'],
+        ['机器人管理员', r.live_bot_admin ? '✅' : '❌'],
       ]),
-      fields: [
-        { name: 'corrected_kind', label: '分类（留空按原分类）', type: 'select', value: '', options: [['', '按原分类'], ['channel', '频道'], ['group', '群组'], ['video', '视频']] },
-        { name: 'corrected_score', label: '人工评级（0–1，留空用算法分）', type: 'number', min: '0', max: '1', step: '0.01' },
-        { name: 'note', label: '审核备注', type: 'textarea' },
-      ],
-      submitLabel: '通过并进入榜单',
-      onSubmit: (v) => api(`/api/admin/submission-reviews/${r.id}/review`, {
+      submitLabel: '确认收录',
+      onSubmit: () => api(`/api/admin/submission-reviews/${r.id}/review`, {
         method: 'POST',
-        body: {
-          approve: true,
-          corrected_kind: v.corrected_kind || null,
-          corrected_score: String(v.corrected_score).trim() === '' ? null : Number(v.corrected_score),
-          note: v.note,
-        },
+        body: { approve: true, note: '人工收录（跳过观察期）' },
       }),
     });
-    if (done !== null) { toast('已通过收录申请'); await afterMutation(); }
+    if (done !== null) { toast('已收录'); await afterMutation(); }
   }, 'btn btn-sm btn-primary');
 
   const reject = (r) => button('驳回', async () => {
     const done = await formDialog({
-      title: `驳回收录「${r.chat_title || r.chat_username || r.chat_id}」`,
-      description: '驳回原因会记录在审核队列，方便下次重新提交时参考。',
+      title: `驳回「${r.chat_title || r.chat_username || r.chat_id}」`,
+      description: '驳回原因会通知提交人，并记录在审核队列。',
       fields: [{ name: 'note', label: '驳回原因', type: 'textarea', required: true }],
       submitLabel: '驳回',
       tone: 'danger',
@@ -2939,42 +2938,71 @@ async function renderSubmissionQueue(params) {
         method: 'POST', body: { approve: false, note: v.note },
       }),
     });
-    if (done !== null) { toast('已驳回收录申请'); await afterMutation(); }
-  });
+    if (done !== null) { toast('已驳回'); await afterMutation(); }
+  }, 'btn btn-sm btn-danger');
+
+  const qualityCell = (r) => {
+    const m = r.metrics || {};
+    const left = r.status === 'observing' ? hoursLeft(r.observation) : null;
+    const text = r.kind === 'group'
+      ? `${m.posts ?? 0} 条 · 🔍 ${m.searches ?? 0}`
+      : `${m.posts ?? 0} 条 · ${fmtCompact(m.views ?? 0)} 浏览`;
+    return h('div', { class: 'cell-main' },
+      h('span', { text }),
+      h('span', { class: 'row' },
+        r.grade && r.grade !== '-' ? h('span', { class: `chip grade-${r.grade.toLowerCase()}`, text: r.grade }) : null,
+        left !== null ? h('span', { class: 'sub', text: `剩余 ${left.toFixed(1)}h` }) : null));
+  };
+
+  const capsCell = (r) => {
+    const caps = (r.capabilities || []).filter((c) => c.on);
+    if (!caps.length) return h('span', { class: 'muted', text: '—' });
+    return h('div', { class: 'caps' }, caps.map((c) => h('span', { class: 'chip', text: c.label })));
+  };
 
   const table = dataTable({
-    caption: '收录审核队列',
+    caption: '收录观察队列',
     rows,
-    empty: status === 'pending' ? '没有待审核的收录申请。' : '没有符合条件的申请。',
+    empty: status === 'observing'
+      ? '没有观察中的申请。'
+      : status === 'pending' ? '没有待处理的申请。' : '没有符合条件的申请。',
     columns: [
-      {
-        label: '申请对象',
-        render: (r) => [
-          h('b', { text: r.chat_title || r.chat_username || String(r.chat_id) }),
-          h('span', { class: 'sub' },
-            r.chat_username ? extLink(`https://t.me/${r.chat_username}`, `@${r.chat_username}`) : String(r.chat_id)),
-        ],
-      },
-      { label: '类型', render: (r) => LABELS.peerType[r.kind] || r.kind },
       { label: '提交人', render: (r) => uidLink(r.submitted_by) },
-      { label: '成员数', num: true, render: (r) => fmtCompact(r.member_count) },
-      { label: '机器人管理员', render: (r) => r.bot_admin ? h('span', { class: 'badge good', text: '✅ 是' }) : h('span', { class: 'badge bad', text: '❌ 否' }) },
-      { label: '算法分', num: true, render: (r) => Number(r.algorithm_score || 0).toFixed(3) },
       {
-        label: '状态',
-        render: (r) => [badge(LABELS.submission, r.status),
-          r.corrected_kind ? h('span', { class: 'sub', text: `矫正：${LABELS.peerType[r.corrected_kind] || r.corrected_kind}` }) : null,
-          r.review_note ? h('span', { class: 'sub wrap-anywhere', text: r.review_note }) : null],
+        label: '资源',
+        render: (r) => h('div', { class: 'cell-main' },
+          h('b', { text: r.chat_title || r.chat_username || String(r.chat_id) }),
+          h('span', { text: r.chat_username ? `@${r.chat_username} · ${r.chat_id}` : String(r.chat_id) }),
+          status === 'all' ? h('span', { class: 'chip', text: LABELS.submission?.[r.status]?.[0] || r.status }) : null),
       },
-      { label: '提交时间', render: (r) => time(r.created_at) },
+      { label: '类型', render: (r) => h('span', { class: 'chip', text: r.kind === 'channel' ? '📣 频道' : '👥 群组' }) },
       {
-        label: '操作',
-        render: (r) => r.status === 'pending'
-          ? h('div', { class: 'actions' }, approve(r), reject(r))
-          : h('span', { class: 'muted', text: r.reviewed_at ? `已处理 ${fmtTime(r.reviewed_at)}` : '—' }),
+        label: 'BOT',
+        render: (r) => h('span', {
+          class: `chip ${r.live_bot_admin ? 'good' : 'bad'}`,
+          text: r.live_bot_admin ? '管理员' : '非管理员',
+        }),
+      },
+      { label: '人数', num: true, render: (r) => fmtCompact(r.member_count) },
+      { label: '质量 / 活跃（3天）', render: qualityCell },
+      { label: '功能使用', render: capsCell },
+      {
+        label: '成人',
+        render: (r) => (r.is_nsfw
+          ? h('span', { class: 'filter-glyph', title: '成人内容', text: '🔞' })
+          : h('span', { class: 'filter-dot', title: '非成人内容' })),
+      },
+      {
+        label: '收录',
+        render: (r) => (r.status === 'observing' || r.status === 'pending') ? approve(r) : h('span', { class: 'muted', text: '—' }),
+      },
+      {
+        label: '驳回',
+        render: (r) => (r.status === 'observing' || r.status === 'pending') ? reject(r) : h('span', { class: 'muted', text: '—' }),
       },
     ],
   });
+
   return {
     body: h('div', { class: 'stack' }, submissionTabs(status), table),
     actions: [refreshButton()],
