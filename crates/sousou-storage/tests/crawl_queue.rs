@@ -184,3 +184,42 @@ async fn blacklisted_peers_are_found_in_one_batch() {
         assert!(store.blacklisted_peers(&[]).await.unwrap().is_empty(), "[{name}]");
     }
 }
+
+#[tokio::test]
+async fn crawler_account_roles_and_cooldown_roundtrip() {
+    for (name, store) in backends().await {
+        let id = format!(
+            "role_acc_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() % 1_000_000_000
+        );
+        let cooldown = chrono::Utc::now() + chrono::Duration::seconds(30);
+        let acc = CrawlerAccount {
+            id: id.clone(),
+            phone_masked: "mask".into(),
+            session_path: "session".into(),
+            proxy_url: None,
+            status: "healthy".into(),
+            flood_wait_until: None,
+            joined_groups_count: 0,
+            daily_joins: 0,
+            total_crawled: 0,
+            health_score: 100.0,
+            roles: Vec::new(),
+            cooldown_until: None,
+        };
+        store.upsert_crawler_account(&acc).await.unwrap();
+        let mut updated = acc.clone();
+        updated.roles = vec!["executor_reserved".into(), "executor".into()];
+        updated.cooldown_until = Some(cooldown);
+        store.upsert_crawler_account(&updated).await.unwrap();
+        let got = store
+            .list_crawler_accounts()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == id)
+            .expect("account present");
+        assert_eq!(got.roles, vec!["executor_reserved", "executor"], "[{name}]");
+        assert_eq!(got.cooldown_until, Some(cooldown), "[{name}]");
+    }
+}

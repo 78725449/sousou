@@ -75,6 +75,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/agent/tasks/{id}/complete", post(console::agent_complete_task))
         .route("/api/tgcred/recompute", post(trigger_tgcred))
         .route("/api/crawler/accounts", get(list_accounts))
+        .route("/api/crawler/accounts/{id}/roles", axum::routing::post(set_crawler_account_roles))
         .route("/api/crawler/queue", get(list_queue))
         .route("/api/crawler/submit", post(submit_crawl))
         .route("/api/ads", get(list_ads).post(create_ad))
@@ -731,6 +732,54 @@ async fn list_accounts(headers: HeaderMap, State(st): State<AdminState>) -> impl
     (StatusCode::OK, Json(json!(list)))
 }
 
+#[derive(Deserialize)]
+struct CrawlerAccountRolesReq {
+    roles: Vec<String>,
+}
+
+async fn set_crawler_account_roles(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<CrawlerAccountRolesReq>,
+) -> impl IntoResponse {
+    if let Err(resp) = check_admin_token(&headers, &st.config.admin_api_token) {
+        return resp;
+    }
+    let mut normalized: Vec<String> = Vec::new();
+    for raw in &body.roles {
+        let role = raw.trim().to_ascii_lowercase();
+        if role.is_empty() {
+            continue;
+        }
+        let Some(parsed) = sousou_crawler::AccountRole::parse(&role) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("unknown account role: {raw}") })),
+            );
+        };
+        let s = parsed.as_str().to_string();
+        if !normalized.contains(&s) {
+            normalized.push(s);
+        }
+    }
+    if normalized.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "roles cannot be empty" })),
+        );
+    }
+    match st.crawler.mtproto_pool.set_account_roles(&id, &normalized).await {
+        Some(account) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "account": account })),
+        ),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("crawler account not loaded: {id}") })),
+        ),
+    }
+}
 async fn list_queue(headers: HeaderMap, State(st): State<AdminState>) -> impl IntoResponse {
     if let Err(resp) = check_admin_token(&headers, &st.config.admin_api_token) {
         return resp;

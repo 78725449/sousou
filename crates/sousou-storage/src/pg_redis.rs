@@ -27,6 +27,7 @@ const FEDERATION_NODES_SQL: &str = include_str!("../../../migrations/0016_federa
 const MENU_RANKINGS_SQL: &str = include_str!("../../../migrations/0017_menu_rankings.sql");
 const BOT_DOC_KIND_SQL: &str = include_str!("../../../migrations/0018_bot_doc_kind.sql");
 const RESOURCE_TIERS_SQL: &str = include_str!("../../../migrations/0028_resource_tiers.sql");
+const CRAWLER_ACCOUNT_ROLES_SQL: &str = include_str!("../../../migrations/0029_crawler_account_roles.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -305,6 +306,7 @@ impl PostgresRedisStorage {
             ("0017_menu_rankings", MENU_RANKINGS_SQL),
             ("0018_bot_doc_kind", BOT_DOC_KIND_SQL),
             ("0028_resource_tiers", RESOURCE_TIERS_SQL),
+            ("0029_crawler_account_roles", CRAWLER_ACCOUNT_ROLES_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -993,6 +995,12 @@ impl StorageRepository for PostgresRedisStorage {
                 daily_joins: r.get("daily_joins"),
                 total_crawled: r.get::<i64, _>("total_crawled") as u64,
                 health_score: r.get("health_score"),
+                roles: r
+                    .try_get::<Vec<String>, _>("roles")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(sousou_core::default_crawler_roles),
+                cooldown_until: r.try_get("cooldown_until").ok().flatten(),
             })
             .collect())
     }
@@ -1000,8 +1008,8 @@ impl StorageRepository for PostgresRedisStorage {
     async fn upsert_crawler_account(&self, a: &CrawlerAccount) -> Result<()> {
         sqlx::query(
             r#"
-            INSERT INTO crawler_accounts (id, phone_masked, session_path, proxy_url, status, flood_wait_until, joined_groups_count, daily_joins, total_crawled, health_score, last_used_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
+            INSERT INTO crawler_accounts (id, phone_masked, session_path, proxy_url, status, flood_wait_until, joined_groups_count, daily_joins, total_crawled, health_score, roles, cooldown_until, last_used_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())
             ON CONFLICT (id) DO UPDATE SET
                 status = EXCLUDED.status,
                 flood_wait_until = EXCLUDED.flood_wait_until,
@@ -1009,6 +1017,8 @@ impl StorageRepository for PostgresRedisStorage {
                 daily_joins = EXCLUDED.daily_joins,
                 total_crawled = EXCLUDED.total_crawled,
                 health_score = EXCLUDED.health_score,
+                roles = EXCLUDED.roles,
+                cooldown_until = EXCLUDED.cooldown_until,
                 last_used_at = NOW()
             "#,
         )
@@ -1022,6 +1032,8 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(a.daily_joins)
         .bind(a.total_crawled as i64)
         .bind(a.health_score)
+        .bind(&a.roles)
+        .bind(a.cooldown_until)
         .execute(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;

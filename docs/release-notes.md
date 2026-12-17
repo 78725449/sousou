@@ -190,3 +190,8 @@ cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Au
 - 聚合搜索与顺路采集可开关，且自有/聚合去重排序稳定。
 - 四榜算法与收录规则可配置并定时重算。
 - 系统设置/权限配置完成表单化。
+
+## 2026-12-17 协议号统一调度池
+- `crawler_accounts` 新增角色（`resident/similar/listener/executor/executor_reserved`）与 `cooldown_until`（迁移 `0029_crawler_account_roles.sql`），历史账号默认 `resident+similar`。
+- `MtprotoAccountPool` 统一租约调度：单账号单任务互斥、角色过滤、交互搜索预留池优先、后台任务遵守主动冷却、FloodWait/Banned 硬限制优先；相似频道与私密群采集改走同一租约接口。
+- 后台「采集账号」展示角色并支持 `POST /api/crawler/accounts/{id}/roles` 配置角色。

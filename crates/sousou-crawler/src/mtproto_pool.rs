@@ -25,6 +25,87 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tracing::{info, warn};
 
+pub const ROLE_RESIDENT: &str = "resident";
+pub const ROLE_SIMILAR: &str = "similar";
+pub const ROLE_LISTENER: &str = "listener";
+pub const ROLE_EXECUTOR: &str = "executor";
+pub const ROLE_EXECUTOR_RESERVED: &str = "executor_reserved";
+
+/// 协议号角色：同一账号池按角色与租约分派，同一时刻最多持有一个租约。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountRole {
+    Resident,
+    Similar,
+    Listener,
+    Executor,
+    ExecutorReserved,
+}
+
+impl AccountRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Resident => ROLE_RESIDENT,
+            Self::Similar => ROLE_SIMILAR,
+            Self::Listener => ROLE_LISTENER,
+            Self::Executor => ROLE_EXECUTOR,
+            Self::ExecutorReserved => ROLE_EXECUTOR_RESERVED,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            ROLE_RESIDENT => Some(Self::Resident),
+            ROLE_SIMILAR => Some(Self::Similar),
+            ROLE_LISTENER => Some(Self::Listener),
+            ROLE_EXECUTOR => Some(Self::Executor),
+            ROLE_EXECUTOR_RESERVED => Some(Self::ExecutorReserved),
+            _ => None,
+        }
+    }
+}
+
+pub fn normalize_account_roles(raw_roles: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in raw_roles {
+        if let Some(role) = AccountRole::parse(raw) {
+            let s = role.as_str().to_string();
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    if out.is_empty() {
+        default_crawler_roles()
+    } else {
+        out
+    }
+}
+fn account_has_role(account: &CrawlerAccount, role: AccountRole) -> bool {
+    if account.roles.is_empty() {
+        // 历史账号默认只服务采集/相似频道，不影响旧视频采集链路。
+        return matches!(role, AccountRole::Resident | AccountRole::Similar);
+    }
+    account
+        .roles
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(role.as_str()))
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+struct ActiveLease {
+    role: AccountRole,
+    interactive: bool,
+}
+
+/// 一次协议号租约：调用方持有时该账号不会再被分配给其他任务；调用结束必须 release_lease。
+pub struct AccountLease {
+    pub account_id: String,
+    pub role: AccountRole,
+    pub interactive: bool,
+    pub client: Client,
+}
+
 pub struct ActiveMtprotoSlot {
     pub meta: CrawlerAccount,
     pub client: Client,
@@ -32,6 +113,7 @@ pub struct ActiveMtprotoSlot {
     counters_day: chrono::NaiveDate,
     similar_calls_today: u32,
     last_similar_call: Option<std::time::Instant>,
+    active_lease: Option<ActiveLease>,
 }
 
 impl ActiveMtprotoSlot {
@@ -140,18 +222,31 @@ impl MtprotoAccountPool {
         let client = Client::new(sender_pool.handle);
         tokio::spawn(sender_pool.runner.run());
 
-        let meta = CrawlerAccount {
-            id: id.clone(),
-            phone_masked: format!("session:{id}"),
-            session_path: source,
-            proxy_url: None,
-            status: "healthy".to_string(),
-            flood_wait_until: None,
-            joined_groups_count: 0,
-            daily_joins: 0,
-            total_crawled: 0,
-            health_score: 100.0,
-        };
+        let mut meta = self
+            .storage
+            .list_crawler_accounts()
+            .await
+            .ok()
+            .and_then(|rows| rows.into_iter().find(|a| a.id == id))
+            .unwrap_or_else(|| CrawlerAccount {
+                id: id.clone(),
+                phone_masked: format!("session:{id}"),
+                session_path: source.clone(),
+                proxy_url: None,
+                status: "healthy".to_string(),
+                flood_wait_until: None,
+                joined_groups_count: 0,
+                daily_joins: 0,
+                total_crawled: 0,
+                health_score: 100.0,
+                roles: default_crawler_roles(),
+                cooldown_until: None,
+            });
+        meta.id = id.clone();
+        meta.session_path = source;
+        if meta.roles.is_empty() {
+            meta.roles = default_crawler_roles();
+        }
         let _ = self.storage.upsert_crawler_account(&meta).await;
         self.slots
             .write()
@@ -161,6 +256,7 @@ impl MtprotoAccountPool {
                 counters_day: Utc::now().date_naive(),
                 similar_calls_today: 0,
                 last_similar_call: None,
+                active_lease: None,
             })));
         info!("Loaded MTProto crawler session '{}'", id);
         Ok(())
@@ -170,88 +266,176 @@ impl MtprotoAccountPool {
         self.slots.read().len()
     }
 
-    /// Picks an account that may make a similar-channel lookup now: healthy, not in a
-    /// flood wait, at least SIMILAR_CALL_SPACING since its last lookup, under the daily cap.
-    fn acquire_similar_slot(&self) -> Option<(String, Client)> {
-        let slots = self.slots.read();
-        let now = Utc::now();
-        let len = slots.len();
-        if len == 0 {
-            return None;
-        }
-        let start = self.rr_cursor.fetch_add(1, Ordering::Relaxed);
-        for offset in 0..len {
-            let mut slot = slots[(start + offset) % len].write();
-            slot.roll_day();
-            if slot.meta.status == "flood_wait" && slot.meta.flood_wait_until.map(|u| now >= u).unwrap_or(true) {
-                slot.meta.status = "healthy".to_string();
-                slot.meta.flood_wait_until = None;
-            }
-            let spaced = slot
-                .last_similar_call
-                .map(|t| t.elapsed() >= SIMILAR_CALL_SPACING)
-                .unwrap_or(true);
-            if slot.meta.status == "healthy" && spaced && slot.similar_calls_today < self.similar_daily_cap {
-                slot.similar_calls_today += 1;
-                slot.last_similar_call = Some(std::time::Instant::now());
-                slot.meta.total_crawled += 1;
-                return Some((slot.meta.id.clone(), slot.client.clone()));
-            }
-        }
-        None
+    fn cooldown_secs_for(role: AccountRole) -> i64 {
+        let (key, default) = match role {
+            AccountRole::Executor => ("CRAWLER_EXECUTOR_COOLDOWN_SECS", 5),
+            AccountRole::ExecutorReserved => ("CRAWLER_EXECUTOR_RESERVED_COOLDOWN_SECS", 2),
+            AccountRole::Listener => ("CRAWLER_LISTENER_COOLDOWN_SECS", 0),
+            AccountRole::Resident => ("CRAWLER_RESIDENT_COOLDOWN_SECS", 0),
+            AccountRole::Similar => ("CRAWLER_SIMILAR_COOLDOWN_SECS", 0),
+        };
+        std::env::var(key)
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(default)
+            .max(0)
     }
 
-    /// Picks a healthy non-FloodWaiting MTProto client using round-robin scheduling.
-    #[allow(dead_code)]
-    fn acquire_public_slot(&self) -> Option<(String, Client)> {
+    /// 统一租约获取：按 `roles` 顺序优先匹配；同一账号同一时间最多一个租约。
+    /// - 必须 healthy 且不在 flood_wait；`flood_wait` 是平台硬限制，交互任务也不能越过。
+    /// - `interactive=true` 可越过主动冷却 `cooldown_until`（用户搜索预留账号/空闲账号优先）；
+    ///   `interactive=false` 的后台任务必须等主动冷却结束。
+    /// - Similar 仍保留 20s 调用间距与每日上限；Resident 仍保留私人群数量/每日入群次数上限。
+    pub fn acquire_lease(&self, roles: &[AccountRole], interactive: bool) -> Option<AccountLease> {
         let slots = self.slots.read();
-        if slots.is_empty() {
+        if slots.is_empty() || roles.is_empty() {
             return None;
         }
         let now = Utc::now();
         let len = slots.len();
         let start = self.rr_cursor.fetch_add(1, Ordering::Relaxed);
-
-        for offset in 0..len {
-            let slot_arc = &slots[(start + offset) % len];
-            let mut slot = slot_arc.write();
-            if slot.meta.status == "flood_wait" {
-                if slot.meta.flood_wait_until.map(|u| now >= u).unwrap_or(true) {
-                    slot.meta.status = "healthy".to_string();
-                    slot.meta.flood_wait_until = None;
-                } else {
+        for role in roles {
+            for offset in 0..len {
+                let slot_arc = &slots[(start + offset) % len];
+                let mut slot = slot_arc.write();
+                slot.roll_day();
+                if slot.active_lease.is_some() {
                     continue;
                 }
-            }
-            if slot.meta.status == "healthy" {
-                slot.meta.total_crawled += 1;
-                return Some((slot.meta.id.clone(), slot.client.clone()));
+                if slot.meta.status == "flood_wait"
+                    && slot.meta.flood_wait_until.map(|u| now >= u).unwrap_or(true)
+                {
+                    slot.meta.status = "healthy".to_string();
+                    slot.meta.flood_wait_until = None;
+                }
+                if slot.meta.status != "healthy" {
+                    continue;
+                }
+                if slot.meta.flood_wait_until.map(|u| now < u).unwrap_or(false) {
+                    continue;
+                }
+                if !interactive
+                    && slot
+                        .meta
+                        .cooldown_until
+                        .map(|u| u > now)
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+                if !account_has_role(&slot.meta, *role) {
+                    continue;
+                }
+                match role {
+                    AccountRole::Similar => {
+                        let spaced = slot
+                            .last_similar_call
+                            .map(|t| t.elapsed() >= SIMILAR_CALL_SPACING)
+                            .unwrap_or(true);
+                        if !spaced || slot.similar_calls_today >= self.similar_daily_cap {
+                            continue;
+                        }
+                        slot.similar_calls_today += 1;
+                        slot.last_similar_call = Some(std::time::Instant::now());
+                    }
+                    AccountRole::Resident => {
+                        if slot.meta.joined_groups_count >= self.private_group_limit
+                            || slot.meta.daily_joins >= 15
+                        {
+                            continue;
+                        }
+                        slot.meta.joined_groups_count += 1;
+                        slot.meta.daily_joins += 1;
+                    }
+                    _ => {}
+                }
+                // 交互任务可以借用 executor 角色；后台任务只能使用显式 executor 账号，
+                // executor_reserved 账号仅作为交互搜索的预留池。
+                slot.active_lease = Some(ActiveLease {
+                    role: *role,
+                    interactive,
+                });
+                return Some(AccountLease {
+                    account_id: slot.meta.id.clone(),
+                    role: *role,
+                    interactive,
+                    client: slot.client.clone(),
+                });
             }
         }
         None
     }
 
-    /// Picks an account with `< private_group_limit` (default 450, safely below TG's 500 cap)
-    /// for joining high-value private `+invite` groups.
-    fn acquire_resident_slot(&self) -> Option<(String, Client)> {
-        let slots = self.slots.read();
-        let now = Utc::now();
-        for slot_arc in slots.iter() {
+    /// 用户搜索关键词（交互）优先用 executor_reserved 空闲账号，其次任意空闲 executor；
+    /// 后台关键词回填只能用普通 executor，不能抢预留账号。
+    pub fn acquire_executor_lease(&self, interactive: bool) -> Option<AccountLease> {
+        if interactive {
+            self.acquire_lease(&[AccountRole::ExecutorReserved, AccountRole::Executor], true)
+        } else {
+            self.acquire_lease(&[AccountRole::Executor], false)
+        }
+    }
+
+    /// 搜索群监听账号（长期连接）：只分配给 listener 角色，不与执行/采集账号混用。
+    pub fn acquire_listener_lease(&self) -> Option<AccountLease> {
+        self.acquire_lease(&[AccountRole::Listener], false)
+    }
+
+    /// 释放租约：清除占用、记录成功计数并按角色写入主动冷却。
+    pub async fn release_lease(&self, lease: AccountLease, success: bool) {
+        let slot_arc = {
+            let slots = self.slots.read();
+            slots
+                .iter()
+                .find(|s| s.read().meta.id == lease.account_id)
+                .cloned()
+        };
+        let Some(slot_arc) = slot_arc else {
+            return;
+        };
+        let meta = {
             let mut slot = slot_arc.write();
-            slot.roll_day();
-            if slot.meta.status == "healthy"
-                && slot.meta.joined_groups_count < self.private_group_limit
-                && slot.meta.daily_joins < 15
-                && slot.meta.flood_wait_until.map(|u| now >= u).unwrap_or(true)
-            {
-                slot.meta.joined_groups_count += 1;
-                slot.meta.daily_joins += 1;
-                return Some((slot.meta.id.clone(), slot.client.clone()));
+            slot.active_lease = None;
+            if success {
+                slot.meta.total_crawled += 1;
             }
-        }
-        None
+            let secs = Self::cooldown_secs_for(lease.role);
+            slot.meta.cooldown_until = if secs > 0 {
+                Some(Utc::now() + Duration::seconds(secs))
+            } else {
+                None
+            };
+            slot.meta.clone()
+        };
+        let _ = self.storage.upsert_crawler_account(&meta).await;
     }
 
+    /// 后台/管理端修改账号角色（写入内存账号并持久化）。
+    pub async fn set_account_roles(
+        &self,
+        account_id: &str,
+        raw_roles: &[String],
+    ) -> Option<CrawlerAccount> {
+        let roles = normalize_account_roles(raw_roles);
+        let slot_arc = {
+            let slots = self.slots.read();
+            let mut found = None;
+            for s in slots.iter() {
+                if s.read().meta.id == account_id {
+                    found = Some(s.clone());
+                    break;
+                }
+            }
+            found
+        }?;
+        let meta = {
+            let mut slot = slot_arc.write();
+            slot.meta.roles = roles;
+            slot.meta.clone()
+        };
+        let _ = self.storage.upsert_crawler_account(&meta).await;
+        Some(meta)
+    }
     fn handle_invocation_error(&self, account_id: &str, err: &InvocationError) {
         let slots = self.slots.read();
         for slot_arc in slots.iter() {
@@ -284,7 +468,7 @@ impl MtprotoAccountPool {
     }
 
     /// Channel 2: Invokes Telegram's native `channels.getChannelRecommendations` API
-    /// to discover 10~50 topically similar channels without joining!
+    /// to discover 10~50 topically similar channels without joining.
     pub async fn fetch_similar_channel_usernames(&self, username: &str) -> Vec<String> {
         let key = username.to_ascii_lowercase();
         if self
@@ -295,53 +479,58 @@ impl MtprotoAccountPool {
         {
             return Vec::new();
         }
-        // No account free right now (spacing / daily cap / flood wait): skip this time;
-        // the 6-hourly refresh crawl of the channel will try again.
-        let Some((acc_id, client)) = self.acquire_similar_slot() else {
+        let Some(lease) = self.acquire_lease(&[AccountRole::Similar], false) else {
             return Vec::new();
         };
         self.similar_done.insert(key, std::time::Instant::now());
 
-        let resolved = match client.resolve_username(username).await {
-            Ok(Some(peer)) => peer,
-            Ok(None) => return Vec::new(),
-            Err(e) => {
-                self.handle_invocation_error(&acc_id, &e);
-                return Vec::new();
-            }
-        };
-
-        let grammers_client::peer::Peer::Channel(chan) = resolved else {
-            return Vec::new();
-        };
-
-        let input_channel = tl::enums::InputChannel::Channel(tl::types::InputChannel {
-            channel_id: chan.raw.id,
-            access_hash: chan.raw.access_hash.unwrap_or(0),
-        });
-
-        let req = tl::functions::channels::GetChannelRecommendations {
-            channel: Some(input_channel),
-        };
-
-        match client.invoke(&req).await {
-            Ok(tl::enums::messages::Chats::Chats(chats)) => extract_usernames_from_tl_chats(&chats.chats),
-            Ok(tl::enums::messages::Chats::Slice(slice)) => extract_usernames_from_tl_chats(&slice.chats),
-            Err(e) => {
-                self.handle_invocation_error(&acc_id, &e);
-                Vec::new()
+        let acc_id = lease.account_id.clone();
+        let client = lease.client.clone();
+        let (out, ok) = async {
+            let resolved = match client.resolve_username(username).await {
+                Ok(Some(peer)) => peer,
+                Ok(None) => return (Vec::new(), true),
+                Err(e) => {
+                    self.handle_invocation_error(&acc_id, &e);
+                    return (Vec::new(), false);
+                }
+            };
+            let grammers_client::peer::Peer::Channel(chan) = resolved else {
+                return (Vec::new(), true);
+            };
+            let input_channel = tl::enums::InputChannel::Channel(tl::types::InputChannel {
+                channel_id: chan.raw.id,
+                access_hash: chan.raw.access_hash.unwrap_or(0),
+            });
+            let req = tl::functions::channels::GetChannelRecommendations {
+                channel: Some(input_channel),
+            };
+            match client.invoke(&req).await {
+                Ok(tl::enums::messages::Chats::Chats(chats)) => {
+                    (extract_usernames_from_tl_chats(&chats.chats), true)
+                }
+                Ok(tl::enums::messages::Chats::Slice(slice)) => {
+                    (extract_usernames_from_tl_chats(&slice.chats), true)
+                }
+                Err(e) => {
+                    self.handle_invocation_error(&acc_id, &e);
+                    (Vec::new(), false)
+                }
             }
         }
+        .await;
+        self.release_lease(lease, ok).await;
+        out
     }
-
     /// Channel 3: Joins a private `+invite` group only when an account has free `<450` quota.
     pub async fn try_join_private_invite(&self, invite_hash: &str) -> Result<Option<(String, TgPeer)>> {
-        let Some((acc_id, client)) = self.acquire_resident_slot() else {
+        let Some(lease) = self.acquire_lease(&[AccountRole::Resident], false) else {
             return Ok(None);
         };
-
+        let acc_id = lease.account_id.clone();
+        let client = lease.client.clone();
         let invite_link = format!("https://t.me/+{invite_hash}");
-        match client.accept_invite_link(&invite_link).await {
+        let (out, ok) = match client.accept_invite_link(&invite_link).await {
             Ok(Some(peer)) => {
                 let (id, title, ptype) = match &peer {
                     grammers_client::peer::Peer::Channel(c) => {
@@ -387,16 +576,17 @@ impl MtprotoAccountPool {
                     last_message_at: Some(Utc::now()),
                     updated_at: Utc::now(),
                 };
-                Ok(Some((acc_id, tg_peer)))
+                (Ok(Some((acc_id.clone(), tg_peer))), true)
             }
-            Ok(None) => Ok(None),
+            Ok(None) => (Ok(None), true),
             Err(e) => {
                 self.handle_invocation_error(&acc_id, &e);
-                Ok(None)
+                (Ok(None), false)
             }
-        }
+        };
+        self.release_lease(lease, ok).await;
+        out
     }
-
     /// Reclaims `<500` group slots by automatically leaving dead private groups inactive for N days.
     pub async fn evict_dead_resident_groups(&self, inactive_days: i64) -> Result<usize> {
         let stale = self.storage.find_stale_resident_peers(inactive_days).await?;
@@ -429,4 +619,55 @@ fn extract_usernames_from_tl_chats(chats: &[tl::enums::Chat]) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod pool_role_tests {
+    use super::*;
+
+    fn account(roles: Vec<&str>) -> CrawlerAccount {
+        CrawlerAccount {
+            id: "acc".into(),
+            phone_masked: "mask".into(),
+            session_path: "session".into(),
+            proxy_url: None,
+            status: "healthy".into(),
+            flood_wait_until: None,
+            joined_groups_count: 0,
+            daily_joins: 0,
+            total_crawled: 0,
+            health_score: 100.0,
+            roles: roles.into_iter().map(str::to_string).collect(),
+            cooldown_until: None,
+        }
+    }
+
+    #[test]
+    fn parses_and_normalizes_known_roles() {
+        assert_eq!(AccountRole::parse("EXECUTOR_RESERVED"), Some(AccountRole::ExecutorReserved));
+        let roles = normalize_account_roles(&[
+            "executor_reserved".into(),
+            "executor".into(),
+            "executor_reserved".into(),
+            "gone".into(),
+        ]);
+        assert_eq!(roles, vec!["executor_reserved", "executor"]);
+    }
+
+    #[test]
+    fn empty_roles_fall_back_to_legacy_resident_similar() {
+        let legacy = account(vec![]);
+        assert!(account_has_role(&legacy, AccountRole::Resident));
+        assert!(account_has_role(&legacy, AccountRole::Similar));
+        assert!(!account_has_role(&legacy, AccountRole::Executor));
+        assert!(!account_has_role(&legacy, AccountRole::Listener));
+    }
+
+    #[test]
+    fn explicit_roles_are_isolated() {
+        let reserved = account(vec!["executor_reserved"]);
+        assert!(account_has_role(&reserved, AccountRole::ExecutorReserved));
+        assert!(!account_has_role(&reserved, AccountRole::Listener));
+        assert!(!account_has_role(&reserved, AccountRole::Resident));
+    }
 }

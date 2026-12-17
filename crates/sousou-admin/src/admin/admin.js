@@ -3397,16 +3397,35 @@ async function renderCrawlQueue() {
 
 async function renderCrawlAccounts() {
   const accounts = await api('/api/crawler/accounts');
+  const roleDialog = (a) => formDialog({
+    title: `账号角色 · ${a.phone_masked || a.id}`,
+    description: '可选角色：resident 私密群采集 / similar 相似频道 / listener 搜索群监听 / executor 关键词执行后台 / executor_reserved 用户搜索预留',
+    fields: [{
+      name: 'roles', label: '角色（逗号分隔）', required: true,
+      value: (a.roles || []).join(','), maxlength: 160,
+    }],
+    submitLabel: '保存',
+    onSubmit: (v) => {
+      const roles = String(v.roles || '').split(/[,\s，]+/).map((s) => s.trim()).filter(Boolean);
+      return api(`/api/crawler/accounts/${encodeURIComponent(a.id)}/roles`, { method: 'POST', body: { roles } });
+    },
+  });
+  const editRoles = (a) => button('配置角色', async () => {
+    const done = await roleDialog(a);
+    if (done !== null) { toast('账号角色已保存'); await afterMutation(); }
+  }, 'btn btn-sm');
   return {
     actions: [refreshButton()],
     body: dataTable({
       caption: '采集账号', rows: accounts, empty: '还没有协议号。没有协议号也能通过 t.me/s/ 采集公开频道。',
       columns: [
         { label: '账号', render: (a) => [h('span', { class: 'mono', text: a.phone_masked }), h('span', { class: 'sub', text: a.proxy_url ? '已配置代理' : '直连' })] },
-        { label: '状态', render: (a) => [badge(LABELS.account, a.status), a.flood_wait_until ? h('span', { class: 'sub' }, '限流至 ', time(a.flood_wait_until)) : null] },
+        { label: '角色', render: (a) => (a.roles || []).length ? h('div', { class: 'revenue-chips' }, a.roles.map((r) => h('span', { class: 'chip', text: r }))) : h('span', { class: 'muted', text: '—' }) },
+        { label: '状态', render: (a) => [badge(LABELS.account, a.status), a.flood_wait_until ? h('span', { class: 'sub' }, '限流至 ', time(a.flood_wait_until)) : null, a.cooldown_until ? h('span', { class: 'sub' }, '冷却至 ', time(a.cooldown_until)) : null] },
         { label: '已加群', num: true, render: (a) => `${fmtNum(a.joined_groups_count)} / 450` },
         { label: '累计采集', num: true, render: (a) => fmtCompact(a.total_crawled) },
         { label: '健康度', num: true, render: (a) => Number(a.health_score || 0).toFixed(0) },
+        { label: '操作', render: editRoles },
       ],
     }),
   };

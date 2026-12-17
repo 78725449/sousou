@@ -49,7 +49,7 @@
 
 ## 5. 数据与迁移
 
-- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0028_resource_tiers.sql`，下一个从 `0029` 开始**。
+- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0029_crawler_account_roles.sql`，下一个从 `0030` 开始**。
 - 只增不删；改类型先加新列 → 双写 → 回填 → 切换读取 → 再清理。
 - 时间字段用 `TIMESTAMPTZ`，不要新增 `varchar` 时间。
 - 新表带 `created_at` / `updated_at`；资金流水类表只追加。
@@ -178,7 +178,7 @@
 3. **重启竞态**：服务停机时打开的后台会落到 `data:` 错误页，之后导航可能被浏览器策略拦截；关掉错误页或开新标签，不要在错误页上反复 `goto`。
 4. **`node --check` 路径**：在 SuperTG 根目录执行 `node --check sousou\crates\sousou-admin\src\admin\admin.js`；不要在 `sousou` 子目录里用相对路径。
 5. **旧文档会过期**：导航、迁移编号、权限说明变更时，同步更新 `docs/admin-navigation.md`、`docs/release-notes.md` 本节；不要只改代码。
-6. **迁移编号**：当前最新 `0028_resource_tiers.sql`，下一个从 `0029` 开始；旧文档里的 0008 已过期。
+6. **迁移编号**：当前最新 `0029_crawler_account_roles.sql`，下一个从 `0030` 开始；旧文档里的 0008 已过期。
 7. **前端路由**：新增/改名页面必须同步 `SECTIONS`、`NAV_GROUPS`、`pageHead` 面包屑与旧 hash 回落，否则会出现“页面能开但导航不亮/面包屑错位”。
 
 ## 13. 协作与交付偏好
@@ -249,3 +249,18 @@
   - C 档：仅关键词结果页 4–10 位。
   - 同档内竞价/轮播/预算/频控；广告先占其档位位置，未占位置由已收录自然结果补。
 - 第三方链接同样落 `tg_peers` + `peer:<id>` 卡片；不建关键词结果/缓存平行表。
+
+### 16.3 协议号统一调度池契约（2026-12-17）
+
+- **唯一池**：所有 MTProto 协议号统一由 `sousou-crawler::mtproto_pool::MtprotoAccountPool` 调度（本地/内存槽位 + `crawler_accounts` 持久化，迁移 `0029_crawler_account_roles.sql`）；禁止各业务各建账号池/各自轮询账号。
+- **角色隔离**（`crawler_accounts.roles`）：
+  - `resident`：私密 `+invite` 群加入/驻留采集；
+  - `similar`：相似频道推荐查询；
+  - `listener`：搜索群被动监听关键词（长持有租约）；
+  - `executor`：关键词执行后台账号（发送关键词、翻页解析）；
+  - `executor_reserved`：用户搜索交互预留执行槽（只给交互使用，不被后台抢）。
+  - 历史空 roles 默认等价 `resident + similar`，保持旧视频采集链路行为。
+- **租约语义**：`acquire_lease` 一次只给一个账号发一个 `AccountLease`；同一账号同一时刻最多一个 active lease；任务结束必须 `release_lease`（成功计数 + 按角色写主动冷却）。`acquire_executor_lease(interactive=true)` 优先 `executor_reserved` 再空闲 `executor`；`interactive=false` 只用普通 `executor`；`acquire_listener_lease` 只用 `listener`。
+- **优先级与冷却**：交互式用户搜索可越过主动 `cooldown_until`（用已空闲账号/预留账号立即执行），但**永不越过** `flood_wait_until / banned / disabled` 平台硬限制；后台任务遵守主动冷却。同关键词在途/冷却去重（任务层实现）；不抢占正在翻页的任务。
+- **采集路由**：公开频道/群优先 `t.me/s` web mirror（0 协议号）；相似频道/私密 invite/私密群内容走对应角色协议号；第三方关键词执行走 executor 池；用户搜索本身和 Bot 管理员提交不消耗协议号（仅当需要第三方补数据时才触发 executor；公开提交走 web mirror，私密提交仍需 resident）。
+- **账号角色维护**：`POST /api/crawler/accounts/{id}/roles`（admin token）更新内存池与数据库；后台「采集管理 → 采集账号」展示角色并可配置。

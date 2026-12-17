@@ -672,6 +672,17 @@ pub struct CrawlerAccount {
     pub daily_joins: i32,
     pub total_crawled: u64,
     pub health_score: f64,
+    /// 调度角色池：resident / similar / listener / executor / executor_reserved。
+    /// 空值按历史默认（resident + similar）处理。
+    #[serde(default = "default_crawler_roles")]
+    pub roles: Vec<String>,
+    /// 任务完成后的主动冷却截止时间（flood_wait_until 另算，高优先级交互可越过主动冷却但不越过 flood wait）。
+    #[serde(default)]
+    pub cooldown_until: Option<DateTime<Utc>>,
+}
+
+pub fn default_crawler_roles() -> Vec<String> {
+    vec!["resident".to_string(), "similar".to_string()]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
