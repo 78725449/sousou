@@ -2395,6 +2395,9 @@ fn doc_kinds_for_collection(kind: &str) -> Vec<DocKind> {
 #[derive(Deserialize)]
 pub struct CollectionItemsQuery {
     pub kind: Option<String>,
+    pub status: Option<String>,
+    pub source: Option<String>,
+    pub q: Option<String>,
     pub limit: Option<usize>,
 }
 
@@ -2403,12 +2406,51 @@ pub async fn admin_collection_items(
     Query(q): Query<CollectionItemsQuery>,
 ) -> ApiResult {
     let kind = q.kind.as_deref().unwrap_or("all").trim().to_ascii_lowercase();
+    let status = q
+        .status
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("all")
+        .to_ascii_lowercase();
     let limit = q.limit.unwrap_or(200).min(500);
-    let mut rows: Vec<(chrono::DateTime<Utc>, Value)> = Vec::new();
+    let raw_q = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
+    // 来源目标：?source=<id/@username/t.me链接> 优先，其次搜索框里输入的频道/群组 ID 或 @用户名。
+    let source_raw = q
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(raw_q);
+    let mut source_peer_id: Option<i64> = None;
+    let mut text_needle: Option<String> = None;
+    if let Some(raw) = source_raw {
+        let cleaned = raw
+            .trim_start_matches("https://t.me/")
+            .trim_start_matches("http://t.me/")
+            .trim_start_matches("t.me/")
+            .trim_start_matches('@')
+            .trim_end_matches('/');
+        if let Ok(id) = raw.trim().parse::<i64>() {
+            source_peer_id = Some(id);
+        } else if !cleaned.is_empty() && !cleaned.contains('/') && !cleaned.contains(' ') {
+            if let Ok(Some(peer)) = st.engine.storage.find_peer_by_username(cleaned).await {
+                source_peer_id = Some(peer.id);
+            }
+        }
+        if source_peer_id.is_none() {
+            text_needle = Some(raw.to_ascii_lowercase());
+        }
+    }
+
+    let mut rows: Vec<(chrono::DateTime<Utc>, Value)> = Vec::new();
     let doc_kinds = doc_kinds_for_collection(&kind);
     if !doc_kinds.is_empty() {
-        let docs = st.engine.storage.list_documents_admin(&doc_kinds, limit, 0).await?;
+        let docs = st
+            .engine
+            .storage
+            .list_documents_admin(&doc_kinds, 2000, 0)
+            .await?;
         let peer_ids: Vec<i64> = docs.iter().map(|d| d.peer_id).collect();
         let peers = st
             .engine
@@ -2417,12 +2459,40 @@ pub async fn admin_collection_items(
             .await
             .unwrap_or_default();
         for d in docs {
+            if let Some(target) = source_peer_id {
+                if d.peer_id != target {
+                    continue;
+                }
+            }
+            let peer = peers.get(&d.peer_id);
+            let source_status = peer.map(|p| p.status.as_str()).unwrap_or("");
+            let status_ok = match status.as_str() {
+                "active" => source_status == "active",
+                "pending" => source_status.is_empty() || source_status == "pending",
+                "down" => source_status == "dead" || source_status == "blacklisted",
+                _ => true,
+            };
+            if !status_ok {
+                continue;
+            }
+            if let Some(needle) = text_needle.as_deref() {
+                let hay = format!(
+                    "{} {} {} {}",
+                    d.title,
+                    d.body,
+                    d.peer_title,
+                    d.peer_username.clone().unwrap_or_default()
+                )
+                .to_ascii_lowercase();
+                if !hay.contains(needle) {
+                    continue;
+                }
+            }
             let category = match d.doc_kind {
                 DocKind::Audio => "music",
                 DocKind::Post | DocKind::Article => "message",
                 other => other.as_str(),
             };
-            let peer = peers.get(&d.peer_id);
             let source_kind = peer
                 .map(|p| p.peer_type.clone())
                 .unwrap_or_default();
@@ -2443,9 +2513,11 @@ pub async fn admin_collection_items(
                     "detail": d.body.chars().take(160).collect::<String>(),
                     "metric": d.views,
                     "forwards": d.forwards,
+                    "source_id": d.peer_id,
                     "source_kind": source_kind,
                     "source_title": source_title,
                     "source_username": source_username,
+                    "source_status": source_status,
                     "updated_at": d.indexed_at,
                 }),
             ));
@@ -2454,8 +2526,23 @@ pub async fn admin_collection_items(
 
     rows.sort_by(|a, b| b.0.cmp(&a.0));
     rows.truncate(limit);
+    let source_info = match source_peer_id {
+        Some(id) => st.engine.storage.get_peer(id).await.ok().flatten().map(|p| {
+            json!({
+                "id": p.id,
+                "title": p.title,
+                "username": p.username,
+                "kind": p.peer_type,
+                "status": p.status,
+            })
+        }),
+        None => None,
+    };
     Ok(Json(json!({
         "kind": kind,
+        "status": status,
+        "source": source_peer_id,
+        "source_info": source_info,
         "items": rows.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
     })))
 }

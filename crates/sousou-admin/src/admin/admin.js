@@ -2713,18 +2713,29 @@ function drawerSection(title, node) {
 }
 
 const CONTENT_KINDS = [
-  ['all', '全部内容'], ['video', '🎬 视频'], ['photo', '🖼️ 图片'],
+  ['all', '收录类型'], ['video', '🎬 视频'], ['photo', '🖼️ 图片'],
   ['music', '🎧 音乐'], ['message', '💬 消息'], ['file', '📁 文件'],
+];
+
+const CONTENT_STATUS = [
+  ['all', '全部内容'], ['active', '已收录'], ['pending', '未收录'], ['down', '已下架'],
 ];
 
 async function renderCollectionItems(params) {
   const kind = params.get('kind') || 'all';
-  return renderCollectionDocs(params, kind);
+  const status = params.get('status') || 'all';
+  const source = params.get('source') || '';
+  const q = params.get('q') || '';
+  return renderCollectionDocs(params, kind, status, source, q);
 }
 
-async function renderCollectionDocs(params, kind) {
+async function renderCollectionDocs(params, kind, status, source, q) {
   if (!CONTENT_KINDS.some(([v]) => v === kind)) kind = 'all';
-  const data = await api(`/api/admin/collection-items?kind=${encodeURIComponent(kind)}&limit=300`);
+  if (!CONTENT_STATUS.some(([v]) => v === status)) status = 'all';
+  const qs = new URLSearchParams({ kind, status, limit: '300' });
+  if (source) qs.set('source', source);
+  if (q) qs.set('q', q);
+  const data = await api(`/api/admin/collection-items?${qs.toString()}`);
   const items = Array.isArray(data.items) ? data.items : [];
   const kindLabel = (k) => `${KIND_ICONS[k] || ''} ${LABELS.docKind[k] || k}`.trim();
   const sourceCell = (r) => {
@@ -2739,10 +2750,26 @@ async function renderCollectionDocs(params, kind) {
       h('b', { text: name }),
       uname ? h('span', { class: 'sub', text: uname }) : null);
   };
+
+  const go = (patch) => {
+    location.hash = hashFor('collection-items', {
+      kind, status, source: source || null, q: q || null, ...patch,
+    });
+  };
+  const search = h('input', {
+    type: 'search',
+    value: source || q,
+    placeholder: '频道/群组 ID 或 @用户名',
+    'aria-label': '按来源频道或群组筛选收录内容',
+  });
+  search.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') go({ source: null, q: search.value.trim() });
+  });
+
   const table = dataTable({
     caption: '收录内容',
     rows: items,
-    empty: '该分类暂无收录内容。',
+    empty: (source || q) ? '该频道/群组暂无匹配的收录内容。' : '该分类暂无收录内容。',
     columns: [
       { label: '类型', class: 'tight', render: (r) => h('span', { class: 'chip', text: kindLabel(r.kind) }) },
       {
@@ -2763,8 +2790,10 @@ async function renderCollectionDocs(params, kind) {
   return {
     body: h('div', { class: 'stack' },
       h('div', { class: 'toolbar list-toolbar' },
-        filterSelect('kind', kind, CONTENT_KINDS, '内容类型', (v) => { location.hash = hashFor('collection-items', { kind: v }); }),
-        h('span', { class: 'grow' }),
+        filterSelect('status', status, CONTENT_STATUS, '收录状态', (v) => go({ status: v })),
+        filterSelect('kind', kind, CONTENT_KINDS, '收录类型', (v) => go({ kind: v })),
+        h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
+        button('搜索', () => go({ source: null, q: search.value.trim() }), 'btn btn-sm btn-primary'),
         refreshButton()),
       table),
     actions: [],
@@ -2990,8 +3019,11 @@ async function renderCollection(params) {
 
   const tierChip = (row) => {
     const tier = resourceTier(row);
-    return h('span', {
+    return h('a', {
       class: `chip grade-${tier.toLowerCase()}`,
+      href: hashFor('collection-items', { source: row.id }),
+      title: '查看该频道/群组的收录内容',
+      style: { textDecoration: 'none' },
       text: `${tier} · ${row.doc_count ?? 0}条`,
     });
   };
