@@ -515,6 +515,56 @@ impl HomeMixerPipeline {
             (None, None)
         };
 
+        // 用户搜索后：以命中的首条内容所属分类决定该关键词的内容分类（hot_keyword_meta.category_id）。
+        if req.record_search_log && page == 1 {
+            let keyword = req.raw_query.trim();
+            if !keyword.is_empty() {
+                if let Some(hit) = page_hits.first() {
+                    let peer_id = hit.document.peer_id;
+                    let mut category_id = self
+                        .storage
+                        .peer_hot_categories(&[peer_id])
+                        .await
+                        .ok()
+                        .and_then(|mut map| map.remove(&peer_id).flatten());
+                    if category_id.is_none() && hit.document.is_nsfw {
+                        if let Ok(cats) = self.storage.list_hot_categories().await {
+                            category_id = cats
+                                .into_iter()
+                                .find(|c| c.name == "成人内容")
+                                .map(|c| c.id);
+                        }
+                    }
+                    let existing = self
+                        .storage
+                        .list_hot_keyword_meta(5000)
+                        .await
+                        .unwrap_or_default();
+                    let lower = keyword.to_lowercase();
+                    if let Some(current) = existing
+                        .iter()
+                        .find(|m| m.keyword.to_lowercase() == lower)
+                    {
+                        if current.category_id != category_id {
+                            let mut meta = current.clone();
+                            meta.category_id = category_id;
+                            let _ = self.storage.upsert_hot_keyword_meta(&meta).await;
+                        }
+                    } else if let Some(cat_id) = category_id {
+                        let _ = self
+                            .storage
+                            .upsert_hot_keyword_meta(&HotKeywordMeta {
+                                keyword: keyword.to_string(),
+                                category_id: Some(cat_id),
+                                enabled: true,
+                                sort: 0,
+                            })
+                            .await;
+                    }
+                }
+            }
+        }
+
         let shown_ids: Vec<String> = page_hits.iter().map(|h| h.document.doc_id.clone()).collect();
         let _ = self.storage.record_impressions(&shown_ids).await;
 

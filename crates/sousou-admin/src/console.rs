@@ -5967,7 +5967,7 @@ pub async fn admin_list_hot_keywords(
                 "category_name": m.and_then(|x| x.category_id).and_then(|id| cat_names.get(&id).cloned()),
                 "enabled": m.map(|x| x.enabled).unwrap_or(true),
                 "sort": m.map(|x| x.sort).unwrap_or(0),
-                "managed": m.is_some(),
+                "managed": m.map(|x| x.sort > 0 || !x.enabled).unwrap_or(false),
             })
         })
         .collect();
@@ -6013,7 +6013,7 @@ pub async fn admin_upsert_hot_keyword(
         .storage
         .upsert_hot_keyword_meta(&sousou_core::HotKeywordMeta {
             keyword: keyword.to_string(),
-            category_id: body.category_id,
+            category_id: body.category_id.or_else(|| current.and_then(|m| m.category_id)),
             enabled: body.enabled.unwrap_or_else(|| current.map(|m| m.enabled).unwrap_or(true)),
             sort,
         })

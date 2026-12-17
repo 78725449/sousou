@@ -2556,7 +2556,6 @@ async function renderHotKeywords(params) {
   const data = await api(`/api/admin/hot-keywords?window=${encodeURIComponent(windowCode)}&limit=300&q=${encodeURIComponent(q)}`);
   const items = Array.isArray(data.items) ? data.items : [];
   const categories = Array.isArray(data.categories) ? data.categories.filter((c) => c.enabled !== false) : [];
-  const catOptions = [['', '未分类']].concat(categories.map((c) => [String(c.id), (c.emoji ? c.emoji + ' ' : '') + c.name]));
 
   const saveMeta = async (item, patch) => {
     await api('/api/admin/hot-keywords', {
@@ -2583,10 +2582,9 @@ async function renderHotKeywords(params) {
   const create = button('新建热搜词', async () => {
     const done = await formDialog({
       title: '新建热搜词',
-      description: '没有搜索量的词也可以先创建；创建后默认追加到榜单末尾。',
+      description: '没有搜索量的词也可以先创建；创建后默认追加到榜单末尾。内容分类由用户搜索命中的内容自动决定',
       fields: [
         { name: 'keyword', label: '热搜词', required: true, maxlength: 40 },
-        { name: 'category', label: '命中分类', type: 'select', options: catOptions, value: '' },
         { name: 'enabled', label: '启用（在 Bot / MiniApp 展示）', type: 'checkbox', value: true },
       ],
       submitLabel: '创建',
@@ -2595,7 +2593,6 @@ async function renderHotKeywords(params) {
           method: 'POST',
           body: {
             keyword: v.keyword.trim(),
-            category_id: v.category === '' ? null : Number(v.category),
             enabled: Boolean(v.enabled),
           },
         });
@@ -2611,17 +2608,14 @@ async function renderHotKeywords(params) {
   };
   searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
 
-  const catSelectFor = (item) => selectMenu({
-    value: String(item.category_id ?? ''),
-    options: catOptions,
-    ariaLabel: `「${item.keyword}」的命中分类`,
-    className: 'select-sm select-cat',
-    onChange: (v) => run(null, async () => {
-      await saveMeta(item, { category_id: v === '' ? null : Number(v) });
-      toast(`已调整「${item.keyword}」的命中分类`);
-      await afterMutation();
-    }),
-  });
+  const catLabelFor = (item) => {
+    if (item.category_id == null) return h('span', { class: 'muted', text: '未分类' });
+    const cat = categories.find((c) => String(c.id) === String(item.category_id));
+    const label = cat
+      ? `${cat.emoji ? `${cat.emoji} ` : ''}${cat.name}`.trim()
+      : (item.category_name || '未分类');
+    return h('span', { class: 'chip', text: label });
+  };
 
   const enabledFor = (item) => switchEl({
     checked: item.enabled !== false,
@@ -2643,7 +2637,7 @@ async function renderHotKeywords(params) {
       ],
     },
     { label: '搜索次数', num: true, class: 'col-count', render: (item) => fmtNum(item.count || 0) },
-    { label: '命中分类', render: catSelectFor },
+    { label: '内容分类', render: catLabelFor },
     { label: '状态', render: enabledFor },
   ];
 

@@ -840,3 +840,12 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .table-modern thead th,
 .table-modern thead th.num,
 .table-modern thead th.col-count { text-align: center; }
+
+
+/* 热搜榜单：所有列显示区域居中 */
+.hot-table thead th,
+.hot-table tbody td,
+.hot-table tbody td.num,
+.hot-table tbody td.col-count { text-align: center; }
+.hot-table tbody td .cell-main { align-items: center; }
+.hot-table tbody td .switch { margin: 0 auto; }
