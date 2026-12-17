@@ -5501,7 +5501,7 @@ pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
     Ok(Json(json!({ "menu_items": items, "ranking_defs": defs, "bot_username": bot_username })))
 }
 
-/// Public: latest ranking snapshots.
+/// Public: latest ranking snapshots + content boards (内容总榜及五类内容子榜).
 pub async fn public_rankings(State(st): State<AdminState>) -> ApiResult {
     let defs = st.engine.storage.list_ranking_defs().await?;
     let mut out = Vec::new();
@@ -5529,7 +5529,103 @@ pub async fn public_rankings(State(st): State<AdminState>) -> ApiResult {
             .collect();
         out.push(json!({ "def": d, "snapshot": snapshot, "entries": entries }));
     }
-    Ok(Json(json!({ "rankings": out })))
+
+    // 内容总榜 + 内容子榜（video / photo / music / message / file）：只取已收录（active）内容，按浏览量降序。
+    let content_doc_kinds = [
+        DocKind::Video,
+        DocKind::Photo,
+        DocKind::Audio,
+        DocKind::Post,
+        DocKind::Article,
+        DocKind::File,
+    ];
+    let content_docs = st
+        .engine
+        .storage
+        .list_documents_admin(&content_doc_kinds, 4000, 0)
+        .await
+        .unwrap_or_default();
+    let content_peer_ids: Vec<i64> = content_docs.iter().map(|d| d.peer_id).collect();
+    let content_peers: HashMap<i64, TgPeer> = st
+        .engine
+        .storage
+        .get_peers_batch(&content_peer_ids)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let content_reviews = st
+        .engine
+        .storage
+        .list_submission_reviews(None, None, 5000, 0)
+        .await
+        .unwrap_or_default();
+    let content_reviews_by_chat: HashMap<i64, SubmissionReview> =
+        content_reviews.into_iter().map(|r| (r.chat_id, r)).collect();
+    let mut content_items: Vec<Value> = Vec::new();
+    for d in &content_docs {
+        let peer = content_peers.get(&d.peer_id);
+        if content_lifecycle_status(peer, content_reviews_by_chat.get(&d.peer_id)) != "active" {
+            continue;
+        }
+        let kind = match d.doc_kind {
+            DocKind::Video => "video",
+            DocKind::Photo => "photo",
+            DocKind::Audio => "music",
+            DocKind::Post | DocKind::Article => "message",
+            DocKind::File => "file",
+            _ => continue,
+        };
+        let title = if d.title.trim().is_empty() { d.url.clone() } else { d.title.clone() };
+        content_items.push(json!({
+            "doc_id": d.doc_id,
+            "kind": kind,
+            "title": title,
+            "url": d.url,
+            "views": d.views,
+            "forwards": d.forwards,
+            "replies": d.replies,
+            "is_nsfw": d.is_nsfw,
+            "published_at": d.published_at.to_rfc3339(),
+            "source_peer_id": d.peer_id,
+            "source_peer_title": peer.map(|p| p.title.clone()),
+            "source_peer_username": peer.and_then(|p| p.username.clone()),
+            "avg_views": d.views,
+        }));
+    }
+    content_items.sort_by(|a, b| {
+        b.get("views").and_then(Value::as_i64).unwrap_or(0)
+            .cmp(&a.get("views").and_then(Value::as_i64).unwrap_or(0))
+            .then_with(|| b.get("forwards").and_then(Value::as_i64).unwrap_or(0)
+                .cmp(&a.get("forwards").and_then(Value::as_i64).unwrap_or(0)))
+            .then_with(|| a.get("doc_id").and_then(Value::as_str).unwrap_or("")
+                .cmp(b.get("doc_id").and_then(Value::as_str).unwrap_or("")))
+    });
+    let mut content_boards = serde_json::Map::new();
+    let mut push_content_board = |key: &str, filter_kind: Option<&str>| {
+        let items: Vec<Value> = content_items
+            .iter()
+            .filter(|it| filter_kind.is_none_or(|k| it.get("kind").and_then(Value::as_str) == Some(k)))
+            .take(50)
+            .enumerate()
+            .map(|(i, it)| {
+                let mut obj = it.clone();
+                if let Some(map) = obj.as_object_mut() {
+                    map.insert("rank".to_string(), json!(i + 1));
+                }
+                obj
+            })
+            .collect();
+        content_boards.insert(key.to_string(), Value::Array(items));
+    };
+    push_content_board("all", None);
+    push_content_board("video", Some("video"));
+    push_content_board("photo", Some("photo"));
+    push_content_board("music", Some("music"));
+    push_content_board("message", Some("message"));
+    push_content_board("file", Some("file"));
+
+    Ok(Json(json!({ "rankings": out, "content_boards": content_boards })))
 }
 
 

@@ -1,4 +1,4 @@
-// 搜搜 Mini App：首页「热搜 / 频道 / 群组 / 视频 / 新秀」+ 搜索（综合/8 类筛选/最新/未成年过滤）+ 发现 / 增长 / 我的。
+// 搜搜 Mini App：首页「热搜 / 新秀 / 频道 / 群组 / 内容」+ 搜索（综合/8 类筛选/最新/未成年过滤）+ 发现 / 增长 / 我的。
 //
 // Everything rendered here is crawled, untrusted text: nodes are built with
 // createElement/textContent only, and links pass through safeUrl(). The user's identity
@@ -23,25 +23,33 @@ const DEFAULT_WINDOWS = [
   { code: '3m', label: '近三月' },
 ];
 
-const SEG_LABELS = { video: '视频', group: '群组', channel: '频道', content: '内容' };
+const SEG_LABELS = { video: '内容', group: '群组', channel: '频道', content: '内容' };
 
 const HOME_TABS = [
   { code: 'hot', label: '🔥热搜' },
   { code: 'new', label: '⭐新秀' },
-  { code: 'channel', label: '🏆频道' },
-  { code: 'group', label: '🏆群组' },
-  { code: 'video', label: '🏆视频' },
+  { code: 'channel', label: '📣频道' },
+  { code: 'group', label: '👥群组' },
+  { code: 'video', label: '🎬内容' },
 ];
 const HOME_SEGMENTS = HOME_TABS.map((t) => t.code);
 
 const RANK_DEF_KEY = { new: 'newcomer', channel: 'channel', group: 'group', video: 'video' };
 
 const RANK_TITLES = {
-  channel: '🏆 频道排行榜',
-  group: '🏆 群组排行榜',
-  video: '🏆 视频排行榜',
+  channel: '📣 频道排行榜',
+  group: '👥 群组排行榜',
+  video: '🎬 内容总榜',
   new: '⭐ 新秀排行榜',
 };
+
+const CONTENT_SUBS = [
+  { code: 'video', label: '视频' },
+  { code: 'photo', label: '图片' },
+  { code: 'music', label: '音乐' },
+  { code: 'message', label: '聊天' },
+  { code: 'file', label: '文件' },
+];
 
 const SEARCH_CHIPS = [
   { code: 'all', label: '全部' },
@@ -95,7 +103,8 @@ function rememberQuery(q) {
 
 const state = {
   nav: 'search',        // search | discover | groups | me
-  segment: 'hot',       // hot | channel | group | video | new（content 为创作者动态兼容入口）
+  segment: 'hot',       // hot | channel | group | video（内容）| new
+  contentSub: '',       // '' = 内容总榜；video/photo/music/message/file = 内容子榜
   hotWindow: 'today',   // today | yesterday | 3d | 7d | month (default: 今天)
   hotAll: false,        // 成人热点 click switches to the 全部热点 menu
   hotMenuOpen: false,   // hot time-window dropdown
@@ -405,6 +414,7 @@ function switchNav(next) {
   state.feedSeq++;
   state.reqSeq++;
   state.hotMenuOpen = false;
+  state.contentSub = '';
   if (next === 'search') state.segment = 'hot';
   const input = document.getElementById('q-box');
   if (input) input.value = '';
@@ -419,6 +429,7 @@ function openSegment(seg) {
   state.nav = 'search';
   state.query = '';
   state.segment = seg;
+  state.contentSub = '';
   state.search = freshSearch();
   state.hotSeq++;
   state.rankSeq++;
@@ -566,7 +577,7 @@ function rankingSub(seg, it) {
 async function loadRanking(seg) {
   const view = document.getElementById('view');
   const seq = ++state.rankSeq;
-  const title = RANK_TITLES[seg] || '🏆 排行榜';
+  const title = RANK_TITLES[seg] || '📣 排行榜';
   view.replaceChildren(h('section', { class: 'card rank-card' },
     h('div', { class: 'card-head hot-head' },
       h('div', { class: 'hot-head-title' },
@@ -588,12 +599,25 @@ async function loadRanking(seg) {
 function renderRanking(seg) {
   if (!state.rankings) { loadRanking(seg); return; }
   const view = document.getElementById('view');
-  const title = RANK_TITLES[seg] || '🏆 排行榜';
+  const isContent = seg === 'video';
+  const activeSub = isContent && state.contentSub
+    ? CONTENT_SUBS.find((s) => s.code === state.contentSub)
+    : null;
+  const title = isContent
+    ? (activeSub ? `🎬 ${activeSub.label}榜` : '🎬 内容总榜')
+    : (RANK_TITLES[seg] || '📣 排行榜');
   const filter = windowFilterNode(() => renderRanking(seg), (code) => { state.hotWindow = code; renderRanking(seg); });
-  const defKey = RANK_DEF_KEY[seg] || seg;
-  const rankings = Array.isArray(state.rankings.rankings) ? state.rankings.rankings : [];
-  const def = rankings.find((r) => r && r.def && r.def.key === defKey);
-  const all = (def && def.snapshot && Array.isArray(def.snapshot.items)) ? def.snapshot.items : [];
+  let all = [];
+  if (isContent) {
+    const boards = state.rankings.content_boards || {};
+    const boardKey = state.contentSub || 'all';
+    all = Array.isArray(boards[boardKey]) ? boards[boardKey] : [];
+  } else {
+    const defKey = RANK_DEF_KEY[seg] || seg;
+    const rankings = Array.isArray(state.rankings.rankings) ? state.rankings.rankings : [];
+    const def = rankings.find((r) => r && r.def && r.def.key === defKey);
+    all = (def && def.snapshot && Array.isArray(def.snapshot.items)) ? def.snapshot.items : [];
+  }
   const cutoff = rankWindowCutoff(state.hotWindow);
   const items = all.filter((it) => {
     const t = rankingItemTime(seg, it);
@@ -620,12 +644,30 @@ function renderRanking(seg) {
         h('span', { class: 'chev', text: '›' })));
     });
   }
-  view.replaceChildren(h('section', { class: 'card rank-card' },
+  const subBar = isContent
+    ? h('div', { class: 'video-filter-row content-sub-row', role: 'group', 'aria-label': '内容子榜' },
+      ...CONTENT_SUBS.map((s) => {
+        const on = state.contentSub === s.code;
+        return h('button', {
+          type: 'button',
+          class: `filter-opt${on ? ' active' : ''}`,
+          'aria-pressed': String(on),
+          title: on ? '再次点击返回内容总榜' : `切换到${s.label}榜`,
+          text: s.label,
+          onclick: () => {
+            state.contentSub = on ? '' : s.code;
+            renderRanking(seg);
+          },
+        });
+      }))
+    : null;
+  const card = h('section', { class: 'card rank-card' },
     h('div', { class: 'card-head hot-head' },
       h('div', { class: 'hot-head-title' },
         h('div', { class: 'card-title', text: title })),
       h('div', { class: 'hot-head-right' }, filter)),
-    list));
+    list);
+  view.replaceChildren(...(subBar ? [subBar, card] : [card]));
 }
 // ---------------------------------------------------------------------------
 // 首页分类胶囊 (视频 / 群组 / 频道 / 内容) -> 对应分支的实时收录结果
@@ -985,53 +1027,12 @@ function renderDiscover() {
 }
 
 function discoverExtraNodes(data) {
-  const d = state.discover || {};
-  const rankings = Array.isArray(data.rankings) ? data.rankings : (Array.isArray(d.rankings) ? d.rankings : []);
   const cats = (data.dims && Array.isArray(data.dims.categories))
     ? data.dims.categories.filter((c) => c && c.enabled !== false)
     : [];
   const nodes = [];
 
-  // 5) 群频道榜（有快照时展示）
-  let hasRanking = false;
-  const rankingNodes = [];
-  for (const r of rankings) {
-    const def = (r && r.def) || {};
-    const items = (r && r.snapshot && Array.isArray(r.snapshot.items)) ? r.snapshot.items : [];
-    if (!items.length) continue;
-    hasRanking = true;
-    const list = h('div', { class: 'hot-list' });
-    for (const it of items.slice(0, 10)) {
-      const title = String(it.title || it.username || '');
-      const subParts = [];
-      if (it.username) subParts.push(`@${it.username}`);
-      if (it.member_count) subParts.push(`${fmtCount(it.member_count)} 人`);
-      if (it.avg_views) subParts.push(`均阅 ${Math.round(Number(it.avg_views))}`);
-      list.append(h('button', {
-        type: 'button', class: 'rank-item',
-        onclick: () => runSearch(title || String(it.username || '')),
-      },
-        h('span', { class: 'rank-badge top', text: String(it.rank || '') }),
-        h('span', { class: 'rank-meta' },
-          h('div', { class: 'rank-title', text: title || '未知' }),
-          h('div', { class: 'rank-sub', text: subParts.join(' · ') })),
-        h('span', { class: 'chev', text: '›' })));
-    }
-    rankingNodes.push(h('section', { class: 'card' },
-      h('div', { class: 'card-head' }, h('div', {},
-        h('div', { class: 'card-title', text: `🏆 ${def.title || '榜单'}` }),
-        h('div', { class: 'card-sub', text: String(def.metric || '') }))),
-      list));
-  }
-  if (hasRanking) {
-    nodes.push(h('div', { class: 'disc-section-head', id: 'discover-rankings' },
-      h('div', { class: 'disc-section-title', text: '群频道榜' })));
-    nodes.push(...rankingNodes);
-  } else {
-    nodes.push(h('div', { class: 'disc-section-head hidden', id: 'discover-rankings' }));
-  }
-
-  // 6) 分类
+  // 发现分类（群频道榜只在首页榜单展示，增长页不再重复展示）
   if (cats.length) {
     nodes.push(h('div', { class: 'disc-section-head' }, h('div', { class: 'disc-section-title', text: '发现分类' })));
     const wrap = h('div', { class: 'cat-wrap', style: 'padding: 0 16px 14px;' });
@@ -1056,17 +1057,14 @@ async function loadGroups() {
   let bot = '';
   let groups = [];
   let authenticated = false;
-  let rankings = [];
   let dims = {};
   let menu = {};
   try {
-    const [r1, r2, r3, mine] = await Promise.all([
-      api('/api/rankings').catch(() => ({ rankings: [] })),
+    const [r2, r3, mine] = await Promise.all([
       api('/api/dimensions').catch(() => ({ categories: [], facets: [], quick_filters: [] })),
       api('/api/menu').catch(() => ({ menu_items: [], bot_username: null })),
       api('/api/groups/mine').catch(() => ({ authenticated: false, groups: [] })),
     ]);
-    rankings = (r1 && r1.rankings) || [];
     dims = r2 || {};
     menu = r3 || {};
     if (menu && menu.bot_username) bot = String(menu.bot_username).replace(/^@/, '');
@@ -1074,7 +1072,7 @@ async function loadGroups() {
     authenticated = !!(mine && mine.authenticated);
   } catch (_) { /* keep empty */ }
   if (state.nav !== 'groups') return;
-  state.groups.data = { bot, groups, authenticated, rankings, dims, menu };
+  state.groups.data = { bot, groups, authenticated, dims, menu };
   state.me.groupsCount = groups.length;
   renderGroups();
 }
@@ -1401,7 +1399,7 @@ async function applyIndexing(chatId) {
 function renderGroups() {
   const view = document.getElementById('view');
   const g = state.groups;
-  const data = g.data || { bot: '', groups: [], authenticated: false, rankings: [], dims: {}, menu: {} };
+  const data = g.data || { bot: '', groups: [], authenticated: false, dims: {}, menu: {} };
   const all = Array.isArray(data.groups)
     ? data.groups.map((x) => ({
       chatId: Number(x.chat_id) || 0,
@@ -2043,6 +2041,7 @@ for (const tab of document.querySelectorAll('#home-segments .home-tab')) {
     const seg = tab.dataset.seg;
     if (!seg || !HOME_SEGMENTS.includes(seg) || state.segment === seg) return;
     state.segment = seg;
+    state.contentSub = '';
     state.hotMenuOpen = false;
     state.hotSeq++;
     state.rankSeq++;
