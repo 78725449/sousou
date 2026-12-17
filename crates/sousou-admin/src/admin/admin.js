@@ -2792,7 +2792,7 @@ async function renderRankingBoard(defKey, params = new URLSearchParams()) {
   const isVideo = defKey === 'video';
   const sectionId = defKey === 'video' ? 'ranking-video' : `ranking-${defKey}`;
   const boardTitle = { newcomer: '新秀榜单', group: '群组榜单', channel: '频道榜单', video: '内容榜单' }[defKey] || '榜单';
-  const metricTitle = isVideo ? '质量' : '评级';
+  const metricTitle = isVideo ? '指标' : '评级';
   const kindOptions = [['channel', '📣 频道'], ['group', '👥 群组']];
 
   const channel = params.get('channel') || 'all';
@@ -2847,33 +2847,6 @@ async function renderRankingBoard(defKey, params = new URLSearchParams()) {
     }
     return true;
   });
-
-  const editor = (entry) => formDialog({
-    title: entry ? `编辑「${entry.title || entry.target}」` : '添加榜单条目',
-    description: '四榜条目支持人工添加；评级与质量分由系统计算。',
-    fields: [
-      { name: 'title', label: '展示名称', required: true, value: entry ? entry.title : '', maxlength: 60 },
-      { name: 'target', label: '目标（@用户名 / t.me 链接 / ID）', required: true, value: entry ? entry.target : '', maxlength: 120 },
-      ...(isNewcomer ? [{ name: 'kind', label: '类型', type: 'select', options: kindOptions, value: entry ? entry.kind : 'channel' }] : []),
-    ],
-    submitLabel: entry ? '保存' : '添加',
-    onSubmit: async (v) => {
-      await api('/api/admin/ranking-entries', {
-        method: 'POST',
-        body: {
-          def_key: defKey,
-          target: v.target.trim(),
-          title: v.title.trim(),
-          kind: isNewcomer ? v.kind : defKey,
-        },
-      });
-    },
-  });
-
-  const create = button('添加', async () => {
-    const done = await editor(null);
-    if (done !== null) { toast('已添加榜单条目'); await afterMutation(); }
-  }, 'btn btn-sm btn-primary');
 
   const offBtn = (entry) => button('下架', async () => {
     const done = await formDialog({
@@ -2941,6 +2914,19 @@ async function renderRankingBoard(defKey, params = new URLSearchParams()) {
       grade ? h('span', { class: `chip grade-${grade.toLowerCase()}`, text: grade }) : null,
       h('span', { class: 'muted', text: `${m.label} ${val}` }));
   };
+  const ratingCell = (entry) => {
+    const tier = resourceTier(entry);
+    const peerId = entry.peer?.id ?? entry.source_peer?.id ?? null;
+    const text = `${tier} · ${entry.doc_count ?? 0}条`;
+    if (peerId == null) return h('span', { class: `chip grade-${tier.toLowerCase()}`, text });
+    return h('a', {
+      class: `chip grade-${tier.toLowerCase()}`,
+      href: hashFor('submission-queue', { status: 'all', peer: peerId }),
+      title: '查看该频道/群组的风控审核记录',
+      style: { textDecoration: 'none' },
+      text,
+    });
+  };
   const revenueCell = (entry) => {
     const feats = Array.isArray(entry.revenue_features) ? entry.revenue_features : [];
     if (!feats.length) return h('span', { class: 'muted', text: '—' });
@@ -2953,13 +2939,12 @@ async function renderRankingBoard(defKey, params = new URLSearchParams()) {
 
   const columns = [
     { label: '#', class: 'seq', render: (entry) => String(entries.indexOf(entry) + 1) },
-    ...(isVideo
-      ? [{ label: '内容', render: contentCell }, { label: '类型', render: typeCell }]
-      : [{ label: '类型', render: typeCell }]),
     { label: '渠道', render: channelCellFor },
-    { label: '人数', num: true, render: memberCell },
-    { label: metricTitle, render: metricCell },
     { label: '来源', render: (entry) => sourceCell(entry.beneficiary_uid) },
+    { label: '类型', render: typeCell },
+    ...(isVideo ? [{ label: '内容', render: contentCell }] : []),
+    { label: '人数', num: true, render: memberCell },
+    isVideo ? { label: metricTitle, render: metricCell } : { label: metricTitle, render: ratingCell },
     { label: '收益功能', render: revenueCell },
     { label: '操作', render: (entry) => h('div', { class: 'row actions-nowrap' }, offBtn(entry)) },
   ];
@@ -2970,7 +2955,7 @@ async function renderRankingBoard(defKey, params = new URLSearchParams()) {
     columns,
     empty: (q || channel !== 'all' || source !== 'all' || kind !== 'all' || content !== 'all' || tier !== 'all')
       ? '没有符合条件的榜单条目。'
-      : '暂无条目，点击「添加」。',
+      : '暂无条目。',
   });
 
   const selectors = [
@@ -2987,8 +2972,7 @@ async function renderRankingBoard(defKey, params = new URLSearchParams()) {
 
   const toolbar = h('div', { class: 'toolbar list-toolbar' },
     ...selectors,
-    ...searchBar(q, '名称 / @用户名 / 目标链接 / ID', (val) => go({ q: val })),
-    create);
+    ...searchBar(q, '名称 / @用户名 / 目标链接 / ID', (val) => go({ q: val })));
   return { body: h('div', { class: 'stack' }, toolbar, table) };
 }
 

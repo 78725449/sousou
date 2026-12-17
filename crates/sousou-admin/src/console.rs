@@ -2452,6 +2452,11 @@ pub async fn admin_list_ranking_entries(
             .filter(|s| !s.is_empty())
             .unwrap_or_default();
         let capabilities = submission_capabilities(settings.as_ref());
+        let doc_count = peer
+            .as_ref()
+            .and_then(|p| stats.get(&p.id))
+            .map(|s| s.posts)
+            .unwrap_or(0);
         // 收益功能：当前从机器人能力字典中临时筛选变现相关项（TD-001 待统一能力字典）。
         let revenue_features: Vec<Value> = capabilities
             .iter()
@@ -2569,6 +2574,7 @@ pub async fn admin_list_ranking_entries(
                 "clicks": d.clicks,
             })),
             "channel": channel,
+            "doc_count": doc_count,
             "bot_is_admin": settings.as_ref().map(|g| g.bot_is_admin),
             "capabilities": capabilities,
             "revenue_features": revenue_features,
