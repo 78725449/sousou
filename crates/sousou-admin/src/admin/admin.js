@@ -4078,11 +4078,15 @@ const BOT_MENU_KINDS = [
   ['builtin', '内置动态页面'],
   ['ranking_board', '指定榜单'],
   ['action', '快捷动作'],
-  ['url', '外链 URL'],
-  ['webapp', '小程序 WebApp'],
   ['hot_keywords', '热搜榜（内置）'],
   ['category_list', '发现领域（内置）'],
   ['ranking_index', '排行榜（内置）'],
+];
+
+const BOT_CLICK_MODES = [
+  ['inline', '内联变化（当前消息更新）'],
+  ['new_message', '下条打开（发送新消息）'],
+  ['url', '打开链接（直接跳转）'],
 ];
 
 const BOT_BUILTIN_PAGES = [
@@ -4140,8 +4144,30 @@ function botMenuLabel(it) {
 }
 
 function botMenuKindLabel(kind) {
+  if (kind === 'url' || kind === 'webapp') return '打开链接';
   const hit = BOT_MENU_KINDS.find(([k]) => k === kind);
   return hit ? hit[1] : (kind || '未知');
+}
+
+function botMenuModeOf(node) {
+  if (!node) return 'inline';
+  if (node.kind === 'url' || node.kind === 'webapp') return 'url';
+  return node.payload && node.payload.mode === 'new_message' ? 'new_message' : 'inline';
+}
+
+function parseBotMenuTitle(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return { icon: '', label: '' };
+  const emojiRe = /^[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D]+$/u;
+  const spaceAt = text.search(/\s/);
+  if (spaceAt > 0) {
+    const head = text.slice(0, spaceAt);
+    const rest = text.slice(spaceAt).trim();
+    if (rest && emojiRe.test(head)) return { icon: head, label: rest };
+  }
+  const prefix = text.match(/^([\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D]+)(.+)$/u);
+  if (prefix && prefix[2]) return { icon: prefix[1], label: prefix[2].trim() };
+  return { icon: '', label: text };
 }
 
 function botMenuPageLabel(page) {
@@ -4423,8 +4449,8 @@ async function renderBots() {
         const rowItems = siblings
           .filter((n) => Number(n.slot) === Number(sel.slot))
           .sort((a, b) => (Number(a.sort) - Number(b.sort)) || (Number(a.id) - Number(b.id)));
-        if (rowItems.length >= 2) {
-          toast('该行已有 2 个按钮，已在下方新建整行');
+        if (rowItems.length >= 5) {
+          toast('该行已有 5 个按钮，已在下方新建整行');
           const slot = Math.max(...siblings.map((n) => Number(n.slot))) + 1;
           const created = await createNode({ parent_id: parentId, slot, sort: 10 });
           botMenuDesigner.selected = Number(created.id);
@@ -4592,7 +4618,7 @@ async function renderBots() {
     const rowEls = [];
     let suppressClickUntil = 0;
     for (const row of rows) {
-      const rowEl = h('div', { class: 'phone-kb-row' });
+      const rowEl = h('div', { class: 'phone-kb-row', dataset: { cols: String(row.items.length) } });
       rowEls.push(rowEl);
       for (const node of row.items) {
         const id = Number(node.id);
@@ -4633,13 +4659,39 @@ async function renderBots() {
           if (dropLine) { dropLine.remove(); dropLine = null; }
         };
         const computePlan = (x, y) => {
+          const rowCountWithoutDrag = (ri) => rows[ri].items.filter((n) => Number(n.id) !== id).length;
+          const newRowAfter = (ri) => {
+            const row = rows[ri];
+            if (!row) return null;
+            const last = row.items[row.items.length - 1];
+            return { type: 'new-row', anchorId: Number(last.id), side: 'after', rowIndex: ri };
+          };
           const el = document.elementFromPoint(x, y);
           const overBtn = el && el.closest ? el.closest('.phone-kb-btn[data-id]') : null;
           if (overBtn) {
             const overId = Number(overBtn.dataset.id);
             if (overId === id) return null;
+            const targetRowIdx = rows.findIndex((r) => r.items.some((n) => Number(n.id) === overId));
+            if (targetRowIdx >= 0 && rowCountWithoutDrag(targetRowIdx) >= 5) return newRowAfter(targetRowIdx);
             const rect = overBtn.getBoundingClientRect();
             return { type: 'join', anchorId: overId, side: x > rect.left + rect.width / 2 ? 'after' : 'before', overBtn };
+          }
+          for (let ri = 0; ri < rowEls.length; ri += 1) {
+            const rr = rowEls[ri].getBoundingClientRect();
+            if (y >= rr.top - 2 && y <= rr.bottom + 2 && x >= rr.left - 8 && x <= rr.right + 8) {
+              if (rowCountWithoutDrag(ri) >= 5) return newRowAfter(ri);
+              const btns = Array.from(rowEls[ri].querySelectorAll('.phone-kb-btn[data-id]')).filter((b) => Number(b.dataset.id) !== id);
+              for (const b of btns) {
+                const br = b.getBoundingClientRect();
+                if (x < br.left + br.width / 2) {
+                  return { type: 'join', anchorId: Number(b.dataset.id), side: 'before', overBtn: b };
+                }
+              }
+              if (btns.length) {
+                const lastBtn = btns[btns.length - 1];
+                return { type: 'join', anchorId: Number(lastBtn.dataset.id), side: 'after', overBtn: lastBtn };
+              }
+            }
           }
           if (!rowEls.length) return null;
           let idx = 0;
@@ -4842,40 +4894,52 @@ async function renderBots() {
     const statusEl = h('span', { class: `menu-autosave ${saveState.tone}`.trim(), text: saveState.text });
     saveStatusEl = statusEl;
 
-    const labelInput = h('input', { type: 'text', value: sel.label || '', maxlength: 24, 'aria-label': '按钮标题', placeholder: '按钮标题' });
-    const iconInput = h('input', { type: 'text', value: sel.icon || '', maxlength: 8, 'aria-label': '图标 emoji', placeholder: '👤', class: 'bot-emoji-input' });
+    const initialMode = botMenuModeOf(sel);
+    const titleInput = h('input', {
+      type: 'text', value: botMenuLabel(sel), maxlength: 40,
+      'aria-label': '图标和按钮文案', placeholder: '图标 + 按钮文案，例如 🔥 热搜',
+    });
     const bodyInput = h('textarea', { rows: 6, 'aria-label': '菜单文本', placeholder: '显示在按钮上方，支持 Telegram HTML' });
     bodyInput.value = sel.body_text || '';
-
-    const kindSel = h('select', { 'aria-label': '节点类型' },
-      BOT_MENU_KINDS.map(([v, label]) => h('option', { value: v, selected: v === sel.kind, text: label })));
+    const modeSel = h('select', { 'aria-label': '点击后行为' },
+      BOT_CLICK_MODES.map(([v, label]) => h('option', { value: v, selected: v === initialMode, text: label })));
+    const kindSel = h('select', { 'aria-label': '点击行为' },
+      BOT_MENU_KINDS.map(([v, label]) => h('option', { value: v, selected: v === (initialMode === 'url' ? 'submenu' : sel.kind), text: label })));
     const builtinSel = h('select', { 'aria-label': '内置动态页' },
       BOT_BUILTIN_PAGES.map(([v, label]) => h('option', { value: v, selected: v === ((sel.payload && sel.payload.page) || 'me_overview'), text: label })));
     const boardSel = h('select', { 'aria-label': '指定榜单' },
       BOT_BOARDS.map(([v, label]) => h('option', { value: v, selected: v === ((sel.payload && sel.payload.board) || 'newcomer'), text: label })));
     const actionSel = h('select', { 'aria-label': '快捷动作' },
       BOT_ACTIONS.map(([v, label]) => h('option', { value: v, selected: v === ((sel.payload && sel.payload.action) || 'me'), text: label })));
-    const urlInput = h('input', { type: 'text', value: (sel.payload && sel.payload.url) || '', placeholder: 'https://...', 'aria-label': 'URL' });
+    const urlInput = h('input', { type: 'text', value: (sel.payload && sel.payload.url) || '', placeholder: 'https://...', 'aria-label': '目标链接' });
     const visibilitySel = h('select', { 'aria-label': '可见范围' },
       BOT_VISIBILITY.map(([v, label]) => h('option', { value: v, selected: v === (sel.visibility || 'all'), text: label })));
     const enabledInput = h('input', { type: 'checkbox', checked: sel.enabled !== false, 'aria-label': '启用该按钮' });
 
+    const titleField = h('label', { class: 'field bot-span-2' }, h('span', { text: '图标 + 按钮文案' }), titleInput,
+      h('small', { class: 'help', text: '直接输入 emoji 和标题，例如：🔥 热搜' }));
+    const bodyField = h('label', { class: 'field bot-span-2' }, h('span', { text: '菜单文本' }), bodyInput,
+      h('small', { class: 'help', text: '显示在按钮上方，支持 Telegram HTML；留空使用内置页面动态正文。' }));
+    const modeField = h('label', { class: 'field bot-span-2' }, h('span', { text: '点击后' }), modeSel);
+    const kindField = h('label', { class: 'field bot-span-2' }, h('span', { text: '点击行为' }), kindSel);
     const builtinField = h('label', { class: 'field bot-span-2' }, h('span', { text: '内置动态页面' }), builtinSel);
     const boardField = h('label', { class: 'field bot-span-2' }, h('span', { text: '目标榜单' }), boardSel);
     const actionField = h('label', { class: 'field bot-span-2' }, h('span', { text: '快捷动作' }), actionSel);
-    const urlField = h('label', { class: 'field bot-span-2' }, h('span', { text: '目标 URL' }), urlInput);
-    const bodyField = h('label', { class: 'field' }, h('span', { text: '菜单文本' }), bodyInput,
-      h('small', { class: 'help', text: '留空则使用内置页面动态正文。' }));
+    const urlField = h('label', { class: 'field bot-span-2' }, h('span', { text: '目标链接' }), urlInput,
+      h('small', { class: 'help', text: '必须以 https:// 开头；点击按钮直接打开链接。' }));
+
     const syncFields = () => {
+      const mode = modeSel.value;
       const kind = kindSel.value;
-      bodyField.hidden = !(kind === 'submenu' || kind === 'builtin');
-      builtinField.hidden = kind !== 'builtin';
-      boardField.hidden = kind !== 'ranking_board';
-      actionField.hidden = kind !== 'action';
-      urlField.hidden = !(kind === 'url' || kind === 'webapp');
+      const isUrl = mode === 'url';
+      kindField.hidden = isUrl;
+      urlField.hidden = !isUrl;
+      bodyField.hidden = isUrl || !(kind === 'submenu' || kind === 'builtin');
+      builtinField.hidden = isUrl || kind !== 'builtin';
+      boardField.hidden = isUrl || kind !== 'ranking_board';
+      actionField.hidden = isUrl || kind !== 'action';
     };
     syncFields();
-
     const refresh = (delay = 0) => {
       headerTitle.textContent = botMenuLabel(sel) || '（未命名）';
       paintCrumbs();
@@ -4883,36 +4947,68 @@ async function renderBots() {
       scheduleSave(sel.id, delay);
     };
 
-    labelInput.addEventListener('input', () => { sel.label = labelInput.value; refresh(450); });
-    labelInput.addEventListener('change', () => { sel.label = labelInput.value; refresh(0); });
-    iconInput.addEventListener('input', () => { sel.icon = iconInput.value; refresh(450); });
-    iconInput.addEventListener('change', () => { sel.icon = iconInput.value; refresh(0); });
+    titleInput.addEventListener('input', () => {
+      const parsed = parseBotMenuTitle(titleInput.value);
+      sel.icon = parsed.icon;
+      sel.label = parsed.label;
+      refresh(450);
+    });
+    titleInput.addEventListener('change', () => {
+      const parsed = parseBotMenuTitle(titleInput.value);
+      sel.icon = parsed.icon;
+      sel.label = parsed.label;
+      refresh(0);
+    });
     bodyInput.addEventListener('input', () => { sel.body_text = bodyInput.value; refresh(450); });
     bodyInput.addEventListener('change', () => { sel.body_text = bodyInput.value; refresh(0); });
 
+    modeSel.addEventListener('change', () => {
+      const mode = modeSel.value;
+      if (mode === 'url') {
+        sel.kind = 'url';
+        sel.payload = { url: (sel.payload && sel.payload.url) || urlInput.value || '' };
+        urlInput.value = sel.payload.url;
+        kindSel.value = 'submenu';
+      } else {
+        if (sel.kind === 'url' || sel.kind === 'webapp') {
+          sel.kind = 'submenu';
+          sel.payload = {};
+          kindSel.value = 'submenu';
+        }
+        const p = { ...(sel.payload || {}) };
+        if (mode === 'new_message') p.mode = 'new_message';
+        else delete p.mode;
+        sel.payload = p;
+      }
+      syncFields();
+      refresh(0);
+    });
     kindSel.addEventListener('change', () => {
       sel.kind = kindSel.value;
-      sel.payload = botMenuDefaultPayload(sel.kind);
-      if (sel.kind === 'builtin') builtinSel.value = sel.payload.page;
-      if (sel.kind === 'ranking_board') boardSel.value = sel.payload.board;
-      if (sel.kind === 'action') actionSel.value = sel.payload.action;
-      if (sel.kind === 'url' || sel.kind === 'webapp') urlInput.value = sel.payload.url || '';
+      const p = botMenuDefaultPayload(sel.kind);
+      if (modeSel.value === 'new_message') p.mode = 'new_message';
+      sel.payload = p;
+      if (sel.kind === 'builtin') builtinSel.value = p.page;
+      if (sel.kind === 'ranking_board') boardSel.value = p.board;
+      if (sel.kind === 'action') actionSel.value = p.action;
       syncFields();
       refresh(0);
     });
     builtinSel.addEventListener('change', () => { sel.payload = { ...(sel.payload || {}), page: builtinSel.value }; refresh(0); });
     boardSel.addEventListener('change', () => { sel.payload = { ...(sel.payload || {}), board: boardSel.value }; refresh(0); });
     actionSel.addEventListener('change', () => { sel.payload = { ...(sel.payload || {}), action: actionSel.value }; refresh(0); });
-    urlInput.addEventListener('input', () => { sel.payload = { ...(sel.payload || {}), url: urlInput.value }; refresh(450); });
-    urlInput.addEventListener('change', () => { sel.payload = { ...(sel.payload || {}), url: urlInput.value }; refresh(0); });
+    const syncUrl = () => {
+      if (modeSel.value === 'url') sel.kind = 'url';
+      sel.payload = { ...(sel.payload || {}), url: urlInput.value };
+    };
+    urlInput.addEventListener('input', () => { syncUrl(); refresh(450); });
+    urlInput.addEventListener('change', () => { syncUrl(); refresh(0); });
     visibilitySel.addEventListener('change', () => { sel.visibility = visibilitySel.value; paintPhone(); scheduleSave(sel.id, 0); });
     enabledInput.addEventListener('change', () => { sel.enabled = enabledInput.checked; refresh(0); });
 
     const advanced = h('details', { class: 'bot-advanced' },
-      h('summary', { text: '高级设置（点击行为、可见性）' }),
-      h('div', { class: 'bot-inspector-grid bot-advanced-grid' },
-        h('label', { class: 'field bot-span-2' }, h('span', { text: '点击行为' }), kindSel),
-        builtinField, boardField, actionField, urlField,
+      h('summary', { text: '高级设置（可见性、启用状态）' }),
+      h('div', { class: 'bot-advanced-grid bot-inspector-grid' },
         h('label', { class: 'field' }, h('span', { text: '可见范围' }), visibilitySel),
         h('label', { class: 'check bot-inspector-check' }, enabledInput, ' 启用该按钮')));
 
@@ -4950,12 +5046,11 @@ async function renderBots() {
         statusEl),
       h('div', { class: 'bot-inspector-scroll' },
         h('div', { class: 'bot-inspector-grid bot-simple-grid' },
-          h('label', { class: 'field' }, h('span', { text: '按钮标题' }), labelInput),
-          h('label', { class: 'field' }, h('span', { text: '图标 emoji' }), iconInput),
-          bodyField),
+          titleField, bodyField, modeField, kindField, builtinField, boardField, actionField, urlField),
         advanced),
       actions));
   };
+
   let ctxMenu = null;
   const closeCtxMenu = () => {
     if (ctxMenu) { ctxMenu.remove(); ctxMenu = null; }

@@ -958,3 +958,9 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .bot-advanced[open] > summary::before { content: '▾ '; }
 .bot-advanced-grid { margin-top: 10px; }
 .bot-advanced-grid .field[hidden] { display: none !important; }
+
+/* ---------- 每行最多 5 个按钮：按列数自适应 ---------- */
+.phone-kb-row[data-cols="3"] .phone-kb-btn,
+.phone-kb-row[data-cols="4"] .phone-kb-btn,
+.phone-kb-row[data-cols="5"] .phone-kb-btn { padding: 6px 5px; font-size: 11.5px; min-height: 36px; }
+.phone-kb-row[data-cols="5"] .phone-kb-btn { padding: 6px 3px; font-size: 10.8px; }

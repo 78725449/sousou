@@ -73,9 +73,26 @@ fn menu_items_for_parent(all: &[MenuItem], parent_id: Option<i64>) -> Vec<MenuIt
     rows
 }
 
+/// 点击后是「内联变化」还是「下条打开」（新消息）。
+fn menu_node_new_message(it: &MenuItem) -> bool {
+    it.payload.get("mode").and_then(|v| v.as_str()) == Some("new_message")
+}
+
+async fn menu_node_opens_new_message(ctx: &BotRuntimeContext, node_id: i64) -> bool {
+    ctx.engine
+        .storage
+        .list_menu_items()
+        .await
+        .ok()
+        .and_then(|items| items.into_iter().find(|m| m.id == node_id))
+        .map(|m| menu_node_new_message(&m))
+        .unwrap_or(false)
+}
+
 /// 把菜单树节点映射成 Telegram 内联按钮。
 fn menu_item_button(ctx: &BotRuntimeContext, it: &MenuItem) -> Option<InlineKeyboardButton> {
     let label = menu_node_label(it);
+    let new_message = menu_node_new_message(it);
     match it.kind.as_str() {
         "url" => {
             let raw = it.payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
@@ -94,14 +111,14 @@ fn menu_item_button(ctx: &BotRuntimeContext, it: &MenuItem) -> Option<InlineKeyb
             "add_to_channel" => Url::parse(&format!("https://t.me/{}?startchannel=add", ctx.endpoint.username))
                 .ok()
                 .map(|u| InlineKeyboardButton::url(label, u)),
-            "me" => Some(InlineKeyboardButton::callback(label, "menu|me")),
-            "earn" => Some(InlineKeyboardButton::callback(label, "menu|earn")),
+            "me" if !new_message => Some(InlineKeyboardButton::callback(label, "menu|me")),
+            "earn" if !new_message => Some(InlineKeyboardButton::callback(label, "menu|earn")),
             _ => Some(InlineKeyboardButton::callback(label, format!("menu|node|{}", it.id))),
         },
-        "hot_keywords" => Some(InlineKeyboardButton::callback(label, "menu|hot")),
-        "category_list" => Some(InlineKeyboardButton::callback(label, "menu|discover")),
-        "ranking_index" => Some(InlineKeyboardButton::callback(label, "menu|rank")),
-        "ranking_board" => {
+        "hot_keywords" if !new_message => Some(InlineKeyboardButton::callback(label, "menu|hot")),
+        "category_list" if !new_message => Some(InlineKeyboardButton::callback(label, "menu|discover")),
+        "ranking_index" if !new_message => Some(InlineKeyboardButton::callback(label, "menu|rank")),
+        "ranking_board" if !new_message => {
             let board = it.payload.get("board").and_then(|v| v.as_str()).unwrap_or("");
             if matches!(board, "newcomer" | "channel" | "group" | "video") {
                 Some(InlineKeyboardButton::callback(label, format!("rank|{board}")))
@@ -109,7 +126,7 @@ fn menu_item_button(ctx: &BotRuntimeContext, it: &MenuItem) -> Option<InlineKeyb
                 Some(InlineKeyboardButton::callback(label, "menu|rank"))
             }
         }
-        "page" => Some(InlineKeyboardButton::callback(label, "menu|help")),
+        "page" if !new_message => Some(InlineKeyboardButton::callback(label, "menu|help")),
         _ => Some(InlineKeyboardButton::callback(label, format!("menu|node|{}", it.id))),
     }
 }
@@ -3152,8 +3169,22 @@ async fn handle_callback(
             };
             let uid = q.from.id.0 as i64;
             let name = tg_display_name(&q.from);
+            let open_new = menu_node_opens_new_message(&ctx, node_id).await;
             match render_menu_node(&ctx, uid, &name, node_id).await {
-                Some((text, kb)) => show_callback_page(&bot, &q, &text, kb).await,
+                Some((text, kb)) => {
+                    if open_new {
+                        if let Some(message) = q.regular_message() {
+                            let _ = bot
+                                .send_message(message.chat.id, text)
+                                .parse_mode(ParseMode::Html)
+                                .disable_link_preview(true)
+                                .reply_markup(kb)
+                                .await;
+                        }
+                    } else {
+                        show_callback_page(&bot, &q, &text, kb).await;
+                    }
+                }
                 None => {
                     let rows = start_menu_rows(&ctx).await;
                     if let Some(message) = q.regular_message() {
@@ -4311,6 +4342,60 @@ mod hot_page_tests {
         assert!(ctx.engine.storage.delete_menu_item(sub.id).await.unwrap());
         let left = ctx.engine.storage.list_menu_items().await.unwrap();
         assert!(left.iter().all(|m| m.id != sub.id && m.id != child.id));
+    }
+
+    #[tokio::test]
+    async fn menu_click_modes_route_new_message_url_and_text_override() {
+        let ctx = test_ctx().await;
+        let mut node = MenuItem {
+            id: 77,
+            parent_id: None,
+            slot: 0,
+            sort: 10,
+            label: "热搜".into(),
+            icon: "🔥".into(),
+            body_text: String::new(),
+            kind: "hot_keywords".into(),
+            payload: serde_json::json!({}),
+            visibility: "all".into(),
+            enabled: true,
+        };
+        let inline_btn = menu_item_button(&ctx, &node).unwrap();
+        assert!(matches!(
+            &inline_btn.kind,
+            teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == "menu|hot"
+        ));
+        node.payload = serde_json::json!({"mode": "new_message"});
+        let new_btn = menu_item_button(&ctx, &node).unwrap();
+        assert!(matches!(
+            &new_btn.kind,
+            teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == "menu|node|77"
+        ));
+
+        let mut link_node = node.clone();
+        link_node.id = 78;
+        link_node.kind = "url".into();
+        link_node.payload = serde_json::json!({"url": "https://example.com/a"});
+        let link_btn = menu_item_button(&ctx, &link_node).unwrap();
+        assert!(matches!(link_btn.kind, teloxide::types::InlineKeyboardButtonKind::Url(_)));
+
+        let all = ctx.engine.storage.list_menu_items().await.unwrap();
+        let me = all
+            .iter()
+            .find(|m| m.parent_id.is_none() && m.payload.get("page").and_then(|v| v.as_str()) == Some("me_overview"))
+            .cloned()
+            .unwrap();
+        let updated = ctx
+            .engine
+            .storage
+            .upsert_menu_item(&MenuItem {
+                body_text: "<b>自定义我的正文</b>".into(),
+                ..me
+            })
+            .await
+            .unwrap();
+        let (text, _kb) = render_menu_node(&ctx, 42, "测试用户", updated.id).await.unwrap();
+        assert!(text.contains("自定义我的正文"), "{text}");
     }
 }
 #[cfg(test)]

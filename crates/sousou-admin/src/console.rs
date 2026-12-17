@@ -4950,6 +4950,11 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
         other => return Err(ApiError::bad_request(format!("unsupported menu kind: {other}"))),
     }
     let payload = body.payload.unwrap_or_else(|| json!({}));
+    if let Some(mode) = payload.get("mode").and_then(|v| v.as_str()) {
+        if !matches!(mode, "inline" | "new_message") {
+            return Err(ApiError::bad_request("payload.mode must be inline or new_message"));
+        }
+    }
     match kind {
         "ranking_board" => {
             let board = payload.get("board").and_then(|v| v.as_str()).unwrap_or("");
