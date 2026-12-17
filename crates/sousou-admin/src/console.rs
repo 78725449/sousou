@@ -2397,6 +2397,7 @@ pub struct CollectionItemsQuery {
     pub kind: Option<String>,
     pub status: Option<String>,
     pub source: Option<String>,
+    pub source_kind: Option<String>,
     pub q: Option<String>,
     pub limit: Option<usize>,
 }
@@ -2408,6 +2409,12 @@ pub async fn admin_collection_items(
     let kind = q.kind.as_deref().unwrap_or("all").trim().to_ascii_lowercase();
     let status = q
         .status
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("all")
+        .to_ascii_lowercase();
+    let source_kind = q
+        .source_kind
         .as_deref()
         .map(str::trim)
         .unwrap_or("all")
@@ -2466,6 +2473,12 @@ pub async fn admin_collection_items(
             }
             let peer = peers.get(&d.peer_id);
             let source_status = peer.map(|p| p.status.as_str()).unwrap_or("");
+            let source_peer_type = peer.map(|p| p.peer_type.as_str()).unwrap_or("");
+            if (source_kind == "channel" || source_kind == "group")
+                && source_peer_type != source_kind
+            {
+                continue;
+            }
             let status_ok = match status.as_str() {
                 "active" => source_status == "active",
                 "pending" => source_status.is_empty() || source_status == "pending",
@@ -2513,6 +2526,8 @@ pub async fn admin_collection_items(
                     "detail": d.body.chars().take(160).collect::<String>(),
                     "metric": d.views,
                     "forwards": d.forwards,
+                    "replies": d.replies,
+                    "reactions": null,
                     "source_id": d.peer_id,
                     "source_kind": source_kind,
                     "source_title": source_title,
@@ -2541,6 +2556,7 @@ pub async fn admin_collection_items(
     Ok(Json(json!({
         "kind": kind,
         "status": status,
+        "source_kind": source_kind,
         "source": source_peer_id,
         "source_info": source_info,
         "items": rows.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),

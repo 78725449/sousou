@@ -2713,26 +2713,32 @@ function drawerSection(title, node) {
 }
 
 const CONTENT_KINDS = [
-  ['all', '收录类型'], ['video', '🎬 视频'], ['photo', '🖼️ 图片'],
+  ['all', '全部内容'], ['video', '🎬 视频'], ['photo', '🖼️ 图片'],
   ['music', '🎧 音乐'], ['message', '💬 消息'], ['file', '📁 文件'],
 ];
 
 const CONTENT_STATUS = [
-  ['all', '全部内容'], ['active', '已收录'], ['pending', '未收录'], ['down', '已下架'],
+  ['all', '全部状态'], ['active', '已收录'], ['pending', '未收录'], ['down', '已下架'],
+];
+
+const CONTENT_SOURCES = [
+  ['all', '全部来源'], ['channel', '📣 频道'], ['group', '👥 群组'],
 ];
 
 async function renderCollectionItems(params) {
   const kind = params.get('kind') || 'all';
   const status = params.get('status') || 'all';
+  const sourceKind = params.get('source_kind') || 'all';
   const source = params.get('source') || '';
   const q = params.get('q') || '';
-  return renderCollectionDocs(params, kind, status, source, q);
+  return renderCollectionDocs(params, kind, status, sourceKind, source, q);
 }
 
-async function renderCollectionDocs(params, kind, status, source, q) {
+async function renderCollectionDocs(params, kind, status, sourceKind, source, q) {
   if (!CONTENT_KINDS.some(([v]) => v === kind)) kind = 'all';
   if (!CONTENT_STATUS.some(([v]) => v === status)) status = 'all';
-  const qs = new URLSearchParams({ kind, status, limit: '300' });
+  if (!CONTENT_SOURCES.some(([v]) => v === sourceKind)) sourceKind = 'all';
+  const qs = new URLSearchParams({ kind, status, source_kind: sourceKind, limit: '300' });
   if (source) qs.set('source', source);
   if (q) qs.set('q', q);
   const data = await api(`/api/admin/collection-items?${qs.toString()}`);
@@ -2741,7 +2747,11 @@ async function renderCollectionDocs(params, kind, status, source, q) {
   const sourceCell = (r) => {
     const sk = r.source_kind === 'channel' ? 'channel' : r.source_kind === 'group' ? 'group' : '';
     const kindChip = sk
-      ? h('span', { class: 'chip', text: `${KIND_ICONS[sk] || ''} ${sk === 'channel' ? '频道' : '群组'}`.trim() })
+      ? h('span', {
+          class: 'chip',
+          style: { alignSelf: 'flex-start' },
+          text: `${KIND_ICONS[sk] || ''} ${sk === 'channel' ? '频道' : '群组'}`.trim(),
+        })
       : null;
     const name = r.source_title || r.source_username || '—';
     const uname = r.source_username ? `@${r.source_username}` : '';
@@ -2753,7 +2763,7 @@ async function renderCollectionDocs(params, kind, status, source, q) {
 
   const go = (patch) => {
     location.hash = hashFor('collection-items', {
-      kind, status, source: source || null, q: q || null, ...patch,
+      kind, status, source_kind: sourceKind, source: source || null, q: q || null, ...patch,
     });
   };
   const search = h('input', {
@@ -2781,7 +2791,7 @@ async function renderCollectionDocs(params, kind, status, source, q) {
       {
         label: '指标',
         num: true,
-        render: (r) => h('span', { text: `👁 ${fmtCompact(r.metric || 0)} · 🔁 ${fmtCompact(r.forwards || 0)}` }),
+        render: (r) => h('span', { text: `🔁 ${fmtCompact(r.forwards || 0)} · 😀 ${r.reactions == null ? '—' : fmtCompact(r.reactions)} · 💬 ${fmtCompact(r.replies || 0)} · 👁 ${fmtCompact(r.metric || 0)}` }),
       },
       { label: '来源', render: sourceCell },
       { label: '收录时间', class: 'tight', render: (r) => time(r.updated_at) },
@@ -2790,8 +2800,9 @@ async function renderCollectionDocs(params, kind, status, source, q) {
   return {
     body: h('div', { class: 'stack' },
       h('div', { class: 'toolbar list-toolbar' },
+        filterSelect('source_kind', sourceKind, CONTENT_SOURCES, '来源类型', (v) => go({ source_kind: v })),
         filterSelect('status', status, CONTENT_STATUS, '收录状态', (v) => go({ status: v })),
-        filterSelect('kind', kind, CONTENT_KINDS, '收录类型', (v) => go({ kind: v })),
+        filterSelect('kind', kind, CONTENT_KINDS, '收录内容', (v) => go({ kind: v })),
         h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
         button('搜索', () => go({ source: null, q: search.value.trim() }), 'btn btn-sm btn-primary'),
         refreshButton()),
