@@ -2836,7 +2836,7 @@ const CONTENT_STATUS = [
 ];
 
 const CONTENT_SOURCES = [
-  ['all', '全部资源'], ['channel', '📣 频道'], ['group', '👥 群组'],
+  ['all', '全部类型'], ['channel', '📣 频道'], ['group', '👥 群组'],
 ];
 
 async function takedownCollectionDoc(row) {
@@ -2877,7 +2877,11 @@ async function renderCollectionDocs(params, kind, status, sourceKind, source, q)
   if (q) qs.set('q', q);
   const data = await api(`/api/admin/collection-items?${qs.toString()}`);
   const items = Array.isArray(data.items) ? data.items : [];
-  const kindLabel = (k) => `${KIND_ICONS[k] || ''} ${LABELS.docKind[k] || k}`.trim();
+  const contentIcon = (k) => {
+    const label = LABELS.docKind[k] || k || '';
+    return h('span', { class: 'chip', title: label, 'aria-label': label, text: KIND_ICONS[k] || label });
+  };
+  const resourceKindLabel = (kind) => `${KIND_ICONS[kind] || ''} ${LABELS.peerType[kind] || kind || ''}`.trim();
 
   const go = (patch) => {
     location.hash = hashFor('collection-items', {
@@ -2896,16 +2900,24 @@ async function renderCollectionDocs(params, kind, status, sourceKind, source, q)
 
   const resourceCell = (r) => {
     const rid = r.resource_id ?? r.source_id;
-    const kind = r.resource_kind || r.source_kind || '';
-    const title = r.resource_title || r.source_title || '—';
-    const username = r.resource_username || r.source_username || '';
+    const title = r.resource_title || r.source_title || '';
+    const username = String(r.resource_username || r.source_username || '').replace(/^@/, '');
+    if (username) {
+      return h('div', { class: 'cell-main' },
+        extLink(`https://t.me/${username}`, `t.me/${username}`),
+        title ? h('span', { class: 'sub', text: title }) : null);
+    }
     return h('div', { class: 'cell-main' },
-      h('span', { class: 'chip', text: `${KIND_ICONS[kind] || ''} ${LABELS.peerType[kind] || kind}`.trim() }),
-      h('a', {
-        href: hashFor('collection', { q: username ? `@${username}` : (rid ?? '') }),
-        title: '查看该频道/群组',
-      }, h('b', { text: title })),
-      h('span', { class: 'sub', text: `${username ? `@${username} · ` : ''}${rid ?? '—'}` }));
+      h('b', { text: title || `#${rid ?? '—'}` }),
+      rid != null ? h('span', { class: 'sub mono', text: String(rid) }) : null);
+  };
+
+  const linkCell = (r) => {
+    const target = r.target || '';
+    const title = r.title || target || '—';
+    return h('div', { class: 'cell-main' },
+      target ? extLink(target, title) : h('b', { text: title }),
+      r.detail ? h('span', { class: 'sub wrap-anywhere', text: r.detail }) : null);
   };
 
   const statusChip = (r) => {
@@ -2922,15 +2934,10 @@ async function renderCollectionDocs(params, kind, status, sourceKind, source, q)
     columns: [
       { label: '渠道', render: (r) => channelChip(r.channel) },
       { label: '来源', render: (r) => sourceLink(r.submitted_by) },
-      { label: '类型', class: 'tight', render: (r) => h('span', { class: 'chip', text: kindLabel(r.kind) }) },
+      { label: '类型', class: 'tight', render: (r) => h('span', { class: 'chip', text: resourceKindLabel(r.resource_kind || r.source_kind) }) },
       { label: '资源', render: resourceCell },
-      {
-        label: '内容',
-        render: (r) => h('div', { class: 'cell-main' },
-          h('b', { text: r.title || '—' }),
-          r.detail ? h('span', { class: 'sub wrap-anywhere', text: r.detail }) : null),
-      },
-      { label: '链接', class: 'tight', render: (r) => (r.target ? extLink(r.target, '打开链接') : h('span', { class: 'muted', text: '—' })) },
+      { label: '内容', class: 'tight', render: (r) => contentIcon(r.kind) },
+      { label: '链接', render: linkCell },
       { label: '状态', render: statusChip },
       {
         label: '指标',
@@ -2947,8 +2954,8 @@ async function renderCollectionDocs(params, kind, status, sourceKind, source, q)
   return {
     body: h('div', { class: 'stack' },
       h('div', { class: 'toolbar list-toolbar' },
-        filterSelect('source_kind', sourceKind, CONTENT_SOURCES, '资源', (v) => go({ source_kind: v })),
-        filterSelect('kind', kind, CONTENT_KINDS, '类型', (v) => go({ kind: v })),
+        filterSelect('source_kind', sourceKind, CONTENT_SOURCES, '类型', (v) => go({ source_kind: v })),
+        filterSelect('kind', kind, CONTENT_KINDS, '内容', (v) => go({ kind: v })),
         filterSelect('status', status, CONTENT_STATUS, '状态', (v) => go({ status: v })),
         h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
         button('搜索', () => go({ source: null, q: search.value.trim() }), 'btn btn-sm btn-primary'),
