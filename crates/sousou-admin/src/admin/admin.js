@@ -2725,6 +2725,26 @@ const CONTENT_SOURCES = [
   ['all', '全部来源'], ['channel', '📣 频道'], ['group', '👥 群组'],
 ];
 
+async function takedownCollectionDoc(row) {
+  const res = await formDialog({
+    title: `下架「${row.title || row.id}」？`,
+    description: '仅删除这一条内容及其索引，不影响来源频道/群组的历史收录状态。',
+    fields: [
+      { name: 'reason', label: '原因', required: true, maxlength: 200, placeholder: '例如：侵权投诉、违规内容' },
+    ],
+    submitLabel: '下架',
+    tone: 'danger',
+    onSubmit: (v) => api('/api/admin/takedown', {
+      method: 'POST',
+      body: { doc_ids: [row.id], reason: v.reason, blacklist: false },
+    }),
+  });
+  if (res) {
+    toast(`已下架，删除 ${fmtNum(res.removed_documents ?? 0)} 条索引`);
+    await afterMutation();
+  }
+}
+
 async function renderCollectionItems(params) {
   const kind = params.get('kind') || 'all';
   const status = params.get('status') || 'all';
@@ -2781,13 +2801,14 @@ async function renderCollectionDocs(params, kind, status, sourceKind, source, q)
     rows: items,
     empty: (source || q) ? '该频道/群组暂无匹配的收录内容。' : '该分类暂无收录内容。',
     columns: [
-      { label: '类型', class: 'tight', render: (r) => h('span', { class: 'chip', text: kindLabel(r.kind) }) },
+      { label: '来源', render: sourceCell },
       {
         label: '内容',
         render: (r) => h('div', { class: 'cell-main' },
           h('b', { text: r.title || r.target || '—' }),
           r.detail ? h('span', { class: 'sub wrap-anywhere', text: r.detail }) : null),
       },
+      { label: '类型', class: 'tight', render: (r) => h('span', { class: 'chip', text: kindLabel(r.kind) }) },
       {
         label: '指标',
         num: true,
@@ -2796,16 +2817,16 @@ async function renderCollectionDocs(params, kind, status, sourceKind, source, q)
           h('span', { title: r.reactions == null ? '表情数暂未采集' : '表情', text: `😀 ${r.reactions == null ? '—' : fmtCompact(r.reactions)}` }),
           ` · 💬 ${fmtCompact(r.replies || 0)} · 👁 ${fmtCompact(r.metric || 0)}`),
       },
-      { label: '来源', render: sourceCell },
       { label: '收录时间', class: 'tight', render: (r) => time(r.updated_at) },
+      { label: '操作', class: 'tight', render: (r) => button('下架', () => takedownCollectionDoc(r), 'btn btn-sm btn-danger') },
     ],
   });
   return {
     body: h('div', { class: 'stack' },
       h('div', { class: 'toolbar list-toolbar' },
         filterSelect('source_kind', sourceKind, CONTENT_SOURCES, '来源类型', (v) => go({ source_kind: v })),
-        filterSelect('status', status, CONTENT_STATUS, '收录状态', (v) => go({ status: v })),
         filterSelect('kind', kind, CONTENT_KINDS, '收录内容', (v) => go({ kind: v })),
+        filterSelect('status', status, CONTENT_STATUS, '收录状态', (v) => go({ status: v })),
         h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
         button('搜索', () => go({ source: null, q: search.value.trim() }), 'btn btn-sm btn-primary'),
         refreshButton()),
