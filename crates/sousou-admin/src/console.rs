@@ -69,6 +69,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/collector/nodes", get(list_collector_nodes_admin))
         .route("/api/admin/menu-items", get(list_menu_items_admin).post(upsert_menu_item_admin))
         .route("/api/admin/menu-root", get(get_menu_root_admin).post(set_menu_root_admin))
+        .route("/api/admin/menu-preview", get(preview_menu_admin))
         .route("/api/admin/menu-items/{id}", delete(delete_menu_item_admin))
         .route("/api/admin/rankings", get(list_rankings_admin).post(upsert_ranking_def_admin))
         .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))
@@ -4880,6 +4881,46 @@ pub async fn agent_complete_task(
 
 async fn list_menu_items_admin(State(st): State<AdminState>) -> ApiResult {
     Ok(Json(json!({ "menu_items": st.engine.storage.list_menu_items().await? })))
+}
+
+async fn preview_menu_admin(
+    State(st): State<AdminState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    let username = st
+        .config
+        .bot_endpoints
+        .first()
+        .map(|b| b.username.clone())
+        .unwrap_or_else(|| "sousou_bot".to_string());
+    let public_base_url = st.config.public_base_url.clone();
+    if let Some(node_id) = q.get("node_id").and_then(|v| v.parse::<i64>().ok()) {
+        match sousou_bot::handlers::preview_menu_node(
+            st.engine.clone(),
+            st.payment.clone(),
+            &username,
+            public_base_url,
+            0,
+            "超级管理员",
+            node_id,
+        )
+        .await
+        {
+            Some(page) => Ok(Json(json!(page))),
+            None => Err(ApiError::not_found(format!("menu node {node_id}"))),
+        }
+    } else {
+        let root = sousou_bot::handlers::preview_menu_root(
+            st.engine.clone(),
+            st.payment.clone(),
+            &username,
+            public_base_url,
+            0,
+            "超级管理员",
+        )
+        .await;
+        Ok(Json(json!(root)))
+    }
 }
 
 async fn get_menu_root_admin(State(st): State<AdminState>) -> ApiResult {

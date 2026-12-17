@@ -184,8 +184,8 @@ const START_WELCOME: &str = concat!(
     "• 📢 官方防失联导航频道：@sousou_cn | 专享备用号：@sousou_vip_bot"
 );
 
-/// /start 主菜单键盘（含 web app 入口 + 编排层 menu_items）。
-async fn start_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButton>> {
+/// /start 固定入口行（WebApp / 拉进群 / 内联搜索），不来自 menu_items。
+fn start_fixed_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButton>> {
     let mut rows = Vec::new();
     if let Some(base) = &ctx.public_base_url {
         if base.starts_with("https://") {
@@ -202,7 +202,12 @@ async fn start_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButto
         rows.push(vec![InlineKeyboardButton::url("➕ 拉我进群（群主赚搜索分成）", add_url)]);
     }
     rows.push(vec![InlineKeyboardButton::switch_inline_query_current_chat("🔎 试试内联搜索", "")]);
-    // 编排层：menu_items 表配置的菜单（热搜 / 发现 / 排行榜 / 我的 / 帮助 / 赚钱 / 添加到群组或频道）
+    rows
+}
+
+/// /start 主菜单键盘（固定入口 + 编排层 menu_items）。
+async fn start_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButton>> {
+    let mut rows = start_fixed_rows(ctx);
     rows.extend(configured_menu_rows(ctx).await);
     rows
 }
@@ -1484,6 +1489,10 @@ fn menu_back_callback(node: &MenuItem) -> String {
 }
 
 /// 渲染任意菜单树节点：builtin 动态页 / submenu 自定义子菜单 / 叶子快捷方式。
+fn menu_node_text_override(node: &MenuItem, default_text: String) -> String {
+    if node.body_text.trim().is_empty() { default_text } else { node.body_text.clone() }
+}
+
 async fn render_menu_node(
     ctx: &BotRuntimeContext,
     uid: i64,
@@ -1500,7 +1509,7 @@ async fn render_menu_node(
         "builtin" => {
             let page = node.payload.get("page").and_then(|v| v.as_str()).unwrap_or("");
             let (default_text, default_kb) = render_builtin_page(ctx, uid, display_name, page, &back_cb).await?;
-            let text = if node.body_text.trim().is_empty() { default_text } else { node.body_text.clone() };
+            let text = menu_node_text_override(node, default_text);
             if children.is_empty() {
                 Some((text, default_kb))
             } else {
@@ -1519,21 +1528,37 @@ async fn render_menu_node(
             rows.push(vec![InlineKeyboardButton::callback("🔙 返回", back_cb)]);
             Some((text, InlineKeyboardMarkup::new(rows)))
         }
-        "hot_keywords" => Some(render_hot_page(ctx, HotWindow::DEFAULT).await),
-        "category_list" => Some(render_discover_categories(ctx).await),
-        "ranking_index" => Some(render_rank_overview(ctx).await),
+        "hot_keywords" => {
+            let (text, kb) = render_hot_page(ctx, HotWindow::DEFAULT).await;
+            Some((menu_node_text_override(node, text), kb))
+        }
+        "category_list" => {
+            let (text, kb) = render_discover_categories(ctx).await;
+            Some((menu_node_text_override(node, text), kb))
+        }
+        "ranking_index" => {
+            let (text, kb) = render_rank_overview(ctx).await;
+            Some((menu_node_text_override(node, text), kb))
+        }
         "ranking_board" => {
             let board = node.payload.get("board").and_then(|v| v.as_str()).unwrap_or("");
-            Some(render_rank_board(ctx, board).await)
+            let (text, kb) = render_rank_board(ctx, board).await;
+            Some((menu_node_text_override(node, text), kb))
         }
-        "page" => Some(render_help_home(ctx).await),
-        "action" => match node.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
-            "me" => Some(render_me_overview(ctx, uid, display_name).await),
-            "earn" => Some(render_earn_home(ctx, uid).await),
-            "group_manage" => Some(render_me_assets(ctx, uid, "group").await),
-            "channel_manage" => Some(render_me_assets(ctx, uid, "channel").await),
-            _ => None,
-        },
+        "page" => {
+            let (text, kb) = render_help_home(ctx).await;
+            Some((menu_node_text_override(node, text), kb))
+        }
+        "action" => {
+            let page = match node.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+                "me" => Some(render_me_overview(ctx, uid, display_name).await),
+                "earn" => Some(render_earn_home(ctx, uid).await),
+                "group_manage" => Some(render_me_assets(ctx, uid, "group").await),
+                "channel_manage" => Some(render_me_assets(ctx, uid, "channel").await),
+                _ => None,
+            };
+            page.map(|(text, kb)| (menu_node_text_override(node, text), kb))
+        }
         _ => {
             if children.is_empty() {
                 None
@@ -3921,6 +3946,111 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MenuPreviewButton {
+    pub text: String,
+    /// url | webapp | callback | inline | other
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callback: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MenuPreviewPage {
+    pub text: String,
+    pub rows: Vec<Vec<MenuPreviewButton>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MenuRootPreview {
+    pub text: String,
+    pub fixed_rows: Vec<Vec<MenuPreviewButton>>,
+    /// 聊天底部常驻菜单按钮文案（仅在配置了 https public_base_url 时存在）。
+    pub menu_button: Option<String>,
+}
+
+fn preview_button(b: &InlineKeyboardButton) -> MenuPreviewButton {
+    use teloxide::types::InlineKeyboardButtonKind as K;
+    let (kind, url, callback) = match &b.kind {
+        K::Url(u) => ("url".to_string(), Some(u.to_string()), None),
+        K::WebApp(info) => ("webapp".to_string(), Some(info.url.to_string()), None),
+        K::CallbackData(d) => ("callback".to_string(), None, Some(d.clone())),
+        K::SwitchInlineQueryCurrentChat(_) => ("inline".to_string(), None, None),
+        K::SwitchInlineQuery(_) => ("inline".to_string(), None, None),
+        _ => ("other".to_string(), None, None),
+    };
+    MenuPreviewButton { text: b.text.clone(), kind, url, callback }
+}
+
+fn preview_rows(kb: InlineKeyboardMarkup) -> Vec<Vec<MenuPreviewButton>> {
+    kb.inline_keyboard
+        .iter()
+        .map(|row| row.iter().map(preview_button).collect())
+        .collect()
+}
+
+fn preview_bot_context(
+    engine: Arc<SearchEngine>,
+    payment: Option<Arc<sousou_payments::PaymentService>>,
+    username: &str,
+    public_base_url: Option<String>,
+) -> BotRuntimeContext {
+    BotRuntimeContext {
+        endpoint: BotEndpointConfig {
+            token: "preview".to_string(),
+            username: username.to_string(),
+            profile_mode: BotProfileMode::FullAccess,
+            companion_bot_username: None,
+        },
+        engine,
+        group_prefixes: vec![],
+        public_base_url,
+        withdraw_min_cents: 0,
+        payment,
+        recharge_prompts: Arc::new(dashmap::DashMap::new()),
+        group_card_seen: Arc::new(dashmap::DashMap::new()),
+        bot_id: 0,
+    }
+}
+
+/// Admin preview: 真实渲染 Bot /start 页（实际欢迎语 + 固定入口行）。
+pub async fn preview_menu_root(
+    engine: Arc<SearchEngine>,
+    payment: Option<Arc<sousou_payments::PaymentService>>,
+    username: &str,
+    public_base_url: Option<String>,
+    _uid: i64,
+    _display_name: &str,
+) -> MenuRootPreview {
+    let has_https_base = public_base_url
+        .as_deref()
+        .is_some_and(|b| b.starts_with("https://"));
+    let ctx = preview_bot_context(engine, payment, username, public_base_url);
+    let text = root_welcome_text(&ctx).await;
+    let rows = preview_rows(InlineKeyboardMarkup::new(start_fixed_rows(&ctx)));
+    MenuRootPreview {
+        text,
+        fixed_rows: rows,
+        menu_button: has_https_base.then(|| "🐾 刷热推".to_string()),
+    }
+}
+
+/// Admin preview: 按 Bot 真实渲染路径生成指定菜单节点的文本与完整键盘（含内置页默认按钮）。
+pub async fn preview_menu_node(
+    engine: Arc<SearchEngine>,
+    payment: Option<Arc<sousou_payments::PaymentService>>,
+    username: &str,
+    public_base_url: Option<String>,
+    uid: i64,
+    display_name: &str,
+    node_id: i64,
+) -> Option<MenuPreviewPage> {
+    let ctx = preview_bot_context(engine, payment, username, public_base_url);
+    let (text, kb) = render_menu_node(&ctx, uid, display_name, node_id).await?;
+    Some(MenuPreviewPage { text, rows: preview_rows(kb) })
+}
 #[cfg(test)]
 mod withdraw_tests {
     use super::withdrawal_chain_for_address;

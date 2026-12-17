@@ -4237,14 +4237,19 @@ function botMenuDefaultPayload(kind) {
   }
 }
 async function renderBots() {
-  const [ov, menuData, rootData] = await Promise.all([
+  const [ov, menuData, rootData, publicMenu] = await Promise.all([
     api('/api/admin/overview'),
     api('/api/admin/menu-items'),
     api('/api/admin/menu-root').catch(() => ({ text: '' })),
+    api('/api/menu').catch(() => ({ bot_username: null })),
   ]);
   const bots = Array.isArray(ov.bots) ? ov.bots : [];
+  const botUsername = (publicMenu && publicMenu.bot_username ? String(publicMenu.bot_username).replace(/^@/, '') : '') || 'sousou_bot';
   let rootText = rootData && typeof rootData.text === 'string' ? rootData.text : '';
   let all = Array.isArray(menuData.menu_items) ? menuData.menu_items.map((n) => ({ ...n })) : [];
+  let previewRoot = null;
+  let previewPage = null;
+  let previewFor = '__none__';
   let byId = new Map();
   const rebuildIndex = () => { byId = new Map(all.map((n) => [Number(n.id), n])); };
   rebuildIndex();
@@ -4320,6 +4325,7 @@ async function renderBots() {
       if (res && res.menu_item) replaceLocal(res.menu_item);
       if (seq === saveSeq) setSaveStatus('已自动保存', 'saved');
       paintCrumbs();
+      loadPreview();
     } catch (err) {
       if (seq === saveSeq) setSaveStatus('保存失败', 'error');
       toast(`自动保存失败：${errorMessage(err)}`, 'error');
@@ -4626,6 +4632,26 @@ async function renderBots() {
     ta.select();
   };
 
+  const loadPreview = async () => {
+    const view = resolveView();
+    const key = view.currentPage ? Number(view.currentPage.id) : 'root';
+    try {
+      const data = await api(key === 'root' ? '/api/admin/menu-preview' : `/api/admin/menu-preview?node_id=${key}`);
+      if (key === 'root') {
+        previewRoot = data;
+        if (typeof data.text === 'string') rootText = data.text;
+      } else if (Number(view.currentPage && view.currentPage.id) === Number(key)) {
+        previewPage = data;
+      }
+      previewFor = key;
+    } catch (err) {
+      previewFor = key;
+      previewPage = null;
+      previewRoot = null;
+    }
+    paintPhone();
+  };
+
   const goRoot = () => {
     botMenuDesigner.path = [];
     botMenuDesigner.selected = null;
@@ -4681,8 +4707,8 @@ async function renderBots() {
           paintAll();
         },
       },
-        h('b', { text: 'SOSO 搜搜' }),
-        h('span', { text: '2,511,596 名每月活跃用户' })),
+        h('b', { text: `@${botUsername}` }),
+        h('span', { text: 'Bot 主菜单 · 实时渲染' })),
       h('span', { class: 'phone-head-ico', text: '🔍' }),
       h('span', { class: 'phone-head-ico', text: '⋮' })));
 
@@ -4690,59 +4716,80 @@ async function renderBots() {
     chat.append(h('div', { class: 'phone-out-row' },
       h('div', { class: 'phone-out-bubble' },
         h('span', { text: '/start' }),
-        h('small', { text: '0:07 ✓✓' }))));
+        h('small', { text: '✓✓' }))));
 
     const card = h('div', { class: 'phone-bot-card' });
     card.append(h('div', { class: 'phone-quote' },
       h('div', { class: 'phone-quote-name', text: '超级管理员' }),
       h('div', { class: 'phone-quote-text', text: botMenuDesigner.refText || '/start' })));
-    let bodyText = rootText || '🔍 发送关键词来寻找群组、频道或视频。\n🚀 每月 500万+ 用户用 SOSO 搜遍全网 群组·频道·视频';
-    let noteText = '';
-    if (currentPage) {
-      const customText = String(currentPage.body_text || '').trim();
-      if (currentPage.kind === 'builtin') {
-        bodyText = customText ? botMenuPlainText(customText) : '正文由 Bot 按用户实时生成。';
-        noteText = customText ? '已覆盖内置页正文（清空文本可恢复动态正文）' : '内置动态页面 · 下方按钮来自菜单树配置';
-      } else if (currentPage.kind === 'submenu') {
-        bodyText = botMenuPlainText(customText) || '（未设置菜单文本，右键点击此处编辑）';
-      } else {
-        bodyText = botMenuPlainText(customText) || `点击按钮时由 Bot 打开「${botMenuTargetSummary(currentPage, childrenOf(Number(currentPage.id)).length)}」。`;
-      }
-    } else if (!String(rootText || '').trim()) {
-      noteText = '右键点击文本可编辑欢迎语';
+    const realPage = currentPage ? (previewFor === Number(currentPage.id) ? previewPage : null) : (previewFor === 'root' ? previewRoot : null);
+    let bodyText = '';
+    if (realPage && typeof realPage.text === 'string') {
+      bodyText = botMenuPlainText(realPage.text);
+    } else if (!currentPage) {
+      bodyText = botMenuPlainText(rootText || '') || '🔍 发送关键词来寻找群组、频道或视频。\n🚀 每月 500万+ 用户用 SOSO 搜遍全网 群组·频道·视频';
+    } else {
+      bodyText = botMenuPlainText(currentPage.body_text || '') || '加载真实预览中…';
     }
     card.append(h('div', { class: 'phone-text-area', title: '右键点击编辑文本' },
-      h('div', { class: 'phone-text', text: bodyText }),
-      noteText ? h('div', { class: 'phone-note', text: noteText }) : null));
+      h('div', { class: 'phone-text', text: bodyText })));
 
     const kb = h('div', { class: 'phone-kb' });
     const rows = [];
-    for (const node of pageButtons) {
-      const slot = Number(node.slot);
-      if (!rows.length || rows[rows.length - 1].slot !== slot) rows.push({ slot, items: [node] });
-      else rows[rows.length - 1].items.push(node);
+    const pushNodeRows = () => {
+      for (const node of pageButtons) {
+        const slot = Number(node.slot);
+        if (!rows.length || rows[rows.length - 1].slot !== slot) rows.push({ slot, items: [{ node }] });
+        else rows[rows.length - 1].items.push({ node });
+      }
+    };
+    if (!currentPage) {
+      const fixed = (realPage && Array.isArray(realPage.fixed_rows)) ? realPage.fixed_rows : [];
+      fixed.forEach((r, i) => rows.push({ slot: -1000 + i, items: r.map((b) => ({ realBtn: b })) }));
+      pushNodeRows();
+    } else if (pageButtons.length) {
+      pushNodeRows();
+      if (realPage && Array.isArray(realPage.rows)) {
+        const tail = realPage.rows[realPage.rows.length - 1] || [];
+        const backOnly = tail.length === 1
+          && (tail[0].callback === 'menu|home' || String(tail[0].text || '').includes('返回'));
+        if (backOnly) rows.push({ slot: 9999, items: tail.map((b) => ({ realBtn: b })) });
+      }
+    } else if (realPage && Array.isArray(realPage.rows)) {
+      realPage.rows.forEach((r, i) => rows.push({ slot: i, items: r.map((b) => ({ realBtn: b })) }));
     }
     const rowEls = [];
     let suppressClickUntil = 0;
     for (const row of rows) {
       const rowEl = h('div', { class: 'phone-kb-row', dataset: { cols: String(row.items.length) } });
       rowEls.push(rowEl);
-      for (const node of row.items) {
-        const id = Number(node.id);
-        const container = isContainer(node);
+      for (const entry of row.items) {
+        const node = entry.node || null;
+        const realBtn = entry.realBtn || null;
+        const id = node ? Number(node.id) : null;
+        const container = node ? isContainer(node) : false;
+        const labelText = node ? (botMenuLabel(node) || '（未命名）') : (realBtn.text || '');
         const btn = h('button', {
           type: 'button',
-          dataset: { id: String(id) },
-          class: `phone-kb-btn${selectedId === id ? ' is-selected' : ''}${node.enabled === false ? ' is-off' : ''}${container ? ' is-container' : ''}`,
-          title: `${botMenuLabel(node)} · ${botMenuTargetSummary(node, childrenOf(id).length)}`,
+          dataset: node ? { id: String(id) } : { real: '1' },
+          class: `phone-kb-btn${node && selectedId === id ? ' is-selected' : ''}${node && node.enabled === false ? ' is-off' : ''}${container ? ' is-container' : ''}${realBtn && (realBtn.kind === 'url' || realBtn.kind === 'webapp') ? ' is-link' : ''}`,
+          title: node ? `${botMenuLabel(node)} · ${botMenuTargetSummary(node, childrenOf(id).length)}` : (realBtn.text || ''),
         });
-        btn.append(h('span', { class: 'kb-label', text: botMenuLabel(node) || '（未命名）' }));
-        if (node.enabled === false) btn.append(h('span', { class: 'kb-off-tag', text: '停用' }));
+        btn.append(h('span', { class: 'kb-label', text: labelText }));
+        if (node && node.enabled === false) btn.append(h('span', { class: 'kb-off-tag', text: '停用' }));
         if (container) {
           btn.append(h('span', {
             class: 'kb-drill', title: '进入下一层', text: '›',
             onclick: (e) => { e.stopPropagation(); openNode(node); },
           }));
+        }
+        if (!node) {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            toast(`Bot 固定按钮：${realBtn.text}${realBtn.kind === 'url' || realBtn.kind === 'webapp' ? '（打开链接）' : ''}`);
+          });
+          rowEl.append(btn);
+          continue;
         }
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -4766,11 +4813,13 @@ async function renderBots() {
           if (dropLine) { dropLine.remove(); dropLine = null; }
         };
         const computePlan = (x, y) => {
-          const rowCountWithoutDrag = (ri) => rows[ri].items.filter((n) => Number(n.id) !== id).length;
+          const rowCountWithoutDrag = (ri) => rows[ri].items.filter((it) => it.node && Number(it.node.id) !== id).length;
           const newRowAfter = (ri) => {
             const row = rows[ri];
             if (!row) return null;
-            const last = row.items[row.items.length - 1];
+            const nodeItems = row.items.filter((it) => it.node);
+            if (!nodeItems.length) return null;
+            const last = nodeItems[nodeItems.length - 1].node;
             return { type: 'new-row', anchorId: Number(last.id), side: 'after', rowIndex: ri };
           };
           const el = document.elementFromPoint(x, y);
@@ -4778,7 +4827,7 @@ async function renderBots() {
           if (overBtn) {
             const overId = Number(overBtn.dataset.id);
             if (overId === id) return null;
-            const targetRowIdx = rows.findIndex((r) => r.items.some((n) => Number(n.id) === overId));
+            const targetRowIdx = rows.findIndex((r) => r.items.some((it) => it.node && Number(it.node.id) === overId));
             if (targetRowIdx >= 0 && rowCountWithoutDrag(targetRowIdx) >= 5) return newRowAfter(targetRowIdx);
             const rect = overBtn.getBoundingClientRect();
             return { type: 'join', anchorId: overId, side: x > rect.left + rect.width / 2 ? 'after' : 'before', overBtn };
@@ -4801,6 +4850,8 @@ async function renderBots() {
             }
           }
           if (!rowEls.length) return null;
+          const nodeRows = rows.map((r) => r.items.filter((it) => it.node).map((it) => it.node)).filter((r) => r.length);
+          if (!nodeRows.length) return null;
           let idx = 0;
           for (const rel of rowEls) {
             const r = rel.getBoundingClientRect();
@@ -4808,16 +4859,16 @@ async function renderBots() {
             else break;
           }
           if (idx <= 0) {
-            return { type: 'new-row', anchorId: Number(rows[0].items[0].id), side: 'before', rowIndex: 0 };
+            return { type: 'new-row', anchorId: Number(nodeRows[0][0].id), side: 'before', rowIndex: 0 };
           }
-          const prevRow = rows[idx - 1];
-          return { type: 'new-row', anchorId: Number(prevRow.items[prevRow.items.length - 1].id), side: 'after', rowIndex: idx - 1 };
+          const prevRow = nodeRows[Math.min(idx - 1, nodeRows.length - 1)];
+          return { type: 'new-row', anchorId: Number(prevRow[prevRow.length - 1].id), side: 'after', rowIndex: Math.min(idx - 1, nodeRows.length - 1) };
         };
         const paintPlan = (plan) => {
           clearHighlights();
           if (!plan) return;
           if (plan.type === 'join') {
-            const rowIdx = rows.findIndex((r) => r.items.some((n) => Number(n.id) === plan.anchorId));
+            const rowIdx = rows.findIndex((r) => r.items.some((it) => it.node && Number(it.node.id) === plan.anchorId));
             if (rowIdx >= 0 && rowEls[rowIdx]) rowEls[rowIdx].classList.add('is-drop-row');
             if (plan.overBtn) plan.overBtn.classList.add(plan.side === 'before' ? 'drop-before' : 'drop-after');
           } else {
@@ -4844,7 +4895,7 @@ async function renderBots() {
           if (!plan) return;
           const a = byId.get(id);
           if (!a) return;
-          const origRows = rows.map((r) => r.items.map((n) => byId.get(Number(n.id))).filter(Boolean));
+          const origRows = rows.map((r) => r.items.filter((it) => it.node).map((it) => byId.get(Number(it.node.id))).filter(Boolean)).filter((r) => r.length);
           const cleanRows = origRows.map((r) => r.filter((n) => Number(n.id) !== id)).filter((r) => r.length > 0);
           if (plan.type === 'join') {
             const targetRow = cleanRows.find((r) => r.some((n) => Number(n.id) === plan.anchorId));
@@ -4942,14 +4993,13 @@ async function renderBots() {
       }
       kb.append(rowEl);
     }
-    if (pageButtons.length) card.append(kb);
+    if (rows.length) card.append(kb);
     chat.append(card);
-    if (!currentPage) {
-      chat.append(h('div', { class: 'phone-hint-bubble', text: '👇 在输入框发送你想找的关键词' }));
-    }
+
     screen.append(chat);
+    const menuChip = (previewRoot && previewRoot.menu_button) ? previewRoot.menu_button : null;
     screen.append(h('div', { class: 'phone-compose' },
-      h('div', { class: 'phone-bot-chip', text: 'SOSO发现' }),
+      menuChip ? h('div', { class: 'phone-bot-chip', text: menuChip }) : null,
       h('div', { class: 'phone-input-fake' }, h('span', { text: '🔎' }), h('span', { text: '输入关键词搜索...' })),
       h('div', { class: 'phone-input-ico', text: '😊' })));
 
@@ -4979,6 +5029,11 @@ async function renderBots() {
           showContextMenu(x, y, items);
           return;
         }
+      }
+      const fixedEl = e.target.closest('.phone-kb-btn[data-real]');
+      if (fixedEl) {
+        showContextMenu(x, y, [{ label: 'ℹ️ 固定入口按钮（系统渲染，不可编排）', run: () => {} }]);
+        return;
       }
       const textArea = e.target.closest('.phone-text-area');
       if (textArea) {
@@ -5182,6 +5237,7 @@ async function renderBots() {
     paintCrumbs();
     paintPhone();
     paintInspector();
+    loadPreview();
   };
 
   paintAll();

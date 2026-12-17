@@ -66,6 +66,18 @@
 - 根菜单欢迎文本：存储于 `app_settings.bot_menu_root_text`，接口 `GET/POST /api/admin/menu-root`；Bot `/start` / 返回首页优先使用该文本，留空回退内置 `START_WELCOME`。
 - 保存即生效：Bot 每次渲染菜单都会实时读取 `menu_items`，无需重启。
 
+## 真实预览（所见即所得）
+
+- 手机屏幕中的文本和按钮**不是前端拼出来的占位**，而是直接调用 Bot 的真实渲染函数：
+  - 接口：`GET /api/admin/menu-preview`（根菜单）/ `GET /api/admin/menu-preview?node_id=<id>`（节点页）
+  - 根菜单返回：`text`（实际欢迎语：`bot_menu_root_text` 或内置 `START_WELCOME`）+ `fixed_rows`（真实固定入口行：WebApp / 拉我进群 / 内联搜索）+ `menu_button`（仅配置了 https `PUBLIC_BASE_URL` 时的常驻菜单按钮文案）
+  - 节点页返回：`text`（内置动态页的真实输出或节点 `body_text`）+ `rows`（真实 Inline Keyboard：树子按钮 + 返回，或内置页默认键盘）
+  - 复用函数：`sousou_bot::handlers::preview_menu_root` / `preview_menu_node`，与 Bot 线上渲染同源（`start_fixed_rows` / `configured_menu_rows` / `render_menu_node`）
+- 预览中固定入口按钮（拉我进群 / 试试内联搜索 / WebApp）标记为只读（`data-real`），右键提示不可编排；可编排按钮来自 `menu_items`。
+- 手机头部显示真实 Bot 用户名（来自 `/api/menu.bot_username`）；不再显示虚构月活、虚构时间、虚构底部标签。
+- 预览用户为匿名管理员（uid=0），因此「我的」等动态页中的余额/群数显示为 0，属于真实空数据渲染结果。
+- 编辑保存（`persistNode` / 根欢迎语保存）后会重新请求预览接口刷新屏幕。
+
 ## Bot 点击模式运行时
 
 - `payload.mode = "new_message"` 的节点（含快捷叶子节点如热搜/排行榜/动作）经 `menu|node|<id>` 回调渲染后发送新消息；其余 `inline` 仍编辑当前消息。
