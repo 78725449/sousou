@@ -77,6 +77,31 @@ struct MemSearchLog {
 
 const MEM_SEARCH_LOG_CAP: usize = 50_000;
 
+/// 主菜单编排默认种子：与 migrations/0017 + 0034 保持一致（内存 fallback 也能直接渲染 /start）。
+fn default_menu_items() -> Vec<MenuItem> {
+    let item = |id: i64, slot: i32, sort: i32, label: &str, icon: &str, kind: &str, payload: serde_json::Value| MenuItem {
+        id,
+        slot,
+        sort,
+        label: label.to_string(),
+        icon: icon.to_string(),
+        kind: kind.to_string(),
+        payload,
+        visibility: "all".to_string(),
+        enabled: true,
+    };
+    vec![
+        item(1, 0, 10, "热搜", "🔥", "hot_keywords", serde_json::json!({})),
+        item(2, 0, 20, "发现", "🧭", "category_list", serde_json::json!({})),
+        item(3, 1, 10, "排行榜", "🏆", "ranking_index", serde_json::json!({})),
+        item(4, 1, 20, "我的", "👤", "action", serde_json::json!({"action": "me"})),
+        item(5, 2, 10, "帮助", "🤝", "page", serde_json::json!({"page": "help"})),
+        item(6, 2, 20, "赚钱", "🎁", "action", serde_json::json!({"action": "earn"})),
+        item(7, 3, 10, "添加到群组", "➕", "action", serde_json::json!({"action": "add_to_group"})),
+        item(8, 3, 20, "添加到频道", "➕", "action", serde_json::json!({"action": "add_to_channel"})),
+    ]
+}
+
 impl Default for MemoryStorage {
     fn default() -> Self {
         Self::new()
@@ -89,7 +114,7 @@ impl MemoryStorage {
             ("newcomer", "新秀榜", "newcomer"),
             ("group", "群组榜", "group"),
             ("channel", "频道榜", "channel"),
-            ("video", "视频榜", "video"),
+            ("video", "内容榜", "video"),
         ]
         .into_iter()
         .map(|(key, title, branch)| RankingDef {
@@ -156,7 +181,7 @@ impl MemoryStorage {
             discovery_links: RwLock::new(Vec::new()),
             snapshots: RwLock::new(Vec::new()),
             collector_nodes: RwLock::new(Vec::new()),
-            menu_items: RwLock::new(Vec::new()),
+            menu_items: RwLock::new(default_menu_items()),
             ranking_defs: RwLock::new(ranking_defs),
             ranking_snapshots: RwLock::new(HashMap::new()),
             ranking_entries: RwLock::new(Vec::new()),
@@ -2175,7 +2200,7 @@ impl StorageRepository for MemoryStorage {
             }
         }
         let mut row = item.clone();
-        row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        row.id = rows.iter().map(|m| m.id).max().unwrap_or(0) + 1;
         row.visibility = if row.visibility.is_empty() {
             "all".to_string()
         } else {

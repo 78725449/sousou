@@ -205,6 +205,12 @@ cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Au
 - 四榜算法与收录规则可配置并定时重算。
 - 系统设置/权限配置完成表单化。
 
+## 2026-12-17 Bot 菜单编排与榜单收口
+- 清理旧版榜单定义（`0034_bot_menu_rank_cleanup.sql`），Bot 排行榜固定四榜：`⭐ 新秀榜 / 📣 频道榜 / 👥 群组榜 / 🎉 内容榜`，内容榜标题统一为「内容榜」。
+- 后台「BOT管理」接入 `menu_items` 菜单编排：状态筛选、搜索、刷新、添加/编辑/删除、拖拽排序、行内启停；编辑项支持直达指定榜单（`kind=ranking_board`）。
+- Bot 主菜单默认种子更新为 `🔥热搜 / 🧭发现 / 🏆排行榜 / 👤我的 / 🤝帮助 / 🎁赚钱 / ➕添加到群组 / ➕添加到频道`；内存 fallback 同样内置默认菜单。
+- 契约文档：`docs/bot-menu-contract.md`。
+
 ## 2026-12-17 协议号统一调度池
 - `crawler_accounts` 新增角色（`resident/similar/listener/executor/executor_reserved`）与 `cooldown_until`（迁移 `0029_crawler_account_roles.sql`），历史账号默认 `resident+similar`。
 - `MtprotoAccountPool` 统一租约调度：单账号单任务互斥、角色过滤、交互搜索预留池优先、后台任务遵守主动冷却、FloodWait/Banned 硬限制优先；相似频道与私密群采集改走同一租约接口。

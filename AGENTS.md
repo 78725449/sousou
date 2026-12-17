@@ -49,7 +49,7 @@
 
 ## 5. 数据与迁移
 
-- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0031_task_queue_and_group_jobs.sql`，下一个从 `0032` 开始**。
+- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0034_bot_menu_rank_cleanup.sql`，下一个从 `0035` 开始**。
 - 只增不删；改类型先加新列 → 双写 → 回填 → 切换读取 → 再清理。
 - 时间字段用 `TIMESTAMPTZ`，不要新增 `varchar` 时间。
 - 新表带 `created_at` / `updated_at`；资金流水类表只追加。
@@ -234,11 +234,12 @@
 
 ### 15.1 四榜三端展示契约（2026-12-16 追加）
 
-- Bot 群频道榜 / MiniApp 首页榜单读取 `ranking_snapshots`（`/api/rankings`）顺序与字段，不得各自排序或造数；后台四榜已改为直接复用运维管理页面（见 §14）；MiniApp 内容榜读取 `/api/rankings` 的 `content_boards`（只含 active 内容，总榜 + 5 个子榜）。
+- Bot 排行榜 / MiniApp 首页榜单读取 `ranking_snapshots`（`/api/rankings`）顺序与字段，不得各自排序或造数；后台四榜已改为直接复用运维管理页面（见 §14）；MiniApp 内容榜读取 `/api/rankings` 的 `content_boards`（只含 active 内容，总榜 + 5 个子榜）。
 - 快照条目必须保留：`rank / title / username / member_count / avg_views / score`；频道/群组/新秀额外带 `grade / activity_at / first_indexed_at`，视频额外带 `doc_id / url / published_at / source_peer_*`。
 - MiniApp 首页标签：`🔥热搜 / ⭐新秀 / 📣频道 / 👥群组 / 🎉内容`（不再用 🏆 图标）；`new / channel / group` 映射榜单 key `newcomer / channel / group`；`video` 为内容页：默认「🎉 内容总榜」，下方一行子榜选择器 `🎬 视频 / 🖼️ 图片 / 🎧 音乐 / 💬 聊天 / 📁 文件`（5 个按钮等宽铺满整行），点击切换到对应内容子榜、再次点击已选中的子榜返回总榜；时间筛选在前端按条目时间过滤（today=本地自然日起，其余滚动 3/7/30/90 天；无时间字段的条目保留）；空态居中显示「暂无达标榜单数据」；点击条目跳转搜索。
 - MiniApp 搜索结果分类：`全部 / 📣 频道 / 👥 群组 / 🎉 内容`（无机器人选项）；仅当选中「内容」时，第二行显示内容子分类 `🎬 视频 / 🖼️ 图片 / 🎧 音乐 / 💬 聊天 / 📁 文件`（5 个按钮等宽铺满整行）；只选中「内容」不选子分类时为内容总结果（branch=content，无 kind facet）。
-- Bot：`menu|rank` 为群频道榜总览（每榜前 3 + 榜单切换按钮），`rank|<key>` 为单榜详情（前 10 + 前 5 条搜索按钮；回调查询走 `s|<token>|all|all|rel|1|all|0`）；返回按钮 `menu|rank` / `menu|home`。
+- Bot：`menu|rank` 为排行榜总览（固定四榜：`⭐ 新秀榜 / 📣 频道榜 / 👥 群组榜 / 🎉 内容榜`，每榜前 3 + 榜单切换按钮），`rank|<key>` 为单榜详情（前 10 + 前 5 条搜索按钮；回调查询走 `s|<token>|all|all|rel|1|all|0`）；返回按钮 `menu|rank` / `menu|home`。
+- Bot 主菜单与菜单编排契约见 `docs/bot-menu-contract.md`：`menu_items` 驱动，后台 `#bots` 支持增改 / 拖拽排序 / 启停 / 删除，`kind=ranking_board` + `payload.board` 可直达指定榜单；旧版三榜定义由 `0034` 清理，不得再展示。
 - 禁止在 Bot/MiniApp 写死榜单名称、顺序或假数据；频道/群组/新秀榜单定义仍来自 `ranking_defs`；MiniApp 内容子榜数据来自后端 `content_boards`。
 - 增长页不再展示「群频道榜」组件（仅保留发现分类），群频道榜只在首页榜单展示。
 

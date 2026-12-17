@@ -81,6 +81,14 @@ async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboard
             "hot_keywords" => InlineKeyboardButton::callback(label, "menu|hot"),
             "category_list" => InlineKeyboardButton::callback(label, "menu|discover"),
             "ranking_index" => InlineKeyboardButton::callback(label, "menu|rank"),
+            "ranking_board" => {
+                let board = it.payload.get("board").and_then(|v| v.as_str()).unwrap_or("");
+                if matches!(board, "newcomer" | "channel" | "group" | "video") {
+                    InlineKeyboardButton::callback(label, format!("rank|{board}"))
+                } else {
+                    InlineKeyboardButton::callback(label, "menu|rank")
+                }
+            }
             "page" => InlineKeyboardButton::callback(label, "menu|help"),
             "action" => match it.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
                 "add_to_group" => Url::parse(&format!("https://t.me/{}?startgroup=add", ctx.endpoint.username))
@@ -137,7 +145,7 @@ async fn start_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButto
         rows.push(vec![InlineKeyboardButton::url("➕ 拉我进群（群主赚搜索分成）", add_url)]);
     }
     rows.push(vec![InlineKeyboardButton::switch_inline_query_current_chat("🔎 试试内联搜索", "")]);
-    // 编排层：menu_items 表配置的菜单（极搜式 热搜 / 发现 / 群频道榜 / 我的 / 帮助 / 赚钱 / 拉群拉频道）
+    // 编排层：menu_items 表配置的菜单（热搜 / 发现 / 排行榜 / 我的 / 帮助 / 赚钱 / 添加到群组或频道）
     rows.extend(configured_menu_rows(ctx).await);
     rows
 }
@@ -278,31 +286,26 @@ async fn render_discover_keywords(
 }
 
 // ============================================================================
-// 群频道榜（Bot）：总览 + 单榜详情（与 MiniApp / 后台共用 ranking_snapshots）
+// 排行榜（Bot）：总览 + 单榜详情（与 MiniApp / 后台共用 ranking_snapshots）
 // ============================================================================
 
 fn rank_board_icon(key: &str) -> &'static str {
     match key {
         "newcomer" => "⭐",
-        "channel" | "group" | "video" => "🏆",
-        _ => "📊",
+        "channel" => "📣",
+        "group" => "👥",
+        "video" => "🎉",
+        _ => "🏆",
     }
 }
 
+/// 固定四榜顺序：新秀 → 频道 → 群组 → 内容；旧版遗留 def（若数据库尚未清）一律不展示。
 fn ordered_ranking_defs(defs: &[RankingDef]) -> Vec<RankingDef> {
     const ORDER: [&str; 4] = ["newcomer", "channel", "group", "video"];
-    let mut out: Vec<RankingDef> = Vec::new();
-    for key in ORDER {
-        if let Some(d) = defs.iter().find(|d| d.enabled && d.key == key) {
-            out.push(d.clone());
-        }
-    }
-    for d in defs.iter().filter(|d| d.enabled) {
-        if !out.iter().any(|x| x.key == d.key) {
-            out.push(d.clone());
-        }
-    }
-    out
+    ORDER
+        .iter()
+        .filter_map(|key| defs.iter().find(|d| d.enabled && d.key == *key).cloned())
+        .collect()
 }
 
 fn rank_item_title(it: &serde_json::Value) -> String {
@@ -374,7 +377,7 @@ fn short_button_label(text: &str, max_chars: usize) -> String {
 
 async fn render_rank_overview(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
     let defs = ordered_ranking_defs(&ctx.engine.storage.list_ranking_defs().await.unwrap_or_default());
-    let mut text = String::from("<b>🏆 群频道榜</b>\n按收录与运营数据定时重算；点下方按钮查看完整榜单。\n");
+    let mut text = String::from("<b>🏆 排行榜</b>\n按收录与运营数据定时重算；点下方按钮查看完整榜单。\n");
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut btn_row: Vec<InlineKeyboardButton> = Vec::new();
     for d in &defs {
@@ -3918,6 +3921,66 @@ mod hot_page_tests {
         assert!(text.contains("热搜榜 · 昨天"), "{text}");
         assert!(!text.contains("星际穿越"), "{text}");
     }
+
+    #[tokio::test]
+    async fn rank_overview_lists_four_named_boards() {
+        let ctx = test_ctx().await;
+        let (text, kb) = render_rank_overview(&ctx).await;
+        assert!(text.contains("🏆 排行榜"), "{text}");
+        for name in ["⭐ 新秀榜", "📣 频道榜", "👥 群组榜", "🎉 内容榜"] {
+            assert!(text.contains(name), "missing {name}: {text}");
+        }
+        assert!(!text.contains("群频道榜"), "{text}");
+        assert!(!text.contains("视频榜"), "{text}");
+        let callbacks: Vec<String> = kb
+            .inline_keyboard
+            .iter()
+            .flatten()
+            .filter_map(|b| match &b.kind {
+                teloxide::types::InlineKeyboardButtonKind::CallbackData(d) => Some(d.clone()),
+                _ => None,
+            })
+            .collect();
+        for board in ["rank|newcomer", "rank|channel", "rank|group", "rank|video"] {
+            assert!(callbacks.iter().any(|c| c == board), "missing {board}: {callbacks:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn default_menu_is_data_driven_and_supports_ranking_board_items() {
+        let ctx = test_ctx().await;
+        let rows = configured_menu_rows(&ctx).await;
+        let labels: Vec<String> = rows.iter().flatten().map(|b| b.text.clone()).collect();
+        for expected in ["🔥 热搜", "🧭 发现", "🏆 排行榜", "👤 我的", "🤝 帮助", "🎁 赚钱"] {
+            assert!(labels.iter().any(|l| l == expected), "missing {expected}: {labels:?}");
+        }
+        let board_item = ctx
+            .engine
+            .storage
+            .upsert_menu_item(&MenuItem {
+                id: 0,
+                slot: 4,
+                sort: 10,
+                label: "频道榜".into(),
+                icon: "📣".into(),
+                kind: "ranking_board".into(),
+                payload: serde_json::json!({"board": "channel"}),
+                visibility: "all".into(),
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        assert!(board_item.id > 0);
+        let rows = configured_menu_rows(&ctx).await;
+        let has_direct = rows.iter().flatten().any(|b| {
+            b.text == "📣 频道榜"
+                && matches!(
+                    &b.kind,
+                    teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == "rank|channel"
+                )
+        });
+        assert!(has_direct, "ranking_board item should route to rank|channel");
+    }
 }
 #[cfg(test)]
 mod rank_render_tests {
@@ -3948,6 +4011,19 @@ mod rank_render_tests {
         let defs = vec![def("video"), def("group"), def("channel"), def("newcomer")];
         let ordered = ordered_ranking_defs(&defs);
         let keys: Vec<&str> = ordered.iter().map(|d| d.key.as_str()).collect();
+        assert_eq!(keys, vec!["newcomer", "channel", "group", "video"]);
+    }
+
+    #[test]
+    fn ordered_ranking_defs_drops_legacy_and_unknown_defs() {
+        let defs = vec![
+            def("video"),
+            def("most_active_group"),
+            def("group"),
+            def("channel"),
+            def("newcomer"),
+        ];
+        let keys: Vec<String> = ordered_ranking_defs(&defs).into_iter().map(|d| d.key).collect();
         assert_eq!(keys, vec!["newcomer", "channel", "group", "video"]);
     }
 

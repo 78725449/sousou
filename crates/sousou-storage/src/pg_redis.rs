@@ -32,6 +32,7 @@ const COLLECTION_ORCHESTRATION_SQL: &str = include_str!("../../../migrations/003
 const TASK_QUEUE_AND_GROUP_JOBS_SQL: &str = include_str!("../../../migrations/0031_task_queue_and_group_jobs.sql");
 const OPS_VIEW_CONTRACT_SQL: &str = include_str!("../../../migrations/0032_ops_view_contract.sql");
 const RISK_CENTER_SQL: &str = include_str!("../../../migrations/0033_risk_center.sql");
+const BOT_MENU_RANK_CLEANUP_SQL: &str = include_str!("../../../migrations/0034_bot_menu_rank_cleanup.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -332,6 +333,7 @@ impl PostgresRedisStorage {
             ("0031_task_queue_and_group_jobs", TASK_QUEUE_AND_GROUP_JOBS_SQL),
             ("0032_ops_view_contract", OPS_VIEW_CONTRACT_SQL),
             ("0033_risk_center", RISK_CENTER_SQL),
+            ("0034_bot_menu_rank_cleanup", BOT_MENU_RANK_CLEANUP_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 

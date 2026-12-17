@@ -546,19 +546,38 @@ async fn federation_snapshot_menu_rankings_and_agent_roundtrip() {
     let (_, body) = h.call("GET", "/api/federation/snapshot?keyword=nothing", None, None).await;
     assert_eq!(body["available"], false);
 
-    // 2) Menu orchestration (menu_items) — public read + admin upsert.
+    // 2) Menu orchestration (menu_items) — default seeds + public read + admin upsert.
+    let (status, body) = h.call("GET", "/api/menu", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["menu_items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["kind"] == "ranking_index"));
     let (status, body) = h
         .admin(
             "POST",
             "/api/admin/menu-items",
-            Some(json!({"slot":0,"sort":10,"label":"热搜","icon":"🔥","kind":"hot_keywords"})),
+            Some(json!({"slot":4,"sort":10,"label":"测试菜单","icon":"🧪","kind":"hot_keywords"})),
         )
         .await;
     assert_eq!(status, 200, "{body}");
     let (status, body) = h.call("GET", "/api/menu", None, None).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["menu_items"].as_array().unwrap().len(), 1);
-    assert_eq!(body["menu_items"][0]["kind"], "hot_keywords");
+    assert!(body["menu_items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["label"] == "测试菜单" && m["kind"] == "hot_keywords"));
+    // Invalid kind is rejected.
+    let (status, _) = h
+        .admin(
+            "POST",
+            "/api/admin/menu-items",
+            Some(json!({"slot":0,"sort":10,"label":"坏按钮","kind":"nope"})),
+        )
+        .await;
+    assert_eq!(status, 400);
 
     // 3) Ranking defs + recompute from peers + public snapshots.
     let (status, body) = h

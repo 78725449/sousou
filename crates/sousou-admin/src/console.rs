@@ -4905,6 +4905,36 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
     if body.label.trim().is_empty() || body.kind.trim().is_empty() {
         return Err(ApiError::bad_request("label and kind are required"));
     }
+    let kind = body.kind.trim();
+    match kind {
+        "hot_keywords" | "category_list" | "ranking_index" | "ranking_board" | "page" | "action" => {}
+        other => return Err(ApiError::bad_request(format!("unsupported menu kind: {other}"))),
+    }
+    let payload = body.payload.unwrap_or_else(|| json!({}));
+    match kind {
+        "ranking_board" => {
+            let board = payload.get("board").and_then(|v| v.as_str()).unwrap_or("");
+            if !matches!(board, "newcomer" | "channel" | "group" | "video") {
+                return Err(ApiError::bad_request(
+                    "ranking_board payload.board must be newcomer|channel|group|video",
+                ));
+            }
+        }
+        "action" => {
+            let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            if !matches!(action, "me" | "earn" | "add_to_group" | "add_to_channel") {
+                return Err(ApiError::bad_request(
+                    "action payload.action must be me|earn|add_to_group|add_to_channel",
+                ));
+            }
+        }
+        _ => {}
+    }
+    let visibility = match body.visibility.trim() {
+        "" | "all" => "all".to_string(),
+        "private" => "private".to_string(),
+        other => return Err(ApiError::bad_request(format!("unsupported visibility: {other}"))),
+    };
     let saved = st
         .engine
         .storage
@@ -4913,14 +4943,10 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
             slot: body.slot,
             sort: body.sort,
             label: body.label.trim().to_string(),
-            icon: body.icon,
-            kind: body.kind.trim().to_string(),
-            payload: body.payload.unwrap_or_else(|| json!({})),
-            visibility: if body.visibility.trim().is_empty() {
-                "all".to_string()
-            } else {
-                body.visibility.trim().to_string()
-            },
+            icon: body.icon.trim().to_string(),
+            kind: kind.to_string(),
+            payload,
+            visibility,
             enabled: body.enabled,
         })
         .await?;

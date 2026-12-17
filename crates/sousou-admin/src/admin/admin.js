@@ -4073,21 +4073,220 @@ async function renderPermissions() {
   };
 }
 
-async function renderBots() {
-  const ov = await api('/api/admin/overview');
+const BOT_MENU_TARGETS = [
+  ['hot_keywords', '🔥 热搜榜', 'hot_keywords', {}],
+  ['category_list', '🧭 发现领域', 'category_list', {}],
+  ['ranking_index', '🏆 排行榜总览', 'ranking_index', {}],
+  ['board:newcomer', '⭐ 新秀榜', 'ranking_board', { board: 'newcomer' }],
+  ['board:channel', '📣 频道榜', 'ranking_board', { board: 'channel' }],
+  ['board:group', '👥 群组榜', 'ranking_board', { board: 'group' }],
+  ['board:video', '🎉 内容榜', 'ranking_board', { board: 'video' }],
+  ['action:me', '👤 我的', 'action', { action: 'me' }],
+  ['action:earn', '🎁 赚钱', 'action', { action: 'earn' }],
+  ['action:add_to_group', '➕ 添加到群组', 'action', { action: 'add_to_group' }],
+  ['action:add_to_channel', '➕ 添加到频道', 'action', { action: 'add_to_channel' }],
+  ['page:help', '🤝 帮助首页', 'page', { page: 'help' }],
+];
+
+function botMenuTargetKey(item) {
+  const payload = item && item.payload && typeof item.payload === 'object' ? item.payload : {};
+  if (item.kind === 'ranking_board') return `board:${payload.board || ''}`;
+  if (item.kind === 'action') return `action:${payload.action || ''}`;
+  if (item.kind === 'page') return `page:${payload.page || ''}`;
+  return item.kind;
+}
+
+function botMenuTargetLabel(item) {
+  const hit = BOT_MENU_TARGETS.find(([key]) => key === botMenuTargetKey(item));
+  if (hit) return hit[1];
+  const payload = item && item.payload && Object.keys(item.payload).length ? ` ${JSON.stringify(item.payload)}` : '';
+  return `${item.kind}${payload}`;
+}
+
+async function renderBots(params) {
+  const status = params.get('status') || 'all';
+  const q = (params.get('q') || '').trim();
+  const [ov, menuData] = await Promise.all([
+    api('/api/admin/overview'),
+    api('/api/admin/menu-items'),
+  ]);
   const bots = Array.isArray(ov.bots) ? ov.bots : [];
+  const allItems = Array.isArray(menuData.menu_items) ? menuData.menu_items : [];
+  const items = allItems.filter((it) => {
+    if (status === 'enabled' && it.enabled === false) return false;
+    if (status === 'disabled' && it.enabled !== false) return false;
+    if (q) {
+      const hay = `${it.label} ${it.icon || ''} ${botMenuTargetLabel(it)}`.toLowerCase();
+      if (!hay.includes(q.toLowerCase())) return false;
+    }
+    return true;
+  });
+
+  const go = (patch) => {
+    const next = new URLSearchParams();
+    const nextStatus = patch.status !== undefined ? patch.status : status;
+    const nextQ = patch.q !== undefined ? patch.q : q;
+    if (nextStatus && nextStatus !== 'all') next.set('status', nextStatus);
+    if (nextQ) next.set('q', nextQ);
+    location.hash = next.size ? `#bots?${next}` : '#bots';
+  };
+
+  const bodyOf = (it, patch = {}) => ({
+    id: it.id,
+    slot: it.slot,
+    sort: it.sort,
+    label: it.label,
+    icon: it.icon || '',
+    kind: it.kind,
+    payload: it.payload || {},
+    visibility: it.visibility || 'all',
+    enabled: it.enabled !== false,
+    ...patch,
+  });
+  const saveItem = (it, patch = {}) => api('/api/admin/menu-items', { method: 'POST', body: bodyOf(it, patch) });
+
+  const move = async (from, to) => {
+    const next = items.slice();
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    for (let i = 0; i < next.length; i += 1) {
+      const slot = Math.floor(i / 2);
+      const sort = ((i % 2) + 1) * 10;
+      if (next[i].slot !== slot || next[i].sort !== sort) {
+        await saveItem(next[i], { slot, sort });
+      }
+    }
+    toast('菜单顺序已保存');
+    await afterMutation();
+  };
+
+  const openEditor = async (item) => {
+    const currentKey = item ? botMenuTargetKey(item) : 'hot_keywords';
+    const known = BOT_MENU_TARGETS.some(([key]) => key === currentKey);
+    const options = BOT_MENU_TARGETS.map(([key, label]) => [key, label]);
+    if (item && !known) options.unshift(['__custom', `保持原配置（${botMenuTargetLabel(item)}）`]);
+    const nextSlot = item ? item.slot : Math.floor(allItems.length / 2);
+    const nextSort = item ? item.sort : ((allItems.length % 2) + 1) * 10;
+    const done = await formDialog({
+      title: item ? `编辑按钮「${item.icon || ''}${item.label}」` : '添加菜单按钮',
+      description: '保存后 Bot 端 /start 菜单立即生效。',
+      submitLabel: '保存',
+      fields: [
+        { name: 'label', label: '按钮文案', value: item ? item.label : '', required: true, maxlength: 24, placeholder: '例如：排行榜' },
+        { name: 'icon', label: '图标 emoji', value: item ? (item.icon || '') : '', maxlength: 8, placeholder: '🔥' },
+        { name: 'target', label: '点击动作', type: 'select', value: currentKey, options },
+        { name: 'slot', label: '所在行（从 0 开始）', type: 'number', value: String(nextSlot), min: 0, max: 20, step: 1, help: '同一行的按钮并排显示；拖拽排序会按每行 2 个重新编排' },
+        { name: 'sort', label: '行内顺序', type: 'number', value: String(nextSort), min: 0, max: 999, step: 1 },
+        { name: 'visibility', label: '可见范围', type: 'select', value: item ? (item.visibility || 'all') : 'all', options: [['all', '全部'], ['private', '仅私聊']] },
+        { name: 'enabled', label: '启用该按钮', type: 'checkbox', value: item ? item.enabled !== false : true },
+      ],
+      onSubmit: async (v) => {
+        const slot = Number(v.slot);
+        const sort = Number(v.sort);
+        if (!Number.isInteger(slot) || slot < 0) throw new Error('所在行必须是非负整数');
+        if (!Number.isInteger(sort) || sort < 0) throw new Error('行内顺序必须是非负整数');
+        const target = BOT_MENU_TARGETS.find(([key]) => key === v.target);
+        const label = v.label.trim();
+        if (!label) throw new Error('按钮文案不能为空');
+        await api('/api/admin/menu-items', {
+          method: 'POST',
+          body: {
+            id: item ? item.id : 0,
+            slot,
+            sort,
+            label,
+            icon: v.icon.trim(),
+            kind: target ? target[2] : item.kind,
+            payload: target ? target[3] : (item.payload || {}),
+            visibility: v.visibility || 'all',
+            enabled: Boolean(v.enabled),
+          },
+        });
+      },
+    });
+    if (done !== null) {
+      toast(item ? '菜单按钮已保存' : '菜单按钮已添加');
+      await afterMutation();
+    }
+  };
+
+  const removeItem = async (item) => {
+    const done = await formDialog({
+      title: `删除按钮「${item.icon || ''}${item.label}」？`,
+      description: '删除后 Bot 主菜单不再显示该按钮；可重新添加。',
+      submitLabel: '删除',
+      tone: 'danger',
+      onSubmit: () => api(`/api/admin/menu-items/${item.id}`, { method: 'DELETE' }),
+    });
+    if (done !== null) {
+      toast(`已删除「${item.label}」`);
+      await afterMutation();
+    }
+  };
+
+  const enabledFor = (item) => switchEl({
+    checked: item.enabled !== false,
+    label: `启用「${item.label}」`,
+    onChange: async (next) => {
+      await saveItem(item, { enabled: next });
+      toast(`「${item.label}」已${next ? '启用' : '停用'}`);
+      await afterMutation();
+    },
+  });
+
+  const menuColumns = [
+    {
+      label: '按钮',
+      render: (it) => h('div', { class: 'row actions-nowrap' },
+        h('span', { text: it.icon || '' }),
+        h('b', { text: it.label })),
+    },
+    { label: '点击动作', render: (it) => botMenuTargetLabel(it) },
+    { label: '位置', render: (it) => `第 ${Number(it.slot) + 1} 行 · 序 ${it.sort}` },
+    { label: '可见性', render: (it) => (it.visibility === 'private' ? '仅私聊' : '全部') },
+    { label: '状态', render: enabledFor },
+    {
+      label: '操作', class: 'tight',
+      render: (it) => h('div', { class: 'row actions-nowrap' },
+        button('编辑', () => openEditor(it), 'btn btn-sm btn-quiet'),
+        button('删除', () => removeItem(it), 'btn btn-sm btn-danger')),
+    },
+  ];
+
+  const canDrag = status === 'all' && !q;
+  const menuTable = dataTable({
+    caption: 'Bot 主菜单按钮',
+    rows: items,
+    columns: menuColumns,
+    empty: q || status !== 'all' ? '当前筛选条件下没有菜单按钮。' : '暂无菜单按钮，点击右上角「添加按钮」创建。',
+    selectable: false,
+    ...(canDrag ? { dragSort: { onReorder: move } } : {}),
+  });
+
+  const toolbar = h('div', { class: 'toolbar list-toolbar' },
+    filterSelect('status', status, [['all', '全部状态'], ['enabled', '已启用'], ['disabled', '已停用']], '状态', (v) => go({ status: v })),
+    ...searchBar(q, '搜索按钮文案 / 动作', (val) => go({ q: val })),
+    button('＋ 添加按钮', () => openEditor(null), 'btn btn-sm'));
+
+  const botTable = dataTable({
+    caption: 'Bot 端点',
+    rows: bots,
+    empty: '没有配置 Bot Token。',
+    selectable: false,
+    columns: [
+      { label: 'Bot', render: (b) => extLink(`https://t.me/${b.username}`, `@${b.username}`) },
+      { label: '模式', render: (b) => LABELS.mode[b.mode] || b.mode },
+      { label: '入口', render: () => h('span', { class: 'muted', text: 'Telegram / Miniapp' }) },
+    ],
+  });
+
   return {
-    actions: [refreshButton()],
     body: h('div', { class: 'stack' },
-      dataTable({
-        caption: 'Bot 端点', rows: bots, empty: '没有配置 Bot Token。',
-        columns: [
-          { label: 'Bot', render: (b) => extLink(`https://t.me/${b.username}`, `@${b.username}`) },
-          { label: '模式', render: (b) => LABELS.mode[b.mode] || b.mode },
-          { label: '入口', render: () => h('span', { class: 'muted', text: 'Telegram / Miniapp' }) },
-        ],
-      }),
-      panel('说明', h('p', { class: 'muted', text: 'Bot Token 与端点由环境变量 / 组合根配置，后台不展示密钥。后续可在本页扩展 Bot 启停、菜单编排与 Webhook 状态。' }))),
+      toolbar,
+      menuTable,
+      h('h2', { class: 'group-title', text: 'Bot 端点' }),
+      botTable),
+    actions: [],
   };
 }
 
