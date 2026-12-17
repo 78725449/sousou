@@ -3436,6 +3436,7 @@ pub struct PeersQuery {
     channel: Option<String>,
     source: Option<String>,
     content: Option<String>,
+    tier: Option<String>,
     category: Option<String>,
     nsfw: Option<String>,
     blacklist: Option<String>,
@@ -3472,6 +3473,12 @@ pub async fn admin_list_peers(
         .map(str::trim)
         .map(str::to_ascii_lowercase)
         .filter(|v| !v.is_empty() && v != "all");
+    let tier_filter = q
+        .tier
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_uppercase)
+        .filter(|v| !v.is_empty() && v != "ALL");
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let offset = q.offset.unwrap_or(0);
     let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -3610,6 +3617,11 @@ pub async fn admin_list_peers(
         }
         if kind != "all" && p.peer_type != kind {
             continue;
+        }
+        if let Some(tf) = tier_filter.as_deref() {
+            if p.tier.trim().to_ascii_uppercase() != tf {
+                continue;
+            }
         }
         if let Some(stf) = status_filter.as_deref() {
             if lifecycle != stf {
