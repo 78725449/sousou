@@ -3024,15 +3024,20 @@ async function renderCollectionDocs(params, opts = {}) {
       { label: '操作', class: 'tight', render: (r) => button('下架', () => takedownCollectionDoc(r), 'btn btn-sm btn-danger') },
     ],
   });
+  const filters = [
+    filterSelectCompact('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
+    filterSelectCompact('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
+    filterSelectCompact('source_kind', sourceKind, CONTENT_SOURCES, '类型', (v) => go({ source_kind: v })),
+    filterSelectCompact('kind', kind, CONTENT_KINDS, '内容', (v) => go({ kind: v })),
+  ];
+  if (!isRanking) {
+    filters.push(filterSelectCompact('status', status, CONTENT_STATUS, '状态', (v) => go({ status: v })));
+  }
+  filters.push(filterSelectCompact('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })));
   return {
     body: h('div', { class: 'stack' },
       h('div', { class: 'toolbar list-toolbar' },
-        filterSelectCompact('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
-        filterSelectCompact('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
-        filterSelectCompact('source_kind', sourceKind, CONTENT_SOURCES, '类型', (v) => go({ source_kind: v })),
-        filterSelectCompact('kind', kind, CONTENT_KINDS, '内容', (v) => go({ kind: v })),
-        filterSelectCompact('status', status, isRanking ? [['active', '已收录']] : CONTENT_STATUS, '状态', (v) => go({ status: v })),
-        filterSelectCompact('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
+        ...filters,
         ...searchBar(q, '内容 / 资源 / @用户名 / ID / 受益人 / 机器人', (val) => go({ resource: null, q: val }))),
       table),
     actions: [],

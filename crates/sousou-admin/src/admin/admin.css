@@ -44,7 +44,6 @@
   --series-1: var(--series-1-l); --series-2: var(--series-2-l); --grid: var(--grid-l);
 
   /* Shared control sizes: category selectors use one global width everywhere. */
-  --select-cat-w: 132px;
 
   @media (prefers-color-scheme: dark) {
     --bg: var(--bg-d); --surface: var(--surface-d); --surface-2: var(--surface-2-d);
@@ -632,7 +631,6 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .chip.good { background: var(--good-bg); color: var(--good-fg); }
 .revenue-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .revenue-chips .chip { margin: 0; }
-.metric-cell { flex-wrap: nowrap; gap: 6px; align-items: center; }
 .chip.warn { background: var(--warn-bg); color: var(--warn-fg); }
 .chip.bad  { background: var(--bad-bg);  color: var(--bad-fg); }
 .chip.orange { background: var(--orange-bg); color: var(--orange-fg); }
@@ -651,8 +649,6 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 
 .meter { width: 68px; height: 6px; border-radius: 999px; background: var(--mute-bg); overflow: hidden; display: inline-block; vertical-align: middle; }
 .meter > i { display: block; height: 100%; background: var(--pos); }
-
-.select-sm, .input-sm { padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 12px; }
 
 .bulkbar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-top: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 -6px 20px rgba(0,0,0,.08); position: sticky; bottom: 0; }
 .bulkbar[hidden] { display: none; }
@@ -687,8 +683,6 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 
 
 /* Consistency pass: filter widths, select widths, info dot shape, bulk bar layout. */
-.toolbar .select-sm { width: 132px; flex: none; }
-.table-modern .select-sm { width: 118px; max-width: 118px; flex: none; }
 .searchbox.grow { flex: 1 1 240px; }
 
 .info-dot {
@@ -707,11 +701,6 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
   align-items: center; justify-content: center; line-height: 1;
   font-size: 10px; font-weight: 700; flex: none; box-sizing: border-box;
 }
-
-/* Row selects: narrower type/category + centred text. */
-.table-modern .select-sm.select-type { width: 78px; max-width: 78px; padding: 5px 4px; }
-.table-modern .select-menu.select-cat { width: var(--select-cat-w); max-width: var(--select-cat-w); padding: 5px 8px; }
-.table-modern .select-sm { text-align: center; text-align-last: center; }
 
 
 /* Custom select menu: centred options, no scrollbar, fixed widths. */
@@ -741,25 +730,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .select-menu-option.is-selected { background: color-mix(in oklab, var(--focus) 16%, transparent); font-weight: 600; }
 
 .chip.purple { background: color-mix(in oklab, #8b5cf6 22%, transparent); color: #a78bfa; }
-.filter-glyph {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 20px; height: 20px; font-size: 15px; line-height: 1; vertical-align: middle;
-}
 
-
-/* Narrow type menu: smaller type to keep 📣 频道 legible at 78px. */
-.table-modern .select-menu.select-type { font-size: 11.5px; padding: 0 6px; gap: 2px; }
-.table-modern .select-menu.select-type .select-menu-chevron { font-size: 8px; }
-
-
-.filter-dot {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 20px; height: 20px; vertical-align: middle;
-}
-.filter-dot::before {
-  content: ""; width: 14px; height: 14px; border-radius: 50%;
-  background: var(--text); opacity: .75;
-}
 
 
 /* Grade palette — deliberately avoids status colours (green / amber / red). */
