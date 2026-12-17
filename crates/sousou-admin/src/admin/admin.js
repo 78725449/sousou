@@ -1367,12 +1367,17 @@ async function renderContent(params, nav = {}) {
   ]);
 
   const target = h('input', { type: 'text', name: 'target', required: true, class: 'grow', placeholder: '@频道用户名、t.me 链接、t.me/频道/消息ID 或频道 ID', 'aria-label': '下架对象' });
+  const submitTakedown = async () => {
+    const value = target.value.trim();
+    if (!value) return;
+    const res = await takedownDialog({ target: value });
+    if (res) { toast(takedownSummary(res)); target.value = ''; await afterMutation(); }
+  };
   const takedownForm = h('form', {
     class: 'toolbar',
     onsubmit: async (e) => {
       e.preventDefault();
-      const res = await takedownDialog({ target: target.value.trim() });
-      if (res) { toast(takedownSummary(res)); target.value = ''; await afterMutation(); }
+      await submitTakedown();
     },
   }, target, h('button', { type: 'submit', class: 'btn btn-danger', text: '下架…' }));
 
@@ -1516,6 +1521,23 @@ async function renderContent(params, nav = {}) {
     if (ok) toast('已开始重新审核，完成后可在操作日志查看结果');
   });
 
+  if (nav.section === 'rule-center') {
+    const topBar = h('div', { class: 'toolbar list-toolbar' },
+      ruleTabs('takedown'),
+      h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), target),
+      h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: '下架…', onclick: () => run(null, submitTakedown) }),
+      h('span', { class: 'grow' }),
+      rereview);
+    return {
+      actions: [],
+      body: h('div', { class: 'stack' },
+        topBar,
+        status === 'pending' && peers.length ? h('div', { class: 'callout' },
+          h('span', { text: '这些频道是自动发现的，规则或 AI 拿不准，需要你决定：通过后才会出现在搜索结果里，并继续顺着它的链接扩散。' })) : null,
+        h('div', { class: 'section-gap' }, panel('已收录频道', h('div', { class: 'stack' }, searchForm, peerTable, pager))),
+        h('div', { class: 'section-gap' }, panel('黑名单', ruleTable, { hint: `${rules.length} 条规则；命中的频道不会出现在搜索结果里`, actions: [addRule] }))),
+    };
+  }
   return {
     actions: [rereview],
     body: h('div', {},
@@ -1820,11 +1842,13 @@ async function renderHitRules() {
 
 async function renderTakedownRules(params) {
   const content = await renderContent(params, { section: 'rule-center', extra: { tab: 'takedown' } });
-  const toolbar = h('div', { class: 'toolbar list-toolbar' }, ruleTabs('takedown'), h('span', { class: 'grow' }));
+  const body = content.body;
+  const topBar = body.firstChild;
+  const rest = [...body.children].slice(1);
   return {
     actions: content.actions || [],
     body: h('div', { class: 'stack' },
-      toolbar,
+      topBar,
       panel('自动下架口径', kv([
         ['语言', '非中文频道下线；人工复核结论优先'],
         ['网赌', '赌博得分 ≥ 3 判定'],
@@ -1833,7 +1857,7 @@ async function renderTakedownRules(params) {
         ['AI 审核', '已配置时参与分流；拿不准转人工'],
         ['黑名单', '按 ID / 用户名 / 关键词 / 正则阻断收录与展示'],
       ]), { hint: '阈值属于安全策略；词表在「命中规则」Tab 维护，下架操作与黑名单管理在下方。' }),
-      content.body),
+      ...rest),
   };
 }
 
