@@ -30,7 +30,7 @@ const HOME_TABS = [
   { code: 'new', label: '⭐新秀' },
   { code: 'channel', label: '📣频道' },
   { code: 'group', label: '👥群组' },
-  { code: 'video', label: '🎬内容' },
+  { code: 'video', label: '🎉内容' },
 ];
 const HOME_SEGMENTS = HOME_TABS.map((t) => t.code);
 
@@ -39,28 +39,24 @@ const RANK_DEF_KEY = { new: 'newcomer', channel: 'channel', group: 'group', vide
 const RANK_TITLES = {
   channel: '📣 频道排行榜',
   group: '👥 群组排行榜',
-  video: '🎬 内容总榜',
+  video: '🎉 内容总榜',
   new: '⭐ 新秀排行榜',
 };
 
 const CONTENT_SUBS = [
-  { code: 'video', label: '视频' },
-  { code: 'photo', label: '图片' },
-  { code: 'music', label: '音乐' },
-  { code: 'message', label: '聊天' },
-  { code: 'file', label: '文件' },
+  { code: 'video', label: '视频', icon: '🎬', facet: 'video' },
+  { code: 'photo', label: '图片', icon: '🖼️', facet: 'photo' },
+  { code: 'music', label: '音乐', icon: '🎧', facet: 'audio' },
+  { code: 'message', label: '聊天', icon: '💬', facet: 'post' },
+  { code: 'file', label: '文件', icon: '📁', facet: 'file' },
 ];
 
 const SEARCH_CHIPS = [
   { code: 'all', label: '全部' },
   { code: 'channel', label: '频道' },
   { code: 'group', label: '群组' },
-  { code: 'video', label: '视频' },
-  { code: 'photo', label: '图片' },
-  { code: 'audio', label: '音乐' },
-  { code: 'post', label: '消息' },
+  { code: 'content', label: '内容' },
   { code: 'bot', label: '机器人' },
-  { code: 'file', label: '文件' },
 ];
 
 const VIDEO_FILTERS = [
@@ -77,7 +73,7 @@ const KIND_LABELS = {
 };
 
 function freshSearch() {
-  return { chip: 'all', sort: 'rel', minor: false, videoFilter: 'all', page: 1, data: null, record: true, filtersOpen: false, taskId: null };
+  return { chip: 'all', sort: 'rel', minor: false, videoFilter: 'all', contentKind: '', page: 1, data: null, record: true, filtersOpen: false, taskId: null };
 }
 
 function loadFlag(key) {
@@ -604,7 +600,7 @@ function renderRanking(seg) {
     ? CONTENT_SUBS.find((s) => s.code === state.contentSub)
     : null;
   const title = isContent
-    ? (activeSub ? `🎬 ${activeSub.label}榜` : '🎬 内容总榜')
+    ? (activeSub ? `${activeSub.icon} ${activeSub.label}榜` : '🎉 内容总榜')
     : (RANK_TITLES[seg] || '📣 排行榜');
   const filter = windowFilterNode(() => renderRanking(seg), (code) => { state.hotWindow = code; renderRanking(seg); });
   let all = [];
@@ -653,7 +649,7 @@ function renderRanking(seg) {
           class: `filter-opt${on ? ' active' : ''}`,
           'aria-pressed': String(on),
           title: on ? '再次点击返回内容总榜' : `切换到${s.label}榜`,
-          text: s.label,
+          text: `${s.icon} ${s.label}`,
           onclick: () => {
             state.contentSub = on ? '' : s.code;
             renderRanking(seg);
@@ -751,7 +747,11 @@ function buildSearchPayload() {
   if (s.taskId) payload.task_id = s.taskId;
   if (s.chip === 'channel') payload.branch = 'channel';
   else if (s.chip === 'group') payload.branch = 'group';
-  else if (s.chip && s.chip !== 'all') payload.facets = { kind: s.chip };
+  else if (s.chip === 'content') {
+    payload.branch = 'content';
+    const sub = CONTENT_SUBS.find((x) => x.code === s.contentKind);
+    if (sub) payload.facets = { kind: sub.facet };
+  } else if (s.chip && s.chip !== 'all') payload.facets = { kind: s.chip };
   if (s.videoFilter && s.videoFilter !== 'all') payload.video_filter = s.videoFilter;
   return payload;
 }
@@ -800,7 +800,7 @@ function renderSearchResults(data) {
       text: c.label,
       onclick: () => {
         if (s.chip === c.code) return;
-        rerunSearch((x) => { x.chip = c.code; x.videoFilter = 'all'; });
+        rerunSearch((x) => { x.chip = c.code; x.videoFilter = 'all'; x.contentKind = ''; });
       },
     }));
   }
@@ -830,8 +830,30 @@ function renderSearchResults(data) {
   chipBar.append(h('div', { class: 'chip-fixed' }, sortBtn, minorBtn));
   nodes.push(chipBar);
 
-  // 视频分类：规格选项直接平铺在分类行下方（无标题、无折叠、无重置）
-  if (s.chip === 'video') {
+  // 内容分类：选中「内容」后第二行显示内容子分类（视频/图片/音乐/聊天/文件）
+  if (s.chip === 'content') {
+    const subRow = h('div', { class: 'video-filter-row content-sub-row', role: 'group', 'aria-label': '内容子分类' });
+    for (const sub of CONTENT_SUBS) {
+      const on = (s.contentKind || '') === sub.code;
+      subRow.append(h('button', {
+        type: 'button',
+        class: `filter-opt${on ? ' active' : ''}`,
+        'aria-pressed': String(on),
+        title: on ? '再次点击查看内容总结果' : `只看${sub.label}`,
+        text: `${sub.icon} ${sub.label}`,
+        onclick: () => {
+          rerunSearch((x) => {
+            x.contentKind = on ? '' : sub.code;
+            x.videoFilter = 'all';
+          });
+        },
+      }));
+    }
+    nodes.push(subRow);
+  }
+
+  // 视频规格：仅在 内容 -> 视频 子分类下显示
+  if (s.chip === 'content' && s.contentKind === 'video') {
     const vRow = h('div', { class: 'video-filter-row', role: 'group', 'aria-label': '视频规格' });
     for (const f of VIDEO_FILTERS) {
       const on = (s.videoFilter || 'all') === f.code;
