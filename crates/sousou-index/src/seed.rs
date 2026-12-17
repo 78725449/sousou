@@ -444,6 +444,17 @@ async fn seed_demo_console(engine: &SearchEngine) -> Result<()> {
 
     st.create_report(Some(7_300_003), "@vip_bait_spammer", "预览片引流到付费群，完整版要先交钱").await?;
     st.create_report(Some(7_300_004), "https://t.me/repost_clone_mirror/102", "盗用别家频道的视频").await?;
+    st.create_moderation_event(
+        "risk_warning",
+        None,
+        "2002",
+        "内容命中成人内容风险分类，达到预警阈值",
+        serde_json::json!({
+            "entity_type": "channel",
+            "reason": "内容命中成人内容风险分类，达到预警阈值"
+        }),
+    )
+    .await?;
 
     let searches: [(&str, usize); 8] = [
         ("ssni888", 3), ("ssni888", 3), ("web3 量化", 4), ("rust", 2),

@@ -31,6 +31,7 @@ const CRAWLER_ACCOUNT_ROLES_SQL: &str = include_str!("../../../migrations/0029_c
 const COLLECTION_ORCHESTRATION_SQL: &str = include_str!("../../../migrations/0030_collection_orchestration.sql");
 const TASK_QUEUE_AND_GROUP_JOBS_SQL: &str = include_str!("../../../migrations/0031_task_queue_and_group_jobs.sql");
 const OPS_VIEW_CONTRACT_SQL: &str = include_str!("../../../migrations/0032_ops_view_contract.sql");
+const RISK_CENTER_SQL: &str = include_str!("../../../migrations/0033_risk_center.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -330,6 +331,7 @@ impl PostgresRedisStorage {
             ("0030_collection_orchestration", COLLECTION_ORCHESTRATION_SQL),
             ("0031_task_queue_and_group_jobs", TASK_QUEUE_AND_GROUP_JOBS_SQL),
             ("0032_ops_view_contract", OPS_VIEW_CONTRACT_SQL),
+            ("0033_risk_center", RISK_CENTER_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -595,6 +597,12 @@ impl PostgresRedisStorage {
             resolution: r.get("resolution"),
             created_at: r.get("created_at"),
             resolved_at: r.get("resolved_at"),
+            event_type: r
+                .try_get::<String, _>("event_type")
+                .unwrap_or_else(|_| "report".to_string()),
+            snapshot: r
+                .try_get::<serde_json::Value, _>("snapshot")
+                .unwrap_or_else(|_| serde_json::json!({})),
         }
     }
 
@@ -2505,13 +2513,41 @@ impl StorageRepository for PostgresRedisStorage {
     // ------------------------------------------------------------------
 
     async fn create_report(&self, reporter_uid: Option<i64>, target: &str, reason: &str) -> Result<i64> {
-        let row = sqlx::query("INSERT INTO content_reports (reporter_uid, target, reason) VALUES ($1,$2,$3) RETURNING id")
-            .bind(reporter_uid)
-            .bind(target)
-            .bind(reason)
-            .fetch_one(&self.pg)
-            .await
-            .map_err(db_err)?;
+        self.create_moderation_event(
+            "report",
+            reporter_uid,
+            target,
+            reason,
+            serde_json::json!({}),
+        )
+        .await
+    }
+
+    async fn create_moderation_event(
+        &self,
+        event_type: &str,
+        reporter_uid: Option<i64>,
+        target: &str,
+        reason: &str,
+        snapshot: serde_json::Value,
+    ) -> Result<i64> {
+        let event_type = if event_type.trim().is_empty() {
+            "report"
+        } else {
+            event_type.trim()
+        };
+        let row = sqlx::query(
+            "INSERT INTO content_reports (reporter_uid, target, reason, event_type, snapshot) \
+             VALUES ($1,$2,$3,$4,$5) RETURNING id",
+        )
+        .bind(reporter_uid)
+        .bind(target)
+        .bind(reason)
+        .bind(event_type)
+        .bind(snapshot)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
         Ok(row.get("id"))
     }
 

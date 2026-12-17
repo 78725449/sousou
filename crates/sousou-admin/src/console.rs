@@ -524,6 +524,9 @@ pub async fn admin_set_payment_channels(
 #[derive(Deserialize)]
 struct UsersQuery {
     sort: Option<String>,
+    channel: Option<String>,
+    status: Option<String>,
+    q: Option<String>,
     limit: Option<usize>,
 }
 
@@ -551,9 +554,33 @@ async fn admin_list_users(
 ) -> ApiResult {
     let limit = q.limit.unwrap_or(200).min(500);
     let sort = q.sort.as_deref().unwrap_or("balance_desc");
+    let channel_filter = q
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .map(|v| v.trim_start_matches('@').to_ascii_lowercase())
+        .filter(|v| !v.is_empty() && v != "all");
+    let status_filter = q
+        .status
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|v| !v.is_empty() && v != "all");
+    let needle = q
+        .q
+        .as_deref()
+        .map(str::trim)
+        .map(|v| v.trim_start_matches('@').to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+
     let wallets = st.engine.storage.list_wallets(2000).await?;
     let search_users = st.engine.storage.list_search_users(1000).await?;
-    let ads = st.engine.storage.list_ads_admin(None, 2000).await.unwrap_or_default();
+    let ads = st
+        .engine
+        .storage
+        .list_ads_admin(None, 2000)
+        .await
+        .unwrap_or_default();
     let mut users: std::collections::HashMap<i64, AdminUserRow> = std::collections::HashMap::new();
     for w in wallets {
         let row = users.entry(w.tg_user_id).or_default();
@@ -577,8 +604,66 @@ async fn admin_list_users(
             row.ad_count += 1;
         }
     }
-    let channels = st.engine.storage.list_user_channels().await.unwrap_or_default();
-    let bans = st.engine.storage.list_user_bans().await.unwrap_or_default();
+
+    let channels = st
+        .engine
+        .storage
+        .list_user_channels()
+        .await
+        .unwrap_or_default();
+    let bans = st
+        .engine
+        .storage
+        .list_user_bans()
+        .await
+        .unwrap_or_default();
+
+    // 与频道群组页「来源」筛选同口径：提交人或群主归属即该用户的频道/群组。
+    let mut source_counts: std::collections::HashMap<i64, usize> =
+        std::collections::HashMap::new();
+    let all_peers = st
+        .engine
+        .storage
+        .search_peers_admin(None, None, 2000, 0)
+        .await
+        .unwrap_or_default();
+    let all_reviews = st
+        .engine
+        .storage
+        .list_submission_reviews(None, None, 5000, 0)
+        .await
+        .unwrap_or_default();
+    let all_settings = st
+        .engine
+        .storage
+        .list_group_settings()
+        .await
+        .unwrap_or_default();
+    let reviews_by_chat: std::collections::HashMap<i64, SubmissionReview> = all_reviews
+        .into_iter()
+        .map(|r| (r.chat_id, r))
+        .collect();
+    let settings_by_chat: std::collections::HashMap<i64, GroupSettings> = all_settings
+        .into_iter()
+        .map(|g| (g.chat_id, g))
+        .collect();
+    for view in all_peers {
+        let peer_id = view.peer.id;
+        let source = reviews_by_chat
+            .get(&peer_id)
+            .map(|r| r.submitted_by)
+            .filter(|uid| *uid > 0)
+            .or_else(|| {
+                settings_by_chat
+                    .get(&peer_id)
+                    .map(|g| g.owner_tg_uid)
+                    .filter(|uid| *uid > 0)
+            });
+        if let Some(uid) = source {
+            *source_counts.entry(uid).or_default() += 1;
+        }
+    }
+
     for row in users.values_mut() {
         row.channel = channels.get(&row.tg_user_id).cloned().unwrap_or_default();
         if let Some(ban) = bans
@@ -589,7 +674,43 @@ async fn admin_list_users(
             row.ban_reason = ban.reason.clone();
         }
     }
-    let mut rows: Vec<AdminUserRow> = users.into_values().collect();
+
+    let available_channels: Vec<String> = {
+        let mut set = std::collections::BTreeSet::new();
+        for row in users.values() {
+            let ch = row.channel.trim().trim_start_matches('@').to_string();
+            if !ch.is_empty() {
+                set.insert(ch);
+            }
+        }
+        set.into_iter().collect()
+    };
+
+    let mut rows: Vec<AdminUserRow> = users
+        .into_values()
+        .filter(|row| {
+            if let Some(ch) = channel_filter.as_deref() {
+                if row.channel.trim().trim_start_matches('@').to_ascii_lowercase() != ch {
+                    return false;
+                }
+            }
+            if let Some(stf) = status_filter.as_deref() {
+                match stf {
+                    "normal" if row.banned => return false,
+                    "banned" if !row.banned => return false,
+                    "normal" | "banned" => {}
+                    _ => {}
+                }
+            }
+            if let Some(nd) = needle.as_deref() {
+                let hay = format!("{} {}", row.tg_user_id, row.channel).to_ascii_lowercase();
+                if !hay.contains(nd) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
     match sort {
         "balance_asc" => rows.sort_by_key(|r| r.total_balance_cents),
         "recent" => rows.sort_by(|a, b| b.last_search_at.cmp(&a.last_search_at)),
@@ -605,13 +726,7 @@ async fn admin_list_users(
             .get_user_recent_queries(row.tg_user_id, 8)
             .await
             .unwrap_or_default();
-        row.group_count = st
-            .engine
-            .storage
-            .list_group_settings_by_owner(row.tg_user_id)
-            .await
-            .map(|v| v.len())
-            .unwrap_or(0);
+        row.group_count = source_counts.get(&row.tg_user_id).copied().unwrap_or(0);
     }
     let users = rows
         .into_iter()
@@ -623,10 +738,15 @@ async fn admin_list_users(
             });
             let mut value = serde_json::to_value(&r).unwrap_or_else(|_| json!({}));
             value["roles"] = roles;
+            value["status"] = json!(if r.banned { "banned" } else { "normal" });
             value
         })
         .collect::<Vec<_>>();
-    Ok(Json(json!({ "users": users, "sort": sort })))
+    Ok(Json(json!({
+        "users": users,
+        "sort": sort,
+        "channels": available_channels,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -662,6 +782,78 @@ async fn admin_set_user_ban(
     )
     .await;
     Ok(Json(json!({ "ok": true, "ban": ban })))
+}
+
+fn peer_lifecycle_status(peer: &TgPeer, review: Option<&SubmissionReview>) -> &'static str {
+    if matches!(peer.status.as_str(), "dead" | "blacklisted") {
+        return "down";
+    }
+    if let Some(r) = review {
+        match r.status.as_str() {
+            "rejected" => return "rejected",
+            "approved" => return "active",
+            "observing" => return "observing",
+            "pending" => {
+                return if peer.is_collected_tier() {
+                    "pending"
+                } else {
+                    "pending_collect"
+                };
+            }
+            _ => {}
+        }
+    }
+    if peer.is_collected_tier() {
+        "active"
+    } else {
+        "pending_collect"
+    }
+}
+
+fn review_lifecycle_status(peer: Option<&TgPeer>, review: &SubmissionReview) -> &'static str {
+    if let Some(p) = peer {
+        if matches!(p.status.as_str(), "dead" | "blacklisted") {
+            return "down";
+        }
+    }
+    match review.status.as_str() {
+        "rejected" => "rejected",
+        "approved" => "active",
+        "observing" => "observing",
+        "pending" => {
+            if peer.map(|p| p.is_collected_tier()).unwrap_or(false) {
+                "pending"
+            } else {
+                "pending_collect"
+            }
+        }
+        _ => "pending",
+    }
+}
+
+fn content_lifecycle_status(
+    peer: Option<&TgPeer>,
+    review: Option<&SubmissionReview>,
+) -> &'static str {
+    if let Some(p) = peer {
+        if matches!(p.status.as_str(), "dead" | "blacklisted") {
+            return "down";
+        }
+    }
+    if let Some(r) = review {
+        match r.status.as_str() {
+            "observing" => return "observing",
+            "pending" => return "pending",
+            "rejected" => return "down",
+            "approved" => return "active",
+            _ => {}
+        }
+    }
+    match peer {
+        Some(p) if p.status == "active" && p.is_collected_tier() => "active",
+        Some(_) => "pending",
+        None => "down",
+    }
 }
 
 async fn list_wallets(State(st): State<AdminState>, Query(p): Query<ListParams>) -> ApiResult {
@@ -814,17 +1006,423 @@ async fn reject_withdrawal(
 // Moderation: reports, takedown, peers, blacklist
 // ----------------------------------------------------------------------------
 
-async fn list_reports(State(st): State<AdminState>, Query(p): Query<ListParams>) -> ApiResult {
-    let status = match p.status.as_deref() {
-        None => Some("open"),
-        Some(_) => status_filter(&p.status),
-    };
-    let reports = st
+#[derive(Deserialize)]
+struct ReportsQuery {
+    status: Option<String>,
+    channel: Option<String>,
+    source: Option<String>,
+    /// 类型：channel / group
+    kind: Option<String>,
+    /// 内容：video / photo / music / message / file
+    content: Option<String>,
+    category: Option<String>,
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn list_reports(
+    State(st): State<AdminState>,
+    Query(q): Query<ReportsQuery>,
+) -> ApiResult {
+    let status_filter = q
+        .status
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|s| !s.is_empty() && s != "all");
+    let channel_filter = q
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .map(|v| v.trim_start_matches('@').to_ascii_lowercase())
+        .filter(|v| !v.is_empty() && v != "all");
+    let source_filter = q
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "all")
+        .and_then(|v| v.trim_start_matches('@').parse::<i64>().ok());
+    let type_filter = q
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|v| !v.is_empty() && v != "all");
+    let content_filter = q
+        .content
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|v| !v.is_empty() && v != "all");
+    let category_filter = q
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "all")
+        .map(str::to_string);
+    let limit = q.limit.unwrap_or(200).min(500);
+    let needle = q
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| v.trim_start_matches('@').to_lowercase());
+
+    let reports = st.engine.storage.list_reports(None, 1000).await?;
+    let hot_categories = st
         .engine
         .storage
-        .list_reports(status, clamp_limit(p.limit, 100, 500))
-        .await?;
-    Ok(Json(json!(reports)))
+        .list_hot_categories()
+        .await
+        .unwrap_or_default();
+    let category_by_id: std::collections::HashMap<i64, HotCategory> =
+        hot_categories.iter().cloned().map(|c| (c.id, c)).collect();
+    let category_names: std::collections::HashMap<i64, String> =
+        hot_categories.iter().map(|c| (c.id, c.name.clone())).collect();
+
+    let all_peers = st
+        .engine
+        .storage
+        .search_peers_admin(None, None, 2000, 0)
+        .await
+        .unwrap_or_default();
+    let mut peer_by_id: std::collections::HashMap<i64, PeerAdminView> =
+        std::collections::HashMap::new();
+    let mut peer_by_username: std::collections::HashMap<String, PeerAdminView> =
+        std::collections::HashMap::new();
+    for view in all_peers {
+        if let Some(username) = view.peer.username.as_ref() {
+            peer_by_username.insert(username.to_ascii_lowercase(), view.clone());
+        }
+        peer_by_id.insert(view.peer.id, view);
+    }
+    let reviews = st
+        .engine
+        .storage
+        .list_submission_reviews(None, None, 5000, 0)
+        .await
+        .unwrap_or_default();
+    let reviews_by_chat: std::collections::HashMap<i64, SubmissionReview> =
+        reviews.into_iter().map(|r| (r.chat_id, r)).collect();
+    let settings = st
+        .engine
+        .storage
+        .list_group_settings()
+        .await
+        .unwrap_or_default();
+    let settings_by_chat: std::collections::HashMap<i64, GroupSettings> =
+        settings.into_iter().map(|g| (g.chat_id, g)).collect();
+
+    let mut doc_cache: std::collections::HashMap<String, Option<IndexedDocument>> =
+        std::collections::HashMap::new();
+    let mut items: Vec<Value> = Vec::new();
+    let mut channels_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut sources_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    for report in reports {
+        let target = report.target.trim().to_string();
+        let mut peer_view: Option<PeerAdminView> = None;
+        let mut doc: Option<IndexedDocument> = None;
+
+        if let Ok(id) = target.parse::<i64>() {
+            peer_view = peer_by_id.get(&id).cloned();
+        }
+        if peer_view.is_none()
+            && doc.is_none()
+            && target.contains(':')
+            && !target.contains("://")
+        {
+            let maybe_doc = if let Some(cached) = doc_cache.get(&target) {
+                cached.clone()
+            } else {
+                let d = st.engine.storage.get_document(&target).await.ok().flatten();
+                doc_cache.insert(target.clone(), d.clone());
+                d
+            };
+            if let Some(d) = maybe_doc {
+                peer_view = peer_by_id.get(&d.peer_id).cloned();
+                doc = Some(d);
+            }
+        }
+        if peer_view.is_none() && doc.is_none() {
+            if let Some(parsed) = parse_takedown_target(&target) {
+                match parsed {
+                    TakedownTarget::PeerId(id) => {
+                        peer_view = peer_by_id.get(&id).cloned();
+                    }
+                    TakedownTarget::Username(username) => {
+                        peer_view = peer_by_username
+                            .get(&username.to_ascii_lowercase())
+                            .cloned();
+                    }
+                    TakedownTarget::Message {
+                        username,
+                        message_id,
+                    } => {
+                        if let Some(pv) = peer_by_username
+                            .get(&username.to_ascii_lowercase())
+                            .cloned()
+                        {
+                            let doc_id = format!("msg:{}:{}", pv.peer.id, message_id);
+                            let maybe_doc = if let Some(cached) = doc_cache.get(&doc_id) {
+                                cached.clone()
+                            } else {
+                                let d = st
+                                    .engine
+                                    .storage
+                                    .get_document(&doc_id)
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                doc_cache.insert(doc_id.clone(), d.clone());
+                                d
+                            };
+                            peer_view = Some(pv);
+                            doc = maybe_doc;
+                        }
+                    }
+                }
+            }
+        }
+
+        let peer_id = peer_view
+            .as_ref()
+            .map(|v| v.peer.id)
+            .or_else(|| doc.as_ref().map(|d| d.peer_id));
+        let review = peer_id.and_then(|id| reviews_by_chat.get(&id));
+        let gs = peer_id.and_then(|id| settings_by_chat.get(&id));
+        let channel = review
+            .map(|r| {
+                r.source_bot_username
+                    .trim()
+                    .trim_start_matches('@')
+                    .to_string()
+            })
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                report
+                    .snapshot
+                    .get("channel")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let submitted_by = review
+            .map(|r| r.submitted_by)
+            .filter(|uid| *uid > 0)
+            .or_else(|| gs.map(|g| g.owner_tg_uid).filter(|uid| *uid > 0))
+            .or_else(|| {
+                report
+                    .snapshot
+                    .get("source")
+                    .and_then(Value::as_i64)
+                    .filter(|uid| *uid > 0)
+            })
+            .or_else(|| {
+                if report.event_type == "report" {
+                    report.reporter_uid.filter(|uid| *uid > 0)
+                } else {
+                    None
+                }
+            });
+        if !channel.is_empty() {
+            channels_set.insert(channel.clone());
+        }
+        if let Some(uid) = submitted_by {
+            sources_set.insert(uid.to_string());
+        }
+
+        let peer_info = peer_view.as_ref().map(|v| &v.peer);
+        let resource_kind = peer_info
+            .map(|p| p.peer_type.clone())
+            .or_else(|| {
+                report
+                    .snapshot
+                    .get("resource_kind")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let resource_title = peer_info
+            .map(|p| p.title.clone())
+            .or_else(|| doc.as_ref().map(|d| d.peer_title.clone()))
+            .or_else(|| {
+                report
+                    .snapshot
+                    .get("resource_title")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let resource_username = peer_info
+            .and_then(|p| p.username.clone())
+            .or_else(|| doc.as_ref().and_then(|d| d.peer_username.clone()));
+        let content_kind = doc
+            .as_ref()
+            .map(|d| match d.doc_kind {
+                DocKind::Audio => "music".to_string(),
+                DocKind::Post | DocKind::Article => "message".to_string(),
+                other => other.as_str().to_string(),
+            })
+            .or_else(|| {
+                report
+                    .snapshot
+                    .get("content_kind")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let content_title = doc
+            .as_ref()
+            .map(|d| {
+                if d.title.is_empty() {
+                    d.peer_title.clone()
+                } else {
+                    d.title.clone()
+                }
+            })
+            .or_else(|| peer_info.map(|p| p.title.clone()))
+            .or_else(|| {
+                report
+                    .snapshot
+                    .get("content_title")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| report.target.clone());
+        let content_url = doc
+            .as_ref()
+            .map(|d| d.url.clone())
+            .or_else(|| {
+                peer_info
+                    .and_then(|p| p.username.as_ref())
+                    .map(|u| format!("https://t.me/{u}"))
+            })
+            .or_else(|| {
+                report
+                    .snapshot
+                    .get("content_url")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| report.target.clone());
+
+        let is_nsfw = peer_info.map(|p| p.is_nsfw).unwrap_or(false)
+            || doc.as_ref().map(|d| d.is_nsfw).unwrap_or(false);
+        let peer_category = peer_view.as_ref().and_then(|v| v.hot_category_id);
+        let mut categories: Vec<Value> = Vec::new();
+        if let Some(cat) = peer_category.and_then(|id| category_by_id.get(&id)) {
+            categories.push(json!({
+                "id": cat.id,
+                "name": cat.name,
+                "emoji": cat.emoji,
+            }));
+        }
+        if is_nsfw
+            && !categories
+                .iter()
+                .any(|c| c.get("name").and_then(Value::as_str) == Some("成人内容"))
+        {
+            categories.push(json!({
+                "id": Value::Null,
+                "name": "成人内容",
+                "emoji": "🔞",
+            }));
+        }
+
+        if let Some(stf) = status_filter.as_deref() {
+            if report.status != stf {
+                continue;
+            }
+        }
+        if let Some(ch) = channel_filter.as_deref() {
+            if channel.to_ascii_lowercase() != ch {
+                continue;
+            }
+        }
+        if let Some(uid) = source_filter {
+            if submitted_by != Some(uid) {
+                continue;
+            }
+        }
+        if let Some(tf) = type_filter.as_deref() {
+            if resource_kind != tf {
+                continue;
+            }
+        }
+        if let Some(cf) = content_filter.as_deref() {
+            if content_kind != cf {
+                continue;
+            }
+        }
+        if let Some(cat) = category_filter.as_deref() {
+            let ok = if cat == "none" {
+                peer_category.is_none() && !is_nsfw
+            } else {
+                let selected_id = cat.parse::<i64>().ok();
+                let selected_name = selected_id
+                    .and_then(|id| category_names.get(&id))
+                    .map(String::as_str);
+                peer_category == selected_id
+                    || (is_nsfw && selected_name == Some("成人内容"))
+            };
+            if !ok {
+                continue;
+            }
+        }
+        if let Some(nd) = needle.as_deref() {
+            let hay = format!(
+                "{} {} {} {} {} {} {} {} {}",
+                channel,
+                submitted_by.map(|u| u.to_string()).unwrap_or_default(),
+                resource_kind,
+                resource_title,
+                resource_username.clone().unwrap_or_default(),
+                content_kind,
+                content_title,
+                content_url,
+                report.reason.to_lowercase(),
+            )
+            .to_ascii_lowercase();
+            if !hay.contains(nd) {
+                continue;
+            }
+        }
+
+        items.push(json!({
+            "id": report.id,
+            "event_type": report.event_type,
+            "reporter_uid": report.reporter_uid,
+            "target": report.target,
+            "reason": report.reason,
+            "status": report.status,
+            "resolution": report.resolution,
+            "created_at": report.created_at,
+            "resolved_at": report.resolved_at,
+            "snapshot": report.snapshot,
+            "channel": channel,
+            "submitted_by": submitted_by,
+            "resource_id": peer_id,
+            "resource_kind": resource_kind,
+            "resource_title": resource_title,
+            "resource_username": resource_username,
+            "content_kind": content_kind,
+            "content_title": content_title,
+            "content_url": content_url,
+            "categories": categories,
+        }));
+    }
+
+    items.truncate(limit);
+    Ok(Json(json!({
+        "items": items,
+        "channels": channels_set.into_iter().collect::<Vec<_>>(),
+        "sources": sources_set.into_iter().collect::<Vec<_>>(),
+        "categories": hot_categories
+            .iter()
+            .map(|c| json!({ "id": c.id, "name": c.name, "emoji": c.emoji }))
+            .collect::<Vec<_>>(),
+    })))
 }
 
 /// What a takedown target string points at.
@@ -951,7 +1549,7 @@ async fn takedown(State(st): State<AdminState>, Json(body): Json<TakedownReq>) -
 
 #[derive(Deserialize)]
 struct ResolveReportReq {
-    /// "dismiss" | "takedown"
+    /// "dismiss" | "takedown" | "warn"
     action: String,
     #[serde(default)]
     note: String,
@@ -964,8 +1562,9 @@ async fn resolve_report(
     Json(body): Json<ResolveReportReq>,
 ) -> ApiResult {
     let note = body.note.trim();
-    let (status, takedown) = match body.action.as_str() {
-        "dismiss" => ("dismissed", None),
+    let (status, takedown, default_resolution) = match body.action.as_str() {
+        "dismiss" => ("dismissed", None, ""),
+        "warn" => ("warned", None, "已警告"),
         "takedown" => {
             let report = st
                 .engine
@@ -980,13 +1579,19 @@ async fn resolve_report(
             };
             let summary =
                 execute_takedown(&st, &report.target, &[], &reason, body.blacklist.unwrap_or(true)).await?;
-            ("resolved", Some(summary))
+            ("resolved", Some(summary), "")
         }
         other => return Err(ApiError::bad_request(format!("unknown action: {other}"))),
     };
     let resolution = match &takedown {
         Some(summary) => format!("takedown: {summary}{}", if note.is_empty() { String::new() } else { format!(" — {note}") }),
-        None => note.to_string(),
+        None => {
+            if note.is_empty() {
+                default_resolution.to_string()
+            } else {
+                note.to_string()
+            }
+        }
     };
     let report = st
         .engine
@@ -2447,8 +3052,11 @@ fn doc_kinds_for_collection(kind: &str) -> Vec<DocKind> {
 pub struct CollectionItemsQuery {
     pub kind: Option<String>,
     pub status: Option<String>,
+    pub resource: Option<String>,
     pub source: Option<String>,
     pub source_kind: Option<String>,
+    pub channel: Option<String>,
+    pub category: Option<String>,
     pub q: Option<String>,
     pub limit: Option<usize>,
 }
@@ -2462,26 +3070,44 @@ pub async fn admin_collection_items(
         .status
         .as_deref()
         .map(str::trim)
-        .unwrap_or("all")
-        .to_ascii_lowercase();
+        .map(str::to_ascii_lowercase)
+        .filter(|s| !s.is_empty() && s != "all");
     let source_kind = q
         .source_kind
         .as_deref()
         .map(str::trim)
         .unwrap_or("all")
         .to_ascii_lowercase();
-    let limit = q.limit.unwrap_or(200).min(500);
-    let raw_q = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
-
-    // 资源定位：?source=<id/@username/t.me链接> 精确跳到某个频道/群组；
-    // 搜索框 q 走全字段（内容、资源、受益人、机器人、ID）模糊匹配。
-    let source_raw = q
+    let channel_filter = q
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .map(|v| v.trim_start_matches('@').to_ascii_lowercase())
+        .filter(|v| !v.is_empty() && v != "all");
+    let source_filter = q
         .source
         .as_deref()
         .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "all")
+        .and_then(|v| v.trim_start_matches('@').parse::<i64>().ok());
+    let category_filter = q
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "all")
+        .map(str::to_string);
+    let limit = q.limit.unwrap_or(200).min(500);
+    let raw_q = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    // 资源定位：?resource=<id/@username/t.me链接> 精确跳到某个频道/群组；
+    // 搜索框 q 走全字段（内容、资源、受益人、机器人、ID）模糊匹配。
+    let resource_raw = q
+        .resource
+        .as_deref()
+        .map(str::trim)
         .filter(|s| !s.is_empty());
-    let mut source_peer_id: Option<i64> = None;
-    if let Some(raw) = source_raw {
+    let mut resource_peer_id: Option<i64> = None;
+    if let Some(raw) = resource_raw {
         let cleaned = raw
             .trim_start_matches("https://t.me/")
             .trim_start_matches("http://t.me/")
@@ -2489,16 +3115,29 @@ pub async fn admin_collection_items(
             .trim_start_matches('@')
             .trim_end_matches('/');
         if let Ok(id) = raw.trim().parse::<i64>() {
-            source_peer_id = Some(id);
+            resource_peer_id = Some(id);
         } else if !cleaned.is_empty() && !cleaned.contains('/') && !cleaned.contains(' ') {
             if let Ok(Some(peer)) = st.engine.storage.find_peer_by_username(cleaned).await {
-                source_peer_id = Some(peer.id);
+                resource_peer_id = Some(peer.id);
             }
         }
     }
     let text_needle = raw_q.map(|s| s.trim_start_matches('@').to_ascii_lowercase());
 
+    let hot_categories = st
+        .engine
+        .storage
+        .list_hot_categories()
+        .await
+        .unwrap_or_default();
+    let category_by_id: std::collections::HashMap<i64, HotCategory> =
+        hot_categories.iter().cloned().map(|c| (c.id, c)).collect();
+    let category_names: std::collections::HashMap<i64, String> =
+        hot_categories.iter().map(|c| (c.id, c.name.clone())).collect();
+
     let mut rows: Vec<(chrono::DateTime<Utc>, Value)> = Vec::new();
+    let mut channels_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut sources_set: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
     let doc_kinds = doc_kinds_for_collection(&kind);
     if !doc_kinds.is_empty() {
         let docs = st
@@ -2536,35 +3175,17 @@ pub async fn admin_collection_items(
             .into_iter()
             .map(|g| (g.chat_id, g))
             .collect();
-        let hot_categories = st
-            .engine
-            .storage
-            .list_hot_categories()
-            .await
-            .unwrap_or_default();
-        let category_by_id: std::collections::HashMap<i64, HotCategory> =
-            hot_categories.into_iter().map(|c| (c.id, c)).collect();
         for d in docs {
-            if let Some(target) = source_peer_id {
+            if let Some(target) = resource_peer_id {
                 if d.peer_id != target {
                     continue;
                 }
             }
             let peer = peers.get(&d.peer_id);
-            let source_status = peer.map(|p| p.status.as_str()).unwrap_or("");
             let resource_kind = peer.map(|p| p.peer_type.clone()).unwrap_or_default();
             if (source_kind == "channel" || source_kind == "group")
                 && resource_kind != source_kind
             {
-                continue;
-            }
-            let status_ok = match status.as_str() {
-                "active" => source_status == "active",
-                "pending" => source_status.is_empty() || source_status == "pending",
-                "down" => source_status == "dead" || source_status == "blacklisted",
-                _ => true,
-            };
-            if !status_ok {
                 continue;
             }
             let review = reviews_by_chat.get(&d.peer_id);
@@ -2581,6 +3202,29 @@ pub async fn admin_collection_items(
                         .map(|g| g.owner_tg_uid)
                         .filter(|uid| *uid > 0)
                 });
+            if !channel.is_empty() {
+                channels_set.insert(channel.clone());
+            }
+            if let Some(uid) = submitted_by {
+                sources_set.insert(uid);
+            }
+            let lifecycle = content_lifecycle_status(peer, review);
+            if let Some(stf) = status.as_deref() {
+                if lifecycle != stf {
+                    continue;
+                }
+            }
+            if let Some(ch) = channel_filter.as_deref() {
+                if channel.trim().trim_start_matches('@').to_ascii_lowercase() != ch {
+                    continue;
+                }
+            }
+            if let Some(uid) = source_filter {
+                if submitted_by != Some(uid) {
+                    continue;
+                }
+            }
+
             let resource_title = peer
                 .map(|p| p.title.clone())
                 .filter(|t| !t.is_empty())
@@ -2588,6 +3232,46 @@ pub async fn admin_collection_items(
             let resource_username = peer
                 .and_then(|p| p.username.clone())
                 .or_else(|| d.peer_username.clone());
+
+            let mut categories: Vec<Value> = Vec::new();
+            let peer_category = peer_categories.get(&d.peer_id).and_then(|v| *v);
+            if let Some(cat) = peer_category.and_then(|id| category_by_id.get(&id)) {
+                categories.push(json!({
+                    "id": cat.id,
+                    "name": cat.name,
+                    "emoji": cat.emoji,
+                }));
+            }
+            if d.is_nsfw
+                && !categories
+                    .iter()
+                    .any(|c| c.get("name").and_then(Value::as_str) == Some("成人内容"))
+            {
+                categories.push(json!({
+                    "id": Value::Null,
+                    "name": "成人内容",
+                    "emoji": "🔞",
+                }));
+            }
+            if let Some(cat) = category_filter.as_deref() {
+                let selected_name = cat
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|id| category_names.get(&id))
+                    .map(String::as_str);
+                let ok = if cat == "none" {
+                    peer_category.is_none() && !d.is_nsfw
+                } else {
+                    peer_category
+                        .map(|id| id.to_string() == cat)
+                        .unwrap_or(false)
+                        || (d.is_nsfw && selected_name == Some("成人内容"))
+                };
+                if !ok {
+                    continue;
+                }
+            }
+
             if let Some(needle) = text_needle.as_deref() {
                 let hay = format!(
                     "{} {} {} {} {} {} {} {} {} {}",
@@ -2611,40 +3295,12 @@ pub async fn admin_collection_items(
                     continue;
                 }
             }
+
             let content_kind = match d.doc_kind {
                 DocKind::Audio => "music",
                 DocKind::Post | DocKind::Article => "message",
                 other => other.as_str(),
             };
-            let content_status = match source_status {
-                "active" => "active",
-                "pending" | "" => "pending",
-                "dead" | "blacklisted" => "down",
-                _ => "active",
-            };
-            let mut categories: Vec<Value> = Vec::new();
-            if let Some(cat) = peer_categories
-                .get(&d.peer_id)
-                .and_then(|v| *v)
-                .and_then(|id| category_by_id.get(&id))
-            {
-                categories.push(json!({
-                    "id": cat.id,
-                    "name": cat.name,
-                    "emoji": cat.emoji,
-                }));
-            }
-            if d.is_nsfw
-                && !categories
-                    .iter()
-                    .any(|c| c.get("name").and_then(Value::as_str) == Some("成人内容"))
-            {
-                categories.push(json!({
-                    "id": Value::Null,
-                    "name": "成人内容",
-                    "emoji": "🔞",
-                }));
-            }
             rows.push((
                 d.indexed_at,
                 json!({
@@ -2662,8 +3318,9 @@ pub async fn admin_collection_items(
                     "source_kind": resource_kind.clone(),
                     "source_title": resource_title.clone(),
                     "source_username": resource_username.clone(),
-                    "source_status": source_status,
-                    "content_status": content_status,
+                    "source_status": peer.map(|p| p.status.clone()).unwrap_or_default(),
+                    "content_status": lifecycle,
+                    "lifecycle_status": lifecycle,
                     "channel": channel,
                     "submitted_by": submitted_by,
                     "categories": categories,
@@ -2679,25 +3336,35 @@ pub async fn admin_collection_items(
 
     rows.sort_by(|a, b| b.0.cmp(&a.0));
     rows.truncate(limit);
-    let source_info = match source_peer_id {
-        Some(id) => st.engine.storage.get_peer(id).await.ok().flatten().map(|p| {
-            json!({
-                "id": p.id,
-                "title": p.title,
-                "username": p.username,
-                "kind": p.peer_type,
-                "status": p.status,
-            })
-        }),
+    let resource_info = match resource_peer_id {
+        Some(id) => st
+            .engine
+            .storage
+            .get_peer(id)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "title": p.title,
+                    "username": p.username,
+                    "kind": p.peer_type,
+                    "status": p.status,
+                })
+            }),
         None => None,
     };
     Ok(Json(json!({
         "kind": kind,
-        "status": status,
+        "status": status.unwrap_or_else(|| "all".to_string()),
         "source_kind": source_kind,
-        "source": source_peer_id,
-        "source_info": source_info,
+        "resource": resource_peer_id,
+        "resource_info": resource_info,
         "items": rows.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+        "channels": channels_set.into_iter().collect::<Vec<_>>(),
+        "sources": sources_set.into_iter().map(|u| u.to_string()).collect::<Vec<_>>(),
+        "categories": hot_categories.iter().map(|c| json!({ "id": c.id, "name": c.name, "emoji": c.emoji })).collect::<Vec<_>>(),
     })))
 }
 
@@ -2710,6 +3377,9 @@ pub struct PeersQuery {
     kind: Option<String>,
     status: Option<String>,
     q: Option<String>,
+    channel: Option<String>,
+    source: Option<String>,
+    content: Option<String>,
     category: Option<String>,
     nsfw: Option<String>,
     blacklist: Option<String>,
@@ -2717,18 +3387,39 @@ pub struct PeersQuery {
     offset: Option<usize>,
 }
 
-pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<PeersQuery>) -> ApiResult {
+pub async fn admin_list_peers(
+    State(st): State<AdminState>,
+    Query(q): Query<PeersQuery>,
+) -> ApiResult {
     let kind = q.kind.as_deref().unwrap_or("all").trim().to_ascii_lowercase();
-    let status = q
+    let status_filter = q
         .status
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "all");
-    let down_filter = status == Some("down");
-    let status_param = if down_filter { None } else { status };
+        .map(str::to_ascii_lowercase)
+        .filter(|s| !s.is_empty() && s != "all");
+    let channel_filter = q
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .map(|v| v.trim_start_matches('@').to_ascii_lowercase())
+        .filter(|v| !v.is_empty() && v != "all");
+    let source_filter = q
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "all")
+        .and_then(|v| v.trim_start_matches('@').parse::<i64>().ok());
+    let content_filter = q
+        .content
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|v| !v.is_empty() && v != "all");
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let offset = q.offset.unwrap_or(0);
     let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let needle_norm = needle.map(|n| n.trim_start_matches('@').to_ascii_lowercase());
     let category_filter = q
         .category
         .as_deref()
@@ -2748,11 +3439,11 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
         .unwrap_or("all")
         .to_string();
 
-    // P0：一次取足再在内存里按类型/关键字过滤/分页；数据量上来后下推到 SQL。
+    // P0：一次取足再在内存里按生命周期/关键字过滤/分页；数据量上来后下推到 SQL。
     let peers = st
         .engine
         .storage
-        .search_peers_admin(None, status_param, 500, 0)
+        .search_peers_admin(None, None, 2000, 0)
         .await?;
     let settings: std::collections::HashMap<i64, GroupSettings> = st
         .engine
@@ -2764,7 +3455,12 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
         .map(|g| (g.chat_id, g))
         .collect();
 
-    let hot_categories = st.engine.storage.list_hot_categories().await.unwrap_or_default();
+    let hot_categories = st
+        .engine
+        .storage
+        .list_hot_categories()
+        .await
+        .unwrap_or_default();
     let category_names: std::collections::HashMap<i64, String> =
         hot_categories.iter().map(|c| (c.id, c.name.clone())).collect();
     let category_map: std::collections::HashMap<i64, &HotCategory> =
@@ -2777,9 +3473,34 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
         .unwrap_or_default();
     let reviews_by_chat: std::collections::HashMap<i64, SubmissionReview> =
         reviews.into_iter().map(|r| (r.chat_id, r)).collect();
-    let needle_norm = needle.map(|n| n.trim_start_matches('@').to_ascii_lowercase());
+    let doc_kinds_by_peer: std::collections::HashMap<i64, std::collections::BTreeSet<String>> =
+        if content_filter.is_some() {
+            let mut map: std::collections::HashMap<i64, std::collections::BTreeSet<String>> =
+                std::collections::HashMap::new();
+            let all_kinds = doc_kinds_for_collection("all");
+            if let Ok(docs) = st
+                .engine
+                .storage
+                .list_documents_admin(&all_kinds, 2000, 0)
+                .await
+            {
+                for d in docs {
+                    let ck = match d.doc_kind {
+                        DocKind::Audio => "music".to_string(),
+                        DocKind::Post | DocKind::Article => "message".to_string(),
+                        other => other.as_str().to_string(),
+                    };
+                    map.entry(d.peer_id).or_default().insert(ck);
+                }
+            }
+            map
+        } else {
+            std::collections::HashMap::new()
+        };
 
     let mut rows: Vec<Value> = Vec::new();
+    let mut channels_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut sources_set: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
     let mut total = 0usize;
     let mut channels = 0usize;
     let mut groups = 0usize;
@@ -2810,6 +3531,13 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
             .map(|r| r.source_bot_username.clone())
             .filter(|s| !s.is_empty())
             .unwrap_or_default();
+        if !channel.is_empty() {
+            channels_set.insert(channel.clone());
+        }
+        if let Some(uid) = submitted_by {
+            sources_set.insert(uid);
+        }
+        let lifecycle = peer_lifecycle_status(&p, review);
         if let Some(nd) = needle_norm.as_deref() {
             let hay = format!(
                 "{} {} {} {} {}",
@@ -2827,8 +3555,29 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
         if kind != "all" && p.peer_type != kind {
             continue;
         }
-        if down_filter && p.status != "dead" && p.status != "blacklisted" {
-            continue;
+        if let Some(stf) = status_filter.as_deref() {
+            if lifecycle != stf {
+                continue;
+            }
+        }
+        if let Some(ch) = channel_filter.as_deref() {
+            if channel.trim().trim_start_matches('@').to_ascii_lowercase() != ch {
+                continue;
+            }
+        }
+        if let Some(uid) = source_filter {
+            if submitted_by != Some(uid) {
+                continue;
+            }
+        }
+        if let Some(cf) = content_filter.as_deref() {
+            if !doc_kinds_by_peer
+                .get(&p.id)
+                .map(|kinds| kinds.contains(cf))
+                .unwrap_or(false)
+            {
+                continue;
+            }
         }
         if let Some(cat) = category_filter.as_deref() {
             let selected_name = cat
@@ -2881,6 +3630,7 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
             "title": p.title,
             "kind": p.peer_type,
             "status": p.status,
+            "lifecycle_status": lifecycle,
             "member_count": p.member_count,
             "online_count": p.online_count,
             "quality_score": p.quality_score,
@@ -2934,7 +3684,12 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
             "managed": managed,
             "pending": pending,
         },
-        "categories": hot_categories.iter().map(|c| json!({ "id": c.id, "name": c.name, "emoji": c.emoji })).collect::<Vec<_>>(),
+        "categories": hot_categories
+            .iter()
+            .map(|c| json!({ "id": c.id, "name": c.name, "emoji": c.emoji }))
+            .collect::<Vec<_>>(),
+        "channels": channels_set.into_iter().collect::<Vec<_>>(),
+        "sources": sources_set.into_iter().map(|u| u.to_string()).collect::<Vec<_>>(),
     })))
 }
 
@@ -3184,6 +3939,8 @@ pub struct SubmissionReviewsQuery {
     pub kind: Option<String>,
     pub category: Option<String>,
     pub channel: Option<String>,
+    pub source: Option<String>,
+    pub content: Option<String>,
     pub peer: Option<i64>,
     pub q: Option<String>,
     pub limit: Option<usize>,
@@ -3226,37 +3983,18 @@ pub async fn admin_list_submission_reviews(
     State(st): State<AdminState>,
     Query(q): Query<SubmissionReviewsQuery>,
 ) -> ApiResult {
-    let status = q
+    let status_filter = q
         .status
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "all");
+        .map(str::to_ascii_lowercase)
+        .filter(|s| !s.is_empty() && s != "all");
     let kind = q
         .kind
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "all");
     let limit = q.limit.unwrap_or(200).min(500);
-    let rows = if status == Some("pending") {
-        let mut rows = st
-            .engine
-            .storage
-            .list_submission_reviews(Some("pending"), kind, limit, 0)
-            .await?;
-        let observing = st
-            .engine
-            .storage
-            .list_submission_reviews(Some("observing"), kind, limit, 0)
-            .await?;
-        rows.extend(observing);
-        rows.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        rows
-    } else {
-        st.engine
-            .storage
-            .list_submission_reviews(status, kind, limit, 0)
-            .await?
-    };
     let needle = q
         .q
         .as_deref()
@@ -3269,84 +4007,58 @@ pub async fn admin_list_submission_reviews(
         .map(str::trim)
         .map(|v| v.trim_start_matches('@').to_ascii_lowercase())
         .filter(|v| !v.is_empty() && v != "all");
+    let source_filter = q
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "all")
+        .and_then(|v| v.trim_start_matches('@').parse::<i64>().ok());
     let category_filter = q
         .category
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty() && *v != "all")
         .map(str::to_string);
+    let content_filter = q
+        .content
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|v| !v.is_empty() && v != "all");
     let peer_filter = q.peer;
 
-    let all_channels: Vec<String> = {
-        let all = st
-            .engine
-            .storage
-            .list_submission_reviews(None, None, 5000, 0)
-            .await
-            .unwrap_or_default();
-        let mut set = std::collections::BTreeSet::new();
-        for r in all {
-            let ch = r
-                .source_bot_username
-                .trim()
-                .trim_start_matches('@')
-                .to_string();
-            if !ch.is_empty() {
-                set.insert(ch);
-            }
+    let fetched = st
+        .engine
+        .storage
+        .list_submission_reviews(None, kind, 2000, 0)
+        .await?;
+    let mut all_channels_set = std::collections::BTreeSet::new();
+    let mut all_sources_set = std::collections::BTreeSet::new();
+    for r in &fetched {
+        let ch = r
+            .source_bot_username
+            .trim()
+            .trim_start_matches('@')
+            .to_string();
+        if !ch.is_empty() {
+            all_channels_set.insert(ch);
         }
-        set.into_iter().collect()
-    };
+        if r.submitted_by > 0 {
+            all_sources_set.insert(r.submitted_by.to_string());
+        }
+    }
 
-    let rows: Vec<SubmissionReview> = rows
-        .into_iter()
-        .filter(|r| {
-            if let Some(pid) = peer_filter {
-                if r.chat_id != pid {
-                    return false;
-                }
-            }
-            if let Some(ch) = channel_filter.as_deref() {
-                if r.source_bot_username
-                    .trim()
-                    .trim_start_matches('@')
-                    .to_ascii_lowercase()
-                    != ch
-                {
-                    return false;
-                }
-            }
-            if let Some(needle) = needle.as_deref() {
-                let hay = format!(
-                    "{} {} {} {} {}",
-                    r.chat_title.to_lowercase(),
-                    r.chat_username
-                        .as_deref()
-                        .map(str::to_lowercase)
-                        .unwrap_or_default(),
-                    r.chat_id,
-                    r.submitted_by,
-                    r.source_bot_username.to_lowercase(),
-                );
-                if !hay.contains(needle) {
-                    return false;
-                }
-            }
-            true
-        })
-        .collect();
-
-    let ids: Vec<i64> = rows.iter().map(|r| r.chat_id).collect();
+    let ids_all: Vec<i64> = fetched.iter().map(|r| r.chat_id).collect();
     let peers = st
         .engine
         .storage
-        .get_peers_batch(&ids)
+        .get_peers_batch(&ids_all)
         .await
         .unwrap_or_default();
     let peer_categories = st
         .engine
         .storage
-        .peer_hot_categories(&ids)
+        .peer_hot_categories(&ids_all)
         .await
         .unwrap_or_default();
     let hot_categories = st
@@ -3366,33 +4078,118 @@ pub async fn admin_list_submission_reviews(
         .into_iter()
         .map(|g| (g.chat_id, g))
         .collect();
+    let doc_kinds_by_peer: std::collections::HashMap<i64, std::collections::BTreeSet<String>> =
+        if content_filter.is_some() {
+            let mut map: std::collections::HashMap<i64, std::collections::BTreeSet<String>> =
+                std::collections::HashMap::new();
+            let all_kinds = doc_kinds_for_collection("all");
+            if let Ok(docs) = st
+                .engine
+                .storage
+                .list_documents_admin(&all_kinds, 2000, 0)
+                .await
+            {
+                for d in docs {
+                    let ck = match d.doc_kind {
+                        DocKind::Audio => "music".to_string(),
+                        DocKind::Post | DocKind::Article => "message".to_string(),
+                        other => other.as_str().to_string(),
+                    };
+                    map.entry(d.peer_id).or_default().insert(ck);
+                }
+            }
+            map
+        } else {
+            std::collections::HashMap::new()
+        };
 
-    let rows: Vec<SubmissionReview> = rows
-        .into_iter()
-        .filter(|review| {
-            let Some(cat) = category_filter.as_deref() else {
-                return true;
-            };
-            let peer = peers.get(&review.chat_id);
-            let peer_category = peer_categories.get(&review.chat_id).and_then(|v| *v);
+    let mut rows: Vec<(SubmissionReview, &'static str)> = Vec::new();
+    for review in fetched {
+        let peer = peers.get(&review.chat_id);
+        let lifecycle = review_lifecycle_status(peer, &review);
+        if let Some(pid) = peer_filter {
+            if review.chat_id != pid {
+                continue;
+            }
+        }
+        if let Some(ch) = channel_filter.as_deref() {
+            if review
+                .source_bot_username
+                .trim()
+                .trim_start_matches('@')
+                .to_ascii_lowercase()
+                != ch
+            {
+                continue;
+            }
+        }
+        if let Some(uid) = source_filter {
+            if review.submitted_by != uid {
+                continue;
+            }
+        }
+        if let Some(cf) = content_filter.as_deref() {
+            if !doc_kinds_by_peer
+                .get(&review.chat_id)
+                .map(|kinds| kinds.contains(cf))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+        }
+        if let Some(stf) = status_filter.as_deref() {
+            if lifecycle != stf {
+                continue;
+            }
+        }
+        if let Some(cat) = category_filter.as_deref() {
+            let peer_category = peer_categories
+                .get(&review.chat_id)
+                .and_then(|v| *v);
             if cat == "none" {
-                return peer
+                let ok = peer
                     .map(|p| peer_category.is_none() && !p.is_nsfw)
                     .unwrap_or(true);
+                if !ok {
+                    continue;
+                }
+            } else {
+                let selected_id = cat.parse::<i64>().ok();
+                let selected_name = selected_id
+                    .and_then(|id| category_map.get(&id))
+                    .map(|c| c.name.as_str());
+                let ok = peer
+                    .map(|p| {
+                        peer_category == selected_id
+                            || (p.is_nsfw && selected_name == Some("成人内容"))
+                    })
+                    .unwrap_or(false);
+                if !ok {
+                    continue;
+                }
             }
-            let selected_id = cat.parse::<i64>().ok();
-            let selected_name = selected_id
-                .and_then(|id| category_map.get(&id))
-                .map(|c| c.name.as_str());
-            peer.map(|p| {
-                peer_category == selected_id
-                    || (p.is_nsfw && selected_name == Some("成人内容"))
-            })
-            .unwrap_or(false)
-        })
-        .collect();
-
-    let ids: Vec<i64> = rows.iter().map(|r| r.chat_id).collect();
+        }
+        if let Some(needle) = needle.as_deref() {
+            let hay = format!(
+                "{} {} {} {} {}",
+                review.chat_title.to_lowercase(),
+                review
+                    .chat_username
+                    .as_deref()
+                    .map(str::to_lowercase)
+                    .unwrap_or_default(),
+                review.chat_id,
+                review.submitted_by,
+                review.source_bot_username.to_lowercase(),
+            );
+            if !hay.contains(needle) {
+                continue;
+            }
+        }
+        rows.push((review, lifecycle));
+    }
+    rows.truncate(limit);
+    let ids: Vec<i64> = rows.iter().map(|(r, _)| r.chat_id).collect();
     let metrics = st
         .engine
         .storage
@@ -3407,7 +4204,7 @@ pub async fn admin_list_submission_reviews(
         .unwrap_or_default();
     let now = Utc::now();
     let mut out: Vec<Value> = Vec::with_capacity(rows.len());
-    for review in rows {
+    for (review, lifecycle) in rows {
         let observation = st
             .engine
             .storage
@@ -3462,12 +4259,8 @@ pub async fn admin_list_submission_reviews(
             .snapshot
             .get("quality_score")
             .and_then(Value::as_f64);
-        let tgcred_score = peer
-            .map(|p| p.tgcred_score)
-            .or(snap_tgcred);
-        let quality_score = peer
-            .map(|p| p.quality_score)
-            .or(snap_quality);
+        let tgcred_score = peer.map(|p| p.tgcred_score).or(snap_tgcred);
+        let quality_score = peer.map(|p| p.quality_score).or(snap_quality);
         let grade = peer
             .map(|p| p.tier.clone())
             .or_else(|| {
@@ -3524,12 +4317,14 @@ pub async fn admin_list_submission_reviews(
             obj.insert("quality_score".into(), json!(quality_score));
             obj.insert("categories".into(), json!(categories));
             obj.insert("snapshot".into(), snapshot);
+            obj.insert("lifecycle_status".into(), json!(lifecycle));
         }
         out.push(value);
     }
     Ok(Json(json!({
         "reviews": out,
-        "channels": all_channels,
+        "channels": all_channels_set.into_iter().collect::<Vec<_>>(),
+        "sources": all_sources_set.into_iter().collect::<Vec<_>>(),
         "categories": hot_categories
             .iter()
             .map(|c| json!({ "id": c.id, "name": c.name, "emoji": c.emoji, "enabled": c.enabled }))

@@ -956,6 +956,12 @@ pub struct ContentReport {
     pub resolution: Option<String>,
     pub created_at: DateTime<Utc>,
     pub resolved_at: Option<DateTime<Utc>>,
+    /// report | risk_warning
+    #[serde(default)]
+    pub event_type: String,
+    /// 处置页面展示/筛选用的快照（渠道、来源、类型、内容、分类等）。
+    #[serde(default)]
+    pub snapshot: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

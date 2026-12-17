@@ -1417,6 +1417,24 @@ impl StorageRepository for MemoryStorage {
     }
 
     async fn create_report(&self, reporter_uid: Option<i64>, target: &str, reason: &str) -> Result<i64> {
+        self.create_moderation_event(
+            "report",
+            reporter_uid,
+            target,
+            reason,
+            serde_json::json!({}),
+        )
+        .await
+    }
+
+    async fn create_moderation_event(
+        &self,
+        event_type: &str,
+        reporter_uid: Option<i64>,
+        target: &str,
+        reason: &str,
+        snapshot: serde_json::Value,
+    ) -> Result<i64> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.reports.write().push(ContentReport {
             id,
@@ -1427,6 +1445,12 @@ impl StorageRepository for MemoryStorage {
             resolution: None,
             created_at: Utc::now(),
             resolved_at: None,
+            event_type: if event_type.trim().is_empty() {
+                "report".to_string()
+            } else {
+                event_type.trim().to_string()
+            },
+            snapshot,
         });
         Ok(id)
     }

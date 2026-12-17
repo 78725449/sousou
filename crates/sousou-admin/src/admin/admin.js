@@ -656,6 +656,70 @@ function fmtScore(value) {
   return Number(value).toFixed(3);
 }
 
+const LIFECYCLE_STATUS = {
+  pending_collect: ['待采集', ''],
+  observing: ['观察期', 'warn'],
+  pending: ['待审核', 'warn'],
+  active: ['已收录', 'good'],
+  rejected: ['已驳回', 'bad'],
+  down: ['已下架', 'bad'],
+};
+const USER_STATUS_OPTIONS = [['all', '全部状态'], ['normal', '正常'], ['banned', '封禁']];
+const PEER_STATUS_OPTIONS = [
+  ['all', '全部状态'], ['pending_collect', '待采集'], ['observing', '观察期'],
+  ['pending', '待审核'], ['active', '已收录'], ['rejected', '已驳回'], ['down', '已下架'],
+];
+const RISK_STATUS_OPTIONS = [
+  ['all', '全部状态'], ['open', '待处理'], ['resolved', '已下架'],
+  ['warned', '已警告'], ['dismissed', '已忽略'],
+];
+const RISK_EVENT_STATUS = {
+  open: ['待处理', 'warn'],
+  resolved: ['已下架', 'bad'],
+  warned: ['已警告', 'warn'],
+  dismissed: ['已忽略', ''],
+};
+function riskStatusChip(status) {
+  const [text, tone] = RISK_EVENT_STATUS[status] || [status || '—', ''];
+  return h('span', { class: `chip ${tone}`.trim(), text });
+}
+
+function lifecycleChip(status) {
+  const [text, tone] = LIFECYCLE_STATUS[status] || [status || '—', ''];
+  return h('span', { class: `chip ${tone}`.trim(), text });
+}
+
+function resourceTypeLabel(kind) {
+  if (kind === 'channel') return '📣 频道';
+  if (kind === 'group') return '👥 群组';
+  return LABELS.peerType[kind] || kind || '—';
+}
+
+function channelSelectOptions(data) {
+  return [['all', '全部渠道']].concat(
+    (Array.isArray(data.channels) ? data.channels : []).map((ch) => [String(ch), `@${String(ch).replace(/^@/, '')}`]));
+}
+
+function sourceSelectOptions(data) {
+  return [['all', '全部来源']].concat(
+    (Array.isArray(data.sources) ? data.sources : []).map((uid) => [String(uid), String(uid)]));
+}
+
+function categorySelectOptions(categories) {
+  return [['all', '全部分类'], ['none', '未分类']].concat(
+    (Array.isArray(categories) ? categories : []).map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
+}
+
+function searchBar(value, placeholder, onSearch) {
+  const input = h('input', { type: 'search', value: value || '', placeholder, 'aria-label': placeholder });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') onSearch(input.value.trim()); });
+  return [
+    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), input),
+    button('搜索', () => onSearch(input.value.trim()), 'btn btn-sm btn-primary'),
+    button('刷新', () => afterMutation(), 'btn btn-sm'),
+  ];
+}
+
 function button(text, onclick, cls = 'btn btn-sm') {
   const b = h('button', { type: 'button', class: cls, text });
   b.addEventListener('click', () => run(b, () => onclick(b)));
@@ -845,7 +909,7 @@ async function renderOverview(params = new URLSearchParams()) {
       todoTile('待审广告', f.pending_ad_reviews, hashFor('ads-review', { status: 'pending' })),
       todoTile('待处理提现', f.pending_withdrawals, hashFor('withdrawals', { status: 'pending' }),
         f.pending_withdrawals > 0 ? `合计 ${money(f.pending_withdrawal_cents)}` : null),
-      todoTile('未处理举报', f.open_reports, hashFor('reports', { status: 'open' })),
+      todoTile('待处理风险', f.open_reports, hashFor('reports', { status: 'open' })),
       todoTile('待审频道', f.pending_peer_reviews || 0, hashFor('content', { status: 'pending' }))),
     analyticsSummary,
     h('h2', { class: 'group-title', text: '资金' }),
@@ -1138,65 +1202,135 @@ async function renderWithdrawals(params) {
 
 async function renderReports(params) {
   const status = params.get('status') || 'open';
-  const reports = await api(`/api/admin/reports?status=${encodeURIComponent(status)}&limit=200`);
+  const channel = params.get('channel') || 'all';
+  const source = params.get('source') || 'all';
+  const kind = params.get('kind') || 'all';
+  const content = params.get('content') || 'all';
+  const category = params.get('category') || 'all';
+  const q = params.get('q') || '';
+  const qs = new URLSearchParams({ status, channel, source, kind, content, category, q, limit: '300' });
+  const data = await api(`/api/admin/reports?${qs.toString()}`);
+  const events = Array.isArray(data.items) ? data.items : [];
+  const categories = Array.isArray(data.categories) ? data.categories : [];
 
-  const targetCell = (r) => {
-    const url = telegramUrl(r.target);
-    return url ? extLink(url, r.target) : h('span', { class: 'wrap-anywhere', text: r.target });
+  const go = (patch) => {
+    location.hash = hashFor('reports', {
+      status, channel, source, kind, content, category, q: q || null, ...patch,
+    });
   };
 
-  const actionsFor = (r) => (r.status !== 'open' ? h('span', { class: 'muted', text: '—' }) : h('div', { class: 'actions' },
-    button('下架', async () => {
-      const res = await formDialog({
-        title: `下架举报对象 #${r.id}`,
-        description: '会从数据库、全文索引和向量库删除该频道的全部内容（或这一条消息），并标记为已拉黑。',
-        summary: kv([['对象', targetCell(r)], ['举报原因', r.reason || '—']]),
-        fields: [
-          { name: 'note', label: '处理备注', placeholder: '可选' },
-          { name: 'blacklist', label: '同时加入黑名单，以后不再收录', type: 'checkbox', value: true },
-        ],
-        submitLabel: '下架',
-        tone: 'danger',
-        onSubmit: (v) => api(`/api/admin/reports/${r.id}/resolve`, { method: 'POST', body: { action: 'takedown', note: v.note, blacklist: v.blacklist } }),
-      });
-      if (res) {
-        toast(`已下架，删除 ${fmtNum(res.takedown?.removed_documents ?? 0)} 条索引`);
-        await afterMutation();
-      }
-    }, 'btn btn-sm btn-danger'),
-    button('忽略', async () => {
-      const done = await formDialog({
-        title: `忽略举报 #${r.id}`,
-        summary: kv([['对象', targetCell(r)], ['举报原因', r.reason || '—']]),
-        fields: [{ name: 'note', label: '备注', placeholder: '可选，例如：内容合规' }],
-        submitLabel: '忽略',
-        onSubmit: (v) => api(`/api/admin/reports/${r.id}/resolve`, { method: 'POST', body: { action: 'dismiss', note: v.note } }),
-      });
-      if (done) { toast(`举报 #${r.id} 已忽略`); await afterMutation(); }
-    })));
+  const targetSummary = (r) => `${r.content_title || r.target || '—'}${r.content_url && r.content_url !== r.content_title ? `\n${r.content_url}` : ''}`;
 
-  return {
-    actions: [refreshButton()],
-    body: h('div', { class: 'stack' },
-      filterTabs('reports', status, [['open', '待处理'], ['resolved', '已下架'], ['dismissed', '已忽略'], ['all', '全部']], '按状态筛选'),
-      dataTable({
-        caption: '用户举报',
-        rows: reports,
-        empty: status === 'open' ? '没有待处理的举报。' : '没有符合条件的举报。',
-        columns: [
-          { label: '举报', render: (r) => [h('span', { class: 'mono', text: `#${r.id}` }), h('span', { class: 'sub' }, time(r.created_at))] },
-          { label: '对象', render: targetCell },
-          { label: '原因', render: (r) => h('span', { class: 'wrap-anywhere', text: r.reason || '—' }) },
-          { label: '举报人', render: (r) => uidLink(r.reporter_uid) },
-          {
-            label: '状态',
-            render: (r) => [badge(LABELS.report, r.status),
-              r.resolution ? h('span', { class: 'sub clamp wrap-anywhere', text: r.resolution, title: r.resolution }) : null],
-          },
-          { label: '操作', render: actionsFor },
-        ],
-      })),
+  const takedownEvent = (r) => button('下架', async () => {
+    const res = await formDialog({
+      title: `下架风险事件 #${r.id}`,
+      description: '会从数据库、全文索引和向量库删除对应对象（或这一条消息），并标记为已拉黑。',
+      summary: kv([['对象', targetSummary(r)], ['原因', r.reason || '—']]),
+      fields: [
+        { name: 'note', label: '处理备注', placeholder: '可选' },
+        { name: 'blacklist', label: '同时加入黑名单，以后不再收录', type: 'checkbox', value: true },
+      ],
+      submitLabel: '下架',
+      tone: 'danger',
+      onSubmit: (v) => api(`/api/admin/reports/${r.id}/resolve`, {
+        method: 'POST', body: { action: 'takedown', note: v.note, blacklist: v.blacklist },
+      }),
+    });
+    if (res) {
+      toast(`已下架，删除 ${fmtNum(res.takedown?.removed_documents ?? 0)} 条索引`);
+      await afterMutation();
+    }
+  }, 'btn btn-sm btn-danger');
+
+  const warnEvent = (r) => button('警告', async () => {
+    const done = await formDialog({
+      title: `警告风险事件 #${r.id}`,
+      description: '标记为已警告，并记录警告说明。',
+      summary: kv([['对象', targetSummary(r)], ['原因', r.reason || '—']]),
+      fields: [{ name: 'note', label: '警告说明', type: 'textarea', placeholder: '可选，例如：请在 24 小时内整改' }],
+      submitLabel: '警告',
+      onSubmit: (v) => api(`/api/admin/reports/${r.id}/resolve`, {
+        method: 'POST', body: { action: 'warn', note: v.note },
+      }),
+    });
+    if (done !== null) { toast(`事件 #${r.id} 已警告`); await afterMutation(); }
+  }, 'btn btn-sm');
+
+  const dismissEvent = (r) => button('忽略', async () => {
+    const done = await formDialog({
+      title: `忽略风险事件 #${r.id}`,
+      description: '标记为已忽略，不再出现在待处理列表。',
+      summary: kv([['对象', targetSummary(r)], ['原因', r.reason || '—']]),
+      fields: [{ name: 'note', label: '备注', placeholder: '可选，例如：内容合规' }],
+      submitLabel: '忽略',
+      onSubmit: (v) => api(`/api/admin/reports/${r.id}/resolve`, {
+        method: 'POST', body: { action: 'dismiss', note: v.note },
+      }),
+    });
+    if (done !== null) { toast(`事件 #${r.id} 已忽略`); await afterMutation(); }
+  }, 'btn btn-sm btn-quiet');
+
+  const typeCell = (r) => {
+    const rid = r.resource_id;
+    const title = r.resource_title || '';
+    const username = String(r.resource_username || '').replace(/^@/, '');
+    return h('div', { class: 'cell-main' },
+      h('span', { class: 'chip', text: resourceTypeLabel(r.resource_kind) }),
+      username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : h('b', { text: title || (rid != null ? `#${rid}` : '—') }),
+      title ? h('span', { class: 'sub', text: title }) : null);
   };
+
+  const contentCell = (r) => {
+    const title = r.content_title || r.target || '—';
+    const url = r.content_url || r.target || '';
+    const kind = r.content_kind || '';
+    return h('div', { class: 'cell-main' },
+      h('div', { class: 'row actions-nowrap' },
+        kind ? h('span', {
+          class: 'chip',
+          title: LABELS.docKind[kind] || kind,
+          text: `${KIND_ICONS[kind] || ''} ${LABELS.docKind[kind] || kind}`.trim(),
+        }) : null,
+        url ? extLink(url, title) : h('b', { text: title })));
+  };
+
+  const statusCell = (r) => [
+    riskStatusChip(r.status),
+    r.resolution ? h('span', { class: 'sub clamp wrap-anywhere', text: r.resolution, title: r.resolution }) : null,
+  ];
+
+  const columns = [
+    { label: '渠道', render: (r) => channelChip(r.channel) },
+    { label: '来源', render: (r) => sourceLink(r.submitted_by) },
+    { label: '类型', render: typeCell },
+    { label: '内容', render: contentCell },
+    { label: '状态', render: statusCell },
+    { label: '原因', render: (r) => h('span', { class: 'wrap-anywhere', text: r.reason || '—' }) },
+    {
+      label: '操作',
+      render: (r) => (r.status !== 'open'
+        ? h('span', { class: 'muted', text: '—' })
+        : h('div', { class: 'row actions-nowrap' }, takedownEvent(r), warnEvent(r), dismissEvent(r))),
+    },
+  ];
+
+  const toolbar = h('div', { class: 'toolbar list-toolbar' },
+    filterSelect('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
+    filterSelect('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
+    filterSelect('kind', kind, CONTENT_SOURCES, '类型', (v) => go({ kind: v })),
+    filterSelect('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
+    filterSelect('status', status, RISK_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
+    filterSelect('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
+    ...searchBar(q, '机器人 / 用户 / 频道 / 群组 / 内容（名称或 ID）', (val) => go({ q: val })));
+
+  const table = dataTable({
+    caption: '风险处置',
+    rows: events,
+    columns,
+    empty: '当前筛选条件下没有风险事件。',
+  });
+
+  return { body: h('div', { class: 'stack' }, toolbar, table), actions: [] };
 }
 
 // ---------------------------------------------------------------------------- wallets
@@ -1241,20 +1375,30 @@ function adjustWallet(uidValue, balance, wallet) {
 
 async function renderUserList(params) {
   const sort = params.get('sort') || 'balance_desc';
-  const data = await api('/api/admin/users?sort=' + encodeURIComponent(sort) + '&limit=300');
+  const channel = params.get('channel') || 'all';
+  const status = params.get('status') || 'all';
+  const q = params.get('q') || '';
+  const qs = new URLSearchParams({ sort, channel, status, q, limit: '300' });
+  const data = await api('/api/admin/users?' + qs.toString());
   const users = Array.isArray(data.users) ? data.users : [];
+  const channels = Array.isArray(data.channels) ? data.channels : [];
   const nextSort = sort === 'balance_desc' ? 'balance_asc' : 'balance_desc';
   const balanceLabel = h('a', {
-    class: 'sort-link', href: hashFor('user-list', { sort: nextSort }),
+    class: 'sort-link', href: hashFor('user-list', { sort: nextSort, channel, status, q: q || null }),
     title: '点击切换余额排序',
   }, sort === 'balance_desc' ? '当前余额 ↓' : '当前余额 ↑');
+  const go = (patch) => {
+    location.hash = hashFor('user-list', {
+      sort, channel, status, q: q || null, ...patch,
+    });
+  };
 
   const setBan = async (u) => {
     if (u.banned) {
       const res = await api(`/api/admin/users/${u.tg_user_id}/ban`, {
         method: 'POST', body: { banned: false, reason: '' },
       });
-      if (res) { toast('已解封'); await afterMutation(); }
+      if (res) { toast('已解除'); await afterMutation(); }
       return;
     }
     const done = await formDialog({
@@ -1272,11 +1416,25 @@ async function renderUserList(params) {
   const columns = [
     { label: '渠道', render: (u) => channelChip(u.channel) },
     { label: '来源', render: (u) => sourceLink(u.tg_user_id) },
-    { label: '频道/群组', num: true, render: (u) => fmtNum(u.group_count) },
+    {
+      label: '频道/群组',
+      num: true,
+      render: (u) => h('a', {
+        href: hashFor('collection', { source: u.tg_user_id }),
+        title: '查看该用户的频道/群组',
+        text: fmtNum(u.group_count),
+      }),
+    },
+    {
+      label: '状态',
+      render: (u) => (u.banned
+        ? h('span', { class: 'chip bad', text: '封禁', title: u.ban_reason || undefined })
+        : h('span', { class: 'chip good', text: '正常' })),
+    },
     {
       label: '近期搜索',
       render: (u) => (u.recent_queries || []).length
-        ? u.recent_queries.map((q) => h('span', { class: 'chip', text: q }))
+        ? u.recent_queries.map((query) => h('span', { class: 'chip', text: query }))
         : h('span', { class: 'muted', text: '—' }),
     },
     { label: '广告', num: true, render: (u) => fmtNum(u.ad_count) },
@@ -1288,18 +1446,20 @@ async function renderUserList(params) {
     {
       label: '操作',
       render: (u) => h('div', { class: 'row actions-nowrap' },
-        u.banned ? h('span', { class: 'chip bad', text: '已封禁' }) : null,
-        button(u.banned ? '解封' : '封禁', () => setBan(u), u.banned ? 'btn btn-sm' : 'btn btn-sm btn-danger')),
+        button(u.banned ? '解除' : '封禁', () => setBan(u), u.banned ? 'btn btn-sm' : 'btn btn-sm btn-danger')),
     },
   ];
 
-  return {
-    actions: [refreshButton()],
-    body: h('div', { class: 'stack' }, dataTable({
-      caption: '用户列表', rows: users, columns,
-      empty: '还没有用户数据。',
-    })),
-  };
+  const toolbar = h('div', { class: 'toolbar list-toolbar' },
+    filterSelect('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
+    filterSelect('status', status, USER_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
+    ...searchBar(q, '来源 ID / 渠道', (val) => go({ q: val })));
+
+  const table = dataTable({
+    caption: '用户列表', rows: users, columns,
+    empty: '没有符合条件的用户。',
+  });
+  return { body: h('div', { class: 'stack' }, toolbar, table), actions: [] };
 }
 
 async function renderWallets(params) {
@@ -2119,13 +2279,13 @@ const SECTIONS = [
   { id: 'ranking-channel', group: '榜单管理', label: '频道榜单', title: '频道榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('channel', p) },
   { id: 'ranking-group', group: '榜单管理', label: '群组榜单', title: '群组榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('group', p) },
   { id: 'ranking-video', group: '榜单管理', label: '视频榜单', title: '视频榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('video', p) },
-  { id: 'collection', group: '运维管理', label: '频道群组', title: '频道群组', desc: '已收录的频道与群组；资源名查看收录内容，评级查看审核风控。', render: renderCollection },
-  { id: 'collection-items', group: '运维管理', label: '收录内容', title: '收录内容', desc: '已收录的视频、图片、音乐、消息与文件；按收录时间倒序。', render: renderCollectionItems },
-  { id: 'submission-queue', group: '运维管理', label: '审核风控', title: '审核风控', desc: '群主/频道主把机器人设为管理员后提交的收录申请；可查看快照与详情。', render: renderSubmissionQueue },
+  { id: 'collection', group: '运维管理', label: '频道群组', title: '频道群组', desc: '已收录的频道与群组；类型列合并资源，评级查看风控审核。', render: renderCollection },
+  { id: 'collection-items', group: '运维管理', label: '内容收录', title: '内容收录', desc: '已收录的视频、图片、音乐、消息与文件；按收录时间倒序。', render: renderCollectionItems },
+  { id: 'submission-queue', group: '运维管理', label: '风控审核', title: '风控审核', desc: '群主/频道主把机器人设为管理员后提交的收录申请；可查看快照与详情。', render: renderSubmissionQueue },
   { id: 'rule-center', group: '运维管理', label: '规则中心', title: '规则中心', desc: '统一管理收录规则、下架规则与命中规则。', render: renderRuleCenter },
   { id: 'algorithm-weights', group: '运维管理', hidden: true, label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAdmissionRules },
-  { id: 'user-list', group: '运维管理', label: '用户列表', title: '用户列表', desc: '渠道、来源、余额、近期搜索与封禁；点击当前余额列可排序。', render: renderUserList },
-  { id: 'reports', group: '运维管理', label: '举报处理', countKey: 'open_reports', title: '举报处理', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
+  { id: 'user-list', group: '运维管理', label: '用户列表', title: '用户列表', desc: '渠道、来源、频道群组、状态、余额与近期搜索；点击当前余额列可排序。', render: renderUserList },
+  { id: 'reports', group: '运维管理', label: '风险处置', countKey: 'open_reports', title: '风险处置', desc: '统一处置用户举报与风险预警事件；支持下架、警告与忽略。', render: renderReports },
   { id: 'content', group: '运维管理', hidden: true, label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
   { id: 'ads-list', group: '营销管理', label: '广告列表', title: '广告列表', desc: '全部广告计划与投放状态；可暂停、恢复或新建官方广告。', render: (p) => renderAds(p, { review: false, sectionId: 'ads-list' }) },
   { id: 'ads-review', group: '营销管理', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 或 Miniapp 购买广告的审核列表；通过后才会投放。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
@@ -2708,7 +2868,7 @@ async function renderRankingBoard(defKey) {
 }
 
 // ----------------------------------------------------------------------------
-// 运维管理：用户 / 频道群组 / 收录内容 / 审核 / 举报 / 自动下架 / 命中规则 / 收录规则
+// 运维管理：用户 / 频道群组 / 内容收录 / 风控审核 / 风险处置 / 规则中心
 // ----------------------------------------------------------------------------
 
 const COLLECTION_KINDS = [
@@ -2832,7 +2992,7 @@ const CONTENT_KINDS = [
 ];
 
 const CONTENT_STATUS = [
-  ['all', '全部状态'], ['active', '已收录'], ['pending', '未收录'], ['down', '已下架'],
+  ['all', '全部状态'], ['observing', '观察期'], ['pending', '待审核'], ['active', '已收录'], ['down', '已下架'],
 ];
 
 const CONTENT_SOURCES = [
@@ -2860,84 +3020,73 @@ async function takedownCollectionDoc(row) {
 }
 
 async function renderCollectionItems(params) {
-  const kind = params.get('kind') || 'all';
-  const status = params.get('status') || 'all';
-  const sourceKind = params.get('source_kind') || 'all';
-  const source = params.get('source') || '';
-  const q = params.get('q') || '';
-  return renderCollectionDocs(params, kind, status, sourceKind, source, q);
+  return renderCollectionDocs(params);
 }
 
-async function renderCollectionDocs(params, kind, status, sourceKind, source, q) {
+async function renderCollectionDocs(params) {
+  let kind = params.get('kind') || 'all';
+  let status = params.get('status') || 'all';
+  let sourceKind = params.get('source_kind') || 'all';
+  const channel = params.get('channel') || 'all';
+  const source = params.get('source') || 'all';
+  const category = params.get('category') || 'all';
+  const resource = params.get('resource') || '';
+  const q = params.get('q') || '';
   if (!CONTENT_KINDS.some(([v]) => v === kind)) kind = 'all';
   if (!CONTENT_STATUS.some(([v]) => v === status)) status = 'all';
   if (!CONTENT_SOURCES.some(([v]) => v === sourceKind)) sourceKind = 'all';
-  const qs = new URLSearchParams({ kind, status, source_kind: sourceKind, limit: '300' });
-  if (source) qs.set('source', source);
+
+  const qs = new URLSearchParams({ kind, status, source_kind: sourceKind, channel, source, category, limit: '300' });
+  if (resource) qs.set('resource', resource);
   if (q) qs.set('q', q);
   const data = await api(`/api/admin/collection-items?${qs.toString()}`);
   const items = Array.isArray(data.items) ? data.items : [];
-  const contentIcon = (k) => {
-    const label = LABELS.docKind[k] || k || '';
-    return h('span', { class: 'chip', title: label, 'aria-label': label, text: KIND_ICONS[k] || label });
-  };
-  const resourceKindLabel = (kind) => `${KIND_ICONS[kind] || ''} ${LABELS.peerType[kind] || kind || ''}`.trim();
+  const categories = Array.isArray(data.categories) ? data.categories : [];
 
   const go = (patch) => {
     location.hash = hashFor('collection-items', {
-      kind, status, source_kind: sourceKind, source: source || null, q: q || null, ...patch,
+      kind, status, source_kind: sourceKind, channel, source, category,
+      resource: resource || null, q: q || null, ...patch,
     });
   };
-  const search = h('input', {
-    type: 'search',
-    value: q,
-    placeholder: '内容 / 资源 / @用户名 / ID / 受益人 / 机器人',
-    'aria-label': '搜索收录内容',
-  });
-  search.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') go({ source: null, q: search.value.trim() });
-  });
 
-  const resourceCell = (r) => {
-    const rid = r.resource_id ?? r.source_id;
-    const title = r.resource_title || r.source_title || '';
-    const username = String(r.resource_username || r.source_username || '').replace(/^@/, '');
-    if (username) {
-      return h('div', { class: 'cell-main' },
-        extLink(`https://t.me/${username}`, `t.me/${username}`),
-        title ? h('span', { class: 'sub', text: title }) : null);
-    }
-    return h('div', { class: 'cell-main' },
-      h('b', { text: title || `#${rid ?? '—'}` }),
-      rid != null ? h('span', { class: 'sub mono', text: String(rid) }) : null);
+  const contentKindChip = (k) => {
+    const label = LABELS.docKind[k] || k || '';
+    return h('span', { class: 'chip', title: label, text: `${KIND_ICONS[k] || ''} ${label}`.trim() });
   };
 
-  const linkCell = (r) => {
+  const typeCell = (r) => {
+    const rid = r.resource_id ?? r.source_id;
+    const kind = r.resource_kind || r.source_kind || '';
+    const title = r.resource_title || r.source_title || '';
+    const username = String(r.resource_username || r.source_username || '').replace(/^@/, '');
+    return h('div', { class: 'cell-main' },
+      h('span', { class: 'chip', text: resourceTypeLabel(kind) }),
+      username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : h('b', { text: title || `#${rid ?? '—'}` }),
+      title ? h('span', { class: 'sub', text: title }) : null);
+  };
+
+  const contentCell = (r) => {
     const target = r.target || '';
     const title = r.title || target || '—';
     return h('div', { class: 'cell-main' },
-      target ? extLink(target, title) : h('b', { text: title }),
+      h('div', { class: 'row actions-nowrap' },
+        contentKindChip(r.kind),
+        target ? extLink(target, title) : h('b', { text: title })),
       r.detail ? h('span', { class: 'sub wrap-anywhere', text: r.detail }) : null);
   };
 
-  const statusChip = (r) => {
-    const st = r.content_status || (r.source_status === 'active' ? 'active' : r.source_status === 'dead' || r.source_status === 'blacklisted' ? 'down' : 'pending');
-    if (st === 'active') return h('span', { class: 'chip good', text: '已收录' });
-    if (st === 'down') return h('span', { class: 'chip bad', text: '已下架' });
-    return h('span', { class: 'chip warn', text: '未收录' });
-  };
+  const statusChip = (r) => lifecycleChip(r.lifecycle_status || r.content_status);
 
   const table = dataTable({
-    caption: '收录内容',
+    caption: '内容收录',
     rows: items,
-    empty: (source || q) ? '该资源暂无匹配的收录内容。' : '该分类暂无收录内容。',
+    empty: '当前筛选条件下暂无内容收录。',
     columns: [
       { label: '渠道', render: (r) => channelChip(r.channel) },
       { label: '来源', render: (r) => sourceLink(r.submitted_by) },
-      { label: '类型', class: 'tight', render: (r) => h('span', { class: 'chip', text: resourceKindLabel(r.resource_kind || r.source_kind) }) },
-      { label: '资源', render: resourceCell },
-      { label: '内容', class: 'tight', render: (r) => contentIcon(r.kind) },
-      { label: '链接', render: linkCell },
+      { label: '类型', render: typeCell },
+      { label: '内容', render: contentCell },
       { label: '状态', render: statusChip },
       {
         label: '指标',
@@ -2954,12 +3103,13 @@ async function renderCollectionDocs(params, kind, status, sourceKind, source, q)
   return {
     body: h('div', { class: 'stack' },
       h('div', { class: 'toolbar list-toolbar' },
+        filterSelect('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
+        filterSelect('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
         filterSelect('source_kind', sourceKind, CONTENT_SOURCES, '类型', (v) => go({ source_kind: v })),
         filterSelect('kind', kind, CONTENT_KINDS, '内容', (v) => go({ kind: v })),
         filterSelect('status', status, CONTENT_STATUS, '状态', (v) => go({ status: v })),
-        h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
-        button('搜索', () => go({ source: null, q: search.value.trim() }), 'btn btn-sm btn-primary'),
-        button('刷新', () => afterMutation(), 'btn btn-sm')),
+        filterSelect('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
+        ...searchBar(q, '内容 / 资源 / @用户名 / ID / 受益人 / 机器人', (val) => go({ resource: null, q: val }))),
       table),
     actions: [],
   };
@@ -3028,74 +3178,63 @@ async function renderCollection(params) {
   const kind = params.get('kind') || 'all';
   const q = params.get('q') || '';
   const status = params.get('status') || 'all';
+  const channel = params.get('channel') || 'all';
+  const source = params.get('source') || 'all';
+  const content = params.get('content') || 'all';
   const category = params.get('category') || 'all';
-  const nsfw = params.get('nsfw') || 'all';
   if (!PEER_KINDS.has(kind)) return renderCollectionItems(params);
 
-  const qs = new URLSearchParams({ kind, status, q, category, nsfw, limit: '100' });
+  const qs = new URLSearchParams({ kind, status, q, channel, source, content, category, limit: '100' });
   const data = await api(`/api/admin/peers/manage?${qs.toString()}`);
   const rows = Array.isArray(data.rows) ? data.rows : [];
   const categories = Array.isArray(data.categories) ? data.categories : [];
 
   const go = (patch) => {
-    location.hash = hashFor('collection', { kind, q, status, category, nsfw, ...patch });
+    location.hash = hashFor('collection', {
+      kind, q, status, channel, source, content, category, ...patch,
+    });
   };
-  const search = h('input', {
-    type: 'search', value: q,
-    placeholder: '频道 / 群组 / @用户名 / ID / 受益人 / 机器人',
-    'aria-label': '搜索频道或群组',
-  });
-  search.addEventListener('keydown', (e) => { if (e.key === 'Enter') go({ q: search.value.trim() }); });
-
-  const categoryOptions = [['all', '全部分类'], ['none', '未分类']].concat(
-    categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
-
-  const toolbar = h('div', { class: 'toolbar list-toolbar' },
-    filterSelect('kind', kind, [['all', '全部类型'], ['channel', '📣 频道'], ['group', '👥 群组']], '类型', (v) => go({ kind: v })),
-    filterSelect('status', status, [['all', '全部状态'], ['active', '已收录'], ['pending', '待审核'], ['down', '已下架']], '状态', (v) => go({ status: v })),
-    filterSelect('category', category, categoryOptions, '分类', (v) => go({ category: v })),
-    filterSelect('nsfw', nsfw, [['all', '全部内容'], ['restricted', '成人内容'], ['normal', '过滤成人']], '内容过滤', (v) => go({ nsfw: v })),
-    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
-    button('搜索', () => go({ q: search.value.trim() }), 'btn btn-sm btn-primary'),
-    button('刷新', () => afterMutation(), 'btn btn-sm'));
 
   const quick = (row, body) => api(`/api/admin/peers/${row.id}/quick`, { method: 'POST', body });
 
-  const typeCell = (row) => selectMenu({
-    value: row.kind,
-    options: [['channel', '📣 频道'], ['group', '👥 群组']],
-    ariaLabel: '类型', className: 'select-type', width: 78,
-    onChange: async (v) => {
-      try {
-        await quick(row, { peer_type: v });
-        toast('类型已更新');
-        await afterMutation();
-      } catch (err) {
-        toast(`保存失败：${errorMessage(err)}`);
-        await afterMutation();
-      }
-    },
-  });
-
-  const statusChip = (row) => {
-    const map = { active: ['已收录', 'good'], pending: ['待审核', 'warn'] };
-    const [text, tone] = map[row.status] || ['已下架', 'bad'];
-    return h('span', { class: `chip ${tone}`, text });
+  const typeCell = (row) => {
+    const typeSelect = selectMenu({
+      value: row.kind,
+      options: [['channel', '📣 频道'], ['group', '👥 群组']],
+      ariaLabel: '类型', className: 'select-type', width: 78,
+      onChange: async (v) => {
+        try {
+          await quick(row, { peer_type: v });
+          toast('类型已更新');
+          await afterMutation();
+        } catch (err) {
+          toast(`保存失败：${errorMessage(err)}`);
+          await afterMutation();
+        }
+      },
+    });
+    const rid = row.id;
+    const username = String(row.username || '').replace(/^@/, '');
+    return h('div', { class: 'cell-main' },
+      h('div', { class: 'row actions-nowrap' },
+        typeSelect,
+        h('a', {
+          href: hashFor('collection-items', { resource: rid }),
+          title: '查看该频道/群组的内容收录',
+        }, h('b', { text: row.title || `#${rid}` }))),
+      h('span', { class: 'sub' },
+        username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : '',
+        username ? ` · ${rid}` : String(rid)));
   };
 
-  const resourceCell = (row) => h('div', { class: 'cell-main' },
-    h('a', {
-      href: hashFor('collection-items', { source: row.id }),
-      title: '查看该频道/群组的收录内容',
-    }, h('b', { text: row.title || `#${row.id}` })),
-    h('span', { class: 'sub', text: `${row.username ? `@${row.username} · ` : ''}${row.id}` }));
+  const statusChip = (row) => lifecycleChip(row.lifecycle_status);
 
   const ratingCell = (row) => {
     const tier = resourceTier(row);
     return h('a', {
       class: `chip grade-${tier.toLowerCase()}`,
       href: hashFor('submission-queue', { status: 'all', peer: row.id }),
-      title: '查看该频道/群组的审核风控记录',
+      title: '查看该频道/群组的风控审核记录',
       style: { textDecoration: 'none' },
       text: `${tier} · ${row.doc_count ?? 0}条`,
     });
@@ -3119,29 +3258,35 @@ async function renderCollection(params) {
     { label: '渠道', render: (row) => channelChip(row.channel) },
     { label: '来源', render: (row) => sourceLink(row.submitted_by) },
     { label: '类型', render: typeCell },
-    { label: '资源', render: resourceCell },
     { label: '人数', num: true, render: (row) => fmtCompact(row.member_count) },
     { label: '状态', render: statusChip },
     { label: '评级', render: ratingCell },
     { label: '分类', render: (row) => categoryChips(row.categories) },
     {
       label: '操作',
-      render: (row) => (row.status === 'active' || row.status === 'pending'
-        ? button('下架', () => confirmDown(row), 'btn btn-sm btn-danger')
-        : h('span', { class: 'muted', text: '已下架' })),
+      render: (row) => (row.lifecycle_status === 'down'
+        ? h('span', { class: 'muted', text: '已下架' })
+        : button('下架', () => confirmDown(row), 'btn btn-sm btn-danger')),
     },
   ];
+
+  const toolbar = h('div', { class: 'toolbar list-toolbar' },
+    filterSelect('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
+    filterSelect('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
+    filterSelect('kind', kind, CONTENT_SOURCES, '类型', (v) => go({ kind: v })),
+    filterSelect('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
+    filterSelect('status', status, PEER_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
+    filterSelect('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
+    ...searchBar(q, '频道 / 群组 / @用户名 / ID / 受益人 / 机器人', (val) => go({ q: val })));
 
   const table = dataTable({
     caption: '频道群组',
     rows,
     columns,
-    empty: q || status !== 'all' || category !== 'all'
-      ? '没有匹配的频道/群组，换个筛选试试。'
-      : '还没有收录频道或群组。',
+    empty: '当前筛选条件下没有匹配的频道或群组。',
   });
 
-  return { body: h('div', { class: 'stack' }, toolbar, table) };
+  return { body: h('div', { class: 'stack' }, toolbar, table), actions: [] };
 }
 
 function hoursLeft(observation) {
@@ -3153,48 +3298,24 @@ function hoursLeft(observation) {
 async function renderSubmissionQueue(params) {
   const status = params.get('status') || 'pending';
   const kind = params.get('kind') || 'all';
-  const category = params.get('category') || 'all';
   const channel = params.get('channel') || 'all';
+  const source = params.get('source') || 'all';
+  const content = params.get('content') || 'all';
+  const category = params.get('category') || 'all';
   const peer = params.get('peer') || '';
   const q = params.get('q') || '';
-  const qs = new URLSearchParams({ status, kind, category, channel, q, limit: '300' });
+  const qs = new URLSearchParams({ status, kind, channel, source, content, category, q, limit: '300' });
   if (peer) qs.set('peer', peer);
   const data = await api(`/api/admin/submission-reviews?${qs.toString()}`);
   const rows = Array.isArray(data.reviews) ? data.reviews : [];
   const categories = Array.isArray(data.categories) ? data.categories : [];
-  const channels = Array.isArray(data.channels) ? data.channels : [];
 
   const go = (patch) => {
     location.hash = hashFor('submission-queue', {
-      status, kind, category, channel, peer: peer || null, q: q || null, ...patch,
+      status, kind, channel, source, content, category,
+      peer: peer || null, q: q || null, ...patch,
     });
   };
-  const search = h('input', {
-    type: 'search', value: q,
-    placeholder: '机器人 / 用户 / 频道 / 群组（名称或 ID）',
-    'aria-label': '搜索审核风控',
-  });
-  search.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') go({ q: search.value.trim(), peer: null });
-  });
-
-  const categoryOptions = [['all', '全部分类'], ['none', '未分类']].concat(
-    categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
-  const channelOptions = [['all', '全部渠道']].concat(
-    channels.map((ch) => [ch, `@${String(ch).replace(/^@/, '')}`]));
-  const toolbar = h('div', { class: 'toolbar list-toolbar' },
-    filterSelect('status', status, [['all', '全部状态'], ['approved', '已收录'], ['pending', '待审核'], ['rejected', '已下架']], '状态', (v) => go({ status: v })),
-    filterSelect('kind', kind, [['all', '全部类型'], ['channel', '📣 频道'], ['group', '👥 群组']], '类型', (v) => go({ kind: v })),
-    filterSelect('category', category, categoryOptions, '分类', (v) => go({ category: v })),
-    filterSelect('channel', channel, channelOptions, '渠道', (v) => go({ channel: v })),
-    peer ? h('button', {
-      type: 'button', class: 'chip', title: '清除资源筛选',
-      text: `资源 #${peer} ×`,
-      onclick: () => go({ peer: null }),
-    }) : null,
-    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
-    button('搜索', () => go({ q: search.value.trim(), peer: null }), 'btn btn-sm btn-primary'),
-    button('刷新', () => afterMutation(), 'btn btn-sm'));
 
   const reviewApi = (r, body) => api(`/api/admin/submission-reviews/${r.id}/review`, { method: 'POST', body });
 
@@ -3218,7 +3339,7 @@ async function renderSubmissionQueue(params) {
   const reject = (r) => button('驳回', async () => {
     const done = await formDialog({
       title: `驳回「${r.chat_title || r.chat_username || r.chat_id}」`,
-      description: '驳回原因会通知提交人，并记录在审核风控。',
+      description: '驳回原因会通知提交人，并记录在风控审核。',
       fields: [{ name: 'note', label: '驳回原因', type: 'textarea', required: true }],
       submitLabel: '驳回', tone: 'danger',
       onSubmit: (v) => reviewApi(r, { approve: false, note: v.note }),
@@ -3226,15 +3347,20 @@ async function renderSubmissionQueue(params) {
     if (done !== null) { toast('已驳回'); await afterMutation(); }
   }, 'btn btn-sm btn-danger');
 
-  const reviewStatusChip = (r) => {
-    if (r.status === 'approved') return h('span', { class: 'chip good', text: '已收录' });
-    if (r.status === 'rejected') return h('span', { class: 'chip bad', text: '已下架' });
-    return h('span', { class: 'chip warn', text: '待审核' });
-  };
-
   const scoreCell = (v) => (v == null || Number.isNaN(Number(v))
     ? h('span', { class: 'muted', text: '—' })
     : h('span', { class: 'mono', text: Number(v).toFixed(3) }));
+
+  const typeCell = (r) => {
+    const username = String(r.chat_username || '').replace(/^@/, '');
+    return h('div', { class: 'cell-main' },
+      h('div', { class: 'row actions-nowrap' },
+        h('span', { class: 'chip', text: resourceTypeLabel(r.kind) }),
+        h('b', { text: r.chat_title || r.chat_username || String(r.chat_id) })),
+      h('span', { class: 'sub' },
+        username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : null,
+        username ? ` · ${r.chat_id}` : String(r.chat_id)));
+  };
 
   const openDetail = (r) => {
     const snap = r.snapshot && typeof r.snapshot === 'object' ? r.snapshot : {};
@@ -3247,7 +3373,7 @@ async function renderSubmissionQueue(params) {
       drawerSection('收录快照', kv([
         ['渠道', channelChip(snap.channel ?? r.channel)],
         ['来源', sourceLink(snap.source ?? r.submitted_by)],
-        ['类型', h('span', { class: 'chip', text: snap.kind === 'channel' ? '📣 频道' : snap.kind === 'group' ? '👥 群组' : (snap.kind || '—') })],
+        ['类型', h('span', { class: 'chip', text: resourceTypeLabel(snap.kind ?? r.kind) })],
         ['资源', `${r.chat_title || snap.chat_title || '—'}${r.chat_username ? ` · @${r.chat_username}` : ''}`],
         ['人数', fmtCompact(snap.member_count ?? r.member_count)],
         ['TGCred', fmtScore(snap.tgcred_score)],
@@ -3255,7 +3381,7 @@ async function renderSubmissionQueue(params) {
         ['分类', categoryChips(snapCats)],
         ['评级', snap.grade || r.grade || '—'],
         ['算法分', fmtScore(snap.score ?? r.score)],
-        ['审核状态', reviewStatusChip(r)],
+        ['审核状态', lifecycleChip(r.lifecycle_status)],
         ['审核备注', r.review_note || '—'],
         ['提交时间', time(r.created_at)],
         ['审核时间', r.reviewed_at ? time(r.reviewed_at) : '—'],
@@ -3266,7 +3392,7 @@ async function renderSubmissionQueue(params) {
           ['当前质量', scoreCell(r.quality_score)],
           ['当前分类', categoryChips(r.categories)],
           ['当前人数', fmtCompact(r.member_count)],
-          ['观察期', r.status === 'observing' ? '观察中' : (r.status === 'pending' ? '待审核' : '已结束')],
+          ['生命周期', lifecycleChip(r.lifecycle_status)],
           ['观察期样本', fmtCompact(metrics.posts || 0)],
           ['近3天浏览', fmtCompact(metrics.views || 0)],
           ['近3天转发', fmtCompact(metrics.forwards || 0)],
@@ -3295,21 +3421,15 @@ async function renderSubmissionQueue(params) {
   const columns = [
     { label: '渠道', render: (r) => channelChip(r.channel) },
     { label: '来源', render: (r) => sourceLink(r.submitted_by) },
-    { label: '类型', render: (r) => h('span', { class: 'chip', text: r.kind === 'channel' ? '📣 频道' : '👥 群组' }) },
-    {
-      label: '资源',
-      render: (r) => h('div', { class: 'cell-main' },
-        h('b', { text: r.chat_title || r.chat_username || String(r.chat_id) }),
-        h('span', { class: 'sub', text: r.chat_username ? `@${r.chat_username} · ${r.chat_id}` : String(r.chat_id) })),
-    },
+    { label: '类型', render: typeCell },
     { label: '人数', num: true, render: (r) => fmtCompact(r.member_count) },
-    { label: '状态', render: reviewStatusChip },
+    { label: '状态', render: (r) => lifecycleChip(r.lifecycle_status) },
     { label: 'TGCred', num: true, render: (r) => scoreCell(r.tgcred_score) },
     { label: '质量', num: true, render: (r) => scoreCell(r.quality_score) },
     { label: '分类', render: (r) => categoryChips(r.categories) },
     {
       label: '操作',
-      render: (r) => (r.status === 'observing' || r.status === 'pending')
+      render: (r) => (['observing', 'pending', 'pending_collect'].includes(r.lifecycle_status))
         ? h('div', { class: 'row actions-nowrap' }, approve(r), reject(r))
         : h('span', { class: 'muted', text: '—' }),
     },
@@ -3322,14 +3442,28 @@ async function renderSubmissionQueue(params) {
     },
   ];
 
+  const toolbar = h('div', { class: 'toolbar list-toolbar' },
+    filterSelect('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
+    filterSelect('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
+    filterSelect('kind', kind, CONTENT_SOURCES, '类型', (v) => go({ kind: v })),
+    filterSelect('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
+    filterSelect('status', status, PEER_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
+    filterSelect('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
+    peer ? h('button', {
+      type: 'button', class: 'chip', title: '清除资源筛选',
+      text: `资源 #${peer} ×`,
+      onclick: () => go({ peer: null }),
+    }) : null,
+    ...searchBar(q, '机器人 / 用户 / 频道 / 群组（名称或 ID）', (val) => go({ q: val, peer: null })));
+
   const table = dataTable({
-    caption: '审核风控',
+    caption: '风控审核',
     rows,
     columns,
     empty: '当前筛选条件下没有审核记录。',
   });
 
-  return { body: h('div', { class: 'stack' }, toolbar, table) };
+  return { body: h('div', { class: 'stack' }, toolbar, table), actions: [] };
 }
 
 function weightInput(name, label, value, help) {

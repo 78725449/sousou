@@ -200,6 +200,15 @@ pub trait StorageRepository: Send + Sync {
 
     // --- Moderation: reports, takedown, peers ---
     async fn create_report(&self, reporter_uid: Option<i64>, target: &str, reason: &str) -> Result<i64>;
+    /// 统一风险事件入口：`event_type` 为 report（用户举报）或 risk_warning（风险预警）。
+    async fn create_moderation_event(
+        &self,
+        event_type: &str,
+        reporter_uid: Option<i64>,
+        target: &str,
+        reason: &str,
+        snapshot: serde_json::Value,
+    ) -> Result<i64>;
     async fn list_reports(&self, status: Option<&str>, limit: usize) -> Result<Vec<ContentReport>>;
     async fn get_report(&self, id: i64) -> Result<Option<ContentReport>>;
     async fn resolve_report(&self, id: i64, status: &str, resolution: &str) -> Result<Option<ContentReport>>;

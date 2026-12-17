@@ -209,7 +209,7 @@ async fn report_takedown_removes_peer_from_search() {
 
     let report_id = h.storage.create_report(Some(42), "https://t.me/hd_cinema_archive", "piracy").await.unwrap();
     let (_, open) = h.admin("GET", "/api/admin/reports", None).await;
-    assert!(open.as_array().unwrap().iter().any(|r| r["id"] == report_id));
+    assert!(open["items"].as_array().unwrap().iter().any(|r| r["id"] == report_id));
 
     let (status, body) = h
         .admin("POST", &format!("/api/admin/reports/{report_id}/resolve"), Some(json!({"action": "takedown", "note": "confirmed"})))
