@@ -780,3 +780,91 @@ async fn ranking_algorithms_populate_four_boards_and_takedown_persists() {
     let items = ch["snapshot"]["items"].as_array().unwrap();
     assert!(items.iter().all(|i| i["username"].as_str() != Some(first_target.trim_start_matches('@'))), "dismissed item resurrected: {items:?}");
 }
+
+#[tokio::test]
+async fn tier_lifecycle_e_graduates_after_window_and_f_claim_upgrades_to_e() {
+    let h = Harness::start().await;
+
+    // 演示种子：1001 = web3_alpha_cn（频道, E）→ 把 E 的起始时间设为 31 天前。
+    let old_e = chrono::Utc::now() - chrono::Duration::days(31);
+    assert!(h.storage.set_peer_tier(1001, "E", Some(old_e)).await.unwrap());
+
+    // 新建一个 F 档群组（已采集待认领），无既有 group_settings 以便走认领。
+    let f_group = TgPeer {
+        id: 8801,
+        username: Some("tier_f_group".into()),
+        invite_hash: None,
+        peer_type: "group".into(),
+        title: "F档待认领测试群".into(),
+        about: "tier 生命周期测试".into(),
+        member_count: 12_000,
+        online_count: 800,
+        avg_views: 1_500.0,
+        active_posters_ratio: 0.12,
+        tgcred_score: 0.55,
+        quality_score: 0.5,
+        impersonation_risk: false,
+        is_nsfw: false,
+        simhash: 0,
+        status: "active".into(),
+        tier: "F".into(),
+        tier_since: Some(chrono::Utc::now()),
+        resident_account_id: None,
+        last_crawled_msg_id: 0,
+        last_message_at: Some(chrono::Utc::now()),
+        updated_at: chrono::Utc::now(),
+    };
+    h.engine.ingest_peer(f_group).await.unwrap();
+
+    let (status, body) = h.admin("POST", "/api/admin/rankings/recompute", None).await;
+    assert_eq!(status, 200, "{body}");
+
+    // E 满 30 天自动毕业为 D：不再进新秀榜，仍在普通频道榜。
+    let p1001 = h.storage.get_peer(1001).await.unwrap().unwrap();
+    assert_eq!(p1001.tier, "D");
+    let (status, body) = h.call("GET", "/api/rankings", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    let rankings = body["rankings"].as_array().unwrap();
+    let find = |k: &str| rankings.iter().find(|r| r["def"]["key"] == k).unwrap();
+    let names = |k: &str| -> Vec<String> {
+        find(k)["snapshot"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["username"].as_str().map(str::to_string))
+            .collect()
+    };
+    assert!(names("channel").contains(&"web3_alpha_cn".to_string()), "{body}");
+    assert!(!names("newcomer").contains(&"web3_alpha_cn".to_string()), "{body}");
+    // F 档可被采集完成但尚未认领：不进任何榜单与新秀榜。
+    assert!(!names("group").contains(&"tier_f_group".to_string()), "{body}");
+    assert!(!names("newcomer").contains(&"tier_f_group".to_string()), "{body}");
+
+    // 认领 F → E，并重新计算后进入群组榜与新秀榜（30 天从 E 起算）。
+    let (status, body) = h.admin("POST", "/api/admin/peers/8801/claim", None).await;
+    assert_eq!(status, 200, "{body}");
+    let claimed = h.storage.get_peer(8801).await.unwrap().unwrap();
+    assert_eq!(claimed.tier, "E");
+    assert!(claimed.tier_since.is_some());
+
+    let (status, body) = h.admin("POST", "/api/admin/rankings/recompute", None).await;
+    assert_eq!(status, 200, "{body}");
+    let (_, body) = h.call("GET", "/api/rankings", None, None).await;
+    let rankings = body["rankings"].as_array().unwrap();
+    let find = |k: &str| rankings.iter().find(|r| r["def"]["key"] == k).unwrap();
+    let newcomer = find("newcomer");
+    let item = newcomer["snapshot"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["username"] == "tier_f_group")
+        .expect("claimed E group should enter newcomer board");
+    assert_eq!(item["tier"], "E");
+    assert_eq!(item["grade"], "E");
+    let group = find("group");
+    assert!(group["snapshot"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["username"] == "tier_f_group"));
+}

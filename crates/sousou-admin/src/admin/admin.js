@@ -2613,9 +2613,9 @@ async function renderRankingBoard(defKey) {
     if (isVideo) {
       return h('div', { class: 'row metric-cell' }, nsfwIcon(entry), h('span', { text: val }));
     }
-    const grade = m.grade || collectionTier(m.value);
+    const grade = m.grade ? String(m.grade) : '';
     return h('div', { class: 'row metric-cell' },
-      h('span', { class: `chip grade-${String(grade).toLowerCase()}`, text: String(grade) }),
+      grade ? h('span', { class: `chip grade-${grade.toLowerCase()}`, text: grade }) : null,
       h('span', { class: 'muted', text: `${m.label} ${val}` }));
   };
   const beneficiaryCell = (entry) => (entry.beneficiary_uid == null
@@ -2805,13 +2805,9 @@ async function renderCollectionDocs(params, kind) {
   };
 }
 
-function collectionTier(score) {
-  const n = Number(score || 0);
-  if (n >= 0.8) return 'A';
-  if (n >= 0.65) return 'B';
-  if (n >= 0.5) return 'C';
-  if (n >= 0.35) return 'D';
-  return 'E';
+function resourceTier(row) {
+  const t = String((row && row.tier) || 'D').toUpperCase();
+  return ['G', 'F', 'E', 'D'].includes(t) ? t : 'D';
 }
 
 function selectMenu({ value, options, onChange, ariaLabel, className = '', width = null }) {
@@ -3027,7 +3023,7 @@ async function renderCollection(params) {
     : h('span', { class: 'filter-dot', title: '非成人内容', 'aria-label': '非成人内容' }));
 
   const tierChip = (row) => {
-    const tier = collectionTier(row.quality_score);
+    const tier = resourceTier(row);
     return h('span', {
       class: `chip grade-${tier.toLowerCase()}`,
       text: `${tier} · ${row.doc_count ?? 0}条`,
@@ -3067,7 +3063,7 @@ async function renderCollection(params) {
         ['成员 / 在线', `${fmtCompact(row.member_count)} / ${fmtCompact(row.online_count)}`],
         ['曝光（均浏览）', fmtCompact(Math.round(Number(row.avg_views || 0)))],
         ['质量分', Number(row.quality_score || 0).toFixed(3)],
-        ['等级', `${collectionTier(row.quality_score)} · ${row.doc_count ?? 0} 条`],
+        ['等级', `${resourceTier(row)} · ${row.doc_count ?? 0} 条`],
         ['分类', row.hot_category_name || '未分类'],
         ['索引内容', String(row.doc_count ?? 0)],
         ['最近消息', row.last_message_at ? time(row.last_message_at) : '—'],

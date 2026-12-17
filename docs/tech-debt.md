@@ -47,16 +47,16 @@
 - **现状**：通过 `list_documents_admin(&[DocKind::Video], 2000, 0)` 取最近入库的 2000 条视频评分；更早的视频若未进入窗口不会出现在算法榜（人工条目不受影响）。
 - **处理方向**：后续需要时可加 SQL 聚合/预筛（按 views/forwards 排名取候选）再交给评分函数；保持纯函数评分不变。
 
-## TD-007 新秀榜「首次收录时间」当前取最早文档 `indexed_at`
+## TD-007 新秀榜「首次收录时间」（已改为 E 档 tier_since，已关闭）
 
-- **状态**：待确认
+- **状态**：已解决（2026-12-17：新秀榜改由 `tg_peers.tier = E` 与 `tier_since` 起算 30 天，不再使用 `peer_first_indexed`）
 - **位置**：`StorageRepository::peer_first_indexed`（`MIN(indexed_documents.indexed_at)`）
 - **现状**：已通过审核但尚未产出文档的 peer 不进新秀榜；已有历史文档后被审核通过的 peer 以历史文档时间为准，不算新收录。
 - **处理方向**：如需把「人工审核通过时间」也计入首次收录，可在 `submission_reviews` 审核通过时补写 `peers.first_indexed_at` 或在 `load_first_indexed` 中合并 `reviewed_at`。
 
 ## TD-004 榜单「受益人」的收益归属映射未完整实现
 
-- **状态**：待确认/待适配
+- **状态**：已解决（2026-12-17：新秀榜改由 `tg_peers.tier = E` 与 `tier_since` 起算 30 天，不再使用 `peer_first_indexed`）/待适配
 - **位置**：`group_settings.owner_tg_uid`、提交收录人 `submitted_by`
 - **现状**：频道主/群主字段存在（`owner_tg_uid`），但收益归属（如提交人、群主、互推受益人）在不同榜单类型下口径尚未最终确认；视频榜需通过来源频道/群组映射受益人。
 - **处理方向**：确认受益人优先级（频道主/群主 > 提交人？）并在榜单 enrichment 中统一输出。

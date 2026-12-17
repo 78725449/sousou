@@ -128,10 +128,42 @@ impl SearchEngine {
 
         let card_text = format!("{} {}", peer.title, peer.about);
         let codes = vertical::current().extract_entities(&card_text);
+        let existing = self.storage.get_peer(peer.id).await.ok().flatten();
         // Sticky: the AI reviewer may have labelled it adult from posts a refresh no longer sees.
-        let was_adult = self.storage.get_peer(peer.id).await.ok().flatten().is_some_and(|p| p.is_nsfw);
+        let was_adult = existing.as_ref().is_some_and(|p| p.is_nsfw);
         peer.is_nsfw = peer.is_nsfw || was_adult || infer_nsfw_content(&card_text, &codes);
         peer.simhash = compute_simhash(&card_text);
+        // 生命周期档位：已收录资源（E/D）重采集不重置；关键词线索 G 首次采集成功升 F；
+        // 新采集的资源默认进入 E（新秀扶持期）。审核/认领流转显式写档。
+        let now = chrono::Utc::now();
+        if let Some(ex) = &existing {
+            let ex_tier = ex.tier.trim().to_ascii_uppercase();
+            match ex_tier.as_str() {
+                "G" => {
+                    peer.tier = "F".to_string();
+                    peer.tier_since = Some(now);
+                }
+                "F" | "E" | "D" => {
+                    peer.tier = ex_tier;
+                    peer.tier_since = ex.tier_since;
+                }
+                _ => {
+                    peer.tier = "E".to_string();
+                    peer.tier_since = Some(now);
+                }
+            }
+        } else {
+            let tier = peer.tier.trim().to_ascii_uppercase();
+            if tier.is_empty() {
+                peer.tier = "E".to_string();
+                peer.tier_since = Some(now);
+            } else {
+                peer.tier = tier;
+                if peer.tier == "E" && peer.tier_since.is_none() {
+                    peer.tier_since = Some(now);
+                }
+            }
+        }
         self.storage.upsert_peer(&peer).await?;
 
         let url = if let Some(uname) = &peer.username {

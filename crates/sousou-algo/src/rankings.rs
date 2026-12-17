@@ -19,21 +19,18 @@ pub fn clamp01(v: f64) -> f64 {
     if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
 }
 
-/// 四榜统一评级：A ≥0.80 / B ≥0.65 / C ≥0.50 / D ≥0.35 / E ≥0.20 / 否则 `-`。
-pub fn grade_of(score: f64) -> &'static str {
-    let s = if score.is_finite() { score } else { 0.0 };
-    if s >= 0.80 {
-        "A"
-    } else if s >= 0.65 {
-        "B"
-    } else if s >= 0.50 {
-        "C"
-    } else if s >= 0.35 {
-        "D"
-    } else if s >= GRADE_E_MIN {
-        "E"
-    } else {
-        "-"
+/// 已收录档位（D/E）：只有它们参与四榜与质量算法；F/G 不进入榜单。
+pub fn is_collected_tier(tier: &str) -> bool {
+    matches!(tier.trim().to_ascii_uppercase().as_str(), "D" | "E")
+}
+
+/// 搜索/展示优先级：D = E（已收录同权）> F（已采集待认领）> G（关键词线索）。
+pub fn tier_rank(tier: &str) -> u8 {
+    match tier.trim().to_ascii_uppercase().as_str() {
+        "G" => 0,
+        "F" => 1,
+        "E" | "D" => 2,
+        _ => 2,
     }
 }
 
@@ -163,6 +160,7 @@ pub fn evaluate_channel(
     let score = clamp01(w.channel.quality * q + w.channel.freshness * fresh);
     let qualified = peer.peer_type == "channel"
         && peer.status == "active"
+        && is_collected_tier(&peer.tier)
         && !peer.impersonation_risk
         && peer.member_count >= w.thresholds.channel_min_members
         && q_raw >= GRADE_E_MIN
@@ -202,6 +200,7 @@ pub fn evaluate_group(
     let zombie = peer.member_count >= 5000 && raw_online_ratio < 0.003 && posters < 0.002;
     let qualified = matches!(peer.peer_type.as_str(), "group" | "forum")
         && peer.status == "active"
+        && is_collected_tier(&peer.tier)
         && !peer.impersonation_risk
         && peer.member_count >= w.thresholds.group_min_members
         && !zombie
@@ -240,8 +239,9 @@ pub fn evaluate_video(
         // 90 秒以下预告降权 30%，不直接剔除。
         score = clamp01(score * 0.7);
     }
-    let source_ok = source_peer.is_some_and(|p| p.status == "active" && !p.impersonation_risk)
-        && source_quality.is_some_and(|q| q >= GRADE_E_MIN);
+    let source_ok = source_peer.is_some_and(|p| {
+        p.status == "active" && !p.impersonation_risk && is_collected_tier(&p.tier)
+    }) && source_quality.is_some_and(|q| q >= GRADE_E_MIN);
     let qualified = !vq.is_bait_clip && source_ok && score >= GRADE_E_MIN;
     BoardEval { score, qualified }
 }
@@ -256,7 +256,6 @@ pub fn evaluate_video(
 pub fn evaluate_newcomer(
     peer: &TgPeer,
     stats: Option<&ContentStats>,
-    first_indexed: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
     w: &BoardWeights,
 ) -> BoardEval {
@@ -268,13 +267,20 @@ pub fn evaluate_newcomer(
     } else {
         30.0
     };
-    let age_days = first_indexed.map(|t| (now - t).num_minutes().max(0) as f64 / 1440.0);
-    let recency = age_days.map(|d| clamp01(1.0 - d / window)).unwrap_or(0.0);
+    // 新秀榜只收 E 档（已收录·扶持期）；30 天窗口从进入 E 档的 tier_since 起算。
+    let is_e = peer.tier.eq_ignore_ascii_case("E");
+    let age_days = peer.tier_since.map(|t| (now - t).num_minutes().max(0) as f64 / 1440.0);
+    let recency = if is_e {
+        age_days.map(|d| clamp01(1.0 - d / window)).unwrap_or(0.0)
+    } else {
+        0.0
+    };
     let score = clamp01(w.newcomer.recency * recency + w.newcomer.quality * rating);
-    let in_window = age_days.is_some_and(|d| d <= window);
+    let in_window = is_e && age_days.is_some_and(|d| d <= window);
     let qualified = in_window
         && matches!(peer.peer_type.as_str(), "channel" | "group" | "forum")
         && peer.status == "active"
+        && is_collected_tier(&peer.tier)
         && !peer.impersonation_risk
         && peer.member_count >= w.thresholds.newcomer_min_members
         && q_raw >= GRADE_E_MIN
@@ -305,6 +311,8 @@ mod tests {
             is_nsfw: false,
             simhash: 0,
             status: "active".into(),
+            tier: "E".to_string(),
+            tier_since: Some(chrono::Utc::now()),
             resident_account_id: None,
             last_crawled_msg_id: 0,
             last_message_at: Some(Utc::now()),
@@ -360,13 +368,12 @@ mod tests {
     }
 
     #[test]
-    fn grade_thresholds_match_admin_contract() {
-        assert_eq!(grade_of(0.80), "A");
-        assert_eq!(grade_of(0.65), "B");
-        assert_eq!(grade_of(0.50), "C");
-        assert_eq!(grade_of(0.35), "D");
-        assert_eq!(grade_of(0.20), "E");
-        assert_eq!(grade_of(0.199), "-");
+    fn collected_tiers_and_priority_ladder() {
+        assert!(is_collected_tier("D") && is_collected_tier("E"));
+        assert!(!is_collected_tier("F") && !is_collected_tier("G"));
+        assert_eq!(tier_rank("D"), tier_rank("E"));
+        assert!(tier_rank("E") > tier_rank("F"));
+        assert!(tier_rank("F") > tier_rank("G"));
     }
 
     #[test]
@@ -389,6 +396,13 @@ mod tests {
 
         let bought = peer("channel", 54_000, 0, 200.0, 0.5, 0.9);
         assert!(!evaluate_channel(&bought, Some(&stats(80, 70, 2, 200.0)), now, &w).qualified);
+
+        // F（已采集待认领）与 G（关键词线索）不得进入频道榜。
+        for tier in ["F", "G"] {
+            let mut unclaimed = fresh.clone();
+            unclaimed.tier = tier.into();
+            assert!(!evaluate_channel(&unclaimed, Some(&stats(60, 55, 0, 4_000.0)), now, &w).qualified);
+        }
     }
 
     #[test]
@@ -444,18 +458,30 @@ mod tests {
     }
 
     #[test]
-    fn newcomer_board_uses_recency_window_and_rating() {
+    fn newcomer_board_uses_e_tier_window_and_rating() {
         let w = BoardWeights::default();
         let now = Utc::now();
-        let p = peer("channel", 2_000, 0, 3_000.0, 0.7, 0.7);
         let st = stats(30, 26, 1, 3_000.0);
-        let new_ev = evaluate_newcomer(&p, Some(&st), Some(now - Duration::days(1)), now, &w);
-        let old_ev = evaluate_newcomer(&p, Some(&st), Some(now - Duration::days(20)), now, &w);
-        let outside = evaluate_newcomer(&p, Some(&st), Some(now - Duration::days(45)), now, &w);
-        let unknown = evaluate_newcomer(&p, Some(&st), None, now, &w);
+        let mut p = peer("channel", 2_000, 0, 3_000.0, 0.7, 0.7);
+        p.tier = "E".into();
+        p.tier_since = Some(now - Duration::days(1));
+        let new_ev = evaluate_newcomer(&p, Some(&st), now, &w);
+        p.tier_since = Some(now - Duration::days(20));
+        let old_ev = evaluate_newcomer(&p, Some(&st), now, &w);
+        p.tier_since = Some(now - Duration::days(45));
+        let outside = evaluate_newcomer(&p, Some(&st), now, &w);
+        p.tier_since = None;
+        let unknown = evaluate_newcomer(&p, Some(&st), now, &w);
         assert!(new_ev.qualified && old_ev.qualified, "{new_ev:?} {old_ev:?}");
         assert!(new_ev.score > old_ev.score);
         assert!(!outside.qualified && !unknown.qualified);
+
+        // D 已毕业、F/G 未收录：都不进新秀榜。
+        for tier in ["D", "F", "G"] {
+            p.tier = tier.into();
+            p.tier_since = Some(now - Duration::days(1));
+            assert!(!evaluate_newcomer(&p, Some(&st), now, &w).qualified, "{tier}");
+        }
     }
 
     #[test]

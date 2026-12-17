@@ -199,6 +199,16 @@ pub trait StorageRepository: Send + Sync {
     async fn resolve_report(&self, id: i64, status: &str, resolution: &str) -> Result<Option<ContentReport>>;
     async fn remove_blacklist_rule(&self, id: i64) -> Result<bool>;
     async fn set_peer_status(&self, peer_id: i64, status: &str) -> Result<bool>;
+
+    /// 生命周期档位流转（G/F/E/D）：认领或审核通过 F/G→E，到期 E→D 等。
+    async fn set_peer_tier(
+        &self,
+        peer_id: i64,
+        tier: &str,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<bool>;
+    /// 新秀扶持期满：所有 E 档且 `tier_since <= cutoff` 的同学自动毕业为 D，返回数量。
+    async fn graduate_expired_newcomers(&self, cutoff: DateTime<Utc>) -> Result<usize>;
     async fn set_peer_nsfw(&self, peer_id: i64, is_nsfw: bool) -> Result<bool>;
     /// Manual category override from the console (`None` clears it).
     async fn set_peer_category(&self, peer_id: i64, category_id: Option<i64>) -> Result<bool>;

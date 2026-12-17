@@ -1683,6 +1683,8 @@ async fn handle_message(
                         is_nsfw: false,
                         simhash: 0,
                         status: "active".to_string(),
+                        tier: "E".to_string(),
+                        tier_since: Some(chrono::Utc::now()),
                         quality_score: 0.5,
                         resident_account_id: None,
                         last_crawled_msg_id: msg.id.0,

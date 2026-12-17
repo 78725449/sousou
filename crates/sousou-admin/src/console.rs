@@ -1757,12 +1757,6 @@ pub async fn admin_list_ranking_entries(
     } else {
         st.engine.storage.peer_window_stats(&peer_ids, 3).await.unwrap_or_default()
     };
-    let first_indexed = if peer_ids.is_empty() {
-        HashMap::new()
-    } else {
-        st.engine.storage.peer_first_indexed(&peer_ids).await.unwrap_or_default()
-    };
-
     let mut enriched: Vec<Value> = Vec::with_capacity(resolved.len());
     for r in resolved {
         let ResolvedEntry { entry: e, doc, peer } = r;
@@ -1814,22 +1808,18 @@ pub async fn admin_list_ranking_entries(
             },
             "newcomer" => peer.as_ref().map(|p| {
                 let label = if resource_type == "channel" { "质量" } else { "活跃" };
-                let ev = rank_algo::evaluate_newcomer(
-                    p,
-                    stats.get(&p.id),
-                    first_indexed.get(&p.id).copied(),
-                    now,
-                    &weights,
-                );
+                let ev = rank_algo::evaluate_newcomer(p, stats.get(&p.id), now, &weights);
                 (label, ev.score)
             }),
             _ => None,
         };
-        // 收录过的频道/群组/新秀展示当前评级（A-E）+ 对应参数；视频不评级，仅展示质量分与成人过滤图标。
+        // 资源等级 = 生命周期档位（D/E 已收录；F/G 线索），不再是 A-E 质量评级；视频不评级。
         let metric = metric_input.map(|(label, value)| {
             let mut obj = json!({ "label": label, "value": value });
             if key != "video" {
-                obj["grade"] = json!(grade_of(value));
+                if let Some(p) = &peer {
+                    obj["grade"] = json!(p.tier);
+                }
             }
             obj
         });
@@ -1873,6 +1863,8 @@ pub async fn admin_list_ranking_entries(
                 "is_nsfw": p.is_nsfw,
             })),
             "is_nsfw": is_nsfw,
+            "tier": peer.as_ref().map(|p| p.tier.clone()),
+            "tier_since": peer.as_ref().and_then(|p| p.tier_since.map(|t| t.to_rfc3339())),
             "source_peer": if key == "video" {
                 peer.as_ref().map(|p| json!({
                     "id": p.id,
@@ -2306,6 +2298,13 @@ async fn apply_submission_to_rankings(
         }
         p.status = "active".to_string();
         p.member_count = members;
+        // 审核通过/认领：F/G 或未建档资源进入 E 档，新秀 30 天从此刻起算；已 E/D 保持原状。
+        if !matches!(p.tier.as_str(), "D" | "E") {
+            p.tier = "E".to_string();
+            p.tier_since = Some(Utc::now());
+        } else if p.tier == "E" && p.tier_since.is_none() {
+            p.tier_since = Some(Utc::now());
+        }
         p.updated_at = Utc::now();
         let _ = st.engine.storage.upsert_peer(&p).await;
     }
@@ -2691,6 +2690,14 @@ pub async fn admin_claim_peer(State(st): State<AdminState>, Path(chat_id): Path<
     let Some(peer) = st.engine.storage.get_peer(chat_id).await? else {
         return Err(ApiError::not_found("频道/群组不存在"));
     };
+    // 认领：F（已采集待认领）/G → E，开始 30 天新秀扶持；E/D 保持原档。
+    if matches!(peer.tier.as_str(), "F" | "G") {
+        let _ = st
+            .engine
+            .storage
+            .set_peer_tier(peer.id, "E", Some(Utc::now()))
+            .await;
+    }
     let settings = GroupSettings {
         chat_id,
         chat_title: peer.title.clone(),
@@ -2836,9 +2843,7 @@ fn submission_capabilities(gs: Option<&GroupSettings>) -> Vec<Value> {
     }
 }
 
-fn grade_of(score: f64) -> &'static str {
-    rank_algo::grade_of(score)
-}
+
 
 pub async fn admin_list_submission_reviews(
     State(st): State<AdminState>,
@@ -2944,7 +2949,8 @@ pub async fn admin_list_submission_reviews(
             obj.insert("capabilities".into(), json!(submission_capabilities(settings.as_ref())));
             obj.insert("live_bot_admin".into(), json!(live_bot_admin));
             obj.insert("wait_hours".into(), json!(wait_hours));
-            obj.insert("grade".into(), json!(grade_of(score)));
+            obj.insert("grade".into(), json!(peer.as_ref().map(|p| p.tier.clone())));
+            obj.insert("score".into(), json!(score));
             obj.insert(
                 "is_nsfw".into(),
                 json!(peer.as_ref().map(|p| p.is_nsfw).unwrap_or(false)),
@@ -3586,7 +3592,8 @@ fn peer_snapshot_value(
         "quality_score": p.quality_score,
         "tgcred_score": p.tgcred_score,
         "score": score,
-        "grade": rank_algo::grade_of(score),
+        "tier": p.tier,
+        "grade": p.tier,
         "is_nsfw": p.is_nsfw,
     });
     if let Some(t) = first_indexed {
@@ -3750,7 +3757,8 @@ fn snapshot_from_entries(
                 "quality_score": peer.map(|p| p.quality_score).unwrap_or(0.0),
                 "tgcred_score": peer.map(|p| p.tgcred_score).unwrap_or(0.0),
                 "score": e.score,
-                "grade": rank_algo::grade_of(e.score),
+                "tier": peer.map(|p| p.tier.clone()).unwrap_or_else(|| "D".to_string()),
+                "grade": peer.map(|p| p.tier.clone()).unwrap_or_else(|| "D".to_string()),
                 "target": e.target,
                 "peer_id": peer.map(|p| p.id),
                 "is_nsfw": peer.map(|p| p.is_nsfw).unwrap_or(false),
@@ -3763,9 +3771,34 @@ fn snapshot_from_entries(
     Value::Array(items)
 }
 
+/// E 档新秀扶持期满（默认 30 天，读取 `ranking_weights.newcomer.window_days`）自动毕业为 D。
+/// 与四榜重算共用定时任务；返回本次升级数量。
+pub async fn expire_newcomer_tiers(st: &AdminState) -> Result<usize> {
+    let weights = load_algorithm_weights(st).await;
+    let days = weights
+        .get("newcomer")
+        .and_then(|v| v.get("window_days"))
+        .and_then(Value::as_f64)
+        .unwrap_or(30.0)
+        .max(1.0);
+    let cutoff = Utc::now() - chrono::Duration::seconds((days * 86400.0).round() as i64);
+    let n = st.engine.storage.graduate_expired_newcomers(cutoff).await?;
+    if n > 0 {
+        audit(
+            st,
+            "peer.tier.graduate",
+            "peers",
+            json!({ "count": n, "window_days": days }),
+        )
+        .await;
+    }
+    Ok(n)
+}
+
 /// 计算四榜并写 `ranking_snapshots` 与 `ranking_entries`；同时兼容旧 metric 定义。
-/// HTTP 手动重算与后台定时任务共用该入口。
+/// HTTP 手动重算与后台定时任务共用该入口（重算前先执行 E→D 新秀期满流转）。
 pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSummary> {
+    let _ = expire_newcomer_tiers(st).await;
     let now = Utc::now();
     let peers_all = st.engine.storage.list_all_peers().await?;
     let defs = st.engine.storage.list_ranking_defs().await?;
@@ -3777,11 +3810,6 @@ pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSumma
         HashMap::new()
     } else {
         st.engine.storage.peer_window_stats(&peer_ids, 3).await.unwrap_or_default()
-    };
-    let first_indexed = if peer_ids.is_empty() {
-        HashMap::new()
-    } else {
-        st.engine.storage.peer_first_indexed(&peer_ids).await.unwrap_or_default()
     };
     let peers_by_id: HashMap<i64, &TgPeer> = peers_all.iter().map(|p| (p.id, p)).collect();
     let mut peers_by_name: HashMap<String, &TgPeer> = HashMap::new();
@@ -3825,8 +3853,8 @@ pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSumma
                 meta: json!({ "peer_id": p.id }),
             });
         }
-        let fi = first_indexed.get(&p.id).copied();
-        let nw = rank_algo::evaluate_newcomer(p, ps, fi, now, &weights);
+        let e_since = p.tier_since;
+        let nw = rank_algo::evaluate_newcomer(p, ps, now, &weights);
         if nw.qualified {
             let kind = if p.peer_type == "channel" { "channel" } else { "group" };
             newcomer_cands.push(RankCandidate {
@@ -3835,12 +3863,12 @@ pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSumma
                 kind: kind.to_string(),
                 score: nw.score,
                 tie: (
-                    fi.map(|t| t.timestamp() as f64).unwrap_or(0.0),
+                    e_since.map(|t| t.timestamp() as f64).unwrap_or(0.0),
                     p.quality_score,
                     p.member_count as i64,
                 ),
-                snapshot: peer_snapshot_value(p, kind, nw.score, fi, Some(activity_at)),
-                meta: json!({ "peer_id": p.id, "first_indexed_at": fi.map(|t| t.to_rfc3339()) }),
+                snapshot: peer_snapshot_value(p, kind, nw.score, e_since, Some(activity_at)),
+                meta: json!({ "peer_id": p.id, "tier_since": e_since.map(|t| t.to_rfc3339()) }),
             });
         }
     }
@@ -4965,9 +4993,8 @@ async fn approve_submission(
         st,
         review.submitted_by,
         &format!(
-            "✅ 你的收录申请已通过（综合分 {:.2}，{} 级），已加入榜单和采集队列。",
-            score,
-            grade_of(score)
+            "✅ 你的收录申请已通过（综合分 {:.2}），已进入 E 级收录并开启 30 天新秀榜扶持。",
+            score
         ),
     )
     .await;
@@ -5053,9 +5080,8 @@ pub async fn evaluate_observations(st: &AdminState) {
         observation.metric_score = score;
         if stats.posts < OBSERVATION_MIN_POSTS || score < OBSERVATION_MIN_SCORE {
             let note = format!(
-                "3 天观察期结束：综合分 {:.2}（{} 级），样本 {} 条，未达到收录门槛（≥{:.2} 且样本 ≥{} 条），本次申请自动驳回。",
+                "3 天观察期结束：综合分 {:.2}，样本 {} 条，未达到收录门槛（≥{:.2} 且样本 ≥{} 条），本次申请自动驳回。",
                 score,
-                grade_of(score),
                 stats.posts,
                 OBSERVATION_MIN_SCORE,
                 OBSERVATION_MIN_POSTS

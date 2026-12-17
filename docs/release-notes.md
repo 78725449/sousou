@@ -50,6 +50,7 @@
 - 热搜/分类/榜单已数据驱动：分类可增删改、排序同步影响 Bot 与 MiniApp；榜单 UI 与人工下架已具备。
 - 四榜算法与定时重算已落地：`sousou-algo/src/rankings.rs` 实现频道（更新+质量）、群组（活跃+在线）、视频（内容质量+互动）、新秀（收录时间窗+评级）评分与硬门槛；`recompute_rankings` 每 600s 同步 `ranking_entries` 与 `ranking_snapshots`，人工条目优先，算法条目下架持久化（软隐藏）。
 - 四榜三端展示已接入：MiniApp 首页新秀/频道/群组/视频标签读取 `/api/rankings` 快照（含时间筛选、评级/人数/来源摘要、点击搜索、空态）；Bot 群频道榜改为总览 + 单榜详情（前 5 条直达搜索）；快照补充 `activity_at / first_indexed_at / published_at` 时间字段。
+- 资源生命周期档位：`tg_peers.tier`（G 关键词线索 / F 已采集待认领 / E 已收录·新秀扶持 / D 扶持期满）+ `tier_since`；搜索排序已收录 D/E 同权 > F > G；E 满 30 天由重算任务自动毕业为 D；新秀榜只收 E 且 `tier_since` 30 天内；存量资源默认 D；后台资源等级展示改为生命周期档位。
 - 热搜榜 / 内容分类契约已落地：迁移 `0027` 移除 `pinned / hidden / weight`，新增 `enabled`；热搜与分类均支持拖拽排序、状态开关、勾选框与序号；三端共用后端顺序；分类选择器全局 120px。
 
 ### 2.2 尚未完成
@@ -71,6 +72,7 @@
 | 2026-12-16 | 收录观察期 | 72h 观察、E 档阈值 0.20、样本 ≥ 10、掉管理员驳回通知；见 `docs/submission-review-flow.md` |
 | 2026-12-16 | 群组能力字典 | `group_settings.capabilities`；审核队列 BOT 列显示 x/8 能力来源 |
 | 2026-12-16 | 四榜算法落地 | `rankings.rs` 四榜评分/门槛/权重 + `recompute_rankings` 定时重算 + 算法条目下架持久化；见 `docs/ranking-algorithms-design.md` §7 |
+| 2026-12-17 | 资源生命周期档位 | G→F→E→D：搜索同权 D/E、F/G 降级；E 30 天新秀扶持期满自动 D；迁移 `0028_resource_tiers.sql`；新秀榜用 E 档 `tier_since` |
 | 2026-12-16 | 后台列表单一化 | 所有列表迁移 `dataTable`；`toolbar → table-modern → bulkbar` 统一骨架 |
 | 2026-12-16 | 后台表单契约 | `formCard / form-grid / form-actions` 落地到广告定价、收款通道、收录规则 |
 | 2026-12-16 | 控制中心 | 工作台与搜索分析合并为一级直达「控制中心」；侧栏改为可折叠图标栏；搜索时间筛选进入搜索量面板 |

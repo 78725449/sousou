@@ -217,10 +217,13 @@ impl HomeMixerPipeline {
 
         let now = Utc::now();
         let mut scored_hits: Vec<RankedHit> = Vec::with_capacity(visible_candidates.len());
+        let mut tier_by_doc: HashMap<String, u8> = HashMap::with_capacity(visible_candidates.len());
 
         for cand in visible_candidates {
             let doc = cand.document;
             let peer = peers_map.get(&doc.peer_id);
+            // G/F 未收录档位仍然可被搜到，但永远排在已收录（D/E，同权）之后。
+            tier_by_doc.insert(doc.doc_id.clone(), peer.map(|p| p.search_tier_rank()).unwrap_or(2));
             let peer_tgcred = peer.map(|p| p.tgcred_score).unwrap_or(0.18);
             let peer_members = peer.map(|p| p.member_count).unwrap_or(0);
             let impersonation_warning = peer.map(|p| p.impersonation_risk).unwrap_or(false);
@@ -371,7 +374,11 @@ impl HomeMixerPipeline {
             });
         }
 
-        scored_hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        scored_hits.sort_by(|a, b| {
+            let ta = tier_by_doc.get(&a.document.doc_id).copied().unwrap_or(2);
+            let tb = tier_by_doc.get(&b.document.doc_id).copied().unwrap_or(2);
+            tb.cmp(&ta).then_with(|| b.score.total_cmp(&a.score))
+        });
 
         // Stage 6: DiversitySelector (Text SimHash folding + MediaContentHash folding + per-peer cap)
         let mut selected: Vec<RankedHit> = Vec::new();
@@ -628,6 +635,8 @@ mod tests {
                 is_nsfw: false,
                 simhash: 0,
                 status: "active".into(),
+                tier: "E".to_string(),
+                tier_since: Some(chrono::Utc::now()),
                 quality_score: 0.5,
                 resident_account_id: None,
                 last_crawled_msg_id: 0,
@@ -650,6 +659,8 @@ mod tests {
                 is_nsfw: false,
                 simhash: 0,
                 status: "active".into(),
+                tier: "E".to_string(),
+                tier_since: Some(chrono::Utc::now()),
                 quality_score: 0.5,
                 resident_account_id: None,
                 last_crawled_msg_id: 0,
@@ -673,6 +684,8 @@ mod tests {
                 is_nsfw: false,
                 simhash: 0,
                 status: "active".into(),
+                tier: "E".to_string(),
+                tier_since: Some(chrono::Utc::now()),
                 quality_score: 0.5,
                 resident_account_id: None,
                 last_crawled_msg_id: 0,

@@ -150,6 +150,8 @@ mod tests {
             is_nsfw: false,
             simhash: 0,
             status: "active".into(),
+            tier: "E".to_string(),
+            tier_since: Some(chrono::Utc::now()),
             resident_account_id: None,
             last_crawled_msg_id: 0,
             last_message_at: None,

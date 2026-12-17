@@ -2,6 +2,9 @@ use sousou_core::*;
 use sousou_index::{seed::seed_demo_ecosystem, SearchEngine};
 use sousou_storage::MemoryStorage;
 use std::sync::Arc;
+async fn h_storage_tier(storage: &MemoryStorage, peer_id: i64) -> String {
+    storage.get_peer(peer_id).await.unwrap().unwrap().tier
+}
 
 #[tokio::test]
 async fn test_end_to_end_video_vertical_anti_bait_scam_and_monetization() {
@@ -142,6 +145,8 @@ async fn unrelated_documents_are_not_padded_into_results() {
         is_nsfw: false,
         simhash: 0,
         status: "active".into(),
+        tier: "E".to_string(),
+        tier_since: Some(chrono::Utc::now()),
         quality_score: 0.5,
         resident_account_id: None,
         last_crawled_msg_id: 0,
@@ -188,6 +193,8 @@ async fn a_small_group_stuffing_a_popular_name_ranks_below_the_real_channels() {
         is_nsfw: true,
         simhash: 0,
         status: "active".into(),
+        tier: "E".to_string(),
+        tier_since: Some(chrono::Utc::now()),
         quality_score: 0.5,
         resident_account_id: None,
         last_crawled_msg_id: 0,
@@ -240,6 +247,8 @@ async fn a_small_channel_read_beyond_its_subscribers_outranks_a_big_one_with_bou
         is_nsfw: true,
         simhash: 0,
         status: "active".into(),
+        tier: "E".to_string(),
+        tier_since: Some(chrono::Utc::now()),
         resident_account_id: None,
         last_crawled_msg_id: 0,
         last_message_at: Some(chrono::Utc::now() - chrono::Duration::days(3)),
@@ -287,6 +296,8 @@ async fn the_same_query_follows_each_users_taste_for_adult_content() {
         is_nsfw: adult,
         simhash: 0,
         status: "active".into(),
+        tier: "E".to_string(),
+        tier_since: Some(chrono::Utc::now()),
         resident_account_id: None,
         last_crawled_msg_id: 0,
         last_message_at: None,
@@ -319,4 +330,70 @@ async fn the_same_query_follows_each_users_taste_for_adult_content() {
         .await
         .unwrap();
     assert!(resp.hits.iter().any(|h| h.document.peer_id == -41), "still found when asked for");
+}
+
+#[tokio::test]
+async fn collected_tiers_rank_before_uncollected_f_and_g() {
+    let storage = Arc::new(MemoryStorage::new());
+    let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
+
+    fn tier_peer(id: i64, username: &str, tier: &str) -> TgPeer {
+        TgPeer {
+            id,
+            username: Some(username.into()),
+            invite_hash: None,
+            peer_type: "channel".into(),
+            title: format!("tierordercheck {username}"),
+            about: "tierordercheck 频道说明".into(),
+            member_count: 5_000,
+            online_count: 0,
+            avg_views: 1_000.0,
+            active_posters_ratio: 0.0,
+            tgcred_score: 0.5,
+            quality_score: 0.5,
+            impersonation_risk: false,
+            is_nsfw: false,
+            simhash: 0,
+            status: "active".into(),
+            tier: tier.into(),
+            tier_since: Some(chrono::Utc::now()),
+            resident_account_id: None,
+            last_crawled_msg_id: 0,
+            last_message_at: None,
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    engine.ingest_peer(tier_peer(9001, "tier_chan", "D")).await.unwrap();
+    engine.ingest_peer(tier_peer(9002, "tier_f", "F")).await.unwrap();
+    engine.ingest_peer(tier_peer(9003, "tier_g", "G")).await.unwrap();
+
+    // 生命周期流转：G 首次采集成功 → F；D/E 重采集不回到 E。
+    engine.ingest_peer(tier_peer(9004, "tier_g2", "G")).await.unwrap();
+    let mut regathered = tier_peer(9004, "tier_g2", "E");
+    regathered.title = "tierordercheck tier_g2 recrawled".into();
+    engine.ingest_peer(regathered).await.unwrap();
+    assert_eq!(h_storage_tier(&storage, 9004).await, "F");
+    let mut recrawled_d = tier_peer(9001, "tier_chan", "E");
+    recrawled_d.title = "tierordercheck tier_chan recrawled".into();
+    engine.ingest_peer(recrawled_d).await.unwrap();
+    assert_eq!(h_storage_tier(&storage, 9001).await, "D");
+
+    let resp = engine
+        .search(SearchRequest {
+            raw_query: "tierordercheck".into(),
+            page_size: 12,
+            bot_profile: BotProfileMode::FullAccess,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let order: Vec<&str> = resp
+        .hits
+        .iter()
+        .filter_map(|h| h.document.peer_username.as_deref())
+        .collect();
+    let pos = |name: &str| order.iter().position(|x| *x == name).unwrap_or_else(|| panic!("{name} missing: {order:?}"));
+    assert!(pos("tier_chan") < pos("tier_f"), "{order:?}");
+    assert!(pos("tier_f") < pos("tier_g"), "{order:?}");
 }

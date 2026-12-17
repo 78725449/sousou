@@ -26,6 +26,7 @@ const DISCOVERY_LINKS_SQL: &str = include_str!("../../../migrations/0015_discove
 const FEDERATION_NODES_SQL: &str = include_str!("../../../migrations/0016_federation_nodes.sql");
 const MENU_RANKINGS_SQL: &str = include_str!("../../../migrations/0017_menu_rankings.sql");
 const BOT_DOC_KIND_SQL: &str = include_str!("../../../migrations/0018_bot_doc_kind.sql");
+const RESOURCE_TIERS_SQL: &str = include_str!("../../../migrations/0028_resource_tiers.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -303,6 +304,7 @@ impl PostgresRedisStorage {
             ("0016_federation_nodes", FEDERATION_NODES_SQL),
             ("0017_menu_rankings", MENU_RANKINGS_SQL),
             ("0018_bot_doc_kind", BOT_DOC_KIND_SQL),
+            ("0028_resource_tiers", RESOURCE_TIERS_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -368,6 +370,8 @@ impl PostgresRedisStorage {
             is_nsfw: row.get("is_nsfw"),
             simhash: row.get::<i64, _>("simhash") as u64,
             status: row.get("status"),
+            tier: row.try_get("tier").unwrap_or_else(|_| "D".to_string()),
+            tier_since: row.try_get("tier_since").ok().flatten(),
             resident_account_id: row.get("resident_account_id"),
             last_crawled_msg_id: row.get("last_crawled_msg_id"),
             last_message_at: row.get("last_message_at"),
@@ -541,8 +545,8 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO tg_peers (
                 id, username, invite_hash, peer_type, title, about, member_count, online_count,
                 avg_views, active_posters_ratio, tgcred_score, impersonation_risk, is_nsfw,
-                simhash, status, resident_account_id, last_crawled_msg_id, last_message_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NOW())
+                simhash, status, tier, tier_since, resident_account_id, last_crawled_msg_id, last_message_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,NOW())
             ON CONFLICT (id) DO UPDATE SET
                 username = COALESCE(EXCLUDED.username, tg_peers.username),
                 peer_type = EXCLUDED.peer_type,
@@ -556,6 +560,8 @@ impl StorageRepository for PostgresRedisStorage {
                 active_posters_ratio = EXCLUDED.active_posters_ratio,
                 is_nsfw = EXCLUDED.is_nsfw,
                 simhash = EXCLUDED.simhash,
+                tier = EXCLUDED.tier,
+                tier_since = EXCLUDED.tier_since,
                 resident_account_id = EXCLUDED.resident_account_id,
                 last_crawled_msg_id = GREATEST(tg_peers.last_crawled_msg_id, EXCLUDED.last_crawled_msg_id),
                 last_message_at = COALESCE(EXCLUDED.last_message_at, tg_peers.last_message_at),
@@ -577,6 +583,8 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(peer.is_nsfw)
         .bind(peer.simhash as i64)
         .bind(&peer.status)
+        .bind(&peer.tier)
+        .bind(peer.tier_since)
         .bind(&peer.resident_account_id)
         .bind(peer.last_crawled_msg_id)
         .bind(peer.last_message_at)
@@ -2321,6 +2329,36 @@ impl StorageRepository for PostgresRedisStorage {
             .await
             .map_err(db_err)?;
         Ok(res.rows_affected() > 0)
+    }
+
+    async fn set_peer_tier(
+        &self,
+        peer_id: i64,
+        tier: &str,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE tg_peers SET tier = $1, tier_since = $2, updated_at = NOW() WHERE id = $3",
+        )
+        .bind(tier.trim().to_ascii_uppercase())
+        .bind(since)
+        .bind(peer_id)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn graduate_expired_newcomers(&self, cutoff: DateTime<Utc>) -> Result<usize> {
+        let res = sqlx::query(
+            "UPDATE tg_peers SET tier = 'D', tier_since = NOW(), updated_at = NOW() \
+             WHERE tier = 'E' AND tier_since IS NOT NULL AND tier_since <= $1",
+        )
+        .bind(cutoff)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(res.rows_affected() as usize)
     }
 
     async fn set_peer_nsfw(&self, peer_id: i64, is_nsfw: bool) -> Result<bool> {

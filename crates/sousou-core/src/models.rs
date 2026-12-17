@@ -249,6 +249,9 @@ pub struct ContentStats {
 fn default_quality_score() -> f64 {
     0.5
 }
+fn default_resource_tier() -> String {
+    "D".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TgPeer {
@@ -271,12 +274,35 @@ pub struct TgPeer {
     pub is_nsfw: bool,
     pub simhash: u64,
     pub status: String,
+    /// 资源档位：G 关键词线索（未采集）、F 已采集待认领、E 已收录·新秀扶持期、D 已收录·扶持期满。
+    /// 与审核状态 `status` 正交；默认 D（历史已收录资源毕业状态）。
+    #[serde(default = "default_resource_tier")]
+    pub tier: String,
+    /// 进入当前档位的时间；新秀榜 30 天窗口以 E 档的 `tier_since` 起算。
+    #[serde(default)]
+    pub tier_since: Option<DateTime<Utc>>,
     pub resident_account_id: Option<String>,
     pub last_crawled_msg_id: i32,
     pub last_message_at: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
 }
 
+impl TgPeer {
+    /// 已收录档位（D/E）。G/F 虽可搜索但不算「已收录」，不得进入榜单/收录默认口径。
+    pub fn is_collected_tier(&self) -> bool {
+        matches!(self.tier.trim().to_ascii_uppercase().as_str(), "D" | "E")
+    }
+
+    /// 搜索优先层：D/E = 2（已收录，同权），F = 1，G = 0（未知按已收录兼容）。
+    pub fn search_tier_rank(&self) -> u8 {
+        match self.tier.trim().to_ascii_uppercase().as_str() {
+            "G" => 0,
+            "F" => 1,
+            "E" | "D" => 2,
+            _ => 2,
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexedDocument {
     pub doc_id: String,

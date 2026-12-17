@@ -337,6 +337,13 @@ impl StorageRepository for MemoryStorage {
             next.quality_score = existing.quality_score;
             next.impersonation_risk = existing.impersonation_risk;
             next.last_crawled_msg_id = next.last_crawled_msg_id.max(existing.last_crawled_msg_id);
+            if next.tier.trim().is_empty() {
+                next.tier = existing.tier.clone();
+                next.tier_since = existing.tier_since;
+            }
+        } else if next.tier.trim().is_empty() {
+            next.tier = "E".to_string();
+            next.tier_since = Some(Utc::now());
         }
         self.peers.insert(peer.id, next);
         Ok(())
@@ -1383,6 +1390,34 @@ impl StorageRepository for MemoryStorage {
         };
         p.status = status.to_string();
         Ok(true)
+    }
+    async fn set_peer_tier(
+        &self,
+        peer_id: i64,
+        tier: &str,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        let Some(mut p) = self.peers.get_mut(&peer_id) else {
+            return Ok(false);
+        };
+        p.tier = tier.trim().to_ascii_uppercase();
+        p.tier_since = since;
+        p.updated_at = Utc::now();
+        Ok(true)
+    }
+
+    async fn graduate_expired_newcomers(&self, cutoff: DateTime<Utc>) -> Result<usize> {
+        let mut n = 0usize;
+        for mut e in self.peers.iter_mut() {
+            let p = e.value_mut();
+            if p.tier.eq_ignore_ascii_case("E") && p.tier_since.is_some_and(|t| t <= cutoff) {
+                p.tier = "D".to_string();
+                p.tier_since = Some(Utc::now());
+                p.updated_at = Utc::now();
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     async fn set_peer_nsfw(&self, peer_id: i64, is_nsfw: bool) -> Result<bool> {
