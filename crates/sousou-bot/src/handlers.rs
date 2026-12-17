@@ -113,6 +113,8 @@ fn menu_item_button(ctx: &BotRuntimeContext, it: &MenuItem) -> Option<InlineKeyb
                 .map(|u| InlineKeyboardButton::url(label, u)),
             "me" if !new_message => Some(InlineKeyboardButton::callback(label, "menu|me")),
             "earn" if !new_message => Some(InlineKeyboardButton::callback(label, "menu|earn")),
+            "group_manage" if !new_message => Some(InlineKeyboardButton::callback(label, "me|assets|group")),
+            "channel_manage" if !new_message => Some(InlineKeyboardButton::callback(label, "me|assets|channel")),
             _ => Some(InlineKeyboardButton::callback(label, format!("menu|node|{}", it.id))),
         },
         "hot_keywords" if !new_message => Some(InlineKeyboardButton::callback(label, "menu|hot")),
@@ -155,6 +157,18 @@ async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboard
         return Vec::new();
     }
     menu_rows_for(ctx, &roots)
+}
+
+async fn root_welcome_text(ctx: &BotRuntimeContext) -> String {
+    ctx.engine
+        .storage
+        .get_setting("bot_menu_root_text")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| START_WELCOME.to_string())
 }
 
 const START_WELCOME: &str = concat!(
@@ -1516,6 +1530,8 @@ async fn render_menu_node(
         "action" => match node.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
             "me" => Some(render_me_overview(ctx, uid, display_name).await),
             "earn" => Some(render_earn_home(ctx, uid).await),
+            "group_manage" => Some(render_me_assets(ctx, uid, "group").await),
+            "channel_manage" => Some(render_me_assets(ctx, uid, "channel").await),
             _ => None,
         },
         _ => {
@@ -2015,7 +2031,8 @@ async fn handle_message(
             return Ok(());
         }
         let rows = start_menu_rows(&ctx).await;
-        bot.send_message(msg.chat.id, START_WELCOME)
+        let welcome = root_welcome_text(&ctx).await;
+        bot.send_message(msg.chat.id, welcome)
             .parse_mode(ParseMode::Html)
             .reply_markup(InlineKeyboardMarkup::new(rows))
             .await?;
@@ -3142,8 +3159,9 @@ async fn handle_callback(
             let _ = bot.answer_callback_query(q.id.clone()).await;
             if let Some(message) = q.regular_message() {
                 let rows = start_menu_rows(&ctx).await;
+                let welcome = root_welcome_text(&ctx).await;
                 let _ = bot
-                    .edit_message_text(message.chat.id, message.id, START_WELCOME)
+                    .edit_message_text(message.chat.id, message.id, welcome)
                     .parse_mode(ParseMode::Html)
                     .reply_markup(InlineKeyboardMarkup::new(rows))
                     .await;
@@ -3188,8 +3206,9 @@ async fn handle_callback(
                 None => {
                     let rows = start_menu_rows(&ctx).await;
                     if let Some(message) = q.regular_message() {
+                        let welcome = root_welcome_text(&ctx).await;
                         let _ = bot
-                            .edit_message_text(message.chat.id, message.id, START_WELCOME)
+                            .edit_message_text(message.chat.id, message.id, welcome)
                             .parse_mode(ParseMode::Html)
                             .reply_markup(InlineKeyboardMarkup::new(rows))
                             .await;

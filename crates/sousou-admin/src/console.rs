@@ -68,6 +68,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/federation/snapshot", get(get_federation_snapshot_admin))
         .route("/api/admin/collector/nodes", get(list_collector_nodes_admin))
         .route("/api/admin/menu-items", get(list_menu_items_admin).post(upsert_menu_item_admin))
+        .route("/api/admin/menu-root", get(get_menu_root_admin).post(set_menu_root_admin))
         .route("/api/admin/menu-items/{id}", delete(delete_menu_item_admin))
         .route("/api/admin/rankings", get(list_rankings_admin).post(upsert_ranking_def_admin))
         .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))
@@ -4881,6 +4882,33 @@ async fn list_menu_items_admin(State(st): State<AdminState>) -> ApiResult {
     Ok(Json(json!({ "menu_items": st.engine.storage.list_menu_items().await? })))
 }
 
+async fn get_menu_root_admin(State(st): State<AdminState>) -> ApiResult {
+    let text = st
+        .engine
+        .storage
+        .get_setting("bot_menu_root_text")
+        .await?
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
+    Ok(Json(json!({ "text": text })))
+}
+
+#[derive(Deserialize)]
+struct MenuRootReq {
+    #[serde(default)]
+    text: String,
+}
+
+async fn set_menu_root_admin(State(st): State<AdminState>, Json(body): Json<MenuRootReq>) -> ApiResult {
+    let text = body.text.trim().to_string();
+    st.engine
+        .storage
+        .put_setting("bot_menu_root_text", &json!(text))
+        .await?;
+    audit(&st, "menu.root.update", "menu_root", json!({})).await;
+    Ok(Json(json!({ "text": text })))
+}
+
 #[derive(Deserialize)]
 struct MenuItemReq {
     #[serde(default)]
@@ -4966,9 +4994,12 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
         }
         "action" => {
             let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
-            if !matches!(action, "me" | "earn" | "add_to_group" | "add_to_channel") {
+            if !matches!(
+                action,
+                "me" | "earn" | "group_manage" | "channel_manage" | "add_to_group" | "add_to_channel"
+            ) {
                 return Err(ApiError::bad_request(
-                    "action payload.action must be me|earn|add_to_group|add_to_channel",
+                    "action payload.action must be me|earn|group_manage|channel_manage|add_to_group|add_to_channel",
                 ));
             }
         }
