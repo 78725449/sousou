@@ -1685,17 +1685,19 @@ async function renderRanking(params) {
 
 // ---------------------------------------------------------------------------- keywords
 
-async function renderKeywords() {
+async function renderHitRules() {
   const data = await api('/api/admin/keywords');
+  const categories = Array.isArray(data.categories) ? data.categories : [];
 
   const save = async (cat, terms) => {
     await api(`/api/admin/keywords/${cat.id}`, { method: 'PUT', body: { terms } });
     await afterMutation();
   };
 
-  const categoryPanel = (cat) => {
-    const locked = new Set(cat.locked);
-    const chips = h('ul', { class: 'term-list', 'aria-label': `${cat.label}词条` }, cat.terms.map((term) => {
+  const termsCell = (cat) => {
+    const locked = new Set(cat.locked || []);
+    if (!cat.terms.length) return h('span', { class: 'muted', text: '暂无关键词' });
+    return h('ul', { class: 'term-list', 'aria-label': `${cat.label}词条` }, cat.terms.map((term) => {
       const isLocked = locked.has(term);
       return h('li', { class: `term${isLocked ? ' locked' : ''}` },
         h('span', { text: term }),
@@ -1706,8 +1708,7 @@ async function renderKeywords() {
               type: 'button', class: 'term-btn', 'aria-label': `修改 ${term}`, text: '改',
               onclick: async () => {
                 const done = await formDialog({
-                  title: `修改「${term}」`,
-                  description: cat.label,
+                  title: `修改「${term}」`, description: cat.label,
                   fields: [{ name: 'term', label: '新的词', required: true, maxlength: 40, value: term }],
                   submitLabel: '保存',
                   onSubmit: (v) => save(cat, cat.terms.map((t) => (t === term ? v.term : t))),
@@ -1723,8 +1724,7 @@ async function renderKeywords() {
                   description: ['hard_block', 'minor_strong'].includes(cat.id)
                     ? `从「${cat.label}」里移除，立即生效：之后含有「${term}」的涉未成年内容将不再被这条规则拦截。`
                     : `从「${cat.label}」里移除。立即生效。`,
-                  submitLabel: '删除',
-                  tone: 'danger',
+                  submitLabel: '删除', tone: 'danger',
                   onSubmit: () => save(cat, cat.terms.filter((t) => t !== term)),
                 });
                 if (done) toast(`已删除「${term}」`);
@@ -1732,42 +1732,63 @@ async function renderKeywords() {
             }),
           ]);
     }));
-
-    const input = h('input', { type: 'text', maxlength: 40, class: 'grow', placeholder: '新增词，多个用逗号或空格分开', 'aria-label': `新增${cat.label}` });
-    const addForm = h('form', {
-      class: 'toolbar',
-      onsubmit: async (e) => {
-        e.preventDefault();
-        const added = input.value.split(/[,，\s]+/).map((t) => t.trim()).filter(Boolean);
-        if (!added.length) return;
-        await run(e.submitter, async () => {
-          await save(cat, [...cat.terms, ...added]);
-          toast(`已添加 ${added.length} 个词到「${cat.label}」`);
-        });
-      },
-    }, input, h('button', { type: 'submit', class: 'btn btn-primary', text: '添加' }));
-
-    const reset = button('恢复默认', async () => {
-      const done = await formDialog({
-        title: `「${cat.label}」恢复默认？`,
-        description: '会用内置的默认词表替换当前列表，你添加的词会被移除。',
-        submitLabel: '恢复默认',
-        tone: 'danger',
-        onSubmit: () => api(`/api/admin/keywords/${cat.id}/reset`, { method: 'POST' }),
-      });
-      if (done) { toast(`「${cat.label}」已恢复默认`); await afterMutation(); }
-    }, 'btn btn-sm btn-quiet');
-
-    return panel(`${cat.label}（${cat.terms.length}）`, h('div', { class: 'stack' }, addForm, chips),
-      { hint: cat.description, actions: [reset] });
   };
 
-  // Rule tester
-  const testInput = h('textarea', { rows: 3, placeholder: '贴一段频道名、简介或搜索词，看会命中哪些规则', 'aria-label': '测试文本' });
-  const testOut = h('div', { class: 'stack' });
+  const addTerms = async (cat) => {
+    const done = await formDialog({
+      title: `添加关键词到「${cat.label}」`,
+      description: cat.description || '',
+      fields: [{ name: 'terms', label: '关键词（多个用逗号或空格分开）', required: true, maxlength: 400 }],
+      submitLabel: '添加',
+      onSubmit: async (v) => {
+        const added = String(v.terms || '').split(/[,，\s]+/).map((t) => t.trim()).filter(Boolean);
+        if (!added.length) throw new Error('请输入至少一个关键词');
+        await save(cat, [...cat.terms, ...added]);
+      },
+    });
+    if (done) toast(`已添加到「${cat.label}」`);
+  };
+
+  const resetCat = async (cat) => {
+    const done = await formDialog({
+      title: `「${cat.label}」恢复默认？`,
+      description: '会用内置的默认词表替换当前列表，你添加的词会被移除。',
+      submitLabel: '恢复默认', tone: 'danger',
+      onSubmit: () => api(`/api/admin/keywords/${cat.id}/reset`, { method: 'POST' }),
+    });
+    if (done) { toast(`「${cat.label}」已恢复默认`); await afterMutation(); }
+  };
+
+  const table = dataTable({
+    caption: '命中规则',
+    rows: categories,
+    selectable: false,
+    empty: '暂无命中规则。',
+    columns: [
+      {
+        label: '规则',
+        render: (cat) => h('div', { class: 'row' },
+          h('b', { text: cat.label }),
+          h('span', { class: 'chip', text: String(cat.terms.length) }),
+          infoDot(cat.description || cat.label)),
+      },
+      { label: '关键词', render: termsCell },
+      {
+        label: '操作', class: 'tight',
+        render: (cat) => h('div', { class: 'row actions-nowrap' },
+          button('添加', () => addTerms(cat), 'btn btn-sm btn-primary'),
+          button('恢复默认', () => resetCat(cat), 'btn btn-sm btn-quiet')),
+      },
+    ],
+  });
+
+  const testInput = h('input', {
+    type: 'search', placeholder: '输入文本，测试会命中哪些规则', 'aria-label': '测试文本',
+  });
+  const testOut = h('div');
   const verdictText = { accept: '通过', reject: '拒绝', review: '转人工审核' };
-  const testForm = h('form', {
-    class: 'stack',
+  const testBar = h('form', {
+    class: 'toolbar list-toolbar',
     onsubmit: async (e) => {
       e.preventDefault();
       const text = testInput.value.trim();
@@ -1775,38 +1796,35 @@ async function renderKeywords() {
       await run(e.submitter, async () => {
         const r = await api('/api/admin/keywords/test', { method: 'POST', body: { text } });
         const v = r.channel_verdict;
-        testOut.replaceChildren(kv([
+        testOut.replaceChildren(panel('测试结果', kv([
           ['作为内容 / 频道', r.content.blocked ? h('span', { class: 'badge bad', text: `拦截：${r.content.reason}` }) : h('span', { class: 'badge good', text: '不拦截' })],
           ['作为搜索词', r.query.blocked ? h('span', { class: 'badge bad', text: `拒绝：${r.query.reason}` }) : h('span', { class: 'badge good', text: '允许' })],
           ['年龄存疑', r.age_review ? `命中「${r.age_review[0]}」+「${r.age_review[1]}」→ 转人工` : '否'],
           ['网赌得分', `${r.gambling_score}（≥ 3 判定网赌）`],
           ['诈骗命中', `${r.fraud_hits}（≥ 2 判定诈骗）`],
           ['频道审核结论', `${verdictText[v.decision] || v.decision}${v.reason ? '：' + (LABELS.reason[v.reason] || v.reason) : ''}${v.note ? '（' + v.note + '）' : ''}`],
-        ]));
+        ])));
       });
     },
-  }, testInput, h('div', { class: 'row' }, h('button', { type: 'submit', class: 'btn', text: '测试' })), testOut);
+  },
+    ruleTabs('hit'),
+    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), testInput),
+    h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: '测试' }),
+    button('全部重审', async () => {
+      await api('/api/admin/curation/rereview', { method: 'POST' });
+      toast('已开始重新审核，完成后可在操作日志查看结果');
+    }, 'btn btn-sm'));
 
-  const rereview = button('按新词表重新审核全部频道', async () => {
-    await api('/api/admin/curation/rereview', { method: 'POST' });
-    toast('已开始重新审核，完成后可在操作日志查看结果');
-  });
-
-  return {
-    actions: [rereview],
-    body: h('div', { class: 'stack' },
-      panel('测试', testForm, { hint: '修改词表前后都可以用它确认效果。测试不会修改任何数据。' }),
-      data.categories.map(categoryPanel)),
-  };
+  return { actions: [], body: h('div', { class: 'stack' }, testBar, testOut, table) };
 }
-
-// ---------------------------------------------------------------------------- takedown rules
 
 async function renderTakedownRules(params) {
   const content = await renderContent(params, { section: 'rule-center', extra: { tab: 'takedown' } });
+  const toolbar = h('div', { class: 'toolbar list-toolbar' }, ruleTabs('takedown'), h('span', { class: 'grow' }));
   return {
     actions: content.actions || [],
     body: h('div', { class: 'stack' },
+      toolbar,
       panel('自动下架口径', kv([
         ['语言', '非中文频道下线；人工复核结论优先'],
         ['网赌', '赌博得分 ≥ 3 判定'],
@@ -2047,7 +2065,7 @@ const SECTIONS = [
   { id: 'collection-items', group: '运维管理', label: '收录内容', title: '收录内容', desc: '已收录的视频、图片、音乐、消息、机器人与文件；按收录时间倒序。', render: renderCollectionItems },
   { id: 'submission-queue', group: '运维管理', label: '审核队列', title: '审核队列', desc: '群主/频道主把机器人设为管理员后提交的收录申请；通过后自动进入采集与榜单。', render: renderSubmissionQueue },
   { id: 'rule-center', group: '运维管理', label: '规则中心', title: '规则中心', desc: '统一管理收录规则、下架规则与命中规则。', render: renderRuleCenter },
-  { id: 'algorithm-weights', group: '运维管理', hidden: true, label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAlgorithmWeights },
+  { id: 'algorithm-weights', group: '运维管理', hidden: true, label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAdmissionRules },
   { id: 'user-list', group: '运维管理', label: '用户列表', title: '用户列表', desc: '用户 ID、余额、近期搜索关键词与运营画像；点击余额列可排序。', render: renderUserList },
   { id: 'reports', group: '运维管理', label: '举报处理', countKey: 'open_reports', title: '举报处理', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
   { id: 'content', group: '运维管理', hidden: true, label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
@@ -2070,7 +2088,7 @@ const SECTIONS = [
   { id: 'system-settings', group: '系统管理', label: '系统设置', title: '系统设置', desc: '服务状态、索引指标与后台任务心跳；敏感配置由环境变量管理。', render: renderSystemSettings },
   { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
   { id: 'bots', group: 'BOT管理', label: 'BOT管理', title: 'BOT管理', desc: '已配置的 Bot 端点、运行模式与 Telegram 入口。', render: renderBots },
-  { id: 'keywords', group: '运维管理', hidden: true, label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderKeywords },
+  { id: 'keywords', group: '运维管理', hidden: true, label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderHitRules },
   { id: 'ranking', group: '系统管理', label: '排序调试', title: '排序调试', desc: '调整排序权重，并用真实查询查看每条结果的得分构成。', render: renderRanking },
   { id: 'audit', group: '系统管理', label: '操作日志', title: '操作日志', desc: '资金、内容治理、收录审核和系统操作的记录。', render: renderAudit },
 ];
@@ -3354,7 +3372,21 @@ function weightPanel(title, key, keys, section, hint) {
   ), { hint });
 }
 
-async function renderAlgorithmWeights() {
+function ruleTabs(tab) {
+  return segmented([
+    ['admission', '收录规则'],
+    ['takedown', '下架规则'],
+    ['hit', '命中规则'],
+  ], tab, (v) => { location.hash = hashFor('rule-center', { tab: v }); }, '规则类型');
+}
+
+function inlineRuleInput(label, name, value, step = '0.01') {
+  return h('label', { class: 'rule-param' },
+    h('span', { text: label }),
+    h('input', { type: 'number', name, min: '0', step, value: value == null ? '' : String(value) }));
+}
+
+async function renderAdmissionRules() {
   const data = await api('/api/admin/algorithm-weights');
   const w = data.weights || {};
   const channel = w.channel || {};
@@ -3367,46 +3399,66 @@ async function renderAlgorithmWeights() {
     onsubmit: async (e) => {
       e.preventDefault();
       const n = (name) => Number(form.elements.namedItem(name)?.value || 0);
-      const body = {
-        weights: {
-          version: 1,
-          channel: { quality: n('channel.quality'), freshness: n('channel.freshness'), tgcred_share: n('channel.tgcred_share'), freshness_half_life_hours: n('channel.freshness_half_life_hours') },
-          group: { online: n('group.online'), activity: n('group.activity'), freshness: n('group.freshness'), freshness_half_life_hours: n('group.freshness_half_life_hours') },
-          video: { quality: n('video.quality'), engagement: n('video.engagement') },
-          newcomer: { recency: n('newcomer.recency'), quality: n('newcomer.quality'), tgcred_share: n('newcomer.tgcred_share'), window_days: n('newcomer.window_days') },
-          thresholds: {
-            group_min_members: Math.round(n('thresholds.group_min_members')),
-            channel_min_members: Math.round(n('thresholds.channel_min_members')),
-            newcomer_min_members: Math.round(n('thresholds.newcomer_min_members')),
-          },
+      const body = { weights: {
+        version: 1,
+        channel: { quality: n('channel.quality'), freshness: n('channel.freshness'), tgcred_share: n('channel.tgcred_share'), freshness_half_life_hours: n('channel.freshness_half_life_hours') },
+        group: { online: n('group.online'), activity: n('group.activity'), freshness: n('group.freshness'), freshness_half_life_hours: n('group.freshness_half_life_hours') },
+        video: { quality: n('video.quality'), engagement: n('video.engagement') },
+        newcomer: { recency: n('newcomer.recency'), quality: n('newcomer.quality'), tgcred_share: n('newcomer.tgcred_share'), window_days: n('newcomer.window_days') },
+        thresholds: {
+          group_min_members: Math.round(n('thresholds.group_min_members')),
+          channel_min_members: Math.round(n('thresholds.channel_min_members')),
+          newcomer_min_members: Math.round(n('thresholds.newcomer_min_members')),
         },
-      };
+      } };
       try {
         await api('/api/admin/algorithm-weights', { method: 'POST', body });
         toast('收录规则已保存');
         await afterMutation();
-      } catch (err) {
-        toast(`保存失败：${errorMessage(err)}`);
-      }
+      } catch (err) { toast(`保存失败：${errorMessage(err)}`); }
     },
   });
-
-  const weightCard = (title, key, defs, values, hint) => formCard(title, hint, defs.map(([k, label, def]) =>
-    weightInput(`${key}.${k}`, label, values[k] ?? def)));
-
-  form.append(
-    weightCard('频道榜', 'channel', [['quality', '质量分权重', 0.6], ['freshness', '更新权重', 0.4], ['tgcred_share', '质量分内 TGCred 占比', 0.2], ['freshness_half_life_hours', '更新半衰期（小时）', 72]], channel, 'score = 质量 × 质量权重 + 更新 × 更新权重'),
-    weightCard('群组榜', 'group', [['online', '在线权重', 0.5], ['activity', '活跃权重', 0.35], ['freshness', '新鲜度权重', 0.15], ['freshness_half_life_hours', '活跃半衰期（小时）', 168]], group, '在线 + 活跃用户 + 最近活跃'),
-    weightCard('视频榜', 'video', [['quality', '内容质量权重', 0.6], ['engagement', '互动权重', 0.4]], video, '视频质量 + 浏览/转发/点击互动'),
-    weightCard('新秀榜', 'newcomer', [['recency', '收录时间权重', 0.4], ['quality', '评级权重', 0.6], ['tgcred_share', '评级内 TGCred 占比', 0.3], ['window_days', '新秀窗口（天）', 30]], newcomer, '收录时间窗 + 内容评级'),
-    formCard('准入门槛', '审核通过时按这些门槛决定进入哪些榜；未达门槛的申请仍保留在收录列表。', [
-      weightInput('thresholds.group_min_members', '群组最低成员数', thresholds.group_min_members ?? 50),
-      weightInput('thresholds.channel_min_members', '频道最低成员数', thresholds.channel_min_members ?? 100),
-      weightInput('thresholds.newcomer_min_members', '新秀最低成员数', thresholds.newcomer_min_members ?? 50),
-    ]),
-    formActions(h('button', { type: 'submit', class: 'btn btn-primary', text: '保存收录规则' })));
-
-  return { actions: [], body: form };
+  const rows = [
+    { key: 'channel', title: '频道榜', hint: 'score = 质量 × 质量权重 + 更新 × 更新权重', fields: [
+      ['quality', '质量分权重', 0.6, channel.quality, '0.01'],
+      ['freshness', '更新权重', 0.4, channel.freshness, '0.01'],
+      ['tgcred_share', '质量分内 TGCred 占比', 0.2, channel.tgcred_share, '0.01'],
+      ['freshness_half_life_hours', '更新半衰期（小时）', 72, channel.freshness_half_life_hours, '1'],
+    ] },
+    { key: 'group', title: '群组榜', hint: '在线 + 活跃用户 + 最近活跃', fields: [
+      ['online', '在线权重', 0.5, group.online, '0.01'],
+      ['activity', '活跃权重', 0.35, group.activity, '0.01'],
+      ['freshness', '新鲜度权重', 0.15, group.freshness, '0.01'],
+      ['freshness_half_life_hours', '活跃半衰期（小时）', 168, group.freshness_half_life_hours, '1'],
+    ] },
+    { key: 'video', title: '视频榜', hint: '视频质量 + 浏览/转发/点击互动', fields: [
+      ['quality', '内容质量权重', 0.6, video.quality, '0.01'],
+      ['engagement', '互动权重', 0.4, video.engagement, '0.01'],
+    ] },
+    { key: 'newcomer', title: '新秀榜', hint: '收录时间窗 + 内容评级', fields: [
+      ['recency', '收录时间权重', 0.4, newcomer.recency, '0.01'],
+      ['quality', '评级权重', 0.6, newcomer.quality, '0.01'],
+      ['tgcred_share', '评级内 TGCred 占比', 0.3, newcomer.tgcred_share, '0.01'],
+      ['window_days', '新秀窗口（天）', 30, newcomer.window_days, '1'],
+    ] },
+    { key: 'thresholds', title: '准入门槛', hint: '审核通过时按这些门槛决定进入哪些榜；未达门槛的申请仍保留在收录列表。', fields: [
+      ['group_min_members', '群组最低成员数', 50, thresholds.group_min_members, '1'],
+      ['channel_min_members', '频道最低成员数', 100, thresholds.channel_min_members, '1'],
+      ['newcomer_min_members', '新秀最低成员数', 50, thresholds.newcomer_min_members, '1'],
+    ] },
+  ];
+  const table = dataTable({
+    caption: '收录规则', rows, selectable: false, empty: '暂无收录规则。',
+    columns: [
+      { label: '规则', class: 'tight', render: (row) => h('div', { class: 'row' }, h('b', { text: row.title }), infoDot(row.hint)) },
+      { label: '参数', render: (row) => h('div', { class: 'rule-params' }, row.fields.map(([field, label, fallback, value, step]) => inlineRuleInput(label, row.key === 'thresholds' ? `thresholds.${field}` : `${row.key}.${field}`, value ?? fallback, step))) },
+    ],
+  });
+  form.append(table);
+  const toolbar = h('div', { class: 'toolbar list-toolbar' },
+    ruleTabs('admission'), h('span', { class: 'grow' }),
+    h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: '保存收录规则', onclick: () => form.requestSubmit() }));
+  return { actions: [], body: h('div', { class: 'stack' }, toolbar, form) };
 }
 
 // ---------------------------------------------------------------------------- rule center
@@ -3414,18 +3466,9 @@ async function renderAlgorithmWeights() {
 async function renderRuleCenter(params) {
   const valid = ['admission', 'takedown', 'hit'];
   const tab = valid.includes(params.get('tab')) ? params.get('tab') : 'admission';
-  const tabs = h('div', { class: 'toolbar' },
-    segmented([
-      ['admission', '收录规则'],
-      ['takedown', '下架规则'],
-      ['hit', '命中规则'],
-    ], tab, (v) => { location.hash = hashFor('rule-center', { tab: v }); }, '规则类型'));
-  const inner = tab === 'takedown'
-    ? await renderTakedownRules(params)
-    : tab === 'hit'
-      ? await renderKeywords()
-      : await renderAlgorithmWeights();
-  return { body: h('div', { class: 'stack' }, tabs, inner.body), actions: inner.actions || [] };
+  if (tab === 'takedown') return renderTakedownRules(params);
+  if (tab === 'hit') return renderHitRules(params);
+  return renderAdmissionRules(params);
 }
 
 // ----------------------------------------------------------------------------
