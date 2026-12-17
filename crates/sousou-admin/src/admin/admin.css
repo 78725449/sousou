@@ -877,3 +877,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 
 /* 内容分类列表不限制内部高度，随页面自然滚动 */
 .table-wrap.cat-table-wrap { max-block-size: none; overflow: visible; }
+
+
+/* 命中规则列表不限制内部高度，随页面自然滚动 */
+.table-wrap.rule-hit-table-wrap { max-block-size: none; overflow: visible; }

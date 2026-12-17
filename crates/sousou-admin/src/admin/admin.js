@@ -1367,7 +1367,6 @@ async function renderReports(params) {
     filterSelectCompact('kind', kind, CONTENT_SOURCES, '类型', (v) => go({ kind: v })),
     filterSelectCompact('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
     filterSelectCompact('status', status, RISK_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
-    filterSelectCompact('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
     ...searchBar(q, '机器人 / 用户 / 频道 / 群组 / 内容（名称或 ID）', (val) => go({ q: val })));
 
   const table = dataTable({
@@ -2043,6 +2042,7 @@ async function renderHitRules() {
       },
     ],
   });
+  table.classList.add('rule-hit-table-wrap');
 
   const testInput = h('input', {
     type: 'search', placeholder: '输入文本，测试会命中哪些规则', 'aria-label': '测试文本',
@@ -3189,14 +3189,20 @@ async function renderCollection(params, opts = {}) {
     : board === 'group'
       ? [['group', '👥 群组']]
       : CONTENT_SOURCES;
-  const statusOptions = isRanking ? [['active', '已收录']] : PEER_STATUS_OPTIONS;
-  const toolbar = h('div', { class: 'toolbar list-toolbar' },
+  const filters = [
     filterSelectCompact('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
     filterSelectCompact('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
     filterSelectCompact('kind', kind, kindOptions, '类型', (v) => go({ kind: v })),
-    filterSelectCompact('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
-    filterSelectCompact('status', status, statusOptions, '状态', (v) => go({ status: v })),
-    filterSelectCompact('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
+  ];
+  if (!isRanking) {
+    filters.push(
+      filterSelectCompact('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
+      filterSelectCompact('status', status, PEER_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
+    );
+  }
+  filters.push(filterSelectCompact('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })));
+  const toolbar = h('div', { class: 'toolbar list-toolbar' },
+    ...filters,
     ...searchBar(q, '频道 / 群组 / @用户名 / ID / 受益人 / 机器人', (val) => go({ q: val })));
 
   const table = dataTable({
