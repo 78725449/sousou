@@ -2571,6 +2571,7 @@ pub async fn admin_list_ranking_entries(
                 "url": d.url,
                 "views": d.views,
                 "forwards": d.forwards,
+                "replies": d.replies,
                 "clicks": d.clicks,
             })),
             "channel": channel,

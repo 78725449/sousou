@@ -2873,11 +2873,18 @@ async function renderRankingBoard(defKey, params = new URLSearchParams()) {
       id: entry.peer?.id ?? entry.target,
     }));
 
-  const contentCell = (entry) => contentCellView({
-    kind: entry.kind || 'video',
-    title: entry.title,
-    url: entry.doc?.url || entry.meta?.url,
-  });
+  const contentCell = (entry) => {
+    const cell = contentCellView({
+      kind: entry.kind || 'video',
+      title: entry.title,
+      url: entry.doc?.url || entry.meta?.url,
+    });
+    if (entry.is_nsfw === true) {
+      const titleRow = cell.querySelector('.row');
+      if (titleRow) titleRow.append(h('span', { class: 'filter-glyph', title: '成人内容', 'aria-label': '成人内容', text: '🔞' }));
+    }
+    return cell;
+  };
 
   const channelCellFor = (entry) => {
     const clean = String(entry.channel || '').trim().replace(/^@/, '');
@@ -2899,16 +2906,18 @@ async function renderRankingBoard(defKey, params = new URLSearchParams()) {
   };
 
   const memberCell = (entry) => (entry.peer && entry.peer.member_count != null ? fmtCompact(entry.peer.member_count) : '—');
-  const nsfwIcon = (entry) => (entry.is_nsfw === true
-    ? h('span', { class: 'filter-glyph', title: '成人内容', 'aria-label': '成人内容', text: '🔞' })
-    : h('span', { class: 'filter-dot', title: '非成人内容', 'aria-label': '非成人内容' }));
   const metricCell = (entry) => {
+    if (isVideo) {
+      const doc = entry.doc || {};
+      return h('div', { class: 'day-list' },
+        h('span', { class: 'sub', text: `🔁 转发 ${fmtCompact(doc.forwards || 0)}` }),
+        h('span', { class: 'sub', title: '表情数暂未采集', text: '😀 表情 —' }),
+        h('span', { class: 'sub', text: `💬 评论 ${fmtCompact(doc.replies || 0)}` }),
+        h('span', { class: 'sub', text: `👁 浏览 ${fmtCompact(doc.views || 0)}` }));
+    }
     const m = entry.metric;
     if (!m || m.value == null) return h('span', { class: 'muted', text: '—' });
     const val = Number(m.value).toFixed(3);
-    if (isVideo) {
-      return h('div', { class: 'row metric-cell' }, nsfwIcon(entry), h('span', { text: val }));
-    }
     const grade = m.grade ? String(m.grade) : '';
     return h('div', { class: 'row metric-cell' },
       grade ? h('span', { class: `chip grade-${grade.toLowerCase()}`, text: grade }) : null,
