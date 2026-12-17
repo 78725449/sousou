@@ -2873,18 +2873,11 @@ async function renderRankingBoard(defKey, params = new URLSearchParams()) {
       id: entry.peer?.id ?? entry.target,
     }));
 
-  const contentCell = (entry) => {
-    const cell = contentCellView({
-      kind: entry.kind || 'video',
-      title: entry.title,
-      url: entry.doc?.url || entry.meta?.url,
-    });
-    if (entry.is_nsfw === true) {
-      const titleRow = cell.querySelector('.row');
-      if (titleRow) titleRow.append(h('span', { class: 'filter-glyph', title: '成人内容', 'aria-label': '成人内容', text: '🔞' }));
-    }
-    return cell;
-  };
+  const contentCell = (entry) => contentCellView({
+    kind: entry.kind || 'video',
+    title: entry.title,
+    url: entry.doc?.url || entry.meta?.url,
+  });
 
   const channelCellFor = (entry) => {
     const clean = String(entry.channel || '').trim().replace(/^@/, '');
@@ -2951,9 +2944,17 @@ async function renderRankingBoard(defKey, params = new URLSearchParams()) {
     { label: '渠道', render: channelCellFor },
     { label: '来源', render: (entry) => sourceCell(entry.beneficiary_uid) },
     { label: '类型', render: typeCell },
-    ...(isVideo ? [{ label: '内容', render: contentCell }] : []),
-    { label: '人数', num: true, render: memberCell },
-    isVideo ? { label: metricTitle, render: metricCell } : { label: metricTitle, render: ratingCell },
+    ...(isVideo
+      ? [
+        { label: '内容', render: contentCell },
+        { label: '状态', render: (entry) => lifecycleChip(entry.lifecycle_status) },
+        { label: metricTitle, render: metricCell },
+        { label: '分类', render: (entry) => categoryChips(entry.categories) },
+      ]
+      : [
+        { label: '人数', num: true, render: memberCell },
+        { label: metricTitle, render: ratingCell },
+      ]),
     { label: '收益功能', render: revenueCell },
     { label: '操作', render: (entry) => h('div', { class: 'row actions-nowrap' }, offBtn(entry)) },
   ];

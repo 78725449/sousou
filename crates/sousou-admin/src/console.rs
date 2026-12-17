@@ -2438,6 +2438,14 @@ pub async fn admin_list_ranking_entries(
     } else {
         st.engine.storage.peer_window_stats(&peer_ids, 3).await.unwrap_or_default()
     };
+    let peer_categories = if peer_ids.is_empty() {
+        HashMap::new()
+    } else {
+        st.engine.storage.peer_hot_categories(&peer_ids).await.unwrap_or_default()
+    };
+    let hot_categories = st.engine.storage.list_hot_categories().await.unwrap_or_default();
+    let category_by_id: HashMap<i64, HotCategory> =
+        hot_categories.into_iter().map(|c| (c.id, c)).collect();
     let mut enriched: Vec<Value> = Vec::with_capacity(resolved.len());
     for r in resolved {
         let ResolvedEntry { entry: e, doc, peer } = r;
@@ -2530,6 +2538,30 @@ pub async fn admin_list_ranking_entries(
         } else {
             e.title.clone()
         };
+        let review = peer.as_ref().and_then(|p| reviews_by_chat.get(&p.id));
+        let lifecycle_status = content_lifecycle_status(peer.as_ref(), review);
+        let mut categories: Vec<Value> = Vec::new();
+        let peer_category = peer
+            .as_ref()
+            .and_then(|p| peer_categories.get(&p.id).and_then(|v| *v));
+        if let Some(cat) = peer_category.and_then(|id| category_by_id.get(&id)) {
+            categories.push(json!({
+                "id": cat.id,
+                "name": cat.name,
+                "emoji": cat.emoji,
+            }));
+        }
+        if is_nsfw
+            && !categories
+                .iter()
+                .any(|c| c.get("name").and_then(Value::as_str) == Some("成人内容"))
+        {
+            categories.push(json!({
+                "id": Value::Null,
+                "name": "成人内容",
+                "emoji": "🔞",
+            }));
+        }
         enriched.push(json!({
             "id": e.id,
             "def_key": e.def_key,
@@ -2576,6 +2608,8 @@ pub async fn admin_list_ranking_entries(
             })),
             "channel": channel,
             "doc_count": doc_count,
+            "lifecycle_status": lifecycle_status,
+            "categories": categories,
             "bot_is_admin": settings.as_ref().map(|g| g.bot_is_admin),
             "capabilities": capabilities,
             "revenue_features": revenue_features,
