@@ -199,7 +199,7 @@
 ## 15. 四榜算法与定时重算契约（2026-12-16 锁定）
 
 - 四榜评分唯一实现：`crates/sousou-algo/src/rankings.rs`（纯函数 `evaluate_channel/evaluate_group/evaluate_video/evaluate_newcomer` + `grade_of`）；后台与重算都必须调用它，禁止另写一套。
-- 权重/门槛唯一来源：`app_settings.ranking_weights`（后台「运维管理 → 收录规则」）；默认值 `BoardWeights::default()`。
+- 权重/门槛唯一来源：`app_settings.ranking_weights`（后台「运维管理 → 规则中心 → 收录规则」）；默认值 `BoardWeights::default()`。
 - 统一排序优先级：`pinned` → 人工 `sort`（>0）→ 算法 `score` 降序；算法条目 `sort=0`、`meta.source="algorithm"`；人工条目 `meta.source != "algorithm"` 时算法重算不得覆盖其 title/kind/meta。
 - 重算入口唯一：`sousou-admin::console::recompute_rankings(&AdminState)`；HTTP `POST /api/admin/rankings/recompute` 与 `sousou-server/src/main.rs` 的 600s 定时任务共用。
 - 重算结果同时写：`ranking_entries`（四榜条目同步，清理过期非 hidden 算法条目）与 `ranking_snapshots`（按最终条目序列生成，供 Bot `/rank` 与 MiniApp `/feed` 读取）。快照字段至少保留 `rank / title / username / member_count / avg_views / score`。
@@ -281,7 +281,7 @@
 
 ### 16.5 任务管理 / 用户搜索任务 / 群内搜索门禁契约（2026-12-17 锁定）
 
-  - **导航**：`采集管理` 改名 `任务管理`，子导航固定为 `任务队列 / 采集队列 / 采集列表 / 渠道配置 / 采集账号 / 采集节点`；`收录管理` 改名 `运维管理`，子导航固定为 `用户列表 / 频道群组 / 收录内容 / 审核队列 / 举报处理 / 自动下架 / 命中规则 / 收录规则`（用户管理与内容治理不再独立成一级导航）。
+  - **导航**：`采集管理` 改名 `任务管理`，子导航固定为 `任务队列 / 采集队列 / 采集列表 / 渠道配置 / 采集账号 / 采集节点`；`收录管理` 改名 `运维管理`，子导航固定为 `用户列表 / 频道群组 / 收录内容 / 审核队列 / 举报处理 / 自动下架 / 规则中心（收录规则 / 下架规则 / 命中规则）`（用户管理与内容治理不再独立成一级导航）。
 - **两张任务表语义分离**：`search_tasks` 是**用户搜索任务台账**（Bot 私聊 / Bot 群内 / MiniApp），每次新搜索写一条，翻页/筛选/回调只更新同一条并追加 `search_task_events`；它不是 worker 抢租约的队列。`collection_tasks` 仍是后台**采集队列**，通过 `search_task_id` 关联由搜索派生的 `keyword_collect` 任务。
 - **任务字段**：`status = running | done | failed`；`aggregation_state = not_needed | disabled | queued | running | done | failed`；聚合搜索开关关闭时也必须记录任务（`aggregation_state=disabled`），不因开关关闭丢记录。记录首屏耗时（`latency_ms`）、结果数、消息 ID、交互次数、revision、过期时间（24h）。
 - **点击口径**：Bot 内联结果里的原生蓝字链接点击**不可观测**，只记录 callback 翻页/筛选与 MiniApp `open_result` 事件；不得伪造未观测的点击。对应接口 `POST /api/search/task-event`。
@@ -290,4 +290,5 @@
 - **通用出站任务 `bot_jobs`**：群内搜索消息延迟删除等“稍后执行”动作统一入队（`lease_owner / lease_until / attempts / dedupe_key`，`FOR UPDATE SKIP LOCKED`），每个 Bot 端点一个调度循环；禁止再用进程内 `sleep` 做延迟清理。后续欢迎清理、验证提醒、定时消息复用同一张表。
 - **事件去重 `group_events`**：按 `(bot_username, chat_id, event_key)` 唯一，消息键为 `msg:<message_id>`，防止 Telegram 重投导致重复欢迎/验证/搜索。
 - **数据库迁移**：统一在 `0031_task_queue_and_group_jobs.sql`；`collection_tasks.search_task_id` 为增量列。
+
 

@@ -1780,6 +1780,79 @@ async function renderKeywords() {
   };
 }
 
+// ---------------------------------------------------------------------------- takedown rules
+
+async function renderTakedownRules() {
+  const rules = await api('/api/blacklist').catch(() => []);
+  const addRule = button('添加黑名单规则', async () => {
+    const done = await formDialog({
+      title: '添加黑名单规则',
+      description: '命中的频道不会进入采集，也不会出现在搜索结果里。',
+      fields: [
+        {
+          name: 'rule_type', label: '规则类型', type: 'select', value: 'username',
+          options: [['peer_id', '频道/群组 ID'], ['username', '用户名'], ['keyword', '关键词'], ['regex', '正则']],
+        },
+        { name: 'pattern', label: '匹配内容', required: true, maxlength: 200, placeholder: '例如：@spam_channel / -100123 / 网赌' },
+        { name: 'reason', label: '原因', required: true, maxlength: 200 },
+      ],
+      submitLabel: '添加',
+      onSubmit: (v) => api('/api/blacklist', { method: 'POST', body: v }),
+    });
+    if (done) { toast('黑名单规则已添加'); await afterMutation(); }
+  });
+
+  const table = dataTable({
+    caption: '黑名单规则',
+    rows: rules,
+    empty: '黑名单是空的。',
+    columns: [
+      { label: '规则', render: ([id, type, pattern]) => [
+        h('span', { class: 'mono muted', text: `#${id} ` }),
+        h('span', { class: 'mono wrap-anywhere', text: pattern }),
+        h('span', { class: 'sub', text: LABELS.rule[type] || type }),
+      ] },
+      { label: '原因', render: ([, , , reason]) => h('span', { class: 'wrap-anywhere', text: reason || '—' }) },
+      {
+        label: '操作',
+        render: ([id, type, pattern]) => button('移除', async () => {
+          const ok = await formDialog({
+            title: `移除黑名单规则 #${id}`, description: '移除后对应频道恢复为正常状态，下次采集会重新收录。已删除的索引不会自动恢复。',
+            summary: kv([['类型', LABELS.rule[type] || type], ['规则', h('code', { class: 'wrap-anywhere', text: pattern })]]),
+            submitLabel: '移除', tone: 'danger', onSubmit: () => api(`/api/admin/blacklist/${id}`, { method: 'DELETE' }),
+          });
+          if (ok) { toast(`规则 #${id} 已移除`); await afterMutation(); }
+        }),
+      },
+    ],
+  });
+
+  const rereview = button('重新审核全部频道', async () => {
+    const ok = await formDialog({
+      title: '重新审核全部频道',
+      description: '按当前规则（语言、网赌、诈骗、涉未成年）与 AI 审核重新检查全部频道；人工结论不会被覆盖。',
+      fields: [{ name: 'fresh_ai', label: '让 AI 重新判断此前已通过的频道（会产生 AI 调用费用）', type: 'checkbox' }],
+      submitLabel: '开始',
+      onSubmit: (v) => api('/api/admin/curation/rereview', { method: 'POST', body: { fresh_ai: v.fresh_ai } }),
+    });
+    if (ok) toast('已开始重新审核，完成后可在操作日志查看结果');
+  });
+
+  return {
+    actions: [rereview],
+    body: h('div', { class: 'stack' },
+      panel('自动下架口径', kv([
+        ['语言', '非中文频道下线；人工复核结论优先'],
+        ['网赌', '赌博得分 ≥ 3 判定'],
+        ['诈骗', '诈骗命中 ≥ 2 判定'],
+        ['涉未成年', '强拦截命中直接下架或转人工'],
+        ['AI 审核', '已配置时参与分流；拿不准转人工'],
+        ['黑名单', '按 ID / 用户名 / 关键词 / 正则阻断收录与展示'],
+      ]), { hint: '阈值属于安全策略；词表在「命中规则」Tab 维护，实际下架操作在「自动下架」页面。' }),
+      panel('黑名单规则', table, { hint: `${rules.length} 条规则；命中后不会进入采集或搜索结果。`, actions: [addRule] })),
+  };
+}
+
 // ---------------------------------------------------------------------------- audit
 
 async function renderAudit() {
@@ -2007,7 +2080,8 @@ const SECTIONS = [
   { id: 'collection', group: '运维管理', label: '频道群组', title: '频道群组', desc: '已收录的频道与群组；支持行内类型、分类、拉新推送与下架。', render: renderCollection },
   { id: 'collection-items', group: '运维管理', label: '收录内容', title: '收录内容', desc: '已收录的视频、图片、音乐、消息、机器人与文件；按收录时间倒序。', render: renderCollectionItems },
   { id: 'submission-queue', group: '运维管理', label: '审核队列', title: '审核队列', desc: '群主/频道主把机器人设为管理员后提交的收录申请；通过后自动进入采集与榜单。', render: renderSubmissionQueue },
-  { id: 'algorithm-weights', group: '运维管理', label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAlgorithmWeights },
+  { id: 'rule-center', group: '运维管理', label: '规则中心', title: '规则中心', desc: '统一管理收录规则、下架规则与命中规则。', render: renderRuleCenter },
+  { id: 'algorithm-weights', group: '运维管理', hidden: true, label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAlgorithmWeights },
   { id: 'user-list', group: '运维管理', label: '用户列表', title: '用户列表', desc: '用户 ID、余额、近期搜索关键词与运营画像；点击余额列可排序。', render: renderUserList },
   { id: 'reports', group: '运维管理', label: '举报处理', countKey: 'open_reports', title: '举报处理', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
   { id: 'content', group: '运维管理', label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
@@ -2030,7 +2104,7 @@ const SECTIONS = [
   { id: 'system-settings', group: '系统管理', label: '系统设置', title: '系统设置', desc: '服务状态、索引指标与后台任务心跳；敏感配置由环境变量管理。', render: renderSystemSettings },
   { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
   { id: 'bots', group: 'BOT管理', label: 'BOT管理', title: 'BOT管理', desc: '已配置的 Bot 端点、运行模式与 Telegram 入口。', render: renderBots },
-  { id: 'keywords', group: '运维管理', label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderKeywords },
+  { id: 'keywords', group: '运维管理', hidden: true, label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderKeywords },
   { id: 'ranking', group: '系统管理', label: '排序调试', title: '排序调试', desc: '调整排序权重，并用真实查询查看每条结果的得分构成。', render: renderRanking },
   { id: 'audit', group: '系统管理', label: '操作日志', title: '操作日志', desc: '资金、内容治理、收录审核和系统操作的记录。', render: renderAudit },
 ];
@@ -2091,7 +2165,7 @@ const NAV_GROUPS = [
   { id: 'control', label: '控制中心', icon: 'control', direct: true, sections: ['overview'] },
   { id: 'hot', label: '热搜管理', icon: 'hot', sections: ['hot-keywords', 'hot-categories'] },
   { id: 'rankings', label: '榜单管理', icon: 'rankings', sections: ['ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video'] },
-  { id: 'collection', label: '运维管理', icon: 'collection', sections: ['user-list', 'collection', 'collection-items', 'submission-queue', 'reports', 'content', 'keywords', 'algorithm-weights'] },
+  { id: 'collection', label: '运维管理', icon: 'collection', sections: ['user-list', 'collection', 'collection-items', 'submission-queue', 'reports', 'content', 'rule-center'] },
   { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ads-list', 'ads-review', 'ad-pricing'] },
   { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
   { id: 'crawler', label: '任务管理', icon: 'crawler', sections: ['task-queue', 'crawl-queue', 'crawl-list', 'crawl-sources', 'crawl-accounts', 'crawl-nodes'] },
@@ -3367,6 +3441,25 @@ async function renderAlgorithmWeights() {
     formActions(h('button', { type: 'submit', class: 'btn btn-primary', text: '保存收录规则' })));
 
   return { actions: [], body: form };
+}
+
+// ---------------------------------------------------------------------------- rule center
+
+async function renderRuleCenter(params) {
+  const valid = ['admission', 'takedown', 'hit'];
+  const tab = valid.includes(params.get('tab')) ? params.get('tab') : 'admission';
+  const tabs = h('div', { class: 'toolbar' },
+    segmented([
+      ['admission', '收录规则'],
+      ['takedown', '下架规则'],
+      ['hit', '命中规则'],
+    ], tab, (v) => { location.hash = hashFor('rule-center', { tab: v }); }, '规则类型'));
+  const inner = tab === 'takedown'
+    ? await renderTakedownRules()
+    : tab === 'hit'
+      ? await renderKeywords()
+      : await renderAlgorithmWeights();
+  return { body: h('div', { class: 'stack' }, tabs, inner.body), actions: inner.actions || [] };
 }
 
 // ----------------------------------------------------------------------------
