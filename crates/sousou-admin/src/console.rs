@@ -4886,12 +4886,16 @@ struct MenuItemReq {
     #[serde(default)]
     id: i64,
     #[serde(default)]
+    parent_id: Option<i64>,
+    #[serde(default)]
     slot: i32,
     #[serde(default)]
     sort: i32,
     label: String,
     #[serde(default)]
     icon: String,
+    #[serde(default)]
+    body_text: String,
     kind: String,
     #[serde(default)]
     payload: Option<serde_json::Value>,
@@ -4901,13 +4905,48 @@ struct MenuItemReq {
     enabled: bool,
 }
 
+const BUILTIN_MENU_PAGES: &[&str] = &[
+    "me_overview",
+    "me_marketing",
+    "me_bills",
+    "me_recharge",
+    "me_usdt",
+    "me_invite",
+    "me_growth",
+    "me_report",
+    "me_recall",
+    "me_assets_group",
+    "me_assets_channel",
+    "help",
+    "help_search",
+    "help_index",
+    "help_admin",
+    "help_growth",
+    "help_commands",
+    "help_announce",
+    "earn",
+    "earn_invite",
+    "earn_share",
+    "earn_badge",
+    "earn_bio",
+];
+
 async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<MenuItemReq>) -> ApiResult {
     if body.label.trim().is_empty() || body.kind.trim().is_empty() {
         return Err(ApiError::bad_request("label and kind are required"));
     }
     let kind = body.kind.trim();
     match kind {
-        "hot_keywords" | "category_list" | "ranking_index" | "ranking_board" | "page" | "action" => {}
+        "hot_keywords"
+        | "category_list"
+        | "ranking_index"
+        | "ranking_board"
+        | "page"
+        | "action"
+        | "submenu"
+        | "builtin"
+        | "url"
+        | "webapp" => {}
         other => return Err(ApiError::bad_request(format!("unsupported menu kind: {other}"))),
     }
     let payload = body.payload.unwrap_or_else(|| json!({}));
@@ -4928,6 +4967,18 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
                 ));
             }
         }
+        "builtin" => {
+            let page = payload.get("page").and_then(|v| v.as_str()).unwrap_or("");
+            if !BUILTIN_MENU_PAGES.contains(&page) {
+                return Err(ApiError::bad_request(format!("unsupported builtin page: {page}")));
+            }
+        }
+        "url" | "webapp" => {
+            let url = payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            if !url.starts_with("https://") {
+                return Err(ApiError::bad_request("url/webapp payload.url must start with https://"));
+            }
+        }
         _ => {}
     }
     let visibility = match body.visibility.trim() {
@@ -4935,15 +4986,43 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
         "private" => "private".to_string(),
         other => return Err(ApiError::bad_request(format!("unsupported visibility: {other}"))),
     };
+
+    // Validate parent link & prevent cycles.
+    let all_items = st.engine.storage.list_menu_items().await?;
+    if let Some(pid) = body.parent_id {
+        if body.id > 0 && pid == body.id {
+            return Err(ApiError::bad_request("menu item cannot be its own parent"));
+        }
+        if !all_items.iter().any(|m| m.id == pid) {
+            return Err(ApiError::bad_request(format!("parent menu item {pid} not found")));
+        }
+        if body.id > 0 {
+            let mut cursor = Some(pid);
+            let mut guard = 0;
+            while let Some(cid) = cursor {
+                if cid == body.id {
+                    return Err(ApiError::bad_request("menu parent cycle detected"));
+                }
+                cursor = all_items.iter().find(|m| m.id == cid).and_then(|m| m.parent_id);
+                guard += 1;
+                if guard > 64 {
+                    return Err(ApiError::bad_request("menu tree is too deep"));
+                }
+            }
+        }
+    }
+
     let saved = st
         .engine
         .storage
         .upsert_menu_item(&MenuItem {
             id: body.id,
+            parent_id: body.parent_id,
             slot: body.slot,
             sort: body.sort,
             label: body.label.trim().to_string(),
             icon: body.icon.trim().to_string(),
+            body_text: body.body_text.trim().to_string(),
             kind: kind.to_string(),
             payload,
             visibility,

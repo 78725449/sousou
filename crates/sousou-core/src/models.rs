@@ -1350,15 +1350,19 @@ pub struct CollectorNode {
     pub last_heartbeat: Option<DateTime<Utc>>,
 }
 
-/// A bot/web menu entry (编排层): slot = row, sort = order inside the row.
+/// A bot/web menu tree node (编排层): parent_id = None 表示根菜单，slot = 行，sort = 行内顺序。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MenuItem {
     pub id: i64,
+    /// None = 根菜单（/start）；Some(parent_id) = 子菜单节点
+    pub parent_id: Option<i64>,
     pub slot: i32,
     pub sort: i32,
     pub label: String,
     pub icon: String,
-    /// hot_keywords | category_list | ranking_index | page | action
+    /// 子菜单页面的消息正文（kind=submenu 时使用；支持 Telegram HTML）
+    pub body_text: String,
+    /// hot_keywords | category_list | ranking_index | ranking_board | page | action | submenu | builtin | url | webapp
     pub kind: String,
     pub payload: serde_json::Value,
     pub visibility: String,

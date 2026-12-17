@@ -33,6 +33,7 @@ const TASK_QUEUE_AND_GROUP_JOBS_SQL: &str = include_str!("../../../migrations/00
 const OPS_VIEW_CONTRACT_SQL: &str = include_str!("../../../migrations/0032_ops_view_contract.sql");
 const RISK_CENTER_SQL: &str = include_str!("../../../migrations/0033_risk_center.sql");
 const BOT_MENU_RANK_CLEANUP_SQL: &str = include_str!("../../../migrations/0034_bot_menu_rank_cleanup.sql");
+const MENU_TREE_SQL: &str = include_str!("../../../migrations/0035_menu_tree.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -181,10 +182,12 @@ fn row_to_collector_node(r: &sqlx::postgres::PgRow) -> CollectorNode {
 fn row_to_menu_item(r: &sqlx::postgres::PgRow) -> MenuItem {
     MenuItem {
         id: r.get("id"),
+        parent_id: r.get("parent_id"),
         slot: r.get("slot"),
         sort: r.get("sort"),
         label: r.get("label"),
         icon: r.get("icon"),
+        body_text: r.get("body_text"),
         kind: r.get("kind"),
         payload: r.get("payload"),
         visibility: r.get("visibility"),
@@ -334,6 +337,7 @@ impl PostgresRedisStorage {
             ("0032_ops_view_contract", OPS_VIEW_CONTRACT_SQL),
             ("0033_risk_center", RISK_CENTER_SQL),
             ("0034_bot_menu_rank_cleanup", BOT_MENU_RANK_CLEANUP_SQL),
+            ("0035_menu_tree", MENU_TREE_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -3416,14 +3420,16 @@ impl StorageRepository for PostgresRedisStorage {
         let visibility = if item.visibility.is_empty() { "all" } else { item.visibility.as_str() };
         if item.id > 0 {
             let updated = sqlx::query(
-                "UPDATE menu_items SET slot = $2, sort = $3, label = $4, icon = $5, kind = $6, payload = $7, \
-                     visibility = $8, enabled = $9, updated_at = NOW() WHERE id = $1 RETURNING *",
+                "UPDATE menu_items SET parent_id = $2, slot = $3, sort = $4, label = $5, icon = $6, body_text = $7, \
+                     kind = $8, payload = $9, visibility = $10, enabled = $11, updated_at = NOW() WHERE id = $1 RETURNING *",
             )
             .bind(item.id)
+            .bind(item.parent_id)
             .bind(item.slot)
             .bind(item.sort)
             .bind(&item.label)
             .bind(&item.icon)
+            .bind(&item.body_text)
             .bind(&item.kind)
             .bind(&item.payload)
             .bind(visibility)
@@ -3436,13 +3442,15 @@ impl StorageRepository for PostgresRedisStorage {
             }
         }
         let row = sqlx::query(
-            "INSERT INTO menu_items (slot, sort, label, icon, kind, payload, visibility, enabled) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
+            "INSERT INTO menu_items (parent_id, slot, sort, label, icon, body_text, kind, payload, visibility, enabled) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
         )
+        .bind(item.parent_id)
         .bind(item.slot)
         .bind(item.sort)
         .bind(&item.label)
         .bind(&item.icon)
+        .bind(&item.body_text)
         .bind(&item.kind)
         .bind(&item.payload)
         .bind(visibility)

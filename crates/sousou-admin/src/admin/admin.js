@@ -4073,131 +4073,267 @@ async function renderPermissions() {
   };
 }
 
-const BOT_MENU_TARGETS = [
-  ['hot_keywords', '🔥 热搜榜', 'hot_keywords', {}],
-  ['category_list', '🧭 发现领域', 'category_list', {}],
-  ['ranking_index', '🏆 排行榜总览', 'ranking_index', {}],
-  ['board:newcomer', '⭐ 新秀榜', 'ranking_board', { board: 'newcomer' }],
-  ['board:channel', '📣 频道榜', 'ranking_board', { board: 'channel' }],
-  ['board:group', '👥 群组榜', 'ranking_board', { board: 'group' }],
-  ['board:video', '🎉 内容榜', 'ranking_board', { board: 'video' }],
-  ['action:me', '👤 我的', 'action', { action: 'me' }],
-  ['action:earn', '🎁 赚钱', 'action', { action: 'earn' }],
-  ['action:add_to_group', '➕ 添加到群组', 'action', { action: 'add_to_group' }],
-  ['action:add_to_channel', '➕ 添加到频道', 'action', { action: 'add_to_channel' }],
-  ['page:help', '🤝 帮助首页', 'page', { page: 'help' }],
+const BOT_MENU_KINDS = [
+  ['submenu', '自定义子菜单（正文 + 子按钮）'],
+  ['builtin', '内置动态页面'],
+  ['ranking_board', '指定榜单'],
+  ['action', '快捷动作'],
+  ['url', '外链 URL'],
+  ['webapp', '小程序 WebApp'],
+  ['hot_keywords', '内置：热搜榜'],
+  ['category_list', '内置：发现领域'],
+  ['ranking_index', '内置：排行榜总览'],
 ];
 
-function botMenuTargetKey(item) {
-  const payload = item && item.payload && typeof item.payload === 'object' ? item.payload : {};
-  if (item.kind === 'ranking_board') return `board:${payload.board || ''}`;
-  if (item.kind === 'action') return `action:${payload.action || ''}`;
-  if (item.kind === 'page') return `page:${payload.page || ''}`;
-  return item.kind;
+const BOT_BUILTIN_PAGES = [
+  ['me_overview', '我的 · 用户中心'],
+  ['me_marketing', '我的 · 营销中心'],
+  ['me_bills', '我的 · 历史账单'],
+  ['me_recharge', '我的 · 充值方式'],
+  ['me_usdt', '我的 · USDT 充值'],
+  ['me_invite', '我的 · 邀请好友'],
+  ['me_growth', '我的 · 搜搜增长台'],
+  ['me_report', '我的 · 增长报表'],
+  ['me_recall', '我的 · 召回提醒'],
+  ['me_assets_group', '我的 · 群组管理'],
+  ['me_assets_channel', '我的 · 频道管理'],
+  ['help', '帮助 · 首页'],
+  ['help_search', '帮助 · 搜索教程'],
+  ['help_index', '帮助 · 收录教程'],
+  ['help_admin', '帮助 · 群主管理'],
+  ['help_growth', '帮助 · 增长曝光'],
+  ['help_commands', '帮助 · 常用命令'],
+  ['help_announce', '帮助 · 官方公告'],
+  ['earn', '赚钱 · 首页'],
+  ['earn_invite', '赚钱 · 邀请好友'],
+  ['earn_share', '赚钱 · 一键分享'],
+  ['earn_badge', '赚钱 · 昵称奖励'],
+  ['earn_bio', '赚钱 · 个人简介奖励'],
+];
+
+const BOT_BOARDS = [
+  ['newcomer', '⭐ 新秀榜'],
+  ['channel', '📣 频道榜'],
+  ['group', '👥 群组榜'],
+  ['video', '🎉 内容榜'],
+];
+
+const BOT_ACTIONS = [
+  ['me', '👤 我的'],
+  ['earn', '🎁 赚钱'],
+  ['add_to_group', '➕ 添加到群组'],
+  ['add_to_channel', '➕ 添加到频道'],
+];
+
+const BOT_VISIBILITY = [
+  ['all', '全部'],
+  ['private', '仅私聊'],
+];
+
+const botMenuDesigner = { path: [], selected: null };
+
+function botMenuLabel(it) {
+  if (!it) return '';
+  const icon = String(it.icon || '').trim();
+  const label = String(it.label || '').trim();
+  return icon ? `${icon} ${label}` : label;
 }
 
-function botMenuTargetLabel(item) {
-  const hit = BOT_MENU_TARGETS.find(([key]) => key === botMenuTargetKey(item));
-  if (hit) return hit[1];
-  const payload = item && item.payload && Object.keys(item.payload).length ? ` ${JSON.stringify(item.payload)}` : '';
-  return `${item.kind}${payload}`;
+function botMenuKindLabel(kind) {
+  const hit = BOT_MENU_KINDS.find(([k]) => k === kind);
+  return hit ? hit[1] : (kind || '未知');
 }
 
-async function renderBots(params) {
-  const status = params.get('status') || 'all';
-  const q = (params.get('q') || '').trim();
+function botMenuPageLabel(page) {
+  const hit = BOT_BUILTIN_PAGES.find(([k]) => k === page);
+  return hit ? hit[1] : (page || '—');
+}
+
+function botMenuBoardLabel(board) {
+  const hit = BOT_BOARDS.find(([k]) => k === board);
+  return hit ? hit[1] : (board || '—');
+}
+
+function botMenuActionLabel(action) {
+  const hit = BOT_ACTIONS.find(([k]) => k === action);
+  return hit ? hit[1] : (action || '—');
+}
+
+function botMenuPlainText(raw) {
+  return String(raw || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '');
+}
+
+function botMenuApiBody(node, patch = {}) {
+  return {
+    id: Number(node.id || 0),
+    parent_id: node.parent_id == null || node.parent_id === '' ? null : Number(node.parent_id),
+    slot: Number(node.slot || 0),
+    sort: Number(node.sort || 0),
+    label: node.label || '',
+    icon: node.icon || '',
+    body_text: node.body_text || '',
+    kind: node.kind || 'submenu',
+    payload: node.payload && typeof node.payload === 'object' ? node.payload : {},
+    visibility: node.visibility || 'all',
+    enabled: node.enabled !== false,
+    ...patch,
+  };
+}
+
+function botMenuTargetSummary(node, childCount) {
+  if (!node) return '';
+  switch (node.kind) {
+    case 'builtin': return `内置页：${botMenuPageLabel(node.payload && node.payload.page)}`;
+    case 'ranking_board': return `指定榜单：${botMenuBoardLabel(node.payload && node.payload.board)}`;
+    case 'action': return `快捷动作：${botMenuActionLabel(node.payload && node.payload.action)}`;
+    case 'url':
+    case 'webapp': return `${node.kind === 'webapp' ? 'WebApp' : '外链'}：${(node.payload && node.payload.url) || '—'}`;
+    case 'submenu': return childCount ? `自定义子菜单 · ${childCount} 个子按钮` : '自定义子菜单 · 暂无子按钮';
+    case 'hot_keywords': return '内置页：热搜榜';
+    case 'category_list': return '内置页：发现领域';
+    case 'ranking_index': return '内置页：排行榜总览';
+    default: return botMenuKindLabel(node.kind);
+  }
+}
+
+async function renderBots() {
   const [ov, menuData] = await Promise.all([
     api('/api/admin/overview'),
     api('/api/admin/menu-items'),
   ]);
   const bots = Array.isArray(ov.bots) ? ov.bots : [];
-  const allItems = Array.isArray(menuData.menu_items) ? menuData.menu_items : [];
-  const items = allItems.filter((it) => {
-    if (status === 'enabled' && it.enabled === false) return false;
-    if (status === 'disabled' && it.enabled !== false) return false;
-    if (q) {
-      const hay = `${it.label} ${it.icon || ''} ${botMenuTargetLabel(it)}`.toLowerCase();
-      if (!hay.includes(q.toLowerCase())) return false;
-    }
-    return true;
-  });
+  const all = Array.isArray(menuData.menu_items) ? menuData.menu_items.map((n) => ({ ...n })) : [];
+  const byId = new Map(all.map((n) => [Number(n.id), n]));
+  const sortNodes = (arr) => arr.slice().sort((a, b) => (Number(a.slot) - Number(b.slot)) || (Number(a.sort) - Number(b.sort)) || (Number(a.id) - Number(b.id)));
+  const childrenOf = (parentId) => sortNodes(all.filter((n) => {
+    const pid = n.parent_id == null || n.parent_id === '' ? null : Number(n.parent_id);
+    return pid === parentId;
+  }));
+  const parentIdOf = (node) => (node && node.parent_id != null && node.parent_id !== '' ? Number(node.parent_id) : null);
+  const isContainer = (node) => Boolean(node) && (node.kind === 'submenu' || node.kind === 'builtin' || childrenOf(Number(node.id)).length > 0);
 
-  const go = (patch) => {
-    const next = new URLSearchParams();
-    const nextStatus = patch.status !== undefined ? patch.status : status;
-    const nextQ = patch.q !== undefined ? patch.q : q;
-    if (nextStatus && nextStatus !== 'all') next.set('status', nextStatus);
-    if (nextQ) next.set('q', nextQ);
-    location.hash = next.size ? `#bots?${next}` : '#bots';
+  let path = (botMenuDesigner.path || []).map(Number);
+  const validPath = [];
+  let expected = null;
+  for (const id of path) {
+    const node = byId.get(id);
+    if (!node || parentIdOf(node) !== expected) break;
+    validPath.push(id);
+    expected = id;
+  }
+  botMenuDesigner.path = validPath;
+  const currentParentId = validPath.length ? validPath[validPath.length - 1] : null;
+  const currentPage = currentParentId == null ? null : byId.get(currentParentId);
+  const pageButtons = childrenOf(currentParentId);
+
+  let selectedId = botMenuDesigner.selected == null ? null : Number(botMenuDesigner.selected);
+  const selectable = (id) => id === currentParentId || pageButtons.some((n) => Number(n.id) === id);
+  if (selectedId == null || !byId.has(selectedId) || !selectable(selectedId)) {
+    selectedId = currentParentId != null ? currentParentId : (pageButtons[0] ? Number(pageButtons[0].id) : null);
+  }
+  botMenuDesigner.selected = selectedId;
+  const selected = selectedId == null ? null : byId.get(selectedId) || null;
+
+  const drill = (node) => {
+    if (!node) return;
+    const id = Number(node.id);
+    botMenuDesigner.path = [...validPath, id];
+    botMenuDesigner.selected = id;
+    renderRoute();
   };
-
-  const bodyOf = (it, patch = {}) => ({
-    id: it.id,
-    slot: it.slot,
-    sort: it.sort,
-    label: it.label,
-    icon: it.icon || '',
-    kind: it.kind,
-    payload: it.payload || {},
-    visibility: it.visibility || 'all',
-    enabled: it.enabled !== false,
-    ...patch,
-  });
-  const saveItem = (it, patch = {}) => api('/api/admin/menu-items', { method: 'POST', body: bodyOf(it, patch) });
-
-  const move = async (from, to) => {
-    const next = items.slice();
-    const [moved] = next.splice(from, 1);
-    next.splice(to, 0, moved);
-    for (let i = 0; i < next.length; i += 1) {
+  const goUp = () => {
+    if (!validPath.length) return;
+    const nextPath = validPath.slice(0, -1);
+    botMenuDesigner.path = nextPath;
+    const pageId = nextPath.length ? nextPath[nextPath.length - 1] : null;
+    botMenuDesigner.selected = pageId != null ? pageId : (childrenOf(null)[0] ? Number(childrenOf(null)[0].id) : null);
+    renderRoute();
+  };
+  const selectNode = (id) => {
+    botMenuDesigner.selected = Number(id);
+    renderRoute();
+  };
+  const repackSiblings = async (_siblings, nextIds) => {
+    for (let i = 0; i < nextIds.length; i += 1) {
+      const node = byId.get(Number(nextIds[i]));
+      if (!node) continue;
       const slot = Math.floor(i / 2);
       const sort = ((i % 2) + 1) * 10;
-      if (next[i].slot !== slot || next[i].sort !== sort) {
-        await saveItem(next[i], { slot, sort });
+      if (Number(node.slot) !== slot || Number(node.sort) !== sort) {
+        await api('/api/admin/menu-items', { method: 'POST', body: botMenuApiBody(node, { slot, sort }) });
       }
     }
-    toast('菜单顺序已保存');
-    await afterMutation();
+    toast('顺序已保存');
+    await renderRoute();
+  };
+  const moveSelected = async (dir) => {
+    if (!selected) return;
+    const siblings = childrenOf(parentIdOf(selected));
+    const ids = siblings.map((n) => Number(n.id));
+    const idx = ids.indexOf(Number(selected.id));
+    const swap = idx + dir;
+    if (idx < 0 || swap < 0 || swap >= ids.length) return;
+    [ids[idx], ids[swap]] = [ids[swap], ids[idx]];
+    await repackSiblings(siblings, ids);
   };
 
-  const openEditor = async (item) => {
-    const currentKey = item ? botMenuTargetKey(item) : 'hot_keywords';
-    const known = BOT_MENU_TARGETS.some(([key]) => key === currentKey);
-    const options = BOT_MENU_TARGETS.map(([key, label]) => [key, label]);
-    if (item && !known) options.unshift(['__custom', `保持原配置（${botMenuTargetLabel(item)}）`]);
-    const nextSlot = item ? item.slot : Math.floor(allItems.length / 2);
-    const nextSort = item ? item.sort : ((allItems.length % 2) + 1) * 10;
+  const openAddDialog = async (parentId) => {
+    const siblings = childrenOf(parentId);
+    const lastRow = siblings.length ? Math.max(...siblings.map((n) => Number(n.slot))) : -1;
+    const lastRowCount = lastRow < 0 ? 0 : siblings.filter((n) => Number(n.slot) === lastRow).length;
+    const defaultSlot = (lastRow < 0 || lastRowCount >= 2) ? lastRow + 1 : lastRow;
+    const rowCount = siblings.filter((n) => Number(n.slot) === defaultSlot).length;
+    const defaultSort = ((rowCount % 2) + 1) * 10;
+    const parentLabel = parentId == null ? '/start 根菜单' : botMenuLabel(byId.get(parentId));
+    let created = null;
     const done = await formDialog({
-      title: item ? `编辑按钮「${item.icon || ''}${item.label}」` : '添加菜单按钮',
-      description: '保存后 Bot 端 /start 菜单立即生效。',
-      submitLabel: '保存',
+      title: `添加按钮 → ${parentLabel}`,
+      description: '保存后立即写入菜单树；多级按钮可在右侧节点面板继续编辑。',
+      submitLabel: '添加',
       fields: [
-        { name: 'label', label: '按钮文案', value: item ? item.label : '', required: true, maxlength: 24, placeholder: '例如：排行榜' },
-        { name: 'icon', label: '图标 emoji', value: item ? (item.icon || '') : '', maxlength: 8, placeholder: '🔥' },
-        { name: 'target', label: '点击动作', type: 'select', value: currentKey, options },
-        { name: 'slot', label: '所在行（从 0 开始）', type: 'number', value: String(nextSlot), min: 0, max: 20, step: 1, help: '同一行的按钮并排显示；拖拽排序会按每行 2 个重新编排' },
-        { name: 'sort', label: '行内顺序', type: 'number', value: String(nextSort), min: 0, max: 999, step: 1 },
-        { name: 'visibility', label: '可见范围', type: 'select', value: item ? (item.visibility || 'all') : 'all', options: [['all', '全部'], ['private', '仅私聊']] },
-        { name: 'enabled', label: '启用该按钮', type: 'checkbox', value: item ? item.enabled !== false : true },
+        { name: 'label', label: '按钮文案', required: true, maxlength: 24, placeholder: '例如：我的' },
+        { name: 'icon', label: '图标 emoji', maxlength: 8, placeholder: '👤' },
+        { name: 'kind', label: '节点类型', type: 'select', value: 'submenu', options: BOT_MENU_KINDS },
+        { name: 'body_text', label: '子菜单正文（仅自定义子菜单使用）', type: 'textarea', placeholder: '支持 Telegram HTML，例如 <b>标题</b>' },
+        { name: 'builtin_page', label: '内置页（仅内置动态页使用）', type: 'select', value: 'me_overview', options: BOT_BUILTIN_PAGES },
+        { name: 'board', label: '榜单（仅指定榜单使用）', type: 'select', value: 'newcomer', options: BOT_BOARDS },
+        { name: 'action', label: '动作（仅快捷动作用）', type: 'select', value: 'me', options: BOT_ACTIONS },
+        { name: 'url', label: 'URL（仅外链/小程序使用）', placeholder: 'https://...' },
+        { name: 'slot', label: '所在行（从 0 开始）', type: 'number', value: String(defaultSlot), min: 0, max: 50, step: 1, help: '同行为并排按钮；拖拽排序会按每行 2 个重新编排' },
+        { name: 'sort', label: '行内顺序', type: 'number', value: String(defaultSort), min: 0, max: 999, step: 1 },
+        { name: 'visibility', label: '可见范围', type: 'select', value: 'all', options: BOT_VISIBILITY },
+        { name: 'enabled', label: '启用该按钮', type: 'checkbox', value: true },
       ],
       onSubmit: async (v) => {
+        const label = v.label.trim();
+        if (!label) throw new Error('按钮文案不能为空');
         const slot = Number(v.slot);
         const sort = Number(v.sort);
         if (!Number.isInteger(slot) || slot < 0) throw new Error('所在行必须是非负整数');
         if (!Number.isInteger(sort) || sort < 0) throw new Error('行内顺序必须是非负整数');
-        const target = BOT_MENU_TARGETS.find(([key]) => key === v.target);
-        const label = v.label.trim();
-        if (!label) throw new Error('按钮文案不能为空');
-        await api('/api/admin/menu-items', {
+        let payload = {};
+        if (v.kind === 'builtin') payload = { page: v.builtin_page };
+        else if (v.kind === 'ranking_board') payload = { board: v.board };
+        else if (v.kind === 'action') payload = { action: v.action };
+        else if (v.kind === 'url' || v.kind === 'webapp') {
+          const url = v.url.trim();
+          if (!url.startsWith('https://')) throw new Error('外链/小程序 URL 必须以 https:// 开头');
+          payload = { url };
+        }
+        created = await api('/api/admin/menu-items', {
           method: 'POST',
           body: {
-            id: item ? item.id : 0,
+            id: 0,
+            parent_id: parentId,
             slot,
             sort,
             label,
             icon: v.icon.trim(),
-            kind: target ? target[2] : item.kind,
-            payload: target ? target[3] : (item.payload || {}),
+            body_text: v.body_text.trim(),
+            kind: v.kind,
+            payload,
             visibility: v.visibility || 'all',
             enabled: Boolean(v.enabled),
           },
@@ -4205,89 +4341,324 @@ async function renderBots(params) {
       },
     });
     if (done !== null) {
-      toast(item ? '菜单按钮已保存' : '菜单按钮已添加');
-      await afterMutation();
+      toast('按钮已添加');
+      if (created && created.menu_item) {
+        const newId = Number(created.menu_item.id);
+        if (parentId != null && parentId !== currentParentId) {
+          const chain = [];
+          let cur = byId.get(parentId);
+          let guard = 0;
+          while (cur && guard < 64) {
+            chain.unshift(Number(cur.id));
+            cur = parentIdOf(cur) != null ? byId.get(parentIdOf(cur)) : null;
+            guard += 1;
+          }
+          botMenuDesigner.path = chain;
+          botMenuDesigner.selected = newId;
+        } else {
+          botMenuDesigner.selected = newId;
+        }
+      }
+      await renderRoute();
     }
   };
 
-  const removeItem = async (item) => {
-    const done = await formDialog({
-      title: `删除按钮「${item.icon || ''}${item.label}」？`,
-      description: '删除后 Bot 主菜单不再显示该按钮；可重新添加。',
-      submitLabel: '删除',
-      tone: 'danger',
-      onSubmit: () => api(`/api/admin/menu-items/${item.id}`, { method: 'DELETE' }),
-    });
-    if (done !== null) {
-      toast(`已删除「${item.label}」`);
-      await afterMutation();
+  const buildPhone = () => {
+    const screen = h('div', { class: 'phone-screen' });
+    screen.append(h('div', { class: 'phone-status' }, h('span', { text: '9:41' }), h('span', { text: '5G ▮▮▮' })));
+    screen.append(h('div', { class: 'phone-chat-head' },
+      h('button', {
+        type: 'button', class: 'phone-back', title: '返回上一级', 'aria-label': '返回上一级', text: '‹',
+        disabled: validPath.length === 0, onclick: goUp,
+      }),
+      h('div', { class: 'phone-avatar', text: '🔍' }),
+      h('div', { class: 'phone-chat-title' },
+        h('b', { text: '@sousou_bot' }),
+        h('span', { text: currentPage ? botMenuKindLabel(currentPage.kind) : '主菜单' })),
+      h('span', { class: 'phone-head-spacer' })));
+
+    const chat = h('div', { class: 'phone-chat' });
+    const bubble = h('div', { class: 'phone-bubble' });
+    if (!currentPage) {
+      bubble.append(h('div', { class: 'phone-meta', text: '根菜单 · /start' }));
+      bubble.append(h('div', { class: 'phone-text', text: '🐱 欢迎使用【搜搜 SouSou】\n\n单击按钮选中并编辑；双击按钮或用右侧箭头进入下一层。' }));
+    } else if (currentPage.kind === 'builtin') {
+      bubble.append(h('div', { class: 'phone-meta', text: `内置动态页 · ${botMenuPageLabel(currentPage.payload && currentPage.payload.page)}` }));
+      if (String(currentPage.body_text || '').trim()) {
+        bubble.append(h('div', { class: 'phone-text', text: botMenuPlainText(currentPage.body_text) }));
+      }
+      bubble.append(h('div', { class: 'phone-text muted', text: '正文由 Bot 按用户实时生成；下方按钮来自当前菜单树。' }));
+    } else if (currentPage.kind === 'submenu') {
+      bubble.append(h('div', { class: 'phone-meta', text: botMenuLabel(currentPage) || '子菜单' }));
+      bubble.append(h('div', { class: 'phone-text', text: botMenuPlainText(currentPage.body_text) || '（未设置子菜单正文，点击右侧文本域编辑）' }));
+    } else {
+      bubble.append(h('div', { class: 'phone-meta', text: botMenuTargetSummary(currentPage, childrenOf(Number(currentPage.id)).length) }));
+      bubble.append(h('div', { class: 'phone-text', text: botMenuPlainText(currentPage.body_text) || `点击下方按钮时由 Bot 打开「${botMenuTargetSummary(currentPage, 0)}」。` }));
     }
+    chat.append(bubble);
+
+    const kb = h('div', { class: 'phone-kb' });
+    const rows = [];
+    for (const node of pageButtons) {
+      const slot = Number(node.slot);
+      if (!rows.length || rows[rows.length - 1].slot !== slot) rows.push({ slot, items: [node] });
+      else rows[rows.length - 1].items.push(node);
+    }
+    let dragId = null;
+    for (const row of rows) {
+      const rowEl = h('div', { class: 'phone-kb-row' });
+      for (const node of row.items) {
+        const id = Number(node.id);
+        const container = isContainer(node);
+        const btn = h('button', {
+          type: 'button',
+          class: `phone-kb-btn${selectedId === id ? ' is-selected' : ''}${node.enabled === false ? ' is-off' : ''}${container ? ' is-container' : ''}`,
+          title: `${botMenuLabel(node)} · ${botMenuTargetSummary(node, childrenOf(id).length)}`,
+        });
+        btn.append(h('span', { class: 'kb-label', text: botMenuLabel(node) || '（未命名）' }));
+        if (node.enabled === false) btn.append(h('span', { class: 'kb-off-tag', text: '停用' }));
+        if (container) {
+          btn.append(h('span', { class: 'kb-drill', title: '进入下一层', text: '›', onclick: (e) => { e.stopPropagation(); drill(node); } }));
+        }
+        btn.addEventListener('click', () => selectNode(id));
+        btn.addEventListener('dblclick', (e) => { e.preventDefault(); if (container) drill(node); });
+        btn.draggable = true;
+        btn.addEventListener('dragstart', (e) => {
+          dragId = id;
+          if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(id)); }
+          btn.classList.add('is-dragging');
+        });
+        btn.addEventListener('dragend', () => { dragId = null; btn.classList.remove('is-dragging'); });
+        btn.addEventListener('dragover', (e) => {
+          if (dragId == null || dragId === id) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          btn.classList.add('is-drag-over');
+        });
+        btn.addEventListener('dragleave', () => btn.classList.remove('is-drag-over'));
+        btn.addEventListener('drop', async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          btn.classList.remove('is-drag-over');
+          if (dragId == null || dragId === id) return;
+          const ids = pageButtons.map((n) => Number(n.id));
+          const from = ids.indexOf(dragId);
+          if (from < 0) return;
+          ids.splice(from, 1);
+          let target = ids.indexOf(id);
+          if (target < 0) target = ids.length;
+          const rect = btn.getBoundingClientRect();
+          const after = e.clientX > rect.left + rect.width / 2;
+          ids.splice(after ? target + 1 : target, 0, dragId);
+          try {
+            await repackSiblings(pageButtons, ids);
+          } catch (err) {
+            toast(`排序保存失败：${errorMessage(err)}`, 'error');
+          }
+        });
+        rowEl.append(btn);
+      }
+      kb.append(rowEl);
+    }
+    if (!rows.length) kb.append(h('div', { class: 'phone-empty-key', text: '当前层暂无按钮，点击下方添加。' }));
+    if (currentPage) {
+      kb.append(h('div', { class: 'phone-kb-row' },
+        h('button', { type: 'button', class: 'phone-kb-btn phone-kb-back', text: '🔙 返回上一级', onclick: goUp })));
+    }
+    chat.append(kb);
+    screen.append(chat);
+    screen.append(h('div', { class: 'phone-compose' },
+      h('div', { class: 'phone-input-fake', text: currentPage ? '发送关键词搜索...' : '输入框（仅预览）' }),
+      h('div', { class: 'phone-send-fake', text: '➤' })));
+    return screen;
   };
 
-  const enabledFor = (item) => switchEl({
-    checked: item.enabled !== false,
-    label: `启用「${item.label}」`,
-    onChange: async (next) => {
-      await saveItem(item, { enabled: next });
-      toast(`「${item.label}」已${next ? '启用' : '停用'}`);
-      await afterMutation();
-    },
-  });
+  const buildInspector = () => {
+    if (!selected) {
+      return h('div', { class: 'bot-inspector-card empty-inspector', text: '点击左侧手机中的按钮开始配置菜单节点。' });
+    }
+    const selChildren = childrenOf(Number(selected.id));
+    const ancestors = [];
+    let cur = selected;
+    let guard = 0;
+    while (cur && guard < 64) {
+      ancestors.unshift(cur);
+      cur = parentIdOf(cur) != null ? byId.get(parentIdOf(cur)) : null;
+      guard += 1;
+    }
+    const pathText = ['/start', ...ancestors.map((n) => botMenuLabel(n))].join(' › ');
 
-  const menuColumns = [
-    {
-      label: '按钮',
-      render: (it) => h('div', { class: 'row actions-nowrap' },
-        h('span', { text: it.icon || '' }),
-        h('b', { text: it.label })),
-    },
-    { label: '点击动作', render: (it) => botMenuTargetLabel(it) },
-    { label: '位置', render: (it) => `第 ${Number(it.slot) + 1} 行 · 序 ${it.sort}` },
-    { label: '可见性', render: (it) => (it.visibility === 'private' ? '仅私聊' : '全部') },
-    { label: '状态', render: enabledFor },
-    {
-      label: '操作', class: 'tight',
-      render: (it) => h('div', { class: 'row actions-nowrap' },
-        button('编辑', () => openEditor(it), 'btn btn-sm btn-quiet'),
-        button('删除', () => removeItem(it), 'btn btn-sm btn-danger')),
-    },
+    const kindSel = h('select', { 'aria-label': '节点类型' },
+      BOT_MENU_KINDS.map(([v, label]) => h('option', { value: v, selected: v === selected.kind, text: label })));
+    const labelInput = h('input', { type: 'text', value: selected.label || '', maxlength: 24, 'aria-label': '按钮文案' });
+    const iconInput = h('input', { type: 'text', value: selected.icon || '', maxlength: 8, 'aria-label': '图标 emoji' });
+    const bodyInput = h('textarea', { rows: 5, 'aria-label': '子菜单正文', placeholder: '支持 Telegram HTML，例如 <b>标题</b>' });
+    bodyInput.value = selected.body_text || '';
+    const builtinSel = h('select', { 'aria-label': '内置动态页' },
+      BOT_BUILTIN_PAGES.map(([v, label]) => h('option', { value: v, selected: v === ((selected.payload && selected.payload.page) || 'me_overview'), text: label })));
+    const boardSel = h('select', { 'aria-label': '指定榜单' },
+      BOT_BOARDS.map(([v, label]) => h('option', { value: v, selected: v === ((selected.payload && selected.payload.board) || 'newcomer'), text: label })));
+    const actionSel = h('select', { 'aria-label': '快捷动作' },
+      BOT_ACTIONS.map(([v, label]) => h('option', { value: v, selected: v === ((selected.payload && selected.payload.action) || 'me'), text: label })));
+    const urlInput = h('input', { type: 'text', value: (selected.payload && selected.payload.url) || '', placeholder: 'https://...', 'aria-label': 'URL' });
+    const visibilitySel = h('select', { 'aria-label': '可见范围' },
+      BOT_VISIBILITY.map(([v, label]) => h('option', { value: v, selected: v === (selected.visibility || 'all'), text: label })));
+    const slotInput = h('input', { type: 'number', min: 0, max: 50, step: 1, value: String(Number(selected.slot) || 0), 'aria-label': '所在行' });
+    const sortInput = h('input', { type: 'number', min: 0, max: 999, step: 1, value: String(Number(selected.sort) || 0), 'aria-label': '行内顺序' });
+    const enabledInput = h('input', { type: 'checkbox', checked: selected.enabled !== false });
+    const bodyField = h('label', { class: 'field' }, h('span', { text: '子菜单正文（Telegram HTML）' }), bodyInput, h('small', { class: 'help', text: 'Bot 用 HTML 模式渲染；留空则只显示按钮。' }));
+    const builtinField = h('label', { class: 'field' }, h('span', { text: '内置动态页面' }), builtinSel, h('small', { class: 'help', text: '正文由 Bot 实时生成；若添加子按钮，键盘会改用当前树配置。' }));
+    const boardField = h('label', { class: 'field' }, h('span', { text: '目标榜单' }), boardSel);
+    const actionField = h('label', { class: 'field' }, h('span', { text: '快捷动作' }), actionSel);
+    const urlField = h('label', { class: 'field' }, h('span', { text: '目标 URL' }), urlInput, h('small', { class: 'help', text: '必须以 https:// 开头。' }));
+    const syncKindFields = () => {
+      const kind = kindSel.value;
+      bodyField.hidden = kind !== 'submenu';
+      builtinField.hidden = kind !== 'builtin';
+      boardField.hidden = kind !== 'ranking_board';
+      actionField.hidden = kind !== 'action';
+      urlField.hidden = !(kind === 'url' || kind === 'webapp');
+    };
+    kindSel.addEventListener('change', syncKindFields);
+    syncKindFields();
+
+    const saveNode = async (btn) => {
+      await run(btn, async () => {
+        const label = labelInput.value.trim();
+        if (!label) throw new Error('按钮文案不能为空');
+        const kind = kindSel.value;
+        const slot = Number(slotInput.value);
+        const sort = Number(sortInput.value);
+        if (!Number.isInteger(slot) || slot < 0) throw new Error('所在行必须是非负整数');
+        if (!Number.isInteger(sort) || sort < 0) throw new Error('行内顺序必须是非负整数');
+        let payload = {};
+        if (kind === 'builtin') payload = { page: builtinSel.value };
+        else if (kind === 'ranking_board') payload = { board: boardSel.value };
+        else if (kind === 'action') payload = { action: actionSel.value };
+        else if (kind === 'url' || kind === 'webapp') {
+          const url = urlInput.value.trim();
+          if (!url.startsWith('https://')) throw new Error('URL 必须以 https:// 开头');
+          payload = { url };
+        }
+        await api('/api/admin/menu-items', {
+          method: 'POST',
+          body: botMenuApiBody(selected, {
+            slot,
+            sort,
+            label,
+            icon: iconInput.value.trim(),
+            body_text: bodyInput.value.trim(),
+            kind,
+            payload,
+            visibility: visibilitySel.value,
+            enabled: enabledInput.checked,
+          }),
+        });
+        toast('节点已保存');
+        await renderRoute();
+      });
+    };
+
+    const deleteNode = async () => {
+      const kids = childrenOf(Number(selected.id));
+      const done = await formDialog({
+        title: `删除按钮「${botMenuLabel(selected)}」？`,
+        description: kids.length ? `将同时删除其下 ${kids.length} 个直接子按钮及全部后代，Bot 菜单即时移除。` : '删除后 Bot 菜单即时移除该按钮。',
+        submitLabel: '删除',
+        tone: 'danger',
+        onSubmit: () => api(`/api/admin/menu-items/${selected.id}`, { method: 'DELETE' }),
+      });
+      if (done !== null) {
+        toast(`已删除「${selected.label}」`);
+        if (validPath.includes(Number(selected.id))) {
+          botMenuDesigner.path = validPath.slice(0, validPath.indexOf(Number(selected.id)));
+        }
+        botMenuDesigner.selected = null;
+        await renderRoute();
+      }
+    };
+
+    const enterSelected = () => {
+      if (!isContainer(selected)) return;
+      botMenuDesigner.path = ancestors.map((n) => Number(n.id));
+      botMenuDesigner.selected = Number(selected.id);
+      renderRoute();
+    };
+
+    const actions = h('div', { class: 'bot-inspector-actions' },
+      button('保存节点', saveNode, 'btn btn-sm btn-primary'),
+      button('＋ 添加子按钮', () => openAddDialog(Number(selected.id)), 'btn btn-sm'),
+      isContainer(selected) ? button('进入此层', enterSelected, 'btn btn-sm') : null,
+      button('上移', () => moveSelected(-1), 'btn btn-sm'),
+      button('下移', () => moveSelected(1), 'btn btn-sm'),
+      button('删除', deleteNode, 'btn btn-sm btn-danger'));
+
+    return h('div', { class: 'bot-inspector-card' },
+      h('div', { class: 'bot-inspector-head' },
+        h('div', {},
+          h('div', { class: 'bot-inspector-kicker', text: `节点 #${selected.id}` }),
+          h('h3', { text: botMenuLabel(selected) || '（未命名）' }),
+          h('p', { class: 'bot-inspector-path', text: pathText })),
+        h('span', { class: `chip ${selected.enabled === false ? '' : 'good'}`.trim(), text: selected.enabled === false ? '已停用' : '启用中' })),
+      h('div', { class: 'bot-inspector-grid' },
+        h('label', { class: 'field' }, h('span', { text: '按钮文案' }), labelInput),
+        h('label', { class: 'field' }, h('span', { text: '图标 emoji' }), iconInput),
+        h('label', { class: 'field' }, h('span', { text: '节点类型' }), kindSel),
+        h('label', { class: 'field' }, h('span', { text: '可见范围' }), visibilitySel),
+        bodyField,
+        builtinField,
+        boardField,
+        actionField,
+        urlField,
+        h('label', { class: 'field' }, h('span', { text: '所在行（0 起）' }), slotInput, h('small', { class: 'help', text: '同行为并排按钮；拖拽按每行 2 个重排。' })),
+        h('label', { class: 'field' }, h('span', { text: '行内顺序' }), sortInput),
+        h('label', { class: 'check bot-inspector-check' }, enabledInput, ' 启用该按钮')),
+      h('div', { class: 'bot-inspector-meta', text: botMenuTargetSummary(selected, selChildren.length) }),
+      actions);
+  };
+
+  const crumbNodes = [
+    h('button', { type: 'button', class: 'bot-crumb', text: '/start', onclick: () => { botMenuDesigner.path = []; botMenuDesigner.selected = null; renderRoute(); } }),
   ];
+  for (let i = 0; i < validPath.length; i += 1) {
+    const n = byId.get(validPath[i]);
+    crumbNodes.push(h('span', { class: 'crumb-sep', text: '›' }));
+    crumbNodes.push(h('button', {
+      type: 'button',
+      class: 'bot-crumb',
+      text: botMenuLabel(n),
+      onclick: () => {
+        botMenuDesigner.path = validPath.slice(0, i + 1);
+        botMenuDesigner.selected = Number(n.id);
+        renderRoute();
+      },
+    }));
+  }
+  const toolbar = h('div', { class: 'toolbar list-toolbar bot-designer-toolbar' },
+    h('div', { class: 'bot-crumbs grow' }, ...crumbNodes),
+    button('＋ 根按钮', () => openAddDialog(null), 'btn btn-sm'),
+    button('刷新', () => renderRoute(), 'btn btn-sm'));
 
-  const canDrag = status === 'all' && !q;
-  const menuTable = dataTable({
-    caption: 'Bot 主菜单按钮',
-    rows: items,
-    columns: menuColumns,
-    empty: q || status !== 'all' ? '当前筛选条件下没有菜单按钮。' : '暂无菜单按钮，点击右上角「添加按钮」创建。',
-    selectable: false,
-    ...(canDrag ? { dragSort: { onReorder: move } } : {}),
-  });
+  const designer = h('div', { class: 'bot-designer' },
+    h('section', { class: 'phone-stage' },
+      h('div', { class: 'phone-shell' }, buildPhone()),
+      h('p', { class: 'phone-hint', text: '单击选中按钮 · 双击或点 › 进入下一层 · 拖动按钮调整顺序' })),
+    h('aside', { class: 'bot-inspector' }, buildInspector()));
 
-  const toolbar = h('div', { class: 'toolbar list-toolbar' },
-    filterSelect('status', status, [['all', '全部状态'], ['enabled', '已启用'], ['disabled', '已停用']], '状态', (v) => go({ status: v })),
-    ...searchBar(q, '搜索按钮文案 / 动作', (val) => go({ q: val })),
-    button('＋ 添加按钮', () => openEditor(null), 'btn btn-sm'));
-
-  const botTable = dataTable({
-    caption: 'Bot 端点',
-    rows: bots,
-    empty: '没有配置 Bot Token。',
-    selectable: false,
-    columns: [
-      { label: 'Bot', render: (b) => extLink(`https://t.me/${b.username}`, `@${b.username}`) },
-      { label: '模式', render: (b) => LABELS.mode[b.mode] || b.mode },
-      { label: '入口', render: () => h('span', { class: 'muted', text: 'Telegram / Miniapp' }) },
-    ],
-  });
-
-  return {
-    body: h('div', { class: 'stack' },
-      toolbar,
-      menuTable,
+  const stack = h('div', { class: 'stack' }, toolbar, designer);
+  if (bots.length) {
+    stack.append(
       h('h2', { class: 'group-title', text: 'Bot 端点' }),
-      botTable),
-    actions: [],
-  };
+      dataTable({
+        caption: 'Bot 端点', rows: bots, empty: '没有配置 Bot Token。', selectable: false,
+        columns: [
+          { label: 'Bot', render: (b) => extLink(`https://t.me/${b.username}`, `@${b.username}`) },
+          { label: '模式', render: (b) => LABELS.mode[b.mode] || b.mode },
+          { label: '入口', render: () => h('span', { class: 'muted', text: 'Telegram / Miniapp' }) },
+        ],
+      }));
+  }
+  return { body: stack, actions: [] };
 }
 
 const NAV_COLLAPSE_KEY = 'sousou.admin.nav.collapsed';

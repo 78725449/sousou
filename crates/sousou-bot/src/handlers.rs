@@ -54,55 +54,71 @@ use tokio::sync::watch;
 use tokio::time::Duration;
 use tracing::{info, warn};
 
-/// Menu rows from the data-driven `menu_items` table (编排层). Empty when unconfigured.
-async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButton>> {
-    let mut items: Vec<MenuItem> = ctx
-        .engine
-        .storage
-        .list_menu_items()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|m| m.enabled && (m.visibility == "all" || m.visibility == "private"))
-        .collect();
-    if items.is_empty() {
-        return Vec::new();
+fn menu_node_label(it: &MenuItem) -> String {
+    if it.icon.trim().is_empty() {
+        it.label.clone()
+    } else {
+        format!("{} {}", it.icon, it.label)
     }
-    items.sort_by(|a, b| a.slot.cmp(&b.slot).then(a.sort.cmp(&b.sort)).then(a.id.cmp(&b.id)));
+}
+
+/// 某一父节点下的直接子节点（仅启用且可见）；slot / sort / id 稳定排序。
+fn menu_items_for_parent(all: &[MenuItem], parent_id: Option<i64>) -> Vec<MenuItem> {
+    let mut rows: Vec<MenuItem> = all
+        .iter()
+        .filter(|m| m.enabled && m.parent_id == parent_id && (m.visibility == "all" || m.visibility == "private"))
+        .cloned()
+        .collect();
+    rows.sort_by(|a, b| a.slot.cmp(&b.slot).then(a.sort.cmp(&b.sort)).then(a.id.cmp(&b.id)));
+    rows
+}
+
+/// 把菜单树节点映射成 Telegram 内联按钮。
+fn menu_item_button(ctx: &BotRuntimeContext, it: &MenuItem) -> Option<InlineKeyboardButton> {
+    let label = menu_node_label(it);
+    match it.kind.as_str() {
+        "url" => {
+            let raw = it.payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            Url::parse(raw).ok().map(|u| InlineKeyboardButton::url(label, u))
+        }
+        "webapp" => {
+            let raw = it.payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            Url::parse(raw)
+                .ok()
+                .map(|u| InlineKeyboardButton::web_app(label, WebAppInfo { url: u }))
+        }
+        "action" => match it.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+            "add_to_group" => Url::parse(&format!("https://t.me/{}?startgroup=add", ctx.endpoint.username))
+                .ok()
+                .map(|u| InlineKeyboardButton::url(label, u)),
+            "add_to_channel" => Url::parse(&format!("https://t.me/{}?startchannel=add", ctx.endpoint.username))
+                .ok()
+                .map(|u| InlineKeyboardButton::url(label, u)),
+            "me" => Some(InlineKeyboardButton::callback(label, "menu|me")),
+            "earn" => Some(InlineKeyboardButton::callback(label, "menu|earn")),
+            _ => Some(InlineKeyboardButton::callback(label, format!("menu|node|{}", it.id))),
+        },
+        "hot_keywords" => Some(InlineKeyboardButton::callback(label, "menu|hot")),
+        "category_list" => Some(InlineKeyboardButton::callback(label, "menu|discover")),
+        "ranking_index" => Some(InlineKeyboardButton::callback(label, "menu|rank")),
+        "ranking_board" => {
+            let board = it.payload.get("board").and_then(|v| v.as_str()).unwrap_or("");
+            if matches!(board, "newcomer" | "channel" | "group" | "video") {
+                Some(InlineKeyboardButton::callback(label, format!("rank|{board}")))
+            } else {
+                Some(InlineKeyboardButton::callback(label, "menu|rank"))
+            }
+        }
+        "page" => Some(InlineKeyboardButton::callback(label, "menu|help")),
+        _ => Some(InlineKeyboardButton::callback(label, format!("menu|node|{}", it.id))),
+    }
+}
+
+fn menu_rows_for(ctx: &BotRuntimeContext, items: &[MenuItem]) -> Vec<Vec<InlineKeyboardButton>> {
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut current_slot = i32::MIN;
     for it in items {
-        let label = if it.icon.is_empty() {
-            it.label.clone()
-        } else {
-            format!("{} {}", it.icon, it.label)
-        };
-        let btn = match it.kind.as_str() {
-            "hot_keywords" => InlineKeyboardButton::callback(label, "menu|hot"),
-            "category_list" => InlineKeyboardButton::callback(label, "menu|discover"),
-            "ranking_index" => InlineKeyboardButton::callback(label, "menu|rank"),
-            "ranking_board" => {
-                let board = it.payload.get("board").and_then(|v| v.as_str()).unwrap_or("");
-                if matches!(board, "newcomer" | "channel" | "group" | "video") {
-                    InlineKeyboardButton::callback(label, format!("rank|{board}"))
-                } else {
-                    InlineKeyboardButton::callback(label, "menu|rank")
-                }
-            }
-            "page" => InlineKeyboardButton::callback(label, "menu|help"),
-            "action" => match it.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
-                "add_to_group" => Url::parse(&format!("https://t.me/{}?startgroup=add", ctx.endpoint.username))
-                    .map(|u| InlineKeyboardButton::url(label.clone(), u))
-                    .unwrap_or_else(|_| InlineKeyboardButton::callback(label.clone(), "menu|help")),
-                "add_to_channel" => Url::parse(&format!("https://t.me/{}?startchannel=add", ctx.endpoint.username))
-                    .map(|u| InlineKeyboardButton::url(label.clone(), u))
-                    .unwrap_or_else(|_| InlineKeyboardButton::callback(label.clone(), "menu|help")),
-                "me" => InlineKeyboardButton::callback(label, "menu|me"),
-                "earn" => InlineKeyboardButton::callback(label, "menu|earn"),
-                _ => InlineKeyboardButton::callback(label, "menu|help"),
-            },
-            _ => InlineKeyboardButton::callback(label, "menu|help"),
-        };
+        let Some(btn) = menu_item_button(ctx, it) else { continue };
         if it.slot != current_slot {
             rows.push(Vec::new());
             current_slot = it.slot;
@@ -112,6 +128,16 @@ async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboard
         }
     }
     rows
+}
+
+/// 根菜单（/start 编排层）行：来自 menu_items 中 parent_id IS NULL 的根节点。
+async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButton>> {
+    let all = ctx.engine.storage.list_menu_items().await.unwrap_or_default();
+    let roots = menu_items_for_parent(&all, None);
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    menu_rows_for(ctx, &roots)
 }
 
 const START_WELCOME: &str = concat!(
@@ -1363,6 +1389,149 @@ fn render_earn_bio() -> (String, InlineKeyboardMarkup) {
         vec![me_cb("↩️ 返回", "menu|earn")],
     ];
     (text, InlineKeyboardMarkup::new(rows))
+}
+
+fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str) -> (String, InlineKeyboardMarkup) {
+    let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
+    let share_text = "来搜搜搜索，发现更多频道与群组";
+    let tg_share = format!(
+        "https://t.me/share/url?url={}&text={}",
+        pct_encode(&link),
+        pct_encode(share_text)
+    );
+    let text = format!(
+        "🎁 <b>一键分享赚 USDT</b>\n\n把邀请链接分享给好友，好友使用搜搜搜索即可获得奖励。\n\n邀请链接：\n<code>{}</code>",
+        html_escape(&link)
+    );
+    let rows = vec![
+        vec![me_url("🎁 一键分享赚 USDT ↗", &tg_share)],
+        vec![me_cb("🔙 返回", back_cb)],
+    ];
+    (text, InlineKeyboardMarkup::new(rows))
+}
+
+/// 内置动态页面渲染器（文本 + 默认键盘）；由 menu_items 的 kind=builtin 节点引用。
+async fn render_builtin_page(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    display_name: &str,
+    page: &str,
+    back_cb: &str,
+) -> Option<(String, InlineKeyboardMarkup)> {
+    match page {
+        "me_overview" => Some(render_me_overview(ctx, uid, display_name).await),
+        "me_marketing" => Some(render_me_marketing(ctx, uid).await),
+        "me_bills" => Some(render_me_bills(ctx, uid).await),
+        "me_recharge" => Some(render_me_recharge(back_cb)),
+        "me_usdt" => Some(render_me_usdt(ctx)),
+        "me_invite" | "earn_invite" => Some(render_me_invite(ctx, uid, back_cb).await),
+        "me_growth" => Some(render_me_growth(ctx, uid).await),
+        "me_report" => Some(render_me_report(ctx, uid).await),
+        "me_recall" => Some(render_me_recall(ctx, uid).await),
+        "me_assets_group" => Some(render_me_assets(ctx, uid, "group").await),
+        "me_assets_channel" => Some(render_me_assets(ctx, uid, "channel").await),
+        "help" => Some(render_help_home(ctx).await),
+        "help_search" => Some(render_help_search(ctx)),
+        "help_index" => Some(render_help_index(ctx)),
+        "help_admin" => Some(render_help_admin()),
+        "help_growth" => Some(render_help_growth()),
+        "help_commands" => Some(render_help_commands()),
+        "help_announce" => Some(render_help_announce()),
+        "earn" => Some(render_earn_home(ctx, uid).await),
+        "earn_share" => Some(render_earn_share(ctx, uid, back_cb)),
+        "earn_badge" => Some(render_earn_badge()),
+        "earn_bio" => Some(render_earn_bio()),
+        _ => None,
+    }
+}
+
+fn menu_back_callback(node: &MenuItem) -> String {
+    match node.parent_id {
+        Some(pid) => format!("menu|node|{pid}"),
+        None => "menu|home".to_string(),
+    }
+}
+
+/// 渲染任意菜单树节点：builtin 动态页 / submenu 自定义子菜单 / 叶子快捷方式。
+async fn render_menu_node(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    display_name: &str,
+    node_id: i64,
+) -> Option<(String, InlineKeyboardMarkup)> {
+    let all = ctx.engine.storage.list_menu_items().await.ok()?;
+    let node = all
+        .iter()
+        .find(|m| m.id == node_id && m.enabled && (m.visibility == "all" || m.visibility == "private"))?;
+    let children = menu_items_for_parent(&all, Some(node.id));
+    let back_cb = menu_back_callback(node);
+    match node.kind.as_str() {
+        "builtin" => {
+            let page = node.payload.get("page").and_then(|v| v.as_str()).unwrap_or("");
+            let (text, default_kb) = render_builtin_page(ctx, uid, display_name, page, &back_cb).await?;
+            if children.is_empty() {
+                Some((text, default_kb))
+            } else {
+                let mut rows = menu_rows_for(ctx, &children);
+                rows.push(vec![InlineKeyboardButton::callback("🔙 返回", back_cb)]);
+                Some((text, InlineKeyboardMarkup::new(rows)))
+            }
+        }
+        "submenu" => {
+            let text = if node.body_text.trim().is_empty() {
+                format!("<b>{}</b>", html_escape(&node.label))
+            } else {
+                node.body_text.clone()
+            };
+            let mut rows = menu_rows_for(ctx, &children);
+            rows.push(vec![InlineKeyboardButton::callback("🔙 返回", back_cb)]);
+            Some((text, InlineKeyboardMarkup::new(rows)))
+        }
+        "hot_keywords" => Some(render_hot_page(ctx, HotWindow::DEFAULT).await),
+        "category_list" => Some(render_discover_categories(ctx).await),
+        "ranking_index" => Some(render_rank_overview(ctx).await),
+        "ranking_board" => {
+            let board = node.payload.get("board").and_then(|v| v.as_str()).unwrap_or("");
+            Some(render_rank_board(ctx, board).await)
+        }
+        "page" => Some(render_help_home(ctx).await),
+        "action" => match node.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+            "me" => Some(render_me_overview(ctx, uid, display_name).await),
+            "earn" => Some(render_earn_home(ctx, uid).await),
+            _ => None,
+        },
+        _ => {
+            if children.is_empty() {
+                None
+            } else {
+                let text = if node.body_text.trim().is_empty() {
+                    format!("<b>{}</b>", html_escape(&node.label))
+                } else {
+                    node.body_text.clone()
+                };
+                let mut rows = menu_rows_for(ctx, &children);
+                rows.push(vec![InlineKeyboardButton::callback("🔙 返回", back_cb)]);
+                Some((text, InlineKeyboardMarkup::new(rows)))
+            }
+        }
+    }
+}
+
+/// 兼容旧的 menu|me / me|overview 等回调：如果树里已有对应内置页节点，优先走可编排的树节点。
+async fn try_render_tree_page(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    display_name: &str,
+    page: &str,
+) -> Option<(String, InlineKeyboardMarkup)> {
+    let all = ctx.engine.storage.list_menu_items().await.ok()?;
+    let node = all
+        .iter()
+        .filter(|m| {
+            m.enabled && m.kind == "builtin" && m.payload.get("page").and_then(|v| v.as_str()) == Some(page)
+        })
+        .min_by_key(|m| (m.parent_id.is_some() as u8, m.slot, m.sort, m.id))?;
+    render_menu_node(ctx, uid, display_name, node.id).await
 }
 
 /// 🔥 热搜（menu|hot）：展示当前时间窗的热搜词 + 5 个时间窗筛选按钮
@@ -2974,6 +3143,28 @@ async fn handle_callback(
                     .await;
             }
         }
+        // 多级菜单节点：menu|node|<id>
+        ["menu", "node", id_str] => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let Ok(node_id) = id_str.parse::<i64>() else {
+                return Ok(());
+            };
+            let uid = q.from.id.0 as i64;
+            let name = tg_display_name(&q.from);
+            match render_menu_node(&ctx, uid, &name, node_id).await {
+                Some((text, kb)) => show_callback_page(&bot, &q, &text, kb).await,
+                None => {
+                    let rows = start_menu_rows(&ctx).await;
+                    if let Some(message) = q.regular_message() {
+                        let _ = bot
+                            .edit_message_text(message.chat.id, message.id, START_WELCOME)
+                            .parse_mode(ParseMode::Html)
+                            .reply_markup(InlineKeyboardMarkup::new(rows))
+                            .await;
+                    }
+                }
+            }
+        }
         // 编排菜单回调: menu|hot|discover|rank|help|me|earn
         ["menu", key] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
@@ -3004,18 +3195,31 @@ async fn handle_callback(
             }
             if *key == "me" {
                 let uid = q.from.id.0 as i64;
-                let (text, kb) = render_me_overview(&ctx, uid, &tg_display_name(&q.from)).await;
+                let name = tg_display_name(&q.from);
+                let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "me_overview").await {
+                    Some(v) => v,
+                    None => render_me_overview(&ctx, uid, &name).await,
+                };
                 show_callback_page(&bot, &q, &text, kb).await;
                 return Ok(());
             }
             if *key == "earn" {
                 let uid = q.from.id.0 as i64;
-                let (text, kb) = render_earn_home(&ctx, uid).await;
+                let name = tg_display_name(&q.from);
+                let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "earn").await {
+                    Some(v) => v,
+                    None => render_earn_home(&ctx, uid).await,
+                };
                 show_callback_page(&bot, &q, &text, kb).await;
                 return Ok(());
             }
             if *key == "help" {
-                let (text, kb) = render_help_home(&ctx).await;
+                let uid = q.from.id.0 as i64;
+                let name = tg_display_name(&q.from);
+                let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "help").await {
+                    Some(v) => v,
+                    None => render_help_home(&ctx).await,
+                };
                 show_callback_page(&bot, &q, &text, kb).await;
                 return Ok(());
             }
@@ -3107,13 +3311,21 @@ async fn handle_callback(
         ["me", "overview"] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let uid = q.from.id.0 as i64;
-            let (text, kb) = render_me_overview(&ctx, uid, &tg_display_name(&q.from)).await;
+            let name = tg_display_name(&q.from);
+            let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "me_overview").await {
+                Some(v) => v,
+                None => render_me_overview(&ctx, uid, &name).await,
+            };
             show_callback_page(&bot, &q, &text, kb).await;
         }
         ["me", "marketing"] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let uid = q.from.id.0 as i64;
-            let (text, kb) = render_me_marketing(&ctx, uid).await;
+            let name = tg_display_name(&q.from);
+            let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "me_marketing").await {
+                Some(v) => v,
+                None => render_me_marketing(&ctx, uid).await,
+            };
             show_callback_page(&bot, &q, &text, kb).await;
         }
         ["me", "bills"] => {
@@ -3124,8 +3336,14 @@ async fn handle_callback(
         }
         ["me", "recharge", rest @ ..] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let back = if rest.first().copied() == Some("marketing") { "me|marketing" } else { "me|overview" };
-            let (text, kb) = render_me_recharge(back);
+            let name = tg_display_name(&q.from);
+            let (text, kb) = match try_render_tree_page(&ctx, q.from.id.0 as i64, &name, "me_recharge").await {
+                Some(v) => v,
+                None => {
+                    let back = if rest.first().copied() == Some("marketing") { "me|marketing" } else { "me|overview" };
+                    render_me_recharge(back)
+                }
+            };
             show_callback_page(&bot, &q, &text, kb).await;
         }
         ["me", "usdt"] => {
@@ -3143,13 +3361,21 @@ async fn handle_callback(
         ["me", "invite"] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let uid = q.from.id.0 as i64;
-            let (text, kb) = render_me_invite(&ctx, uid, "menu|me").await;
+            let name = tg_display_name(&q.from);
+            let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "me_invite").await {
+                Some(v) => v,
+                None => render_me_invite(&ctx, uid, "menu|me").await,
+            };
             show_callback_page(&bot, &q, &text, kb).await;
         }
         ["me", "growth"] => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let uid = q.from.id.0 as i64;
-            let (text, kb) = render_me_growth(&ctx, uid).await;
+            let name = tg_display_name(&q.from);
+            let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "me_growth").await {
+                Some(v) => v,
+                None => render_me_growth(&ctx, uid).await,
+            };
             show_callback_page(&bot, &q, &text, kb).await;
         }
         ["me", "report"] => {
@@ -3959,10 +4185,12 @@ mod hot_page_tests {
             .storage
             .upsert_menu_item(&MenuItem {
                 id: 0,
+                parent_id: None,
                 slot: 4,
                 sort: 10,
                 label: "频道榜".into(),
                 icon: "📣".into(),
+                body_text: String::new(),
                 kind: "ranking_board".into(),
                 payload: serde_json::json!({"board": "channel"}),
                 visibility: "all".into(),
@@ -3980,6 +4208,108 @@ mod hot_page_tests {
                 )
         });
         assert!(has_direct, "ranking_board item should route to rank|channel");
+    }
+
+    #[tokio::test]
+    async fn menu_tree_renders_nested_submenus_and_builtin_children() {
+        let ctx = test_ctx().await;
+        let all = ctx.engine.storage.list_menu_items().await.unwrap();
+        let me = all
+            .iter()
+            .find(|m| m.parent_id.is_none() && m.payload.get("page").and_then(|v| v.as_str()) == Some("me_overview"))
+            .expect("me root node")
+            .clone();
+        let (text, kb) = render_menu_node(&ctx, 42, "测试用户", me.id)
+            .await
+            .expect("render me tree node");
+        assert!(text.contains("我的"), "{text}");
+        assert!(
+            kb.inline_keyboard.iter().flatten().any(|b| b.text == "📈 营销中心"),
+            "missing marketing child: {kb:?}"
+        );
+
+        let marketing = all
+            .iter()
+            .find(|m| {
+                m.parent_id == Some(me.id)
+                    && m.payload.get("page").and_then(|v| v.as_str()) == Some("me_marketing")
+            })
+            .expect("marketing node")
+            .clone();
+        let (mtext, mkb) = render_menu_node(&ctx, 42, "测试用户", marketing.id)
+            .await
+            .expect("render marketing");
+        assert!(mtext.contains("营销中心"), "{mtext}");
+        let mlabels: Vec<String> = mkb.inline_keyboard.iter().flatten().map(|b| b.text.clone()).collect();
+        assert!(mlabels.iter().any(|l| l == "🥇 关键词排名广告"), "{mlabels:?}");
+        assert!(mlabels.iter().any(|l| l == "🔙 返回"), "{mlabels:?}");
+
+        // 自定义多层节点：正文 + 子按钮 + 返回父节点
+        let sub = ctx
+            .engine
+            .storage
+            .upsert_menu_item(&MenuItem {
+                id: 0,
+                parent_id: Some(me.id),
+                slot: 9,
+                sort: 10,
+                label: "自定义子菜单".into(),
+                icon: "🧪".into(),
+                body_text: "<b>自定义正文</b>".into(),
+                kind: "submenu".into(),
+                payload: serde_json::json!({}),
+                visibility: "all".into(),
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let child = ctx
+            .engine
+            .storage
+            .upsert_menu_item(&MenuItem {
+                id: 0,
+                parent_id: Some(sub.id),
+                slot: 0,
+                sort: 10,
+                label: "子按钮".into(),
+                icon: "👉".into(),
+                body_text: String::new(),
+                kind: "submenu".into(),
+                payload: serde_json::json!({}),
+                visibility: "all".into(),
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let (stext, skb) = render_menu_node(&ctx, 42, "测试用户", sub.id).await.unwrap();
+        assert!(stext.contains("自定义正文"), "{stext}");
+        assert!(skb.inline_keyboard.iter().flatten().any(|b| b.text == "👉 子按钮"), "{skb:?}");
+        let (_ctext, ckb) = render_menu_node(&ctx, 42, "测试用户", child.id).await.unwrap();
+        let back = ckb
+            .inline_keyboard
+            .iter()
+            .flatten()
+            .find(|b| b.text == "🔙 返回")
+            .expect("child back button");
+        assert!(matches!(
+            &back.kind,
+            teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == &format!("menu|node|{}", sub.id)
+        ));
+
+        // 旧入口（menu|me / me|overview）走树节点，展示可编排的「我的」按钮
+        let (tree_text, tree_kb) = try_render_tree_page(&ctx, 42, "测试用户", "me_overview")
+            .await
+            .expect("tree me overview");
+        assert!(tree_text.contains("我的"), "{tree_text}");
+        assert!(
+            tree_kb.inline_keyboard.iter().flatten().any(|b| b.text == "📈 营销中心"),
+            "{tree_kb:?}"
+        );
+
+        // 删除父节点时级联删除子节点
+        assert!(ctx.engine.storage.delete_menu_item(sub.id).await.unwrap());
+        let left = ctx.engine.storage.list_menu_items().await.unwrap();
+        assert!(left.iter().all(|m| m.id != sub.id && m.id != child.id));
     }
 }
 #[cfg(test)]

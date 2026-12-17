@@ -77,29 +77,103 @@ struct MemSearchLog {
 
 const MEM_SEARCH_LOG_CAP: usize = 50_000;
 
-/// 主菜单编排默认种子：与 migrations/0017 + 0034 保持一致（内存 fallback 也能直接渲染 /start）。
-fn default_menu_items() -> Vec<MenuItem> {
-    let item = |id: i64, slot: i32, sort: i32, label: &str, icon: &str, kind: &str, payload: serde_json::Value| MenuItem {
+fn push_menu_node(
+    items: &mut Vec<MenuItem>,
+    parent_id: Option<i64>,
+    slot: i32,
+    sort: i32,
+    label: &str,
+    icon: &str,
+    kind: &str,
+    body_text: &str,
+    payload: serde_json::Value,
+) -> i64 {
+    let id = items.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+    items.push(MenuItem {
         id,
+        parent_id,
         slot,
         sort,
         label: label.to_string(),
         icon: icon.to_string(),
+        body_text: body_text.to_string(),
         kind: kind.to_string(),
         payload,
         visibility: "all".to_string(),
         enabled: true,
-    };
-    vec![
-        item(1, 0, 10, "热搜", "🔥", "hot_keywords", serde_json::json!({})),
-        item(2, 0, 20, "发现", "🧭", "category_list", serde_json::json!({})),
-        item(3, 1, 10, "排行榜", "🏆", "ranking_index", serde_json::json!({})),
-        item(4, 1, 20, "我的", "👤", "action", serde_json::json!({"action": "me"})),
-        item(5, 2, 10, "帮助", "🤝", "page", serde_json::json!({"page": "help"})),
-        item(6, 2, 20, "赚钱", "🎁", "action", serde_json::json!({"action": "earn"})),
-        item(7, 3, 10, "添加到群组", "➕", "action", serde_json::json!({"action": "add_to_group"})),
-        item(8, 3, 20, "添加到频道", "➕", "action", serde_json::json!({"action": "add_to_channel"})),
-    ]
+    });
+    id
+}
+
+/// 主菜单树默认种子：与 migrations/0017 + 0034 + 0035 保持一致（内存 fallback 也能直接渲染多级菜单）。
+fn default_menu_items() -> Vec<MenuItem> {
+    let mut items = Vec::new();
+
+    // 根菜单
+    push_menu_node(&mut items, None, 0, 10, "热搜", "🔥", "hot_keywords", "", serde_json::json!({}));
+    push_menu_node(&mut items, None, 0, 20, "发现", "🧭", "category_list", "", serde_json::json!({}));
+    push_menu_node(&mut items, None, 1, 10, "排行榜", "🏆", "ranking_index", "", serde_json::json!({}));
+    let me = push_menu_node(&mut items, None, 1, 20, "我的", "👤", "builtin", "", serde_json::json!({"page": "me_overview"}));
+    let help = push_menu_node(&mut items, None, 2, 10, "帮助", "🤝", "builtin", "", serde_json::json!({"page": "help"}));
+    let earn = push_menu_node(&mut items, None, 2, 20, "赚钱", "🎁", "builtin", "", serde_json::json!({"page": "earn"}));
+    push_menu_node(&mut items, None, 3, 10, "添加到群组", "➕", "action", "", serde_json::json!({"action": "add_to_group"}));
+    push_menu_node(&mut items, None, 3, 20, "添加到频道", "➕", "action", "", serde_json::json!({"action": "add_to_channel"}));
+
+    // 我的
+    let marketing = push_menu_node(&mut items, Some(me), 0, 10, "营销中心", "📈", "builtin", "", serde_json::json!({"page": "me_marketing"}));
+    let recharge_me = push_menu_node(&mut items, Some(me), 1, 10, "充值", "💳", "builtin", "", serde_json::json!({"page": "me_recharge"}));
+    push_menu_node(&mut items, Some(me), 1, 20, "邀请好友", "📨", "builtin", "", serde_json::json!({"page": "me_invite"}));
+    push_menu_node(&mut items, Some(me), 2, 10, "搜搜增长台", "🚀", "builtin", "", serde_json::json!({"page": "me_growth"}));
+    push_menu_node(&mut items, Some(me), 3, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
+    push_menu_node(&mut items, Some(me), 3, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
+
+    // 营销中心
+    let ads: [(&str, &str); 6] = [
+        ("关键词排名广告", "🥇"),
+        ("品牌认证广告", "🔵"),
+        ("搜索结果顶部轮播广告", "🔍"),
+        ("搜索结果底部按钮", "⚪"),
+        ("群组置顶轮播广告", "📌"),
+        ("频道广告", "📣"),
+    ];
+    for (i, (label, icon)) in ads.iter().enumerate() {
+        let body = format!("{icon} {label}\n\n请在管理后台创建广告计划。");
+        push_menu_node(&mut items, Some(marketing), i as i32, 10, label, icon, "submenu", &body, serde_json::json!({}));
+    }
+    let recharge_mkt = push_menu_node(&mut items, Some(marketing), 6, 10, "充值", "💳", "builtin", "", serde_json::json!({"page": "me_recharge"}));
+    push_menu_node(&mut items, Some(marketing), 6, 20, "历史账单", "📜", "builtin", "", serde_json::json!({"page": "me_bills"}));
+    push_menu_node(&mut items, Some(marketing), 7, 10, "营销优惠码", "🎫", "submenu", "营销优惠码即将上线", serde_json::json!({}));
+
+    // 两个充值节点下都挂 USDT / Okpay
+    for recharge in [recharge_me, recharge_mkt] {
+        push_menu_node(&mut items, Some(recharge), 0, 10, "USDT (TRC20)", "⚪", "builtin", "", serde_json::json!({"page": "me_usdt"}));
+        push_menu_node(&mut items, Some(recharge), 0, 20, "Okpay 付款", "💰", "submenu", "Okpay 付款即将上线，请选择 USDT (TRC20)。", serde_json::json!({}));
+    }
+
+    // 帮助
+    let help_items: [(&str, &str, &str); 6] = [
+        ("搜索教程", "🔍", "help_search"),
+        ("收录教程", "📥", "help_index"),
+        ("群主管理", "🛡", "help_admin"),
+        ("增长曝光", "📈", "help_growth"),
+        ("常用命令", "⌨️", "help_commands"),
+        ("官方公告", "📰", "help_announce"),
+    ];
+    for (i, (label, icon, page)) in help_items.iter().enumerate() {
+        let sort = if i % 2 == 0 { 10 } else { 20 };
+        push_menu_node(&mut items, Some(help), (i / 2) as i32, sort, label, icon, "builtin", "", serde_json::json!({"page": page}));
+    }
+    push_menu_node(&mut items, Some(help), 3, 10, "联系客服", "📞", "submenu", "请联系客服：私聊 @sousou_vip_bot，或在本 Bot 内发送 /report 留言。", serde_json::json!({}));
+
+    // 赚钱
+    push_menu_node(&mut items, Some(earn), 0, 10, "一键分享赚 USDT", "🎁", "builtin", "", serde_json::json!({"page": "earn_share"}));
+    push_menu_node(&mut items, Some(earn), 1, 10, "邀请好友", "📨", "builtin", "", serde_json::json!({"page": "earn_invite"}));
+    push_menu_node(&mut items, Some(earn), 2, 10, "个人简介奖励", "🏅", "builtin", "", serde_json::json!({"page": "earn_bio"}));
+    push_menu_node(&mut items, Some(earn), 2, 20, "昵称奖励", "🏷", "builtin", "", serde_json::json!({"page": "earn_badge"}));
+    push_menu_node(&mut items, Some(earn), 3, 10, "关注官方频道", "📢", "builtin", "", serde_json::json!({"page": "help_announce"}));
+    push_menu_node(&mut items, Some(earn), 4, 10, "添加到群组", "➕", "action", "", serde_json::json!({"action": "add_to_group"}));
+
+    items
 }
 
 impl Default for MemoryStorage {
@@ -2212,8 +2286,24 @@ impl StorageRepository for MemoryStorage {
 
     async fn delete_menu_item(&self, id: i64) -> Result<bool> {
         let mut rows = self.menu_items.write();
+        let mut to_remove = vec![id];
+        let mut idx = 0;
+        while idx < to_remove.len() {
+            let parent = to_remove[idx];
+            let children: Vec<i64> = rows
+                .iter()
+                .filter(|m| m.parent_id == Some(parent))
+                .map(|m| m.id)
+                .collect();
+            for child in children {
+                if !to_remove.contains(&child) {
+                    to_remove.push(child);
+                }
+            }
+            idx += 1;
+        }
         let before = rows.len();
-        rows.retain(|m| m.id != id);
+        rows.retain(|m| !to_remove.contains(&m.id));
         Ok(rows.len() != before)
     }
 
