@@ -60,6 +60,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/metrics", get(get_metrics))
         .route("/api/weights", get(get_weights).put(update_weights))
         .route("/api/search/explain", post(explain_search))
+        .route("/api/search/task-event", post(record_search_task_event_webapp))
         .route("/api/dimensions", get(console::public_dimensions))
         .route("/api/federation/snapshot", get(console::public_federation_snapshot))
         .route("/api/menu", get(console::public_menu))
@@ -677,9 +678,13 @@ pub struct ExplainReq {
     /// Miniapp 仅在新搜索的首个请求传 true；翻页/筛选/切分类不重复计入热搜。
     #[serde(default)]
     pub record_search: Option<bool>,
+    /// 已有搜索任务 ID（翻页/筛选回传，用于事件归因与响应回传）。
+    #[serde(default)]
+    pub task_id: Option<i64>,
 }
 
 async fn explain_search(
+    headers: HeaderMap,
     State(st): State<AdminState>,
     Json(body): Json<ExplainReq>,
 ) -> impl IntoResponse {
@@ -687,15 +692,91 @@ async fn explain_search(
         Some("safe_ios") => BotProfileMode::SafeIos,
         _ => BotProfileMode::FullAccess,
     };
-    if body.record_search.unwrap_or(true) {
+    let uid = webapp_user(&headers, &st.config);
+    let first_search = body.record_search.unwrap_or(true) && !body.query.trim().is_empty();
+    let request_task_id = body.task_id;
+    let filters = json!({
+        "category": body.category.clone(),
+        "video_filter": body.video_filter.clone(),
+        "facets": body.facets.clone(),
+        "branch": body.branch.clone(),
+        "sort": body.sort.clone(),
+        "minor_filter": body.minor_filter,
+        "page": body.page,
+        "page_size": body.page_size,
+    });
+
+    let task = if first_search {
+        let bot_username = st
+            .config
+            .bot_endpoints
+            .first()
+            .map(|b| b.username.clone())
+            .unwrap_or_default();
+        st.engine
+            .storage
+            .create_search_task(&SearchTask {
+                query_token: String::new(),
+                source_kind: "miniapp".to_string(),
+                bot_id: 0,
+                bot_username,
+                chat_id: 0,
+                chat_title: "MiniApp".to_string(),
+                source_group_id: None,
+                tg_user_id: uid,
+                user_name: uid.map(|u| format!("uid:{u}")).unwrap_or_default(),
+                keyword: body.query.trim().to_string(),
+                filters,
+                status: "running".to_string(),
+                aggregation_state: "not_needed".to_string(),
+                ..Default::default()
+            })
+            .await
+            .ok()
+    } else {
+        None
+    };
+
+    if first_search {
+        let storage = st.engine.storage.clone();
         let query = body.query.trim().to_string();
-        if !query.is_empty() {
-            let storage = st.engine.storage.clone();
-            tokio::spawn(async move {
-                let _ = sousou_crawler::collection::trigger_own_search(storage.as_ref(), &query).await;
-            });
-        }
+        let task_id = task.as_ref().map(|t| t.id);
+        tokio::spawn(async move {
+            let switches =
+                sousou_crawler::collection::load_collection_switches(storage.as_ref()).await;
+            if !switches.federation_search_enabled {
+                if let Some(id) = task_id {
+                    let _ = storage
+                        .link_search_task_collection(id, None, "disabled")
+                        .await;
+                }
+                return;
+            }
+            match sousou_crawler::collection::trigger_own_search_for_task(
+                storage.as_ref(),
+                &query,
+                task_id,
+            )
+            .await
+            {
+                Ok(Some(ct)) => {
+                    if let Some(id) = task_id {
+                        let _ = storage
+                            .link_search_task_collection(id, Some(ct.id), "queued")
+                            .await;
+                    }
+                }
+                _ => {
+                    if let Some(id) = task_id {
+                        let _ = storage
+                            .link_search_task_collection(id, None, "not_needed")
+                            .await;
+                    }
+                }
+            }
+        });
     }
+
     let req = SearchRequest {
         raw_query: body.query,
         category_filter: body.category.as_deref().and_then(DocKind::from_str_lossy),
@@ -711,16 +792,101 @@ async fn explain_search(
         page: body.page.unwrap_or(1).max(1),
         page_size: body.page_size.unwrap_or(15).clamp(1, 50),
         record_search_log: body.record_search.unwrap_or(true),
-        tg_user_id: None,
+        tg_user_id: uid,
         source_group_id: None,
         bot_profile: profile,
         explain: true,
     };
 
     match st.engine.search(req).await {
-        Ok(resp) => (StatusCode::OK, Json(json!(resp))),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Ok(resp) => {
+            if let Some(t) = &task {
+                let _ = st
+                    .engine
+                    .storage
+                    .complete_search_task(
+                        t.id,
+                        "done",
+                        resp.hits.len() as i32,
+                        resp.latency_ms as i64,
+                        None,
+                        "",
+                    )
+                    .await;
+            }
+            let mut value = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
+            let out_task_id = task.as_ref().map(|t| t.id).or(request_task_id);
+            if let (Some(obj), Some(id)) = (value.as_object_mut(), out_task_id) {
+                obj.insert("task_id".to_string(), json!(id));
+            }
+            (StatusCode::OK, Json(value))
+        }
+        Err(e) => {
+            if let Some(t) = &task {
+                let _ = st
+                    .engine
+                    .storage
+                    .complete_search_task(t.id, "failed", 0, 0, None, &e.to_string())
+                    .await;
+            }
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() })))
+        }
     }
+}
+
+#[derive(Deserialize)]
+struct SearchTaskEventReq {
+    task_id: i64,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    doc_id: Option<String>,
+    #[serde(default)]
+    payload: Option<serde_json::Value>,
+}
+
+async fn record_search_task_event_webapp(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Json(body): Json<SearchTaskEventReq>,
+) -> impl IntoResponse {
+    let Some(uid) = webapp_user(&headers, &st.config) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing or invalid Telegram initData" })),
+        );
+    };
+    let Some(task) = st.engine.storage.get_search_task(body.task_id).await.ok().flatten() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "search task not found" })),
+        );
+    };
+    if task.tg_user_id.is_some_and(|owner| owner != uid) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "not your search task" })),
+        );
+    }
+    let kind = body
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("open_result");
+    let payload = json!({
+        "target": body.target,
+        "doc_id": body.doc_id,
+        "extra": body.payload.unwrap_or_else(|| json!({})),
+    });
+    let _ = st
+        .engine
+        .storage
+        .record_search_task_event(task.id, kind, &payload)
+        .await;
+    (StatusCode::OK, Json(json!({ "ok": true })))
 }
 
 async fn trigger_tgcred(headers: HeaderMap, State(st): State<AdminState>) -> impl IntoResponse {

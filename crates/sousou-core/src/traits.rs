@@ -335,6 +335,62 @@ pub trait StorageRepository: Send + Sync {
     async fn retry_collection_task(&self, id: i64) -> Result<Option<CollectionTask>>;
     /// 只在任务仍排队时提升优先级/触发来源（交互搜索插队）；执行中不抢占。
     async fn boost_collection_task(&self, id: i64, trigger: &str, priority: i32) -> Result<Option<CollectionTask>>;
+    /// 采集任务反查来源搜索任务。
+    async fn set_collection_task_search_task(&self, id: i64, search_task_id: i64) -> Result<bool>;
+
+    // --- 任务管理：用户搜索任务台账、交互事件、通用出站任务与群事件去重 ---
+    async fn create_search_task(&self, task: &SearchTask) -> Result<SearchTask>;
+    async fn get_search_task(&self, id: i64) -> Result<Option<SearchTask>>;
+    async fn get_search_task_by_token(&self, token: &str) -> Result<Option<SearchTask>>;
+    async fn list_search_tasks(
+        &self,
+        status: Option<&str>,
+        source_kind: Option<&str>,
+        q: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchTask>>;
+    async fn set_search_task_token(&self, id: i64, token: &str) -> Result<bool>;
+    async fn complete_search_task(
+        &self,
+        id: i64,
+        status: &str,
+        result_count: i32,
+        latency_ms: i64,
+        message_id: Option<i32>,
+        error: &str,
+    ) -> Result<bool>;
+    async fn link_search_task_collection(
+        &self,
+        id: i64,
+        collection_task_id: Option<i64>,
+        aggregation_state: &str,
+    ) -> Result<bool>;
+    async fn record_search_task_event(
+        &self,
+        task_id: i64,
+        kind: &str,
+        payload: &serde_json::Value,
+    ) -> Result<SearchTaskEvent>;
+    async fn list_search_task_events(&self, task_id: i64, limit: usize) -> Result<Vec<SearchTaskEvent>>;
+    async fn count_recent_search_tasks_by_user(
+        &self,
+        tg_user_id: i64,
+        chat_id: Option<i64>,
+        window_secs: i64,
+    ) -> Result<i64>;
+    async fn count_recent_search_tasks_by_chat(&self, chat_id: i64, window_secs: i64) -> Result<i64>;
+
+    async fn enqueue_bot_job(&self, job: &BotJob) -> Result<BotJob>;
+    async fn claim_due_bot_jobs(
+        &self,
+        bot_username: &str,
+        owner: &str,
+        limit: usize,
+        lease_secs: i64,
+    ) -> Result<Vec<BotJob>>;
+    async fn finish_bot_job(&self, id: i64, state: &str, error: &str) -> Result<bool>;
+    async fn retry_bot_job(&self, id: i64, delay_secs: i64) -> Result<bool>;
+    async fn mark_group_event_once(&self, bot_username: &str, chat_id: i64, event_key: &str) -> Result<bool>;
     // --- Menu orchestration & rankings (P3) ---
     async fn list_menu_items(&self) -> Result<Vec<MenuItem>>;
     async fn upsert_menu_item(&self, item: &MenuItem) -> Result<MenuItem>;

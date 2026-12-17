@@ -84,3 +84,19 @@
 - **位置**：`sousou-index/src/engine.rs::ingest_peer_clue`、搜索管线
 - **现状**：G 档线索以 `peer:<id>` 卡片入统一索引，搜索命中依赖标题/简介文本；任务 payload 记录 `keyword` 仅用于采集列表归因，尚未作为可检索字段参与关键词匹配。真实第三方结果标题/简介通常含关键词，但不保证。
 - **处理方向**：不建平行结果表；可在统一资源上维护 `clue_keywords` 或写入可检索的独立文档/字段（去重到 peer），确保按来源关键词命中 G 档并按 `search_tier_rank` 排在 D/E/F 之后。广告 + 已收录优先策略不变。
+
+## TD-011 Bot 内联结果蓝字链接点击不可观测
+
+- **状态**：已知边界（不做短链改造）
+- **发现时间**：2026-12-17
+- **位置**：`sousou-bot` 搜索结果渲染（原生 `<a href="https://t.me/...">`）；`search_tasks` / `search_task_events`
+- **现状**：Bot 结果使用 Telegram 原生链接包装，用户点击外链不会回调我们的 Bot；`search_task_events` 只记录 callback 翻页/筛选与 MiniApp `open_result`。`/api/search/task-event` 负责 MiniApp 点击归因。
+- **处理方向**：如未来必须统计 Bot 端外链点击，需引入自有跳转短链/中转页并评估成本；当前不做，避免为统计引入额外链路。
+
+## TD-012 itboy 式完整群管能力尚未接入执行层
+
+- **状态**：待适配（本次仅落 `bot_jobs` / `group_events` 骨架与搜索门禁）
+- **发现时间**：2026-12-17
+- **位置**：`crates/sousou-bot/src/group_modules.rs`、`group_settings`
+- **现状**：已执行：屏蔽词删消息、欢迎文本+按钮、简易按钮入群提示、搜索门禁/限速/长度/去重、搜索消息延迟删除（`bot_jobs`）。未执行：完整入群验证状态机（私聊深链/超时/离群重入/人工接管）、搜索验证码 6 题型、欢迎模板变量与自动清理、广告链接白名单/关键词拦截/转发媒体拦截/刷屏、定时群发、关键词回复、频道 `channel_post` 自动收录与权限核验、定时/置顶广告与增长执行。
+- **处理方向**：后续群管迭代直接复用 `bot_jobs` + `group_events` 租约/去重主干；`channel_post` 收录复用 `collection_tasks`（权限核验后入队），不新起平行机制。

@@ -58,6 +58,10 @@ pub struct MemoryStorage {
     submission_reviews: RwLock<Vec<SubmissionReview>>,
     collection_sources: RwLock<Vec<CollectionSource>>,
     collection_tasks: RwLock<Vec<CollectionTask>>,
+    search_tasks: RwLock<Vec<SearchTask>>,
+    search_task_events: RwLock<Vec<SearchTaskEvent>>,
+    bot_jobs: RwLock<Vec<BotJob>>,
+    group_events: RwLock<HashSet<(String, i64, String)>>,
 }
 
 #[derive(Clone)]
@@ -158,6 +162,10 @@ impl MemoryStorage {
             submission_reviews: RwLock::new(Vec::new()),
             collection_sources: RwLock::new(Vec::new()),
             collection_tasks: RwLock::new(Vec::new()),
+            search_tasks: RwLock::new(Vec::new()),
+            search_task_events: RwLock::new(Vec::new()),
+            bot_jobs: RwLock::new(Vec::new()),
+            group_events: RwLock::new(HashSet::new()),
         };
         store.seed_demo_submissions();
         store
@@ -2341,6 +2349,324 @@ impl StorageRepository for MemoryStorage {
         }
         Ok(Some(row.clone()))
     }
+    async fn set_collection_task_search_task(&self, id: i64, search_task_id: i64) -> Result<bool> {
+        let now = Utc::now();
+        let mut rows = self.collection_tasks.write();
+        if let Some(row) = rows.iter_mut().find(|t| t.id == id) {
+            row.search_task_id = Some(search_task_id);
+            row.updated_at = Some(now);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn create_search_task(&self, task: &SearchTask) -> Result<SearchTask> {
+        let now = Utc::now();
+        let mut row = task.clone();
+        row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        if row.status.trim().is_empty() {
+            row.status = "running".to_string();
+        }
+        if row.aggregation_state.trim().is_empty() {
+            row.aggregation_state = "not_needed".to_string();
+        }
+        if row.filters.is_null() {
+            row.filters = serde_json::json!({});
+        }
+        if row.expires_at.is_none() {
+            row.expires_at = Some(now + Duration::hours(24));
+        }
+        row.created_at = Some(now);
+        row.updated_at = Some(now);
+        self.search_tasks.write().push(row.clone());
+        Ok(row)
+    }
+
+    async fn get_search_task(&self, id: i64) -> Result<Option<SearchTask>> {
+        Ok(self
+            .search_tasks
+            .read()
+            .iter()
+            .find(|t| t.id == id)
+            .cloned())
+    }
+
+    async fn get_search_task_by_token(&self, token: &str) -> Result<Option<SearchTask>> {
+        let token = token.trim();
+        if token.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .search_tasks
+            .read()
+            .iter()
+            .rev()
+            .find(|t| t.query_token == token)
+            .cloned())
+    }
+
+    async fn list_search_tasks(
+        &self,
+        status: Option<&str>,
+        source_kind: Option<&str>,
+        q: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchTask>> {
+        let needle = q.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+        let mut rows: Vec<SearchTask> = self
+            .search_tasks
+            .read()
+            .iter()
+            .filter(|t| status.is_none_or(|s| t.status == s))
+            .filter(|t| source_kind.is_none_or(|s| t.source_kind == s))
+            .filter(|t| {
+                needle.as_ref().is_none_or(|n| {
+                    t.keyword.to_lowercase().contains(n)
+                        || t.user_name.to_lowercase().contains(n)
+                        || t.chat_title.to_lowercase().contains(n)
+                        || t.bot_username.to_lowercase().contains(n)
+                })
+            })
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.id.cmp(&a.id));
+        rows.truncate(limit.max(1));
+        Ok(rows)
+    }
+
+    async fn set_search_task_token(&self, id: i64, token: &str) -> Result<bool> {
+        let mut rows = self.search_tasks.write();
+        if let Some(row) = rows.iter_mut().find(|t| t.id == id) {
+            row.query_token = token.to_string();
+            row.updated_at = Some(Utc::now());
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn complete_search_task(
+        &self,
+        id: i64,
+        status: &str,
+        result_count: i32,
+        latency_ms: i64,
+        message_id: Option<i32>,
+        error: &str,
+    ) -> Result<bool> {
+        let now = Utc::now();
+        let mut rows = self.search_tasks.write();
+        let Some(row) = rows.iter_mut().find(|t| t.id == id) else {
+            return Ok(false);
+        };
+        row.status = status.to_string();
+        row.result_count = result_count;
+        row.latency_ms = latency_ms;
+        if message_id.is_some() {
+            row.message_id = message_id;
+        }
+        row.error = error.to_string();
+        row.updated_at = Some(now);
+        if matches!(status, "done" | "failed") {
+            row.finished_at = Some(now);
+        }
+        Ok(true)
+    }
+
+    async fn link_search_task_collection(
+        &self,
+        id: i64,
+        collection_task_id: Option<i64>,
+        aggregation_state: &str,
+    ) -> Result<bool> {
+        let mut rows = self.search_tasks.write();
+        let Some(row) = rows.iter_mut().find(|t| t.id == id) else {
+            return Ok(false);
+        };
+        if collection_task_id.is_some() {
+            row.collection_task_id = collection_task_id;
+        }
+        row.aggregation_state = aggregation_state.to_string();
+        row.updated_at = Some(Utc::now());
+        Ok(true)
+    }
+
+    async fn record_search_task_event(
+        &self,
+        task_id: i64,
+        kind: &str,
+        payload: &serde_json::Value,
+    ) -> Result<SearchTaskEvent> {
+        let now = Utc::now();
+        let event = SearchTaskEvent {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            task_id,
+            kind: kind.to_string(),
+            payload: if payload.is_null() { serde_json::json!({}) } else { payload.clone() },
+            created_at: Some(now),
+        };
+        self.search_task_events.write().push(event.clone());
+        let mut rows = self.search_tasks.write();
+        if let Some(row) = rows.iter_mut().find(|t| t.id == task_id) {
+            row.revision += 1;
+            row.interaction_count += 1;
+            row.last_interaction_at = Some(now);
+            row.updated_at = Some(now);
+        }
+        Ok(event)
+    }
+
+    async fn list_search_task_events(&self, task_id: i64, limit: usize) -> Result<Vec<SearchTaskEvent>> {
+        let mut rows: Vec<SearchTaskEvent> = self
+            .search_task_events
+            .read()
+            .iter()
+            .filter(|e| e.task_id == task_id)
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        rows.truncate(limit.max(1));
+        Ok(rows)
+    }
+
+    async fn count_recent_search_tasks_by_user(
+        &self,
+        tg_user_id: i64,
+        chat_id: Option<i64>,
+        window_secs: i64,
+    ) -> Result<i64> {
+        let cutoff = Utc::now() - Duration::seconds(window_secs.max(1));
+        Ok(self
+            .search_tasks
+            .read()
+            .iter()
+            .filter(|t| t.tg_user_id == Some(tg_user_id))
+            .filter(|t| chat_id.is_none_or(|c| t.chat_id == c))
+            .filter(|t| t.created_at.map(|at| at >= cutoff).unwrap_or(false))
+            .count() as i64)
+    }
+
+    async fn count_recent_search_tasks_by_chat(&self, chat_id: i64, window_secs: i64) -> Result<i64> {
+        let cutoff = Utc::now() - Duration::seconds(window_secs.max(1));
+        Ok(self
+            .search_tasks
+            .read()
+            .iter()
+            .filter(|t| t.chat_id == chat_id)
+            .filter(|t| t.created_at.map(|at| at >= cutoff).unwrap_or(false))
+            .count() as i64)
+    }
+
+    async fn enqueue_bot_job(&self, job: &BotJob) -> Result<BotJob> {
+        let now = Utc::now();
+        let mut rows = self.bot_jobs.write();
+        if let Some(key) = job.dedupe_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(existing) = rows
+                .iter()
+                .find(|j| j.dedupe_key.as_deref() == Some(key))
+            {
+                return Ok(existing.clone());
+            }
+        }
+        let mut row = job.clone();
+        row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        if row.bot_username.trim().is_empty() {
+            return Err(SousouError::Storage("bot job requires bot_username".into()));
+        }
+        if row.job_kind.trim().is_empty() {
+            return Err(SousouError::Storage("bot job requires job_kind".into()));
+        }
+        if row.state.trim().is_empty() {
+            row.state = "queued".to_string();
+        }
+        if row.payload.is_null() {
+            row.payload = serde_json::json!({});
+        }
+        row.created_at = Some(now);
+        row.updated_at = Some(now);
+        rows.push(row.clone());
+        Ok(row)
+    }
+
+    async fn claim_due_bot_jobs(
+        &self,
+        bot_username: &str,
+        owner: &str,
+        limit: usize,
+        lease_secs: i64,
+    ) -> Result<Vec<BotJob>> {
+        let now = Utc::now();
+        let lease_until = now + Duration::seconds(lease_secs.max(30));
+        let mut rows = self.bot_jobs.write();
+        let mut idxs: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| {
+                j.bot_username == bot_username
+                    && j.run_at <= now
+                    && (j.state == "queued"
+                        || (j.state == "processing"
+                            && j.lease_until.map(|u| u <= now).unwrap_or(true)))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        idxs.sort_by(|&a, &b| {
+            rows[a]
+                .run_at
+                .cmp(&rows[b].run_at)
+                .then(rows[a].id.cmp(&rows[b].id))
+        });
+        idxs.truncate(limit.max(1));
+        let mut out = Vec::with_capacity(idxs.len());
+        for idx in idxs {
+            let row = &mut rows[idx];
+            row.state = "processing".to_string();
+            row.attempts += 1;
+            row.lease_owner = Some(owner.to_string());
+            row.lease_until = Some(lease_until);
+            row.updated_at = Some(now);
+            out.push(row.clone());
+        }
+        Ok(out)
+    }
+
+    async fn finish_bot_job(&self, id: i64, state: &str, error: &str) -> Result<bool> {
+        let now = Utc::now();
+        let mut rows = self.bot_jobs.write();
+        let Some(row) = rows.iter_mut().find(|j| j.id == id) else {
+            return Ok(false);
+        };
+        row.state = state.to_string();
+        row.last_error = error.to_string();
+        row.lease_owner = None;
+        row.lease_until = None;
+        row.updated_at = Some(now);
+        if matches!(state, "done" | "failed") {
+            row.finished_at = Some(now);
+        }
+        Ok(true)
+    }
+
+    async fn retry_bot_job(&self, id: i64, delay_secs: i64) -> Result<bool> {
+        let now = Utc::now();
+        let mut rows = self.bot_jobs.write();
+        let Some(row) = rows.iter_mut().find(|j| j.id == id) else {
+            return Ok(false);
+        };
+        row.state = "queued".to_string();
+        row.run_at = now + Duration::seconds(delay_secs.max(1));
+        row.lease_owner = None;
+        row.lease_until = None;
+        row.updated_at = Some(now);
+        Ok(true)
+    }
+
+    async fn mark_group_event_once(&self, bot_username: &str, chat_id: i64, event_key: &str) -> Result<bool> {
+        Ok(self
+            .group_events
+            .write()
+            .insert((bot_username.to_string(), chat_id, event_key.to_string())))
+    }
+
     async fn upsert_submission_review(&self, review: &SubmissionReview) -> Result<SubmissionReview> {
         let now = Utc::now();
         let mut rows = self.submission_reviews.write();
@@ -2968,5 +3294,98 @@ mod hot_window_storage_tests {
         assert_eq!(mine.len(), 2);
         assert!(mine.iter().any(|g| g.chat_title == "频道A" && g.chat_type == "channel"));
         assert!(mine.iter().any(|g| g.chat_title == "群组B" && g.chat_type == "group"));
+    }
+
+    #[tokio::test]
+    async fn search_task_lifecycle_events_and_rate_counts() {
+        let storage = MemoryStorage::new();
+        let task = storage
+            .create_search_task(&SearchTask {
+                keyword: "测试关键词".into(),
+                tg_user_id: Some(42),
+                chat_id: -1001,
+                chat_title: "测试群".into(),
+                source_kind: "bot_group".into(),
+                bot_username: "bot".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(task.status, "running");
+        assert!(task.expires_at.is_some());
+        storage.set_search_task_token(task.id, "tok-1").await.unwrap();
+        assert_eq!(
+            storage.get_search_task_by_token("tok-1").await.unwrap().unwrap().id,
+            task.id
+        );
+        let ct = storage
+            .create_collection_task(&CollectionTask {
+                kind: "keyword_collect".into(),
+                target: "测试关键词".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        storage
+            .set_collection_task_search_task(ct.id, task.id)
+            .await
+            .unwrap();
+        storage
+            .link_search_task_collection(task.id, Some(ct.id), "queued")
+            .await
+            .unwrap();
+        storage
+            .complete_search_task(task.id, "done", 3, 120, Some(55), "")
+            .await
+            .unwrap();
+        let ev = storage
+            .record_search_task_event(task.id, "callback", &serde_json::json!({"page":"2"}))
+            .await
+            .unwrap();
+        assert_eq!(ev.task_id, task.id);
+        let after = storage.get_search_task(task.id).await.unwrap().unwrap();
+        assert_eq!(after.status, "done");
+        assert_eq!(after.result_count, 3);
+        assert_eq!(after.message_id, Some(55));
+        assert_eq!(after.collection_task_id, Some(ct.id));
+        assert_eq!(after.aggregation_state, "queued");
+        assert_eq!(after.interaction_count, 1);
+        assert_eq!(after.revision, 1);
+        assert_eq!(
+            storage.count_recent_search_tasks_by_user(42, Some(-1001), 60).await.unwrap(),
+            1
+        );
+        assert_eq!(storage.count_recent_search_tasks_by_chat(-1001, 60).await.unwrap(), 1);
+        let tasks = storage
+            .list_search_tasks(Some("done"), Some("bot_group"), Some("测试"), 10)
+            .await
+            .unwrap();
+        assert_eq!(tasks.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn bot_jobs_lease_retry_and_dedupe() {
+        let storage = MemoryStorage::new();
+        let job = BotJob {
+            bot_username: "bot".into(),
+            chat_id: -1,
+            job_kind: "delete_message".into(),
+            dedupe_key: Some("delete:-1:10".into()),
+            payload: serde_json::json!({"message_id": 10}),
+            run_at: Utc::now() - Duration::seconds(1),
+            ..Default::default()
+        };
+        let first = storage.enqueue_bot_job(&job).await.unwrap();
+        let dup = storage.enqueue_bot_job(&job).await.unwrap();
+        assert_eq!(first.id, dup.id);
+        let claimed = storage.claim_due_bot_jobs("bot", "owner", 10, 60).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].state, "processing");
+        storage.retry_bot_job(first.id, 1).await.unwrap();
+        let again = storage.claim_due_bot_jobs("bot", "owner", 10, 60).await.unwrap();
+        assert!(again.is_empty());
+        assert!(storage.finish_bot_job(first.id, "done", "").await.unwrap());
+        assert!(storage.mark_group_event_once("bot", -1, "msg:1").await.unwrap());
+        assert!(!storage.mark_group_event_once("bot", -1, "msg:1").await.unwrap());
     }
 }

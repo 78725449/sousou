@@ -69,7 +69,7 @@ const KIND_LABELS = {
 };
 
 function freshSearch() {
-  return { chip: 'all', sort: 'rel', minor: false, videoFilter: 'all', page: 1, data: null, record: true, filtersOpen: false };
+  return { chip: 'all', sort: 'rel', minor: false, videoFilter: 'all', page: 1, data: null, record: true, filtersOpen: false, taskId: null };
 }
 
 function loadFlag(key) {
@@ -192,6 +192,17 @@ function openLink(raw) {
   else window.open(url, '_blank', 'noopener');
 }
 
+function openResultLink(raw, docId) {
+  const taskId = state.search.taskId;
+  if (taskId && initData) {
+    api('/api/search/task-event', {
+      method: 'POST',
+      body: JSON.stringify({ task_id: taskId, kind: 'open_result', target: raw || '', doc_id: docId || '' }),
+    }).catch(() => {});
+  }
+  openLink(raw);
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, {
     ...options,
@@ -296,7 +307,7 @@ function videoHitCard(hit) {
     h('div', { class: 'v-badges' },
       h('span', { class: 'v-pill', text: '▶ 视频' }),
       dur ? h('span', { class: 'v-pill dur', text: `⏱ ${dur}` }) : null),
-    h('button', { type: 'button', class: 'v-title', onclick: () => openLink(d.url) },
+    h('button', { type: 'button', class: 'v-title', onclick: () => openResultLink(d.url, d.doc_id) },
       h('span', { text: d.title || d.peer_title || '未命名视频' }),
       h('span', { class: 'v-open', text: '↗' })),
     h('div', { class: 'v-foot' },
@@ -307,7 +318,7 @@ function videoHitCard(hit) {
 function hitPost(hit) {
   const d = hit.document || {};
   if (d.doc_kind === 'video') return videoHitCard(hit);
-  const open = h('button', { type: 'button', class: 'open-tg act-btn', text: '原帖 ↗', onclick: () => openLink(d.url) });
+  const open = h('button', { type: 'button', class: 'open-tg act-btn', text: '原帖 ↗', onclick: () => openResultLink(d.url, d.doc_id) });
   const kindLabel = KIND_LABELS[d.doc_kind] || d.doc_kind || '';
 
   return h('article', { class: 'post' },
@@ -695,6 +706,7 @@ function buildSearchPayload() {
     minor_filter: !!s.minor,
     record_search: !!s.record,
   };
+  if (s.taskId) payload.task_id = s.taskId;
   if (s.chip === 'channel') payload.branch = 'channel';
   else if (s.chip === 'group') payload.branch = 'group';
   else if (s.chip && s.chip !== 'all') payload.facets = { kind: s.chip };
@@ -710,6 +722,7 @@ async function fetchSearch() {
     if (seq !== state.reqSeq) return;
     state.search.data = data;
     state.search.record = false;
+    if (data.task_id) state.search.taskId = data.task_id;
     renderSearchResults(data);
   } catch {
     if (seq !== state.reqSeq) return;

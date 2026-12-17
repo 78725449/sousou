@@ -51,7 +51,7 @@ fn bot_with_api_base(token: String) -> Bot {
 const GROUP_CARD_REFRESH: Duration = Duration::from_secs(6 * 3600);
 use url::Url;
 use tokio::sync::watch;
-use tokio::time::{sleep, Duration};
+use tokio::time::Duration;
 use tracing::{info, warn};
 
 /// Menu rows from the data-driven `menu_items` table (编排层). Empty when unconfigured.
@@ -1466,6 +1466,8 @@ pub struct BotRuntimeContext {
     pub recharge_prompts: Arc<dashmap::DashMap<i64, (i32, std::time::Instant)>>,
     /// Last time each public group's card was refreshed from live chat activity.
     pub group_card_seen: Arc<dashmap::DashMap<i64, std::time::Instant>>,
+    /// Bot 自身数字 ID（启动时 getMe 缓存），写入搜索任务台账。
+    pub bot_id: i64,
 }
 
 /// Runs multiple Bot instances concurrently (`SafeIos` main bot + `FullAccess` video sub-bots)
@@ -1493,27 +1495,35 @@ impl MultiBotOrchestrator {
 
         for ep in &self.config.bot_endpoints {
             let bot: TgBot = bot_with_api_base(ep.token.clone()).throttle(Limits::default());
-            let ctx = BotRuntimeContext {
-                endpoint: ep.clone(),
-                engine: self.engine.clone(),
-                group_prefixes: self.config.group_search_prefixes.clone(),
-                public_base_url: self.config.public_base_url.clone(),
-                withdraw_min_cents: self.config.withdraw_min_cents,
-                payment: self.payment.clone(),
-                recharge_prompts: Arc::new(dashmap::DashMap::new()),
-                group_card_seen: Arc::new(dashmap::DashMap::new()),
-            };
+            let ep = ep.clone();
+            let engine = self.engine.clone();
+            let group_prefixes = self.config.group_search_prefixes.clone();
+            let public_base_url = self.config.public_base_url.clone();
+            let withdraw_min_cents = self.config.withdraw_min_cents;
+            let payment = self.payment.clone();
             let mut rx = shutdown.clone();
+            let job_rx = shutdown.clone();
             let uname = ep.username.clone();
             let mode = ep.profile_mode;
-            let base_url_for_menu = self.config.public_base_url.clone();
 
             tokio::spawn(async move {
                 info!("Launching Telegram Bot @{} (mode={:?})", uname, mode);
 
                 configure_bot_profile(&bot).await;
+                let bot_id = bot.get_me().await.map(|m| m.id.0 as i64).unwrap_or(0);
+                let ctx = BotRuntimeContext {
+                    endpoint: ep.clone(),
+                    engine: engine.clone(),
+                    group_prefixes,
+                    public_base_url: public_base_url.clone(),
+                    withdraw_min_cents,
+                    payment,
+                    recharge_prompts: Arc::new(dashmap::DashMap::new()),
+                    group_card_seen: Arc::new(dashmap::DashMap::new()),
+                    bot_id,
+                };
 
-                if let Some(base) = base_url_for_menu {
+                if let Some(base) = public_base_url {
                     if base.starts_with("https://") {
                         let feed_url_str = format!("{}/feed", base.trim_end_matches('/'));
                         if let Ok(parsed_url) = Url::parse(&feed_url_str) {
@@ -1528,6 +1538,10 @@ impl MultiBotOrchestrator {
                         }
                     }
                 }
+
+                // 通用出站任务调度器（延迟删除等），与 Bot 消息处理解耦。
+                crate::jobs::spawn_worker(bot.clone(), engine.clone(), uname.clone(), job_rx);
+
                 let handler = dptree::entry()
                     .branch(Update::filter_message().endpoint(handle_message))
                     .branch(Update::filter_callback_query().endpoint(handle_callback))
@@ -1558,8 +1572,23 @@ async fn handle_message(
     msg: Message,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
+    let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
+    // 群事件去重：Telegram 重投同一消息时不重复触发搜索/欢迎/验证。
+    if is_group {
+        let key = format!("msg:{}", msg.id.0);
+        let fresh = ctx
+            .engine
+            .storage
+            .mark_group_event_once(&ctx.endpoint.username, msg.chat.id.0, &key)
+            .await
+            .unwrap_or(true);
+        if !fresh {
+            return Ok(());
+        }
+    }
+
     // R-23 group modules: shield words / captcha / welcome.
-    if msg.chat.is_group() || msg.chat.is_supergroup() {
+    if is_group {
         if crate::group_modules::handle_group_message(&bot, &ctx, &msg).await? {
             return Ok(());
         }
@@ -1574,7 +1603,83 @@ async fn handle_message(
     }
 
     let uid = msg.from.as_ref().map(|u| u.id.0 as i64);
-    let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
+
+    // 群内忽略规则（含命令）：bot / 匿名管理员 / 转发 / via_bot / 编辑消息。
+    if is_group {
+        let is_bot_sender = msg.from.as_ref().map(|u| u.is_bot).unwrap_or(true);
+        if uid.is_none()
+            || is_bot_sender
+            || msg.sender_chat.is_some()
+            || msg.forward_origin().is_some()
+            || msg.via_bot.is_some()
+            || msg.edit_date().is_some()
+        {
+            return Ok(());
+        }
+    }
+
+    // 群内搜索门禁（命令不拦截；内容拦截已在 group_modules 完成）。
+    if is_group && !trimmed.starts_with('/') {
+        let Some(uid_value) = uid else {
+            return Ok(());
+        };
+        let gs = ctx
+            .engine
+            .storage
+            .get_group_settings(msg.chat.id.0)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if !gs.search_enabled {
+            return Ok(());
+        }
+        let candidate = if gs.trigger_mode == "prefix" {
+            match ctx
+                .group_prefixes
+                .iter()
+                .find_map(|p| trimmed.strip_prefix(p))
+            {
+                Some(rest) if !rest.trim().is_empty() => rest.trim().to_string(),
+                _ => return Ok(()),
+            }
+        } else if gs.trigger_mode == "off" {
+            return Ok(());
+        } else {
+            trimmed.to_string()
+        };
+        if gs.search_max_units > 0 && search_text_units(&candidate) > gs.search_max_units as usize {
+            let exempt = gs.admin_exempt && is_chat_admin(&bot, msg.chat.id, uid_value).await;
+            if !exempt {
+                // 超长关键词：能删就删原消息，否则静默忽略。
+                let _ = bot.delete_message(msg.chat.id, msg.id).await;
+                return Ok(());
+            }
+        }
+        let user_recent = ctx
+            .engine
+            .storage
+            .count_recent_search_tasks_by_user(uid_value, Some(msg.chat.id.0), 60)
+            .await
+            .unwrap_or(0);
+        if gs.search_rate_per_user_min > 0
+            && user_recent >= gs.search_rate_per_user_min as i64
+        {
+            let exempt = gs.admin_exempt && is_chat_admin(&bot, msg.chat.id, uid_value).await;
+            if !exempt {
+                return Ok(());
+            }
+        }
+        let chat_recent = ctx
+            .engine
+            .storage
+            .count_recent_search_tasks_by_chat(msg.chat.id.0, 60)
+            .await
+            .unwrap_or(0);
+        if gs.search_rate_per_chat_min > 0 && chat_recent >= gs.search_rate_per_chat_min as i64 {
+            return Ok(());
+        }
+    }
 
     // Custom recharge flow: the wallet message was edited into an amount prompt.
     if !is_group {
@@ -1704,7 +1809,7 @@ async fn handle_message(
         if let Some(token) = payload.strip_prefix("q_") {
             match ctx.engine.storage.get_query_token(token).await.ok().flatten() {
                 Some(query) if !is_group => {
-                    send_search(&bot, &ctx, msg.chat.id, &query, uid, None).await?;
+                    send_search(&bot, &ctx, msg.chat.id, &query, uid, &user_label(&msg), None).await?;
                     return Ok(());
                 }
                 _ => {}
@@ -2200,16 +2305,23 @@ async fn handle_message(
         }
         let current = ensure_group_settings(&bot, &ctx, &msg.chat, Some(user_id)).await;
         let text = format!(
-            "⚙️ <b>群搜索助手设置</b>\n• 搜索分成归属（群主）UID：<code>{}</code>\n• 触发方式：<code>{}</code>\n• 防刷屏自动销毁：<code>{} 秒</code>\n• 允许收录本群名片：<code>{}</code>",
+            "⚙️ <b>群搜索助手设置</b>\n• 搜索分成归属（群主）UID：<code>{}</code>\n• 群内搜索：<code>{}</code>\n• 触发方式：<code>{}</code>\n• 关键词上限：<code>{} 单位</code>\n• 限速：<code>{} 次/分/人 · {} 次/分/群</code>\n• 防刷屏自动销毁：<code>{} 秒</code>\n• 允许收录本群名片：<code>{}</code>",
             current.owner_tg_uid,
+            if current.search_enabled { "开启" } else { "关闭" },
             if current.trigger_mode == "all" { "所有消息" } else { "前缀（搜 / s）" },
+            current.search_max_units,
+            current.search_rate_per_user_min,
+            current.search_rate_per_chat_min,
             current.auto_delete_secs,
             if current.allow_public_index { "开启" } else { "关闭(保护私密群)" }
         );
-        let kb = InlineKeyboardMarkup::new(vec![vec![
-            InlineKeyboardButton::callback("切换 全词/前缀 触发", format!("g|trig|{}", msg.chat.id.0)),
-            InlineKeyboardButton::callback("切换 私密群收录开关", format!("g|idx|{}", msg.chat.id.0)),
-        ]]);
+        let kb = InlineKeyboardMarkup::new(vec![
+            vec![
+                InlineKeyboardButton::callback("切换 搜索开关", format!("g|srch|{}", msg.chat.id.0)),
+                InlineKeyboardButton::callback("切换 全词/前缀 触发", format!("g|trig|{}", msg.chat.id.0)),
+            ],
+            vec![InlineKeyboardButton::callback("切换 私密群收录开关", format!("g|idx|{}", msg.chat.id.0))],
+        ]);
         bot.send_message(msg.chat.id, text)
             .parse_mode(ParseMode::Html)
             .reply_markup(kb)
@@ -2238,6 +2350,9 @@ async fn handle_message(
             .map(|g| g.trigger_mode.as_str())
             .unwrap_or("prefix");
         auto_delete_secs = gset.as_ref().map(|g| g.auto_delete_secs).unwrap_or(60);
+        if gset.as_ref().is_some_and(|g| !g.search_enabled) {
+            return Ok(());
+        }
 
         if mode == "off" {
             return Ok(());
@@ -2257,7 +2372,7 @@ async fn handle_message(
     }
 
     let group = is_group.then_some((msg.chat.id.0, msg.id, auto_delete_secs));
-    send_search(&bot, &ctx, msg.chat.id, &query_text, uid, group).await?;
+    send_search(&bot, &ctx, msg.chat.id, &query_text, uid, &user_label(&msg), group).await?;
     Ok(())
 }
 
@@ -2268,6 +2383,23 @@ const AD_CENTER_TEXT: &str = concat!(
     "• 发 /wallet 查看推广金余额；群主收益可 1:1 兑换推广金"
 );
 
+fn user_label(msg: &Message) -> String {
+    msg.from
+        .as_ref()
+        .map(|u| match &u.username {
+            Some(uname) => format!("@{uname}"),
+            None => u.full_name(),
+        })
+        .unwrap_or_default()
+}
+
+/// 关键词长度单位：半角 ASCII 按 1，全角/其他字符按 2（与 itboy 门禁口径一致）。
+fn search_text_units(text: &str) -> usize {
+    text.chars()
+        .map(|c| if (c as u32) <= 0x7F { 1 } else { 2 })
+        .sum()
+}
+
 /// Runs a search and posts the first result page. In groups the reply quotes the
 /// question, is sent silently and is removed after `auto_delete_secs`.
 async fn send_search(
@@ -2276,15 +2408,101 @@ async fn send_search(
     chat_id: ChatId,
     query_text: &str,
     uid: Option<i64>,
+    user_name: &str,
     group: Option<(i64, MessageId, u32)>,
 ) -> std::result::Result<(), teloxide::RequestError> {
+    let started = std::time::Instant::now();
+    let base_token = query_token(query_text);
+    let chat_title = if group.is_some() {
+        ctx.engine
+            .storage
+            .get_group_settings(chat_id.0)
+            .await
+            .ok()
+            .flatten()
+            .map(|g| g.chat_title)
+            .unwrap_or_default()
+    } else {
+        "私聊".to_string()
+    };
+    let task = ctx
+        .engine
+        .storage
+        .create_search_task(&SearchTask {
+            query_token: base_token.clone(),
+            source_kind: if group.is_some() { "bot_group" } else { "bot_private" }.to_string(),
+            bot_id: ctx.bot_id,
+            bot_username: ctx.endpoint.username.clone(),
+            chat_id: chat_id.0,
+            chat_title,
+            source_group_id: group.map(|g| g.0),
+            tg_user_id: uid,
+            user_name: user_name.to_string(),
+            keyword: query_text.to_string(),
+            filters: serde_json::json!({
+                "sort": "relevance",
+                "page_size": 8,
+                "minor_filter": false,
+            }),
+            status: "running".to_string(),
+            aggregation_state: "not_needed".to_string(),
+            ..Default::default()
+        })
+        .await
+        .ok();
+    let qid = if let Some(t) = &task {
+        let unique = format!("{base_token}-{}", t.id);
+        if let Err(e) = ctx.engine.storage.set_search_task_token(t.id, &unique).await {
+            warn!("could not persist unique query token: {e}");
+        }
+        unique
+    } else {
+        base_token
+    };
+    if let Err(e) = ctx.engine.storage.put_query_token(&qid, query_text).await {
+        warn!("could not persist query token: {e}");
+    }
+
     if !query_text.trim().is_empty() && !query_text.trim().starts_with('/') {
         let storage = ctx.engine.storage.clone();
         let keyword = query_text.to_string();
+        let task_id = task.as_ref().map(|t| t.id);
         tokio::spawn(async move {
-            let _ = sousou_crawler::collection::trigger_own_search(storage.as_ref(), &keyword).await;
+            let switches =
+                sousou_crawler::collection::load_collection_switches(storage.as_ref()).await;
+            if !switches.federation_search_enabled {
+                if let Some(id) = task_id {
+                    let _ = storage
+                        .link_search_task_collection(id, None, "disabled")
+                        .await;
+                }
+                return;
+            }
+            match sousou_crawler::collection::trigger_own_search_for_task(
+                storage.as_ref(),
+                &keyword,
+                task_id,
+            )
+            .await
+            {
+                Ok(Some(ct)) => {
+                    if let Some(id) = task_id {
+                        let _ = storage
+                            .link_search_task_collection(id, Some(ct.id), "queued")
+                            .await;
+                    }
+                }
+                _ => {
+                    if let Some(id) = task_id {
+                        let _ = storage
+                            .link_search_task_collection(id, None, "not_needed")
+                            .await;
+                    }
+                }
+            }
         });
     }
+
     let req = SearchRequest {
         raw_query: query_text.to_string(),
         category_filter: None,
@@ -2304,10 +2522,6 @@ async fn send_search(
 
     match ctx.engine.search(req.clone()).await {
         Ok(resp) => {
-            let qid = query_token(query_text);
-            if let Err(e) = ctx.engine.storage.put_query_token(&qid, query_text).await {
-                warn!("could not persist query token: {e}");
-            }
             let (html, kb) = render_search_page(
                 &resp,
                 &req,
@@ -2323,23 +2537,87 @@ async fn send_search(
             if let Some((_, question_id, _)) = group {
                 send = send.reply_parameters(ReplyParameters::new(question_id)).disable_notification(true);
             }
-            let sent = send.await?;
+            let sent = match send.await {
+                Ok(sent) => sent,
+                Err(e) => {
+                    if let Some(t) = &task {
+                        let _ = ctx
+                            .engine
+                            .storage
+                            .complete_search_task(
+                                t.id,
+                                "failed",
+                                resp.hits.len() as i32,
+                                started.elapsed().as_millis() as i64,
+                                None,
+                                &e.to_string(),
+                            )
+                            .await;
+                    }
+                    return Err(e);
+                }
+            };
 
-            // Group anti-flood auto-deletion timer!
+            if let Some(t) = &task {
+                let _ = ctx
+                    .engine
+                    .storage
+                    .complete_search_task(
+                        t.id,
+                        "done",
+                        resp.hits.len() as i32,
+                        started.elapsed().as_millis() as i64,
+                        Some(sent.id.0),
+                        "",
+                    )
+                    .await;
+            }
+
+            // 群内自动清理改由持久化出站任务执行（重启不丢、遵守租约）。
             if let Some((_, _, auto_delete_secs)) = group.filter(|g| g.2 > 0) {
-                let bot_clone = bot.clone();
-                let sent_id = sent.id;
-                tokio::spawn(async move {
-                    sleep(Duration::from_secs(auto_delete_secs as u64)).await;
-                    let _ = bot_clone.delete_message(chat_id, sent_id).await;
-                });
+                crate::jobs::enqueue_delete_message(
+                    ctx,
+                    chat_id.0,
+                    sent.id.0,
+                    auto_delete_secs,
+                    task.as_ref().map(|t| t.id),
+                )
+                .await;
             }
         }
         Err(SousouError::SafetyBlocked(_)) => {
+            if let Some(t) = &task {
+                let _ = ctx
+                    .engine
+                    .storage
+                    .complete_search_task(
+                        t.id,
+                        "failed",
+                        0,
+                        started.elapsed().as_millis() as i64,
+                        None,
+                        "safety_blocked",
+                    )
+                    .await;
+            }
             bot.send_message(chat_id, "⛔ 查询包含平台违禁红线词汇，已拦截。").await?;
         }
         Err(e) => {
             warn!("Search execution error: {e}");
+            if let Some(t) = &task {
+                let _ = ctx
+                    .engine
+                    .storage
+                    .complete_search_task(
+                        t.id,
+                        "failed",
+                        0,
+                        started.elapsed().as_millis() as i64,
+                        None,
+                        &e.to_string(),
+                    )
+                    .await;
+            }
         }
     }
     Ok(())
@@ -2532,6 +2810,32 @@ async fn handle_callback(
         ["s", qid, cat_str, vsub_str, sort_str, page_str, kind_rest @ ..] => {
             let kind_str: &str = kind_rest.first().copied().unwrap_or("all");
             let minor_filter = kind_rest.get(1).copied() == Some("1");
+            let search_task = ctx
+                .engine
+                .storage
+                .get_search_task_by_token(qid)
+                .await
+                .ok()
+                .flatten();
+            if let Some(task) = &search_task {
+                let caller = q.from.id.0 as i64;
+                if task.tg_user_id.is_some_and(|uid| uid != caller) {
+                    let _ = bot
+                        .answer_callback_query(q.id.clone())
+                        .text("这不是你的搜索结果，请重新发送关键词。")
+                        .show_alert(true)
+                        .await;
+                    return Ok(());
+                }
+                if task.expires_at.is_some_and(|at| at <= Utc::now()) {
+                    let _ = bot
+                        .answer_callback_query(q.id.clone())
+                        .text("这条搜索已过期，请重新发送关键词。")
+                        .show_alert(true)
+                        .await;
+                    return Ok(());
+                }
+            }
             let Some(raw_query) = ctx.engine.storage.get_query_token(qid).await.ok().flatten() else {
                 let _ = bot
                     .answer_callback_query(q.id.clone())
@@ -2540,6 +2844,21 @@ async fn handle_callback(
                     .await;
                 return Ok(());
             };
+            if let Some(task) = &search_task {
+                let payload = serde_json::json!({
+                    "cat": cat_str,
+                    "vsub": vsub_str,
+                    "sort": sort_str,
+                    "page": page_str,
+                    "kind": kind_str,
+                    "minor_filter": minor_filter,
+                });
+                let _ = ctx
+                    .engine
+                    .storage
+                    .record_search_task_event(task.id, "callback", &payload)
+                    .await;
+            }
             let _ = bot.answer_callback_query(q.id.clone()).await;
             // Branch: channel | group | content. Legacy `video` tab -> content + kind=video.
             let cat: &str = cat_str;
@@ -3097,7 +3416,9 @@ async fn handle_callback(
                 let _ = bot.answer_callback_query(q.id.clone()).await;
                 if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(cid).await {
                     {
-                        if *action == "trig" {
+                        if *action == "srch" {
+                            gs.search_enabled = !gs.search_enabled;
+                        } else if *action == "trig" {
                             gs.trigger_mode = if gs.trigger_mode == "prefix" {
                                 "all".to_string()
                             } else {
@@ -3374,6 +3695,7 @@ mod hot_page_tests {
             payment: None,
             recharge_prompts: Arc::new(dashmap::DashMap::new()),
             group_card_seen: Arc::new(dashmap::DashMap::new()),
+            bot_id: 0,
         }
     }
 
@@ -3617,5 +3939,12 @@ mod rank_render_tests {
         let ordered = ordered_ranking_defs(&defs);
         let keys: Vec<&str> = ordered.iter().map(|d| d.key.as_str()).collect();
         assert_eq!(keys, vec!["newcomer", "channel", "group", "video"]);
+    }
+
+    #[test]
+    fn search_text_units_count_fullwidth_as_two() {
+        assert_eq!(search_text_units("abc 123"), 7);
+        assert_eq!(search_text_units("中文"), 4);
+        assert_eq!(search_text_units("a中"), 3);
     }
 }

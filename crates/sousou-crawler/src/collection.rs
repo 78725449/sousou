@@ -8,13 +8,12 @@ use grammers_client::peer::Peer;
 use grammers_mtsender::InvocationError;
 use grammers_session::types::PeerRef;
 use grammers_tl_types as tl;
-use parking_lot::RwLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sousou_core::*;
 use std::collections::HashSet;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock};
 use tokio::sync::watch;
 use tokio::time::{Duration, Instant as TokioInstant, sleep};
 use tracing::{info, warn};
@@ -27,9 +26,6 @@ pub const COLLECTION_SWITCHES_KEY: &str = "collection_switches";
 static TME_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:https?://)?(?:t\.me|telegram\.me)/(?:s/)?(?:[a-zA-Z][a-zA-Z0-9_]{3,31}|\+[a-zA-Z0-9_\-]{10,64}|joinchat/[a-zA-Z0-9_\-]{10,64})(?:\?[^\s]*)?").expect("tme link regex")
 });
-
-static SWITCH_CACHE: OnceLock<RwLock<Option<(std::time::Instant, CollectionSwitches)>>> =
-    OnceLock::new();
 
 fn switch_true() -> bool {
     true
@@ -63,18 +59,11 @@ pub async fn load_collection_switches(storage: &dyn StorageRepository) -> Collec
     let switches = stored
         .and_then(|v| serde_json::from_value::<CollectionSwitches>(v).ok())
         .unwrap_or_default();
-    let cache = SWITCH_CACHE.get_or_init(|| RwLock::new(None));
-    *cache.write() = Some((std::time::Instant::now(), switches.clone()));
     switches
 }
 
+/// 保留旧调用点；开关读取改为直接读存储，避免多实例/测试之间共享全局缓存。
 pub async fn collection_switches_cached(storage: &dyn StorageRepository) -> CollectionSwitches {
-    let cache = SWITCH_CACHE.get_or_init(|| RwLock::new(None));
-    if let Some((at, switches)) = cache.read().as_ref() {
-        if at.elapsed() < Duration::from_secs(15) {
-            return switches.clone();
-        }
-    }
     load_collection_switches(storage).await
 }
 
@@ -84,8 +73,6 @@ pub async fn save_collection_switches(
 ) -> Result<CollectionSwitches> {
     let value = serde_json::to_value(switches).map_err(|e| SousouError::Storage(e.to_string()))?;
     storage.put_setting(COLLECTION_SWITCHES_KEY, &value).await?;
-    let cache = SWITCH_CACHE.get_or_init(|| RwLock::new(None));
-    *cache.write() = Some((std::time::Instant::now(), switches.clone()));
     Ok(switches.clone())
 }
 
@@ -193,6 +180,15 @@ pub async fn trigger_own_search(
     storage: &dyn StorageRepository,
     query: &str,
 ) -> Result<Option<CollectionTask>> {
+    trigger_own_search_for_task(storage, query, None).await
+}
+
+/// 与 `trigger_own_search` 相同，但把派生采集任务关联回用户搜索任务台账。
+pub async fn trigger_own_search_for_task(
+    storage: &dyn StorageRepository,
+    query: &str,
+    search_task_id: Option<i64>,
+) -> Result<Option<CollectionTask>> {
     let keyword = query.trim();
     if keyword.is_empty() || keyword.starts_with('/') || keyword.len() > 100 {
         return Ok(None);
@@ -219,6 +215,9 @@ pub async fn trigger_own_search(
         return Ok(None);
     }
     let task = enqueue_keyword_task_storage(storage, keyword, None, "own_search", 1000).await?;
+    if let Some(stid) = search_task_id {
+        let _ = storage.set_collection_task_search_task(task.id, stid).await;
+    }
     Ok(Some(task))
 }
 

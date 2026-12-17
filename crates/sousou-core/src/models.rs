@@ -570,7 +570,7 @@ pub struct SearchResponse {
 }
 
 /// Group bot configuration (anti-flood auto-delete & privacy opt-in) + R-23 modules.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupSettings {
     pub chat_id: i64,
     pub chat_title: String,
@@ -584,6 +584,21 @@ pub struct GroupSettings {
     pub auto_delete_secs: u32,
     pub allow_public_index: bool,
     pub safe_mode: bool,
+    /// 群内搜索开关：关闭后普通文本不触发搜索，欢迎/验证等模块不受影响。
+    #[serde(default = "default_true")]
+    pub search_enabled: bool,
+    /// 关键词长度上限，全角按 2、半角按 1 计。
+    #[serde(default = "default_search_max_units")]
+    pub search_max_units: u32,
+    /// 每人每分钟搜索次数上限（0 = 不限）。
+    #[serde(default = "default_search_rate_per_user")]
+    pub search_rate_per_user_min: u32,
+    /// 每群每分钟搜索次数上限（0 = 不限）。
+    #[serde(default = "default_search_rate_per_chat")]
+    pub search_rate_per_chat_min: u32,
+    /// 群主/管理员豁免长度与限速检查。
+    #[serde(default = "default_true")]
+    pub admin_exempt: bool,
     /// Welcome message config (text / buttons / media), edited from the console/bot.
     #[serde(default)]
     pub welcome_config: Option<serde_json::Value>,
@@ -613,6 +628,146 @@ pub struct GroupSettings {
     pub created_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub updated_at: Option<DateTime<Utc>>,
+}
+
+impl Default for GroupSettings {
+    fn default() -> Self {
+        Self {
+            chat_id: 0,
+            chat_title: String::new(),
+            chat_username: None,
+            owner_tg_uid: 0,
+            chat_type: "group".to_string(),
+            trigger_mode: "prefix".to_string(),
+            auto_delete_secs: 60,
+            allow_public_index: false,
+            safe_mode: false,
+            search_enabled: true,
+            search_max_units: default_search_max_units(),
+            search_rate_per_user_min: default_search_rate_per_user(),
+            search_rate_per_chat_min: default_search_rate_per_chat(),
+            admin_exempt: true,
+            welcome_config: None,
+            captcha_enabled: false,
+            shield_words: Vec::new(),
+            timed_ads: None,
+            menu_config: None,
+            capabilities: serde_json::json!({}),
+            bot_is_admin: false,
+            self_promo_enabled: false,
+            created_at: None,
+            updated_at: None,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_search_max_units() -> u32 {
+    20
+}
+
+fn default_search_rate_per_user() -> u32 {
+    30
+}
+
+fn default_search_rate_per_chat() -> u32 {
+    20
+}
+
+/// 任务管理：一次用户搜索（Bot / MiniApp）的操作台账。
+/// 翻页/筛选只更新同一条，不新建任务；派生采集任务通过 `collection_task_id` 反查。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SearchTask {
+    pub id: i64,
+    pub query_token: String,
+    /// bot_private | bot_group | miniapp
+    pub source_kind: String,
+    pub bot_id: i64,
+    pub bot_username: String,
+    pub chat_id: i64,
+    pub chat_title: String,
+    pub source_group_id: Option<i64>,
+    pub tg_user_id: Option<i64>,
+    pub user_name: String,
+    pub keyword: String,
+    #[serde(default)]
+    pub filters: serde_json::Value,
+    /// running | done | failed
+    pub status: String,
+    /// not_needed | disabled | queued | running | done | failed
+    pub aggregation_state: String,
+    pub result_count: i32,
+    pub latency_ms: i64,
+    pub message_id: Option<i32>,
+    pub collection_task_id: Option<i64>,
+    pub revision: i64,
+    pub interaction_count: i64,
+    pub last_interaction_at: Option<DateTime<Utc>>,
+    pub error: String,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// 搜索任务交互事件（回调翻页/筛选、MiniApp 打开结果等）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SearchTaskEvent {
+    pub id: i64,
+    pub task_id: i64,
+    pub kind: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+/// 通用出站任务：延迟删除消息、后续欢迎清理/验证提醒/定时消息共用。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BotJob {
+    pub id: i64,
+    pub bot_username: String,
+    pub chat_id: i64,
+    pub job_kind: String,
+    pub dedupe_key: Option<String>,
+    pub search_task_id: Option<i64>,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+    pub run_at: DateTime<Utc>,
+    /// queued | processing | done | failed
+    pub state: String,
+    pub attempts: i32,
+    pub lease_owner: Option<String>,
+    pub lease_until: Option<DateTime<Utc>>,
+    pub last_error: String,
+    pub created_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+impl Default for BotJob {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            bot_username: String::new(),
+            chat_id: 0,
+            job_kind: String::new(),
+            dedupe_key: None,
+            search_task_id: None,
+            payload: serde_json::json!({}),
+            run_at: Utc::now(),
+            state: "queued".to_string(),
+            attempts: 0,
+            lease_owner: None,
+            lease_until: None,
+            last_error: String::new(),
+            created_at: None,
+            updated_at: None,
+            finished_at: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1133,6 +1288,9 @@ pub struct CollectionTask {
     pub lease_until: Option<DateTime<Utc>>,
     pub error: String,
     pub parent_task_id: Option<i64>,
+    /// 来源用户搜索任务（任务队列 → 采集队列可反查）。
+    #[serde(default)]
+    pub search_task_id: Option<i64>,
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,

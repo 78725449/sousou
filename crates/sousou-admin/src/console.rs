@@ -101,6 +101,8 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
             "/api/admin/collection-switches",
             get(admin_get_collection_switches).post(admin_set_collection_switches),
         )
+        .route("/api/admin/search-tasks", get(admin_list_search_tasks))
+        .route("/api/admin/search-tasks/{id}/events", get(admin_search_task_events))
         .route_layer(middleware::from_fn_with_state(state, require_admin))
 }
 
@@ -2611,6 +2613,11 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
                     "safe_mode": g.safe_mode,
                     "trigger_mode": g.trigger_mode,
                     "auto_delete_secs": g.auto_delete_secs,
+                    "search_enabled": g.search_enabled,
+                    "search_max_units": g.search_max_units,
+                    "search_rate_per_user_min": g.search_rate_per_user_min,
+                    "search_rate_per_chat_min": g.search_rate_per_chat_min,
+                    "admin_exempt": g.admin_exempt,
                     "shield_words": g.shield_words.len(),
                     "has_welcome": g.welcome_config.is_some(),
                     "has_timed_ads": g.timed_ads.is_some(),
@@ -2645,6 +2652,11 @@ pub struct PeerSettingsReq {
     pub safe_mode: Option<bool>,
     pub trigger_mode: Option<String>,
     pub auto_delete_secs: Option<u32>,
+    pub search_enabled: Option<bool>,
+    pub search_max_units: Option<u32>,
+    pub search_rate_per_user_min: Option<u32>,
+    pub search_rate_per_chat_min: Option<u32>,
+    pub admin_exempt: Option<bool>,
 }
 
 pub async fn admin_update_peer_settings(
@@ -2662,6 +2674,11 @@ pub async fn admin_update_peer_settings(
         "safe_mode": gs.safe_mode,
         "trigger_mode": gs.trigger_mode,
         "auto_delete_secs": gs.auto_delete_secs,
+        "search_enabled": gs.search_enabled,
+        "search_max_units": gs.search_max_units,
+        "search_rate_per_user_min": gs.search_rate_per_user_min,
+        "search_rate_per_chat_min": gs.search_rate_per_chat_min,
+        "admin_exempt": gs.admin_exempt,
     });
     if let Some(v) = body.allow_public_index {
         gs.allow_public_index = v;
@@ -2682,6 +2699,30 @@ pub async fn admin_update_peer_settings(
         }
         gs.auto_delete_secs = secs;
     }
+    if let Some(v) = body.search_enabled {
+        gs.search_enabled = v;
+    }
+    if let Some(units) = body.search_max_units {
+        if units > 200 {
+            return Err(ApiError::bad_request("关键词长度上限不能超过 200 单位"));
+        }
+        gs.search_max_units = units;
+    }
+    if let Some(n) = body.search_rate_per_user_min {
+        if n > 10_000 {
+            return Err(ApiError::bad_request("每人搜索限速超出允许范围"));
+        }
+        gs.search_rate_per_user_min = n;
+    }
+    if let Some(n) = body.search_rate_per_chat_min {
+        if n > 10_000 {
+            return Err(ApiError::bad_request("每群搜索限速超出允许范围"));
+        }
+        gs.search_rate_per_chat_min = n;
+    }
+    if let Some(v) = body.admin_exempt {
+        gs.admin_exempt = v;
+    }
     st.engine.storage.upsert_group_settings(&gs).await?;
     audit(
         &st,
@@ -2692,6 +2733,11 @@ pub async fn admin_update_peer_settings(
             "safe_mode": gs.safe_mode,
             "trigger_mode": gs.trigger_mode,
             "auto_delete_secs": gs.auto_delete_secs,
+            "search_enabled": gs.search_enabled,
+            "search_max_units": gs.search_max_units,
+            "search_rate_per_user_min": gs.search_rate_per_user_min,
+            "search_rate_per_chat_min": gs.search_rate_per_chat_min,
+            "admin_exempt": gs.admin_exempt,
         }}),
     )
     .await;
@@ -2723,6 +2769,11 @@ pub async fn admin_claim_peer(State(st): State<AdminState>, Path(chat_id): Path<
         auto_delete_secs: 0,
         allow_public_index: false,
         safe_mode: false,
+        search_enabled: true,
+        search_max_units: 20,
+        search_rate_per_user_min: 30,
+        search_rate_per_chat_min: 20,
+        admin_exempt: true,
         welcome_config: None,
         captcha_enabled: false,
         shield_words: Vec::new(),
@@ -2803,6 +2854,11 @@ pub async fn admin_quick_peer(
                     auto_delete_secs: 0,
                     allow_public_index: false,
                     safe_mode: false,
+                    search_enabled: true,
+                    search_max_units: 20,
+                    search_rate_per_user_min: 30,
+                    search_rate_per_chat_min: 20,
+                    admin_exempt: true,
                     welcome_config: None,
                     captcha_enabled: false,
                     shield_words: Vec::new(),
@@ -2844,7 +2900,7 @@ fn submission_capabilities(gs: Option<&GroupSettings>) -> Vec<Value> {
         Some(g) => {
             let cap = |key: &str| g.capabilities.get(key).and_then(Value::as_bool);
             vec![
-                flag("group_search", "群内搜索", cap("group_search").unwrap_or(g.trigger_mode != "off")),
+                flag("group_search", "群内搜索", cap("group_search").unwrap_or(g.search_enabled && g.trigger_mode != "off")),
                 flag("self_promo", "自荐", cap("self_promo").unwrap_or(g.self_promo_enabled)),
                 flag("timed_ads", "定时广告", g.timed_ads.is_some()),
                 flag("welcome", "欢迎语", g.welcome_config.is_some()),
@@ -4632,6 +4688,11 @@ pub async fn public_my_groups(
             "avg_views": peer.as_ref().map(|p| p.avg_views).unwrap_or(0.0),
             "indexed": peer.as_ref().map(|p| p.status == "active").unwrap_or(false),
             "trigger_mode": gs.trigger_mode,
+            "search_enabled": gs.search_enabled,
+            "search_max_units": gs.search_max_units,
+            "search_rate_per_user_min": gs.search_rate_per_user_min,
+            "search_rate_per_chat_min": gs.search_rate_per_chat_min,
+            "admin_exempt": gs.admin_exempt,
             "pending": 0,
             "bot_admin": gs.bot_is_admin,
             "submission_status": submission_status,
@@ -5568,4 +5629,47 @@ pub async fn admin_set_collection_switches(
             .await?;
     audit(&st, "collection_switches.update", "collection", json!(saved)).await;
     Ok(Json(json!(saved)))
+}
+
+#[derive(Deserialize)]
+pub struct SearchTasksQuery {
+    pub status: Option<String>,
+    pub source: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub async fn admin_list_search_tasks(
+    State(st): State<AdminState>,
+    Query(q): Query<SearchTasksQuery>,
+) -> ApiResult {
+    let status = q
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+    let source = q
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+    let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let limit = clamp_limit(q.limit, 200, 1000);
+    let tasks = st
+        .engine
+        .storage
+        .list_search_tasks(status, source, needle, limit)
+        .await?;
+    Ok(Json(json!({ "tasks": tasks })))
+}
+
+pub async fn admin_search_task_events(
+    State(st): State<AdminState>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let Some(task) = st.engine.storage.get_search_task(id).await? else {
+        return Err(ApiError::not_found(format!("search task #{id}")));
+    };
+    let events = st.engine.storage.list_search_task_events(id, 500).await?;
+    Ok(Json(json!({ "task": task, "events": events })))
 }

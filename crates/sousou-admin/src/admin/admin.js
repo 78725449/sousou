@@ -118,6 +118,9 @@ const LABELS = {
   queue: { queued: ['排队中', 'warn'], processing: ['采集中', 'warn'], indexed: ['已收录', 'good'], rejected: ['不可收录', ''], failed: ['失败，稍后重试', 'bad'] },
   taskState: { queued: ['待采集', 'warn'], processing: ['采集中', 'warn'], done: ['完成', 'good'], failed: ['失败', 'bad'] },
   taskKind: { keyword_collect: '关键词采集', link_collect: '链接采集', submission_collect: '收录采集' },
+  searchTaskState: { running: ['进行中', 'warn'], done: ['完成', 'good'], failed: ['失败', 'bad'] },
+  searchAgg: { not_needed: '无需聚合', disabled: '聚合关闭', queued: '聚合排队', running: '聚合中', done: '聚合完成', failed: '聚合失败' },
+  searchSource: { bot_private: 'Bot 私聊', bot_group: 'Bot 群内', miniapp: 'MiniApp' },
   taskTrigger: {
     own_search: '用户搜索', group_listen: '群监听', group_active: '群内主动', bot_fallback: '第三方回退',
     harvest: '顺路采集', submission: '收录申请', manual: '人工',
@@ -2001,7 +2004,8 @@ const SECTIONS = [
   { id: 'ranking-channel', group: '榜单管理', label: '频道榜单', title: '频道榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('channel', p) },
   { id: 'ranking-group', group: '榜单管理', label: '群组榜单', title: '群组榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('group', p) },
   { id: 'ranking-video', group: '榜单管理', label: '视频榜单', title: '视频榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('video', p) },
-  { id: 'collection', group: '收录管理', label: '收录列表', title: '收录列表', desc: '已收录的频道、群组与内容；默认综合展示，可按分类筛选。', render: renderCollection },
+  { id: 'collection', group: '收录管理', label: '频道群组', title: '频道群组', desc: '已收录的频道与群组；支持行内类型、分类、拉新推送与下架。', render: renderCollection },
+  { id: 'collection-items', group: '收录管理', label: '收录内容', title: '收录内容', desc: '已收录的视频、图片、音乐、消息、机器人与文件；按收录时间倒序。', render: renderCollectionItems },
   { id: 'submission-queue', group: '收录管理', label: '审核队列', title: '审核队列', desc: '群主/频道主把机器人设为管理员后提交的收录申请；通过后自动进入采集与榜单。', render: renderSubmissionQueue },
   { id: 'algorithm-weights', group: '收录管理', label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAlgorithmWeights },
   { id: 'user-list', group: '用户管理', label: '用户列表', title: '用户列表', desc: '用户 ID、余额、近期搜索关键词与运营画像；点击余额列可排序。', render: renderUserList },
@@ -2017,11 +2021,12 @@ const SECTIONS = [
   { id: 'wallets', group: '财务管理', hidden: true, label: '钱包与流水', title: '钱包与流水', desc: '查询用户余额和流水，手动上分或扣减。每次调整都会写入流水和操作日志。', render: renderWallets },
   { id: 'transactions', group: '财务管理', label: '收支明细', title: '收支明细', desc: '全站钱包流水：充值、广告消耗、群分成、提现冻结/退回与余额兑换。', render: renderTransactions },
   { id: 'payment-channels', group: '财务管理', label: '收款通道', title: '收款通道', desc: '配置收款通道启停、单笔充值范围与记账模式；密钥由环境变量管理。', render: renderPaymentChannels },
-  { id: 'crawl-list', group: '采集管理', label: '采集列表', title: '采集列表', desc: '采集生命周期资源与来源归因。', render: renderCrawlList },
-  { id: 'crawl-queue', group: '采集管理', label: '采集队列', title: '采集队列', desc: '统一采集任务的调度状态。', render: renderCrawlQueue },
-  { id: 'crawl-sources', group: '采集管理', label: '渠道配置', title: '渠道配置', desc: '搜索群组与第三方搜索 Bot 渠道。', render: renderCrawlSources },
-  { id: 'crawl-accounts', group: '采集管理', label: '采集账号', title: '采集账号', desc: '协议号健康度、限流状态与角色配置。', render: renderCrawlAccounts },
-  { id: 'crawl-nodes', group: '采集管理', label: '采集节点', title: '采集节点', desc: '分布式采集节点的心跳与在线状态。', render: renderCrawlNodes },
+  { id: 'task-queue', group: '任务管理', label: '任务队列', title: '任务队列', desc: '用户通过 Bot / MiniApp 发起的搜索任务、耗时、聚合状态与交互事件。', render: renderTaskQueue },
+  { id: 'crawl-queue', group: '任务管理', label: '采集队列', title: '采集队列', desc: '统一采集任务的调度状态。', render: renderCrawlQueue },
+  { id: 'crawl-list', group: '任务管理', label: '采集列表', title: '采集列表', desc: '采集生命周期资源与来源归因。', render: renderCrawlList },
+  { id: 'crawl-sources', group: '任务管理', label: '渠道配置', title: '渠道配置', desc: '搜索群组与第三方搜索 Bot 渠道。', render: renderCrawlSources },
+  { id: 'crawl-accounts', group: '任务管理', label: '采集账号', title: '采集账号', desc: '协议号健康度、限流状态与角色配置。', render: renderCrawlAccounts },
+  { id: 'crawl-nodes', group: '任务管理', label: '采集节点', title: '采集节点', desc: '分布式采集节点的心跳与在线状态。', render: renderCrawlNodes },
   { id: 'system-settings', group: '系统管理', label: '系统设置', title: '系统设置', desc: '服务状态、索引指标与后台任务心跳；敏感配置由环境变量管理。', render: renderSystemSettings },
   { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
   { id: 'bots', group: 'BOT管理', label: 'BOT管理', title: 'BOT管理', desc: '已配置的 Bot 端点、运行模式与 Telegram 入口。', render: renderBots },
@@ -2086,12 +2091,12 @@ const NAV_GROUPS = [
   { id: 'control', label: '控制中心', icon: 'control', direct: true, sections: ['overview'] },
   { id: 'hot', label: '热搜管理', icon: 'hot', sections: ['hot-keywords', 'hot-categories'] },
   { id: 'rankings', label: '榜单管理', icon: 'rankings', sections: ['ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video'] },
-  { id: 'collection', label: '收录管理', icon: 'collection', sections: ['collection', 'submission-queue', 'algorithm-weights'] },
+  { id: 'collection', label: '收录管理', icon: 'collection', sections: ['collection', 'collection-items', 'submission-queue', 'algorithm-weights'] },
   { id: 'users', label: '用户管理', icon: 'users', sections: ['user-list'] },
   { id: 'content', label: '内容治理', icon: 'content', sections: ['reports', 'content', 'keywords'] },
   { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ads-list', 'ads-review', 'ad-pricing'] },
   { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
-  { id: 'crawler', label: '采集管理', icon: 'crawler', sections: ['crawl-list', 'crawl-queue', 'crawl-sources', 'crawl-accounts', 'crawl-nodes'] },
+  { id: 'crawler', label: '任务管理', icon: 'crawler', sections: ['task-queue', 'crawl-queue', 'crawl-list', 'crawl-sources', 'crawl-accounts', 'crawl-nodes'] },
   { id: 'bots', label: 'BOT管理', icon: 'bots', sections: ['bots'] },
   { id: 'system', label: '系统管理', icon: 'system', sections: ['system-settings', 'permissions', 'ranking', 'audit'] },
 ];
@@ -2121,7 +2126,7 @@ function pageHead(section, actions = []) {
 const LIST_SECTIONS = new Set([
   'user-list', 'ads-list', 'ads-review', 'reports', 'content', 'keywords',
   'withdrawals', 'payments', 'transactions', 'audit',
-  'crawl-list', 'crawl-queue', 'crawl-sources', 'crawl-accounts', 'crawl-nodes', 'bots',
+  'task-queue', 'crawl-list', 'crawl-queue', 'crawl-sources', 'crawl-accounts', 'crawl-nodes', 'collection-items', 'bots',
   'hot-keywords', 'hot-categories',
   'ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video',
 ]);
@@ -2707,33 +2712,44 @@ function drawerSection(title, node) {
   return h('div', { class: 'drawer-section' }, h('h3', { text: title }), node);
 }
 
+const CONTENT_KINDS = [
+  ['all', '全部内容'], ['video', '🎬 视频'], ['photo', '🖼️ 图片'],
+  ['music', '🎧 音乐'], ['message', '💬 消息'], ['bot', '🤖 机器人'], ['file', '📁 文件'],
+];
+
+async function renderCollectionItems(params) {
+  const kind = params.get('kind') || 'all';
+  return renderCollectionDocs(params, kind);
+}
+
 async function renderCollectionDocs(params, kind) {
+  if (!CONTENT_KINDS.some(([v]) => v === kind)) kind = 'all';
   const data = await api(`/api/admin/collection-items?kind=${encodeURIComponent(kind)}&limit=300`);
   const items = Array.isArray(data.items) ? data.items : [];
+  const kindLabel = (k) => `${KIND_ICONS[k] || ''} ${LABELS.docKind[k] || k}`.trim();
   const table = dataTable({
-    caption: '已收录内容',
+    caption: '收录内容',
     rows: items,
     empty: '该分类暂无收录内容。',
     columns: [
-      { label: '分类', render: (r) => badge(LABELS.docKind, r.kind) },
+      { label: '类型', class: 'tight', render: (r) => h('span', { class: 'chip', text: kindLabel(r.kind) }) },
       {
         label: '标题 / 来源',
-        render: (r) => [
-          h('b', { text: r.title || r.target || '—' }),
+        render: (r) => [h('b', { text: r.title || r.target || '—' }),
           h('span', { class: 'sub', text: r.subtitle || r.target || '' }),
-          r.detail ? h('span', { class: 'sub wrap-anywhere', text: r.detail }) : null,
-        ],
+          r.detail ? h('span', { class: 'sub wrap-anywhere', text: r.detail }) : null],
       },
       { label: '指标', num: true, render: (r) => `${fmtCompact(r.metric)} 浏览` },
-      { label: '状态', render: () => h('span', { class: 'chip good', text: '已收录' }) },
-      { label: '更新时间', render: (r) => time(r.updated_at) },
+      { label: '状态', class: 'tight', render: () => h('span', { class: 'chip good', text: '已收录' }) },
+      { label: '收录时间', class: 'tight', render: (r) => time(r.updated_at) },
     ],
   });
   return {
     body: h('div', { class: 'stack' },
-      h('div', { class: 'toolbar' }, segmented(COLLECTION_KINDS, kind, (v) => {
-        location.hash = hashFor('collection', { kind: v });
-      }), h('span', { class: 'grow' }), refreshButton()),
+      h('div', { class: 'toolbar list-toolbar' },
+        filterSelect('kind', kind, CONTENT_KINDS, '内容类型', (v) => { location.hash = hashFor('collection-items', { kind: v }); }),
+        h('span', { class: 'grow' }),
+        refreshButton()),
       table),
     actions: [],
   };
@@ -2804,7 +2820,7 @@ async function renderCollection(params) {
   const status = params.get('status') || 'all';
   const category = params.get('category') || 'all';
   const nsfw = params.get('nsfw') || 'all';
-  if (!PEER_KINDS.has(kind)) return renderCollectionDocs(params, kind);
+  if (!PEER_KINDS.has(kind)) return renderCollectionItems(params);
 
   const qs = new URLSearchParams({ kind, status, q, category, nsfw, limit: '100' });
   const data = await api(`/api/admin/peers/manage?${qs.toString()}`);
@@ -2826,7 +2842,7 @@ async function renderCollection(params) {
     categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
 
   const toolbar = h('div', { class: 'toolbar list-toolbar' },
-    filterSelect('kind', kind, COLLECTION_KINDS.map(([v, t]) => [v, v === 'all' ? '全部类型' : `${KIND_ICONS[v] || ''} ${t}`.trim()]), '类型', (v) => go({ kind: v })),
+    filterSelect('kind', kind, [['all', '全部类型'], ['channel', '📣 频道'], ['group', '👥 群组']], '类型', (v) => go({ kind: v })),
     filterSelect('status', status, [['all', '全部状态'], ['active', '已收录'], ['pending', '待审核'], ['down', '已下架']], '状态', (v) => go({ status: v })),
     filterSelect('category', category, categoryOptions, '分类', (v) => go({ category: v })),
     filterSelect('nsfw', nsfw, [['all', '全部内容'], ['restricted', '成人内容'], ['normal', '过滤成人']], '成人内容', (v) => go({ nsfw: v })),
@@ -3010,6 +3026,10 @@ async function renderCollection(params) {
         ['拉新推送', s.self_promo_enabled ? '开启' : '关闭'],
         ['安全模式', s.safe_mode ? '开启' : '关闭'],
         ['触发模式', s.trigger_mode],
+        ['群内搜索', s.search_enabled === false ? '关闭' : '开启'],
+        ['关键词上限', `${s.search_max_units ?? 20} 单位`],
+        ['限速', `${s.search_rate_per_user_min ?? 30}/分/人 · ${s.search_rate_per_chat_min ?? 20}/分/群`],
+        ['管理员豁免', s.admin_exempt === false ? '否' : '是'],
         ['自动删除', `${s.auto_delete_secs || 0} 秒`],
         ['屏蔽词', `${s.shield_words || 0} 条`],
       ]) : h('p', { class: 'muted', text: '该条目尚未由机器人接管：把机器人拉进群/频道并设为管理员，或点「接管」。' })),
@@ -3061,7 +3081,7 @@ async function renderCollection(params) {
   ];
 
   const table = dataTable({
-    caption: '收录列表',
+    caption: '频道群组',
     rows,
     columns,
     empty: q || status !== 'all' || category !== 'all'
@@ -3307,6 +3327,102 @@ async function renderTransactions() {
       caption: '全站收支明细', rows: Array.isArray(txs) ? txs : [], columns: txColumns(true), empty: '还没有流水。',
     }),
   };
+}
+
+// ----------------------------------------------------------------------------
+// 任务管理：用户搜索任务队列
+// ----------------------------------------------------------------------------
+
+async function renderTaskQueue(params) {
+  const status = params.get('status') || 'all';
+  const source = params.get('source') || 'all';
+  const q = params.get('q') || '';
+  const qs = new URLSearchParams({ status, source, q, limit: '300' });
+  const data = await api(`/api/admin/search-tasks?${qs.toString()}`);
+  const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+  const go = (patch) => { location.hash = hashFor('task-queue', { status, source, q, ...patch }); };
+  const search = h('input', {
+    type: 'search', value: q, placeholder: '关键词 / 用户 / 群名 / Bot',
+    'aria-label': '搜索任务',
+  });
+  search.addEventListener('keydown', (e) => { if (e.key === 'Enter') go({ q: search.value.trim() }); });
+
+  const openDetail = async (t) => {
+    let events = [];
+    try {
+      const d = await api(`/api/admin/search-tasks/${t.id}/events`);
+      events = Array.isArray(d.events) ? d.events : [];
+    } catch { /* keep empty timeline */ }
+    openDrawer(`搜索任务 #${t.id}`, h('div', { class: 'stack' },
+      drawerSection('任务信息', kv([
+        ['发起时间', time(t.created_at)],
+        ['来源', `${LABELS.searchSource[t.source_kind] || t.source_kind}${t.bot_username ? ` · @${t.bot_username}` : ''}`],
+        ['场景', t.chat_title || (t.chat_id ? String(t.chat_id) : '—')],
+        ['用户', t.tg_user_id ? `${t.user_name || '—'} · ${t.tg_user_id}` : (t.user_name || '—')],
+        ['关键词', t.keyword],
+        ['筛选条件', JSON.stringify(t.filters || {})],
+        ['状态', `${LABELS.searchTaskState[t.status]?.[0] || t.status} · ${LABELS.searchAgg[t.aggregation_state] || t.aggregation_state}`],
+        ['耗时', `${fmtNum(t.latency_ms || 0)} ms`],
+        ['结果数', fmtNum(t.result_count || 0)],
+        ['关联采集任务', t.collection_task_id ? `#${t.collection_task_id}` : '—'],
+        ['交互次数', fmtNum(t.interaction_count || 0)],
+        ['过期时间', t.expires_at ? time(t.expires_at) : '—'],
+      ])),
+      drawerSection('交互事件', events.length
+        ? h('div', { class: 'stack' }, events.map((e) => h('div', { class: 'cell-main' },
+          h('b', { text: e.kind }),
+          h('span', { class: 'sub wrap-anywhere', text: JSON.stringify(e.payload || {}) }),
+          h('span', { class: 'sub', text: fmtTime(e.created_at) }))))
+        : h('p', { class: 'muted', text: '暂无交互事件（Bot 内联结果蓝字链接点击不可观测）' })),
+    ));
+  };
+
+  const toolbar = h('div', { class: 'toolbar list-toolbar' },
+    filterSelect('status', status, [['all', '全部状态'], ['running', '进行中'], ['done', '完成'], ['failed', '失败']], '状态', (v) => go({ status: v })),
+    filterSelect('source', source, [['all', '全部来源'], ['bot_private', 'Bot 私聊'], ['bot_group', 'Bot 群内'], ['miniapp', 'MiniApp']], '来源', (v) => go({ source: v })),
+    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
+    button('搜索', () => go({ q: search.value.trim() }), 'btn btn-sm btn-primary'),
+    refreshButton());
+
+  const table = dataTable({
+    caption: '任务队列',
+    rows: tasks,
+    empty: '暂无搜索任务。',
+    columns: [
+      { label: '发起时间', class: 'tight', render: (t) => time(t.created_at) },
+      {
+        label: '来源',
+        render: (t) => h('div', { class: 'cell-main' },
+          h('b', { text: LABELS.searchSource[t.source_kind] || t.source_kind }),
+          h('span', { text: t.bot_username ? `@${t.bot_username}` : (t.chat_title || '—') })),
+      },
+      {
+        label: '发起用户',
+        render: (t) => (t.tg_user_id
+          ? h('div', { class: 'cell-main' }, h('b', { text: t.user_name || '—' }), h('span', { class: 'mono', text: String(t.tg_user_id) }))
+          : h('span', { class: 'muted', text: '—' })),
+      },
+      { label: '关键词', render: (t) => h('span', { class: 'wrap-anywhere', text: t.keyword }) },
+      {
+        label: '状态',
+        render: (t) => h('div', { class: 'cell-main' },
+          badge(LABELS.searchTaskState, t.status),
+          t.error ? h('span', { class: 'sub wrap-anywhere', text: t.error }) : null),
+      },
+      { label: '聚合', class: 'tight', render: (t) => LABELS.searchAgg[t.aggregation_state] || t.aggregation_state },
+      { label: '耗时', num: true, class: 'tight', render: (t) => `${fmtNum(t.latency_ms || 0)} ms` },
+      { label: '结果', num: true, class: 'tight', render: (t) => fmtNum(t.result_count || 0) },
+      {
+        label: '关联采集',
+        class: 'tight',
+        render: (t) => (t.collection_task_id
+          ? h('a', { href: hashFor('crawl-queue'), text: `#${t.collection_task_id}` })
+          : h('span', { class: 'muted', text: '—' })),
+      },
+      { label: '操作', class: 'tight', render: (t) => button('详情', () => openDetail(t), 'btn btn-sm') },
+    ],
+  });
+  return { body: h('div', {}, toolbar, table), actions: [] };
 }
 
 // ----------------------------------------------------------------------------

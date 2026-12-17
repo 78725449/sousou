@@ -49,7 +49,7 @@
 
 ## 5. 数据与迁移
 
-- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0030_collection_orchestration.sql`，下一个从 `0031` 开始**。
+- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0031_task_queue_and_group_jobs.sql`，下一个从 `0032` 开始**。
 - 只增不删；改类型先加新列 → 双写 → 回填 → 切换读取 → 再清理。
 - 时间字段用 `TIMESTAMPTZ`，不要新增 `varchar` 时间。
 - 新表带 `created_at` / `updated_at`；资金流水类表只追加。
@@ -278,3 +278,15 @@
 - **顺路采集**：`harvest_enabled=true` 时，`keyword_collect` 对本次新入库/仍是 G 档的线索去重后创建 `link_collect` 子任务（`trigger=harvest`、`parent_task_id` 指向父任务）；关闭时只落可搜索 G 档，不创建链接采集任务。
 - **后台「采集管理」导航**：采集列表（分类选择器 + 生命周期资源）/ 采集队列（采集中、待采集、完成、失败 + 添加任务 + 失败重试）/ 渠道配置 / 采集账号 / 采集节点。旧 `#crawler` 重定向到 `#crawl-list`；不再保留采集总览 KPI 与投喂表单。
 - **接口**：`GET/POST /api/admin/collection-sources`、`DELETE /api/admin/collection-sources/{id}`、`GET/POST /api/admin/collection-tasks`、`POST /api/admin/collection-tasks/{id}/retry`、`GET /api/admin/collection-list`；`immediate=true` 固定优先级 100 插队，普通入队默认 10。
+
+### 16.5 任务管理 / 用户搜索任务 / 群内搜索门禁契约（2026-12-17 锁定）
+
+- **导航**：`采集管理` 改名 `任务管理`，子导航固定为 `任务队列 / 采集队列 / 采集列表 / 渠道配置 / 采集账号 / 采集节点`；`收录管理` 的 `收录列表` 改名 `频道群组`，其下新增 `收录内容`（`频道群组 / 收录内容 / 审核队列 / 收录规则`）。
+- **两张任务表语义分离**：`search_tasks` 是**用户搜索任务台账**（Bot 私聊 / Bot 群内 / MiniApp），每次新搜索写一条，翻页/筛选/回调只更新同一条并追加 `search_task_events`；它不是 worker 抢租约的队列。`collection_tasks` 仍是后台**采集队列**，通过 `search_task_id` 关联由搜索派生的 `keyword_collect` 任务。
+- **任务字段**：`status = running | done | failed`；`aggregation_state = not_needed | disabled | queued | running | done | failed`；聚合搜索开关关闭时也必须记录任务（`aggregation_state=disabled`），不因开关关闭丢记录。记录首屏耗时（`latency_ms`）、结果数、消息 ID、交互次数、revision、过期时间（24h）。
+- **点击口径**：Bot 内联结果里的原生蓝字链接点击**不可观测**，只记录 callback 翻页/筛选与 MiniApp `open_result` 事件；不得伪造未观测的点击。对应接口 `POST /api/search/task-event`。
+- **唯一查询 token**：`<query_hash>-<task_id>`；搜索回调 `s|qid|...` 必须按 `query_token` 查到任务，校验点击者 `tg_user_id == 任务发起人` 且未过期；不通过则 alert 拒绝，不翻页。
+- **群内搜索门禁**（`group_settings`）：`search_enabled`（默认 true）、`search_max_units`（默认 20；半角 1 / 全角 2）、`search_rate_per_user_min`（默认 30）、`search_rate_per_chat_min`（默认 20）、`admin_exempt`（默认 true）。执行顺序：群事件去重 → 群管模块（屏蔽词/欢迎/验证）→ 忽略 bot/匿名/转发/`via_bot`/编辑消息 → `search_enabled` 与 `trigger_mode` → 长度（管理员豁免；超限能删就删）→ 限速（管理员豁免）→ 创建 `search_tasks` → 搜索。关闭搜索不影响欢迎/验证/屏蔽词等群管模块。
+- **通用出站任务 `bot_jobs`**：群内搜索消息延迟删除等“稍后执行”动作统一入队（`lease_owner / lease_until / attempts / dedupe_key`，`FOR UPDATE SKIP LOCKED`），每个 Bot 端点一个调度循环；禁止再用进程内 `sleep` 做延迟清理。后续欢迎清理、验证提醒、定时消息复用同一张表。
+- **事件去重 `group_events`**：按 `(bot_username, chat_id, event_key)` 唯一，消息键为 `msg:<message_id>`，防止 Telegram 重投导致重复欢迎/验证/搜索。
+- **数据库迁移**：统一在 `0031_task_queue_and_group_jobs.sql`；`collection_tasks.search_task_id` 为增量列。
