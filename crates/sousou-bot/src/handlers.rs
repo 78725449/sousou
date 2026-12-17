@@ -1468,7 +1468,8 @@ async fn render_menu_node(
     match node.kind.as_str() {
         "builtin" => {
             let page = node.payload.get("page").and_then(|v| v.as_str()).unwrap_or("");
-            let (text, default_kb) = render_builtin_page(ctx, uid, display_name, page, &back_cb).await?;
+            let (default_text, default_kb) = render_builtin_page(ctx, uid, display_name, page, &back_cb).await?;
+            let text = if node.body_text.trim().is_empty() { default_text } else { node.body_text.clone() };
             if children.is_empty() {
                 Some((text, default_kb))
             } else {
