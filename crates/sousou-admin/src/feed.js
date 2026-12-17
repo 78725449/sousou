@@ -53,10 +53,9 @@ const CONTENT_SUBS = [
 
 const SEARCH_CHIPS = [
   { code: 'all', label: '全部' },
-  { code: 'channel', label: '频道' },
-  { code: 'group', label: '群组' },
-  { code: 'content', label: '内容' },
-  { code: 'bot', label: '机器人' },
+  { code: 'channel', label: '📣 频道' },
+  { code: 'group', label: '👥 群组' },
+  { code: 'content', label: '🎉 内容' },
 ];
 
 const VIDEO_FILTERS = [

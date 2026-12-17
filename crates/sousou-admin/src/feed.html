@@ -688,6 +688,22 @@
     padding: 0 14px 10px;
   }
 
+  /* 首页五标签与内容五子榜按钮：等宽铺满整行 */
+  .home-tabs { width: 100%; box-sizing: border-box; }
+  .home-tab { flex: 1 1 0; min-width: 0; padding: 0 4px; white-space: nowrap; }
+  .content-sub-row { flex-wrap: nowrap; gap: 6px; }
+  .content-sub-row .filter-opt {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* ---------- feed / hit cards ---------- */
   .post {
     margin: 0 14px 10px;
