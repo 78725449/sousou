@@ -101,11 +101,11 @@ const toCents = (usd) => Math.round(parseFloat(usd) * 100);
 
 const LABELS = {
   placement: { top_keyword: '关键词置顶', button_sponsor: '底部赞助按钮', inline_top: '内联置顶' },
-  audit: { pending: ['待审核', 'orange'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
+  audit: { pending: ['待审核', 'warn'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
   withdrawal: { pending: ['待打款', 'warn'], paid: ['已打款', 'good'], rejected: ['已驳回', 'bad'] },
-  report: { open: ['待处理', 'orange'], resolved: ['已下架', 'good'], dismissed: ['已忽略', ''] },
-  peer: { active: ['正常', 'good'], pending: ['待审核', 'orange'], blacklisted: ['已拉黑', 'bad'], dead: ['已下线', ''] },
-  submission: { observing: ['观察中', 'warn'], pending: ['待审核', 'orange'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
+  report: { open: ['待处理', 'warn'], resolved: ['已下架', 'good'], dismissed: ['已忽略', ''] },
+  peer: { active: ['正常', 'good'], pending: ['待审核', 'warn'], blacklisted: ['已拉黑', 'bad'], dead: ['已下线', ''] },
+  submission: { observing: ['观察中', 'orange'], pending: ['待审核', 'warn'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
   verdict: { accept: ['通过', 'good'], reject: ['拒绝', 'bad'], review: ['待人工', 'warn'] },
   reviewSource: { rules: '规则', ai: 'AI', admin: '人工' },
   reason: {
@@ -675,8 +675,8 @@ function fmtScore(value) {
 
 const LIFECYCLE_STATUS = {
   pending_collect: ['待采集', ''],
-  observing: ['观察期', 'warn'],
-  pending: ['待审核', 'orange'],
+  observing: ['观察期', 'orange'],
+  pending: ['待审核', 'warn'],
   active: ['已收录', 'good'],
   rejected: ['已驳回', 'bad'],
   down: ['已下架', 'bad'],
@@ -691,7 +691,7 @@ const RISK_STATUS_OPTIONS = [
   ['warned', '已警告'], ['dismissed', '已忽略'],
 ];
 const RISK_EVENT_STATUS = {
-  open: ['待处理', 'orange'],
+  open: ['待处理', 'warn'],
   resolved: ['已下架', 'bad'],
   warned: ['已警告', 'warn'],
   dismissed: ['已忽略', ''],
@@ -1749,7 +1749,7 @@ async function renderContent(params, nav = {}) {
     ],
   });
 
-  const rereview = button('重新审核全部频道', async () => {
+  const rereview = button('重审', async () => {
     const ok = await formDialog({
       title: '重新审核全部频道',
       description: '按当前规则（语言、网赌、诈骗、涉未成年）和 AI 审核（如已配置）重新检查所有已收录频道：违规的下架拉黑，非中文的下线，拿不准的转为待审核。人工做过决定的频道不会被改动。',
@@ -2073,7 +2073,7 @@ async function renderHitRules() {
     ruleTabs('hit'),
     h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), testInput),
     h('button', { type: 'submit', class: 'btn btn-sm btn-primary', text: '测试' }),
-    button('全部重审', async () => {
+    button('重审', async () => {
       await api('/api/admin/curation/rereview', { method: 'POST' });
       toast('已开始重新审核，完成后可在操作日志查看结果');
     }, 'btn btn-sm'));
@@ -3581,7 +3581,7 @@ async function renderAdmissionRules() {
   form.append(table);
   const toolbar = h('div', { class: 'toolbar list-toolbar' },
     ruleTabs('admission'), h('span', { class: 'grow' }),
-    h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: '保存收录规则', onclick: () => form.requestSubmit() }));
+    h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: '保存', onclick: () => form.requestSubmit() }));
   return { actions: [], body: h('div', { class: 'stack' }, toolbar, form) };
 }
 

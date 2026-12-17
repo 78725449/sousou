@@ -130,12 +130,12 @@ button:hover:not(:disabled), .btn:hover { background: var(--surface-2); }
 button:disabled { opacity: .55; cursor: not-allowed; }
 .btn-primary { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
 .btn-primary:hover:not(:disabled) { background: var(--ink); opacity: .88; }
-.btn-danger { background: var(--danger); color: var(--on-danger); border-color: var(--danger); }
-.btn-danger:hover:not(:disabled) { background: var(--danger); opacity: .88; }
-.btn-warn { background: #eab308; color: #231a00; border-color: #d4a000; }
-.btn-warn:hover:not(:disabled) { background: #eab308; opacity: .88; }
-.btn-good { background: #2f9e44; color: #ffffff; border-color: #2f9e44; }
-.btn-good:hover:not(:disabled) { background: #2f9e44; opacity: .88; }
+.btn-danger { background: transparent; color: var(--bad-fg); border-color: color-mix(in oklab, var(--bad-fg) 55%, var(--border)); }
+.btn-danger:hover:not(:disabled) { background: var(--bad-bg); color: var(--bad-fg); }
+.btn-warn { background: transparent; color: var(--warn-fg); border-color: color-mix(in oklab, var(--warn-fg) 55%, var(--border)); }
+.btn-warn:hover:not(:disabled) { background: var(--warn-bg); color: var(--warn-fg); }
+.btn-good { background: transparent; color: var(--good-fg); border-color: color-mix(in oklab, var(--good-fg) 55%, var(--border)); }
+.btn-good:hover:not(:disabled) { background: var(--good-bg); color: var(--good-fg); }
 .btn-quiet { border-color: transparent; background: transparent; }
 .btn-sm { min-height: 28px; padding: 0 9px; font-size: 12.5px; }
 
