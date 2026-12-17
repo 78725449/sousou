@@ -642,6 +642,23 @@ function sourceLink(uid) {
   return uidLink(uid);
 }
 
+// Unified 渠道 cell: name on line 1, t.me link on line 2.
+function channelCell(name) {
+  const clean = String(name || '').trim().replace(/^@/, '');
+  if (!clean) return h('span', { class: 'muted', text: '—' });
+  return h('div', { class: 'cell-main' },
+    h('b', { text: `@${clean}` }),
+    h('span', { class: 'sub' }, extLink(`https://t.me/${clean}`, `t.me/${clean}`)));
+}
+
+// Unified 来源 cell: user label on line 1, clickable uid on line 2.
+function sourceCell(uid) {
+  if (uid == null || uid === '') return h('span', { class: 'muted', text: '—' });
+  return h('div', { class: 'cell-main' },
+    h('b', { text: '用户' }),
+    h('span', { class: 'sub' }, uidLink(uid)));
+}
+
 function categoryChips(items) {
   const list = Array.isArray(items) ? items.filter((c) => c && c.name) : [];
   if (!list.length) return h('span', { class: 'muted', text: '未分类' });
@@ -697,6 +714,41 @@ function resourceTypeLabel(kind) {
 
 function resourceTypeChip(kind) {
   return h('span', { class: 'chip', text: resourceTypeLabel(kind) });
+}
+
+function shortLink(url) {
+  return String(url || '').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+}
+
+function contentKindChip(k) {
+  const label = LABELS.docKind[k] || k || '';
+  return h('span', { class: 'chip', title: label, text: `${KIND_ICONS[k] || ''} ${label}`.trim() });
+}
+
+// Unified 类型/资源 cell: [type chip] Title on line 1; link (+ id) on line 2.
+function resourceCellView({ kind, title, username, id, titleHref = null }) {
+  const clean = String(username || '').replace(/^@/, '');
+  const name = title || clean || (id != null ? String(id) : '—');
+  const hasId = id != null && id !== '';
+  const nameEl = titleHref
+    ? h('a', { href: titleHref, title: '查看该频道/群组的内容收录' }, h('b', { text: name }))
+    : h('b', { text: name });
+  return h('div', { class: 'cell-main' },
+    h('div', { class: 'row actions-nowrap' }, resourceTypeChip(kind), nameEl),
+    h('span', { class: 'sub' },
+      clean ? extLink(`https://t.me/${clean}`, `t.me/${clean}`) : '',
+      clean ? (hasId ? ` · ${id}` : '') : (hasId ? String(id) : '')));
+}
+
+// Unified 内容 cell: [kind chip] Title on line 1; clickable link on line 2; optional detail below.
+function contentCellView({ kind, title, url, detail = '' }) {
+  const name = title || url || '—';
+  return h('div', { class: 'cell-main' },
+    h('div', { class: 'row actions-nowrap' },
+      kind ? contentKindChip(kind) : null,
+      h('b', { text: name })),
+    url ? h('span', { class: 'sub' }, extLink(url, shortLink(url))) : null,
+    detail ? h('span', { class: 'sub clamp wrap-anywhere', text: detail, title: detail }) : null);
 }
 
 function channelSelectOptions(data) {
@@ -1274,30 +1326,20 @@ async function renderReports(params) {
     if (done !== null) { toast(`事件 #${r.id} 已忽略`); await afterMutation(); }
   }, 'btn btn-sm btn-good');
 
-  const typeCell = (r) => {
-    const rid = r.resource_id;
-    const title = r.resource_title || '';
-    const username = String(r.resource_username || '').replace(/^@/, '');
-    return h('div', { class: 'cell-main' },
-      h('div', { class: 'row actions-nowrap' },
-        resourceTypeChip(r.resource_kind),
-        username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : h('b', { text: title || (rid != null ? `#${rid}` : '—') })),
-      title ? h('span', { class: 'sub', text: title }) : null);
-  };
+  const typeCell = (r) => resourceCellView({
+    kind: r.resource_kind,
+    title: r.resource_title,
+    username: r.resource_username,
+    id: r.resource_id,
+  });
 
-  const contentCell = (r) => {
-    const title = r.content_title || r.target || '—';
-    const url = r.content_url || r.target || '';
-    const kind = r.content_kind || '';
-    return h('div', { class: 'cell-main' },
-      h('div', { class: 'row actions-nowrap' },
-        kind ? h('span', {
-          class: 'chip',
-          title: LABELS.docKind[kind] || kind,
-          text: `${KIND_ICONS[kind] || ''} ${LABELS.docKind[kind] || kind}`.trim(),
-        }) : null,
-        url ? extLink(url, title) : h('b', { text: title })));
-  };
+  const contentCell = (r) => (r.content_kind
+    ? contentCellView({
+      kind: r.content_kind,
+      title: r.content_title,
+      url: r.content_url || r.target,
+    })
+    : h('span', { class: 'muted', text: '—' }));
 
   const statusCell = (r) => [
     riskStatusChip(r.status),
@@ -1305,8 +1347,8 @@ async function renderReports(params) {
   ];
 
   const columns = [
-    { label: '渠道', render: (r) => channelChip(r.channel) },
-    { label: '来源', render: (r) => sourceLink(r.submitted_by) },
+    { label: '渠道', render: (r) => channelCell(r.channel) },
+    { label: '来源', render: (r) => sourceCell(r.submitted_by) },
     { label: '类型', render: typeCell },
     { label: '内容', render: contentCell },
     { label: '状态', render: statusCell },
@@ -1419,8 +1461,8 @@ async function renderUserList(params) {
   };
 
   const columns = [
-    { label: '渠道', render: (u) => channelChip(u.channel) },
-    { label: '来源', render: (u) => sourceLink(u.tg_user_id) },
+    { label: '渠道', render: (u) => channelCell(u.channel) },
+    { label: '来源', render: (u) => sourceCell(u.tg_user_id) },
     {
       label: '频道/群组',
       num: true,
@@ -3055,32 +3097,19 @@ async function renderCollectionDocs(params) {
     });
   };
 
-  const contentKindChip = (k) => {
-    const label = LABELS.docKind[k] || k || '';
-    return h('span', { class: 'chip', title: label, text: `${KIND_ICONS[k] || ''} ${label}`.trim() });
-  };
+  const typeCell = (r) => resourceCellView({
+    kind: r.resource_kind || r.source_kind || '',
+    title: r.resource_title || r.source_title || '',
+    username: r.resource_username || r.source_username || '',
+    id: r.resource_id ?? r.source_id,
+  });
 
-  const typeCell = (r) => {
-    const rid = r.resource_id ?? r.source_id;
-    const kind = r.resource_kind || r.source_kind || '';
-    const title = r.resource_title || r.source_title || '';
-    const username = String(r.resource_username || r.source_username || '').replace(/^@/, '');
-    return h('div', { class: 'cell-main' },
-      h('div', { class: 'row actions-nowrap' },
-        resourceTypeChip(kind),
-        username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : h('b', { text: title || `#${rid ?? '—'}` })),
-      title ? h('span', { class: 'sub', text: title }) : null);
-  };
-
-  const contentCell = (r) => {
-    const target = r.target || '';
-    const title = r.title || target || '—';
-    return h('div', { class: 'cell-main' },
-      h('div', { class: 'row actions-nowrap' },
-        contentKindChip(r.kind),
-        target ? extLink(target, title) : h('b', { text: title })),
-      r.detail ? h('span', { class: 'sub wrap-anywhere', text: r.detail }) : null);
-  };
+  const contentCell = (r) => contentCellView({
+    kind: r.kind,
+    title: r.title || r.target,
+    url: r.target,
+    detail: r.detail || '',
+  });
 
   const statusChip = (r) => lifecycleChip(r.lifecycle_status || r.content_status);
 
@@ -3089,8 +3118,8 @@ async function renderCollectionDocs(params) {
     rows: items,
     empty: '当前筛选条件下暂无内容收录。',
     columns: [
-      { label: '渠道', render: (r) => channelChip(r.channel) },
-      { label: '来源', render: (r) => sourceLink(r.submitted_by) },
+      { label: '渠道', render: (r) => channelCell(r.channel) },
+      { label: '来源', render: (r) => sourceCell(r.submitted_by) },
       { label: '类型', render: typeCell },
       { label: '内容', render: contentCell },
       { label: '状态', render: statusChip },
@@ -3208,20 +3237,13 @@ async function renderCollection(params) {
 
   const quick = (row, body) => api(`/api/admin/peers/${row.id}/quick`, { method: 'POST', body });
 
-  const typeCell = (row) => {
-    const rid = row.id;
-    const username = String(row.username || '').replace(/^@/, '');
-    return h('div', { class: 'cell-main' },
-      h('div', { class: 'row actions-nowrap' },
-        resourceTypeChip(row.kind),
-        h('a', {
-          href: hashFor('collection-items', { resource: rid }),
-          title: '查看该频道/群组的内容收录',
-        }, h('b', { text: row.title || `#${rid}` }))),
-      h('span', { class: 'sub' },
-        username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : '',
-        username ? ` · ${rid}` : String(rid)));
-  };
+  const typeCell = (row) => resourceCellView({
+    kind: row.kind,
+    title: row.title,
+    username: row.username,
+    id: row.id,
+    titleHref: hashFor('collection-items', { resource: row.id }),
+  });
 
   const statusChip = (row) => lifecycleChip(row.lifecycle_status);
 
@@ -3251,8 +3273,8 @@ async function renderCollection(params) {
   };
 
   const columns = [
-    { label: '渠道', render: (row) => channelChip(row.channel) },
-    { label: '来源', render: (row) => sourceLink(row.submitted_by) },
+    { label: '渠道', render: (row) => channelCell(row.channel) },
+    { label: '来源', render: (row) => sourceCell(row.submitted_by) },
     { label: '类型', render: typeCell },
     { label: '人数', num: true, render: (row) => fmtCompact(row.member_count) },
     { label: '状态', render: statusChip },
@@ -3347,16 +3369,12 @@ async function renderSubmissionQueue(params) {
     ? h('span', { class: 'muted', text: '—' })
     : h('span', { class: 'mono', text: Number(v).toFixed(3) }));
 
-  const typeCell = (r) => {
-    const username = String(r.chat_username || '').replace(/^@/, '');
-    return h('div', { class: 'cell-main' },
-      h('div', { class: 'row actions-nowrap' },
-        resourceTypeChip(r.kind),
-        h('b', { text: r.chat_title || r.chat_username || String(r.chat_id) })),
-      h('span', { class: 'sub' },
-        username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : null,
-        username ? ` · ${r.chat_id}` : String(r.chat_id)));
-  };
+  const typeCell = (r) => resourceCellView({
+    kind: r.kind,
+    title: r.chat_title || r.chat_username,
+    username: r.chat_username,
+    id: r.chat_id,
+  });
 
   const openDetail = (r) => {
     const snap = r.snapshot && typeof r.snapshot === 'object' ? r.snapshot : {};
@@ -3415,8 +3433,8 @@ async function renderSubmissionQueue(params) {
   };
 
   const columns = [
-    { label: '渠道', render: (r) => channelChip(r.channel) },
-    { label: '来源', render: (r) => sourceLink(r.submitted_by) },
+    { label: '渠道', render: (r) => channelCell(r.channel) },
+    { label: '来源', render: (r) => sourceCell(r.submitted_by) },
     { label: '类型', render: typeCell },
     { label: '人数', num: true, render: (r) => fmtCompact(r.member_count) },
     { label: '状态', render: (r) => lifecycleChip(r.lifecycle_status) },
