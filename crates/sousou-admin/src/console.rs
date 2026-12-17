@@ -2391,6 +2391,14 @@ pub async fn admin_list_ranking_entries(
     let mut entries = st.engine.storage.list_ranking_entries(key).await?;
     // 已下架的条目（hidden）不回到后台列表。
     entries.retain(|e| !e.hidden);
+    let reviews = st
+        .engine
+        .storage
+        .list_submission_reviews(None, None, 5000, 0)
+        .await
+        .unwrap_or_default();
+    let reviews_by_chat: HashMap<i64, SubmissionReview> =
+        reviews.into_iter().map(|r| (r.chat_id, r)).collect();
     if let Some(n) = &needle {
         entries.retain(|e| e.title.to_lowercase().contains(n) || e.target.to_lowercase().contains(n));
     }
@@ -2437,6 +2445,12 @@ pub async fn admin_list_ranking_entries(
             Some(p) => st.engine.storage.get_group_settings(p.id).await.ok().flatten(),
             None => None,
         };
+        let channel = peer
+            .as_ref()
+            .and_then(|p| reviews_by_chat.get(&p.id))
+            .map(|r| r.source_bot_username.trim().trim_start_matches('@').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
         let capabilities = submission_capabilities(settings.as_ref());
         // 收益功能：当前从机器人能力字典中临时筛选变现相关项（TD-001 待统一能力字典）。
         let revenue_features: Vec<Value> = capabilities
@@ -2554,6 +2568,7 @@ pub async fn admin_list_ranking_entries(
                 "forwards": d.forwards,
                 "clicks": d.clicks,
             })),
+            "channel": channel,
             "bot_is_admin": settings.as_ref().map(|g| g.bot_is_admin),
             "capabilities": capabilities,
             "revenue_features": revenue_features,

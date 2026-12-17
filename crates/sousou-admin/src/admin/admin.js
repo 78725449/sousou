@@ -2321,10 +2321,10 @@ const SECTIONS = [
   { id: 'overview', group: '控制中心', label: '控制中心', title: '控制中心', desc: '待处理事项、搜索分析、资金与索引状态一览。', render: renderOverview },
   { id: 'hot-keywords', group: '热搜管理', label: '热搜榜单', title: '热搜榜单', desc: '创建与编排热搜词：调整顺序、命中分类与启用状态。', render: renderHotKeywords },
   { id: 'hot-categories', group: '热搜管理', label: '内容分类', title: '内容分类', desc: '管理发现页的分类：顺序、图标、名称与启用状态。', render: renderHotCategories },
-  { id: 'ranking-newcomer', group: '榜单管理', label: '新秀榜单', title: '新秀榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('newcomer', p) },
-  { id: 'ranking-channel', group: '榜单管理', label: '频道榜单', title: '频道榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('channel', p) },
-  { id: 'ranking-group', group: '榜单管理', label: '群组榜单', title: '群组榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('group', p) },
-  { id: 'ranking-video', group: '榜单管理', label: '视频榜单', title: '视频榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('video', p) },
+  { id: 'ranking-newcomer', group: '榜单管理', label: '新秀榜单', title: '新秀榜单', desc: '按四榜算法定时重算；支持人工添加与下架。', render: (p) => renderRankingBoard('newcomer', p) },
+  { id: 'ranking-channel', group: '榜单管理', label: '频道榜单', title: '频道榜单', desc: '按四榜算法定时重算；支持人工添加与下架。', render: (p) => renderRankingBoard('channel', p) },
+  { id: 'ranking-group', group: '榜单管理', label: '群组榜单', title: '群组榜单', desc: '按四榜算法定时重算；支持人工添加与下架。', render: (p) => renderRankingBoard('group', p) },
+  { id: 'ranking-video', group: '榜单管理', label: '内容榜单', title: '内容榜单', desc: '按四榜算法定时重算；支持人工添加与下架。', render: (p) => renderRankingBoard('video', p) },
   { id: 'collection', group: '运维管理', label: '频道群组', title: '频道群组', desc: '已收录的频道与群组；类型列合并资源，评级查看风控审核。', render: renderCollection },
   { id: 'collection-items', group: '运维管理', label: '内容收录', title: '内容收录', desc: '已收录的视频、图片、音乐、消息与文件；按收录时间倒序。', render: renderCollectionItems },
   { id: 'submission-queue', group: '运维管理', label: '风控审核', title: '风控审核', desc: '群主/频道主把机器人设为管理员后提交的收录申请；可查看快照与详情。', render: renderSubmissionQueue },
@@ -2785,24 +2785,78 @@ async function renderHotCategories() {
   return { body: h('div', { class: 'stack' }, toolbar, table) };
 }
 
-async function renderRankingBoard(defKey) {
+async function renderRankingBoard(defKey, params = new URLSearchParams()) {
   const data = await api(`/api/admin/ranking-entries?key=${encodeURIComponent(defKey)}`);
-  const entries = Array.isArray(data.entries) ? data.entries : [];
+  const allEntries = Array.isArray(data.entries) ? data.entries : [];
   const isNewcomer = defKey === 'newcomer';
   const isVideo = defKey === 'video';
-  const boardTitle = { newcomer: '新秀榜单', group: '群组榜单', channel: '频道榜单', video: '视频榜单' }[defKey] || '榜单';
+  const sectionId = defKey === 'video' ? 'ranking-video' : `ranking-${defKey}`;
+  const boardTitle = { newcomer: '新秀榜单', group: '群组榜单', channel: '频道榜单', video: '内容榜单' }[defKey] || '榜单';
   const metricTitle = isVideo ? '质量' : '评级';
   const kindOptions = [['channel', '📣 频道'], ['group', '👥 群组']];
 
+  const channel = params.get('channel') || 'all';
+  const source = params.get('source') || 'all';
+  const kind = params.get('kind') || 'all';
+  const content = params.get('content') || 'all';
+  const tier = params.get('tier') || 'all';
+  const q = params.get('q') || '';
+
+  const go = (patch) => {
+    location.hash = hashFor(sectionId, {
+      channel, source, kind, content, tier, q, ...patch,
+    });
+  };
+
+  const entryKind = (entry) => (isVideo
+    ? (entry.peer?.peer_type || entry.resource_type || 'channel')
+    : (entry.resource_type || entry.peer?.peer_type || entry.kind || ''));
+  const entryTier = (entry) => String(entry.tier || entry.metric?.grade || '').toUpperCase();
+  const uniq = (values) => [...new Set(values.filter((v) => v != null && v !== ''))];
+
+  const channelOptions = [['all', '全部渠道']].concat(
+    uniq(allEntries.map((e) => e.channel)).sort().map((c) => [String(c), `@${String(c).replace(/^@/, '')}`]));
+  const hasUnassignedSource = allEntries.some((e) => e.beneficiary_uid == null || e.beneficiary_uid === '');
+  const sourceOptions = [['all', '全部来源']]
+    .concat(hasUnassignedSource ? [['none', '未分配']] : [])
+    .concat(uniq(allEntries.map((e) => e.beneficiary_uid))
+      .sort((a, b) => Number(a) - Number(b))
+      .map((uid) => [String(uid), String(uid)]));
+  const tierOptions = [['all', '全部评级']].concat(
+    uniq(allEntries.map(entryTier)).sort().map((t) => [t, t]));
+  const boardKindOptions = [['all', '全部类型'], ...kindOptions];
+  const peerKindOptions = [['all', '全部类型']].concat(
+    uniq(allEntries.map(entryKind)).map((k) => [k, resourceTypeLabel(k)]));
+  const contentOptions = [['all', '全部内容']].concat(
+    uniq(allEntries.map((e) => e.kind)).map((k) => [k, `${KIND_ICONS[k] || ''} ${LABELS.docKind[k] || k}`.trim()]));
+
+  const needle = q.trim().toLowerCase();
+  const entries = allEntries.filter((entry) => {
+    if (channel !== 'all' && String(entry.channel || '') !== channel) return false;
+    if (source === 'none') {
+      if (entry.beneficiary_uid != null && entry.beneficiary_uid !== '') return false;
+    } else if (source !== 'all' && String(entry.beneficiary_uid ?? '') !== source) return false;
+    if ((isNewcomer || isVideo) && kind !== 'all' && entryKind(entry) !== kind) return false;
+    if (isVideo && content !== 'all' && entry.kind !== content) return false;
+    if (!isVideo && tier !== 'all' && entryTier(entry) !== tier) return false;
+    if (needle) {
+      const hay = [entry.title, entry.target, entry.peer?.title, entry.peer?.username,
+        entry.source_peer?.title, entry.source_peer?.username, entry.channel]
+        .filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(needle)) return false;
+    }
+    return true;
+  });
+
   const editor = (entry) => formDialog({
-    title: entry ? `编辑「${entry.title || entry.target}」` : '新建榜单条目',
-    description: '四榜条目支持人工新建；评级与质量分由系统计算。',
+    title: entry ? `编辑「${entry.title || entry.target}」` : '添加榜单条目',
+    description: '四榜条目支持人工添加；评级与质量分由系统计算。',
     fields: [
       { name: 'title', label: '展示名称', required: true, value: entry ? entry.title : '', maxlength: 60 },
       { name: 'target', label: '目标（@用户名 / t.me 链接 / ID）', required: true, value: entry ? entry.target : '', maxlength: 120 },
       ...(isNewcomer ? [{ name: 'kind', label: '类型', type: 'select', options: kindOptions, value: entry ? entry.kind : 'channel' }] : []),
     ],
-    submitLabel: entry ? '保存' : '创建',
+    submitLabel: entry ? '保存' : '添加',
     onSubmit: async (v) => {
       await api('/api/admin/ranking-entries', {
         method: 'POST',
@@ -2816,10 +2870,10 @@ async function renderRankingBoard(defKey) {
     },
   });
 
-  const create = button('新建榜单条目', async () => {
+  const create = button('添加', async () => {
     const done = await editor(null);
-    if (done !== null) { toast('已创建榜单条目'); await afterMutation(); }
-  }, 'btn btn-primary');
+    if (done !== null) { toast('已添加榜单条目'); await afterMutation(); }
+  }, 'btn btn-sm btn-primary');
 
   const offBtn = (entry) => button('下架', async () => {
     const done = await formDialog({
@@ -2832,35 +2886,45 @@ async function renderRankingBoard(defKey) {
     if (done !== null) { toast('已下架榜单条目'); await afterMutation(); }
   }, 'btn btn-sm btn-danger');
 
-  const resourceCell = (entry) => {
-    const p = entry.peer || {};
-    const title = entry.title || p.title || entry.target;
-    const uname = p.username ? `@${String(p.username).replace(/^@/, '')}` : '';
-    const id = p.id != null ? String(p.id) : entry.target;
-    return h('div', { class: 'cell-main' },
-      h('b', { text: title }),
-      h('span', { class: 'muted', text: [uname, id].filter(Boolean).join(' · ') }));
-  };
-  const typeCell = (entry) => {
-    const t = entry.resource_type || entry.kind;
-    return h('span', { class: 'chip', text: t === 'channel' ? '📣 频道' : t === 'group' ? '👥 群组' : t });
-  };
-  const sourceCell = (entry) => {
-    const s = entry.source_peer;
-    if (!s) return h('span', { class: 'muted', text: '—' });
-    return h('div', { class: 'cell-main' },
-      h('b', { text: s.title || s.username || '—' }),
-      s.username ? h('span', { class: 'muted', text: `@${String(s.username).replace(/^@/, '')}` }) : null);
-  };
-  const botCell = (entry) => {
+  const typeCell = (entry) => (isVideo
+    ? resourceCellView({
+      kind: entry.peer?.peer_type || entry.resource_type || 'channel',
+      title: entry.source_peer?.title || entry.peer?.title,
+      username: entry.source_peer?.username || entry.peer?.username,
+      id: entry.source_peer?.id ?? entry.peer?.id ?? entry.target,
+    })
+    : resourceCellView({
+      kind: entry.resource_type || entry.peer?.peer_type || entry.kind,
+      title: entry.title || entry.peer?.title,
+      username: entry.peer?.username,
+      id: entry.peer?.id ?? entry.target,
+    }));
+
+  const contentCell = (entry) => contentCellView({
+    kind: entry.kind || 'video',
+    title: entry.title,
+    url: entry.doc?.url || entry.meta?.url,
+  });
+
+  const channelCellFor = (entry) => {
+    const clean = String(entry.channel || '').trim().replace(/^@/, '');
     const caps = Array.isArray(entry.capabilities) ? entry.capabilities : [];
     const on = caps.filter((c) => c.on).length;
     const tip = caps.length ? caps.map((c) => `${c.on ? '✅' : '⛔'} ${c.label}`).join('\n') : '暂无能力数据';
     const adm = entry.bot_is_admin;
+    const adminText = adm == null ? '' : adm ? '管理员' : '非管理员';
+    if (!clean) {
+      return h('div', { class: 'cell-main' },
+        h('span', { class: 'muted', text: '—' }),
+        adminText ? h('span', { class: 'sub', text: adminText }) : null);
+    }
+    const meta = [adminText, caps.length ? `能力 ${on}/${caps.length}` : ''].filter(Boolean).join(' · ');
     return h('div', { class: 'cell-main' },
-      adm == null ? h('span', { class: 'muted', text: '—' }) : h('span', { class: `chip ${adm ? 'good' : 'bad'}`, text: adm ? '管理员' : '非管理员' }),
-      caps.length ? h('span', { class: 'sub', title: tip, text: `${on}/${caps.length}` }) : h('span', { class: 'sub', text: '—' }));
+      h('b', { text: `@${clean}` }),
+      h('span', { class: 'sub' }, extLink(`https://t.me/${clean}`, `t.me/${clean}`)),
+      meta ? h('span', { class: 'sub', title: tip, text: meta }) : null);
   };
+
   const memberCell = (entry) => (entry.peer && entry.peer.member_count != null ? fmtCompact(entry.peer.member_count) : '—');
   const nsfwIcon = (entry) => (entry.is_nsfw === true
     ? h('span', { class: 'filter-glyph', title: '成人内容', 'aria-label': '成人内容', text: '🔞' })
@@ -2877,9 +2941,6 @@ async function renderRankingBoard(defKey) {
       grade ? h('span', { class: `chip grade-${grade.toLowerCase()}`, text: grade }) : null,
       h('span', { class: 'muted', text: `${m.label} ${val}` }));
   };
-  const beneficiaryCell = (entry) => (entry.beneficiary_uid == null
-    ? h('span', { class: 'muted', text: '—' })
-    : uidLink(entry.beneficiary_uid));
   const revenueCell = (entry) => {
     const feats = Array.isArray(entry.revenue_features) ? entry.revenue_features : [];
     if (!feats.length) return h('span', { class: 'muted', text: '—' });
@@ -2892,13 +2953,13 @@ async function renderRankingBoard(defKey) {
 
   const columns = [
     { label: '#', class: 'seq', render: (entry) => String(entries.indexOf(entry) + 1) },
-    { label: '资源', render: resourceCell },
-    ...(isNewcomer ? [{ label: '类型', render: typeCell }] : []),
-    ...(isVideo ? [{ label: '来源频道/群组', render: sourceCell }] : []),
-    { label: 'BOT', render: botCell },
+    ...(isVideo
+      ? [{ label: '内容', render: contentCell }, { label: '类型', render: typeCell }]
+      : [{ label: '类型', render: typeCell }]),
+    { label: '渠道', render: channelCellFor },
     { label: '人数', num: true, render: memberCell },
     { label: metricTitle, render: metricCell },
-    { label: '受益人', render: beneficiaryCell },
+    { label: '来源', render: (entry) => sourceCell(entry.beneficiary_uid) },
     { label: '收益功能', render: revenueCell },
     { label: '操作', render: (entry) => h('div', { class: 'row actions-nowrap' }, offBtn(entry)) },
   ];
@@ -2907,9 +2968,27 @@ async function renderRankingBoard(defKey) {
     caption: `${boardTitle}条目`,
     rows: entries,
     columns,
-    empty: '暂无条目，点击「新建榜单条目」。',
+    empty: (q || channel !== 'all' || source !== 'all' || kind !== 'all' || content !== 'all' || tier !== 'all')
+      ? '没有符合条件的榜单条目。'
+      : '暂无条目，点击「添加」。',
   });
-  const toolbar = h('div', { class: 'toolbar' }, h('span', { class: 'grow' }), create);
+
+  const selectors = [
+    filterSelect('channel', channel, channelOptions, '渠道', (v) => go({ channel: v })),
+    filterSelect('source', source, sourceOptions, '来源', (v) => go({ source: v })),
+  ];
+  if (isNewcomer) selectors.push(filterSelect('kind', kind, boardKindOptions, '类型', (v) => go({ kind: v })));
+  if (isVideo) {
+    selectors.push(filterSelect('kind', kind, peerKindOptions, '类型', (v) => go({ kind: v })));
+    selectors.push(filterSelect('content', content, contentOptions, '内容', (v) => go({ content: v })));
+  } else {
+    selectors.push(filterSelect('tier', tier, tierOptions, '评级', (v) => go({ tier: v })));
+  }
+
+  const toolbar = h('div', { class: 'toolbar list-toolbar' },
+    ...selectors,
+    ...searchBar(q, '名称 / @用户名 / 目标链接 / ID', (val) => go({ q: val })),
+    create);
   return { body: h('div', { class: 'stack' }, toolbar, table) };
 }
 
