@@ -1036,6 +1036,27 @@ pub struct SubmissionReview {
     pub created_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub updated_at: Option<DateTime<Utc>>,
+    /// 渠道：提交该收录申请的 Bot 用户名（无 @）。
+    #[serde(default)]
+    pub source_bot_username: String,
+    /// 审核时快照（TGCred / 质量 / 分类 / 人数等），JSONB。
+    #[serde(default)]
+    pub snapshot: serde_json::Value,
+}
+
+/// 用户封禁状态（后台用户列表操作）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UserBan {
+    pub tg_user_id: i64,
+    pub active: bool,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub banned_by: String,
+    #[serde(default)]
+    pub banned_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

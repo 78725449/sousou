@@ -2150,6 +2150,16 @@ async fn handle_message(
                 reviewed_at: None,
                 created_at: None,
                 updated_at: None,
+                source_bot_username: ctx.endpoint.username.clone(),
+                snapshot: serde_json::json!({
+                    "channel": ctx.endpoint.username.clone(),
+                    "source": uid,
+                    "kind": if is_channel { "channel" } else { "group" },
+                    "chat_title": chat_title,
+                    "chat_username": username,
+                    "member_count": members,
+                    "captured_at": chrono::Utc::now(),
+                }),
             })
             .await
         {

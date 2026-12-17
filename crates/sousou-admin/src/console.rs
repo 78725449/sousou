@@ -32,6 +32,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/ad-pricing", get(admin_get_ad_pricing).post(admin_set_ad_pricing))
         .route("/api/admin/payment-channels", get(admin_get_payment_channels).post(admin_set_payment_channels))
         .route("/api/admin/users", get(admin_list_users))
+        .route("/api/admin/users/{uid}/ban", post(admin_set_user_ban))
         .route("/api/admin/wallets", get(list_wallets))
         .route("/api/admin/wallets/{uid}", get(wallet_detail))
         .route("/api/admin/wallets/{uid}/adjust", post(adjust_wallet))
@@ -539,6 +540,9 @@ struct AdminUserRow {
     group_count: usize,
     ad_count: usize,
     recent_queries: Vec<String>,
+    channel: String,
+    banned: bool,
+    ban_reason: String,
 }
 
 async fn admin_list_users(
@@ -571,6 +575,18 @@ async fn admin_list_users(
             let row = users.entry(ad.owner_tg_uid).or_default();
             row.tg_user_id = ad.owner_tg_uid;
             row.ad_count += 1;
+        }
+    }
+    let channels = st.engine.storage.list_user_channels().await.unwrap_or_default();
+    let bans = st.engine.storage.list_user_bans().await.unwrap_or_default();
+    for row in users.values_mut() {
+        row.channel = channels.get(&row.tg_user_id).cloned().unwrap_or_default();
+        if let Some(ban) = bans
+            .iter()
+            .find(|b| b.tg_user_id == row.tg_user_id && b.active)
+        {
+            row.banned = true;
+            row.ban_reason = ban.reason.clone();
         }
     }
     let mut rows: Vec<AdminUserRow> = users.into_values().collect();
@@ -611,6 +627,41 @@ async fn admin_list_users(
         })
         .collect::<Vec<_>>();
     Ok(Json(json!({ "users": users, "sort": sort })))
+}
+
+#[derive(Deserialize)]
+struct SetUserBanReq {
+    banned: bool,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn admin_set_user_ban(
+    State(st): State<AdminState>,
+    Path(uid): Path<i64>,
+    Json(body): Json<SetUserBanReq>,
+) -> ApiResult {
+    let reason = body.reason.trim().to_string();
+    let ban = st
+        .engine
+        .storage
+        .upsert_user_ban(&UserBan {
+            tg_user_id: uid,
+            active: body.banned,
+            reason: reason.clone(),
+            banned_by: "admin".to_string(),
+            banned_at: None,
+            updated_at: None,
+        })
+        .await?;
+    audit(
+        &st,
+        if body.banned { "user.ban" } else { "user.unban" },
+        &format!("user:{uid}"),
+        json!({ "active": ban.active, "reason": reason }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "ban": ban })))
 }
 
 async fn list_wallets(State(st): State<AdminState>, Query(p): Query<ListParams>) -> ApiResult {
@@ -2422,15 +2473,14 @@ pub async fn admin_collection_items(
     let limit = q.limit.unwrap_or(200).min(500);
     let raw_q = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
-    // 来源目标：?source=<id/@username/t.me链接> 优先，其次搜索框里输入的频道/群组 ID 或 @用户名。
+    // 资源定位：?source=<id/@username/t.me链接> 精确跳到某个频道/群组；
+    // 搜索框 q 走全字段（内容、资源、受益人、机器人、ID）模糊匹配。
     let source_raw = q
         .source
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(raw_q);
+        .filter(|s| !s.is_empty());
     let mut source_peer_id: Option<i64> = None;
-    let mut text_needle: Option<String> = None;
     if let Some(raw) = source_raw {
         let cleaned = raw
             .trim_start_matches("https://t.me/")
@@ -2445,10 +2495,8 @@ pub async fn admin_collection_items(
                 source_peer_id = Some(peer.id);
             }
         }
-        if source_peer_id.is_none() {
-            text_needle = Some(raw.to_ascii_lowercase());
-        }
     }
+    let text_needle = raw_q.map(|s| s.trim_start_matches('@').to_ascii_lowercase());
 
     let mut rows: Vec<(chrono::DateTime<Utc>, Value)> = Vec::new();
     let doc_kinds = doc_kinds_for_collection(&kind);
@@ -2465,6 +2513,37 @@ pub async fn admin_collection_items(
             .get_peers_batch(&peer_ids)
             .await
             .unwrap_or_default();
+        let peer_categories = st
+            .engine
+            .storage
+            .peer_hot_categories(&peer_ids)
+            .await
+            .unwrap_or_default();
+        let reviews = st
+            .engine
+            .storage
+            .list_submission_reviews(None, None, 5000, 0)
+            .await
+            .unwrap_or_default();
+        let reviews_by_chat: std::collections::HashMap<i64, SubmissionReview> =
+            reviews.into_iter().map(|r| (r.chat_id, r)).collect();
+        let settings_by_chat: std::collections::HashMap<i64, GroupSettings> = st
+            .engine
+            .storage
+            .list_group_settings()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|g| (g.chat_id, g))
+            .collect();
+        let hot_categories = st
+            .engine
+            .storage
+            .list_hot_categories()
+            .await
+            .unwrap_or_default();
+        let category_by_id: std::collections::HashMap<i64, HotCategory> =
+            hot_categories.into_iter().map(|c| (c.id, c)).collect();
         for d in docs {
             if let Some(target) = source_peer_id {
                 if d.peer_id != target {
@@ -2473,9 +2552,9 @@ pub async fn admin_collection_items(
             }
             let peer = peers.get(&d.peer_id);
             let source_status = peer.map(|p| p.status.as_str()).unwrap_or("");
-            let source_peer_type = peer.map(|p| p.peer_type.as_str()).unwrap_or("");
+            let resource_kind = peer.map(|p| p.peer_type.clone()).unwrap_or_default();
             if (source_kind == "channel" || source_kind == "group")
-                && source_peer_type != source_kind
+                && resource_kind != source_kind
             {
                 continue;
             }
@@ -2488,39 +2567,89 @@ pub async fn admin_collection_items(
             if !status_ok {
                 continue;
             }
+            let review = reviews_by_chat.get(&d.peer_id);
+            let channel = review
+                .map(|r| r.source_bot_username.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default();
+            let submitted_by = review
+                .map(|r| r.submitted_by)
+                .filter(|uid| *uid > 0)
+                .or_else(|| {
+                    settings_by_chat
+                        .get(&d.peer_id)
+                        .map(|g| g.owner_tg_uid)
+                        .filter(|uid| *uid > 0)
+                });
+            let resource_title = peer
+                .map(|p| p.title.clone())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| d.peer_title.clone());
+            let resource_username = peer
+                .and_then(|p| p.username.clone())
+                .or_else(|| d.peer_username.clone());
             if let Some(needle) = text_needle.as_deref() {
                 let hay = format!(
-                    "{} {} {} {}",
+                    "{} {} {} {} {} {} {} {} {} {}",
+                    d.doc_id,
                     d.title,
                     d.body,
+                    d.url,
+                    d.peer_id,
                     d.peer_title,
-                    d.peer_username.clone().unwrap_or_default()
+                    d.peer_username.clone().unwrap_or_default(),
+                    resource_title,
+                    resource_username.clone().unwrap_or_default(),
+                    format!(
+                        "{} {}",
+                        channel,
+                        submitted_by.map(|u| u.to_string()).unwrap_or_default()
+                    ),
                 )
                 .to_ascii_lowercase();
                 if !hay.contains(needle) {
                     continue;
                 }
             }
-            let category = match d.doc_kind {
+            let content_kind = match d.doc_kind {
                 DocKind::Audio => "music",
                 DocKind::Post | DocKind::Article => "message",
                 other => other.as_str(),
             };
-            let source_kind = peer
-                .map(|p| p.peer_type.clone())
-                .unwrap_or_default();
-            let source_title = peer
-                .map(|p| p.title.clone())
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| d.peer_title.clone());
-            let source_username = peer
-                .and_then(|p| p.username.clone())
-                .or_else(|| d.peer_username.clone());
+            let content_status = match source_status {
+                "active" => "active",
+                "pending" | "" => "pending",
+                "dead" | "blacklisted" => "down",
+                _ => "active",
+            };
+            let mut categories: Vec<Value> = Vec::new();
+            if let Some(cat) = peer_categories
+                .get(&d.peer_id)
+                .and_then(|v| *v)
+                .and_then(|id| category_by_id.get(&id))
+            {
+                categories.push(json!({
+                    "id": cat.id,
+                    "name": cat.name,
+                    "emoji": cat.emoji,
+                }));
+            }
+            if d.is_nsfw
+                && !categories
+                    .iter()
+                    .any(|c| c.get("name").and_then(Value::as_str) == Some("成人内容"))
+            {
+                categories.push(json!({
+                    "id": Value::Null,
+                    "name": "成人内容",
+                    "emoji": "🔞",
+                }));
+            }
             rows.push((
                 d.indexed_at,
                 json!({
                     "id": d.doc_id,
-                    "kind": category,
+                    "kind": content_kind,
                     "title": if d.title.is_empty() { d.peer_title.clone() } else { d.title.clone() },
                     "target": d.url,
                     "detail": d.body.chars().take(160).collect::<String>(),
@@ -2528,11 +2657,20 @@ pub async fn admin_collection_items(
                     "forwards": d.forwards,
                     "replies": d.replies,
                     "reactions": null,
+                    "is_nsfw": d.is_nsfw,
                     "source_id": d.peer_id,
-                    "source_kind": source_kind,
-                    "source_title": source_title,
-                    "source_username": source_username,
+                    "source_kind": resource_kind.clone(),
+                    "source_title": resource_title.clone(),
+                    "source_username": resource_username.clone(),
                     "source_status": source_status,
+                    "content_status": content_status,
+                    "channel": channel,
+                    "submitted_by": submitted_by,
+                    "categories": categories,
+                    "resource_id": d.peer_id,
+                    "resource_kind": resource_kind,
+                    "resource_title": resource_title,
+                    "resource_username": resource_username,
                     "updated_at": d.indexed_at,
                 }),
             ));
@@ -2610,11 +2748,11 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
         .unwrap_or("all")
         .to_string();
 
-    // P0：一次取足再在内存里按类型过滤/分页；数据量上来后下推到 SQL。
+    // P0：一次取足再在内存里按类型/关键字过滤/分页；数据量上来后下推到 SQL。
     let peers = st
         .engine
         .storage
-        .search_peers_admin(needle, status_param, 500, 0)
+        .search_peers_admin(None, status_param, 500, 0)
         .await?;
     let settings: std::collections::HashMap<i64, GroupSettings> = st
         .engine
@@ -2629,6 +2767,17 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
     let hot_categories = st.engine.storage.list_hot_categories().await.unwrap_or_default();
     let category_names: std::collections::HashMap<i64, String> =
         hot_categories.iter().map(|c| (c.id, c.name.clone())).collect();
+    let category_map: std::collections::HashMap<i64, &HotCategory> =
+        hot_categories.iter().map(|c| (c.id, c)).collect();
+    let reviews = st
+        .engine
+        .storage
+        .list_submission_reviews(None, None, 5000, 0)
+        .await
+        .unwrap_or_default();
+    let reviews_by_chat: std::collections::HashMap<i64, SubmissionReview> =
+        reviews.into_iter().map(|r| (r.chat_id, r)).collect();
+    let needle_norm = needle.map(|n| n.trim_start_matches('@').to_ascii_lowercase());
 
     let mut rows: Vec<Value> = Vec::new();
     let mut total = 0usize;
@@ -2652,6 +2801,29 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
         if gs.is_some() {
             managed += 1;
         }
+        let review = reviews_by_chat.get(&p.id);
+        let submitted_by = review
+            .map(|r| r.submitted_by)
+            .filter(|uid| *uid > 0)
+            .or_else(|| gs.map(|g| g.owner_tg_uid).filter(|uid| *uid > 0));
+        let channel = review
+            .map(|r| r.source_bot_username.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
+        if let Some(nd) = needle_norm.as_deref() {
+            let hay = format!(
+                "{} {} {} {} {}",
+                p.title,
+                p.username.clone().unwrap_or_default(),
+                p.id,
+                channel,
+                submitted_by.map(|u| u.to_string()).unwrap_or_default(),
+            )
+            .to_ascii_lowercase();
+            if !hay.contains(nd) {
+                continue;
+            }
+        }
         if kind != "all" && p.peer_type != kind {
             continue;
         }
@@ -2659,10 +2831,16 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
             continue;
         }
         if let Some(cat) = category_filter.as_deref() {
+            let selected_name = cat
+                .parse::<i64>()
+                .ok()
+                .and_then(|id| category_names.get(&id))
+                .map(String::as_str);
             let ok = if cat == "none" {
-                hot_category_id.is_none()
+                hot_category_id.is_none() && !p.is_nsfw
             } else {
                 hot_category_id.map(|id| id.to_string() == cat).unwrap_or(false)
+                    || (p.is_nsfw && selected_name == Some("成人内容"))
             };
             if !ok {
                 continue;
@@ -2678,6 +2856,25 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
             "no" if p.status == "blacklisted" => continue,
             _ => {}
         }
+        let mut categories: Vec<Value> = Vec::new();
+        if let Some(cat) = hot_category_id.and_then(|id| category_map.get(&id)) {
+            categories.push(json!({
+                "id": cat.id,
+                "name": cat.name,
+                "emoji": cat.emoji,
+            }));
+        }
+        if p.is_nsfw
+            && !categories
+                .iter()
+                .any(|c| c.get("name").and_then(Value::as_str) == Some("成人内容"))
+        {
+            categories.push(json!({
+                "id": Value::Null,
+                "name": "成人内容",
+                "emoji": "🔞",
+            }));
+        }
         rows.push(json!({
             "id": p.id,
             "username": p.username,
@@ -2687,11 +2884,16 @@ pub async fn admin_list_peers(State(st): State<AdminState>, Query(q): Query<Peer
             "member_count": p.member_count,
             "online_count": p.online_count,
             "quality_score": p.quality_score,
+            "tgcred_score": p.tgcred_score,
+            "tier": p.tier,
             "is_nsfw": p.is_nsfw,
             "doc_count": view.doc_count,
             "avg_views": p.avg_views,
             "hot_category_id": hot_category_id,
             "hot_category_name": hot_category_id.and_then(|id| category_names.get(&id).cloned()),
+            "categories": categories,
+            "channel": channel,
+            "submitted_by": submitted_by,
             "last_message_at": p.last_message_at,
             "updated_at": p.updated_at,
             "settings": match gs {
@@ -2980,6 +3182,9 @@ pub async fn admin_quick_peer(
 pub struct SubmissionReviewsQuery {
     pub status: Option<String>,
     pub kind: Option<String>,
+    pub category: Option<String>,
+    pub channel: Option<String>,
+    pub peer: Option<i64>,
     pub q: Option<String>,
     pub limit: Option<usize>,
 }
@@ -3004,14 +3209,33 @@ fn submission_capabilities(gs: Option<&GroupSettings>) -> Vec<Value> {
     }
 }
 
-
+fn merge_submission_snapshot(existing: &Value, fallback: Value) -> Value {
+    let mut out = match existing {
+        Value::Object(map) => map.clone(),
+        _ => serde_json::Map::new(),
+    };
+    if let Value::Object(fb) = fallback {
+        for (k, v) in fb {
+            out.entry(k).or_insert(v);
+        }
+    }
+    Value::Object(out)
+}
 
 pub async fn admin_list_submission_reviews(
     State(st): State<AdminState>,
     Query(q): Query<SubmissionReviewsQuery>,
 ) -> ApiResult {
-    let status = q.status.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
-    let kind = q.kind.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+    let status = q
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+    let kind = q
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
     let limit = q.limit.unwrap_or(200).min(500);
     let rows = if status == Some("pending") {
         let mut rows = st
@@ -3039,21 +3263,135 @@ pub async fn admin_list_submission_reviews(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(|v| v.trim_start_matches('@').to_lowercase());
-    let rows: Vec<_> = match needle {
-        Some(needle) => rows
-            .into_iter()
-            .filter(|r| {
-                r.chat_title.to_lowercase().contains(&needle)
-                    || r.chat_username
-                        .as_deref()
-                        .map(|u| u.to_lowercase().contains(&needle))
-                        .unwrap_or(false)
-                    || r.chat_id.to_string().contains(&needle)
-                    || r.submitted_by.to_string().contains(&needle)
-            })
-            .collect(),
-        None => rows,
+    let channel_filter = q
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .map(|v| v.trim_start_matches('@').to_ascii_lowercase())
+        .filter(|v| !v.is_empty() && v != "all");
+    let category_filter = q
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "all")
+        .map(str::to_string);
+    let peer_filter = q.peer;
+
+    let all_channels: Vec<String> = {
+        let all = st
+            .engine
+            .storage
+            .list_submission_reviews(None, None, 5000, 0)
+            .await
+            .unwrap_or_default();
+        let mut set = std::collections::BTreeSet::new();
+        for r in all {
+            let ch = r
+                .source_bot_username
+                .trim()
+                .trim_start_matches('@')
+                .to_string();
+            if !ch.is_empty() {
+                set.insert(ch);
+            }
+        }
+        set.into_iter().collect()
     };
+
+    let rows: Vec<SubmissionReview> = rows
+        .into_iter()
+        .filter(|r| {
+            if let Some(pid) = peer_filter {
+                if r.chat_id != pid {
+                    return false;
+                }
+            }
+            if let Some(ch) = channel_filter.as_deref() {
+                if r.source_bot_username
+                    .trim()
+                    .trim_start_matches('@')
+                    .to_ascii_lowercase()
+                    != ch
+                {
+                    return false;
+                }
+            }
+            if let Some(needle) = needle.as_deref() {
+                let hay = format!(
+                    "{} {} {} {} {}",
+                    r.chat_title.to_lowercase(),
+                    r.chat_username
+                        .as_deref()
+                        .map(str::to_lowercase)
+                        .unwrap_or_default(),
+                    r.chat_id,
+                    r.submitted_by,
+                    r.source_bot_username.to_lowercase(),
+                );
+                if !hay.contains(needle) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    let ids: Vec<i64> = rows.iter().map(|r| r.chat_id).collect();
+    let peers = st
+        .engine
+        .storage
+        .get_peers_batch(&ids)
+        .await
+        .unwrap_or_default();
+    let peer_categories = st
+        .engine
+        .storage
+        .peer_hot_categories(&ids)
+        .await
+        .unwrap_or_default();
+    let hot_categories = st
+        .engine
+        .storage
+        .list_hot_categories()
+        .await
+        .unwrap_or_default();
+    let category_map: std::collections::HashMap<i64, &HotCategory> =
+        hot_categories.iter().map(|c| (c.id, c)).collect();
+    let settings_map: std::collections::HashMap<i64, GroupSettings> = st
+        .engine
+        .storage
+        .list_group_settings()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|g| (g.chat_id, g))
+        .collect();
+
+    let rows: Vec<SubmissionReview> = rows
+        .into_iter()
+        .filter(|review| {
+            let Some(cat) = category_filter.as_deref() else {
+                return true;
+            };
+            let peer = peers.get(&review.chat_id);
+            let peer_category = peer_categories.get(&review.chat_id).and_then(|v| *v);
+            if cat == "none" {
+                return peer
+                    .map(|p| peer_category.is_none() && !p.is_nsfw)
+                    .unwrap_or(true);
+            }
+            let selected_id = cat.parse::<i64>().ok();
+            let selected_name = selected_id
+                .and_then(|id| category_map.get(&id))
+                .map(|c| c.name.as_str());
+            peer.map(|p| {
+                peer_category == selected_id
+                    || (p.is_nsfw && selected_name == Some("成人内容"))
+            })
+            .unwrap_or(false)
+        })
+        .collect();
+
     let ids: Vec<i64> = rows.iter().map(|r| r.chat_id).collect();
     let metrics = st
         .engine
@@ -3077,18 +3415,11 @@ pub async fn admin_list_submission_reviews(
             .await
             .ok()
             .flatten();
-        let settings = st
-            .engine
-            .storage
-            .get_group_settings(review.chat_id)
-            .await
-            .ok()
-            .flatten();
+        let peer = peers.get(&review.chat_id);
+        let settings = settings_map.get(&review.chat_id);
         let live_bot_admin = settings
-            .as_ref()
             .map(|g| g.bot_is_admin)
             .unwrap_or(review.bot_admin);
-        let peer = st.engine.storage.get_peer(review.chat_id).await.ok().flatten();
         let window = metrics.get(&review.chat_id);
         let score = observation
             .as_ref()
@@ -3099,6 +3430,71 @@ pub async fn admin_list_submission_reviews(
             .created_at
             .map(|t| (now - t).num_minutes() as f64 / 60.0)
             .unwrap_or(0.0);
+
+        let mut categories: Vec<Value> = Vec::new();
+        let peer_category = peer_categories
+            .get(&review.chat_id)
+            .and_then(|v| *v);
+        if let Some(cat) = peer_category.and_then(|id| category_map.get(&id)) {
+            categories.push(json!({
+                "id": cat.id,
+                "name": cat.name,
+                "emoji": cat.emoji,
+            }));
+        }
+        if peer.map(|p| p.is_nsfw).unwrap_or(false)
+            && !categories
+                .iter()
+                .any(|c| c.get("name").and_then(Value::as_str) == Some("成人内容"))
+        {
+            categories.push(json!({
+                "id": Value::Null,
+                "name": "成人内容",
+                "emoji": "🔞",
+            }));
+        }
+
+        let snap_tgcred = review
+            .snapshot
+            .get("tgcred_score")
+            .and_then(Value::as_f64);
+        let snap_quality = review
+            .snapshot
+            .get("quality_score")
+            .and_then(Value::as_f64);
+        let tgcred_score = peer
+            .map(|p| p.tgcred_score)
+            .or(snap_tgcred);
+        let quality_score = peer
+            .map(|p| p.quality_score)
+            .or(snap_quality);
+        let grade = peer
+            .map(|p| p.tier.clone())
+            .or_else(|| {
+                review
+                    .snapshot
+                    .get("grade")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+
+        let fallback_snapshot = json!({
+            "channel": review.source_bot_username.clone(),
+            "source": review.submitted_by,
+            "kind": review.kind.clone(),
+            "chat_title": review.chat_title.clone(),
+            "chat_username": review.chat_username.clone(),
+            "member_count": peer.map(|p| p.member_count).unwrap_or(review.member_count),
+            "tgcred_score": peer.map(|p| p.tgcred_score).unwrap_or(0.0),
+            "quality_score": peer.map(|p| p.quality_score).unwrap_or(0.5),
+            "grade": grade.clone(),
+            "score": score,
+            "categories": categories.clone(),
+            "is_nsfw": peer.map(|p| p.is_nsfw).unwrap_or(false),
+            "captured_at": now,
+        });
+        let snapshot = merge_submission_snapshot(&review.snapshot, fallback_snapshot);
+
         let mut value = serde_json::to_value(&review).unwrap_or_else(|_| json!({}));
         if let Some(obj) = value.as_object_mut() {
             obj.insert("observation".into(), json!(observation));
@@ -3107,23 +3503,38 @@ pub async fn admin_list_submission_reviews(
                 "daily".into(),
                 json!(daily.get(&review.chat_id).cloned().unwrap_or_default()),
             );
-            obj.insert("capabilities".into(), json!(submission_capabilities(settings.as_ref())));
+            obj.insert(
+                "capabilities".into(),
+                json!(submission_capabilities(settings)),
+            );
             obj.insert("live_bot_admin".into(), json!(live_bot_admin));
             obj.insert("wait_hours".into(), json!(wait_hours));
-            obj.insert("grade".into(), json!(peer.as_ref().map(|p| p.tier.clone())));
+            obj.insert("grade".into(), json!(grade));
             obj.insert("score".into(), json!(score));
             obj.insert(
                 "is_nsfw".into(),
-                json!(peer.as_ref().map(|p| p.is_nsfw).unwrap_or(false)),
+                json!(peer.map(|p| p.is_nsfw).unwrap_or(false)),
             );
             obj.insert(
                 "avg_views".into(),
-                json!(peer.as_ref().map(|p| p.avg_views).unwrap_or(0.0)),
+                json!(peer.map(|p| p.avg_views).unwrap_or(0.0)),
             );
+            obj.insert("channel".into(), json!(review.source_bot_username.clone()));
+            obj.insert("tgcred_score".into(), json!(tgcred_score));
+            obj.insert("quality_score".into(), json!(quality_score));
+            obj.insert("categories".into(), json!(categories));
+            obj.insert("snapshot".into(), snapshot);
         }
         out.push(value);
     }
-    Ok(Json(json!({ "reviews": out })))
+    Ok(Json(json!({
+        "reviews": out,
+        "channels": all_channels,
+        "categories": hot_categories
+            .iter()
+            .map(|c| json!({ "id": c.id, "name": c.name, "emoji": c.emoji, "enabled": c.enabled }))
+            .collect::<Vec<_>>(),
+    })))
 }
 
 #[derive(Deserialize)]
@@ -3221,6 +3632,12 @@ pub async fn admin_review_submission(
     } else {
         Vec::new()
     };
+    capture_submission_snapshot(
+        &st,
+        &updated,
+        updated.corrected_score.unwrap_or(updated.algorithm_score),
+    )
+    .await;
     audit(
         &st,
         if body.approve { "submission.approve" } else { "submission.reject" },
@@ -3346,6 +3763,21 @@ pub async fn apply_group_indexing(
             reviewed_at: None,
             created_at: None,
             updated_at: None,
+            source_bot_username: st
+                .config
+                .bot_endpoints
+                .first()
+                .map(|b| b.username.clone())
+                .unwrap_or_default(),
+            snapshot: json!({
+                "channel": st.config.bot_endpoints.first().map(|b| b.username.clone()).unwrap_or_default(),
+                "source": uid,
+                "kind": kind,
+                "chat_title": gs.chat_title.clone(),
+                "chat_username": username.trim_start_matches('@'),
+                "member_count": members,
+                "captured_at": Utc::now(),
+            }),
         })
         .await?;
     let queued = st
@@ -5094,12 +5526,84 @@ async fn notify_submitter(st: &AdminState, tg_uid: i64, text: &str) {
     }
 }
 
+async fn capture_submission_snapshot(st: &AdminState, review: &SubmissionReview, score: f64) {
+    let peer = st
+        .engine
+        .storage
+        .get_peer(review.chat_id)
+        .await
+        .ok()
+        .flatten();
+    let hot_categories = st
+        .engine
+        .storage
+        .list_hot_categories()
+        .await
+        .unwrap_or_default();
+    let peer_categories = st
+        .engine
+        .storage
+        .peer_hot_categories(&[review.chat_id])
+        .await
+        .unwrap_or_default();
+    let mut categories: Vec<Value> = Vec::new();
+    let peer_category = peer_categories.get(&review.chat_id).and_then(|v| *v);
+    if let Some(p) = peer.as_ref() {
+        if let Some(cat) = peer_category
+            .and_then(|id| hot_categories.iter().find(|c| c.id == id))
+        {
+            categories.push(json!({
+                "id": cat.id,
+                "name": cat.name,
+                "emoji": cat.emoji,
+            }));
+        }
+        if p.is_nsfw
+            && !categories
+                .iter()
+                .any(|c| c.get("name").and_then(Value::as_str) == Some("成人内容"))
+        {
+            categories.push(json!({
+                "id": Value::Null,
+                "name": "成人内容",
+                "emoji": "🔞",
+            }));
+        }
+    }
+    let snapshot = json!({
+        "channel": review.source_bot_username.clone(),
+        "source": review.submitted_by,
+        "kind": review.kind.clone(),
+        "chat_title": review.chat_title.clone(),
+        "chat_username": review.chat_username.clone(),
+        "member_count": peer.as_ref().map(|p| p.member_count).unwrap_or(review.member_count),
+        "tgcred_score": peer.as_ref().map(|p| p.tgcred_score).unwrap_or(0.0),
+        "quality_score": peer.as_ref().map(|p| p.quality_score).unwrap_or(0.5),
+        "grade": peer.as_ref().map(|p| p.tier.clone()).unwrap_or_default(),
+        "score": score,
+        "categories": categories,
+        "is_nsfw": peer.as_ref().map(|p| p.is_nsfw).unwrap_or(false),
+        "captured_at": Utc::now(),
+    });
+    let mut stored = review.clone();
+    stored.snapshot = snapshot;
+    let _ = st.engine.storage.upsert_submission_review(&stored).await;
+}
+
 async fn reject_submission(st: &AdminState, review: &SubmissionReview, note: &str, source: &str) {
-    let _ = st
+    if let Ok(Some(updated)) = st
         .engine
         .storage
         .review_submission(review.id, "rejected", None, None, note, 0)
+        .await
+    {
+        capture_submission_snapshot(
+            st,
+            &updated,
+            updated.corrected_score.unwrap_or(updated.algorithm_score),
+        )
         .await;
+    }
     let _ = st
         .engine
         .storage
@@ -5148,6 +5652,7 @@ async fn approve_submission(
         .await;
     let weights = load_algorithm_weights(st).await;
     let targets = apply_submission_to_rankings(st, &updated, &weights).await?;
+    capture_submission_snapshot(st, &updated, score).await;
     audit(
         st,
         "submission.approve",

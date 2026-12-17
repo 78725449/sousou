@@ -30,6 +30,7 @@ const RESOURCE_TIERS_SQL: &str = include_str!("../../../migrations/0028_resource
 const CRAWLER_ACCOUNT_ROLES_SQL: &str = include_str!("../../../migrations/0029_crawler_account_roles.sql");
 const COLLECTION_ORCHESTRATION_SQL: &str = include_str!("../../../migrations/0030_collection_orchestration.sql");
 const TASK_QUEUE_AND_GROUP_JOBS_SQL: &str = include_str!("../../../migrations/0031_task_queue_and_group_jobs.sql");
+const OPS_VIEW_CONTRACT_SQL: &str = include_str!("../../../migrations/0032_ops_view_contract.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -234,6 +235,23 @@ fn row_to_submission_review(r: &sqlx::postgres::PgRow) -> SubmissionReview {
         reviewed_at: r.get("reviewed_at"),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
+        source_bot_username: r
+            .try_get::<String, _>("source_bot_username")
+            .unwrap_or_default(),
+        snapshot: r
+            .try_get::<serde_json::Value, _>("snapshot")
+            .unwrap_or_else(|_| serde_json::json!({})),
+    }
+}
+
+fn row_to_user_ban(r: &sqlx::postgres::PgRow) -> UserBan {
+    UserBan {
+        tg_user_id: r.get("tg_user_id"),
+        active: r.get("active"),
+        reason: r.try_get("reason").unwrap_or_default(),
+        banned_by: r.try_get("banned_by").unwrap_or_default(),
+        banned_at: r.try_get("banned_at").ok().flatten(),
+        updated_at: r.try_get("updated_at").ok().flatten(),
     }
 }
 
@@ -311,6 +329,7 @@ impl PostgresRedisStorage {
             ("0029_crawler_account_roles", CRAWLER_ACCOUNT_ROLES_SQL),
             ("0030_collection_orchestration", COLLECTION_ORCHESTRATION_SQL),
             ("0031_task_queue_and_group_jobs", TASK_QUEUE_AND_GROUP_JOBS_SQL),
+            ("0032_ops_view_contract", OPS_VIEW_CONTRACT_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -733,6 +752,24 @@ impl StorageRepository for PostgresRedisStorage {
                 (p.id, p)
             })
             .collect())
+    }
+
+    async fn peer_hot_categories(&self, peer_ids: &[i64]) -> Result<HashMap<i64, Option<i64>>> {
+        if peer_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query("SELECT id, hot_category_id FROM tg_peers WHERE id = ANY($1)")
+            .bind(peer_ids)
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for r in rows {
+            let id: i64 = r.get("id");
+            let category: Option<i64> = r.try_get("hot_category_id").unwrap_or(None);
+            out.insert(id, category);
+        }
+        Ok(out)
     }
 
     async fn list_all_peers(&self) -> Result<Vec<TgPeer>> {
@@ -2218,6 +2255,75 @@ impl StorageRepository for PostgresRedisStorage {
             .iter()
             .map(|r| (r.get("uid"), r.get("c"), r.get("last_at")))
             .collect())
+    }
+
+    async fn list_user_channels(&self) -> Result<HashMap<i64, String>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT DISTINCT ON (tg_user_id) tg_user_id, bot_username
+            FROM (
+                SELECT tg_user_id, bot_username, created_at
+                FROM search_tasks
+                WHERE tg_user_id IS NOT NULL AND bot_username <> ''
+                UNION ALL
+                SELECT tg_user_id, bot_username, created_at
+                FROM search_logs
+                WHERE tg_user_id IS NOT NULL AND bot_username <> ''
+                UNION ALL
+                SELECT submitted_by AS tg_user_id, source_bot_username AS bot_username,
+                       COALESCE(updated_at, created_at) AS created_at
+                FROM submission_reviews
+                WHERE submitted_by > 0 AND source_bot_username <> ''
+            ) t
+            ORDER BY tg_user_id, created_at DESC
+            "#,
+        )
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        let mut out = HashMap::new();
+        for r in rows {
+            let uid: i64 = r.try_get("tg_user_id").map_err(db_err)?;
+            let bot: String = r.try_get("bot_username").unwrap_or_default();
+            if !bot.is_empty() {
+                out.insert(uid, bot);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn list_user_bans(&self) -> Result<Vec<UserBan>> {
+        let rows = sqlx::query(
+            "SELECT tg_user_id, active, reason, banned_by, banned_at, updated_at              FROM user_bans ORDER BY updated_at DESC",
+        )
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_user_ban).collect())
+    }
+
+    async fn upsert_user_ban(&self, ban: &UserBan) -> Result<UserBan> {
+        let row = sqlx::query(
+            r#"
+            INSERT INTO user_bans (tg_user_id, active, reason, banned_by, banned_at, updated_at)
+            VALUES ($1, $2, $3, $4, NOW(), NOW())
+            ON CONFLICT (tg_user_id) DO UPDATE SET
+                active = EXCLUDED.active,
+                reason = EXCLUDED.reason,
+                banned_by = EXCLUDED.banned_by,
+                banned_at = CASE WHEN EXCLUDED.active AND NOT user_bans.active THEN NOW() ELSE user_bans.banned_at END,
+                updated_at = NOW()
+            RETURNING tg_user_id, active, reason, banned_by, banned_at, updated_at
+            "#,
+        )
+        .bind(ban.tg_user_id)
+        .bind(ban.active)
+        .bind(&ban.reason)
+        .bind(&ban.banned_by)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_user_ban(&row))
     }
 
     async fn list_wallet_transactions(&self, tg_user_id: Option<i64>, limit: usize) -> Result<Vec<WalletTransaction>> {
@@ -4074,9 +4180,9 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO submission_reviews (
                 chat_id, chat_username, chat_title, kind, submitted_by, member_count,
                 bot_admin, status, review_note, corrected_kind, corrected_score, algorithm_score,
-                reviewed_by, reviewed_at, updated_at
+                reviewed_by, reviewed_at, source_bot_username, snapshot, updated_at
             )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW())
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
             ON CONFLICT (chat_id) DO UPDATE SET
                 chat_username = EXCLUDED.chat_username,
                 chat_title = EXCLUDED.chat_title,
@@ -4091,6 +4197,8 @@ impl StorageRepository for PostgresRedisStorage {
                 algorithm_score = EXCLUDED.algorithm_score,
                 reviewed_by = EXCLUDED.reviewed_by,
                 reviewed_at = EXCLUDED.reviewed_at,
+                source_bot_username = EXCLUDED.source_bot_username,
+                snapshot = EXCLUDED.snapshot,
                 updated_at = NOW()
             RETURNING *
             "#,
@@ -4109,6 +4217,8 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(review.algorithm_score)
         .bind(review.reviewed_by)
         .bind(review.reviewed_at)
+        .bind(&review.source_bot_username)
+        .bind(&review.snapshot)
         .fetch_one(&self.pg)
         .await
         .map_err(db_err)?;

@@ -38,6 +38,8 @@ pub trait StorageRepository: Send + Sync {
     async fn upsert_peer(&self, peer: &TgPeer) -> Result<()>;
     async fn get_peer(&self, peer_id: i64) -> Result<Option<TgPeer>>;
     async fn get_peers_batch(&self, peer_ids: &[i64]) -> Result<HashMap<i64, TgPeer>>;
+    /// 频道/群组的收录分类（tg_peers.hot_category_id），批量读取。
+    async fn peer_hot_categories(&self, peer_ids: &[i64]) -> Result<HashMap<i64, Option<i64>>>;
     /// Every live peer: `active` ones and those `pending` a human review (retired and
     /// taken-down peers are left out).
     async fn list_all_peers(&self) -> Result<Vec<TgPeer>>;
@@ -141,6 +143,10 @@ pub trait StorageRepository: Send + Sync {
     async fn list_wallets(&self, limit: usize) -> Result<Vec<WalletAccount>>;
     /// 用户列表用：有搜索记录的用户、搜索次数与最近搜索时间。
     async fn list_search_users(&self, limit: usize) -> Result<Vec<(i64, i64, DateTime<Utc>)>>;
+    /// 每个用户在最近一次搜索/提交记录中使用的 Bot（渠道）。
+    async fn list_user_channels(&self) -> Result<HashMap<i64, String>>;
+    async fn list_user_bans(&self) -> Result<Vec<UserBan>>;
+    async fn upsert_user_ban(&self, ban: &UserBan) -> Result<UserBan>;
     async fn list_wallet_transactions(&self, tg_user_id: Option<i64>, limit: usize) -> Result<Vec<WalletTransaction>>;
     async fn finance_summary(&self) -> Result<FinanceSummary>;
 

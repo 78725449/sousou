@@ -56,6 +56,7 @@ pub struct MemoryStorage {
     ranking_snapshots: RwLock<HashMap<String, RankingSnapshot>>,
     ranking_entries: RwLock<Vec<RankingEntry>>,
     submission_reviews: RwLock<Vec<SubmissionReview>>,
+    user_bans: RwLock<Vec<UserBan>>,
     collection_sources: RwLock<Vec<CollectionSource>>,
     collection_tasks: RwLock<Vec<CollectionTask>>,
     search_tasks: RwLock<Vec<SearchTask>>,
@@ -160,6 +161,7 @@ impl MemoryStorage {
             ranking_snapshots: RwLock::new(HashMap::new()),
             ranking_entries: RwLock::new(Vec::new()),
             submission_reviews: RwLock::new(Vec::new()),
+            user_bans: RwLock::new(Vec::new()),
             collection_sources: RwLock::new(Vec::new()),
             collection_tasks: RwLock::new(Vec::new()),
             search_tasks: RwLock::new(Vec::new()),
@@ -201,6 +203,8 @@ impl MemoryStorage {
             reviewed_at: None,
             created_at: Some(now - chrono::Duration::hours(hours_ago)),
             updated_at: Some(now),
+            source_bot_username: "sousou_bot".to_string(),
+            snapshot: serde_json::json!({}),
         };
         let rows = vec![
             make(1, 1002, "rust_zh_group", "Rust 高性能后端与搜索引擎技术群", "group", 21_500, "observing", 0.72, 30),
@@ -370,6 +374,16 @@ impl StorageRepository for MemoryStorage {
         for id in peer_ids {
             if let Some(p) = self.peers.get(id) {
                 out.insert(*id, p.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    async fn peer_hot_categories(&self, peer_ids: &[i64]) -> Result<HashMap<i64, Option<i64>>> {
+        let mut out = HashMap::with_capacity(peer_ids.len());
+        for id in peer_ids {
+            if let Some(v) = self.peer_hot_categories.get(id) {
+                out.insert(*id, *v);
             }
         }
         Ok(out)
@@ -1197,6 +1211,77 @@ impl StorageRepository for MemoryStorage {
         rows.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
         rows.truncate(limit);
         Ok(rows)
+    }
+
+    async fn list_user_channels(&self) -> Result<HashMap<i64, String>> {
+        let epoch = DateTime::<Utc>::from_timestamp(0, 0)
+            .expect("unix epoch is a valid timestamp");
+        let mut latest: HashMap<i64, (DateTime<Utc>, String)> = HashMap::new();
+        let consider = |uid: i64, bot: &str, at: DateTime<Utc>, out: &mut HashMap<i64, (DateTime<Utc>, String)>| {
+            if uid <= 0 || bot.is_empty() {
+                return;
+            }
+            let replace = out.get(&uid).map(|(cur, _)| at > *cur).unwrap_or(true);
+            if replace {
+                out.insert(uid, (at, bot.to_string()));
+            }
+        };
+        for log in self.search_logs.read().iter() {
+            if let Some(uid) = log.tg_user_id {
+                consider(uid, &log.bot_username, log.at, &mut latest);
+            }
+        }
+        for task in self.search_tasks.read().iter() {
+            if let Some(uid) = task.tg_user_id {
+                let at = task.created_at.or(task.updated_at).unwrap_or(epoch);
+                consider(uid, &task.bot_username, at, &mut latest);
+            }
+        }
+        for review in self.submission_reviews.read().iter() {
+            if review.submitted_by > 0 && !review.source_bot_username.is_empty() {
+                let at = review.updated_at.or(review.created_at).unwrap_or(epoch);
+                consider(
+                    review.submitted_by,
+                    &review.source_bot_username,
+                    at,
+                    &mut latest,
+                );
+            }
+        }
+        Ok(latest
+            .into_iter()
+            .map(|(uid, (_, bot))| (uid, bot))
+            .collect())
+    }
+
+    async fn list_user_bans(&self) -> Result<Vec<UserBan>> {
+        Ok(self.user_bans.read().clone())
+    }
+
+    async fn upsert_user_ban(&self, ban: &UserBan) -> Result<UserBan> {
+        let now = Utc::now();
+        let mut rows = self.user_bans.write();
+        if let Some(existing) = rows.iter_mut().find(|b| b.tg_user_id == ban.tg_user_id) {
+            let was_active = existing.active;
+            existing.active = ban.active;
+            existing.reason = ban.reason.clone();
+            existing.banned_by = ban.banned_by.clone();
+            if ban.active && !was_active {
+                existing.banned_at = Some(now);
+            }
+            existing.updated_at = Some(now);
+            return Ok(existing.clone());
+        }
+        let row = UserBan {
+            tg_user_id: ban.tg_user_id,
+            active: ban.active,
+            reason: ban.reason.clone(),
+            banned_by: ban.banned_by.clone(),
+            banned_at: if ban.active { Some(now) } else { None },
+            updated_at: Some(now),
+        };
+        rows.push(row.clone());
+        Ok(row)
     }
 
     async fn list_wallet_transactions(&self, tg_user_id: Option<i64>, limit: usize) -> Result<Vec<WalletTransaction>> {
@@ -2688,6 +2773,8 @@ impl StorageRepository for MemoryStorage {
             existing.algorithm_score = review.algorithm_score;
             existing.reviewed_by = review.reviewed_by;
             existing.reviewed_at = review.reviewed_at;
+            existing.source_bot_username = review.source_bot_username.clone();
+            existing.snapshot = review.snapshot.clone();
             existing.updated_at = Some(now);
             if existing.created_at.is_none() {
                 existing.created_at = Some(now);
@@ -2716,6 +2803,8 @@ impl StorageRepository for MemoryStorage {
             reviewed_at: review.reviewed_at,
             created_at: Some(now),
             updated_at: Some(now),
+            source_bot_username: review.source_bot_username.clone(),
+            snapshot: review.snapshot.clone(),
         };
         rows.push(row.clone());
         Ok(row)
