@@ -2791,7 +2791,10 @@ async function renderCollectionDocs(params, kind, status, sourceKind, source, q)
       {
         label: '指标',
         num: true,
-        render: (r) => h('span', { text: `🔁 ${fmtCompact(r.forwards || 0)} · 😀 ${r.reactions == null ? '—' : fmtCompact(r.reactions)} · 💬 ${fmtCompact(r.replies || 0)} · 👁 ${fmtCompact(r.metric || 0)}` }),
+        render: (r) => h('span', {},
+          `🔁 ${fmtCompact(r.forwards || 0)} · `,
+          h('span', { title: r.reactions == null ? '表情数暂未采集' : '表情', text: `😀 ${r.reactions == null ? '—' : fmtCompact(r.reactions)}` }),
+          ` · 💬 ${fmtCompact(r.replies || 0)} · 👁 ${fmtCompact(r.metric || 0)}`),
       },
       { label: '来源', render: sourceCell },
       { label: '收录时间', class: 'tight', render: (r) => time(r.updated_at) },
