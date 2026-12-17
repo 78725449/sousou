@@ -114,5 +114,5 @@
 
 - **状态**：待适配
 - **位置**：`content_reports`（迁移 0033）、`create_moderation_event`、`docs/tech-debt.md`
-- **现状**：风险处置已统一承载 `event_type = report | risk_warning`，并支持下架/警告/忽略三种处置；当前仅在演示种子中写入风险预警示例事件。风险分类占比/阈值达到预警条件时自动写入 `risk_warning` 事件的链路尚未实现。
-- **处理方向**：在统一风险分类统计任务中调用 `create_moderation_event("risk_warning", None, target, reason, snapshot)`，复用同一风险处置队列与状态机，不新建平行事件表。
+- **现状**：处置风险已统一承载 `event_type = report | risk_warning`，并支持下架/警告/忽略三种处置；当前仅在演示种子中写入风险预警示例事件。风险分类占比/阈值达到预警条件时自动写入 `risk_warning` 事件的链路尚未实现。
+- **处理方向**：在统一风险分类统计任务中调用 `create_moderation_event("risk_warning", None, target, reason, snapshot)`，复用同一处置风险队列与状态机，不新建平行事件表。

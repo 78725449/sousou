@@ -22,6 +22,7 @@
   --good-bg-l: #e2f3e6;  --good-bg-d: #10301a;  --good-fg-l: #135c23;  --good-fg-d: #86d69a;
   --warn-bg-l: #fcefd2;  --warn-bg-d: #3a2a08;  --warn-fg-l: #774700;  --warn-fg-d: #f2c46d;
   --bad-bg-l: #fde3e1;   --bad-bg-d: #3d1513;   --bad-fg-l: #98211a;   --bad-fg-d: #f3a29b;
+  --orange-bg-l: #fde7d0; --orange-bg-d: #3b2108; --orange-fg-l: #9a4a00; --orange-fg-d: #fdba74;
   --mute-bg-l: #ebebe8;  --mute-bg-d: #2a2a2a;  --mute-fg-l: #45453f;  --mute-fg-d: #c9c9c6;
 
   /* chart series (dataviz reference slots 1–2, validated adjacent pair) */
@@ -38,6 +39,7 @@
   --good-bg: var(--good-bg-l); --good-fg: var(--good-fg-l);
   --warn-bg: var(--warn-bg-l); --warn-fg: var(--warn-fg-l);
   --bad-bg: var(--bad-bg-l);   --bad-fg: var(--bad-fg-l);
+  --orange-bg: var(--orange-bg-l); --orange-fg: var(--orange-fg-l);
   --mute-bg: var(--mute-bg-l); --mute-fg: var(--mute-fg-l);
   --series-1: var(--series-1-l); --series-2: var(--series-2-l); --grid: var(--grid-l);
 
@@ -53,6 +55,7 @@
     --good-bg: var(--good-bg-d); --good-fg: var(--good-fg-d);
     --warn-bg: var(--warn-bg-d); --warn-fg: var(--warn-fg-d);
     --bad-bg: var(--bad-bg-d);   --bad-fg: var(--bad-fg-d);
+    --orange-bg: var(--orange-bg-d); --orange-fg: var(--orange-fg-d);
     --mute-bg: var(--mute-bg-d); --mute-fg: var(--mute-fg-d);
     --series-1: var(--series-1-d); --series-2: var(--series-2-d); --grid: var(--grid-d);
   }
@@ -77,6 +80,8 @@
     --warn-fg: light-dark(var(--warn-fg-l), var(--warn-fg-d));
     --bad-bg: light-dark(var(--bad-bg-l), var(--bad-bg-d));
     --bad-fg: light-dark(var(--bad-fg-l), var(--bad-fg-d));
+    --orange-bg: light-dark(var(--orange-bg-l), var(--orange-bg-d));
+    --orange-fg: light-dark(var(--orange-fg-l), var(--orange-fg-d));
     --mute-bg: light-dark(var(--mute-bg-l), var(--mute-bg-d));
     --mute-fg: light-dark(var(--mute-fg-l), var(--mute-fg-d));
     --series-1: light-dark(var(--series-1-l), var(--series-1-d));
@@ -127,6 +132,10 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .btn-primary:hover:not(:disabled) { background: var(--ink); opacity: .88; }
 .btn-danger { background: var(--danger); color: var(--on-danger); border-color: var(--danger); }
 .btn-danger:hover:not(:disabled) { background: var(--danger); opacity: .88; }
+.btn-warn { background: #eab308; color: #231a00; border-color: #d4a000; }
+.btn-warn:hover:not(:disabled) { background: #eab308; opacity: .88; }
+.btn-good { background: #2f9e44; color: #ffffff; border-color: #2f9e44; }
+.btn-good:hover:not(:disabled) { background: #2f9e44; opacity: .88; }
 .btn-quiet { border-color: transparent; background: transparent; }
 .btn-sm { min-height: 28px; padding: 0 9px; font-size: 12.5px; }
 
@@ -396,6 +405,7 @@ a.tile.attention .value { color: var(--warn-fg); }
 .badge.good { background: var(--good-bg); color: var(--good-fg); }
 .badge.warn { background: var(--warn-bg); color: var(--warn-fg); }
 .badge.bad { background: var(--bad-bg); color: var(--bad-fg); }
+.badge.orange { background: var(--orange-bg); color: var(--orange-fg); }
 .chip { display: inline-block; padding: 0 6px; border-radius: 4px; background: var(--surface-2); font-size: 12px; margin: 2px 4px 0 0; }
 .pos { color: var(--pos); }
 .neg { color: var(--neg); }
@@ -618,12 +628,14 @@ dialog.dlg footer { display: flex; justify-content: flex-end; gap: 8px; margin-t
 tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--mute-bg); color: var(--mute-fg); white-space: nowrap; }
+.cell-main > .chip { align-self: flex-start; }
 .chip.good { background: var(--good-bg); color: var(--good-fg); }
 .revenue-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .revenue-chips .chip { margin: 0; }
 .metric-cell { flex-wrap: nowrap; gap: 6px; align-items: center; }
 .chip.warn { background: var(--warn-bg); color: var(--warn-fg); }
 .chip.bad  { background: var(--bad-bg);  color: var(--bad-fg); }
+.chip.orange { background: var(--orange-bg); color: var(--orange-fg); }
 .chip.info { background: color-mix(in oklab, var(--focus) 15%, transparent); color: var(--focus); }
 
 .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; vertical-align: middle; }
@@ -824,3 +836,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .list-layout .tiles { display: none; }
 .list-layout .group-title { margin-top: 4px; }
 
+/* Center every list header across all pages. */
+.table-modern thead th,
+.table-modern thead th.num,
+.table-modern thead th.col-count { text-align: center; }

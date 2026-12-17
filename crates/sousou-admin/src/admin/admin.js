@@ -101,11 +101,11 @@ const toCents = (usd) => Math.round(parseFloat(usd) * 100);
 
 const LABELS = {
   placement: { top_keyword: '关键词置顶', button_sponsor: '底部赞助按钮', inline_top: '内联置顶' },
-  audit: { pending: ['待审核', 'warn'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
+  audit: { pending: ['待审核', 'orange'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
   withdrawal: { pending: ['待打款', 'warn'], paid: ['已打款', 'good'], rejected: ['已驳回', 'bad'] },
-  report: { open: ['待处理', 'warn'], resolved: ['已下架', 'good'], dismissed: ['已忽略', ''] },
-  peer: { active: ['正常', 'good'], pending: ['待审核', 'warn'], blacklisted: ['已拉黑', 'bad'], dead: ['已下线', ''] },
-  submission: { observing: ['观察中', 'warn'], pending: ['待审核', 'warn'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
+  report: { open: ['待处理', 'orange'], resolved: ['已下架', 'good'], dismissed: ['已忽略', ''] },
+  peer: { active: ['正常', 'good'], pending: ['待审核', 'orange'], blacklisted: ['已拉黑', 'bad'], dead: ['已下线', ''] },
+  submission: { observing: ['观察中', 'warn'], pending: ['待审核', 'orange'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
   verdict: { accept: ['通过', 'good'], reject: ['拒绝', 'bad'], review: ['待人工', 'warn'] },
   reviewSource: { rules: '规则', ai: 'AI', admin: '人工' },
   reason: {
@@ -659,7 +659,7 @@ function fmtScore(value) {
 const LIFECYCLE_STATUS = {
   pending_collect: ['待采集', ''],
   observing: ['观察期', 'warn'],
-  pending: ['待审核', 'warn'],
+  pending: ['待审核', 'orange'],
   active: ['已收录', 'good'],
   rejected: ['已驳回', 'bad'],
   down: ['已下架', 'bad'],
@@ -674,7 +674,7 @@ const RISK_STATUS_OPTIONS = [
   ['warned', '已警告'], ['dismissed', '已忽略'],
 ];
 const RISK_EVENT_STATUS = {
-  open: ['待处理', 'warn'],
+  open: ['待处理', 'orange'],
   resolved: ['已下架', 'bad'],
   warned: ['已警告', 'warn'],
   dismissed: ['已忽略', ''],
@@ -693,6 +693,10 @@ function resourceTypeLabel(kind) {
   if (kind === 'channel') return '📣 频道';
   if (kind === 'group') return '👥 群组';
   return LABELS.peerType[kind] || kind || '—';
+}
+
+function resourceTypeChip(kind) {
+  return h('span', { class: 'chip', text: resourceTypeLabel(kind) });
 }
 
 function channelSelectOptions(data) {
@@ -1254,7 +1258,7 @@ async function renderReports(params) {
       }),
     });
     if (done !== null) { toast(`事件 #${r.id} 已警告`); await afterMutation(); }
-  }, 'btn btn-sm');
+  }, 'btn btn-sm btn-warn');
 
   const dismissEvent = (r) => button('忽略', async () => {
     const done = await formDialog({
@@ -1268,15 +1272,16 @@ async function renderReports(params) {
       }),
     });
     if (done !== null) { toast(`事件 #${r.id} 已忽略`); await afterMutation(); }
-  }, 'btn btn-sm btn-quiet');
+  }, 'btn btn-sm btn-good');
 
   const typeCell = (r) => {
     const rid = r.resource_id;
     const title = r.resource_title || '';
     const username = String(r.resource_username || '').replace(/^@/, '');
     return h('div', { class: 'cell-main' },
-      h('span', { class: 'chip', text: resourceTypeLabel(r.resource_kind) }),
-      username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : h('b', { text: title || (rid != null ? `#${rid}` : '—') }),
+      h('div', { class: 'row actions-nowrap' },
+        resourceTypeChip(r.resource_kind),
+        username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : h('b', { text: title || (rid != null ? `#${rid}` : '—') })),
       title ? h('span', { class: 'sub', text: title }) : null);
   };
 
@@ -1315,16 +1320,16 @@ async function renderReports(params) {
   ];
 
   const toolbar = h('div', { class: 'toolbar list-toolbar' },
-    filterSelect('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
-    filterSelect('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
-    filterSelect('kind', kind, CONTENT_SOURCES, '类型', (v) => go({ kind: v })),
-    filterSelect('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
-    filterSelect('status', status, RISK_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
-    filterSelect('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
+    filterSelectCompact('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
+    filterSelectCompact('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
+    filterSelectCompact('kind', kind, CONTENT_SOURCES, '类型', (v) => go({ kind: v })),
+    filterSelectCompact('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
+    filterSelectCompact('status', status, RISK_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
+    filterSelectCompact('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
     ...searchBar(q, '机器人 / 用户 / 频道 / 群组 / 内容（名称或 ID）', (val) => go({ q: val })));
 
   const table = dataTable({
-    caption: '风险处置',
+    caption: '处置风险',
     rows: events,
     columns,
     empty: '当前筛选条件下没有风险事件。',
@@ -2285,7 +2290,7 @@ const SECTIONS = [
   { id: 'rule-center', group: '运维管理', label: '规则中心', title: '规则中心', desc: '统一管理收录规则、下架规则与命中规则。', render: renderRuleCenter },
   { id: 'algorithm-weights', group: '运维管理', hidden: true, label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAdmissionRules },
   { id: 'user-list', group: '运维管理', label: '用户列表', title: '用户列表', desc: '渠道、来源、频道群组、状态、余额与近期搜索；点击当前余额列可排序。', render: renderUserList },
-  { id: 'reports', group: '运维管理', label: '风险处置', countKey: 'open_reports', title: '风险处置', desc: '统一处置用户举报与风险预警事件；支持下架、警告与忽略。', render: renderReports },
+  { id: 'reports', group: '运维管理', label: '处置风险', countKey: 'open_reports', title: '处置风险', desc: '统一处置用户举报与风险预警事件；支持下架、警告与忽略。', render: renderReports },
   { id: 'content', group: '运维管理', hidden: true, label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
   { id: 'ads-list', group: '营销管理', label: '广告列表', title: '广告列表', desc: '全部广告计划与投放状态；可暂停、恢复或新建官方广告。', render: (p) => renderAds(p, { review: false, sectionId: 'ads-list' }) },
   { id: 'ads-review', group: '营销管理', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 或 Miniapp 购买广告的审核列表；通过后才会投放。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
@@ -2868,7 +2873,7 @@ async function renderRankingBoard(defKey) {
 }
 
 // ----------------------------------------------------------------------------
-// 运维管理：用户 / 频道群组 / 内容收录 / 风控审核 / 风险处置 / 规则中心
+// 运维管理：用户 / 频道群组 / 内容收录 / 风控审核 / 处置风险 / 规则中心
 // ----------------------------------------------------------------------------
 
 const COLLECTION_KINDS = [
@@ -3061,8 +3066,9 @@ async function renderCollectionDocs(params) {
     const title = r.resource_title || r.source_title || '';
     const username = String(r.resource_username || r.source_username || '').replace(/^@/, '');
     return h('div', { class: 'cell-main' },
-      h('span', { class: 'chip', text: resourceTypeLabel(kind) }),
-      username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : h('b', { text: title || `#${rid ?? '—'}` }),
+      h('div', { class: 'row actions-nowrap' },
+        resourceTypeChip(kind),
+        username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : h('b', { text: title || `#${rid ?? '—'}` })),
       title ? h('span', { class: 'sub', text: title }) : null);
   };
 
@@ -3090,11 +3096,11 @@ async function renderCollectionDocs(params) {
       { label: '状态', render: statusChip },
       {
         label: '指标',
-        num: true,
-        render: (r) => h('span', {},
-          `🔁 ${fmtCompact(r.forwards || 0)} · `,
-          h('span', { title: r.reactions == null ? '表情数暂未采集' : '表情', text: `😀 ${r.reactions == null ? '—' : fmtCompact(r.reactions)}` }),
-          ` · 💬 ${fmtCompact(r.replies || 0)} · 👁 ${fmtCompact(r.metric || 0)}`),
+        render: (r) => h('div', { class: 'day-list' },
+          h('span', { class: 'sub', text: `🔁 转发 ${fmtCompact(r.forwards || 0)}` }),
+          h('span', { class: 'sub', title: r.reactions == null ? '表情数暂未采集' : '表情', text: `😀 表情 ${r.reactions == null ? '—' : fmtCompact(r.reactions)}` }),
+          h('span', { class: 'sub', text: `💬 评论 ${fmtCompact(r.replies || 0)}` }),
+          h('span', { class: 'sub', text: `👁 浏览 ${fmtCompact(r.metric || 0)}` })),
       },
       { label: '分类', render: (r) => categoryChips(r.categories) },
       { label: '操作', class: 'tight', render: (r) => button('下架', () => takedownCollectionDoc(r), 'btn btn-sm btn-danger') },
@@ -3103,12 +3109,12 @@ async function renderCollectionDocs(params) {
   return {
     body: h('div', { class: 'stack' },
       h('div', { class: 'toolbar list-toolbar' },
-        filterSelect('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
-        filterSelect('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
-        filterSelect('source_kind', sourceKind, CONTENT_SOURCES, '类型', (v) => go({ source_kind: v })),
-        filterSelect('kind', kind, CONTENT_KINDS, '内容', (v) => go({ kind: v })),
-        filterSelect('status', status, CONTENT_STATUS, '状态', (v) => go({ status: v })),
-        filterSelect('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
+        filterSelectCompact('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
+        filterSelectCompact('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
+        filterSelectCompact('source_kind', sourceKind, CONTENT_SOURCES, '类型', (v) => go({ source_kind: v })),
+        filterSelectCompact('kind', kind, CONTENT_KINDS, '内容', (v) => go({ kind: v })),
+        filterSelectCompact('status', status, CONTENT_STATUS, '状态', (v) => go({ status: v })),
+        filterSelectCompact('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
         ...searchBar(q, '内容 / 资源 / @用户名 / ID / 受益人 / 机器人', (val) => go({ resource: null, q: val }))),
       table),
     actions: [],
@@ -3174,6 +3180,11 @@ function filterSelect(name, value, options, label, onPick) {
   return selectMenu({ value, options, onChange: onPick, ariaLabel: label, className: 'filter-menu', width: 132 });
 }
 
+/* 6-selector toolbars: compact width (132 × 2/3). */
+function filterSelectCompact(name, value, options, label, onPick) {
+  return selectMenu({ value, options, onChange: onPick, ariaLabel: label, className: 'filter-menu', width: 88 });
+}
+
 async function renderCollection(params) {
   const kind = params.get('kind') || 'all';
   const q = params.get('q') || '';
@@ -3198,26 +3209,11 @@ async function renderCollection(params) {
   const quick = (row, body) => api(`/api/admin/peers/${row.id}/quick`, { method: 'POST', body });
 
   const typeCell = (row) => {
-    const typeSelect = selectMenu({
-      value: row.kind,
-      options: [['channel', '📣 频道'], ['group', '👥 群组']],
-      ariaLabel: '类型', className: 'select-type', width: 78,
-      onChange: async (v) => {
-        try {
-          await quick(row, { peer_type: v });
-          toast('类型已更新');
-          await afterMutation();
-        } catch (err) {
-          toast(`保存失败：${errorMessage(err)}`);
-          await afterMutation();
-        }
-      },
-    });
     const rid = row.id;
     const username = String(row.username || '').replace(/^@/, '');
     return h('div', { class: 'cell-main' },
       h('div', { class: 'row actions-nowrap' },
-        typeSelect,
+        resourceTypeChip(row.kind),
         h('a', {
           href: hashFor('collection-items', { resource: rid }),
           title: '查看该频道/群组的内容收录',
@@ -3271,12 +3267,12 @@ async function renderCollection(params) {
   ];
 
   const toolbar = h('div', { class: 'toolbar list-toolbar' },
-    filterSelect('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
-    filterSelect('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
-    filterSelect('kind', kind, CONTENT_SOURCES, '类型', (v) => go({ kind: v })),
-    filterSelect('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
-    filterSelect('status', status, PEER_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
-    filterSelect('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
+    filterSelectCompact('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
+    filterSelectCompact('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
+    filterSelectCompact('kind', kind, CONTENT_SOURCES, '类型', (v) => go({ kind: v })),
+    filterSelectCompact('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
+    filterSelectCompact('status', status, PEER_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
+    filterSelectCompact('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
     ...searchBar(q, '频道 / 群组 / @用户名 / ID / 受益人 / 机器人', (val) => go({ q: val })));
 
   const table = dataTable({
@@ -3334,7 +3330,7 @@ async function renderSubmissionQueue(params) {
       onSubmit: () => reviewApi(r, { approve: true, note: '人工收录（跳过观察期）' }),
     });
     if (done !== null) { toast('已收录'); await afterMutation(); }
-  }, 'btn btn-sm btn-primary');
+  }, 'btn btn-sm btn-good');
 
   const reject = (r) => button('驳回', async () => {
     const done = await formDialog({
@@ -3355,7 +3351,7 @@ async function renderSubmissionQueue(params) {
     const username = String(r.chat_username || '').replace(/^@/, '');
     return h('div', { class: 'cell-main' },
       h('div', { class: 'row actions-nowrap' },
-        h('span', { class: 'chip', text: resourceTypeLabel(r.kind) }),
+        resourceTypeChip(r.kind),
         h('b', { text: r.chat_title || r.chat_username || String(r.chat_id) })),
       h('span', { class: 'sub' },
         username ? extLink(`https://t.me/${username}`, `t.me/${username}`) : null,
@@ -3373,7 +3369,7 @@ async function renderSubmissionQueue(params) {
       drawerSection('收录快照', kv([
         ['渠道', channelChip(snap.channel ?? r.channel)],
         ['来源', sourceLink(snap.source ?? r.submitted_by)],
-        ['类型', h('span', { class: 'chip', text: resourceTypeLabel(snap.kind ?? r.kind) })],
+        ['类型', resourceTypeChip(snap.kind ?? r.kind)],
         ['资源', `${r.chat_title || snap.chat_title || '—'}${r.chat_username ? ` · @${r.chat_username}` : ''}`],
         ['人数', fmtCompact(snap.member_count ?? r.member_count)],
         ['TGCred', fmtScore(snap.tgcred_score)],
@@ -3443,12 +3439,12 @@ async function renderSubmissionQueue(params) {
   ];
 
   const toolbar = h('div', { class: 'toolbar list-toolbar' },
-    filterSelect('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
-    filterSelect('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
-    filterSelect('kind', kind, CONTENT_SOURCES, '类型', (v) => go({ kind: v })),
-    filterSelect('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
-    filterSelect('status', status, PEER_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
-    filterSelect('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
+    filterSelectCompact('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
+    filterSelectCompact('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
+    filterSelectCompact('kind', kind, CONTENT_SOURCES, '类型', (v) => go({ kind: v })),
+    filterSelectCompact('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
+    filterSelectCompact('status', status, PEER_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
+    filterSelectCompact('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
     peer ? h('button', {
       type: 'button', class: 'chip', title: '清除资源筛选',
       text: `资源 #${peer} ×`,
