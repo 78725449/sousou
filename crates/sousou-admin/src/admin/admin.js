@@ -1766,8 +1766,7 @@ async function renderContent(params, nav = {}) {
     const topBar = h('div', { class: 'toolbar list-toolbar' },
       ruleTabs('takedown'),
       h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), target),
-      h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: '下架…', onclick: () => run(null, submitTakedown) }),
-      h('span', { class: 'grow' }),
+      h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: '下架', onclick: () => run(null, submitTakedown) }),
       rereview);
     return {
       actions: [],
