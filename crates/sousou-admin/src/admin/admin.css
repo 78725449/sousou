@@ -849,3 +849,27 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .hot-table tbody td.col-count { text-align: center; }
 .hot-table tbody td .cell-main { align-items: center; }
 .hot-table tbody td .switch { margin: 0 auto; }
+
+
+/* 内容分类：所有列显示区域居中 + 底部内联添加行 */
+.cat-table thead th,
+.cat-table tbody td,
+.cat-table tbody td.num { text-align: center; }
+.cat-table tbody td .inline-edit { justify-content: center; }
+.cat-table tbody td .switch { margin: 0 auto; }
+.cat-actions { justify-content: center; }
+.cat-action-btn { font-size: 15px; line-height: 1; padding: 0 8px; }
+.cat-add-row td { padding: 8px 12px; }
+.cat-add-cell { display: flex; align-items: center; justify-content: center; min-height: 34px; }
+.cat-add-plus {
+  width: 32px; height: 32px; min-height: 32px; padding: 0;
+  border-radius: 999px; border: 1px dashed var(--border);
+  background: transparent; color: var(--text-2);
+  font-size: 19px; line-height: 1; font-weight: 500;
+}
+.cat-add-plus:hover { background: var(--surface-2); color: var(--text); border-color: var(--text-2); }
+.cat-add-form { display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.cat-add-input { height: 32px; min-height: 32px; padding: 4px 8px; border-radius: 8px; }
+.cat-add-emoji { width: 64px; text-align: center; }
+.cat-add-name { width: 170px; text-align: center; }
+.cat-add-row-empty { display: flex; justify-content: center; padding: 8px 12px; }

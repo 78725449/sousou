@@ -509,6 +509,12 @@ function dataTable({
   };
 
   const allColumns = [
+    ...(dragSort ? [{
+      label: '排序', class: 'tight drag-col',
+      render: () => h('button', {
+        type: 'button', class: 'drag-handle', title: '按住拖动排序', 'aria-label': '按住拖动排序',
+      }, '⋮⋮'),
+    }] : []),
     ...columns,
     ...(sortable ? [{
       label: '排序', class: 'tight',
@@ -518,12 +524,6 @@ function dataTable({
           button('↑', async () => sortable.onMove(i, -1), 'btn btn-sm'),
           button('↓', async () => sortable.onMove(i, 1), 'btn btn-sm'));
       },
-    }] : []),
-    ...(dragSort ? [{
-      label: '排序', class: 'tight drag-col',
-      render: () => h('button', {
-        type: 'button', class: 'drag-handle', title: '按住拖动排序', 'aria-label': '按住拖动排序',
-      }, '⋮⋮'),
     }] : []),
   ];
   const head = h('tr', {},
@@ -2466,16 +2466,18 @@ function listShell(body, actions) {
   normalizeListBody(body);
   const tabs = body.querySelector(':scope > .tabs');
   let toolbar = body.querySelector(':scope > .toolbar');
-  if (!toolbar) {
+  if (!toolbar && (tabs || actions.length)) {
     toolbar = h('div', { class: 'toolbar' });
     body.prepend(toolbar);
   }
-  if (tabs) {
-    tabs.remove();
-    toolbar.prepend(tabs);
-  }
-  if (actions.length) {
-    toolbar.append(h('span', { class: 'grow' }), ...actions);
+  if (toolbar) {
+    if (tabs) {
+      tabs.remove();
+      toolbar.prepend(tabs);
+    }
+    if (actions.length) {
+      toolbar.append(h('span', { class: 'grow' }), ...actions);
+    }
   }
   body.classList.add('list-layout');
   return body;
@@ -2579,28 +2581,6 @@ async function renderHotKeywords(params) {
     await afterMutation();
   };
 
-  const create = button('新建热搜词', async () => {
-    const done = await formDialog({
-      title: '新建热搜词',
-      description: '没有搜索量的词也可以先创建；创建后默认追加到榜单末尾。内容分类由用户搜索命中的内容自动决定',
-      fields: [
-        { name: 'keyword', label: '热搜词', required: true, maxlength: 40 },
-        { name: 'enabled', label: '启用（在 Bot / MiniApp 展示）', type: 'checkbox', value: true },
-      ],
-      submitLabel: '创建',
-      onSubmit: async (v) => {
-        await api('/api/admin/hot-keywords', {
-          method: 'POST',
-          body: {
-            keyword: v.keyword.trim(),
-            enabled: Boolean(v.enabled),
-          },
-        });
-      },
-    });
-    if (done !== null) { toast('已创建热搜词'); await afterMutation(); }
-  }, 'btn btn-primary');
-
   const searchInput = h('input', { type: 'search', placeholder: '搜索热搜词', value: q, 'aria-label': '搜索热搜词' });
   const doSearch = () => {
     const next = searchInput.value.trim();
@@ -2642,15 +2622,14 @@ async function renderHotKeywords(params) {
   ];
 
   const table = dataTable({
-    caption: '热搜词', rows: items, columns, empty: '暂无热搜词',
+    caption: '热搜词', rows: items, columns, empty: '暂无热搜词', selectable: false,
     tableClass: 'hot-table', dragSort: { onReorder: move },
   });
 
   const toolbar = h('div', { class: 'toolbar' },
     hotWindowTabs(windowCode, q),
     h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), searchInput),
-    button('查找', doSearch, 'btn btn-sm btn-primary'),
-    create);
+    button('查找', doSearch, 'btn btn-sm btn-primary'));
 
   return { body: h('div', { class: 'stack' }, toolbar, table) };
 }
@@ -2669,24 +2648,6 @@ async function renderHotCategories() {
     },
   });
 
-  const editor = (cat) => formDialog({
-    title: cat ? `编辑分类「${cat.name}」` : '新建内容分类',
-    description: '分类由后台人工编排，顺序、图标与状态会同步到 Bot 和 MiniApp。',
-    fields: [
-      { name: 'emoji', label: '图标', value: cat ? cat.emoji : '🔥', maxlength: 8 },
-      { name: 'name', label: '名称', required: true, value: cat ? cat.name : '', maxlength: 20 },
-    ],
-    submitLabel: cat ? '保存' : '创建',
-    onSubmit: (v) => api('/api/admin/hot-categories', {
-      method: 'POST',
-      body: {
-        slug: cat ? cat.slug : null,
-        emoji: v.emoji.trim(),
-        name: v.name.trim(),
-      },
-    }),
-  });
-
   const move = async (from, to) => {
     const next = cats.slice();
     const [row] = next.splice(from, 1);
@@ -2698,21 +2659,21 @@ async function renderHotCategories() {
     await afterMutation();
   };
 
-  const create = button('新建分类', async () => {
-    const done = await editor(null);
-    if (done !== null) { toast('已创建分类'); await afterMutation(); }
-  }, 'btn btn-primary');
-
-  const deleteBtn = (c) => button('删除', async () => {
-    const done = await formDialog({
-      title: `删除分类「${c.name}」？`,
-      description: '删除后从 Bot / MiniApp 发现页移除；该分类下的热搜词会变为「未分类」，不会留下引用。',
-      submitLabel: '删除',
-      tone: 'danger',
-      onSubmit: () => api(`/api/admin/hot-categories/${encodeURIComponent(c.slug)}`, { method: 'DELETE' }),
-    });
-    if (done !== null) { toast(`已删除「${c.name}」`); await afterMutation(); }
-  }, 'btn btn-sm btn-quiet');
+  const deleteBtn = (c) => {
+    const b = button('🗑️', async () => {
+      const done = await formDialog({
+        title: `删除分类「${c.name}」？`,
+        description: '删除后从 Bot / MiniApp 发现页移除；该分类下的热搜词会变为「未分类」，不会留下引用。',
+        submitLabel: '删除',
+        tone: 'danger',
+        onSubmit: () => api(`/api/admin/hot-categories/${encodeURIComponent(c.slug)}`, { method: 'DELETE' }),
+      });
+      if (done !== null) { toast(`已删除「${c.name}」`); await afterMutation(); }
+    }, 'btn btn-sm btn-quiet cat-action-btn');
+    b.title = '删除分类';
+    b.setAttribute('aria-label', `删除分类 ${c.name}`);
+    return b;
+  };
 
   const enabledFor = (c) => switchEl({
     checked: c.enabled !== false,
@@ -2767,16 +2728,76 @@ async function renderHotCategories() {
     { label: '#', class: 'seq', render: (c) => String(cats.indexOf(c) + 1) },
     { label: '图标', render: (c) => inlineCell(c, 'emoji', c.emoji, { maxlength: 8, label: '图标' }) },
     { label: '名称', render: (c) => inlineCell(c, 'name', c.name, { maxlength: 20, label: '名称', multiline: true }) },
-    { label: '操作', render: (c) => h('div', { class: 'row actions-nowrap' }, deleteBtn(c)) },
     { label: '状态', render: enabledFor },
+    { label: '操作', class: 'tight', render: (c) => h('div', { class: 'row actions-nowrap cat-actions' }, deleteBtn(c)) },
   ];
 
   const table = dataTable({
-    caption: '内容分类', rows: cats, columns, empty: '暂无分类',
+    caption: '内容分类', rows: cats, columns, empty: '暂无分类', selectable: false,
     tableClass: 'cat-table', dragSort: { onReorder: move },
   });
-  const toolbar = h('div', { class: 'toolbar' }, h('span', { class: 'grow' }), create);
-  return { body: h('div', { class: 'stack' }, toolbar, table) };
+
+  // 列表底部添加行：中心显示 +，点击后在行内输入新分类图标与名称。
+  const addRowForm = (host, reset) => {
+    const emojiInput = h('input', {
+      type: 'text', class: 'cat-add-input cat-add-emoji', placeholder: '图标', maxlength: 8,
+      'aria-label': '新分类图标',
+    });
+    const nameInput = h('input', {
+      type: 'text', class: 'cat-add-input cat-add-name', placeholder: '名称', maxlength: 20,
+      'aria-label': '新分类名称',
+    });
+    const save = async () => {
+      const name = nameInput.value.trim();
+      if (!name) { toast('名称不能为空', 'error'); nameInput.focus(); return; }
+      try {
+        await api('/api/admin/hot-categories', {
+          method: 'POST',
+          body: { emoji: emojiInput.value.trim(), name },
+        });
+        toast('已添加分类');
+        await afterMutation();
+      } catch (err) {
+        toast(`保存失败：${errorMessage(err)}`, 'error');
+      }
+    };
+    const form = h('form', {
+      class: 'cat-add-form',
+      onsubmit: (e) => { e.preventDefault(); run(e.submitter, save); },
+    },
+      emojiInput,
+      nameInput,
+      h('button', { type: 'submit', class: 'btn btn-sm btn-primary', title: '保存', 'aria-label': '保存分类', text: '✓' }),
+      h('button', {
+        type: 'button', class: 'btn btn-sm btn-quiet', title: '取消', 'aria-label': '取消添加', text: '✕',
+        onclick: () => reset(),
+      }));
+    host.replaceChildren(form);
+    emojiInput.focus();
+  };
+
+  const addRowContent = () => {
+    const host = h('div', { class: 'cat-add-cell' });
+    const reset = () => {
+      const plus = h('button', {
+        type: 'button', class: 'cat-add-plus', title: '添加分类', 'aria-label': '添加分类', text: '+',
+        onclick: () => addRowForm(host, reset),
+      });
+      host.replaceChildren(plus);
+    };
+    reset();
+    return host;
+  };
+
+  const tbody = table.querySelector('tbody');
+  if (tbody) {
+    const colCount = table.querySelectorAll('thead th').length || 1;
+    tbody.append(h('tr', { class: 'cat-add-row' },
+      h('td', { colspan: String(colCount) }, addRowContent())));
+  } else {
+    table.append(h('div', { class: 'cat-add-row cat-add-row-empty' }, h('div', { class: 'cat-add-cell' }, addRowContent())));
+  }
+  return { body: h('div', { class: 'stack' }, table) };
 }
 
 // ----------------------------------------------------------------------------
