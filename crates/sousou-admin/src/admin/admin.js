@@ -4514,15 +4514,17 @@ async function renderBots() {
     }
   };
 
-  const deleteSelectedNow = async () => {
+  const deleteSelectedNow = async (alreadyDeleted = false) => {
     const view = resolveView();
     const sel = view.selected;
     if (!sel) return;
-    try {
-      await api(`/api/admin/menu-items/${sel.id}`, { method: 'DELETE' });
-    } catch (err) {
-      toast(`删除失败：${errorMessage(err)}`, 'error');
-      return;
+    if (!alreadyDeleted) {
+      try {
+        await api(`/api/admin/menu-items/${sel.id}`, { method: 'DELETE' });
+      } catch (err) {
+        toast(`删除失败：${errorMessage(err)}`, 'error');
+        return;
+      }
     }
     dropSaveTimer(sel.id);
     const removedIds = new Set([Number(sel.id)]);
@@ -4622,6 +4624,40 @@ async function renderBots() {
     textEl.replaceWith(ta);
     ta.focus();
     ta.select();
+  };
+
+  const goRoot = () => {
+    botMenuDesigner.path = [];
+    botMenuDesigner.selected = null;
+    botMenuDesigner.refText = '/start';
+    paintAll();
+  };
+
+  const editButtonLabel = (nodeId) => {
+    const node = byId.get(Number(nodeId));
+    const el = document.querySelector(`.phone-kb-btn[data-id="${Number(nodeId)}"]`);
+    if (node && el) inlineEditButton(node, el);
+  };
+
+  const editCurrentText = () => {
+    const view = resolveView();
+    const textEl = document.querySelector('.phone-text');
+    if (textEl) inlineEditText(view.currentPage, textEl);
+  };
+
+  const confirmDeleteSelected = async () => {
+    const view = resolveView();
+    const sel = view.selected;
+    if (!sel) return;
+    const kids = childrenOf(Number(sel.id));
+    const done = await formDialog({
+      title: `删除按钮「${botMenuLabel(sel)}」？`,
+      description: kids.length ? `将同时删除其下 ${kids.length} 个直接子按钮及全部后代，Bot 菜单即时生效。` : '删除后 Bot 菜单即时生效。',
+      submitLabel: '删除',
+      tone: 'danger',
+      onSubmit: () => api(`/api/admin/menu-items/${sel.id}`, { method: 'DELETE' }),
+    });
+    if (done !== null) await deleteSelectedNow(true);
   };
 
   const paintPhone = () => {
@@ -4921,27 +4957,47 @@ async function renderBots() {
       e.preventDefault();
       if (e.target.closest('input, textarea')) return;
       const fresh = resolveView();
+      const x = e.clientX;
+      const y = e.clientY;
       const btnEl = e.target.closest('.phone-kb-btn[data-id]');
       if (btnEl) {
-        const node = byId.get(Number(btnEl.dataset.id));
+        const id = Number(btnEl.dataset.id);
+        const node = byId.get(id);
         if (node) {
-          inlineEditButton(node, btnEl);
+          if (Number(botMenuDesigner.selected) !== id) selectNode(id);
+          const items = [
+            { label: '✏️ 编辑按钮文案', run: () => editButtonLabel(id) },
+            { label: '＋ 在右侧添加按钮', run: () => addSibling('right') },
+            { label: '＋ 在下方创建按钮', run: () => addSibling('below') },
+            { label: '＋ 创建内部按钮', run: () => addChildToNode(id) },
+            { label: '✏️ 编辑当前层文本', run: editCurrentText },
+          ];
+          if (isContainer(node)) items.push({ label: '↳ 打开此层', run: () => openNode(node) });
+          if (fresh.validPath.length) items.push({ label: '↩ 返回上一级', run: goUp });
+          if (fresh.validPath.length) items.push({ label: '⌂ 回到根菜单', run: goRoot });
+          items.push({ label: '🗑 删除按钮', danger: true, run: confirmDeleteSelected });
+          showContextMenu(x, y, items);
           return;
         }
       }
       const textArea = e.target.closest('.phone-text-area');
       if (textArea) {
-        const textEl = textArea.querySelector('.phone-text');
-        if (textEl) {
-          inlineEditText(fresh.currentPage, textEl);
-          return;
-        }
+        const items = [
+          { label: '✏️ 编辑菜单文本', run: editCurrentText },
+          { label: '＋ 在当前层下方创建按钮', run: () => addSibling('below') },
+        ];
+        if (fresh.currentPage) items.push({ label: `＋ 为「${fresh.currentPage.label}」创建内部按钮`, run: () => addChildToNode(fresh.currentPage.id) });
+        if (fresh.validPath.length) items.push({ label: '↩ 返回上一级', run: goUp });
+        if (fresh.validPath.length) items.push({ label: '⌂ 回到根菜单', run: goRoot });
+        showContextMenu(x, y, items);
+        return;
       }
-      const x = e.clientX;
-      const y = e.clientY;
-      const emptyItems = [];
+      const emptyItems = [{ label: '＋ 在当前层创建按钮（整行）', run: () => addSibling('below') }];
       if (fresh.currentPage) emptyItems.push({ label: `＋ 为「${fresh.currentPage.label}」创建内部按钮`, run: () => addChildToNode(fresh.currentPage.id) });
-      emptyItems.push({ label: '＋ 在当前层创建按钮（整行）', run: () => addSibling('below') });
+      if (fresh.validPath.length) {
+        emptyItems.push({ label: '↩ 返回上一级', run: goUp });
+        emptyItems.push({ label: '⌂ 回到根菜单', run: goRoot });
+      }
       showContextMenu(x, y, emptyItems);
     });
 
@@ -5052,11 +5108,8 @@ async function renderBots() {
     visibilitySel.addEventListener('change', () => { sel.visibility = visibilitySel.value; paintPhone(); scheduleSave(sel.id, 0); });
     enabledInput.addEventListener('change', () => { sel.enabled = enabledInput.checked; refresh(0); });
 
-    const advanced = h('details', { class: 'bot-advanced' },
-      h('summary', { text: '高级设置（可见性、启用状态）' }),
-      h('div', { class: 'bot-advanced-grid bot-inspector-grid' },
-        h('label', { class: 'field' }, h('span', { text: '可见范围' }), visibilitySel),
-        h('label', { class: 'check bot-inspector-check' }, enabledInput, ' 启用该按钮')));
+    const visibilityField = h('label', { class: 'field' }, h('span', { text: '可见范围' }), visibilitySel);
+    const enabledCheck = h('label', { class: 'check bot-inspector-check' }, enabledInput, ' 启用该按钮');
 
     let deleteArmTimer = null;
     const deleteBtn = h('button', { type: 'button', class: 'btn btn-sm btn-danger', text: '删除' });
@@ -5091,10 +5144,9 @@ async function renderBots() {
           h('p', { class: 'bot-inspector-path', text: pathText })),
         statusEl),
       h('div', { class: 'bot-inspector-scroll' },
-        h('p', { class: 'bot-inspector-edit-tip', text: '右键手机中的按钮或文案文本可直接修改文字，点击其他区域失焦自动保存。' }),
+        h('p', { class: 'bot-inspector-edit-tip', text: '单击选中，双击打开；右键手机中的按钮或文本可编辑文案/菜单文本并调用全部操作。' }),
         h('div', { class: 'bot-inspector-grid bot-simple-grid' },
-          modeField, kindField, builtinField, boardField, actionField, urlField),
-        advanced),
+          modeField, kindField, builtinField, boardField, actionField, urlField, visibilityField, enabledCheck)),
       actions));
   };
 
