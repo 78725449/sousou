@@ -2736,6 +2736,7 @@ async function renderHotCategories() {
     caption: '内容分类', rows: cats, columns, empty: '暂无分类', selectable: false,
     tableClass: 'cat-table', dragSort: { onReorder: move },
   });
+  table.classList.add('cat-table-wrap');
 
   // 列表底部添加行：中心显示 +，点击后在行内输入新分类图标与名称。
   const addRowForm = (host, reset) => {

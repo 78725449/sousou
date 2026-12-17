@@ -873,3 +873,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .cat-add-emoji { width: 64px; text-align: center; }
 .cat-add-name { width: 170px; text-align: center; }
 .cat-add-row-empty { display: flex; justify-content: center; padding: 8px 12px; }
+
+
+/* 内容分类列表不限制内部高度，随页面自然滚动 */
+.table-wrap.cat-table-wrap { max-block-size: none; overflow: visible; }
