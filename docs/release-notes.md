@@ -42,7 +42,7 @@
 
 - Rust 2024 workspace，10 个 crate：core / storage / algo / index / crawler / bot / admin / payments / server / agent。
 - 搜索与索引基座：Tantivy + Qdrant 向量 + 视频垂类算法 + 多 Bot 矩阵 + MiniApp `/feed`。
-- 运营后台：控制中心、热搜管理、榜单管理、运维管理（用户/频道群组/收录内容/审核/举报/自动下架/规则中心：收录规则/下架规则/命中规则）、营销管理、财务管理、任务管理、BOT 管理、系统管理。
+- 运营后台：控制中心、热搜管理、榜单管理、运维管理（用户/频道群组/收录内容/审核/举报/规则中心：收录规则/下架规则/命中规则）、营销管理、财务管理、任务管理、BOT 管理、系统管理。
 - 收录闭环：提交申请 → 72 小时观察 → 综合分 ≥ 0.20 且样本 ≥ 10 自动通过；不达标自动驳回；掉管理员立即驳回并私聊通知。
 - 群组能力字典：`group_settings.capabilities`，审核队列显示真实能力使用数（x/8）。
 - 后台 UI 契约：`dataTable` 单一列表实现、`listShell` 统一骨架、`formCard` 表单契约、`selectMenu` 统一下拉、`bulkbar` 批量条。
@@ -206,4 +206,5 @@ cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Au
 - `crawler_accounts` 新增角色（`resident/similar/listener/executor/executor_reserved`）与 `cooldown_until`（迁移 `0029_crawler_account_roles.sql`），历史账号默认 `resident+similar`。
 - `MtprotoAccountPool` 统一租约调度：单账号单任务互斥、角色过滤、交互搜索预留池优先、后台任务遵守主动冷却、FloodWait/Banned 硬限制优先；相似频道与私密群采集改走同一租约接口。
 - 后台「采集账号」展示角色并支持 `POST /api/crawler/accounts/{id}/roles` 配置角色。
+
 

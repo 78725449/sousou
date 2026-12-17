@@ -1354,7 +1354,9 @@ function takedownSummary(res) {
   return `已下架，删除 ${fmtNum(res.removed_documents)} 条索引`;
 }
 
-async function renderContent(params) {
+async function renderContent(params, nav = {}) {
+  const routeSection = nav.section || 'content';
+  const routeExtra = nav.extra || {};
   const q = params.get('q') || '';
   const status = params.get('status') || 'all';
   const offset = Math.max(0, parseInt(params.get('offset') || '0', 10) || 0);
@@ -1380,7 +1382,7 @@ async function renderContent(params) {
       .map(([v, l]) => h('option', { value: v, selected: v === status, text: l })));
   const searchForm = h('form', {
     class: 'toolbar',
-    onsubmit: (e) => { e.preventDefault(); location.hash = hashFor('content', { q: qInput.value.trim(), status: statusSelect.value }); },
+    onsubmit: (e) => { e.preventDefault(); location.hash = hashFor(routeSection, { ...routeExtra, q: qInput.value.trim(), status: statusSelect.value }); },
   }, qInput, statusSelect, h('button', { type: 'submit', class: 'btn', text: '搜索' }));
 
   const peerTable = dataTable({
@@ -1455,9 +1457,27 @@ async function renderContent(params) {
   });
 
   const pager = h('div', { class: 'pager' },
-    offset > 0 ? h('a', { class: 'btn btn-sm', href: hashFor('content', { q, status, offset: Math.max(0, offset - LIMIT) }), text: '上一页' }) : null,
+    offset > 0 ? h('a', { class: 'btn btn-sm', href: hashFor(routeSection, { ...routeExtra, q, status, offset: Math.max(0, offset - LIMIT) }), text: '上一页' }) : null,
     h('span', { class: 'muted small', text: peers.length ? `第 ${offset + 1}–${offset + peers.length} 条` : '' }),
-    peers.length === LIMIT ? h('a', { class: 'btn btn-sm', href: hashFor('content', { q, status, offset: offset + LIMIT }), text: '下一页' }) : null);
+    peers.length === LIMIT ? h('a', { class: 'btn btn-sm', href: hashFor(routeSection, { ...routeExtra, q, status, offset: offset + LIMIT }), text: '下一页' }) : null);
+
+  const addRule = button('添加黑名单规则', async () => {
+    const done = await formDialog({
+      title: '添加黑名单规则',
+      description: '命中的频道不会进入采集，也不会出现在搜索结果里。',
+      fields: [
+        {
+          name: 'rule_type', label: '规则类型', type: 'select', value: 'username',
+          options: [['peer_id', '频道/群组 ID'], ['username', '用户名'], ['keyword', '关键词'], ['regex', '正则']],
+        },
+        { name: 'pattern', label: '匹配内容', required: true, maxlength: 200, placeholder: '例如：@spam_channel / -100123 / 网赌' },
+        { name: 'reason', label: '原因', required: true, maxlength: 200 },
+      ],
+      submitLabel: '添加',
+      onSubmit: (v) => api('/api/blacklist', { method: 'POST', body: v }),
+    });
+    if (done) { toast('黑名单规则已添加'); await afterMutation(); }
+  });
 
   const ruleTable = dataTable({
     caption: '黑名单规则',
@@ -1503,7 +1523,7 @@ async function renderContent(params) {
         h('span', { text: '这些频道是自动发现的，规则或 AI 拿不准，需要你决定：通过后才会出现在搜索结果里，并继续顺着它的链接扩散。' })) : null,
       panel('下架内容', takedownForm, { hint: '处理侵权投诉、诈骗频道或其他违规内容' }),
       h('div', { class: 'section-gap' }, panel('已收录频道', h('div', { class: 'stack' }, searchForm, peerTable, pager))),
-      h('div', { class: 'section-gap' }, panel('黑名单', ruleTable, { hint: `${rules.length} 条规则；命中的频道不会出现在搜索结果里` }))),
+      h('div', { class: 'section-gap' }, panel('黑名单', ruleTable, { hint: `${rules.length} 条规则；命中的频道不会出现在搜索结果里`, actions: [addRule] }))),
   };
 }
 
@@ -1782,64 +1802,10 @@ async function renderKeywords() {
 
 // ---------------------------------------------------------------------------- takedown rules
 
-async function renderTakedownRules() {
-  const rules = await api('/api/blacklist').catch(() => []);
-  const addRule = button('添加黑名单规则', async () => {
-    const done = await formDialog({
-      title: '添加黑名单规则',
-      description: '命中的频道不会进入采集，也不会出现在搜索结果里。',
-      fields: [
-        {
-          name: 'rule_type', label: '规则类型', type: 'select', value: 'username',
-          options: [['peer_id', '频道/群组 ID'], ['username', '用户名'], ['keyword', '关键词'], ['regex', '正则']],
-        },
-        { name: 'pattern', label: '匹配内容', required: true, maxlength: 200, placeholder: '例如：@spam_channel / -100123 / 网赌' },
-        { name: 'reason', label: '原因', required: true, maxlength: 200 },
-      ],
-      submitLabel: '添加',
-      onSubmit: (v) => api('/api/blacklist', { method: 'POST', body: v }),
-    });
-    if (done) { toast('黑名单规则已添加'); await afterMutation(); }
-  });
-
-  const table = dataTable({
-    caption: '黑名单规则',
-    rows: rules,
-    empty: '黑名单是空的。',
-    columns: [
-      { label: '规则', render: ([id, type, pattern]) => [
-        h('span', { class: 'mono muted', text: `#${id} ` }),
-        h('span', { class: 'mono wrap-anywhere', text: pattern }),
-        h('span', { class: 'sub', text: LABELS.rule[type] || type }),
-      ] },
-      { label: '原因', render: ([, , , reason]) => h('span', { class: 'wrap-anywhere', text: reason || '—' }) },
-      {
-        label: '操作',
-        render: ([id, type, pattern]) => button('移除', async () => {
-          const ok = await formDialog({
-            title: `移除黑名单规则 #${id}`, description: '移除后对应频道恢复为正常状态，下次采集会重新收录。已删除的索引不会自动恢复。',
-            summary: kv([['类型', LABELS.rule[type] || type], ['规则', h('code', { class: 'wrap-anywhere', text: pattern })]]),
-            submitLabel: '移除', tone: 'danger', onSubmit: () => api(`/api/admin/blacklist/${id}`, { method: 'DELETE' }),
-          });
-          if (ok) { toast(`规则 #${id} 已移除`); await afterMutation(); }
-        }),
-      },
-    ],
-  });
-
-  const rereview = button('重新审核全部频道', async () => {
-    const ok = await formDialog({
-      title: '重新审核全部频道',
-      description: '按当前规则（语言、网赌、诈骗、涉未成年）与 AI 审核重新检查全部频道；人工结论不会被覆盖。',
-      fields: [{ name: 'fresh_ai', label: '让 AI 重新判断此前已通过的频道（会产生 AI 调用费用）', type: 'checkbox' }],
-      submitLabel: '开始',
-      onSubmit: (v) => api('/api/admin/curation/rereview', { method: 'POST', body: { fresh_ai: v.fresh_ai } }),
-    });
-    if (ok) toast('已开始重新审核，完成后可在操作日志查看结果');
-  });
-
+async function renderTakedownRules(params) {
+  const content = await renderContent(params, { section: 'rule-center', extra: { tab: 'takedown' } });
   return {
-    actions: [rereview],
+    actions: content.actions || [],
     body: h('div', { class: 'stack' },
       panel('自动下架口径', kv([
         ['语言', '非中文频道下线；人工复核结论优先'],
@@ -1848,8 +1814,8 @@ async function renderTakedownRules() {
         ['涉未成年', '强拦截命中直接下架或转人工'],
         ['AI 审核', '已配置时参与分流；拿不准转人工'],
         ['黑名单', '按 ID / 用户名 / 关键词 / 正则阻断收录与展示'],
-      ]), { hint: '阈值属于安全策略；词表在「命中规则」Tab 维护，实际下架操作在「自动下架」页面。' }),
-      panel('黑名单规则', table, { hint: `${rules.length} 条规则；命中后不会进入采集或搜索结果。`, actions: [addRule] })),
+      ]), { hint: '阈值属于安全策略；词表在「命中规则」Tab 维护，下架操作与黑名单管理在下方。' }),
+      content.body),
   };
 }
 
@@ -2084,7 +2050,7 @@ const SECTIONS = [
   { id: 'algorithm-weights', group: '运维管理', hidden: true, label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAlgorithmWeights },
   { id: 'user-list', group: '运维管理', label: '用户列表', title: '用户列表', desc: '用户 ID、余额、近期搜索关键词与运营画像；点击余额列可排序。', render: renderUserList },
   { id: 'reports', group: '运维管理', label: '举报处理', countKey: 'open_reports', title: '举报处理', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
-  { id: 'content', group: '运维管理', label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
+  { id: 'content', group: '运维管理', hidden: true, label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
   { id: 'ads-list', group: '营销管理', label: '广告列表', title: '广告列表', desc: '全部广告计划与投放状态；可暂停、恢复或新建官方广告。', render: (p) => renderAds(p, { review: false, sectionId: 'ads-list' }) },
   { id: 'ads-review', group: '营销管理', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 或 Miniapp 购买广告的审核列表；通过后才会投放。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
   { id: 'ad-pricing', group: '营销管理', label: '广告定价', title: '广告定价', desc: '配置自助广告最低 CPM、默认日预算与各广告位建议价。', render: renderAdPricing },
@@ -2165,7 +2131,7 @@ const NAV_GROUPS = [
   { id: 'control', label: '控制中心', icon: 'control', direct: true, sections: ['overview'] },
   { id: 'hot', label: '热搜管理', icon: 'hot', sections: ['hot-keywords', 'hot-categories'] },
   { id: 'rankings', label: '榜单管理', icon: 'rankings', sections: ['ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video'] },
-  { id: 'collection', label: '运维管理', icon: 'collection', sections: ['user-list', 'collection', 'collection-items', 'submission-queue', 'reports', 'content', 'rule-center'] },
+  { id: 'collection', label: '运维管理', icon: 'collection', sections: ['user-list', 'collection', 'collection-items', 'submission-queue', 'reports', 'rule-center'] },
   { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ads-list', 'ads-review', 'ad-pricing'] },
   { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
   { id: 'crawler', label: '任务管理', icon: 'crawler', sections: ['task-queue', 'crawl-queue', 'crawl-list', 'crawl-sources', 'crawl-accounts', 'crawl-nodes'] },
@@ -3455,7 +3421,7 @@ async function renderRuleCenter(params) {
       ['hit', '命中规则'],
     ], tab, (v) => { location.hash = hashFor('rule-center', { tab: v }); }, '规则类型'));
   const inner = tab === 'takedown'
-    ? await renderTakedownRules()
+    ? await renderTakedownRules(params)
     : tab === 'hit'
       ? await renderKeywords()
       : await renderAlgorithmWeights();
@@ -4208,3 +4174,4 @@ function start() {
 
 if (auth.token) start();
 else renderLogin();
+
