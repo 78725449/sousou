@@ -2004,13 +2004,13 @@ const SECTIONS = [
   { id: 'ranking-channel', group: '榜单管理', label: '频道榜单', title: '频道榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('channel', p) },
   { id: 'ranking-group', group: '榜单管理', label: '群组榜单', title: '群组榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('group', p) },
   { id: 'ranking-video', group: '榜单管理', label: '视频榜单', title: '视频榜单', desc: '按四榜算法定时重算；支持人工新建与下架。', render: (p) => renderRankingBoard('video', p) },
-  { id: 'collection', group: '收录管理', label: '频道群组', title: '频道群组', desc: '已收录的频道与群组；支持行内类型、分类、拉新推送与下架。', render: renderCollection },
-  { id: 'collection-items', group: '收录管理', label: '收录内容', title: '收录内容', desc: '已收录的视频、图片、音乐、消息、机器人与文件；按收录时间倒序。', render: renderCollectionItems },
-  { id: 'submission-queue', group: '收录管理', label: '审核队列', title: '审核队列', desc: '群主/频道主把机器人设为管理员后提交的收录申请；通过后自动进入采集与榜单。', render: renderSubmissionQueue },
-  { id: 'algorithm-weights', group: '收录管理', label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAlgorithmWeights },
-  { id: 'user-list', group: '用户管理', label: '用户列表', title: '用户列表', desc: '用户 ID、余额、近期搜索关键词与运营画像；点击余额列可排序。', render: renderUserList },
-  { id: 'reports', group: '内容治理', label: '举报处理', countKey: 'open_reports', title: '举报处理', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
-  { id: 'content', group: '内容治理', label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
+  { id: 'collection', group: '运维管理', label: '频道群组', title: '频道群组', desc: '已收录的频道与群组；支持行内类型、分类、拉新推送与下架。', render: renderCollection },
+  { id: 'collection-items', group: '运维管理', label: '收录内容', title: '收录内容', desc: '已收录的视频、图片、音乐、消息、机器人与文件；按收录时间倒序。', render: renderCollectionItems },
+  { id: 'submission-queue', group: '运维管理', label: '审核队列', title: '审核队列', desc: '群主/频道主把机器人设为管理员后提交的收录申请；通过后自动进入采集与榜单。', render: renderSubmissionQueue },
+  { id: 'algorithm-weights', group: '运维管理', label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAlgorithmWeights },
+  { id: 'user-list', group: '运维管理', label: '用户列表', title: '用户列表', desc: '用户 ID、余额、近期搜索关键词与运营画像；点击余额列可排序。', render: renderUserList },
+  { id: 'reports', group: '运维管理', label: '举报处理', countKey: 'open_reports', title: '举报处理', desc: '用户通过 /report 提交的举报。下架会删除全部索引并拉黑频道。', render: renderReports },
+  { id: 'content', group: '运维管理', label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
   { id: 'ads-list', group: '营销管理', label: '广告列表', title: '广告列表', desc: '全部广告计划与投放状态；可暂停、恢复或新建官方广告。', render: (p) => renderAds(p, { review: false, sectionId: 'ads-list' }) },
   { id: 'ads-review', group: '营销管理', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 或 Miniapp 购买广告的审核列表；通过后才会投放。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
   { id: 'ad-pricing', group: '营销管理', label: '广告定价', title: '广告定价', desc: '配置自助广告最低 CPM、默认日预算与各广告位建议价。', render: renderAdPricing },
@@ -2030,7 +2030,7 @@ const SECTIONS = [
   { id: 'system-settings', group: '系统管理', label: '系统设置', title: '系统设置', desc: '服务状态、索引指标与后台任务心跳；敏感配置由环境变量管理。', render: renderSystemSettings },
   { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
   { id: 'bots', group: 'BOT管理', label: 'BOT管理', title: 'BOT管理', desc: '已配置的 Bot 端点、运行模式与 Telegram 入口。', render: renderBots },
-  { id: 'keywords', group: '内容治理', label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderKeywords },
+  { id: 'keywords', group: '运维管理', label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderKeywords },
   { id: 'ranking', group: '系统管理', label: '排序调试', title: '排序调试', desc: '调整排序权重，并用真实查询查看每条结果的得分构成。', render: renderRanking },
   { id: 'audit', group: '系统管理', label: '操作日志', title: '操作日志', desc: '资金、内容治理、收录审核和系统操作的记录。', render: renderAudit },
 ];
@@ -2091,9 +2091,7 @@ const NAV_GROUPS = [
   { id: 'control', label: '控制中心', icon: 'control', direct: true, sections: ['overview'] },
   { id: 'hot', label: '热搜管理', icon: 'hot', sections: ['hot-keywords', 'hot-categories'] },
   { id: 'rankings', label: '榜单管理', icon: 'rankings', sections: ['ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video'] },
-  { id: 'collection', label: '收录管理', icon: 'collection', sections: ['collection', 'collection-items', 'submission-queue', 'algorithm-weights'] },
-  { id: 'users', label: '用户管理', icon: 'users', sections: ['user-list'] },
-  { id: 'content', label: '内容治理', icon: 'content', sections: ['reports', 'content', 'keywords'] },
+  { id: 'collection', label: '运维管理', icon: 'collection', sections: ['user-list', 'collection', 'collection-items', 'submission-queue', 'reports', 'content', 'keywords', 'algorithm-weights'] },
   { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ads-list', 'ads-review', 'ad-pricing'] },
   { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
   { id: 'crawler', label: '任务管理', icon: 'crawler', sections: ['task-queue', 'crawl-queue', 'crawl-list', 'crawl-sources', 'crawl-accounts', 'crawl-nodes'] },
@@ -2594,7 +2592,7 @@ async function renderRankingBoard(defKey) {
 }
 
 // ----------------------------------------------------------------------------
-// 收录管理：收录列表 / 审核队列 / 收录规则
+// 运维管理：用户 / 频道群组 / 收录内容 / 审核 / 举报 / 自动下架 / 命中规则 / 收录规则
 // ----------------------------------------------------------------------------
 
 const COLLECTION_KINDS = [
@@ -3901,7 +3899,7 @@ async function renderSystemSettings() {
       h('h2', { class: 'group-title', text: '后台任务' }),
       h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, (ov.jobs || {})[key], staleMin))),
       panel('配置边界', h('div', { class: 'stack' },
-        h('p', { class: 'muted', text: '敏感配置由服务端环境变量管理，后台只读展示运行状态；收录规则在「收录管理 → 收录规则」维护，命中规则在「内容治理 → 命中规则」维护。' }),
+        h('p', { class: 'muted', text: '敏感配置由服务端环境变量管理，后台只读展示运行状态；收录规则与命中规则在「运维管理」内维护。' }),
         h('div', { class: 'row' },
           h('a', { class: 'btn', href: '#algorithm-weights', text: '收录规则' }),
           h('a', { class: 'btn', href: '#keywords', text: '命中规则' }),
