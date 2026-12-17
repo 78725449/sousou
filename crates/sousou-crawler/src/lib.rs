@@ -1,5 +1,6 @@
 pub mod ai_review;
 pub mod article;
+pub mod collection;
 pub mod curation;
 pub mod discovery;
 pub mod discovery_queue;

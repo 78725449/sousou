@@ -56,6 +56,8 @@ pub struct MemoryStorage {
     ranking_snapshots: RwLock<HashMap<String, RankingSnapshot>>,
     ranking_entries: RwLock<Vec<RankingEntry>>,
     submission_reviews: RwLock<Vec<SubmissionReview>>,
+    collection_sources: RwLock<Vec<CollectionSource>>,
+    collection_tasks: RwLock<Vec<CollectionTask>>,
 }
 
 #[derive(Clone)]
@@ -154,6 +156,8 @@ impl MemoryStorage {
             ranking_snapshots: RwLock::new(HashMap::new()),
             ranking_entries: RwLock::new(Vec::new()),
             submission_reviews: RwLock::new(Vec::new()),
+            collection_sources: RwLock::new(Vec::new()),
+            collection_tasks: RwLock::new(Vec::new()),
         };
         store.seed_demo_submissions();
         store
@@ -2157,6 +2161,167 @@ impl StorageRepository for MemoryStorage {
         Ok(rows.len() != before)
     }
 
+    async fn list_collection_sources(&self) -> Result<Vec<CollectionSource>> {
+        let mut rows = self.collection_sources.read().clone();
+        rows.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.id.cmp(&b.id)));
+        Ok(rows)
+    }
+
+    async fn upsert_collection_source(&self, source: &CollectionSource) -> Result<CollectionSource> {
+        let now = Utc::now();
+        let mut rows = self.collection_sources.write();
+        if source.id > 0 {
+            if let Some(existing) = rows.iter_mut().find(|s| s.id == source.id) {
+                let created = existing.created_at;
+                *existing = source.clone();
+                existing.id = source.id;
+                existing.created_at = source.created_at.or(created).or(Some(now));
+                existing.updated_at = Some(now);
+                return Ok(existing.clone());
+            }
+        }
+        let mut row = source.clone();
+        row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        row.created_at = row.created_at.or(Some(now));
+        row.updated_at = Some(now);
+        rows.push(row.clone());
+        Ok(row)
+    }
+
+    async fn delete_collection_source(&self, id: i64) -> Result<bool> {
+        let mut rows = self.collection_sources.write();
+        let before = rows.len();
+        rows.retain(|s| s.id != id);
+        let removed = rows.len() != before;
+        drop(rows);
+        if removed {
+            let mut tasks = self.collection_tasks.write();
+            for t in tasks.iter_mut().filter(|t| t.source_id == Some(id)) {
+                t.source_id = None;
+            }
+        }
+        Ok(removed)
+    }
+
+    async fn list_collection_tasks(
+        &self,
+        state: Option<&str>,
+        kind: Option<&str>,
+        source_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<CollectionTask>> {
+        let mut rows: Vec<CollectionTask> = self
+            .collection_tasks
+            .read()
+            .iter()
+            .filter(|t| state.is_none_or(|s| t.state == s))
+            .filter(|t| kind.is_none_or(|k| t.kind == k))
+            .filter(|t| source_id.is_none_or(|id| t.source_id == Some(id)))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.id.cmp(&b.id)));
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
+    async fn create_collection_task(&self, task: &CollectionTask) -> Result<CollectionTask> {
+        let now = Utc::now();
+        let mut row = task.clone();
+        row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        if row.state.trim().is_empty() {
+            row.state = "queued".to_string();
+        }
+        if row.trigger.trim().is_empty() {
+            row.trigger = "manual".to_string();
+        }
+        row.created_at = Some(now);
+        row.updated_at = Some(now);
+        self.collection_tasks.write().push(row.clone());
+        Ok(row)
+    }
+
+    async fn claim_collection_task(
+        &self,
+        kinds: &[String],
+        owner: &str,
+        lease_secs: i64,
+    ) -> Result<Option<CollectionTask>> {
+        let now = Utc::now();
+        let lease_until = now + chrono::Duration::seconds(lease_secs.max(30));
+        let mut rows = self.collection_tasks.write();
+        let mut candidates: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                (t.state == "queued"
+                    || (t.state == "processing"
+                        && t.lease_until.map(|u| u <= now).unwrap_or(true)))
+                    && (kinds.is_empty() || kinds.iter().any(|k| k == &t.kind))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        candidates.sort_by(|&a, &b| {
+            rows[b]
+                .priority
+                .cmp(&rows[a].priority)
+                .then(rows[a].id.cmp(&rows[b].id))
+        });
+        let Some(idx) = candidates.first().copied() else {
+            return Ok(None);
+        };
+        let row = &mut rows[idx];
+        row.state = "processing".to_string();
+        row.attempts += 1;
+        row.lease_owner = Some(owner.to_string());
+        row.lease_until = Some(lease_until);
+        row.updated_at = Some(now);
+        Ok(Some(row.clone()))
+    }
+
+    async fn finish_collection_task(
+        &self,
+        id: i64,
+        state: &str,
+        result_count: i32,
+        error: &str,
+        payload: Option<&serde_json::Value>,
+    ) -> Result<bool> {
+        let now = Utc::now();
+        let mut rows = self.collection_tasks.write();
+        let Some(row) = rows.iter_mut().find(|t| t.id == id) else {
+            return Ok(false);
+        };
+        row.state = state.to_string();
+        row.result_count = result_count;
+        row.error = error.to_string();
+        if let Some(p) = payload {
+            row.payload = p.clone();
+        }
+        row.lease_owner = None;
+        row.lease_until = None;
+        row.updated_at = Some(now);
+        row.finished_at = if matches!(state, "done" | "failed") {
+            Some(now)
+        } else {
+            None
+        };
+        Ok(true)
+    }
+
+    async fn retry_collection_task(&self, id: i64) -> Result<Option<CollectionTask>> {
+        let now = Utc::now();
+        let mut rows = self.collection_tasks.write();
+        let Some(row) = rows.iter_mut().find(|t| t.id == id) else {
+            return Ok(None);
+        };
+        row.state = "queued".to_string();
+        row.error.clear();
+        row.lease_owner = None;
+        row.lease_until = None;
+        row.finished_at = None;
+        row.updated_at = Some(now);
+        Ok(Some(row.clone()))
+    }
     async fn upsert_submission_review(&self, review: &SubmissionReview) -> Result<SubmissionReview> {
         let now = Utc::now();
         let mut rows = self.submission_reviews.write();

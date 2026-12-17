@@ -49,7 +49,7 @@
 
 ## 5. 数据与迁移
 
-- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0029_crawler_account_roles.sql`，下一个从 `0030` 开始**。
+- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0030_collection_orchestration.sql`，下一个从 `0031` 开始**。
 - 只增不删；改类型先加新列 → 双写 → 回填 → 切换读取 → 再清理。
 - 时间字段用 `TIMESTAMPTZ`，不要新增 `varchar` 时间。
 - 新表带 `created_at` / `updated_at`；资金流水类表只追加。
@@ -178,7 +178,7 @@
 3. **重启竞态**：服务停机时打开的后台会落到 `data:` 错误页，之后导航可能被浏览器策略拦截；关掉错误页或开新标签，不要在错误页上反复 `goto`。
 4. **`node --check` 路径**：在 SuperTG 根目录执行 `node --check sousou\crates\sousou-admin\src\admin\admin.js`；不要在 `sousou` 子目录里用相对路径。
 5. **旧文档会过期**：导航、迁移编号、权限说明变更时，同步更新 `docs/admin-navigation.md`、`docs/release-notes.md` 本节；不要只改代码。
-6. **迁移编号**：当前最新 `0029_crawler_account_roles.sql`，下一个从 `0030` 开始；旧文档里的 0008 已过期。
+6. **迁移编号**：当前最新 `0030_collection_orchestration.sql`，下一个从 `0031` 开始；旧文档里的 0008 已过期。
 7. **前端路由**：新增/改名页面必须同步 `SECTIONS`、`NAV_GROUPS`、`pageHead` 面包屑与旧 hash 回落，否则会出现“页面能开但导航不亮/面包屑错位”。
 
 ## 13. 协作与交付偏好
@@ -264,3 +264,13 @@
 - **优先级与冷却**：交互式用户搜索可越过主动 `cooldown_until`（用已空闲账号/预留账号立即执行），但**永不越过** `flood_wait_until / banned / disabled` 平台硬限制；后台任务遵守主动冷却。同关键词在途/冷却去重（任务层实现）；不抢占正在翻页的任务。
 - **采集路由**：公开频道/群优先 `t.me/s` web mirror（0 协议号）；相似频道/私密 invite/私密群内容走对应角色协议号；第三方关键词执行走 executor 池；用户搜索本身和 Bot 管理员提交不消耗协议号（仅当需要第三方补数据时才触发 executor；公开提交走 web mirror，私密提交仍需 resident）。
 - **账号角色维护**：`POST /api/crawler/accounts/{id}/roles`（admin token）更新内存池与数据库；后台「采集管理 → 采集账号」展示角色并可配置。
+
+### 16.4 采集编排契约（2026-12-17 锁定）
+
+- **一条主干 + 配置分支**：统一采集任务队列 `collection_tasks`（迁移 `0030_collection_orchestration.sql`）+ 渠道配置 `collection_sources`；禁止另建平行结果表/缓存表。
+- **任务类型**：`keyword_collect`（关键词 → 第三方搜索结果链接 → G 档资源）、`link_collect`（链接/资源补采集）、`submission_collect`（收录申请采集）；状态 `queued / processing / done / failed`，租约字段 `lease_owner / lease_until / attempts`，PostgreSQL 领取用 `FOR UPDATE SKIP LOCKED`。
+- **渠道配置**：`search_group`（mode: `listen` 被动监听 / `active` 主动搜索 / `listen_active` 两者）与 `third_party_bot`（mode: `active` / `fallback` 回退）。搜索群优先，第三方 Bot 只做回退；被动监听渠道不执行主动搜索。
+- **结果落盘**：关键词结果直接落统一资源 `tg_peers.tier = G` + `peer:<id>` 搜索卡片（`ingest_peer_clue`，不升级已有 F/E/D，不降级）；G 首次采集成功由 `ingest_peer` 升 F，认领/审核通过升 E，E 满 30 天毕业 D。来源归因写在任务 `payload`（`keyword / source_name / result_peer_ids`），采集列表反查展示，不另建表。
+- **调度 worker**：`ThreeChannelCrawler::spawn_collection_workers` 随 `CRAWLER_ENABLED=true` 启动；`COLLECTION_WORKER_CONCURRENCY` 可调。真实第三方搜索协议号执行器尚未接入：非 mock 任务会明确失败并保留重试；离线测试用 `payload.mock_results` 跑通解析与入库链路。
+- **后台「采集管理」导航**：采集列表（分类选择器 + 生命周期资源）/ 采集队列（采集中、待采集、完成、失败 + 添加任务 + 失败重试）/ 渠道配置 / 采集账号 / 采集节点。旧 `#crawler` 重定向到 `#crawl-list`；不再保留采集总览 KPI 与投喂表单。
+- **接口**：`GET/POST /api/admin/collection-sources`、`DELETE /api/admin/collection-sources/{id}`、`GET/POST /api/admin/collection-tasks`、`POST /api/admin/collection-tasks/{id}/retry`、`GET /api/admin/collection-list`；`immediate=true` 固定优先级 100 插队，普通入队默认 10。

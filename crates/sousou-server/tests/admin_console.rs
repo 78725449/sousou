@@ -17,6 +17,7 @@ struct Harness {
     http: reqwest::Client,
     storage: Arc<MemoryStorage>,
     engine: Arc<SearchEngine>,
+    crawler: Arc<ThreeChannelCrawler>,
 }
 
 impl Harness {
@@ -36,7 +37,7 @@ impl Harness {
         let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
         seed_demo_ecosystem(&engine).await.unwrap();
         let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
-        let app = build_admin_router(AdminState { config, engine: engine.clone(), crawler, payment: None });
+        let app = build_admin_router(AdminState { config, engine: engine.clone(), crawler: crawler.clone(), payment: None });
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -48,6 +49,7 @@ impl Harness {
             http: reqwest::Client::new(),
             storage,
             engine,
+            crawler,
         }
     }
 
@@ -867,4 +869,268 @@ async fn tier_lifecycle_e_graduates_after_window_and_f_claim_upgrades_to_e() {
         .unwrap()
         .iter()
         .any(|i| i["username"] == "tier_f_group"));
+}
+
+
+#[tokio::test]
+async fn collection_sources_tasks_and_g_tier_ingestion_flow() {
+    let h = Harness::start().await;
+
+    // 1. Channel config CRUD + validation.
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/collection-sources",
+            Some(json!({
+                "name": "测试搜索群",
+                "kind": "search_group",
+                "mode": "listen_active",
+                "target": "https://t.me/collection_search_demo",
+                "enabled": true,
+                "priority": 20,
+                "rate_limit_per_min": 6,
+                "max_pages": 5,
+                "reply_timeout_secs": 10,
+                "parser_version": "v1",
+                "bound_account": "",
+                "note": "测试渠道"
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let source_id = body["source"]["id"].as_i64().unwrap();
+    assert_eq!(body["source"]["mode"], "listen_active");
+
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/collection-sources",
+            Some(json!({ "name": "bad", "kind": "nope", "target": "@x" })),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/collection-sources",
+            Some(json!({
+                "id": source_id,
+                "name": "测试搜索群（停用）",
+                "kind": "search_group",
+                "mode": "listen_active",
+                "target": "https://t.me/collection_search_demo",
+                "enabled": false,
+                "priority": 20
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["source"]["enabled"], false);
+    // re-enable for the keyword task
+    h.storage
+        .upsert_collection_source(&CollectionSource {
+            id: source_id,
+            enabled: true,
+            ..serde_json::from_value(body["source"].clone()).unwrap()
+        })
+        .await
+        .unwrap();
+
+    // 2. Create a task marked immediate -> high priority queued; claim -> finish -> list.
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/collection-tasks",
+            Some(json!({
+                "kind": "link_collect",
+                "target": "@collection_link_demo",
+                "trigger": "manual",
+                "priority": 10,
+                "immediate": true
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let task_id = body["task"]["id"].as_i64().unwrap();
+    assert_eq!(body["task"]["state"], "queued");
+    assert_eq!(body["task"]["priority"], 100);
+
+    let claimed = h
+        .storage
+        .claim_collection_task(&[], "test-worker", 60)
+        .await
+        .unwrap()
+        .expect("task claim");
+    assert_eq!(claimed.id, task_id);
+    assert_eq!(claimed.state, "processing");
+    assert_eq!(claimed.attempts, 1);
+    assert!(h
+        .storage
+        .finish_collection_task(task_id, "done", 3, "", Some(&json!({ "ok": true })))
+        .await
+        .unwrap());
+    let (status, body) = h.admin("GET", "/api/admin/collection-tasks?state=done", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["tasks"].as_array().unwrap().iter().any(|t| t["id"] == task_id));
+
+    // 3. Keyword collection with deterministic offline adapter -> G-tier peer + card.
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/collection-tasks",
+            Some(json!({
+                "kind": "keyword_collect",
+                "target": "测试线索",
+                "source_id": source_id,
+                "trigger": "group_listen",
+                "priority": 10,
+                "payload": {
+                    "mock_results": [
+                        { "url": "@clue_alpha", "title": "Alpha 线索频道", "kind": "channel", "about": "alpha clue" },
+                        { "url": "@clue_beta", "title": "Beta 线索群", "kind": "group" },
+                        "https://t.me/clue_gamma"
+                    ]
+                }
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let kw_id = body["task"]["id"].as_i64().unwrap();
+    // claim until we get our keyword task (queue may contain the earlier retried/done task)
+    let mut claimed_kw = None;
+    for _ in 0..20 {
+        let Some(t) = h.storage.claim_collection_task(&[], "test-worker", 60).await.unwrap() else { break };
+        if t.id == kw_id {
+            claimed_kw = Some(t);
+            break;
+        }
+    }
+    let kw_task = claimed_kw.expect("keyword task claimed");
+    let outcome = h.crawler.process_collection_task(&kw_task).await.unwrap();
+    assert_eq!(outcome.result_count, 3, "three clue links ingested");
+    assert!(h
+        .storage
+        .finish_collection_task(kw_id, "done", outcome.result_count, "", Some(&outcome.payload))
+        .await
+        .unwrap());
+
+    let alpha = h
+        .storage
+        .search_peers_admin(Some("clue_alpha"), None, 10, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|v| v.peer.username.as_deref() == Some("clue_alpha"))
+        .expect("clue_alpha stored");
+    assert_eq!(alpha.peer.tier, "G");
+    assert_eq!(alpha.peer.status, "active");
+    assert_eq!(alpha.peer.peer_type, "channel");
+
+    // G-tier clue is searchable (below collected tiers handled by existing ranking test).
+    let resp = h
+        .engine
+        .search(SearchRequest {
+            raw_query: "alpha clue".into(),
+            page_size: 10,
+            bot_profile: BotProfileMode::FullAccess,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(resp.hits.iter().any(|d| d.document.peer_username.as_deref() == Some("clue_alpha")));
+
+    // 4. Collection list shows provenance from task payload + category/kind filters.
+    let (status, body) = h
+        .admin("GET", "/api/admin/collection-list?kind=channel&q=clue_alpha", None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let row = body["rows"].as_array().unwrap().iter().find(|r| r["username"] == "clue_alpha").expect("row");
+    assert_eq!(row["tier"], "G");
+    assert_eq!(row["source"], "测试搜索群（停用）");
+    assert_eq!(row["keyword"], "测试线索");
+    assert_eq!(row["task_id"], kw_id);
+
+    // 5. Clue re-ingest keeps G; clue cannot overwrite collected D resource.
+    let mut g_peer = alpha.peer.clone();
+    g_peer.title = "Alpha 线索频道 刷新".into();
+    assert!(h.engine.ingest_peer_clue(g_peer.clone()).await.unwrap());
+    let still_g = h.storage.get_peer(g_peer.id).await.unwrap().unwrap();
+    assert_eq!(still_g.tier, "G");
+
+    let mut d_peer = alpha.peer.clone();
+    d_peer.id = -880_077;
+    d_peer.username = Some("clue_guard_d".into());
+    d_peer.title = "D 档守门频道".into();
+    d_peer.tier = "D".into();
+    h.engine.ingest_peer(d_peer.clone()).await.unwrap();
+    assert_eq!(h.storage.get_peer(d_peer.id).await.unwrap().unwrap().tier, "D");
+    let mut clue_for_d = d_peer.clone();
+    clue_for_d.title = "should-not-overwrite".into();
+    assert!(!h.engine.ingest_peer_clue(clue_for_d).await.unwrap());
+    let unchanged = h.storage.get_peer(d_peer.id).await.unwrap().unwrap();
+    assert_eq!(unchanged.tier, "D");
+    assert_eq!(unchanged.title, "D 档守门频道");
+
+    // 6. Delete source leaves tasks but nulls source_id.
+    let (status, body) = h
+        .admin("DELETE", &format!("/api/admin/collection-sources/{source_id}"), None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = h
+        .admin("GET", &format!("/api/admin/collection-tasks?source_id={source_id}"), None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["tasks"].as_array().unwrap().is_empty());
+    assert!(h.storage.list_collection_sources().await.unwrap().is_empty());
+}
+
+
+#[tokio::test]
+async fn collection_worker_claims_and_completes_keyword_task() {
+    let h = Harness::start().await;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    h.crawler.spawn_collection_workers(1, rx);
+
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/collection-tasks",
+            Some(json!({
+                "kind": "keyword_collect",
+                "target": "worker 关键词",
+                "trigger": "manual",
+                "priority": 10,
+                "payload": {
+                    "mock_results": [
+                        { "url": "@worker_clue", "title": "Worker 线索频道", "about": "worker clue" }
+                    ]
+                }
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let task_id = body["task"]["id"].as_i64().unwrap();
+
+    let mut finished = false;
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let (_, body) = h.admin("GET", "/api/admin/collection-tasks?state=done", None).await;
+        if body["tasks"].as_array().unwrap().iter().any(|t| t["id"] == task_id) {
+            finished = true;
+            break;
+        }
+    }
+    let _ = tx.send(true);
+    assert!(finished, "worker should claim and finish the mock keyword task");
+
+    let clue = h
+        .storage
+        .search_peers_admin(Some("worker_clue"), None, 10, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|v| v.peer.username.as_deref() == Some("worker_clue"))
+        .expect("worker ingested G-tier clue");
+    assert_eq!(clue.peer.tier, "G");
 }

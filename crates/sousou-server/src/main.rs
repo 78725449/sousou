@@ -62,6 +62,7 @@ async fn main() -> anyhow::Result<()> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     if config.crawler_enabled {
         crawler.spawn_workers(config.crawler_concurrency, shutdown_rx.clone());
+        crawler.spawn_collection_workers(1, shutdown_rx.clone());
     } else {
         info!("Crawler paused (CRAWLER_ENABLED=false): nothing is fetched, queued tasks wait");
         sousou_core::heartbeat::ok("crawler", "已暂停（CRAWLER_ENABLED=false）".to_string());

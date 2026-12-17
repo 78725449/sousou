@@ -66,3 +66,17 @@
 - **已明确口径**：A/B/C 是**全广告类型通用商业租赁档位**（按时长租用，到期回收），不是关键词广告专属；关键词结果位 A=全站/约定页面随机1位、B=关键词+分类智能推荐随机2–3位、C=仅关键词4–10位 只是该广告位的权益示例。
 - **待补全**：全部广告位清单（`top_keyword`、`button_sponsor`、`inline_top`、群内定时广告 `timed_ads`、群内置顶广告 `ad_top`、其他新增类型）及每个 `placement × tier(A/B/C)` 的投放面/位置/匹配范围/频控/轮播/租期/价格；统一数据字段（tier、租期起止）与 slot planner；租期租金 vs 租期内 CPM 计费方式。
 - **现有实现差距**：`AdAuctionEngine::select_ads` 仅处理 `top_keyword`/`button_sponsor`，`inline_top` 未接入；无 tier/租期字段、无 1–10 位注入、无统一 slot 规则。
+
+## TD-009 第三方搜索协议号执行器（关键词发送 / 翻页解析）尚未接入
+
+- **状态**：待适配（2026-12-17 已打通调度骨架）
+- **位置**：`crates/sousou-crawler/src/collection.rs::process_keyword_collect`
+- **现状**：统一任务队列、渠道解析、G 档线索入库、Lease 领取与失败重试已实现；无真实 userbot 适配器时非 mock 任务失败并提示。离线测试通过 `payload.mock_results` 验证解析入库。
+- **处理方向**：基于 `MtprotoAccountPool::acquire_executor_lease`（own_search 用 `executor_reserved`）实现：向自建搜索群 / 第三方 Bot 发关键词 → 等待回复 → 解析结果按钮 → 递归翻页到 `max_pages` → 产出 `KeywordHit`；监听外部搜索群仅解析用户关键词并入队 `group_listen`，不解析 Bot 回复。补充同关键词在途去重时对 `own_search` 的优先级提升（当前仅复用已有 queued/processing 任务，不抢占正在翻页的任务）。
+
+## TD-010 G 档线索按来源关键词可检索的索引归因
+
+- **状态**：待适配
+- **位置**：`sousou-index/src/engine.rs::ingest_peer_clue`、搜索管线
+- **现状**：G 档线索以 `peer:<id>` 卡片入统一索引，搜索命中依赖标题/简介文本；任务 payload 记录 `keyword` 仅用于采集列表归因，尚未作为可检索字段参与关键词匹配。真实第三方结果标题/简介通常含关键词，但不保证。
+- **处理方向**：不建平行结果表；可在统一资源上维护 `clue_keywords` 或写入可检索的独立文档/字段（去重到 peer），确保按来源关键词命中 G 档并按 `search_tier_rank` 排在 D/E/F 之后。广告 + 已收录优先策略不变。

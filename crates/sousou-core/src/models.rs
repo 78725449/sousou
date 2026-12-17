@@ -1088,6 +1088,55 @@ pub struct DiscoveryLink {
 // P3: federation snapshots, collector nodes, menu orchestration, rankings
 // ---------------------------------------------------------------------------
 
+/// 采集渠道配置：搜索群组（被动监听/群内主动）或第三方搜索 Bot（主动/回退）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CollectionSource {
+    pub id: i64,
+    pub name: String,
+    /// search_group | third_party_bot
+    pub kind: String,
+    /// listen | active | listen_active | fallback
+    pub mode: String,
+    pub target: String,
+    pub enabled: bool,
+    pub priority: i32,
+    pub rate_limit_per_min: i32,
+    pub max_pages: i32,
+    pub reply_timeout_secs: i32,
+    pub parser_version: String,
+    pub bound_account: Option<String>,
+    pub note: String,
+    pub last_cursor: Option<String>,
+    pub last_activity_at: Option<DateTime<Utc>>,
+    pub last_error: String,
+    pub created_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// 统一采集任务：keyword_collect / link_collect / submission_collect。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CollectionTask {
+    pub id: i64,
+    pub kind: String,
+    pub source_id: Option<i64>,
+    pub target: String,
+    /// own_search | group_listen | group_active | bot_fallback | harvest | submission | manual
+    pub trigger: String,
+    pub priority: i32,
+    /// queued | processing | done | failed
+    pub state: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+    pub result_count: i32,
+    pub attempts: i32,
+    pub lease_owner: Option<String>,
+    pub lease_until: Option<DateTime<Utc>>,
+    pub error: String,
+    pub parent_task_id: Option<i64>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct KeywordSnapshot {
     pub id: i64,

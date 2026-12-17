@@ -28,6 +28,7 @@ const MENU_RANKINGS_SQL: &str = include_str!("../../../migrations/0017_menu_rank
 const BOT_DOC_KIND_SQL: &str = include_str!("../../../migrations/0018_bot_doc_kind.sql");
 const RESOURCE_TIERS_SQL: &str = include_str!("../../../migrations/0028_resource_tiers.sql");
 const CRAWLER_ACCOUNT_ROLES_SQL: &str = include_str!("../../../migrations/0029_crawler_account_roles.sql");
+const COLLECTION_ORCHESTRATION_SQL: &str = include_str!("../../../migrations/0030_collection_orchestration.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -307,6 +308,7 @@ impl PostgresRedisStorage {
             ("0018_bot_doc_kind", BOT_DOC_KIND_SQL),
             ("0028_resource_tiers", RESOURCE_TIERS_SQL),
             ("0029_crawler_account_roles", CRAWLER_ACCOUNT_ROLES_SQL),
+            ("0030_collection_orchestration", COLLECTION_ORCHESTRATION_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -352,6 +354,51 @@ impl PostgresRedisStorage {
             .execute(&mut *conn)
             .await;
         result
+    }
+
+    fn row_to_collection_source(r: &sqlx::postgres::PgRow) -> CollectionSource {
+        CollectionSource {
+            id: r.get("id"),
+            name: r.get("name"),
+            kind: r.get("kind"),
+            mode: r.get("mode"),
+            target: r.get("target"),
+            enabled: r.get("enabled"),
+            priority: r.get("priority"),
+            rate_limit_per_min: r.get("rate_limit_per_min"),
+            max_pages: r.get("max_pages"),
+            reply_timeout_secs: r.get("reply_timeout_secs"),
+            parser_version: r.get("parser_version"),
+            bound_account: r.get("bound_account"),
+            note: r.get("note"),
+            last_cursor: r.get("last_cursor"),
+            last_activity_at: r.get("last_activity_at"),
+            last_error: r.get("last_error"),
+            created_at: r.get("created_at"),
+            updated_at: r.get("updated_at"),
+        }
+    }
+
+    fn row_to_collection_task(r: &sqlx::postgres::PgRow) -> CollectionTask {
+        CollectionTask {
+            id: r.get("id"),
+            kind: r.get("kind"),
+            source_id: r.get("source_id"),
+            target: r.get("target"),
+            trigger: r.get("trigger_kind"),
+            priority: r.get("priority"),
+            state: r.get("state"),
+            payload: r.try_get("payload").unwrap_or_else(|_| serde_json::json!({})),
+            result_count: r.get("result_count"),
+            attempts: r.get("attempts"),
+            lease_owner: r.get("lease_owner"),
+            lease_until: r.get("lease_until"),
+            error: r.get("error"),
+            parent_task_id: r.get("parent_task_id"),
+            created_at: r.get("created_at"),
+            updated_at: r.get("updated_at"),
+            finished_at: r.get("finished_at"),
+        }
     }
 
     fn row_to_peer(row: &sqlx::postgres::PgRow) -> TgPeer {
@@ -3256,6 +3303,252 @@ impl StorageRepository for PostgresRedisStorage {
             .await
             .map_err(db_err)?;
         Ok(res.rows_affected() > 0)
+    }
+
+
+    // --- 采集管理：渠道配置 + 统一采集任务队列 ---
+
+    async fn list_collection_sources(&self) -> Result<Vec<CollectionSource>> {
+        let rows = sqlx::query("SELECT * FROM collection_sources ORDER BY priority DESC, id ASC")
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_collection_source).collect())
+    }
+
+    async fn upsert_collection_source(&self, source: &CollectionSource) -> Result<CollectionSource> {
+        let kind = source.kind.trim();
+        let mode = if source.mode.trim().is_empty() { "listen" } else { source.mode.trim() };
+        let parser_version = if source.parser_version.trim().is_empty() { "v1" } else { source.parser_version.trim() };
+        let rate = if source.rate_limit_per_min <= 0 { 6 } else { source.rate_limit_per_min };
+        let max_pages = if source.max_pages <= 0 { 20 } else { source.max_pages };
+        let timeout = if source.reply_timeout_secs <= 0 { 15 } else { source.reply_timeout_secs };
+
+        if source.id > 0 {
+            let updated = sqlx::query(
+                r#"
+                UPDATE collection_sources SET
+                    name = $2, kind = $3, mode = $4, target = $5, enabled = $6,
+                    priority = $7, rate_limit_per_min = $8, max_pages = $9,
+                    reply_timeout_secs = $10, parser_version = $11, bound_account = $12,
+                    note = $13, last_cursor = $14, last_activity_at = $15, last_error = $16,
+                    updated_at = NOW()
+                WHERE id = $1
+                RETURNING *
+                "#,
+            )
+            .bind(source.id)
+            .bind(source.name.trim())
+            .bind(kind)
+            .bind(mode)
+            .bind(source.target.trim())
+            .bind(source.enabled)
+            .bind(source.priority)
+            .bind(rate)
+            .bind(max_pages)
+            .bind(timeout)
+            .bind(parser_version)
+            .bind(&source.bound_account)
+            .bind(&source.note)
+            .bind(&source.last_cursor)
+            .bind(source.last_activity_at)
+            .bind(&source.last_error)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+            if let Some(row) = updated {
+                return Ok(Self::row_to_collection_source(&row));
+            }
+        }
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO collection_sources
+                (name, kind, mode, target, enabled, priority, rate_limit_per_min, max_pages,
+                 reply_timeout_secs, parser_version, bound_account, note, last_cursor,
+                 last_activity_at, last_error)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+            RETURNING *
+            "#,
+        )
+        .bind(source.name.trim())
+        .bind(kind)
+        .bind(mode)
+        .bind(source.target.trim())
+        .bind(source.enabled)
+        .bind(source.priority)
+        .bind(rate)
+        .bind(max_pages)
+        .bind(timeout)
+        .bind(parser_version)
+        .bind(&source.bound_account)
+        .bind(&source.note)
+        .bind(&source.last_cursor)
+        .bind(source.last_activity_at)
+        .bind(&source.last_error)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(Self::row_to_collection_source(&row))
+    }
+
+    async fn delete_collection_source(&self, id: i64) -> Result<bool> {
+        let res = sqlx::query("DELETE FROM collection_sources WHERE id = $1")
+            .bind(id)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn list_collection_tasks(
+        &self,
+        state: Option<&str>,
+        kind: Option<&str>,
+        source_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<CollectionTask>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT * FROM collection_tasks
+            WHERE ($1::text IS NULL OR state = $1)
+              AND ($2::text IS NULL OR kind = $2)
+              AND ($3::bigint IS NULL OR source_id = $3)
+            ORDER BY priority DESC, id DESC
+            LIMIT $4
+            "#,
+        )
+        .bind(state)
+        .bind(kind)
+        .bind(source_id)
+        .bind(limit.max(1) as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_collection_task).collect())
+    }
+
+    async fn create_collection_task(&self, task: &CollectionTask) -> Result<CollectionTask> {
+        let state = if task.state.trim().is_empty() { "queued" } else { task.state.trim() };
+        let trigger = if task.trigger.trim().is_empty() { "manual" } else { task.trigger.trim() };
+        let payload = if task.payload.is_null() { serde_json::json!({}) } else { task.payload.clone() };
+        let row = sqlx::query(
+            r#"
+            INSERT INTO collection_tasks
+                (kind, source_id, target, trigger_kind, priority, state, payload,
+                 result_count, attempts, lease_owner, lease_until, error, parent_task_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+            RETURNING *
+            "#,
+        )
+        .bind(task.kind.trim())
+        .bind(task.source_id)
+        .bind(task.target.trim())
+        .bind(trigger)
+        .bind(task.priority)
+        .bind(state)
+        .bind(payload)
+        .bind(task.result_count)
+        .bind(task.attempts)
+        .bind(&task.lease_owner)
+        .bind(task.lease_until)
+        .bind(&task.error)
+        .bind(task.parent_task_id)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(Self::row_to_collection_task(&row))
+    }
+
+    async fn claim_collection_task(
+        &self,
+        kinds: &[String],
+        owner: &str,
+        lease_secs: i64,
+    ) -> Result<Option<CollectionTask>> {
+        let row = sqlx::query(
+            r#"
+            WITH candidate AS (
+                SELECT id FROM collection_tasks
+                WHERE (state = 'queued'
+                       OR (state = 'processing' AND (lease_until IS NULL OR lease_until <= NOW())))
+                  AND (cardinality($1::text[]) = 0 OR kind = ANY($1::text[]))
+                ORDER BY priority DESC, id ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE collection_tasks t
+            SET state = 'processing',
+                attempts = t.attempts + 1,
+                lease_owner = $2,
+                lease_until = NOW() + ($3::bigint * INTERVAL '1 second'),
+                updated_at = NOW()
+            FROM candidate
+            WHERE t.id = candidate.id
+            RETURNING t.*
+            "#,
+        )
+        .bind(kinds.to_vec())
+        .bind(owner)
+        .bind(lease_secs.max(30))
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.as_ref().map(Self::row_to_collection_task))
+    }
+
+    async fn finish_collection_task(
+        &self,
+        id: i64,
+        state: &str,
+        result_count: i32,
+        error: &str,
+        payload: Option<&serde_json::Value>,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            r#"
+            UPDATE collection_tasks SET
+                state = $2,
+                result_count = $3,
+                error = $4,
+                payload = COALESCE($5::jsonb, payload),
+                lease_owner = NULL,
+                lease_until = NULL,
+                updated_at = NOW(),
+                finished_at = CASE WHEN $2 IN ('done', 'failed') THEN NOW() ELSE NULL END
+            WHERE id = $1
+            "#,
+        )
+        .bind(id)
+        .bind(state)
+        .bind(result_count)
+        .bind(error)
+        .bind(payload)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn retry_collection_task(&self, id: i64) -> Result<Option<CollectionTask>> {
+        let row = sqlx::query(
+            r#"
+            UPDATE collection_tasks SET
+                state = 'queued',
+                error = '',
+                lease_owner = NULL,
+                lease_until = NULL,
+                finished_at = NULL,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING *
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.as_ref().map(Self::row_to_collection_task))
     }
 
     async fn upsert_submission_review(&self, review: &SubmissionReview) -> Result<SubmissionReview> {

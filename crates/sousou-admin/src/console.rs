@@ -86,6 +86,17 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/submission-reviews", get(admin_list_submission_reviews))
         .route("/api/admin/submission-reviews/{id}/review", post(admin_review_submission))
         .route("/api/admin/algorithm-weights", get(admin_get_algorithm_weights).post(admin_set_algorithm_weights))
+        .route(
+            "/api/admin/collection-sources",
+            get(admin_list_collection_sources).post(admin_upsert_collection_source),
+        )
+        .route("/api/admin/collection-sources/{id}", delete(admin_delete_collection_source))
+        .route(
+            "/api/admin/collection-tasks",
+            get(admin_list_collection_tasks).post(admin_create_collection_task),
+        )
+        .route("/api/admin/collection-tasks/{id}/retry", post(admin_retry_collection_task))
+        .route("/api/admin/collection-list", get(admin_collection_list))
         .route_layer(middleware::from_fn_with_state(state, require_admin))
 }
 
@@ -5099,5 +5110,427 @@ pub async fn evaluate_observations(st: &AdminState) {
             .storage
             .upsert_submission_observation(&observation)
             .await;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 采集管理：渠道配置 + 统一采集任务队列 + 采集列表
+// ----------------------------------------------------------------------------
+
+pub async fn admin_list_collection_sources(State(st): State<AdminState>) -> ApiResult {
+    let rows = st.engine.storage.list_collection_sources().await?;
+    Ok(Json(json!({ "sources": rows })))
+}
+
+#[derive(Deserialize)]
+pub struct CollectionSourceReq {
+    #[serde(default)]
+    pub id: i64,
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub mode: Option<String>,
+    pub target: Option<String>,
+    pub enabled: Option<bool>,
+    pub priority: Option<i32>,
+    pub rate_limit_per_min: Option<i32>,
+    pub max_pages: Option<i32>,
+    pub reply_timeout_secs: Option<i32>,
+    pub parser_version: Option<String>,
+    pub bound_account: Option<String>,
+    pub note: Option<String>,
+}
+
+fn valid_source_mode(kind: &str, mode: &str) -> bool {
+    match kind {
+        "search_group" => matches!(mode, "listen" | "active" | "listen_active"),
+        "third_party_bot" => matches!(mode, "active" | "fallback"),
+        _ => false,
+    }
+}
+
+pub async fn admin_upsert_collection_source(
+    State(st): State<AdminState>,
+    Json(body): Json<CollectionSourceReq>,
+) -> ApiResult {
+    let existing = if body.id > 0 {
+        let rows = st.engine.storage.list_collection_sources().await?;
+        let found = rows.into_iter().find(|s| s.id == body.id);
+        if found.is_none() {
+            return Err(ApiError::not_found(format!("collection source #{}", body.id)));
+        }
+        found
+    } else {
+        None
+    };
+
+    let kind = body
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| existing.as_ref().map(|s| s.kind.clone()))
+        .unwrap_or_default();
+    if !matches!(kind.as_str(), "search_group" | "third_party_bot") {
+        return Err(ApiError::bad_request(
+            "kind must be search_group or third_party_bot",
+        ));
+    }
+    let default_mode = if kind == "search_group" { "listen" } else { "fallback" };
+    let mode = body
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| existing.as_ref().map(|s| s.mode.clone()))
+        .unwrap_or_else(|| default_mode.to_string());
+    if !valid_source_mode(&kind, &mode) {
+        return Err(ApiError::bad_request(format!(
+            "invalid mode {mode} for {kind}"
+        )));
+    }
+    let target = body
+        .target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| existing.as_ref().map(|s| s.target.clone()))
+        .unwrap_or_default();
+    if target.is_empty() {
+        return Err(ApiError::bad_request("target is required"));
+    }
+    let name = body
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| existing.as_ref().map(|s| s.name.clone()))
+        .unwrap_or_else(|| target.clone());
+
+    let source = CollectionSource {
+        id: body.id,
+        name,
+        kind,
+        mode,
+        target,
+        enabled: body.enabled.or_else(|| existing.as_ref().map(|s| s.enabled)).unwrap_or(true),
+        priority: body.priority.or_else(|| existing.as_ref().map(|s| s.priority)).unwrap_or(10),
+        rate_limit_per_min: body
+            .rate_limit_per_min
+            .or_else(|| existing.as_ref().map(|s| s.rate_limit_per_min))
+            .unwrap_or(6)
+            .clamp(1, 600),
+        max_pages: body
+            .max_pages
+            .or_else(|| existing.as_ref().map(|s| s.max_pages))
+            .unwrap_or(20)
+            .clamp(1, 200),
+        reply_timeout_secs: body
+            .reply_timeout_secs
+            .or_else(|| existing.as_ref().map(|s| s.reply_timeout_secs))
+            .unwrap_or(15)
+            .clamp(1, 300),
+        parser_version: body
+            .parser_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| existing.as_ref().map(|s| s.parser_version.clone()))
+            .unwrap_or_else(|| "v1".to_string()),
+        bound_account: match body.bound_account.as_deref() {
+            Some(v) => {
+                let t = v.trim();
+                if t.is_empty() { None } else { Some(t.to_string()) }
+            }
+            None => existing.as_ref().and_then(|s| s.bound_account.clone()),
+        },
+        note: body
+            .note
+            .or_else(|| existing.as_ref().map(|s| s.note.clone()))
+            .unwrap_or_default(),
+        last_cursor: existing.as_ref().and_then(|s| s.last_cursor.clone()),
+        last_activity_at: existing.as_ref().and_then(|s| s.last_activity_at),
+        last_error: existing.as_ref().map(|s| s.last_error.clone()).unwrap_or_default(),
+        created_at: existing.as_ref().and_then(|s| s.created_at),
+        updated_at: existing.as_ref().and_then(|s| s.updated_at),
+    };
+    let saved = st.engine.storage.upsert_collection_source(&source).await?;
+    audit(
+        &st,
+        "collection_source.upsert",
+        &saved.id.to_string(),
+        json!({ "kind": saved.kind, "mode": saved.mode, "enabled": saved.enabled }),
+    )
+    .await;
+    Ok(Json(json!({ "source": saved })))
+}
+
+pub async fn admin_delete_collection_source(
+    State(st): State<AdminState>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let deleted = st.engine.storage.delete_collection_source(id).await?;
+    if !deleted {
+        return Err(ApiError::not_found(format!("collection source #{id}")));
+    }
+    audit(&st, "collection_source.delete", &id.to_string(), json!({})).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct CollectionTasksQuery {
+    state: Option<String>,
+    kind: Option<String>,
+    source_id: Option<i64>,
+    limit: Option<usize>,
+}
+
+pub async fn admin_list_collection_tasks(
+    State(st): State<AdminState>,
+    Query(q): Query<CollectionTasksQuery>,
+) -> ApiResult {
+    let state = q
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+    let kind = q
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+    let limit = clamp_limit(q.limit, 200, 1000);
+    let tasks = st
+        .engine
+        .storage
+        .list_collection_tasks(state, kind, q.source_id, limit)
+        .await?;
+    Ok(Json(json!({ "tasks": tasks })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateCollectionTaskReq {
+    pub kind: String,
+    pub target: String,
+    pub source_id: Option<i64>,
+    pub trigger: Option<String>,
+    pub priority: Option<i32>,
+    pub immediate: Option<bool>,
+    pub payload: Option<Value>,
+}
+
+pub async fn admin_create_collection_task(
+    State(st): State<AdminState>,
+    Json(body): Json<CreateCollectionTaskReq>,
+) -> ApiResult {
+    let kind = body.kind.trim().to_ascii_lowercase();
+    if !matches!(
+        kind.as_str(),
+        "keyword_collect" | "link_collect" | "submission_collect"
+    ) {
+        return Err(ApiError::bad_request(
+            "kind must be keyword_collect, link_collect or submission_collect",
+        ));
+    }
+    let target = body.target.trim();
+    if target.is_empty() {
+        return Err(ApiError::bad_request("target is required"));
+    }
+    let trigger = body
+        .trigger
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("manual")
+        .to_string();
+    if !matches!(
+        trigger.as_str(),
+        "own_search" | "group_listen" | "group_active" | "bot_fallback" | "harvest" | "submission" | "manual"
+    ) {
+        return Err(ApiError::bad_request(format!("unknown trigger: {trigger}")));
+    }
+    let immediate = body.immediate.unwrap_or(false);
+    let priority = if immediate { 100 } else { body.priority.unwrap_or(10) };
+    if let Some(source_id) = body.source_id {
+        let sources = st.engine.storage.list_collection_sources().await?;
+        match sources.into_iter().find(|s| s.id == source_id) {
+            Some(s) if s.enabled => {}
+            Some(_) => return Err(ApiError::bad_request("source is disabled")),
+            None => return Err(ApiError::bad_request(format!("unknown source #{source_id}"))),
+        }
+    }
+    let payload = body.payload.unwrap_or_else(|| json!({}));
+    let task = if kind == "keyword_collect" && payload.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+        st.crawler
+            .enqueue_keyword_task(target, body.source_id, &trigger, priority)
+            .await?
+    } else {
+        st.engine
+            .storage
+            .create_collection_task(&CollectionTask {
+                kind,
+                source_id: body.source_id,
+                target: target.to_string(),
+                trigger,
+                priority,
+                state: "queued".to_string(),
+                payload,
+                ..Default::default()
+            })
+            .await?
+    };
+    audit(
+        &st,
+        "collection_task.create",
+        &task.id.to_string(),
+        json!({ "kind": task.kind, "target": task.target, "priority": task.priority, "immediate": immediate }),
+    )
+    .await;
+    Ok(Json(json!({ "task": task, "immediate": immediate })))
+}
+
+pub async fn admin_retry_collection_task(
+    State(st): State<AdminState>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let tasks = st.engine.storage.list_collection_tasks(None, None, None, 1000).await?;
+    let Some(task) = tasks.into_iter().find(|t| t.id == id) else {
+        return Err(ApiError::not_found(format!("collection task #{id}")));
+    };
+    if task.state == "processing" {
+        return Err(ApiError::bad_request("task is currently processing; retry after lease expiry"));
+    }
+    let Some(requeued) = st.engine.storage.retry_collection_task(id).await? else {
+        return Err(ApiError::not_found(format!("collection task #{id}")));
+    };
+    audit(&st, "collection_task.retry", &id.to_string(), json!({})).await;
+    Ok(Json(json!({ "task": requeued })))
+}
+
+#[derive(Deserialize)]
+pub struct CollectionListQuery {
+    kind: Option<String>,
+    category: Option<String>,
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+pub async fn admin_collection_list(
+    State(st): State<AdminState>,
+    Query(q): Query<CollectionListQuery>,
+) -> ApiResult {
+    let kind = q.kind.as_deref().unwrap_or("all").trim().to_ascii_lowercase();
+    let category = q
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_string);
+    let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let limit = clamp_limit(q.limit, 200, 500);
+
+    let peers = st
+        .engine
+        .storage
+        .search_peers_admin(needle, None, 1000, 0)
+        .await?;
+    let categories = st.engine.storage.list_hot_categories().await.unwrap_or_default();
+    let tasks = st
+        .engine
+        .storage
+        .list_collection_tasks(None, None, None, 1000)
+        .await
+        .unwrap_or_default();
+
+    // 来源归因：任务 payload.result_peer_ids 反查关键词与来源渠道（不建第二张结果表）。
+    let mut origin_by_peer: HashMap<i64, (Option<i64>, String, String)> = HashMap::new();
+    for t in &tasks {
+        let keyword = t
+            .payload
+            .get("keyword")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| if t.kind == "keyword_collect" { t.target.clone() } else { String::new() });
+        let source_name = t
+            .payload
+            .get("source_name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| t.trigger.clone());
+        let ids = t
+            .payload
+            .get("result_peer_ids")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for v in ids {
+            if let Some(pid) = v.as_i64() {
+                origin_by_peer.entry(pid).or_insert((Some(t.id), source_name.clone(), keyword.clone()));
+            }
+        }
+    }
+
+    let mut rows: Vec<Value> = Vec::new();
+    for view in peers {
+        let p = view.peer;
+        if kind != "all" && p.peer_type != kind {
+            continue;
+        }
+        if let Some(cat) = category.as_deref() {
+            let ok = if cat == "none" {
+                view.hot_category_id.is_none()
+            } else {
+                view.hot_category_id.map(|id| id.to_string() == cat).unwrap_or(false)
+            };
+            if !ok {
+                continue;
+            }
+        }
+        let origin = origin_by_peer.get(&p.id);
+        rows.push(json!({
+            "id": p.id,
+            "title": p.title,
+            "username": p.username,
+            "kind": p.peer_type,
+            "tier": p.tier,
+            "status": p.status,
+            "hot_category_id": view.hot_category_id,
+            "member_count": p.member_count,
+            "doc_count": view.doc_count,
+            "is_nsfw": p.is_nsfw,
+            "source": origin.map(|o| o.1.clone()).unwrap_or_default(),
+            "keyword": origin.map(|o| o.2.clone()).unwrap_or_default(),
+            "task_id": origin.and_then(|o| o.0),
+            "updated_at": p.updated_at,
+        }));
+    }
+    rows.sort_by(|a, b| {
+        let ta = a.get("tier").and_then(|v| v.as_str()).unwrap_or("D");
+        let tb = b.get("tier").and_then(|v| v.as_str()).unwrap_or("D");
+        tier_sort_key(ta)
+            .cmp(&tier_sort_key(tb))
+            .then_with(|| a.get("updated_at").and_then(|v| v.as_str()).cmp(&b.get("updated_at").and_then(|v| v.as_str())))
+    });
+    rows.truncate(limit);
+    Ok(Json(json!({
+        "rows": rows,
+        "categories": categories.iter().map(|c| json!({
+            "id": c.id, "slug": c.slug, "name": c.name, "emoji": c.emoji,
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+fn tier_sort_key(tier: &str) -> u8 {
+    match tier.trim().to_ascii_uppercase().as_str() {
+        "G" => 0,
+        "F" => 1,
+        "E" => 2,
+        "D" => 3,
+        _ => 4,
     }
 }

@@ -306,6 +306,33 @@ pub trait StorageRepository: Send + Sync {
     async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(i64, CrawlTask)>>;
     async fn complete_crawl_task_by_id(&self, id: i64, state: &str, reason: Option<&str>) -> Result<bool>;
 
+    // --- 采集管理：渠道配置 + 统一任务队列 ---
+    async fn list_collection_sources(&self) -> Result<Vec<CollectionSource>>;
+    async fn upsert_collection_source(&self, source: &CollectionSource) -> Result<CollectionSource>;
+    async fn delete_collection_source(&self, id: i64) -> Result<bool>;
+    async fn list_collection_tasks(
+        &self,
+        state: Option<&str>,
+        kind: Option<&str>,
+        source_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<CollectionTask>>;
+    async fn create_collection_task(&self, task: &CollectionTask) -> Result<CollectionTask>;
+    async fn claim_collection_task(
+        &self,
+        kinds: &[String],
+        owner: &str,
+        lease_secs: i64,
+    ) -> Result<Option<CollectionTask>>;
+    async fn finish_collection_task(
+        &self,
+        id: i64,
+        state: &str,
+        result_count: i32,
+        error: &str,
+        payload: Option<&serde_json::Value>,
+    ) -> Result<bool>;
+    async fn retry_collection_task(&self, id: i64) -> Result<Option<CollectionTask>>;
     // --- Menu orchestration & rankings (P3) ---
     async fn list_menu_items(&self) -> Result<Vec<MenuItem>>;
     async fn upsert_menu_item(&self, item: &MenuItem) -> Result<MenuItem>;
