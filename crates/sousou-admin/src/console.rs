@@ -2379,7 +2379,6 @@ fn doc_kinds_for_collection(kind: &str) -> Vec<DocKind> {
         "photo" => vec![DocKind::Photo],
         "music" => vec![DocKind::Audio],
         "message" => vec![DocKind::Post, DocKind::Article],
-        "bot" => vec![DocKind::Bot],
         "file" => vec![DocKind::File],
         "all" => vec![
             DocKind::Video,
@@ -2387,7 +2386,6 @@ fn doc_kinds_for_collection(kind: &str) -> Vec<DocKind> {
             DocKind::Audio,
             DocKind::Post,
             DocKind::Article,
-            DocKind::Bot,
             DocKind::File,
         ],
         _ => vec![],
@@ -2408,44 +2406,33 @@ pub async fn admin_collection_items(
     let limit = q.limit.unwrap_or(200).min(500);
     let mut rows: Vec<(chrono::DateTime<Utc>, Value)> = Vec::new();
 
-    if kind == "all" || kind == "channel" || kind == "group" {
+    let doc_kinds = doc_kinds_for_collection(&kind);
+    if !doc_kinds.is_empty() {
+        let docs = st.engine.storage.list_documents_admin(&doc_kinds, limit, 0).await?;
+        let peer_ids: Vec<i64> = docs.iter().map(|d| d.peer_id).collect();
         let peers = st
             .engine
             .storage
-            .search_peers_admin(None, Some("active"), limit, 0)
-            .await?;
-        for view in peers {
-            let p = view.peer;
-            if kind != "all" && p.peer_type != kind {
-                continue;
-            }
-            rows.push((
-                p.updated_at,
-                json!({
-                    "id": p.id,
-                    "kind": p.peer_type,
-                    "title": p.title,
-                    "target": p.username.as_deref().map(|u| format!("@{u}")).unwrap_or_else(|| p.id.to_string()),
-                    "subtitle": p.username.as_deref().map(|u| format!("@{u}")).unwrap_or_default(),
-                    "detail": if p.about.is_empty() { String::new() } else { p.about.chars().take(160).collect() },
-                    "metric": p.member_count,
-                    "online": p.online_count,
-                    "score": p.quality_score,
-                    "status": p.status,
-                    "updated_at": p.updated_at,
-                }),
-            ));
-        }
-    }
-
-    let doc_kinds = doc_kinds_for_collection(&kind);
-    if !doc_kinds.is_empty() {
-        for d in st.engine.storage.list_documents_admin(&doc_kinds, limit, 0).await? {
+            .get_peers_batch(&peer_ids)
+            .await
+            .unwrap_or_default();
+        for d in docs {
             let category = match d.doc_kind {
                 DocKind::Audio => "music",
                 DocKind::Post | DocKind::Article => "message",
                 other => other.as_str(),
             };
+            let peer = peers.get(&d.peer_id);
+            let source_kind = peer
+                .map(|p| p.peer_type.clone())
+                .unwrap_or_default();
+            let source_title = peer
+                .map(|p| p.title.clone())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| d.peer_title.clone());
+            let source_username = peer
+                .and_then(|p| p.username.clone())
+                .or_else(|| d.peer_username.clone());
             rows.push((
                 d.indexed_at,
                 json!({
@@ -2453,12 +2440,12 @@ pub async fn admin_collection_items(
                     "kind": category,
                     "title": if d.title.is_empty() { d.peer_title.clone() } else { d.title.clone() },
                     "target": d.url,
-                    "subtitle": d.peer_username.as_deref().map(|u| format!("@{u}")).unwrap_or_else(|| d.peer_title.clone()),
                     "detail": d.body.chars().take(160).collect::<String>(),
                     "metric": d.views,
-                    "online": 0,
-                    "score": d.clicks as f64,
-                    "status": "indexed",
+                    "forwards": d.forwards,
+                    "source_kind": source_kind,
+                    "source_title": source_title,
+                    "source_username": source_username,
                     "updated_at": d.indexed_at,
                 }),
             ));

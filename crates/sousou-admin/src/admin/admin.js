@@ -2714,7 +2714,7 @@ function drawerSection(title, node) {
 
 const CONTENT_KINDS = [
   ['all', '全部内容'], ['video', '🎬 视频'], ['photo', '🖼️ 图片'],
-  ['music', '🎧 音乐'], ['message', '💬 消息'], ['bot', '🤖 机器人'], ['file', '📁 文件'],
+  ['music', '🎧 音乐'], ['message', '💬 消息'], ['file', '📁 文件'],
 ];
 
 async function renderCollectionItems(params) {
@@ -2727,6 +2727,18 @@ async function renderCollectionDocs(params, kind) {
   const data = await api(`/api/admin/collection-items?kind=${encodeURIComponent(kind)}&limit=300`);
   const items = Array.isArray(data.items) ? data.items : [];
   const kindLabel = (k) => `${KIND_ICONS[k] || ''} ${LABELS.docKind[k] || k}`.trim();
+  const sourceCell = (r) => {
+    const sk = r.source_kind === 'channel' ? 'channel' : r.source_kind === 'group' ? 'group' : '';
+    const kindChip = sk
+      ? h('span', { class: 'chip', text: `${KIND_ICONS[sk] || ''} ${sk === 'channel' ? '频道' : '群组'}`.trim() })
+      : null;
+    const name = r.source_title || r.source_username || '—';
+    const uname = r.source_username ? `@${r.source_username}` : '';
+    return h('div', { class: 'cell-main' },
+      kindChip,
+      h('b', { text: name }),
+      uname ? h('span', { class: 'sub', text: uname }) : null);
+  };
   const table = dataTable({
     caption: '收录内容',
     rows: items,
@@ -2734,13 +2746,17 @@ async function renderCollectionDocs(params, kind) {
     columns: [
       { label: '类型', class: 'tight', render: (r) => h('span', { class: 'chip', text: kindLabel(r.kind) }) },
       {
-        label: '标题 / 来源',
-        render: (r) => [h('b', { text: r.title || r.target || '—' }),
-          h('span', { class: 'sub', text: r.subtitle || r.target || '' }),
-          r.detail ? h('span', { class: 'sub wrap-anywhere', text: r.detail }) : null],
+        label: '内容',
+        render: (r) => h('div', { class: 'cell-main' },
+          h('b', { text: r.title || r.target || '—' }),
+          r.detail ? h('span', { class: 'sub wrap-anywhere', text: r.detail }) : null),
       },
-      { label: '指标', num: true, render: (r) => `${fmtCompact(r.metric)} 浏览` },
-      { label: '状态', class: 'tight', render: () => h('span', { class: 'chip good', text: '已收录' }) },
+      {
+        label: '指标',
+        num: true,
+        render: (r) => h('span', { text: `👁 ${fmtCompact(r.metric || 0)} · 🔁 ${fmtCompact(r.forwards || 0)}` }),
+      },
+      { label: '来源', render: sourceCell },
       { label: '收录时间', class: 'tight', render: (r) => time(r.updated_at) },
     ],
   });
