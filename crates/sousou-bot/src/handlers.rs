@@ -2278,6 +2278,13 @@ async fn send_search(
     uid: Option<i64>,
     group: Option<(i64, MessageId, u32)>,
 ) -> std::result::Result<(), teloxide::RequestError> {
+    if !query_text.trim().is_empty() && !query_text.trim().starts_with('/') {
+        let storage = ctx.engine.storage.clone();
+        let keyword = query_text.to_string();
+        tokio::spawn(async move {
+            let _ = sousou_crawler::collection::trigger_own_search(storage.as_ref(), &keyword).await;
+        });
+    }
     let req = SearchRequest {
         raw_query: query_text.to_string(),
         category_filter: None,

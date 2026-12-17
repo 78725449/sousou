@@ -2,25 +2,224 @@ use crate::discovery::SnowballTarget;
 use crate::scheduler::ThreeChannelCrawler;
 use crate::web_mirror::deterministic_peer_id;
 use chrono::{DateTime, Utc};
+use grammers_client::Client;
+use grammers_client::message::{InputMessage, Message};
+use grammers_client::peer::Peer;
+use grammers_mtsender::InvocationError;
+use grammers_session::types::PeerRef;
+use grammers_tl_types as tl;
+use parking_lot::RwLock;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sousou_core::*;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock, OnceLock};
 use tokio::sync::watch;
-use tokio::time::{Duration, sleep};
+use tokio::time::{Duration, Instant as TokioInstant, sleep};
 use tracing::{info, warn};
 
 pub const KIND_KEYWORD_COLLECT: &str = "keyword_collect";
 pub const KIND_LINK_COLLECT: &str = "link_collect";
 pub const KIND_SUBMISSION_COLLECT: &str = "submission_collect";
+pub const COLLECTION_SWITCHES_KEY: &str = "collection_switches";
+
+static TME_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:https?://)?(?:t\.me|telegram\.me)/(?:s/)?(?:[a-zA-Z][a-zA-Z0-9_]{3,31}|\+[a-zA-Z0-9_\-]{10,64}|joinchat/[a-zA-Z0-9_\-]{10,64})(?:\?[^\s]*)?").expect("tme link regex")
+});
+
+static SWITCH_CACHE: OnceLock<RwLock<Option<(std::time::Instant, CollectionSwitches)>>> =
+    OnceLock::new();
+
+fn switch_true() -> bool {
+    true
+}
+
+/// 搜索/采集开关（app_settings.collection_switches）。
+/// 聚合搜索默认开启；顺路采集默认关闭（只有打开时才把 G 档链接交给 link_collect）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CollectionSwitches {
+    #[serde(default = "switch_true")]
+    pub federation_search_enabled: bool,
+    #[serde(default)]
+    pub harvest_enabled: bool,
+}
+
+impl Default for CollectionSwitches {
+    fn default() -> Self {
+        Self {
+            federation_search_enabled: true,
+            harvest_enabled: false,
+        }
+    }
+}
+
+pub async fn load_collection_switches(storage: &dyn StorageRepository) -> CollectionSwitches {
+    let stored = storage
+        .get_setting(COLLECTION_SWITCHES_KEY)
+        .await
+        .ok()
+        .flatten();
+    let switches = stored
+        .and_then(|v| serde_json::from_value::<CollectionSwitches>(v).ok())
+        .unwrap_or_default();
+    let cache = SWITCH_CACHE.get_or_init(|| RwLock::new(None));
+    *cache.write() = Some((std::time::Instant::now(), switches.clone()));
+    switches
+}
+
+pub async fn collection_switches_cached(storage: &dyn StorageRepository) -> CollectionSwitches {
+    let cache = SWITCH_CACHE.get_or_init(|| RwLock::new(None));
+    if let Some((at, switches)) = cache.read().as_ref() {
+        if at.elapsed() < Duration::from_secs(15) {
+            return switches.clone();
+        }
+    }
+    load_collection_switches(storage).await
+}
+
+pub async fn save_collection_switches(
+    storage: &dyn StorageRepository,
+    switches: &CollectionSwitches,
+) -> Result<CollectionSwitches> {
+    let value = serde_json::to_value(switches).map_err(|e| SousouError::Storage(e.to_string()))?;
+    storage.put_setting(COLLECTION_SWITCHES_KEY, &value).await?;
+    let cache = SWITCH_CACHE.get_or_init(|| RwLock::new(None));
+    *cache.write() = Some((std::time::Instant::now(), switches.clone()));
+    Ok(switches.clone())
+}
 
 /// 渠道角色：listen 只被动收集关键词；active 可主动发送关键词；
 /// listen_active 两者都可；fallback 仅在主动渠道不可用时兜底。
-fn source_can_search(src: &CollectionSource) -> bool {
+pub fn source_can_search(src: &CollectionSource) -> bool {
     match src.kind.as_str() {
         "search_group" => matches!(src.mode.as_str(), "active" | "listen_active"),
         "third_party_bot" => matches!(src.mode.as_str(), "active" | "fallback"),
         _ => false,
     }
+}
+
+/// 只负责入队/去重，不依赖 ThreeChannelCrawler；监听任务与搜索入口共用。
+pub async fn enqueue_keyword_task_storage(
+    storage: &dyn StorageRepository,
+    keyword: &str,
+    source_id: Option<i64>,
+    trigger: &str,
+    priority: i32,
+) -> Result<CollectionTask> {
+    let keyword = keyword.trim();
+    if keyword.is_empty() {
+        return Err(SousouError::Crawler("keyword cannot be empty".into()));
+    }
+    let needle = keyword.to_lowercase();
+    for state in ["queued", "processing"] {
+        let existing = storage
+            .list_collection_tasks(Some(state), Some(KIND_KEYWORD_COLLECT), None, 200)
+            .await
+            .unwrap_or_default();
+        if let Some(found) = existing
+            .into_iter()
+            .find(|t| t.target.trim().to_lowercase() == needle)
+        {
+            if found.state == "queued" && priority > found.priority {
+                if let Ok(Some(boosted)) = storage
+                    .boost_collection_task(found.id, trigger, priority)
+                    .await
+                {
+                    return Ok(boosted);
+                }
+            }
+            return Ok(found);
+        }
+    }
+    storage
+        .create_collection_task(&CollectionTask {
+            kind: KIND_KEYWORD_COLLECT.to_string(),
+            source_id,
+            target: keyword.to_string(),
+            trigger: trigger.to_string(),
+            priority,
+            state: "queued".to_string(),
+            ..Default::default()
+        })
+        .await
+}
+
+pub async fn enqueue_link_collect_task_storage(
+    storage: &dyn StorageRepository,
+    target: &str,
+    source_id: Option<i64>,
+    trigger: &str,
+    priority: i32,
+    parent_task_id: Option<i64>,
+) -> Result<Option<CollectionTask>> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Ok(None);
+    }
+    let needle = target.to_lowercase();
+    for state in ["queued", "processing"] {
+        let existing = storage
+            .list_collection_tasks(Some(state), Some(KIND_LINK_COLLECT), None, 200)
+            .await
+            .unwrap_or_default();
+        if existing
+            .iter()
+            .any(|t| t.target.trim().to_lowercase() == needle)
+        {
+            return Ok(None);
+        }
+    }
+    let task = storage
+        .create_collection_task(&CollectionTask {
+            kind: KIND_LINK_COLLECT.to_string(),
+            source_id,
+            target: target.to_string(),
+            trigger: trigger.to_string(),
+            priority,
+            state: "queued".to_string(),
+            payload: json!({ "parent_task_id": parent_task_id }),
+            parent_task_id,
+            ..Default::default()
+        })
+        .await?;
+    Ok(Some(task))
+}
+
+/// 用户前台搜索入口（Bot / MiniApp）触发聚合采集：
+/// 仅当聚合搜索开关开启、存在可主动搜索渠道、且至少一个健康 executor 账号时，
+/// 才创建一个交互优先级（1000）关键词任务；不阻塞搜索响应。
+pub async fn trigger_own_search(
+    storage: &dyn StorageRepository,
+    query: &str,
+) -> Result<Option<CollectionTask>> {
+    let keyword = query.trim();
+    if keyword.is_empty() || keyword.starts_with('/') || keyword.len() > 100 {
+        return Ok(None);
+    }
+    let switches = collection_switches_cached(storage).await;
+    if !switches.federation_search_enabled {
+        return Ok(None);
+    }
+    let sources = storage.list_collection_sources().await.unwrap_or_default();
+    if !sources.iter().any(|s| s.enabled && source_can_search(s)) {
+        return Ok(None);
+    }
+    let accounts = storage.list_crawler_accounts().await.unwrap_or_default();
+    let has_executor = accounts.iter().any(|a| {
+        a.status == "healthy"
+            && a.roles.iter().any(|r| {
+                matches!(
+                    r.trim().to_ascii_lowercase().as_str(),
+                    "executor" | "executor_reserved"
+                )
+            })
+    });
+    if !has_executor {
+        return Ok(None);
+    }
+    let task = enqueue_keyword_task_storage(storage, keyword, None, "own_search", 1000).await?;
+    Ok(Some(task))
 }
 
 #[derive(Debug, Clone)]
@@ -70,37 +269,14 @@ impl ThreeChannelCrawler {
         trigger: &str,
         priority: i32,
     ) -> Result<CollectionTask> {
-        let keyword = keyword.trim();
-        if keyword.is_empty() {
-            return Err(SousouError::Crawler("keyword cannot be empty".into()));
-        }
-        let needle = keyword.to_lowercase();
-        for state in ["queued", "processing"] {
-            let existing = self
-                .engine
-                .storage
-                .list_collection_tasks(Some(state), Some(KIND_KEYWORD_COLLECT), None, 200)
-                .await
-                .unwrap_or_default();
-            if let Some(found) = existing
-                .into_iter()
-                .find(|t| t.target.trim().to_lowercase() == needle)
-            {
-                return Ok(found);
-            }
-        }
-        self.engine
-            .storage
-            .create_collection_task(&CollectionTask {
-                kind: KIND_KEYWORD_COLLECT.to_string(),
-                source_id,
-                target: keyword.to_string(),
-                trigger: trigger.to_string(),
-                priority,
-                state: "queued".to_string(),
-                ..Default::default()
-            })
-            .await
+        enqueue_keyword_task_storage(
+            self.engine.storage.as_ref(),
+            keyword,
+            source_id,
+            trigger,
+            priority,
+        )
+        .await
     }
 
     pub async fn process_collection_task(
@@ -138,6 +314,7 @@ impl ThreeChannelCrawler {
             payload = json!({});
         }
         payload["keyword"] = json!(keyword);
+        let mut source_recorded = false;
 
         let hits: Vec<KeywordHit> = if has_mock {
             payload["adapter"] = json!("mock");
@@ -162,34 +339,140 @@ impl ThreeChannelCrawler {
                 self.record_source_result(src, Err(&msg)).await;
                 return Err(SousouError::Crawler(msg));
             }
-            // 真实执行器接入点：按 task.trigger/priority 从协议号池取 executor 租约，
-            // 向搜索群/第三方 Bot 发送关键词，解析回复按钮并递归翻页到 max_pages。
-            // 当前阶段仅打通任务调度、渠道解析与 G 档入库；无真实适配器时明确失败并保留重试。
-            let interactive = task.trigger == "own_search" || task.priority >= 100;
-            let msg = if interactive {
-                "第三方搜索执行器尚未接入（将使用 executor_reserved/executor 交互租约）".to_string()
-            } else {
-                "第三方搜索执行器尚未接入（将使用 executor 后台租约）".to_string()
+            let target_username = match SnowballTarget::parse_single(&src.target) {
+                Some(SnowballTarget::PublicUsername(uname)) => uname,
+                _ => {
+                    let msg = "渠道目标需为公开 @username 或 https://t.me/username".to_string();
+                    self.record_source_result(src, Err(&msg)).await;
+                    return Err(SousouError::Crawler(msg));
+                }
             };
-            self.record_source_result(src, Err(&msg)).await;
-            return Err(SousouError::Crawler(msg));
+            let interactive = task.trigger == "own_search" || task.priority >= 100;
+            let min_gap = (60.0 / src.rate_limit_per_min.max(1) as f64).ceil() as i64;
+            if let Some(last) = src.last_activity_at {
+                let elapsed = (Utc::now() - last).num_seconds();
+                if elapsed < min_gap {
+                    let wait = (min_gap - elapsed).max(0) as u64;
+                    if wait > 0 {
+                        sleep(Duration::from_secs(wait.min(60))).await;
+                    }
+                }
+            }
+            let lease = match src
+                .bound_account
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(account_id) => self
+                    .mtproto_pool
+                    .acquire_executor_lease_for(account_id, interactive),
+                None => self.mtproto_pool.acquire_executor_lease(interactive),
+            };
+            let Some(lease) = lease else {
+                let msg = if interactive {
+                    "没有可用的 executor / executor_reserved 协议号（全部忙碌、冷却或限流）"
+                        .to_string()
+                } else {
+                    "没有可用的 executor 协议号（全部忙碌、冷却或限流）".to_string()
+                };
+                self.record_source_result(src, Err(&msg)).await;
+                return Err(SousouError::Crawler(msg));
+            };
+            let account_id = lease.account_id.clone();
+            let client = lease.client.clone();
+            let send_start = task
+                .payload
+                .get("send_start")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let remote = remote_keyword_search(
+                &client,
+                &target_username,
+                &src.kind,
+                keyword,
+                src.max_pages,
+                src.reply_timeout_secs,
+                send_start,
+            )
+            .await;
+            self.mtproto_pool.release_lease(lease, remote.is_ok()).await;
+            match remote {
+                Ok(search) => {
+                    payload["adapter"] = json!("mtproto");
+                    payload["pages"] = json!(search.pages);
+                    payload["reply_text"] = json!(search.reply_text);
+                    payload["account_id"] = json!(account_id);
+                    self.record_source_result(src, Ok(Utc::now())).await;
+                    source_recorded = true;
+                    search.hits
+                }
+                Err(e) => {
+                    if let Some(inv) = &e.invocation {
+                        self.mtproto_pool.handle_invocation_error(&account_id, inv);
+                    }
+                    self.record_source_result(src, Err(&e.msg)).await;
+                    return Err(SousouError::Crawler(e.msg));
+                }
+            }
         };
 
         let now = Utc::now();
         let mut peer_ids: Vec<i64> = Vec::new();
+        let mut clue_targets: Vec<String> = Vec::new();
         for hit in &hits {
             let Some(peer) = peer_from_hit(hit, now) else {
                 continue;
             };
             let peer_id = peer.id;
+            let follow_target = peer.username.as_ref().map(|u| format!("@{u}")).or_else(|| {
+                peer.invite_hash
+                    .as_ref()
+                    .map(|h| format!("https://t.me/+{h}"))
+            });
             match self.engine.ingest_peer_clue(peer).await {
-                Ok(_) => peer_ids.push(peer_id),
+                Ok(is_clue) => {
+                    peer_ids.push(peer_id);
+                    if is_clue {
+                        if let Some(target) = follow_target {
+                            clue_targets.push(target);
+                        }
+                    }
+                }
                 Err(e) => warn!("keyword clue ingest skipped {}: {e}", hit.url),
             }
         }
-        if let Some(src) = source.as_ref() {
-            self.record_source_result(src, Ok(now)).await;
+        if !source_recorded {
+            if let Some(src) = source.as_ref() {
+                self.record_source_result(src, Ok(now)).await;
+            }
         }
+
+        let switches = collection_switches_cached(self.engine.storage.as_ref()).await;
+        let mut harvest_enqueued = 0usize;
+        if switches.harvest_enabled {
+            let link_source_id = task.source_id.or_else(|| source.as_ref().map(|s| s.id));
+            for target in clue_targets {
+                match enqueue_link_collect_task_storage(
+                    self.engine.storage.as_ref(),
+                    &target,
+                    link_source_id,
+                    "harvest",
+                    20,
+                    Some(task.id),
+                )
+                .await
+                {
+                    Ok(Some(_)) => harvest_enqueued += 1,
+                    Ok(None) => {}
+                    Err(e) => warn!("could not enqueue harvest task for {target}: {e}"),
+                }
+            }
+            if harvest_enqueued > 0 {
+                payload["harvest_enqueued"] = json!(harvest_enqueued);
+            }
+        }
+
         payload["result_peer_ids"] = json!(peer_ids);
         Ok(CollectionTaskOutcome {
             result_count: peer_ids.len() as i32,
@@ -306,6 +589,384 @@ impl ThreeChannelCrawler {
     }
 }
 
+struct RemoteErr {
+    msg: String,
+    invocation: Option<InvocationError>,
+}
+
+impl RemoteErr {
+    fn invocation(stage: &str, err: InvocationError) -> Self {
+        Self {
+            msg: format!("{stage}: {err}"),
+            invocation: Some(err),
+        }
+    }
+
+    fn msg(stage: &str, detail: impl std::fmt::Display) -> Self {
+        Self {
+            msg: format!("{stage}: {detail}"),
+            invocation: None,
+        }
+    }
+}
+
+struct RemoteSearchResult {
+    hits: Vec<KeywordHit>,
+    pages: i32,
+    reply_text: String,
+}
+
+struct ParsedReply {
+    hits: Vec<KeywordHit>,
+    next_callback: Option<Vec<u8>>,
+}
+
+async fn remote_keyword_search(
+    client: &Client,
+    target_username: &str,
+    source_kind: &str,
+    keyword: &str,
+    max_pages: i32,
+    timeout_secs: i32,
+    send_start: bool,
+) -> std::result::Result<RemoteSearchResult, RemoteErr> {
+    let resolved = client
+        .resolve_username(target_username)
+        .await
+        .map_err(|e| RemoteErr::invocation("解析渠道目标失败", e))?
+        .ok_or_else(|| RemoteErr::msg("渠道目标不存在", format!("@{target_username}")))?;
+    if source_kind == "third_party_bot" {
+        if !matches!(&resolved, Peer::User(u) if u.is_bot()) {
+            return Err(RemoteErr::msg(
+                "第三方 Bot 渠道目标不是机器人账号",
+                format!("@{target_username}"),
+            ));
+        }
+    } else if matches!(&resolved, Peer::User(_)) {
+        return Err(RemoteErr::msg(
+            "搜索群组渠道目标不是群组/频道",
+            format!("@{target_username}"),
+        ));
+    }
+    let peer_ref = resolved
+        .to_ref()
+        .await
+        .map_err(|e| RemoteErr::msg("获取目标 peer 引用失败", e))?
+        .ok_or_else(|| RemoteErr::msg("无法获取目标 peer 引用", format!("@{target_username}")))?;
+    let me_id = client
+        .get_me()
+        .await
+        .map_err(|e| RemoteErr::invocation("获取当前账号失败", e))?
+        .id();
+
+    if send_start && source_kind == "third_party_bot" {
+        client
+            .send_message(peer_ref, InputMessage::new().text("/start"))
+            .await
+            .map_err(|e| RemoteErr::invocation("发送 /start 失败", e))?;
+        sleep(Duration::from_secs(1)).await;
+    }
+
+    let sent = client
+        .send_message(peer_ref, InputMessage::new().text(keyword.to_string()))
+        .await
+        .map_err(|e| RemoteErr::invocation("发送关键词失败", e))?;
+    let sent_id = sent.id();
+    let timeout = timeout_secs.max(5) as u64;
+    let deadline = TokioInstant::now() + Duration::from_secs(timeout);
+
+    let reply = loop {
+        let mut iter = client.iter_messages(peer_ref).limit(30);
+        let mut best: Option<Message> = None;
+        let mut fallback: Option<Message> = None;
+        loop {
+            let next = iter
+                .next()
+                .await
+                .map_err(|e| RemoteErr::invocation("读取搜索结果消息失败", e))?;
+            let Some(m) = next else { break };
+            if m.id() <= sent_id {
+                break;
+            }
+            if m.sender_id() == Some(me_id) {
+                continue;
+            }
+            let sender_known = m.sender().is_some();
+            let sender_is_bot = matches!(m.sender(), Some(Peer::User(u)) if u.is_bot());
+            if sender_known && !sender_is_bot {
+                continue;
+            }
+            if has_result_content(&m, target_username) {
+                if best.as_ref().map(|b| m.id() < b.id()).unwrap_or(true) {
+                    best = Some(m);
+                }
+            } else if fallback.as_ref().map(|b| m.id() < b.id()).unwrap_or(true) {
+                fallback = Some(m);
+            }
+        }
+        if let Some(m) = best {
+            break m;
+        }
+        if TokioInstant::now() >= deadline {
+            if let Some(m) = fallback {
+                break m;
+            }
+            return Err(RemoteErr::msg(
+                "等待搜索机器人回复超时",
+                format!("{timeout}s"),
+            ));
+        }
+        sleep(Duration::from_millis(600)).await;
+    };
+
+    let reply_text: String = reply.text().chars().take(500).collect();
+    let mut parsed = parse_search_message(&reply, target_username);
+    let mut seen = HashSet::new();
+    let mut hits = Vec::new();
+    append_hits(&mut hits, &mut seen, parsed.hits);
+    let mut pages = 1i32;
+    let mut msg_id = reply.id();
+    let mut signature = message_signature(&reply);
+    let mut next_callback = parsed.next_callback.take();
+    let max_pages = max_pages.max(1);
+
+    while let Some(data) = next_callback.take() {
+        if pages >= max_pages {
+            break;
+        }
+        let req = tl::functions::messages::GetBotCallbackAnswer {
+            game: false,
+            peer: tl::enums::InputPeer::from(&peer_ref),
+            msg_id,
+            data: Some(data),
+            password: None,
+        };
+        if let Err(e) = client.invoke(&req).await {
+            warn!("翻页按钮点击失败（停止在第 {pages} 页）: {e}");
+            break;
+        }
+        let Some(updated) = wait_for_next_page(
+            client,
+            peer_ref,
+            msg_id,
+            &signature,
+            timeout_secs,
+            target_username,
+        )
+        .await
+        else {
+            break;
+        };
+        let page_parsed = parse_search_message(&updated, target_username);
+        append_hits(&mut hits, &mut seen, page_parsed.hits);
+        signature = message_signature(&updated);
+        msg_id = updated.id();
+        next_callback = page_parsed.next_callback;
+        pages += 1;
+    }
+
+    Ok(RemoteSearchResult {
+        hits,
+        pages,
+        reply_text,
+    })
+}
+
+async fn wait_for_next_page(
+    client: &Client,
+    peer_ref: PeerRef,
+    msg_id: i32,
+    old_signature: &str,
+    timeout_secs: i32,
+    target_username: &str,
+) -> Option<Message> {
+    let timeout = timeout_secs.max(5) as u64;
+    let deadline = TokioInstant::now() + Duration::from_secs(timeout);
+    let mut round = 0u32;
+    loop {
+        sleep(Duration::from_millis(500)).await;
+        round += 1;
+        if let Ok(rows) = client.get_messages_by_id(peer_ref, &[msg_id]).await {
+            if let Some(Some(m)) = rows.first() {
+                if message_signature(m) != old_signature {
+                    return Some(m.clone());
+                }
+            }
+        }
+        if round % 2 == 0 {
+            let mut iter = client.iter_messages(peer_ref).limit(6);
+            while let Ok(Some(m)) = iter.next().await {
+                if m.id() <= msg_id {
+                    break;
+                }
+                let sender_ok =
+                    matches!(m.sender(), Some(Peer::User(u)) if u.is_bot()) || m.sender().is_none();
+                if sender_ok && has_result_content(&m, target_username) {
+                    return Some(m);
+                }
+            }
+        }
+        if TokioInstant::now() >= deadline {
+            return None;
+        }
+    }
+}
+
+fn append_hits(dst: &mut Vec<KeywordHit>, seen: &mut HashSet<String>, src: Vec<KeywordHit>) {
+    for hit in src {
+        let key = SnowballTarget::parse_single(&hit.url)
+            .map(|t| t.canonical_string().to_lowercase())
+            .unwrap_or_else(|| hit.url.trim().to_lowercase());
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        dst.push(hit);
+    }
+}
+
+fn parse_search_message(msg: &Message, exclude_username: &str) -> ParsedReply {
+    let mut hits = Vec::new();
+    let mut next_callback = None;
+    let text = msg.text();
+    if let Some(tl::enums::ReplyMarkup::ReplyInlineMarkup(markup)) = msg.reply_markup() {
+        for row in markup.rows {
+            let tl::enums::KeyboardInlineButtonRow::Row(row) = row;
+            for button in row.buttons {
+                let tl::enums::KeyboardInlineButton::Button(btn) = button;
+                let label = btn.text.trim().to_string();
+                match btn.r#type {
+                    tl::enums::InlineButtonType::Url(u) => {
+                        if let Some(url) = resource_url(&u.url, exclude_username) {
+                            hits.push(KeywordHit {
+                                url,
+                                title: label,
+                                about: String::new(),
+                                kind: "channel".to_string(),
+                            });
+                        }
+                    }
+                    tl::enums::InlineButtonType::WebView(w) => {
+                        if let Some(url) = resource_url(&w.url, exclude_username) {
+                            hits.push(KeywordHit {
+                                url,
+                                title: label,
+                                about: String::new(),
+                                kind: "channel".to_string(),
+                            });
+                        }
+                    }
+                    tl::enums::InlineButtonType::Callback(cb) => {
+                        if next_callback.is_none() && is_next_page_label(&label) {
+                            next_callback = Some(cb.data);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // Reply text may also carry t.me links directly.
+    for m in TME_LINK_RE.find_iter(text) {
+        let raw = m.as_str();
+        if raw.contains('?') {
+            continue;
+        }
+        if let Some(url) = resource_url(raw, exclude_username) {
+            let line = text
+                .lines()
+                .find(|line| line.contains(raw))
+                .unwrap_or("")
+                .trim();
+            let about: String = line.chars().take(200).collect();
+            hits.push(KeywordHit {
+                url,
+                title: String::new(),
+                about,
+                kind: "channel".to_string(),
+            });
+        }
+    }
+    ParsedReply {
+        hits,
+        next_callback,
+    }
+}
+
+fn resource_url(raw: &str, exclude_username: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains('?') || raw.contains('#') {
+        return None;
+    }
+    match SnowballTarget::parse_single(raw)? {
+        SnowballTarget::PublicUsername(uname) => {
+            if uname.eq_ignore_ascii_case(exclude_username) {
+                return None;
+            }
+            Some(format!("https://t.me/{uname}"))
+        }
+        SnowballTarget::PrivateInviteHash(hash) => Some(format!("https://t.me/+{hash}")),
+        SnowballTarget::TelegraphUrl(_) => None,
+    }
+}
+
+fn is_next_page_label(label: &str) -> bool {
+    let l = label.trim().to_lowercase();
+    if l.is_empty()
+        || l.contains("上一页")
+        || l.contains("上页")
+        || l.contains("prev")
+        || l.contains("back")
+    {
+        return false;
+    }
+    l.contains("下一页")
+        || l.contains("下页")
+        || l.contains("next")
+        || matches!(l.as_str(), "»" | "›" | "→" | "➡" | "➡️" | ">" | ">>" | "»»")
+}
+
+fn has_result_content(msg: &Message, exclude_username: &str) -> bool {
+    if !parse_search_message(msg, exclude_username).hits.is_empty() {
+        return true;
+    }
+    if let Some(tl::enums::ReplyMarkup::ReplyInlineMarkup(markup)) = msg.reply_markup() {
+        for row in markup.rows {
+            let tl::enums::KeyboardInlineButtonRow::Row(row) = row;
+            for button in row.buttons {
+                let tl::enums::KeyboardInlineButton::Button(btn) = button;
+                if matches!(btn.r#type, tl::enums::InlineButtonType::Callback(_))
+                    && is_next_page_label(&btn.text)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn message_signature(msg: &Message) -> String {
+    let mut parts = vec![msg.text().to_string()];
+    if let Some(tl::enums::ReplyMarkup::ReplyInlineMarkup(markup)) = msg.reply_markup() {
+        for row in markup.rows {
+            let tl::enums::KeyboardInlineButtonRow::Row(row) = row;
+            for button in row.buttons {
+                let tl::enums::KeyboardInlineButton::Button(btn) = button;
+                parts.push(btn.text);
+                match btn.r#type {
+                    tl::enums::InlineButtonType::Url(u) => parts.push(u.url),
+                    tl::enums::InlineButtonType::WebView(w) => parts.push(w.url),
+                    tl::enums::InlineButtonType::Callback(cb) => {
+                        parts.push(format!("cb:{:?}", cb.data))
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    parts.join("|")
+}
+
 fn keyword_hits_from_payload(payload: &Value) -> Vec<KeywordHit> {
     let Some(items) = payload.get("mock_results").and_then(|v| v.as_array()) else {
         return Vec::new();
@@ -405,4 +1066,87 @@ fn peer_from_hit(hit: &KeywordHit, now: DateTime<Utc>) -> Option<TgPeer> {
         last_message_at: None,
         updated_at: now,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resource_url_filters_non_resource_and_bot_start_links() {
+        assert_eq!(
+            resource_url("https://t.me/test_channel", "searchbot").as_deref(),
+            Some("https://t.me/test_channel")
+        );
+        assert_eq!(
+            resource_url("https://t.me/test_channel?start=abc", "searchbot"),
+            None
+        );
+        assert_eq!(resource_url("https://t.me/searchbot", "searchbot"), None);
+        assert_eq!(
+            resource_url("https://t.me/share/url?url=abc", "searchbot"),
+            None
+        );
+        assert_eq!(
+            resource_url("https://example.com/test_channel", "searchbot"),
+            None
+        );
+    }
+
+    #[test]
+    fn next_page_label_recognizes_common_pagination_buttons() {
+        assert!(is_next_page_label("下一页"));
+        assert!(is_next_page_label("➡️ 下一页"));
+        assert!(is_next_page_label("Next"));
+        assert!(is_next_page_label("»"));
+        assert!(!is_next_page_label("上一页"));
+        assert!(!is_next_page_label("Prev"));
+        assert!(!is_next_page_label("频道"));
+    }
+
+    #[test]
+    fn peer_from_hit_uses_deterministic_id_and_g_tier() {
+        let now = Utc::now();
+        let peer = peer_from_hit(
+            &KeywordHit {
+                url: "https://t.me/test_clue_channel".into(),
+                title: "线索频道".into(),
+                about: String::new(),
+                kind: "channel".into(),
+            },
+            now,
+        )
+        .expect("peer");
+        assert_eq!(peer.id, deterministic_peer_id("test_clue_channel"));
+        assert_eq!(peer.tier, "G");
+        assert_eq!(peer.status, "active");
+        assert_eq!(peer.username.as_deref(), Some("test_clue_channel"));
+        assert_eq!(peer.title, "线索频道");
+    }
+
+    #[test]
+    fn append_hits_deduplicates_canonical_targets() {
+        let mut dst = Vec::new();
+        let mut seen = HashSet::new();
+        append_hits(
+            &mut dst,
+            &mut seen,
+            vec![
+                KeywordHit {
+                    url: "https://t.me/Dedup_Channel".into(),
+                    title: "a".into(),
+                    about: String::new(),
+                    kind: "channel".into(),
+                },
+                KeywordHit {
+                    url: "@dedup_channel".into(),
+                    title: "b".into(),
+                    about: String::new(),
+                    kind: "channel".into(),
+                },
+            ],
+        );
+        assert_eq!(dst.len(), 1);
+        assert_eq!(dst[0].title, "a");
+    }
 }

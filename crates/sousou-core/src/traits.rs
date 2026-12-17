@@ -333,6 +333,8 @@ pub trait StorageRepository: Send + Sync {
         payload: Option<&serde_json::Value>,
     ) -> Result<bool>;
     async fn retry_collection_task(&self, id: i64) -> Result<Option<CollectionTask>>;
+    /// 只在任务仍排队时提升优先级/触发来源（交互搜索插队）；执行中不抢占。
+    async fn boost_collection_task(&self, id: i64, trigger: &str, priority: i32) -> Result<Option<CollectionTask>>;
     // --- Menu orchestration & rankings (P3) ---
     async fn list_menu_items(&self) -> Result<Vec<MenuItem>>;
     async fn upsert_menu_item(&self, item: &MenuItem) -> Result<MenuItem>;

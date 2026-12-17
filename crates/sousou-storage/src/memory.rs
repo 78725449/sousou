@@ -2322,6 +2322,25 @@ impl StorageRepository for MemoryStorage {
         row.updated_at = Some(now);
         Ok(Some(row.clone()))
     }
+
+    async fn boost_collection_task(
+        &self,
+        id: i64,
+        trigger: &str,
+        priority: i32,
+    ) -> Result<Option<CollectionTask>> {
+        let now = Utc::now();
+        let mut rows = self.collection_tasks.write();
+        let Some(row) = rows.iter_mut().find(|t| t.id == id && t.state == "queued") else {
+            return Ok(None);
+        };
+        if priority > row.priority {
+            row.priority = priority;
+            row.trigger = trigger.to_string();
+            row.updated_at = Some(now);
+        }
+        Ok(Some(row.clone()))
+    }
     async fn upsert_submission_review(&self, review: &SubmissionReview) -> Result<SubmissionReview> {
         let now = Utc::now();
         let mut rows = self.submission_reviews.write();

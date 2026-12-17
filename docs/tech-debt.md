@@ -67,12 +67,16 @@
 - **待补全**：全部广告位清单（`top_keyword`、`button_sponsor`、`inline_top`、群内定时广告 `timed_ads`、群内置顶广告 `ad_top`、其他新增类型）及每个 `placement × tier(A/B/C)` 的投放面/位置/匹配范围/频控/轮播/租期/价格；统一数据字段（tier、租期起止）与 slot planner；租期租金 vs 租期内 CPM 计费方式。
 - **现有实现差距**：`AdAuctionEngine::select_ads` 仅处理 `top_keyword`/`button_sponsor`，`inline_top` 未接入；无 tier/租期字段、无 1–10 位注入、无统一 slot 规则。
 
-## TD-009 第三方搜索协议号执行器（关键词发送 / 翻页解析）尚未接入
+## TD-009 第三方搜索协议号执行器（已接入，待真实账号联调）
 
-- **状态**：待适配（2026-12-17 已打通调度骨架）
-- **位置**：`crates/sousou-crawler/src/collection.rs::process_keyword_collect`
-- **现状**：统一任务队列、渠道解析、G 档线索入库、Lease 领取与失败重试已实现；无真实 userbot 适配器时非 mock 任务失败并提示。离线测试通过 `payload.mock_results` 验证解析入库。
-- **处理方向**：基于 `MtprotoAccountPool::acquire_executor_lease`（own_search 用 `executor_reserved`）实现：向自建搜索群 / 第三方 Bot 发关键词 → 等待回复 → 解析结果按钮 → 递归翻页到 `max_pages` → 产出 `KeywordHit`；监听外部搜索群仅解析用户关键词并入队 `group_listen`，不解析 Bot 回复。补充同关键词在途去重时对 `own_search` 的优先级提升（当前仅复用已有 queued/processing 任务，不抢占正在翻页的任务）。
+- **状态**：实现已落地（2026-12-17），待真实 TG 协议号与目标搜索群/Bot 联调
+- **位置**：`crates/sousou-crawler/src/collection.rs`、`mtproto_pool.rs`
+- **已实现**：
+  - `keyword_collect` 真实执行：executor 租约（支持渠道 `bound_account` 绑定）→ `resolve_username` → 发关键词 → 轮询机器人回复 → 解析 URL/WebView 按钮与文本 `t.me` 链接 → 解析回调按钮并通过 `messages.GetBotCallbackAnswer` 递归翻页到 `max_pages` → 去重落 G 档；超时/失败记录来源 `last_error` 并保留任务重试；FloodWait 回写账号状态。
+  - `listener` 账号通过 `stream_updates` 监听已启用搜索群，仅提取非 bot 用户文本关键词入队 `group_listen`（60s 同词去重）。
+  - 前台搜索（Bot `send_search` / MiniApp `explain_search` `record_search=true`）异步触发 `own_search` 高优先级任务（1000）；已有 queued 同词任务通过 `boost_collection_task` 提权，不抢占执行中任务；无渠道/无健康 executor 时自动不入队。
+  - `collection_switches`（`federation_search_enabled` 默认开、`harvest_enabled` 默认关）后台可切换；打开顺路采集后为 G 档线索自动创建 `link_collect` 子任务。
+- **剩余**：真实第三方机器人 UI/翻页按钮文案可能不同，需要真号联调后按 `parser_version` 细化解析；监听外部群时当前以群消息文本本身为关键词（必要时可加清洗规则）；运行中新增 `listener` 角色需重启会话才建立更新流。
 
 ## TD-010 G 档线索按来源关键词可检索的索引归因
 

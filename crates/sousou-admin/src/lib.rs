@@ -687,6 +687,15 @@ async fn explain_search(
         Some("safe_ios") => BotProfileMode::SafeIos,
         _ => BotProfileMode::FullAccess,
     };
+    if body.record_search.unwrap_or(true) {
+        let query = body.query.trim().to_string();
+        if !query.is_empty() {
+            let storage = st.engine.storage.clone();
+            tokio::spawn(async move {
+                let _ = sousou_crawler::collection::trigger_own_search(storage.as_ref(), &query).await;
+            });
+        }
+    }
     let req = SearchRequest {
         raw_query: body.query,
         category_filter: body.category.as_deref().and_then(DocKind::from_str_lossy),

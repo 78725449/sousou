@@ -1134,3 +1134,134 @@ async fn collection_worker_claims_and_completes_keyword_task() {
         .expect("worker ingested G-tier clue");
     assert_eq!(clue.peer.tier, "G");
 }
+
+
+#[tokio::test]
+async fn collection_switches_trigger_own_search_and_harvest() {
+    let h = Harness::start().await;
+
+    let (status, body) = h.admin("GET", "/api/admin/collection-switches", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["federation_search_enabled"], true);
+    assert_eq!(body["harvest_enabled"], false);
+
+    assert!(sousou_crawler::collection::trigger_own_search(h.storage.as_ref(), "触发采集测试词")
+        .await
+        .unwrap()
+        .is_none());
+
+    let src = h
+        .storage
+        .upsert_collection_source(&CollectionSource {
+            id: 0,
+            name: "触发搜索群".into(),
+            kind: "search_group".into(),
+            mode: "active".into(),
+            target: "https://t.me/trigger_search_demo".into(),
+            enabled: true,
+            priority: 10,
+            rate_limit_per_min: 6,
+            max_pages: 2,
+            reply_timeout_secs: 5,
+            parser_version: "v1".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    h.storage
+        .upsert_crawler_account(&CrawlerAccount {
+            id: "exec_1".into(),
+            phone_masked: "+100".into(),
+            session_path: "mem".into(),
+            proxy_url: None,
+            status: "healthy".into(),
+            flood_wait_until: None,
+            joined_groups_count: 0,
+            daily_joins: 0,
+            total_crawled: 0,
+            health_score: 100.0,
+            roles: vec!["executor".into()],
+            cooldown_until: None,
+        })
+        .await
+        .unwrap();
+
+    let task = sousou_crawler::collection::trigger_own_search(h.storage.as_ref(), "触发采集测试词")
+        .await
+        .unwrap()
+        .expect("own search task");
+    assert_eq!(task.kind, "keyword_collect");
+    assert_eq!(task.trigger, "own_search");
+    assert_eq!(task.priority, 1000);
+
+    let low = h
+        .storage
+        .create_collection_task(&CollectionTask {
+            kind: "keyword_collect".into(),
+            source_id: Some(src.id),
+            target: "队列提权词".into(),
+            trigger: "group_listen".into(),
+            priority: 10,
+            state: "queued".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let boosted = sousou_crawler::collection::trigger_own_search(h.storage.as_ref(), "队列提权词")
+        .await
+        .unwrap()
+        .expect("boosted task");
+    assert_eq!(boosted.id, low.id);
+    assert_eq!(boosted.priority, 1000);
+    assert_eq!(boosted.trigger, "own_search");
+
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/collection-switches",
+            Some(json!({ "federation_search_enabled": false })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["federation_search_enabled"], false);
+    assert!(sousou_crawler::collection::trigger_own_search(h.storage.as_ref(), "关闭后不触发")
+        .await
+        .unwrap()
+        .is_none());
+
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/collection-switches",
+            Some(json!({ "federation_search_enabled": true, "harvest_enabled": true })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["harvest_enabled"], true);
+
+    let kw_task = h
+        .storage
+        .create_collection_task(&CollectionTask {
+            kind: "keyword_collect".into(),
+            source_id: Some(src.id),
+            target: "顺路采集词".into(),
+            trigger: "manual".into(),
+            priority: 10,
+            state: "queued".into(),
+            payload: json!({ "mock_results": [{ "url": "@harvest_alpha", "title": "Harvest Alpha" }] }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let outcome = h.crawler.process_collection_task(&kw_task).await.unwrap();
+    assert_eq!(outcome.result_count, 1);
+    assert_eq!(outcome.payload["harvest_enqueued"], 1);
+    let links = h
+        .storage
+        .list_collection_tasks(Some("queued"), Some("link_collect"), Some(src.id), 20)
+        .await
+        .unwrap();
+    assert!(links.iter().any(|t| {
+        t.target == "@harvest_alpha" && t.trigger == "harvest" && t.parent_task_id == Some(kw_task.id)
+    }));
+}

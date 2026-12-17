@@ -263,7 +263,7 @@
 - **租约语义**：`acquire_lease` 一次只给一个账号发一个 `AccountLease`；同一账号同一时刻最多一个 active lease；任务结束必须 `release_lease`（成功计数 + 按角色写主动冷却）。`acquire_executor_lease(interactive=true)` 优先 `executor_reserved` 再空闲 `executor`；`interactive=false` 只用普通 `executor`；`acquire_listener_lease` 只用 `listener`。
 - **优先级与冷却**：交互式用户搜索可越过主动 `cooldown_until`（用已空闲账号/预留账号立即执行），但**永不越过** `flood_wait_until / banned / disabled` 平台硬限制；后台任务遵守主动冷却。同关键词在途/冷却去重（任务层实现）；不抢占正在翻页的任务。
 - **采集路由**：公开频道/群优先 `t.me/s` web mirror（0 协议号）；相似频道/私密 invite/私密群内容走对应角色协议号；第三方关键词执行走 executor 池；用户搜索本身和 Bot 管理员提交不消耗协议号（仅当需要第三方补数据时才触发 executor；公开提交走 web mirror，私密提交仍需 resident）。
-- **账号角色维护**：`POST /api/crawler/accounts/{id}/roles`（admin token）更新内存池与数据库；后台「采集管理 → 采集账号」展示角色并可配置。
+- **账号角色维护**：`POST /api/crawler/accounts/{id}/roles`（admin token）更新内存池与数据库；后台「采集管理 → 采集账号」展示角色并可配置。`listener` 角色负责搜索群更新流（需在会话加载时具备该角色，运行中新增需重启）。
 
 ### 16.4 采集编排契约（2026-12-17 锁定）
 
@@ -271,6 +271,10 @@
 - **任务类型**：`keyword_collect`（关键词 → 第三方搜索结果链接 → G 档资源）、`link_collect`（链接/资源补采集）、`submission_collect`（收录申请采集）；状态 `queued / processing / done / failed`，租约字段 `lease_owner / lease_until / attempts`，PostgreSQL 领取用 `FOR UPDATE SKIP LOCKED`。
 - **渠道配置**：`search_group`（mode: `listen` 被动监听 / `active` 主动搜索 / `listen_active` 两者）与 `third_party_bot`（mode: `active` / `fallback` 回退）。搜索群优先，第三方 Bot 只做回退；被动监听渠道不执行主动搜索。
 - **结果落盘**：关键词结果直接落统一资源 `tg_peers.tier = G` + `peer:<id>` 搜索卡片（`ingest_peer_clue`，不升级已有 F/E/D，不降级）；G 首次采集成功由 `ingest_peer` 升 F，认领/审核通过升 E，E 满 30 天毕业 D。来源归因写在任务 `payload`（`keyword / source_name / result_peer_ids`），采集列表反查展示，不另建表。
-- **调度 worker**：`ThreeChannelCrawler::spawn_collection_workers` 随 `CRAWLER_ENABLED=true` 启动；`COLLECTION_WORKER_CONCURRENCY` 可调。真实第三方搜索协议号执行器尚未接入：非 mock 任务会明确失败并保留重试；离线测试用 `payload.mock_results` 跑通解析与入库链路。
+- **调度 worker**：`ThreeChannelCrawler::spawn_collection_workers` 随 `CRAWLER_ENABLED=true` 启动；`COLLECTION_WORKER_CONCURRENCY` 可调。`keyword_collect` 真实执行走 `executor`/`executor_reserved` 租约：`resolve_username` 渠道目标 → 发关键词 → 轮询机器人回复 → 解析 URL/WebView 按钮与文本 t.me 链接 → 点击“下一页”类回调按钮（`messages.GetBotCallbackAnswer`）递归翻页到 `max_pages` → G 档入库。`payload.mock_results` 仍作为离线适配器用于测试；`send_start` 可先发 `/start` 再发关键词。
+- **搜索群监听**：`listener` 角色账号在加载会话时建立 `client.stream_updates`，只接收用户文本关键词（忽略 bot 消息、命令、链接、超长文本），按已启用的 `search_group`（`listen` / `listen_active`）匹配群聊并创建 `group_listen` 任务（60s 同词去重）。运行中新增 `listener` 角色需重启/重载会话才会建立更新流（日志会提示）。
+- **两个开关（`app_settings.collection_switches`）**：`federation_search_enabled` 默认 `true`；`harvest_enabled` 默认 `false`。后台「采集列表」工具栏可即时切换，`GET/POST /api/admin/collection-switches`。
+- **前台搜索触发聚合**：Bot `send_search` 与 MiniApp `/api/search/explain`（仅 `record_search=true`）异步调用 `trigger_own_search`，不阻塞搜索响应；仅当聚合开关开启、存在可主动搜索的启用渠道、且至少一个健康 executor 账号时入队 `own_search` 高优先级任务（priority 1000；已有 queued 同词任务会被 `boost_collection_task` 提权，执行中任务不抢占）。
+- **顺路采集**：`harvest_enabled=true` 时，`keyword_collect` 对本次新入库/仍是 G 档的线索去重后创建 `link_collect` 子任务（`trigger=harvest`、`parent_task_id` 指向父任务）；关闭时只落可搜索 G 档，不创建链接采集任务。
 - **后台「采集管理」导航**：采集列表（分类选择器 + 生命周期资源）/ 采集队列（采集中、待采集、完成、失败 + 添加任务 + 失败重试）/ 渠道配置 / 采集账号 / 采集节点。旧 `#crawler` 重定向到 `#crawl-list`；不再保留采集总览 KPI 与投喂表单。
 - **接口**：`GET/POST /api/admin/collection-sources`、`DELETE /api/admin/collection-sources/{id}`、`GET/POST /api/admin/collection-tasks`、`POST /api/admin/collection-tasks/{id}/retry`、`GET /api/admin/collection-list`；`immediate=true` 固定优先级 100 插队，普通入队默认 10。

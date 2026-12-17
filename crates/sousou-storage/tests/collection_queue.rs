@@ -169,6 +169,15 @@ async fn collection_sources_and_tasks_roundtrip() {
         assert_eq!(failed_row.error, "boom", "[{name}]");
         assert!(failed_row.finished_at.is_some(), "[{name}]");
 
+        let boosted = store
+            .boost_collection_task(mid.id, "own_search", 500)
+            .await
+            .unwrap()
+            .expect("queued task can be boosted");
+        assert_eq!(boosted.priority, 500, "[{name}]");
+        assert_eq!(boosted.trigger, "own_search", "[{name}]");
+        assert!(store.boost_collection_task(high.id, "own_search", 999).await.unwrap().is_none(), "[{name}] processing task is not preempted");
+
         let requeued = store
             .retry_collection_task(high.id)
             .await

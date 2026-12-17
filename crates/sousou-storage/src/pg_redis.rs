@@ -3551,6 +3551,31 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(row.as_ref().map(Self::row_to_collection_task))
     }
 
+    async fn boost_collection_task(
+        &self,
+        id: i64,
+        trigger: &str,
+        priority: i32,
+    ) -> Result<Option<CollectionTask>> {
+        let row = sqlx::query(
+            r#"
+            UPDATE collection_tasks SET
+                trigger_kind = CASE WHEN $2 > priority THEN $3 ELSE trigger_kind END,
+                priority = GREATEST(priority, $2),
+                updated_at = NOW()
+            WHERE id = $1 AND state = 'queued'
+            RETURNING *
+            "#,
+        )
+        .bind(id)
+        .bind(priority)
+        .bind(trigger)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.as_ref().map(Self::row_to_collection_task))
+    }
+
     async fn upsert_submission_review(&self, review: &SubmissionReview) -> Result<SubmissionReview> {
         let status = if review.status.is_empty() { "pending" } else { review.status.as_str() };
         let row = sqlx::query(

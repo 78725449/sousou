@@ -97,6 +97,10 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         )
         .route("/api/admin/collection-tasks/{id}/retry", post(admin_retry_collection_task))
         .route("/api/admin/collection-list", get(admin_collection_list))
+        .route(
+            "/api/admin/collection-switches",
+            get(admin_get_collection_switches).post(admin_set_collection_switches),
+        )
         .route_layer(middleware::from_fn_with_state(state, require_admin))
 }
 
@@ -5533,4 +5537,35 @@ fn tier_sort_key(tier: &str) -> u8 {
         "D" => 3,
         _ => 4,
     }
+}
+
+pub async fn admin_get_collection_switches(State(st): State<AdminState>) -> ApiResult {
+    let switches =
+        sousou_crawler::collection::load_collection_switches(st.engine.storage.as_ref()).await;
+    Ok(Json(json!(switches)))
+}
+
+#[derive(Deserialize)]
+pub struct CollectionSwitchesReq {
+    pub federation_search_enabled: Option<bool>,
+    pub harvest_enabled: Option<bool>,
+}
+
+pub async fn admin_set_collection_switches(
+    State(st): State<AdminState>,
+    Json(body): Json<CollectionSwitchesReq>,
+) -> ApiResult {
+    let mut switches =
+        sousou_crawler::collection::load_collection_switches(st.engine.storage.as_ref()).await;
+    if let Some(v) = body.federation_search_enabled {
+        switches.federation_search_enabled = v;
+    }
+    if let Some(v) = body.harvest_enabled {
+        switches.harvest_enabled = v;
+    }
+    let saved =
+        sousou_crawler::collection::save_collection_switches(st.engine.storage.as_ref(), &switches)
+            .await?;
+    audit(&st, "collection_switches.update", "collection", json!(saved)).await;
+    Ok(Json(json!(saved)))
 }

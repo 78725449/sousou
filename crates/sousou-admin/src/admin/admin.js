@@ -3322,7 +3322,10 @@ async function renderCrawlList(params) {
   const category = params.get('category') || 'all';
   const q = params.get('q') || '';
   const qs = new URLSearchParams({ kind, category, q, limit: '300' });
-  const data = await api(`/api/admin/collection-list?${qs.toString()}`);
+  const [data, sw] = await Promise.all([
+    api(`/api/admin/collection-list?${qs.toString()}`),
+    api('/api/admin/collection-switches').catch(() => ({ federation_search_enabled: true, harvest_enabled: false })),
+  ]);
   const rows = Array.isArray(data.rows) ? data.rows : [];
   const categories = Array.isArray(data.categories) ? data.categories : [];
   const catName = new Map(categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
@@ -3339,13 +3342,27 @@ async function renderCrawlList(params) {
     categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]),
   );
 
+  const saveSwitch = (patch) => api('/api/admin/collection-switches', { method: 'POST', body: patch });
+  const switchField = (label, checked, patch) => h('div', { class: 'switch-field' },
+    h('span', { text: label }),
+    switchEl({
+      checked: Boolean(checked), label,
+      onChange: async (v) => {
+        await saveSwitch({ [patch]: v });
+        toast(`${label}已${v ? '开启' : '关闭'}`);
+      },
+    }));
+
   const toolbar = h('div', { class: 'toolbar list-toolbar' },
     filterSelect('kind', kind, [
-      ['all', '全部分类'], ['channel', '📣 频道'], ['group', '👥 群组'], ['bot', '🤖 机器人'],
+      ['all', '全部类型'], ['channel', '📣 频道'], ['group', '👥 群组'], ['bot', '🤖 机器人'],
     ], '类型', (v) => go({ kind: v })),
     filterSelect('category', category, categoryOptions, '分类', (v) => go({ category: v })),
-    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), search),
-    button('搜索', () => go({ q: search.value.trim() }), 'btn btn-sm btn-primary'));
+    switchField('聚合搜索', sw.federation_search_enabled, 'federation_search_enabled'),
+    switchField('顺路采集', sw.harvest_enabled, 'harvest_enabled'),
+    h('div', { class: 'searchbox grow-sm' }, h('span', { class: 'ico', text: '🔍' }), search),
+    button('搜索', () => go({ q: search.value.trim() }), 'btn btn-sm btn-primary'),
+    refreshButton());
 
   const tierLabel = { G: 'G · 线索', F: 'F · 待认领', E: 'E · 新秀', D: 'D · 已收录' };
   const tierChip = (row) => {
@@ -3366,19 +3383,19 @@ async function renderCrawlList(params) {
           h('b', { text: row.title || `#${row.id}` }),
           h('span', { text: `${row.username ? `@${row.username} · ` : ''}${row.id}` })),
       },
-      { label: '类型', render: (row) => kindLabel(row.kind) },
-      { label: '档位', render: tierChip },
-      { label: '状态', render: (row) => badge(LABELS.peer, row.status) },
-      { label: '分类', render: (row) => (row.hot_category_id != null ? (catName.get(String(row.hot_category_id)) || '未分类') : '未分类') },
+      { label: '类型', class: 'tight', render: (row) => kindLabel(row.kind) },
+      { label: '档位', class: 'tight', render: tierChip },
+      { label: '状态', class: 'tight', render: (row) => badge(LABELS.peer, row.status) },
+      { label: '分类', class: 'tight', render: (row) => (row.hot_category_id != null ? (catName.get(String(row.hot_category_id)) || '未分类') : '未分类') },
       { label: '来源渠道', render: (row) => row.source || h('span', { class: 'muted', text: '—' }) },
       { label: '来源关键词', render: (row) => (row.keyword ? h('span', { class: 'wrap-anywhere', text: row.keyword }) : h('span', { class: 'muted', text: '—' })) },
-      { label: '成员', num: true, render: (row) => fmtCompact(row.member_count) },
-      { label: '内容数', num: true, render: (row) => fmtNum(row.doc_count ?? 0) },
-      { label: '更新时间', render: (row) => time(row.updated_at) },
+      { label: '成员', num: true, class: 'tight', render: (row) => fmtCompact(row.member_count) },
+      { label: '内容数', num: true, class: 'tight', render: (row) => fmtNum(row.doc_count ?? 0) },
+      { label: '更新时间', class: 'tight', render: (row) => time(row.updated_at) },
     ],
   });
 
-  return { body: h('div', {}, toolbar, table), actions: [refreshButton()] };
+  return { body: h('div', {}, toolbar, table), actions: [] };
 }
 
 async function renderCrawlQueue(params) {
