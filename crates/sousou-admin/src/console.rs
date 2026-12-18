@@ -5838,40 +5838,10 @@ pub async fn public_hot_keywords(
         .or_else(|| q.days.map(HotWindow::from_legacy_days))
         .unwrap_or(HotWindow::DEFAULT);
     let limit = q.limit.unwrap_or(20).clamp(1, 100);
-    let now = Utc::now();
-    let (from, to) = window.range(now);
-    // 多取一些用于 total 计数与趋势对比，最后再按 limit 截断。
-    let fetch = limit.max(300);
-    let rows = st.engine.storage.hot_keywords(from, to, fetch).await?;
-    // 自然热度 + 后台人工顺序；停用词不进入公开热搜。
-    let meta = st.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
-    let rows = sousou_core::hot::merge_hot_keywords(rows, &meta, false);
-    let (pfrom, pto) = window.previous_range(now);
-    let previous = st
-        .engine
-        .storage
-        .hot_keywords(pfrom, pto, fetch)
-        .await
-        .unwrap_or_default();
-    // 永不把涉及未成年的词放进热搜；其余照常统计，成人标记交给前端 18+ 开关筛选。
-    let sanitized: Vec<(String, i64)> = rows
-        .into_iter()
-        .filter(|(kw, _)| {
-            let compact: String = kw
-                .to_lowercase()
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect();
-            sousou_algo::video_vertical::explicit_minor_age(&compact).is_none()
-        })
-        .collect();
-    let total = sanitized.len();
-    let mut annotated = compute_hot_trends(sanitized, &previous);
-    for row in annotated.iter_mut() {
-        row.adult = sousou_algo::video_vertical::infer_nsfw_content(&row.keyword, &[]);
-    }
-    annotated.truncate(limit);
-    let keywords: Vec<serde_json::Value> = annotated
+    let data = sousou_bot::queries::hot_keywords(&st.engine, window, limit).await;
+    let total = data.total;
+    let keywords: Vec<serde_json::Value> = data
+        .keywords
         .into_iter()
         .enumerate()
         .map(|(i, r)| {
@@ -5915,51 +5885,12 @@ pub async fn public_discover_domains(
         .and_then(HotWindow::from_code)
         .unwrap_or(HotWindow::DEFAULT);
     let per_domain = q.limit.unwrap_or(8).clamp(1, 12);
-    let now = Utc::now();
-    let (from, to) = window.range(now);
-    let rows = st.engine.storage.hot_keywords(from, to, 500).await?;
-    let sanitized: Vec<(String, i64)> = rows
+    let data = sousou_bot::queries::discover_domains(&st.engine, window, per_domain).await;
+    let total = data.total;
+    let domains_json: Vec<serde_json::Value> = data
+        .clusters
         .into_iter()
-        .filter(|(kw, _)| {
-            let compact: String = kw
-                .to_lowercase()
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect();
-            sousou_algo::video_vertical::explicit_minor_age(&compact).is_none()
-        })
-        .collect();
-    let total = sanitized.len();
-
-    // 分类与运营覆盖来自后台「热搜管理」；DB 为空时退回内置编排。
-    let stored = st.engine.storage.list_hot_categories().await.ok().unwrap_or_default();
-    // 分类完全由后台编排：删空就是没有分类，不再回退到内置列表。
-    let mut domains: Vec<sousou_core::discover::DomainSpec> = Vec::new();
-    let mut id_to_index: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
-    for c in stored.iter().filter(|c| c.enabled) {
-        id_to_index.insert(c.id, domains.len());
-        domains.push(sousou_core::discover::DomainSpec {
-            emoji: c.emoji.clone(),
-            name: c.name.clone(),
-            keywords: c.keywords.clone(),
-        });
-    }
-    let meta = st.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
-    let rules: Vec<sousou_core::discover::ClusterRule> = meta
-        .iter()
-        .map(|m| sousou_core::discover::ClusterRule {
-            keyword: m.keyword.clone(),
-            category_index: m.category_id.and_then(|id| id_to_index.get(&id).copied()),
-            enabled: m.enabled,
-            sort: m.sort as i64,
-        })
-        .collect();
-    let (clusters, unmatched) =
-        sousou_core::discover::cluster_with_rules(&sanitized, &domains, &rules, per_domain);
-    let domains_json: Vec<serde_json::Value> = clusters
-        .into_iter()
-        .enumerate()
-        .map(|(_i, c)| {
+        .map(|c| {
             let catalog = c.catalog.clone();
             json!({
                 "emoji": c.emoji,
@@ -5974,7 +5905,8 @@ pub async fn public_discover_domains(
             })
         })
         .collect();
-    let new_hot: Vec<serde_json::Value> = unmatched
+    let new_hot: Vec<serde_json::Value> = data
+        .unmatched
         .into_iter()
         .take(per_domain)
         .map(|(k, n)| json!({ "keyword": k, "count": n }))
@@ -7409,3 +7341,5 @@ pub async fn admin_search_task_events(
     let events = st.engine.storage.list_search_task_events(id, 500).await?;
     Ok(Json(json!({ "task": task, "events": events })))
 }
+
+

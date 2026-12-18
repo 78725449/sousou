@@ -19,51 +19,9 @@ fn view(text: String, rows: Vec<Vec<ButtonSpec>>) -> PageView {
 pub(crate) async fn discover_hot_clusters(
     ctx: &BotRuntimeContext,
 ) -> (Vec<sousou_core::discover::DomainCluster>, Vec<(String, i64)>) {
-    let now = Utc::now();
-    let (from, to) = HotWindow::ThreeDays.range(now);
-    let rows = ctx
-        .engine
-        .storage
-        .hot_keywords(from, to, 300)
-        .await
-        .unwrap_or_default();
-    let sanitized: Vec<(String, i64)> = rows
-        .into_iter()
-        .filter(|(kw, _)| {
-            let compact: String = kw
-                .to_lowercase()
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect();
-            sousou_algo::video_vertical::explicit_minor_age(&compact).is_none()
-        })
-        .collect();
-    // 分类与运营覆盖来自后台「热搜管理」；DB 为空时退回内置编排。
-    let stored = ctx.engine.storage.list_hot_categories().await.unwrap_or_default();
-    // 分类完全由后台编排：删空就是没有分类，不再回退到内置列表。
-    let mut domains: Vec<sousou_core::discover::DomainSpec> = Vec::new();
-    let mut id_to_index: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
-    for c in stored.iter().filter(|c| c.enabled) {
-        id_to_index.insert(c.id, domains.len());
-        domains.push(sousou_core::discover::DomainSpec {
-            emoji: c.emoji.clone(),
-            name: c.name.clone(),
-            keywords: c.keywords.clone(),
-        });
-    }
-    let meta = ctx.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
-    let rules: Vec<sousou_core::discover::ClusterRule> = meta
-        .iter()
-        .map(|m| sousou_core::discover::ClusterRule {
-            keyword: m.keyword.clone(),
-            category_index: m.category_id.and_then(|id| id_to_index.get(&id).copied()),
-            enabled: m.enabled,
-            sort: m.sort as i64,
-        })
-        .collect();
-    sousou_core::discover::cluster_with_rules(&sanitized, &domains, &rules, 6)
+    let data = crate::queries::discover_domains(&ctx.engine, HotWindow::ThreeDays, 6).await;
+    (data.clusters, data.unmatched)
 }
-
 /// 🧭 发现首页（menu|discover）：领域来自热搜词的聚类，按热度总量排序；
 /// 未归类的热搜词进入「新热词」桶。
 pub(crate) async fn render_discover_categories(ctx: &BotRuntimeContext) -> PageView {
@@ -1189,26 +1147,7 @@ pub(crate) async fn render_hot_page(
     ctx: &BotRuntimeContext,
     window: HotWindow,
 ) -> PageView {
-    let now = Utc::now();
-    let (from, to) = window.range(now);
-    let rows = ctx
-        .engine
-        .storage
-        .hot_keywords(from, to, 300)
-        .await
-        .unwrap_or_default();
-    // 自然热度 + 后台人工顺序，与管理后台 / MiniApp 共用同一套规则。
-    let meta = ctx.engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
-    let rows = sousou_core::hot::merge_hot_keywords(rows, &meta, false);
-    let (pfrom, pto) = window.previous_range(now);
-    let previous = ctx
-        .engine
-        .storage
-        .hot_keywords(pfrom, pto, 200)
-        .await
-        .unwrap_or_default();
-    let mut hot = compute_hot_trends(rows, &previous);
-    hot.truncate(10);
+    let hot = crate::queries::hot_keywords(&ctx.engine, window, 10).await.keywords;
 
     let mut text = format!("🔥 热搜榜 · {}\n", window.label());
     if hot.is_empty() {
@@ -1273,6 +1212,8 @@ pub(crate) async fn render_hot_page(
     kb_rows.push(vec![ButtonSpec::callback("🔙 返回菜单", "a:nav.start")]);
     view(text, kb_rows).with_capability("hot.window")
 }
+
+
 
 
 

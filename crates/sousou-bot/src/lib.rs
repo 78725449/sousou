@@ -7,10 +7,12 @@ pub mod page_view;
 pub mod handlers;
 pub mod menu;
 pub mod pages;
+pub mod queries;
 pub mod jobs;
 pub mod render;
 
 pub use handlers::{BotRuntimeContext, MultiBotOrchestrator};
+
 
 
 
