@@ -2077,7 +2077,7 @@ async function loadMyBots() {
 }
 
 function renderBotsPageNodes() {
-  const nodes = [meSubpageHeader('我的机器人', '绑定自己的 Bot，与主 Bot 共用同一套菜单、搜索与钱包')];
+  const nodes = [meSubpageHeader('我的机器人', '通过系统 BOT 的「我的 → 克隆机器人」创建；共用同一套菜单、搜索与钱包')];
   if (!initData) {
     nodes.push(h('section', { class: 'growth-card' },
       h('div', { class: 'growth-card-sub', text: '请在 Telegram 内打开后管理你的机器人。' })));
@@ -2103,55 +2103,27 @@ function renderBotsPageNodes() {
   }
   const keywords = Array.isArray(data.name_keywords) ? data.name_keywords.filter(Boolean) : [];
   const keywordHint = keywords.length ? keywords.map((k) => `「${k}」`).join(' 或 ') : '品牌关键词';
-  const defaultName = data.default_name || `${keywords[0] || ''}助手`;
-  const maxPerUser = Number(data.max_per_user) || 3;
+    const maxPerUser = Number(data.max_per_user) || 3;
   const bots = Array.isArray(data.bots) ? data.bots : [];
 
-  const tokenInput = h('input', {
-    class: 'wallet-input', type: 'text', placeholder: '123456789:AA...', autocomplete: 'off',
-    'aria-label': 'Bot Token',
-  });
-  const nameInput = h('input', {
-    class: 'wallet-input', type: 'text', value: defaultName, maxlength: '64',
-    placeholder: `必须包含 ${keywordHint}`, 'aria-label': 'Bot 名称',
-  });
-  const bindBtn = h('button', { type: 'button', class: 'wallet-btn primary', text: '绑定机器人' });
-  bindBtn.addEventListener('click', async () => {
-    const token = tokenInput.value.trim();
-    const name = nameInput.value.trim();
-    if (!token) { notify('请填写 Bot Token'); return; }
-    bindBtn.disabled = true;
-    bindBtn.textContent = '绑定中…';
-    try {
-      await api('/api/webapp/bots/bind', {
-        method: 'POST', body: JSON.stringify({ token, name }),
-      });
-      tokenInput.value = '';
-      await loadMyBots();
-      notify('绑定成功，资料已同步');
-      renderMe();
-      window.scrollTo({ top: 0 });
-    } catch (err) {
-      notify(err.message || '绑定失败');
-    } finally {
-      bindBtn.disabled = false;
-      bindBtn.textContent = '绑定机器人';
-    }
+  const openBtn = h('button', { type: 'button', class: 'wallet-btn primary', text: '🤖 打开系统 Bot 创建克隆机器人' });
+  openBtn.addEventListener('click', () => {
+    if (state.me.bot) openLink('https://t.me/' + state.me.bot);
+    else notify('请从系统 Bot 内打开本页面');
   });
   nodes.push(h('section', { class: 'growth-card' },
-    h('div', { class: 'growth-card-title', text: '➕ 绑定子 Bot' }),
-    h('div', { class: 'growth-card-sub', text: `从 @BotFather 获取 Token；名称可自定义但必须包含 ${keywordHint}，简介与描述由平台统一下发。每个用户最多 ${maxPerUser} 个。Token 会加密存储，此处只显示脱敏标识。` }),
-    h('div', { style: 'display:flex;flex-direction:column;gap:8px;margin-top:12px' },
-      tokenInput, nameInput, bindBtn)));
+    h('div', { class: 'growth-card-title', text: '🤖 创建克隆机器人' }),
+    h('div', { class: 'growth-card-sub', text: `Token 授权只能在系统 BOT 对话中完成：打开 Bot →「我的」→「克隆机器人」→ 发送 @BotFather 的 Token。成功后将自动初始化名称（须包含 ${keywordHint}）与签名，并推送使用规则；你即成为该 BOT 的受益人，享有渠道收益分成。每个用户最多 ${maxPerUser} 个。` }),
+    h('div', { style: 'margin-top:12px' }, openBtn)));
 
   if (!bots.length) {
     nodes.push(h('section', { class: 'growth-card growth-empty-center' },
-      h('div', { class: 'growth-card-title', text: '🤖 还没有绑定机器人' }),
-      h('div', { class: 'growth-card-sub', text: '绑定后，你的 Telegram 用户即成为这些子 Bot 的「来源」，搜索、收录和推广都与主 Bot 共用同一套能力。' })));
+      h('div', { class: 'growth-card-title', text: '🤖 还没有克隆机器人' }),
+      h('div', { class: 'growth-card-sub', text: '在系统 BOT 对话中通过「我的 → 克隆机器人」创建后，你会成为该 BOT 的受益人，搜索、收录和推广都与主 Bot 共用同一套能力。' })));
     return nodes;
   }
 
-  nodes.push(h('div', { class: 'me-section-title', text: `已绑定 ${bots.length} 个` }));
+  nodes.push(h('div', { class: 'me-section-title', text: `已创建 ${bots.length} 个` }));
   for (const b of bots) {
     const nameEdit = h('input', {
       class: 'wallet-input', type: 'text', value: b.bot_name || '', maxlength: '64',

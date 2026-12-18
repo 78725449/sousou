@@ -1481,12 +1481,12 @@ async function renderUserList(params) {
     { label: '渠道', render: (u) => channelCell(u.channel) },
     { label: '来源', render: (u) => sourceCell(u.tg_user_id) },
     {
-      label: '频道/群组',
+      label: '频道/群组/bot',
       num: true,
       render: (u) => h('a', {
         href: hashFor('collection', { source: u.tg_user_id }),
-        title: '查看该用户的频道/群组',
-        text: fmtNum(u.group_count),
+        title: '该用户的频道 / 群组 / 克隆 BOT 数',
+        text: `${fmtNum(u.channel_count || 0)}/${fmtNum(u.group_count || 0)}/${fmtNum(u.bot_count || 0)}`,
       }),
     },
     {
@@ -2369,8 +2369,8 @@ const SECTIONS = [
   { id: 'crawl-nodes', group: '任务管理', label: '采集节点', title: '采集节点', desc: '分布式采集节点的心跳与在线状态。', render: renderCrawlNodes },
   { id: 'system-settings', group: '系统管理', label: '系统设置', title: '系统设置', desc: '服务状态、索引指标与后台任务心跳；敏感配置由环境变量管理。', render: renderSystemSettings },
   { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
-  { id: 'bots', group: 'BOT管理', label: 'BOT管理', title: 'BOT管理', desc: '已配置的 Bot 端点、运行模式与 Telegram 入口。', render: renderBots },
-  { id: 'sub-bots', group: 'BOT管理', label: '子 Bot', title: '子 Bot 管理', desc: '用户自建机器人：共用同一菜单树、搜索引擎与钱包；名称可改但必须包含品牌关键词。', render: renderSubBots },
+  { id: 'bots', group: 'BOT管理', label: '菜单编排', title: '菜单编排', desc: '仿手机预览的多级菜单树设计器：与线上 Bot 共用同一份 PageView 与实时预览。', render: renderBots },
+  { id: 'sub-bots', group: 'BOT管理', label: 'BOT管理', title: 'BOT管理', desc: '系统级多 BOT 与用户克隆 BOT；按受益人管理，名称须包含品牌关键词。', render: renderSubBots },
   { id: 'keywords', group: '运维管理', hidden: true, label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderHitRules },
   { id: 'ranking', group: '系统管理', label: '排序调试', title: '排序调试', desc: '调整排序权重，并用真实查询查看每条结果的得分构成。', render: renderRanking },
   { id: 'audit', group: '系统管理', label: '操作日志', title: '操作日志', desc: '资金、内容治理、收录审核和系统操作的记录。', render: renderAudit },
@@ -4330,29 +4330,28 @@ async function renderSubBots() {
   const rows = Array.isArray(data.instances) ? data.instances : [];
   const keywords = Array.isArray(data.name_keywords) ? data.name_keywords.filter(Boolean) : [];
   const keywordHint = keywords.length ? keywords.map((k) => `「${k}」`).join(' 或 ') : '品牌关键词';
+  const brandName = (data.brand && data.brand.name) || keywords[0] || '品牌';
   const defaultName = data.default_name || `${keywords[0] || ''}助手`;
   const maxPerUser = Number(data.max_per_user) || 3;
 
   const bindDialog = () => formDialog({
-    title: '添加子 Bot',
-    description: `绑定 @BotFather 创建的 Token 后即可使用同一套菜单与搜索能力；名称可自定义但必须包含 ${keywordHint}，简介/描述由平台统一下发。`,
+    title: '添加系统 BOT',
+    description: `仅用于系统级多 BOT：后台手动填写 Token，由系统托管，受益人显示品牌名「${brandName}」。用户级克隆 BOT 请在系统 BOT 对话的「我的 → 克隆机器人」中创建。名称必须包含 ${keywordHint}，简介/描述由平台统一下发。`,
     fields: [
-      { name: 'token', label: 'Bot Token', required: true, placeholder: '123456789:AA...', help: 'Token 会加密存储，后台与 MiniApp 只显示脱敏标识。' },
-      { name: 'name', label: 'Bot 名称', required: true, value: defaultName, maxlength: 64, help: `必须包含 ${keywordHint}，最多 64 个字符。` },
-      { name: 'owner', label: '来源用户 ID（可选）', type: 'number', placeholder: 'Telegram 用户数字 ID', help: `绑定到具体用户；每个来源最多 ${maxPerUser} 个子 Bot。留空表示平台自持。` },
+      { name: 'token', label: 'Bot Token', required: true, placeholder: '123456789:AA...', help: 'Token 会加密存储；环境变量中的主 BOT 不能再重复添加。' },
+      { name: 'name', label: 'BOT 名称', required: true, value: defaultName, maxlength: 64, help: `必须包含 ${keywordHint}，最多 64 个字符。` },
     ],
-    submitLabel: '绑定',
+    submitLabel: '添加',
     onSubmit: async (f) => {
-      const owner = f.owner ? Number(f.owner) : null;
       await api('/api/admin/bot-instances', {
         method: 'POST',
-        body: { token: f.token, name: f.name, owner_tg_uid: owner },
+        body: { token: f.token, name: f.name },
       });
-      toast('子 Bot 已绑定并同步资料');
+      toast('系统 BOT 已添加并同步资料');
     },
   });
 
-  const addBtn = button('添加子 Bot', async () => {
+  const addBtn = button('添加BOT', async () => {
     const done = await bindDialog();
     if (done !== null) await afterMutation();
   }, 'btn btn-sm btn-primary');
@@ -4361,7 +4360,7 @@ async function renderSubBots() {
     title: `修改名称 · @${inst.bot_username}`,
     description: `名称必须包含 ${keywordHint}；保存后会立即通过 Bot API 同步名称，同时保持平台的简介与描述。`,
     fields: [
-      { name: 'name', label: 'Bot 名称', required: true, value: inst.bot_name || defaultName, maxlength: 64, help: `必须包含 ${keywordHint}，最多 64 个字符。` },
+      { name: 'name', label: 'BOT 名称', required: true, value: inst.bot_name || defaultName, maxlength: 64, help: `必须包含 ${keywordHint}，最多 64 个字符。` },
     ],
     submitLabel: '保存',
     onSubmit: async (f) => {
@@ -4379,25 +4378,37 @@ async function renderSubBots() {
   }, 'btn btn-sm');
 
   const deleteBtn = (inst) => button('删除', async () => {
+    const kind = inst.owner_tg_uid ? '克隆 BOT' : '系统 BOT';
     const ok = await formDialog({
-      title: `删除子 Bot @${inst.bot_username}？`,
+      title: `删除${kind} @${inst.bot_username}？`,
       description: '会立即停止该 Bot 的 polling；Bot Token 与实例记录将从平台删除（不会删除 Telegram 上的 Bot）。',
       submitLabel: '删除', tone: 'danger',
       onSubmit: async () => true,
     });
     if (!ok) return;
     await api(`/api/admin/bot-instances/${encodeURIComponent(inst.bot_username)}`, { method: 'DELETE' });
-    toast('子 Bot 已删除');
+    toast(`${kind}已删除`);
     await afterMutation();
   }, 'btn btn-sm btn-danger');
 
+  const beneficiaryCell = (b) => {
+    if (b.owner_tg_uid) {
+      return h('div', { class: 'cell-main' },
+        h('b', { text: `用户 ${b.owner_tg_uid}` }),
+        h('span', { class: 'sub mono', text: `uid:${b.owner_tg_uid} · 用户克隆 · 渠道收益分成` }));
+    }
+    return h('div', { class: 'cell-main' },
+      h('b', { text: b.beneficiary || brandName }),
+      h('span', { class: 'sub', text: `系统级 · ${b.managed_by === 'env' ? '环境变量' : '后台添加'}` }));
+  };
+
   const table = dataTable({
-    caption: '子 Bot 实例',
+    caption: 'BOT管理',
     rows,
-    empty: '还没有绑定子 Bot。添加后与主 Bot 共用同一套菜单、搜索与钱包。',
+    empty: '还没有 BOT。系统级多 BOT 可通过「添加BOT」接入；用户级克隆 BOT 由系统 BOT 对话中的「克隆机器人」创建。',
     columns: [
       {
-        label: '渠道',
+        label: 'BOT',
         render: (b) => h('div', { class: 'cell-main' },
           h('b', { text: b.bot_name || `@${b.bot_username}` }),
           h('span', { class: 'sub' },
@@ -4405,66 +4416,65 @@ async function renderSubBots() {
             b.bot_id ? ` · ${b.bot_id}` : '',
             b.token_masked ? ` · ${b.token_masked}` : '')),
       },
-      {
-        label: '来源',
-        render: (b) => (b.owner_tg_uid
-          ? h('div', { class: 'cell-main' }, h('b', { text: `用户 ${b.owner_tg_uid}` }), h('span', { class: 'sub mono', text: `uid:${b.owner_tg_uid}` }))
-          : h('span', { class: 'muted', text: '平台自持' })),
-      },
+      { label: '受益人', render: beneficiaryCell },
       {
         label: '状态',
         render: (b) => h('div', { class: 'cell-main' },
           badge({ active: ['启用', 'good'], paused: ['停用', 'bad'] }, b.is_active ? 'active' : 'paused'),
-          h('span', { class: 'sub', text: b.is_active ? 'polling 运行中' : '已停止，不再接收更新' })),
+          h('span', { class: 'sub', text: b.managed_by === 'env' ? '环境变量托管' : (b.is_active ? 'polling 运行中' : '已停止，不再接收更新') })),
       },
       {
         label: '资料',
         render: (b) => h('div', { class: 'cell-main' },
           badge({ aligned: ['已对齐', 'good'], drift: ['未对齐', 'bad'] }, b.profile_aligned ? 'aligned' : 'drift'),
-          h('span', { class: 'sub wrap-anywhere', text: b.profile_aligned
-            ? (b.revenue_enabled ? '收益能力正常' : '收益能力恢复中')
-            : `${(b.profile_drift || []).join(' / ') || '待同步'} · 收益已暂停` })),
+          h('span', { class: 'sub wrap-anywhere', text: b.managed_by === 'env'
+            ? '系统托管'
+            : (b.profile_aligned
+              ? (b.revenue_enabled ? '收益能力正常' : '收益能力恢复中')
+              : `${(b.profile_drift || []).join(' / ') || '待同步'} · 收益已暂停`) })),
       },
       { label: '查询数', num: true, render: (b) => fmtNum(b.total_queries || 0) },
-      { label: '创建时间', render: (b) => time(b.created_at) },
+      { label: '创建时间', render: (b) => (b.created_at ? time(b.created_at) : h('span', { class: 'muted', text: '—' })) },
       {
         label: '操作',
-        render: (b) => h('div', { class: 'row wrap' },
-          button('改名', async () => {
-            const done = await renameDialog(b);
-            if (done !== null) await afterMutation();
-          }, 'btn btn-sm'),
-          syncBtn(b),
-          deleteBtn(b),
-          switchEl({
-            checked: Boolean(b.is_active), label: '启用子 Bot',
-            onChange: async (v) => {
-              await api(`/api/admin/bot-instances/${encodeURIComponent(b.bot_username)}/active`, {
-                method: 'POST', body: { active: v },
-              });
-              toast(v ? '子 Bot 已启用' : '子 Bot 已停用');
-              await afterMutation();
-            },
-          })),
+        render: (b) => {
+          if (!b.can_edit) return h('span', { class: 'muted', text: '环境变量托管' });
+          return h('div', { class: 'row wrap' },
+            button('改名', async () => {
+              const done = await renameDialog(b);
+              if (done !== null) await afterMutation();
+            }, 'btn btn-sm'),
+            syncBtn(b),
+            deleteBtn(b),
+            switchEl({
+              checked: Boolean(b.is_active), label: '启用 BOT',
+              onChange: async (v) => {
+                await api(`/api/admin/bot-instances/${encodeURIComponent(b.bot_username)}/active`, {
+                  method: 'POST', body: { active: v },
+                });
+                toast(v ? 'BOT 已启用' : 'BOT 已停用');
+                await afterMutation();
+              },
+            }));
+        },
       },
     ],
   });
 
   const body = h('div', {});
   if (data.token_encryption_configured === false) {
-    body.append(h('div', { class: 'callout' }, '尚未配置 BOT_TOKEN_ENC_KEY：子 Bot Token 无法加密，绑定会被拒绝。请在服务端环境变量中设置后重启。'));
+    body.append(h('div', { class: 'callout' }, '尚未配置 BOT_TOKEN_ENC_KEY：BOT Token 无法加密，添加会被拒绝。请在服务端环境变量中设置后重启。'));
   }
   body.append(
     h('div', { class: 'toolbar' },
-      h('span', { class: 'muted grow', text: `命名须包含 ${keywordHint}；每个用户最多 ${maxPerUser} 个；与主 Bot 共用菜单、页面与搜索。` }),
+      h('span', { class: 'muted grow', text: `系统 BOT 仅由后台添加，受益人为品牌名；用户克隆 BOT 由系统 BOT 的「我的 → 克隆机器人」创建，受益人为克隆用户（最多 ${maxPerUser} 个）。` }),
       addBtn, refreshButton()),
     table);
   return { body, actions: [] };
 }
 
 async function renderBots() {
-  const [ov, menuData, rootData, publicMenu, schemaData] = await Promise.all([
-    api('/api/admin/overview').catch(() => ({})),
+  const [menuData, rootData, publicMenu, schemaData] = await Promise.all([
     api('/api/admin/menu-items'),
     api('/api/admin/menu-root').catch(() => ({ text: '' })),
     api('/api/menu').catch(() => ({ bot_username: null })),
@@ -4485,7 +4495,6 @@ async function renderBots() {
   BOT_SCHEMA.body_vars = schemaData.body_vars || { config: [], dynamic: [] };
   BOT_SCHEMA.body_templates = schemaData.body_templates || {};
 
-  const bots = Array.isArray(ov.bots) ? ov.bots : [];
   const botUsername = (publicMenu && publicMenu.bot_username ? String(publicMenu.bot_username).replace(/^@/, '') : '')
     || String(BOT_SCHEMA.bot_username || '').replace(/^@/, '') || 'sousou_bot';
   // rootText 只保存后台配置的原始模板（含 {brand} 等占位），渲染后的欢迎语来自 previewRoot.text。
@@ -7056,18 +7065,6 @@ async function renderBots() {
     inspectorMount);
 
   const stack = h('div', { class: 'stack' }, designer);
-  if (bots.length) {
-    stack.append(
-      h('h2', { class: 'group-title', text: 'Bot 端点' }),
-      dataTable({
-        caption: 'Bot 端点', rows: bots, empty: '没有配置 Bot Token。', selectable: false,
-        columns: [
-          { label: 'Bot', render: (b) => extLink(`https://t.me/${b.username}`, `@${b.username}`) },
-          { label: '模式', render: (b) => LABELS.mode[b.mode] || b.mode },
-          { label: '入口', render: () => h('span', { class: 'muted', text: 'Telegram / Miniapp' }) },
-        ],
-      }));
-  }
   return { body: stack, actions: [] };
 }
 

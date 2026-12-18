@@ -33,6 +33,7 @@ pub const BUILTIN_PAGES: &[BuiltinPageSpec] = &[
     BuiltinPageSpec { key: "me_recall", title: "增长 · 召回提醒", group: "增长", description: "待召回对象与优先处理项", admin_route: None },
     BuiltinPageSpec { key: "me_assets_group", title: "群组管理", group: "资产", description: "我的群组列表 + 添加新群组 + 群设置入口", admin_route: Some("#collection") },
     BuiltinPageSpec { key: "me_assets_channel", title: "频道管理", group: "资产", description: "我的频道列表 + 添加新频道 + 频道设置入口", admin_route: Some("#collection") },
+    BuiltinPageSpec { key: "me_clone_bot", title: "我的 · 克隆机器人", group: "我的", description: "通过 @BotFather Token 创建用户克隆 BOT（对话内授权）", admin_route: Some("#sub-bots") },
     BuiltinPageSpec { key: "help", title: "帮助 · 首页", group: "帮助", description: "使用帮助入口总览", admin_route: None },
     BuiltinPageSpec { key: "help_search", title: "帮助 · 搜索教程", group: "帮助", description: "搜索用法说明 + 示例搜索按钮", admin_route: None },
     BuiltinPageSpec { key: "help_index", title: "帮助 · 收录教程", group: "帮助", description: "群组/频道收录步骤说明", admin_route: Some("#submission-queue") },
@@ -1195,6 +1196,12 @@ pub(crate) fn render_group_config_page(ctx: &BotRuntimeContext, gs: &GroupSettin
     ];
     view(text, rows).with_capability("group.settings")
 }
+/// 我的 → 克隆机器人：说明 + 开始按钮（实际 Token 接收在私聊 PendingInput 中完成）。
+pub(crate) fn render_me_clone_bot(ctx: &BotRuntimeContext) -> PageView {
+    let rows = vec![vec![ButtonSpec::callback("🤖 开始克隆", "a:bot.clone:start")]];
+    tpl_view(ctx, "me_clone_bot", &[], rows).with_capability("bot.clone")
+}
+
 /// 内置动态页面渲染器（文本 + 默认键盘）；由 menu_items 的 kind=builtin 节点引用。
 pub(crate) async fn render_builtin_page(
     ctx: &BotRuntimeContext,
@@ -1215,6 +1222,7 @@ pub(crate) async fn render_builtin_page(
         "me_recall" => Some(render_me_recall(ctx, uid).await),
         "me_assets_group" => Some(render_me_assets(ctx, uid, "group").await),
         "me_assets_channel" => Some(render_me_assets(ctx, uid, "channel").await),
+        "me_clone_bot" => Some(render_me_clone_bot(ctx)),
         "help" => Some(render_help_home(ctx).await),
         "help_search" => Some(render_help_search(ctx).await),
         "help_index" => Some(render_help_index(ctx)),

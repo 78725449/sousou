@@ -57,7 +57,7 @@
 - 真实关键词执行器与搜索触发（2026-12-17）：executor 协议号向搜索群/第三方 Bot 发关键词、解析按钮链接并回调翻页；`listener` 账号流式监听搜索群用户关键词；Bot/MiniApp 搜索异步触发 `own_search` 高优先级任务并按 queued 任务提权；`collection_switches` 控制聚合搜索（默认开）与顺路采集（默认关），打开顺路采集自动生成 `link_collect` 子任务；采集列表工具栏提供两个开关。
 - 任务管理 / 用户搜索任务（迁移 `0031`，2026-12-17）：`search_tasks` 记录每次 Bot/MiniApp 搜索（来源、用户、关键词、筛选、状态、聚合状态、耗时、结果数、关联采集任务、过期）；`search_task_events` 记录 callback 翻页/筛选与 MiniApp 打开结果；`collection_tasks.search_task_id` 关联派生采集任务；`bot_jobs` 持久化延迟删除并替代进程内 sleep；`group_events` 做群消息去重。
 - 群内搜索门禁（2026-12-17）：`group_settings` 增加 `search_enabled / search_max_units / search_rate_per_user_min / search_rate_per_chat_min / admin_exempt`；忽略 bot/匿名/转发/via_bot/编辑消息；长度全角 2/半角 1；管理员豁免；关闭搜索不影响欢迎/验证/屏蔽词。
-- 父子 Bot（2026-12-18）：迁移 `0038_bot_instances` 实例注册表；与主 Bot 共用菜单/PageView/搜索/钱包；Token 加密落库；动态 supervisor 拉起/停止；名称必须包含品牌关键词，简介/描述强制模板；资料巡检漂移暂停收益并通知；后台「BOT管理 → 子 Bot」与 MiniApp「我的机器人」可绑定/改名/启停/解绑，详见 `docs/sub-bot-contract.md`。
+- 父子 Bot（2026-12-18，12-19 收敛）：迁移 `0038_bot_instances` + `0039_bot_clone_menu`；系统级多 BOT 由后台「BOT管理 → 添加BOT」手动 Token 添加（受益人为品牌名）；用户克隆 BOT 由系统 BOT 对话「我的 → 克隆机器人」接收 Token 创建（发送者 uid 即受益人），自动初始化名称/签名并推送使用规则；启动与每次工作前校验资料，违规立即停用并由子 Bot 通知；后台列表列名为「受益人」，用户列表「频道/群组/bot」显示 x/x/x。详见 `docs/sub-bot-contract.md`。
 - 后台导航（2026-12-17）：`采集管理` 改名 `任务管理`（任务队列 / 采集队列 / 采集列表 / 渠道配置 / 采集账号 / 采集节点）；`收录列表` 改名 `频道群组`，新增 `收录内容`（视频/图片/音乐/消息/机器人/文件，按收录时间倒序）。
 
 ### 2.2 尚未完成

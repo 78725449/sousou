@@ -116,6 +116,18 @@ pub(crate) fn menu_item_button(
     Some(button.with_node_id(it.id))
 }
 
+/// 仅系统级 BOT 可见的节点（用户克隆 BOT 共享菜单树，但不能继续克隆）。
+fn is_owner_only_node(it: &MenuItem) -> bool {
+    (it.kind == "builtin"
+        && it.payload.get("page").and_then(|v| v.as_str()) == Some(crate::sub_bot::CLONE_BOT_PAGE))
+        || (it.kind == "capability"
+            && it.payload.get("capability").and_then(|v| v.as_str()) == Some("bot.clone"))
+}
+
+fn menu_node_owner_only(ctx: &BotRuntimeContext, it: &MenuItem) -> bool {
+    ctx.owner_tg_uid.is_some() && is_owner_only_node(it)
+}
+
 pub(crate) fn menu_rows_for(
     ctx: &BotRuntimeContext,
     items: &[MenuItem],
@@ -124,6 +136,9 @@ pub(crate) fn menu_rows_for(
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     let mut current_slot = i32::MIN;
     for it in items {
+        if menu_node_owner_only(ctx, it) {
+            continue;
+        }
         let Some(btn) = menu_item_button(ctx, it, hash) else { continue };
         if it.slot != current_slot {
             rows.push(Vec::new());
@@ -250,6 +265,7 @@ fn capability_for_page(page: &str) -> &'static str {
         "me_report" => "me.report",
         "me_recall" => "me.recall",
         "me_assets_group" | "me_assets_channel" => "me.assets",
+        "me_clone_bot" => "bot.clone",
         "help" | "help_search" | "help_index" | "help_admin" | "help_growth" | "help_commands" | "help_announce" => "help.home",
         "earn" => "earn.home",
         "earn_share" => "earn.invite",
@@ -273,6 +289,9 @@ pub(crate) async fn render_menu_node(
     let node = all
         .iter()
         .find(|m| m.id == node_id && m.enabled && (m.visibility == "all" || m.visibility == "private"))?;
+    if menu_node_owner_only(ctx, node) {
+        return None;
+    }
     let children = menu_items_for_parent(&all, Some(node.id));
     let back_cb = menu_back_callback(node, &hash);
     match node.kind.as_str() {
@@ -392,6 +411,18 @@ mod tests {
             visibility: "all".to_string(),
             enabled: true,
         }
+    }
+
+    #[test]
+    fn clone_menu_is_owner_only() {
+        let mut clone = item(9, "克隆机器人");
+        clone.kind = "builtin".to_string();
+        clone.payload = serde_json::json!({"page": "me_clone_bot"});
+        assert!(is_owner_only_node(&clone));
+        let mut other = item(10, "我的");
+        other.kind = "builtin".to_string();
+        other.payload = serde_json::json!({"page": "me_overview"});
+        assert!(!is_owner_only_node(&other));
     }
 
     #[test]

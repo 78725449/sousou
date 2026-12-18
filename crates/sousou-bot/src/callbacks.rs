@@ -80,6 +80,10 @@ pub(crate) async fn handle_callback(
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
     let ctx = crate::handlers::live_ctx(ctx);
+    if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
+        let _ = bot.answer_callback_query(q.id).await;
+        return Ok(());
+    }
     let Some(data) = q.data.clone() else {
         return Ok(());
     };
@@ -424,6 +428,33 @@ async fn handle_action(
         "help.cmd_group" => {
             alert(&bot, &q, "请在群内发送 /config 打开群设置。").await;
         }
+        "bot.clone" => {
+            if ctx.owner_tg_uid.is_some() {
+                alert(&bot, &q, "仅系统级 BOT 可以创建克隆机器人。").await;
+                return Ok(());
+            }
+            let sub = args.first().copied().unwrap_or("");
+            match sub {
+                "start" => clone_bot_prompt(&bot, &q, &ctx).await?,
+                "cancel" => {
+                    let _ = bot.answer_callback_query(q.id.clone()).await;
+                    ctx.inputs.remove(uid);
+                    if let Some(message) = q.regular_message() {
+                        let _ = bot
+                            .edit_message_text(message.chat.id, message.id, "已取消克隆机器人。")
+                            .await;
+                    }
+                }
+                _ => {
+                    let _ = bot.answer_callback_query(q.id.clone()).await;
+                    let page = match try_render_tree_page(&ctx, uid, &name, "me_clone_bot").await {
+                        Some(v) => v,
+                        None => crate::pages::render_me_clone_bot(&ctx),
+                    };
+                    show_page(&bot, &q, page).await;
+                }
+            }
+        }
         "wallet.withdraw" => {
             let sub = args.first().copied().unwrap_or("");
             match sub {
@@ -469,6 +500,64 @@ async fn handle_action(
                 let _ = bot.answer_callback_query(q.id).await;
             }
         }
+    }
+    Ok(())
+}
+
+/// 克隆机器人输入态：仅私聊可用，等待用户发送 @BotFather Token。
+async fn clone_bot_prompt(
+    bot: &TgBot,
+    q: &CallbackQuery,
+    ctx: &BotRuntimeContext,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let Some(message) = q.regular_message() else {
+        alert(bot, q, "请私聊系统级 BOT 创建克隆机器人。").await;
+        return Ok(());
+    };
+    if !message.chat.is_private() {
+        alert(bot, q, "请私聊系统级 BOT 创建克隆机器人。").await;
+        return Ok(());
+    }
+    let uid = q.from.id.0 as i64;
+    let owned = ctx
+        .engine
+        .storage
+        .list_bot_instances()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| i.owner_tg_uid == Some(uid))
+        .count();
+    if owned >= crate::profile::MAX_SUB_BOTS_PER_USER {
+        alert(
+            bot,
+            q,
+            format!(
+                "每个用户最多创建 {} 个克隆机器人，你已达到上限。",
+                crate::profile::MAX_SUB_BOTS_PER_USER
+            ),
+        )
+        .await;
+        return Ok(());
+    }
+    let _ = bot.answer_callback_query(q.id.clone()).await;
+    let prompt = crate::sub_bot::clone_prompt_text(&ctx.brand);
+    let markup = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+        "取消克隆",
+        "a:bot.clone:cancel",
+    )]]);
+    if let Ok(sent) = bot
+        .send_message(message.chat.id, prompt)
+        .parse_mode(ParseMode::Html)
+        .disable_link_preview(true)
+        .reply_markup(markup)
+        .await
+    {
+        ctx.inputs.prune(INPUT_TTL);
+        ctx.inputs.set(
+            uid,
+            PendingInput::new(InputKind::CloneBotToken, message.chat.id.0, sent.id.0),
+        );
     }
     Ok(())
 }

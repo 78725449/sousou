@@ -128,6 +128,7 @@ fn default_menu_items() -> Vec<MenuItem> {
     // 群组管理 / 频道管理页的“添加”按钮由 render_me_assets 动态渲染（所有入口一致），不再挂静态子节点。
     push_menu_node(&mut items, Some(me), 3, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
     push_menu_node(&mut items, Some(me), 3, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
+    push_menu_node(&mut items, Some(me), 4, 10, "克隆机器人", "🤖", "builtin", "", serde_json::json!({"page": "me_clone_bot"}));
 
     // 我的 → 营销中心
     let ads: [(&str, &str); 6] = [

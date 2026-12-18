@@ -37,6 +37,7 @@ const MENU_TREE_SQL: &str = include_str!("../../../migrations/0035_menu_tree.sql
 const BRAND_VARIABLES_SQL: &str = include_str!("../../../migrations/0036_brand_variables.sql");
 const BOT_MENU_SOSO_ALIGNMENT_SQL: &str = include_str!("../../../migrations/0037_bot_menu_soso_alignment.sql");
 const SUB_BOT_INSTANCES_SQL: &str = include_str!("../../../migrations/0038_sub_bot_instances.sql");
+const BOT_CLONE_MENU_SQL: &str = include_str!("../../../migrations/0039_bot_clone_menu.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -372,6 +373,7 @@ impl PostgresRedisStorage {
             ("0036_brand_variables", BRAND_VARIABLES_SQL),
             ("0037_bot_menu_soso_alignment", BOT_MENU_SOSO_ALIGNMENT_SQL),
             ("0038_sub_bot_instances", SUB_BOT_INSTANCES_SQL),
+            ("0039_bot_clone_menu", BOT_CLONE_MENU_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 

@@ -185,6 +185,16 @@ pub fn default_template(key: &str) -> Option<&'static str> {
 
 共 {资产数量} 个
 {资产列表}"#,
+        "me_clone_bot" => r#"🤖 <b>克隆机器人</b>
+
+创建属于你的{品牌}克隆机器人：
+• 与平台共享菜单、搜索、收录与钱包能力
+• 绑定后自动初始化机器人名称（须包含「{品牌}」或「{英文}」）与简介/描述
+• 你将成为该 BOT 的受益人，享有渠道收益分成
+• 仅在系统级 BOT 的此菜单中接收 Token，绑定后消息自动删除
+• 机器人工作前会校验名称/签名，触发使用规则将立即停用并通知你
+
+点击下方按钮开始，按提示发送 @BotFather 的 Bot Token。"#,
         "help" => r#"❓ <b>{品牌} 使用帮助</b>
 
 💡 最快的用法：直接给我发送一个关键词，立即搜索群组、频道、视频。
@@ -325,7 +335,7 @@ pub fn all_template_keys() -> Vec<&'static str> {
     for key in [
         "root", "start_hint", "submenu", "hot_keywords", "category_list", "ranking_index", "ranking_board",
         "me_overview", "me_marketing", "me_bills", "me_recharge", "me_usdt",
-        "me_invite", "me_growth", "me_report", "me_recall", "me_assets_group", "me_assets_channel",
+        "me_invite", "me_growth", "me_report", "me_recall", "me_assets_group", "me_assets_channel", "me_clone_bot",
         "help", "help_search", "help_index", "help_admin", "help_growth", "help_commands", "help_announce",
         "earn", "earn_share", "earn_badge", "earn_bio",
     ] {

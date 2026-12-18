@@ -71,7 +71,6 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/webapp/me", get(console::webapp_me))
         .route("/api/webapp/tasks", get(console::webapp_tasks))
         .route("/api/webapp/bots", get(console::webapp_list_bots))
-        .route("/api/webapp/bots/bind", post(console::webapp_bind_bot))
         .route("/api/webapp/bots/{username}/name", post(console::webapp_rename_bot))
         .route("/api/webapp/bots/{username}/active", post(console::webapp_set_bot_active))
         .route("/api/webapp/bots/{username}", axum::routing::delete(console::webapp_delete_bot))

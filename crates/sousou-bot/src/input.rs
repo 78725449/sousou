@@ -14,6 +14,8 @@ pub enum InputKind {
     SubmitTarget,
     ReportTarget,
     WithdrawRequest,
+    /// 系统级 BOT「克隆机器人」流程：等待用户发送 @BotFather Token。
+    CloneBotToken,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,6 +101,7 @@ mod tests {
             InputKind::SubmitTarget,
             InputKind::ReportTarget,
             InputKind::WithdrawRequest,
+            InputKind::CloneBotToken,
         ];
         for (i, a) in kinds.iter().enumerate() {
             for b in &kinds[i + 1..] {

@@ -80,6 +80,7 @@ pub const CAPABILITIES: &[Capability] = &[
     cap("me.report", "增长报表", "增长", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("me.recall", "召回提醒", "增长", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("me.assets", "群组/频道资产", "增长", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Rebuilt),
+    cap("bot.clone", "克隆机器人", "我的", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("growth.auto_self", "自动自荐", "增长", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("growth.mutual_push", "互推", "增长", CapabilityStatus::Planned, TG_MINI, MiniappPolicy::Rebuilt),
     cap("growth.assist", "助力", "增长", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),

@@ -70,6 +70,8 @@ pub struct BotRuntimeContext {
     pub bot_id: i64,
     /// 品牌配置（品牌名、官方频道、备用号），所有页面文案统一取这里。
     pub brand: crate::brand::Brand,
+    /// 用户克隆 BOT 的受益人/所有者；系统级 BOT 与环境变量主 BOT 为 None。
+    pub owner_tg_uid: Option<i64>,
 }
 
 /// ReplyKeyboardMarkup 主菜单（与 SOSO 实测底栏一致）：按稳定 key → label 单一声明，发送与解析共用。
@@ -134,6 +136,8 @@ struct BotLaunchSpec {
     shutdown: watch::Receiver<bool>,
     /// 仅平台自营 Bot 下发 MiniApp 菜单按钮；用户子 Bot 的 Token 由用户掌握，不能作为平台身份签名源。
     bind_webapp_menu: bool,
+    /// 用户克隆 BOT 的受益人；系统级/环境变量 BOT 为 None。
+    owner_tg_uid: Option<i64>,
 }
 
 /// 主 Bot（env 配置）与用户子 Bot（DB 实例）共用的唯一启动器：
@@ -152,10 +156,10 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
         payment,
         mut shutdown,
         bind_webapp_menu,
+        owner_tg_uid,
     } = spec;
     let uname = endpoint.username.clone();
     info!("Launching Telegram Bot @{} (mode={:?})", uname, endpoint.profile_mode);
-    configure_bot_profile(&bot, &brand, &bot_profile, &endpoint.token).await;
     let bot_id = if bot_id > 0 {
         bot_id
     } else {
@@ -171,8 +175,20 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
         inputs: Arc::new(PendingInputs::new()),
         group_card_seen: Arc::new(dashmap::DashMap::new()),
         bot_id,
-        brand,
+        brand: brand.clone(),
+        owner_tg_uid,
     };
+
+    if owner_tg_uid.is_some() {
+        // 用户克隆 BOT：资料归用户维护，平台只校验；违规立即停用并通知，不在启动时覆盖。
+        if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, true).await {
+            tracing::warn!("sub-bot @{uname} disabled by profile guard at startup");
+            return;
+        }
+        configure_bot_commands(&bot, &brand).await;
+    } else {
+        configure_bot_profile(&bot, &brand, &bot_profile, &endpoint.token).await;
+    }
 
     if bind_webapp_menu {
         if let Some(base) = public_base_url {
@@ -264,6 +280,7 @@ impl MultiBotOrchestrator {
                     payment,
                     shutdown: rx,
                     bind_webapp_menu: true,
+                    owner_tg_uid: None,
                 })
                 .await;
             });
@@ -399,6 +416,7 @@ async fn sync_sub_bot_instances(
             payment: payment.clone(),
             shutdown: stop_rx,
             bind_webapp_menu: false,
+            owner_tg_uid: inst.owner_tg_uid,
         }));
         info!("Started sub-bot @{key} (owner={:?})", inst.owner_tg_uid);
     }
@@ -490,12 +508,93 @@ async fn sweep_sub_bot_profiles(handles: &Arc<dashmap::DashMap<String, SubBotHan
     }
 }
 
+/// 系统级 BOT 对话中的「克隆机器人」Token 接收流程：删除含 Token 的消息、校验并初始化子 Bot。
+async fn clone_bot_flow(
+    bot: &TgBot,
+    ctx: &BotRuntimeContext,
+    msg: &Message,
+    user_id: i64,
+    raw_text: &str,
+) -> std::result::Result<(), teloxide::RequestError> {
+    if ctx.owner_tg_uid.is_some() {
+        bot.send_message(msg.chat.id, "仅系统级 BOT 可以创建克隆机器人。").await?;
+        return Ok(());
+    }
+    // 安全：先删除含 Token 的用户消息（失败不阻塞流程）。
+    let _ = bot.delete_message(msg.chat.id, msg.id).await;
+    let Some(token) = crate::sub_bot::extract_bot_token(raw_text) else {
+        let prompt = crate::sub_bot::clone_prompt_text(&ctx.brand);
+        if let Ok(sent) = bot
+            .send_message(msg.chat.id, prompt)
+            .parse_mode(ParseMode::Html)
+            .await
+        {
+            ctx.inputs.set(
+                user_id,
+                PendingInput::new(InputKind::CloneBotToken, msg.chat.id.0, sent.id.0),
+            );
+        }
+        return Ok(());
+    };
+
+    let system_usernames = vec![ctx.endpoint.username.clone()];
+    match crate::sub_bot::bind_bot_instance(
+        &ctx.engine,
+        crate::sub_bot::BindScope::UserClone,
+        &token,
+        None,
+        Some(user_id),
+        &system_usernames,
+    )
+    .await
+    {
+        Ok(inst) => {
+            // 通过子 Bot 向受益人推送使用规则（best-effort；失败则在系统 BOT 回执里附上全文）。
+            let rules = crate::sub_bot::usage_rules(&ctx.brand);
+            let child_bot = crate::profile::bot_for_token(&token);
+            let pushed = child_bot
+                .send_message(UserId(user_id as u64), &rules)
+                .await
+                .is_ok();
+            let reply = crate::sub_bot::clone_success_text(&ctx.brand, &inst, pushed);
+            let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+            if let Ok(url) = format!("https://t.me/{}", inst.bot_username).parse() {
+                rows.push(vec![InlineKeyboardButton::url("🤖 打开机器人", url)]);
+            }
+            bot.send_message(msg.chat.id, reply)
+                .parse_mode(ParseMode::Html)
+                .disable_link_preview(true)
+                .reply_markup(InlineKeyboardMarkup::new(rows))
+                .await?;
+            if !pushed {
+                bot.send_message(msg.chat.id, rules).await?;
+            }
+        }
+        Err(err) => {
+            let fail = format!(
+                "❌ 克隆失败：{err}\n\n请重新发送有效的 Bot Token，或发送 /cancel 取消。"
+            );
+            if let Ok(sent) = bot.send_message(msg.chat.id, fail).await {
+                ctx.inputs.set(
+                    user_id,
+                    PendingInput::new(InputKind::CloneBotToken, msg.chat.id.0, sent.id.0),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn handle_message(
     bot: TgBot,
     msg: Message,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
     let ctx = live_ctx(ctx);
+    // 用户克隆 BOT 工作中第一步：校验名称/签名/描述，违规立即停用并通知受益人。
+    if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
+        return Ok(());
+    }
     let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
     // 群事件去重：Telegram 重投同一消息时不重复触发搜索/欢迎/验证。
     if is_group {
@@ -622,6 +721,7 @@ async fn handle_message(
                         InputKind::SubmitTarget => "已取消收录申请。",
                         InputKind::ReportTarget => "已取消举报。",
                         InputKind::WithdrawRequest => "已取消提现申请。",
+                        InputKind::CloneBotToken => "已取消克隆机器人。",
                     };
                     if bot
                         .edit_message_text(msg.chat.id, MessageId(input.prompt_id), ack)
@@ -646,6 +746,10 @@ async fn handle_message(
                             InputKind::ReportTarget => {
                                 ctx.inputs.remove(user_id);
                                 return report_flow(&bot, &ctx, &msg, user_id, trimmed).await;
+                            }
+                            InputKind::CloneBotToken => {
+                                ctx.inputs.remove(user_id);
+                                return clone_bot_flow(&bot, &ctx, &msg, user_id, trimmed).await;
                             }
                             InputKind::WithdrawRequest => {
                                 ctx.inputs.remove(user_id);
@@ -1626,6 +1730,9 @@ async fn handle_my_chat_member(
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
     let ctx = live_ctx(ctx);
+    if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
+        return Ok(());
+    }
     let chat = &upd.chat;
     let is_channel = chat.is_channel();
     if !(chat.is_group() || chat.is_supergroup() || is_channel) {
@@ -1703,13 +1810,8 @@ async fn handle_chosen_inline_result(
     Ok(())
 }
 
-/// Sets per-scope command menus and applies the shared Bot profile (name / bio / description).
-async fn configure_bot_profile(
-    bot: &TgBot,
-    brand: &crate::brand::Brand,
-    profile: &crate::profile::ResolvedBotProfile,
-    token: &str,
-) {
+/// Sets per-scope command menus (shared by system bots and user-cloned bots).
+async fn configure_bot_commands(bot: &TgBot, brand: &crate::brand::Brand) {
     use crate::commands::{published_for, CommandScope};
     let private = published_for(CommandScope::Private, &brand.name);
     let group_members = published_for(CommandScope::GroupMember, &brand.name);
@@ -1717,6 +1819,16 @@ async fn configure_bot_profile(
     let _ = bot.set_my_commands(private).scope(BotCommandScope::AllPrivateChats).await;
     let _ = bot.set_my_commands(group_members).scope(BotCommandScope::AllGroupChats).await;
     let _ = bot.set_my_commands(group_admins).scope(BotCommandScope::AllChatAdministrators).await;
+}
+
+/// Sets per-scope command menus and applies the shared Bot profile (system-managed bots only).
+async fn configure_bot_profile(
+    bot: &TgBot,
+    brand: &crate::brand::Brand,
+    profile: &crate::profile::ResolvedBotProfile,
+    token: &str,
+) {
+    configure_bot_commands(bot, brand).await;
     if let Err(e) = crate::profile::push_to_token(token, profile).await {
         tracing::warn!(error = %e, "push bot profile failed");
     }
@@ -1729,6 +1841,12 @@ async fn handle_inline_query(
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
     let ctx = live_ctx(ctx);
+    if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
+        let _ = bot
+            .answer_inline_query(q.id, Vec::<InlineQueryResult>::new())
+            .await;
+        return Ok(());
+    }
     let query_str = q.query.trim();
     if query_str.is_empty() {
         // No query yet: offer a shortcut into the bot instead of an empty list.
@@ -2348,6 +2466,7 @@ fn preview_bot_context(
         group_card_seen: Arc::new(dashmap::DashMap::new()),
         bot_id: 0,
         brand,
+        owner_tg_uid: None,
     }
 }
 
@@ -2418,6 +2537,7 @@ pub async fn capability_preview_page(
         "me.assets" => {
             crate::pages::render_me_assets(ctx, uid, if arg == "channel" { "channel" } else { "group" }).await
         }
+        "bot.clone" => crate::pages::render_me_clone_bot(ctx),
         "help.home" => crate::pages::render_help_home(ctx).await,
         "help.search" => crate::pages::render_help_search(ctx).await,
         "help.index" => crate::pages::render_help_index(ctx),
@@ -2658,6 +2778,7 @@ mod hot_page_tests {
             group_card_seen: Arc::new(dashmap::DashMap::new()),
             bot_id: 0,
             brand: crate::brand::Brand::default(),
+            owner_tg_uid: None,
         }
     }
 

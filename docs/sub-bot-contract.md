@@ -1,107 +1,89 @@
-# 子 Bot 契约（父子 Bot / Sub-Bot Contract）
+# BOT 与克隆机器人契约（父子 Bot Contract）
 
-> 2026-12-18 锁定。实现入口：`migrations/0038_sub_bot_instances.sql`、`crates/sousou-core/src/models.rs::BotInstance`、`crates/sousou-bot/src/handlers.rs`（`MultiBotOrchestrator` / `launch_bot_runtime`）、`crates/sousou-bot/src/profile.rs`、`crates/sousou-bot/src/token_crypto.rs`。
-> 目标：让用户自建 Bot 与平台主 Bot 共用同一套能力，而不是复制一套业务。
+> 2026-12-18 锁定，2026-12-19 按「系统级多 BOT / 用户克隆 BOT」重新收敛。
+> 实现：`migrations/0038_sub_bot_instances.sql`、`0039_bot_clone_menu.sql`、`crates/sousou-bot/src/sub_bot.rs`、`profile.rs`、`token_crypto.rs`、`handlers.rs`、`crates/sousou-admin/src/console.rs`。
 
-## 1. 口径（与运维管理一致）
+## 1. 两类 BOT 与口径
 
-| 词 | 含义 | 子 Bot 场景 |
-| --- | --- | --- |
-| 渠道 | Bot / 机器人（`bot_username`） | 每个子 Bot 就是一条渠道 |
-| 来源 | 用户 / 受益人（`tg_user_id`） | 子 Bot 的绑定人 `bot_instances.owner_tg_uid` |
+| 类型 | 创建入口 | 受益人 | 说明 |
+| --- | --- | --- | --- |
+| 系统级多 BOT | 后台 **BOT管理 → 添加BOT**（手动输入 Token）；环境变量 `TELOXIDE_TOKEN` / `BOT_MATRIX_CONFIG` 的主 BOT 也归入此类 | **品牌名**（`brand.name`），不是用户 | 由系统托管，不经过 Bot 会话传递 Token；不归属任何用户 |
+| 用户克隆 BOT | 系统级 BOT 对话：**我的 → 克隆机器人** | **发送 Token 的 Telegram 用户**（`owner_tg_uid`） | 该用户即来源/受益人，享有渠道收益分成 |
 
-禁止把“子 Bot”叫作来源，也禁止把绑定人叫渠道。搜索任务 `search_tasks.bot_username` 与收录审核 `submission_reviews.source_bot_username` 已按真实渠道记录，子 Bot 接入后自动出现在运维筛选器中；`search_logs` 目前仍沿用 profile mode（`full_access / safe_ios`），渠道维度检索日志归因见 TD-015。
+- **渠道 = Bot**（`bot_username`），**受益人 = 渠道收益归属**。`BOT管理` 列表统一用「受益人」列，避免和用户列表的「来源」混淆。
+- **用户列表**「频道/群组/bot」列显示 `x/x/x`：该用户作为来源/受益人的频道数 / 群组数 / 创建的克隆 BOT 数；仅有克隆 BOT、尚未有频道群组的用户也会出现在用户列表。
+- `search_tasks.bot_username` 与 `submission_reviews.source_bot_username` 已按真实渠道记录；`search_logs` 仍写 profile mode，日志渠道归因见 TD-015。
 
 ## 2. 共用与独立（唯一实现）
 
-**共用（不复制）**：
+**共用**：同一棵 `menu_items`、同一 `PageView`/`pages.rs`、同一 `MultiBotOrchestrator::launch_bot_runtime`、同一 `SearchEngine`、命令/能力/钱包/收录审核；不复制菜单或业务表。
 
-- 同一棵 `menu_items` 菜单树与 `menu.rs` / `pages.rs` 渲染；
-- 同一个 `MultiBotOrchestrator` → `launch_bot_runtime` → `dptree` handler → `PageView`；
-- 同一套 `commands.rs` 命令、能力目录 `capabilities.rs`、搜索 `SearchEngine`、钱包/订单/收录审核；
-- 同一个全局品牌 `brand.rs` 与全局 `BotProfile` 简介/描述模板。
+**独立**：`bot_username` / `bot_id`、`owner_tg_uid`、加密 Token、自定义 `bot_name`、`is_active`、`profile_aligned / profile_drift / revenue_enabled`。
 
-**独立（仅实例身份）**：
+- 主 Bot 仍来自环境变量；DB 实例由 supervisor 每 20 秒对账：启用则拉起、停用/删除则停止、`token_cipher` 变更则重启。
+- 删除实例只停止平台托管并删除平台记录，不删除 Telegram 上的 Bot。
 
-- `bot_username`（来自 `getMe`，唯一主键）、`bot_id`、`owner_tg_uid`；
-- 加密 Token `token_cipher` 与脱敏显示 `token_masked`；
-- 自定义 Bot 显示名称 `bot_name`；
-- 运行状态 `is_active`；
-- 资料对齐状态 `profile_aligned / profile_drift / last_profile_check_at / revenue_enabled`。
+## 3. 系统级多 BOT（后台添加）
 
-## 3. 运行时模型
+- `BOT管理` 页列出：环境变量托管的系统 BOT（只读）+ 后台添加的系统 BOT（DB `owner_tg_uid IS NULL`）+ 用户克隆 BOT（DB `owner_tg_uid IS NOT NULL`）。
+- 「添加BOT」仅创建/更新**系统级** BOT：输入 Token + 名称（必须包含品牌关键词，默认 `{品牌}助手`），`owner_tg_uid` 强制为空，受益人显示品牌名。
+- 后台不能把已被用户克隆的 BOT 再作为系统 BOT 添加；也不能把系统 BOT 当作用户克隆添加。
+- 系统 BOT 启动时由 `profile::push_to_token` 下发平台名称/简介/描述；可后台改名、同步资料、启停、删除（环境变量托管行只读）。
 
-- 主 Bot 仍来自环境变量 `TELOXIDE_TOKEN` / `BOT_MATRIX_CONFIG`（`AppConfig.bot_endpoints`），行为不变。
-- 子 Bot 存在 `bot_instances` 表，由 `MultiBotOrchestrator::spawn_sub_bot_supervisor` 每 20 秒对账一次：
-  - `is_active = true` 且未运行 → 解密 Token → 拉起 `launch_bot_runtime`；
-  - 被停用 / 被删除 → 发送停止信号，关闭该实例 dispatcher；
-  - `token_cipher` 变化 → 停旧实例再启新实例。
-- 启动器内对每个实例使用自己的渠道身份与期望资料，但共用同一个 handler/菜单/引擎。
-- 删除实例只停止平台托管并删除平台记录，不会删除 Telegram 上的 Bot；Token 仍由用户在 @BotFather 管理。
+## 4. 用户克隆 BOT（系统 BOT 对话创建）
 
-## 4. 名称与资料约束
+- 系统级 BOT 的「我的」菜单有「🤖 克隆机器人」（`me_clone_bot` 内置页 / `bot.clone` 能力）；用户克隆 BOT 的菜单渲染层会隐藏该入口，不能继续克隆。
+- 流程：
+  1. 用户点击开始 → 进入 `PendingInput::CloneBotToken`（仅私聊）；提示用户到 @BotFather 获取 Token；
+  2. 用户发送 Token 或整段 BotFather 消息 → 平台提取 Token（`sub_bot::extract_bot_token`），**立即删除含 Token 的消息**；
+  3. `getMe` 校验 Token → username/bot_id；Token 用 `BOT_TOKEN_ENC_KEY` 认证加密；
+  4. 发送者 `uid` 直接写入 `owner_tg_uid`（受益人）；
+  5. 名称初始化为平台默认名（必须含品牌关键词），推送 `BotProfile` 的简介/描述；
+  6. 通过该子 Bot 尝试向用户私聊推送使用规则（`sub_bot::usage_rules`）；若用户尚未 /start 子 Bot，则在系统 BOT 回执中附上规则全文。
+- 每个用户最多 `MAX_SUB_BOTS_PER_USER = 3` 个；同一 Bot 不能重复绑定给其他用户。
+- 绑定、改名、后台保存全局资料均复用 `profile::push_to_token`，不另写推送逻辑。
 
-- **名称可改，但必须包含品牌关键词**：`profile::validate_sub_bot_name` 要求名称包含 `brand.name`（如「搜搜」）或 `brand.latin`（如「SouSou」），大小写不敏感，1–64 字符，无控制字符。
-- 默认名：`profile::default_sub_bot_name` → `{品牌}助手`。
-- 简介 / 描述：子 Bot 不可自定义，统一由 `profile::named_profile(&global_profile, &brand, &bot_name)` 生成（名称取实例 `bot_name`，简介/描述沿用全局 `BotProfile` 模板展开）。
-- 平台无法通过 Bot API 强制头像 / @username / 主 Mini App（仅 @BotFather 可改）。
-- 绑定、改名、后台保存全局资料时都调用 `profile::push_to_token` 推送；资料变更不会为子 Bot 另写推送逻辑。
-- 资料巡检（每 10 分钟）：`profile::fetch_profile` 调 `getMyName / getMyShortDescription / getMyDescription` 与期望值比较（`ResolvedBotProfile::diff`）：
-  - 对齐：`profile_aligned=true, profile_drift=[], revenue_enabled=true`；
-  - 漂移：`profile_aligned=false, profile_drift=[字段...], revenue_enabled=false`，并在“对齐 → 漂移”时私聊通知绑定人；恢复对齐/后台「同步资料」后自动恢复。
-- 品牌改名后已有子 Bot 若不再包含新关键词，会按漂移处理（`name`），需改名并重新同步。
+## 5. 资料守卫（使用规则执行）
 
-## 5. Token 安全
+- 用户克隆 BOT 在**启动时（force）**和**每次工作入口（消息/回调/内联/群成员变更）第一步**调用 `sub_bot::guard_user_bot_profile`（30s 缓存避免每条更新都打 Telegram）。
+- 期望资料 = `profile::named_profile(&global_profile, &brand, &inst.bot_name)`；实际资料 = `getMyName / getMyShortDescription / getMyDescription`；名称还必须通过 `validate_sub_bot_name`（品牌关键词）。
+- 一致 → 放行，必要时恢复 `profile_aligned/revenue_enabled`。
+- 漂移（改名称/签名/描述或品牌变更后失去关键词）→ 立即：
+  1. `is_active=false`（supervisor 随后停止 polling）；
+  2. `profile_aligned=false, profile_drift=[...], revenue_enabled=false`；
+  3. **用该子 Bot 向受益人发送停用通知**；
+  4. 本次更新不继续处理。
+- 网络/Telegram 暂时失败不误判为违规；启动时对用户克隆 BOT 不自动覆盖资料，避免掩盖篡改。
 
-- 落库前用 `sousou_bot::token_crypto` 加密：格式 `v1:` + hex(nonce16 || ciphertext || tag32)；构造为 HMAC-SHA256 作为 PRF 的 CTR 流加密 + Encrypt-then-MAC，随机 nonce 来自 UUID v4，校验使用常量时间比较。
-- 主密钥来自环境变量 `BOT_TOKEN_ENC_KEY`（64 位 hex 或任意口令，经 SHA-256 派生）。**未配置时拒绝绑定（HTTP 503）**，主 Bot 环境变量 Token 路径不受影响。
-- `BotInstance.token_cipher` 使用 `#[serde(skip_serializing)]`，任何 API 都不返回密文或明文；后台与 MiniApp 只看到 `token_masked`（如 `12345678:***`）。
-- 不在日志里输出 Token 或密文。
+## 6. 安全边界
 
-## 6. MiniApp 身份安全边界（必须遵守）
+- Token 加密：`v1:` + hex(nonce16 || ciphertext || tag32)，HMAC-SHA256 PRF-CTR + Encrypt-then-MAC；主密钥 `BOT_TOKEN_ENC_KEY`；未配置时拒绝添加/克隆（HTTP 503 / 明确提示），主 Bot 环境变量路径不受影响。
+- `token_cipher` 永不序列化/返回；后台与 MiniApp 只显示 `token_masked`。
+- `/api/webapp/*` 的 `initData` 只信任平台自营 Bot Token（env `bot_endpoints`）；用户克隆 BOT 的 Token 不参与验签，避免受益人伪造任意用户身份访问钱包/订单。子 Bot 不下发 MiniApp 菜单按钮。
+- MiniApp「我的 → 我的机器人」只做列表/改名/启停/解绑，**不提供 Token 绑定输入**；Token 授权唯一入口是系统 BOT 对话的「克隆机器人」。
 
-- `/api/webapp/*` 的 `initData` **只允许用平台自营 Bot 的 Token（env `bot_endpoints`）验签**。
-- 用户自建子 Bot 的 Token 由用户本人掌握；如果用它验证 `initData`，绑定人可以为任意 `user.id` 伪造签名并访问其钱包/订单/群资产，构成越权。因此 `webapp_session` 明确不加入子 Bot Token。
-- 子 Bot 不下发 MiniApp 菜单按钮（`bind_webapp_menu=false`）；用户在主 Bot 的 MiniApp「我的 → 我的机器人」中绑定、改名、启停、解绑自己的子 Bot。
-- 若未来要让子 Bot 内打开 MiniApp，必须引入独立于 Bot Token 的平台账号绑定/会话签发机制，不能直接信任子 Bot 签名。
+## 7. 接口与列表
 
-## 7. 管理入口与配额
-
-- 后台：`BOT管理 → 子 Bot`（`#sub-bots`）
-  - `GET /api/admin/bot-instances`
-  - `POST /api/admin/bot-instances` `{ token, name?, owner_tg_uid? }`
-  - `POST /api/admin/bot-instances/{username}/name` `{ name }`
-  - `POST /api/admin/bot-instances/{username}/active` `{ active }`
+- 后台（`BOT管理`）：
+  - `GET /api/admin/bot-instances` → 合并 env + DB 实例，每行含 `beneficiary / kind / managed_by / can_edit`
+  - `POST /api/admin/bot-instances` `{token, name?}` → 仅创建/更新系统级 BOT
+  - `POST /api/admin/bot-instances/{username}/name` `{name}`
+  - `POST /api/admin/bot-instances/{username}/active` `{active}`
   - `POST /api/admin/bot-instances/{username}/sync-profile`
   - `DELETE /api/admin/bot-instances/{username}`
-- MiniApp「我的 → 我的机器人」：
+- MiniApp（只管理当前用户自己的克隆 BOT）：
   - `GET /api/webapp/bots`
-  - `POST /api/webapp/bots/bind` `{ token, name? }`
-  - `POST /api/webapp/bots/{username}/name` `{ name }`
-  - `POST /api/webapp/bots/{username}/active` `{ active }`
+  - `POST /api/webapp/bots/{username}/name`
+  - `POST /api/webapp/bots/{username}/active`
   - `DELETE /api/webapp/bots/{username}`
-- 每个用户（来源）最多绑定 `profile::MAX_SUB_BOTS_PER_USER = 3` 个；后台管理员绑定不受归属限制，但同一 `bot_username` 全局唯一，且已属于其他用户的 Bot 不能被普通用户抢占。
-- 所有后台操作写入审计日志 `bot_instance.*`。
+- 导航：`BOT管理` 分组下为 **菜单编排**（`#bots`）与 **BOT管理**（`#sub-bots`）。
 
-## 8. 对 jizhang 父子 Bot 实现的取舍
+## 8. 对 jizhang 父子 Bot 的取舍
 
-**借鉴**：
+- 借鉴：`bot_instances` 注册表、`getMe` 校验、Token 加密、用户归属、资料初始化与状态管理。
+- 不照搬：webhook + Redis Stream + 每 Bot 独立进程/队列 + 业务表按 bot_id 复制；我们所有 BOT 共用一套搜索/菜单/钱包主干，只用 supervisor 拉起独立 polling。
 
-- `bot_instances` 作为子 Bot 注册表，保存 owner、`getMe` 得到 username、加密 Token、状态；
-- 绑定流程先 `getMe` 校验 Token，再唯一性检查、加密存储、推送资料；
-- 资料漂移/能力约束以平台期望值为准，定期校验；收益能力与对齐状态绑定；
-- 用户侧只能操作自己名下的实例，管理员保留全局管理。
+## 9. 后续技术债
 
-**不照搬**：
-
-- jizhang 是“每个租户一个 webhook 路径 + Redis Stream + 每 Bot 独立进程/队列 + 每张业务表带 bot_id 行级隔离”的 SaaS 记账模型；我们的目标是所有子 Bot 共用一套搜索/菜单/钱包主干，因此不切 webhook、不引入 Redis 队列或租户级业务表复制。
-- jizhang 的套餐/到期/订阅停用是付费产品模型；当前先落实例生命周期与配额，收益归属与结算留作后续。
-- jizhang 用 Fernet（Python cryptography）；我们复用 workspace 的 `sha2 + hmac + hex + uuid` 自实现认证加密，避免新增原生加密依赖。
-
-## 9. 后续技术债（与本文同步）
-
-- 子 Bot 的推广/收益归因：目前只记录 `owner_tg_uid`，尚未把子 Bot 带来的广告/推广收益按 owner 结算或分账。
-- 子 Bot 维度的查询统计（`total_queries` 尚未从 `search_tasks` 汇总更新；`search_logs` 仍记录 profile mode 而非 `bot_username`，接入统一日志渠道字段前见 TD-015）。
-- 子 Bot 后台权限分级（当前全部由管理员管理）。
-- 子 Bot 内打开/使用 MiniApp 的平台级会话方案（见第 6 节安全边界）。
-- 资料巡检的批量退避/告警聚合（当前简单 10 分钟巡检 + 单次通知）。
+- TD-015：子 Bot 收益结算、`total_queries` 汇总、`search_logs` 渠道字段统一。
+- TD-016：如未来需在子 Bot 内打开 MiniApp，必须增加独立于 Bot Token 的平台会话签发机制。
