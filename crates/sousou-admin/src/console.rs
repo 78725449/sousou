@@ -72,6 +72,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/menu-preview", get(preview_menu_admin))
         .route("/api/admin/brand", get(admin_get_brand).post(admin_set_brand))
         .route("/api/admin/capabilities", get(admin_list_capabilities))
+        .route("/api/admin/orchestration-schema", get(admin_orchestration_schema))
         .route("/api/admin/menu-items/{id}", delete(delete_menu_item_admin))
         .route("/api/admin/rankings", get(list_rankings_admin).post(upsert_ranking_def_admin))
         .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))
@@ -4896,14 +4897,39 @@ async fn preview_menu_admin(
         .map(|b| b.username.clone())
         .unwrap_or_else(|| "sousou_bot".to_string());
     let public_base_url = st.config.public_base_url.clone();
+    // 可选：预览真实用户上下文（默认 uid=0 的匿名管理员）。
+    let uid = q.get("uid").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
+    let display_name = q
+        .get("name")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "超级管理员".to_string());
+    if let Some(cap) = q.get("capability").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let args = q.get("args").map(String::as_str).unwrap_or("");
+        return match sousou_bot::handlers::preview_capability(
+            st.engine.clone(),
+            st.payment.clone(),
+            &username,
+            public_base_url,
+            uid,
+            &display_name,
+            cap,
+            args,
+        )
+        .await
+        {
+            Some(page) => Ok(Json(json!(page))),
+            None => Err(ApiError::not_found(format!("capability {cap}"))),
+        };
+    }
     if let Some(node_id) = q.get("node_id").and_then(|v| v.parse::<i64>().ok()) {
         match sousou_bot::handlers::preview_menu_node(
             st.engine.clone(),
             st.payment.clone(),
             &username,
             public_base_url,
-            0,
-            "超级管理员",
+            uid,
+            &display_name,
             node_id,
         )
         .await
@@ -4917,8 +4943,8 @@ async fn preview_menu_admin(
             st.payment.clone(),
             &username,
             public_base_url,
-            0,
-            "超级管理员",
+            uid,
+            &display_name,
         )
         .await;
         Ok(Json(json!(root)))
@@ -4976,32 +5002,6 @@ struct MenuItemReq {
     enabled: bool,
 }
 
-const BUILTIN_MENU_PAGES: &[&str] = &[
-    "me_overview",
-    "me_marketing",
-    "me_bills",
-    "me_recharge",
-    "me_usdt",
-    "me_invite",
-    "me_growth",
-    "me_report",
-    "me_recall",
-    "me_assets_group",
-    "me_assets_channel",
-    "help",
-    "help_search",
-    "help_index",
-    "help_admin",
-    "help_growth",
-    "help_commands",
-    "help_announce",
-    "earn",
-    "earn_invite",
-    "earn_share",
-    "earn_badge",
-    "earn_bio",
-];
-
 async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<MenuItemReq>) -> ApiResult {
     if body.label.trim().is_empty() || body.kind.trim().is_empty() {
         return Err(ApiError::bad_request("label and kind are required"));
@@ -5049,7 +5049,7 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
         }
         "builtin" => {
             let page = payload.get("page").and_then(|v| v.as_str()).unwrap_or("");
-            if !BUILTIN_MENU_PAGES.contains(&page) {
+            if sousou_bot::pages::builtin_page_spec(page).is_none() {
                 return Err(ApiError::bad_request(format!("unsupported builtin page: {page}")));
             }
         }
@@ -5996,12 +5996,23 @@ pub struct HotCategoryReq {
     pub enabled: Option<bool>,
 }
 
-/// 能力目录（唯一来源：sousou_bot::capabilities::CAPABILITIES），供后台编排页选择能力动作。
-pub async fn admin_list_capabilities() -> ApiResult {
-    use sousou_bot::capabilities::{CapabilityStatus, CAPABILITIES};
-    let caps: Vec<Value> = CAPABILITIES
+/// 能力目录 JSON（唯一来源：sousou_bot::capabilities::CAPABILITIES + arg_spec）。
+fn capability_catalog_json() -> Vec<Value> {
+    use sousou_bot::capabilities::{arg_spec, CapabilityArgSpec, CapabilityStatus, CAPABILITIES};
+    CAPABILITIES
         .iter()
         .map(|c| {
+            let args = match arg_spec(c.id) {
+                Some(CapabilityArgSpec::Select(options)) => json!({
+                    "kind": "select",
+                    "options": options.iter().map(|o| json!({ "value": o.value, "label": o.label })).collect::<Vec<_>>(),
+                }),
+                Some(CapabilityArgSpec::Text(placeholder)) => json!({
+                    "kind": "text",
+                    "placeholder": placeholder,
+                }),
+                None => Value::Null,
+            };
             json!({
                 "id": c.id,
                 "title": c.title,
@@ -6020,10 +6031,69 @@ pub async fn admin_list_capabilities() -> ApiResult {
                     sousou_bot::capabilities::MiniappPolicy::Rebuilt => "rebuilt",
                     sousou_bot::capabilities::MiniappPolicy::Absent => "absent",
                 },
+                "args": args,
+            })
+        })
+        .collect()
+}
+
+pub async fn admin_list_capabilities() -> ApiResult {
+    Ok(Json(json!({ "capabilities": capability_catalog_json() })))
+}
+
+/// 编排页唯一 schema：能力（含参数规格）、内置页面、榜单、快捷动作、特殊页。
+/// 后台 JS 不再硬编码这些清单，所有选项都来自这里。
+pub async fn admin_orchestration_schema(State(st): State<AdminState>) -> ApiResult {
+    let builtin_pages: Vec<Value> = sousou_bot::pages::BUILTIN_PAGES
+        .iter()
+        .map(|p| {
+            json!({
+                "key": p.key,
+                "title": p.title,
+                "group": p.group,
+                "description": p.description,
+                "admin_route": p.admin_route,
             })
         })
         .collect();
-    Ok(Json(json!({ "capabilities": caps })))
+    let defs = st.engine.storage.list_ranking_defs().await.unwrap_or_default();
+    let boards: Vec<Value> = sousou_bot::pages::ordered_ranking_defs(&defs)
+        .into_iter()
+        .map(|d| json!({ "key": d.key, "title": d.title }))
+        .collect();
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    Ok(Json(json!({
+        "capabilities": capability_catalog_json(),
+        "builtin_pages": builtin_pages,
+        "boards": boards,
+        "actions": [
+            { "id": "add_to_group", "title": "添加到群组", "description": "打开 Telegram 加群选择器（startgroup 深链）" },
+            { "id": "add_to_channel", "title": "添加到频道", "description": "打开 Telegram 加频道选择器（startchannel 深链）" },
+        ],
+        "special_kinds": [
+            { "kind": "hot_keywords", "title": "热搜榜（内置）", "description": "按时间窗展示热搜词，点击直接搜索" },
+            { "kind": "category_list", "title": "发现领域（内置）", "description": "内容分类来自「热搜管理 → 内容分类」" },
+            { "kind": "ranking_index", "title": "群频道榜（内置）", "description": "四榜总览，由「榜单管理」与算法快照驱动" },
+        ],
+        "kinds": [
+            { "id": "submenu", "title": "自定义子菜单", "description": "显示正文 + 子节点按钮" },
+            { "id": "capability", "title": "能力动作", "description": "直接调用统一能力目录（a: 回调）" },
+            { "id": "builtin", "title": "内置页面", "description": "由 Bot 实时渲染的内置动态页" },
+            { "id": "ranking_board", "title": "指定榜单", "description": "直达四榜中的某一个榜单" },
+            { "id": "action", "title": "快捷动作", "description": "加群/加频道等深链动作" },
+            { "id": "hot_keywords", "title": "热搜榜（内置）", "description": "热搜时间窗与热词按钮" },
+            { "id": "category_list", "title": "发现领域（内置）", "description": "内容分类聚类视图" },
+            { "id": "ranking_index", "title": "排行榜总览（内置）", "description": "四榜总览" },
+            { "id": "page", "title": "旧版帮助页（兼容）", "description": "迁移期保留" },
+        ],
+        "click_modes": [
+            { "id": "inline", "title": "内联变化", "description": "编辑当前消息（Telegram editMessageText）" },
+            { "id": "new_message", "title": "下条打开", "description": "发送一条新消息" },
+            { "id": "url", "title": "打开链接", "description": "直接打开 URL / WebApp" },
+        ],
+        "brand": brand,
+        "bot_username": st.config.bot_endpoints.first().map(|b| b.username.clone()),
+    })))
 }
 
 pub async fn admin_get_brand(State(st): State<AdminState>) -> ApiResult {

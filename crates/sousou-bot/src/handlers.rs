@@ -1608,6 +1608,9 @@ pub struct MenuPreviewButton {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback: Option<String>,
+    /// 来源菜单节点 id：有值表示该按钮是 menu_items 树里的可编排按钮；None 为动态/系统按钮。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1619,7 +1622,10 @@ pub struct MenuPreviewPage {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MenuRootPreview {
     pub text: String,
+    /// 兼容字段：根菜单不再拼接固定入口行，恒为空。
     pub fixed_rows: Vec<Vec<MenuPreviewButton>>,
+    /// 与 Telegram 完全一致的根菜单键盘（由 start_page 真实渲染）。
+    pub rows: Vec<Vec<MenuPreviewButton>>,
     /// 聊天底部常驻菜单按钮文案（仅在配置了 https public_base_url 时存在）。
     pub menu_button: Option<String>,
 }
@@ -1632,7 +1638,7 @@ fn preview_button(b: &crate::page_view::ButtonSpec) -> MenuPreviewButton {
         K::Callback => ("callback".to_string(), None, Some(b.target.clone())),
         K::SwitchInline => ("inline".to_string(), None, None),
     };
-    MenuPreviewButton { text: b.text.clone(), kind, url, callback }
+    MenuPreviewButton { text: b.text.clone(), kind, url, callback, node_id: b.node_id }
 }
 
 fn preview_rows(rows: Vec<Vec<crate::page_view::ButtonSpec>>) -> Vec<Vec<MenuPreviewButton>> {
@@ -1952,7 +1958,7 @@ fn preview_bot_context(
     }
 }
 
-/// Admin preview: 真实渲染 Bot /start 页（实际欢迎语 + 固定入口行）。
+/// Admin preview: 真实渲染 Bot /start 页（实际欢迎语 + 与 Telegram 同源的完整根键盘）。
 pub async fn preview_menu_root(
     engine: Arc<SearchEngine>,
     payment: Option<Arc<sousou_payments::PaymentService>>,
@@ -1967,17 +1973,101 @@ pub async fn preview_menu_root(
     let brand = crate::brand::load(&engine).await;
     let menu_button = has_https_base.then(|| format!("🔍 {}发现", brand.name));
     let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
-    let text = root_welcome_text(&ctx).await;
-    // 根菜单严格来自 menu_items 树（对齐 SOSO），不再有额外固定入口行。
-    let rows: Vec<Vec<MenuPreviewButton>> = Vec::new();
+    let page = start_page(&ctx).await;
+    let text = page.body.clone();
+    let rows = preview_rows(page.rows);
     MenuRootPreview {
         text,
-        fixed_rows: rows,
+        fixed_rows: Vec::new(),
+        rows,
         menu_button,
     }
 }
 
-/// Admin preview: 按 Bot 真实渲染路径生成指定菜单节点的文本与完整键盘（含内置页默认按钮）。
+/// 能力页面的真实预览分发（只做渲染，不执行副作用）。
+pub async fn capability_preview_page(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    display_name: &str,
+    capability: &str,
+    args: &str,
+) -> Option<PageView> {
+    if let Some(page) = crate::capabilities::planned_page(capability) {
+        return Some(page);
+    }
+    let arg = args.trim();
+    let page = match capability {
+        "nav.start" => crate::menu::start_page(ctx).await,
+        "hot.window" => crate::pages::render_hot_page(ctx, HotWindow::from_code(arg).unwrap_or(HotWindow::DEFAULT)).await,
+        "discover.categories" => crate::pages::render_discover_categories(ctx).await,
+        "ranking.overview" => crate::pages::render_rank_overview(ctx).await,
+        "ranking.board" => {
+            crate::pages::render_rank_board(ctx, if arg.is_empty() { "newcomer" } else { arg }).await
+        }
+        "me.overview" => crate::pages::render_me_overview(ctx, uid, display_name).await,
+        "me.marketing" => crate::pages::render_me_marketing(ctx, uid).await,
+        "me.billing" => crate::pages::render_me_bills(ctx, uid).await,
+        "me.recharge" => match arg {
+            "usdt" => crate::pages::render_me_usdt(ctx),
+            _ => crate::pages::render_me_recharge("a:nav.start"),
+        },
+        "me.invite" => crate::pages::render_me_invite(ctx, uid, "a:nav.start").await,
+        "me.growth" => crate::pages::render_me_growth(ctx, uid).await,
+        "me.report" => crate::pages::render_me_report(ctx, uid).await,
+        "me.recall" => crate::pages::render_me_recall(ctx, uid).await,
+        "me.assets" => {
+            crate::pages::render_me_assets(ctx, uid, if arg == "channel" { "channel" } else { "group" }).await
+        }
+        "help.home" => crate::pages::render_help_home(ctx).await,
+        "help.search" => crate::pages::render_help_search(ctx).await,
+        "help.index" => crate::pages::render_help_index(ctx),
+        "help.admin" => crate::pages::render_help_admin(),
+        "help.growth" => crate::pages::render_help_growth(ctx),
+        "help.commands" => crate::pages::render_help_commands(ctx),
+        "help.announce" => crate::pages::render_help_announce(ctx),
+        "earn.home" => crate::pages::render_earn_home(ctx, uid).await,
+        "earn.invite" => crate::pages::render_earn_share(ctx, uid, "a:nav.start"),
+        "earn.badge" => crate::pages::render_earn_badge(ctx),
+        "earn.bio" => crate::pages::render_earn_bio(ctx),
+        "wallet.withdraw" => crate::pages::render_wallet_withdraw(ctx, uid).await,
+        _ => {
+            let meta = crate::capabilities::find(capability)?;
+            let status = if crate::capabilities::planned_page(capability).is_some() { "Planned" } else { "Ready" };
+            let text = format!(
+                "⚙️ <b>{}</b>\n\n能力 ID：<code>{}</code>\n状态：{} · 分组：{}\n\n该能力为动作型，点击后直接执行对应操作，无独立页面。",
+                html_escape(meta.title),
+                html_escape(meta.id),
+                status,
+                html_escape(meta.group),
+            );
+            return Some(
+                PageView::new("", text)
+                    .with_capability(meta.id)
+                    .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
+            );
+        }
+    };
+    Some(page)
+}
+
+/// Admin preview: 直接按能力 id + 参数渲染真实页面（用于编排页模拟点击）。
+pub async fn preview_capability(
+    engine: Arc<SearchEngine>,
+    payment: Option<Arc<sousou_payments::PaymentService>>,
+    username: &str,
+    public_base_url: Option<String>,
+    uid: i64,
+    display_name: &str,
+    capability: &str,
+    args: &str,
+) -> Option<MenuPreviewPage> {
+    let brand = crate::brand::load(&engine).await;
+    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
+    let page = capability_preview_page(&ctx, uid, display_name, capability, args).await?;
+    Some(MenuPreviewPage { text: page.text().to_string(), rows: preview_rows(page.rows) })
+}
+
+/// Admin preview: 按 Bot 真实渲染路径生成指定菜单节点的文本与完整键盘（含内置页默认按钮 / 能力页）。
 pub async fn preview_menu_node(
     engine: Arc<SearchEngine>,
     payment: Option<Arc<sousou_payments::PaymentService>>,
@@ -1989,9 +2079,21 @@ pub async fn preview_menu_node(
 ) -> Option<MenuPreviewPage> {
     let brand = crate::brand::load(&engine).await;
     let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
-    let page = render_menu_node(&ctx, uid, display_name, node_id).await?;
-    let text = page.text().to_string();
-    Some(MenuPreviewPage { text, rows: preview_rows(page.rows) })
+    let page = match render_menu_node(&ctx, uid, display_name, node_id).await {
+        Some(page) => page,
+        None => {
+            // 叶子 capability 节点（如 a:hot.window / a:ranking.board）没有菜单页，按能力真实预览。
+            let all = ctx.engine.storage.list_menu_items().await.ok()?;
+            let node = all.iter().find(|m| m.id == node_id)?;
+            if node.kind != "capability" {
+                return None;
+            }
+            let capability = node.payload.get("capability").and_then(|v| v.as_str()).unwrap_or("");
+            let args = node.payload.get("args").and_then(|v| v.as_str()).unwrap_or("");
+            capability_preview_page(&ctx, uid, display_name, capability, args).await?
+        }
+    };
+    Some(MenuPreviewPage { text: page.text().to_string(), rows: preview_rows(page.rows) })
 }
 #[cfg(test)]
 mod withdraw_tests {
@@ -2341,6 +2443,65 @@ mod hot_page_tests {
             ],
             "根菜单必须与 SOSO 采集版一致（4 行 × 2 列，无额外固定按钮）"
         );
+        let root = preview_menu_root(
+            ctx.engine.clone(),
+            ctx.payment.clone(),
+            &ctx.endpoint.username,
+            None,
+            0,
+            "超级管理员",
+        )
+        .await;
+        assert!(root.fixed_rows.is_empty());
+        assert_eq!(root.rows.iter().map(|r| r.len()).collect::<Vec<_>>(), vec![2, 2, 2, 2]);
+        assert_eq!(root.rows[0][0].node_id.is_some(), true, "root preview rows carry node ids");
+    }
+
+    #[tokio::test]
+    async fn preview_menu_node_supports_capability_nodes() {
+        let ctx = test_ctx().await;
+        let node = ctx
+            .engine
+            .storage
+            .upsert_menu_item(&MenuItem {
+                id: 0,
+                parent_id: None,
+                slot: 9,
+                sort: 10,
+                label: "热搜能力".into(),
+                icon: "🔥".into(),
+                body_text: String::new(),
+                kind: "capability".into(),
+                payload: serde_json::json!({"capability": "hot.window", "args": "3d"}),
+                visibility: "all".into(),
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let page = preview_menu_node(
+            ctx.engine.clone(),
+            ctx.payment.clone(),
+            &ctx.endpoint.username,
+            None,
+            0,
+            "超级管理员",
+            node.id,
+        )
+        .await
+        .expect("capability node preview");
+        assert!(!page.text.is_empty());
+        assert!(!page.rows.is_empty());
+        let missing = preview_menu_node(
+            ctx.engine.clone(),
+            ctx.payment.clone(),
+            &ctx.endpoint.username,
+            None,
+            0,
+            "超级管理员",
+            999_999,
+        )
+        .await;
+        assert!(missing.is_none());
     }
 
     #[tokio::test]

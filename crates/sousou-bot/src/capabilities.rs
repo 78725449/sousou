@@ -125,6 +125,56 @@ pub const CAPABILITIES: &[Capability] = &[
     cap("menu.preview", "菜单编排预览", "后台", CapabilityStatus::Ready, TG_ORCH, MiniappPolicy::Absent),
 ];
 
+/// 能力参数契约：编排页据此渲染参数控件，避免在前端重复维护枚举值。
+#[derive(Debug, Clone, Copy)]
+pub struct CapabilityArgOption {
+    pub value: &'static str,
+    pub label: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum CapabilityArgSpec {
+    Select(&'static [CapabilityArgOption]),
+    Text(&'static str),
+}
+
+const HOT_WINDOW_OPTIONS: &[CapabilityArgOption] = &[
+    CapabilityArgOption { value: "today", label: "今天" },
+    CapabilityArgOption { value: "3d", label: "近三天" },
+    CapabilityArgOption { value: "7d", label: "近七天" },
+    CapabilityArgOption { value: "month", label: "近一月" },
+    CapabilityArgOption { value: "3m", label: "近三月" },
+];
+
+const RANKING_BOARD_OPTIONS: &[CapabilityArgOption] = &[
+    CapabilityArgOption { value: "newcomer", label: "新秀榜" },
+    CapabilityArgOption { value: "channel", label: "频道榜" },
+    CapabilityArgOption { value: "group", label: "群组榜" },
+    CapabilityArgOption { value: "video", label: "内容榜" },
+];
+
+const ASSET_KIND_OPTIONS: &[CapabilityArgOption] = &[
+    CapabilityArgOption { value: "group", label: "群组管理" },
+    CapabilityArgOption { value: "channel", label: "频道管理" },
+];
+
+const RECHARGE_OPTIONS: &[CapabilityArgOption] = &[
+    CapabilityArgOption { value: "usdt", label: "USDT (TRC20)" },
+    CapabilityArgOption { value: "okpay", label: "Okpay 付款" },
+];
+
+/// 返回能力的可选参数规格；None 表示该能力无参数（编排页隐藏参数输入）。
+pub fn arg_spec(id: &str) -> Option<CapabilityArgSpec> {
+    match id {
+        "hot.window" => Some(CapabilityArgSpec::Select(HOT_WINDOW_OPTIONS)),
+        "ranking.board" => Some(CapabilityArgSpec::Select(RANKING_BOARD_OPTIONS)),
+        "me.assets" => Some(CapabilityArgSpec::Select(ASSET_KIND_OPTIONS)),
+        "me.recharge" => Some(CapabilityArgSpec::Select(RECHARGE_OPTIONS)),
+        "discover.categories" => Some(CapabilityArgSpec::Text("分类序号（留空显示分类列表）")),
+        _ => None,
+    }
+}
+
 pub fn find(id: &str) -> Option<&'static Capability> {
     CAPABILITIES.iter().find(|c| c.id == id)
 }

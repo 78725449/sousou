@@ -79,7 +79,7 @@ pub(crate) fn menu_item_button(
     hash: &str,
 ) -> Option<ButtonSpec> {
     let label = menu_node_label(ctx, it);
-    match it.kind.as_str() {
+    let button = match it.kind.as_str() {
         "url" => {
             let raw = it.payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
             Url::parse(raw).ok().map(|_| ButtonSpec::url(label.clone(), raw))
@@ -112,7 +112,8 @@ pub(crate) fn menu_item_button(
             _ => Some(ButtonSpec::callback(label, menu_callback(hash, it.id))),
         },
         _ => Some(ButtonSpec::callback(label, menu_callback(hash, it.id))),
-    }
+    }?;
+    Some(button.with_node_id(it.id))
 }
 
 pub(crate) fn menu_rows_for(

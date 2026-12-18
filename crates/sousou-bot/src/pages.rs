@@ -11,6 +11,46 @@ use teloxide::prelude::*;
 use teloxide::sugar::request::RequestLinkPreviewExt;
 use teloxide::types::{ChatId, InlineKeyboardMarkup, ParseMode};
 use url::Url;
+/// 内置页面清单（唯一来源）：后台编排/校验与渲染共用，禁止在前端另维护一份。
+#[derive(Debug, Clone, Copy)]
+pub struct BuiltinPageSpec {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub group: &'static str,
+    pub description: &'static str,
+    pub admin_route: Option<&'static str>,
+}
+
+pub const BUILTIN_PAGES: &[BuiltinPageSpec] = &[
+    BuiltinPageSpec { key: "me_overview", title: "我的 · 首页", group: "我的", description: "用户中心概览（余额/群频道/建议）", admin_route: None },
+    BuiltinPageSpec { key: "me_marketing", title: "我的 · 营销中心", group: "我的", description: "广告类型入口与搜索活跃数据", admin_route: Some("#ads-list") },
+    BuiltinPageSpec { key: "me_bills", title: "我的 · 历史账单", group: "我的", description: "用户最近充值订单", admin_route: Some("#payments") },
+    BuiltinPageSpec { key: "me_recharge", title: "我的 · 充值方式", group: "我的", description: "充值方式选择页（USDT/Okpay 由子节点提供）", admin_route: Some("#payment-channels") },
+    BuiltinPageSpec { key: "me_usdt", title: "我的 · USDT 充值", group: "我的", description: "USDT-TRC20 金额选择与下单入口", admin_route: Some("#payment-channels") },
+    BuiltinPageSpec { key: "me_invite", title: "我的 · 邀请好友", group: "我的", description: "邀请链接、分享按钮与奖励说明", admin_route: None },
+    BuiltinPageSpec { key: "me_growth", title: "我的 · 增长台", group: "增长", description: "经营总览/诊断/唯一下一步", admin_route: None },
+    BuiltinPageSpec { key: "me_report", title: "增长 · 增长报表", group: "增长", description: "群频道资产、累计数据与趋势", admin_route: None },
+    BuiltinPageSpec { key: "me_recall", title: "增长 · 召回提醒", group: "增长", description: "待召回对象与优先处理项", admin_route: None },
+    BuiltinPageSpec { key: "me_assets_group", title: "群组管理", group: "资产", description: "我的群组列表 + 添加新群组 + 群设置入口", admin_route: Some("#collection") },
+    BuiltinPageSpec { key: "me_assets_channel", title: "频道管理", group: "资产", description: "我的频道列表 + 添加新频道 + 频道设置入口", admin_route: Some("#collection") },
+    BuiltinPageSpec { key: "help", title: "帮助 · 首页", group: "帮助", description: "使用帮助入口总览", admin_route: None },
+    BuiltinPageSpec { key: "help_search", title: "帮助 · 搜索教程", group: "帮助", description: "搜索用法说明 + 示例搜索按钮", admin_route: None },
+    BuiltinPageSpec { key: "help_index", title: "帮助 · 收录教程", group: "帮助", description: "群组/频道收录步骤说明", admin_route: Some("#submission-queue") },
+    BuiltinPageSpec { key: "help_admin", title: "帮助 · 群主管理", group: "帮助", description: "群管能力与管理员命令说明", admin_route: None },
+    BuiltinPageSpec { key: "help_growth", title: "帮助 · 增长曝光", group: "帮助", description: "增长工具与曝光说明", admin_route: None },
+    BuiltinPageSpec { key: "help_commands", title: "帮助 · 常用命令", group: "帮助", description: "SOSO 命令全集（私聊/群成员/群管理）", admin_route: None },
+    BuiltinPageSpec { key: "help_announce", title: "帮助 · 官方公告", group: "帮助", description: "官方频道与搜索公告", admin_route: None },
+    BuiltinPageSpec { key: "earn", title: "赚钱 · 首页", group: "赚钱", description: "奖励总览与邀请链接", admin_route: None },
+    BuiltinPageSpec { key: "earn_share", title: "赚钱 · 一键分享", group: "赚钱", description: "一键分享邀请链接", admin_route: None },
+    BuiltinPageSpec { key: "earn_invite", title: "赚钱 · 邀请好友", group: "赚钱", description: "与「我的 · 邀请好友」共用同一页面", admin_route: None },
+    BuiltinPageSpec { key: "earn_badge", title: "赚钱 · 昵称奖励", group: "赚钱", description: "昵称推广奖励领取", admin_route: None },
+    BuiltinPageSpec { key: "earn_bio", title: "赚钱 · 个人简介奖励", group: "赚钱", description: "简介推广奖励领取", admin_route: None },
+];
+
+pub fn builtin_page_spec(key: &str) -> Option<&'static BuiltinPageSpec> {
+    BUILTIN_PAGES.iter().find(|p| p.key == key)
+}
+
 fn view(text: String, rows: Vec<Vec<ButtonSpec>>) -> PageView {
     PageView { title: String::new(), body: text, rows, capability: None }
 }
@@ -122,7 +162,7 @@ pub(crate) fn rank_board_icon(key: &str) -> &'static str {
 }
 
 /// 固定四榜顺序：新秀 → 频道 → 群组 → 内容；旧版遗留 def（若数据库尚未清）一律不展示。
-pub(crate) fn ordered_ranking_defs(defs: &[RankingDef]) -> Vec<RankingDef> {
+pub fn ordered_ranking_defs(defs: &[RankingDef]) -> Vec<RankingDef> {
     const ORDER: [&str; 4] = ["newcomer", "channel", "group", "video"];
     ORDER
         .iter()
