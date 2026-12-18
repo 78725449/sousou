@@ -5696,6 +5696,39 @@ async fn recompute_rankings_admin(State(st): State<AdminState>) -> ApiResult {
     })))
 }
 /// Public: menu configuration (bot / web / mini-app).
+/// 公开品牌配置（Bot / MiniApp / 后台壳层共用，只读）。
+pub async fn public_brand(State(st): State<AdminState>) -> ApiResult {
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    Ok(Json(json!({ "brand": brand })))
+}
+
+/// MiniApp 任务中心：当前 Telegram 用户的最近搜索任务（需 initData）。
+pub async fn webapp_tasks(headers: HeaderMap, State(st): State<AdminState>) -> ApiResult {
+    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let tasks = sousou_bot::queries::user_search_tasks(&st.engine, uid, 30).await;
+    let items: Vec<Value> = tasks
+        .into_iter()
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "keyword": t.keyword,
+                "status": t.status,
+                "aggregation_state": t.aggregation_state,
+                "result_count": t.result_count,
+                "latency_ms": t.latency_ms,
+                "source_kind": t.source_kind,
+                "created_at": t.created_at,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "tasks": items })))
+}
+
 pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
     let items: Vec<MenuItem> = st
         .engine

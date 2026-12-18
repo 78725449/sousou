@@ -365,6 +365,8 @@ pub trait StorageRepository: Send + Sync {
         q: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SearchTask>>;
+    /// 任务中心：按用户（tg_user_id）查最近搜索任务台账。
+    async fn list_search_tasks_for_user(&self, tg_user_id: i64, limit: usize) -> Result<Vec<SearchTask>>;
     async fn set_search_task_token(&self, id: i64, token: &str) -> Result<bool>;
     async fn complete_search_task(
         &self,

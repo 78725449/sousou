@@ -9,6 +9,15 @@ use sousou_core::discover::DomainCluster;
 use sousou_core::*;
 use sousou_index::SearchEngine;
 
+/// 任务中心 / 搜索台账：当前用户最近的关键词搜索任务（Bot 与 MiniApp 共用）。
+pub async fn user_search_tasks(engine: &SearchEngine, uid: i64, limit: usize) -> Vec<SearchTask> {
+    engine
+        .storage
+        .list_search_tasks_for_user(uid, limit.clamp(1, 100))
+        .await
+        .unwrap_or_default()
+}
+
 pub struct HotKeywordsData {
     pub window: HotWindow,
     pub total: usize,

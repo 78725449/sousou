@@ -2717,6 +2717,19 @@ impl StorageRepository for MemoryStorage {
         Ok(rows)
     }
 
+    async fn list_search_tasks_for_user(&self, tg_user_id: i64, limit: usize) -> Result<Vec<SearchTask>> {
+        let mut rows: Vec<SearchTask> = self
+            .search_tasks
+            .read()
+            .iter()
+            .filter(|t| t.tg_user_id == Some(tg_user_id))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.id.cmp(&a.id));
+        rows.truncate(limit.max(1));
+        Ok(rows)
+    }
+
     async fn set_search_task_token(&self, id: i64, token: &str) -> Result<bool> {
         let mut rows = self.search_tasks.write();
         if let Some(row) = rows.iter_mut().find(|t| t.id == id) {

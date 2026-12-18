@@ -3947,6 +3947,18 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(rows.iter().map(Self::row_to_search_task).collect())
     }
 
+    async fn list_search_tasks_for_user(&self, tg_user_id: i64, limit: usize) -> Result<Vec<SearchTask>> {
+        let rows = sqlx::query(
+            "SELECT * FROM search_tasks WHERE tg_user_id = $1 ORDER BY id DESC LIMIT $2",
+        )
+        .bind(tg_user_id)
+        .bind(limit.max(1) as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_search_task).collect())
+    }
+
     async fn set_search_task_token(&self, id: i64, token: &str) -> Result<bool> {
         let res = sqlx::query(
             "UPDATE search_tasks SET query_token = $2, updated_at = NOW() WHERE id = $1",

@@ -330,6 +330,7 @@
   - Telegram 适配器 → 消息正文 + InlineKeyboard；
   - MiniApp 适配器 → 现有主题组件；
   - 后台编排适配器 → 与 Telegram 同构的真实预览，写操作只写 `menu_items`。
+- **MiniApp 品牌与剩余页面（2026-12-18）**：MiniApp 通过公开 `GET /api/brand` 读取同一份品牌配置（`BRAND`），不再写死品牌名；「我的」页已接入真实子页面：邀请中心（专属邀请链接 + 分享 + 收益余额）、任务中心（`GET /api/webapp/tasks`，按 `tg_user_id` 读 `search_tasks`，经 `queries::user_search_tasks`）、我的收藏（本机 `sousou_favorites` 元数据 + 视频卡收藏联动）；移除「即将上线/贴纸库」空壳入口。
 - **MiniApp 前两页 UI 冻结 ≠ 能力冻结**：搜索页热榜、发现页（含榜单标签）的既有 UI/交互保持不动（`MiniappPolicy::Frozen`），但底层仍走同一批能力与同一份数据；不得为这两页另写业务实现，只允许专用渲染组件。`crates/sousou-bot/src/queries.rs` 是 Bot 与 MiniApp 共用的只读能力数据层：`/api/hot-keywords`、`/api/discover/domains`、`/api/webapp/growth`、`/api/webapp/me` 必须调用它，禁止在 admin 侧复制热搜/聚类/增长汇总逻辑。
 - **命令与导航**：`crates/sousou-bot/src/commands.rs` 是斜杠命令的唯一来源；`menu_items` 是多级按钮导航的唯一来源；二者只指向 capability，不承载业务。旧 maotan 命令（`/wallet /withdraw /newad /group_settings`）标记 `published=false`，迁移完成后删除。
 - **回调协议**：`m:<menu_hash>:<node>`（菜单树，版本化）、`a:<capability_id>:<args>`（能力动作）、`s:`（搜索会话，保留）、`g:`（群管状态机，保留）。新代码禁止再新增 `me| / earn| / help| / menu| / rank| / p| / w|` 等旧命名空间。菜单节点 `kind=capability` 直接产出 `a:<capability_id>[:<args>]` 回调（只有 `capabilities.rs` 中 `Ready` 的能力可写入，后台 API `GET /api/admin/capabilities` 是唯一目录出口）。
