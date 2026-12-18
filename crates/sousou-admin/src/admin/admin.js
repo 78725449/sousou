@@ -4334,7 +4334,7 @@ async function renderBots() {
   let profileData = null;
   let profileForm = { name: '', short_description: '', description: '' };
   let profileTouched = false;
-  let profileStatus = { text: '编辑后点击保存', tone: '' };
+  let profileSaveTimer = null;
   let profileSeq = 0;
   const PREVIEW_UID = 88888888;
   const PREVIEW_NAME = '用户88888888';
@@ -4790,7 +4790,6 @@ async function renderBots() {
     if (simPreview) { goRoot(); return; }
     profileOpen = true;
     profileTouched = false;
-    profileStatus = { text: '编辑后点击保存', tone: '' };
     if (!profileData) profileForm = { name: '', short_description: '', description: '' };
     paintPhone();
     paintInspector();
@@ -4801,6 +4800,40 @@ async function renderBots() {
     const fallback = String((profileData && profileData.defaults && profileData.defaults[key]) || '');
     return botMenuExpandBrand(raw || fallback, BOT_SCHEMA.brand || brandState);
   };
+  // 与其他编排面板一致：输入防抖自动保存并推送（不再单独造一套“保存”按钮交互）。
+  const scheduleBotProfileSave = () => {
+    profileTouched = true;
+    setSaveStatus('待保存…', 'pending');
+    if (profileSaveTimer) clearTimeout(profileSaveTimer);
+    profileSaveTimer = setTimeout(async () => {
+      profileSaveTimer = null;
+      setSaveStatus('保存中…', 'saving');
+      try {
+        const res = await api('/api/admin/bot-profile', {
+          method: 'POST',
+          body: {
+            name: profileForm.name,
+            short_description: profileForm.short_description,
+            description: profileForm.description,
+          },
+        });
+        if (profileData) {
+          profileData.profile = res.profile;
+          profileData.resolved = res.resolved;
+        }
+        profileTouched = false;
+        const errs = Array.isArray(res.errors) ? res.errors : [];
+        if (errs.length && !res.synced) {
+          setSaveStatus('已保存，推送失败', 'error');
+        } else {
+          setSaveStatus(res.synced > 0 ? '已保存并同步' : '已自动保存', 'saved');
+        }
+      } catch (err) {
+        setSaveStatus('保存失败', 'error');
+        toast(`保存失败：${errorMessage(err)}`, 'error');
+      }
+    }, 700);
+  };
   const paintProfilePhone = (screen, brandLetter) => {
     const username = (profileData && profileData.username) || botUsername;
     const displayName = profileFieldValue('name') || `@${username}`;
@@ -4810,7 +4843,7 @@ async function renderBots() {
       e.preventDefault();
       showContextMenu(e.clientX, e.clientY, [
         { label: '↩ 返回聊天', run: closeBotProfile },
-        { label: '💾 保存并应用资料', run: () => { const b = inspectorMount.querySelector('.bot-profile-actions .btn-primary'); if (b) b.click(); } },
+        { label: '✏️ 编辑 Bot 名称', run: () => { const inp = inspectorMount.querySelector('[aria-label="Bot 名称"]'); if (inp) { inp.focus(); inp.select(); } } },
       ]);
     });
     screen.append(
@@ -4832,7 +4865,7 @@ async function renderBots() {
             h('button', { type: 'button', class: 'phone-profile-act', text: '🔕 静音', onclick: () => toast('「静音」是 Telegram 客户端按钮，不属于 Bot 配置') }),
             h('button', { type: 'button', class: 'phone-profile-act', text: '⋯ 更多', onclick: () => toast('「更多」是 Telegram 客户端按钮，不属于 Bot 配置') }))),
         h('div', { class: 'phone-profile-section' },
-          h('div', { class: 'phone-profile-label', text: '简介 · setMyShortDescription' }),
+          h('div', { class: 'phone-profile-label', text: '简介' }),
           h('div', { class: 'phone-profile-bio', text: shortDesc || '（未设置简介）' })),
         h('div', { class: 'phone-profile-handle' },
           h('span', { text: `@${username}` }),
@@ -4842,9 +4875,8 @@ async function renderBots() {
           onclick: () => toast('「打开应用」由 @BotFather 的主 Mini App 配置决定，Bot API 不可修改'),
         }),
         h('div', { class: 'phone-profile-section' },
-          h('div', { class: 'phone-profile-label', text: '描述 · setMyDescription' }),
-          h('div', { class: 'phone-profile-desc', text: desc || '（未设置描述）' })),
-        h('div', { class: 'phone-profile-foot', text: 'Bot API 可改：名称 / 简介 / 描述 / 命令 / 菜单按钮。头像、@username、主 Mini App 仅可在 @BotFather 修改。' })));
+          h('div', { class: 'phone-profile-label', text: '描述' }),
+          h('div', { class: 'phone-profile-desc', text: desc || '（未设置描述）' }))));
   };
 
   const pushSimPreview = (entry) => {
@@ -5894,7 +5926,7 @@ async function renderBots() {
     const out = [];
     const addGroup = (group, items) => { for (const it of items) out.push({ ...it, group }); };
     addGroup('自定义', [
-      { value: 'submenu', label: '💬 自定义子菜单（正文 + 子按钮）' },
+      { value: 'submenu', label: '💬 自定义子菜单（正文 + 子按钮）', desc: `自定义正文 + 子按钮（${node ? childrenOf(Number(node.id)).length : 0}）` },
     ]);
     const capGroups = new Map();
     for (const c of (BOT_SCHEMA.capabilities || [])) {
@@ -5906,6 +5938,7 @@ async function renderBots() {
       addGroup(`能力 · ${groupName}`, list.map((c) => ({
         value: `capability:${c.id}`,
         label: `${c.status === 'ready' ? '🟢' : '⚪'} ${c.title} · ${c.id}${c.status === 'planned' ? '（筹备中）' : ''}`,
+        desc: `能力 · ${groupName} · ${c.status === 'ready' ? 'Ready' : 'Planned'} · a:${c.id}`,
       })));
     }
     const pageGroups = new Map();
@@ -5914,17 +5947,27 @@ async function renderBots() {
       pageGroups.get(p.group).push(p);
     }
     for (const [groupName, list] of pageGroups) {
-      addGroup(`内置页面 · ${groupName}`, list.map((p) => ({ value: `builtin:${p.key}`, label: `📄 ${p.title} · ${p.key}` })));
+      addGroup(`内置页面 · ${groupName}`, list.map((p) => ({
+        value: `builtin:${p.key}`,
+        label: `📄 ${p.title} · ${p.key}`,
+        desc: `内置页面 · ${groupName}${p.description ? ' · ' + p.description : ''}`,
+      })));
     }
-    addGroup('榜单', (BOT_SCHEMA.boards || []).map((b) => ({ value: `ranking_board:${b.key}`, label: `🏆 ${b.title} · ${b.key}` })));
-    addGroup('快捷动作', (BOT_SCHEMA.actions || []).map((a) => ({ value: `action:${a.id}`, label: `⚡ ${a.title} · ${a.id}` })));
-    addGroup('内置特殊页', (BOT_SCHEMA.special_kinds || []).map((sp) => ({ value: `special:${sp.kind}`, label: `🧩 ${sp.title}` })));
+    addGroup('榜单', (BOT_SCHEMA.boards || []).map((b) => ({
+      value: `ranking_board:${b.key}`, label: `🏆 ${b.title} · ${b.key}`, desc: `指定榜单 · ${b.key} · 实时快照`,
+    })));
+    addGroup('快捷动作', (BOT_SCHEMA.actions || []).map((a) => ({
+      value: `action:${a.id}`, label: `⚡ ${a.title} · ${a.id}`, desc: `快捷动作 · ${a.description || a.id}`,
+    })));
+    addGroup('内置特殊页', (BOT_SCHEMA.special_kinds || []).map((sp) => ({
+      value: `special:${sp.kind}`, label: `🧩 ${sp.title}`, desc: sp.description || '内置特殊页',
+    })));
     if (node && node.kind === 'page') {
-      addGroup('兼容', [{ value: 'page:help', label: '旧版帮助页 · page' }]);
+      addGroup('兼容', [{ value: 'page:help', label: '旧版帮助页 · page', desc: '旧版帮助页 · 迁移兼容' }]);
     }
     const known = new Set(out.map((o) => o.value));
     if (current && !known.has(current)) {
-      addGroup('当前值', [{ value: current, label: `⚠️ ${current}` }]);
+      addGroup('当前值', [{ value: current, label: `⚠️ ${current}`, desc: '未识别的目标值' }]);
     }
     return out;
   };
@@ -5947,8 +5990,15 @@ async function renderBots() {
     const el = h('div', { class: 'bot-ss' }, btn, pop);
     const syncLabel = () => {
       const hit = opts.find((o) => o.value === cur);
-      valueEl.textContent = hit ? hit.label : (cur || '请选择');
-      btn.title = hit ? `${hit.group} · ${hit.label}` : '';
+      valueEl.replaceChildren();
+      if (!hit) {
+        valueEl.append(h('span', { class: 'bot-ss-label', text: cur || '请选择' }));
+        btn.title = '';
+        return;
+      }
+      valueEl.append(h('span', { class: 'bot-ss-label', text: hit.label }));
+      if (hit.desc) valueEl.append(h('span', { class: 'bot-ss-desc', text: hit.desc }));
+      btn.title = [hit.group, hit.label, hit.desc].filter(Boolean).join(' · ');
     };
     const renderList = () => {
       const q = search.value.trim().toLowerCase();
@@ -5968,6 +6018,7 @@ async function renderBots() {
         }
         list.append(h('button', {
           type: 'button', class: `bot-ss-option${o.value === cur ? ' is-selected' : ''}`, role: 'option', dataset: { value: o.value },
+          title: o.desc ? `${o.label} · ${o.desc}` : o.label,
           text: o.label,
           onclick: () => {
             cur = o.value;
@@ -6040,91 +6091,83 @@ async function renderBots() {
     let bodyDirty = false;
     let bodySeq = 0;
     if (profileOpen) {
-      saveStatusEl = null;
       const data = profileData || {};
       const limits = data.limits || { name: 64, short_description: 120, description: 512 };
       const defaults = data.defaults || {};
-      const statusEl = h('span', { class: `menu-autosave ${profileStatus.tone}`.trim(), text: profileStatus.text });
-      const profileField = (key, label, helpText, multiline, rows) => {
-        const input = multiline
-          ? h('textarea', { rows, maxlength: limits[key], class: 'bot-profile-input', 'aria-label': label })
-          : h('input', { type: 'text', maxlength: limits[key], class: 'bot-profile-input', 'aria-label': label });
-        input.value = profileForm[key] || '';
-        const count = h('span', { class: 'bot-char-count', text: `${input.value.length}/${limits[key]}` });
-        input.addEventListener('input', () => {
-          profileForm[key] = input.value;
-          profileTouched = true;
-          profileStatus = { text: '有未保存修改', tone: 'pending' };
-          statusEl.textContent = profileStatus.text;
-          statusEl.className = 'menu-autosave pending';
-          count.textContent = `${input.value.length}/${limits[key]}`;
-          paintPhone();
-        });
-        return h('label', { class: 'field' },
-          h('span', { class: 'bot-field-label' }, label, helpDot(helpText), count),
-          input);
-      };
-      const saveBtn = button('保存并应用', async () => {
-        profileStatus = { text: '保存并推送…', tone: 'saving' };
-        statusEl.textContent = profileStatus.text;
-        statusEl.className = 'menu-autosave saving';
-        try {
-          const res = await api('/api/admin/bot-profile', {
-            method: 'POST',
-            body: {
-              name: profileForm.name,
-              short_description: profileForm.short_description,
-              description: profileForm.description,
-            },
-          });
-          if (profileData) {
-            profileData.profile = res.profile;
-            profileData.resolved = res.resolved;
-          }
-          profileForm = { ...(res.profile || {}) };
-          profileTouched = false;
-          const errs = Array.isArray(res.errors) ? res.errors : [];
-          const text = res.synced > 0
-            ? `已保存并同步到 Telegram${errs.length ? '（部分失败）' : ''}`
-            : (errs.length ? '已保存，推送到 Telegram 失败' : '已保存（未配置 Bot Token，仅保存本机）');
-          profileStatus = { text, tone: errs.length && !res.synced ? 'error' : 'saved' };
-          statusEl.textContent = text;
-          statusEl.className = `menu-autosave ${profileStatus.tone}`;
-          paintPhone();
-          toast('Bot 资料已保存');
-        } catch (err) {
-          profileStatus = { text: '保存失败', tone: 'error' };
-          statusEl.textContent = profileStatus.text;
-          statusEl.className = 'menu-autosave error';
-          toast(`保存失败：${errorMessage(err)}`, 'error');
-        }
-      }, 'btn btn-primary');
-      const resetBtn = button('恢复默认文案', () => {
-        profileForm = { ...defaults };
-        profileTouched = true;
-        profileStatus = { text: '已填入默认文案，点击保存生效', tone: 'pending' };
+      const statusEl = h('span', { class: `menu-autosave ${saveState.tone}`.trim(), text: saveState.text });
+      saveStatusEl = statusEl;
+      const nameCount = h('span', { class: 'bot-char-count', text: `${String(profileForm.name || '').length}/${limits.name}` });
+      const nameInput = h('input', {
+        type: 'text', value: botMenuLocalizeTokens(profileForm.name || ''), maxlength: limits.name,
+        placeholder: defaults.name ? botMenuLocalizeTokens(defaults.name) : '{英文}{品牌}', 'aria-label': 'Bot 名称',
+      });
+      nameInput.addEventListener('input', () => {
+        profileForm.name = nameInput.value;
+        nameCount.textContent = `${nameInput.value.length}/${limits.name}`;
         paintPhone();
-        paintInspector();
-      }, 'btn btn-sm');
-      const username = data.username ? `@${data.username}` : `@${botUsername}`;
-      inspectorMount.replaceChildren(h('div', { class: 'bot-inspector-card bot-profile-card' },
+        scheduleBotProfileSave();
+      });
+      const shortEditor = makeHighlightedEditor({
+        value: botMenuLocalizeTokens(profileForm.short_description || ''),
+        rows: 3,
+        ariaLabel: '简介',
+        placeholder: defaults.short_description ? botMenuLocalizeTokens(defaults.short_description) : 'Bot 资料页简介',
+        onInput: (value) => {
+          profileForm.short_description = value;
+          shortCount.textContent = `${value.length}/${limits.short_description}`;
+          paintPhone();
+          scheduleBotProfileSave();
+        },
+      });
+      shortEditor.ta.maxLength = limits.short_description;
+      const shortCount = h('span', { class: 'bot-char-count', text: `${String(profileForm.short_description || '').length}/${limits.short_description}` });
+      const descEditor = makeHighlightedEditor({
+        value: botMenuLocalizeTokens(profileForm.description || ''),
+        rows: 6,
+        ariaLabel: '描述',
+        placeholder: defaults.description ? botMenuLocalizeTokens(defaults.description) : '首次打开聊天时的说明',
+        onInput: (value) => {
+          profileForm.description = value;
+          descCount.textContent = `${value.length}/${limits.description}`;
+          paintPhone();
+          scheduleBotProfileSave();
+        },
+      });
+      descEditor.ta.maxLength = limits.description;
+      const descCount = h('span', { class: 'bot-char-count', text: `${String(profileForm.description || '').length}/${limits.description}` });
+      const resetField = (key, editor, count, limit) => {
+        const v = botMenuLocalizeTokens(defaults[key] || '');
+        profileForm[key] = v;
+        editor.setValue(v);
+        count.textContent = `${v.length}/${limit}`;
+        paintPhone();
+        scheduleBotProfileSave();
+      };
+      const shortReset = h('button', { type: 'button', class: 'bot-link-btn', text: '恢复默认', onclick: () => resetField('short_description', shortEditor, shortCount, limits.short_description) });
+      const descReset = h('button', { type: 'button', class: 'bot-link-btn', text: '恢复默认', onclick: () => resetField('description', descEditor, descCount, limits.description) });
+      inspectorMount.replaceChildren(h('div', { class: 'bot-inspector-card' },
         h('div', { class: 'bot-inspector-head' },
           h('div', { class: 'bot-inspector-title-wrap' },
-            h('div', { class: 'bot-inspector-kicker', text: 'Bot 资料 · 与克隆 Bot 共用资料契约' }),
-            h('h3', { text: '资料页与名称' })),
+            h('div', { class: 'bot-inspector-kicker', text: 'Bot 资料 · setMyName / setMyShortDescription / setMyDescription' }),
+            h('h3', { text: '资料页' })),
           statusEl),
         h('div', { class: 'bot-inspector-scroll' },
           h('div', { class: 'bot-inspector-section' },
-            sectionTitle('机器人资料', '名称/简介/描述通过 Bot API 的 setMyName / setMyShortDescription / setMyDescription 设置，支持 {品牌} {英文} {频道} {备用} 变量；保存后立即推送到已配置 Token 的 Bot。该契约同时用于未来用户克隆的子 Bot：ResolvedBotProfile::diff 是对齐校验、收益发放与改资料后能力禁用的统一入口。'),
-            profileField('name', '机器人名称', 'Bot API setMyName（0–64 字符）；显示在 Bot 资料页与聊天标题。', false, 1),
-            profileField('short_description', '简介', 'Bot API setMyShortDescription（0–120 字符）；显示在 Bot 资料页的「简介」区域。', true, 2),
-            profileField('description', '描述', 'Bot API setMyDescription（0–512 字符）；用户首次打开与 Bot 的私聊时显示。', true, 4),
-            h('div', { class: 'bot-profile-readonly' },
-              h('span', { class: 'bot-profile-chip' }, h('b', { text: '头像' }), ' · 仅 @BotFather'),
-              h('span', { class: 'bot-profile-chip' }, h('b', { text: username }), ' · 仅 @BotFather'),
-              h('span', { class: 'bot-profile-chip' }, h('b', { text: '打开应用' }), ' · 主 Mini App'))),
-          h('div', { class: 'bot-profile-actions' }, saveBtn, resetBtn),
-          h('div', { class: 'bot-profile-note muted', text: '保存后：名称/简介/描述经 Bot API 实时生效；头像、@username 与主 Mini App 只能由 @BotFather 修改。' }))));
+            h('label', { class: 'field' },
+              h('div', { class: 'bot-field-head' },
+                h('span', { class: 'bot-field-label' }, 'Bot 名称', helpDot('Bot API setMyName（0–64 字符）：Bot 资料页与聊天标题显示的名称，支持 {品牌} {英文} 变量。头像、@username、主 Mini App（打开应用）只能由 @BotFather 修改。')),
+                nameCount),
+              nameInput)),
+          h('div', { class: 'bot-inspector-section' },
+            h('div', { class: 'bot-body-head' },
+              sectionTitle('简介', 'Bot API setMyShortDescription（0–120 字符）：显示在 Bot 资料页的简介区域，支持品牌变量，点击下方色块插入。'),
+              shortCount, shortReset),
+            shortEditor.wrap, brandVarChips(shortEditor.ta)),
+          h('div', { class: 'bot-inspector-section is-grow' },
+            h('div', { class: 'bot-body-head' },
+              sectionTitle('描述', 'Bot API setMyDescription（0–512 字符）：用户首次打开与 Bot 的私聊时显示，支持品牌变量，点击下方色块插入。'),
+              descCount, descReset),
+            descEditor.wrap, brandVarChips(descEditor.ta)))));
       return;
     }
     if (botMenuDesigner.menuButton) {
@@ -6419,13 +6462,6 @@ async function renderBots() {
       const key = idx < 0 ? '' : value.slice(idx + 1);
       if (kind === 'capability') {
         const cap = botMenuCapability(key);
-        const ready = cap && cap.status === 'ready';
-        targetExtras.append(h('div', { class: 'bot-target-meta' },
-          h('div', { class: 'bot-target-meta-head' },
-            h('b', { text: cap ? cap.title : key }),
-            h('span', { class: `bot-status-pill ${ready ? 'is-ready' : 'is-planned'}`, text: ready ? 'Ready' : 'Planned' }),
-            h('code', { class: 'bot-target-id', text: `a:${key}${sel.payload && sel.payload.args ? ':' + sel.payload.args : ''}` }),
-            helpDot(ready ? `能力分组：${cap ? cap.group : '—'}；点击后执行统一能力动作。` : 'Planned：尚未实现，Bot 点击后显示统一“筹备中”页；可在手机中模拟预览。'))));
         const argSpec = cap && cap.args;
         if (argSpec && argSpec.kind === 'select') {
           const argSel = h('select', { 'aria-label': '能力参数' });
@@ -6453,34 +6489,10 @@ async function renderBots() {
         }
       } else if (kind === 'builtin') {
         const spec = botMenuPageSpec(key);
-        targetExtras.append(h('div', { class: 'bot-target-meta' },
-          h('div', { class: 'bot-target-meta-head' },
-            h('b', { text: spec ? spec.title : key }),
-            h('code', { class: 'bot-target-id', text: key }),
-            spec && spec.description ? helpDot(spec.description) : null,
-            spec && spec.admin_route ? h('a', { class: 'bot-link-btn', href: spec.admin_route, text: '前往配置 →' }) : null)));
-      } else if (kind === 'ranking_board') {
-        targetExtras.append(h('div', { class: 'bot-target-meta' },
-          h('div', { class: 'bot-target-meta-head' },
-            h('b', { text: botMenuBoardLabel(key) }),
-            helpDot(`榜单 key：${key}；数据来自「榜单管理」与自动重算快照。`))));
-      } else if (kind === 'action') {
-        const act = (BOT_SCHEMA.actions || []).find((a) => a.id === key);
-        targetExtras.append(h('div', { class: 'bot-target-meta' },
-          h('div', { class: 'bot-target-meta-head' },
-            h('b', { text: act ? act.title : key }),
-            helpDot(act ? act.description : '快捷动作'))));
-      } else if (kind === 'special') {
-        const sp = (BOT_SCHEMA.special_kinds || []).find((x) => x.kind === key);
-        targetExtras.append(h('div', { class: 'bot-target-meta' },
-          h('div', { class: 'bot-target-meta-head' },
-            h('b', { text: sp ? sp.title : key }),
-            helpDot(sp ? sp.description : '内置页面'))));
-      } else if (kind === 'submenu') {
-        targetExtras.append(h('div', { class: 'bot-target-meta' },
-          h('div', { class: 'bot-target-meta-head' },
-            h('span', { class: 'muted', text: `子按钮 ${childrenOf(Number(sel.id)).length} 个` }),
-            helpDot('自定义子菜单：在手机中双击进入或右键创建内部按钮；每行最多 5 个。'))));
+        if (spec && spec.admin_route) {
+          targetExtras.append(h('div', { class: 'bot-target-links' },
+            h('a', { class: 'bot-link-btn', href: spec.admin_route, text: '前往配置 →' })));
+        }
       }
     };
 

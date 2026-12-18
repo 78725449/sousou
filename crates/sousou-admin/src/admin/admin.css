@@ -1136,14 +1136,16 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .bot-inspector-section.is-grow .bot-var-chips { flex: none; }
 .bot-quick-section { padding-top: 8px; border-top: 1px solid var(--border); padding-bottom: 0; }
 .bot-quick-section .field { margin: 0; }
-.bot-title-mode-row { display: grid; grid-template-columns: minmax(0, 1fr) 132px; gap: 10px; align-items: end; }
+.bot-title-mode-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: end; }
 .bot-title-mode-row .field, .bot-target-row .field { margin: 0; }
 .bot-target-row { margin-top: 10px; }
 .bot-click-section { border-bottom: 0; padding-bottom: 0; }
 /* 可搜索下拉（fixed 弹层，不被面板裁剪） */
 .bot-ss { position: relative; }
 .bot-ss-trigger { width: 100%; min-height: 34px; height: 34px; padding: 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-weight: 500; font-size: 12.5px; text-align: left; }
-.bot-ss-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-ss-value { min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; }
+.bot-ss-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-ss-desc { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 11.5px; font-weight: 400; }
 .bot-ss-caret { flex: none; color: var(--text-2); font-size: 11px; }
 .bot-ss-pop { position: fixed; z-index: 10001; background: #1c2734; border: 1px solid rgba(255, 255, 255, .14); border-radius: 10px; box-shadow: 0 14px 32px rgba(0, 0, 0, .5); padding: 6px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
 .bot-ss-pop[hidden] { display: none; }
@@ -1172,3 +1174,9 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
   .phone-shell { height: min(700px, calc(100vh - 170px)); }
   .bot-inspector { height: min(620px, calc(100vh - 170px)); min-height: 420px; }
 }
+
+.bot-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bot-field-head .bot-field-label { font-size: 11.5px; color: var(--text-2); }
+.bot-field-head .bot-char-count { margin-left: 0; }
+.bot-target-links { margin-top: 2px; }
+.bot-target-extras:empty { display: none; }
