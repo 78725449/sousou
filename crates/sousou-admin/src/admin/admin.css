@@ -1229,3 +1229,20 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .bot-token-editor blockquote { margin: 4px 0; padding-left: 8px; border-left: 2px solid rgba(125, 211, 252, .4); color: #c9d6e2; }
 .bot-token-editor a { color: #6ab3f3; text-decoration: underline; }
 .bot-token-editor br { display: block; }
+
+/* v3.9：手机屏幕 9:16、用满底部空间、实时页底部对齐不跳动 */
+.main:has(.bot-designer) { padding-bottom: 24px; }
+.bot-designer { height: calc(100vh - 84px); min-height: 560px; grid-template-columns: auto minmax(0, 1fr); gap: 18px; }
+.phone-stage { height: 100%; min-height: 0; align-items: center; }
+.phone-mount { height: 100%; width: auto; display: flex; justify-content: center; align-items: stretch; }
+.phone-shell { height: 100%; width: fit-content; max-height: none; }
+.phone-screen { height: 100%; width: auto; aspect-ratio: 9 / 16; }
+/* 实时页面没有发出的消息气泡时也贴在输入栏上方，避免点击按钮后内容跳到顶部 */
+.phone-chat > .phone-bot-card:first-child { margin-top: auto; }
+@media (max-width: 1100px) {
+  .bot-designer { height: auto; min-height: 0; grid-template-columns: minmax(0, 1fr); }
+  .phone-stage, .phone-mount { height: auto; }
+  .phone-shell { height: min(700px, calc(100vh - 150px)); width: fit-content; margin: 0 auto; }
+  .phone-screen { height: 100%; width: auto; aspect-ratio: 9 / 16; }
+  .bot-inspector { height: min(700px, calc(100vh - 150px)); min-height: 420px; }
+}
