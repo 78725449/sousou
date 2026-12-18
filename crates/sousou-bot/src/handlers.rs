@@ -679,19 +679,8 @@ async fn render_me_overview(
     } else {
         text.push_str(&format!("🎯 建议先做：为「{}」开启自荐", html_escape(&first)));
     }
-    let growth_label = if auto > 0 {
-        format!("🚀 搜搜增长台 · 自动自荐 {}", auto)
-    } else {
-        "🚀 搜搜增长台".to_string()
-    };
-    let rows = vec![
-        vec![me_cb("📈 营销中心", "me|marketing"), me_cb("💳 充值", "me|recharge")],
-        vec![me_cb("📨 邀请好友", "me|invite")],
-        vec![me_cb(growth_label, "me|growth")],
-        vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
-        vec![me_cb("🏠 返回首页", "menu|home")],
-    ];
-    (text, InlineKeyboardMarkup::new(rows))
+    let _ = auto;
+    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
 async fn render_me_marketing(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
@@ -710,18 +699,7 @@ async fn render_me_marketing(ctx: &BotRuntimeContext, uid: i64) -> (String, Inli
         text.push_str("• 暂无统计数据\n");
     }
     text.push_str("\n👇 请选择广告类型");
-    let rows = vec![
-        vec![me_cb("🥇 关键词排名广告", "me|ad|关键词排名广告")],
-        vec![me_cb("🔵 品牌认证广告", "me|ad|品牌认证广告")],
-        vec![me_cb("🔍 搜索结果顶部轮播广告", "me|ad|搜索结果顶部轮播广告")],
-        vec![me_cb("⚪ 搜索结果底部按钮", "me|ad|搜索结果底部按钮")],
-        vec![me_cb("📌 群组置顶轮播广告", "me|ad|群组置顶轮播广告")],
-        vec![me_cb("📣 频道广告", "me|ad|频道广告")],
-        vec![me_cb("💳 充值", "me|recharge|marketing"), me_cb("📜 历史账单", "me|bills")],
-        vec![me_cb("🎫 营销优惠码", "me|soon|营销优惠码")],
-        vec![me_cb("↩️ 返回", "me|overview")],
-    ];
-    (text, InlineKeyboardMarkup::new(rows))
+    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
 async fn render_me_bills(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
@@ -751,25 +729,18 @@ async fn render_me_bills(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKe
             ));
         }
     }
-    let rows = vec![vec![me_cb("↩️ 返回", "me|marketing")]];
-    (text, InlineKeyboardMarkup::new(rows))
+    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
-fn render_me_recharge(back_cb: &str) -> (String, InlineKeyboardMarkup) {
-    let rows = vec![
-        vec![me_cb("⚪ USDT (TRC20)", "me|usdt")],
-        vec![me_cb("💰 Okpay 付款", "me|okpay")],
-        vec![me_cb("↩️ 返回", back_cb)],
-    ];
-    ("👇 请选择存款方式".to_string(), InlineKeyboardMarkup::new(rows))
+fn render_me_recharge(_back_cb: &str) -> (String, InlineKeyboardMarkup) {
+    ("👇 请选择存款方式".to_string(), InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
 fn render_me_usdt(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
-    let back = vec![vec![me_cb("↩️ 返回", "me|recharge")]];
     let Some(pay) = &ctx.payment else {
         return (
             "⚠️ 当前实例未配置在线支付，请联系管理员手动充值。".to_string(),
-            InlineKeyboardMarkup::new(back),
+            InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()),
         );
     };
     let p = pay.provider();
@@ -788,7 +759,6 @@ fn render_me_usdt(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
         }
     }
     rows.push(vec![me_cb("✏️ 自定义金额", "w|recharge|custom")]);
-    rows.push(vec![me_cb("↩️ 返回", "me|recharge")]);
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -824,13 +794,9 @@ async fn render_me_invite(
     text.push_str(&format!("👛 群主收益余额: {}\n\n", fmt_usdt4(a.wallet.earning_balance_cents)));
     text.push_str("🔗 邀请链接（点击复制）：\n");
     text.push_str(&format!("<code>{}</code>", html_escape(&link)));
+    let _ = back_cb;
     let rows = vec![
         vec![me_url("📨 电报分享 ↗", &tg_share), me_url("𝕏 分享到 X ↗", &x_share)],
-        vec![me_cb("📊 佣金账单", "me|soon|佣金账单"), me_cb("👫 下级列表", "me|soon|下级列表")],
-        vec![me_cb("💸 申请提现", "me|soon|申请提现")],
-        vec![me_cb("🏆 今日邀请排行榜", "me|soon|今日邀请排行榜")],
-        vec![me_cb("🎁 红利计划1 ↗", "me|soon|红利计划1"), me_cb("🎁 红利计划2 ↗", "me|soon|红利计划2")],
-        vec![me_cb("↩️ 返回", back_cb)],
     ];
     (text, InlineKeyboardMarkup::new(rows))
 }
@@ -1010,13 +976,7 @@ async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
     } else {
         format!("📣 为「{}」开启自荐", first_off)
     };
-    let rows = vec![
-        vec![me_cb(action_label, "me|autoself")],
-        vec![me_cb("📈 增长报表", "me|report"), me_cb("🔔 召回提醒", "me|recall")],
-        vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
-        vec![me_cb("📈 付费放大", "me|soon|付费放大"), me_cb("🧧 Botgram变现 ↗", "me|soon|Botgram变现")],
-        vec![me_cb("↩️ 返回用户中心", "menu|me")],
-    ];
+    let rows = vec![vec![me_cb(action_label, "me|autoself")]];
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1072,11 +1032,7 @@ async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
         }
     }
     let weekly_label = if weekly_on { "🔕 关闭群周报" } else { "🔔 开启群周报" };
-    let rows = vec![
-        vec![me_cb(weekly_label, "me|weekly")],
-        vec![me_cb("🚀 返回增长台", "me|growth"), me_cb("🔔 召回提醒", "me|recall")],
-        vec![me_cb("↩️ 返回用户中心", "menu|me")],
-    ];
+    let rows = vec![vec![me_cb(weekly_label, "me|weekly")]];
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1108,8 +1064,6 @@ async fn render_me_recall(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
             format!("me|assets|{}", kind),
         )]);
     }
-    rows.push(vec![me_cb("🚀 返回增长台", "me|growth"), me_cb("📈 增长报表", "me|report")]);
-    rows.push(vec![me_cb("↩️ 返回用户中心", "menu|me")]);
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1220,14 +1174,7 @@ async fn render_me_assets(
     if list.is_empty() {
         text.push_str("\n还没有管理中的群组或频道。");
     }
-    let add_path = if is_channel { "startchannel=add" } else { "startgroup=add" };
-    let add_label = if is_channel { "➕ 添加频道" } else { "➕ 添加群组" };
-    let mut rows = vec![vec![me_url(
-        add_label,
-        &format!("https://t.me/{}?{}", ctx.endpoint.username, add_path),
-    )]];
-    rows.push(vec![me_cb("↩️ 返回用户中心", "menu|me")]);
-    (text, InlineKeyboardMarkup::new(rows))
+    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
 
@@ -1249,14 +1196,7 @@ async fn render_help_home(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMar
         "认准 搜搜 永久用户名：@{}",
         html_escape(&ctx.endpoint.username)
     ));
-    let rows = vec![
-        vec![me_cb("🔍 搜索教程", "help|search"), me_cb("📥 收录教程", "help|index")],
-        vec![me_cb("🛡 群主管理", "help|admin"), me_cb("📈 增长曝光", "help|growth")],
-        vec![me_cb("💲 营销中心", "me|marketing"), me_cb("🎁 赚钱", "menu|earn")],
-        vec![me_cb("⌨️ 常用命令", "help|commands"), me_cb("📞 联系客服", "help|support")],
-        vec![me_cb("📰 官方公告", "help|announce"), me_cb("🏠 返回首页", "menu|home")],
-    ];
-    (text, InlineKeyboardMarkup::new(rows))
+    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
 fn render_help_search(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
@@ -1271,11 +1211,7 @@ fn render_help_search(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup)
     text.push_str("发送 /s 关键词 或 /so 关键词。群主开启群内搜索后，也可以直接发送普通关键词。\n\n");
     text.push_str("查群/频道状态\n");
     text.push_str("把公开链接或 @用户名 直接发给 搜搜，即可查看收录、权重、曝光和相似推荐。");
-    let rows = vec![
-        vec![me_cb("🔥 查看热搜", "menu|hot"), me_cb("🗂 分类发现", "menu|discover")],
-        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
-    ];
-    (text, InlineKeyboardMarkup::new(rows))
+    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
 fn render_help_index(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
@@ -1287,14 +1223,8 @@ fn render_help_index(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) 
     text.push_str("4. 满足条件后点击「提交收录」，通过审核即可进入公开搜索\n\n");
     text.push_str("频道还可以申请内容收录，让具体帖子、视频和图片直接获得搜索曝光。\n\n");
     text.push_str("💡 直接把群/频道链接发给 搜搜，也能立即查看当前缺少哪一步。");
-    let group_url = format!("https://t.me/{}?startgroup=add", ctx.endpoint.username);
-    let channel_url = format!("https://t.me/{}?startchannel=add", ctx.endpoint.username);
-    let rows = vec![
-        vec![me_url("➕ 添加到群组 ↗", &group_url), me_url("➕ 添加到频道 ↗", &channel_url)],
-        vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
-        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
-    ];
-    (text, InlineKeyboardMarkup::new(rows))
+    let _ = &ctx.endpoint.username;
+    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
 fn render_help_admin() -> (String, InlineKeyboardMarkup) {
@@ -1308,12 +1238,7 @@ fn render_help_admin() -> (String, InlineKeyboardMarkup) {
     text.push_str("/group_settings 打开群设置 · /wallet 查看群主收益\n");
     text.push_str("/submit 提交收录（需机器人管理员）· /report 举报违规\n\n");
     text.push_str("💡 管理命令需要在群内使用；处罚类命令请回复目标消息。");
-    let rows = vec![
-        vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
-        vec![me_cb("⚙️ 群设置指令", "help|cmd_group")],
-        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
-    ];
-    (text, InlineKeyboardMarkup::new(rows))
+    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
 fn render_help_growth() -> (String, InlineKeyboardMarkup) {
@@ -1327,13 +1252,7 @@ fn render_help_growth() -> (String, InlineKeyboardMarkup) {
     text.push_str("⚡ 助力：邀请用户帮助目标获得更多曝光\n");
     text.push_str("💲 营销中心：用关键词/广告等产品放大流量\n\n");
     text.push_str("💡 先完成收录，再在增长台处理系统给出的唯一下一步。");
-    let rows = vec![
-        vec![me_cb("🚀 打开搜搜增长台", "me|growth")],
-        vec![me_cb("👥 群组管理", "me|assets|group"), me_cb("📣 频道管理", "me|assets|channel")],
-        vec![me_cb("💲 付费放大流量", "me|marketing")],
-        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
-    ];
-    (text, InlineKeyboardMarkup::new(rows))
+    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
 fn render_help_commands() -> (String, InlineKeyboardMarkup) {
@@ -1349,10 +1268,7 @@ fn render_help_commands() -> (String, InlineKeyboardMarkup) {
     text.push_str("/group_settings 打开群设置\n");
     text.push_str("/cancel 取消当前输入\n\n");
     text.push_str("💡 群内管理命令需要机器人具备管理员权限。");
-    let rows = vec![
-        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
-    ];
-    (text, InlineKeyboardMarkup::new(rows))
+    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
 fn render_help_announce() -> (String, InlineKeyboardMarkup) {
@@ -1362,10 +1278,7 @@ fn render_help_announce() -> (String, InlineKeyboardMarkup) {
     text.push_str("• 群主收益按日结算，满额可在小程序申请提现，管理员人工复核。\n");
     text.push_str("• 官方防失联导航频道：@sousou_cn\n");
     text.push_str("• 专享备用号：@sousou_vip_bot\n");
-    let rows = vec![
-        vec![me_cb("↩️ 返回帮助首页", "menu|help"), me_cb("🏠 首页", "menu|home")],
-    ];
-    (text, InlineKeyboardMarkup::new(rows))
+    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1387,15 +1300,8 @@ async fn render_earn_home(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineK
     text.push_str("3) 关注官方频道：新手奖励 +0.3 USDT，之后每日可领随机奖励\n\n");
     text.push_str("邀请链接：\n");
     text.push_str(&format!("<code>{}</code>", html_escape(&link)));
-    let group_url = format!("https://t.me/{}?startgroup=add", ctx.endpoint.username);
-    let rows = vec![
-        vec![me_url("🎁 一键分享赚 USDT ↗", &tg_share)],
-        vec![me_cb("📨 邀请好友", "earn|invite")],
-        vec![me_cb("🏅 个人简介奖励", "earn|bio"), me_cb("🏷 昵称奖励", "earn|badge")],
-        vec![me_cb("📢 关注官方频道", "help|announce")],
-        vec![me_url("➕ 添加到群组 ↗", &group_url)],
-        vec![me_cb("↩️ 返回", "menu|home")],
-    ];
+    let _ = &ctx.endpoint.username;
+    let rows = vec![vec![me_url("🎁 一键分享赚 USDT ↗", &tg_share)]];
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1406,10 +1312,7 @@ fn render_earn_badge() -> (String, InlineKeyboardMarkup) {
     text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
     text.push_str("轻触复制\n");
     text.push_str("<code>搜搜</code>");
-    let rows = vec![
-        vec![me_cb("🎁 领取奖励", "earn|claim_badge")],
-        vec![me_cb("↩️ 返回", "menu|earn")],
-    ];
+    let rows = vec![vec![me_cb("🎁 领取奖励", "earn|claim_badge")]];
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1420,10 +1323,7 @@ fn render_earn_bio() -> (String, InlineKeyboardMarkup) {
     text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
     text.push_str("轻触复制\n");
     text.push_str("<code>来搜搜搜索，发现更多频道与群组</code>");
-    let rows = vec![
-        vec![me_cb("🎁 领取奖励", "earn|claim_bio")],
-        vec![me_cb("↩️ 返回", "menu|earn")],
-    ];
+    let rows = vec![vec![me_cb("🎁 领取奖励", "earn|claim_bio")]];
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1439,10 +1339,8 @@ fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str) -> (Strin
         "🎁 <b>一键分享赚 USDT</b>\n\n把邀请链接分享给好友，好友使用搜搜搜索即可获得奖励。\n\n邀请链接：\n<code>{}</code>",
         html_escape(&link)
     );
-    let rows = vec![
-        vec![me_url("🎁 一键分享赚 USDT ↗", &tg_share)],
-        vec![me_cb("🔙 返回", back_cb)],
-    ];
+    let _ = back_cb;
+    let rows = vec![vec![me_url("🎁 一键分享赚 USDT ↗", &tg_share)]];
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1508,15 +1406,12 @@ async fn render_menu_node(
     match node.kind.as_str() {
         "builtin" => {
             let page = node.payload.get("page").and_then(|v| v.as_str()).unwrap_or("");
-            let (default_text, default_kb) = render_builtin_page(ctx, uid, display_name, page, &back_cb).await?;
+            let (default_text, dynamic_kb) = render_builtin_page(ctx, uid, display_name, page, &back_cb).await?;
             let text = menu_node_text_override(node, default_text);
-            if children.is_empty() {
-                Some((text, default_kb))
-            } else {
-                let mut rows = menu_rows_for(ctx, &children);
-                rows.push(vec![InlineKeyboardButton::callback("🔙 返回", back_cb)]);
-                Some((text, InlineKeyboardMarkup::new(rows)))
-            }
+            let mut rows = dynamic_kb.inline_keyboard;
+            rows.extend(menu_rows_for(ctx, &children));
+            rows.push(vec![InlineKeyboardButton::callback("🔙 返回", back_cb)]);
+            Some((text, InlineKeyboardMarkup::new(rows)))
         }
         "submenu" => {
             let text = if node.body_text.trim().is_empty() {
@@ -4122,42 +4017,44 @@ mod hot_page_tests {
     #[tokio::test]
     async fn me_chain_pages_render_with_buttons() {
         let ctx = test_ctx().await;
+        // 静态导航键盘已迁入菜单树：渲染器只产出动态按钮行
         let (overview, kb) = render_me_overview(&ctx, 42, "测试用户").await;
         assert!(overview.contains("我的"));
-        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "📈 营销中心")));
-        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("搜搜增长台"))));
-        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "📨 邀请好友")));
+        assert!(kb.inline_keyboard.is_empty(), "overview static keyboard must be tree-driven");
 
         let (marketing, mkb) = render_me_marketing(&ctx, 42).await;
         assert!(marketing.contains("营销余额"));
-        assert!(mkb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("关键词排名广告"))));
+        assert!(mkb.inline_keyboard.is_empty(), "marketing static keyboard must be tree-driven");
 
         let (recharge, kb) = render_me_recharge("me|overview");
         assert!(recharge.contains("请选择存款方式"));
-        assert_eq!(kb.inline_keyboard.len(), 3);
+        assert!(kb.inline_keyboard.is_empty(), "recharge static keyboard must be tree-driven");
 
         let (usdt, kb) = render_me_usdt(&ctx);
         assert!(usdt.contains("未配置在线支付") || usdt.contains("USDT"));
-        assert_eq!(kb.inline_keyboard.len(), 1);
+        assert!(kb.inline_keyboard.is_empty(), "no payment configured => no amount buttons");
 
         let (invite, kb) = render_me_invite(&ctx, 42, "menu|me").await;
         assert!(invite.contains("start=a_42"), "{invite}");
+        assert_eq!(kb.inline_keyboard.len(), 1, "invite keeps only dynamic share row");
         assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("电报分享"))));
 
-        let (growth, _) = render_me_growth(&ctx, 42).await;
+        let (growth, kb) = render_me_growth(&ctx, 42).await;
         assert!(growth.contains("搜搜增长台"));
         assert!(growth.contains("经营诊断"));
+        assert_eq!(kb.inline_keyboard.len(), 1, "growth keeps only dynamic autoself row");
 
         let (report, kb) = render_me_report(&ctx, 42).await;
         assert!(report.contains("增长报表"));
+        assert_eq!(kb.inline_keyboard.len(), 1, "report keeps only weekly toggle row");
         assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🔕 关闭群周报")));
-        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🔔 召回提醒")));
 
         let (recall, _) = render_me_recall(&ctx, 42).await;
         assert!(recall.contains("召回提醒"));
 
-        let (assets, _) = render_me_assets(&ctx, 42, "channel").await;
+        let (assets, kb) = render_me_assets(&ctx, 42, "channel").await;
         assert!(assets.contains("频道管理"));
+        assert!(kb.inline_keyboard.is_empty(), "assets add-button is tree action");
     }
 
     #[tokio::test]
@@ -4185,25 +4082,28 @@ mod hot_page_tests {
         let (help, kb) = render_help_home(&ctx).await;
         assert!(help.contains("使用帮助"));
         assert!(help.contains("@test_bot"));
-        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🔍 搜索教程")));
-        assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🎁 赚钱")));
+        assert!(kb.inline_keyboard.is_empty(), "help static keyboard must be tree-driven");
 
-        let (search, _) = render_help_search(&ctx);
+        let (search, kb) = render_help_search(&ctx);
         assert!(search.contains("怎么使用 搜搜 搜索"));
-        let (index, _) = render_help_index(&ctx);
+        assert!(kb.inline_keyboard.is_empty());
+        let (index, kb) = render_help_index(&ctx);
         assert!(index.contains("怎么收录群组或频道"));
-        let (cmds, _) = render_help_commands();
+        assert!(kb.inline_keyboard.is_empty());
+        let (cmds, kb) = render_help_commands();
         assert!(cmds.contains("/group_settings"));
+        assert!(kb.inline_keyboard.is_empty());
 
         let (earn, ekb) = render_earn_home(&ctx, 42).await;
         assert!(earn.contains("一起赚奖励"));
-        assert!(ekb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "📨 邀请好友")));
-        assert!(ekb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🏷 昵称奖励")));
+        assert_eq!(ekb.inline_keyboard.len(), 1, "earn keeps only dynamic share row");
 
-        let (badge, _) = render_earn_badge();
+        let (badge, kb) = render_earn_badge();
         assert!(badge.contains("昵称新手推广奖励"));
-        let (bio, _) = render_earn_bio();
+        assert_eq!(kb.inline_keyboard.len(), 1, "badge keeps only claim row");
+        let (bio, kb) = render_earn_bio();
         assert!(bio.contains("个人简介推广奖励"));
+        assert_eq!(kb.inline_keyboard.len(), 1, "bio keeps only claim row");
     }
 
     #[tokio::test]

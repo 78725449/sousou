@@ -122,12 +122,16 @@ fn default_menu_items() -> Vec<MenuItem> {
     // 我的
     let marketing = push_menu_node(&mut items, Some(me), 0, 10, "营销中心", "📈", "builtin", "", serde_json::json!({"page": "me_marketing"}));
     let recharge_me = push_menu_node(&mut items, Some(me), 1, 10, "充值", "💳", "builtin", "", serde_json::json!({"page": "me_recharge"}));
-    push_menu_node(&mut items, Some(me), 1, 20, "邀请好友", "📨", "builtin", "", serde_json::json!({"page": "me_invite"}));
-    push_menu_node(&mut items, Some(me), 2, 10, "搜搜增长台", "🚀", "builtin", "", serde_json::json!({"page": "me_growth"}));
-    push_menu_node(&mut items, Some(me), 3, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
-    push_menu_node(&mut items, Some(me), 3, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
+    let invite_me = push_menu_node(&mut items, Some(me), 1, 20, "邀请好友", "📨", "builtin", "", serde_json::json!({"page": "me_invite"}));
+    let growth = push_menu_node(&mut items, Some(me), 2, 10, "搜搜增长台", "🚀", "builtin", "", serde_json::json!({"page": "me_growth"}));
+    let assets_group = push_menu_node(&mut items, Some(me), 3, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
+    let assets_channel = push_menu_node(&mut items, Some(me), 3, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
 
-    // 营销中心
+    // 我的 → 群组管理 / 频道管理：添加动作
+    push_menu_node(&mut items, Some(assets_group), 0, 10, "添加群组", "➕", "action", "", serde_json::json!({"action": "add_to_group"}));
+    push_menu_node(&mut items, Some(assets_channel), 0, 10, "添加频道", "➕", "action", "", serde_json::json!({"action": "add_to_channel"}));
+
+    // 我的 → 营销中心
     let ads: [(&str, &str); 6] = [
         ("关键词排名广告", "🥇"),
         ("品牌认证广告", "🔵"),
@@ -150,28 +154,74 @@ fn default_menu_items() -> Vec<MenuItem> {
         push_menu_node(&mut items, Some(recharge), 0, 20, "Okpay 付款", "💰", "submenu", "Okpay 付款即将上线，请选择 USDT (TRC20)。", serde_json::json!({}));
     }
 
-    // 帮助
-    let help_items: [(&str, &str, &str); 6] = [
-        ("搜索教程", "🔍", "help_search"),
-        ("收录教程", "📥", "help_index"),
-        ("群主管理", "🛡", "help_admin"),
-        ("增长曝光", "📈", "help_growth"),
-        ("常用命令", "⌨️", "help_commands"),
-        ("官方公告", "📰", "help_announce"),
-    ];
-    for (i, (label, icon, page)) in help_items.iter().enumerate() {
-        let sort = if i % 2 == 0 { 10 } else { 20 };
-        push_menu_node(&mut items, Some(help), (i / 2) as i32, sort, label, icon, "builtin", "", serde_json::json!({"page": page}));
+    // 我的 → 增长台（静态导航）
+    push_menu_node(&mut items, Some(growth), 0, 10, "增长报表", "📈", "builtin", "", serde_json::json!({"page": "me_report"}));
+    push_menu_node(&mut items, Some(growth), 0, 20, "召回提醒", "🔔", "builtin", "", serde_json::json!({"page": "me_recall"}));
+    push_menu_node(&mut items, Some(growth), 1, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
+    push_menu_node(&mut items, Some(growth), 1, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
+    push_menu_node(&mut items, Some(growth), 2, 10, "付费放大", "💲", "submenu", "付费放大即将上线", serde_json::json!({}));
+    push_menu_node(&mut items, Some(growth), 2, 20, "Botgram变现", "🧧", "submenu", "Botgram变现即将上线", serde_json::json!({}));
+
+    // 邀请好友（我的 / 赚钱 共用同一组占位入口）
+    for invite_parent in [invite_me, 0] {
+        if invite_parent == 0 {
+            break;
+        }
+        push_menu_node(&mut items, Some(invite_parent), 0, 10, "佣金账单", "📊", "submenu", "佣金账单即将上线", serde_json::json!({}));
+        push_menu_node(&mut items, Some(invite_parent), 0, 20, "下级列表", "👫", "submenu", "下级列表即将上线", serde_json::json!({}));
+        push_menu_node(&mut items, Some(invite_parent), 1, 10, "申请提现", "💸", "submenu", "申请提现即将上线", serde_json::json!({}));
+        push_menu_node(&mut items, Some(invite_parent), 2, 10, "今日邀请排行榜", "🏆", "submenu", "今日邀请排行榜即将上线", serde_json::json!({}));
+        push_menu_node(&mut items, Some(invite_parent), 3, 10, "红利计划1", "🎁", "submenu", "红利计划1即将上线", serde_json::json!({}));
+        push_menu_node(&mut items, Some(invite_parent), 3, 20, "红利计划2", "🎁", "submenu", "红利计划2即将上线", serde_json::json!({}));
     }
+
+    // 帮助
+    let help_search = push_menu_node(&mut items, Some(help), 0, 10, "搜索教程", "🔍", "builtin", "", serde_json::json!({"page": "help_search"}));
+    let help_index = push_menu_node(&mut items, Some(help), 0, 20, "收录教程", "📥", "builtin", "", serde_json::json!({"page": "help_index"}));
+    let help_admin = push_menu_node(&mut items, Some(help), 1, 10, "群主管理", "🛡", "builtin", "", serde_json::json!({"page": "help_admin"}));
+    let help_growth = push_menu_node(&mut items, Some(help), 1, 20, "增长曝光", "📈", "builtin", "", serde_json::json!({"page": "help_growth"}));
+    let help_commands = push_menu_node(&mut items, Some(help), 2, 10, "常用命令", "⌨️", "builtin", "", serde_json::json!({"page": "help_commands"}));
+    push_menu_node(&mut items, Some(help), 2, 20, "官方公告", "📰", "builtin", "", serde_json::json!({"page": "help_announce"}));
     push_menu_node(&mut items, Some(help), 3, 10, "联系客服", "📞", "submenu", "请联系客服：私聊 @sousou_vip_bot，或在本 Bot 内发送 /report 留言。", serde_json::json!({}));
+    push_menu_node(&mut items, Some(help), 4, 10, "营销中心", "💲", "builtin", "", serde_json::json!({"page": "me_marketing"}));
+    push_menu_node(&mut items, Some(help), 4, 20, "赚钱", "🎁", "builtin", "", serde_json::json!({"page": "earn"}));
+
+    // 帮助子页静态导航
+    push_menu_node(&mut items, Some(help_search), 0, 10, "查看热搜", "🔥", "hot_keywords", "", serde_json::json!({}));
+    push_menu_node(&mut items, Some(help_search), 0, 20, "分类发现", "🗂", "category_list", "", serde_json::json!({}));
+
+    push_menu_node(&mut items, Some(help_index), 0, 10, "添加到群组", "➕", "action", "", serde_json::json!({"action": "add_to_group"}));
+    push_menu_node(&mut items, Some(help_index), 0, 20, "添加到频道", "➕", "action", "", serde_json::json!({"action": "add_to_channel"}));
+    push_menu_node(&mut items, Some(help_index), 1, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
+    push_menu_node(&mut items, Some(help_index), 1, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
+
+    push_menu_node(&mut items, Some(help_admin), 0, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
+    push_menu_node(&mut items, Some(help_admin), 0, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
+    push_menu_node(&mut items, Some(help_admin), 1, 10, "群设置指令", "⚙️", "submenu", "请在群内发送 /group_settings 打开群设置。", serde_json::json!({}));
+
+    push_menu_node(&mut items, Some(help_growth), 0, 10, "打开搜搜增长台", "🚀", "builtin", "", serde_json::json!({"page": "me_growth"}));
+    push_menu_node(&mut items, Some(help_growth), 1, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
+    push_menu_node(&mut items, Some(help_growth), 1, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
+    push_menu_node(&mut items, Some(help_growth), 2, 10, "付费放大流量", "💲", "builtin", "", serde_json::json!({"page": "me_marketing"}));
+
+    // 常用命令 / 官方公告：纯文本页，返回由树生成（无静态子节点）
+    let _ = help_commands;
 
     // 赚钱
     push_menu_node(&mut items, Some(earn), 0, 10, "一键分享赚 USDT", "🎁", "builtin", "", serde_json::json!({"page": "earn_share"}));
-    push_menu_node(&mut items, Some(earn), 1, 10, "邀请好友", "📨", "builtin", "", serde_json::json!({"page": "earn_invite"}));
+    let earn_invite = push_menu_node(&mut items, Some(earn), 1, 10, "邀请好友", "📨", "builtin", "", serde_json::json!({"page": "earn_invite"}));
     push_menu_node(&mut items, Some(earn), 2, 10, "个人简介奖励", "🏅", "builtin", "", serde_json::json!({"page": "earn_bio"}));
     push_menu_node(&mut items, Some(earn), 2, 20, "昵称奖励", "🏷", "builtin", "", serde_json::json!({"page": "earn_badge"}));
     push_menu_node(&mut items, Some(earn), 3, 10, "关注官方频道", "📢", "builtin", "", serde_json::json!({"page": "help_announce"}));
     push_menu_node(&mut items, Some(earn), 4, 10, "添加到群组", "➕", "action", "", serde_json::json!({"action": "add_to_group"}));
+
+    // 赚钱 → 邀请好友 静态占位（与我的 → 邀请好友一致）
+    push_menu_node(&mut items, Some(earn_invite), 0, 10, "佣金账单", "📊", "submenu", "佣金账单即将上线", serde_json::json!({}));
+    push_menu_node(&mut items, Some(earn_invite), 0, 20, "下级列表", "👫", "submenu", "下级列表即将上线", serde_json::json!({}));
+    push_menu_node(&mut items, Some(earn_invite), 1, 10, "申请提现", "💸", "submenu", "申请提现即将上线", serde_json::json!({}));
+    push_menu_node(&mut items, Some(earn_invite), 2, 10, "今日邀请排行榜", "🏆", "submenu", "今日邀请排行榜即将上线", serde_json::json!({}));
+    push_menu_node(&mut items, Some(earn_invite), 3, 10, "红利计划1", "🎁", "submenu", "红利计划1即将上线", serde_json::json!({}));
+    push_menu_node(&mut items, Some(earn_invite), 3, 20, "红利计划2", "🎁", "submenu", "红利计划2即将上线", serde_json::json!({}));
 
     items
 }
