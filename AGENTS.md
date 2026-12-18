@@ -337,6 +337,7 @@
 - **命令基线**（SOSO）：私聊 `/start /hotkeys /rank /invite /submit /recharge /report /cancel`；群成员 `/s /so /mygroup /verify /report`；群管理 `/config /warn /unwarn /warns /mute /unmute /ban /unban /kick /del /report`。`/key /privacy` 仍为 Planned。
 - **模块边界**：`handlers.rs` 只做更新入口；回调分派在 `callbacks.rs`；页面渲染在 `pages.rs`；菜单树在 `menu.rs`；输入态在 `input.rs`（`PendingInput`，统一 10 分钟 TTL）；不允许在 handlers 里继续堆页面文案与键盘拼装。
 - **群管与命令（2026-12-18）**：`group_modules.rs` 执行违禁词/链接清理/转发清理/频道马甲清理/反刷屏/入群验证/欢迎消息；治理命令 `/warn /unwarn /warns /mute /unmute /ban /unban /kick /del` 与 `/s /so /mygroup /verify` 已上线，全部实时验权并写审计。`/config` 为 PageView 面板，与 MiniApp 群组配置共用 `group_settings` + `group_security:<chat>`。`PendingInput` 已覆盖充值/收录/举报三类输入态。
+- **聚合搜索首屏契约（2026-12-18）**：Bot 与 MiniApp 共用 `sousou_crawler::collection::{start_search_aggregation, wait_for_keyword_task, aggregation_wait_timeout}`（禁止在两端各写一套）。自有结果（`hits` + `top_ad`）已填满一页 → 立即返回，第三方任务后台继续补后续页；不足一页 → 等待该关键词采集任务（`AGGREGATION_WAIT_SECS` 默认 12s），`done` 后重跑一次搜索纳入 G 档线索，`failed`/超时只返回自有结果。关键词任务失败在 worker 自动重试一次（配置类错误除外），手动重试仍走 `/api/admin/collection-tasks/{id}/retry`。`search.aggregate` 状态为 Ready。
 - **迁移状态（2026-12-18）**：`m:` / `a:` / `s:` / `g:` 分发已在 `callbacks.rs` 落地；旧 `me| / earn| / help| / menu| / rank| / w| / p|` 已不再由任何页面生成；`pages.rs` / `menu.rs` / `render.rs` 已原生产出 PageView；充值输入态已迁移到 `PendingInput`。MiniApp 增长/我的已切到 `/api/webapp/*` 与 `queries::owner_growth`，旧 `/api/feed`、`/api/groups/*`、`/api/payments/webapp/*` 已删除。
 
 

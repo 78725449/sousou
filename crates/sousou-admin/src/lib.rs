@@ -576,48 +576,9 @@ async fn explain_search(
         None
     };
 
-    if first_search {
-        let storage = st.engine.storage.clone();
-        let query = body.query.trim().to_string();
-        let task_id = task.as_ref().map(|t| t.id);
-        tokio::spawn(async move {
-            let switches =
-                sousou_crawler::collection::load_collection_switches(storage.as_ref()).await;
-            if !switches.federation_search_enabled {
-                if let Some(id) = task_id {
-                    let _ = storage
-                        .link_search_task_collection(id, None, "disabled")
-                        .await;
-                }
-                return;
-            }
-            match sousou_crawler::collection::trigger_own_search_for_task(
-                storage.as_ref(),
-                &query,
-                task_id,
-            )
-            .await
-            {
-                Ok(Some(ct)) => {
-                    if let Some(id) = task_id {
-                        let _ = storage
-                            .link_search_task_collection(id, Some(ct.id), "queued")
-                            .await;
-                    }
-                }
-                _ => {
-                    if let Some(id) = task_id {
-                        let _ = storage
-                            .link_search_task_collection(id, None, "not_needed")
-                            .await;
-                    }
-                }
-            }
-        });
-    }
-
+    let raw_query = body.query.trim().to_string();
     let req = SearchRequest {
-        raw_query: body.query,
+        raw_query: body.query.clone(),
         category_filter: body.category.as_deref().and_then(DocKind::from_str_lossy),
         video_filter: body
             .video_filter
@@ -637,7 +598,52 @@ async fn explain_search(
         explain: true,
     };
 
-    match st.engine.search(req).await {
+    // 与 Bot 共用的聚合搜索首屏策略（唯一实现见 sousou_crawler::collection）：
+    // 自有结果（含广告）填满一页立即返回；不足一页等待第三方任务（失败自动重试一次），
+    // 完成后重跑一次纳入 G 档线索；超时/失败只返回自有结果。
+    let mut search_result = st.engine.search(req.clone()).await;
+    if first_search {
+        if let Ok(resp) = &search_result {
+            let stid = task.as_ref().map(|t| t.id);
+            if let Some(ctid) = sousou_crawler::collection::start_search_aggregation(
+                st.engine.storage.as_ref(),
+                &raw_query,
+                stid,
+            )
+            .await
+            {
+                let filled = resp.hits.len() + usize::from(resp.top_ad.is_some()) >= req.page_size;
+                if !filled {
+                    let state = sousou_crawler::collection::wait_for_keyword_task(
+                        st.engine.storage.as_ref(),
+                        ctid,
+                        sousou_crawler::collection::aggregation_wait_timeout(),
+                    )
+                    .await;
+                    if state == "done" {
+                        if let Ok(fresh) = st.engine.search(req.clone()).await {
+                            search_result = Ok(fresh);
+                        }
+                    }
+                    let agg_state = match state {
+                        "done" => "done",
+                        "failed" => "failed",
+                        "timeout" => "queued",
+                        _ => "not_needed",
+                    };
+                    if let Some(id) = stid {
+                        let _ = st
+                            .engine
+                            .storage
+                            .link_search_task_collection(id, Some(ctid), agg_state)
+                            .await;
+                    }
+                }
+            }
+        }
+    }
+
+    match search_result {
         Ok(resp) => {
             if let Some(t) = &task {
                 let _ = st

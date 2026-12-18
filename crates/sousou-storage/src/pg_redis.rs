@@ -3672,6 +3672,15 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(rows.iter().map(Self::row_to_collection_task).collect())
     }
 
+    async fn get_collection_task(&self, id: i64) -> Result<Option<CollectionTask>> {
+        let row = sqlx::query("SELECT * FROM collection_tasks WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.as_ref().map(Self::row_to_collection_task))
+    }
+
     async fn create_collection_task(&self, task: &CollectionTask) -> Result<CollectionTask> {
         let state = if task.state.trim().is_empty() { "queued" } else { task.state.trim() };
         let trigger = if task.trigger.trim().is_empty() { "manual" } else { task.trigger.trim() };

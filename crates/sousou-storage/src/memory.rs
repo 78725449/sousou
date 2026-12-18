@@ -2506,6 +2506,15 @@ impl StorageRepository for MemoryStorage {
         Ok(rows)
     }
 
+    async fn get_collection_task(&self, id: i64) -> Result<Option<CollectionTask>> {
+        Ok(self
+            .collection_tasks
+            .read()
+            .iter()
+            .find(|t| t.id == id)
+            .cloned())
+    }
+
     async fn create_collection_task(&self, task: &CollectionTask) -> Result<CollectionTask> {
         let now = Utc::now();
         let mut row = task.clone();

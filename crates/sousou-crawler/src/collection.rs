@@ -221,6 +221,80 @@ pub async fn trigger_own_search_for_task(
     Ok(Some(task))
 }
 
+/// 用户首屏搜索的统一聚合入口（Bot / MiniApp 共用，唯一实现）：
+/// - 聚合搜索开关关闭 → 记录 aggregation_state=disabled，不请求外部；
+/// - 无可主动搜索渠道 / 无健康 executor → not_needed；
+/// - 否则创建/复用交互优先级关键词任务、关联搜索任务台账，返回 collection_task id。
+pub async fn start_search_aggregation(
+    storage: &dyn StorageRepository,
+    keyword: &str,
+    search_task_id: Option<i64>,
+) -> Option<i64> {
+    let keyword = keyword.trim();
+    if keyword.is_empty() || keyword.starts_with('/') || keyword.len() > 100 {
+        return None;
+    }
+    let switches = collection_switches_cached(storage).await;
+    if !switches.federation_search_enabled {
+        if let Some(id) = search_task_id {
+            let _ = storage
+                .link_search_task_collection(id, None, "disabled")
+                .await;
+        }
+        return None;
+    }
+    match trigger_own_search_for_task(storage, keyword, search_task_id).await {
+        Ok(Some(ct)) => {
+            if let Some(id) = search_task_id {
+                let _ = storage
+                    .link_search_task_collection(id, Some(ct.id), "queued")
+                    .await;
+            }
+            Some(ct.id)
+        }
+        _ => {
+            if let Some(id) = search_task_id {
+                let _ = storage
+                    .link_search_task_collection(id, None, "not_needed")
+                    .await;
+            }
+            None
+        }
+    }
+}
+
+/// 首屏不足一页时的等待上限（秒）；可用 AGGREGATION_WAIT_SECS 调整，默认 12s。
+pub fn aggregation_wait_timeout() -> Duration {
+    let secs = std::env::var("AGGREGATION_WAIT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(12)
+        .clamp(1, 30);
+    Duration::from_secs(secs)
+}
+
+/// 等待关键词采集任务结束（queued 重试中继续等待，直到 done/failed 或超时）。
+/// 返回 done | failed | timeout | missing；超时不视为失败（任务仍在后台执行）。
+pub async fn wait_for_keyword_task(
+    storage: &dyn StorageRepository,
+    task_id: i64,
+    timeout: Duration,
+) -> &'static str {
+    let deadline = TokioInstant::now() + timeout;
+    loop {
+        match storage.get_collection_task(task_id).await {
+            Ok(Some(t)) if t.state == "done" => return "done",
+            Ok(Some(t)) if t.state == "failed" => return "failed",
+            Ok(None) => return "missing",
+            _ => {}
+        }
+        if TokioInstant::now() >= deadline {
+            return "timeout";
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct KeywordHit {
     pub url: String,
@@ -571,13 +645,26 @@ impl ThreeChannelCrawler {
                                 }
                                 Err(e) => {
                                     let msg = e.to_string();
-                                    let _ = crawler
-                                        .engine
-                                        .storage
-                                        .finish_collection_task(task.id, "failed", 0, &msg, None)
-                                        .await;
-                                    warn!("Collection task #{} {} failed: {}", task.id, task.kind, msg);
-                                    sousou_core::heartbeat::err("collection", format!("#{}: {msg}", task.id));
+                                    // 第三方关键词任务失败自动重试一次；仍失败才落 failed（前台回退自有结果）。
+                                    // 配置类错误（无渠道/模式不支持）重试无意义，直接失败。
+                                    let config_error = msg.contains("未配置可用的采集渠道")
+                                        || msg.contains("被动监听渠道不执行主动搜索")
+                                        || msg.contains("渠道模式");
+                                    if task.kind == KIND_KEYWORD_COLLECT && task.attempts <= 1 && !config_error {
+                                        let _ = crawler.engine.storage.retry_collection_task(task.id).await;
+                                        warn!(
+                                            "Collection task #{} {} failed (attempt {}), requeued once: {}",
+                                            task.id, task.kind, task.attempts, msg
+                                        );
+                                    } else {
+                                        let _ = crawler
+                                            .engine
+                                            .storage
+                                            .finish_collection_task(task.id, "failed", 0, &msg, None)
+                                            .await;
+                                        warn!("Collection task #{} {} failed: {}", task.id, task.kind, msg);
+                                        sousou_core::heartbeat::err("collection", format!("#{}: {msg}", task.id));
+                                    }
                                 }
                             }
                         }
@@ -1121,6 +1208,51 @@ mod tests {
         assert_eq!(peer.status, "active");
         assert_eq!(peer.username.as_deref(), Some("test_clue_channel"));
         assert_eq!(peer.title, "线索频道");
+    }
+
+    #[tokio::test]
+    async fn wait_for_keyword_task_observes_done_failed_and_missing() {
+        use sousou_storage::MemoryStorage;
+        let storage: Arc<dyn StorageRepository> = Arc::new(MemoryStorage::new());
+        let task = storage
+            .create_collection_task(&CollectionTask {
+                kind: KIND_KEYWORD_COLLECT.into(),
+                target: "test-keyword".into(),
+                state: "queued".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create task");
+        let writer = storage.clone();
+        let id = task.id;
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(120)).await;
+            let _ = writer.finish_collection_task(id, "done", 1, "", None).await;
+        });
+        assert_eq!(
+            wait_for_keyword_task(storage.as_ref(), id, Duration::from_secs(2)).await,
+            "done"
+        );
+        assert_eq!(
+            wait_for_keyword_task(storage.as_ref(), 999_999, Duration::from_millis(30)).await,
+            "missing"
+        );
+        let failed = storage
+            .create_collection_task(&CollectionTask {
+                kind: KIND_KEYWORD_COLLECT.into(),
+                target: "fail-keyword".into(),
+                state: "queued".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("create failed task");
+        let _ = storage
+            .finish_collection_task(failed.id, "failed", 0, "boom", None)
+            .await;
+        assert_eq!(
+            wait_for_keyword_task(storage.as_ref(), failed.id, Duration::from_secs(1)).await,
+            "failed"
+        );
     }
 
     #[test]

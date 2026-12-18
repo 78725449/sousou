@@ -332,6 +332,7 @@ pub trait StorageRepository: Send + Sync {
         source_id: Option<i64>,
         limit: usize,
     ) -> Result<Vec<CollectionTask>>;
+    async fn get_collection_task(&self, id: i64) -> Result<Option<CollectionTask>>;
     async fn create_collection_task(&self, task: &CollectionTask) -> Result<CollectionTask>;
     async fn claim_collection_task(
         &self,

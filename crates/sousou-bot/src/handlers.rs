@@ -1200,46 +1200,6 @@ async fn send_search(
         warn!("could not persist query token: {e}");
     }
 
-    if !query_text.trim().is_empty() && !query_text.trim().starts_with('/') {
-        let storage = ctx.engine.storage.clone();
-        let keyword = query_text.to_string();
-        let task_id = task.as_ref().map(|t| t.id);
-        tokio::spawn(async move {
-            let switches =
-                sousou_crawler::collection::load_collection_switches(storage.as_ref()).await;
-            if !switches.federation_search_enabled {
-                if let Some(id) = task_id {
-                    let _ = storage
-                        .link_search_task_collection(id, None, "disabled")
-                        .await;
-                }
-                return;
-            }
-            match sousou_crawler::collection::trigger_own_search_for_task(
-                storage.as_ref(),
-                &keyword,
-                task_id,
-            )
-            .await
-            {
-                Ok(Some(ct)) => {
-                    if let Some(id) = task_id {
-                        let _ = storage
-                            .link_search_task_collection(id, Some(ct.id), "queued")
-                            .await;
-                    }
-                }
-                _ => {
-                    if let Some(id) = task_id {
-                        let _ = storage
-                            .link_search_task_collection(id, None, "not_needed")
-                            .await;
-                    }
-                }
-            }
-        });
-    }
-
     let req = SearchRequest {
         raw_query: query_text.to_string(),
         category_filter: None,
@@ -1257,7 +1217,51 @@ async fn send_search(
         record_search_log: true,
     };
 
-    match ctx.engine.search(req.clone()).await {
+    // 聚合搜索（Bot / MiniApp 同一实现）：
+    // 自有结果（含广告）已填满一页 → 立即返回，第三方任务后台继续补后续页；
+    // 不足一页 → 等待第三方任务完成（失败由 worker 重试一次），再重跑一次纳入 G 档线索；
+    // 超时/失败 → 仅返回自有结果，任务继续后台执行。
+    let mut search_result = ctx.engine.search(req.clone()).await;
+    if let Ok(resp) = &search_result {
+        let stid = task.as_ref().map(|t| t.id);
+        if let Some(ctid) = sousou_crawler::collection::start_search_aggregation(
+            ctx.engine.storage.as_ref(),
+            query_text,
+            stid,
+        )
+        .await
+        {
+            let filled = resp.hits.len() + usize::from(resp.top_ad.is_some()) >= req.page_size;
+            if !filled {
+                let state = sousou_crawler::collection::wait_for_keyword_task(
+                    ctx.engine.storage.as_ref(),
+                    ctid,
+                    sousou_crawler::collection::aggregation_wait_timeout(),
+                )
+                .await;
+                if state == "done" {
+                    if let Ok(fresh) = ctx.engine.search(req.clone()).await {
+                        search_result = Ok(fresh);
+                    }
+                }
+                let agg_state = match state {
+                    "done" => "done",
+                    "failed" => "failed",
+                    "timeout" => "queued",
+                    _ => "not_needed",
+                };
+                if let Some(id) = stid {
+                    let _ = ctx
+                        .engine
+                        .storage
+                        .link_search_task_collection(id, Some(ctid), agg_state)
+                        .await;
+                }
+            }
+        }
+    }
+
+    match search_result {
         Ok(resp) => {
             let (html, kb) = page_parts(render_search_page(
                 &resp,
