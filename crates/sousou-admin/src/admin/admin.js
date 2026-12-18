@@ -5878,30 +5878,117 @@ async function renderBots() {
       decorateToken(span);
       return span;
     };
+    const TG_EDITOR_TAGS = {
+      b: { dom: 'strong', group: 'b' },
+      strong: { dom: 'strong', group: 'b' },
+      i: { dom: 'em', group: 'i' },
+      em: { dom: 'em', group: 'i' },
+      u: { dom: 'u', group: 'u' },
+      s: { dom: 's', group: 's' },
+      strike: { dom: 's', group: 's' },
+      del: { dom: 's', group: 's' },
+      code: { dom: 'code', group: 'code' },
+      pre: { dom: 'pre', group: 'pre' },
+      blockquote: { dom: 'blockquote', group: 'blockquote' },
+      a: { dom: 'a', group: 'a' },
+    };
+    const escapeTgText = (txt) => String(txt).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const escapeTgAttr = (txt) => String(txt).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const appendPlainText = (container, text) => {
+      const decoded = decodeTelegramEntities(String(text == null ? '' : text));
+      if (decoded) container.append(document.createTextNode(decoded));
+    };
+    // 解析 Telegram HTML 标签为行内格式 DOM（加粗/斜体/等宽/下划线/删除线/链接/换行），
+    // 同时把 {变量} 解析为不可编辑 token；未知标签按普通文字显示，保存时自动转义。
     const appendParsed = (parent, text) => {
-      const str = String(text == null ? '' : text);
-      const re = /\{([^{}\n]{1,32})\}/g;
-      let last = 0;
-      let m;
-      while ((m = re.exec(str))) {
-        if (m.index > last) parent.append(document.createTextNode(str.slice(last, m.index)));
-        const canonical = botTokenCanon(m[1]);
-        if (varMap.has(canonical)) parent.append(tokenSpan(canonical));
-        else parent.append(document.createTextNode(m[0]));
-        last = m.index + m[0].length;
+      const str = String(text == null ? '' : text).replace(/\r\n/g, '\n');
+      const stack = [{ group: '', el: parent }];
+      const cur = () => stack[stack.length - 1].el;
+      let i = 0;
+      while (i < str.length) {
+        const rest = str.slice(i);
+        const special = rest.search(/[<{]/);
+        if (special < 0) { appendPlainText(cur(), rest); break; }
+        if (special > 0) { appendPlainText(cur(), rest.slice(0, special)); i += special; continue; }
+        if (str[i] === '<') {
+          const tm = /^<(\/?)([a-zA-Z0-9]+)([^>]*)>/.exec(rest);
+          if (tm) {
+            const closing = tm[1] === '/';
+            const rawTag = tm[2].toLowerCase();
+            if (rawTag === 'br') {
+              cur().append(document.createElement('br'));
+              i += tm[0].length;
+              continue;
+            }
+            const spec = TG_EDITOR_TAGS[rawTag];
+            if (spec) {
+              i += tm[0].length;
+              if (!closing) {
+                const el = document.createElement(spec.dom);
+                if (rawTag === 'a') {
+                  const hm = /href\s*=\s*["']([^"']+)["']/i.exec(tm[3] || '');
+                  const href = hm ? safeUrl(hm[1]) : null;
+                  if (href) {
+                    el.setAttribute('href', href);
+                    el.setAttribute('target', '_blank');
+                    el.setAttribute('rel', 'noopener noreferrer');
+                  }
+                }
+                cur().append(el);
+                stack.push({ group: spec.group, el });
+              } else {
+                for (let k = stack.length - 1; k >= 1; k -= 1) {
+                  if (stack[k].group === spec.group) { stack.length = k; break; }
+                }
+              }
+              continue;
+            }
+          }
+          appendPlainText(cur(), '<');
+          i += 1;
+          continue;
+        }
+        const tm = /^\{([^{}\n]{1,32})\}/.exec(rest);
+        if (tm) {
+          const canonical = botTokenCanon(tm[1]);
+          if (varMap.has(canonical)) {
+            cur().append(tokenSpan(canonical));
+            i += tm[0].length;
+            continue;
+          }
+        }
+        appendPlainText(cur(), '{');
+        i += 1;
       }
-      if (last < str.length) parent.append(document.createTextNode(str.slice(last)));
     };
     const serializeChildren = (node) => {
       let out = '';
       for (const child of node.childNodes) {
         if (child.nodeType === Node.TEXT_NODE) {
-          out += (child.nodeValue || '').replace(/\u200b/g, '').replace(/\u00a0/g, ' ');
+          const raw = (child.nodeValue || '').replace(/\u200b/g, '').replace(/\u00a0/g, ' ');
+          out += escapeTgText(raw);
         } else if (child.nodeType === Node.ELEMENT_NODE) {
           if (child.classList.contains('bot-token')) {
             out += '{' + (child.dataset.token || child.textContent || '') + '}';
           } else if (child.tagName === 'BR') {
-            out += '\n';
+            out += '<br>';
+          } else if (child.tagName === 'STRONG' || child.tagName === 'B') {
+            out += '<b>' + serializeChildren(child) + '</b>';
+          } else if (child.tagName === 'EM' || child.tagName === 'I') {
+            out += '<i>' + serializeChildren(child) + '</i>';
+          } else if (child.tagName === 'U') {
+            out += '<u>' + serializeChildren(child) + '</u>';
+          } else if (child.tagName === 'S' || child.tagName === 'STRIKE' || child.tagName === 'DEL') {
+            out += '<s>' + serializeChildren(child) + '</s>';
+          } else if (child.tagName === 'CODE') {
+            out += '<code>' + serializeChildren(child) + '</code>';
+          } else if (child.tagName === 'PRE') {
+            out += '<pre>' + serializeChildren(child) + '</pre>';
+          } else if (child.tagName === 'BLOCKQUOTE') {
+            out += '<blockquote>' + serializeChildren(child) + '</blockquote>';
+          } else if (child.tagName === 'A') {
+            const href = escapeTgAttr(child.getAttribute('href') || '');
+            out += `<a href="${href}">${serializeChildren(child)}</a>`;
           } else {
             const isBlock = child.tagName === 'DIV' || child.tagName === 'P';
             if (isBlock && out && !out.endsWith('\n')) out += '\n';

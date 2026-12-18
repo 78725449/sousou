@@ -1218,3 +1218,14 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .phone-text a { color: #6ab3f3; text-decoration: underline; }
 .phone-text blockquote { margin: 4px 0; padding-left: 8px; border-left: 2px solid rgba(255, 255, 255, .18); color: #c9d6e2; }
 .phone-bot-card.is-live .phone-text-area { padding-top: 12px; }
+
+/* v3.8：Token 编辑器内联识别 Telegram HTML 格式（加粗/斜体/等宽/链接等），不显示标签符号 */
+.bot-token-editor strong, .bot-token-editor b { font-weight: 700; color: #f4f8fc; }
+.bot-token-editor em, .bot-token-editor i { font-style: italic; }
+.bot-token-editor u { text-decoration: underline; }
+.bot-token-editor s { text-decoration: line-through; }
+.bot-token-editor code { background: rgba(255, 255, 255, .09); border-radius: 4px; padding: 0 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: #e2edf7; }
+.bot-token-editor pre { margin: 4px 0; padding: 6px 8px; border-radius: 6px; background: rgba(255, 255, 255, .06); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; white-space: pre-wrap; }
+.bot-token-editor blockquote { margin: 4px 0; padding-left: 8px; border-left: 2px solid rgba(125, 211, 252, .4); color: #c9d6e2; }
+.bot-token-editor a { color: #6ab3f3; text-decoration: underline; }
+.bot-token-editor br { display: block; }

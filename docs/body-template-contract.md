@@ -97,7 +97,8 @@ pub body_template: Option<BodyTemplateMeta>
 
 - 模板中的 Telegram HTML 标签（`<b>/<i>/<code>/<a>` 等）必须保留：Telegram 依赖它们在 `ParseMode::Html` 下识别加粗/斜体/等宽/链接；去掉不会报错但会失去样式，不能作为默认清理动作。
 - 手机预览使用 `renderTelegramHtml` 按白名单解析模板与动态正文，生成 `strong/em/code/a` 等 DOM，与 TG 客户端渲染一致（不再用 `botMenuPlainText` 抹成纯文本）；未知标签按普通文本保留，链接经 `safeUrl` 过滤。
-- 编辑区保留原始模板（含 HTML 标签）；动态变量胶囊内展示时去除标签后完整展示（`botMenuPlainText`，保留换行、不截断），不影响模板本身。
+- **编辑区同样识别 HTML 标签（不显示符号）**：`makeTokenEditor` 的 `appendParsed` 将白名单标签解析为行内格式 DOM（`strong/em/u/s/code/pre/blockquote/a/br`），编辑器内直接看到加粗/等宽等效果；不显示 `<b>`/`</b>` 字面量。`serializeChildren` 输出规范 Telegram HTML（`<b>/<i>/<u>/<s>/<code>/<pre>/<blockquote>/<a href>/<br>`），普通文本节点自动转义 `& < >`，`{变量}` 仍输出为 `{key}`；未知标签按普通文字显示并转义。编辑往返保持样式与动态变量不丢失。
+- 动态变量胶囊内展示时去除标签后完整展示（`botMenuPlainText`，保留换行、不截断），不影响模板本身与 Telegram 格式。
 
 ## 6. 测试
 
