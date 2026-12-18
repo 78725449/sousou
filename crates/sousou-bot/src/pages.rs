@@ -432,7 +432,7 @@ pub(crate) async fn render_me_overview(
         fmt_usdt4(a.wallet.earning_balance_cents)
     ));
     text.push_str("💸 提现：小程序提交，管理员审核。\n\n");
-    text.push_str(&format!("👨‍👩‍👧 我的群 {} · 频道 {}\n", a.groups.len(), a.channels.len()));
+    text.push_str(&format!("🏘 我的群 {} · 频道 {}\n", a.groups.len(), a.channels.len()));
     text.push_str(&format!("📌 待办：自动自荐 {} · 助力 {}\n", auto, assist));
     if first.is_empty() {
         text.push_str("🎯 建议先做：添加群组或频道后生成增长建议");
@@ -900,7 +900,41 @@ pub(crate) async fn render_me_assets(
     if list.is_empty() {
         text.push_str("\n还没有管理中的群组或频道。");
     }
-    view(text, Vec::new()).with_capability("me.assets")
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    for g in list.iter().take(10) {
+        rows.push(vec![ButtonSpec::callback(
+            format!("✅ {}", short_button_label(&g.chat_title, 24)),
+            format!("g:{}:view", g.chat_id),
+        )]);
+    }
+    let add_url = if is_channel {
+        format!("https://t.me/{}?startchannel=add", ctx.endpoint.username)
+    } else {
+        format!("https://t.me/{}?startgroup=add", ctx.endpoint.username)
+    };
+    if let Ok(url) = Url::parse(&add_url) {
+        rows.push(vec![ButtonSpec::url(
+            if is_channel { "➕ 添加新频道 ↗" } else { "➕ 添加新群组 ↗" },
+            url.to_string(),
+        )]);
+    }
+    view(text, rows).with_capability("me.assets")
+}
+
+/// 🏦 收益提现页：余额、门槛与申请入口（提交动作走 `a:wallet.withdraw:new` 的输入态）。
+pub(crate) async fn render_wallet_withdraw(ctx: &BotRuntimeContext, uid: i64) -> PageView {
+    let a = me_assets(ctx, uid).await;
+    let min_usdt = ctx.withdraw_min_cents as f64 / 100.0;
+    let text = format!(
+        "🏦 <b>收益提现</b>\n\n可提现收益：<code>${:.2}</code> USDT\n单笔最低：<code>${:.2}</code>\n支持网络：USDT-TRC20 / TON\n\n• 提交后立即冻结对应收益\n• 管理员审核通过后打款\n• 群主收益按日结算，异常流量会在提现审核时复核",
+        a.wallet.earning_balance_cents as f64 / 100.0,
+        min_usdt
+    );
+    let rows = vec![
+        vec![ButtonSpec::callback("💸 申请提现", "a:wallet.withdraw:new")],
+        vec![ButtonSpec::callback("🏠 首页", "a:nav.start")],
+    ];
+    view(text, rows).with_capability("wallet.withdraw")
 }
 
 
@@ -926,7 +960,7 @@ pub(crate) async fn render_help_home(ctx: &BotRuntimeContext) -> PageView {
     view(text, Vec::new()).with_capability("help.home")
 }
 
-pub(crate) fn render_help_search(ctx: &BotRuntimeContext) -> PageView {
+pub(crate) async fn render_help_search(ctx: &BotRuntimeContext) -> PageView {
     let bot = html_escape(&ctx.endpoint.username);
     let mut text = String::new();
     text.push_str(&format!("🔍 <b>怎么使用 {} 搜索</b>\n\n", ctx.brand.name));
@@ -938,7 +972,15 @@ pub(crate) fn render_help_search(ctx: &BotRuntimeContext) -> PageView {
     text.push_str("发送 /s 关键词 或 /so 关键词。群主开启群内搜索后，也可以直接发送普通关键词。\n\n");
     text.push_str("查群/频道状态\n");
     text.push_str(&format!("把公开链接或 @用户名 直接发给 {}，即可查看收录、权重、曝光和相似推荐。", ctx.brand.name));
-    view(text, Vec::new()).with_capability("help.home")
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    let example = "电影";
+    let token = query_token(example);
+    if ctx.engine.storage.put_query_token(&token, example).await.is_ok() {
+        if let Ok(url) = Url::parse(&format!("https://t.me/{}?start=q_{}", ctx.endpoint.username, token)) {
+            rows.push(vec![ButtonSpec::url(format!("🔍 搜「{}」", example), url.to_string())]);
+        }
+    }
+    view(text, rows).with_capability("help.home")
 }
 
 pub(crate) fn render_help_index(ctx: &BotRuntimeContext) -> PageView {
@@ -958,11 +1000,13 @@ pub(crate) fn render_help_admin() -> PageView {
     let mut text = String::new();
     text.push_str("🛡 <b>群组与频道管理</b>\n\n");
     text.push_str("群组\n");
-    text.push_str("反广告、入群验证、欢迎消息、新成员限制、警告/禁言/踢出、签到、红包、抽奖、群统计和群内搜索。\n\n");
+    text.push_str("反广告、入群验证、强制关注、欢迎消息、新成员限制、警告/禁言/踢出、签到、红包、抽奖、群统计和群内搜索。\n\n");
     text.push_str("频道\n");
     text.push_str("收录状态、内容收录、定时发帖、自动按钮、互推、自荐、助力、曝光与转化数据。\n\n");
     text.push_str("管理员常用命令\n");
-    text.push_str("/config 打开群设置 · 收益在「我的」菜单查看\n");
+    text.push_str("/config 打开群设置 · /stats 查看统计\n");
+    text.push_str("/warn 警告 · /mute 10m 禁言\n");
+    text.push_str("/ban 封禁 · /del 删除消息\n");
     text.push_str("/submit 提交收录（需机器人管理员）· /report 举报违规\n\n");
     text.push_str("💡 管理命令需要在群内使用；处罚类命令请回复目标消息。");
     view(text, Vec::new()).with_capability("help.home")
@@ -988,13 +1032,22 @@ pub(crate) fn render_help_commands(ctx: &BotRuntimeContext) -> PageView {
     text.push_str("私聊\n");
     text.push_str("/start 首页 · /help 使用帮助\n");
     text.push_str("/hotkeys 热搜 · /rank 群频道榜\n");
-    text.push_str("/invite 邀请好友 · /submit 提交群组或频道收录\n");
-    text.push_str("/report 举报违规内容 · /recharge 充值\n");
-    text.push_str("钱包、提现、广告与增长：打开「我的」菜单\n\n");
+    text.push_str("/key 关键词 查询关键词广告价格\n");
+    text.push_str("/stickers 贴纸库 · /invite 邀请好友\n");
+    text.push_str("/recharge 充值 · /privacy 隐私政策\n");
+    text.push_str("/submit 提交收录 · /report 举报 · /cancel 取消输入\n\n");
+    text.push_str("群成员\n");
+    text.push_str("/s 关键词 搜索 · /msgrank 今日发言榜\n");
+    text.push_str("/mygroup 我的群资料（仅自己可见）\n");
+    text.push_str("/verify 私聊发送，继续未完成的入群验证\n\n");
     text.push_str("群管理员\n");
-    text.push_str("/config 打开群设置\n");
-    text.push_str("/cancel 取消当前输入\n\n");
-    text.push_str("💡 群内管理命令需要机器人具备管理员权限。");
+    text.push_str("/config 设置 · /reload 刷新权限 · /stats 统计\n");
+    text.push_str("/warn /warns /unwarn 警告管理\n");
+    text.push_str("/tag 答疑志愿者 · /untag 清除\n");
+    text.push_str("/grouptools 群工具卡 · /poll 投票 · /quiz 答题\n");
+    text.push_str("/save 标题 加入群精华 · /guide 查看 · /guard 加强守群30分钟\n");
+    text.push_str("/mute /unmute /ban /unban /kick /del 成员治理\n\n");
+    text.push_str("💡 群内管理命令需要机器人具备管理员权限；标注筹备中的命令由统一能力页提示。");
     view(text, Vec::new()).with_capability("help.home")
 }
 
@@ -1076,7 +1129,7 @@ pub(crate) fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str
 pub(crate) fn render_group_config_page(ctx: &BotRuntimeContext, gs: &GroupSettings) -> PageView {
     let on = |v: bool| if v { "✅ 开启" } else { "❌ 关闭" };
     let mut text = String::new();
-    text.push_str(&format!("⚙️ <b>{} · 群设置</b>\n\n", html_escape(&gs.chat_title)));
+    text.push_str(&format!("🛡 <b>群管理 · {}</b>\n\n", html_escape(&gs.chat_title)));
     text.push_str(&format!("• 搜索分成归属（群主）UID：<code>{}</code>\n", gs.owner_tg_uid));
     text.push_str(&format!("• 群内搜索：{}\n", on(gs.search_enabled)));
     text.push_str(&format!(
@@ -1155,7 +1208,7 @@ pub(crate) async fn render_builtin_page(
         "me_assets_group" => Some(render_me_assets(ctx, uid, "group").await),
         "me_assets_channel" => Some(render_me_assets(ctx, uid, "channel").await),
         "help" => Some(render_help_home(ctx).await),
-        "help_search" => Some(render_help_search(ctx)),
+        "help_search" => Some(render_help_search(ctx).await),
         "help_index" => Some(render_help_index(ctx)),
         "help_admin" => Some(render_help_admin()),
         "help_growth" => Some(render_help_growth(ctx)),

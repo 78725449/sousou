@@ -4,7 +4,7 @@
 //! `MiniappPolicy::Frozen` 这一渲染策略，不代表能力被冻结；底层仍由同一份
 //! 能力、同一份数据源驱动。Bot、MiniApp、后台编排只是三个平级适配器。
 
-use crate::page_view::PageView;
+use crate::page_view::{ButtonSpec, PageView};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
@@ -68,11 +68,13 @@ pub const CAPABILITIES: &[Capability] = &[
     cap("search.keyword", "关键词搜索", "搜索", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Frozen),
     cap("search.peer", "频道/群组详情卡", "搜索", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("search.aggregate", "聚合搜索（自有+第三方）", "搜索", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Frozen),
+    cap("nav.stickers", "贴纸库", "搜索", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
     // ── 我的 / 增长 ────────────────────────────────────────────
     cap("me.overview", "我的总览", "我的", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Rebuilt),
     cap("me.marketing", "营销中心", "我的", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("me.billing", "历史账单", "我的", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("me.recharge", "充值", "我的", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Rebuilt),
+    cap("me.recharge.okpay", "Okpay 充值", "我的", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
     cap("me.invite", "邀请好友", "我的", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Rebuilt),
     cap("me.growth", "增长台", "增长", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Rebuilt),
     cap("me.report", "增长报表", "增长", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
@@ -84,6 +86,8 @@ pub const CAPABILITIES: &[Capability] = &[
     cap("growth.boost", "付费放大", "增长", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
     cap("growth.botgram", "Botgram 变现", "增长", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
     cap("invite.tiers", "多级邀请与佣金", "增长", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
+    cap("invite.leaderboard", "今日邀请排行榜", "增长", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
+    cap("invite.bonus", "红利计划", "增长", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
     // ── 帮助 / 赚钱 ────────────────────────────────────────────
     cap("help.home", "帮助首页", "帮助", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("help.search", "搜索帮助", "帮助", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
@@ -93,6 +97,7 @@ pub const CAPABILITIES: &[Capability] = &[
     cap("help.earn", "赚钱帮助", "帮助", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("help.commands", "命令说明", "帮助", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("help.announce", "公告", "帮助", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
+    cap("help.privacy", "隐私政策", "帮助", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
     cap("earn.home", "赚钱首页", "赚钱", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("earn.invite", "邀请分享", "赚钱", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("earn.badge", "专属徽章", "赚钱", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
@@ -107,8 +112,15 @@ pub const CAPABILITIES: &[Capability] = &[
     cap("group.welcome", "欢迎消息", "群管", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("group.captcha", "入群验证", "群管", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("group.moderation", "群管治理命令", "群管", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
-    cap("wallet.withdraw", "收益提现", "钱包", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
+    cap("group.msgrank", "今日发言榜", "群管", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
+    cap("group.reload", "刷新群权限", "群管", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
+    cap("group.stats", "群统计", "群管", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
+    cap("group.tags", "答疑志愿者标签", "群管", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
+    cap("group.tools", "群工具（投票/答题/精华/守群）", "群管", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
+    cap("wallet.withdraw", "收益提现", "钱包", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("ads.center", "广告中心", "营销", CapabilityStatus::Planned, TG_MINI, MiniappPolicy::Rebuilt),
+    cap("ads.keyword_price", "关键词广告查价", "营销", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
+    cap("ads.coupon", "营销优惠码", "营销", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
     cap("menu.tree", "自定义子菜单", "后台", CapabilityStatus::Ready, TG_ORCH, MiniappPolicy::Absent),
     cap("menu.preview", "菜单编排预览", "后台", CapabilityStatus::Ready, TG_ORCH, MiniappPolicy::Absent),
 ];
@@ -136,7 +148,8 @@ pub fn planned_page(id: &str) -> Option<PageView> {
             c.title,
             format!("🚧 <b>{}</b>\n\n该能力已登记，正在按统一契约实现中。", c.title),
         )
-        .with_capability(c.id),
+        .with_capability(c.id)
+        .with_rows(vec![vec![ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
     )
 }
 

@@ -323,12 +323,13 @@ async fn handle_message(
     // 统一输入态（PendingInput）：等待用户下一条消息完成输入。
     if !is_group {
         if let Some(user_id) = uid {
-            if trimmed.eq_ignore_ascii_case("/cancel") {
+            if command_args(trimmed, "/cancel").is_some() {
                 if let Some(input) = ctx.inputs.take(user_id) {
                     let ack = match input.kind {
                         InputKind::RechargeAmount => "已取消充值。",
                         InputKind::SubmitTarget => "已取消收录申请。",
                         InputKind::ReportTarget => "已取消举报。",
+                        InputKind::WithdrawRequest => "已取消提现申请。",
                     };
                     if bot
                         .edit_message_text(msg.chat.id, MessageId(input.prompt_id), ack)
@@ -353,6 +354,10 @@ async fn handle_message(
                             InputKind::ReportTarget => {
                                 ctx.inputs.remove(user_id);
                                 return report_flow(&bot, &ctx, &msg, user_id, trimmed).await;
+                            }
+                            InputKind::WithdrawRequest => {
+                                ctx.inputs.remove(user_id);
+                                return withdraw_flow(&bot, &ctx, &msg, user_id, trimmed).await;
                             }
                             InputKind::RechargeAmount => {
                                 let prompt_id = input.prompt_id;
@@ -460,10 +465,10 @@ async fn handle_message(
         }
     }
 
-    // Command Routing
-    if trimmed.starts_with("/start") || trimmed.starts_with("/help") {
+    // Command Routing（按命令名匹配，兼容 /cmd@bot 形式）
+    if let Some(args) = command_args(trimmed, "/start") {
         // Deep-link payload: t.me/<bot>?start=<payload> arrives as "/start <payload>".
-        let payload = trimmed.split_whitespace().nth(1).unwrap_or("");
+        let payload = args.split_whitespace().next().unwrap_or("");
         if let Some(token) = payload.strip_prefix("q_") {
             match ctx.engine.storage.get_query_token(token).await.ok().flatten() {
                 Some(query) if !is_group => {
@@ -472,10 +477,6 @@ async fn handle_message(
                 }
                 _ => {}
             }
-        }
-        if payload == "ad_center" && !is_group {
-            bot.send_message(msg.chat.id, ad_center_text(&ctx.brand)).parse_mode(ParseMode::Html).await?;
-            return Ok(());
         }
         if is_group {
             // "/start@bot add" after the user picked this group from a startgroup link;
@@ -490,9 +491,28 @@ async fn handle_message(
         return Ok(());
     }
 
+    // SOSO /help：进入可编排的「帮助」树节点（与菜单按钮同一页面）。
+    if command_args(trimmed, "/help").is_some() {
+        if !is_group {
+            if let Some(user_id) = uid {
+                let name = user_label(&msg);
+                let page = match try_render_tree_page(&ctx, user_id, &name, "help").await {
+                    Some(page) => page,
+                    None => render_help_home(&ctx).await,
+                };
+                let (text, kb) = page_parts(page);
+                bot.send_message(msg.chat.id, text)
+                    .parse_mode(ParseMode::Html)
+                    .reply_markup(kb)
+                    .await?;
+            }
+        }
+        return Ok(());
+    }
+
     // SOSO 私聊快捷命令：只做能力入口，不承载业务实现。
     if !is_group {
-        if trimmed.eq_ignore_ascii_case("/hotkeys") {
+        if command_args(trimmed, "/hotkeys").is_some() {
             let (text, kb) = page_parts(render_hot_page(&ctx, HotWindow::DEFAULT).await);
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
@@ -500,7 +520,7 @@ async fn handle_message(
                 .await?;
             return Ok(());
         }
-        if trimmed.eq_ignore_ascii_case("/rank") {
+        if command_args(trimmed, "/rank").is_some() {
             let (text, kb) = page_parts(render_rank_overview(&ctx).await);
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
@@ -508,7 +528,7 @@ async fn handle_message(
                 .await?;
             return Ok(());
         }
-        if trimmed.eq_ignore_ascii_case("/invite") {
+        if command_args(trimmed, "/invite").is_some() {
             let Some(user_id) = uid else {
                 return Ok(());
             };
@@ -521,98 +541,7 @@ async fn handle_message(
         }
     }
 
-    if let Some(arg) = trimmed.strip_prefix("/newad") {
-        let Some(user_id) = uid else {
-            return Ok(());
-        };
-        let parts: Vec<&str> = arg.trim().split('|').map(str::trim).collect();
-        if parts.len() < 4 {
-            bot.send_message(
-                msg.chat.id,
-                "📢 请在「我的 → 营销中心」查看广告产品并创建投放计划。",
-            )
-            .parse_mode(ParseMode::Html)
-            .await?;
-            return Ok(());
-        }
-        let keywords: Vec<String> = parts[0]
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let title = parts[1].to_string();
-        let target_url = parts[2].to_string();
-        let pricing = ctx
-            .engine
-            .storage
-            .get_setting("ad_pricing")
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let min_bid = pricing
-            .get("min_bid_cents")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(100)
-            .max(1) as i32;
-        let default_budget = pricing
-            .get("default_daily_budget_cents")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(100_000)
-            .max(min_bid as i64);
-        let bid_cpm: i32 = parts[3].parse().unwrap_or(min_bid).max(min_bid);
-
-        if SafetySentinel::check_text(&title).is_err() || !target_url.starts_with("https://") {
-            bot.send_message(msg.chat.id, "⛔ 广告标题触碰红线或链接非 https:// 格式，无法创建。")
-                .await?;
-            return Ok(());
-        }
-        let wallet = ctx.engine.storage.get_wallet(user_id).await.unwrap_or_default();
-        if wallet.ad_balance_cents < bid_cpm as i64 {
-            bot.send_message(
-                msg.chat.id,
-                format!(
-                    "⚠️ 推广金余额不足（当前 <code>${:.2}</code>，至少需满足千次起投出价 <code>${:.2}</code>）。请在「我的」菜单查看充值或兑换。",
-                    wallet.ad_balance_cents as f64 / 100.0,
-                    bid_cpm as f64 / 100.0
-                ),
-            )
-            .parse_mode(ParseMode::Html)
-            .await?;
-            return Ok(());
-        }
-        let ad = AdCampaign {
-            id: 0,
-            owner_tg_uid: user_id,
-            advertiser: format!("UID:{user_id}"),
-            placement: "top_keyword".into(),
-            keywords,
-            match_mode: "broad".into(),
-            title,
-            target_url,
-            is_nsfw: false,
-            bid_cpm_cents: bid_cpm,
-            daily_budget_cents: wallet.ad_balance_cents.min(default_budget) as i32,
-            spent_today_cents: 0,
-            impressions: 0,
-            clicks: 0,
-            // Self-serve creatives go through manual review before they can serve.
-            audit_status: "pending".into(),
-            is_active: true,
-            ..Default::default()
-        };
-        if let Ok(cid) = ctx.engine.storage.create_ad_campaign(ad).await {
-            bot.send_message(
-                msg.chat.id,
-                format!("📝 关键词竞价计划 <code>#{cid}</code> 已提交，物料审核通过后自动开始投放（按 CPM 实时从推广金扣费）。"),
-            )
-            .parse_mode(ParseMode::Html)
-            .await?;
-        }
-        return Ok(());
-    }
-
-    if let Some(arg) = trimmed.strip_prefix("/report") {
+    if let Some(arg) = command_args(trimmed, "/report") {
         let body = arg.trim();
         if body.is_empty() {
             if is_group {
@@ -639,71 +568,7 @@ async fn handle_message(
         }
         return Ok(());
     }
-    if let Some(arg) = trimmed.strip_prefix("/withdraw") {
-        let Some(user_id) = uid else {
-            return Ok(());
-        };
-        if is_group {
-            bot.send_message(msg.chat.id, "🔒 为保护收款地址，请私聊机器人发送 /withdraw。").await?;
-            return Ok(());
-        }
-        let parts: Vec<&str> = arg.split_whitespace().collect();
-        let min_usdt = ctx.withdraw_min_cents as f64 / 100.0;
-        let usage = format!(
-            "🏦 <b>群主收益提现</b>\n请打开「我的」菜单查看收益并提交提现申请。\n• 支持 USDT-TRC20 与 TON\n• 最低 <code>${min_usdt:.2}</code>，提交后冻结对应收益，人工审核后打款\n• 群主收益可 1:1 免手续费转为推广金"
-        );
-        let (Some(amount_str), Some(address)) = (parts.first(), parts.get(1)) else {
-            bot.send_message(msg.chat.id, usage).parse_mode(ParseMode::Html).await?;
-            return Ok(());
-        };
-        let amount_cents = amount_str
-            .trim_start_matches('$')
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .map(|v| (v * 100.0).round() as i64);
-        let Some(amount_cents) = amount_cents else {
-            bot.send_message(msg.chat.id, usage).parse_mode(ParseMode::Html).await?;
-            return Ok(());
-        };
-        if amount_cents < ctx.withdraw_min_cents {
-            bot.send_message(msg.chat.id, format!("⚠️ 单笔最低提现 <code>${min_usdt:.2}</code>。"))
-                .parse_mode(ParseMode::Html)
-                .await?;
-            return Ok(());
-        }
-        let Some(chain) = withdrawal_chain_for_address(address) else {
-            bot.send_message(msg.chat.id, "⚠️ 收款地址格式无法识别：请填写 USDT-TRC20（T 开头 34 位）或 TON 地址。")
-                .await?;
-            return Ok(());
-        };
-        let reply = match ctx
-            .engine
-            .storage
-            .create_withdrawal(user_id, amount_cents, chain, address)
-            .await
-        {
-            Ok(req) => format!(
-                "✅ 提现申请 <code>#{}</code> 已提交：<code>${:.2}</code> → {} <code>{}</code>\n已冻结对应收益，审核打款后会在后台标记完成。",
-                req.id,
-                req.amount_cents as f64 / 100.0,
-                req.chain,
-                html_escape(&req.address),
-            ),
-            Err(SousouError::InsufficientBalance { available, .. }) => format!(
-                "⚠️ 可提现收益不足，当前可提 <code>${:.2}</code>。",
-                available as f64 / 100.0
-            ),
-            Err(e) => {
-                tracing::warn!("withdrawal request failed: {e}");
-                "⚠️ 提现申请提交失败，请稍后重试。".to_string()
-            }
-        };
-        bot.send_message(msg.chat.id, reply).parse_mode(ParseMode::Html).await?;
-        return Ok(());
-    }
-
-    if let Some(arg) = trimmed.strip_prefix("/submit") {
+    if let Some(arg) = command_args(trimmed, "/submit") {
         let target_str = arg.trim();
         if target_str.is_empty() {
             if is_group {
@@ -726,50 +591,7 @@ async fn handle_message(
         }
         return submit_target_flow(&bot, &ctx, &msg, uid.unwrap_or(0), target_str).await;
     }
-    if trimmed.starts_with("/wallet") {
-        let Some(user_id) = uid else {
-            return Ok(());
-        };
-        if is_group {
-            bot.send_message(msg.chat.id, "🔒 请私聊机器人打开「我的」菜单查看余额和充值。")
-                .await?;
-            return Ok(());
-        }
-        let wallet = ctx.engine.storage.get_wallet(user_id).await.unwrap_or_default();
-        let text = format!(
-            "💰 <b>商业化推广与群主收益中心</b> (UID: <code>{}</code>)\n\n\
-             📢 <b>广告推广金余额</b>：<code>${:.2} USDT</code>\n\
-             🏆 <b>群主装机分成余额</b>：<code>${:.2} USDT</code> (累计赚取 ${:.2})\n\n\
-             🚀 <b>拉新增长飞轮</b>：将本 Bot 拉入您的群聊并发送 <code>/config</code> 绑定群主，群成员每次搜索均可为您累计有效 UV 收益！收益可提现，或<b>一键 1:1 免手续费转为广告金</b>购买关键词置顶推广自家频道！\n\n💳 <b>充值</b>：<code>/recharge 10</code> 打开 USDT 收银台；自定义金额直接发 <code>/recharge 12.5</code>，支付成功后自动到账。",
-            user_id,
-            wallet.ad_balance_cents as f64 / 100.0,
-            wallet.earning_balance_cents as f64 / 100.0,
-            wallet.total_earned_cents as f64 / 100.0,
-        );
-        let mut wallet_rows = vec![vec![InlineKeyboardButton::callback(
-            "🔄 一键将群收益 1:1 转为广告推广金",
-            "a:wallet.swap_all",
-        )]];
-        if ctx.payment.is_some() {
-            wallet_rows.push(vec![
-                InlineKeyboardButton::callback("💳 充值 $10", "a:me.recharge:1000"),
-                InlineKeyboardButton::callback("💳 充值 $50", "a:me.recharge:5000"),
-                InlineKeyboardButton::callback("💳 充值 $100", "a:me.recharge:10000"),
-            ]);
-            wallet_rows.push(vec![InlineKeyboardButton::callback(
-                "✏️ 自定义金额",
-                "a:me.recharge:custom",
-            )]);
-        }
-        let kb = InlineKeyboardMarkup::new(wallet_rows);
-        bot.send_message(msg.chat.id, text)
-            .parse_mode(ParseMode::Html)
-            .reply_markup(kb)
-            .await?;
-        return Ok(());
-    }
-
-    if let Some(arg) = trimmed.strip_prefix("/recharge") {
+    if let Some(arg) = command_args(trimmed, "/recharge") {
         let Some(user_id) = uid else {
             return Ok(());
         };
@@ -826,7 +648,7 @@ async fn handle_message(
         return Ok(());
     }
 
-    if (trimmed.starts_with("/group_settings") || trimmed.starts_with("/config")) && is_group {
+    if command_args(trimmed, "/config").is_some() && is_group {
         let Some(user_id) = uid else {
             return Ok(());
         };
@@ -845,11 +667,11 @@ async fn handle_message(
         return Ok(());
     }
 
-    if trimmed.eq_ignore_ascii_case("/verify") {
+    if command_args(trimmed, "/verify").is_some() {
         bot.send_message(msg.chat.id, "请回到群内点击「我不是机器人」验证按钮完成验证。").await?;
         return Ok(());
     }
-    if trimmed.eq_ignore_ascii_case("/mygroup") && is_group {
+    if command_args(trimmed, "/mygroup").is_some() && is_group {
         let Some(user_id) = uid else {
             return Ok(());
         };
@@ -882,7 +704,51 @@ async fn handle_message(
             }
         }
     }
+
+    // 斜杠命令统一兜底：已登记的 Planned 能力统一渲染 planned_page（不再各自写“即将上线”），
+    // 未识别的命令不再落入搜索；旧 maotan 命令已从注册表删除。
     if trimmed.starts_with('/') && group_search_cmd.is_none() {
+        let name = command_head(trimmed).trim_start_matches('/').to_ascii_lowercase();
+        if name == "cancel" {
+            if !is_group {
+                bot.send_message(msg.chat.id, "当前没有可取消的操作。").await?;
+            }
+            return Ok(());
+        }
+        if let Some(spec) = crate::commands::find(&name) {
+            if let Some(page) = crate::capabilities::planned_page(spec.capability) {
+                let allowed = if is_group && spec.scope == crate::commands::CommandScope::GroupAdmin {
+                    match uid {
+                        Some(u) => is_chat_admin(&bot, msg.chat.id, u).await,
+                        None => false,
+                    }
+                } else {
+                    true
+                };
+                if allowed && spec.published {
+                    let (text, kb) = page_parts(page);
+                    bot.send_message(msg.chat.id, text)
+                        .parse_mode(ParseMode::Html)
+                        .reply_markup(kb)
+                        .await?;
+                }
+            } else if !is_group && spec.published && spec.capability == "help.home" && name == "help" {
+                // /help 已在上方分支处理。
+            } else if !is_group && spec.published {
+                // Ready 能力但无独立命令分支：回到对应菜单入口。
+                let (text, kb) = page_parts(start_page(&ctx).await);
+                bot.send_message(msg.chat.id, text)
+                    .parse_mode(ParseMode::Html)
+                    .reply_markup(kb)
+                    .await?;
+            }
+        } else if !is_group {
+            bot.send_message(
+                msg.chat.id,
+                "未识别的命令，发送 /start 查看菜单或直接发送关键词搜索。",
+            )
+            .await?;
+        }
         return Ok(());
     }
 
@@ -955,6 +821,23 @@ fn parse_group_search_command(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// 取命令头（去掉参数和 @bot 后缀），例如 `/start@my_bot` → `/start`。
+fn command_head(text: &str) -> &str {
+    text.split_whitespace()
+        .next()
+        .unwrap_or("")
+        .split('@')
+        .next()
+        .unwrap_or("")
+}
+
+/// 精确匹配命令名并返回参数部分；不匹配返回 None。
+fn command_args<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let head = text.split_whitespace().next()?;
+    let cmd = head.split('@').next().unwrap_or(head);
+    cmd.eq_ignore_ascii_case(name).then(|| text[head.len()..].trim())
 }
 
 /// 管理命令目标：优先回复消息的作者，其次第一个数字参数（用户 ID）。
@@ -1113,13 +996,6 @@ async fn handle_group_admin_command(
     }
     Ok(true)
 }
-fn ad_center_text(brand: &crate::brand::Brand) -> String {
-    format!(
-        "📢 <b>{}广告中心</b>\n\n• 请在「我的 → 营销中心」查看广告产品与投放计划\n• 广告需审核通过后投放，按千次展示从推广金实时扣费，余额用完自动停投\n• 推广金余额与群主收益可在「我的」菜单查看",
-        brand.name
-    )
-}
-
 fn user_label(msg: &Message) -> String {
     msg.from
         .as_ref()
@@ -1765,6 +1641,77 @@ fn preview_rows(rows: Vec<Vec<crate::page_view::ButtonSpec>>) -> Vec<Vec<MenuPre
         .collect()
 }
 
+/// 提现输入处理：`金额 地址`（如 `10 T...` 或 `10 UQ...`），仅私聊 PendingInput 触发。
+async fn withdraw_flow(
+    bot: &TgBot,
+    ctx: &BotRuntimeContext,
+    msg: &Message,
+    user_id: i64,
+    input: &str,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let min_usdt = ctx.withdraw_min_cents as f64 / 100.0;
+    let usage = format!(
+        "🏦 <b>收益提现</b>\n请发送：<code>金额 收款地址</code>（例如 <code>10 T...</code>）\n• 支持 USDT-TRC20 与 TON\n• 单笔最低 <code>${:.2}</code>\n• 提交后冻结对应收益，管理员审核通过后打款\n• 发 /cancel 取消",
+        min_usdt
+    );
+    let mut parts = input.split_whitespace();
+    let (Some(amount_str), Some(address)) = (parts.next(), parts.next()) else {
+        bot.send_message(msg.chat.id, usage).parse_mode(ParseMode::Html).await?;
+        return Ok(());
+    };
+    let amount_cents = amount_str
+        .trim_start_matches('$')
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| (v * 100.0).round() as i64);
+    let Some(amount_cents) = amount_cents else {
+        bot.send_message(msg.chat.id, usage).parse_mode(ParseMode::Html).await?;
+        return Ok(());
+    };
+    if amount_cents < ctx.withdraw_min_cents {
+        bot.send_message(
+            msg.chat.id,
+            format!("⚠️ 单笔最低提现 <code>${:.2}</code>。", min_usdt),
+        )
+        .parse_mode(ParseMode::Html)
+        .await?;
+        return Ok(());
+    }
+    let Some(chain) = withdrawal_chain_for_address(address) else {
+        bot.send_message(
+            msg.chat.id,
+            "⚠️ 收款地址格式无法识别：请填写 USDT-TRC20（T 开头 34 位）或 TON 地址。",
+        )
+        .await?;
+        return Ok(());
+    };
+    let reply = match ctx
+        .engine
+        .storage
+        .create_withdrawal(user_id, amount_cents, chain, address)
+        .await
+    {
+        Ok(req) => format!(
+            "✅ 提现申请 <code>#{}</code> 已提交：<code>${:.2}</code> → {} <code>{}</code>\n已冻结对应收益，审核打款后会在后台标记完成。",
+            req.id,
+            req.amount_cents as f64 / 100.0,
+            req.chain,
+            html_escape(&req.address),
+        ),
+        Err(SousouError::InsufficientBalance { available, .. }) => format!(
+            "⚠️ 可提现收益不足，当前可提 <code>${:.2}</code>。",
+            available as f64 / 100.0
+        ),
+        Err(e) => {
+            tracing::warn!("withdrawal request failed: {e}");
+            "⚠️ 提现申请提交失败，请稍后重试。".to_string()
+        }
+    };
+    bot.send_message(msg.chat.id, reply).parse_mode(ParseMode::Html).await?;
+    Ok(())
+}
+
 async fn report_flow(
     bot: &TgBot,
     ctx: &BotRuntimeContext,
@@ -2021,7 +1968,8 @@ pub async fn preview_menu_root(
     let menu_button = has_https_base.then(|| format!("🔍 {}发现", brand.name));
     let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
     let text = root_welcome_text(&ctx).await;
-    let rows = preview_rows(start_fixed_rows(&ctx));
+    // 根菜单严格来自 menu_items 树（对齐 SOSO），不再有额外固定入口行。
+    let rows: Vec<Vec<MenuPreviewButton>> = Vec::new();
     MenuRootPreview {
         text,
         fixed_rows: rows,
@@ -2158,7 +2106,11 @@ mod hot_page_tests {
 
         let (assets, kb) = tg(render_me_assets(&ctx, 42, "channel").await);
         assert!(assets.contains("频道管理"));
-        assert!(kb.inline_keyboard.is_empty(), "assets add-button is tree action");
+        assert_eq!(kb.inline_keyboard.len(), 1, "assets page renders its own add button");
+        assert!(
+            kb.inline_keyboard[0].iter().any(|b| b.text.contains("添加新频道")),
+            "missing dynamic add-channel button"
+        );
     }
 
     #[tokio::test]
@@ -2188,9 +2140,10 @@ mod hot_page_tests {
         assert!(help.contains("@test_bot"));
         assert!(kb.inline_keyboard.is_empty(), "help static keyboard must be tree-driven");
 
-        let (search, kb) = tg(render_help_search(&ctx));
+        let (search, kb) = tg(render_help_search(&ctx).await);
         assert!(search.contains("怎么使用 搜搜 搜索"));
-        assert!(kb.inline_keyboard.is_empty());
+        assert_eq!(kb.inline_keyboard.len(), 1, "help_search keeps dynamic example search row");
+        assert!(kb.inline_keyboard[0].iter().any(|b| b.text.contains("搜「电影」")));
         let (index, kb) = tg(render_help_index(&ctx));
         assert!(index.contains("怎么收录群组或频道"));
         assert!(kb.inline_keyboard.is_empty());
@@ -2358,11 +2311,44 @@ mod hot_page_tests {
     }
 
     #[tokio::test]
+    async fn default_menu_seed_has_no_soon_placeholders_and_uses_capability_nodes() {
+        let ctx = test_ctx().await;
+        let items = ctx.engine.storage.list_menu_items().await.unwrap();
+        assert!(
+            items.iter().all(|m| !m.body_text.contains("即将上线")),
+            "menu seeds must not contain 即将上线 placeholders"
+        );
+        assert!(items.iter().any(|m| {
+            m.kind == "capability"
+                && m.payload.get("capability").and_then(|v| v.as_str()) == Some("wallet.withdraw")
+        }));
+        assert!(items.iter().any(|m| {
+            m.kind == "capability"
+                && m.payload.get("capability").and_then(|v| v.as_str()) == Some("ads.center")
+        }));
+    }
+
+    #[tokio::test]
+    async fn default_root_menu_matches_soso_eight_entries() {
+        let ctx = test_ctx().await;
+        let page = start_page(&ctx).await;
+        let labels: Vec<String> = page.rows.iter().flatten().map(|b| b.text.clone()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "🔥 热搜", "🧭 发现", "🏆 群频道榜", "👤 我的",
+                "🤝 帮助", "🎁 赚钱", "👥 群组管理", "📣 频道管理",
+            ],
+            "根菜单必须与 SOSO 采集版一致（4 行 × 2 列，无额外固定按钮）"
+        );
+    }
+
+    #[tokio::test]
     async fn default_menu_is_data_driven_and_supports_ranking_board_items() {
         let ctx = test_ctx().await;
         let rows = configured_menu_rows(&ctx).await;
         let labels: Vec<String> = rows.iter().flatten().map(|b| b.text.clone()).collect();
-        for expected in ["🔥 热搜", "🧭 发现", "🏆 排行榜", "👤 我的", "🤝 帮助", "🎁 赚钱"] {
+        for expected in ["🔥 热搜", "🧭 发现", "🏆 群频道榜", "👤 我的", "🤝 帮助", "🎁 赚钱", "👥 群组管理", "📣 频道管理"] {
             assert!(labels.iter().any(|l| l == expected), "missing {expected}: {labels:?}");
         }
         let board_item = ctx
@@ -2645,7 +2631,17 @@ mod rank_render_tests {
 
 #[cfg(test)]
 mod search_command_tests {
-    use super::parse_group_search_command;
+    use super::{command_args, command_head, parse_group_search_command};
+
+    #[test]
+    fn command_args_handles_bot_suffix_and_arguments() {
+        assert_eq!(command_head("/help@test_bot"), "/help");
+        assert_eq!(command_args("/help", "/help"), Some(""));
+        assert_eq!(command_args("/help@test_bot", "/help"), Some(""));
+        assert_eq!(command_args("/start q_abc", "/start"), Some("q_abc"));
+        assert_eq!(command_args("/helper", "/help"), None);
+        assert_eq!(command_args("普通消息", "/help"), None);
+    }
 
     #[test]
     fn parses_group_search_commands_and_ignores_other_slash_commands() {

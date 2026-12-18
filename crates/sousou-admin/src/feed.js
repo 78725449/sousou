@@ -1851,7 +1851,7 @@ function renderMe() {
     : BRAND.name + '用户';
   const handle = user && user.username ? `@${user.username}` : '未登录 Telegram';
   const avatarUrl = user && user.photo_url ? safeUrl(user.photo_url) : null;
-  const initial = Array.from(displayName)[0] || '🐱';
+  const initial = Array.from(displayName)[0] || '👤';
   const avatar = h('span', { class: 'me-avatar' },
     avatarUrl ? h('img', { src: avatarUrl, alt: '' }) : initial);
 

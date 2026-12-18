@@ -5146,7 +5146,7 @@ async function renderBots() {
     const urlInput = h('input', { type: 'text', value: (sel.payload && sel.payload.url) || '', placeholder: 'https://...', 'aria-label': '目标链接' });
     const capDefault = (sel.payload && sel.payload.capability) || (readyCapabilities[0] ? readyCapabilities[0].id : 'hot.window');
     const capOptions = botCapabilities.map((c) => h('option', {
-      value: c.id, selected: c.id === capDefault, disabled: c.status !== 'ready',
+      value: c.id, selected: c.id === capDefault,
       text: `${c.status === 'ready' ? '•' : '○'} ${c.title} · ${c.id}`,
     }));
     if (!botCapabilities.some((c) => c.id === capDefault)) {
@@ -5164,7 +5164,7 @@ async function renderBots() {
     const boardField = h('label', { class: 'field bot-span-2' }, h('span', { text: '目标榜单' }), boardSel);
     const actionField = h('label', { class: 'field bot-span-2' }, h('span', { text: '快捷动作' }), actionSel);
     const capField = h('label', { class: 'field bot-span-2' }, h('span', { text: '能力动作（a: 回调）' }), capSel,
-      h('small', { class: 'help', text: '能力来自统一能力目录；已登记但未实现的能力显示为灰色不可选。' }));
+      h('small', { class: 'help', text: '能力来自统一能力目录；○ 为已登记未实现，点击后渲染统一“筹备中”页。' }));
     const capArgsField = h('label', { class: 'field bot-span-2' }, h('span', { text: '能力参数（可选）' }), capArgsInput,
       h('small', { class: 'help', text: '按能力约定填写，如热搜时间窗 24h / 榜单 key / 发现分类序号。' }));
     const urlField = h('label', { class: 'field bot-span-2' }, h('span', { text: '目标链接' }), urlInput,

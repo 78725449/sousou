@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 pub const INPUT_TTL: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // 收录/举报输入态预留给后续交互式流程
 pub enum InputKind {
     RechargeAmount,
     SubmitTarget,
     ReportTarget,
+    WithdrawRequest,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -94,7 +94,12 @@ mod tests {
 
     #[test]
     fn all_input_kinds_are_distinct() {
-        let kinds = [InputKind::RechargeAmount, InputKind::SubmitTarget, InputKind::ReportTarget];
+        let kinds = [
+            InputKind::RechargeAmount,
+            InputKind::SubmitTarget,
+            InputKind::ReportTarget,
+            InputKind::WithdrawRequest,
+        ];
         for (i, a) in kinds.iter().enumerate() {
             for b in &kinds[i + 1..] {
                 assert_ne!(a, b);

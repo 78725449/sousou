@@ -18,7 +18,8 @@ use crate::pages::{
     render_group_config_page, render_help_index, render_help_search, render_hot_page, render_me_assets, render_me_bills,
     render_me_growth, render_me_invite, render_me_marketing, render_me_overview, render_me_recharge,
     render_me_recall, render_me_report, render_me_usdt, render_rank_board, render_rank_overview,
-    set_growth_flag, show_callback_page, tg_display_name, weekly_report_enabled, growth_flag,
+    render_wallet_withdraw, set_growth_flag, show_callback_page, tg_display_name,
+    weekly_report_enabled, growth_flag,
 };
 use crate::render::{render_peer_preview_card, render_search_page, PageContext};
 use chrono::Utc;
@@ -184,7 +185,7 @@ async fn handle_action(
         }
         "nav.soon" => {
             let label = args.first().copied().unwrap_or("该功能");
-            alert(&bot, &q, format!("{label}即将上线")).await;
+            alert(&bot, &q, format!("{label}暂不可用，请稍后重试")).await;
         }
         "hot.window" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
@@ -240,7 +241,10 @@ async fn handle_action(
                     show_page(&bot, &q, render_me_usdt(&ctx)).await;
                 }
                 "okpay" => {
-                    alert(&bot, &q, "Okpay 付款即将上线，请选择 USDT (TRC20)。").await;
+                    let _ = bot.answer_callback_query(q.id.clone()).await;
+                    if let Some(page) = crate::capabilities::planned_page("me.recharge.okpay") {
+                        show_page(&bot, &q, page).await;
+                    }
                 }
                 "custom" => {
                     recharge_custom_prompt(&bot, &q, &ctx).await?;
@@ -392,7 +396,7 @@ async fn handle_action(
         }
         "help.search" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            show_page(&bot, &q, render_help_search(&ctx)).await;
+            show_page(&bot, &q, render_help_search(&ctx).await).await;
         }
         "help.index" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
@@ -420,31 +424,24 @@ async fn handle_action(
         "help.cmd_group" => {
             alert(&bot, &q, "请在群内发送 /config 打开群设置。").await;
         }
-        "wallet.swap_all" => {
-            let wallet = ctx.engine.storage.get_wallet(uid).await.unwrap_or_default();
-            if wallet.earning_balance_cents > 0 {
-                if let Ok(updated) = ctx
-                    .engine
-                    .storage
-                    .swap_earning_to_ad_balance(uid, wallet.earning_balance_cents)
-                    .await
-                {
+        "wallet.withdraw" => {
+            let sub = args.first().copied().unwrap_or("");
+            match sub {
+                "new" => withdraw_prompt(&bot, &q, &ctx).await?,
+                "cancel" => {
                     let _ = bot.answer_callback_query(q.id.clone()).await;
+                    let _ = ctx.inputs.take(uid);
                     if let Some(message) = q.regular_message() {
-                        let text = format!(
-                            "✅ <b>1:1 免手续费兑换成功！</b>\n📢 当前广告推广金余额：<code>${:.2} USDT</code>\n🏆 剩余可提现群收益：<code>${:.2} USDT</code>",
-                            updated.ad_balance_cents as f64 / 100.0,
-                            updated.earning_balance_cents as f64 / 100.0
-                        );
                         let _ = bot
-                            .edit_message_text(message.chat.id, message.id, text)
-                            .parse_mode(ParseMode::Html)
+                            .edit_message_text(message.chat.id, message.id, "已取消提现申请。")
                             .await;
                     }
-                    return Ok(());
+                }
+                _ => {
+                    let _ = bot.answer_callback_query(q.id.clone()).await;
+                    show_page(&bot, &q, render_wallet_withdraw(&ctx, uid).await).await;
                 }
             }
-            let _ = bot.answer_callback_query(q.id.clone()).await;
         }
         "search.peer" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
@@ -465,8 +462,53 @@ async fn handle_action(
             }
         }
         _ => {
-            let _ = bot.answer_callback_query(q.id).await;
+            if let Some(page) = crate::capabilities::planned_page(capability) {
+                let _ = bot.answer_callback_query(q.id.clone()).await;
+                show_page(&bot, &q, page).await;
+            } else {
+                let _ = bot.answer_callback_query(q.id).await;
+            }
         }
+    }
+    Ok(())
+}
+
+/// 提现输入态：把提现金额与地址的输入收口到 PendingInput（取代 maotan 的 /withdraw 命令）。
+async fn withdraw_prompt(
+    bot: &TgBot,
+    q: &CallbackQuery,
+    ctx: &BotRuntimeContext,
+) -> std::result::Result<(), teloxide::RequestError> {
+    if let Some(message) = q.regular_message() {
+        if message.chat.is_group() || message.chat.is_supergroup() {
+            alert(bot, q, "请私聊机器人申请提现。").await;
+            return Ok(());
+        }
+    }
+    let _ = bot.answer_callback_query(q.id.clone()).await;
+    let Some(message) = q.regular_message() else {
+        return Ok(());
+    };
+    let min_usdt = ctx.withdraw_min_cents as f64 / 100.0;
+    let prompt = format!(
+        "💸 <b>申请提现</b>\n\n请发送：<code>金额 收款地址</code>\n例如：<code>10 T...</code>（USDT-TRC20）或 <code>10 UQ...</code>（TON）\n\n• 单笔最低 <code>${:.2}</code>\n• 提交后冻结对应收益，管理员审核通过后打款\n• 发送 /cancel 取消",
+        min_usdt
+    );
+    let markup = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+        "取消提现",
+        "a:wallet.withdraw:cancel",
+    )]]);
+    if let Ok(sent) = bot
+        .send_message(message.chat.id, prompt)
+        .parse_mode(ParseMode::Html)
+        .reply_markup(markup)
+        .await
+    {
+        ctx.inputs.prune(INPUT_TTL);
+        ctx.inputs.set(
+            q.from.id.0 as i64,
+            PendingInput::new(InputKind::WithdrawRequest, message.chat.id.0, sent.id.0),
+        );
     }
     Ok(())
 }
@@ -599,6 +641,7 @@ async fn handle_group(
         return Ok(());
     };
     match action {
+        "view" => {}
         "search" => gs.search_enabled = !gs.search_enabled,
         "trigger" => {
             gs.trigger_mode = if gs.trigger_mode == "prefix" {

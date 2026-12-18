@@ -22,24 +22,27 @@
 
 ## Bot 运行时
 
-- 根菜单在 `/start` 与 `menu|home` 时读取 `parent_id IS NULL` 的启用节点。
-- 子菜单回调统一为 `menu|node|<id>`：
-  - `submenu`：渲染 `body_text` + 子节点键盘 + `🔙 返回`（父节点；根节点子页返回 `menu|home`）。
-  - `builtin`：调用内置渲染器；无子节点时保留渲染器默认键盘（动态按钮如分享、金额、周报开关等不丢失）；有子节点时改为树键盘 + 返回。
-  - 叶子快捷节点（热搜/发现/排行榜/榜单/我的等）保持既有回调。
-- 旧的回调（`menu|me` / `menu|help` / `menu|earn` / `me|overview` / `me|marketing` / `me|recharge` / `me|growth` / `me|invite`）优先解析到树中对应 `builtin` 节点，保证旧消息里的返回按钮也能回到可编排的菜单树。
-- 默认种子（`migrations/0017` + `0034` + `0035`，内存 fallback 同构）：
-  - 根菜单：`🔥热搜 / 🧭发现 / 🏆排行榜 / 👤我的 / 🤝帮助 / 🎁赚钱 / ➕添加到群组 / ➕添加到频道`
-  - 「我的」下挂：营销中心（→ 6 类广告子菜单 / 充值 / 历史账单 / 营销优惠码）、充值（→ USDT / Okpay）、邀请好友、搜搜增长台、群组管理、频道管理
-  - 「帮助」下挂：搜索教程、收录教程、群主管理、增长曝光、常用命令、官方公告、联系客服
+- 根菜单在 `/start` 时读取 `parent_id IS NULL` 的启用节点。
+- 菜单回调统一为 `m:<menu_hash>:<node_id>`（版本化，hash 不匹配时刷新 `/start`）：
+  - `submenu`：渲染 `body_text` + 子节点键盘 + `🔙 返回`（父节点；根节点子页返回根菜单）。
+  - `builtin`：调用内置渲染器；无子节点时保留渲染器默认键盘（动态按钮如分享、金额、周报开关等不丢失）；有子节点时追加树键盘 + 返回。
+  - `capability`：直接生成 `a:<capability_id>[:<args>]`；Ready 调用真实能力，Planned 由 `planned_page()` 统一渲染“筹备中 + 🏠 首页”。
+  - `url` / `webapp` / `action(add_to_group|add_to_channel)` 直接输出外链按钮，不经过回调。
+- 旧 maotan 回调（`me| / earn| / help| / menu| / rank| / w| / p|`）已不再解析；旧消息按钮点击仅返回回调应答。
+- 默认种子（`migrations/0017` + `0034` + `0035` + `0036` + `0037`，内存 fallback 同构）：
+  - 根菜单（严格对齐 SOSO 采集版，4 行 × 2 列）：`🔥热搜 / 🧭发现 / 🏆群频道榜 / 👤我的 / 🤝帮助 / 🎁赚钱 / 👥群组管理 / 📣频道管理`
+  - 「我的」下挂：营销中心（→ 6 类广告能力 / 充值 / 历史账单 / 营销优惠码）、充值（→ USDT / Okpay）、邀请好友（→ 佣金账单/下级列表/申请提现/今日邀请排行榜/红利计划）、{brand}增长台、群组管理、频道管理
+  - 「帮助」下挂：搜索教程、收录教程、群主管理、增长曝光、常用命令、官方公告、联系客服、营销中心、赚钱
   - 「赚钱」下挂：一键分享赚 USDT、邀请好友、个人简介奖励、昵称奖励、关注官方频道、添加到群组
+  - 群组/频道管理页：资产按钮（`g:<chat>:view`）与 `➕ 添加新群组/新频道 ↗` 由 `render_me_assets` 动态渲染，不挂静态子节点。
+  - 未实现的广告/邀请/Okpay/付费放大/Botgram 等按钮一律为 `kind=capability` 的 Planned 能力节点，不再写 `即将上线` 文案。
 - 排行榜固定四榜：`⭐ 新秀榜 / 📣 频道榜 / 👥 群组榜 / 🎉 内容榜`（旧三榜定义由 `0034` 清理）。
 
 ## 后台可视化设计器（BOT 管理 `#bots`）
 
 - 页面无顶部工具栏容器：进入 `#bots` 直接显示手机预览与右侧配置面板。
 - 左侧仿 Telegram 手机预览（深色聊天界面）：
-  - 头部：返回、蓝色 Bot 头像、`SOSO 搜搜` + 月活副标题、搜索/菜单图标；点击标题回根菜单；底部输入栏
+  - 头部：返回、Bot 头像、真实 `@bot_username` +「Bot 主菜单 · 实时渲染」、搜索/菜单图标；点击标题回根菜单；底部输入栏
   - 聊天气泡：`/start` 发出气泡 + Bot 消息卡片；卡片顶部为**引用块**：引用名称固定 `超级管理员`，引用内容为当前消息引用的命令/文本（根菜单为 `/start`）
   - **引用规则**：`内联变化` 导航时引用内容保持不变；点击 `下条打开` 模式的按钮进入新消息时，引用内容更新为该按钮文案
   - 文本区域在上、Inline Keyboard 按钮区在下；**每行最多 5 个按钮，行数不限**；1 个独占整行，2–5 个按列等宽自适应（3/4/5 列自动缩小字号与内边距）
@@ -57,7 +60,7 @@
     - `内联变化`（`payload.mode` 缺省 / `inline`）：点击后编辑当前消息为下一层（`edit_message_text`），引用内容不变
     - `下条打开`（`payload.mode = "new_message"`）：点击后发送一条新消息展示目标页（`send_message`），引用内容更新为按钮文案
     - `打开链接`（`kind = "url"` / `webapp` + `payload.url`）：按钮直接为 URL / WebApp 按钮，点击由 Telegram 直接打开链接
-  - 前两种模式下显示 `点击行为`（动作目标：自定义子菜单 / 内置动态页面 / 指定榜单 / 快捷动作 / 热搜 / 发现 / 排行榜）及对应内置页/榜单/动作字段；`打开链接` 时显示 `目标链接`
+  - 前两种模式下显示 `点击行为`（动作目标：自定义子菜单 / 内置动态页面 / 指定榜单 / 快捷动作 / 能力动作（a: 回调）/ 热搜 / 发现 / 排行榜）及对应内置页/榜单/动作/能力字段；`打开链接` 时显示 `目标链接`
   - 快捷动作包含：我的、赚钱、群组管理、频道管理、添加到群组、添加到频道
   - 所有配置项平铺展示（右侧面板无任何折叠项）：`可见范围`、`启用该按钮` 直接与点击模式/点击行为并排显示
   - 修改自动保存（输入防抖，选择/勾选即时保存；状态显示「待保存 / 保存中 / 已自动保存」）
@@ -70,10 +73,10 @@
 
 - 手机屏幕中的文本和按钮**不是前端拼出来的占位**，而是直接调用 Bot 的真实渲染函数：
   - 接口：`GET /api/admin/menu-preview`（根菜单）/ `GET /api/admin/menu-preview?node_id=<id>`（节点页）
-  - 根菜单返回：`text`（实际欢迎语：`bot_menu_root_text` 或内置 `START_WELCOME`）+ `fixed_rows`（真实固定入口行：WebApp / 拉我进群 / 内联搜索）+ `menu_button`（仅配置了 https `PUBLIC_BASE_URL` 时的常驻菜单按钮文案）
+  - 根菜单返回：`text`（实际欢迎语：`bot_menu_root_text` 或内置 `START_WELCOME`）+ `fixed_rows`（恒为空：根菜单严格来自 `menu_items` 树，不再有额外固定入口行）+ `menu_button`（仅配置了 https `PUBLIC_BASE_URL` 时的常驻菜单按钮文案 `🔍 {brand}发现`）
   - 节点页返回：`text`（内置动态页的真实输出或节点 `body_text`）+ `rows`（真实 Inline Keyboard：树子按钮 + 返回，或内置页默认键盘）
   - 复用函数：`sousou_bot::handlers::preview_menu_root` / `preview_menu_node`，与 Bot 线上渲染同源（`start_fixed_rows` / `configured_menu_rows` / `render_menu_node`）
-- 预览中固定入口按钮（拉我进群 / 试试内联搜索 / WebApp）标记为只读（`data-real`），右键提示不可编排；可编排按钮来自 `menu_items`。
+- 根菜单预览的按钮全部来自 `menu_items`；`fixed_rows` 为空，不再渲染 WebApp / 拉我进群 / 内联搜索固定行。
 - 手机头部显示真实 Bot 用户名（来自 `/api/menu.bot_username`）；不再显示虚构月活、虚构时间、虚构底部标签。
 - 预览用户为匿名管理员（uid=0），因此「我的」等动态页中的余额/群数显示为 0，属于真实空数据渲染结果。
 - 编辑保存（`persistNode` / 根欢迎语保存）后会重新请求预览接口刷新屏幕。
@@ -97,7 +100,7 @@
 
 ## Bot 点击模式运行时
 
-- `payload.mode = "new_message"` 的节点（含快捷叶子节点如热搜/排行榜/动作）经 `menu|node|<id>` 回调渲染后发送新消息；其余 `inline` 仍编辑当前消息。
+- `payload.mode = "new_message"` 的节点经 `m:<hash>:<node_id>` 回调渲染后发送新消息；其余 `inline` 仍编辑当前消息。
 - `url`/`webapp` 节点直接生成 Telegram URL / WebApp 内联按钮，不经过 Bot 回调。
 - `payload.mode` 仅允许 `inline` | `new_message`（后台 API 校验）。
 - `action = group_manage` → 群组管理（`me|assets|group`）；`action = channel_manage` → 频道管理（`me|assets|channel`）。

@@ -5061,14 +5061,9 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
         }
         "capability" => {
             let cap_id = payload.get("capability").and_then(|v| v.as_str()).unwrap_or("");
-            match sousou_bot::capabilities::find(cap_id) {
-                Some(c) if c.status == sousou_bot::capabilities::CapabilityStatus::Ready => {}
-                Some(_) => {
-                    return Err(ApiError::bad_request(format!(
-                        "capability {cap_id} is planned and cannot be placed in the menu yet"
-                    )));
-                }
-                None => return Err(ApiError::bad_request(format!("unknown capability: {cap_id}"))),
+            // 已登记能力均可挂载：Ready 走真实实现，Planned 由统一 planned_page 渲染“筹备中”。
+            if sousou_bot::capabilities::find(cap_id).is_none() {
+                return Err(ApiError::bad_request(format!("unknown capability: {cap_id}")));
             }
             if let Some(args) = payload.get("args").and_then(|v| v.as_str()) {
                 if args.len() > 32 || args.chars().any(|c| c.is_control() || c == ':') {

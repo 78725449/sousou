@@ -164,53 +164,23 @@ pub(crate) async fn root_welcome_text(ctx: &BotRuntimeContext) -> String {
 }
 
 fn start_welcome(brand: &crate::brand::Brand) -> String {
+    // 对齐 SOSO 采集版 /start 欢迎语（品牌名走变量；两段合并为一条消息发送）。
     format!(
-        "🔍 <b>发送关键词来寻找群组、频道或视频。</b>\n\
+        "🔍 发送关键词来寻找群组、频道或视频。\n\
 🚀 每月 500万+ 用户用 {latin} 搜遍全网\n\
 群组 · 频道 · 视频\n\n\
-👇 在输入框发送你想找的关键词，或直接点击下方按钮：\n\
-• 🔎 任意聊天输入 <code>@机器人用户名 关键词</code> 也能直接搜\n\
-• 📥 <code>/submit @频道或链接</code>：先把机器人设为管理员，再提交群组/频道收录\n\
-• 🔥 <code>/hotkeys</code> 热搜 · <code>/rank</code> 群频道榜 · <code>/invite</code> 邀请好友\n\
-• 💰 钱包、提现、广告与增长：打开「我的」菜单；群管理发 <code>/config</code>\n\
-• 📢 官方频道：{channel} · 备用号：{backup}",
+👇 在输入框发送你想找的关键词",
         latin = brand.latin,
-        channel = brand.official_channel,
-        backup = brand.backup_bot,
     )
 }
 
-/// /start 固定入口行（WebApp / 拉进群 / 内联搜索），不来自 menu_items。
-pub(crate) fn start_fixed_rows(ctx: &BotRuntimeContext) -> Vec<Vec<ButtonSpec>> {
-    let mut rows = Vec::new();
-    if let Some(base) = &ctx.public_base_url {
-        if base.starts_with("https://") {
-            if let Ok(feed_url) = Url::parse(&format!("{}/feed", base.trim_end_matches('/'))) {
-                rows.push(vec![ButtonSpec::webapp(
-                    format!("🔍 {}发现", ctx.brand.name),
-                    feed_url.to_string(),
-                )]);
-            }
-        }
-    }
-    // startgroup deep link: Telegram asks the user to pick a group and adds the bot.
-    if let Ok(add_url) = Url::parse(&format!("https://t.me/{}?startgroup=add", ctx.endpoint.username)) {
-        rows.push(vec![ButtonSpec::url(
-            "➕ 拉我进群（群主赚搜索分成）",
-            add_url.to_string(),
-        )]);
-    }
-    rows.push(vec![ButtonSpec::switch_inline("🔎 试试内联搜索", "")]);
-    rows
-}
-
-/// /start 主菜单：固定入口 + 编排层根节点，作为 PageView 交给 Telegram 适配器。
+/// /start 主菜单：仅编排层根节点（对齐 SOSO 8 入口），作为 PageView 交给 Telegram 适配器。
 pub(crate) async fn start_page(ctx: &BotRuntimeContext) -> PageView {
     let all = ctx.engine.storage.list_menu_items().await.unwrap_or_default();
     let hash = menu_hash(&all);
     let roots = menu_items_for_parent(&all, None);
-    let mut rows = start_fixed_rows(ctx);
-    rows.extend(menu_rows_for(ctx, &roots, &hash));
+    // 根菜单严格由 menu_items 树渲染（对齐 SOSO 采集版 8 个入口），不再拼接固定入口行。
+    let rows = menu_rows_for(ctx, &roots, &hash);
     let text = root_welcome_text(ctx).await;
     PageView::new("", text).with_capability("nav.start").with_rows(rows)
 }

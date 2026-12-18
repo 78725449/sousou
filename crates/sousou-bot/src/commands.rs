@@ -5,8 +5,8 @@
 //! - 多级按钮导航由菜单树负责。
 //! 两者都不承载业务实现，业务只在能力层。
 //!
-//! `published=false` 的是旧 maotan 入口，仍保留解析以避免旧消息失效，
-//! 但不再出现在 Telegram 命令菜单中；迁移完成后直接删除。
+//! 旧 maotan 命令（/wallet /withdraw /newad /group_settings）已从注册表和 handler 中彻底移除。
+//! Planned 能力对应的命令由统一 planned_page 响应（筹备中），不再各自拼临时提示。
 
 use teloxide::types::BotCommand;
 
@@ -36,32 +36,44 @@ const fn cmd(
     CommandSpec { name, description, scope, capability, published }
 }
 
-/// SOSO 命令基线 + 迁移期保留项。顺序即命令菜单顺序。
+/// SOSO 命令全集（2026-12-18 采集版）：Ready 能力直接生效，Planned 能力由统一 planned_page 渲染。
+/// 顺序即 Telegram 命令菜单顺序；旧 maotan 命令（/wallet /withdraw /newad /group_settings）已移除。
 pub const COMMANDS: &[CommandSpec] = &[
     // 私聊
     cmd("start", "打开{brand}导航", CommandScope::Private, "nav.start", true),
+    cmd("help", "❓ 使用帮助", CommandScope::Private, "help.home", true),
     cmd("hotkeys", "🔥 热搜", CommandScope::Private, "hot.window", true),
     cmd("rank", "🏆 群频道榜", CommandScope::Private, "ranking.overview", true),
+    cmd("key", "🔑 关键词广告查价", CommandScope::Private, "ads.keyword_price", true),
+    cmd("stickers", "😀 贴纸库", CommandScope::Private, "nav.stickers", true),
     cmd("invite", "📨 邀请好友", CommandScope::Private, "me.invite", true),
     cmd("submit", "📥 提交收录", CommandScope::Private, "submit.index", true),
     cmd("recharge", "💳 充值", CommandScope::Private, "me.recharge", true),
     cmd("report", "🚨 举报", CommandScope::Private, "report.private", true),
+    cmd("privacy", "🔒 隐私政策", CommandScope::Private, "help.privacy", true),
     cmd("cancel", "取消当前输入", CommandScope::Private, "nav.start", true),
-    // 迁移期保留解析、但不再展示
-    cmd("wallet", "旧版钱包入口", CommandScope::Private, "me.billing", false),
-    cmd("withdraw", "旧版提现入口", CommandScope::Private, "wallet.withdraw", false),
-    cmd("newad", "旧版广告入口", CommandScope::Private, "ads.center", false),
     // 群成员
     cmd("s", "🔍 群内搜索", CommandScope::GroupMember, "group.search", true),
     cmd("so", "🔍 群内搜索", CommandScope::GroupMember, "group.search", true),
+    cmd("msgrank", "📊 今日发言榜", CommandScope::GroupMember, "group.msgrank", true),
     cmd("mygroup", "👥 我的群资料", CommandScope::GroupMember, "group.settings", true),
     cmd("verify", "✅ 继续入群验证", CommandScope::GroupMember, "group.captcha", true),
     cmd("report", "🚨 举报", CommandScope::GroupMember, "report.private", true),
     // 群管理
     cmd("config", "⚙️ 群设置", CommandScope::GroupAdmin, "group.settings", true),
+    cmd("reload", "🔄 刷新群权限", CommandScope::GroupAdmin, "group.reload", true),
+    cmd("stats", "📈 群统计", CommandScope::GroupAdmin, "group.stats", true),
     cmd("warn", "⚠️ 警告成员", CommandScope::GroupAdmin, "group.moderation", true),
-    cmd("unwarn", "✅ 清除警告", CommandScope::GroupAdmin, "group.moderation", true),
     cmd("warns", "📋 查看警告", CommandScope::GroupAdmin, "group.moderation", true),
+    cmd("unwarn", "✅ 清除警告", CommandScope::GroupAdmin, "group.moderation", true),
+    cmd("tag", "🏷 设置答疑志愿者标签", CommandScope::GroupAdmin, "group.tags", true),
+    cmd("untag", "🏷 清除答疑志愿者标签", CommandScope::GroupAdmin, "group.tags", true),
+    cmd("grouptools", "🧰 发布群工具卡", CommandScope::GroupAdmin, "group.tools", true),
+    cmd("poll", "📊 发起投票", CommandScope::GroupAdmin, "group.tools", true),
+    cmd("quiz", "❓ 发起答题", CommandScope::GroupAdmin, "group.tools", true),
+    cmd("save", "⭐ 加入群精华", CommandScope::GroupAdmin, "group.tools", true),
+    cmd("guide", "📖 查看群指南", CommandScope::GroupAdmin, "group.tools", true),
+    cmd("guard", "🛡 加强守群 30 分钟", CommandScope::GroupAdmin, "group.tools", true),
     cmd("mute", "🔇 禁言成员", CommandScope::GroupAdmin, "group.moderation", true),
     cmd("unmute", "🔊 解除禁言", CommandScope::GroupAdmin, "group.moderation", true),
     cmd("kick", "👢 踢出成员", CommandScope::GroupAdmin, "group.moderation", true),
@@ -69,7 +81,6 @@ pub const COMMANDS: &[CommandSpec] = &[
     cmd("unban", "✅ 解封成员", CommandScope::GroupAdmin, "group.moderation", true),
     cmd("del", "🗑 删除回复消息", CommandScope::GroupAdmin, "group.moderation", true),
     cmd("report", "🚨 举报", CommandScope::GroupAdmin, "report.private", true),
-    cmd("group_settings", "旧版群设置入口", CommandScope::GroupAdmin, "group.settings", false),
 ];
 
 pub fn published_for(scope: CommandScope, brand_name: &str) -> Vec<BotCommand> {
@@ -112,15 +123,37 @@ mod tests {
     }
 
     #[test]
-    fn soso_entries_are_published_but_legacy_ones_are_hidden() {
-        let names: Vec<_> = published_for(CommandScope::Private, "搜搜").into_iter().map(|c| c.command).collect();
-        assert!(names.contains(&"hotkeys".to_string()));
-        assert!(names.contains(&"rank".to_string()));
-        assert!(!names.contains(&"wallet".to_string()));
-        assert!(!names.contains(&"newad".to_string()));
-        assert!(published_for(CommandScope::GroupAdmin, "搜搜").iter().any(|c| c.command == "config"));
-        assert!(!published_for(CommandScope::GroupAdmin, "搜搜").iter().any(|c| c.command == "group_settings"));
+    fn soso_commands_are_registered_and_legacy_ones_removed() {
+        let private: Vec<String> = published_for(CommandScope::Private, "搜搜")
+            .into_iter()
+            .map(|c| c.command)
+            .collect();
+        for expected in [
+            "start", "help", "hotkeys", "rank", "key", "stickers", "invite", "submit", "recharge",
+            "report", "privacy", "cancel",
+        ] {
+            assert!(private.contains(&expected.to_string()), "missing /{expected}: {private:?}");
+        }
+        let member: Vec<String> = published_for(CommandScope::GroupMember, "搜搜")
+            .into_iter()
+            .map(|c| c.command)
+            .collect();
+        for expected in ["s", "so", "msgrank", "mygroup", "verify", "report"] {
+            assert!(member.contains(&expected.to_string()), "missing /{expected}: {member:?}");
+        }
+        let admin: Vec<String> = published_for(CommandScope::GroupAdmin, "搜搜")
+            .into_iter()
+            .map(|c| c.command)
+            .collect();
+        for expected in [
+            "config", "reload", "stats", "warn", "warns", "unwarn", "tag", "untag", "grouptools",
+            "poll", "quiz", "save", "guide", "guard", "mute", "unmute", "ban", "unban", "kick",
+            "del", "report",
+        ] {
+            assert!(admin.contains(&expected.to_string()), "missing /{expected}: {admin:?}");
+        }
+        for legacy in ["wallet", "withdraw", "newad", "group_settings"] {
+            assert!(find(legacy).is_none(), "/{legacy} should be removed from the command registry");
+        }
     }
 }
-
-
