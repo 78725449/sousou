@@ -5122,20 +5122,17 @@ async function renderBots() {
     const chat = h('div', { class: 'phone-chat' });
     const isLive = !!simPreview;
     const isMessageLive = isLive && simPreview.kind === 'message';
-    if (!isLive || isMessageLive) {
-      const outgoingText = isMessageLive && simPreview.input ? simPreview.input : '/start';
-      chat.append(h('div', { class: 'phone-out-row' },
-        h('div', { class: 'phone-out-bubble' },
-          h('span', { text: outgoingText }),
-          h('small', { text: '✓✓' }))));
-    }
+    // 与 TG 一致：点击内联按钮只是原地 editMessageText，用户发出的消息、引用标题（超级管理员 / 指令）都应保留。
+    const outgoingText = isMessageLive && simPreview.input ? simPreview.input : '/start';
+    chat.append(h('div', { class: 'phone-out-row' },
+      h('div', { class: 'phone-out-bubble' },
+        h('span', { text: outgoingText }),
+        h('small', { text: '✓✓' }))));
 
     const card = h('div', { class: `phone-bot-card${isLive ? ' is-live' : ''}` });
-    if (!isLive || isMessageLive) {
-      card.append(h('div', { class: 'phone-quote' },
-        h('div', { class: 'phone-quote-name', text: '超级管理员' }),
-        h('div', { class: 'phone-quote-text', text: isMessageLive && simPreview.input ? simPreview.input : (botMenuDesigner.refText || '/start') })));
-    }
+    card.append(h('div', { class: 'phone-quote' },
+      h('div', { class: 'phone-quote-name', text: '超级管理员' }),
+      h('div', { class: 'phone-quote-text', text: isMessageLive && simPreview.input ? simPreview.input : (botMenuDesigner.refText || '/start') })));
 
     const realPage = simPreview
       ? simPreview.page
