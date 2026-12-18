@@ -10,7 +10,7 @@
 | 渠道 | Bot / 机器人（`bot_username`） | 每个子 Bot 就是一条渠道 |
 | 来源 | 用户 / 受益人（`tg_user_id`） | 子 Bot 的绑定人 `bot_instances.owner_tg_uid` |
 
-禁止把“子 Bot”叫作来源，也禁止把绑定人叫渠道。搜索任务、收录审核、日志已经按 `bot_username` 记录渠道，子 Bot 接入后自动出现在运维筛选器中。
+禁止把“子 Bot”叫作来源，也禁止把绑定人叫渠道。搜索任务 `search_tasks.bot_username` 与收录审核 `submission_reviews.source_bot_username` 已按真实渠道记录，子 Bot 接入后自动出现在运维筛选器中；`search_logs` 目前仍沿用 profile mode（`full_access / safe_ios`），渠道维度检索日志归因见 TD-015。
 
 ## 2. 共用与独立（唯一实现）
 
@@ -101,7 +101,7 @@
 ## 9. 后续技术债（与本文同步）
 
 - 子 Bot 的推广/收益归因：目前只记录 `owner_tg_uid`，尚未把子 Bot 带来的广告/推广收益按 owner 结算或分账。
-- 子 Bot 维度的查询统计（`total_queries` 尚未从 `search_logs/search_tasks` 汇总更新）。
+- 子 Bot 维度的查询统计（`total_queries` 尚未从 `search_tasks` 汇总更新；`search_logs` 仍记录 profile mode 而非 `bot_username`，接入统一日志渠道字段前见 TD-015）。
 - 子 Bot 后台权限分级（当前全部由管理员管理）。
 - 子 Bot 内打开/使用 MiniApp 的平台级会话方案（见第 6 节安全边界）。
 - 资料巡检的批量退避/告警聚合（当前简单 10 分钟巡检 + 单次通知）。

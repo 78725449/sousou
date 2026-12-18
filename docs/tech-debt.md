@@ -122,8 +122,8 @@
 - **状态**：待适配
 - **发现时间**：2026-12-18
 - **位置**：`bot_instances.owner_tg_uid`、`search_logs.bot_username`、`search_tasks.bot_username`、`submission_reviews.source_bot_username`
-- **现状**：子 Bot 实例、归属、加密 Token、动态拉起/停止、资料对齐与漂移暂停已落地；`search_tasks/search_logs/submissions` 已能按 `bot_username` 区分渠道，但 `bot_instances.total_queries` 尚未从日志汇总，子 Bot 带来的广告/推广收益也未按 `owner_tg_uid` 结算或分账。
-- **处理方向**：以 `bot_instances.owner_tg_uid` 为来源归属，统一从 `search_tasks` / `search_logs` / 钱包账本聚合查询与收益；复用现有钱包账本幂等记账，不新建平行收益表；`revenue_enabled=false`（资料漂移）期间禁止产生可结算收益。
+- **现状**：子 Bot 实例、归属、加密 Token、动态拉起/停止、资料对齐与漂移暂停已落地；`search_tasks.bot_username` 与 `submission_reviews.source_bot_username` 已能按渠道区分，但 `search_logs.bot_username` 目前写入的是 profile mode（`full_access/safe_ios`，见 `sousou-algo/src/pipeline.rs`），且 `bot_instances.total_queries` 尚未汇总、子 Bot 带来的广告/推广收益也未按 `owner_tg_uid` 结算或分账。
+- **处理方向**：先给统一搜索遥测补真实 `bot_username`（不改 video 排序输出），再以 `bot_instances.owner_tg_uid` 为来源归属，统一从 `search_tasks` / `search_logs` / 钱包账本聚合查询与收益；复用现有钱包账本幂等记账，不新建平行收益表；`revenue_enabled=false`（资料漂移）期间禁止产生可结算收益。
 
 ## TD-016 子 Bot 内打开 MiniApp 的平台级身份方案
 
