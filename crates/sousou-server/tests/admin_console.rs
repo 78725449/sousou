@@ -778,9 +778,9 @@ async fn explain_search_accepts_sort_page_and_minor_filter() {
 }
 
 #[tokio::test]
-async fn my_groups_is_empty_without_telegram_init_data() {
+async fn webapp_growth_is_empty_without_telegram_init_data() {
     let h = Harness::start().await;
-    let (status, body) = h.call("GET", "/api/groups/mine", None, None).await;
+    let (status, body) = h.call("GET", "/api/webapp/growth", None, None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["authenticated"], false);
     assert_eq!(body["groups"].as_array().unwrap().len(), 0);
@@ -1345,3 +1345,4 @@ async fn collection_switches_trigger_own_search_and_harvest() {
         t.target == "@harvest_alpha" && t.trigger == "harvest" && t.parent_task_id == Some(kw_task.id)
     }));
 }
+

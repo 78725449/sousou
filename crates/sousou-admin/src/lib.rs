@@ -54,23 +54,23 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/admin/admin.js", get(serve_dashboard_js))
         .route("/feed", get(serve_feed_app))
         .route("/feed.js", get(serve_feed_js))
-        .route("/api/feed", get(get_feed_timeline))
-        .route("/api/feed/like", post(like_feed_item))
         .route("/api/health", get(health_check))
         .route("/api/metrics", get(get_metrics))
         .route("/api/weights", get(get_weights).put(update_weights))
         .route("/api/search/explain", post(explain_search))
         .route("/api/search/task-event", post(record_search_task_event_webapp))
+        .route("/api/search/like", post(webapp_like_result))
         .route("/api/dimensions", get(console::public_dimensions))
         .route("/api/federation/snapshot", get(console::public_federation_snapshot))
         .route("/api/menu", get(console::public_menu))
         .route("/api/rankings", get(console::public_rankings))
         .route("/api/hot-keywords", get(console::public_hot_keywords))
         .route("/api/discover/domains", get(console::public_discover_domains))
-        .route("/api/groups/mine", get(console::public_my_groups))
-        .route("/api/groups/security-policy", post(console::set_group_security_policy))
-        .route("/api/groups/growth-toggle", post(console::toggle_group_growth))
-        .route("/api/groups/apply-indexing", post(console::apply_group_indexing))
+        .route("/api/webapp/growth", get(console::webapp_growth))
+        .route("/api/webapp/me", get(console::webapp_me))
+        .route("/api/webapp/growth/policy", post(console::set_group_security_policy))
+        .route("/api/webapp/growth/toggle", post(console::toggle_group_growth))
+        .route("/api/webapp/growth/index", post(console::apply_group_indexing))
         .route("/api/agent/heartbeat", post(console::agent_heartbeat))
         .route("/api/agent/tasks/claim", post(console::agent_claim_task))
         .route("/api/agent/tasks/{id}/complete", post(console::agent_complete_task))
@@ -83,64 +83,11 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/blacklist", get(list_blacklist).post(add_blacklist))
         .route("/api/payments/usdt-webhook", post(usdt_deposit_webhook))
         .route("/api/payments/epusdt/notify", post(epusdt_notify))
-        .route("/api/payments/webapp/wallet", get(webapp_wallet))
-        .route("/api/payments/webapp/create", post(webapp_create_order))
+        .route("/api/webapp/wallet/order", post(webapp_create_order))
         .merge(payment_admin_routes(state.clone()))
         .merge(console::console_routes(state.clone()))
         .layer(CorsLayer::permissive())
         .with_state(state)
-}
-
-async fn webapp_wallet(headers: HeaderMap, State(st): State<AdminState>) -> impl IntoResponse {
-    let Some(uid) = webapp_user(&headers, &st.config) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "missing or invalid Telegram initData" })),
-        );
-    };
-    let wallet = match st.engine.storage.get_wallet(uid).await {
-        Ok(w) => w,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        }
-    };
-    let orders: Vec<serde_json::Value> = st
-        .engine
-        .storage
-        .list_payment_orders_for_user(uid, 10)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|o| {
-            json!({
-                "order_id": o.order_id,
-                "amount_cents": o.amount_cents,
-                "paid_cents": o.paid_cents,
-                "status": o.status,
-                "created_at": o.created_at,
-                "paid_at": o.paid_at,
-                "payment_url": if o.status == "pending" || o.status == "created" { o.payment_url } else { None },
-            })
-        })
-        .collect();
-    let provider = st.payment.as_ref().map(|payment| {
-        json!({
-            "provider": payment.provider().id(),
-            "name": payment.provider().display_name(),
-            "currency": payment.provider().currency(),
-            "token": payment.provider().token(),
-            "network": payment.provider().network(),
-            "min_cents": payment.settings().min_cents,
-            "max_cents": payment.settings().max_cents,
-        })
-    });
-    (
-        StatusCode::OK,
-        Json(json!({ "wallet": wallet, "orders": orders, "provider": provider })),
-    )
 }
 
 #[derive(Deserialize)]
@@ -491,132 +438,24 @@ fn webapp_user(headers: &HeaderMap, config: &AppConfig) -> Option<i64> {
 }
 
 #[derive(Deserialize)]
-pub struct FeedQueryParams {
-    pub tab: Option<String>,
+struct WebappLikeReq {
+    doc_id: String,
+    doc_kind: String,
 }
 
-async fn get_feed_timeline(
+/// MiniApp 搜索结果点赞：写入点击信号，匿名/伪造调用拒绝。
+async fn webapp_like_result(
     headers: HeaderMap,
     State(st): State<AdminState>,
-    UrlQuery(params): UrlQuery<FeedQueryParams>,
+    Json(body): Json<WebappLikeReq>,
 ) -> impl IntoResponse {
-    let tab = params.tab.as_deref().unwrap_or("foryou");
-    let uid = webapp_user(&headers, &st.config);
-    let req = match tab {
-        "group" => SearchRequest {
-            raw_query: "群组 交流 讨论 资源 社群".to_string(),
-            branch_filter: Some("group".to_string()),
-            sort_mode: SortMode::Relevance,
-            page: 1,
-            page_size: 20,
-            tg_user_id: uid,
-            bot_profile: BotProfileMode::FullAccess,
-            record_search_log: false,
-            ..Default::default()
-        },
-        "channel" => SearchRequest {
-            raw_query: "频道 更新 资讯 资源 发布".to_string(),
-            branch_filter: Some("channel".to_string()),
-            sort_mode: SortMode::Relevance,
-            page: 1,
-            page_size: 20,
-            tg_user_id: uid,
-            bot_profile: BotProfileMode::FullAccess,
-            record_search_log: false,
-            ..Default::default()
-        },
-        "content" => SearchRequest {
-            raw_query: "高清 正片 视频 内容 图文".to_string(),
-            branch_filter: Some("content".to_string()),
-            sort_mode: SortMode::Relevance,
-            page: 1,
-            page_size: 20,
-            tg_user_id: uid,
-            bot_profile: BotProfileMode::FullAccess,
-            record_search_log: false,
-            ..Default::default()
-        },
-        "video" => SearchRequest {
-            raw_query: "高清 中字 视频 实战 正片".to_string(),
-            category_filter: Some(DocKind::Video),
-            video_filter: VideoSubFilter::LongForm15m,
-            sort_mode: SortMode::Relevance,
-            page: 1,
-            page_size: 20,
-            tg_user_id: uid,
-            bot_profile: BotProfileMode::FullAccess,
-            record_search_log: false,
-            ..Default::default()
-        },
-        "hot" => SearchRequest {
-            raw_query: "Web3 量化 高清 指南 频道".to_string(),
-            sort_mode: SortMode::Popular,
-            page: 1,
-            page_size: 20,
-            tg_user_id: uid,
-            bot_profile: BotProfileMode::FullAccess,
-            record_search_log: false,
-            ..Default::default()
-        },
-        _ => {
-            let mut seed_terms = String::from("高清 正片 Web3 量化 Rust 指南");
-            if let Some(uid) = uid {
-                if let Ok(recent) = st.engine.storage.get_user_recent_queries(uid, 4).await {
-                    if !recent.is_empty() {
-                        seed_terms = format!("{} {}", recent.join(" "), seed_terms);
-                    }
-                }
-            }
-            SearchRequest {
-                raw_query: seed_terms,
-                sort_mode: SortMode::Relevance,
-                page: 1,
-                page_size: 20,
-                tg_user_id: uid,
-                bot_profile: BotProfileMode::FullAccess,
-                record_search_log: false,
-            ..Default::default()
-            }
-        }
-    };
-
-    match st.engine.search(req).await {
-        Ok(resp) => (
-            StatusCode::OK,
-            Json(json!({
-                "tab": tab,
-                "promoted": resp.top_ad,
-                "items": resp.hits,
-            })),
-        ),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        ),
-    }
-}
-
-#[derive(Deserialize)]
-pub struct FeedLikeReq {
-    pub doc_id: String,
-    pub doc_kind: String,
-}
-
-async fn like_feed_item(
-    headers: HeaderMap,
-    State(st): State<AdminState>,
-    Json(body): Json<FeedLikeReq>,
-) -> impl IntoResponse {
-    // Likes feed the click-through signal used for ranking, so anonymous or forged
-    // callers must not be able to pump them.
     let Some(uid) = webapp_user(&headers, &st.config) else {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "open the feed inside Telegram" })));
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "open inside Telegram" })));
     };
     let kind = DocKind::from_str_lossy(&body.doc_kind).unwrap_or(DocKind::Video);
     let _ = st.engine.storage.record_click(&body.doc_id, Some(uid), kind).await;
     (StatusCode::OK, Json(json!({ "liked": true })))
 }
-
 async fn health_check() -> impl IntoResponse {
     Json(json!({ "status": "ok", "service": "sousou-hybrid-search" }))
 }
@@ -1096,3 +935,6 @@ async fn usdt_deposit_webhook(
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
 }
+
+
+

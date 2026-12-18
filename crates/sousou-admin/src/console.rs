@@ -6181,137 +6181,81 @@ pub async fn admin_reorder_hot_keywords(
 // 我的群频道（Mini App 群管页）：只返回签名 initData 对应用户绑定的群组/频道
 // ---------------------------------------------------------------------------
 
-pub async fn public_my_groups(
+pub async fn webapp_growth(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+) -> ApiResult {
+    let bot_username = st.config.bot_endpoints.first().map(|b| b.username.clone());
+    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+        return Ok(Json(json!({
+            "authenticated": false,
+            "bot_username": bot_username,
+            "groups": [],
+            "summary": null,
+        })));
+    };
+    let data = sousou_bot::queries::owner_growth(&st.engine, uid).await;
+    Ok(Json(json!({
+        "authenticated": true,
+        "bot_username": bot_username,
+        "groups": data.chats,
+        "summary": data.summary,
+    })))
+}
+
+/// MiniApp「我的」页：账户总资产 + 订单 + 增长概要，一次返回。
+pub async fn webapp_me(
     headers: HeaderMap,
     State(st): State<AdminState>,
 ) -> ApiResult {
     let Some(uid) = crate::webapp_user(&headers, &st.config) else {
-        return Ok(Json(json!({ "authenticated": false, "groups": [] })));
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
     };
-    let settings = st.engine.storage.list_group_settings_by_owner(uid).await?;
-    let mut groups = Vec::new();
-    let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
-    let fmt_ts = |t: Option<chrono::DateTime<Utc>>| {
-        t.map(|x| x.with_timezone(&tz).format("%Y-%m-%d %H:%M:%S").to_string())
-            .unwrap_or_default()
-    };
-    for gs in settings {
-        let peer = if let Some(uname) = gs.chat_username.as_deref() {
-            st.engine.storage.find_peer_by_username(uname).await.ok().flatten()
-        } else {
-            None
-        };
-        let sec = st
-            .engine
-            .storage
-            .get_setting(&format!("group_security:{}", gs.chat_id))
-            .await
-            .ok()
-            .flatten();
-        let security_policy = sec
-            .as_ref()
-            .and_then(|v| v.get("strategy"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let security_modules = sec
-            .as_ref()
-            .and_then(|v| v.get("modules"))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let kind = if gs.chat_type.eq_ignore_ascii_case("channel") {
-            "channel"
-        } else {
-            "group"
-        };
-        let growth = st
-            .engine
-            .storage
-            .get_setting(&format!("group_growth:{}", gs.chat_id))
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| json!({}));
-        let self_recommend = growth.get("self_recommend").and_then(|v| v.as_bool()).unwrap_or(false);
-        let mutual_push = growth.get("mutual_push").and_then(|v| v.as_bool()).unwrap_or(false);
-        let gnum = |k: &str| growth.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
-        let growth_json = json!({
-            "self_interval_days": growth
-                .get("self_recommend_interval_days")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(1),
-            "self_sent": gnum("self_sent"),
-            "self_score": growth.get("self_score").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            "mutual_sent": gnum("mutual_sent"),
-            "mutual_click": gnum("mutual_click"),
-            "similar_out": gnum("similar_out"),
-            "similar_in": gnum("similar_in"),
-            "assist": gnum("assist"),
-            "share_search": gnum("share_search"),
-        });
-        let submission = st
-            .engine
-            .storage
-            .get_submission_review_by_chat(gs.chat_id)
-            .await
-            .ok()
-            .flatten();
-        let submission_status = submission
-            .as_ref()
-            .map(|s| s.status.clone())
-            .unwrap_or_default();
-        let mut optimizable = 0i64;
-        if gs.welcome_config.is_none() {
-            optimizable += 1;
-        }
-        if !gs.captcha_enabled {
-            optimizable += 1;
-        }
-        if gs.shield_words.is_empty() {
-            optimizable += 1;
-        }
-        if gs.timed_ads.is_none() {
-            optimizable += 1;
-        }
-        groups.push(json!({
-            "chat_id": gs.chat_id,
-            "title": gs.chat_title,
-            "username": gs.chat_username,
-            "kind": kind,
-            "members": peer.as_ref().map(|p| p.member_count).unwrap_or(0),
-            "online_count": peer.as_ref().map(|p| p.online_count).unwrap_or(0),
-            "avg_views": peer.as_ref().map(|p| p.avg_views).unwrap_or(0.0),
-            "indexed": peer.as_ref().map(|p| p.status == "active").unwrap_or(false),
-            "trigger_mode": gs.trigger_mode,
-            "search_enabled": gs.search_enabled,
-            "search_max_units": gs.search_max_units,
-            "search_rate_per_user_min": gs.search_rate_per_user_min,
-            "search_rate_per_chat_min": gs.search_rate_per_chat_min,
-            "admin_exempt": gs.admin_exempt,
-            "pending": 0,
-            "bot_admin": gs.bot_is_admin,
-            "submission_status": submission_status,
-            "optimizable": optimizable,
-            "safe_mode": gs.safe_mode,
-            "auto_delete_secs": gs.auto_delete_secs,
-            "welcome_configured": gs.welcome_config.is_some(),
-            "captcha_enabled": gs.captcha_enabled,
-            "shield_words_count": gs.shield_words.len(),
-            "timed_ads_configured": gs.timed_ads.is_some(),
-            "allow_public_index": gs.allow_public_index,
-            "menu_configured": gs.menu_config.is_some(),
-            "self_recommend": self_recommend,
-            "mutual_push": mutual_push,
-            "growth": growth_json,
-            "security_policy": security_policy,
-            "security_modules": security_modules,
-            "created_at": fmt_ts(gs.created_at),
-            "updated_at": fmt_ts(gs.updated_at),
-        }));
-    }
-    Ok(Json(json!({ "authenticated": true, "groups": groups })))
+    let wallet = st.engine.storage.get_wallet(uid).await?;
+    let orders: Vec<serde_json::Value> = st
+        .engine
+        .storage
+        .list_payment_orders_for_user(uid, 10)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|o| {
+            json!({
+                "order_id": o.order_id,
+                "amount_cents": o.amount_cents,
+                "paid_cents": o.paid_cents,
+                "status": o.status,
+                "created_at": o.created_at,
+                "paid_at": o.paid_at,
+                "payment_url": if o.status == "pending" || o.status == "created" { o.payment_url } else { None },
+            })
+        })
+        .collect();
+    let provider = st.payment.as_ref().map(|payment| {
+        json!({
+            "provider": payment.provider().id(),
+            "name": payment.provider().display_name(),
+            "currency": payment.provider().currency(),
+            "token": payment.provider().token(),
+            "network": payment.provider().network(),
+            "min_cents": payment.settings().min_cents,
+            "max_cents": payment.settings().max_cents,
+        })
+    });
+    let growth = sousou_bot::queries::owner_growth(&st.engine, uid).await;
+    let bot_username = st.config.bot_endpoints.first().map(|b| b.username.clone());
+    Ok(Json(json!({
+        "authenticated": true,
+        "bot_username": bot_username,
+        "wallet": wallet,
+        "orders": orders,
+        "provider": provider,
+        "summary": growth.summary,
+    })))
 }
-
 #[derive(Deserialize)]
 pub struct GroupSecurityPolicyReq {
     pub chat_id: i64,
@@ -7341,5 +7285,6 @@ pub async fn admin_search_task_events(
     let events = st.engine.storage.list_search_task_events(id, 500).await?;
     Ok(Json(json!({ "task": task, "events": events })))
 }
+
 
 

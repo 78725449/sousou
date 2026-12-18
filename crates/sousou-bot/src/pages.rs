@@ -594,15 +594,6 @@ pub(crate) async fn set_growth_flag(ctx: &BotRuntimeContext, chat_id: i64, key: 
     ctx.engine.storage.put_setting(&sk, &cur).await.is_ok()
 }
 
-pub(crate) async fn growth_is_indexed(ctx: &BotRuntimeContext, g: &GroupSettings) -> bool {
-    if let Some(u) = g.chat_username.as_deref() {
-        if let Ok(Some(p)) = ctx.engine.storage.find_peer_by_username(u).await {
-            return p.status == "active";
-        }
-    }
-    false
-}
-
 pub(crate) struct GrowthSnapshot {
     indexed: usize,
     self_on: usize,
@@ -621,73 +612,49 @@ pub(crate) struct GrowthSnapshot {
     shareable: usize,
 }
 
-pub(crate) async fn growth_snapshot(ctx: &BotRuntimeContext, a: &MeAssets) -> GrowthSnapshot {
-    let mut snap = GrowthSnapshot {
-        indexed: 0,
-        self_on: 0,
-        mutual_on: 0,
-        self_off_first: None,
-        self_off_first_id: None,
-        recall: Vec::new(),
-        self_sent: 0,
-        self_score: 0.0,
-        mutual_sent: 0,
-        mutual_click: 0,
-        similar_out: 0,
-        similar_in: 0,
-        assist: 0,
-        share_search: 0,
-        shareable: 0,
-    };
-    for g in &a.owned {
-        let st = growth_state(ctx, g.chat_id).await;
-        let self_on = st.get("self_recommend").and_then(|v| v.as_bool()).unwrap_or(false);
-        let mutual_on = st.get("mutual_push").and_then(|v| v.as_bool()).unwrap_or(false);
-        let indexed = growth_is_indexed(ctx, g).await;
-        if indexed {
-            snap.indexed += 1;
-        }
-        if self_on {
-            snap.self_on += 1;
-        }
-        if mutual_on {
-            snap.mutual_on += 1;
-        }
-        if g.chat_username.is_some() {
-            snap.shareable += 1;
-        }
-        snap.self_sent += st.get("self_sent").and_then(|v| v.as_i64()).unwrap_or(0);
-        snap.self_score += st.get("self_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        snap.mutual_sent += st.get("mutual_sent").and_then(|v| v.as_i64()).unwrap_or(0);
-        snap.mutual_click += st.get("mutual_click").and_then(|v| v.as_i64()).unwrap_or(0);
-        snap.similar_out += st.get("similar_out").and_then(|v| v.as_i64()).unwrap_or(0);
-        snap.similar_in += st.get("similar_in").and_then(|v| v.as_i64()).unwrap_or(0);
-        snap.assist += st.get("assist").and_then(|v| v.as_i64()).unwrap_or(0);
-        snap.share_search += st.get("share_search").and_then(|v| v.as_i64()).unwrap_or(0);
-        let is_channel = g.chat_type.eq_ignore_ascii_case("channel");
-        if !self_on && snap.self_off_first.is_none() {
-            snap.self_off_first = Some(g.chat_title.clone());
-            snap.self_off_first_id = Some(g.chat_id);
-        }
-        if !indexed {
+/// Bot 增长台的数据视图：与 MiniApp `/api/webapp/growth` 共用 `queries::owner_growth`。
+pub(crate) async fn growth_snapshot(ctx: &BotRuntimeContext, uid: i64) -> GrowthSnapshot {
+    let data = crate::queries::owner_growth(&ctx.engine, uid).await;
+    let s = data.summary;
+    let mut recall = Vec::new();
+    for c in &data.chats {
+        let is_channel = c.kind == "channel";
+        let kind = if is_channel { "channel" } else { "group" };
+        if !c.indexed {
             let reason = if is_channel {
                 "频道待申请收录".to_string()
             } else {
                 "群组收录人数待核验 · 满 50 人可申请收录".to_string()
             };
-            snap.recall.push((g.chat_id, g.chat_title.clone(), reason, if is_channel { "channel" } else { "group" }));
-        } else if !self_on {
-            snap.recall.push((g.chat_id, g.chat_title.clone(), "可开启自动自荐，先补基础曝光".to_string(), if is_channel { "channel" } else { "group" }));
-        } else if !mutual_on {
-            snap.recall.push((g.chat_id, g.chat_title.clone(), "可开启互推，交换真实访客".to_string(), if is_channel { "channel" } else { "group" }));
+            recall.push((c.chat_id, c.title.clone(), reason, kind));
+        } else if !c.self_recommend {
+            recall.push((c.chat_id, c.title.clone(), "可开启自动自荐，先补基础曝光".to_string(), kind));
+        } else if !c.mutual_push {
+            recall.push((c.chat_id, c.title.clone(), "可开启互推，交换真实访客".to_string(), kind));
         }
     }
-    snap
+    let first_off = data.chats.iter().find(|c| !c.self_recommend);
+    GrowthSnapshot {
+        indexed: s.indexed,
+        self_on: s.self_on,
+        mutual_on: s.mutual_on,
+        self_off_first: first_off.map(|c| c.title.clone()),
+        self_off_first_id: first_off.map(|c| c.chat_id),
+        recall,
+        self_sent: s.self_sent,
+        self_score: s.self_score,
+        mutual_sent: s.mutual_sent,
+        mutual_click: s.mutual_click,
+        similar_out: s.similar_out,
+        similar_in: s.similar_in,
+        assist: s.assist,
+        share_search: s.share_search,
+        shareable: s.shareable,
+    }
 }
-
 pub(crate) async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let a = me_assets(ctx, uid).await;
-    let snap = growth_snapshot(ctx, &a).await;
+    let snap = growth_snapshot(ctx, uid).await;
     let auto = a.owned.len().saturating_sub(snap.self_on);
     let first_off = snap.self_off_first.clone().unwrap_or_default();
     let first_html = html_escape(&first_off);
@@ -742,7 +709,7 @@ pub(crate) async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> PageV
 
 pub(crate) async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let a = me_assets(ctx, uid).await;
-    let snap = growth_snapshot(ctx, &a).await;
+    let snap = growth_snapshot(ctx, uid).await;
     let weekly_on = weekly_report_enabled(ctx, uid).await;
     let mut text = String::new();
     text.push_str("📈 <b>增长报表</b>\n");
@@ -797,8 +764,7 @@ pub(crate) async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> PageV
 }
 
 pub(crate) async fn render_me_recall(ctx: &BotRuntimeContext, uid: i64) -> PageView {
-    let a = me_assets(ctx, uid).await;
-    let snap = growth_snapshot(ctx, &a).await;
+    let snap = growth_snapshot(ctx, uid).await;
     let mut text = String::new();
     text.push_str("🔔 <b>召回提醒</b>\n\n");
     text.push_str(&format!("待召回对象: {}\n\n优先处理\n", snap.recall.len()));
@@ -1212,6 +1178,8 @@ pub(crate) async fn render_hot_page(
     kb_rows.push(vec![ButtonSpec::callback("🔙 返回菜单", "a:nav.start")]);
     view(text, kb_rows).with_capability("hot.window")
 }
+
+
 
 
 

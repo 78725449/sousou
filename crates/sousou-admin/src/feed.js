@@ -23,8 +23,6 @@ const DEFAULT_WINDOWS = [
   { code: '3m', label: '近三月' },
 ];
 
-const SEG_LABELS = { video: '内容', group: '群组', channel: '频道', content: '内容' };
-
 const HOME_TABS = [
   { code: 'hot', label: '🔥热搜' },
   { code: 'new', label: '⭐新秀' },
@@ -109,7 +107,6 @@ const state = {
   hotSeq: 0,
   rankSeq: 0,
   rankings: null,
-  feedSeq: 0,
   reqSeq: 0,
   discover: null,
   groups: { tab: 'all', issue: 'all', growthTab: 'overview', selectedChatId: null, configOpen: false, configActive: 'security', configSel: {}, configExtraOpen: {}, data: null },
@@ -264,7 +261,7 @@ function likeButton(d) {
     btn.setAttribute('aria-pressed', 'true');
     btn.textContent = `❤️ ${base + 1}`;
     try {
-      await api('/api/feed/like', { method: 'POST', body: JSON.stringify({ doc_id: d.doc_id, doc_kind: d.doc_kind }) });
+      await api('/api/search/like', { method: 'POST', body: JSON.stringify({ doc_id: d.doc_id, doc_kind: d.doc_kind }) });
     } catch {
       liked = false;
       btn.classList.remove('liked');
@@ -395,7 +392,6 @@ function renderHome() {
     else loadRanking(state.segment);
     return;
   }
-  loadSegment(state.segment);
 }
 
 function switchNav(next) {
@@ -406,7 +402,6 @@ function switchNav(next) {
   state.hotSeq++;
   state.rankSeq++;
   state.rankings = null;
-  state.feedSeq++;
   state.reqSeq++;
   state.hotMenuOpen = false;
   state.contentSub = '';
@@ -429,7 +424,6 @@ function openSegment(seg) {
   state.hotSeq++;
   state.rankSeq++;
   state.rankings = null;
-  state.feedSeq++;
   state.reqSeq++;
   state.hotMenuOpen = false;
   const input = document.getElementById('q-box');
@@ -665,36 +659,6 @@ function renderRanking(seg) {
   view.replaceChildren(...(subBar ? [subBar, card] : [card]));
 }
 // ---------------------------------------------------------------------------
-// 首页分类胶囊 (视频 / 群组 / 频道 / 内容) -> 对应分支的实时收录结果
-// ---------------------------------------------------------------------------
-
-async function loadSegment(seg) {
-  const view = document.getElementById('view');
-  const seq = ++state.feedSeq;
-  view.replaceChildren(loadingNode('加载中…'));
-  try {
-    const r = await api(`/api/feed?tab=${encodeURIComponent(seg)}`);
-    if (seq !== state.feedSeq) return;
-    if (state.nav !== 'search' || state.query || state.segment !== seg) return;
-    renderFeed(r.items || [], r.promoted, SEG_LABELS[seg] || seg);
-  } catch {
-    if (seq !== state.feedSeq) return;
-    view.replaceChildren(errorNode('加载失败，请稍后重试'));
-  }
-}
-
-function renderFeed(items, promoted, label) {
-  const view = document.getElementById('view');
-  const nodes = [
-    h('div', { class: 'section-head' },
-      h('div', { class: 'card-title', text: `🔥 ${label}热点` }),
-      h('div', { class: 'card-sub', text: `共 ${items.length} 条` })),
-  ];
-  if (promoted) nodes.push(promotedPost(promoted));
-  if (!items.length) nodes.push(h('div', { class: 'empty', text: '暂时没有可展示的内容，直接搜索关键词试试。' }));
-  else nodes.push(...items.map(hitPost));
-  view.replaceChildren(...nodes);
-}
 
 // ---------------------------------------------------------------------------
 // 搜索结果页：综合 + 8 类筛选 (频道/群组/视频/图片/音乐/消息/机器人/文件)
@@ -1078,26 +1042,24 @@ async function loadGroups() {
   let bot = '';
   let groups = [];
   let authenticated = false;
+  let summary = null;
   let dims = {};
-  let menu = {};
   try {
-    const [r2, r3, mine] = await Promise.all([
+    const [dimsResp, growth] = await Promise.all([
       api('/api/dimensions').catch(() => ({ categories: [], facets: [], quick_filters: [] })),
-      api('/api/menu').catch(() => ({ menu_items: [], bot_username: null })),
-      api('/api/groups/mine').catch(() => ({ authenticated: false, groups: [] })),
+      api('/api/webapp/growth').catch(() => ({ authenticated: false, groups: [], bot_username: null })),
     ]);
-    dims = r2 || {};
-    menu = r3 || {};
-    if (menu && menu.bot_username) bot = String(menu.bot_username).replace(/^@/, '');
-    if (mine && Array.isArray(mine.groups)) groups = mine.groups;
-    authenticated = !!(mine && mine.authenticated);
+    dims = dimsResp || {};
+    if (growth && growth.bot_username) bot = String(growth.bot_username).replace(/^@/, '');
+    if (growth && Array.isArray(growth.groups)) groups = growth.groups;
+    summary = growth && growth.summary ? growth.summary : null;
+    authenticated = !!(growth && growth.authenticated);
   } catch (_) { /* keep empty */ }
   if (state.nav !== 'groups') return;
-  state.groups.data = { bot, groups, authenticated, dims, menu };
-  state.me.groupsCount = groups.length;
+  state.groups.data = { bot, groups, authenticated, summary, dims };
+  state.me.groupsCount = (summary ? Number(summary.groups || 0) + Number(summary.channels || 0) : groups.length);
   renderGroups();
 }
-
 const GROUP_EXTRA_CONFIGS = [
   { key: 'quick_button', title: '输入快捷按钮' },
   { key: 'keyword_reply', title: '关键词回复' },
@@ -1193,7 +1155,7 @@ function groupModuleItems(item) {
 async function applyGroupPolicy(chatId, strategy) {
   const meta = GROUP_SECURITY_STRATEGIES.find((s) => s.code === strategy);
   try {
-    await api('/api/groups/security-policy', {
+    await api('/api/webapp/growth/policy', {
       method: 'POST',
       body: JSON.stringify({ chat_id: chatId, strategy: strategy }),
     });
@@ -1206,7 +1168,7 @@ async function applyGroupPolicy(chatId, strategy) {
 
 async function toggleGrowthAction(chatId, key, value, label) {
   try {
-    await api('/api/groups/growth-toggle', {
+    await api('/api/webapp/growth/toggle', {
       method: 'POST',
       body: JSON.stringify({ chat_id: chatId, key: key, value: value }),
     });
@@ -1409,7 +1371,7 @@ function growthReportNodes(all, selected, onSelect) {
 
 async function applyIndexing(chatId) {
   try {
-    const r = await api('/api/groups/apply-indexing', { method: 'POST', body: { chat_id: chatId } });
+    const r = await api('/api/webapp/growth/index', { method: 'POST', body: { chat_id: chatId } });
     notify(r.queued ? '已提交收录申请，并加入日常采集队列' : '已提交收录申请，等待审核');
     await loadGroups();
   } catch (err) {
@@ -1807,27 +1769,20 @@ function renderGroups() {
 async function loadMe() {
   const view = document.getElementById('view');
   view.replaceChildren(loadingNode('加载中…'));
-  let walletResp = null;
-  let groupsCount = 0;
-  let bot = '';
+  let meResp = null;
   try {
-    const [mine, wallet, menu] = await Promise.all([
-      api('/api/groups/mine').catch(() => null),
-      initData ? api('/api/payments/webapp/wallet').catch(() => null) : Promise.resolve(null),
-      api('/api/menu').catch(() => null),
-    ]);
-    if (mine && Array.isArray(mine.groups)) groupsCount = mine.groups.length;
-    walletResp = wallet || null;
-    if (menu && menu.bot_username) bot = String(menu.bot_username).replace(/^@/, '');
+    if (initData) meResp = await api('/api/webapp/me').catch(() => null);
   } catch (_) { /* ignore */ }
   if (state.nav !== 'me') return;
   state.me.loaded = true;
-  state.me.walletResp = walletResp;
-  state.me.groupsCount = groupsCount;
-  state.me.bot = bot;
+  state.me.walletResp = meResp;
+  const summary = meResp && meResp.summary ? meResp.summary : null;
+  state.me.groupsCount = summary
+    ? Number(summary.groups || 0) + Number(summary.channels || 0)
+    : 0;
+  state.me.bot = meResp && meResp.bot_username ? String(meResp.bot_username).replace(/^@/, '') : '';
   renderMe();
 }
-
 function meRow(icon, iconClass, title, meta, onClick) {
   return h('button', { type: 'button', class: 'me-row', onclick: onClick },
     h('span', { class: `me-row-ic ${iconClass}`, text: icon }),
@@ -1928,7 +1883,7 @@ function renderMe() {
   nodes.push(h('div', { class: 'me-section-title', text: '管理与活动' }));
   nodes.push(h('div', { class: 'me-list-card' },
     meRow('👥', 'ic-teal', '我的群频道', `${state.me.groupsCount} 个`, () => switchNav('groups')),
-    meRow('📈', 'ic-green', '增长台', '1 项建议', () => switchNav('groups')),
+    meRow('📈', 'ic-green', '增长台', Number((state.me.walletResp && state.me.walletResp.summary || {}).recall_count || 0) + ' 项建议', () => switchNav('groups')),
     meRow('👤', 'ic-blue', '邀请中心', '0 位好友', () => notify('邀请中心即将上线')),
     meRow('📋', 'ic-purple', '任务中心', '', () => notify('任务中心即将上线'))));
 
@@ -2015,7 +1970,7 @@ function buildWalletNodes(r) {
 
 async function createWalletOrder(cents) {
   try {
-    const r = await api('/api/payments/webapp/create', {
+    const r = await api('/api/webapp/wallet/order', {
       method: 'POST',
       body: JSON.stringify({ amount_cents: cents }),
     });
@@ -2066,7 +2021,6 @@ for (const tab of document.querySelectorAll('#home-segments .home-tab')) {
     state.hotMenuOpen = false;
     state.hotSeq++;
     state.rankSeq++;
-    state.feedSeq++;
     state.reqSeq++;
     window.scrollTo({ top: 0 });
     renderHome();
@@ -2079,3 +2033,10 @@ for (const item of document.querySelectorAll('#bottom-nav .nav-item')) {
 
 updateChrome();
 renderHome();
+
+
+
+
+
+
+

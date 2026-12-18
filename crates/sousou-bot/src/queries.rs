@@ -104,3 +104,218 @@ pub async fn discover_domains(
         sousou_core::discover::cluster_with_rules(&sanitized, &domains, &rules, per_domain);
     DiscoverData { window, total, clusters, unmatched }
 }
+
+// ---------------------------------------------------------------------------
+// MiniApp / Bot 共用：我的群频道与增长汇总
+// ---------------------------------------------------------------------------
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct GrowthSummary {
+    pub groups: usize,
+    pub channels: usize,
+    pub indexed: usize,
+    pub self_on: usize,
+    pub mutual_on: usize,
+    pub shareable: usize,
+    pub self_sent: i64,
+    pub self_score: f64,
+    pub mutual_sent: i64,
+    pub mutual_click: i64,
+    pub similar_out: i64,
+    pub similar_in: i64,
+    pub assist: i64,
+    pub share_search: i64,
+    pub recall_count: usize,
+    pub optimizable: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OwnedChatView {
+    pub chat_id: i64,
+    pub title: String,
+    pub username: Option<String>,
+    pub kind: String,
+    pub members: i32,
+    pub online_count: i32,
+    pub avg_views: f64,
+    pub indexed: bool,
+    pub trigger_mode: String,
+    pub search_enabled: bool,
+    pub search_max_units: u32,
+    pub search_rate_per_user_min: u32,
+    pub search_rate_per_chat_min: u32,
+    pub admin_exempt: bool,
+    pub bot_admin: bool,
+    pub submission_status: String,
+    pub optimizable: i64,
+    pub safe_mode: bool,
+    pub auto_delete_secs: u32,
+    pub welcome_configured: bool,
+    pub captcha_enabled: bool,
+    pub shield_words_count: usize,
+    pub timed_ads_configured: bool,
+    pub allow_public_index: bool,
+    pub menu_configured: bool,
+    pub self_recommend: bool,
+    pub mutual_push: bool,
+    pub growth: serde_json::Value,
+    pub security_policy: String,
+    pub security_modules: serde_json::Value,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OwnerGrowthData {
+    pub chats: Vec<OwnedChatView>,
+    pub summary: GrowthSummary,
+}
+
+/// 群主视角的群频道列表与增长汇总。Bot 的增长台与 MiniApp `/api/webapp/growth` 共用。
+pub async fn owner_growth(engine: &SearchEngine, uid: i64) -> OwnerGrowthData {
+    let settings = engine.storage.list_group_settings_by_owner(uid).await.unwrap_or_default();
+    let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+    let fmt_ts = |t: Option<chrono::DateTime<Utc>>| {
+        t.map(|x| x.with_timezone(&tz).format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_default()
+    };
+    let mut chats = Vec::new();
+    let mut summary = GrowthSummary::default();
+    for gs in settings {
+        let peer = if let Some(uname) = gs.chat_username.as_deref() {
+            engine.storage.find_peer_by_username(uname).await.ok().flatten()
+        } else {
+            None
+        };
+        let sec = engine
+            .storage
+            .get_setting(&format!("group_security:{}", gs.chat_id))
+            .await
+            .ok()
+            .flatten();
+        let security_policy = sec
+            .as_ref()
+            .and_then(|v| v.get("strategy"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let security_modules = sec
+            .as_ref()
+            .and_then(|v| v.get("modules"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let kind = if gs.chat_type.eq_ignore_ascii_case("channel") { "channel" } else { "group" };
+        let growth = engine
+            .storage
+            .get_setting(&format!("group_growth:{}", gs.chat_id))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let self_recommend = growth.get("self_recommend").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mutual_push = growth.get("mutual_push").and_then(|v| v.as_bool()).unwrap_or(false);
+        let gnum = |k: &str| growth.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
+        let growth_json = serde_json::json!({
+            "self_interval_days": growth
+                .get("self_recommend_interval_days")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1),
+            "self_sent": gnum("self_sent"),
+            "self_score": growth.get("self_score").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            "mutual_sent": gnum("mutual_sent"),
+            "mutual_click": gnum("mutual_click"),
+            "similar_out": gnum("similar_out"),
+            "similar_in": gnum("similar_in"),
+            "assist": gnum("assist"),
+            "share_search": gnum("share_search"),
+        });
+        let submission = engine
+            .storage
+            .get_submission_review_by_chat(gs.chat_id)
+            .await
+            .ok()
+            .flatten();
+        let submission_status = submission.as_ref().map(|s| s.status.clone()).unwrap_or_default();
+        let mut optimizable = 0i64;
+        if gs.welcome_config.is_none() {
+            optimizable += 1;
+        }
+        if !gs.captcha_enabled {
+            optimizable += 1;
+        }
+        if gs.shield_words.is_empty() {
+            optimizable += 1;
+        }
+        if gs.timed_ads.is_none() {
+            optimizable += 1;
+        }
+        let indexed = peer.as_ref().map(|p| p.status == "active").unwrap_or(false);
+        summary.optimizable += optimizable;
+        if kind == "channel" {
+            summary.channels += 1;
+        } else {
+            summary.groups += 1;
+        }
+        if indexed {
+            summary.indexed += 1;
+        }
+        if self_recommend {
+            summary.self_on += 1;
+        }
+        if mutual_push {
+            summary.mutual_on += 1;
+        }
+        if gs.chat_username.is_some() {
+            summary.shareable += 1;
+        }
+        summary.self_sent += gnum("self_sent");
+        summary.self_score += growth.get("self_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        summary.mutual_sent += gnum("mutual_sent");
+        summary.mutual_click += gnum("mutual_click");
+        summary.similar_out += gnum("similar_out");
+        summary.similar_in += gnum("similar_in");
+        summary.assist += gnum("assist");
+        summary.share_search += gnum("share_search");
+        if !indexed || !self_recommend || !mutual_push {
+            summary.recall_count += 1;
+        }
+        chats.push(OwnedChatView {
+            chat_id: gs.chat_id,
+            title: gs.chat_title,
+            username: gs.chat_username,
+            kind: kind.to_string(),
+            members: peer.as_ref().map(|p| p.member_count).unwrap_or(0),
+            online_count: peer.as_ref().map(|p| p.online_count).unwrap_or(0),
+            avg_views: peer.as_ref().map(|p| p.avg_views).unwrap_or(0.0),
+            indexed,
+            trigger_mode: gs.trigger_mode,
+            search_enabled: gs.search_enabled,
+            search_max_units: gs.search_max_units,
+            search_rate_per_user_min: gs.search_rate_per_user_min,
+            search_rate_per_chat_min: gs.search_rate_per_chat_min,
+            admin_exempt: gs.admin_exempt,
+            bot_admin: gs.bot_is_admin,
+            submission_status,
+            optimizable,
+            safe_mode: gs.safe_mode,
+            auto_delete_secs: gs.auto_delete_secs,
+            welcome_configured: gs.welcome_config.is_some(),
+            captcha_enabled: gs.captcha_enabled,
+            shield_words_count: gs.shield_words.len(),
+            timed_ads_configured: gs.timed_ads.is_some(),
+            allow_public_index: gs.allow_public_index,
+            menu_configured: gs.menu_config.is_some(),
+            self_recommend,
+            mutual_push,
+            growth: growth_json,
+            security_policy,
+            security_modules,
+            created_at: fmt_ts(gs.created_at),
+            updated_at: fmt_ts(gs.updated_at),
+        });
+    }
+    OwnerGrowthData { chats, summary }
+}
+
