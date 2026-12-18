@@ -206,6 +206,7 @@ cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Au
 - 系统设置/权限配置完成表单化。
 
 ## 2026-12-18 编排工作台 v3（同源模拟输入 / 紧凑面板 / Bot 资料契约）
+- v3.3（2026-12-18）：模拟输入框 `/` 命令补全（同 TG 左对齐列表 + 键盘导航）、任意输入自动折叠 ReplyKeyboard；手机与面板全高利用（`calc(100vh - 132px)`，无页面滚动）、手机 450px、滚轮滚动修复；右侧面板不翻页、编辑器弹性填满、标题与触发方式同行、动作目标全宽可搜索下拉；预览身份固定 `88888888` 并移除 UID 输入；左下角 BotMenuButton 可选中编辑/双击打开，不再显示静态「左下角按钮」行。
 
 - 编排工作台 v3：`GET /api/admin/orchestration-schema` 新增 `reply_keyboard` / `commands` / `input_field_placeholder` / `menu_button_text`；新增 `POST /api/admin/bot-simulate`，在模拟手机内直接输入 `/start`、`/help`、已注册命令、ReplyKeyboard 按钮文本或关键词，走与线上 Bot 同一 `PageView` + `SearchEngine` 返回真实页面。
 - 模拟手机输入栏与 Telegram 客户端同构：左侧 BotMenuButton（品牌模板 `brand_menu_button`，默认 `{英文}发现`）+ 附件，右侧合并态 3 个按钮（展开键盘 / 表情 / 麦克风），展开态隐藏表情只留收起键盘 / 麦克风；展开显示 ReplyKeyboardMarkup 行（🏠 首页 / 🧭 发现 / 👤 我的）；Bot `/start` 同步发送该常驻键盘与 `🔍 输入关键词搜索...` 占位符。
