@@ -5925,9 +5925,9 @@ async function renderBots() {
 
     const tokenDisplayText = (key) => {
       const raw = varValues.get(key);
-      const flat = botMenuPlainText(String(raw == null ? '' : raw)).replace(/\s+/g, ' ').trim();
-      if (!flat) return key;
-      return flat.length > 28 ? `${flat.slice(0, 28)}…` : flat;
+      const text = botMenuPlainText(String(raw == null ? '' : raw));
+      if (!text.trim()) return key;
+      return text.replace(/\n{3,}/g, '\n\n');
     };
     const decorateToken = (span) => {
       const key = span.dataset.token || '';
@@ -6133,9 +6133,32 @@ async function renderBots() {
     };
   };
 
-  /** 底部变量栏：配置变量色块（有配置显示内容，无配置显示变量名） + 动态变量选择器（选定义名，插入后显示内容）。 */
+  /** 底部变量栏：配置变量色块（有配置显示内容，无配置显示变量名） + ＋ 动态变量 弹出列表（定义名 + 说明）。 */
   const makeVarBar = (editor, templateKey) => {
     const dynVars = templateKey ? botDynamicVarsFor(templateKey) : [];
+    let popOpen = false;
+    let popEl = null;
+    let trigger = null;
+    const onDocClick = (e) => { if (popEl && !popEl.contains(e.target) && e.target !== trigger) closePop(); };
+    const onDocEsc = (e) => { if (e.key === 'Escape') closePop(); };
+    const closePop = () => {
+      if (!popOpen) return;
+      popOpen = false;
+      if (popEl) popEl.hidden = true;
+      if (trigger) trigger.setAttribute('aria-expanded', 'false');
+      document.removeEventListener('click', onDocClick, true);
+      document.removeEventListener('keydown', onDocEsc, true);
+    };
+    const openPop = () => {
+      if (!popEl) return;
+      popOpen = true;
+      popEl.hidden = false;
+      if (trigger) trigger.setAttribute('aria-expanded', 'true');
+      setTimeout(() => {
+        document.addEventListener('click', onDocClick, true);
+        document.addEventListener('keydown', onDocEsc, true);
+      }, 0);
+    };
     const configChips = BOT_BRAND_VARS.map((v) => {
       const key = v.token.slice(1, -1);
       const value = botConfigValue(key).trim();
@@ -6148,26 +6171,26 @@ async function renderBots() {
         onclick: () => editor.insertToken(key),
       });
     });
-    let dynSelect = null;
     if (dynVars.length) {
-      dynSelect = h('select', {
-        class: 'bot-dyn-select', 'aria-label': '添加动态变量', title: '选择动态变量（插入后显示该变量在当前页面的实时内容）',
+      trigger = h('button', {
+        type: 'button', class: 'bot-var-chip bot-dyn-trigger', text: '＋ 动态变量',
+        title: '插入当前页面的动态变量（由实时数据填充，不可编辑）',
+        'aria-haspopup': 'listbox', 'aria-expanded': 'false',
+        onmousedown: (e) => e.preventDefault(),
+        onclick: (e) => { e.stopPropagation(); if (popOpen) closePop(); else openPop(); },
       });
-      dynSelect.append(h('option', { value: '', text: '＋ 动态变量' }));
-      for (const v of dynVars) {
-        dynSelect.append(h('option', { value: v.key, text: `{${v.key}}` }));
-        const opt = dynSelect.lastElementChild;
-        if (opt && v.description) opt.title = v.description;
-      }
-      dynSelect.addEventListener('change', () => {
-        const key = dynSelect.value;
-        if (!key) return;
-        editor.insertToken(key);
-        dynSelect.value = '';
-      });
+      popEl = h('div', { class: 'bot-dyn-pop', role: 'listbox', 'aria-label': '动态变量列表', hidden: true },
+        dynVars.map((v) => h('button', {
+          type: 'button', class: 'bot-dyn-item', role: 'option', title: v.description || '',
+          onmousedown: (e) => e.preventDefault(),
+          onclick: () => { editor.insertToken(v.key); closePop(); },
+        },
+          h('span', { class: 'bot-token var-dynamic bot-dyn-token', text: v.key }),
+          h('span', { class: 'bot-dyn-desc', text: v.description || v.label || '' }))));
     }
     return h('div', { class: 'bot-var-bar' },
-      h('div', { class: 'bot-var-chips' }, ...configChips, dynSelect));
+      h('div', { class: 'bot-var-chips' }, ...configChips, trigger),
+      popEl);
   };
 
   const targetValueOf = (node) => {
