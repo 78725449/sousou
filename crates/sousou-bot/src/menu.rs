@@ -1,16 +1,15 @@
 //! 菜单树渲染：`menu_items` 是 Bot 静态导航的唯一来源。
-//! 渲染器只读取菜单树并映射成 Telegram 键盘，不在此处硬编码任何业务命令。
+//! 渲染器只读取菜单树并产出 `PageView`，不直接拼 Telegram 键盘。
 //! 对外回调统一为 `m:<menu_hash>:<node_id>`；菜单树一变，旧按钮自然失效。
 
 use crate::handlers::{html_escape, BotRuntimeContext};
-use crate::page_view::PageView;
+use crate::page_view::{menu_callback, ButtonSpec, PageView};
 use crate::pages::{
     render_builtin_page, render_discover_categories, render_earn_home, render_hot_page,
     render_help_home, render_me_assets, render_me_overview, render_rank_board, render_rank_overview,
 };
 use sha2::{Digest, Sha256};
 use sousou_core::*;
-use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo};
 use url::Url;
 
 /// 菜单树版本：只由可渲染字段决定，后台任何可见变更都会换 hash。
@@ -71,48 +70,44 @@ pub(crate) async fn menu_node_opens_new_message(ctx: &BotRuntimeContext, node_id
         .unwrap_or(false)
 }
 
-/// 把菜单树节点映射成 Telegram 内联按钮。
+/// 把菜单树节点映射成适配器无关的按钮。
 /// 只有 url / webapp / 加群链接直接外跳；其余节点一律走版本化菜单回调。
 pub(crate) fn menu_item_button(
     ctx: &BotRuntimeContext,
     it: &MenuItem,
     hash: &str,
-) -> Option<InlineKeyboardButton> {
+) -> Option<ButtonSpec> {
     let label = menu_node_label(it);
     match it.kind.as_str() {
         "url" => {
             let raw = it.payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
-            Url::parse(raw).ok().map(|u| InlineKeyboardButton::url(label, u))
+            Url::parse(raw).ok().map(|_| ButtonSpec::url(label.clone(), raw))
         }
         "webapp" => {
             let raw = it.payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
-            Url::parse(raw)
-                .ok()
-                .map(|u| InlineKeyboardButton::web_app(label, WebAppInfo { url: u }))
+            Url::parse(raw).ok().map(|_| ButtonSpec::webapp(label.clone(), raw))
         }
         "action" => match it.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
-            "add_to_group" => Url::parse(&format!("https://t.me/{}?startgroup=add", ctx.endpoint.username))
-                .ok()
-                .map(|u| InlineKeyboardButton::url(label, u)),
-            "add_to_channel" => Url::parse(&format!("https://t.me/{}?startchannel=add", ctx.endpoint.username))
-                .ok()
-                .map(|u| InlineKeyboardButton::url(label, u)),
-            _ => Some(InlineKeyboardButton::callback(label, menu_callback(hash, it.id))),
+            "add_to_group" => {
+                let raw = format!("https://t.me/{}?startgroup=add", ctx.endpoint.username);
+                Url::parse(&raw).ok().map(|_| ButtonSpec::url(label.clone(), raw))
+            }
+            "add_to_channel" => {
+                let raw = format!("https://t.me/{}?startchannel=add", ctx.endpoint.username);
+                Url::parse(&raw).ok().map(|_| ButtonSpec::url(label.clone(), raw))
+            }
+            _ => Some(ButtonSpec::callback(label, menu_callback(hash, it.id))),
         },
-        _ => Some(InlineKeyboardButton::callback(label, menu_callback(hash, it.id))),
+        _ => Some(ButtonSpec::callback(label, menu_callback(hash, it.id))),
     }
-}
-
-fn menu_callback(hash: &str, node_id: i64) -> String {
-    format!("m:{hash}:{node_id}")
 }
 
 pub(crate) fn menu_rows_for(
     ctx: &BotRuntimeContext,
     items: &[MenuItem],
     hash: &str,
-) -> Vec<Vec<InlineKeyboardButton>> {
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+) -> Vec<Vec<ButtonSpec>> {
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     let mut current_slot = i32::MIN;
     for it in items {
         let Some(btn) = menu_item_button(ctx, it, hash) else { continue };
@@ -129,7 +124,7 @@ pub(crate) fn menu_rows_for(
 
 /// 根菜单（/start 编排层）行：来自 menu_items 中 parent_id IS NULL 的根节点。
 #[cfg(test)]
-pub(crate) async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButton>> {
+pub(crate) async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<ButtonSpec>> {
     let all = ctx.engine.storage.list_menu_items().await.unwrap_or_default();
     let hash = menu_hash(&all);
     let roots = menu_items_for_parent(&all, None);
@@ -164,23 +159,26 @@ const START_WELCOME: &str = concat!(
 );
 
 /// /start 固定入口行（WebApp / 拉进群 / 内联搜索），不来自 menu_items。
-pub(crate) fn start_fixed_rows(ctx: &BotRuntimeContext) -> Vec<Vec<InlineKeyboardButton>> {
+pub(crate) fn start_fixed_rows(ctx: &BotRuntimeContext) -> Vec<Vec<ButtonSpec>> {
     let mut rows = Vec::new();
     if let Some(base) = &ctx.public_base_url {
         if base.starts_with("https://") {
             if let Ok(feed_url) = Url::parse(&format!("{}/feed", base.trim_end_matches('/'))) {
-                rows.push(vec![InlineKeyboardButton::web_app(
+                rows.push(vec![ButtonSpec::webapp(
                     "🐾 全屏打开 X 风格刷片热推流",
-                    WebAppInfo { url: feed_url },
+                    feed_url.to_string(),
                 )]);
             }
         }
     }
     // startgroup deep link: Telegram asks the user to pick a group and adds the bot.
     if let Ok(add_url) = Url::parse(&format!("https://t.me/{}?startgroup=add", ctx.endpoint.username)) {
-        rows.push(vec![InlineKeyboardButton::url("➕ 拉我进群（群主赚搜索分成）", add_url)]);
+        rows.push(vec![ButtonSpec::url(
+            "➕ 拉我进群（群主赚搜索分成）",
+            add_url.to_string(),
+        )]);
     }
-    rows.push(vec![InlineKeyboardButton::switch_inline_query_current_chat("🔎 试试内联搜索", "")]);
+    rows.push(vec![ButtonSpec::switch_inline("🔎 试试内联搜索", "")]);
     rows
 }
 
@@ -192,7 +190,7 @@ pub(crate) async fn start_page(ctx: &BotRuntimeContext) -> PageView {
     let mut rows = start_fixed_rows(ctx);
     rows.extend(menu_rows_for(ctx, &roots, &hash));
     let text = root_welcome_text(ctx).await;
-    PageView::from_legacy(text, InlineKeyboardMarkup::new(rows)).with_capability("nav.start")
+    PageView::new("", text).with_capability("nav.start").with_rows(rows)
 }
 
 pub(crate) fn menu_back_callback(node: &MenuItem, hash: &str) -> String {
@@ -227,10 +225,6 @@ fn capability_for_page(page: &str) -> &'static str {
     }
 }
 
-fn finish(text: String, kb: InlineKeyboardMarkup, capability: &'static str) -> PageView {
-    PageView::from_legacy(text, kb).with_capability(capability)
-}
-
 pub(crate) async fn render_menu_node(
     ctx: &BotRuntimeContext,
     uid: i64,
@@ -249,13 +243,13 @@ pub(crate) async fn render_menu_node(
     let back_cb = menu_back_callback(node, &hash);
     match node.kind.as_str() {
         "builtin" => {
-            let page = node.payload.get("page").and_then(|v| v.as_str()).unwrap_or("");
-            let (default_text, dynamic_kb) = render_builtin_page(ctx, uid, display_name, page, &back_cb).await?;
-            let text = menu_node_text_override(node, default_text);
-            let mut rows = dynamic_kb.inline_keyboard;
-            rows.extend(menu_rows_for(ctx, &children, &hash));
-            rows.push(vec![InlineKeyboardButton::callback("🔙 返回", back_cb)]);
-            Some(finish(text, InlineKeyboardMarkup::new(rows), capability_for_page(page)))
+            let page_name = node.payload.get("page").and_then(|v| v.as_str()).unwrap_or("");
+            let mut page = render_builtin_page(ctx, uid, display_name, page_name, &back_cb).await?;
+            page.body = menu_node_text_override(node, page.body);
+            page.capability = Some(capability_for_page(page_name));
+            page.rows.extend(menu_rows_for(ctx, &children, &hash));
+            page.push_row(vec![ButtonSpec::callback("🔙 返回", back_cb)]);
+            Some(page)
         }
         "submenu" => {
             let text = if node.body_text.trim().is_empty() {
@@ -263,40 +257,47 @@ pub(crate) async fn render_menu_node(
             } else {
                 node.body_text.clone()
             };
-            let mut rows = menu_rows_for(ctx, &children, &hash);
-            rows.push(vec![InlineKeyboardButton::callback("🔙 返回", back_cb)]);
-            Some(finish(text, InlineKeyboardMarkup::new(rows), "menu.tree"))
+            let mut page = PageView::new("", menu_node_text_override(node, text)).with_capability("menu.tree");
+            page.rows = menu_rows_for(ctx, &children, &hash);
+            page.push_row(vec![ButtonSpec::callback("🔙 返回", back_cb)]);
+            Some(page)
         }
         "hot_keywords" => {
-            let (text, kb) = render_hot_page(ctx, HotWindow::DEFAULT).await;
-            Some(finish(menu_node_text_override(node, text), kb, "hot.window"))
+            let mut page = render_hot_page(ctx, HotWindow::DEFAULT).await;
+            page.body = menu_node_text_override(node, page.body);
+            Some(page)
         }
         "category_list" => {
-            let (text, kb) = render_discover_categories(ctx).await;
-            Some(finish(menu_node_text_override(node, text), kb, "discover.categories"))
+            let mut page = render_discover_categories(ctx).await;
+            page.body = menu_node_text_override(node, page.body);
+            Some(page)
         }
         "ranking_index" => {
-            let (text, kb) = render_rank_overview(ctx).await;
-            Some(finish(menu_node_text_override(node, text), kb, "ranking.overview"))
+            let mut page = render_rank_overview(ctx).await;
+            page.body = menu_node_text_override(node, page.body);
+            Some(page)
         }
         "ranking_board" => {
             let board = node.payload.get("board").and_then(|v| v.as_str()).unwrap_or("");
-            let (text, kb) = render_rank_board(ctx, board).await;
-            Some(finish(menu_node_text_override(node, text), kb, "ranking.board"))
+            let mut page = render_rank_board(ctx, board).await;
+            page.body = menu_node_text_override(node, page.body);
+            Some(page)
         }
         "page" => {
-            let (text, kb) = render_help_home(ctx).await;
-            Some(finish(menu_node_text_override(node, text), kb, "help.home"))
+            let mut page = render_help_home(ctx).await;
+            page.body = menu_node_text_override(node, page.body);
+            Some(page)
         }
         "action" => {
-            let page = match node.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
-                "me" => Some((render_me_overview(ctx, uid, display_name).await, "me.overview")),
-                "earn" => Some((render_earn_home(ctx, uid).await, "earn.home")),
-                "group_manage" => Some((render_me_assets(ctx, uid, "group").await, "me.assets")),
-                "channel_manage" => Some((render_me_assets(ctx, uid, "channel").await, "me.assets")),
+            let mut page = match node.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+                "me" => Some(render_me_overview(ctx, uid, display_name).await),
+                "earn" => Some(render_earn_home(ctx, uid).await),
+                "group_manage" => Some(render_me_assets(ctx, uid, "group").await),
+                "channel_manage" => Some(render_me_assets(ctx, uid, "channel").await),
                 _ => None,
-            };
-            page.map(|((text, kb), cap)| finish(menu_node_text_override(node, text), kb, cap))
+            }?;
+            page.body = menu_node_text_override(node, page.body);
+            Some(page)
         }
         _ => {
             if children.is_empty() {
@@ -307,15 +308,16 @@ pub(crate) async fn render_menu_node(
                 } else {
                     node.body_text.clone()
                 };
-                let mut rows = menu_rows_for(ctx, &children, &hash);
-                rows.push(vec![InlineKeyboardButton::callback("🔙 返回", back_cb)]);
-                Some(finish(text, InlineKeyboardMarkup::new(rows), "menu.tree"))
+                let mut page = PageView::new("", menu_node_text_override(node, text)).with_capability("menu.tree");
+                page.rows = menu_rows_for(ctx, &children, &hash);
+                page.push_row(vec![ButtonSpec::callback("🔙 返回", back_cb)]);
+                Some(page)
             }
         }
     }
 }
 
-/// 兼容旧的 menu|me / me|overview 等内部入口：如果树里已有对应内置页节点，优先走可编排的树节点。
+/// 内置页兜底入口：如果树里已有对应内置页节点，优先走可编排的树节点。
 pub(crate) async fn try_render_tree_page(
     ctx: &BotRuntimeContext,
     uid: i64,
@@ -331,8 +333,6 @@ pub(crate) async fn try_render_tree_page(
         .min_by_key(|m| (m.parent_id.is_some() as u8, m.slot, m.sort, m.id))?;
     render_menu_node(ctx, uid, display_name, node.id).await
 }
-
-
 
 #[cfg(test)]
 mod tests {

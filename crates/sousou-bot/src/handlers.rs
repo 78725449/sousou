@@ -1,3 +1,4 @@
+use crate::input::{InputKind, PendingInputs, INPUT_TTL};
 use crate::menu::*;
 use crate::page_view::PageView;
 use crate::pages::*;
@@ -82,8 +83,8 @@ pub struct BotRuntimeContext {
     pub public_base_url: Option<String>,
     pub withdraw_min_cents: i64,
     pub payment: Option<Arc<sousou_payments::PaymentService>>,
-    /// user id -> (ForceReply prompt message id, created at) for custom recharge amounts.
-    pub recharge_prompts: Arc<dashmap::DashMap<i64, (i32, std::time::Instant)>>,
+    /// 统一输入态：等待用户下一条消息的会话（充值/收录/举报等）。
+    pub inputs: Arc<PendingInputs>,
     /// Last time each public group's card was refreshed from live chat activity.
     pub group_card_seen: Arc<dashmap::DashMap<i64, std::time::Instant>>,
     /// Bot 自身数字 ID（启动时 getMe 缓存），写入搜索任务台账。
@@ -138,7 +139,7 @@ impl MultiBotOrchestrator {
                     public_base_url: public_base_url.clone(),
                     withdraw_min_cents,
                     payment,
-                    recharge_prompts: Arc::new(dashmap::DashMap::new()),
+                    inputs: Arc::new(PendingInputs::new()),
                     group_card_seen: Arc::new(dashmap::DashMap::new()),
                     bot_id,
                 };
@@ -301,13 +302,13 @@ async fn handle_message(
         }
     }
 
-    // Custom recharge flow: the wallet message was edited into an amount prompt.
+    // 统一输入态（PendingInput）：等待用户下一条消息完成输入。
     if !is_group {
         if let Some(user_id) = uid {
             if trimmed.eq_ignore_ascii_case("/cancel") {
-                if let Some((_, (prompt_id, _))) = ctx.recharge_prompts.remove(&user_id) {
+                if let Some(input) = ctx.inputs.take(user_id) {
                     if bot
-                        .edit_message_text(msg.chat.id, MessageId(prompt_id), "已取消充值。")
+                        .edit_message_text(msg.chat.id, MessageId(input.prompt_id), "已取消充值。")
                         .await
                         .is_err()
                     {
@@ -317,58 +318,60 @@ async fn handle_message(
                 }
             }
             if !trimmed.starts_with('/') {
-                if let Some((prompt_id, created_at)) = ctx.recharge_prompts.get(&user_id).map(|e| *e) {
-                    let is_reply = msg
-                        .reply_to_message()
-                        .map(|m| m.id.0 == prompt_id)
-                        .unwrap_or(false);
-                    if created_at.elapsed() > std::time::Duration::from_secs(600) {
-                        ctx.recharge_prompts.remove(&user_id);
-                    } else if parse_recharge_amount(trimmed).is_some() || is_reply {
-                        let Some(payment) = &ctx.payment else {
-                            ctx.recharge_prompts.remove(&user_id);
-                            bot.send_message(msg.chat.id, "当前实例未配置在线支付。").await?;
-                            return Ok(());
-                        };
-                        let Some(cents) = parse_recharge_amount(trimmed) else {
-                            bot.send_message(
+                if let Some(input) = ctx.inputs.get(user_id) {
+                    if input.is_expired(INPUT_TTL) {
+                        ctx.inputs.remove(user_id);
+                    } else if input.kind == InputKind::RechargeAmount {
+                        let prompt_id = input.prompt_id;
+                        let is_reply = msg
+                            .reply_to_message()
+                            .map(|m| m.id.0 == prompt_id)
+                            .unwrap_or(false);
+                        if parse_recharge_amount(trimmed).is_some() || is_reply {
+                            let Some(payment) = &ctx.payment else {
+                                ctx.inputs.remove(user_id);
+                                bot.send_message(msg.chat.id, "当前实例未配置在线支付。").await?;
+                                return Ok(());
+                            };
+                            let Some(cents) = parse_recharge_amount(trimmed) else {
+                                bot.send_message(
+                                    msg.chat.id,
+                                    "⚠️ 金额格式不正确，请输入数字，例如 <code>12.5</code>；发 /cancel 取消。",
+                                )
+                                .parse_mode(ParseMode::Html)
+                                .await?;
+                                return Ok(());
+                            };
+                            if cents < payment.settings().min_cents || cents > payment.settings().max_cents {
+                                bot.send_message(
+                                    msg.chat.id,
+                                    format!(
+                                        "⚠️ 单笔充值金额需在 ${:.2} – ${:.2} 之间，请重新输入或发 /cancel 取消。",
+                                        payment.settings().min_cents as f64 / 100.0,
+                                        payment.settings().max_cents as f64 / 100.0
+                                    ),
+                                )
+                                .parse_mode(ParseMode::Html)
+                                .await?;
+                                return Ok(());
+                            }
+                            ctx.inputs.remove(user_id);
+                            send_recharge_order(
+                                &bot,
+                                payment,
                                 msg.chat.id,
-                                "⚠️ 金额格式不正确，请输入数字，例如 <code>12.5</code>；发 /cancel 取消。",
+                                user_id,
+                                cents,
+                                Some(MessageId(prompt_id)),
                             )
-                            .parse_mode(ParseMode::Html)
-                            .await?;
-                            return Ok(());
-                        };
-                        if cents < payment.settings().min_cents || cents > payment.settings().max_cents {
-                            bot.send_message(
-                                msg.chat.id,
-                                format!(
-                                    "⚠️ 单笔充值金额需在 ${:.2} – ${:.2} 之间，请重新输入或发 /cancel 取消。",
-                                    payment.settings().min_cents as f64 / 100.0,
-                                    payment.settings().max_cents as f64 / 100.0
-                                ),
-                            )
-                            .parse_mode(ParseMode::Html)
                             .await?;
                             return Ok(());
                         }
-                        ctx.recharge_prompts.remove(&user_id);
-                        send_recharge_order(
-                            &bot,
-                            payment,
-                            msg.chat.id,
-                            user_id,
-                            cents,
-                            Some(MessageId(prompt_id)),
-                        )
-                        .await?;
-                        return Ok(());
                     }
                 }
             }
         }
     }
-
     // Opportunistically index a public group's card while the bot is active in it, at most
     // once per GROUP_CARD_REFRESH per group (privacy-off bots see every message) and only
     // if the group allows it. The member count comes from the API, not a placeholder.
@@ -455,7 +458,7 @@ async fn handle_message(
     // SOSO 私聊快捷命令：只做能力入口，不承载业务实现。
     if !is_group {
         if trimmed.eq_ignore_ascii_case("/hotkeys") {
-            let (text, kb) = render_hot_page(&ctx, HotWindow::DEFAULT).await;
+            let (text, kb) = page_parts(render_hot_page(&ctx, HotWindow::DEFAULT).await);
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(kb)
@@ -463,7 +466,7 @@ async fn handle_message(
             return Ok(());
         }
         if trimmed.eq_ignore_ascii_case("/rank") {
-            let (text, kb) = render_rank_overview(&ctx).await;
+            let (text, kb) = page_parts(render_rank_overview(&ctx).await);
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(kb)
@@ -474,7 +477,7 @@ async fn handle_message(
             let Some(user_id) = uid else {
                 return Ok(());
             };
-            let (text, kb) = render_me_invite(&ctx, user_id, "a:nav.start").await;
+            let (text, kb) = page_parts(render_me_invite(&ctx, user_id, "a:nav.start").await);
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(kb)
@@ -1183,13 +1186,13 @@ async fn send_search(
 
     match ctx.engine.search(req.clone()).await {
         Ok(resp) => {
-            let (html, kb) = render_search_page(
+            let (html, kb) = page_parts(render_search_page(
                 &resp,
                 &req,
                 &qid,
                 ctx.endpoint.companion_bot_username.as_deref(),
                 if group.is_some() { PageContext::Group } else { PageContext::Private },
-            );
+            ));
             let mut send = bot
                 .send_message(chat_id, html)
                 .parse_mode(ParseMode::Html)
@@ -1660,22 +1663,19 @@ pub struct MenuRootPreview {
     pub menu_button: Option<String>,
 }
 
-fn preview_button(b: &InlineKeyboardButton) -> MenuPreviewButton {
-    use teloxide::types::InlineKeyboardButtonKind as K;
-    let (kind, url, callback) = match &b.kind {
-        K::Url(u) => ("url".to_string(), Some(u.to_string()), None),
-        K::WebApp(info) => ("webapp".to_string(), Some(info.url.to_string()), None),
-        K::CallbackData(d) => ("callback".to_string(), None, Some(d.clone())),
-        K::SwitchInlineQueryCurrentChat(_) => ("inline".to_string(), None, None),
-        K::SwitchInlineQuery(_) => ("inline".to_string(), None, None),
-        _ => ("other".to_string(), None, None),
+fn preview_button(b: &crate::page_view::ButtonSpec) -> MenuPreviewButton {
+    use crate::page_view::ButtonKind as K;
+    let (kind, url, callback) = match b.kind {
+        K::Url => ("url".to_string(), Some(b.target.clone()), None),
+        K::WebApp => ("webapp".to_string(), Some(b.target.clone()), None),
+        K::Callback => ("callback".to_string(), None, Some(b.target.clone())),
+        K::SwitchInline => ("inline".to_string(), None, None),
     };
     MenuPreviewButton { text: b.text.clone(), kind, url, callback }
 }
 
-fn preview_rows(kb: InlineKeyboardMarkup) -> Vec<Vec<MenuPreviewButton>> {
-    kb.inline_keyboard
-        .iter()
+fn preview_rows(rows: Vec<Vec<crate::page_view::ButtonSpec>>) -> Vec<Vec<MenuPreviewButton>> {
+    rows.iter()
         .map(|row| row.iter().map(preview_button).collect())
         .collect()
 }
@@ -1698,7 +1698,7 @@ fn preview_bot_context(
         public_base_url,
         withdraw_min_cents: 0,
         payment,
-        recharge_prompts: Arc::new(dashmap::DashMap::new()),
+        inputs: Arc::new(PendingInputs::new()),
         group_card_seen: Arc::new(dashmap::DashMap::new()),
         bot_id: 0,
     }
@@ -1718,7 +1718,7 @@ pub async fn preview_menu_root(
         .is_some_and(|b| b.starts_with("https://"));
     let ctx = preview_bot_context(engine, payment, username, public_base_url);
     let text = root_welcome_text(&ctx).await;
-    let rows = preview_rows(InlineKeyboardMarkup::new(start_fixed_rows(&ctx)));
+    let rows = preview_rows(start_fixed_rows(&ctx));
     MenuRootPreview {
         text,
         fixed_rows: rows,
@@ -1737,8 +1737,9 @@ pub async fn preview_menu_node(
     node_id: i64,
 ) -> Option<MenuPreviewPage> {
     let ctx = preview_bot_context(engine, payment, username, public_base_url);
-    let (text, kb) = page_parts(render_menu_node(&ctx, uid, display_name, node_id).await?);
-    Some(MenuPreviewPage { text, rows: preview_rows(kb) })
+    let page = render_menu_node(&ctx, uid, display_name, node_id).await?;
+    let text = page.text().to_string();
+    Some(MenuPreviewPage { text, rows: preview_rows(page.rows) })
 }
 #[cfg(test)]
 mod withdraw_tests {
@@ -1802,51 +1803,55 @@ mod hot_page_tests {
             public_base_url: None,
             withdraw_min_cents: 0,
             payment: None,
-            recharge_prompts: Arc::new(dashmap::DashMap::new()),
+            inputs: Arc::new(PendingInputs::new()),
             group_card_seen: Arc::new(dashmap::DashMap::new()),
             bot_id: 0,
         }
+    }
+
+    fn tg(page: PageView) -> (String, InlineKeyboardMarkup) {
+        page_parts(page)
     }
 
     #[tokio::test]
     async fn me_chain_pages_render_with_buttons() {
         let ctx = test_ctx().await;
         // 静态导航键盘已迁入菜单树：渲染器只产出动态按钮行
-        let (overview, kb) = render_me_overview(&ctx, 42, "测试用户").await;
+        let (overview, kb) = tg(render_me_overview(&ctx, 42, "测试用户").await);
         assert!(overview.contains("我的"));
         assert!(kb.inline_keyboard.is_empty(), "overview static keyboard must be tree-driven");
 
-        let (marketing, mkb) = render_me_marketing(&ctx, 42).await;
+        let (marketing, mkb) = tg(render_me_marketing(&ctx, 42).await);
         assert!(marketing.contains("营销余额"));
         assert!(mkb.inline_keyboard.is_empty(), "marketing static keyboard must be tree-driven");
 
-        let (recharge, kb) = render_me_recharge("a:me.overview");
+        let (recharge, kb) = tg(render_me_recharge("a:me.overview"));
         assert!(recharge.contains("请选择存款方式"));
         assert!(kb.inline_keyboard.is_empty(), "recharge static keyboard must be tree-driven");
 
-        let (usdt, kb) = render_me_usdt(&ctx);
+        let (usdt, kb) = tg(render_me_usdt(&ctx));
         assert!(usdt.contains("未配置在线支付") || usdt.contains("USDT"));
         assert!(kb.inline_keyboard.is_empty(), "no payment configured => no amount buttons");
 
-        let (invite, kb) = render_me_invite(&ctx, 42, "a:me.overview").await;
+        let (invite, kb) = tg(render_me_invite(&ctx, 42, "a:me.overview").await);
         assert!(invite.contains("start=a_42"), "{invite}");
         assert_eq!(kb.inline_keyboard.len(), 1, "invite keeps only dynamic share row");
         assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("电报分享"))));
 
-        let (growth, kb) = render_me_growth(&ctx, 42).await;
+        let (growth, kb) = tg(render_me_growth(&ctx, 42).await);
         assert!(growth.contains("搜搜增长台"));
         assert!(growth.contains("经营诊断"));
         assert_eq!(kb.inline_keyboard.len(), 1, "growth keeps only dynamic autoself row");
 
-        let (report, kb) = render_me_report(&ctx, 42).await;
+        let (report, kb) = tg(render_me_report(&ctx, 42).await);
         assert!(report.contains("增长报表"));
         assert_eq!(kb.inline_keyboard.len(), 1, "report keeps only weekly toggle row");
         assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text == "🔕 关闭群周报")));
 
-        let (recall, _) = render_me_recall(&ctx, 42).await;
+        let (recall, _) = tg(render_me_recall(&ctx, 42).await);
         assert!(recall.contains("召回提醒"));
 
-        let (assets, kb) = render_me_assets(&ctx, 42, "channel").await;
+        let (assets, kb) = tg(render_me_assets(&ctx, 42, "channel").await);
         assert!(assets.contains("频道管理"));
         assert!(kb.inline_keyboard.is_empty(), "assets add-button is tree action");
     }
@@ -1873,29 +1878,29 @@ mod hot_page_tests {
     #[tokio::test]
     async fn help_and_earn_pages_render_with_buttons() {
         let ctx = test_ctx().await;
-        let (help, kb) = render_help_home(&ctx).await;
+        let (help, kb) = tg(render_help_home(&ctx).await);
         assert!(help.contains("使用帮助"));
         assert!(help.contains("@test_bot"));
         assert!(kb.inline_keyboard.is_empty(), "help static keyboard must be tree-driven");
 
-        let (search, kb) = render_help_search(&ctx);
+        let (search, kb) = tg(render_help_search(&ctx));
         assert!(search.contains("怎么使用 搜搜 搜索"));
         assert!(kb.inline_keyboard.is_empty());
-        let (index, kb) = render_help_index(&ctx);
+        let (index, kb) = tg(render_help_index(&ctx));
         assert!(index.contains("怎么收录群组或频道"));
         assert!(kb.inline_keyboard.is_empty());
-        let (cmds, kb) = render_help_commands();
+        let (cmds, kb) = tg(render_help_commands());
         assert!(cmds.contains("/config"));
         assert!(kb.inline_keyboard.is_empty());
 
-        let (earn, ekb) = render_earn_home(&ctx, 42).await;
+        let (earn, ekb) = tg(render_earn_home(&ctx, 42).await);
         assert!(earn.contains("一起赚奖励"));
         assert_eq!(ekb.inline_keyboard.len(), 1, "earn keeps only dynamic share row");
 
-        let (badge, kb) = render_earn_badge();
+        let (badge, kb) = tg(render_earn_badge());
         assert!(badge.contains("昵称新手推广奖励"));
         assert_eq!(kb.inline_keyboard.len(), 1, "badge keeps only claim row");
-        let (bio, kb) = render_earn_bio();
+        let (bio, kb) = tg(render_earn_bio());
         assert!(bio.contains("个人简介推广奖励"));
         assert_eq!(kb.inline_keyboard.len(), 1, "bio keeps only claim row");
     }
@@ -1903,7 +1908,7 @@ mod hot_page_tests {
     #[tokio::test]
     async fn hot_page_has_five_window_buttons_and_defaults_to_three_days() {
         let ctx = test_ctx().await;
-        let (text, kb) = render_hot_page(&ctx, HotWindow::DEFAULT).await;
+        let (text, kb) = page_parts(render_hot_page(&ctx, HotWindow::DEFAULT).await);
         assert!(text.contains("热搜榜 · 近三天"), "{text}");
         assert!(text.contains("星际穿越"), "{text}");
         let row0 = &kb.inline_keyboard[0];
@@ -1930,7 +1935,7 @@ mod hot_page_tests {
     #[tokio::test]
     async fn discover_page_lists_category_buttons_three_per_row() {
         let ctx = test_ctx().await;
-        let (text, kb) = render_discover_categories(&ctx).await;
+        let (text, kb) = tg(render_discover_categories(&ctx).await);
         assert!(text.contains("发现领域"), "{text}");
         assert_eq!(kb.inline_keyboard.len(), 10); // 27 / 3 = 9 rows + back row
         let first: Vec<&str> = kb.inline_keyboard[0]
@@ -1953,7 +1958,7 @@ mod hot_page_tests {
     #[tokio::test]
     async fn discover_category_expands_keyword_buttons_then_search() {
         let ctx = test_ctx().await;
-        let (text, kb) = render_discover_keywords(&ctx, Some(0)).await;
+        let (text, kb) = tg(render_discover_keywords(&ctx, Some(0)).await);
         assert!(text.contains("同城交友"), "{text}");
         assert!(text.contains("点击关键词即可搜索"), "{text}");
         let first: Vec<&str> = kb.inline_keyboard[0]
@@ -1979,7 +1984,7 @@ mod hot_page_tests {
         for c in ctx.engine.storage.list_hot_categories().await.unwrap() {
             ctx.engine.storage.delete_hot_category(&c.slug).await.unwrap();
         }
-        let (text, kb) = render_discover_categories(&ctx).await;
+        let (text, kb) = tg(render_discover_categories(&ctx).await);
         assert!(text.contains("暂无分类"), "{text}");
         assert_eq!(kb.inline_keyboard.len(), 1);
         assert_eq!(kb.inline_keyboard[0][0].text, "🔙 返回");
@@ -2008,7 +2013,7 @@ mod hot_page_tests {
             })
             .await
             .unwrap();
-        let (text, _) = render_hot_page(&ctx, HotWindow::ThreeDays).await;
+        let (text, _) = tg(render_hot_page(&ctx, HotWindow::ThreeDays).await);
         assert!(text.contains("运营热词"), "{text}");
         assert!(!text.contains("隐藏热词"), "{text}");
         let first = text.lines().find(|l| l.starts_with("1.")).unwrap_or("");
@@ -2018,7 +2023,7 @@ mod hot_page_tests {
     #[tokio::test]
     async fn hot_page_yesterday_window_is_empty_for_fresh_searches() {
         let ctx = test_ctx().await;
-        let (text, _) = render_hot_page(&ctx, HotWindow::Yesterday).await;
+        let (text, _) = tg(render_hot_page(&ctx, HotWindow::Yesterday).await);
         assert!(text.contains("热搜榜 · 昨天"), "{text}");
         assert!(!text.contains("星际穿越"), "{text}");
     }
@@ -2026,7 +2031,7 @@ mod hot_page_tests {
     #[tokio::test]
     async fn rank_overview_lists_four_named_boards() {
         let ctx = test_ctx().await;
-        let (text, kb) = render_rank_overview(&ctx).await;
+        let (text, kb) = page_parts(render_rank_overview(&ctx).await);
         assert!(text.contains("🏆 排行榜"), "{text}");
         for name in ["⭐ 新秀榜", "📣 频道榜", "👥 群组榜", "🎉 内容榜"] {
             assert!(text.contains(name), "missing {name}: {text}");
@@ -2078,11 +2083,9 @@ mod hot_page_tests {
         let expected_suffix = format!(":{}", board_item.id);
         let has_direct = rows.iter().flatten().any(|b| {
             b.text == "📣 频道榜"
-                && matches!(
-                    &b.kind,
-                    teloxide::types::InlineKeyboardButtonKind::CallbackData(d)
-                        if d.starts_with("m:") && d.ends_with(&expected_suffix)
-                )
+                && b.kind == crate::page_view::ButtonKind::Callback
+                && b.target.starts_with("m:")
+                && b.target.ends_with(&expected_suffix)
         });
         assert!(has_direct, "ranking_board item should route to its menu node");
     }
@@ -2215,23 +2218,19 @@ mod hot_page_tests {
         };
         let inline_btn = menu_item_button(&ctx, &node, &hash).unwrap();
         let expected = format!("m:{hash}:77");
-        assert!(matches!(
-            &inline_btn.kind,
-            teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == &expected
-        ));
+        assert_eq!(inline_btn.kind, crate::page_view::ButtonKind::Callback);
+        assert_eq!(inline_btn.target, expected);
         node.payload = serde_json::json!({"mode": "new_message"});
         let new_btn = menu_item_button(&ctx, &node, &hash).unwrap();
-        assert!(matches!(
-            &new_btn.kind,
-            teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == &expected
-        ));
+        assert_eq!(new_btn.kind, crate::page_view::ButtonKind::Callback);
+        assert_eq!(new_btn.target, expected);
 
         let mut link_node = node.clone();
         link_node.id = 78;
         link_node.kind = "url".into();
         link_node.payload = serde_json::json!({"url": "https://example.com/a"});
         let link_btn = menu_item_button(&ctx, &link_node, &hash).unwrap();
-        assert!(matches!(link_btn.kind, teloxide::types::InlineKeyboardButtonKind::Url(_)));
+        assert_eq!(link_btn.kind, crate::page_view::ButtonKind::Url);
 
         let me = all
             .iter()
@@ -2303,6 +2302,13 @@ mod rank_render_tests {
         assert_eq!(search_text_units("a中"), 3);
     }
 }
+
+
+
+
+
+
+
 
 
 

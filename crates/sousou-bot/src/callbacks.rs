@@ -6,6 +6,7 @@
 //! - `g:<chat_id>:<action>`：群管设置开关
 
 use crate::handlers::{is_chat_admin, BotRuntimeContext, TgBot};
+use crate::input::{InputKind, PendingInput, INPUT_TTL};
 use crate::menu::{
     menu_hash, menu_node_opens_new_message, render_menu_node, start_page, try_render_tree_page,
 };
@@ -42,9 +43,6 @@ fn page_parts(page: PageView) -> (String, InlineKeyboardMarkup) {
     }
 }
 
-fn legacy_page(pair: (String, InlineKeyboardMarkup)) -> PageView {
-    PageView::from_legacy(pair.0, pair.1)
-}
 
 async fn show_page(bot: &TgBot, q: &CallbackQuery, page: PageView) {
     let (text, kb) = page_parts(page);
@@ -187,34 +185,31 @@ async fn handle_action(
                 .first()
                 .and_then(|s| HotWindow::from_code(s))
                 .unwrap_or(HotWindow::DEFAULT);
-            let (text, kb) = render_hot_page(&ctx, window).await;
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_hot_page(&ctx, window).await).await;
         }
         "discover.categories" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let idx = args.first().and_then(|s| s.parse::<usize>().ok());
-            let (text, kb) = match idx {
+            let page = match idx {
                 Some(_) => render_discover_keywords(&ctx, idx).await,
                 None => render_discover_categories(&ctx).await,
             };
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, page).await;
         }
         "ranking.overview" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_rank_overview(&ctx).await;
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_rank_overview(&ctx).await).await;
         }
         "ranking.board" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let key = args.first().copied().unwrap_or("");
-            let (text, kb) = render_rank_board(&ctx, key).await;
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_rank_board(&ctx, key).await).await;
         }
         "me.overview" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let page = match try_render_tree_page(&ctx, uid, &name, "me_overview").await {
                 Some(v) => v,
-                None => legacy_page(render_me_overview(&ctx, uid, &name).await),
+                None => render_me_overview(&ctx, uid, &name).await,
             };
             show_page(&bot, &q, page).await;
         }
@@ -222,22 +217,20 @@ async fn handle_action(
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let page = match try_render_tree_page(&ctx, uid, &name, "me_marketing").await {
                 Some(v) => v,
-                None => legacy_page(render_me_marketing(&ctx, uid).await),
+                None => render_me_marketing(&ctx, uid).await,
             };
             show_page(&bot, &q, page).await;
         }
         "me.billing" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_me_bills(&ctx, uid).await;
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_me_bills(&ctx, uid).await).await;
         }
         "me.recharge" => {
             let sub = args.first().copied().unwrap_or("root");
             match sub {
                 "usdt" => {
                     let _ = bot.answer_callback_query(q.id.clone()).await;
-                    let (text, kb) = render_me_usdt(&ctx);
-                    show_callback_page(&bot, &q, &text, kb).await;
+                    show_page(&bot, &q, render_me_usdt(&ctx)).await;
                 }
                 "okpay" => {
                     alert(&bot, &q, "Okpay 付款即将上线，请选择 USDT (TRC20)。").await;
@@ -247,10 +240,10 @@ async fn handle_action(
                 }
                 "cancel" => {
                     let _ = bot.answer_callback_query(q.id.clone()).await;
-                    if let Some((_, (prompt_id, _))) = ctx.recharge_prompts.remove(&uid) {
+                    if let Some(input) = ctx.inputs.take(uid) {
                         if let Some(message) = q.regular_message() {
                             let _ = bot
-                                .edit_message_text(message.chat.id, MessageId(prompt_id), "已取消充值。")
+                                .edit_message_text(message.chat.id, MessageId(input.prompt_id), "已取消充值。")
                                 .await;
                         }
                     }
@@ -262,7 +255,7 @@ async fn handle_action(
                     let _ = bot.answer_callback_query(q.id.clone()).await;
                     let page = match try_render_tree_page(&ctx, uid, &name, "me_recharge").await {
                         Some(v) => v,
-                        None => legacy_page(render_me_recharge("a:me.marketing")),
+                        None => render_me_recharge("a:me.marketing"),
                     };
                     show_page(&bot, &q, page).await;
                 }
@@ -270,7 +263,7 @@ async fn handle_action(
                     let _ = bot.answer_callback_query(q.id.clone()).await;
                     let page = match try_render_tree_page(&ctx, uid, &name, "me_recharge").await {
                         Some(v) => v,
-                        None => legacy_page(render_me_recharge("a:me.overview")),
+                        None => render_me_recharge("a:me.overview"),
                     };
                     show_page(&bot, &q, page).await;
                 }
@@ -280,7 +273,7 @@ async fn handle_action(
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let page = match try_render_tree_page(&ctx, uid, &name, "me_invite").await {
                 Some(v) => v,
-                None => legacy_page(render_me_invite(&ctx, uid, "a:me.overview").await),
+                None => render_me_invite(&ctx, uid, "a:me.overview").await,
             };
             show_page(&bot, &q, page).await;
         }
@@ -288,7 +281,7 @@ async fn handle_action(
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let page = match try_render_tree_page(&ctx, uid, &name, "me_growth").await {
                 Some(v) => v,
-                None => legacy_page(render_me_growth(&ctx, uid).await),
+                None => render_me_growth(&ctx, uid).await,
             };
             show_page(&bot, &q, page).await;
         }
@@ -303,19 +296,16 @@ async fn handle_action(
                     .put_setting(&key, &serde_json::json!(!current))
                     .await;
             }
-            let (text, kb) = render_me_report(&ctx, uid).await;
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_me_report(&ctx, uid).await).await;
         }
         "me.recall" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_me_recall(&ctx, uid).await;
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_me_recall(&ctx, uid).await).await;
         }
         "me.assets" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let kind = args.first().copied().unwrap_or("group");
-            let (text, kb) = render_me_assets(&ctx, uid, kind).await;
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_me_assets(&ctx, uid, kind).await).await;
         }
         "growth.auto_self" => {
             let a = me_assets(&ctx, uid).await;
@@ -346,8 +336,7 @@ async fn handle_action(
                     "自动自荐设置保存失败，请稍后重试。".to_string()
                 };
                 let _ = bot.answer_callback_query(q.id.clone()).text(msg).show_alert(true).await;
-                let (text, kb) = render_me_growth(&ctx, uid).await;
-                show_callback_page(&bot, &q, &text, kb).await;
+                show_page(&bot, &q, render_me_growth(&ctx, uid).await).await;
             } else {
                 alert(&bot, &q, "还没有可开启自动自荐的群组或频道，请先添加。").await;
             }
@@ -356,7 +345,7 @@ async fn handle_action(
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let page = match try_render_tree_page(&ctx, uid, &name, "earn").await {
                 Some(v) => v,
-                None => legacy_page(render_earn_home(&ctx, uid).await),
+                None => render_earn_home(&ctx, uid).await,
             };
             show_page(&bot, &q, page).await;
         }
@@ -364,7 +353,7 @@ async fn handle_action(
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let page = match try_render_tree_page(&ctx, uid, &name, "me_invite").await {
                 Some(v) => v,
-                None => legacy_page(render_me_invite(&ctx, uid, "a:earn.home").await),
+                None => render_me_invite(&ctx, uid, "a:earn.home").await,
             };
             show_page(&bot, &q, page).await;
         }
@@ -374,8 +363,7 @@ async fn handle_action(
                 let msg = claim_promo_reward(&bot, &ctx, uid, "badge").await;
                 alert(&bot, &q, msg).await;
             } else {
-                let (text, kb) = render_earn_badge();
-                show_callback_page(&bot, &q, &text, kb).await;
+                show_page(&bot, &q, render_earn_badge()).await;
             }
         }
         "earn.bio" => {
@@ -384,47 +372,40 @@ async fn handle_action(
                 let msg = claim_promo_reward(&bot, &ctx, uid, "bio").await;
                 alert(&bot, &q, msg).await;
             } else {
-                let (text, kb) = render_earn_bio();
-                show_callback_page(&bot, &q, &text, kb).await;
+                show_page(&bot, &q, render_earn_bio()).await;
             }
         }
         "help.home" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             let page = match try_render_tree_page(&ctx, uid, &name, "help").await {
                 Some(v) => v,
-                None => legacy_page(render_help_home(&ctx).await),
+                None => render_help_home(&ctx).await,
             };
             show_page(&bot, &q, page).await;
         }
         "help.search" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_search(&ctx);
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_help_search(&ctx)).await;
         }
         "help.index" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_index(&ctx);
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_help_index(&ctx)).await;
         }
         "help.admin" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_admin();
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_help_admin()).await;
         }
         "help.growth" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_growth();
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_help_growth()).await;
         }
         "help.commands" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_commands();
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_help_commands()).await;
         }
         "help.announce" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_announce();
-            show_callback_page(&bot, &q, &text, kb).await;
+            show_page(&bot, &q, render_help_announce()).await;
         }
         "help.support" => {
             alert(&bot, &q, "联系客服：请私聊 @sousou_vip_bot 或在本 Bot 内发送 /report 留言。").await;
@@ -464,7 +445,7 @@ async fn handle_action(
             let back_qid = args.get(1).copied().unwrap_or_default();
             if let Some(peer_id) = peer {
                 if let Ok(card) = ctx.engine.build_peer_preview(peer_id).await {
-                    let (html, kb) = render_peer_preview_card(&card, back_qid);
+                    let (html, kb) = page_parts(render_peer_preview_card(&card, back_qid));
                     if let Some(message) = q.regular_message() {
                         let _ = bot
                             .edit_message_text(message.chat.id, message.id, html)
@@ -531,10 +512,11 @@ async fn recharge_custom_prompt(
             }
         }
         if let Some(id) = prompt_id {
-            ctx.recharge_prompts
-                .retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(600));
-            ctx.recharge_prompts
-                .insert(q.from.id.0 as i64, (id, std::time::Instant::now()));
+            ctx.inputs.prune(INPUT_TTL);
+            ctx.inputs.set(
+                q.from.id.0 as i64,
+                PendingInput::new(InputKind::RechargeAmount, message.chat.id.0, id),
+            );
         }
     }
     Ok(())
@@ -727,13 +709,13 @@ async fn handle_search(
     };
     if let Ok(resp) = ctx.engine.search(req.clone()).await {
         let in_group = q.regular_message().map(|m| m.chat.is_group() || m.chat.is_supergroup()).unwrap_or(false);
-        let (html, kb) = render_search_page(
+        let (html, kb) = page_parts(render_search_page(
             &resp,
             &req,
             qid,
             ctx.endpoint.companion_bot_username.as_deref(),
             if in_group { PageContext::Group } else { PageContext::Private },
-        );
+        ));
         if let Some(message) = q.regular_message() {
             let _ = bot
                 .edit_message_text(message.chat.id, message.id, html)
@@ -779,5 +761,9 @@ mod tests {
         assert_eq!(kb.inline_keyboard.len(), 1);
     }
 }
+
+
+
+
 
 

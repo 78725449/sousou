@@ -3,13 +3,17 @@
 //! Telegram / MiniApp / 后台编排三个适配器共享同一批能力数据。
 
 use crate::handlers::{html_escape, truncate_chars, BotRuntimeContext, TgBot};
+use crate::page_view::{ButtonSpec, PageView};
 use crate::render::{escape_html, query_token};
 use chrono::Utc;
 use sousou_core::*;
 use teloxide::prelude::*;
 use teloxide::sugar::request::RequestLinkPreviewExt;
-use teloxide::types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode};
+use teloxide::types::{ChatId, InlineKeyboardMarkup, ParseMode};
 use url::Url;
+fn view(text: String, rows: Vec<Vec<ButtonSpec>>) -> PageView {
+    PageView { title: String::new(), body: text, rows, capability: None }
+}
 /// 🧭 发现领域及关键词（Miniapp 发现页左侧领域导航与 Bot「发现」共用）。
 /// 发现领域的热度来源：近三天热搜池（先有搜索计数，再有领域归属）。
 pub(crate) async fn discover_hot_clusters(
@@ -62,17 +66,17 @@ pub(crate) async fn discover_hot_clusters(
 
 /// 🧭 发现首页（menu|discover）：领域来自热搜词的聚类，按热度总量排序；
 /// 未归类的热搜词进入「新热词」桶。
-pub(crate) async fn render_discover_categories(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+pub(crate) async fn render_discover_categories(ctx: &BotRuntimeContext) -> PageView {
     let (clusters, _unmatched) = discover_hot_clusters(ctx).await;
     let text = if clusters.is_empty() {
         "🧭 发现领域\n\n暂无分类，请在后台「热搜管理 → 内容分类」创建。".to_string()
     } else {
         "🧭 发现领域\n\n点击领域查看关键词：".to_string()
     };
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
-    let mut row: Vec<InlineKeyboardButton> = Vec::new();
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    let mut row: Vec<ButtonSpec> = Vec::new();
     for (idx, c) in clusters.iter().enumerate() {
-        row.push(InlineKeyboardButton::callback(
+        row.push(ButtonSpec::callback(
             format!("{} {}", c.emoji, c.name),
             format!("a:discover.categories:{idx}"),
         ));
@@ -83,8 +87,8 @@ pub(crate) async fn render_discover_categories(ctx: &BotRuntimeContext) -> (Stri
     if !row.is_empty() {
         rows.push(row);
     }
-    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "a:nav.start")]);
-    (text, InlineKeyboardMarkup::new(rows))
+    rows.push(vec![ButtonSpec::callback("🔙 返回", "a:nav.start")]);
+    view(text, rows).with_capability("discover.categories")
 }
 
 /// 🧭 领域关键词（menu|discover|<idx> / menu|discover|new）：
@@ -92,7 +96,7 @@ pub(crate) async fn render_discover_categories(ctx: &BotRuntimeContext) -> (Stri
 pub(crate) async fn render_discover_keywords(
     ctx: &BotRuntimeContext,
     sel: Option<usize>,
-) -> (String, InlineKeyboardMarkup) {
+) -> PageView {
     let (clusters, unmatched) = discover_hot_clusters(ctx).await;
     let mut words: Vec<String> = Vec::new();
     let text = match sel {
@@ -121,8 +125,8 @@ pub(crate) async fn render_discover_keywords(
         }
     };
     words.truncate(12);
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
-    let mut row: Vec<InlineKeyboardButton> = Vec::new();
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    let mut row: Vec<ButtonSpec> = Vec::new();
     for kw in words {
         let token = query_token(&kw);
         if ctx.engine.storage.put_query_token(&token, &kw).await.is_err() {
@@ -132,7 +136,7 @@ pub(crate) async fn render_discover_keywords(
             "https://t.me/{}?start=q_{}",
             ctx.endpoint.username, token
         )) {
-            row.push(InlineKeyboardButton::url(kw, url));
+            row.push(ButtonSpec::url(kw, url.to_string()));
             if row.len() == 3 {
                 rows.push(std::mem::take(&mut row));
             }
@@ -141,8 +145,8 @@ pub(crate) async fn render_discover_keywords(
     if !row.is_empty() {
         rows.push(row);
     }
-    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "a:discover.categories")]);
-    (text, InlineKeyboardMarkup::new(rows))
+    rows.push(vec![ButtonSpec::callback("🔙 返回", "a:discover.categories")]);
+    view(text, rows).with_capability("discover.categories")
 }
 
 // ============================================================================
@@ -235,11 +239,11 @@ pub(crate) fn short_button_label(text: &str, max_chars: usize) -> String {
     out
 }
 
-pub(crate) async fn render_rank_overview(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+pub(crate) async fn render_rank_overview(ctx: &BotRuntimeContext) -> PageView {
     let defs = ordered_ranking_defs(&ctx.engine.storage.list_ranking_defs().await.unwrap_or_default());
     let mut text = String::from("<b>🏆 排行榜</b>\n按收录与运营数据定时重算；点下方按钮查看完整榜单。\n");
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
-    let mut btn_row: Vec<InlineKeyboardButton> = Vec::new();
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    let mut btn_row: Vec<ButtonSpec> = Vec::new();
     for d in &defs {
         let items = ctx
             .engine
@@ -267,7 +271,7 @@ pub(crate) async fn render_rank_overview(ctx: &BotRuntimeContext) -> (String, In
                 ));
             }
         }
-        btn_row.push(InlineKeyboardButton::callback(
+        btn_row.push(ButtonSpec::callback(
             format!("{} {}", rank_board_icon(&d.key), d.title),
             format!("a:ranking.board:{}", d.key),
         ));
@@ -278,11 +282,11 @@ pub(crate) async fn render_rank_overview(ctx: &BotRuntimeContext) -> (String, In
     if !btn_row.is_empty() {
         rows.push(btn_row);
     }
-    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "a:nav.start")]);
-    (text, InlineKeyboardMarkup::new(rows))
+    rows.push(vec![ButtonSpec::callback("🔙 返回", "a:nav.start")]);
+    view(text, rows).with_capability("ranking.overview")
 }
 
-pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> (String, InlineKeyboardMarkup) {
+pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> PageView {
     let defs = ordered_ranking_defs(&ctx.engine.storage.list_ranking_defs().await.unwrap_or_default());
     let Some(def) = defs.iter().find(|d| d.key == key) else {
         return render_rank_overview(ctx).await;
@@ -301,7 +305,7 @@ pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> (St
         rank_board_icon(&def.key),
         escape_html(&def.title)
     );
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     if items.is_empty() {
         text.push_str("\n暂无达标榜单数据");
     } else {
@@ -327,7 +331,7 @@ pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> (St
             if i < 5 && !title.is_empty() {
                 let token = query_token(&title);
                 if ctx.engine.storage.put_query_token(&token, &title).await.is_ok() {
-                    rows.push(vec![InlineKeyboardButton::callback(
+                    rows.push(vec![ButtonSpec::callback(
                         format!("🔎 {}", short_button_label(&title_disp, 18)),
                         format!("s:{token}:all:all:rel:1:all:0"),
                     )]);
@@ -336,23 +340,23 @@ pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> (St
         }
     }
     rows.push(vec![
-        InlineKeyboardButton::callback("🔙 返回榜单", "a:ranking.overview"),
-        InlineKeyboardButton::callback("🏠 首页", "a:nav.start"),
+        ButtonSpec::callback("🔙 返回榜单", "a:ranking.overview"),
+        ButtonSpec::callback("🏠 首页", "a:nav.start"),
     ]);
-    (text, InlineKeyboardMarkup::new(rows))
+    view(text, rows).with_capability("ranking.board")
 }
 // ============================================================================
 // 我的 / 营销中心 / 充值 / 邀请 / 增长台 / 增长报表 / 召回提醒
 // ============================================================================
 
-pub(crate) fn me_cb(label: impl Into<String>, data: impl Into<String>) -> InlineKeyboardButton {
-    InlineKeyboardButton::callback(label.into(), data.into())
+pub(crate) fn me_cb(label: impl Into<String>, data: impl Into<String>) -> ButtonSpec {
+    ButtonSpec::callback(label.into(), data.into())
 }
 
-pub(crate) fn me_url(label: impl Into<String>, raw: &str) -> InlineKeyboardButton {
+pub(crate) fn me_url(label: impl Into<String>, raw: &str) -> ButtonSpec {
     match Url::parse(raw) {
-        Ok(u) => InlineKeyboardButton::url(label.into(), u),
-        Err(_) => InlineKeyboardButton::callback(label.into(), "a:nav.soon:链接"),
+        Ok(u) => ButtonSpec::url(label.into(), u.to_string()),
+        Err(_) => ButtonSpec::callback(label.into(), "a:nav.soon:链接"),
     }
 }
 
@@ -455,7 +459,7 @@ pub(crate) async fn render_me_overview(
     ctx: &BotRuntimeContext,
     uid: i64,
     display_name: &str,
-) -> (String, InlineKeyboardMarkup) {
+) -> PageView {
     let a = me_assets(ctx, uid).await;
     let first = a.owned.first().map(|g| g.chat_title.clone()).unwrap_or_default();
     let auto = a.groups.len();
@@ -478,10 +482,10 @@ pub(crate) async fn render_me_overview(
         text.push_str(&format!("🎯 建议先做：为「{}」开启自荐", html_escape(&first)));
     }
     let _ = auto;
-    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+    view(text, Vec::new()).with_capability("me.overview")
 }
 
-pub(crate) async fn render_me_marketing(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+pub(crate) async fn render_me_marketing(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let a = me_assets(ctx, uid).await;
     let analytics = ctx.engine.storage.query_analytics(30, 5).await.ok();
     let mut text = String::new();
@@ -497,10 +501,10 @@ pub(crate) async fn render_me_marketing(ctx: &BotRuntimeContext, uid: i64) -> (S
         text.push_str("• 暂无统计数据\n");
     }
     text.push_str("\n👇 请选择广告类型");
-    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+    view(text, Vec::new()).with_capability("me.marketing")
 }
 
-pub(crate) async fn render_me_bills(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+pub(crate) async fn render_me_bills(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let orders = ctx
         .engine
         .storage
@@ -527,19 +531,19 @@ pub(crate) async fn render_me_bills(ctx: &BotRuntimeContext, uid: i64) -> (Strin
             ));
         }
     }
-    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+    view(text, Vec::new()).with_capability("me.billing")
 }
 
-pub(crate) fn render_me_recharge(_back_cb: &str) -> (String, InlineKeyboardMarkup) {
-    ("👇 请选择存款方式".to_string(), InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+pub(crate) fn render_me_recharge(_back_cb: &str) -> PageView {
+    view("👇 请选择存款方式".to_string(), Vec::new()).with_capability("me.recharge")
 }
 
-pub(crate) fn render_me_usdt(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+pub(crate) fn render_me_usdt(ctx: &BotRuntimeContext) -> PageView {
     let Some(pay) = &ctx.payment else {
-        return (
+        return view(
             "⚠️ 当前实例未配置在线支付，请联系管理员手动充值。".to_string(),
-            InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()),
-        );
+            Vec::new(),
+        ).with_capability("me.recharge");
     };
     let p = pay.provider();
     let s = pay.settings();
@@ -550,21 +554,21 @@ pub(crate) fn render_me_usdt(ctx: &BotRuntimeContext) -> (String, InlineKeyboard
         fmt_usdt2(s.min_cents),
         fmt_usdt2(s.max_cents)
     );
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     for cents in [1000_i64, 5000, 10000] {
         if cents >= s.min_cents && cents <= s.max_cents {
             rows.push(vec![me_cb(format!("💳 充值 {}", cents / 100), format!("a:me.recharge:{}", cents))]);
         }
     }
     rows.push(vec![me_cb("✏️ 自定义金额", "a:me.recharge:custom")]);
-    (text, InlineKeyboardMarkup::new(rows))
+    view(text, rows).with_capability("me.recharge")
 }
 
 pub(crate) async fn render_me_invite(
     ctx: &BotRuntimeContext,
     uid: i64,
     back_cb: &str,
-) -> (String, InlineKeyboardMarkup) {
+) -> PageView {
     let a = me_assets(ctx, uid).await;
     let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
     let share_text = "来搜搜搜索，发现更多频道与群组";
@@ -596,7 +600,7 @@ pub(crate) async fn render_me_invite(
     let rows = vec![
         vec![me_url("📨 电报分享 ↗", &tg_share), me_url("𝕏 分享到 X ↗", &x_share)],
     ];
-    (text, InlineKeyboardMarkup::new(rows))
+    view(text, rows).with_capability("me.invite")
 }
 
 pub(crate) async fn growth_state(ctx: &BotRuntimeContext, chat_id: i64) -> serde_json::Value {
@@ -723,7 +727,7 @@ pub(crate) async fn growth_snapshot(ctx: &BotRuntimeContext, a: &MeAssets) -> Gr
     snap
 }
 
-pub(crate) async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+pub(crate) async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let a = me_assets(ctx, uid).await;
     let snap = growth_snapshot(ctx, &a).await;
     let auto = a.owned.len().saturating_sub(snap.self_on);
@@ -775,10 +779,10 @@ pub(crate) async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> (Stri
         format!("📣 为「{}」开启自荐", first_off)
     };
     let rows = vec![vec![me_cb(action_label, "a:growth.auto_self:toggle")]];
-    (text, InlineKeyboardMarkup::new(rows))
+    view(text, rows).with_capability("me.growth")
 }
 
-pub(crate) async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+pub(crate) async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let a = me_assets(ctx, uid).await;
     let snap = growth_snapshot(ctx, &a).await;
     let weekly_on = weekly_report_enabled(ctx, uid).await;
@@ -831,10 +835,10 @@ pub(crate) async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> (Stri
     }
     let weekly_label = if weekly_on { "🔕 关闭群周报" } else { "🔔 开启群周报" };
     let rows = vec![vec![me_cb(weekly_label, "a:me.report:weekly")]];
-    (text, InlineKeyboardMarkup::new(rows))
+    view(text, rows).with_capability("me.report")
 }
 
-pub(crate) async fn render_me_recall(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+pub(crate) async fn render_me_recall(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let a = me_assets(ctx, uid).await;
     let snap = growth_snapshot(ctx, &a).await;
     let mut text = String::new();
@@ -855,14 +859,14 @@ pub(crate) async fn render_me_recall(ctx: &BotRuntimeContext, uid: i64) -> (Stri
             ));
         }
     }
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     for (i, (_id, title, _reason, kind)) in snap.recall.iter().take(6).enumerate() {
         rows.push(vec![me_cb(
             format!("{}. {}", i + 1, title),
             format!("a:me.assets:{}", kind),
         )]);
     }
-    (text, InlineKeyboardMarkup::new(rows))
+    view(text, rows).with_capability("me.recall")
 }
 
 /// 昵称 / 简介推广奖励领取：检查 Telegram 资料 → 每日一次 → 记账入联盟余额。
@@ -942,7 +946,7 @@ pub(crate) async fn render_me_assets(
     ctx: &BotRuntimeContext,
     uid: i64,
     kind: &str,
-) -> (String, InlineKeyboardMarkup) {
+) -> PageView {
     let a = me_assets(ctx, uid).await;
     let is_channel = kind == "channel";
     let list = if is_channel { &a.channels } else { &a.groups };
@@ -972,7 +976,7 @@ pub(crate) async fn render_me_assets(
     if list.is_empty() {
         text.push_str("\n还没有管理中的群组或频道。");
     }
-    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+    view(text, Vec::new()).with_capability("me.assets")
 }
 
 
@@ -980,7 +984,7 @@ pub(crate) async fn render_me_assets(
 // 帮助中心（menu|help）
 // ---------------------------------------------------------------------------
 
-pub(crate) async fn render_help_home(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+pub(crate) async fn render_help_home(ctx: &BotRuntimeContext) -> PageView {
     let mut text = String::new();
     text.push_str("❓ <b>搜搜 使用帮助</b>\n\n");
     text.push_str("💡 最快的用法：直接给我发送一个关键词，立即搜索群组、频道、视频。\n\n");
@@ -994,10 +998,10 @@ pub(crate) async fn render_help_home(ctx: &BotRuntimeContext) -> (String, Inline
         "认准 搜搜 永久用户名：@{}",
         html_escape(&ctx.endpoint.username)
     ));
-    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+    view(text, Vec::new()).with_capability("help.home")
 }
 
-pub(crate) fn render_help_search(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+pub(crate) fn render_help_search(ctx: &BotRuntimeContext) -> PageView {
     let bot = html_escape(&ctx.endpoint.username);
     let mut text = String::new();
     text.push_str("🔍 <b>怎么使用 搜搜 搜索</b>\n\n");
@@ -1009,10 +1013,10 @@ pub(crate) fn render_help_search(ctx: &BotRuntimeContext) -> (String, InlineKeyb
     text.push_str("发送 /s 关键词 或 /so 关键词。群主开启群内搜索后，也可以直接发送普通关键词。\n\n");
     text.push_str("查群/频道状态\n");
     text.push_str("把公开链接或 @用户名 直接发给 搜搜，即可查看收录、权重、曝光和相似推荐。");
-    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+    view(text, Vec::new()).with_capability("help.home")
 }
 
-pub(crate) fn render_help_index(ctx: &BotRuntimeContext) -> (String, InlineKeyboardMarkup) {
+pub(crate) fn render_help_index(ctx: &BotRuntimeContext) -> PageView {
     let mut text = String::new();
     text.push_str("📕 <b>怎么收录群组或频道</b>\n\n");
     text.push_str("1. 群组或频道需要有可公开访问的链接\n");
@@ -1022,10 +1026,10 @@ pub(crate) fn render_help_index(ctx: &BotRuntimeContext) -> (String, InlineKeybo
     text.push_str("频道还可以申请内容收录，让具体帖子、视频和图片直接获得搜索曝光。\n\n");
     text.push_str("💡 直接把群/频道链接发给 搜搜，也能立即查看当前缺少哪一步。");
     let _ = &ctx.endpoint.username;
-    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+    view(text, Vec::new()).with_capability("help.home")
 }
 
-pub(crate) fn render_help_admin() -> (String, InlineKeyboardMarkup) {
+pub(crate) fn render_help_admin() -> PageView {
     let mut text = String::new();
     text.push_str("🛡 <b>群组与频道管理</b>\n\n");
     text.push_str("群组\n");
@@ -1036,10 +1040,10 @@ pub(crate) fn render_help_admin() -> (String, InlineKeyboardMarkup) {
     text.push_str("/config 打开群设置 · 收益在「我的」菜单查看\n");
     text.push_str("/submit 提交收录（需机器人管理员）· /report 举报违规\n\n");
     text.push_str("💡 管理命令需要在群内使用；处罚类命令请回复目标消息。");
-    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+    view(text, Vec::new()).with_capability("help.home")
 }
 
-pub(crate) fn render_help_growth() -> (String, InlineKeyboardMarkup) {
+pub(crate) fn render_help_growth() -> PageView {
     let mut text = String::new();
     text.push_str("📈 <b>增长与曝光</b>\n\n");
     text.push_str("搜搜 把群主和频道主的增长动作集中在「搜搜增长台」：\n\n");
@@ -1050,10 +1054,10 @@ pub(crate) fn render_help_growth() -> (String, InlineKeyboardMarkup) {
     text.push_str("⚡ 助力：邀请用户帮助目标获得更多曝光\n");
     text.push_str("💲 营销中心：用关键词/广告等产品放大流量\n\n");
     text.push_str("💡 先完成收录，再在增长台处理系统给出的唯一下一步。");
-    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+    view(text, Vec::new()).with_capability("help.home")
 }
 
-pub(crate) fn render_help_commands() -> (String, InlineKeyboardMarkup) {
+pub(crate) fn render_help_commands() -> PageView {
     let mut text = String::new();
     text.push_str("⌨️ <b>搜搜 常用命令</b>\n\n");
     text.push_str("私聊\n");
@@ -1066,24 +1070,24 @@ pub(crate) fn render_help_commands() -> (String, InlineKeyboardMarkup) {
     text.push_str("/config 打开群设置\n");
     text.push_str("/cancel 取消当前输入\n\n");
     text.push_str("💡 群内管理命令需要机器人具备管理员权限。");
-    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+    view(text, Vec::new()).with_capability("help.home")
 }
 
-pub(crate) fn render_help_announce() -> (String, InlineKeyboardMarkup) {
+pub(crate) fn render_help_announce() -> PageView {
     let mut text = String::new();
     text.push_str("📰 <b>官方公告</b>\n\n");
     text.push_str("• 搜搜 搜索与收录持续开放，提交后进入审核队列。\n");
     text.push_str("• 群主收益按日结算，满额可在小程序申请提现，管理员人工复核。\n");
     text.push_str("• 官方防失联导航频道：@sousou_cn\n");
     text.push_str("• 专享备用号：@sousou_vip_bot\n");
-    (text, InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()))
+    view(text, Vec::new()).with_capability("help.home")
 }
 
 // ---------------------------------------------------------------------------
 // 赚钱（menu|earn）：奖励总览 + 个人简介 / 昵称奖励
 // ---------------------------------------------------------------------------
 
-pub(crate) async fn render_earn_home(ctx: &BotRuntimeContext, uid: i64) -> (String, InlineKeyboardMarkup) {
+pub(crate) async fn render_earn_home(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
     let share_text = "来搜搜搜索，发现更多频道与群组";
     let tg_share = format!(
@@ -1100,10 +1104,10 @@ pub(crate) async fn render_earn_home(ctx: &BotRuntimeContext, uid: i64) -> (Stri
     text.push_str(&format!("<code>{}</code>", html_escape(&link)));
     let _ = &ctx.endpoint.username;
     let rows = vec![vec![me_url("🎁 一键分享赚 USDT ↗", &tg_share)]];
-    (text, InlineKeyboardMarkup::new(rows))
+    view(text, rows).with_capability("earn.home")
 }
 
-pub(crate) fn render_earn_badge() -> (String, InlineKeyboardMarkup) {
+pub(crate) fn render_earn_badge() -> PageView {
     let mut text = String::new();
     text.push_str("🏷 <b>昵称新手推广奖励</b>\n\n");
     text.push_str("将 搜搜 加入昵称，即可领取奖励。\n");
@@ -1111,10 +1115,10 @@ pub(crate) fn render_earn_badge() -> (String, InlineKeyboardMarkup) {
     text.push_str("轻触复制\n");
     text.push_str("<code>搜搜</code>");
     let rows = vec![vec![me_cb("🎁 领取奖励", "a:earn.badge:claim")]];
-    (text, InlineKeyboardMarkup::new(rows))
+    view(text, rows).with_capability("earn.badge")
 }
 
-pub(crate) fn render_earn_bio() -> (String, InlineKeyboardMarkup) {
+pub(crate) fn render_earn_bio() -> PageView {
     let mut text = String::new();
     text.push_str("🏅 <b>个人简介推广奖励</b>\n\n");
     text.push_str("把个人邀请链接挂到 Telegram 简介，即可领取奖励。\n");
@@ -1122,10 +1126,10 @@ pub(crate) fn render_earn_bio() -> (String, InlineKeyboardMarkup) {
     text.push_str("轻触复制\n");
     text.push_str("<code>来搜搜搜索，发现更多频道与群组</code>");
     let rows = vec![vec![me_cb("🎁 领取奖励", "a:earn.bio:claim")]];
-    (text, InlineKeyboardMarkup::new(rows))
+    view(text, rows).with_capability("earn.bio")
 }
 
-pub(crate) fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str) -> (String, InlineKeyboardMarkup) {
+pub(crate) fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str) -> PageView {
     let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
     let share_text = "来搜搜搜索，发现更多频道与群组";
     let tg_share = format!(
@@ -1139,7 +1143,7 @@ pub(crate) fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str
     );
     let _ = back_cb;
     let rows = vec![vec![me_url("🎁 一键分享赚 USDT ↗", &tg_share)]];
-    (text, InlineKeyboardMarkup::new(rows))
+    view(text, rows).with_capability("earn.invite")
 }
 
 /// 内置动态页面渲染器（文本 + 默认键盘）；由 menu_items 的 kind=builtin 节点引用。
@@ -1149,7 +1153,7 @@ pub(crate) async fn render_builtin_page(
     display_name: &str,
     page: &str,
     back_cb: &str,
-) -> Option<(String, InlineKeyboardMarkup)> {
+) -> Option<PageView> {
     match page {
         "me_overview" => Some(render_me_overview(ctx, uid, display_name).await),
         "me_marketing" => Some(render_me_marketing(ctx, uid).await),
@@ -1184,7 +1188,7 @@ pub(crate) async fn render_builtin_page(
 pub(crate) async fn render_hot_page(
     ctx: &BotRuntimeContext,
     window: HotWindow,
-) -> (String, InlineKeyboardMarkup) {
+) -> PageView {
     let now = Utc::now();
     let (from, to) = window.range(now);
     let rows = ctx
@@ -1230,7 +1234,7 @@ pub(crate) async fn render_hot_page(
         }
     }
 
-    let mut kb_rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    let mut kb_rows: Vec<Vec<ButtonSpec>> = Vec::new();
     kb_rows.push(
         HotWindow::ALL
             .iter()
@@ -1240,11 +1244,11 @@ pub(crate) async fn render_hot_page(
                 } else {
                     w.label().to_string()
                 };
-                InlineKeyboardButton::callback(label, format!("a:hot.window:{}", w.code()))
+                ButtonSpec::callback(label, format!("a:hot.window:{}", w.code()))
             })
             .collect(),
     );
-    let mut kw_row: Vec<InlineKeyboardButton> = Vec::new();
+    let mut kw_row: Vec<ButtonSpec> = Vec::new();
     for (i, r) in hot.iter().enumerate() {
         let token = query_token(&r.keyword);
         if ctx.engine.storage.put_query_token(&token, &r.keyword).await.is_err() {
@@ -1254,7 +1258,7 @@ pub(crate) async fn render_hot_page(
             "https://t.me/{}?start=q_{}",
             ctx.endpoint.username, token
         )) {
-            kw_row.push(InlineKeyboardButton::url(
+            kw_row.push(ButtonSpec::url(
                 format!("{}. {}", i + 1, truncate_chars(&r.keyword, 22)),
                 url,
             ));
@@ -1266,9 +1270,12 @@ pub(crate) async fn render_hot_page(
     if !kw_row.is_empty() {
         kb_rows.push(kw_row);
     }
-    kb_rows.push(vec![InlineKeyboardButton::callback("🔙 返回菜单", "a:nav.start")]);
-    (text, InlineKeyboardMarkup::new(kb_rows))
+    kb_rows.push(vec![ButtonSpec::callback("🔙 返回菜单", "a:nav.start")]);
+    view(text, kb_rows).with_capability("hot.window")
 }
+
+
+
 
 
 

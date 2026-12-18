@@ -6,7 +6,7 @@
 //! - MiniApp 适配器 → 现有主题组件（搜索页热榜 / 发现页保持既有 UI，仅数据同源）；
 //! - 后台编排适配器 → 与 Telegram 适配器同构的真实预览。
 //!
-//! 旧渲染器在迁移期可以用 [`PageView::from_legacy`] 桥接，迁移完成后删除。
+//! 所有页面渲染器直接产出 `PageView`；本模块不含任何旧键盘桥接。
 
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 
@@ -36,6 +36,7 @@ pub enum ButtonKind {
     Callback,
     Url,
     WebApp,
+    SwitchInline,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +57,10 @@ impl ButtonSpec {
 
     pub fn webapp(text: impl Into<String>, url: impl Into<String>) -> Self {
         Self { text: text.into(), kind: ButtonKind::WebApp, target: url.into() }
+    }
+
+    pub fn switch_inline(text: impl Into<String>, query: impl Into<String>) -> Self {
+        Self { text: text.into(), kind: ButtonKind::SwitchInline, target: query.into() }
     }
 }
 
@@ -110,6 +115,11 @@ impl PageView {
         self
     }
 
+    pub fn with_rows(mut self, rows: Vec<Vec<ButtonSpec>>) -> Self {
+        self.rows = rows.into_iter().filter(|r| !r.is_empty()).collect();
+        self
+    }
+
     pub fn row(mut self, buttons: Vec<ButtonSpec>) -> Self {
         if !buttons.is_empty() {
             self.rows.push(buttons);
@@ -121,34 +131,6 @@ impl PageView {
         if !buttons.is_empty() {
             self.rows.push(buttons);
         }
-    }
-
-    /// 兼容旧渲染器：迁移期把 `(text, keyboard)` 包成 PageView，行为不变。
-    pub fn from_legacy(text: impl Into<String>, kb: InlineKeyboardMarkup) -> Self {
-        let rows = kb
-            .inline_keyboard
-            .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .map(|b| {
-                        let InlineKeyboardButton { text, kind } = b;
-                        match kind {
-                            teloxide::types::InlineKeyboardButtonKind::Url(url) => {
-                                ButtonSpec::url(text, url.to_string())
-                            }
-                            teloxide::types::InlineKeyboardButtonKind::WebApp(info) => {
-                                ButtonSpec::webapp(text, info.url.to_string())
-                            }
-                            teloxide::types::InlineKeyboardButtonKind::CallbackData(data) => {
-                                ButtonSpec::callback(text, data)
-                            }
-                            _ => ButtonSpec::callback(text, String::new()),
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        Self { title: String::new(), body: text.into(), rows, capability: None }
     }
 
     /// 用于消息发送的正文：优先 `body`，为空时退回 `title`。
@@ -174,7 +156,9 @@ impl PageView {
         }
         for row in &self.rows {
             for b in row {
-                if b.kind != ButtonKind::Callback && b.target.parse::<url::Url>().is_err() {
+                if matches!(b.kind, ButtonKind::Url | ButtonKind::WebApp)
+                    && b.target.parse::<url::Url>().is_err()
+                {
                     return Err(PageViewError::InvalidUrl(b.target.clone()));
                 }
             }
@@ -211,6 +195,9 @@ impl PageView {
                                 .map_err(|_| PageViewError::InvalidUrl(b.target.clone()))?,
                         },
                     ),
+                    ButtonKind::SwitchInline => {
+                        InlineKeyboardButton::switch_inline_query_current_chat(b.text, b.target)
+                    }
                 };
                 out.push(button);
             }
@@ -247,19 +234,5 @@ mod tests {
         assert_eq!(text, "正文");
         assert_eq!(kb.inline_keyboard.len(), 2);
     }
-
-    #[test]
-    fn legacy_bridge_keeps_callback_and_url_buttons() {
-        let kb = InlineKeyboardMarkup::new(vec![vec![
-            InlineKeyboardButton::callback("A", "menu|home"),
-            InlineKeyboardButton::url("B", "https://t.me/x".parse().unwrap()),
-        ]]);
-        let p = PageView::from_legacy("text", kb);
-        assert_eq!(p.rows.len(), 1);
-        assert_eq!(p.rows[0][0].kind, ButtonKind::Callback);
-        assert_eq!(p.rows[0][1].kind, ButtonKind::Url);
-    }
 }
-
-
 

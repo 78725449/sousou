@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 use sousou_core::*;
-use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
+use crate::page_view::{ButtonSpec, PageView};
 use url::Url;
 
 /// Deterministic short token for a query, so pagination `callback_data` and `/start`
@@ -158,7 +158,7 @@ pub fn render_search_page(
     qid: &str,
     companion_video_bot: Option<&str>,
     ctx: PageContext,
-) -> (String, InlineKeyboardMarkup) {
+) -> PageView {
     let mut html = String::with_capacity(2048);
     let query = escape_html(&truncate(resp.query.trim(), 30));
     let pages = resp.total_candidates.div_ceil(resp.page_size.max(1)).max(1);
@@ -215,7 +215,7 @@ pub fn render_search_page(
     let minor_code = if req.minor_filter { "1" } else { "0" };
     let vsub_code = req.video_filter.code();
     let mark = |on: bool, label: &str| if on { format!("✓{label}") } else { label.to_string() };
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     let cb = |kind: &str, vsub: &str, sort: &str, page: usize, minor: &str| {
         format!("s:{qid}:all:{vsub}:{sort}:{page}:{kind}:{minor}")
     };
@@ -238,7 +238,7 @@ pub fn render_search_page(
                 .map(|(code, emoji)| {
                     let on = kind_code == *code;
                     let next = if on { "all" } else { *code };
-                    InlineKeyboardButton::callback(
+                    ButtonSpec::callback(
                         mark(on, emoji),
                         cb(next, "all", sort_code, 1, minor_code),
                     )
@@ -257,7 +257,7 @@ pub fn render_search_page(
                     .map(|(vc, label)| {
                         let on = *vc == vsub_code;
                         let next = if on { "all" } else { *vc };
-                        InlineKeyboardButton::callback(
+                        ButtonSpec::callback(
                             mark(on, label),
                             cb("video", next, sort_code, 1, minor_code),
                         )
@@ -268,14 +268,14 @@ pub fn render_search_page(
     }
 
     if ctx == PageContext::Private {
-        let mut controls: Vec<InlineKeyboardButton> = Vec::new();
+        let mut controls: Vec<ButtonSpec> = Vec::new();
         // 综合 <-> 最新 toggle: the label shows the mode you would switch TO.
         let (next_sort, sort_label) = if sort_code == "new" {
             ("rel", "♻️ 综合")
         } else {
             ("new", "🆕 最新")
         };
-        controls.push(InlineKeyboardButton::callback(
+        controls.push(ButtonSpec::callback(
             sort_label,
             cb(kind_code, vsub_code, next_sort, 1, minor_code),
         ));
@@ -285,18 +285,18 @@ pub fn render_search_page(
         } else {
             ("1", "🔞 过滤")
         };
-        controls.push(InlineKeyboardButton::callback(
+        controls.push(ButtonSpec::callback(
             minor_label,
             cb(kind_code, vsub_code, sort_code, 1, next_minor),
         ));
         if resp.page > 1 {
-            controls.push(InlineKeyboardButton::callback(
+            controls.push(ButtonSpec::callback(
                 "‹ 上一页",
                 cb(kind_code, vsub_code, sort_code, resp.page - 1, minor_code),
             ));
         }
         if resp.has_next_page {
-            controls.push(InlineKeyboardButton::callback(
+            controls.push(ButtonSpec::callback(
                 "下一页",
                 cb(kind_code, vsub_code, sort_code, resp.page + 1, minor_code),
             ));
@@ -308,7 +308,7 @@ pub fn render_search_page(
     if ctx == PageContext::Private {
         if let Some(first) = resp.hits.first() {
             if matches!(first.document.doc_kind, DocKind::Channel | DocKind::Group) && first.document.peer_id != 0 {
-                rows.push(vec![InlineKeyboardButton::callback(
+                rows.push(vec![ButtonSpec::callback(
                     format!("「{}」详情与相关频道", truncate(&first.document.peer_title, 14)),
                     format!("a:search.peer:{}:{qid}", first.document.peer_id),
                 )]);
@@ -320,14 +320,14 @@ pub fn render_search_page(
         if let Ok(parsed_url) = Url::parse(&btn_ad.target_url) {
             let label = truncate(&btn_ad.title, 30);
             let label = if label.chars().next().is_some_and(is_decoration) { label } else { format!("📌 {label}") };
-            rows.push(vec![InlineKeyboardButton::url(label, parsed_url)]);
+            rows.push(vec![ButtonSpec::url(label, parsed_url.to_string())]);
         }
     }
 
-    (html, InlineKeyboardMarkup::new(rows))
+    PageView::new("", html).with_capability("search.keyword").with_rows(rows)
 }
 
-pub fn render_peer_preview_card(card: &PeerPreviewCard, back_qid: &str) -> (String, InlineKeyboardMarkup) {
+pub fn render_peer_preview_card(card: &PeerPreviewCard, back_qid: &str) -> PageView {
     let p = &card.peer;
     let kind = if p.peer_type == "channel" { "📢 频道" } else { "👥 群组" };
     let mut html = format!("<b>{}</b>\n{}", escape_html(&truncate(&p.title, 40)), kind);
@@ -373,11 +373,11 @@ pub fn render_peer_preview_card(card: &PeerPreviewCard, back_qid: &str) -> (Stri
     let mut row = Vec::new();
     if let Some(u) = &p.username {
         if let Ok(url) = Url::parse(&format!("https://t.me/{u}")) {
-            row.push(InlineKeyboardButton::url("打开频道", url));
+            row.push(ButtonSpec::url("打开频道", url.to_string()));
         }
     }
-    row.push(InlineKeyboardButton::callback("‹ 返回结果", format!("s:{back_qid}:all:all:rel:1")));
-    (html, InlineKeyboardMarkup::new(vec![row]))
+    row.push(ButtonSpec::callback("‹ 返回结果", format!("s:{back_qid}:all:all:rel:1")));
+    PageView::new("", html).with_capability("search.peer").with_rows(vec![row])
 }
 
 #[cfg(test)]
@@ -401,4 +401,6 @@ mod tests {
         assert_eq!(format_count(210_000_000), "2.1亿");
     }
 }
+
+
 

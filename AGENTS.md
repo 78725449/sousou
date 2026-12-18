@@ -325,7 +325,7 @@
 ## 17. Bot 引擎 / 三端适配器契约（2026-12-18 锁定）
 
 - **唯一能力目录**：`crates/sousou-bot/src/capabilities.rs`。新增任何 Bot/MiniApp 能力必须先登记 `Capability`（id / title / group / status / surfaces / miniapp 策略），再写实现；未实现的能力为 `Planned`，由 `planned_page()` 统一渲染“筹备中”，禁止挂空壳入口。
-- **唯一页面契约**：`crates/sousou-bot/src/page_view.rs`。业务只产出 `PageView { title, body, rows, capability }`；Telegram 键盘、MiniApp JSON、后台预览都由各自适配器消费同一份 PageView。迁移期允许 `PageView::from_legacy(text, keyboard)` 桥接，迁移完成后删除桥接。
+- **唯一页面契约**：`crates/sousou-bot/src/page_view.rs`。业务只产出 `PageView { title, body, rows, capability }`；Telegram 键盘、MiniApp JSON、后台预览都由各自适配器消费同一份 PageView。`pages.rs` / `menu.rs` / `render.rs` 已全部改为原生 PageView，`from_legacy` 桥接已删除。
 - **三个平级适配器，一套业务**：
   - Telegram 适配器 → 消息正文 + InlineKeyboard；
   - MiniApp 适配器 → 现有主题组件；
@@ -334,6 +334,7 @@
 - **命令与导航**：`crates/sousou-bot/src/commands.rs` 是斜杠命令的唯一来源；`menu_items` 是多级按钮导航的唯一来源；二者只指向 capability，不承载业务。旧 maotan 命令（`/wallet /withdraw /newad /group_settings`）标记 `published=false`，迁移完成后删除。
 - **回调协议**：`m:<menu_hash>:<node>`（菜单树，版本化）、`a:<capability_id>:<args>`（能力动作）、`s:`（搜索会话，保留）、`g:`（群管状态机，保留）。新代码禁止再新增 `me| / earn| / help| / menu| / rank| / p| / w|` 等旧命名空间。
 - **命令基线**（SOSO）：私聊 `/start /hotkeys /rank /invite /submit /recharge /report /cancel`；群成员 `/report`；群管理 `/config /report`。其余目标命令（`/key /privacy /s /so /mygroup /verify` 与治理命令）按 Planned 登记后再上线。
-- **模块边界**：`handlers.rs` 只做更新入口；回调分派在 `callbacks.rs`；页面渲染在 `pages.rs`；菜单树在 `menu.rs`；不允许在 handlers 里继续堆页面文案与键盘拼装。
-- **迁移状态（2026-12-18）**：`m:` / `a:` / `s:` / `g:` 分发已在 `callbacks.rs` 落地；旧 `me| / earn| / help| / menu| / rank| / w| / p|` 已不再由任何页面生成。`pages.rs` 仍以 `PageView::from_legacy` 桥接，下一步改为原生 PageView。
+- **模块边界**：`handlers.rs` 只做更新入口；回调分派在 `callbacks.rs`；页面渲染在 `pages.rs`；菜单树在 `menu.rs`；输入态在 `input.rs`（`PendingInput`，统一 10 分钟 TTL）；不允许在 handlers 里继续堆页面文案与键盘拼装。
+- **迁移状态（2026-12-18）**：`m:` / `a:` / `s:` / `g:` 分发已在 `callbacks.rs` 落地；旧 `me| / earn| / help| / menu| / rank| / w| / p|` 已不再由任何页面生成；`pages.rs` / `menu.rs` / `render.rs` 已原生产出 PageView；充值输入态已迁移到 `PendingInput`。
+
 

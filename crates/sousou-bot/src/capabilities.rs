@@ -66,6 +66,7 @@ pub const CAPABILITIES: &[Capability] = &[
     cap("ranking.overview", "榜单总览", "搜索", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Frozen),
     cap("ranking.board", "四榜明细", "搜索", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Frozen),
     cap("search.keyword", "关键词搜索", "搜索", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Frozen),
+    cap("search.peer", "频道/群组详情卡", "搜索", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("search.aggregate", "聚合搜索（自有+第三方）", "搜索", CapabilityStatus::Planned, TG_MINI, MiniappPolicy::Frozen),
     // ── 我的 / 增长 ────────────────────────────────────────────
     cap("me.overview", "我的总览", "我的", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Rebuilt),
@@ -184,3 +185,5 @@ mod tests {
         assert!(planned_page("nope").is_none());
     }
 }
+
+
