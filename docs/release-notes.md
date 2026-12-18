@@ -1,8 +1,8 @@
 # 搜搜 SouSou 发布说明
 
-> 更新时间：2026-12-17  
+> 更新时间：2026-12-19
 > 当前版本：`v0.1`（内部可用）  
-> 当前分支：`refactor/generalize`  
+> 当前分支：`main`
 > 仓库：`78725449/sousou`（private）  
 > 许可证：AGPL-3.0-only
 
@@ -69,6 +69,7 @@
 - 采集节点调度、分布式 `sousou-agent` 的生产化。
 - 第三方搜索协议号执行器真号联调（TD-009）。
 - 财务对账、通知告警、备份恢复、版本发布记录。
+- 子 Bot 收益结算与查询统计（TD-015）；子 Bot 内打开 MiniApp 的独立会话签发（TD-016）。
 
 ## 3. 已取得里程碑
 
@@ -90,7 +91,7 @@
 | 2026-12-17 | 关键词执行器与触发链路 | MTProto executor 发词/解析/回调翻页；listener 更新流监听关键词；搜索入口异步触发聚合任务；聚合搜索/顺路采集开关（TD-009 待真号联调） |
 | 2026-12-17 | 任务管理与搜索门禁 | 迁移 `0031`：`search_tasks` / `search_task_events` / `bot_jobs` / `group_events`；任务队列页面；收录内容页面；群内搜索开关/长度/限速/豁免/去重；延迟删除持久化 |
 | 2026-12-17 | 运维页面重构与处置风险 | `收录内容→内容收录`、`审核风控→风控审核`、`举报处理→处置风险`；资源/链接并入类型/内容；顶部选择器顺序与状态体系统一；迁移 `0033` 支持举报与风险预警事件、警告状态 |
-| 2026-12-18 | 父子 Bot 主干 | 迁移 `0038_sub_bot_instances.sql`；共享菜单/引擎/钱包；Token 加密、动态 supervisor、品牌关键词名称校验、资料巡检/漂移暂停；后台子 Bot 页与 MiniApp「我的机器人」 |
+| 2026-12-18/19 | 父子 Bot 与 BOT列表 | 迁移 `0038_bot_instances` + `0039_bot_clone_menu`；系统级多 BOT 仅由后台「BOT列表 → 添加BOT」创建，用户克隆 BOT 仅由系统 BOT 对话「我的 → 克隆机器人」创建；Token 加密（`BOT_TOKEN_ENC_KEY`）、资料守卫/停用通知、收益受益人；BOT列表顶部渠道/受益人/状态筛选+搜索、状态开关、活跃用户、最后活跃；用户列表 x/x/x |
 
 关键提交：
 
@@ -156,9 +157,13 @@
 
 - **前端资源嵌入**：`admin.js/admin.css` 通过 `include_str!` 编译进二进制，改完必须重新构建并 cache-bust。
 - **旧链接**：`#analytics` 已回落控制中心；外部系统若依赖独立分析页需改链接。
-- **迁移编号**：当前最新 `0026`，下一个 `0027`；旧文档中的 0008 已过期。
+- **迁移编号**：当前最新 `0039_bot_clone_menu.sql`，下一个 `0040`；旧文档中的 0008/0026 等编号已过期。
 - **视频基线**：任何泛化改动不得改变 `VERTICAL_PROFILE=video` 输出；`SafetySentinel` 不可弱化。
-- **生产前置**：默认 `ADMIN_API_TOKEN` 必须替换；内存 fallback 仅用于演示，重启会丢数据；上线前必须接 PostgreSQL/Redis 并做备份。
+- **生产前置（2026-12-19 锁定）**：
+  - **`BOT_TOKEN_ENC_KEY`**：子 Bot Token 静态加密主密钥（AES 替代方案 `v1:` 认证加密）；生产环境必须固定配置并做密钥备份（64 位 hex 或强口令），只放服务端环境变量/密钥管理，禁止入 Git/前端/日志。**密钥丢失或更换会导致已有 `bot_instances.token_cipher` 无法解密，必须重新录入 Token**。
+  - **`ADMIN_API_TOKEN`**：后台当前为**单管理员口令模式**。访问后台页面后在登录框输入管理口令，前端对 `/api/admin/*` 请求携带 `x-admin-token`；不是 Telegram 账号登录。生产必须替换默认 `sousou-admin-dev-token` 为强随机值，并通过 HTTPS/反向代理、VPN/内网或 IP 白名单保护后台入口。
+  - 父子 Bot 的 `BOT_TOKEN_ENC_KEY` 与后台登录无关；两者不可复用同一密钥。
+  - 默认 `ADMIN_API_TOKEN` 必须替换；内存 fallback 仅用于演示，重启会丢数据；上线前必须接 PostgreSQL/Redis 并做备份。
 - **AGPL**：对外提供网络服务须履行 AGPL 源码开放义务。
 
 ## 7. 验证与发布
@@ -183,7 +188,8 @@ cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Au
 - [ ] `cargo check --workspace` 通过
 - [ ] `cargo test --workspace` 通过
 - [ ] 后台 JS 语法检查通过
-- [ ] `ADMIN_API_TOKEN`、`PAYMENT_WEBHOOK_SECRET` 已替换为随机长串
+- [ ] `ADMIN_API_TOKEN`、`PAYMENT_WEBHOOK_SECRET` 已替换为随机长串；后台入口已加 HTTPS/VPN/IP 限制
+- [ ] `BOT_TOKEN_ENC_KEY` 已在服务端固定配置并备份（更换/丢失会导致旧 Bot Token 无法解密）
 - [ ] PostgreSQL / Redis / 索引卷已挂载并验证重启不丢数据
 - [ ] 迁移编号连续、无重复
 - [ ] 视频基线回归通过
@@ -205,6 +211,15 @@ cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Au
 - 聚合搜索与顺路采集可开关，且自有/聚合去重排序稳定。
 - 四榜算法与收录规则可配置并定时重算。
 - 系统设置/权限配置完成表单化。
+
+## 2026-12-19 父子 BOT / BOT列表与运维安全契约（务必保留）
+
+- **系统级多 BOT 唯一入口**：后台 `BOT管理 → BOT列表 → 添加BOT`（手动填 Token + 名称）。环境变量 `TELOXIDE_TOKEN` / `BOT_MATRIX_CONFIG` 的主 BOT 作为启动引导与只读行合并展示；不再从其他页面或 MiniApp 添加系统 BOT。
+- **用户克隆 BOT 唯一入口**：系统级 BOT 对话中 `我的 → 克隆机器人`。发送 Token 的 Telegram 用户即 `owner_tg_uid` / 受益人，自动初始化名称（必须含品牌关键词）、简介/描述并推送使用规则；Token 消息立即删除；每用户最多 3 个；克隆入口对子 BOT 隐藏。
+- **BOT列表表单契约**：顶部容器为 渠道 / 受益人 / 状态 选择器 + 搜索框 + 搜索 + 添加BOT + 刷新；列表列为 BOT / 受益人 / 状态（开关）/ 资料 / 活跃用户（近 7 天去重搜索用户）/ 最后活跃（最后处理更新或搜索任务时间）/ 操作。后台添加的系统级 BOT 与用户克隆 BOT 除「受益人」列外视觉与操作一致（系统级=品牌名，用户克隆=用户 uid）。
+- **资料守卫**：用户克隆 BOT 启动与每次工作入口第一步校验名称/签名/描述；违规立即 `is_active=false`、暂停收益，并用该子 BOT 通知受益人。
+- **职责解耦**：添加系统级 BOT 只写一条 `bot_instances`（`owner_tg_uid=NULL`）并推资料，由 supervisor 每 20 秒读取并复用同一 `launch_bot_runtime`（菜单/PageView/搜索/钱包共用）；无按 BOT 硬编码、无需重启或改环境变量。同一 `bot_username` 禁止同时作为环境变量主 BOT 与后台系统 BOT，禁止把用户已克隆 BOT 再加入系统 BOT，避免重复 polling。
+- **登录与密钥**：后台是 `ADMIN_API_TOKEN` 单管理员口令（`x-admin-token`，非 Telegram 登录）；`BOT_TOKEN_ENC_KEY` 是子 BOT Token 静态加密密钥（`v1:` 认证加密）。两者独立，生产必须在服务端固定配置并限制后台访问，密钥丢失/更换需重新录入所有子 BOT Token。
 
 ## 2026-12-18 编排工作台 v3（同源模拟输入 / 紧凑面板 / Bot 资料契约）
 - v3.10（2026-12-18）：修复实时预览点击按钮后丢失「超级管理员 / 指令」引用标题的问题——实时预览保留发出的消息与引用块（与 TG 原地编辑消息一致），只替换正文与按钮，画面不跳动。
