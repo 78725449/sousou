@@ -88,6 +88,18 @@ pub(crate) fn menu_item_button(
             let raw = it.payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
             Url::parse(raw).ok().map(|_| ButtonSpec::webapp(label.clone(), raw))
         }
+        "capability" => {
+            let cap = it.payload.get("capability").and_then(|v| v.as_str()).unwrap_or("");
+            let args = it.payload.get("args").and_then(|v| v.as_str()).unwrap_or("");
+            if cap.is_empty() {
+                None
+            } else {
+                Some(ButtonSpec::callback(
+                    label.clone(),
+                    crate::page_view::action_callback(cap, args),
+                ))
+            }
+        }
         "action" => match it.payload.get("action").and_then(|v| v.as_str()).unwrap_or("") {
             "add_to_group" => {
                 let raw = format!("https://t.me/{}?startgroup=add", ctx.endpoint.username);

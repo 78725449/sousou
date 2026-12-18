@@ -4130,6 +4130,7 @@ const BOT_MENU_KINDS = [
   ['hot_keywords', '热搜榜（内置）'],
   ['category_list', '发现领域（内置）'],
   ['ranking_index', '排行榜（内置）'],
+  ['capability', '能力动作（直接调用 a: 回调）'],
 ];
 
 const BOT_CLICK_MODES = [
@@ -4271,6 +4272,7 @@ function botMenuTargetSummary(node, childCount) {
     case 'hot_keywords': return '内置页：热搜榜';
     case 'category_list': return '内置页：发现领域';
     case 'ranking_index': return '内置页：排行榜总览';
+    case 'capability': return `能力：${(node.payload && node.payload.capability) || '未选择'}`;
     default: return botMenuKindLabel(node.kind);
   }
 }
@@ -4280,18 +4282,22 @@ function botMenuDefaultPayload(kind) {
     case 'builtin': return { page: 'me_overview' };
     case 'ranking_board': return { board: 'newcomer' };
     case 'action': return { action: 'me' };
+    case 'capability': return { capability: 'hot.window', args: '' };
     case 'url':
     case 'webapp': return { url: '' };
     default: return {};
   }
 }
 async function renderBots() {
-  const [ov, menuData, rootData, publicMenu] = await Promise.all([
+  const [ov, menuData, rootData, publicMenu, capData] = await Promise.all([
     api('/api/admin/overview'),
     api('/api/admin/menu-items'),
     api('/api/admin/menu-root').catch(() => ({ text: '' })),
     api('/api/menu').catch(() => ({ bot_username: null })),
+    api('/api/admin/capabilities').catch(() => ({ capabilities: [] })),
   ]);
+  const botCapabilities = Array.isArray(capData.capabilities) ? capData.capabilities : [];
+  const readyCapabilities = botCapabilities.filter((c) => c.status === 'ready');
   const bots = Array.isArray(ov.bots) ? ov.bots : [];
   const botUsername = (publicMenu && publicMenu.bot_username ? String(publicMenu.bot_username).replace(/^@/, '') : '') || 'sousou_bot';
   let rootText = rootData && typeof rootData.text === 'string' ? rootData.text : '';
@@ -5138,6 +5144,16 @@ async function renderBots() {
     const actionSel = h('select', { 'aria-label': '快捷动作' },
       BOT_ACTIONS.map(([v, label]) => h('option', { value: v, selected: v === ((sel.payload && sel.payload.action) || 'me'), text: label })));
     const urlInput = h('input', { type: 'text', value: (sel.payload && sel.payload.url) || '', placeholder: 'https://...', 'aria-label': '目标链接' });
+    const capDefault = (sel.payload && sel.payload.capability) || (readyCapabilities[0] ? readyCapabilities[0].id : 'hot.window');
+    const capOptions = botCapabilities.map((c) => h('option', {
+      value: c.id, selected: c.id === capDefault, disabled: c.status !== 'ready',
+      text: `${c.status === 'ready' ? '•' : '○'} ${c.title} · ${c.id}`,
+    }));
+    if (!botCapabilities.some((c) => c.id === capDefault)) {
+      capOptions.unshift(h('option', { value: capDefault, selected: true, text: capDefault }));
+    }
+    const capSel = h('select', { 'aria-label': '能力动作' }, capOptions);
+    const capArgsInput = h('input', { type: 'text', value: (sel.payload && sel.payload.args) || '', placeholder: '可选，如 24h / channel / 1', 'aria-label': '能力参数' });
     const visibilitySel = h('select', { 'aria-label': '可见范围' },
       BOT_VISIBILITY.map(([v, label]) => h('option', { value: v, selected: v === (sel.visibility || 'all'), text: label })));
     const enabledInput = h('input', { type: 'checkbox', checked: sel.enabled !== false, 'aria-label': '启用该按钮' });
@@ -5147,6 +5163,10 @@ async function renderBots() {
     const builtinField = h('label', { class: 'field bot-span-2' }, h('span', { text: '内置动态页面' }), builtinSel);
     const boardField = h('label', { class: 'field bot-span-2' }, h('span', { text: '目标榜单' }), boardSel);
     const actionField = h('label', { class: 'field bot-span-2' }, h('span', { text: '快捷动作' }), actionSel);
+    const capField = h('label', { class: 'field bot-span-2' }, h('span', { text: '能力动作（a: 回调）' }), capSel,
+      h('small', { class: 'help', text: '能力来自统一能力目录；已登记但未实现的能力显示为灰色不可选。' }));
+    const capArgsField = h('label', { class: 'field bot-span-2' }, h('span', { text: '能力参数（可选）' }), capArgsInput,
+      h('small', { class: 'help', text: '按能力约定填写，如热搜时间窗 24h / 榜单 key / 发现分类序号。' }));
     const urlField = h('label', { class: 'field bot-span-2' }, h('span', { text: '目标链接' }), urlInput,
       h('small', { class: 'help', text: '必须以 https:// 开头；点击按钮直接打开链接。' }));
 
@@ -5159,6 +5179,8 @@ async function renderBots() {
       builtinField.hidden = isUrl || kind !== 'builtin';
       boardField.hidden = isUrl || kind !== 'ranking_board';
       actionField.hidden = isUrl || kind !== 'action';
+      capField.hidden = isUrl || kind !== 'capability';
+      capArgsField.hidden = isUrl || kind !== 'capability';
     };
     syncFields();
     const refresh = (delay = 0) => {
@@ -5192,17 +5214,28 @@ async function renderBots() {
     kindSel.addEventListener('change', () => {
       sel.kind = kindSel.value;
       const p = botMenuDefaultPayload(sel.kind);
+      if (sel.kind === 'capability' && readyCapabilities.length && !readyCapabilities.some((c) => c.id === p.capability)) {
+        p.capability = readyCapabilities[0].id;
+      }
       if (modeSel.value === 'new_message') p.mode = 'new_message';
       sel.payload = p;
       if (sel.kind === 'builtin') builtinSel.value = p.page;
       if (sel.kind === 'ranking_board') boardSel.value = p.board;
       if (sel.kind === 'action') actionSel.value = p.action;
+      if (sel.kind === 'capability') { capSel.value = p.capability || ''; capArgsInput.value = p.args || ''; }
       syncFields();
       refresh(0);
     });
     builtinSel.addEventListener('change', () => { sel.payload = { ...(sel.payload || {}), page: builtinSel.value }; refresh(0); });
     boardSel.addEventListener('change', () => { sel.payload = { ...(sel.payload || {}), board: boardSel.value }; refresh(0); });
     actionSel.addEventListener('change', () => { sel.payload = { ...(sel.payload || {}), action: actionSel.value }; refresh(0); });
+    capSel.addEventListener('change', () => { sel.payload = { ...(sel.payload || {}), capability: capSel.value }; refresh(0); });
+    const syncCapArgs = (delay) => {
+      sel.payload = { ...(sel.payload || {}), capability: capSel.value, args: capArgsInput.value.trim() };
+      refresh(delay);
+    };
+    capArgsInput.addEventListener('input', () => syncCapArgs(450));
+    capArgsInput.addEventListener('change', () => syncCapArgs(0));
     const syncUrl = () => {
       if (modeSel.value === 'url') sel.kind = 'url';
       sel.payload = { ...(sel.payload || {}), url: urlInput.value };
@@ -5250,7 +5283,7 @@ async function renderBots() {
       h('div', { class: 'bot-inspector-scroll' },
         h('p', { class: 'bot-inspector-edit-tip', text: '单击选中，双击打开；右键手机中的按钮或文本可编辑文案/菜单文本并调用全部操作。' }),
         h('div', { class: 'bot-inspector-grid bot-simple-grid' },
-          modeField, kindField, builtinField, boardField, actionField, urlField, visibilityField, enabledCheck)),
+          modeField, kindField, builtinField, boardField, actionField, capField, capArgsField, urlField, visibilityField, enabledCheck)),
       actions));
   };
 

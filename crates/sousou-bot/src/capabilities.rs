@@ -109,6 +109,7 @@ pub const CAPABILITIES: &[Capability] = &[
     cap("group.moderation", "群管治理命令", "群管", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("wallet.withdraw", "收益提现", "钱包", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
     cap("ads.center", "广告中心", "营销", CapabilityStatus::Planned, TG_MINI, MiniappPolicy::Rebuilt),
+    cap("menu.tree", "自定义子菜单", "后台", CapabilityStatus::Ready, TG_ORCH, MiniappPolicy::Absent),
     cap("menu.preview", "菜单编排预览", "后台", CapabilityStatus::Ready, TG_ORCH, MiniappPolicy::Absent),
 ];
 

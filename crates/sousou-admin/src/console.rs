@@ -71,6 +71,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/menu-root", get(get_menu_root_admin).post(set_menu_root_admin))
         .route("/api/admin/menu-preview", get(preview_menu_admin))
         .route("/api/admin/brand", get(admin_get_brand).post(admin_set_brand))
+        .route("/api/admin/capabilities", get(admin_list_capabilities))
         .route("/api/admin/menu-items/{id}", delete(delete_menu_item_admin))
         .route("/api/admin/rankings", get(list_rankings_admin).post(upsert_ranking_def_admin))
         .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))
@@ -5016,7 +5017,8 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
         | "submenu"
         | "builtin"
         | "url"
-        | "webapp" => {}
+        | "webapp"
+        | "capability" => {}
         other => return Err(ApiError::bad_request(format!("unsupported menu kind: {other}"))),
     }
     let payload = body.payload.unwrap_or_else(|| json!({}));
@@ -5057,6 +5059,25 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
                 return Err(ApiError::bad_request("url/webapp payload.url must start with https://"));
             }
         }
+        "capability" => {
+            let cap_id = payload.get("capability").and_then(|v| v.as_str()).unwrap_or("");
+            match sousou_bot::capabilities::find(cap_id) {
+                Some(c) if c.status == sousou_bot::capabilities::CapabilityStatus::Ready => {}
+                Some(_) => {
+                    return Err(ApiError::bad_request(format!(
+                        "capability {cap_id} is planned and cannot be placed in the menu yet"
+                    )));
+                }
+                None => return Err(ApiError::bad_request(format!("unknown capability: {cap_id}"))),
+            }
+            if let Some(args) = payload.get("args").and_then(|v| v.as_str()) {
+                if args.len() > 32 || args.chars().any(|c| c.is_control() || c == ':') {
+                    return Err(ApiError::bad_request(
+                        "capability payload.args must be <= 32 chars without control chars or ':'",
+                    ));
+                }
+            }
+        }
         _ => {}
     }
     let visibility = match body.visibility.trim() {
@@ -5087,6 +5108,17 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
                     return Err(ApiError::bad_request("menu tree is too deep"));
                 }
             }
+        }
+    }
+
+    // 菜单契约：同一父节点下同一 slot 最多 5 个按钮（与后台编排器一致）。
+    if body.slot >= 0 {
+        let row_count = all_items
+            .iter()
+            .filter(|m| m.parent_id == body.parent_id && m.slot == body.slot && m.id != body.id)
+            .count();
+        if row_count >= 5 {
+            return Err(ApiError::bad_request("menu row already has 5 buttons (max 5 per row)"));
         }
     }
 
@@ -5934,6 +5966,36 @@ pub struct HotCategoryReq {
     pub keywords: Option<Vec<String>>,
     pub sort: Option<i32>,
     pub enabled: Option<bool>,
+}
+
+/// 能力目录（唯一来源：sousou_bot::capabilities::CAPABILITIES），供后台编排页选择能力动作。
+pub async fn admin_list_capabilities() -> ApiResult {
+    use sousou_bot::capabilities::{CapabilityStatus, CAPABILITIES};
+    let caps: Vec<Value> = CAPABILITIES
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "title": c.title,
+                "group": c.group,
+                "status": match c.status {
+                    CapabilityStatus::Ready => "ready",
+                    CapabilityStatus::Planned => "planned",
+                },
+                "surfaces": c.surfaces.iter().map(|s| match s {
+                    sousou_bot::capabilities::Surface::Telegram => "telegram",
+                    sousou_bot::capabilities::Surface::MiniApp => "miniapp",
+                    sousou_bot::capabilities::Surface::Orchestrator => "orchestrator",
+                }).collect::<Vec<_>>(),
+                "miniapp": match c.miniapp {
+                    sousou_bot::capabilities::MiniappPolicy::Frozen => "frozen",
+                    sousou_bot::capabilities::MiniappPolicy::Rebuilt => "rebuilt",
+                    sousou_bot::capabilities::MiniappPolicy::Absent => "absent",
+                },
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "capabilities": caps })))
 }
 
 pub async fn admin_get_brand(State(st): State<AdminState>) -> ApiResult {
