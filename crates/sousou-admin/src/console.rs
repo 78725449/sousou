@@ -72,6 +72,14 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/menu-preview", get(preview_menu_admin))
         .route("/api/admin/brand", get(admin_get_brand).post(admin_set_brand))
         .route("/api/admin/bot-profile", get(admin_get_bot_profile).post(admin_set_bot_profile))
+        .route(
+            "/api/admin/bot-instances",
+            get(admin_list_bot_instances).post(admin_bind_bot_instance),
+        )
+        .route("/api/admin/bot-instances/{username}", delete(admin_delete_bot_instance))
+        .route("/api/admin/bot-instances/{username}/name", post(admin_rename_bot_instance))
+        .route("/api/admin/bot-instances/{username}/active", post(admin_set_bot_instance_active))
+        .route("/api/admin/bot-instances/{username}/sync-profile", post(admin_sync_bot_instance_profile))
         .route("/api/admin/capabilities", get(admin_list_capabilities))
         .route("/api/admin/orchestration-schema", get(admin_orchestration_schema))
         .route("/api/admin/bot-simulate", post(admin_bot_simulate))
@@ -177,7 +185,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult = std::result::Result<Json<Value>, ApiError>;
+pub type ApiResult = std::result::Result<Json<Value>, ApiError>;
 
 async fn audit(st: &AdminState, action: &str, target: &str, detail: Value) {
     if let Err(e) = st.engine.storage.append_audit_log(action, target, &detail).await {
@@ -4554,7 +4562,7 @@ pub async fn apply_group_indexing(
     State(st): State<AdminState>,
     Json(req): Json<ApplyIndexingReq>,
 ) -> ApiResult {
-    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+    let Some(uid) = crate::webapp_session(&headers, &st).await.map(|s| s.uid) else {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "missing or invalid Telegram initData",
@@ -5762,7 +5770,7 @@ pub async fn public_brand(State(st): State<AdminState>) -> ApiResult {
 
 /// MiniApp 任务中心：当前 Telegram 用户的最近搜索任务（需 initData）。
 pub async fn webapp_tasks(headers: HeaderMap, State(st): State<AdminState>) -> ApiResult {
-    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+    let Some(uid) = crate::webapp_session(&headers, &st).await.map(|s| s.uid) else {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "missing or invalid Telegram initData",
@@ -6261,6 +6269,494 @@ pub async fn admin_set_brand(
     Ok(Json(json!({ "ok": true, "brand": brand })))
 }
 
+// ----------------------------------------------------------------------------
+// 子 Bot（父子 Bot）：用户自建渠道，共用同一菜单树 / PageView / 搜索引擎 / 钱包
+// ----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct BindBotReq {
+    pub token: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub owner_tg_uid: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct WebappBindBotReq {
+    pub token: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct BotNameReq {
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+pub struct BotActiveReq {
+    pub active: bool,
+}
+
+fn bot_instance_json(i: &BotInstance) -> Value {
+    json!({
+        "bot_username": i.bot_username,
+        "bot_id": i.bot_id,
+        "owner_tg_uid": i.owner_tg_uid,
+        "bot_name": i.bot_name,
+        "token_masked": i.token_masked,
+        "profile_mode": i.profile_mode.as_str(),
+        "is_active": i.is_active,
+        "profile_aligned": i.profile_aligned,
+        "profile_drift": i.profile_drift,
+        "revenue_enabled": i.revenue_enabled,
+        "last_profile_check_at": i.last_profile_check_at,
+        "last_seen_at": i.last_seen_at,
+        "total_queries": i.total_queries,
+        "created_at": i.created_at,
+        "updated_at": i.updated_at,
+    })
+}
+
+fn sub_bot_policy_json(brand: &sousou_bot::brand::Brand) -> Value {
+    json!({
+        "brand": { "name": brand.name, "latin": brand.latin },
+        "name_keywords": [brand.name, brand.latin],
+        "default_name": sousou_bot::profile::default_sub_bot_name(brand),
+        "max_per_user": sousou_bot::profile::MAX_SUB_BOTS_PER_USER,
+        "token_encryption_configured": std::env::var(sousou_bot::token_crypto::TOKEN_ENC_KEY_ENV)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false),
+    })
+}
+
+/// 绑定/更新子 Bot 的唯一入口：校验 Token、名称、归属与数量上限，加密落库并推送资料。
+async fn bind_sub_bot_instance(
+    st: &AdminState,
+    raw_token: &str,
+    raw_name: Option<&str>,
+    owner_tg_uid: Option<i64>,
+    allow_takeover: bool,
+) -> std::result::Result<BotInstance, ApiError> {
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    let name = match raw_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => sousou_bot::profile::validate_sub_bot_name(name, &brand)
+            .map_err(ApiError::bad_request)?,
+        None => sousou_bot::profile::default_sub_bot_name(&brand),
+    };
+    let token = raw_token.trim();
+    if token.is_empty() {
+        return Err(ApiError::bad_request("Bot Token 不能为空"));
+    }
+    // 先加密：未配置 BOT_TOKEN_ENC_KEY 时直接返回明确提示，不发起外部请求。
+    let token_cipher = sousou_bot::token_crypto::encrypt_token(token)
+        .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e))?;
+    let identity = sousou_bot::profile::verify_token(token)
+        .await
+        .map_err(|e| ApiError::bad_request(format!("Bot Token 校验失败：{e}")))?;
+    if st
+        .config
+        .bot_endpoints
+        .iter()
+        .any(|b| b.username.eq_ignore_ascii_case(&identity.username))
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "该 Bot 已是平台主 Bot，无需绑定为子 Bot",
+        ));
+    }
+
+    let owner = owner_tg_uid.filter(|uid| *uid > 0);
+    let existing = st.engine.storage.get_bot_instance(&identity.username).await?;
+    if let Some(prev) = &existing {
+        if !allow_takeover {
+            if let Some(prev_owner) = prev.owner_tg_uid {
+                if Some(prev_owner) != owner {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "该 Bot 已被其他用户绑定",
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(uid) = owner {
+        let replacing_same = existing
+            .as_ref()
+            .is_some_and(|e| e.owner_tg_uid == Some(uid));
+        if !replacing_same {
+            let owned = st
+                .engine
+                .storage
+                .list_bot_instances()
+                .await?
+                .into_iter()
+                .filter(|i| i.owner_tg_uid == Some(uid))
+                .count();
+            if owned >= sousou_bot::profile::MAX_SUB_BOTS_PER_USER {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    format!("每个用户最多绑定 {} 个机器人", sousou_bot::profile::MAX_SUB_BOTS_PER_USER),
+                ));
+            }
+        }
+    }
+
+    let canonical_username = existing
+        .as_ref()
+        .map(|e| e.bot_username.clone())
+        .unwrap_or_else(|| identity.username.clone());
+    let now = Utc::now();
+    let mut inst = existing.clone().unwrap_or_else(|| BotInstance {
+        bot_username: canonical_username.clone(),
+        bot_id: None,
+        owner_tg_uid: None,
+        bot_name: String::new(),
+        token_cipher: String::new(),
+        token_masked: String::new(),
+        profile_mode: BotProfileMode::FullAccess,
+        companion_bot_username: None,
+        is_active: true,
+        profile_aligned: true,
+        profile_drift: Vec::new(),
+        revenue_enabled: true,
+        last_profile_check_at: None,
+        last_seen_at: None,
+        total_queries: 0,
+        created_at: now,
+        updated_at: now,
+    });
+    inst.bot_username = canonical_username;
+    inst.bot_id = Some(identity.id);
+    inst.owner_tg_uid = owner.or(inst.owner_tg_uid);
+    inst.bot_name = name.clone();
+    inst.token_cipher = token_cipher;
+    inst.token_masked = sousou_bot::token_crypto::mask_token(token);
+    inst.profile_mode = BotProfileMode::FullAccess;
+    inst.is_active = true;
+    inst.profile_aligned = true;
+    inst.profile_drift.clear();
+    inst.revenue_enabled = true;
+    inst.updated_at = now;
+    let saved = st.engine.storage.upsert_bot_instance(&inst).await?;
+
+    let global_profile = sousou_bot::profile::load(&st.engine, &brand).await;
+    let resolved = sousou_bot::profile::named_profile(&global_profile, &brand, &name);
+    match sousou_bot::profile::push_to_token(token, &resolved).await {
+        Ok(()) => {
+            let _ = st
+                .engine
+                .storage
+                .set_bot_instance_profile_state(&saved.bot_username, true, &[], true)
+                .await;
+        }
+        Err(e) => {
+            tracing::warn!("sub-bot @{} initial profile push failed: {e}", saved.bot_username);
+            let _ = st
+                .engine
+                .storage
+                .set_bot_instance_profile_state(&saved.bot_username, false, &[], false)
+                .await;
+        }
+    }
+    st.engine
+        .storage
+        .get_bot_instance(&saved.bot_username)
+        .await?
+        .ok_or_else(|| ApiError::not_found("bot instance"))
+}
+
+async fn owned_sub_bot(
+    st: &AdminState,
+    username: &str,
+    owner_uid: Option<i64>,
+) -> std::result::Result<BotInstance, ApiError> {
+    let inst = st
+        .engine
+        .storage
+        .get_bot_instance(username)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("bot @{username}")))?;
+    if let Some(uid) = owner_uid {
+        if inst.owner_tg_uid != Some(uid) {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "not your bot"));
+        }
+    }
+    Ok(inst)
+}
+
+/// 更新实例名称并立即向 Telegram 推送新资料；推送失败时保留已保存名称但标记未对齐。
+async fn rename_sub_bot_instance(
+    st: &AdminState,
+    inst: &BotInstance,
+    raw_name: &str,
+) -> std::result::Result<BotInstance, ApiError> {
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    let name = sousou_bot::profile::validate_sub_bot_name(raw_name, &brand)
+        .map_err(ApiError::bad_request)?;
+    let mut next = inst.clone();
+    next.bot_name = name.clone();
+    next.updated_at = Utc::now();
+    let saved = st.engine.storage.upsert_bot_instance(&next).await?;
+    let token = sousou_bot::token_crypto::decrypt_token(&saved.token_cipher)
+        .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e))?;
+    let global_profile = sousou_bot::profile::load(&st.engine, &brand).await;
+    let resolved = sousou_bot::profile::named_profile(&global_profile, &brand, &name);
+    match sousou_bot::profile::push_to_token(&token, &resolved).await {
+        Ok(()) => {
+            let _ = st
+                .engine
+                .storage
+                .set_bot_instance_profile_state(&saved.bot_username, true, &[], true)
+                .await;
+            Ok(st
+                .engine
+                .storage
+                .get_bot_instance(&saved.bot_username)
+                .await?
+                .unwrap_or(saved))
+        }
+        Err(e) => {
+            let _ = st
+                .engine
+                .storage
+                .set_bot_instance_profile_state(&saved.bot_username, false, &[], false)
+                .await;
+            Err(ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                format!("名称已保存，但同步 Telegram 资料失败：{e}"),
+            ))
+        }
+    }
+}
+
+async fn admin_list_bot_instances(State(st): State<AdminState>) -> ApiResult {
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    let instances = st.engine.storage.list_bot_instances().await?;
+    let mut out = sub_bot_policy_json(&brand);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "instances".to_string(),
+            Value::Array(instances.iter().map(bot_instance_json).collect()),
+        );
+    }
+    Ok(Json(out))
+}
+
+async fn admin_bind_bot_instance(
+    State(st): State<AdminState>,
+    Json(req): Json<BindBotReq>,
+) -> ApiResult {
+    let inst = bind_sub_bot_instance(&st, &req.token, req.name.as_deref(), req.owner_tg_uid, true).await?;
+    audit(
+        &st,
+        "bot_instance.bind",
+        &format!("bot:{}", inst.bot_username),
+        json!({ "owner_tg_uid": inst.owner_tg_uid, "name": inst.bot_name }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&inst) })))
+}
+
+async fn admin_rename_bot_instance(
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+    Json(req): Json<BotNameReq>,
+) -> ApiResult {
+    let inst = owned_sub_bot(&st, &username, None).await?;
+    let updated = rename_sub_bot_instance(&st, &inst, &req.name).await?;
+    audit(
+        &st,
+        "bot_instance.rename",
+        &format!("bot:{}", updated.bot_username),
+        json!({ "name": updated.bot_name }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated) })))
+}
+
+async fn admin_set_bot_instance_active(
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+    Json(req): Json<BotActiveReq>,
+) -> ApiResult {
+    let _ = owned_sub_bot(&st, &username, None).await?;
+    let updated = st
+        .engine
+        .storage
+        .set_bot_instance_active(&username, req.active)
+        .await?;
+    if !updated {
+        return Err(ApiError::not_found(format!("bot @{username}")));
+    }
+    audit(
+        &st,
+        "bot_instance.active",
+        &format!("bot:{username}"),
+        json!({ "active": req.active }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "active": req.active })))
+}
+
+async fn admin_delete_bot_instance(
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+) -> ApiResult {
+    let inst = owned_sub_bot(&st, &username, None).await?;
+    let deleted = st.engine.storage.delete_bot_instance(&inst.bot_username).await?;
+    if !deleted {
+        return Err(ApiError::not_found(format!("bot @{username}")));
+    }
+    audit(
+        &st,
+        "bot_instance.delete",
+        &format!("bot:{}", inst.bot_username),
+        json!({ "owner_tg_uid": inst.owner_tg_uid }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn admin_sync_bot_instance_profile(
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+) -> ApiResult {
+    let inst = owned_sub_bot(&st, &username, None).await?;
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    let name = sousou_bot::profile::validate_sub_bot_name(&inst.bot_name, &brand)
+        .map_err(ApiError::bad_request)?;
+    let token = sousou_bot::token_crypto::decrypt_token(&inst.token_cipher)
+        .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e))?;
+    let global_profile = sousou_bot::profile::load(&st.engine, &brand).await;
+    let resolved = sousou_bot::profile::named_profile(&global_profile, &brand, &name);
+    if let Err(e) = sousou_bot::profile::push_to_token(&token, &resolved).await {
+        return Err(ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            format!("同步 Telegram 资料失败：{e}"),
+        ));
+    }
+    st.engine
+        .storage
+        .set_bot_instance_profile_state(&inst.bot_username, true, &[], true)
+        .await?;
+    let updated = st
+        .engine
+        .storage
+        .get_bot_instance(&inst.bot_username)
+        .await?
+        .unwrap_or(inst);
+    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated) })))
+}
+
+// ---- MiniApp「我的 → 我的机器人」：只操作当前签名用户的绑定 ----
+
+pub async fn webapp_list_bots(headers: HeaderMap, State(st): State<AdminState>) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    let instances = st.engine.storage.list_bot_instances().await?;
+    let mine: Vec<&BotInstance> = instances
+        .iter()
+        .filter(|i| i.owner_tg_uid == Some(session.uid))
+        .collect();
+    let mut out = sub_bot_policy_json(&brand);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "bots".to_string(),
+            Value::Array(mine.iter().map(|i| bot_instance_json(i)).collect()),
+        );
+    }
+    Ok(Json(out))
+}
+
+pub async fn webapp_bind_bot(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Json(req): Json<WebappBindBotReq>,
+) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let inst = bind_sub_bot_instance(&st, &req.token, req.name.as_deref(), Some(session.uid), false).await?;
+    audit(
+        &st,
+        "bot_instance.bind_user",
+        &format!("bot:{}", inst.bot_username),
+        json!({ "owner_tg_uid": session.uid, "name": inst.bot_name }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&inst) })))
+}
+
+pub async fn webapp_rename_bot(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+    Json(req): Json<BotNameReq>,
+) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let inst = owned_sub_bot(&st, &username, Some(session.uid)).await?;
+    let updated = rename_sub_bot_instance(&st, &inst, &req.name).await?;
+    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated) })))
+}
+
+pub async fn webapp_set_bot_active(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+    Json(req): Json<BotActiveReq>,
+) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let inst = owned_sub_bot(&st, &username, Some(session.uid)).await?;
+    let updated = st
+        .engine
+        .storage
+        .set_bot_instance_active(&inst.bot_username, req.active)
+        .await?;
+    if !updated {
+        return Err(ApiError::not_found(format!("bot @{username}")));
+    }
+    Ok(Json(json!({ "ok": true, "active": req.active })))
+}
+
+pub async fn webapp_delete_bot(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let inst = owned_sub_bot(&st, &username, Some(session.uid)).await?;
+    let deleted = st.engine.storage.delete_bot_instance(&inst.bot_username).await?;
+    if !deleted {
+        return Err(ApiError::not_found(format!("bot @{username}")));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
 #[derive(Deserialize)]
 pub struct BotProfileReq {
     pub name: Option<String>,
@@ -6291,6 +6787,7 @@ pub async fn admin_get_bot_profile(State(st): State<AdminState>) -> ApiResult {
         },
         "username": username,
         "menu_button": brand.menu_button_text(),
+        "sub_bot": sub_bot_policy_json(&brand),
     })))
 }
 
@@ -6322,6 +6819,54 @@ pub async fn admin_set_bot_profile(
         match sousou_bot::profile::push_to_token(&ep.token, &resolved).await {
             Ok(()) => synced += 1,
             Err(e) => errors.push(format!("@{}: {}", ep.username, e)),
+        }
+    }
+    // 子 Bot：名称保留各自自定义名，简介/描述强制跟随平台模板。
+    if let Ok(instances) = st.engine.storage.list_bot_instances().await {
+        for inst in instances.into_iter().filter(|i| i.is_active) {
+            let Ok(token) = sousou_bot::token_crypto::decrypt_token(&inst.token_cipher) else {
+                tracing::warn!(
+                    "skip profile sync for sub-bot @{}: token decrypt failed",
+                    inst.bot_username
+                );
+                continue;
+            };
+            let name = match sousou_bot::profile::validate_sub_bot_name(&inst.bot_name, &brand) {
+                Ok(name) => name,
+                Err(e) => {
+                    errors.push(format!("@{}: {e}", inst.bot_username));
+                    let _ = st
+                        .engine
+                        .storage
+                        .set_bot_instance_profile_state(
+                            &inst.bot_username,
+                            false,
+                            &["name".to_string()],
+                            false,
+                        )
+                        .await;
+                    continue;
+                }
+            };
+            let expected = sousou_bot::profile::named_profile(&profile, &brand, &name);
+            match sousou_bot::profile::push_to_token(&token, &expected).await {
+                Ok(()) => {
+                    synced += 1;
+                    let _ = st
+                        .engine
+                        .storage
+                        .set_bot_instance_profile_state(&inst.bot_username, true, &[], true)
+                        .await;
+                }
+                Err(e) => {
+                    errors.push(format!("@{}: {}", inst.bot_username, e));
+                    let _ = st
+                        .engine
+                        .storage
+                        .set_bot_instance_profile_state(&inst.bot_username, false, &[], false)
+                        .await;
+                }
+            }
         }
     }
     Ok(Json(json!({
@@ -6582,8 +7127,12 @@ pub async fn webapp_growth(
     headers: HeaderMap,
     State(st): State<AdminState>,
 ) -> ApiResult {
-    let bot_username = st.config.bot_endpoints.first().map(|b| b.username.clone());
-    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+    let session = crate::webapp_session(&headers, &st).await;
+    let bot_username = session
+        .as_ref()
+        .and_then(|s| s.bot_username.clone())
+        .or_else(|| crate::default_bot_username(&st.config));
+    let Some(uid) = session.map(|s| s.uid) else {
         return Ok(Json(json!({
             "authenticated": false,
             "bot_username": bot_username,
@@ -6605,12 +7154,13 @@ pub async fn webapp_me(
     headers: HeaderMap,
     State(st): State<AdminState>,
 ) -> ApiResult {
-    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "missing or invalid Telegram initData",
         ));
     };
+    let uid = session.uid;
     let wallet = st.engine.storage.get_wallet(uid).await?;
     let orders: Vec<serde_json::Value> = st
         .engine
@@ -6643,7 +7193,10 @@ pub async fn webapp_me(
         })
     });
     let growth = sousou_bot::queries::owner_growth(&st.engine, uid).await;
-    let bot_username = st.config.bot_endpoints.first().map(|b| b.username.clone());
+    let bot_username = session
+        .bot_username
+        .clone()
+        .or_else(|| crate::default_bot_username(&st.config));
     Ok(Json(json!({
         "authenticated": true,
         "bot_username": bot_username,
@@ -6665,7 +7218,7 @@ pub async fn set_group_security_policy(
     State(st): State<AdminState>,
     Json(req): Json<GroupSecurityPolicyReq>,
 ) -> ApiResult {
-    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+    let Some(uid) = crate::webapp_session(&headers, &st).await.map(|s| s.uid) else {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "missing or invalid Telegram initData",
@@ -6820,7 +7373,7 @@ pub async fn toggle_group_growth(
     State(st): State<AdminState>,
     Json(req): Json<GroupGrowthToggleReq>,
 ) -> ApiResult {
-    let Some(uid) = crate::webapp_user(&headers, &st.config) else {
+    let Some(uid) = crate::webapp_session(&headers, &st).await.map(|s| s.uid) else {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "missing or invalid Telegram initData",

@@ -34,6 +34,9 @@ const OPS_VIEW_CONTRACT_SQL: &str = include_str!("../../../migrations/0032_ops_v
 const RISK_CENTER_SQL: &str = include_str!("../../../migrations/0033_risk_center.sql");
 const BOT_MENU_RANK_CLEANUP_SQL: &str = include_str!("../../../migrations/0034_bot_menu_rank_cleanup.sql");
 const MENU_TREE_SQL: &str = include_str!("../../../migrations/0035_menu_tree.sql");
+const BRAND_VARIABLES_SQL: &str = include_str!("../../../migrations/0036_brand_variables.sql");
+const BOT_MENU_SOSO_ALIGNMENT_SQL: &str = include_str!("../../../migrations/0037_bot_menu_soso_alignment.sql");
+const SUB_BOT_INSTANCES_SQL: &str = include_str!("../../../migrations/0038_sub_bot_instances.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -87,6 +90,34 @@ fn row_to_hot_keyword_meta(r: &sqlx::postgres::PgRow) -> HotKeywordMeta {
         category_id: r.get("category_id"),
         enabled: r.get("enabled"),
         sort: r.get("sort"),
+    }
+}
+
+fn row_to_bot_instance(r: &sqlx::postgres::PgRow) -> BotInstance {
+    let drift_json: serde_json::Value = r
+        .try_get("profile_drift")
+        .unwrap_or_else(|_| serde_json::json!([]));
+    let profile_mode: String = r
+        .try_get("profile_mode")
+        .unwrap_or_else(|_| "full_access".to_string());
+    BotInstance {
+        bot_username: r.get("bot_username"),
+        bot_id: r.try_get::<Option<i64>, _>("bot_id").ok().flatten(),
+        owner_tg_uid: r.try_get::<Option<i64>, _>("owner_tg_uid").ok().flatten(),
+        bot_name: r.try_get::<String, _>("bot_name").unwrap_or_default(),
+        token_cipher: r.try_get::<String, _>("token_cipher").unwrap_or_default(),
+        token_masked: r.get("token_masked"),
+        profile_mode: BotProfileMode::from_db(&profile_mode),
+        companion_bot_username: r.try_get("companion_bot_username").ok().flatten(),
+        is_active: r.try_get::<bool, _>("is_active").unwrap_or(true),
+        profile_aligned: r.try_get::<bool, _>("profile_aligned").unwrap_or(true),
+        profile_drift: serde_json::from_value(drift_json).unwrap_or_default(),
+        revenue_enabled: r.try_get::<bool, _>("revenue_enabled").unwrap_or(true),
+        last_profile_check_at: r.try_get("last_profile_check_at").ok().flatten(),
+        last_seen_at: r.try_get("last_seen_at").ok().flatten(),
+        total_queries: r.try_get::<i64, _>("total_queries").unwrap_or(0),
+        created_at: r.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+        updated_at: r.try_get("updated_at").unwrap_or_else(|_| Utc::now()),
     }
 }
 
@@ -338,6 +369,9 @@ impl PostgresRedisStorage {
             ("0033_risk_center", RISK_CENTER_SQL),
             ("0034_bot_menu_rank_cleanup", BOT_MENU_RANK_CLEANUP_SQL),
             ("0035_menu_tree", MENU_TREE_SQL),
+            ("0036_brand_variables", BRAND_VARIABLES_SQL),
+            ("0037_bot_menu_soso_alignment", BOT_MENU_SOSO_ALIGNMENT_SQL),
+            ("0038_sub_bot_instances", SUB_BOT_INSTANCES_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -2935,6 +2969,136 @@ impl StorageRepository for PostgresRedisStorage {
             .await
             .map_err(db_err)?;
         Ok(row.map(|r| r.get("value")))
+    }
+
+    async fn upsert_bot_instance(&self, instance: &BotInstance) -> Result<BotInstance> {
+        let drift = serde_json::json!(instance.profile_drift);
+        let row = sqlx::query(
+            r#"
+            INSERT INTO bot_instances
+                (bot_username, bot_id, owner_tg_uid, bot_name, token_cipher, token_masked,
+                 profile_mode, companion_bot_username, is_active, profile_aligned, profile_drift,
+                 revenue_enabled, last_profile_check_at, created_at, last_seen_at, total_queries, updated_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
+            ON CONFLICT (bot_username) DO UPDATE SET
+                bot_id = EXCLUDED.bot_id,
+                owner_tg_uid = EXCLUDED.owner_tg_uid,
+                bot_name = EXCLUDED.bot_name,
+                token_cipher = EXCLUDED.token_cipher,
+                token_masked = EXCLUDED.token_masked,
+                profile_mode = EXCLUDED.profile_mode,
+                companion_bot_username = EXCLUDED.companion_bot_username,
+                is_active = EXCLUDED.is_active,
+                profile_aligned = EXCLUDED.profile_aligned,
+                profile_drift = EXCLUDED.profile_drift,
+                revenue_enabled = EXCLUDED.revenue_enabled,
+                last_profile_check_at = EXCLUDED.last_profile_check_at,
+                last_seen_at = EXCLUDED.last_seen_at,
+                updated_at = NOW()
+            RETURNING *
+            "#,
+        )
+        .bind(&instance.bot_username)
+        .bind(instance.bot_id)
+        .bind(instance.owner_tg_uid)
+        .bind(&instance.bot_name)
+        .bind(&instance.token_cipher)
+        .bind(&instance.token_masked)
+        .bind(instance.profile_mode.as_str())
+        .bind(&instance.companion_bot_username)
+        .bind(instance.is_active)
+        .bind(instance.profile_aligned)
+        .bind(&drift)
+        .bind(instance.revenue_enabled)
+        .bind(instance.last_profile_check_at)
+        .bind(instance.created_at)
+        .bind(instance.last_seen_at)
+        .bind(instance.total_queries)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_bot_instance(&row))
+    }
+
+    async fn get_bot_instance(&self, bot_username: &str) -> Result<Option<BotInstance>> {
+        let cleaned = bot_username.trim().trim_start_matches('@');
+        let row = sqlx::query(
+            "SELECT * FROM bot_instances WHERE LOWER(bot_username) = LOWER($1) LIMIT 1",
+        )
+        .bind(cleaned)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.as_ref().map(row_to_bot_instance))
+    }
+
+    async fn get_bot_instance_by_bot_id(&self, bot_id: i64) -> Result<Option<BotInstance>> {
+        let row = sqlx::query("SELECT * FROM bot_instances WHERE bot_id = $1 LIMIT 1")
+            .bind(bot_id)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.as_ref().map(row_to_bot_instance))
+    }
+
+    async fn list_bot_instances(&self) -> Result<Vec<BotInstance>> {
+        let rows = sqlx::query(
+            "SELECT * FROM bot_instances ORDER BY created_at DESC, bot_username ASC",
+        )
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_bot_instance).collect())
+    }
+
+    async fn delete_bot_instance(&self, bot_username: &str) -> Result<bool> {
+        let cleaned = bot_username.trim().trim_start_matches('@');
+        let result = sqlx::query(
+            "DELETE FROM bot_instances WHERE LOWER(bot_username) = LOWER($1)",
+        )
+        .bind(cleaned)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn set_bot_instance_active(&self, bot_username: &str, active: bool) -> Result<bool> {
+        let cleaned = bot_username.trim().trim_start_matches('@');
+        let result = sqlx::query(
+            "UPDATE bot_instances SET is_active = $2, updated_at = NOW() \
+             WHERE LOWER(bot_username) = LOWER($1)",
+        )
+        .bind(cleaned)
+        .bind(active)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn set_bot_instance_profile_state(
+        &self,
+        bot_username: &str,
+        aligned: bool,
+        drift: &[String],
+        revenue_enabled: bool,
+    ) -> Result<bool> {
+        let cleaned = bot_username.trim().trim_start_matches('@');
+        let drift_json = serde_json::json!(drift);
+        let result = sqlx::query(
+            "UPDATE bot_instances SET profile_aligned = $2, profile_drift = $3, \
+             revenue_enabled = $4, last_profile_check_at = NOW(), updated_at = NOW() \
+             WHERE LOWER(bot_username) = LOWER($1)",
+        )
+        .bind(cleaned)
+        .bind(aligned)
+        .bind(&drift_json)
+        .bind(revenue_enabled)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(result.rows_affected() > 0)
     }
 
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {

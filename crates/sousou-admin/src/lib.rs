@@ -70,6 +70,11 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/webapp/growth", get(console::webapp_growth))
         .route("/api/webapp/me", get(console::webapp_me))
         .route("/api/webapp/tasks", get(console::webapp_tasks))
+        .route("/api/webapp/bots", get(console::webapp_list_bots))
+        .route("/api/webapp/bots/bind", post(console::webapp_bind_bot))
+        .route("/api/webapp/bots/{username}/name", post(console::webapp_rename_bot))
+        .route("/api/webapp/bots/{username}/active", post(console::webapp_set_bot_active))
+        .route("/api/webapp/bots/{username}", axum::routing::delete(console::webapp_delete_bot))
         .route("/api/webapp/growth/policy", post(console::set_group_security_policy))
         .route("/api/webapp/growth/toggle", post(console::toggle_group_growth))
         .route("/api/webapp/growth/index", post(console::apply_group_indexing))
@@ -102,7 +107,7 @@ async fn webapp_create_order(
     State(st): State<AdminState>,
     Json(req): Json<WebappCreateOrderReq>,
 ) -> impl IntoResponse {
-    let Some(uid) = webapp_user(&headers, &st.config) else {
+    let Some(uid) = webapp_session(&headers, &st).await.map(|s| s.uid) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "missing or invalid Telegram initData" })),
@@ -427,16 +432,43 @@ async fn serve_feed_js() -> impl IntoResponse {
     )
 }
 
+/// Mini App 会话：签名验证通过后的用户与“当前打开它的 Bot”（可能是主 Bot，也可能是子 Bot）。
+#[derive(Debug, Clone)]
+pub(crate) struct WebAppSession {
+    pub uid: i64,
+    pub bot_username: Option<String>,
+}
+
 /// The Telegram user behind a Mini App request, only if its signed `initData` verifies
-/// against one of our bot tokens. Never trust an id the page sends by itself.
-fn webapp_user(headers: &HeaderMap, config: &AppConfig) -> Option<i64> {
+/// against one of our platform-owned bot tokens (env main bots). Never trust an id the page
+/// sends by itself, and never trust user-owned sub-bot tokens for platform identity.
+pub(crate) async fn webapp_session(headers: &HeaderMap, st: &AdminState) -> Option<WebAppSession> {
     let init_data = headers.get("x-telegram-init-data")?.to_str().ok()?;
-    let tokens: Vec<&str> = config.bot_endpoints.iter().map(|b| b.token.as_str()).collect();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut usernames: Vec<Option<String>> = Vec::new();
+    for b in &st.config.bot_endpoints {
+        if !b.token.trim().is_empty() {
+            tokens.push(b.token.clone());
+            usernames.push(Some(b.username.clone()));
+        }
+    }
+    // 安全边界：只信任平台自营 Bot 的 Token。用户自建子 Bot 的 Token 由用户本人掌握，
+    // 若用它验证 initData，绑定人就能伪造任意用户身份访问钱包/订单，因此绝不加入验签集合。
+    let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs() as i64;
-    webapp_auth::verify_init_data(init_data, &tokens, now, WEBAPP_INIT_MAX_AGE_SECS).map(|u| u.id)
+    let verified = webapp_auth::verify_init_data(init_data, &refs, now, WEBAPP_INIT_MAX_AGE_SECS)?;
+    Some(WebAppSession {
+        uid: verified.id,
+        bot_username: usernames.get(verified.bot_index).cloned().flatten(),
+    })
+}
+
+/// Bot username to show when a MiniApp response needs a fallback link.
+pub(crate) fn default_bot_username(config: &AppConfig) -> Option<String> {
+    config.bot_endpoints.first().map(|b| b.username.clone())
 }
 
 #[derive(Deserialize)]
@@ -451,7 +483,7 @@ async fn webapp_like_result(
     State(st): State<AdminState>,
     Json(body): Json<WebappLikeReq>,
 ) -> impl IntoResponse {
-    let Some(uid) = webapp_user(&headers, &st.config) else {
+    let Some(uid) = webapp_session(&headers, &st).await.map(|s| s.uid) else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "open inside Telegram" })));
     };
     let kind = DocKind::from_str_lossy(&body.doc_kind).unwrap_or(DocKind::Video);
@@ -533,7 +565,12 @@ async fn explain_search(
         Some("safe_ios") => BotProfileMode::SafeIos,
         _ => BotProfileMode::FullAccess,
     };
-    let uid = webapp_user(&headers, &st.config);
+    let session = webapp_session(&headers, &st).await;
+    let uid = session.as_ref().map(|s| s.uid);
+    let session_bot = session
+        .as_ref()
+        .and_then(|s| s.bot_username.clone())
+        .or_else(|| default_bot_username(&st.config));
     let first_search = body.record_search.unwrap_or(true) && !body.query.trim().is_empty();
     let request_task_id = body.task_id;
     let filters = json!({
@@ -548,12 +585,7 @@ async fn explain_search(
     });
 
     let task = if first_search {
-        let bot_username = st
-            .config
-            .bot_endpoints
-            .first()
-            .map(|b| b.username.clone())
-            .unwrap_or_default();
+        let bot_username = session_bot.clone().unwrap_or_default();
         st.engine
             .storage
             .create_search_task(&SearchTask {
@@ -699,12 +731,13 @@ async fn record_search_task_event_webapp(
     State(st): State<AdminState>,
     Json(body): Json<SearchTaskEventReq>,
 ) -> impl IntoResponse {
-    let Some(uid) = webapp_user(&headers, &st.config) else {
+    let Some(session) = webapp_session(&headers, &st).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "missing or invalid Telegram initData" })),
         );
     };
+    let uid = session.uid;
     let Some(task) = st.engine.storage.get_search_task(body.task_id).await.ok().flatten() else {
         return (
             StatusCode::NOT_FOUND,

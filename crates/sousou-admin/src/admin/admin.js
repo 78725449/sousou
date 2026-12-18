@@ -2370,6 +2370,7 @@ const SECTIONS = [
   { id: 'system-settings', group: '系统管理', label: '系统设置', title: '系统设置', desc: '服务状态、索引指标与后台任务心跳；敏感配置由环境变量管理。', render: renderSystemSettings },
   { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
   { id: 'bots', group: 'BOT管理', label: 'BOT管理', title: 'BOT管理', desc: '已配置的 Bot 端点、运行模式与 Telegram 入口。', render: renderBots },
+  { id: 'sub-bots', group: 'BOT管理', label: '子 Bot', title: '子 Bot 管理', desc: '用户自建机器人：共用同一菜单树、搜索引擎与钱包；名称可改但必须包含品牌关键词。', render: renderSubBots },
   { id: 'keywords', group: '运维管理', hidden: true, label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderHitRules },
   { id: 'ranking', group: '系统管理', label: '排序调试', title: '排序调试', desc: '调整排序权重，并用真实查询查看每条结果的得分构成。', render: renderRanking },
   { id: 'audit', group: '系统管理', label: '操作日志', title: '操作日志', desc: '资金、内容治理、收录审核和系统操作的记录。', render: renderAudit },
@@ -2435,7 +2436,7 @@ const NAV_GROUPS = [
   { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ads-list', 'ads-review', 'ad-pricing'] },
   { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
   { id: 'crawler', label: '任务管理', icon: 'crawler', sections: ['task-queue', 'crawl-queue', 'crawl-list', 'crawl-sources', 'crawl-accounts', 'crawl-nodes'] },
-  { id: 'bots', label: 'BOT管理', icon: 'bots', sections: ['bots'] },
+  { id: 'bots', label: 'BOT管理', icon: 'bots', sections: ['bots', 'sub-bots'] },
   { id: 'system', label: '系统管理', icon: 'system', sections: ['system-settings', 'permissions', 'ranking', 'audit'] },
 ];
 
@@ -2464,7 +2465,7 @@ function pageHead(section, actions = []) {
 const LIST_SECTIONS = new Set([
   'user-list', 'ads-list', 'ads-review', 'reports', 'content', 'keywords',
   'withdrawals', 'payments', 'transactions', 'audit',
-  'task-queue', 'crawl-list', 'crawl-queue', 'crawl-sources', 'crawl-accounts', 'crawl-nodes', 'collection-items', 'bots',
+  'task-queue', 'crawl-list', 'crawl-queue', 'crawl-sources', 'crawl-accounts', 'crawl-nodes', 'collection-items', 'bots', 'sub-bots',
   'hot-keywords', 'hot-categories',
   'ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video',
 ]);
@@ -4322,6 +4323,143 @@ function botMenuDefaultPayload(kind) {
     case 'webapp': return { url: '' };
     default: return {};
   }
+}
+
+async function renderSubBots() {
+  const data = await api('/api/admin/bot-instances');
+  const rows = Array.isArray(data.instances) ? data.instances : [];
+  const keywords = Array.isArray(data.name_keywords) ? data.name_keywords.filter(Boolean) : [];
+  const keywordHint = keywords.length ? keywords.map((k) => `「${k}」`).join(' 或 ') : '品牌关键词';
+  const defaultName = data.default_name || `${keywords[0] || ''}助手`;
+  const maxPerUser = Number(data.max_per_user) || 3;
+
+  const bindDialog = () => formDialog({
+    title: '添加子 Bot',
+    description: `绑定 @BotFather 创建的 Token 后即可使用同一套菜单与搜索能力；名称可自定义但必须包含 ${keywordHint}，简介/描述由平台统一下发。`,
+    fields: [
+      { name: 'token', label: 'Bot Token', required: true, placeholder: '123456789:AA...', help: 'Token 会加密存储，后台与 MiniApp 只显示脱敏标识。' },
+      { name: 'name', label: 'Bot 名称', required: true, value: defaultName, maxlength: 64, help: `必须包含 ${keywordHint}，最多 64 个字符。` },
+      { name: 'owner', label: '来源用户 ID（可选）', type: 'number', placeholder: 'Telegram 用户数字 ID', help: `绑定到具体用户；每个来源最多 ${maxPerUser} 个子 Bot。留空表示平台自持。` },
+    ],
+    submitLabel: '绑定',
+    onSubmit: async (f) => {
+      const owner = f.owner ? Number(f.owner) : null;
+      await api('/api/admin/bot-instances', {
+        method: 'POST',
+        body: { token: f.token, name: f.name, owner_tg_uid: owner },
+      });
+      toast('子 Bot 已绑定并同步资料');
+    },
+  });
+
+  const addBtn = button('添加子 Bot', async () => {
+    const done = await bindDialog();
+    if (done !== null) await afterMutation();
+  }, 'btn btn-sm btn-primary');
+
+  const renameDialog = (inst) => formDialog({
+    title: `修改名称 · @${inst.bot_username}`,
+    description: `名称必须包含 ${keywordHint}；保存后会立即通过 Bot API 同步名称，同时保持平台的简介与描述。`,
+    fields: [
+      { name: 'name', label: 'Bot 名称', required: true, value: inst.bot_name || defaultName, maxlength: 64, help: `必须包含 ${keywordHint}，最多 64 个字符。` },
+    ],
+    submitLabel: '保存',
+    onSubmit: async (f) => {
+      await api(`/api/admin/bot-instances/${encodeURIComponent(inst.bot_username)}/name`, {
+        method: 'POST', body: { name: f.name },
+      });
+      toast('名称已保存并同步');
+    },
+  });
+
+  const syncBtn = (inst) => button('同步资料', async () => {
+    await api(`/api/admin/bot-instances/${encodeURIComponent(inst.bot_username)}/sync-profile`, { method: 'POST' });
+    toast('已重新对齐资料');
+    await afterMutation();
+  }, 'btn btn-sm');
+
+  const deleteBtn = (inst) => button('删除', async () => {
+    const ok = await formDialog({
+      title: `删除子 Bot @${inst.bot_username}？`,
+      description: '会立即停止该 Bot 的 polling；Bot Token 与实例记录将从平台删除（不会删除 Telegram 上的 Bot）。',
+      submitLabel: '删除', tone: 'danger',
+      onSubmit: async () => true,
+    });
+    if (!ok) return;
+    await api(`/api/admin/bot-instances/${encodeURIComponent(inst.bot_username)}`, { method: 'DELETE' });
+    toast('子 Bot 已删除');
+    await afterMutation();
+  }, 'btn btn-sm btn-danger');
+
+  const table = dataTable({
+    caption: '子 Bot 实例',
+    rows,
+    empty: '还没有绑定子 Bot。添加后与主 Bot 共用同一套菜单、搜索与钱包。',
+    columns: [
+      {
+        label: '渠道',
+        render: (b) => h('div', { class: 'cell-main' },
+          h('b', { text: b.bot_name || `@${b.bot_username}` }),
+          h('span', { class: 'sub' },
+            extLink(`https://t.me/${b.bot_username}`, `@${b.bot_username}`),
+            b.bot_id ? ` · ${b.bot_id}` : '',
+            b.token_masked ? ` · ${b.token_masked}` : '')),
+      },
+      {
+        label: '来源',
+        render: (b) => (b.owner_tg_uid
+          ? h('div', { class: 'cell-main' }, h('b', { text: `用户 ${b.owner_tg_uid}` }), h('span', { class: 'sub mono', text: `uid:${b.owner_tg_uid}` }))
+          : h('span', { class: 'muted', text: '平台自持' })),
+      },
+      {
+        label: '状态',
+        render: (b) => h('div', { class: 'cell-main' },
+          badge({ active: ['启用', 'good'], paused: ['停用', 'bad'] }, b.is_active ? 'active' : 'paused'),
+          h('span', { class: 'sub', text: b.is_active ? 'polling 运行中' : '已停止，不再接收更新' })),
+      },
+      {
+        label: '资料',
+        render: (b) => h('div', { class: 'cell-main' },
+          badge({ aligned: ['已对齐', 'good'], drift: ['未对齐', 'bad'] }, b.profile_aligned ? 'aligned' : 'drift'),
+          h('span', { class: 'sub wrap-anywhere', text: b.profile_aligned
+            ? (b.revenue_enabled ? '收益能力正常' : '收益能力恢复中')
+            : `${(b.profile_drift || []).join(' / ') || '待同步'} · 收益已暂停` })),
+      },
+      { label: '查询数', num: true, render: (b) => fmtNum(b.total_queries || 0) },
+      { label: '创建时间', render: (b) => time(b.created_at) },
+      {
+        label: '操作',
+        render: (b) => h('div', { class: 'row wrap' },
+          button('改名', async () => {
+            const done = await renameDialog(b);
+            if (done !== null) await afterMutation();
+          }, 'btn btn-sm'),
+          syncBtn(b),
+          deleteBtn(b),
+          switchEl({
+            checked: Boolean(b.is_active), label: '启用子 Bot',
+            onChange: async (v) => {
+              await api(`/api/admin/bot-instances/${encodeURIComponent(b.bot_username)}/active`, {
+                method: 'POST', body: { active: v },
+              });
+              toast(v ? '子 Bot 已启用' : '子 Bot 已停用');
+              await afterMutation();
+            },
+          })),
+      },
+    ],
+  });
+
+  const body = h('div', {});
+  if (data.token_encryption_configured === false) {
+    body.append(h('div', { class: 'callout' }, '尚未配置 BOT_TOKEN_ENC_KEY：子 Bot Token 无法加密，绑定会被拒绝。请在服务端环境变量中设置后重启。'));
+  }
+  body.append(
+    h('div', { class: 'toolbar' },
+      h('span', { class: 'muted grow', text: `命名须包含 ${keywordHint}；每个用户最多 ${maxPerUser} 个；与主 Bot 共用菜单、页面与搜索。` }),
+      addBtn, refreshButton()),
+    table);
+  return { body, actions: [] };
 }
 
 async function renderBots() {

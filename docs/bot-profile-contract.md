@@ -41,13 +41,14 @@
 
 ## 4. 克隆 Bot 的资料约束（后续推广列表 / 收益判定复用）
 
-- 用户创建的子 Bot 运行的是同一份后端能力，但资料必须由平台**强制设置**为平台资料：
-  1. 创建/绑定子 Bot 时调用 `profile::push_to_token(child_token, &expected)` 写入名称、简介、描述；
-  2. 定期或关键操作前用 Bot API `getMe` / `getMyName` / `getMyShortDescription` / `getMyDescription` 回读实测资料，构造 `ResolvedBotProfile`；
-  3. 调用 `expected.diff(&actual)` / `expected.matches(&actual)` 判定是否对齐：
-     - 对齐 → 允许推广收益结算与全部能力；
-     - 漂移（改名/改签名/改描述）→ 暂停收益发放并按策略禁用其推广/克隆能力，直到重新对齐。
-- 不得为克隆 Bot 另建资料结构或另一套推送逻辑；期望值、实测值与差异判定必须复用 `profile.rs`。
+- 用户创建的子 Bot 运行的是同一份后端能力；名称可自定义但必须包含品牌关键词（`brand.name` 或 `brand.latin`，大小写不敏感），简介与描述由平台**强制沿用全局模板**：
+  1. 名称校验：`profile::validate_sub_bot_name`；默认名 `profile::default_sub_bot_name`（`{品牌}助手`）。绑定/改名时不符合关键词约束直接拒绝；
+  2. 期望资料：`profile::named_profile(&global_profile, &brand, &bot_name)`（名称取实例自定义名，简介/描述取全局 `BotProfile` 模板）；
+  3. 创建/绑定子 Bot 时调用 `profile::push_to_token(child_token, &expected)` 写入名称、简介、描述；
+  4. 每 10 分钟用 Bot API `getMyName` / `getMyShortDescription` / `getMyDescription` 回读实测资料，构造 `ResolvedBotProfile`，调用 `expected.diff(&actual)` 判定是否对齐：
+     - 对齐 → `profile_aligned=true, revenue_enabled=true`；
+     - 漂移（改名/改签名/改描述，或品牌变更后名称失去品牌词）→ `profile_aligned=false, revenue_enabled=false`、通知绑定人，直到重新对齐/后台同步后恢复。
+- 不得为克隆 Bot 另建资料结构或另一套推送逻辑；期望值、实测值与差异判定必须复用 `profile.rs`，详见 `docs/sub-bot-contract.md`。
 - 资料模板变更（品牌配置变化）后，所有依赖它的主 Bot / 克隆 Bot 会在下次推送或校验时按同一 `ResolvedBotProfile` 对齐。
 
 ## 5. 验证

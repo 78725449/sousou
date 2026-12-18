@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use sousou_index::SearchEngine;
 use teloxide::payloads::{SetMyDescriptionSetters, SetMyNameSetters, SetMyShortDescriptionSetters};
 use teloxide::requests::Requester;
+use teloxide::types::Me;
 use teloxide::Bot;
+use url::Url;
 
 pub const KEY_PROFILE_NAME: &str = "bot_profile_name";
 pub const KEY_PROFILE_SHORT_DESCRIPTION: &str = "bot_profile_short_description";
@@ -20,6 +22,8 @@ pub const KEY_PROFILE_DESCRIPTION: &str = "bot_profile_description";
 pub const NAME_MAX_CHARS: usize = 64;
 pub const SHORT_DESCRIPTION_MAX_CHARS: usize = 120;
 pub const DESCRIPTION_MAX_CHARS: usize = 512;
+/// 每个用户（来源）最多绑定的子 Bot 数量。
+pub const MAX_SUB_BOTS_PER_USER: usize = 3;
 
 pub const DEFAULT_PROFILE_NAME: &str = "{英文}{品牌}";
 pub const DEFAULT_SHORT_DESCRIPTION: &str = "🔍 发送关键词，寻找群组、频道与视频 · {品牌}";
@@ -103,6 +107,111 @@ impl BotProfile {
     }
 }
 
+/// 构造指向配置的 Telegram Bot API 中继（兼容 BOT_API_BASE / TELOXIDE_API_URL）的 Bot 客户端。
+/// 主 Bot、后台推送、子 Bot 校验与资料巡检共用这一处，避免各自直连 api.telegram.org。
+pub fn bot_for_token(token: &str) -> Bot {
+    let bot = Bot::new(token.trim());
+    let base = std::env::var("BOT_API_BASE")
+        .or_else(|_| std::env::var("TELOXIDE_API_URL"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match base {
+        Some(base) => match Url::parse(&base) {
+            Ok(url) => bot.set_api_url(url),
+            Err(e) => {
+                tracing::warn!("Ignoring invalid BOT_API_BASE/TELOXIDE_API_URL: {e}");
+                bot
+            }
+        },
+        None => bot,
+    }
+}
+
+/// `getMe` 校验结果：绑定子 Bot 时确定唯一渠道身份。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BotIdentity {
+    pub id: i64,
+    pub username: String,
+    pub first_name: String,
+}
+
+/// 校验 Token 并读取 Bot 身份；失败直接返回可展示原因。
+pub async fn verify_token(token: &str) -> Result<BotIdentity, String> {
+    if token.trim().is_empty() {
+        return Err("Bot Token 不能为空".to_string());
+    }
+    let bot = bot_for_token(token);
+    let me: Me = bot.get_me().await.map_err(|e| format!("getMe: {e}"))?;
+    let username = me.username().trim().trim_start_matches('@').to_string();
+    if username.is_empty() {
+        return Err("该 Bot 没有 @username，请先在 BotFather 设置后再绑定".to_string());
+    }
+    Ok(BotIdentity {
+        id: me.id.0 as i64,
+        username,
+        first_name: me.first_name.clone(),
+    })
+}
+
+/// 从 Telegram 读取当前实际资料，用于比对用户是否在 BotFather 侧改掉了名称/简介/描述。
+pub async fn fetch_profile(token: &str) -> Result<ResolvedBotProfile, String> {
+    let bot = bot_for_token(token);
+    let name = bot.get_my_name().await.map_err(|e| format!("getMyName: {e}"))?;
+    let short = bot
+        .get_my_short_description()
+        .await
+        .map_err(|e| format!("getMyShortDescription: {e}"))?;
+    let desc = bot
+        .get_my_description()
+        .await
+        .map_err(|e| format!("getMyDescription: {e}"))?;
+    Ok(ResolvedBotProfile {
+        name: name.name,
+        short_description: short.short_description,
+        description: desc.description,
+    })
+}
+
+/// 子 Bot 默认名称：`{品牌}助手`（天然包含品牌关键词）。
+pub fn default_sub_bot_name(brand: &Brand) -> String {
+    clamp_chars(&format!("{}助手", brand.name.trim()), NAME_MAX_CHARS)
+}
+
+/// 子 Bot 名称校验：可改，但必须包含当前品牌名或英文品牌名（大小写不敏感）。
+pub fn validate_sub_bot_name(raw: &str, brand: &Brand) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("Bot 名称不能为空".to_string());
+    }
+    if name.chars().count() > NAME_MAX_CHARS {
+        return Err(format!("Bot 名称最多 {NAME_MAX_CHARS} 个字符"));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err("Bot 名称不能包含控制字符".to_string());
+    }
+    let lower = name.to_lowercase();
+    let keywords: Vec<&str> = [brand.name.trim(), brand.latin.trim()]
+        .into_iter()
+        .filter(|k| !k.is_empty())
+        .collect();
+    if !keywords.iter().any(|k| lower.contains(&k.to_lowercase())) {
+        return Err(format!(
+            "Bot 名称必须包含品牌关键词「{}」或「{}」",
+            brand.name.trim(),
+            brand.latin.trim()
+        ));
+    }
+    Ok(name.to_string())
+}
+
+/// 子 Bot 资料解析：名称取实例自定义名，简介/描述强制沿用平台模板。
+pub fn named_profile(profile: &BotProfile, brand: &Brand, name: &str) -> ResolvedBotProfile {
+    let mut resolved = profile.resolved(brand);
+    resolved.name = clamp_chars(name.trim(), NAME_MAX_CHARS);
+    resolved
+}
+
 async fn setting(engine: &SearchEngine, key: &str, fallback: String) -> String {
     engine
         .storage
@@ -125,13 +234,13 @@ pub async fn load(engine: &SearchEngine, _brand: &Brand) -> BotProfile {
     }
 }
 
-/// 后台保存资料后立即推送到指定 Bot Token（主 Bot 与未来克隆 Bot 共用）。
+/// 后台保存资料后立即推送到指定 Bot Token（主 Bot 与子 Bot 共用）。
 pub async fn push_to_token(token: &str, profile: &ResolvedBotProfile) -> Result<(), String> {
     let token = token.trim();
     if token.is_empty() {
         return Err("empty bot token".to_string());
     }
-    let bot = Bot::new(token);
+    let bot = bot_for_token(token);
     bot.set_my_name()
         .name(profile.name.clone())
         .await
@@ -175,6 +284,26 @@ mod tests {
         assert_eq!(resolved.name, "星链官方机器人");
         assert_eq!(resolved.short_description.chars().count(), SHORT_DESCRIPTION_MAX_CHARS);
         assert_eq!(resolved.description, "简介 @sousou_cn");
+    }
+
+    #[test]
+    fn sub_bot_name_must_include_brand_keyword() {
+        let brand = Brand::default();
+        assert!(validate_sub_bot_name("搜搜小助手", &brand).is_ok());
+        assert!(validate_sub_bot_name("My SouSou Bot", &brand).is_ok());
+        let err = validate_sub_bot_name("随便改个名字", &brand).unwrap_err();
+        assert!(err.contains("品牌关键词"));
+        assert!(validate_sub_bot_name("   ", &brand).is_err());
+        assert!(validate_sub_bot_name(&"搜".repeat(65), &brand).is_err());
+    }
+
+    #[test]
+    fn named_profile_keeps_platform_descriptions() {
+        let brand = Brand::default();
+        let resolved = named_profile(&BotProfile::default(), &brand, "搜搜小助手");
+        assert_eq!(resolved.name, "搜搜小助手");
+        assert!(resolved.short_description.contains("搜搜"));
+        assert!(resolved.description.contains("@sousou_cn"));
     }
 
     #[test]

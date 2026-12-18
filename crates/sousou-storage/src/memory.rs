@@ -63,6 +63,7 @@ pub struct MemoryStorage {
     search_task_events: RwLock<Vec<SearchTaskEvent>>,
     bot_jobs: RwLock<Vec<BotJob>>,
     group_events: RwLock<HashSet<(String, i64, String)>>,
+    bot_instances: RwLock<Vec<BotInstance>>,
 }
 
 #[derive(Clone)]
@@ -314,6 +315,7 @@ impl MemoryStorage {
             search_task_events: RwLock::new(Vec::new()),
             bot_jobs: RwLock::new(Vec::new()),
             group_events: RwLock::new(HashSet::new()),
+            bot_instances: RwLock::new(Vec::new()),
         };
         store.seed_demo_submissions();
         store
@@ -1876,6 +1878,93 @@ impl StorageRepository for MemoryStorage {
 
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
         Ok(self.settings.get(key).map(|v| v.clone()))
+    }
+
+    async fn upsert_bot_instance(&self, instance: &BotInstance) -> Result<BotInstance> {
+        let mut rows = self.bot_instances.write();
+        let now = Utc::now();
+        if let Some(existing) = rows.iter_mut().find(|r| r.bot_username == instance.bot_username) {
+            let created_at = existing.created_at;
+            let total_queries = existing.total_queries;
+            let mut next = instance.clone();
+            next.created_at = created_at;
+            next.total_queries = total_queries;
+            next.updated_at = now;
+            *existing = next.clone();
+            return Ok(next);
+        }
+        let mut next = instance.clone();
+        if next.created_at.timestamp() == 0 {
+            next.created_at = now;
+        }
+        next.updated_at = now;
+        rows.push(next.clone());
+        Ok(next)
+    }
+
+    async fn get_bot_instance(&self, bot_username: &str) -> Result<Option<BotInstance>> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        Ok(self
+            .bot_instances
+            .read()
+            .iter()
+            .find(|r| r.bot_username.to_ascii_lowercase() == key)
+            .cloned())
+    }
+
+    async fn get_bot_instance_by_bot_id(&self, bot_id: i64) -> Result<Option<BotInstance>> {
+        Ok(self
+            .bot_instances
+            .read()
+            .iter()
+            .find(|r| r.bot_id == Some(bot_id))
+            .cloned())
+    }
+
+    async fn list_bot_instances(&self) -> Result<Vec<BotInstance>> {
+        let mut rows = self.bot_instances.read().clone();
+        rows.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.bot_username.cmp(&b.bot_username)));
+        Ok(rows)
+    }
+
+    async fn delete_bot_instance(&self, bot_username: &str) -> Result<bool> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let mut rows = self.bot_instances.write();
+        let before = rows.len();
+        rows.retain(|r| r.bot_username.to_ascii_lowercase() != key);
+        Ok(rows.len() != before)
+    }
+
+    async fn set_bot_instance_active(&self, bot_username: &str, active: bool) -> Result<bool> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let mut rows = self.bot_instances.write();
+        let Some(row) = rows.iter_mut().find(|r| r.bot_username.to_ascii_lowercase() == key) else {
+            return Ok(false);
+        };
+        row.is_active = active;
+        row.updated_at = Utc::now();
+        Ok(true)
+    }
+
+    async fn set_bot_instance_profile_state(
+        &self,
+        bot_username: &str,
+        aligned: bool,
+        drift: &[String],
+        revenue_enabled: bool,
+    ) -> Result<bool> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let mut rows = self.bot_instances.write();
+        let Some(row) = rows.iter_mut().find(|r| r.bot_username.to_ascii_lowercase() == key) else {
+            return Ok(false);
+        };
+        let now = Utc::now();
+        row.profile_aligned = aligned;
+        row.profile_drift = drift.to_vec();
+        row.revenue_enabled = revenue_enabled;
+        row.last_profile_check_at = Some(now);
+        row.updated_at = now;
+        Ok(true)
     }
 
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
@@ -3685,5 +3774,62 @@ mod hot_window_storage_tests {
         assert!(storage.mark_group_event_once("bot", -1, "msg:1").await.unwrap());
         assert!(!storage.mark_group_event_once("bot", -1, "msg:1").await.unwrap());
     }
+    #[tokio::test]
+    async fn bot_instances_crud_and_profile_state() {
+        let storage = MemoryStorage::new();
+        let now = Utc::now();
+        let inst = BotInstance {
+            bot_username: "Sub_Test_Bot".into(),
+            bot_id: Some(123456),
+            owner_tg_uid: Some(42),
+            bot_name: "搜搜小助手".into(),
+            token_cipher: "v1:abc".into(),
+            token_masked: "123456:***".into(),
+            profile_mode: BotProfileMode::FullAccess,
+            companion_bot_username: None,
+            is_active: true,
+            profile_aligned: true,
+            profile_drift: vec![],
+            revenue_enabled: true,
+            last_profile_check_at: None,
+            last_seen_at: None,
+            total_queries: 0,
+            created_at: now,
+            updated_at: now,
+        };
+        let saved = storage.upsert_bot_instance(&inst).await.unwrap();
+        assert_eq!(saved.bot_username, "Sub_Test_Bot");
+        let got = storage.get_bot_instance("@sub_test_bot").await.unwrap().unwrap();
+        assert_eq!(got.bot_id, Some(123456));
+        assert_eq!(got.owner_tg_uid, Some(42));
+        assert_eq!(
+            storage.get_bot_instance_by_bot_id(123456).await.unwrap().unwrap().bot_username,
+            "Sub_Test_Bot"
+        );
+
+        let mut next = got.clone();
+        next.bot_name = "SouSou 小助手".into();
+        next.total_queries = 999;
+        let updated = storage.upsert_bot_instance(&next).await.unwrap();
+        assert_eq!(updated.bot_name, "SouSou 小助手");
+        assert_eq!(updated.total_queries, 0, "upsert must preserve existing quota counter");
+
+        assert!(storage.set_bot_instance_active("sub_test_bot", false).await.unwrap());
+        assert!(!storage.get_bot_instance("sub_test_bot").await.unwrap().unwrap().is_active);
+        assert!(storage
+            .set_bot_instance_profile_state("sub_test_bot", false, &["name".into()], false)
+            .await
+            .unwrap());
+        let drifted = storage.get_bot_instance("sub_test_bot").await.unwrap().unwrap();
+        assert!(!drifted.profile_aligned);
+        assert_eq!(drifted.profile_drift, vec!["name".to_string()]);
+        assert!(!drifted.revenue_enabled);
+        assert!(drifted.last_profile_check_at.is_some());
+
+        assert_eq!(storage.list_bot_instances().await.unwrap().len(), 1);
+        assert!(storage.delete_bot_instance("@sub_test_bot").await.unwrap());
+        assert!(storage.get_bot_instance("sub_test_bot").await.unwrap().is_none());
+    }
+
 }
 

@@ -13,6 +13,7 @@ pub mod pages;
 pub mod queries;
 pub mod jobs;
 pub mod render;
+pub mod token_crypto;
 
 pub use handlers::{BotRuntimeContext, MultiBotOrchestrator};
 

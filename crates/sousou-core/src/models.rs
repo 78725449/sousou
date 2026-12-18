@@ -180,6 +180,59 @@ pub enum BotProfileMode {
     FullAccess,
 }
 
+impl BotProfileMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::SafeIos => "safe_ios",
+            Self::FullAccess => "full_access",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Self {
+        match raw.trim() {
+            "safe_ios" => Self::SafeIos,
+            _ => Self::FullAccess,
+        }
+    }
+}
+
+/// 子 Bot 实例（用户自建）：与主 Bot 共用菜单树、PageView、搜索引擎与钱包，
+/// 这里只保存“渠道身份 + Token + 资料约束状态”。渠道 = Bot，来源 = owner_tg_uid。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BotInstance {
+    pub bot_username: String,
+    /// Telegram Bot 数字 ID（getMe 返回；旧数据可能为空）。
+    #[serde(default)]
+    pub bot_id: Option<i64>,
+    /// 绑定人 / 来源（Telegram 用户 ID）；管理后台手工绑定时可为空。
+    pub owner_tg_uid: Option<i64>,
+    /// Bot 显示名称：可修改，但必须包含当前品牌关键词。
+    pub bot_name: String,
+    /// 加密后的 Bot Token（`v1:` 前缀）；禁止返回给前端。
+    #[serde(skip_serializing)]
+    pub token_cipher: String,
+    /// 仅用于后台识别的脱敏 Token（`123456:***`）。
+    pub token_masked: String,
+    #[serde(default)]
+    pub profile_mode: BotProfileMode,
+    pub companion_bot_username: Option<String>,
+    pub is_active: bool,
+    /// 资料是否与平台强制模板一致（名称 + 简介 + 描述）。
+    #[serde(default = "default_true")]
+    pub profile_aligned: bool,
+    /// 最近一次巡检发现不一致的字段：name / short_description / description。
+    #[serde(default)]
+    pub profile_drift: Vec<String>,
+    /// 资料漂移时暂停收益相关能力，重新对齐后恢复。
+    #[serde(default = "default_true")]
+    pub revenue_enabled: bool,
+    pub last_profile_check_at: Option<DateTime<Utc>>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub total_queries: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MediaMeta {
     pub duration_secs: Option<u32>,

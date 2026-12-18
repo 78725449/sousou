@@ -47,27 +47,6 @@ fn page_parts(page: PageView) -> (String, InlineKeyboardMarkup) {
 
 
 
-/// Builds a Bot and applies the optional Telegram Bot API relay (`BOT_API_BASE` or
-/// `TELOXIDE_API_URL`). The relay keeps the bot working where api.telegram.org is blocked.
-fn bot_with_api_base(token: String) -> Bot {
-    let bot = Bot::new(token);
-    let base = std::env::var("BOT_API_BASE")
-        .or_else(|_| std::env::var("TELOXIDE_API_URL"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    match base {
-        Some(base) => match Url::parse(&base) {
-            Ok(url) => bot.set_api_url(url),
-            Err(e) => {
-                warn!("Ignoring invalid BOT_API_BASE/TELOXIDE_API_URL: {e}");
-                bot
-            }
-        },
-        None => bot,
-    }
-}
-
 const GROUP_CARD_REFRESH: Duration = Duration::from_secs(6 * 3600);
 use url::Url;
 use tokio::sync::watch;
@@ -129,8 +108,116 @@ pub(crate) fn live_ctx(mut ctx: BotRuntimeContext) -> BotRuntimeContext {
     ctx
 }
 
-/// Runs multiple Bot instances concurrently (`SafeIos` main bot + `FullAccess` video sub-bots)
-/// backed by the same unified Rust `SearchEngine` and commercial wallet ledger.
+/// 子 Bot 同步周期：定时从 `bot_instances` 读取启用实例，动态拉起/停止 polling。
+const SUB_BOT_SYNC_INTERVAL: Duration = Duration::from_secs(20);
+/// 子 Bot 资料巡检周期：发现用户经 BotFather 改掉名称/简介/描述后暂停收益并通知。
+const SUB_BOT_PROFILE_SWEEP_INTERVAL: Duration = Duration::from_secs(600);
+
+#[derive(Clone)]
+struct SubBotHandle {
+    stop: watch::Sender<bool>,
+    /// token_cipher 指纹：Token 被替换时重启该实例。
+    fingerprint: String,
+}
+
+struct BotLaunchSpec {
+    bot: TgBot,
+    endpoint: BotEndpointConfig,
+    bot_id: i64,
+    brand: crate::brand::Brand,
+    bot_profile: crate::profile::ResolvedBotProfile,
+    engine: Arc<SearchEngine>,
+    group_prefixes: Vec<String>,
+    public_base_url: Option<String>,
+    withdraw_min_cents: i64,
+    payment: Option<Arc<sousou_payments::PaymentService>>,
+    shutdown: watch::Receiver<bool>,
+    /// 仅平台自营 Bot 下发 MiniApp 菜单按钮；用户子 Bot 的 Token 由用户掌握，不能作为平台身份签名源。
+    bind_webapp_menu: bool,
+}
+
+/// 主 Bot（env 配置）与用户子 Bot（DB 实例）共用的唯一启动器：
+/// 同一 dispatcher / handler / 菜单 / 页面 / 搜索引擎，只替换渠道身份与资料。
+async fn launch_bot_runtime(spec: BotLaunchSpec) {
+    let BotLaunchSpec {
+        bot,
+        endpoint,
+        bot_id,
+        brand,
+        bot_profile,
+        engine,
+        group_prefixes,
+        public_base_url,
+        withdraw_min_cents,
+        payment,
+        mut shutdown,
+        bind_webapp_menu,
+    } = spec;
+    let uname = endpoint.username.clone();
+    info!("Launching Telegram Bot @{} (mode={:?})", uname, endpoint.profile_mode);
+    configure_bot_profile(&bot, &brand, &bot_profile, &endpoint.token).await;
+    let bot_id = if bot_id > 0 {
+        bot_id
+    } else {
+        bot.get_me().await.map(|m| m.id.0 as i64).unwrap_or(0)
+    };
+    let ctx = BotRuntimeContext {
+        endpoint: endpoint.clone(),
+        engine: engine.clone(),
+        group_prefixes,
+        public_base_url: public_base_url.clone(),
+        withdraw_min_cents,
+        payment,
+        inputs: Arc::new(PendingInputs::new()),
+        group_card_seen: Arc::new(dashmap::DashMap::new()),
+        bot_id,
+        brand,
+    };
+
+    if bind_webapp_menu {
+        if let Some(base) = public_base_url {
+            if base.starts_with("https://") {
+                let feed_url_str = format!("{}/feed", base.trim_end_matches('/'));
+                if let Ok(parsed_url) = Url::parse(&feed_url_str) {
+                    let menu_btn = MenuButton::WebApp {
+                        text: ctx.brand.menu_button_text(),
+                        web_app: WebAppInfo { url: parsed_url },
+                    };
+                    match bot.set_chat_menu_button().menu_button(menu_btn).await {
+                        Ok(_) => info!("Bound Telegram Mini App MenuButton -> {feed_url_str} on @{uname}"),
+                        Err(e) => warn!("Failed to bind Mini App MenuButton on @{uname}: {e}"),
+                    }
+                }
+            }
+        }
+    }
+
+    // 通用出站任务调度器（延迟删除等），与 Bot 消息处理解耦。
+    let job_rx = shutdown.clone();
+    crate::jobs::spawn_worker(bot.clone(), engine.clone(), uname.clone(), job_rx);
+
+    let handler = dptree::entry()
+        .branch(Update::filter_message().endpoint(handle_message))
+        .branch(Update::filter_callback_query().endpoint(crate::callbacks::handle_callback))
+        .branch(Update::filter_inline_query().endpoint(handle_inline_query))
+        .branch(Update::filter_chosen_inline_result().endpoint(handle_chosen_inline_result))
+        .branch(Update::filter_my_chat_member().endpoint(handle_my_chat_member));
+
+    let mut dispatcher = Dispatcher::builder(bot, handler)
+        .dependencies(dptree::deps![ctx])
+        .build();
+
+    let token = dispatcher.shutdown_token();
+    tokio::spawn(async move {
+        let _ = shutdown.changed().await;
+        let _ = token.shutdown();
+    });
+
+    dispatcher.dispatch().await;
+}
+
+/// Runs env-configured main bots plus DB-backed user sub-bots concurrently,
+/// all backed by the same unified SearchEngine, menu tree and wallet ledger.
 pub struct MultiBotOrchestrator {
     config: AppConfig,
     engine: Arc<SearchEngine>,
@@ -146,86 +233,260 @@ impl MultiBotOrchestrator {
         Self { config, engine, payment }
     }
 
-    pub fn spawn_all(&self, mut shutdown: watch::Receiver<bool>) {
+    pub fn spawn_all(&self, shutdown: watch::Receiver<bool>) {
         if self.config.bot_endpoints.is_empty() {
-            info!("No TELOXIDE_TOKEN / BOT_MATRIX_CONFIG configured; Telegram Bot frontend idle (HTTP/Admin/Search active)");
-            return;
+            info!("No TELOXIDE_TOKEN / BOT_MATRIX_CONFIG configured; Telegram main Bots idle (sub-Bots still supervised)");
         }
 
         for ep in &self.config.bot_endpoints {
-            let bot: TgBot = bot_with_api_base(ep.token.clone()).throttle(Limits::default());
+            let bot: TgBot = crate::profile::bot_for_token(&ep.token).throttle(Limits::default());
             let ep = ep.clone();
             let engine = self.engine.clone();
             let group_prefixes = self.config.group_search_prefixes.clone();
             let public_base_url = self.config.public_base_url.clone();
             let withdraw_min_cents = self.config.withdraw_min_cents;
             let payment = self.payment.clone();
-            let mut rx = shutdown.clone();
-            let job_rx = shutdown.clone();
-            let uname = ep.username.clone();
-            let mode = ep.profile_mode;
+            let rx = shutdown.clone();
 
             tokio::spawn(async move {
-                info!("Launching Telegram Bot @{} (mode={:?})", uname, mode);
-
                 let brand = crate::brand::load(&engine).await;
                 let bot_profile = crate::profile::load(&engine, &brand).await.resolved(&brand);
-                configure_bot_profile(&bot, &brand, &bot_profile, &ep.token).await;
-                let bot_id = bot.get_me().await.map(|m| m.id.0 as i64).unwrap_or(0);
-                let ctx = BotRuntimeContext {
-                    endpoint: ep.clone(),
-                    engine: engine.clone(),
+                launch_bot_runtime(BotLaunchSpec {
+                    bot,
+                    endpoint: ep,
+                    bot_id: 0,
+                    brand,
+                    bot_profile,
+                    engine,
                     group_prefixes,
-                    public_base_url: public_base_url.clone(),
+                    public_base_url,
                     withdraw_min_cents,
                     payment,
-                    inputs: Arc::new(PendingInputs::new()),
-                    group_card_seen: Arc::new(dashmap::DashMap::new()),
-                    bot_id,
-                    brand,
-                };
-
-                if let Some(base) = public_base_url {
-                    if base.starts_with("https://") {
-                        let feed_url_str = format!("{}/feed", base.trim_end_matches('/'));
-                        if let Ok(parsed_url) = Url::parse(&feed_url_str) {
-                            let menu_btn = MenuButton::WebApp {
-                                text: ctx.brand.menu_button_text(),
-                                web_app: WebAppInfo { url: parsed_url },
-                            };
-                            match bot.set_chat_menu_button().menu_button(menu_btn).await {
-                                Ok(_) => info!("Bound Telegram Mini App MenuButton -> {feed_url_str} on @{uname}"),
-                                Err(e) => warn!("Failed to bind Mini App MenuButton on @{uname}: {e}"),
-                            }
-                        }
-                    }
-                }
-
-                // 通用出站任务调度器（延迟删除等），与 Bot 消息处理解耦。
-                crate::jobs::spawn_worker(bot.clone(), engine.clone(), uname.clone(), job_rx);
-
-                let handler = dptree::entry()
-                    .branch(Update::filter_message().endpoint(handle_message))
-                    .branch(Update::filter_callback_query().endpoint(crate::callbacks::handle_callback))
-                    .branch(Update::filter_inline_query().endpoint(handle_inline_query))
-                    .branch(Update::filter_chosen_inline_result().endpoint(handle_chosen_inline_result))
-                    .branch(Update::filter_my_chat_member().endpoint(handle_my_chat_member));
-
-                let mut dispatcher = Dispatcher::builder(bot, handler)
-                    .dependencies(dptree::deps![ctx])
-                    .build();
-
-                let token = dispatcher.shutdown_token();
-                tokio::spawn(async move {
-                    let _ = rx.changed().await;
-                    let _ = token.shutdown();
-                });
-
-                dispatcher.dispatch().await;
+                    shutdown: rx,
+                    bind_webapp_menu: true,
+                })
+                .await;
             });
         }
-        // Keep shutdown receiver used even when loop ends
-        let _ = &mut shutdown;
+
+        self.spawn_sub_bot_supervisor(shutdown);
+    }
+
+    fn spawn_sub_bot_supervisor(&self, mut shutdown: watch::Receiver<bool>) {
+        let engine = self.engine.clone();
+        let payment = self.payment.clone();
+        let group_prefixes = self.config.group_search_prefixes.clone();
+        let public_base_url = self.config.public_base_url.clone();
+        let withdraw_min_cents = self.config.withdraw_min_cents;
+
+        tokio::spawn(async move {
+            let handles: Arc<dashmap::DashMap<String, SubBotHandle>> = Arc::new(dashmap::DashMap::new());
+            let mut sync_ticker = tokio::time::interval(SUB_BOT_SYNC_INTERVAL);
+            sync_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let sweep_start = tokio::time::Instant::now() + SUB_BOT_PROFILE_SWEEP_INTERVAL;
+            let mut sweep_ticker = tokio::time::interval_at(sweep_start, SUB_BOT_PROFILE_SWEEP_INTERVAL);
+            sweep_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            loop {
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = sync_ticker.tick() => {
+                        sync_sub_bot_instances(
+                            &handles,
+                            &engine,
+                            &payment,
+                            &group_prefixes,
+                            &public_base_url,
+                            withdraw_min_cents,
+                        ).await;
+                    }
+                    _ = sweep_ticker.tick() => {
+                        sweep_sub_bot_profiles(&handles, &engine).await;
+                    }
+                }
+            }
+            for entry in handles.iter() {
+                let _ = entry.value().stop.send(true);
+            }
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sync_sub_bot_instances(
+    handles: &Arc<dashmap::DashMap<String, SubBotHandle>>,
+    engine: &Arc<SearchEngine>,
+    payment: &Option<Arc<sousou_payments::PaymentService>>,
+    group_prefixes: &[String],
+    public_base_url: &Option<String>,
+    withdraw_min_cents: i64,
+) {
+    let instances = match engine.storage.list_bot_instances().await {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!("sub-bot supervisor: list_bot_instances failed: {e}");
+            return;
+        }
+    };
+    let active: std::collections::HashMap<String, BotInstance> = instances
+        .into_iter()
+        .filter(|i| i.is_active)
+        .map(|i| (i.bot_username.clone(), i))
+        .collect();
+
+    // 1) 停掉已禁用 / 被删除 / Token 已更换的实例。
+    let running: Vec<String> = handles.iter().map(|e| e.key().clone()).collect();
+    for key in running {
+        let stop = match active.get(&key) {
+            None => true,
+            Some(inst) => handles
+                .get(&key)
+                .map(|h| h.fingerprint != inst.token_cipher)
+                .unwrap_or(false),
+        };
+        if stop {
+            if let Some((_, handle)) = handles.remove(&key) {
+                let _ = handle.stop.send(true);
+                info!("Stopped sub-bot @{key}");
+            }
+        }
+    }
+
+    if active.is_empty() {
+        return;
+    }
+    let brand = crate::brand::load(engine).await;
+    let global_profile = crate::profile::load(engine, &brand).await;
+
+    // 2) 拉起新增 / 重启后的实例；与主 Bot 共用同一套 launch_bot_runtime。
+    for (key, inst) in active {
+        if handles.contains_key(&key) {
+            continue;
+        }
+        let token = match crate::token_crypto::decrypt_token(&inst.token_cipher) {
+            Ok(token) => token,
+            Err(e) => {
+                warn!("sub-bot @{key}: token decrypt failed: {e}");
+                continue;
+            }
+        };
+        let (stop_tx, stop_rx) = watch::channel(false);
+        handles.insert(
+            key.clone(),
+            SubBotHandle {
+                stop: stop_tx,
+                fingerprint: inst.token_cipher.clone(),
+            },
+        );
+        let expected = crate::profile::named_profile(&global_profile, &brand, &inst.bot_name);
+        let bot = crate::profile::bot_for_token(&token).throttle(Limits::default());
+        let endpoint = BotEndpointConfig {
+            token,
+            username: inst.bot_username.clone(),
+            profile_mode: inst.profile_mode,
+            companion_bot_username: inst.companion_bot_username.clone(),
+        };
+        tokio::spawn(launch_bot_runtime(BotLaunchSpec {
+            bot,
+            endpoint,
+            bot_id: inst.bot_id.unwrap_or(0),
+            brand: brand.clone(),
+            bot_profile: expected,
+            engine: engine.clone(),
+            group_prefixes: group_prefixes.to_vec(),
+            public_base_url: public_base_url.clone(),
+            withdraw_min_cents,
+            payment: payment.clone(),
+            shutdown: stop_rx,
+            bind_webapp_menu: false,
+        }));
+        info!("Started sub-bot @{key} (owner={:?})", inst.owner_tg_uid);
+    }
+}
+
+/// 资料巡检：只对当前 active 实例读取 Telegram 实际资料并与平台期望比对。
+/// 网络失败不误判为漂移；发现漂移则置 `profile_aligned=false`、`revenue_enabled=false`，
+/// 并仅在同一次“对齐 -> 漂移”转换时通知绑定人；恢复一致后自动重新启用。
+async fn sweep_sub_bot_profiles(handles: &Arc<dashmap::DashMap<String, SubBotHandle>>, engine: &Arc<SearchEngine>) {
+    let instances = match engine.storage.list_bot_instances().await {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!("sub-bot profile sweep: list failed: {e}");
+            return;
+        }
+    };
+    if instances.is_empty() {
+        return;
+    }
+    let brand = crate::brand::load(engine).await;
+    let global_profile = crate::profile::load(engine, &brand).await;
+
+    for inst in instances.into_iter().filter(|i| i.is_active) {
+        if !handles.contains_key(&inst.bot_username) {
+            continue;
+        }
+        let token = match crate::token_crypto::decrypt_token(&inst.token_cipher) {
+            Ok(token) => token,
+            Err(_) => continue,
+        };
+        let name_valid = crate::profile::validate_sub_bot_name(&inst.bot_name, &brand);
+        let expected = crate::profile::named_profile(
+            &global_profile,
+            &brand,
+            name_valid.as_deref().unwrap_or(&inst.bot_name),
+        );
+        let actual = match crate::profile::fetch_profile(&token).await {
+            Ok(actual) => actual,
+            Err(e) => {
+                warn!("sub-bot @{} profile fetch failed: {e}", inst.bot_username);
+                continue;
+            }
+        };
+        let mut drift: Vec<String> = Vec::new();
+        if name_valid.is_err() {
+            drift.push("name".to_string());
+        }
+        for field in expected.diff(&actual) {
+            if !drift.iter().any(|f| f == field) {
+                drift.push(field.to_string());
+            }
+        }
+        let aligned = drift.is_empty();
+        let revenue_enabled = aligned;
+        if aligned == inst.profile_aligned && revenue_enabled == inst.revenue_enabled {
+            continue;
+        }
+        let _ = engine
+            .storage
+            .set_bot_instance_profile_state(
+                &inst.bot_username,
+                aligned,
+                &drift,
+                revenue_enabled,
+            )
+            .await;
+        if aligned {
+            info!("sub-bot @{} profile realigned; revenue restored", inst.bot_username);
+        } else {
+            warn!(
+                "sub-bot @{} profile drift detected: {}",
+                inst.bot_username,
+                drift.join(",")
+            );
+            if inst.profile_aligned {
+                if let Some(owner) = inst.owner_tg_uid.filter(|uid| *uid > 0) {
+                    let bot = crate::profile::bot_for_token(&token);
+                    let fields = drift.join(" / ");
+                    let text = format!(
+                        "⚠️ 检测到机器人 @{} 的资料与平台要求不一致（{}）。\n请在 @BotFather 恢复包含品牌关键词的名称，并同步平台简介/描述；重新对齐前将暂停推广收益相关能力。",
+                        inst.bot_username, fields
+                    );
+                    if let Err(e) = bot.send_message(UserId(owner as u64), text).await {
+                        warn!("notify sub-bot owner {owner} failed: {e}");
+                    }
+                }
+            }
+        }
     }
 }
 

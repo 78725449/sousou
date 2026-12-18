@@ -154,8 +154,11 @@ const state = {
     bot: '',
     showBalance: true,
     assetOpen: false,
-    page: '',             // '' | invite | tasks | favorites
+    page: '',             // '' | invite | tasks | favorites | bots
     tasks: [],
+    botsData: null,
+    bots: [],
+    botsLoading: false,
     digest: loadFlag('sousou_daily_digest'),
   },
   recent: loadRecentQueries(),
@@ -248,7 +251,14 @@ async function api(path, options = {}) {
     ...options,
     headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': initData, ...(options.headers || {}) },
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = await res.clone().json();
+      if (data && typeof data.error === 'string' && data.error) msg = data.error;
+    } catch (_) { /* non-JSON error */ }
+    throw new Error(msg);
+  }
   return res.json();
 }
 
@@ -1845,6 +1855,7 @@ function renderMe() {
   if (state.me.page === 'invite') { view.replaceChildren(...renderInvitePageNodes()); return; }
   if (state.me.page === 'tasks') { view.replaceChildren(...renderTasksPageNodes()); return; }
   if (state.me.page === 'favorites') { view.replaceChildren(...renderFavoritesPageNodes()); return; }
+  if (state.me.page === 'bots') { view.replaceChildren(...renderBotsPageNodes()); return; }
   const user = tgUser();
   const displayName = user
     ? ([user.first_name, user.last_name].filter(Boolean).join(' ') || 'Telegram 用户')
@@ -1941,6 +1952,9 @@ function renderMe() {
     }),
     meRow('📋', 'ic-purple', '任务中心', (state.me.tasks.length ? `${state.me.tasks.length} 条` : '搜索记录'), () => {
       state.me.page = 'tasks'; renderMe(); window.scrollTo({ top: 0 });
+    }),
+    meRow('🤖', 'ic-blue', '我的机器人', (state.me.botsData && Array.isArray(state.me.bots) && state.me.bots.length ? `${state.me.bots.length} 个` : '自建子 Bot'), () => {
+      state.me.page = 'bots'; renderMe(); window.scrollTo({ top: 0 });
     })));
 
   const recentKw = state.recent && state.recent.length ? state.recent[0] : '高清';
@@ -2036,6 +2050,182 @@ function renderTasksPageNodes() {
   }
   nodes.push(h('div', { class: 'me-section-title', text: `最近 ${tasks.length} 条` }));
   nodes.push(list);
+  return nodes;
+}
+
+function confirmAction(message) {
+  return new Promise((resolve) => {
+    if (tg && tg.showConfirm) tg.showConfirm(message, (ok) => resolve(Boolean(ok)));
+    else resolve(window.confirm(message));
+  });
+}
+
+async function loadMyBots() {
+  if (!initData) {
+    state.me.botsData = { authenticated: false, bots: [] };
+    state.me.bots = [];
+    return;
+  }
+  try {
+    const data = await api('/api/webapp/bots');
+    state.me.botsData = data;
+    state.me.bots = Array.isArray(data.bots) ? data.bots : [];
+  } catch (err) {
+    state.me.botsData = { error: err.message || '加载失败', bots: [] };
+    state.me.bots = [];
+  }
+}
+
+function renderBotsPageNodes() {
+  const nodes = [meSubpageHeader('我的机器人', '绑定自己的 Bot，与主 Bot 共用同一套菜单、搜索与钱包')];
+  if (!initData) {
+    nodes.push(h('section', { class: 'growth-card' },
+      h('div', { class: 'growth-card-sub', text: '请在 Telegram 内打开后管理你的机器人。' })));
+    return nodes;
+  }
+  if (!state.me.botsData && !state.me.botsLoading) {
+    state.me.botsLoading = true;
+    loadMyBots().finally(() => {
+      state.me.botsLoading = false;
+      if (state.me.page === 'bots') renderMe();
+    });
+  }
+  if (!state.me.botsData) {
+    nodes.push(loadingNode('正在加载我的机器人…'));
+    return nodes;
+  }
+  const data = state.me.botsData;
+  if (data.error) {
+    nodes.push(h('section', { class: 'growth-card' },
+      h('div', { class: 'growth-card-title', text: '加载失败' }),
+      h('div', { class: 'growth-card-sub', text: data.error })));
+    return nodes;
+  }
+  const keywords = Array.isArray(data.name_keywords) ? data.name_keywords.filter(Boolean) : [];
+  const keywordHint = keywords.length ? keywords.map((k) => `「${k}」`).join(' 或 ') : '品牌关键词';
+  const defaultName = data.default_name || `${keywords[0] || ''}助手`;
+  const maxPerUser = Number(data.max_per_user) || 3;
+  const bots = Array.isArray(data.bots) ? data.bots : [];
+
+  const tokenInput = h('input', {
+    class: 'wallet-input', type: 'text', placeholder: '123456789:AA...', autocomplete: 'off',
+    'aria-label': 'Bot Token',
+  });
+  const nameInput = h('input', {
+    class: 'wallet-input', type: 'text', value: defaultName, maxlength: '64',
+    placeholder: `必须包含 ${keywordHint}`, 'aria-label': 'Bot 名称',
+  });
+  const bindBtn = h('button', { type: 'button', class: 'wallet-btn primary', text: '绑定机器人' });
+  bindBtn.addEventListener('click', async () => {
+    const token = tokenInput.value.trim();
+    const name = nameInput.value.trim();
+    if (!token) { notify('请填写 Bot Token'); return; }
+    bindBtn.disabled = true;
+    bindBtn.textContent = '绑定中…';
+    try {
+      await api('/api/webapp/bots/bind', {
+        method: 'POST', body: JSON.stringify({ token, name }),
+      });
+      tokenInput.value = '';
+      await loadMyBots();
+      notify('绑定成功，资料已同步');
+      renderMe();
+      window.scrollTo({ top: 0 });
+    } catch (err) {
+      notify(err.message || '绑定失败');
+    } finally {
+      bindBtn.disabled = false;
+      bindBtn.textContent = '绑定机器人';
+    }
+  });
+  nodes.push(h('section', { class: 'growth-card' },
+    h('div', { class: 'growth-card-title', text: '➕ 绑定子 Bot' }),
+    h('div', { class: 'growth-card-sub', text: `从 @BotFather 获取 Token；名称可自定义但必须包含 ${keywordHint}，简介与描述由平台统一下发。每个用户最多 ${maxPerUser} 个。Token 会加密存储，此处只显示脱敏标识。` }),
+    h('div', { style: 'display:flex;flex-direction:column;gap:8px;margin-top:12px' },
+      tokenInput, nameInput, bindBtn)));
+
+  if (!bots.length) {
+    nodes.push(h('section', { class: 'growth-card growth-empty-center' },
+      h('div', { class: 'growth-card-title', text: '🤖 还没有绑定机器人' }),
+      h('div', { class: 'growth-card-sub', text: '绑定后，你的 Telegram 用户即成为这些子 Bot 的「来源」，搜索、收录和推广都与主 Bot 共用同一套能力。' })));
+    return nodes;
+  }
+
+  nodes.push(h('div', { class: 'me-section-title', text: `已绑定 ${bots.length} 个` }));
+  for (const b of bots) {
+    const nameEdit = h('input', {
+      class: 'wallet-input', type: 'text', value: b.bot_name || '', maxlength: '64',
+      'aria-label': `@${b.bot_username} 名称`,
+    });
+    const saveBtn = h('button', { type: 'button', class: 'wallet-btn', text: '保存名称' });
+    saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      try {
+        await api(`/api/webapp/bots/${encodeURIComponent(b.bot_username)}/name`, {
+          method: 'POST', body: JSON.stringify({ name: nameEdit.value.trim() }),
+        });
+        notify('名称已保存并同步到 Telegram');
+        await loadMyBots();
+        renderMe();
+      } catch (err) {
+        notify(err.message || '保存失败');
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+    const toggleBtn = h('button', {
+      type: 'button', class: 'wallet-btn', text: b.is_active ? '停用' : '启用',
+    });
+    toggleBtn.addEventListener('click', async () => {
+      toggleBtn.disabled = true;
+      try {
+        await api(`/api/webapp/bots/${encodeURIComponent(b.bot_username)}/active`, {
+          method: 'POST', body: JSON.stringify({ active: !b.is_active }),
+        });
+        await loadMyBots();
+        renderMe();
+      } catch (err) {
+        notify(err.message || '操作失败');
+      } finally {
+        toggleBtn.disabled = false;
+      }
+    });
+    const delBtn = h('button', { type: 'button', class: 'wallet-btn', text: '解除绑定' });
+    delBtn.addEventListener('click', async () => {
+      const ok = await confirmAction(`解除 @${b.bot_username} 的绑定？该 Bot 将立即停止运行，但不会删除 Telegram 上的 Bot。`);
+      if (!ok) return;
+      delBtn.disabled = true;
+      try {
+        await api(`/api/webapp/bots/${encodeURIComponent(b.bot_username)}`, { method: 'DELETE' });
+        await loadMyBots();
+        notify('已解除绑定');
+        renderMe();
+      } catch (err) {
+        notify(err.message || '解除失败');
+      } finally {
+        delBtn.disabled = false;
+      }
+    });
+    const status = !b.is_active
+      ? '已停用'
+      : (b.profile_aligned ? (b.revenue_enabled ? '运行中' : '资料待恢复') : `资料未对齐${(b.profile_drift || []).length ? '：' + b.profile_drift.join(' / ') : ''}`);
+    const statusColor = !b.is_active ? '#8194a8' : (b.profile_aligned ? '#4ade80' : '#f87171');
+    nodes.push(h('section', { class: 'growth-card' },
+      h('div', { class: 'growth-card-title' },
+        h('button', {
+          type: 'button', class: 'me-row', style: 'display:inline;padding:0;background:none;border:0;color:inherit;font:inherit;cursor:pointer',
+          text: b.bot_name || `@${b.bot_username}`,
+          onclick: () => openLink(`https://t.me/${b.bot_username}`),
+        })),
+      h('div', { class: 'growth-card-sub', style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
+        h('span', { text: `@${b.bot_username}` }),
+        h('span', { text: b.token_masked || '' }),
+        h('span', { style: `color:${statusColor}`, text: status }),
+        h('span', { text: `查询 ${Number(b.total_queries) || 0}` })),
+      h('div', { style: 'display:flex;gap:8px;margin-top:10px;flex-wrap:wrap' }, nameEdit, saveBtn),
+      h('div', { style: 'display:flex;gap:8px;margin-top:8px;flex-wrap:wrap' }, toggleBtn, delBtn),
+      b.profile_aligned ? null : h('div', { class: 'wallet-note', text: '请恢复包含品牌关键词的名称与平台模板简介/描述，或点击「保存名称」重新同步；未对齐期间收益能力暂停。' })));
+  }
   return nodes;
 }
 

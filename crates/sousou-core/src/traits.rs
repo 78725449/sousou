@@ -467,6 +467,23 @@ pub trait StorageRepository: Send + Sync {
         offset: usize,
     ) -> Result<Vec<IndexedDocument>>;
 
+    // --- 子 Bot 实例（父子 Bot：同一菜单/引擎/钱包，仅渠道身份独立） ---
+    /// 按 bot_username 幂等写入；保留已有 created_at 与 total_queries。
+    async fn upsert_bot_instance(&self, instance: &BotInstance) -> Result<BotInstance>;
+    async fn get_bot_instance(&self, bot_username: &str) -> Result<Option<BotInstance>>;
+    async fn get_bot_instance_by_bot_id(&self, bot_id: i64) -> Result<Option<BotInstance>>;
+    async fn list_bot_instances(&self) -> Result<Vec<BotInstance>>;
+    async fn delete_bot_instance(&self, bot_username: &str) -> Result<bool>;
+    async fn set_bot_instance_active(&self, bot_username: &str, active: bool) -> Result<bool>;
+    /// 记录资料巡检结果；漂移时同时设置 revenue_enabled=false。
+    async fn set_bot_instance_profile_state(
+        &self,
+        bot_username: &str,
+        aligned: bool,
+        drift: &[String],
+        revenue_enabled: bool,
+    ) -> Result<bool>;
+
     // --- Settings, audit trail, analytics ---
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>>;
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()>;

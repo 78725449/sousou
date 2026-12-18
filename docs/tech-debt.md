@@ -116,3 +116,19 @@
 - **位置**：`content_reports`（迁移 0033）、`create_moderation_event`、`docs/tech-debt.md`
 - **现状**：处置风险已统一承载 `event_type = report | risk_warning`，并支持下架/警告/忽略三种处置；当前仅在演示种子中写入风险预警示例事件。风险分类占比/阈值达到预警条件时自动写入 `risk_warning` 事件的链路尚未实现。
 - **处理方向**：在统一风险分类统计任务中调用 `create_moderation_event("risk_warning", None, target, reason, snapshot)`，复用同一处置风险队列与状态机，不新建平行事件表。
+
+## TD-015 子 Bot 收益归属与查询统计未接结算
+
+- **状态**：待适配
+- **发现时间**：2026-12-18
+- **位置**：`bot_instances.owner_tg_uid`、`search_logs.bot_username`、`search_tasks.bot_username`、`submission_reviews.source_bot_username`
+- **现状**：子 Bot 实例、归属、加密 Token、动态拉起/停止、资料对齐与漂移暂停已落地；`search_tasks/search_logs/submissions` 已能按 `bot_username` 区分渠道，但 `bot_instances.total_queries` 尚未从日志汇总，子 Bot 带来的广告/推广收益也未按 `owner_tg_uid` 结算或分账。
+- **处理方向**：以 `bot_instances.owner_tg_uid` 为来源归属，统一从 `search_tasks` / `search_logs` / 钱包账本聚合查询与收益；复用现有钱包账本幂等记账，不新建平行收益表；`revenue_enabled=false`（资料漂移）期间禁止产生可结算收益。
+
+## TD-016 子 Bot 内打开 MiniApp 的平台级身份方案
+
+- **状态**：已知边界（安全设计）
+- **发现时间**：2026-12-18
+- **位置**：`crates/sousou-admin/src/lib.rs::webapp_session`、`crates/sousou-bot/src/handlers.rs::launch_bot_runtime`
+- **现状**：Telegram `initData` 由打开 MiniApp 的 Bot Token 签名。用户自建子 Bot 的 Token 由用户掌握，若用其验证平台 `/api/webapp/*`，绑定人可伪造任意用户身份访问钱包/订单；因此当前只信任平台自营 Bot Token，且子 Bot 不下发 MiniApp 菜单按钮，MiniApp「我的机器人」由主 Bot 提供。
+- **处理方向**：如未来需要子 Bot 内使用 MiniApp，必须增加独立于 Bot Token 的平台账号绑定/会话签发机制（例如主 Bot 登录确认后签发短期会话），绝不可直接加入子 Bot Token 验签集合。
