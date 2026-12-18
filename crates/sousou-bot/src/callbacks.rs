@@ -84,6 +84,7 @@ pub(crate) async fn handle_callback(
         let _ = bot.answer_callback_query(q.id).await;
         return Ok(());
     }
+    crate::sub_bot::touch_bot_activity(&ctx).await;
     let Some(data) = q.data.clone() else {
         return Ok(());
     };

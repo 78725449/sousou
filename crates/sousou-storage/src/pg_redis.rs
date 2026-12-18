@@ -3103,6 +3103,62 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(result.rows_affected() > 0)
     }
 
+    async fn bot_active_user_counts(&self, days: i32) -> Result<HashMap<String, i64>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT LOWER(bot_username) AS bot_username,
+                   COUNT(DISTINCT tg_user_id)::bigint AS active_users
+            FROM search_tasks
+            WHERE tg_user_id IS NOT NULL
+              AND bot_username <> ''
+              AND created_at >= NOW() - ($1::int * INTERVAL '1 day')
+            GROUP BY LOWER(bot_username)
+            "#,
+        )
+        .bind(days.max(1))
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| (r.get::<String, _>("bot_username"), r.get::<i64, _>("active_users")))
+            .collect())
+    }
+
+    async fn bot_last_activity_times(&self) -> Result<HashMap<String, DateTime<Utc>>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT LOWER(bot_username) AS bot_username, MAX(created_at) AS last_at
+            FROM search_tasks
+            WHERE bot_username <> ''
+            GROUP BY LOWER(bot_username)
+            "#,
+        )
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                let bot: String = r.get("bot_username");
+                let at: Option<DateTime<Utc>> = r.try_get("last_at").ok().flatten();
+                at.map(|t| (bot, t))
+            })
+            .collect())
+    }
+
+    async fn touch_bot_instance_last_seen(&self, bot_username: &str) -> Result<bool> {
+        let cleaned = bot_username.trim().trim_start_matches('@');
+        let result = sqlx::query(
+            "UPDATE bot_instances SET last_seen_at = NOW() WHERE LOWER(bot_username) = LOWER($1)",
+        )
+        .bind(cleaned)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
         sqlx::query(
             "INSERT INTO app_settings (key, value) VALUES ($1, $2) \

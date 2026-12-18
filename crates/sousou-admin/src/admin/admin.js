@@ -2370,7 +2370,7 @@ const SECTIONS = [
   { id: 'system-settings', group: '系统管理', label: '系统设置', title: '系统设置', desc: '服务状态、索引指标与后台任务心跳；敏感配置由环境变量管理。', render: renderSystemSettings },
   { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
   { id: 'bots', group: 'BOT管理', label: '菜单编排', title: '菜单编排', desc: '仿手机预览的多级菜单树设计器：与线上 Bot 共用同一份 PageView 与实时预览。', render: renderBots },
-  { id: 'sub-bots', group: 'BOT管理', label: 'BOT管理', title: 'BOT管理', desc: '系统级多 BOT 与用户克隆 BOT；按受益人管理，名称须包含品牌关键词。', render: renderSubBots },
+  { id: 'sub-bots', group: 'BOT管理', label: 'BOT列表', title: 'BOT列表', desc: '系统级多 BOT 与用户克隆 BOT；按受益人管理，名称须包含品牌关键词。', render: renderSubBots },
   { id: 'keywords', group: '运维管理', hidden: true, label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderHitRules },
   { id: 'ranking', group: '系统管理', label: '排序调试', title: '排序调试', desc: '调整排序权重，并用真实查询查看每条结果的得分构成。', render: renderRanking },
   { id: 'audit', group: '系统管理', label: '操作日志', title: '操作日志', desc: '资金、内容治理、收录审核和系统操作的记录。', render: renderAudit },
@@ -4325,14 +4325,26 @@ function botMenuDefaultPayload(kind) {
   }
 }
 
-async function renderSubBots() {
-  const data = await api('/api/admin/bot-instances');
+async function renderSubBots(params = new URLSearchParams()) {
+  const channel = params.get('channel') || 'all';
+  const beneficiary = params.get('beneficiary') || 'all';
+  const status = params.get('status') || 'all';
+  const q = params.get('q') || '';
+  const qs = new URLSearchParams({ channel, beneficiary, status, q });
+  const data = await api('/api/admin/bot-instances?' + qs.toString());
   const rows = Array.isArray(data.instances) ? data.instances : [];
+  const channels = Array.isArray(data.channels) ? data.channels : [];
+  const beneficiaries = Array.isArray(data.beneficiaries) ? data.beneficiaries : [];
   const keywords = Array.isArray(data.name_keywords) ? data.name_keywords.filter(Boolean) : [];
   const keywordHint = keywords.length ? keywords.map((k) => `「${k}」`).join(' 或 ') : '品牌关键词';
   const brandName = (data.brand && data.brand.name) || keywords[0] || '品牌';
   const defaultName = data.default_name || `${keywords[0] || ''}助手`;
-  const maxPerUser = Number(data.max_per_user) || 3;
+  const activeDays = Number(data.active_user_window_days) || 7;
+  const go = (patch) => {
+    location.hash = hashFor('sub-bots', {
+      channel, beneficiary, status, q: q || null, ...patch,
+    });
+  };
 
   const bindDialog = () => formDialog({
     title: '添加系统 BOT',
@@ -4378,34 +4390,51 @@ async function renderSubBots() {
   }, 'btn btn-sm');
 
   const deleteBtn = (inst) => button('删除', async () => {
-    const kind = inst.owner_tg_uid ? '克隆 BOT' : '系统 BOT';
     const ok = await formDialog({
-      title: `删除${kind} @${inst.bot_username}？`,
+      title: `删除 BOT @${inst.bot_username}？`,
       description: '会立即停止该 Bot 的 polling；Bot Token 与实例记录将从平台删除（不会删除 Telegram 上的 Bot）。',
       submitLabel: '删除', tone: 'danger',
       onSubmit: async () => true,
     });
     if (!ok) return;
     await api(`/api/admin/bot-instances/${encodeURIComponent(inst.bot_username)}`, { method: 'DELETE' });
-    toast(`${kind}已删除`);
+    toast('BOT 已删除');
     await afterMutation();
   }, 'btn btn-sm btn-danger');
+
+  const statusSwitch = (b) => {
+    if (!b.can_edit) {
+      return switchEl({
+        checked: Boolean(b.is_active), disabled: true, label: '环境变量托管，不能在此启停',
+      });
+    }
+    return switchEl({
+      checked: Boolean(b.is_active), label: '启用 BOT',
+      onChange: async (v) => {
+        await api(`/api/admin/bot-instances/${encodeURIComponent(b.bot_username)}/active`, {
+          method: 'POST', body: { active: v },
+        });
+        toast(v ? 'BOT 已启用' : 'BOT 已停用');
+        await afterMutation();
+      },
+    });
+  };
 
   const beneficiaryCell = (b) => {
     if (b.owner_tg_uid) {
       return h('div', { class: 'cell-main' },
         h('b', { text: `用户 ${b.owner_tg_uid}` }),
-        h('span', { class: 'sub mono', text: `uid:${b.owner_tg_uid} · 用户克隆 · 渠道收益分成` }));
+        h('span', { class: 'sub mono', text: String(b.owner_tg_uid) }));
     }
-    return h('div', { class: 'cell-main' },
-      h('b', { text: b.beneficiary || brandName }),
-      h('span', { class: 'sub', text: `系统级 · ${b.managed_by === 'env' ? '环境变量' : '后台添加'}` }));
+    return h('b', { text: b.beneficiary || brandName });
   };
 
   const table = dataTable({
-    caption: 'BOT管理',
+    caption: 'BOT列表',
     rows,
-    empty: '还没有 BOT。系统级多 BOT 可通过「添加BOT」接入；用户级克隆 BOT 由系统 BOT 对话中的「克隆机器人」创建。',
+    empty: (q || channel !== 'all' || beneficiary !== 'all' || status !== 'all')
+      ? '没有符合筛选条件的 BOT。'
+      : '还没有 BOT。系统级多 BOT 可通过「添加BOT」接入；用户级克隆 BOT 由系统 BOT 对话中的「克隆机器人」创建。',
     columns: [
       {
         label: 'BOT',
@@ -4417,24 +4446,24 @@ async function renderSubBots() {
             b.token_masked ? ` · ${b.token_masked}` : '')),
       },
       { label: '受益人', render: beneficiaryCell },
-      {
-        label: '状态',
-        render: (b) => h('div', { class: 'cell-main' },
-          badge({ active: ['启用', 'good'], paused: ['停用', 'bad'] }, b.is_active ? 'active' : 'paused'),
-          h('span', { class: 'sub', text: b.managed_by === 'env' ? '环境变量托管' : (b.is_active ? 'polling 运行中' : '已停止，不再接收更新') })),
-      },
+      { label: '状态', render: (b) => h('div', { class: 'cell-main' }, statusSwitch(b)) },
       {
         label: '资料',
         render: (b) => h('div', { class: 'cell-main' },
           badge({ aligned: ['已对齐', 'good'], drift: ['未对齐', 'bad'] }, b.profile_aligned ? 'aligned' : 'drift'),
-          h('span', { class: 'sub wrap-anywhere', text: b.managed_by === 'env'
-            ? '系统托管'
-            : (b.profile_aligned
-              ? (b.revenue_enabled ? '收益能力正常' : '收益能力恢复中')
-              : `${(b.profile_drift || []).join(' / ') || '待同步'} · 收益已暂停`) })),
+          h('span', { class: 'sub wrap-anywhere', text: b.profile_aligned
+            ? (b.revenue_enabled ? '收益能力正常' : '收益能力恢复中')
+            : `${(b.profile_drift || []).join(' / ') || '待同步'} · 收益已暂停` })),
       },
-      { label: '查询数', num: true, render: (b) => fmtNum(b.total_queries || 0) },
-      { label: '创建时间', render: (b) => (b.created_at ? time(b.created_at) : h('span', { class: 'muted', text: '—' })) },
+      {
+        label: '活跃用户',
+        num: true,
+        render: (b) => h('span', {
+          title: `近 ${activeDays} 天在该 BOT 渠道有搜索任务的去重用户数`,
+          text: fmtNum(b.active_users || 0),
+        }),
+      },
+      { label: '最后活跃', render: (b) => (b.last_active_at ? h('span', { title: '最后一次处理更新或产生搜索任务的时间' }, time(b.last_active_at)) : h('span', { class: 'muted', text: '—' })) },
       {
         label: '操作',
         render: (b) => {
@@ -4445,31 +4474,40 @@ async function renderSubBots() {
               if (done !== null) await afterMutation();
             }, 'btn btn-sm'),
             syncBtn(b),
-            deleteBtn(b),
-            switchEl({
-              checked: Boolean(b.is_active), label: '启用 BOT',
-              onChange: async (v) => {
-                await api(`/api/admin/bot-instances/${encodeURIComponent(b.bot_username)}/active`, {
-                  method: 'POST', body: { active: v },
-                });
-                toast(v ? 'BOT 已启用' : 'BOT 已停用');
-                await afterMutation();
-              },
-            }));
+            deleteBtn(b));
         },
       },
     ],
   });
 
+  const searchInput = h('input', {
+    type: 'search', value: q, placeholder: 'BOT 名称 / @用户名 / ID / 受益人',
+    'aria-label': '搜索 BOT',
+  });
+  searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') go({ q: searchInput.value.trim() }); });
+  const channelOptions = [['all', '全部渠道']].concat(
+    channels.map((ch) => {
+      const clean = String(ch).replace(/^@/, '');
+      return [clean.toLowerCase(), `@${clean}`];
+    }));
+  const beneficiaryOptions = [['all', '全部受益人']].concat(
+    beneficiaries.map(([value, label]) => [String(value), String(label)]));
+  const statusOptions = [['all', '全部状态'], ['active', '启用'], ['inactive', '停用']];
+
+  const toolbar = h('div', { class: 'toolbar' },
+    filterSelect('channel', channel, channelOptions, '渠道', (v) => go({ channel: v })),
+    filterSelect('beneficiary', beneficiary, beneficiaryOptions, '受益人', (v) => go({ beneficiary: v })),
+    filterSelect('status', status, statusOptions, '状态', (v) => go({ status: v })),
+    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), searchInput),
+    button('搜索', () => go({ q: searchInput.value.trim() }), 'btn btn-sm btn-primary'),
+    addBtn,
+    refreshButton());
+
   const body = h('div', {});
   if (data.token_encryption_configured === false) {
     body.append(h('div', { class: 'callout' }, '尚未配置 BOT_TOKEN_ENC_KEY：BOT Token 无法加密，添加会被拒绝。请在服务端环境变量中设置后重启。'));
   }
-  body.append(
-    h('div', { class: 'toolbar' },
-      h('span', { class: 'muted grow', text: `系统 BOT 仅由后台添加，受益人为品牌名；用户克隆 BOT 由系统 BOT 的「我的 → 克隆机器人」创建，受益人为克隆用户（最多 ${maxPerUser} 个）。` }),
-      addBtn, refreshButton()),
-    table);
+  body.append(toolbar, table);
   return { body, actions: [] };
 }
 

@@ -7,10 +7,10 @@
 
 | 类型 | 创建入口 | 受益人 | 说明 |
 | --- | --- | --- | --- |
-| 系统级多 BOT | 后台 **BOT管理 → 添加BOT**（手动输入 Token）；环境变量 `TELOXIDE_TOKEN` / `BOT_MATRIX_CONFIG` 的主 BOT 也归入此类 | **品牌名**（`brand.name`），不是用户 | 由系统托管，不经过 Bot 会话传递 Token；不归属任何用户 |
+| 系统级多 BOT | 后台 **BOT管理 → BOT列表 → 添加BOT**（手动输入 Token）；环境变量 `TELOXIDE_TOKEN` / `BOT_MATRIX_CONFIG` 的主 BOT 也归入此类 | **品牌名**（`brand.name`），不是用户 | 由系统托管，不经过 Bot 会话传递 Token；不归属任何用户 |
 | 用户克隆 BOT | 系统级 BOT 对话：**我的 → 克隆机器人** | **发送 Token 的 Telegram 用户**（`owner_tg_uid`） | 该用户即来源/受益人，享有渠道收益分成 |
 
-- **渠道 = Bot**（`bot_username`），**受益人 = 渠道收益归属**。`BOT管理` 列表统一用「受益人」列，避免和用户列表的「来源」混淆。
+- **渠道 = Bot**（`bot_username`），**受益人 = 渠道收益归属**。`BOT列表` 统一用「受益人」列，避免和用户列表的「来源」混淆。
 - **用户列表**「频道/群组/bot」列显示 `x/x/x`：该用户作为来源/受益人的频道数 / 群组数 / 创建的克隆 BOT 数；仅有克隆 BOT、尚未有频道群组的用户也会出现在用户列表。
 - `search_tasks.bot_username` 与 `submission_reviews.source_bot_username` 已按真实渠道记录；`search_logs` 仍写 profile mode，日志渠道归因见 TD-015。
 
@@ -25,7 +25,7 @@
 
 ## 3. 系统级多 BOT（后台添加）
 
-- `BOT管理` 页列出：环境变量托管的系统 BOT（只读）+ 后台添加的系统 BOT（DB `owner_tg_uid IS NULL`）+ 用户克隆 BOT（DB `owner_tg_uid IS NOT NULL`）。
+- `BOT列表` 页列出：环境变量托管的系统 BOT（只读）+ 后台添加的系统 BOT（DB `owner_tg_uid IS NULL`）+ 用户克隆 BOT（DB `owner_tg_uid IS NOT NULL`）。
 - 「添加BOT」仅创建/更新**系统级** BOT：输入 Token + 名称（必须包含品牌关键词，默认 `{品牌}助手`），`owner_tg_uid` 强制为空，受益人显示品牌名。
 - 后台不能把已被用户克隆的 BOT 再作为系统 BOT 添加；也不能把系统 BOT 当作用户克隆添加。
 - 系统 BOT 启动时由 `profile::push_to_token` 下发平台名称/简介/描述；可后台改名、同步资料、启停、删除（环境变量托管行只读）。
@@ -64,7 +64,7 @@
 
 ## 7. 接口与列表
 
-- 后台（`BOT管理`）：
+- 后台（`BOT管理 → BOT列表`）：
   - `GET /api/admin/bot-instances` → 合并 env + DB 实例，每行含 `beneficiary / kind / managed_by / can_edit`
   - `POST /api/admin/bot-instances` `{token, name?}` → 仅创建/更新系统级 BOT
   - `POST /api/admin/bot-instances/{username}/name` `{name}`
@@ -76,7 +76,8 @@
   - `POST /api/webapp/bots/{username}/name`
   - `POST /api/webapp/bots/{username}/active`
   - `DELETE /api/webapp/bots/{username}`
-- 导航：`BOT管理` 分组下为 **菜单编排**（`#bots`）与 **BOT管理**（`#sub-bots`）。
+- 导航：`BOT管理` 分组下为 **菜单编排**（`#bots`）与 **BOT列表**（`#sub-bots`）。
+- `BOT列表` 顶部容器：渠道 / 受益人 / 状态选择器 + 搜索框 + 搜索 + 添加BOT + 刷新；状态列为开关；列为 BOT / 受益人 / 状态 / 资料 / 活跃用户 / 最后活跃 / 操作。活跃用户=近7天该渠道去重搜索任务用户；最后活跃=最后处理更新或搜索任务时间；系统级与用户克隆 BOT 除受益人列外视觉与操作一致。
 
 ## 8. 对 jizhang 父子 Bot 的取舍
 

@@ -1968,6 +1968,55 @@ impl StorageRepository for MemoryStorage {
         Ok(true)
     }
 
+    async fn bot_active_user_counts(&self, days: i32) -> Result<HashMap<String, i64>> {
+        let since = Utc::now() - chrono::Duration::days(days.max(1) as i64);
+        let mut sets: HashMap<String, HashSet<i64>> = HashMap::new();
+        for task in self.search_tasks.read().iter() {
+            let bot = task.bot_username.trim();
+            if bot.is_empty() {
+                continue;
+            }
+            let Some(uid) = task.tg_user_id else {
+                continue;
+            };
+            let at = task.created_at.or(task.updated_at);
+            if at.is_some_and(|t| t < since) {
+                continue;
+            }
+            sets.entry(bot.to_ascii_lowercase()).or_default().insert(uid);
+        }
+        Ok(sets.into_iter().map(|(k, v)| (k, v.len() as i64)).collect())
+    }
+
+    async fn bot_last_activity_times(&self) -> Result<HashMap<String, DateTime<Utc>>> {
+        let mut out: HashMap<String, DateTime<Utc>> = HashMap::new();
+        for task in self.search_tasks.read().iter() {
+            let bot = task.bot_username.trim();
+            if bot.is_empty() {
+                continue;
+            }
+            let Some(at) = task.created_at.or(task.updated_at) else {
+                continue;
+            };
+            let key = bot.to_ascii_lowercase();
+            let replace = out.get(&key).is_none_or(|cur| at > *cur);
+            if replace {
+                out.insert(key, at);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn touch_bot_instance_last_seen(&self, bot_username: &str) -> Result<bool> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let mut rows = self.bot_instances.write();
+        let Some(row) = rows.iter_mut().find(|r| r.bot_username.to_ascii_lowercase() == key) else {
+            return Ok(false);
+        };
+        row.last_seen_at = Some(Utc::now());
+        Ok(true)
+    }
+
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
         self.settings.insert(key.to_string(), value.clone());
         Ok(())

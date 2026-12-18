@@ -288,6 +288,26 @@ pub fn clone_success_text(brand: &Brand, inst: &BotInstance, rules_pushed: bool)
     )
 }
 
+/// 活跃时间节流：同一 BOT 最多每 60 秒写一次 last_seen_at，避免每条更新都写库。
+const LAST_SEEN_TOUCH_TTL: Duration = Duration::from_secs(60);
+static LAST_SEEN_TOUCH: LazyLock<DashMap<String, Instant>> = LazyLock::new(DashMap::new);
+
+pub async fn touch_bot_activity(ctx: &BotRuntimeContext) {
+    let uname = ctx.endpoint.username.to_ascii_lowercase();
+    let now = Instant::now();
+    if let Some(last) = LAST_SEEN_TOUCH.get(&uname) {
+        if now.duration_since(*last) < LAST_SEEN_TOUCH_TTL {
+            return;
+        }
+    }
+    LAST_SEEN_TOUCH.insert(uname, now);
+    let _ = ctx
+        .engine
+        .storage
+        .touch_bot_instance_last_seen(&ctx.endpoint.username)
+        .await;
+}
+
 fn token_fingerprint(token: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     token.hash(&mut hasher);

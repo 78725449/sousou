@@ -595,6 +595,7 @@ async fn handle_message(
     if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
         return Ok(());
     }
+    crate::sub_bot::touch_bot_activity(&ctx).await;
     let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
     // 群事件去重：Telegram 重投同一消息时不重复触发搜索/欢迎/验证。
     if is_group {
@@ -1733,6 +1734,7 @@ async fn handle_my_chat_member(
     if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
         return Ok(());
     }
+    crate::sub_bot::touch_bot_activity(&ctx).await;
     let chat = &upd.chat;
     let is_channel = chat.is_channel();
     if !(chat.is_group() || chat.is_supergroup() || is_channel) {
@@ -1847,6 +1849,7 @@ async fn handle_inline_query(
             .await;
         return Ok(());
     }
+    crate::sub_bot::touch_bot_activity(&ctx).await;
     let query_str = q.query.trim();
     if query_str.is_empty() {
         // No query yet: offer a shortcut into the bot instead of an empty list.

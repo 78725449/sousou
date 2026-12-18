@@ -483,6 +483,12 @@ pub trait StorageRepository: Send + Sync {
         drift: &[String],
         revenue_enabled: bool,
     ) -> Result<bool>;
+    /// 近 `days` 天各 BOT 的去重活跃搜索用户数（key 为小写 bot_username）。
+    async fn bot_active_user_counts(&self, days: i32) -> Result<HashMap<String, i64>>;
+    /// 各 BOT 最后一条搜索任务的时间（key 为小写 bot_username）。
+    async fn bot_last_activity_times(&self) -> Result<HashMap<String, DateTime<Utc>>>;
+    /// 记录 BOT 实际处理了一次更新（最后活跃时间，节流由调用方负责）。
+    async fn touch_bot_instance_last_seen(&self, bot_username: &str) -> Result<bool>;
 
     // --- Settings, audit trail, analytics ---
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>>;

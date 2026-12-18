@@ -6312,7 +6312,12 @@ pub struct BotActiveReq {
     pub active: bool,
 }
 
-fn bot_instance_json(i: &BotInstance, brand: &sousou_bot::brand::Brand) -> Value {
+fn bot_instance_json(
+    i: &BotInstance,
+    brand: &sousou_bot::brand::Brand,
+    active_users: i64,
+    last_active_at: Option<DateTime<Utc>>,
+) -> Value {
     let is_user = i.owner_tg_uid.is_some();
     let beneficiary = if is_user {
         format!("用户 {}", i.owner_tg_uid.unwrap_or(0))
@@ -6335,14 +6340,20 @@ fn bot_instance_json(i: &BotInstance, brand: &sousou_bot::brand::Brand) -> Value
         "revenue_enabled": i.revenue_enabled,
         "last_profile_check_at": i.last_profile_check_at,
         "last_seen_at": i.last_seen_at,
-        "total_queries": i.total_queries,
+        "last_active_at": last_active_at,
+        "active_users": active_users,
         "created_at": i.created_at,
         "updated_at": i.updated_at,
         "can_edit": true,
     })
 }
 
-fn env_bot_json(ep: &BotEndpointConfig, brand: &sousou_bot::brand::Brand) -> Value {
+fn env_bot_json(
+    ep: &BotEndpointConfig,
+    brand: &sousou_bot::brand::Brand,
+    active_users: i64,
+    last_active_at: Option<DateTime<Utc>>,
+) -> Value {
     json!({
         "bot_username": ep.username,
         "bot_id": Value::Null,
@@ -6359,7 +6370,8 @@ fn env_bot_json(ep: &BotEndpointConfig, brand: &sousou_bot::brand::Brand) -> Val
         "revenue_enabled": true,
         "last_profile_check_at": Value::Null,
         "last_seen_at": Value::Null,
-        "total_queries": 0,
+        "last_active_at": last_active_at,
+        "active_users": active_users,
         "created_at": Value::Null,
         "updated_at": Value::Null,
         "can_edit": false,
@@ -6457,19 +6469,176 @@ async fn rename_sub_bot_instance(
     }
 }
 
-async fn admin_list_bot_instances(State(st): State<AdminState>) -> ApiResult {
+#[derive(Deserialize, Default)]
+pub struct BotInstancesQuery {
+    pub channel: Option<String>,
+    pub beneficiary: Option<String>,
+    pub status: Option<String>,
+    pub q: Option<String>,
+}
+
+fn bot_active_count(map: &HashMap<String, i64>, username: &str) -> i64 {
+    map.get(&username.trim().trim_start_matches('@').to_ascii_lowercase())
+        .copied()
+        .unwrap_or(0)
+}
+
+async fn admin_list_bot_instances(
+    State(st): State<AdminState>,
+    Query(query): Query<BotInstancesQuery>,
+) -> ApiResult {
     let brand = sousou_bot::brand::load(&st.engine).await;
-    let mut rows: Vec<Value> = st
+    // 活跃用户 = 近 7 天在该 BOT 渠道有搜索任务的去重用户数（搜索任务台账）。
+    let active = st
+        .engine
+        .storage
+        .bot_active_user_counts(7)
+        .await
+        .unwrap_or_default();
+    let last_tasks = st
+        .engine
+        .storage
+        .bot_last_activity_times()
+        .await
+        .unwrap_or_default();
+    let last_task_for = |uname: &str| {
+        last_tasks
+            .get(&uname.trim().trim_start_matches('@').to_ascii_lowercase())
+            .copied()
+    };
+    let instances = st.engine.storage.list_bot_instances().await?;
+    let mut all_rows: Vec<Value> = st
         .config
         .bot_endpoints
         .iter()
-        .map(|ep| env_bot_json(ep, &brand))
+        .map(|ep| {
+            env_bot_json(
+                ep,
+                &brand,
+                bot_active_count(&active, &ep.username),
+                last_task_for(&ep.username),
+            )
+        })
         .collect();
-    let instances = st.engine.storage.list_bot_instances().await?;
-    rows.extend(instances.iter().map(|i| bot_instance_json(i, &brand)));
+    all_rows.extend(instances.iter().map(|i| {
+        let last_active = match (i.last_seen_at, last_task_for(&i.bot_username)) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        bot_instance_json(
+            i,
+            &brand,
+            bot_active_count(&active, &i.bot_username),
+            last_active,
+        )
+    }));
+
+    // 选项基于过滤前的全量列表，便于用户切换筛选条件。
+    let mut channels: Vec<String> = Vec::new();
+    for row in &all_rows {
+        if let Some(u) = row.get("bot_username").and_then(Value::as_str) {
+            if !u.trim().is_empty()
+                && !channels.iter().any(|c| c.eq_ignore_ascii_case(u))
+            {
+                channels.push(u.to_string());
+            }
+        }
+    }
+    let mut beneficiaries: Vec<(String, String)> = Vec::new();
+    let has_system = all_rows.iter().any(|r| r.get("owner_tg_uid").is_none_or(Value::is_null));
+    if has_system {
+        beneficiaries.push(("system".to_string(), brand.name.clone()));
+    }
+    let mut seen_users = std::collections::HashSet::new();
+    for inst in &instances {
+        if let Some(uid) = inst.owner_tg_uid {
+            if seen_users.insert(uid) {
+                beneficiaries.push((format!("user:{uid}"), format!("用户 {uid}")));
+            }
+        }
+    }
+
+    let channel_filter = query
+        .channel
+        .as_deref()
+        .map(|v| v.trim().trim_start_matches('@').to_ascii_lowercase())
+        .filter(|v| !v.is_empty() && v != "all");
+    let beneficiary_filter = query
+        .beneficiary
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "all")
+        .map(str::to_string);
+    let status_filter = query
+        .status
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty() && v != "all");
+    let needle = query
+        .q
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+
+    let rows: Vec<Value> = all_rows
+        .into_iter()
+        .filter(|row| {
+            if let Some(ch) = channel_filter.as_deref() {
+                let u = row
+                    .get("bot_username")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim_start_matches('@')
+                    .to_ascii_lowercase();
+                if u != ch {
+                    return false;
+                }
+            }
+            if let Some(b) = beneficiary_filter.as_deref() {
+                let owner = row.get("owner_tg_uid").and_then(Value::as_i64);
+                if b == "system" || b == "brand" {
+                    if owner.is_some() {
+                        return false;
+                    }
+                } else if let Some(uid) = b.strip_prefix("user:").and_then(|v| v.parse::<i64>().ok()) {
+                    if owner != Some(uid) {
+                        return false;
+                    }
+                } else if b.parse::<i64>().ok() != owner {
+                    return false;
+                }
+            }
+            if let Some(stf) = status_filter.as_deref() {
+                match stf {
+                    "active" if !row.get("is_active").and_then(Value::as_bool).unwrap_or(false) => return false,
+                    "inactive" | "paused" if row.get("is_active").and_then(Value::as_bool).unwrap_or(false) => return false,
+                    _ => {}
+                }
+            }
+            if let Some(nd) = needle.as_deref() {
+                let hay = format!(
+                    "{} {} {} {} {}",
+                    row.get("bot_name").and_then(Value::as_str).unwrap_or(""),
+                    row.get("bot_username").and_then(Value::as_str).unwrap_or(""),
+                    row.get("bot_id").and_then(Value::as_i64).unwrap_or(0),
+                    row.get("beneficiary").and_then(Value::as_str).unwrap_or(""),
+                    row.get("owner_tg_uid").and_then(Value::as_i64).unwrap_or(0),
+                )
+                .to_ascii_lowercase();
+                if !hay.contains(nd) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
     let mut out = sub_bot_policy_json(&brand);
     if let Some(obj) = out.as_object_mut() {
         obj.insert("instances".to_string(), Value::Array(rows));
+        obj.insert("channels".to_string(), json!(channels));
+        obj.insert("beneficiaries".to_string(), json!(beneficiaries));
+        obj.insert("active_user_window_days".to_string(), json!(7));
     }
     Ok(Json(out))
 }
@@ -6503,7 +6672,7 @@ async fn admin_bind_bot_instance(
         json!({ "name": inst.bot_name, "beneficiary": brand.name }),
     )
     .await;
-    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&inst, &brand) })))
+    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&inst, &brand, 0, None) })))
 }
 
 async fn admin_rename_bot_instance(
@@ -6521,7 +6690,7 @@ async fn admin_rename_bot_instance(
         json!({ "name": updated.bot_name }),
     )
     .await;
-    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated, &brand) })))
+    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated, &brand, 0, None) })))
 }
 
 async fn admin_set_bot_instance_active(
@@ -6595,7 +6764,7 @@ async fn admin_sync_bot_instance_profile(
         .get_bot_instance(&inst.bot_username)
         .await?
         .unwrap_or(inst);
-    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated, &brand) })))
+    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated, &brand, 0, None) })))
 }
 
 // ---- MiniApp「我的 → 我的机器人」：只读列表 + 改名/启停/解绑（Token 绑定只在 Bot 对话内） ----
@@ -6617,7 +6786,7 @@ pub async fn webapp_list_bots(headers: HeaderMap, State(st): State<AdminState>) 
     if let Some(obj) = out.as_object_mut() {
         obj.insert(
             "bots".to_string(),
-            Value::Array(mine.iter().map(|i| bot_instance_json(i, &brand)).collect()),
+            Value::Array(mine.iter().map(|i| bot_instance_json(i, &brand, 0, i.last_seen_at)).collect()),
         );
     }
     Ok(Json(out))
@@ -6638,7 +6807,7 @@ pub async fn webapp_rename_bot(
     let inst = owned_sub_bot(&st, &username, Some(session.uid)).await?;
     let updated = rename_sub_bot_instance(&st, &inst, &req.name).await?;
     let brand = sousou_bot::brand::load(&st.engine).await;
-    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated, &brand) })))
+    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated, &brand, 0, None) })))
 }
 
 pub async fn webapp_set_bot_active(
