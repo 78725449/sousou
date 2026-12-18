@@ -35,11 +35,12 @@ pub(crate) fn menu_hash(items: &[MenuItem]) -> String {
     hex::encode(&hasher.finalize()[..6])
 }
 
-pub(crate) fn menu_node_label(it: &MenuItem) -> String {
+pub(crate) fn menu_node_label(ctx: &BotRuntimeContext, it: &MenuItem) -> String {
+    let label = ctx.brand.expand(&it.label);
     if it.icon.trim().is_empty() {
-        it.label.clone()
+        label
     } else {
-        format!("{} {}", it.icon, it.label)
+        format!("{} {}", it.icon, label)
     }
 }
 
@@ -77,7 +78,7 @@ pub(crate) fn menu_item_button(
     it: &MenuItem,
     hash: &str,
 ) -> Option<ButtonSpec> {
-    let label = menu_node_label(it);
+    let label = menu_node_label(ctx, it);
     match it.kind.as_str() {
         "url" => {
             let raw = it.payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
@@ -135,28 +136,37 @@ pub(crate) async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<But
 }
 
 pub(crate) async fn root_welcome_text(ctx: &BotRuntimeContext) -> String {
-    ctx.engine
+    let custom = ctx
+        .engine
         .storage
         .get_setting("bot_menu_root_text")
         .await
         .ok()
         .flatten()
         .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| START_WELCOME.to_string())
+        .filter(|s| !s.trim().is_empty());
+    match custom {
+        Some(text) => ctx.brand.expand(&text),
+        None => start_welcome(&ctx.brand),
+    }
 }
 
-const START_WELCOME: &str = concat!(
-    "🐱 <b>欢迎使用【搜搜 SouSou】全网搜片 &amp; 热推引擎</b>\n\n",
-    "直接发送任意<b>关键词 / 番号(如 SSNI-888) / 频道名 / 技术术语</b>即可毫秒级搜索：\n",
-    "• 🎬 <b>视频专享增强</b>：自动置顶直出完整正片，重锤30秒VIP引流假片，支持 <code>长片&gt;15m / 高清 / 中字</code> 筛选\n",
-    "• 🐾 <b>X 风格刷热推</b>：点击下方按钮或左下角菜单 <b>[🐾 刷热推]</b> 即可像刷 X 一样沉浸式刷遍 TG 长片与热榜\n",
-    "• 🔎 在任意聊天输入 <code>@机器人用户名 关键词</code> 也能直接搜\n",
-    "• 📥 <code>/submit @频道或链接</code>：先把机器人设为管理员，再提交群组/频道收录\n",
-    "• 🔥 <code>/hotkeys</code> 热搜 · <code>/rank</code> 群频道榜 · <code>/invite</code> 邀请好友\n",
-    "• 💰 钱包、提现、广告与增长：打开「我的」菜单；群管理发 <code>/config</code>\n",
-    "• 📢 官方防失联导航频道：@sousou_cn | 专享备用号：@sousou_vip_bot"
-);
+fn start_welcome(brand: &crate::brand::Brand) -> String {
+    format!(
+        "🔍 <b>发送关键词来寻找群组、频道或视频。</b>\n\
+🚀 每月 500万+ 用户用 {latin} 搜遍全网\n\
+群组 · 频道 · 视频\n\n\
+👇 在输入框发送你想找的关键词，或直接点击下方按钮：\n\
+• 🔎 任意聊天输入 <code>@机器人用户名 关键词</code> 也能直接搜\n\
+• 📥 <code>/submit @频道或链接</code>：先把机器人设为管理员，再提交群组/频道收录\n\
+• 🔥 <code>/hotkeys</code> 热搜 · <code>/rank</code> 群频道榜 · <code>/invite</code> 邀请好友\n\
+• 💰 钱包、提现、广告与增长：打开「我的」菜单；群管理发 <code>/config</code>\n\
+• 📢 官方频道：{channel} · 备用号：{backup}",
+        latin = brand.latin,
+        channel = brand.official_channel,
+        backup = brand.backup_bot,
+    )
+}
 
 /// /start 固定入口行（WebApp / 拉进群 / 内联搜索），不来自 menu_items。
 pub(crate) fn start_fixed_rows(ctx: &BotRuntimeContext) -> Vec<Vec<ButtonSpec>> {
@@ -165,7 +175,7 @@ pub(crate) fn start_fixed_rows(ctx: &BotRuntimeContext) -> Vec<Vec<ButtonSpec>> 
         if base.starts_with("https://") {
             if let Ok(feed_url) = Url::parse(&format!("{}/feed", base.trim_end_matches('/'))) {
                 rows.push(vec![ButtonSpec::webapp(
-                    "🐾 全屏打开 X 风格刷片热推流",
+                    format!("🔍 {}发现", ctx.brand.name),
                     feed_url.to_string(),
                 )]);
             }
@@ -201,8 +211,12 @@ pub(crate) fn menu_back_callback(node: &MenuItem, hash: &str) -> String {
 }
 
 /// 渲染任意菜单树节点：builtin 动态页 / submenu 自定义子菜单 / 叶子快捷方式。
-pub(crate) fn menu_node_text_override(node: &MenuItem, default_text: String) -> String {
-    if node.body_text.trim().is_empty() { default_text } else { node.body_text.clone() }
+pub(crate) fn menu_node_text_override(ctx: &BotRuntimeContext, node: &MenuItem, default_text: String) -> String {
+    if node.body_text.trim().is_empty() {
+        default_text
+    } else {
+        ctx.brand.expand(&node.body_text)
+    }
 }
 
 fn capability_for_page(page: &str) -> &'static str {
@@ -245,7 +259,7 @@ pub(crate) async fn render_menu_node(
         "builtin" => {
             let page_name = node.payload.get("page").and_then(|v| v.as_str()).unwrap_or("");
             let mut page = render_builtin_page(ctx, uid, display_name, page_name, &back_cb).await?;
-            page.body = menu_node_text_override(node, page.body);
+            page.body = menu_node_text_override(ctx, node, page.body);
             page.capability = Some(capability_for_page(page_name));
             page.rows.extend(menu_rows_for(ctx, &children, &hash));
             page.push_row(vec![ButtonSpec::callback("🔙 返回", back_cb)]);
@@ -253,39 +267,39 @@ pub(crate) async fn render_menu_node(
         }
         "submenu" => {
             let text = if node.body_text.trim().is_empty() {
-                format!("<b>{}</b>", html_escape(&node.label))
+                format!("<b>{}</b>", html_escape(&ctx.brand.expand(&node.label)))
             } else {
-                node.body_text.clone()
+                ctx.brand.expand(&node.body_text)
             };
-            let mut page = PageView::new("", menu_node_text_override(node, text)).with_capability("menu.tree");
+            let mut page = PageView::new("", menu_node_text_override(ctx, node, text)).with_capability("menu.tree");
             page.rows = menu_rows_for(ctx, &children, &hash);
             page.push_row(vec![ButtonSpec::callback("🔙 返回", back_cb)]);
             Some(page)
         }
         "hot_keywords" => {
             let mut page = render_hot_page(ctx, HotWindow::DEFAULT).await;
-            page.body = menu_node_text_override(node, page.body);
+            page.body = menu_node_text_override(ctx, node, page.body);
             Some(page)
         }
         "category_list" => {
             let mut page = render_discover_categories(ctx).await;
-            page.body = menu_node_text_override(node, page.body);
+            page.body = menu_node_text_override(ctx, node, page.body);
             Some(page)
         }
         "ranking_index" => {
             let mut page = render_rank_overview(ctx).await;
-            page.body = menu_node_text_override(node, page.body);
+            page.body = menu_node_text_override(ctx, node, page.body);
             Some(page)
         }
         "ranking_board" => {
             let board = node.payload.get("board").and_then(|v| v.as_str()).unwrap_or("");
             let mut page = render_rank_board(ctx, board).await;
-            page.body = menu_node_text_override(node, page.body);
+            page.body = menu_node_text_override(ctx, node, page.body);
             Some(page)
         }
         "page" => {
             let mut page = render_help_home(ctx).await;
-            page.body = menu_node_text_override(node, page.body);
+            page.body = menu_node_text_override(ctx, node, page.body);
             Some(page)
         }
         "action" => {
@@ -296,7 +310,7 @@ pub(crate) async fn render_menu_node(
                 "channel_manage" => Some(render_me_assets(ctx, uid, "channel").await),
                 _ => None,
             }?;
-            page.body = menu_node_text_override(node, page.body);
+            page.body = menu_node_text_override(ctx, node, page.body);
             Some(page)
         }
         _ => {
@@ -304,11 +318,11 @@ pub(crate) async fn render_menu_node(
                 None
             } else {
                 let text = if node.body_text.trim().is_empty() {
-                    format!("<b>{}</b>", html_escape(&node.label))
+                    format!("<b>{}</b>", html_escape(&ctx.brand.expand(&node.label)))
                 } else {
                     node.body_text.clone()
                 };
-                let mut page = PageView::new("", menu_node_text_override(node, text)).with_capability("menu.tree");
+                let mut page = PageView::new("", menu_node_text_override(ctx, node, text)).with_capability("menu.tree");
                 page.rows = menu_rows_for(ctx, &children, &hash);
                 page.push_row(vec![ButtonSpec::callback("🔙 返回", back_cb)]);
                 Some(page)
@@ -366,3 +380,4 @@ mod tests {
         assert_ne!(menu_hash(&a), menu_hash(&c));
     }
 }
+

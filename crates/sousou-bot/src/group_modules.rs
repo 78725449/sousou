@@ -1,8 +1,39 @@
-//! R-23 group module runtime: captcha, welcome and shield words from `group_settings`.
+//! 群管模块运行时：违禁词、链接/转发清理、反刷屏、入群验证、欢迎消息。
+//! 配置来自 `group_settings` 与 `group_security:<chat_id>`（与 MiniApp 群组配置/策略同一数据源）。
 
-use crate::handlers::{BotRuntimeContext, TgBot};
+use crate::handlers::{is_chat_admin, BotRuntimeContext, TgBot};
+use dashmap::DashMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use teloxide::prelude::*;
-use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup, ParseMode};
+use teloxide::types::{ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode};
+
+static FLOOD_WINDOW: OnceLock<DashMap<(i64, i64), Vec<Instant>>> = OnceLock::new();
+
+fn flood_exceeded(chat_id: i64, uid: i64, limit: usize, window: Duration) -> bool {
+    let map = FLOOD_WINDOW.get_or_init(DashMap::new);
+    let now = Instant::now();
+    let mut entry = map.entry((chat_id, uid)).or_default();
+    entry.retain(|t| now.duration_since(*t) <= window);
+    entry.push(now);
+    entry.len() > limit
+}
+
+fn module_on(sec: &serde_json::Value, key: &str) -> bool {
+    sec.get("modules")
+        .and_then(|m| m.get(key))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+fn has_link(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("t.me/")
+        || lower.contains("telegram.me/")
+        || lower.contains("www.")
+}
 
 /// Handles group-level modules for one message. Returns `true` when the message was
 /// consumed (deleted / answered) and must not fall through to search handling.
@@ -18,31 +49,32 @@ pub async fn handle_group_message(
     let Ok(Some(settings)) = ctx.engine.storage.get_group_settings(chat_id).await else {
         return Ok(false);
     };
+    let sec = ctx
+        .engine
+        .storage
+        .get_setting(&format!("group_security:{}", chat_id))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| serde_json::json!({}));
 
-    // Shield words: delete messages containing any configured word.
-    if let Some(text) = msg.text() {
-        let lower = text.to_lowercase();
-        if settings
-            .shield_words
-            .iter()
-            .any(|w| !w.trim().is_empty() && lower.contains(&w.trim().to_lowercase()))
-        {
-            let _ = bot.delete_message(msg.chat.id, msg.id).await;
-            return Ok(true);
-        }
-    }
-
-    // New members: captcha prompt (if enabled) and/or welcome message.
+    // New members: optional captcha restriction + welcome message.
     if let Some(newcomers) = msg.new_chat_members().filter(|list| !list.is_empty()) {
-        if settings.captcha_enabled {
-            for user in newcomers.iter() {
-                let name = user.full_name();
+        for user in newcomers.iter() {
+            if user.is_bot {
+                continue;
+            }
+            if settings.captcha_enabled {
+                // 未验证前禁止发言，点击「我不是机器人」后解除限制。
+                let _ = bot
+                    .restrict_chat_member(msg.chat.id, user.id, ChatPermissions::empty())
+                    .await;
                 let kb = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
                     "✅ 我不是机器人",
                     format!("cap|{}|{}", chat_id, user.id.0),
                 )]]);
                 let _ = bot
-                    .send_message(msg.chat.id, format!("👋 {}，请点击下方按钮完成验证。", name))
+                    .send_message(msg.chat.id, format!("👋 {}，请点击下方按钮完成验证。", user.full_name()))
                     .reply_markup(kb)
                     .await;
             }
@@ -63,11 +95,47 @@ pub async fn handle_group_message(
                         ]]));
                     }
                 }
-                let _ = sent.await;
+                if let Ok(sent_msg) = sent.await {
+                    let delete_after = cfg
+                        .get("delete_after_secs")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u32;
+                    if delete_after > 0 {
+                        crate::jobs::enqueue_delete_message(ctx, chat_id, sent_msg.id.0, delete_after, None).await;
+                    }
+                }
             }
         }
         return Ok(true);
     }
 
-    Ok(false)
+    let Some(from) = msg.from.as_ref() else {
+        return Ok(false);
+    };
+    if from.is_bot {
+        return Ok(false);
+    }
+    let uid = from.id.0 as i64;
+
+    let text = msg.text().or_else(|| msg.caption()).unwrap_or("");
+    let lower = text.to_lowercase();
+
+    let shield_hit = settings
+        .shield_words
+        .iter()
+        .any(|w| !w.trim().is_empty() && lower.contains(&w.trim().to_lowercase()));
+    let link_hit = module_on(&sec, "link_cleanup") && has_link(text);
+    let forward_hit = module_on(&sec, "forward_cleanup") && msg.forward_origin().is_some();
+    let alias_hit = module_on(&sec, "channel_alias_cleanup") && msg.sender_chat.is_some();
+    let flood_hit = module_on(&sec, "anti_flood") && flood_exceeded(chat_id, uid, 6, Duration::from_secs(10));
+
+    if !(shield_hit || link_hit || forward_hit || alias_hit || flood_hit) {
+        return Ok(false);
+    }
+    // 管理员豁免自动清理。
+    if is_chat_admin(bot, msg.chat.id, uid).await {
+        return Ok(false);
+    }
+    let _ = bot.delete_message(msg.chat.id, msg.id).await;
+    Ok(true)
 }

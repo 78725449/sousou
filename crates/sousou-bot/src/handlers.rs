@@ -1,4 +1,4 @@
-use crate::input::{InputKind, PendingInputs, INPUT_TTL};
+use crate::input::{InputKind, PendingInput, PendingInputs, INPUT_TTL};
 use crate::menu::*;
 use crate::page_view::PageView;
 use crate::pages::*;
@@ -19,7 +19,7 @@ use teloxide::{
     prelude::*,
     sugar::request::RequestLinkPreviewExt,
     types::{
-        BotCommandScope, ChatMemberUpdated, ChosenInlineResult, InlineKeyboardButton,
+        BotCommandScope, ChatPermissions, ChatMemberUpdated, ChosenInlineResult, InlineKeyboardButton, UserId,
         InlineKeyboardMarkup, InlineQueryResult, InlineQueryResultArticle, InlineQueryResultsButton,
         InlineQueryResultsButtonKind, InputMessageContent, InputMessageContentText, MenuButton,
         MessageId, ParseMode, ReplyParameters, WebAppInfo,
@@ -89,6 +89,14 @@ pub struct BotRuntimeContext {
     pub group_card_seen: Arc<dashmap::DashMap<i64, std::time::Instant>>,
     /// Bot 自身数字 ID（启动时 getMe 缓存），写入搜索任务台账。
     pub bot_id: i64,
+    /// 品牌配置（品牌名、官方频道、备用号），所有页面文案统一取这里。
+    pub brand: crate::brand::Brand,
+}
+
+/// 每个更新入口先取当前品牌快照：后台「系统设置 → 品牌配置」保存后无需重启 Bot。
+pub(crate) fn live_ctx(mut ctx: BotRuntimeContext) -> BotRuntimeContext {
+    ctx.brand = crate::brand::current();
+    ctx
 }
 
 /// Runs multiple Bot instances concurrently (`SafeIos` main bot + `FullAccess` video sub-bots)
@@ -130,7 +138,8 @@ impl MultiBotOrchestrator {
             tokio::spawn(async move {
                 info!("Launching Telegram Bot @{} (mode={:?})", uname, mode);
 
-                configure_bot_profile(&bot).await;
+                let brand = crate::brand::load(&engine).await;
+                configure_bot_profile(&bot, &brand).await;
                 let bot_id = bot.get_me().await.map(|m| m.id.0 as i64).unwrap_or(0);
                 let ctx = BotRuntimeContext {
                     endpoint: ep.clone(),
@@ -142,6 +151,7 @@ impl MultiBotOrchestrator {
                     inputs: Arc::new(PendingInputs::new()),
                     group_card_seen: Arc::new(dashmap::DashMap::new()),
                     bot_id,
+                    brand,
                 };
 
                 if let Some(base) = public_base_url {
@@ -149,7 +159,7 @@ impl MultiBotOrchestrator {
                         let feed_url_str = format!("{}/feed", base.trim_end_matches('/'));
                         if let Ok(parsed_url) = Url::parse(&feed_url_str) {
                             let menu_btn = MenuButton::WebApp {
-                                text: "🐾 刷热推".to_string(),
+                                text: format!("🔍 {}发现", ctx.brand.name),
                                 web_app: WebAppInfo { url: parsed_url },
                             };
                             match bot.set_chat_menu_button().menu_button(menu_btn).await {
@@ -193,6 +203,7 @@ async fn handle_message(
     msg: Message,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
+    let ctx = live_ctx(ctx);
     let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
     // 群事件去重：Telegram 重投同一消息时不重复触发搜索/欢迎/验证。
     if is_group {
@@ -239,8 +250,10 @@ async fn handle_message(
         }
     }
 
-    // 群内搜索门禁（命令不拦截；内容拦截已在 group_modules 完成）。
-    if is_group && !trimmed.starts_with('/') {
+    let group_search_cmd = if is_group { parse_group_search_command(trimmed) } else { None };
+
+    // 群内搜索门禁（/s /so 命令与普通消息共用同一套门禁）。
+    if is_group && (!trimmed.starts_with('/') || group_search_cmd.is_some()) {
         let Some(uid_value) = uid else {
             return Ok(());
         };
@@ -253,9 +266,14 @@ async fn handle_message(
             .flatten()
             .unwrap_or_default();
         if !gs.search_enabled {
+            if group_search_cmd.is_some() {
+                bot.send_message(msg.chat.id, "🔒 群内搜索未开启，群主或管理员可发送 /config 开启。").await?;
+            }
             return Ok(());
         }
-        let candidate = if gs.trigger_mode == "prefix" {
+        let candidate = if let Some(q) = &group_search_cmd {
+            q.clone()
+        } else if gs.trigger_mode == "prefix" {
             match ctx
                 .group_prefixes
                 .iter()
@@ -307,12 +325,17 @@ async fn handle_message(
         if let Some(user_id) = uid {
             if trimmed.eq_ignore_ascii_case("/cancel") {
                 if let Some(input) = ctx.inputs.take(user_id) {
+                    let ack = match input.kind {
+                        InputKind::RechargeAmount => "已取消充值。",
+                        InputKind::SubmitTarget => "已取消收录申请。",
+                        InputKind::ReportTarget => "已取消举报。",
+                    };
                     if bot
-                        .edit_message_text(msg.chat.id, MessageId(input.prompt_id), "已取消充值。")
+                        .edit_message_text(msg.chat.id, MessageId(input.prompt_id), ack)
                         .await
                         .is_err()
                     {
-                        bot.send_message(msg.chat.id, "已取消充值。").await?;
+                        bot.send_message(msg.chat.id, ack).await?;
                     }
                     return Ok(());
                 }
@@ -321,51 +344,63 @@ async fn handle_message(
                 if let Some(input) = ctx.inputs.get(user_id) {
                     if input.is_expired(INPUT_TTL) {
                         ctx.inputs.remove(user_id);
-                    } else if input.kind == InputKind::RechargeAmount {
-                        let prompt_id = input.prompt_id;
-                        let is_reply = msg
-                            .reply_to_message()
-                            .map(|m| m.id.0 == prompt_id)
-                            .unwrap_or(false);
-                        if parse_recharge_amount(trimmed).is_some() || is_reply {
-                            let Some(payment) = &ctx.payment else {
+                    } else if input.chat_id == msg.chat.id.0 {
+                        match input.kind {
+                            InputKind::SubmitTarget => {
                                 ctx.inputs.remove(user_id);
-                                bot.send_message(msg.chat.id, "当前实例未配置在线支付。").await?;
-                                return Ok(());
-                            };
-                            let Some(cents) = parse_recharge_amount(trimmed) else {
-                                bot.send_message(
-                                    msg.chat.id,
-                                    "⚠️ 金额格式不正确，请输入数字，例如 <code>12.5</code>；发 /cancel 取消。",
-                                )
-                                .parse_mode(ParseMode::Html)
-                                .await?;
-                                return Ok(());
-                            };
-                            if cents < payment.settings().min_cents || cents > payment.settings().max_cents {
-                                bot.send_message(
-                                    msg.chat.id,
-                                    format!(
-                                        "⚠️ 单笔充值金额需在 ${:.2} – ${:.2} 之间，请重新输入或发 /cancel 取消。",
-                                        payment.settings().min_cents as f64 / 100.0,
-                                        payment.settings().max_cents as f64 / 100.0
-                                    ),
-                                )
-                                .parse_mode(ParseMode::Html)
-                                .await?;
-                                return Ok(());
+                                return submit_target_flow(&bot, &ctx, &msg, user_id, trimmed).await;
                             }
-                            ctx.inputs.remove(user_id);
-                            send_recharge_order(
-                                &bot,
-                                payment,
-                                msg.chat.id,
-                                user_id,
-                                cents,
-                                Some(MessageId(prompt_id)),
-                            )
-                            .await?;
-                            return Ok(());
+                            InputKind::ReportTarget => {
+                                ctx.inputs.remove(user_id);
+                                return report_flow(&bot, &ctx, &msg, user_id, trimmed).await;
+                            }
+                            InputKind::RechargeAmount => {
+                                let prompt_id = input.prompt_id;
+                                let is_reply = msg
+                                    .reply_to_message()
+                                    .map(|m| m.id.0 == prompt_id)
+                                    .unwrap_or(false);
+                                if parse_recharge_amount(trimmed).is_some() || is_reply {
+                                    let Some(payment) = &ctx.payment else {
+                                        ctx.inputs.remove(user_id);
+                                        bot.send_message(msg.chat.id, "当前实例未配置在线支付。").await?;
+                                        return Ok(());
+                                    };
+                                    let Some(cents) = parse_recharge_amount(trimmed) else {
+                                        bot.send_message(
+                                            msg.chat.id,
+                                            "⚠️ 金额格式不正确，请输入数字，例如 <code>12.5</code>；发 /cancel 取消。",
+                                        )
+                                        .parse_mode(ParseMode::Html)
+                                        .await?;
+                                        return Ok(());
+                                    };
+                                    if cents < payment.settings().min_cents || cents > payment.settings().max_cents {
+                                        bot.send_message(
+                                            msg.chat.id,
+                                            format!(
+                                                "⚠️ 单笔充值金额需在 ${:.2} – ${:.2} 之间，请重新输入或发 /cancel 取消。",
+                                                payment.settings().min_cents as f64 / 100.0,
+                                                payment.settings().max_cents as f64 / 100.0
+                                            ),
+                                        )
+                                        .parse_mode(ParseMode::Html)
+                                        .await?;
+                                        return Ok(());
+                                    }
+                                    ctx.inputs.remove(user_id);
+                                    send_recharge_order(
+                                        &bot,
+                                        payment,
+                                        msg.chat.id,
+                                        user_id,
+                                        cents,
+                                        Some(MessageId(prompt_id)),
+                                    )
+                                    .await?;
+                                    return Ok(());
+                                }
+                            }
                         }
                     }
                 }
@@ -439,7 +474,7 @@ async fn handle_message(
             }
         }
         if payload == "ad_center" && !is_group {
-            bot.send_message(msg.chat.id, AD_CENTER_TEXT).parse_mode(ParseMode::Html).await?;
+            bot.send_message(msg.chat.id, ad_center_text(&ctx.brand)).parse_mode(ParseMode::Html).await?;
             return Ok(());
         }
         if is_group {
@@ -494,7 +529,7 @@ async fn handle_message(
         if parts.len() < 4 {
             bot.send_message(
                 msg.chat.id,
-                "📢 <b>自助竞价投放用法</b>：\n<code>/newad 关键词1,关键词2 | 广告标题文案 | https://t.me/你的频道 | CPM出价美分(最低100)</code>\n\n💡 先发 <code>/wallet</code> 确认推广金余额充足（群主收益可1:1免损兑换）！",
+                "📢 请在「我的 → 营销中心」查看广告产品并创建投放计划。",
             )
             .parse_mode(ParseMode::Html)
             .await?;
@@ -537,7 +572,7 @@ async fn handle_message(
             bot.send_message(
                 msg.chat.id,
                 format!(
-                    "⚠️ 推广金余额不足（当前 <code>${:.2}</code>，至少需满足千次起投出价 <code>${:.2}</code>）。请发 <code>/wallet</code> 查看充值或兑换。",
+                    "⚠️ 推广金余额不足（当前 <code>${:.2}</code>，至少需满足千次起投出价 <code>${:.2}</code>）。请在「我的」菜单查看充值或兑换。",
                     wallet.ad_balance_cents as f64 / 100.0,
                     bid_cpm as f64 / 100.0
                 ),
@@ -580,26 +615,30 @@ async fn handle_message(
     if let Some(arg) = trimmed.strip_prefix("/report") {
         let body = arg.trim();
         if body.is_empty() {
-            bot.send_message(msg.chat.id, "🚨 用法：<code>/report @违规频道名 举报原因</code>")
+            if is_group {
+                bot.send_message(msg.chat.id, "🚨 用法：<code>/report @违规频道名 举报原因</code>")
+                    .parse_mode(ParseMode::Html)
+                    .await?;
+            } else if let Some(user_id) = uid {
+                ctx.inputs.prune(INPUT_TTL);
+                ctx.inputs.set(
+                    user_id,
+                    PendingInput::new(InputKind::ReportTarget, msg.chat.id.0, msg.id.0),
+                );
+                bot.send_message(
+                    msg.chat.id,
+                    "🚨 请直接发送举报内容：<code>@违规频道名 举报原因</code>；发 /cancel 取消。",
+                )
                 .parse_mode(ParseMode::Html)
                 .await?;
-        } else {
-            let (target, reason) = match body.split_once(char::is_whitespace) {
-                Some((t, r)) => (t.trim(), r.trim()),
-                None => (body, ""),
-            };
-            let reply = match ctx.engine.storage.create_report(uid, target, reason).await {
-                Ok(id) => format!("✅ 感谢反馈，举报 <code>#{id}</code> 已进入风控审核队列。"),
-                Err(e) => {
-                    tracing::warn!("failed to store report: {e}");
-                    "⚠️ 举报暂时提交失败，请稍后重试。".to_string()
-                }
-            };
-            bot.send_message(msg.chat.id, reply).parse_mode(ParseMode::Html).await?;
+            }
+            return Ok(());
+        }
+        if let Some(user_id) = uid {
+            return report_flow(&bot, &ctx, &msg, user_id, body).await;
         }
         return Ok(());
     }
-
     if let Some(arg) = trimmed.strip_prefix("/withdraw") {
         let Some(user_id) = uid else {
             return Ok(());
@@ -611,7 +650,7 @@ async fn handle_message(
         let parts: Vec<&str> = arg.split_whitespace().collect();
         let min_usdt = ctx.withdraw_min_cents as f64 / 100.0;
         let usage = format!(
-            "🏦 <b>群主收益提现</b>\n<code>/withdraw 金额USDT 收款地址</code>\n例：<code>/withdraw 25 TXyz...</code>\n\n• 支持 USDT-TRC20（T 开头地址）与 TON\n• 最低 <code>${min_usdt:.2}</code>，提交后冻结对应收益，人工审核后打款\n• 不想等？发 /wallet 可 1:1 免手续费转为推广金"
+            "🏦 <b>群主收益提现</b>\n请打开「我的」菜单查看收益并提交提现申请。\n• 支持 USDT-TRC20 与 TON\n• 最低 <code>${min_usdt:.2}</code>，提交后冻结对应收益，人工审核后打款\n• 群主收益可 1:1 免手续费转为推广金"
         );
         let (Some(amount_str), Some(address)) = (parts.first(), parts.get(1)) else {
             bot.send_message(msg.chat.id, usage).parse_mode(ParseMode::Html).await?;
@@ -667,202 +706,32 @@ async fn handle_message(
     if let Some(arg) = trimmed.strip_prefix("/submit") {
         let target_str = arg.trim();
         if target_str.is_empty() {
-            bot.send_message(
-                msg.chat.id,
-                "📥 用法：<code>/submit @channel_username</code> 或 <code>/submit https://t.me/+InviteHash</code>",
-            )
-            .parse_mode(ParseMode::Html)
-            .await?;
-            return Ok(());
-        }
-        if SafetySentinel::check_text(target_str).is_err() {
-            bot.send_message(msg.chat.id, "⛔ 触发安全红线规则，拒绝收录。")
-                .await?;
-            return Ok(());
-        }
-        let Some(uid) = uid else {
-            bot.send_message(msg.chat.id, "⚠️ 无法识别提交人，请从个人账号或群管理员账号提交。").await?;
-            return Ok(());
-        };
-
-        // 前置条件：机器人必须已在目标群/频道，且提交人必须是群主或管理员。
-        // 私聊提交只接受公开 @username；群内提交优先使用当前群。
-        let parsed = SnowballTarget::parse_single(target_str);
-        let current_chat = target_str.is_empty()
-            && (msg.chat.is_group() || msg.chat.is_supergroup() || msg.chat.is_channel());
-        let target_info = if current_chat {
-            None
-        } else {
-            match parsed.as_ref() {
-                Some(SnowballTarget::PublicUsername(u)) => {
-                    bot.get_chat(format!("@{u}")).await.ok()
-                }
-                _ => None,
+            if is_group {
+                return submit_target_flow(&bot, &ctx, &msg, uid.unwrap_or(0), "").await;
             }
-        };
-        let (chat_id, chat_title, chat_username, is_channel) = if current_chat {
-            (
-                msg.chat.id,
-                msg.chat.title().unwrap_or("未命名群组").to_string(),
-                msg.chat.username().map(str::to_string),
-                msg.chat.is_channel(),
-            )
-        } else if let Some(info) = target_info {
-            (
-                info.id,
-                info.title().unwrap_or("未命名频道").to_string(),
-                info.username().map(str::to_string),
-                info.is_channel(),
-            )
-        } else {
-            bot.send_message(
-                msg.chat.id,
-                "⚠️ 无法从私聊核验目标。请先在目标群/频道内把机器人设为管理员，再在群内发送 <code>/submit</code>；或使用公开的 <code>@username</code>。",
-            )
-            .parse_mode(ParseMode::Html)
-            .await?;
-            return Ok(());
-        };
-
-        let bot_id = bot.get_me().await.map(|m| m.id.0 as i64).unwrap_or(0);
-        let bot_admin = bot_id != 0 && is_chat_admin(&bot, chat_id, bot_id).await;
-        let requester_admin = is_chat_admin(&bot, chat_id, uid).await;
-        if !bot_admin || !requester_admin {
-            bot.send_message(
-                msg.chat.id,
-                "⛔ 收录前置条件未满足：请先把机器人拉进群组/频道并设为管理员，再由群主或管理员提交。",
-            )
-            .await?;
-            return Ok(());
-        }
-
-        let Some(username) = chat_username
-            .as_deref()
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
-        else {
-            bot.send_message(
-                msg.chat.id,
-                "⚠️ 该群组/频道没有公开用户名，暂不能加入日常采集队列。请先设置公开链接后再提交。",
-            )
-            .await?;
-            return Ok(());
-        };
-
-        let members = bot
-            .get_chat_member_count(chat_id)
-            .await
-            .map(|n| n as i32)
-            .unwrap_or(0);
-        if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(chat_id.0).await {
-            if !gs.bot_is_admin {
-                gs.bot_is_admin = true;
-                let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
-            }
-        }
-
-        let existing = ctx
-            .engine
-            .storage
-            .get_submission_review_by_chat(chat_id.0)
-            .await
-            .ok()
-            .flatten();
-        if let Some(existing) = existing {
-            if existing.status == "approved" {
-                bot.send_message(msg.chat.id, "ℹ️ 该群组/频道已经收录，无需重复提交。").await?;
-                return Ok(());
-            }
-            if existing.status == "pending" || existing.status == "observing" {
+            if let Some(user_id) = uid {
+                ctx.inputs.prune(INPUT_TTL);
+                ctx.inputs.set(
+                    user_id,
+                    PendingInput::new(InputKind::SubmitTarget, msg.chat.id.0, msg.id.0),
+                );
                 bot.send_message(
                     msg.chat.id,
-                    "⏳ 该群组/频道已进入 3 天观察期，达标后会自动收录；期间请保持机器人为管理员。",
+                    "📥 请直接发送要收录的群组/频道 <code>@username</code> 或 <code>https://t.me/...</code>；发 /cancel 取消。",
                 )
+                .parse_mode(ParseMode::Html)
                 .await?;
-                return Ok(());
             }
+            return Ok(());
         }
-
-        let review = match ctx
-            .engine
-            .storage
-            .upsert_submission_review(&SubmissionReview {
-                id: 0,
-                chat_id: chat_id.0,
-                chat_username: Some(username.to_string()),
-                chat_title: chat_title.clone(),
-                kind: if is_channel { "channel" } else { "group" }.to_string(),
-                submitted_by: uid,
-                member_count: members,
-                bot_admin: true,
-                status: "observing".to_string(),
-                review_note: String::new(),
-                corrected_kind: None,
-                corrected_score: None,
-                algorithm_score: 0.0,
-                reviewed_by: None,
-                reviewed_at: None,
-                created_at: None,
-                updated_at: None,
-                source_bot_username: ctx.endpoint.username.clone(),
-                snapshot: serde_json::json!({
-                    "channel": ctx.endpoint.username.clone(),
-                    "source": uid,
-                    "kind": if is_channel { "channel" } else { "group" },
-                    "chat_title": chat_title,
-                    "chat_username": username,
-                    "member_count": members,
-                    "captured_at": chrono::Utc::now(),
-                }),
-            })
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                bot.send_message(msg.chat.id, format!("⚠️ 写入审核队列失败：{e}")).await?;
-                return Ok(());
-            }
-        };
-
-        let _ = ctx
-            .engine
-            .storage
-            .upsert_submission_observation(&sousou_core::SubmissionObservation {
-                submission_id: review.id,
-                started_at: chrono::Utc::now(),
-                last_checked_at: None,
-                sample_posts: 0,
-                metric_score: 0.0,
-                decision_source: String::new(),
-                decided_at: None,
-            })
-            .await;
-
-        let queue_target = SnowballTarget::PublicUsername(username.to_ascii_lowercase());
-        let queued = ctx
-            .engine
-            .storage
-            .enqueue_crawl_task(queue_target.to_crawl_task("owner_submit", 90, Some(uid)))
-            .await
-            .unwrap_or(false);
-        let reply = format!(
-            "✅ 已提交收录申请 <code>@{}</code>\n📥 已自动加入日常采集队列：{}\n🧾 审核编号：<code>#{}</code>\n审核通过后会按算法权重进入对应榜单。",
-            escape_html(username),
-            if queued { "已入队" } else { "已在队列/索引中" },
-            review.id
-        );
-        bot.send_message(msg.chat.id, reply)
-            .parse_mode(ParseMode::Html)
-            .await?;
-        return Ok(());
+        return submit_target_flow(&bot, &ctx, &msg, uid.unwrap_or(0), target_str).await;
     }
-
     if trimmed.starts_with("/wallet") {
         let Some(user_id) = uid else {
             return Ok(());
         };
         if is_group {
-            bot.send_message(msg.chat.id, "🔒 请私聊机器人发送 /wallet 查看余额和充值。")
+            bot.send_message(msg.chat.id, "🔒 请私聊机器人打开「我的」菜单查看余额和充值。")
                 .await?;
             return Ok(());
         }
@@ -921,7 +790,7 @@ async fn handle_message(
             bot.send_message(
                 msg.chat.id,
                 format!(
-                    "💳 <b>推广金充值</b>\n<code>/recharge 金额USDT</code>\n例：<code>/recharge 10</code>\n\n• 支持 {} / {}\n• 单笔 ${:.2} – ${:.2}\n• 支付成功后自动到账，发 <code>/wallet</code> 查看余额",
+                    "💳 <b>推广金充值</b>\n<code>/recharge 金额USDT</code>\n例：<code>/recharge 10</code>\n\n• 支持 {} / {}\n• 单笔 ${:.2} – ${:.2}\n• 支付成功后自动到账，可在「我的」菜单查看余额",
                     payment.provider().token().to_uppercase(),
                     payment.provider().network(),
                     min_usdt,
@@ -968,24 +837,7 @@ async fn handle_message(
             return Ok(());
         }
         let current = ensure_group_settings(&bot, &ctx, &msg.chat, Some(user_id)).await;
-        let text = format!(
-            "⚙️ <b>群搜索助手设置</b>\n• 搜索分成归属（群主）UID：<code>{}</code>\n• 群内搜索：<code>{}</code>\n• 触发方式：<code>{}</code>\n• 关键词上限：<code>{} 单位</code>\n• 限速：<code>{} 次/分/人 · {} 次/分/群</code>\n• 防刷屏自动销毁：<code>{} 秒</code>\n• 允许收录本群名片：<code>{}</code>",
-            current.owner_tg_uid,
-            if current.search_enabled { "开启" } else { "关闭" },
-            if current.trigger_mode == "all" { "所有消息" } else { "前缀（搜 / s）" },
-            current.search_max_units,
-            current.search_rate_per_user_min,
-            current.search_rate_per_chat_min,
-            current.auto_delete_secs,
-            if current.allow_public_index { "开启" } else { "关闭(保护私密群)" }
-        );
-        let kb = InlineKeyboardMarkup::new(vec![
-            vec![
-                InlineKeyboardButton::callback("切换 搜索开关", format!("g:{}:search", msg.chat.id.0)),
-                InlineKeyboardButton::callback("切换 全词/前缀 触发", format!("g:{}:trigger", msg.chat.id.0)),
-            ],
-            vec![InlineKeyboardButton::callback("切换 私密群收录开关", format!("g:{}:index", msg.chat.id.0))],
-        ]);
+        let (text, kb) = page_parts(render_group_config_page(&ctx, &current));
         bot.send_message(msg.chat.id, text)
             .parse_mode(ParseMode::Html)
             .reply_markup(kb)
@@ -993,7 +845,44 @@ async fn handle_message(
         return Ok(());
     }
 
-    if trimmed.starts_with('/') {
+    if trimmed.eq_ignore_ascii_case("/verify") {
+        bot.send_message(msg.chat.id, "请回到群内点击「我不是机器人」验证按钮完成验证。").await?;
+        return Ok(());
+    }
+    if trimmed.eq_ignore_ascii_case("/mygroup") && is_group {
+        let Some(user_id) = uid else {
+            return Ok(());
+        };
+        let text = match ctx.engine.storage.get_group_settings(msg.chat.id.0).await.ok().flatten() {
+            Some(gs) => format!(
+                "👥 <b>{}</b>\n群内搜索：{}\n触发方式：{}\n关键词上限：{} 单位\n限速：{} / {} 次/分",
+                html_escape(&gs.chat_title),
+                if gs.search_enabled { "开启" } else { "关闭" },
+                if gs.trigger_mode == "all" { "所有消息" } else { "前缀" },
+                gs.search_max_units,
+                gs.search_rate_per_user_min,
+                gs.search_rate_per_chat_min
+            ),
+            None => "本群尚未配置群管设置。".to_string(),
+        };
+        if bot
+            .send_message(ChatId(user_id), text)
+            .parse_mode(ParseMode::Html)
+            .await
+            .is_err()
+        {
+            bot.send_message(msg.chat.id, format!("👥 {} 的群资料已私聊发送。", msg.chat.title().unwrap_or("本群"))).await?;
+        }
+        return Ok(());
+    }
+    if is_group {
+        if let Some(user_id) = uid {
+            if handle_group_admin_command(&bot, &ctx, &msg, user_id).await? {
+                return Ok(());
+            }
+        }
+    }
+    if trimmed.starts_with('/') && group_search_cmd.is_none() {
         return Ok(());
     }
 
@@ -1018,7 +907,9 @@ async fn handle_message(
             return Ok(());
         }
 
-        if mode == "off" {
+        if let Some(q) = group_search_cmd {
+            query_text = q;
+        } else if mode == "off" {
             return Ok(());
         } else if mode == "prefix" {
             let matched = ctx
@@ -1040,12 +931,194 @@ async fn handle_message(
     Ok(())
 }
 
-const AD_CENTER_TEXT: &str = concat!(
-    "📢 <b>搜搜广告中心</b>\n\n",
-    "• 关键词置顶竞价：<code>/newad 关键词1,关键词2 | 广告标题 | https://t.me/你的频道 | CPM出价美分</code>\n",
-    "• 广告需审核通过后投放，按千次展示从推广金实时扣费，余额用完自动停投\n",
-    "• 发 /wallet 查看推广金余额；群主收益可 1:1 兑换推广金"
-);
+/// `/s 关键词` / `/so 关键词` / `/search 关键词`：群内显式搜索命令。
+fn parse_group_search_command(text: &str) -> Option<String> {
+    for prefix in ["/s", "/so", "/search"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            if rest.is_empty() {
+                continue;
+            }
+            let first = rest.chars().next().unwrap_or(' ');
+            if first.is_whitespace() {
+                let q = rest.trim();
+                if !q.is_empty() {
+                    return Some(q.to_string());
+                }
+            } else if first == '@' {
+                if let Some((_, q)) = rest.split_once(char::is_whitespace) {
+                    let q = q.trim();
+                    if !q.is_empty() {
+                        return Some(q.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 管理命令目标：优先回复消息的作者，其次第一个数字参数（用户 ID）。
+fn command_target(msg: &Message, args: &str) -> Option<i64> {
+    if let Some(reply) = msg.reply_to_message() {
+        if let Some(user) = reply.from.as_ref() {
+            if !user.is_bot {
+                return Some(user.id.0 as i64);
+            }
+        }
+    }
+    args.split_whitespace().next().and_then(|s| s.parse::<i64>().ok())
+}
+
+fn warn_store_key(chat_id: i64) -> String {
+    format!("group_warns:{}", chat_id)
+}
+
+/// 群管治理命令：/warn /unwarn /warns /mute /unmute /ban /unban /kick /del。
+async fn handle_group_admin_command(
+    bot: &TgBot,
+    ctx: &BotRuntimeContext,
+    msg: &Message,
+    uid: i64,
+) -> std::result::Result<bool, teloxide::RequestError> {
+    let Some(text) = msg.text() else {
+        return Ok(false);
+    };
+    let trimmed = text.trim();
+    if !trimmed.starts_with('/') {
+        return Ok(false);
+    }
+    let first = trimmed.split_whitespace().next().unwrap_or("");
+    let cmd = first.split('@').next().unwrap_or(first).to_ascii_lowercase();
+    let is_mod = matches!(
+        cmd.as_str(),
+        "/warn" | "/unwarn" | "/warns" | "/mute" | "/unmute" | "/ban" | "/unban" | "/kick" | "/del"
+    );
+    if !is_mod {
+        return Ok(false);
+    }
+    let args = trimmed.splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim();
+    let is_admin = is_chat_admin(bot, msg.chat.id, uid).await;
+    if !is_admin && cmd != "/warns" {
+        bot.send_message(msg.chat.id, "🔒 只有群主或管理员可以使用该管理命令。").await?;
+        return Ok(true);
+    }
+    if cmd == "/del" {
+        let Some(reply) = msg.reply_to_message() else {
+            bot.send_message(msg.chat.id, "🗑 请回复要删除的消息后发送 /del。").await?;
+            return Ok(true);
+        };
+        let _ = bot.delete_message(msg.chat.id, reply.id).await;
+        let _ = bot.delete_message(msg.chat.id, msg.id).await;
+        return Ok(true);
+    }
+    if cmd == "/warns" {
+        let target = command_target(msg, args).unwrap_or(uid);
+        let warns = ctx
+            .engine
+            .storage
+            .get_setting(&warn_store_key(msg.chat.id.0))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let count = warns
+            .get(target.to_string())
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        bot.send_message(msg.chat.id, format!("📋 用户 {} 当前警告次数：{}", target, count)).await?;
+        return Ok(true);
+    }
+    let Some(target) = command_target(msg, args) else {
+        bot.send_message(
+            msg.chat.id,
+            format!("请回复目标消息或提供用户数字 ID 后使用 {}。", cmd),
+        )
+        .await?;
+        return Ok(true);
+    };
+    let mut reply = String::new();
+    match cmd.as_str() {
+        "/warn" => {
+            let key = warn_store_key(msg.chat.id.0);
+            let mut warns = ctx
+                .engine
+                .storage
+                .get_setting(&key)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| serde_json::json!({}));
+            if !warns.is_object() {
+                warns = serde_json::json!({});
+            }
+            let count = warns.get(target.to_string()).and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+            warns[target.to_string()] = serde_json::json!(count);
+            let _ = ctx.engine.storage.put_setting(&key, &warns).await;
+            reply = format!("⚠️ 已警告用户 {}（累计 {} 次）", target, count);
+        }
+        "/unwarn" => {
+            let key = warn_store_key(msg.chat.id.0);
+            let mut warns = ctx
+                .engine
+                .storage
+                .get_setting(&key)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| serde_json::json!({}));
+            if let Some(obj) = warns.as_object_mut() {
+                obj.remove(&target.to_string());
+                let _ = ctx.engine.storage.put_setting(&key, &warns).await;
+            }
+            reply = format!("✅ 已清除用户 {} 的警告记录", target);
+        }
+        "/mute" => {
+            let _ = bot
+                .restrict_chat_member(msg.chat.id, UserId(target as u64), ChatPermissions::empty())
+                .await;
+            reply = format!("🔇 已禁言用户 {}", target);
+        }
+        "/unmute" => {
+            let _ = bot
+                .restrict_chat_member(msg.chat.id, UserId(target as u64), ChatPermissions::all())
+                .await;
+            reply = format!("🔊 已解除用户 {} 的禁言", target);
+        }
+        "/ban" => {
+            let _ = bot.ban_chat_member(msg.chat.id, UserId(target as u64)).await;
+            reply = format!("🚫 已封禁用户 {}", target);
+        }
+        "/unban" => {
+            let _ = bot.unban_chat_member(msg.chat.id, UserId(target as u64)).await;
+            reply = format!("✅ 已解封用户 {}", target);
+        }
+        "/kick" => {
+            let _ = bot.ban_chat_member(msg.chat.id, UserId(target as u64)).await;
+            let _ = bot.unban_chat_member(msg.chat.id, UserId(target as u64)).await;
+            reply = format!("👢 已踢出用户 {}", target);
+        }
+        _ => {}
+    }
+    let _ = ctx
+        .engine
+        .storage
+        .append_audit_log(
+            "group.moderation",
+            &format!("{}:{}", msg.chat.id.0, target),
+            &serde_json::json!({ "actor": uid, "action": cmd, "target": target, "chat_id": msg.chat.id.0 }),
+        )
+        .await;
+    if !reply.is_empty() {
+        bot.send_message(msg.chat.id, reply).await?;
+    }
+    Ok(true)
+}
+fn ad_center_text(brand: &crate::brand::Brand) -> String {
+    format!(
+        "📢 <b>{}广告中心</b>\n\n• 请在「我的 → 营销中心」查看广告产品与投放计划\n• 广告需审核通过后投放，按千次展示从推广金实时扣费，余额用完自动停投\n• 推广金余额与群主收益可在「我的」菜单查看",
+        brand.name
+    )
+}
 
 fn user_label(msg: &Message) -> String {
     msg.from
@@ -1350,6 +1423,7 @@ async fn handle_my_chat_member(
     upd: ChatMemberUpdated,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
+    let ctx = live_ctx(ctx);
     let chat = &upd.chat;
     let is_channel = chat.is_channel();
     if !(chat.is_group() || chat.is_supergroup() || is_channel) {
@@ -1391,14 +1465,15 @@ async fn handle_my_chat_member(
     info!("@{} joined group {} (owner {})", ctx.endpoint.username, chat.id.0, gs.owner_tg_uid);
     let prefixes = ctx.group_prefixes.iter().map(|p| p.trim()).collect::<Vec<_>>().join(" / ");
     let owner_line = if gs.owner_tg_uid != 0 {
-        "搜索分成自动记到群主账户，群主私聊我发 /wallet 查看。".to_string()
+        "搜索分成自动记到群主账户，群主可在「我的」菜单查看。".to_string()
     } else {
         "群主或管理员发 /config 即可开启搜索分成。".to_string()
     };
     bot.send_message(
         chat.id,
         format!(
-            "👋 搜搜已加入本群！\n群成员发送「{prefixes} 关键词」即可搜索，结果 {} 秒后自动清理，不刷屏。\n{owner_line}",
+            "👋 {}已加入本群！\n群成员发送「{prefixes} 关键词」即可搜索，结果 {} 秒后自动清理，不刷屏。\n{owner_line}",
+            ctx.brand.name,
             gs.auto_delete_secs
         ),
     )
@@ -1413,6 +1488,7 @@ async fn handle_chosen_inline_result(
     r: ChosenInlineResult,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
+    let ctx = live_ctx(ctx);
     if let Some(doc_id) = r.result_id.strip_prefix("d:") {
         if let Ok(Some(doc)) = ctx.engine.storage.get_document(doc_id).await {
             let _ = ctx
@@ -1426,23 +1502,27 @@ async fn handle_chosen_inline_result(
 }
 
 /// Sets per-scope command menus and the profile texts shown before a chat starts.
-async fn configure_bot_profile(bot: &TgBot) {
+async fn configure_bot_profile(bot: &TgBot, brand: &crate::brand::Brand) {
     use crate::commands::{published_for, CommandScope};
-    let private = published_for(CommandScope::Private);
-    let group_members = published_for(CommandScope::GroupMember);
-    let group_admins = published_for(CommandScope::GroupAdmin);
+    let private = published_for(CommandScope::Private, &brand.name);
+    let group_members = published_for(CommandScope::GroupMember, &brand.name);
+    let group_admins = published_for(CommandScope::GroupAdmin, &brand.name);
     let _ = bot.set_my_commands(private).scope(BotCommandScope::AllPrivateChats).await;
     let _ = bot.set_my_commands(group_members).scope(BotCommandScope::AllGroupChats).await;
     let _ = bot.set_my_commands(group_admins).scope(BotCommandScope::AllChatAdministrators).await;
     let _ = bot
         .set_my_short_description()
-        .short_description("TG 全网搜索：频道、群组、视频、番号一搜即达。拉进群还能给群主赚分成。")
+        .short_description(format!(
+            "🔍 发送关键词，寻找群组、频道与视频 · {}",
+            brand.name
+        ))
         .await;
     let _ = bot
         .set_my_description()
-        .description(
-            "搜搜：Telegram 全网搜索引擎。\n\n发送关键词即可搜索频道、群组和视频；在任意聊天输入 @机器人 关键词 也能直接搜。\n\n把我拉进群，群成员发「搜 关键词」即可搜索，结果自动清理不刷屏，搜索分成归群主。",
-        )
+        .description(format!(
+            "{}（{}）：Telegram 全网搜索。\n\n发送关键词即可搜索群组、频道和视频；在任意聊天输入 @机器人用户名 关键词 也能直接搜。\n\n把我拉进群并设为管理员，群成员即可在群内搜索，搜索结果自动清理；群主可赚取搜索分成。\n\n官方频道：{} · 备用号：{}",
+            brand.name, brand.latin, brand.official_channel, brand.backup_bot
+        ))
         .await;
 }
 
@@ -1452,12 +1532,13 @@ async fn handle_inline_query(
     q: InlineQuery,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
+    let ctx = live_ctx(ctx);
     let query_str = q.query.trim();
     if query_str.is_empty() {
         // No query yet: offer a shortcut into the bot instead of an empty list.
         bot.answer_inline_query(q.id, Vec::<InlineQueryResult>::new())
             .button(InlineQueryResultsButton {
-                text: "🐱 输入关键词搜索，或点此打开搜搜".into(),
+                text: format!("🔍 输入关键词搜索，或点此打开{}", ctx.brand.name),
                 kind: InlineQueryResultsButtonKind::StartParameter("inline".into()),
             })
             .cache_time(300)
@@ -1563,7 +1644,7 @@ async fn send_recharge_order(
                 .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
                 .unwrap_or_else(|| "以收银台显示为准".to_string());
             let text = format!(
-                "🧾 <b>支付订单已创建</b>\n订单号：<code>{}</code>\n金额：<code>${:.2}</code>\n到期：{}\n\n支付成功后会自动记入推广金余额，发 <code>/wallet</code> 查看。",
+                "🧾 <b>支付订单已创建</b>\n订单号：<code>{}</code>\n金额：<code>${:.2}</code>\n到期：{}\n\n支付成功后会自动记入推广金余额，可在「我的」菜单查看。",
                 order.order_id,
                 order.amount_cents as f64 / 100.0,
                 expires
@@ -1680,11 +1761,226 @@ fn preview_rows(rows: Vec<Vec<crate::page_view::ButtonSpec>>) -> Vec<Vec<MenuPre
         .collect()
 }
 
+async fn report_flow(
+    bot: &TgBot,
+    ctx: &BotRuntimeContext,
+    msg: &Message,
+    uid: i64,
+    body: &str,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let (target, reason) = match body.split_once(char::is_whitespace) {
+        Some((t, r)) => (t.trim(), r.trim()),
+        None => (body, ""),
+    };
+    let reply = match ctx.engine.storage.create_report(Some(uid), target, reason).await {
+        Ok(id) => format!("✅ 感谢反馈，举报 <code>#{id}</code> 已进入风控审核队列。"),
+        Err(e) => {
+            tracing::warn!("failed to store report: {e}");
+            "⚠️ 举报暂时提交失败，请稍后重试。".to_string()
+        }
+    };
+    bot.send_message(msg.chat.id, reply).parse_mode(ParseMode::Html).await?;
+    Ok(())
+}
+async fn submit_target_flow(
+    bot: &TgBot,
+    ctx: &BotRuntimeContext,
+    msg: &Message,
+    uid: i64,
+    target_str: &str,
+) -> std::result::Result<(), teloxide::RequestError> {        if target_str.is_empty() {
+            bot.send_message(
+                msg.chat.id,
+                "📥 用法：<code>/submit @channel_username</code> 或 <code>/submit https://t.me/+InviteHash</code>",
+            )
+            .parse_mode(ParseMode::Html)
+            .await?;
+            return Ok(());
+        }
+        if SafetySentinel::check_text(target_str).is_err() {
+            bot.send_message(msg.chat.id, "⛔ 触发安全红线规则，拒绝收录。")
+                .await?;
+            return Ok(());
+        }
+
+        // 前置条件：机器人必须已在目标群/频道，且提交人必须是群主或管理员。
+        // 私聊提交只接受公开 @username；群内提交优先使用当前群。
+        let parsed = SnowballTarget::parse_single(target_str);
+        let current_chat = target_str.is_empty()
+            && (msg.chat.is_group() || msg.chat.is_supergroup() || msg.chat.is_channel());
+        let target_info = if current_chat {
+            None
+        } else {
+            match parsed.as_ref() {
+                Some(SnowballTarget::PublicUsername(u)) => {
+                    bot.get_chat(format!("@{u}")).await.ok()
+                }
+                _ => None,
+            }
+        };
+        let (chat_id, chat_title, chat_username, is_channel) = if current_chat {
+            (
+                msg.chat.id,
+                msg.chat.title().unwrap_or("未命名群组").to_string(),
+                msg.chat.username().map(str::to_string),
+                msg.chat.is_channel(),
+            )
+        } else if let Some(info) = target_info {
+            (
+                info.id,
+                info.title().unwrap_or("未命名频道").to_string(),
+                info.username().map(str::to_string),
+                info.is_channel(),
+            )
+        } else {
+            bot.send_message(
+                msg.chat.id,
+                "⚠️ 无法从私聊核验目标。请先在目标群/频道内把机器人设为管理员，再在群内发送 <code>/submit</code>；或使用公开的 <code>@username</code>。",
+            )
+            .parse_mode(ParseMode::Html)
+            .await?;
+            return Ok(());
+        };
+
+        let bot_id = bot.get_me().await.map(|m| m.id.0 as i64).unwrap_or(0);
+        let bot_admin = bot_id != 0 && is_chat_admin(&bot, chat_id, bot_id).await;
+        let requester_admin = is_chat_admin(&bot, chat_id, uid).await;
+        if !bot_admin || !requester_admin {
+            bot.send_message(
+                msg.chat.id,
+                "⛔ 收录前置条件未满足：请先把机器人拉进群组/频道并设为管理员，再由群主或管理员提交。",
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let Some(username) = chat_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        else {
+            bot.send_message(
+                msg.chat.id,
+                "⚠️ 该群组/频道没有公开用户名，暂不能加入日常采集队列。请先设置公开链接后再提交。",
+            )
+            .await?;
+            return Ok(());
+        };
+
+        let members = bot
+            .get_chat_member_count(chat_id)
+            .await
+            .map(|n| n as i32)
+            .unwrap_or(0);
+        if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(chat_id.0).await {
+            if !gs.bot_is_admin {
+                gs.bot_is_admin = true;
+                let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+            }
+        }
+
+        let existing = ctx
+            .engine
+            .storage
+            .get_submission_review_by_chat(chat_id.0)
+            .await
+            .ok()
+            .flatten();
+        if let Some(existing) = existing {
+            if existing.status == "approved" {
+                bot.send_message(msg.chat.id, "ℹ️ 该群组/频道已经收录，无需重复提交。").await?;
+                return Ok(());
+            }
+            if existing.status == "pending" || existing.status == "observing" {
+                bot.send_message(
+                    msg.chat.id,
+                    "⏳ 该群组/频道已进入 3 天观察期，达标后会自动收录；期间请保持机器人为管理员。",
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+
+        let review = match ctx
+            .engine
+            .storage
+            .upsert_submission_review(&SubmissionReview {
+                id: 0,
+                chat_id: chat_id.0,
+                chat_username: Some(username.to_string()),
+                chat_title: chat_title.clone(),
+                kind: if is_channel { "channel" } else { "group" }.to_string(),
+                submitted_by: uid,
+                member_count: members,
+                bot_admin: true,
+                status: "observing".to_string(),
+                review_note: String::new(),
+                corrected_kind: None,
+                corrected_score: None,
+                algorithm_score: 0.0,
+                reviewed_by: None,
+                reviewed_at: None,
+                created_at: None,
+                updated_at: None,
+                source_bot_username: ctx.endpoint.username.clone(),
+                snapshot: serde_json::json!({
+                    "channel": ctx.endpoint.username.clone(),
+                    "source": uid,
+                    "kind": if is_channel { "channel" } else { "group" },
+                    "chat_title": chat_title,
+                    "chat_username": username,
+                    "member_count": members,
+                    "captured_at": chrono::Utc::now(),
+                }),
+            })
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                bot.send_message(msg.chat.id, format!("⚠️ 写入审核队列失败：{e}")).await?;
+                return Ok(());
+            }
+        };
+
+        let _ = ctx
+            .engine
+            .storage
+            .upsert_submission_observation(&sousou_core::SubmissionObservation {
+                submission_id: review.id,
+                started_at: chrono::Utc::now(),
+                last_checked_at: None,
+                sample_posts: 0,
+                metric_score: 0.0,
+                decision_source: String::new(),
+                decided_at: None,
+            })
+            .await;
+
+        let queue_target = SnowballTarget::PublicUsername(username.to_ascii_lowercase());
+        let queued = ctx
+            .engine
+            .storage
+            .enqueue_crawl_task(queue_target.to_crawl_task("owner_submit", 90, Some(uid)))
+            .await
+            .unwrap_or(false);
+        let reply = format!(
+            "✅ 已提交收录申请 <code>@{}</code>\n📥 已自动加入日常采集队列：{}\n🧾 审核编号：<code>#{}</code>\n审核通过后会按算法权重进入对应榜单。",
+            escape_html(username),
+            if queued { "已入队" } else { "已在队列/索引中" },
+            review.id
+        );
+        bot.send_message(msg.chat.id, reply)
+            .parse_mode(ParseMode::Html)
+            .await?;
+        return Ok(());
+}
+
 fn preview_bot_context(
     engine: Arc<SearchEngine>,
     payment: Option<Arc<sousou_payments::PaymentService>>,
     username: &str,
     public_base_url: Option<String>,
+    brand: crate::brand::Brand,
 ) -> BotRuntimeContext {
     BotRuntimeContext {
         endpoint: BotEndpointConfig {
@@ -1701,6 +1997,7 @@ fn preview_bot_context(
         inputs: Arc::new(PendingInputs::new()),
         group_card_seen: Arc::new(dashmap::DashMap::new()),
         bot_id: 0,
+        brand,
     }
 }
 
@@ -1716,13 +2013,15 @@ pub async fn preview_menu_root(
     let has_https_base = public_base_url
         .as_deref()
         .is_some_and(|b| b.starts_with("https://"));
-    let ctx = preview_bot_context(engine, payment, username, public_base_url);
+    let brand = crate::brand::load(&engine).await;
+    let menu_button = has_https_base.then(|| format!("🔍 {}发现", brand.name));
+    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
     let text = root_welcome_text(&ctx).await;
     let rows = preview_rows(start_fixed_rows(&ctx));
     MenuRootPreview {
         text,
         fixed_rows: rows,
-        menu_button: has_https_base.then(|| "🐾 刷热推".to_string()),
+        menu_button,
     }
 }
 
@@ -1736,7 +2035,8 @@ pub async fn preview_menu_node(
     display_name: &str,
     node_id: i64,
 ) -> Option<MenuPreviewPage> {
-    let ctx = preview_bot_context(engine, payment, username, public_base_url);
+    let brand = crate::brand::load(&engine).await;
+    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
     let page = render_menu_node(&ctx, uid, display_name, node_id).await?;
     let text = page.text().to_string();
     Some(MenuPreviewPage { text, rows: preview_rows(page.rows) })
@@ -1806,6 +2106,7 @@ mod hot_page_tests {
             inputs: Arc::new(PendingInputs::new()),
             group_card_seen: Arc::new(dashmap::DashMap::new()),
             bot_id: 0,
+            brand: crate::brand::Brand::default(),
         }
     }
 
@@ -1889,7 +2190,7 @@ mod hot_page_tests {
         let (index, kb) = tg(render_help_index(&ctx));
         assert!(index.contains("怎么收录群组或频道"));
         assert!(kb.inline_keyboard.is_empty());
-        let (cmds, kb) = tg(render_help_commands());
+        let (cmds, kb) = tg(render_help_commands(&ctx));
         assert!(cmds.contains("/config"));
         assert!(kb.inline_keyboard.is_empty());
 
@@ -1897,10 +2198,10 @@ mod hot_page_tests {
         assert!(earn.contains("一起赚奖励"));
         assert_eq!(ekb.inline_keyboard.len(), 1, "earn keeps only dynamic share row");
 
-        let (badge, kb) = tg(render_earn_badge());
+        let (badge, kb) = tg(render_earn_badge(&ctx));
         assert!(badge.contains("昵称新手推广奖励"));
         assert_eq!(kb.inline_keyboard.len(), 1, "badge keeps only claim row");
-        let (bio, kb) = tg(render_earn_bio());
+        let (bio, kb) = tg(render_earn_bio(&ctx));
         assert!(bio.contains("个人简介推广奖励"));
         assert_eq!(kb.inline_keyboard.len(), 1, "bio keeps only claim row");
     }
@@ -2324,3 +2625,31 @@ mod rank_render_tests {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+#[cfg(test)]
+mod search_command_tests {
+    use super::parse_group_search_command;
+
+    #[test]
+    fn parses_group_search_commands_and_ignores_other_slash_commands() {
+        assert_eq!(parse_group_search_command("/s 高清"), Some("高清".to_string()));
+        assert_eq!(parse_group_search_command("/so 高清 电影"), Some("高清 电影".to_string()));
+        assert_eq!(parse_group_search_command("/s@test_bot 高清"), Some("高清".to_string()));
+        assert_eq!(parse_group_search_command("/start"), None);
+        assert_eq!(parse_group_search_command("/s"), None);
+        assert_eq!(parse_group_search_command("普通消息"), None);
+    }
+}

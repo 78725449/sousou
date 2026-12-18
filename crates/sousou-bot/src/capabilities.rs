@@ -103,10 +103,10 @@ pub const CAPABILITIES: &[Capability] = &[
     cap("group.search", "群内搜索", "群管", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Rebuilt),
     cap("group.card", "群组名片", "群管", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("group.settings", "群搜索设置", "群管", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Rebuilt),
-    cap("group.security", "安全策略（稳健/严格/拉新）", "群管", CapabilityStatus::Planned, TG_MINI, MiniappPolicy::Rebuilt),
-    cap("group.welcome", "欢迎消息", "群管", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
-    cap("group.captcha", "入群验证", "群管", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
-    cap("group.moderation", "群管治理命令", "群管", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
+    cap("group.security", "安全策略（稳健/严格/拉新）", "群管", CapabilityStatus::Ready, TG_MINI, MiniappPolicy::Rebuilt),
+    cap("group.welcome", "欢迎消息", "群管", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
+    cap("group.captcha", "入群验证", "群管", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
+    cap("group.moderation", "群管治理命令", "群管", CapabilityStatus::Ready, TG, MiniappPolicy::Absent),
     cap("wallet.withdraw", "收益提现", "钱包", CapabilityStatus::Planned, TG, MiniappPolicy::Absent),
     cap("ads.center", "广告中心", "营销", CapabilityStatus::Planned, TG_MINI, MiniappPolicy::Rebuilt),
     cap("menu.preview", "菜单编排预览", "后台", CapabilityStatus::Ready, TG_ORCH, MiniappPolicy::Absent),
@@ -185,5 +185,6 @@ mod tests {
         assert!(planned_page("nope").is_none());
     }
 }
+
 
 

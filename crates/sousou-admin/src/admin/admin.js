@@ -1,4 +1,4 @@
-// 搜搜运营后台 — single-module operator console.
+// 运营后台 — single-module operator console.（品牌名由 /api/admin/brand 决定，不硬编码）
 //
 // Security: everything rendered here can contain crawled, attacker-controlled text
 // (channel titles, message bodies, ad creatives, report reasons). The page is served
@@ -187,6 +187,18 @@ const auth = {
     try { localStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
   },
 };
+
+// 品牌配置（/api/admin/brand）：后台壳层与 Bot 共用同一份可配置品牌，不硬编码品牌名。
+let brandState = { name: '搜搜', latin: 'SouSou', official_channel: '', backup_bot: '' };
+
+function applyBrandChrome(brand) {
+  if (!brand) return;
+  brandState = { ...brandState, ...brand };
+  const label = $('.brand-text b');
+  if (label) label.textContent = brandState.name;
+  const { section } = parseRoute();
+  if (section) document.title = `${section.label} · ${brandState.name}运营后台`;
+}
 
 class ApiError extends Error {
   constructor(status, body) {
@@ -1116,6 +1128,12 @@ async function newHouseAd(sectionId = 'ads-list') {
     toast(`官方广告 #${id} 已创建并开始投放`);
     location.hash = hashFor(sectionId, { status: 'approved' });
   }
+}
+
+function brandField(name, label, value, placeholder) {
+  return h('label', { class: 'field' },
+    h('span', { text: label }),
+    h('input', { type: 'text', name, value: value || '', placeholder, autocomplete: 'off' }));
 }
 
 function adPriceInput(name, label, cents, help) {
@@ -2495,7 +2513,7 @@ async function renderRoute({ focus = false } = {}) {
   }
   if (firstRoute) firstRoute = false;
   else syncNavGroup(section.id);
-  document.title = `${section.label} · 搜搜运营后台`;
+  document.title = `${section.label} · ${brandState.name}运营后台`;
   const seq = ++renderSeq;
   if (focus || !main.childElementCount) main.replaceChildren(pageHead(section), h('p', { class: 'loading', text: '加载中…' }));
   try {
@@ -4021,11 +4039,41 @@ async function renderCrawlNodes() {
 // ----------------------------------------------------------------------------
 
 async function renderSystemSettings() {
-  const [health, ov] = await Promise.all([
+  const [health, ov, brandRes] = await Promise.all([
     api('/api/health').catch(() => ({ status: 'error' })),
     api('/api/admin/overview'),
+    api('/api/admin/brand').catch(() => ({ brand: {} })),
   ]);
   const m = ov.metrics || {};
+  const brand = brandRes.brand || {};
+  const saveBrand = async (e, form) => {
+    e.preventDefault();
+    const val = (n) => String(form.elements.namedItem(n)?.value || '').trim();
+    try {
+      const res = await api('/api/admin/brand', {
+        method: 'POST',
+        body: {
+          name: val('brand_name'),
+          latin: val('brand_latin'),
+          official_channel: val('brand_official_channel'),
+          backup_bot: val('brand_backup_bot'),
+        },
+      });
+      applyBrandChrome(res?.brand);
+      toast('品牌配置已保存，Bot 立即生效');
+      await afterMutation();
+    } catch (err) {
+      toast(`保存失败：${errorMessage(err)}`);
+    }
+  };
+  const brandForm = h('form', { class: 'stack', onsubmit: (e) => saveBrand(e, brandForm) },
+    formCard('品牌变量', 'Bot 页面文案、菜单模板与后台壳层统一读取这里的配置；字段留空恢复默认值。菜单文本支持占位：{brand} 品牌名 · {latin} 英文名 · {channel} 官方频道 · {backup} 备用号。', [
+      brandField('brand_name', '品牌名（中文）', brand.name, '搜搜'),
+      brandField('brand_latin', '英文名', brand.latin, 'SouSou'),
+      brandField('brand_official_channel', '官方频道', brand.official_channel, '@channel'),
+      brandField('brand_backup_bot', '备用机器人', brand.backup_bot, '@bot'),
+    ]),
+    formActions(h('button', { type: 'submit', class: 'btn btn-primary', text: '保存品牌配置' })));
   return {
     actions: [refreshButton()],
     body: h('div', { class: 'stack' },
@@ -4035,6 +4083,7 @@ async function renderSystemSettings() {
         tile('收录频道 / 群组', fmtCompact(m.total_peers)),
         tile('待采集任务', fmtCompact(m.queued_crawl_tasks)),
         tile('今日搜索', fmtCompact(m.queries_today))),
+      panel('品牌配置', brandForm, { hint: '保存后 Bot 下一条消息即按新品牌渲染；Telegram 个人资料与命令菜单在 Bot 重启后刷新。' }),
       h('h2', { class: 'group-title', text: '后台任务' }),
       h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, (ov.jobs || {})[key], staleMin))),
       panel('配置边界', h('div', { class: 'stack' },
@@ -4096,7 +4145,7 @@ const BOT_BUILTIN_PAGES = [
   ['me_recharge', '我的 · 充值方式'],
   ['me_usdt', '我的 · USDT 充值'],
   ['me_invite', '我的 · 邀请好友'],
-  ['me_growth', '我的 · 搜搜增长台'],
+  ['me_growth', '我的 · 增长台'],
   ['me_report', '我的 · 增长报表'],
   ['me_recall', '我的 · 召回提醒'],
   ['me_assets_group', '我的 · 群组管理'],
@@ -4727,7 +4776,7 @@ async function renderBots() {
     if (realPage && typeof realPage.text === 'string') {
       bodyText = botMenuPlainText(realPage.text);
     } else if (!currentPage) {
-      bodyText = botMenuPlainText(rootText || '') || '🔍 发送关键词来寻找群组、频道或视频。\n🚀 每月 500万+ 用户用 SOSO 搜遍全网 群组·频道·视频';
+      bodyText = botMenuPlainText(rootText || '') || `🔍 发送关键词来寻找群组、频道或视频。\n🚀 每月 500万+ 用户用 ${brandState.latin} 搜遍全网 群组·频道·视频`;
     } else {
       bodyText = botMenuPlainText(currentPage.body_text || '') || '加载真实预览中…';
     }
@@ -5357,7 +5406,7 @@ function renderShell() {
 
   const brand = h('div', { class: 'brand' },
     h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, navIcon('search')),
-    h('div', { class: 'brand-text' }, h('b', { text: '搜搜' }), h('span', { text: '运营后台' })),
+    h('div', { class: 'brand-text' }, h('b', { text: brandState.name }), h('span', { text: '运营后台' })),
     h('span', { class: 'brand-version', text: 'v0.1' }),
     collapse);
 
@@ -5380,6 +5429,7 @@ function renderShell() {
 }
 
 function renderLogin(message = '') {
+  document.title = `${brandState.name}运营后台`;
   const input = h('input', { type: 'password', id: 'login-token', name: 'token', required: true, autocomplete: 'current-password' });
   const remember = h('input', { type: 'checkbox', id: 'login-remember', checked: true });
   const error = h('p', { class: 'error', role: 'alert', text: message });
@@ -5403,7 +5453,7 @@ function renderLogin(message = '') {
       }
     },
   },
-  h('h1', { text: '搜搜运营后台' }),
+  h('h1', { text: `${brandState.name}运营后台` }),
   h('label', { class: 'field', for: 'login-token' }, h('span', { text: '管理口令' }), input),
   h('label', { class: 'check', for: 'login-remember' }, remember, '在这台设备上记住'),
   error,
@@ -5413,7 +5463,11 @@ function renderLogin(message = '') {
 }
 
 let routerBound = false;
-function start() {
+async function start() {
+  try {
+    const data = await api('/api/admin/brand');
+    if (data?.brand) brandState = { ...brandState, ...data.brand };
+  } catch { /* 品牌接口失败不阻塞后台启动 */ }
   renderShell();
   if (!routerBound) {
     window.addEventListener('hashchange', () => renderRoute({ focus: true }));

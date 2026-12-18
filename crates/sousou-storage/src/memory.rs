@@ -123,7 +123,7 @@ fn default_menu_items() -> Vec<MenuItem> {
     let marketing = push_menu_node(&mut items, Some(me), 0, 10, "营销中心", "📈", "builtin", "", serde_json::json!({"page": "me_marketing"}));
     let recharge_me = push_menu_node(&mut items, Some(me), 1, 10, "充值", "💳", "builtin", "", serde_json::json!({"page": "me_recharge"}));
     let invite_me = push_menu_node(&mut items, Some(me), 1, 20, "邀请好友", "📨", "builtin", "", serde_json::json!({"page": "me_invite"}));
-    let growth = push_menu_node(&mut items, Some(me), 2, 10, "搜搜增长台", "🚀", "builtin", "", serde_json::json!({"page": "me_growth"}));
+    let growth = push_menu_node(&mut items, Some(me), 2, 10, "{brand}增长台", "🚀", "builtin", "", serde_json::json!({"page": "me_growth"}));
     let assets_group = push_menu_node(&mut items, Some(me), 3, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
     let assets_channel = push_menu_node(&mut items, Some(me), 3, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
 
@@ -182,7 +182,7 @@ fn default_menu_items() -> Vec<MenuItem> {
     let help_growth = push_menu_node(&mut items, Some(help), 1, 20, "增长曝光", "📈", "builtin", "", serde_json::json!({"page": "help_growth"}));
     let help_commands = push_menu_node(&mut items, Some(help), 2, 10, "常用命令", "⌨️", "builtin", "", serde_json::json!({"page": "help_commands"}));
     push_menu_node(&mut items, Some(help), 2, 20, "官方公告", "📰", "builtin", "", serde_json::json!({"page": "help_announce"}));
-    push_menu_node(&mut items, Some(help), 3, 10, "联系客服", "📞", "submenu", "请联系客服：私聊 @sousou_vip_bot，或在本 Bot 内发送 /report 留言。", serde_json::json!({}));
+    push_menu_node(&mut items, Some(help), 3, 10, "联系客服", "📞", "submenu", "请联系客服：私聊 {backup}，或在本 Bot 内发送 /report 留言。", serde_json::json!({}));
     push_menu_node(&mut items, Some(help), 4, 10, "营销中心", "💲", "builtin", "", serde_json::json!({"page": "me_marketing"}));
     push_menu_node(&mut items, Some(help), 4, 20, "赚钱", "🎁", "builtin", "", serde_json::json!({"page": "earn"}));
 
@@ -197,9 +197,9 @@ fn default_menu_items() -> Vec<MenuItem> {
 
     push_menu_node(&mut items, Some(help_admin), 0, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
     push_menu_node(&mut items, Some(help_admin), 0, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
-    push_menu_node(&mut items, Some(help_admin), 1, 10, "群设置指令", "⚙️", "submenu", "请在群内发送 /group_settings 打开群设置。", serde_json::json!({}));
+    push_menu_node(&mut items, Some(help_admin), 1, 10, "群设置指令", "⚙️", "submenu", "请在群内发送 /config 打开群设置。", serde_json::json!({}));
 
-    push_menu_node(&mut items, Some(help_growth), 0, 10, "打开搜搜增长台", "🚀", "builtin", "", serde_json::json!({"page": "me_growth"}));
+    push_menu_node(&mut items, Some(help_growth), 0, 10, "打开{brand}增长台", "🚀", "builtin", "", serde_json::json!({"page": "me_growth"}));
     push_menu_node(&mut items, Some(help_growth), 1, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
     push_menu_node(&mut items, Some(help_growth), 1, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
     push_menu_node(&mut items, Some(help_growth), 2, 10, "付费放大流量", "💲", "builtin", "", serde_json::json!({"page": "me_marketing"}));
@@ -3667,3 +3667,4 @@ mod hot_window_storage_tests {
         assert!(!storage.mark_group_event_once("bot", -1, "msg:1").await.unwrap());
     }
 }
+

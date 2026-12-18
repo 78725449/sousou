@@ -70,6 +70,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/menu-items", get(list_menu_items_admin).post(upsert_menu_item_admin))
         .route("/api/admin/menu-root", get(get_menu_root_admin).post(set_menu_root_admin))
         .route("/api/admin/menu-preview", get(preview_menu_admin))
+        .route("/api/admin/brand", get(admin_get_brand).post(admin_set_brand))
         .route("/api/admin/menu-items/{id}", delete(delete_menu_item_admin))
         .route("/api/admin/rankings", get(list_rankings_admin).post(upsert_ranking_def_admin))
         .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))
@@ -5935,6 +5936,41 @@ pub struct HotCategoryReq {
     pub enabled: Option<bool>,
 }
 
+pub async fn admin_get_brand(State(st): State<AdminState>) -> ApiResult {
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    Ok(Json(json!({ "brand": brand })))
+}
+
+#[derive(Deserialize)]
+pub struct BrandSettingsReq {
+    pub name: Option<String>,
+    pub latin: Option<String>,
+    pub official_channel: Option<String>,
+    pub backup_bot: Option<String>,
+}
+
+/// 系统设置：品牌变量（品牌名 / 英文名 / 官方频道 / 备用号）。
+pub async fn admin_set_brand(
+    State(st): State<AdminState>,
+    Json(req): Json<BrandSettingsReq>,
+) -> ApiResult {
+    let pairs = [
+        (sousou_bot::brand::KEY_BRAND_NAME, req.name),
+        (sousou_bot::brand::KEY_BRAND_LATIN, req.latin),
+        (sousou_bot::brand::KEY_BRAND_CHANNEL, req.official_channel),
+        (sousou_bot::brand::KEY_BRAND_BACKUP, req.backup_bot),
+    ];
+    for (key, value) in pairs {
+        if let Some(v) = value {
+            let v = v.trim().to_string();
+            // 留空即恢复默认值（存 null，读取时回退 Brand::default）。
+            let stored = if v.is_empty() { json!(null) } else { json!(v) };
+            st.engine.storage.put_setting(key, &stored).await?;
+        }
+    }
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    Ok(Json(json!({ "ok": true, "brand": brand })))
+}
 pub async fn admin_list_hot_categories(State(st): State<AdminState>) -> ApiResult {
     let categories = st.engine.storage.list_hot_categories().await?;
     Ok(Json(json!({ "categories": categories })))
@@ -7285,6 +7321,7 @@ pub async fn admin_search_task_events(
     let events = st.engine.storage.list_search_task_events(id, 500).await?;
     Ok(Json(json!({ "task": task, "events": events })))
 }
+
 
 
 

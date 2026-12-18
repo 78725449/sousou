@@ -324,7 +324,7 @@
 
 ## 17. Bot 引擎 / 三端适配器契约（2026-12-18 锁定）
 
-- **唯一能力目录**：`crates/sousou-bot/src/capabilities.rs`。新增任何 Bot/MiniApp 能力必须先登记 `Capability`（id / title / group / status / surfaces / miniapp 策略），再写实现；未实现的能力为 `Planned`，由 `planned_page()` 统一渲染“筹备中”，禁止挂空壳入口。
+- **品牌变量（禁止硬编码）**：Bot 所有页面文案的品牌名/官方频道/备用号统一来自 `crates/sousou-bot/src/brand.rs`（设置 key：`brand_name` `brand_latin` `brand_official_channel` `brand_backup_bot`，后台「系统设置 → 品牌配置」/ API `GET/POST /api/admin/brand`，字段留空恢复默认）。进程内快照 `brand::CURRENT` 由 `brand::load` 写入、`brand::current()` 读取；每个更新入口经 `handlers::live_ctx` 刷新 `ctx.brand`，后台保存品牌后无需重启 Bot 即生效（Telegram 个人资料/命令菜单在 Bot 重启后刷新）。菜单树支持 `{brand}` `{latin}` `{channel}` `{backup}` 模板，由 `Brand::expand` 渲染时展开；后台壳层（侧栏品牌、标题）同样读取该 API；新增页面文案禁止再写死任何品牌名/频道/备用号，也不得保留 maotan 的「热推/番号/刷片」话术。\n- **唯一能力目录**：`crates/sousou-bot/src/capabilities.rs`。新增任何 Bot/MiniApp 能力必须先登记 `Capability`（id / title / group / status / surfaces / miniapp 策略），再写实现；未实现的能力为 `Planned`，由 `planned_page()` 统一渲染“筹备中”，禁止挂空壳入口。
 - **唯一页面契约**：`crates/sousou-bot/src/page_view.rs`。业务只产出 `PageView { title, body, rows, capability }`；Telegram 键盘、MiniApp JSON、后台预览都由各自适配器消费同一份 PageView。`pages.rs` / `menu.rs` / `render.rs` 已全部改为原生 PageView，`from_legacy` 桥接已删除。
 - **三个平级适配器，一套业务**：
   - Telegram 适配器 → 消息正文 + InlineKeyboard；
@@ -333,9 +333,12 @@
 - **MiniApp 前两页 UI 冻结 ≠ 能力冻结**：搜索页热榜、发现页（含榜单标签）的既有 UI/交互保持不动（`MiniappPolicy::Frozen`），但底层仍走同一批能力与同一份数据；不得为这两页另写业务实现，只允许专用渲染组件。`crates/sousou-bot/src/queries.rs` 是 Bot 与 MiniApp 共用的只读能力数据层：`/api/hot-keywords`、`/api/discover/domains`、`/api/webapp/growth`、`/api/webapp/me` 必须调用它，禁止在 admin 侧复制热搜/聚类/增长汇总逻辑。
 - **命令与导航**：`crates/sousou-bot/src/commands.rs` 是斜杠命令的唯一来源；`menu_items` 是多级按钮导航的唯一来源；二者只指向 capability，不承载业务。旧 maotan 命令（`/wallet /withdraw /newad /group_settings`）标记 `published=false`，迁移完成后删除。
 - **回调协议**：`m:<menu_hash>:<node>`（菜单树，版本化）、`a:<capability_id>:<args>`（能力动作）、`s:`（搜索会话，保留）、`g:`（群管状态机，保留）。新代码禁止再新增 `me| / earn| / help| / menu| / rank| / p| / w|` 等旧命名空间。
-- **命令基线**（SOSO）：私聊 `/start /hotkeys /rank /invite /submit /recharge /report /cancel`；群成员 `/report`；群管理 `/config /report`。其余目标命令（`/key /privacy /s /so /mygroup /verify` 与治理命令）按 Planned 登记后再上线。
+- **命令基线**（SOSO）：私聊 `/start /hotkeys /rank /invite /submit /recharge /report /cancel`；群成员 `/s /so /mygroup /verify /report`；群管理 `/config /warn /unwarn /warns /mute /unmute /ban /unban /kick /del /report`。`/key /privacy` 仍为 Planned。
 - **模块边界**：`handlers.rs` 只做更新入口；回调分派在 `callbacks.rs`；页面渲染在 `pages.rs`；菜单树在 `menu.rs`；输入态在 `input.rs`（`PendingInput`，统一 10 分钟 TTL）；不允许在 handlers 里继续堆页面文案与键盘拼装。
+- **群管与命令（2026-12-18）**：`group_modules.rs` 执行违禁词/链接清理/转发清理/频道马甲清理/反刷屏/入群验证/欢迎消息；治理命令 `/warn /unwarn /warns /mute /unmute /ban /unban /kick /del` 与 `/s /so /mygroup /verify` 已上线，全部实时验权并写审计。`/config` 为 PageView 面板，与 MiniApp 群组配置共用 `group_settings` + `group_security:<chat>`。`PendingInput` 已覆盖充值/收录/举报三类输入态。
 - **迁移状态（2026-12-18）**：`m:` / `a:` / `s:` / `g:` 分发已在 `callbacks.rs` 落地；旧 `me| / earn| / help| / menu| / rank| / w| / p|` 已不再由任何页面生成；`pages.rs` / `menu.rs` / `render.rs` 已原生产出 PageView；充值输入态已迁移到 `PendingInput`。MiniApp 增长/我的已切到 `/api/webapp/*` 与 `queries::owner_growth`，旧 `/api/feed`、`/api/groups/*`、`/api/payments/webapp/*` 已删除。
+
+
 
 
 

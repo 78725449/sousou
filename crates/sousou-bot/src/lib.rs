@@ -1,3 +1,4 @@
+pub mod brand;
 pub mod callbacks;
 pub mod capabilities;
 pub mod commands;
@@ -12,6 +13,7 @@ pub mod jobs;
 pub mod render;
 
 pub use handlers::{BotRuntimeContext, MultiBotOrchestrator};
+
 
 
 

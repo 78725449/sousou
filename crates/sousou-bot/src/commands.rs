@@ -39,7 +39,7 @@ const fn cmd(
 /// SOSO 命令基线 + 迁移期保留项。顺序即命令菜单顺序。
 pub const COMMANDS: &[CommandSpec] = &[
     // 私聊
-    cmd("start", "打开搜搜导航", CommandScope::Private, "nav.start", true),
+    cmd("start", "打开{brand}导航", CommandScope::Private, "nav.start", true),
     cmd("hotkeys", "🔥 热搜", CommandScope::Private, "hot.window", true),
     cmd("rank", "🏆 群频道榜", CommandScope::Private, "ranking.overview", true),
     cmd("invite", "📨 邀请好友", CommandScope::Private, "me.invite", true),
@@ -52,18 +52,34 @@ pub const COMMANDS: &[CommandSpec] = &[
     cmd("withdraw", "旧版提现入口", CommandScope::Private, "wallet.withdraw", false),
     cmd("newad", "旧版广告入口", CommandScope::Private, "ads.center", false),
     // 群成员
+    cmd("s", "🔍 群内搜索", CommandScope::GroupMember, "group.search", true),
+    cmd("so", "🔍 群内搜索", CommandScope::GroupMember, "group.search", true),
+    cmd("mygroup", "👥 我的群资料", CommandScope::GroupMember, "group.settings", true),
+    cmd("verify", "✅ 继续入群验证", CommandScope::GroupMember, "group.captcha", true),
     cmd("report", "🚨 举报", CommandScope::GroupMember, "report.private", true),
     // 群管理
     cmd("config", "⚙️ 群设置", CommandScope::GroupAdmin, "group.settings", true),
+    cmd("warn", "⚠️ 警告成员", CommandScope::GroupAdmin, "group.moderation", true),
+    cmd("unwarn", "✅ 清除警告", CommandScope::GroupAdmin, "group.moderation", true),
+    cmd("warns", "📋 查看警告", CommandScope::GroupAdmin, "group.moderation", true),
+    cmd("mute", "🔇 禁言成员", CommandScope::GroupAdmin, "group.moderation", true),
+    cmd("unmute", "🔊 解除禁言", CommandScope::GroupAdmin, "group.moderation", true),
+    cmd("kick", "👢 踢出成员", CommandScope::GroupAdmin, "group.moderation", true),
+    cmd("ban", "🚫 封禁成员", CommandScope::GroupAdmin, "group.moderation", true),
+    cmd("unban", "✅ 解封成员", CommandScope::GroupAdmin, "group.moderation", true),
+    cmd("del", "🗑 删除回复消息", CommandScope::GroupAdmin, "group.moderation", true),
     cmd("report", "🚨 举报", CommandScope::GroupAdmin, "report.private", true),
     cmd("group_settings", "旧版群设置入口", CommandScope::GroupAdmin, "group.settings", false),
 ];
 
-pub fn published_for(scope: CommandScope) -> Vec<BotCommand> {
+pub fn published_for(scope: CommandScope, brand_name: &str) -> Vec<BotCommand> {
     COMMANDS
         .iter()
         .filter(|c| c.published && c.scope == scope)
-        .map(|c| BotCommand { command: c.name.to_string(), description: c.description.to_string() })
+        .map(|c| BotCommand {
+            command: c.name.to_string(),
+            description: c.description.replace("{brand}", brand_name),
+        })
         .collect()
 }
 
@@ -97,12 +113,14 @@ mod tests {
 
     #[test]
     fn soso_entries_are_published_but_legacy_ones_are_hidden() {
-        let names: Vec<_> = published_for(CommandScope::Private).into_iter().map(|c| c.command).collect();
+        let names: Vec<_> = published_for(CommandScope::Private, "搜搜").into_iter().map(|c| c.command).collect();
         assert!(names.contains(&"hotkeys".to_string()));
         assert!(names.contains(&"rank".to_string()));
         assert!(!names.contains(&"wallet".to_string()));
         assert!(!names.contains(&"newad".to_string()));
-        assert!(published_for(CommandScope::GroupAdmin).iter().any(|c| c.command == "config"));
-        assert!(!published_for(CommandScope::GroupAdmin).iter().any(|c| c.command == "group_settings"));
+        assert!(published_for(CommandScope::GroupAdmin, "搜搜").iter().any(|c| c.command == "config"));
+        assert!(!published_for(CommandScope::GroupAdmin, "搜搜").iter().any(|c| c.command == "group_settings"));
     }
 }
+
+

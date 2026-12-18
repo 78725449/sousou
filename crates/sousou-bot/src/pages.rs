@@ -447,7 +447,7 @@ pub(crate) async fn render_me_marketing(ctx: &BotRuntimeContext, uid: i64) -> Pa
     let a = me_assets(ctx, uid).await;
     let analytics = ctx.engine.storage.query_analytics(30, 5).await.ok();
     let mut text = String::new();
-    text.push_str("📈 <b>搜搜 营销中心</b>\n\n");
+    text.push_str(&format!("📈 <b>{} 营销中心</b>\n\n", ctx.brand.name));
     text.push_str(&format!("🪙 营销余额: {} USDT\n\n", fmt_usdt2(a.wallet.ad_balance_cents)));
     text.push_str("📊 <b>平台搜索活跃（近30天）</b>\n");
     if let Some(an) = analytics {
@@ -529,16 +529,16 @@ pub(crate) async fn render_me_invite(
 ) -> PageView {
     let a = me_assets(ctx, uid).await;
     let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
-    let share_text = "来搜搜搜索，发现更多频道与群组";
+    let share_text = ctx.brand.share_text();
     let tg_share = format!(
         "https://t.me/share/url?url={}&text={}",
         pct_encode(&link),
-        pct_encode(share_text)
+        pct_encode(&share_text)
     );
     let x_share = format!(
         "https://twitter.com/intent/tweet?url={}&text={}",
         pct_encode(&link),
-        pct_encode(share_text)
+        pct_encode(&share_text)
     );
     let mut text = String::new();
     text.push_str("💌 <b>邀请好友</b>\n\n");
@@ -659,7 +659,7 @@ pub(crate) async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> PageV
     let first_off = snap.self_off_first.clone().unwrap_or_default();
     let first_html = html_escape(&first_off);
     let mut text = String::new();
-    text.push_str("🚀 <b>搜搜增长台</b>\n");
+    text.push_str(&format!("🚀 <b>{}增长台</b>\n", ctx.brand.name));
     text.push_str("把搜索曝光、免费增长、付费放大和商业承接放在一个地方。\n\n");
     text.push_str("📊 <b>经营总览</b>\n");
     text.push_str(&format!("管理资产：群组 {} · 频道 {}\n", a.groups.len(), a.channels.len()));
@@ -678,7 +678,7 @@ pub(crate) async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> PageV
     text.push_str(&format!("待提交收录：{}\n", a.owned.len().saturating_sub(snap.indexed)));
     text.push_str("待开通内容收录：0\n");
     text.push_str(&format!("可开启自动自荐：{}\n", auto));
-    text.push_str(&format!("可开启 搜搜互推：{}\n", a.owned.len().saturating_sub(snap.mutual_on)));
+    text.push_str(&format!("可开启 {}互推：{}\n", ctx.brand.name, a.owned.len().saturating_sub(snap.mutual_on)));
     text.push_str(&format!("可分享助力链接：{}\n", snap.shareable));
     text.push_str(&format!("待召回对象：{}\n", snap.recall.len()));
     if !first_off.is_empty() {
@@ -722,7 +722,7 @@ pub(crate) async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> PageV
         a.groups.len().min(snap.self_on),
         snap.self_on.saturating_sub(a.groups.len())
     ));
-    text.push_str(&format!("🤝 已开启 搜搜互推：{}\n\n", snap.mutual_on));
+    text.push_str(&format!("🤝 已开启 {}互推：{}\n\n", ctx.brand.name, snap.mutual_on));
     text.push_str("📊 <b>累计数据</b>\n");
     text.push_str(&format!(
         "自荐累计发送：{}\n自荐累计加分：{:.3}\n互推累计发送：{}\n互推去重点击：{}\n",
@@ -811,15 +811,15 @@ pub(crate) async fn claim_promo_reward(
             name.push_str(last);
         }
         let lower = name.to_lowercase();
-        lower.contains("搜搜") || lower.contains("sousou")
+        lower.contains(&ctx.brand.name.to_lowercase()) || lower.contains(&ctx.brand.latin.to_lowercase())
     } else {
         let bio = chat.bio().unwrap_or("");
         let lower = bio.to_lowercase();
-        lower.contains("t.me/") || lower.contains("搜搜") || lower.contains("sousou")
+        lower.contains("t.me/") || lower.contains(&ctx.brand.name.to_lowercase()) || lower.contains(&ctx.brand.latin.to_lowercase())
     };
     if !eligible {
         return if kind == "badge" {
-            "暂未满足领取条件：请先把昵称加入「搜搜」后再领取。".to_string()
+            format!("暂未满足领取条件：请先把昵称加入「{}」后再领取。", ctx.brand.name)
         } else {
             "暂未满足领取条件：请先把邀请链接挂到个人简介后再领取。".to_string()
         };
@@ -910,16 +910,17 @@ pub(crate) async fn render_me_assets(
 
 pub(crate) async fn render_help_home(ctx: &BotRuntimeContext) -> PageView {
     let mut text = String::new();
-    text.push_str("❓ <b>搜搜 使用帮助</b>\n\n");
+    text.push_str(&format!("❓ <b>{} 使用帮助</b>\n\n", ctx.brand.name));
     text.push_str("💡 最快的用法：直接给我发送一个关键词，立即搜索群组、频道、视频。\n\n");
-    text.push_str("搜搜 也是群主和频道主的增长工具。选择你现在要做的事：\n\n");
+    text.push_str(&format!("{} 也是群主和频道主的增长工具。选择你现在要做的事：\n\n", ctx.brand.name));
     text.push_str("🔍 找资源：搜索群组、频道、视频、音乐和帖子\n");
-    text.push_str("📥 收录群/频道：进入 搜搜 搜索流量池，让更多用户能找到你\n");
+    text.push_str(&format!("📥 收录群/频道：进入 {} 搜索流量池，让更多用户能找到你\n", ctx.brand.name));
     text.push_str("🛡 管理群/频道：反垃圾、验证、统计与运营\n");
     text.push_str("📈 增长与曝光：查看曝光、使用自荐、互推和助力\n");
     text.push_str("💲 营销与赚钱：购买流量或参与推广收益\n\n");
     text.push_str(&format!(
-        "认准 搜搜 永久用户名：@{}",
+        "认准 {} 永久用户名：@{}",
+        ctx.brand.name,
         html_escape(&ctx.endpoint.username)
     ));
     view(text, Vec::new()).with_capability("help.home")
@@ -928,7 +929,7 @@ pub(crate) async fn render_help_home(ctx: &BotRuntimeContext) -> PageView {
 pub(crate) fn render_help_search(ctx: &BotRuntimeContext) -> PageView {
     let bot = html_escape(&ctx.endpoint.username);
     let mut text = String::new();
-    text.push_str("🔍 <b>怎么使用 搜搜 搜索</b>\n\n");
+    text.push_str(&format!("🔍 <b>怎么使用 {} 搜索</b>\n\n", ctx.brand.name));
     text.push_str("私聊搜索\n");
     text.push_str("直接发送关键词，例如 电影、音乐、AI工具。结果支持群组、频道、视频、图片、音乐和帖子筛选。\n\n");
     text.push_str("在任意聊天中搜索\n");
@@ -936,7 +937,7 @@ pub(crate) fn render_help_search(ctx: &BotRuntimeContext) -> PageView {
     text.push_str("在群聊里搜索\n");
     text.push_str("发送 /s 关键词 或 /so 关键词。群主开启群内搜索后，也可以直接发送普通关键词。\n\n");
     text.push_str("查群/频道状态\n");
-    text.push_str("把公开链接或 @用户名 直接发给 搜搜，即可查看收录、权重、曝光和相似推荐。");
+    text.push_str(&format!("把公开链接或 @用户名 直接发给 {}，即可查看收录、权重、曝光和相似推荐。", ctx.brand.name));
     view(text, Vec::new()).with_capability("help.home")
 }
 
@@ -944,11 +945,11 @@ pub(crate) fn render_help_index(ctx: &BotRuntimeContext) -> PageView {
     let mut text = String::new();
     text.push_str("📕 <b>怎么收录群组或频道</b>\n\n");
     text.push_str("1. 群组或频道需要有可公开访问的链接\n");
-    text.push_str("2. 把 搜搜 添加为管理员，让资料和内容保持更新\n");
+    text.push_str(&format!("2. 把 {} 添加为管理员，让资料和内容保持更新\n", ctx.brand.name));
     text.push_str("3. 打开「群组管理」或「频道管理」检查状态\n");
     text.push_str("4. 满足条件后点击「提交收录」，通过审核即可进入公开搜索\n\n");
     text.push_str("频道还可以申请内容收录，让具体帖子、视频和图片直接获得搜索曝光。\n\n");
-    text.push_str("💡 直接把群/频道链接发给 搜搜，也能立即查看当前缺少哪一步。");
+    text.push_str(&format!("💡 直接把群/频道链接发给 {}，也能立即查看当前缺少哪一步。", ctx.brand.name));
     let _ = &ctx.endpoint.username;
     view(text, Vec::new()).with_capability("help.home")
 }
@@ -967,23 +968,23 @@ pub(crate) fn render_help_admin() -> PageView {
     view(text, Vec::new()).with_capability("help.home")
 }
 
-pub(crate) fn render_help_growth() -> PageView {
+pub(crate) fn render_help_growth(ctx: &BotRuntimeContext) -> PageView {
     let mut text = String::new();
     text.push_str("📈 <b>增长与曝光</b>\n\n");
-    text.push_str("搜搜 把群主和频道主的增长动作集中在「搜搜增长台」：\n\n");
+    text.push_str(&format!("{} 把群主和频道主的增长动作集中在「{}增长台」：\n\n", ctx.brand.name, ctx.brand.name));
     text.push_str("📊 真实曝光：查看今日、昨日及近 7/30 天的群频道卡片曝光和频道内容曝光\n");
-    text.push_str("🎖 搜搜 权重：公开显示 0-10 评级，值越高代表综合评级越高；具体公式不公开\n");
+    text.push_str(&format!("🎖 {} 权重：公开显示 0-10 评级，值越高代表综合评级越高；具体公式不公开\n", ctx.brand.name));
     text.push_str("🔁 自动自荐：持续补充免费公开曝光\n");
-    text.push_str("🤝 搜搜互推：和同类群频道交换真实访客\n");
+    text.push_str(&format!("🤝 {}互推：和同类群频道交换真实访客\n", ctx.brand.name));
     text.push_str("⚡ 助力：邀请用户帮助目标获得更多曝光\n");
     text.push_str("💲 营销中心：用关键词/广告等产品放大流量\n\n");
     text.push_str("💡 先完成收录，再在增长台处理系统给出的唯一下一步。");
     view(text, Vec::new()).with_capability("help.home")
 }
 
-pub(crate) fn render_help_commands() -> PageView {
+pub(crate) fn render_help_commands(ctx: &BotRuntimeContext) -> PageView {
     let mut text = String::new();
-    text.push_str("⌨️ <b>搜搜 常用命令</b>\n\n");
+    text.push_str(&format!("⌨️ <b>{} 常用命令</b>\n\n", ctx.brand.name));
     text.push_str("私聊\n");
     text.push_str("/start 首页 · /help 使用帮助\n");
     text.push_str("/hotkeys 热搜 · /rank 群频道榜\n");
@@ -997,13 +998,13 @@ pub(crate) fn render_help_commands() -> PageView {
     view(text, Vec::new()).with_capability("help.home")
 }
 
-pub(crate) fn render_help_announce() -> PageView {
+pub(crate) fn render_help_announce(ctx: &BotRuntimeContext) -> PageView {
     let mut text = String::new();
     text.push_str("📰 <b>官方公告</b>\n\n");
-    text.push_str("• 搜搜 搜索与收录持续开放，提交后进入审核队列。\n");
+    text.push_str(&format!("• {} 搜索与收录持续开放，提交后进入审核队列。\n", ctx.brand.name));
     text.push_str("• 群主收益按日结算，满额可在小程序申请提现，管理员人工复核。\n");
-    text.push_str("• 官方防失联导航频道：@sousou_cn\n");
-    text.push_str("• 专享备用号：@sousou_vip_bot\n");
+    text.push_str(&format!("• 官方频道：{}\n", ctx.brand.official_channel));
+    text.push_str(&format!("• 备用机器人：{}\n", ctx.brand.backup_bot));
     view(text, Vec::new()).with_capability("help.home")
 }
 
@@ -1013,16 +1014,16 @@ pub(crate) fn render_help_announce() -> PageView {
 
 pub(crate) async fn render_earn_home(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
-    let share_text = "来搜搜搜索，发现更多频道与群组";
+    let share_text = ctx.brand.share_text();
     let tg_share = format!(
         "https://t.me/share/url?url={}&text={}",
         pct_encode(&link),
-        pct_encode(share_text)
+        pct_encode(&share_text)
     );
     let mut text = String::new();
-    text.push_str("🎁 <b>来 搜搜 一起赚奖励</b>\n\n");
+    text.push_str(&format!("🎁 <b>来 {} 一起赚奖励</b>\n\n", ctx.brand.name));
     text.push_str("1) 邀请好友：每邀请 1 位有效好友 +0.2024 USDT，好友产生有效搜索后可获得持续奖励\n");
-    text.push_str("2) 新手推广奖励：简介挂个人邀请链接，昵称含 搜搜，首次各 +0.5 USDT，参与期间每项每天最多领取一次\n");
+    text.push_str(&format!("2) 新手推广奖励：简介挂个人邀请链接，昵称含 {}，首次各 +0.5 USDT，参与期间每项每天最多领取一次\n", ctx.brand.name));
     text.push_str("3) 关注官方频道：新手奖励 +0.3 USDT，之后每日可领随机奖励\n\n");
     text.push_str("邀请链接：\n");
     text.push_str(&format!("<code>{}</code>", html_escape(&link)));
@@ -1031,38 +1032,39 @@ pub(crate) async fn render_earn_home(ctx: &BotRuntimeContext, uid: i64) -> PageV
     view(text, rows).with_capability("earn.home")
 }
 
-pub(crate) fn render_earn_badge() -> PageView {
+pub(crate) fn render_earn_badge(ctx: &BotRuntimeContext) -> PageView {
     let mut text = String::new();
     text.push_str("🏷 <b>昵称新手推广奖励</b>\n\n");
-    text.push_str("将 搜搜 加入昵称，即可领取奖励。\n");
+    text.push_str(&format!("将 {} 加入昵称，即可领取奖励。\n", ctx.brand.name));
     text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
     text.push_str("轻触复制\n");
-    text.push_str("<code>搜搜</code>");
+    text.push_str(&format!("<code>{}</code>", ctx.brand.name));
     let rows = vec![vec![me_cb("🎁 领取奖励", "a:earn.badge:claim")]];
     view(text, rows).with_capability("earn.badge")
 }
 
-pub(crate) fn render_earn_bio() -> PageView {
+pub(crate) fn render_earn_bio(ctx: &BotRuntimeContext) -> PageView {
     let mut text = String::new();
     text.push_str("🏅 <b>个人简介推广奖励</b>\n\n");
     text.push_str("把个人邀请链接挂到 Telegram 简介，即可领取奖励。\n");
     text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
     text.push_str("轻触复制\n");
-    text.push_str("<code>来搜搜搜索，发现更多频道与群组</code>");
+    text.push_str(&format!("<code>{}</code>", ctx.brand.share_text()));
     let rows = vec![vec![me_cb("🎁 领取奖励", "a:earn.bio:claim")]];
     view(text, rows).with_capability("earn.bio")
 }
 
 pub(crate) fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str) -> PageView {
     let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
-    let share_text = "来搜搜搜索，发现更多频道与群组";
+    let share_text = ctx.brand.share_text();
     let tg_share = format!(
         "https://t.me/share/url?url={}&text={}",
         pct_encode(&link),
-        pct_encode(share_text)
+        pct_encode(&share_text)
     );
     let text = format!(
-        "🎁 <b>一键分享赚 USDT</b>\n\n把邀请链接分享给好友，好友使用搜搜搜索即可获得奖励。\n\n邀请链接：\n<code>{}</code>",
+        "🎁 <b>一键分享赚 USDT</b>\n\n把邀请链接分享给好友，好友使用{}搜索即可获得奖励。\n\n邀请链接：\n<code>{}</code>",
+        ctx.brand.name,
         html_escape(&link)
     );
     let _ = back_cb;
@@ -1070,6 +1072,68 @@ pub(crate) fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str
     view(text, rows).with_capability("earn.invite")
 }
 
+/// 群管面板：Bot `/config` 与回调刷新共用，写入与 MiniApp 增长页同一份 `group_settings`。
+pub(crate) fn render_group_config_page(ctx: &BotRuntimeContext, gs: &GroupSettings) -> PageView {
+    let on = |v: bool| if v { "✅ 开启" } else { "❌ 关闭" };
+    let mut text = String::new();
+    text.push_str(&format!("⚙️ <b>{} · 群设置</b>\n\n", html_escape(&gs.chat_title)));
+    text.push_str(&format!("• 搜索分成归属（群主）UID：<code>{}</code>\n", gs.owner_tg_uid));
+    text.push_str(&format!("• 群内搜索：{}\n", on(gs.search_enabled)));
+    text.push_str(&format!(
+        "• 触发方式：{}\n",
+        if gs.trigger_mode == "all" { "所有消息" } else { "前缀（搜 / s）" }
+    ));
+    text.push_str(&format!("• 关键词上限：<code>{} 单位</code>\n", gs.search_max_units));
+    text.push_str(&format!(
+        "• 限速：<code>{} 次/分/人 · {} 次/分/群</code>\n",
+        gs.search_rate_per_user_min, gs.search_rate_per_chat_min
+    ));
+    text.push_str(&format!(
+        "• 自动清理：<code>{} 秒</code>\n",
+        gs.auto_delete_secs
+    ));
+    text.push_str(&format!("• 允许公开收录：{}\n", on(gs.allow_public_index)));
+    text.push_str(&format!("• 安全模式：{}\n", on(gs.safe_mode)));
+    text.push_str(&format!("• 入群验证：{}\n", on(gs.captcha_enabled)));
+    text.push_str(&format!(
+        "• 欢迎消息：{}\n",
+        if gs.welcome_config.is_some() { "✅ 已配置" } else { "❌ 未配置" }
+    ));
+    text.push_str(&format!("• 违禁词：<code>{} 项</code>", gs.shield_words.len()));
+    let _ = &ctx.endpoint.username;
+
+    let btn = |label: String, action: &str| {
+        ButtonSpec::callback(label, format!("g:{}:{}", gs.chat_id, action))
+    };
+    let rows = vec![
+        vec![
+            btn(format!("🔍 群内搜索：{}", on(gs.search_enabled)), "search"),
+            btn(
+                format!(
+                    "⚡ 触发：{}",
+                    if gs.trigger_mode == "all" { "所有消息" } else { "前缀" }
+                ),
+                "trigger",
+            ),
+        ],
+        vec![
+            btn(format!("📣 公开收录：{}", on(gs.allow_public_index)), "index"),
+            btn(format!("🛡 安全模式：{}", on(gs.safe_mode)), "safe"),
+        ],
+        vec![
+            btn(format!("✅ 入群验证：{}", on(gs.captcha_enabled)), "captcha"),
+            btn(
+                format!(
+                    "👋 欢迎消息：{}",
+                    if gs.welcome_config.is_some() { "已配置" } else { "未配置" }
+                ),
+                "welcome",
+            ),
+        ],
+        vec![ButtonSpec::callback("🏠 首页", "a:nav.start")],
+    ];
+    view(text, rows).with_capability("group.settings")
+}
 /// 内置动态页面渲染器（文本 + 默认键盘）；由 menu_items 的 kind=builtin 节点引用。
 pub(crate) async fn render_builtin_page(
     ctx: &BotRuntimeContext,
@@ -1094,13 +1158,13 @@ pub(crate) async fn render_builtin_page(
         "help_search" => Some(render_help_search(ctx)),
         "help_index" => Some(render_help_index(ctx)),
         "help_admin" => Some(render_help_admin()),
-        "help_growth" => Some(render_help_growth()),
-        "help_commands" => Some(render_help_commands()),
-        "help_announce" => Some(render_help_announce()),
+        "help_growth" => Some(render_help_growth(ctx)),
+        "help_commands" => Some(render_help_commands(ctx)),
+        "help_announce" => Some(render_help_announce(ctx)),
         "earn" => Some(render_earn_home(ctx, uid).await),
         "earn_share" => Some(render_earn_share(ctx, uid, back_cb)),
-        "earn_badge" => Some(render_earn_badge()),
-        "earn_bio" => Some(render_earn_bio()),
+        "earn_badge" => Some(render_earn_badge(ctx)),
+        "earn_bio" => Some(render_earn_bio(ctx)),
         _ => None,
     }
 }
@@ -1178,6 +1242,9 @@ pub(crate) async fn render_hot_page(
     kb_rows.push(vec![ButtonSpec::callback("🔙 返回菜单", "a:nav.start")]);
     view(text, kb_rows).with_capability("hot.window")
 }
+
+
+
 
 
 

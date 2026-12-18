@@ -165,7 +165,7 @@ pub fn render_search_page(
 
     if resp.hits.is_empty() {
         html.push_str(&format!("🔎 <b>{query}</b>\n\n没有找到相关结果。\n"));
-        html.push_str("• 换个更短的关键词，或检查番号写法（如 SSNI-888）\n");
+        html.push_str("• 换个更短的关键词，或检查拼写是否正确\n");
         if ctx == PageContext::Private {
             html.push_str("• 知道相关频道？发 <code>/submit @频道名</code> 帮我们收录");
         }

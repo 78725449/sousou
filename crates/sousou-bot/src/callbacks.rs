@@ -15,7 +15,7 @@ use crate::pages::{
     claim_promo_reward, me_assets, render_discover_categories, render_discover_keywords,
     render_earn_badge, render_earn_bio, render_earn_home, render_help_admin,
     render_help_announce, render_help_commands, render_help_growth, render_help_home,
-    render_help_index, render_help_search, render_hot_page, render_me_assets, render_me_bills,
+    render_group_config_page, render_help_index, render_help_search, render_hot_page, render_me_assets, render_me_bills,
     render_me_growth, render_me_invite, render_me_marketing, render_me_overview, render_me_recharge,
     render_me_recall, render_me_report, render_me_usdt, render_rank_board, render_rank_overview,
     set_growth_flag, show_callback_page, tg_display_name, weekly_report_enabled, growth_flag,
@@ -26,7 +26,8 @@ use sousou_core::*;
 use teloxide::prelude::*;
 use teloxide::sugar::request::RequestLinkPreviewExt;
 use teloxide::types::{
-    CallbackQuery, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode,
+    CallbackQuery, ChatId, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, MessageId,
+    ParseMode, UserId,
 };
 use tracing::warn;
 
@@ -77,6 +78,7 @@ pub(crate) async fn handle_callback(
     q: CallbackQuery,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
+    let ctx = crate::handlers::live_ctx(ctx);
     let Some(data) = q.data.clone() else {
         return Ok(());
     };
@@ -95,9 +97,14 @@ pub(crate) async fn handle_callback(
     // 入群验证按钮（旧格式 `cap|chat|user` / 预留 `cap:chat:user`）。
     if let Some(rest) = data.strip_prefix("cap|").or_else(|| data.strip_prefix("cap:")) {
         let mut it = rest.split(['|', ':']);
-        let _chat = it.next();
+        let chat = it.next().and_then(|s| s.parse::<i64>().ok());
         let user = it.next().and_then(|s| s.parse::<i64>().ok());
         if user == Some(q.from.id.0 as i64) {
+            if let (Some(cid), Some(uid)) = (chat, user) {
+                let _ = bot
+                    .restrict_chat_member(ChatId(cid), UserId(uid as u64), ChatPermissions::all())
+                    .await;
+            }
             let _ = bot
                 .answer_callback_query(q.id)
                 .text("✅ 验证成功，欢迎加入！")
@@ -363,7 +370,7 @@ async fn handle_action(
                 let msg = claim_promo_reward(&bot, &ctx, uid, "badge").await;
                 alert(&bot, &q, msg).await;
             } else {
-                show_page(&bot, &q, render_earn_badge()).await;
+                show_page(&bot, &q, render_earn_badge(&ctx)).await;
             }
         }
         "earn.bio" => {
@@ -372,7 +379,7 @@ async fn handle_action(
                 let msg = claim_promo_reward(&bot, &ctx, uid, "bio").await;
                 alert(&bot, &q, msg).await;
             } else {
-                show_page(&bot, &q, render_earn_bio()).await;
+                show_page(&bot, &q, render_earn_bio(&ctx)).await;
             }
         }
         "help.home" => {
@@ -397,18 +404,18 @@ async fn handle_action(
         }
         "help.growth" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            show_page(&bot, &q, render_help_growth()).await;
+            show_page(&bot, &q, render_help_growth(&ctx)).await;
         }
         "help.commands" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            show_page(&bot, &q, render_help_commands()).await;
+            show_page(&bot, &q, render_help_commands(&ctx)).await;
         }
         "help.announce" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            show_page(&bot, &q, render_help_announce()).await;
+            show_page(&bot, &q, render_help_announce(&ctx)).await;
         }
         "help.support" => {
-            alert(&bot, &q, "联系客服：请私聊 @sousou_vip_bot 或在本 Bot 内发送 /report 留言。").await;
+            alert(&bot, &q, format!("联系客服：请私聊 {} 或在本 Bot 内发送 /report 留言。", ctx.brand.backup_bot)).await;
         }
         "help.cmd_group" => {
             alert(&bot, &q, "请在群内发送 /config 打开群设置。").await;
@@ -588,20 +595,41 @@ async fn handle_group(
         return Ok(());
     }
     let _ = bot.answer_callback_query(q.id.clone()).await;
-    if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(cid).await {
-        match action {
-            "search" => gs.search_enabled = !gs.search_enabled,
-            "trigger" => {
-                gs.trigger_mode = if gs.trigger_mode == "prefix" {
-                    "all".to_string()
-                } else {
-                    "prefix".to_string()
-                }
+    let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(cid).await else {
+        return Ok(());
+    };
+    match action {
+        "search" => gs.search_enabled = !gs.search_enabled,
+        "trigger" => {
+            gs.trigger_mode = if gs.trigger_mode == "prefix" {
+                "all".to_string()
+            } else {
+                "prefix".to_string()
             }
-            "index" => gs.allow_public_index = !gs.allow_public_index,
-            _ => {}
         }
-        let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+        "index" => gs.allow_public_index = !gs.allow_public_index,
+        "safe" => gs.safe_mode = !gs.safe_mode,
+        "captcha" => gs.captcha_enabled = !gs.captcha_enabled,
+        "welcome" => {
+            if gs.welcome_config.is_some() {
+                gs.welcome_config = None;
+            } else {
+                gs.welcome_config = Some(serde_json::json!({
+                    "text": "欢迎加入本群！请先阅读群规，友好交流。",
+                    "delete_after_secs": 60
+                }));
+            }
+        }
+        _ => {}
+    }
+    let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+    let (text, kb) = page_parts(render_group_config_page(&ctx, &gs));
+    if let Some(message) = q.regular_message() {
+        let _ = bot
+            .edit_message_text(message.chat.id, message.id, text)
+            .parse_mode(ParseMode::Html)
+            .reply_markup(kb)
+            .await;
     }
     Ok(())
 }
@@ -761,6 +789,10 @@ mod tests {
         assert_eq!(kb.inline_keyboard.len(), 1);
     }
 }
+
+
+
+
 
 
 
