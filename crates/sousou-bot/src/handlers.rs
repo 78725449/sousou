@@ -14,13 +14,13 @@ use teloxide::{
     payloads::{
         AnswerInlineQuerySetters, EditMessageTextSetters,
         SendMessageSetters, SetChatMenuButtonSetters, SetMyCommandsSetters,
-        SetMyDescriptionSetters, SetMyShortDescriptionSetters,
     },
     prelude::*,
     sugar::request::RequestLinkPreviewExt,
     types::{
-        BotCommandScope, ChatPermissions, ChatMemberUpdated, ChosenInlineResult, InlineKeyboardButton, UserId,
-        InlineKeyboardMarkup, InlineQueryResult, InlineQueryResultArticle, InlineQueryResultsButton,
+        BotCommandScope, ChatPermissions, ChatMemberUpdated, ChosenInlineResult, InlineKeyboardButton,
+        KeyboardButton, KeyboardMarkup, UserId, InlineKeyboardMarkup, InlineQueryResult,
+        InlineQueryResultArticle, InlineQueryResultsButton,
         InlineQueryResultsButtonKind, InputMessageContent, InputMessageContentText, MenuButton,
         MessageId, ParseMode, ReplyParameters, WebAppInfo,
     },
@@ -93,6 +93,36 @@ pub struct BotRuntimeContext {
     pub brand: crate::brand::Brand,
 }
 
+/// ReplyKeyboardMarkup 主菜单（与 SOSO 实测底栏一致）：按稳定 key → label 单一声明，发送与解析共用。
+/// 按钮被点击时 Telegram 只是把 label 当普通文本发回来，因此必须用同一来源反查能力。
+pub const REPLY_KEYBOARD: &[(&str, &str, &str)] = &[
+    ("home", "🏠 首页", "nav.start"),
+    ("discover", "🧭 发现", "discover.categories"),
+    ("me", "👤 我的", "me.overview"),
+];
+
+pub const INPUT_FIELD_PLACEHOLDER: &str = "🔍 输入关键词搜索...";
+
+pub fn reply_keyboard_action(text: &str) -> Option<&'static str> {
+    let t = text.trim();
+    REPLY_KEYBOARD
+        .iter()
+        .find(|(_, label, _)| *label == t)
+        .map(|(_, _, capability)| *capability)
+}
+
+pub fn reply_keyboard_markup() -> KeyboardMarkup {
+    KeyboardMarkup::new(vec![
+        REPLY_KEYBOARD
+            .iter()
+            .map(|(_, label, _)| KeyboardButton::new(*label))
+            .collect::<Vec<_>>(),
+    ])
+    .resize_keyboard()
+    .persistent()
+    .input_field_placeholder(INPUT_FIELD_PLACEHOLDER)
+}
+
 /// 每个更新入口先取当前品牌快照：后台「系统设置 → 品牌配置」保存后无需重启 Bot。
 pub(crate) fn live_ctx(mut ctx: BotRuntimeContext) -> BotRuntimeContext {
     ctx.brand = crate::brand::current();
@@ -139,7 +169,8 @@ impl MultiBotOrchestrator {
                 info!("Launching Telegram Bot @{} (mode={:?})", uname, mode);
 
                 let brand = crate::brand::load(&engine).await;
-                configure_bot_profile(&bot, &brand).await;
+                let bot_profile = crate::profile::load(&engine, &brand).await.resolved(&brand);
+                configure_bot_profile(&bot, &brand, &bot_profile, &ep.token).await;
                 let bot_id = bot.get_me().await.map(|m| m.id.0 as i64).unwrap_or(0);
                 let ctx = BotRuntimeContext {
                     endpoint: ep.clone(),
@@ -159,7 +190,7 @@ impl MultiBotOrchestrator {
                         let feed_url_str = format!("{}/feed", base.trim_end_matches('/'));
                         if let Ok(parsed_url) = Url::parse(&feed_url_str) {
                             let menu_btn = MenuButton::WebApp {
-                                text: format!("🔍 {}发现", ctx.brand.name),
+                                text: ctx.brand.menu_button_text(),
                                 web_app: WebAppInfo { url: parsed_url },
                             };
                             match bot.set_chat_menu_button().menu_button(menu_btn).await {
@@ -465,6 +496,30 @@ async fn handle_message(
         }
     }
 
+    // ReplyKeyboardMarkup 按钮：Telegram 仅发送按钮文案（普通消息），这里用同一声明反查能力。
+    if !is_group {
+        if let Some(capability) = reply_keyboard_action(trimmed) {
+            let user_id = uid.unwrap_or(0);
+            let name = user_label(&msg);
+            let page = match capability {
+                "nav.start" => start_page(&ctx).await,
+                "discover.categories" => render_discover_categories(&ctx).await,
+                "me.overview" => match try_render_tree_page(&ctx, user_id, &name, "me_overview").await {
+                    Some(page) => page,
+                    None => render_me_overview(&ctx, user_id, &name).await,
+                },
+                _ => start_page(&ctx).await,
+            };
+            let (text, kb) = page_parts(page);
+            bot.send_message(msg.chat.id, text)
+                .parse_mode(ParseMode::Html)
+                .disable_link_preview(true)
+                .reply_markup(kb)
+                .await?;
+            return Ok(());
+        }
+    }
+
     // Command Routing（按命令名匹配，兼容 /cmd@bot 形式）
     if let Some(args) = command_args(trimmed, "/start") {
         // Deep-link payload: t.me/<bot>?start=<payload> arrives as "/start <payload>".
@@ -488,6 +543,11 @@ async fn handle_message(
             .parse_mode(ParseMode::Html)
             .reply_markup(kb)
             .await?;
+        // SOSO 同款第二条提示消息：携带 ReplyKeyboardMarkup（首页 / 发现 / 我的）与输入框占位符。
+        let _ = bot
+            .send_message(msg.chat.id, "👇 在输入框发送你想找的关键词")
+            .reply_markup(reply_keyboard_markup())
+            .await;
         return Ok(());
     }
 
@@ -1381,8 +1441,13 @@ async fn handle_chosen_inline_result(
     Ok(())
 }
 
-/// Sets per-scope command menus and the profile texts shown before a chat starts.
-async fn configure_bot_profile(bot: &TgBot, brand: &crate::brand::Brand) {
+/// Sets per-scope command menus and applies the shared Bot profile (name / bio / description).
+async fn configure_bot_profile(
+    bot: &TgBot,
+    brand: &crate::brand::Brand,
+    profile: &crate::profile::ResolvedBotProfile,
+    token: &str,
+) {
     use crate::commands::{published_for, CommandScope};
     let private = published_for(CommandScope::Private, &brand.name);
     let group_members = published_for(CommandScope::GroupMember, &brand.name);
@@ -1390,20 +1455,9 @@ async fn configure_bot_profile(bot: &TgBot, brand: &crate::brand::Brand) {
     let _ = bot.set_my_commands(private).scope(BotCommandScope::AllPrivateChats).await;
     let _ = bot.set_my_commands(group_members).scope(BotCommandScope::AllGroupChats).await;
     let _ = bot.set_my_commands(group_admins).scope(BotCommandScope::AllChatAdministrators).await;
-    let _ = bot
-        .set_my_short_description()
-        .short_description(format!(
-            "🔍 发送关键词，寻找群组、频道与视频 · {}",
-            brand.name
-        ))
-        .await;
-    let _ = bot
-        .set_my_description()
-        .description(format!(
-            "{}（{}）：Telegram 全网搜索。\n\n发送关键词即可搜索群组、频道和视频；在任意聊天输入 @机器人用户名 关键词 也能直接搜。\n\n把我拉进群并设为管理员，群成员即可在群内搜索，搜索结果自动清理；群主可赚取搜索分成。\n\n官方频道：{} · 备用号：{}",
-            brand.name, brand.latin, brand.official_channel, brand.backup_bot
-        ))
-        .await;
+    if let Err(e) = crate::profile::push_to_token(token, profile).await {
+        tracing::warn!(error = %e, "push bot profile failed");
+    }
 }
 
 
@@ -1967,11 +2021,9 @@ pub async fn preview_menu_root(
     _uid: i64,
     _display_name: &str,
 ) -> MenuRootPreview {
-    let has_https_base = public_base_url
-        .as_deref()
-        .is_some_and(|b| b.starts_with("https://"));
     let brand = crate::brand::load(&engine).await;
-    let menu_button = has_https_base.then(|| format!("🔍 {}发现", brand.name));
+    // 预览始终展示品牌组件定义的 BotMenuButton 文案（真实 Bot 需 HTTPS 公网地址才下发）。
+    let menu_button = Some(brand.menu_button_text());
     let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
     let page = start_page(&ctx).await;
     let text = page.body.clone();
@@ -2095,6 +2147,103 @@ pub async fn preview_menu_node(
     };
     Some(MenuPreviewPage { text: page.text().to_string(), rows: preview_rows(page.rows) })
 }
+/// 编排页模拟器：用与线上 Bot 相同的 PageView 渲染器/搜索引擎处理一条命令或关键词消息。
+/// 只读、无副作用（不发送 Telegram 请求、不记搜索日志）；供后台手机模拟「发送消息」。
+pub async fn simulate_bot_message(
+    engine: Arc<SearchEngine>,
+    payment: Option<Arc<sousou_payments::PaymentService>>,
+    username: &str,
+    public_base_url: Option<String>,
+    uid: i64,
+    display_name: &str,
+    text: &str,
+) -> Option<MenuPreviewPage> {
+    let input = text.trim();
+    if input.is_empty() {
+        return None;
+    }
+    let brand = crate::brand::load(&engine).await;
+    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
+    // ReplyKeyboardMarkup 按钮文案：与线上 Bot 一样按普通消息文本路由。
+    if let Some(capability) = reply_keyboard_action(input) {
+        let page = match capability {
+            "nav.start" => start_page(&ctx).await,
+            "discover.categories" => render_discover_categories(&ctx).await,
+            "me.overview" => match try_render_tree_page(&ctx, uid, display_name, "me_overview").await {
+                Some(page) => page,
+                None => render_me_overview(&ctx, uid, display_name).await,
+            },
+            _ => start_page(&ctx).await,
+        };
+        return Some(MenuPreviewPage { text: page.text().to_string(), rows: preview_rows(page.rows) });
+    }
+    if input.starts_with('/') {
+        let name = command_head(input).trim_start_matches('/').to_ascii_lowercase();
+        let home = || {
+            PageView::new("", "该命令暂时没有可预览页面。")
+                .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]])
+        };
+        let page = match name.as_str() {
+            "start" => start_page(&ctx).await,
+            "help" => match try_render_tree_page(&ctx, uid, display_name, "help").await {
+                Some(page) => page,
+                None => render_help_home(&ctx).await,
+            },
+            "cancel" => PageView::new("", "当前没有可取消的操作。")
+                .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
+            _ => match crate::commands::find(&name) {
+                Some(spec) => {
+                    if let Some(page) = crate::capabilities::planned_page(spec.capability) {
+                        page
+                    } else if let Some(page) =
+                        capability_preview_page(&ctx, uid, display_name, spec.capability, "").await
+                    {
+                        page
+                    } else {
+                        home()
+                    }
+                }
+                None => PageView::new(
+                    "",
+                    "未识别的命令，发送 /start 查看菜单或直接发送关键词搜索。",
+                )
+                .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
+            },
+        };
+        return Some(MenuPreviewPage { text: page.text().to_string(), rows: preview_rows(page.rows) });
+    }
+
+    // 关键词搜索：与 Bot 私聊搜索同一 SearchEngine + render_search_page。
+    let req = SearchRequest {
+        raw_query: input.to_string(),
+        category_filter: None,
+        video_filter: VideoSubFilter::All,
+        facets: Default::default(),
+        branch_filter: None,
+        minor_filter: false,
+        sort_mode: SortMode::Relevance,
+        page: 1,
+        page_size: 8,
+        tg_user_id: if uid > 0 { Some(uid) } else { None },
+        source_group_id: None,
+        bot_profile: BotProfileMode::FullAccess,
+        explain: false,
+        record_search_log: false,
+    };
+    let page = match ctx.engine.search(req.clone()).await {
+        Ok(resp) => {
+            let qid = query_token(input);
+            let _ = ctx.engine.storage.put_query_token(&qid, input).await;
+            render_search_page(&resp, &req, &qid, None, PageContext::Private)
+        }
+        Err(SousouError::SafetyBlocked(_)) => PageView::new("", "⛔ 查询包含平台违禁红线词汇，已拦截。")
+            .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
+        Err(e) => PageView::new("", format!("搜索暂时不可用：{}", html_escape(&e.to_string())))
+            .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
+    };
+    Some(MenuPreviewPage { text: page.text().to_string(), rows: preview_rows(page.rows) })
+}
+
 #[cfg(test)]
 mod withdraw_tests {
     use super::withdrawal_chain_for_address;
@@ -2502,6 +2651,38 @@ mod hot_page_tests {
         )
         .await;
         assert!(missing.is_none());
+    }
+
+    #[tokio::test]
+    async fn simulator_handles_commands_keywords_and_reply_buttons() {
+        let ctx = test_ctx().await;
+        let root = simulate_bot_message(
+            ctx.engine.clone(), ctx.payment.clone(), "test_bot", None, 0, "测试用户", "/start",
+        )
+        .await
+        .expect("/start preview");
+        assert!(root.rows.iter().flatten().count() >= 8);
+        let help = simulate_bot_message(
+            ctx.engine.clone(), ctx.payment.clone(), "test_bot", None, 0, "测试用户", "/help",
+        )
+        .await
+        .expect("/help preview");
+        assert!(help.text.contains("帮助"), "{}", help.text);
+        let mine = simulate_bot_message(
+            ctx.engine.clone(), ctx.payment.clone(), "test_bot", None, 0, "测试用户", "👤 我的",
+        )
+        .await
+        .expect("reply keyboard preview");
+        assert!(mine.text.contains("我的"), "{}", mine.text);
+        let keyword = simulate_bot_message(
+            ctx.engine.clone(), ctx.payment.clone(), "test_bot", None, 0, "测试用户", "星际穿越",
+        )
+        .await
+        .expect("keyword preview");
+        assert!(!keyword.text.is_empty());
+        assert_eq!(reply_keyboard_action("🏠 首页"), Some("nav.start"));
+        assert_eq!(reply_keyboard_action("🧭 发现"), Some("discover.categories"));
+        assert_eq!(reply_keyboard_action("随便输入"), None);
     }
 
     #[tokio::test]

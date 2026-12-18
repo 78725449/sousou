@@ -5,6 +5,7 @@ pub mod commands;
 pub mod group_modules;
 pub mod input;
 pub mod page_view;
+pub mod profile;
 pub mod handlers;
 pub mod menu;
 pub mod pages;

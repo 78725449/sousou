@@ -205,6 +205,14 @@ cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Au
 - 四榜算法与收录规则可配置并定时重算。
 - 系统设置/权限配置完成表单化。
 
+## 2026-12-18 编排工作台 v3（同源模拟输入 / 紧凑面板 / Bot 资料契约）
+
+- 编排工作台 v3：`GET /api/admin/orchestration-schema` 新增 `reply_keyboard` / `commands` / `input_field_placeholder` / `menu_button_text`；新增 `POST /api/admin/bot-simulate`，在模拟手机内直接输入 `/start`、`/help`、已注册命令、ReplyKeyboard 按钮文本或关键词，走与线上 Bot 同一 `PageView` + `SearchEngine` 返回真实页面。
+- 模拟手机输入栏与 Telegram 客户端同构：左侧 BotMenuButton（品牌模板 `brand_menu_button`，默认 `{英文}发现`）+ 附件，右侧合并态 3 个按钮（展开键盘 / 表情 / 麦克风），展开态隐藏表情只留收起键盘 / 麦克风；展开显示 ReplyKeyboardMarkup 行（🏠 首页 / 🧭 发现 / 👤 我的）；Bot `/start` 同步发送该常驻键盘与 `🔍 输入关键词搜索...` 占位符。
+- 右侧面板紧凑限高同屏：按钮图标+文案合并为单输入框；移除底部操作区与「可见性与状态」，启停/可见范围改由手机右键菜单；页面正文回显当前真实内容（内置正文只读回显、编辑即覆盖、可恢复内置）；变量色块与正文高亮同色且显示中文 `{品牌}/{英文}/{频道}/{备用}`；长说明统一改为正圆 `?` 按钮（点击弹出、点别处/Esc 消失）。
+- Bot 资料契约：新增 `sousou_bot::profile::{BotProfile, ResolvedBotProfile}`、`/api/admin/bot-profile` 与 `profile::push_to_token`（`setMyName` / `setMyShortDescription` / `setMyDescription`）；启动与后台保存统一推送并支持品牌变量。点击手机顶部头像/标题进入 Bot 资料页预览与右侧编辑（名称/简介/描述 + 只读边界）；`ResolvedBotProfile::diff/matches` 作为后续用户克隆 Bot 强制资料对齐、收益发放与改资料后能力禁用的统一入口。详见 `docs/bot-profile-contract.md`。
+- 品牌菜单按钮并入品牌配置：新增 `brand_menu_button`（默认 `{英文}发现`），线上 `setChatMenuButton`、预览与编排手机统一经 `Brand::menu_button_text()` 展开，不再硬编码「SouSou发现 / SOSO发现」。
+
 ## 2026-12-18 Bot 多级菜单树与手机预览设计器
 - `menu_items` 升级为菜单树（迁移 `0035_menu_tree.sql`：`parent_id` + `body_text`），支持任意层级的自定义子菜单与内置动态页混排。
 - Bot 新增 `menu|node|<id>` 通用节点渲染；「我的 / 帮助 / 赚钱」预置静态层级迁入菜单树，动态数据页保留内置渲染器；旧回调（`menu|me`、`me|overview` 等）优先解析到树节点。

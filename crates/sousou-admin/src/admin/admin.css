@@ -1006,3 +1006,116 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .bot-target-extras > .field { margin: 0; }
 .bot-target-extras > .field input,
 .bot-target-extras > .field select { width: 100%; box-sizing: border-box; }
+
+
+/* ---------- 编排工作台 v3：紧凑面板 + 帮助气泡 + 变量高亮 + TG 模拟输入栏 ---------- */
+.bot-designer { height: min(760px, calc(100vh - 170px)); min-height: 520px; align-items: stretch; }
+.phone-stage, .phone-mount { height: 100%; min-height: 0; }
+.phone-shell { height: 100%; max-height: none; }
+.bot-inspector { height: 100%; min-height: 0; }
+.bot-inspector-card { height: 100%; max-height: 100%; overflow: hidden; }
+.bot-inspector-head { padding: 10px 14px; align-items: center; }
+.bot-inspector-head h3 { margin: 1px 0 2px; font-size: 15px; }
+.bot-inspector-path { font-size: 11px; }
+.bot-inspector-scroll { padding: 10px 14px 12px; }
+.bot-inspector-section { margin-bottom: 10px; padding-bottom: 10px; }
+.bot-section-title { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 11.5px; }
+.bot-field-label { display: inline-flex; align-items: center; gap: 5px; }
+.bot-help-dot { width: 16px; height: 16px; padding: 0; border-radius: 50%; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); font-size: 10px; line-height: 14px; text-align: center; cursor: pointer; flex: none; }
+.bot-help-dot:hover { color: var(--text); border-color: #3ea6e8; }
+.bot-help-pop { position: fixed; z-index: 10002; max-width: 300px; padding: 8px 10px; border-radius: 8px; background: #1c2734; border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 12px 28px rgba(0, 0, 0, .45); color: #e9edf2; font-size: 11.5px; line-height: 1.5; pointer-events: none; }
+.bot-compact-grid { gap: 8px; }
+.bot-inspector-section .field { margin: 0; }
+.bot-inspector-section .field > span { font-size: 11.5px; color: var(--text-2); margin-bottom: 4px; }
+.bot-body-head { display: flex; align-items: center; gap: 8px; }
+.bot-body-head .bot-section-title { margin-bottom: 0; flex: 1; }
+.bot-body-source { font-size: 10.5px; color: var(--text-2); white-space: nowrap; }
+.bot-link-btn { border: 0; background: transparent; color: #5db7f0; font-size: 11px; padding: 0 2px; cursor: pointer; text-decoration: none; white-space: nowrap; }
+.bot-link-btn:hover { text-decoration: underline; }
+.bot-link-btn[hidden] { display: none; }
+.bot-body-editor { position: relative; margin-top: 6px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); overflow: hidden; }
+.bot-body-highlight { position: absolute; inset: 0; margin: 0; padding: 8px 10px; overflow: hidden; white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 12.5px; line-height: 1.55; color: #dfe8f1; pointer-events: none; }
+.bot-body-input { display: block; width: 100%; box-sizing: border-box; min-height: 92px; margin: 0; padding: 8px 10px; border: 0; outline: none; resize: vertical; background: transparent; color: transparent; caret-color: #e9edf2; font-family: inherit; font-size: 12.5px; line-height: 1.55; position: relative; z-index: 1; }
+.bot-body-input::placeholder { color: #7f93a6; }
+.bot-body-input::selection { background: rgba(62, 166, 232, .35); color: transparent; }
+.var-token.var-brand, .bot-var-chip.var-brand { color: #7dd3fc; }
+.var-token.var-latin, .bot-var-chip.var-latin { color: #c4b5fd; }
+.var-token.var-channel, .bot-var-chip.var-channel { color: #6ee7b7; }
+.var-token.var-backup, .bot-var-chip.var-backup { color: #fcd34d; }
+.bot-var-chip.var-brand { border-color: rgba(125, 211, 252, .4); }
+.bot-var-chip.var-latin { border-color: rgba(196, 181, 253, .4); }
+.bot-var-chip.var-channel { border-color: rgba(110, 231, 183, .4); }
+.bot-var-chip.var-backup { border-color: rgba(252, 211, 77, .4); }
+.bot-var-chips { margin: 5px 0 0; }
+.bot-target-extras { margin-top: 8px; gap: 8px; }
+.bot-target-meta { padding: 6px 9px; gap: 0; }
+.bot-target-meta-head { gap: 6px; font-size: 12px; }
+.bot-target-id { font-size: 10.5px; color: var(--text-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.bot-expand-preview { max-height: 72px; padding: 6px 8px; font-size: 11.5px; margin-top: 5px; }
+.bot-quick-results { max-height: 150px; overflow-y: auto; gap: 3px; margin-top: 5px; }
+
+/* 模拟手机输入栏 / ReplyKeyboardMarkup */
+.phone-composer-wrap { flex: none; background: #17212b; border-top: 1px solid rgba(255, 255, 255, .06); }
+.phone-compose { padding: 7px 8px; gap: 5px; align-items: center; border: 0; }
+.phone-compose .phone-bot-chip { border: 0; cursor: pointer; background: #3b7fd9; color: #fff; padding: 5px 9px; border-radius: 16px; font-size: 11px; font-weight: 600; white-space: nowrap; flex: none; }
+.phone-compose .phone-bot-chip:hover { background: #4a8ce3; }
+.phone-compose .phone-input-ico { border: 0; background: transparent; color: #9fb3c8; cursor: pointer; padding: 0 3px; font-size: 15px; width: auto; flex: none; }
+.phone-compose .phone-input-ico:hover { color: #e9edf2; }
+.phone-compose .phone-kb-toggle { font-size: 13px; opacity: .9; }
+.phone-input { flex: 1 1 auto; min-width: 0; height: 34px; border: 0; outline: none; border-radius: 17px; background: #242f3d; color: #e9edf2; padding: 0 11px; font-size: 12.5px; }
+.phone-input::placeholder { color: #7f93a6; }
+.phone-reply-kb { display: flex; gap: 5px; padding: 0 8px 7px; }
+.phone-reply-btn { flex: 1 1 0; min-width: 0; min-height: 32px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, .08); background: #202b38; color: #e9edf2; font-size: 12px; cursor: pointer; }
+.phone-reply-btn:hover { background: #2b3b4d; }
+.bot-inspector-actions button { white-space: nowrap; }
+@media (max-width: 1100px) {
+  .bot-designer { height: auto; min-height: 0; }
+  .phone-mount { height: auto; }
+  .phone-shell { height: min(700px, calc(100vh - 170px)); }
+  .bot-inspector { height: min(620px, calc(100vh - 170px)); min-height: 420px; }
+}
+
+/* ---- 编排 v3.1：手机输入栏与 Telegram 客户端同构（SVG 图标 / 展开态隐藏表情） ---- */
+.phone-compose .phone-input-ico { display: inline-flex; align-items: center; justify-content: center; width: 27px; height: 27px; padding: 0; border-radius: 8px; flex: none; }
+.phone-compose .phone-input-ico svg { display: block; }
+.phone-compose .phone-kb-toggle { border: 1.2px solid rgba(159, 179, 200, .55); border-radius: 8px; }
+.phone-compose .phone-kb-toggle:hover { border-color: #e9edf2; }
+.phone-compose .phone-kb-toggle.is-open { color: #e9edf2; }
+.bot-brand-derived { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--text-2); }
+.bot-brand-derived-val { color: #7dd3fc; font-weight: 600; padding: 4px 10px; border-radius: 8px; background: rgba(125, 211, 252, .08); border: 1px solid rgba(125, 211, 252, .22); }
+
+
+/* ---- v3.2：帮助按钮必须为正圆；Bot 资料页（点击手机顶部头像/标题进入） ---- */
+.bot-help-dot, .bot-section-title .bot-help-dot, .bot-field-label .bot-help-dot {
+  width: 17px; height: 17px; min-width: 17px; min-height: 17px; padding: 0; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%; line-height: 1; font-size: 10.5px; font-weight: 700;
+}
+.phone-avatar { cursor: pointer; }
+.phone-profile-head { justify-content: space-between; }
+.phone-profile-head-title { font-size: 13px; font-weight: 700; color: #e9edf2; }
+.phone-profile-scroll { flex: 1; min-height: 0; overflow-y: auto; background: #17212b; padding-bottom: 12px; }
+.phone-profile-top { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 16px 12px 12px; background: linear-gradient(180deg, #203042, #17212b); }
+.phone-profile-avatar { width: 62px; height: 62px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, #3b9cff, #2563eb); color: #fff; font-size: 27px; font-weight: 700; box-shadow: 0 6px 18px rgba(0, 0, 0, .35); }
+.phone-profile-name { margin-top: 4px; font-size: 15px; font-weight: 700; color: #f1f5f9; text-align: center; word-break: break-word; }
+.phone-profile-username { font-size: 12px; color: #68b5f8; }
+.phone-profile-meta { font-size: 10.5px; color: #8fa3b5; }
+.phone-profile-actions { display: flex; gap: 6px; width: 100%; margin-top: 8px; }
+.phone-profile-act { flex: 1; min-height: 32px; padding: 0 6px; border: 0; border-radius: 8px; background: #222f3d; color: #dbe7f3; font-size: 11px; font-weight: 600; }
+.phone-profile-act:hover { background: #2c3c4e; }
+.phone-profile-section { margin: 8px 10px 0; padding: 10px 12px; background: #1e2a37; border: 1px solid rgba(255, 255, 255, .05); border-radius: 10px; }
+.phone-profile-label { font-size: 10px; color: #7f93a6; margin-bottom: 5px; }
+.phone-profile-bio { font-size: 12px; line-height: 1.55; color: #e2ebf3; white-space: pre-wrap; word-break: break-word; }
+.phone-profile-desc { font-size: 11.5px; line-height: 1.55; color: #c7d5e2; white-space: pre-wrap; word-break: break-word; }
+.phone-profile-handle { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 12px 0; padding: 8px 10px; border-bottom: 1px solid rgba(255, 255, 255, .06); color: #68b5f8; font-size: 12px; }
+.phone-profile-qr { color: #8fa3b5; font-size: 16px; }
+.phone-profile-openapp { margin: 10px 12px 0; width: calc(100% - 24px); min-height: 40px; border: 0; border-radius: 10px; background: #2f7fd6; color: #fff; font-size: 13px; font-weight: 700; }
+.phone-profile-openapp:hover { background: #3b8ee6; }
+.phone-profile-foot { margin: 12px 12px 0; font-size: 10.5px; line-height: 1.55; color: #7f93a6; text-align: center; }
+.bot-char-count { margin-left: auto; font-size: 10.5px; color: var(--text-2); font-weight: 400; }
+.bot-profile-input { width: 100%; }
+.bot-profile-readonly { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.bot-profile-chip { font-size: 11px; padding: 4px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); }
+.bot-profile-chip b { color: var(--text); font-weight: 600; }
+.bot-profile-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.bot-profile-note { font-size: 11px; line-height: 1.55; margin-top: 10px; }

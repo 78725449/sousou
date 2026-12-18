@@ -71,8 +71,10 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/menu-root", get(get_menu_root_admin).post(set_menu_root_admin))
         .route("/api/admin/menu-preview", get(preview_menu_admin))
         .route("/api/admin/brand", get(admin_get_brand).post(admin_set_brand))
+        .route("/api/admin/bot-profile", get(admin_get_bot_profile).post(admin_set_bot_profile))
         .route("/api/admin/capabilities", get(admin_list_capabilities))
         .route("/api/admin/orchestration-schema", get(admin_orchestration_schema))
+        .route("/api/admin/bot-simulate", post(admin_bot_simulate))
         .route("/api/admin/menu-items/{id}", delete(delete_menu_item_admin))
         .route("/api/admin/rankings", get(list_rankings_admin).post(upsert_ranking_def_admin))
         .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))
@@ -6092,8 +6094,67 @@ pub async fn admin_orchestration_schema(State(st): State<AdminState>) -> ApiResu
             { "id": "url", "title": "打开链接", "description": "直接打开 URL / WebApp" },
         ],
         "brand": brand,
+        "menu_button_text": brand.menu_button_text(),
         "bot_username": st.config.bot_endpoints.first().map(|b| b.username.clone()),
+        "input_field_placeholder": sousou_bot::handlers::INPUT_FIELD_PLACEHOLDER,
+        "reply_keyboard": sousou_bot::handlers::REPLY_KEYBOARD
+            .iter()
+            .map(|(_, label, capability)| json!({ "label": label, "capability": capability }))
+            .collect::<Vec<_>>(),
+        "commands": sousou_bot::commands::COMMANDS
+            .iter()
+            .map(|c| json!({
+                "name": c.name,
+                "description": c.description,
+                "scope": match c.scope {
+                    sousou_bot::commands::CommandScope::Private => "private",
+                    sousou_bot::commands::CommandScope::GroupMember => "group_member",
+                    sousou_bot::commands::CommandScope::GroupAdmin => "group_admin",
+                },
+                "capability": c.capability,
+                "published": c.published,
+            }))
+            .collect::<Vec<_>>(),
     })))
+}
+
+#[derive(Deserialize)]
+pub struct BotSimulateReq {
+    pub text: String,
+    #[serde(default)]
+    pub uid: Option<i64>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// 编排页手机模拟器：调用与线上 Bot 相同的渲染/搜索函数处理一条命令或关键词消息（只读无副作用）。
+pub async fn admin_bot_simulate(
+    State(st): State<AdminState>,
+    Json(req): Json<BotSimulateReq>,
+) -> ApiResult {
+    let username = st
+        .config
+        .bot_endpoints
+        .first()
+        .map(|b| b.username.clone())
+        .unwrap_or_else(|| "sousou_bot".to_string());
+    let uid = req.uid.unwrap_or(0);
+    let name = req
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "超级管理员".to_string());
+    let page = sousou_bot::handlers::simulate_bot_message(
+        st.engine.clone(),
+        st.payment.clone(),
+        &username,
+        st.config.public_base_url.clone(),
+        uid,
+        &name,
+        &req.text,
+    )
+    .await;
+    Ok(Json(json!({ "page": page })))
 }
 
 pub async fn admin_get_brand(State(st): State<AdminState>) -> ApiResult {
@@ -6107,6 +6168,7 @@ pub struct BrandSettingsReq {
     pub latin: Option<String>,
     pub official_channel: Option<String>,
     pub backup_bot: Option<String>,
+    pub menu_button: Option<String>,
 }
 
 /// 系统设置：品牌变量（品牌名 / 英文名 / 官方频道 / 备用号）。
@@ -6119,6 +6181,7 @@ pub async fn admin_set_brand(
         (sousou_bot::brand::KEY_BRAND_LATIN, req.latin),
         (sousou_bot::brand::KEY_BRAND_CHANNEL, req.official_channel),
         (sousou_bot::brand::KEY_BRAND_BACKUP, req.backup_bot),
+        (sousou_bot::brand::KEY_BRAND_MENU_BUTTON, req.menu_button),
     ];
     for (key, value) in pairs {
         if let Some(v) = value {
@@ -6130,6 +6193,78 @@ pub async fn admin_set_brand(
     }
     let brand = sousou_bot::brand::load(&st.engine).await;
     Ok(Json(json!({ "ok": true, "brand": brand })))
+}
+
+#[derive(Deserialize)]
+pub struct BotProfileReq {
+    pub name: Option<String>,
+    pub short_description: Option<String>,
+    pub description: Option<String>,
+}
+
+/// Bot 资料页配置（Bot API: setMyName / setMyShortDescription / setMyDescription）。
+/// 与未来用户克隆 Bot 共用同一份 `sousou_bot::profile::BotProfile` 契约。
+pub async fn admin_get_bot_profile(State(st): State<AdminState>) -> ApiResult {
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    let profile = sousou_bot::profile::load(&st.engine, &brand).await;
+    let resolved = profile.resolved(&brand);
+    let username = st
+        .config
+        .bot_endpoints
+        .first()
+        .map(|b| b.username.clone())
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "profile": profile,
+        "resolved": resolved,
+        "defaults": sousou_bot::profile::BotProfile::default(),
+        "limits": {
+            "name": sousou_bot::profile::NAME_MAX_CHARS,
+            "short_description": sousou_bot::profile::SHORT_DESCRIPTION_MAX_CHARS,
+            "description": sousou_bot::profile::DESCRIPTION_MAX_CHARS,
+        },
+        "username": username,
+        "menu_button": brand.menu_button_text(),
+    })))
+}
+
+pub async fn admin_set_bot_profile(
+    State(st): State<AdminState>,
+    Json(req): Json<BotProfileReq>,
+) -> ApiResult {
+    let pairs = [
+        (sousou_bot::profile::KEY_PROFILE_NAME, req.name),
+        (sousou_bot::profile::KEY_PROFILE_SHORT_DESCRIPTION, req.short_description),
+        (sousou_bot::profile::KEY_PROFILE_DESCRIPTION, req.description),
+    ];
+    for (key, value) in pairs {
+        if let Some(v) = value {
+            let v = v.trim().to_string();
+            let stored = if v.is_empty() { json!(null) } else { json!(v) };
+            st.engine.storage.put_setting(key, &stored).await?;
+        }
+    }
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    let profile = sousou_bot::profile::load(&st.engine, &brand).await;
+    let resolved = profile.resolved(&brand);
+    let mut synced = 0usize;
+    let mut errors = Vec::new();
+    for ep in &st.config.bot_endpoints {
+        if ep.token.trim().is_empty() {
+            continue;
+        }
+        match sousou_bot::profile::push_to_token(&ep.token, &resolved).await {
+            Ok(()) => synced += 1,
+            Err(e) => errors.push(format!("@{}: {}", ep.username, e)),
+        }
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "profile": profile,
+        "resolved": resolved,
+        "synced": synced,
+        "errors": errors,
+    })))
 }
 pub async fn admin_list_hot_categories(State(st): State<AdminState>) -> ApiResult {
     let categories = st.engine.storage.list_hot_categories().await?;

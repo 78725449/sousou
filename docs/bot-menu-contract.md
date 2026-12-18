@@ -38,40 +38,47 @@
   - 未实现的广告/邀请/Okpay/付费放大/Botgram 等按钮一律为 `kind=capability` 的 Planned 能力节点，不再写 `即将上线` 文案。
 - 排行榜固定四榜：`⭐ 新秀榜 / 📣 频道榜 / 👥 群组榜 / 🎉 内容榜`（旧三榜定义由 `0034` 清理）。
 
-## 后台可视化设计器（BOT 管理 `#bots`）— v2 统一编排适配器
+## 后台可视化设计器（BOT 管理 `#bots`）— v3 同源编排工作台（2026-12-18）
 
-> 目标：后台编排不是另一套渲染，而是与 Telegram **同一个 PageView 渲染器** 的只读镜像 + 菜单树编辑器。
+> 目标：后台编排不是另一套渲染，而是与 Telegram **同一个 PageView 渲染器** 的只读镜像 + 菜单树编辑器 + 同源消息模拟器。面板紧凑贴合屏幕，不堆说明文字。
 
 - **唯一 schema**：`GET /api/admin/orchestration-schema` 返回
-  - `capabilities`（来自 `sousou_bot::capabilities::CAPABILITIES`，含 `arg_spec` 参数规格：`select/options` 或 `text/placeholder`）
-  - `builtin_pages`（来自 `sousou_bot::pages::BUILTIN_PAGES`：key/title/group/description/admin_route）
-  - `boards`（来自 `rankings_defs`）、`actions`、`special_kinds`、`kinds`、`click_modes`、`brand`、`bot_username`
-  - 前端 `admin.js` 不再硬编码任何页面/榜单/动作/能力清单。
-- **左侧手机 = Telegram 真实渲染（不是前端拼装）**：
-  - 根菜单渲染 `/api/admin/menu-preview` 返回的 `rows`；节点页渲染 `?node_id=` 返回的 `rows`；每一行、每个动态按钮的顺序/文案与 Bot 线上 `PageView` 完全同源。
-  - `ButtonSpec.node_id` → `MenuPreviewButton.node_id`：菜单树来源按钮携带节点 id，编辑器据此映射为可选中/可拖拽/可右键的「可编排按钮」；没有 `node_id` 的动态/系统按钮（含自动返回、热搜词、时间窗等）渲染为只读真实按钮。
-  - 只读真实按钮点击即**模拟交互**：URL/WebApp 在新标签打开；`a:<cap>[:args]` 调 `GET /api/admin/menu-preview?capability=<cap>&args=<args>` 展示真实能力页（顶部显示「👁 模拟预览」条 + 返回编排）；`m:<hash>:<id>` 打开对应菜单节点。
-  - 停用（`enabled=false`）的直接子节点 TG 不下发，但编辑器会在键盘末尾追加「停用」行供选中/重新启用，tooltip 标明「TG 不下发」。
-  - 点击选择按钮、双击/`›` 打开页面、头部返回逐级返回/标题回根菜单；长按 250ms 拖拽（ghost/落点高亮/插入线，每行最多 5 个，满行自动新建整行）。
-  - 右键菜单：按钮（编辑文案、右侧/下方/内部创建、预览此页、复制、编辑当前层文本、打开此层、返回/回根、删除）；文本区（编辑菜单文本、创建按钮）；真实按钮（模拟能力页/打开链接/打开节点）。根欢迎语与节点正文支持原地编辑（失焦或 Enter/Ctrl+Enter 保存，Esc 取消）。
-- **右侧面板（与手机同高，schema 驱动、无折叠）**：
-  - 未选中按钮时（根层）：**根欢迎语编辑器**（原始模板、`{brand}`/`{latin}`/`{channel}`/`{backup}` 插入芯片、品牌展开预览、600ms 防抖自动保存）、**预览身份**（uid/name，用于渲染真实用户数据页）、**快速定位按钮**（按文案/ID 跳转）。
-  - 选中按钮时四个分区：`按钮内容`（emoji 图标 + 文案，实时更新手机按钮）、`点击后`（触发方式内联变化/下条打开/打开链接；动作目标为**单一 optgroup 选择器**：自定义子菜单、能力（按分组，🟢 Ready / ⚪ Planned）、内置页面（按分组）、榜单、快捷动作、内置特殊页；能力参数按 `arg_spec` 自动切换 select/text；展示能力/页面元信息与相关配置链接）、`页面正文`（仅 submenu/builtin/内置特殊页/ranking_board/page：正文覆盖 + 变量芯片 + 展开预览）、`可见性与状态`（可见范围、启用开关）。
-  - 操作区：`＋ 右侧插入`、`＋ 下方新建`、`＋ 内部创建`、`👁 预览此页`、`进入此层`（容器时）、`👯 复制`、`删除`（二次确认）。
-  - 全部改动自动保存（输入防抖，选择/勾选即时保存；右上角「待保存 / 保存中 / 已自动保存」）。
-- **根菜单欢迎文本**：存储 `app_settings.bot_menu_root_text`（`GET/POST /api/admin/menu-root`）；右侧编辑保存原始模板（不保存渲染后文本），左侧始终显示后端实时渲染结果；留空回退内置 SOSO 欢迎语。
+  - `capabilities`（来自 `sousou_bot::capabilities::CAPABILITIES`，含 `arg_spec` 参数规格）
+  - `builtin_pages`（来自 `sousou_bot::pages::BUILTIN_PAGES`）
+  - `boards`、`actions`、`special_kinds`、`kinds`、`click_modes`、`brand`、`menu_button_text`、`bot_username`
+  - `reply_keyboard`（来自 `handlers::REPLY_KEYBOARD`）、`input_field_placeholder`、`commands`（来自 `commands::COMMANDS`）
+  - 前端 `admin.js` 不再硬编码任何页面/榜单/动作/能力/命令/主菜单清单。
+- **左侧手机 = Telegram 同构渲染**：
+  - 根菜单渲染 `/api/admin/menu-preview` 返回的 `rows`；节点页渲染 `?node_id=` 的 `rows`；动态/系统按钮（自动返回、热搜词、时间窗等）只读可模拟。
+  - 模拟消息：输入框（占位展开态 `🔍 输入关键词搜索...` / 收起态 `输入消息...`）支持直接输入文本并按 Enter 发送，走 `POST /api/admin/bot-simulate`（与线上 Bot 同一 `PageView` / `SearchEngine`）：
+    - `/start` `/help` `/cancel` 与 `commands.rs` 注册命令；
+    - ReplyKeyboard 文本（`🏠 首页` / `🧭 发现` / `👤 我的`）反向路由到对应能力页；
+    - 关键词搜索返回真实 `render_search_page` 结果（不写搜索日志）。
+  - 输入栏完全对齐 Telegram 客户端布局：左侧 BotMenuButton（文案来自品牌配置 `brand_menu_button`，默认 `{英文}发现`）+ 附件；右侧**合并态（收起键盘）3 个按钮**（展开键盘 / 表情 / 麦克风），**展开态隐藏表情按钮**（仅收起键盘 / 麦克风）；展开态显示 `ReplyKeyboardMarkup` 行（`🏠 首页` / `🧭 发现` / `👤 我的`），点击等效发送按钮文本；键盘状态记忆在 `localStorage`。附件/表情/麦克风/资料页「消息·静音·更多」是 TG 客户端原生 UI，点击只提示、不伪造配置。
+  - 顶部头像与标题点击进入 **Bot 资料页**：手机内渲染资料页预览（头像、名称、@username、简介、描述、打开应用、客户端按钮），右侧面板编辑资料（见 `docs/bot-profile-contract.md`）。顶部广告位为 Telegram Ads（Sponsored Message），不属于 Bot API 配置，因此不进入编排器。
+  - `ButtonSpec.node_id` → `MenuPreviewButton.node_id` 标记菜单来源；点击选中、双击/`›` 打开、长按 250ms 拖拽（每行最多 5 个，落点高亮/插入线）。停用按钮在编辑器末尾以「停用」行展示。
+  - 右键菜单（全部能力入口，手机内直接完成）：按钮（编辑文案、右侧添加、下方创建、创建内部按钮、预览此页、复制、启用/停用、可见范围切换、编辑当前层文本、打开此层、返回/回根、删除）；文本区（编辑菜单文本、创建按钮）；真实按钮（模拟能力页/打开链接/打开节点）；模拟态（返回编排）；资料页（返回聊天、保存并应用）。
+- **右侧面板（与手机同高，紧凑、平铺无折叠）**：
+  - 未选中按钮（根层）：**根欢迎语**（回显当前真实欢迎语；未自定义时只读回显内置内容、编辑即覆盖；中文变量色块 `{品牌} {英文} {频道} {备用}` 与正文高亮同色、点击插入）、**预览身份 UID**、**快速定位按钮**、**左下角按钮**（只读展示品牌配置下的 BotMenuButton 文案）。
+  - 选中按钮（仅 3 个分区）：`按钮标题`（emoji + 文案共用一个输入框，实时拆分为 icon/label 并更新手机）、`点击后`（触发方式 内联变化/下条打开/打开链接 + 单一动作目标 optgroup 选择器，能力参数按 `arg_spec` 生成）、`页面正文`（回显当前真实正文；未自定义时只读回显内置正文，编辑即覆盖并可「恢复内置」，变量色块与正文同色）。
+  - 已移除底部操作区与「可见性与状态」分区：启停、可见范围切换在手机右键菜单完成，删除/复制/创建也在右键菜单与顶部快速操作中。
+  - 说明文字收敛为字段旁的 `?` **正圆**帮助按钮：点击在按钮旁弹出，点击其他区域/Esc 自动消失。
+  - 全部改动自动保存（输入防抖 450–600ms；右上角「待保存 / 保存中 / 已自动保存」）。
+- **根菜单欢迎文本**：存储 `app_settings.bot_menu_root_text`（`GET/POST /api/admin/menu-root`）；右侧保存原始模板，左侧显示后端同源渲染结果；留空回退内置欢迎语。
 - **保存即生效**：每次渲染实时读 `menu_items` / 品牌 / 能力页，无需重启。
 
-## 真实预览（所见即所得）
+## 真实预览与模拟（所见即所得）
 
 - 接口：
-  - `GET /api/admin/menu-preview`：根菜单 `{ text, fixed_rows:[], rows, menu_button }`（`rows` 为 `start_page` 真实键盘）。
-  - `GET /api/admin/menu-preview?node_id=<id>`：任意节点真实页面（含 builtin/submenu/热搜/发现/榜单/leaf capability 的真实渲染）`{ text, rows }`。
-  - `GET /api/admin/menu-preview?capability=<id>&args=<args>`：能力页真实预览（调用 `capability_preview_page`；Planned 走统一 `planned_page`；`wallet.withdraw` 等真实页）。
-  - 通用可选参数 `uid` / `name`：以指定用户身份渲染「我的 / 增长 / 群设置」等数据页（默认 uid=0 匿名管理员）。
-- `MenuPreviewButton` 含 `text/kind/url/callback/node_id`：`node_id` 是菜单树节点来源的唯一标记；自动返回按钮/动态按钮无 `node_id`。
-- 模拟预览只读页面（`simPreview`）与编辑层互斥：点「返回编排」回到编辑；模拟页里的 `m:` 按钮可直接落到对应菜单节点编辑层，`a:` 按钮继续模拟能力页。
-- 编辑保存（`persistNode` / 根欢迎语）后重新请求预览接口刷新手机渲染。
+  - `GET /api/admin/menu-preview`：根菜单 `{ text, fixed_rows:[], rows, menu_button }`（`menu_button` 始终返回按品牌模板解析的 BotMenuButton 文案）。
+  - `GET /api/admin/menu-preview?node_id=<id>`：任意节点真实页面。
+  - `GET /api/admin/menu-preview?capability=<id>&args=<args>`：能力页真实预览（Ready/Planned 统一）。
+  - 通用可选参数 `uid` / `name`：以指定用户身份渲染数据页（默认 uid=0）。
+  - `POST /api/admin/bot-simulate`：`{ text, uid?, name? } → { page }`，与线上 Bot 同源的命令/按钮/关键词模拟（不记搜索日志）。
+  - `GET/POST /api/admin/bot-profile`：Bot 资料页模板与即时推送（见 `docs/bot-profile-contract.md`）。
+- `MenuPreviewButton` 含 `text/kind/url/callback/node_id`；`node_id` 是菜单树来源的唯一标记。
+- 模拟预览只读页面与编辑层互斥：点「返回编排」回到编辑；模拟页里的 `m:` 按钮落到对应菜单节点编辑层，`a:` 按钮继续模拟能力页。
+- 编辑保存后刷新同源预览；模拟器发出气泡与引用块回显用户输入。
 
 ## 键盘模型（2026-12-18 最终口径：参考 kbindex / SOSO 双层结构）
 
