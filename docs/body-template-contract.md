@@ -93,6 +93,12 @@ pub body_template: Option<BodyTemplateMeta>
   - 根菜单面板 = 第一条消息（根欢迎语，弹性高度）+ 第二条消息（输入框提示，紧凑编辑器）+ 快速定位；**不显示重复的展开预览面板**。两条消息各自支持配置变量插入、恢复默认、自动保存。
   - Bot 资料页简介/描述、根欢迎语/提示均复用同一 Token 编辑器与变量栏（仅配置变量）。
 
+## 5.1 Telegram HTML 与实时预览
+
+- 模板中的 Telegram HTML 标签（`<b>/<i>/<code>/<a>` 等）必须保留：Telegram 依赖它们在 `ParseMode::Html` 下识别加粗/斜体/等宽/链接；去掉不会报错但会失去样式，不能作为默认清理动作。
+- 手机预览使用 `renderTelegramHtml` 按白名单解析模板与动态正文，生成 `strong/em/code/a` 等 DOM，与 TG 客户端渲染一致（不再用 `botMenuPlainText` 抹成纯文本）；未知标签按普通文本保留，链接经 `safeUrl` 过滤。
+- 编辑区保留原始模板（含 HTML 标签）；动态变量胶囊内展示时去除标签后完整展示（`botMenuPlainText`，保留换行、不截断），不影响模板本身。
+
 ## 6. 测试
 
 - `body_vars.rs` 单测：配置/动态 token 单遍解析、未知 token 运行时保留、作用域校验、模板与变量清单。

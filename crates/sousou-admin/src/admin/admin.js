@@ -4224,6 +4224,55 @@ function botMenuPlainText(raw) {
     .replace(/<[^>]+>/g, '');
 }
 
+/** 按 Telegram HTML 解析白名单把消息正文渲染成 DOM（加粗/斜体/等宽/链接），与 TG 实际显示一致。 */
+function decodeTelegramEntities(text) {
+  return String(text == null ? '' : text)
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function renderTelegramHtml(container, raw) {
+  const html = String(raw == null ? '' : raw).replace(/\r\n/g, '\n');
+  const allowed = { b: 'strong', strong: 'strong', i: 'em', em: 'em', u: 'u', s: 's', strike: 's', del: 's', code: 'code', pre: 'pre', blockquote: 'blockquote', a: 'a' };
+  const stack = [{ tag: '', el: container }];
+  const cur = () => stack[stack.length - 1].el;
+  const pushText = (txt) => { if (txt) cur().append(document.createTextNode(decodeTelegramEntities(txt))); };
+  const re = /<(\/?)([a-zA-Z0-9]+)([^>]*)>/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(html))) {
+    pushText(html.slice(last, m.index));
+    last = m.index + m[0].length;
+    const closing = m[1] === '/';
+    const tag = m[2].toLowerCase();
+    if (tag === 'br') { cur().append(document.createTextNode('\n')); continue; }
+    if (!allowed[tag]) { pushText(m[0]); continue; }
+    if (!closing) {
+      const el = document.createElement(allowed[tag]);
+      if (tag === 'a') {
+        const hm = /href\s*=\s*["']([^"']+)["']/i.exec(m[3] || '');
+        const href = hm ? safeUrl(hm[1]) : null;
+        if (href) {
+          el.setAttribute('href', href);
+          el.setAttribute('target', '_blank');
+          el.setAttribute('rel', 'noopener noreferrer');
+        }
+      }
+      cur().append(el);
+      stack.push({ tag, el });
+    } else {
+      for (let i = stack.length - 1; i >= 1; i -= 1) {
+        if (stack[i].tag === tag) { stack.length = i; break; }
+      }
+    }
+  }
+  pushText(html.slice(last));
+  return container;
+}
+
 function botMenuApiBody(node, patch = {}) {
   return {
     id: Number(node.id || 0),
@@ -4310,7 +4359,7 @@ async function renderBots() {
   let previewPage = null;
   let previewFor = '__none__';
   let previewSeq = 0;
-  let simPreview = null; // 模拟页面栈顶：{ kind, label, input, capability, args, nodeId, page }
+  let simPreview = null; // 实时预览栈顶：{ kind, label, input, capability, args, page }（真实后端渲染，只读、无副作用）
   let simBackStack = [];
   let keyboardOpen = true;
   try { keyboardOpen = localStorage.getItem('sousou.bot.keyboard_open') !== '0'; } catch (_) { /* ignore */ }
@@ -4642,84 +4691,6 @@ async function renderBots() {
 
   const paintCrumbs = () => {};
 
-  const inlineEditButton = (node, btnEl) => {
-    if (!node || !btnEl || btnEl.querySelector('.phone-inline-input')) return;
-    const input = h('input', {
-      type: 'text', class: 'phone-inline-input', value: botMenuLabel(node), maxlength: 40,
-      'aria-label': '编辑按钮文案', placeholder: '图标 + 按钮文案',
-    });
-    input.addEventListener('pointerdown', (e) => e.stopPropagation());
-    input.addEventListener('click', (e) => e.stopPropagation());
-    input.addEventListener('dblclick', (e) => e.stopPropagation());
-    let done = false;
-    const finish = (commit) => {
-      if (done) return;
-      done = true;
-      if (commit) {
-        const parsed = parseBotMenuTitle(input.value);
-        if (parsed.icon !== (node.icon || '') || parsed.label !== (node.label || '')) {
-          node.icon = parsed.icon;
-          node.label = parsed.label;
-          scheduleSave(node.id, 0);
-          toast('按钮文案已保存');
-        }
-      }
-      paintAll();
-    };
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
-    });
-    input.addEventListener('blur', () => finish(true));
-    btnEl.replaceChildren(input);
-    input.focus();
-    input.select();
-  };
-
-  const inlineEditText = (node, textEl) => {
-    if (!textEl || document.querySelector('.phone-inline-textarea')) return;
-    const isRoot = !node;
-    const ta = h('textarea', {
-      class: 'phone-inline-textarea', rows: 4,
-      'aria-label': '编辑菜单文本',
-      placeholder: isRoot ? '输入欢迎文本，支持 Telegram HTML；留空使用默认欢迎语' : '输入菜单文本，支持 Telegram HTML；留空使用内置动态正文',
-    });
-    ta.value = botMenuLocalizeTokens(isRoot ? (rootText || '') : (node.body_text || ''));
-    ta.addEventListener('pointerdown', (e) => e.stopPropagation());
-    ta.addEventListener('click', (e) => e.stopPropagation());
-    let done = false;
-    const finish = async (commit) => {
-      if (done) return;
-      done = true;
-      if (commit) {
-        const next = ta.value;
-        if (isRoot) {
-          rootText = next;
-          try {
-            const res = await api('/api/admin/menu-root', { method: 'POST', body: { text: next } });
-            rootText = res && typeof res.text === 'string' ? res.text : next;
-            toast('根菜单文本已保存');
-          } catch (err) {
-            toast(`保存失败：${errorMessage(err)}`, 'error');
-          }
-        } else {
-          node.body_text = next;
-          scheduleSave(node.id, 0);
-          toast('菜单文本已保存');
-        }
-      }
-      paintAll();
-    };
-    ta.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); finish(false); }
-      else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); finish(true); }
-    });
-    ta.addEventListener('blur', () => { finish(true); });
-    textEl.replaceWith(ta);
-    ta.focus();
-    ta.select();
-  };
-
   const previewParams = (extra = {}) => {
     const params = new URLSearchParams();
     params.set('uid', String(PREVIEW_UID));
@@ -4867,7 +4838,6 @@ async function renderBots() {
   const pushSimPreview = (entry) => {
     if (simPreview) simBackStack.push(simPreview);
     simPreview = entry;
-    paintInspector();
     paintPhone();
   };
 
@@ -4893,37 +4863,6 @@ async function renderBots() {
     }
   };
 
-  const previewNodePage = async (node) => {
-    if (!node) return;
-    try {
-      const page = await api(`/api/admin/menu-preview${previewParams({ node_id: Number(node.id) })}`);
-      simBackStack = [];
-      simPreview = { kind: 'node', nodeId: Number(node.id), label: botMenuLabel(node), page };
-      paintInspector();
-      paintPhone();
-    } catch (err) {
-      toast(`该按钮暂无独立页面预览（${errorMessage(err)}）`, 'error');
-    }
-  };
-
-  const openNodeInSim = async (nodeId) => {
-    if (nodeId === 0) {
-      await sendSimulatorInput('/start');
-      return;
-    }
-    const node = byId.get(Number(nodeId));
-    if (!node || !nodeHasPage(node)) {
-      toast('该按钮在真实 Bot 中不可预览页面', 'info');
-      return;
-    }
-    try {
-      const page = await api(`/api/admin/menu-preview${previewParams({ node_id: Number(node.id) })}`);
-      pushSimPreview({ kind: 'node', nodeId: Number(node.id), label: botMenuLabel(node), page });
-    } catch (err) {
-      toast(`该节点暂无页面预览（${errorMessage(err)}）`, 'error');
-    }
-  };
-
   const sendSimulatorInput = async (text) => {
     const raw = String(text == null ? '' : text).trim();
     if (!raw) return;
@@ -4936,25 +4875,47 @@ async function renderBots() {
       if (!res || !res.page) throw new Error('empty response');
       simBackStack = [];
       simPreview = { kind: 'message', input: raw, label: raw, page: res.page };
-      paintInspector();
       paintPhone();
     } catch (err) {
-      toast(`模拟发送失败：${errorMessage(err)}`, 'error');
+      toast(`发送失败：${errorMessage(err)}`, 'error');
     }
   };
 
   const closeSimPreview = () => {
     if (!simPreview) return;
     simPreview = simBackStack.pop() || null;
-    paintInspector();
     paintPhone();
   };
 
   const exitSimulation = () => {
     simPreview = null;
     simBackStack = [];
-    paintInspector();
     paintPhone();
+  };
+
+  /** 编排态按钮：单击 = 执行点击 + 右侧显示该按钮内容（不再需要双击展开）。 */
+  const executeDesignerNodeClick = (node) => {
+    if (!node) return;
+    simPreview = null;
+    simBackStack = [];
+    if (node.kind === 'capability') {
+      selectNode(Number(node.id));
+      const cap = node.payload && node.payload.capability;
+      const args = (node.payload && node.payload.args) || '';
+      if (cap) openCapabilityPreview(cap, args, botMenuLabel(node));
+      return;
+    }
+    if (isContainer(node) || nodeHasPage(node)) {
+      openNode(node);
+      return;
+    }
+    selectNode(Number(node.id));
+    if (node.kind === 'url' || node.kind === 'webapp') {
+      const u = safeUrl((node.payload && node.payload.url) || '');
+      if (u) window.open(u, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    toast(`按钮：${botMenuLabel(node)}`);
   };
 
   const goRoot = () => {
@@ -4986,18 +4947,6 @@ async function renderBots() {
         toast(`保存失败：${errorMessage(err)}`, 'error');
       }
     }, 600);
-  };
-
-  const editButtonLabel = (nodeId) => {
-    const node = byId.get(Number(nodeId));
-    const el = document.querySelector(`.phone-kb-btn[data-id="${Number(nodeId)}"]`);
-    if (node && el) inlineEditButton(node, el);
-  };
-
-  const editCurrentText = () => {
-    const view = resolveView();
-    const textEl = document.querySelector('.phone-text');
-    if (textEl) inlineEditText(view.currentPage, textEl);
   };
 
   const confirmDeleteSelected = async () => {
@@ -5151,8 +5100,8 @@ async function renderBots() {
     screen.append(h('div', { class: 'phone-chat-head' },
       h('button', {
         type: 'button', class: 'phone-back',
-        title: simPreview ? '退出模拟预览' : '返回上一级',
-        'aria-label': simPreview ? '退出模拟预览' : '返回上一级',
+        title: '返回上一级',
+        'aria-label': '返回上一级',
         text: '‹',
         disabled: validPath.length === 0 && !simPreview,
         onclick: () => { if (simPreview) closeSimPreview(); else goUp(); },
@@ -5160,35 +5109,33 @@ async function renderBots() {
       h('div', { class: 'phone-avatar', text: brandLetter, title: '点击查看 Bot 资料页', onclick: () => openBotProfile() }),
       h('div', {
         class: 'phone-chat-title',
-        title: simPreview ? '点击返回根菜单' : '点击查看 Bot 资料页',
-        onclick: () => { if (simPreview) goRoot(); else openBotProfile(); },
+        title: simPreview ? '退出实时预览' : '点击查看 Bot 资料页',
+        onclick: () => { if (simPreview) exitSimulation(); else openBotProfile(); },
       },
         h('b', { text: `@${botUsername}` }),
-        h('span', { text: simPreview ? (simPreview.kind === 'message' ? '消息模拟' : '模拟页面预览') : 'Bot 主菜单 · 实时预览' })),
+        h('span', { text: simPreview ? (simPreview.kind === 'message' ? '消息测试 · 实时返回' : `实时页面 · ${simPreview.label || simPreview.capability || '预览'}`) : 'Bot 主菜单 · 实时预览' })),
       h('span', { class: 'phone-head-ico', text: '🔍' }),
-      h('span', { class: 'phone-head-ico', text: '⋮' })));
-
-    if (simPreview) {
-      const simTitle = simPreview.kind === 'message'
-        ? `💬 模拟消息：${simPreview.input}`
-        : `👁 模拟预览：${simPreview.label || simPreview.capability || '页面'}`;
-      screen.append(h('div', { class: 'phone-sim-bar' },
-        h('span', { class: 'phone-sim-label', text: simTitle }),
-        simBackStack.length ? h('button', { type: 'button', class: 'phone-sim-exit', text: '‹ 上一层', onclick: closeSimPreview }) : null,
-        h('button', { type: 'button', class: 'phone-sim-exit', text: '返回编排', onclick: exitSimulation })));
-    }
+      simPreview
+        ? h('button', { type: 'button', class: 'phone-head-exit', text: '↩ 编排', title: '退出实时预览，返回编排', onclick: exitSimulation })
+        : h('span', { class: 'phone-head-ico', text: '⋮' })));
 
     const chat = h('div', { class: 'phone-chat' });
-    const outgoingText = (simPreview && simPreview.kind === 'message' && simPreview.input) ? simPreview.input : '/start';
-    chat.append(h('div', { class: 'phone-out-row' },
-      h('div', { class: 'phone-out-bubble' },
-        h('span', { text: outgoingText }),
-        h('small', { text: '✓✓' }))));
+    const isLive = !!simPreview;
+    const isMessageLive = isLive && simPreview.kind === 'message';
+    if (!isLive || isMessageLive) {
+      const outgoingText = isMessageLive && simPreview.input ? simPreview.input : '/start';
+      chat.append(h('div', { class: 'phone-out-row' },
+        h('div', { class: 'phone-out-bubble' },
+          h('span', { text: outgoingText }),
+          h('small', { text: '✓✓' }))));
+    }
 
-    const card = h('div', { class: 'phone-bot-card' });
-    card.append(h('div', { class: 'phone-quote' },
-      h('div', { class: 'phone-quote-name', text: '超级管理员' }),
-      h('div', { class: 'phone-quote-text', text: (simPreview && simPreview.kind === 'message' && simPreview.input) ? simPreview.input : (botMenuDesigner.refText || '/start') })));
+    const card = h('div', { class: `phone-bot-card${isLive ? ' is-live' : ''}` });
+    if (!isLive || isMessageLive) {
+      card.append(h('div', { class: 'phone-quote' },
+        h('div', { class: 'phone-quote-name', text: '超级管理员' }),
+        h('div', { class: 'phone-quote-text', text: isMessageLive && simPreview.input ? simPreview.input : (botMenuDesigner.refText || '/start') })));
+    }
 
     const realPage = simPreview
       ? simPreview.page
@@ -5196,25 +5143,27 @@ async function renderBots() {
         ? (previewFor === Number(currentPage.id) ? previewPage : null)
         : (previewFor === 'root' ? previewRoot : null);
 
-    let bodyText = '';
+    // 正文按 Telegram HTML 白名单真实渲染（加粗/斜体/等宽/链接），后台预览与 TG 实际看到的一致。
+    let bodyHtml = '';
     if (!currentPage && !simPreview && rootText.trim()) {
-      bodyText = botMenuPlainText(botMenuExpandBrand(rootText));
+      bodyHtml = botMenuExpandBrand(rootText);
     } else if (realPage && typeof realPage.text === 'string' && realPage.text !== '') {
-      bodyText = botMenuPlainText(realPage.text);
+      bodyHtml = realPage.text;
     } else if (simPreview) {
-      bodyText = '（该页面暂无正文）';
+      bodyHtml = '';
     } else if (!currentPage) {
       const latin = (BOT_SCHEMA.brand && BOT_SCHEMA.brand.latin) || brandState.latin || 'SouSou';
-      const fallback = `🔍 发送关键词来寻找群组、频道或视频。\n🚀 每月 500万+ 用户用 ${latin} 搜遍全网\n群组 · 频道 · 视频\n\n👇 在输入框发送你想找的关键词`;
-      bodyText = botMenuPlainText(botMenuExpandBrand(rootText || '')) || fallback;
+      const fallback = `🔍 发送关键词来寻找群组、频道或视频。\n🚀 每月 500万+ 用户用 ${latin} 搜遍全网\n群组 · 频道 · 视频`;
+      bodyHtml = botMenuExpandBrand(rootText || '') || fallback;
     } else {
-      bodyText = botMenuPlainText(botMenuExpandBrand(currentPage.body_text || '')) || '加载真实预览中…';
+      bodyHtml = botMenuExpandBrand(currentPage.body_text || '') || '加载真实预览中…';
     }
+    const textEl = h('div', { class: 'phone-text' });
+    renderTelegramHtml(textEl, bodyHtml || '（该页面暂无正文）');
     const textArea = h('div', {
       class: `phone-text-area${simPreview ? ' is-sim' : ''}`,
-      title: simPreview ? '模拟预览（只读）' : '双击或右键编辑菜单文本',
-    }, h('div', { class: 'phone-text', text: bodyText }));
-    if (!simPreview) textArea.addEventListener('dblclick', () => editCurrentText());
+      title: simPreview ? '实时预览（只读）' : '页面正文在右侧面板编辑',
+    }, textEl);
     card.append(textArea);
 
     // ---- 键盘：直接渲染后端 PageView 行（与 Telegram 完全同源），再用 node_id 映射回可编排节点 ----
@@ -5292,29 +5241,21 @@ async function renderBots() {
         return;
       }
       const act = parseActionCallback(b.callback);
-      if (simPreview) {
-        if (navId != null) { openNodeInSim(navId); return; }
-        if (act) { openCapabilityPreview(act.cap, act.args, b.text); return; }
-        if (typeof b.callback === 'string' && b.callback.startsWith('s:')) {
-          toast('搜索分页交互由真实 Bot 处理；模拟器只展示首屏结果');
-          return;
-        }
-        toast(`真实交互按钮：${b.text}`);
-        return;
-      }
       if (navId != null) {
-        if (navId === 0) { goRoot(); return; }
+        if (navId === 0) { exitSimulation(); goRoot(); return; }
         const target = byId.get(Number(navId));
         if (target) {
-          if (nodeHasPage(target)) openNode(target);
-          else if (!currentPage || target.id !== currentPage.id) selectNode(target.id);
-          else paintPhone();
+          executeDesignerNodeClick(target);
           return;
         }
       }
       if (act) {
-        if (act.cap === 'nav.start') { goRoot(); return; }
+        if (act.cap === 'nav.start') { exitSimulation(); goRoot(); return; }
         openCapabilityPreview(act.cap, act.args, b.text);
+        return;
+      }
+      if (typeof b.callback === 'string' && b.callback.startsWith('s:')) {
+        toast('搜索分页与结果点击由真实 Bot 处理；此处展示实时首屏结果');
         return;
       }
       toast(`真实交互按钮：${b.text}`);
@@ -5353,18 +5294,13 @@ async function renderBots() {
         if (node.enabled === false) btn.append(h('span', { class: 'kb-off-tag', text: '停用' }));
         if (container || nodeHasPage(node)) {
           btn.append(h('span', {
-            class: 'kb-drill', title: container ? '进入下一层' : '预览此页面', text: '›',
-            onclick: (e) => { e.stopPropagation(); openNode(node); },
+            class: 'kb-drill', title: container ? '进入下一层' : '打开此页面', text: '›',
           }));
         }
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           if (Date.now() < suppressClickUntil) return;
-          if (Number(botMenuDesigner.selected) !== id) selectNode(id);
-        });
-        btn.addEventListener('dblclick', (e) => {
-          e.preventDefault();
-          if (container || nodeHasPage(node)) openNode(node);
+          executeDesignerNodeClick(node);
         });
 
         let pressTimer = null;
@@ -5591,7 +5527,7 @@ async function renderBots() {
       class: 'phone-input',
       value: composerDraft,
       placeholder: keyboardOpen ? (BOT_SCHEMA.input_field_placeholder || '🔍 输入关键词搜索...') : '输入消息...',
-      'aria-label': '在模拟手机中输入消息或命令',
+      'aria-label': '在预览手机中输入消息或命令',
       autocomplete: 'off',
     });
     composerInput.addEventListener('input', () => {
@@ -5655,11 +5591,10 @@ async function renderBots() {
     const menuBtn = h('button', {
       type: 'button',
       class: `phone-bot-chip${botMenuDesigner.menuButton ? ' is-selected' : ''}`,
-      title: 'BotMenuButton（setChatMenuButton）：点击选中，双击打开 MiniApp',
+      title: 'BotMenuButton（setChatMenuButton）：点击选中并在右侧编辑；右键可打开 MiniApp',
       'aria-label': `左下角按钮 ${botMenuButtonLabel()}`,
       text: botMenuButtonLabel(),
       onclick: (e) => { e.stopPropagation(); selectMenuButton(); },
-      ondblclick: (e) => { e.stopPropagation(); openBotMenuButton(); },
     });
     const attachBtn = h('button', {
       type: 'button', class: 'phone-input-ico', title: '附件（Telegram 客户端原生按钮）', 'aria-label': '附件',
@@ -5707,10 +5642,9 @@ async function renderBots() {
       const x = e.clientX;
       const y = e.clientY;
       if (simPreview) {
-        const items = [
-          { label: `👁 模拟预览：${simPreview.label || simPreview.capability || '页面'}（只读）`, run: () => {} },
-          { label: '↩ 返回编排', run: closeSimPreview },
-        ];
+        const items = [{ label: `ℹ️ 实时预览：${simPreview.label || simPreview.capability || '页面'}（只读）`, run: () => {} }];
+        if (simBackStack.length) items.push({ label: '‹ 上一层', run: closeSimPreview });
+        items.push({ label: '↩ 返回编排', run: exitSimulation });
         showContextMenu(x, y, items);
         return;
       }
@@ -5738,12 +5672,11 @@ async function renderBots() {
         if (node) {
           if (Number(botMenuDesigner.selected) !== id) selectNode(id);
           const items = [
-            { label: '✏️ 编辑按钮文案', run: () => editButtonLabel(id) },
             { label: '＋ 在右侧添加按钮', run: () => addSibling('right') },
             { label: '＋ 在下方创建按钮', run: () => addSibling('below') },
             { label: '＋ 创建内部按钮', run: () => addChildToNode(id) },
           ];
-          if (nodeHasPage(node)) items.push({ label: '👁 预览此页面', run: () => previewNodePage(node) });
+          if (nodeHasPage(node)) items.push({ label: '👁 打开此页面', run: () => executeDesignerNodeClick(node) });
           items.push({ label: '👯 复制按钮', run: duplicateNode });
           items.push({
             label: node.enabled === false ? '✅ 启用按钮（TG 将下发）' : '⏸ 停用按钮（TG 不下发）',
@@ -5753,7 +5686,6 @@ async function renderBots() {
             label: `👁 可见范围：${node.visibility === 'private' ? '仅私聊' : '全部'}（点击切换）`,
             run: async () => { node.visibility = node.visibility === 'private' ? 'all' : 'private'; await persistNode(id); paintAll(); },
           });
-          items.push({ label: '✏️ 编辑当前层文本', run: editCurrentText });
           if (isContainer(node)) items.push({ label: '↳ 打开此层', run: () => openNode(node) });
           if (fresh.validPath.length) items.push({ label: '↩ 返回上一级', run: goUp });
           if (fresh.validPath.length) items.push({ label: '⌂ 回到根菜单', run: goRoot });
@@ -5767,8 +5699,8 @@ async function renderBots() {
         const payload = realEl._botBtn || {};
         const b = payload.b || {};
         const act = parseActionCallback(b.callback);
-        const items = [{ label: 'ℹ️ Telegram 真实交互按钮（只读，点击模拟）', run: () => {} }];
-        if (act) items.push({ label: `👁 模拟预览能力 · ${act.cap}`, run: () => openCapabilityPreview(act.cap, act.args, b.text) });
+        const items = [{ label: 'ℹ️ Telegram 真实按钮（点击执行 / 实时渲染）', run: () => {} }];
+        if (act) items.push({ label: `👁 实时预览能力 · ${act.cap}`, run: () => openCapabilityPreview(act.cap, act.args, b.text) });
         if (payload.navId != null) items.push({ label: '↪ 打开对应菜单节点', run: () => realButtonClick(b, payload.navId) });
         if (b.kind === 'url' || b.kind === 'webapp') items.push({ label: '🔗 打开链接', run: () => realButtonClick(b, payload.navId) });
         showContextMenu(x, y, items);
@@ -5777,7 +5709,6 @@ async function renderBots() {
       const textArea = e.target.closest('.phone-text-area');
       if (textArea) {
         const items = [
-          { label: '✏️ 编辑菜单文本', run: editCurrentText },
           { label: '＋ 在当前层下方创建按钮', run: () => addSibling('below') },
         ];
         if (fresh.currentPage) items.push({ label: `＋ 为「${fresh.currentPage.label}」创建内部按钮`, run: () => addChildToNode(fresh.currentPage.id) });
@@ -6535,21 +6466,6 @@ async function renderBots() {
                     h('code', { class: 'bot-target-id', text: '/feed' }),
                     h('span', { class: 'muted', text: 'setChatMenuButton' }))))),
             h('div', { class: 'bot-profile-actions' }, resetBtn)))));
-      return;
-    }
-    if (simPreview) {
-      saveStatusEl = null;
-      const simNode = simPreview.kind === 'node' && simPreview.nodeId != null ? byId.get(Number(simPreview.nodeId)) : null;
-      inspectorMount.replaceChildren(h('div', { class: 'bot-inspector-card' },
-        h('div', { class: 'bot-inspector-head' },
-          h('div', { class: 'bot-inspector-title-wrap' },
-            h('div', { class: 'bot-inspector-kicker', text: simPreview.kind === 'message' ? '消息模拟' : '模拟预览' }),
-            h('h3', { text: simPreview.label || simPreview.capability || '页面' }),
-            h('p', { class: 'bot-inspector-path', text: simPreview.kind === 'message' ? `输入：${simPreview.input}` : (simPreview.capability ? `能力：${simPreview.capability}${simPreview.args ? ` · 参数：${simPreview.args}` : ''}` : '') }))),
-        h('div', { class: 'bot-inspector-scroll' },
-          h('div', { class: 'bot-inspector-actions' },
-            simNode ? button('✏️ 在编排器中打开', () => openNode(simNode), 'btn btn-sm') : null,
-            button('↩ 返回编排', exitSimulation, 'btn btn-sm btn-primary')))));
       return;
     }
     const sel = view.selected;

@@ -970,15 +970,10 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .phone-quote { margin: 8px 10px 0; padding: 6px 10px 6px 9px; border-left: 3px solid #f59e0b; border-radius: 6px; background: #26313b; }
 .phone-quote-name { color: #f59e0b; font-size: 11px; font-weight: 700; margin-bottom: 2px; }
 .phone-quote-text { color: #cbd5e1; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.phone-inline-input { width: 100%; min-height: 32px; padding: 4px 7px; border-radius: 7px; border: 1px solid #3ea6e8; background: #0e1a26; color: #e9edf2; font-size: 12.5px; font-weight: 600; text-align: center; }
-.phone-inline-textarea { width: 100%; min-height: 96px; resize: vertical; border: 1px solid #3ea6e8; border-radius: 8px; background: #0e1a26; color: #e9edf2; font-size: 12.5px; line-height: 1.5; padding: 8px 10px; }
 .bot-inspector-edit-tip { margin: 0 0 12px; font-size: 11.5px; line-height: 1.5; color: var(--text-2); }
 
 
 /* ---------- Bot 编排工作台 v2：TG 真实 PageView 预览 + schema 驱动右侧面板 ---------- */
-.phone-sim-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; background: #17324a; border-bottom: 1px solid rgba(255, 255, 255, .08); color: #cfe6fb; font-size: 11px; }
-.phone-sim-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.phone-sim-exit { border: 1px solid rgba(255, 255, 255, .18); background: rgba(255, 255, 255, .06); color: #e9edf2; border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer; }
 .phone-text-area.is-sim { cursor: default; }
 .bot-inspector-section { margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
 .bot-inspector-section:last-child { margin-bottom: 4px; }
@@ -1213,3 +1208,13 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 /* v3.6：动态变量在正文中完整显示（不截断、不省略，保留换行与全部内容） */
 .bot-token.var-dynamic { display: inline-block; max-width: 100%; box-sizing: border-box; white-space: pre-wrap; word-break: break-word; vertical-align: middle; line-height: 1.6; padding: 3px 7px; margin: 3px 1px; user-select: all; }
 .bot-dyn-pop .bot-token.var-dynamic.bot-dyn-token { display: inline-flex; white-space: nowrap; padding: 0 5px; margin: 0; vertical-align: baseline; user-select: none; }
+
+/* v3.7：实时预览（真实 Telegram HTML 渲染）与单页头部退出 */
+.phone-head-exit { border: 0; background: rgba(62, 166, 232, .18); color: #8fd0ff; border-radius: 8px; padding: 4px 8px; min-height: 24px; font-size: 10.5px; font-weight: 600; white-space: nowrap; flex: none; }
+.phone-head-exit:hover { background: rgba(62, 166, 232, .3); color: #e9edf2; }
+.phone-text strong, .phone-text b { font-weight: 700; color: #f4f8fc; }
+.phone-text em, .phone-text i { font-style: italic; }
+.phone-text code { background: rgba(255, 255, 255, .09); border-radius: 4px; padding: 0 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: #e2edf7; }
+.phone-text a { color: #6ab3f3; text-decoration: underline; }
+.phone-text blockquote { margin: 4px 0; padding-left: 8px; border-left: 2px solid rgba(255, 255, 255, .18); color: #c9d6e2; }
+.phone-bot-card.is-live .phone-text-area { padding-top: 12px; }
