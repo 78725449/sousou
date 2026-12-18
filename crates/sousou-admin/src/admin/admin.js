@@ -4129,6 +4129,7 @@ const BOT_SCHEMA = {
   capabilities: [], builtin_pages: [], boards: [], actions: [],
   kinds: [], click_modes: [], special_kinds: [], brand: {}, bot_username: '',
   reply_keyboard: [], commands: [], input_field_placeholder: '🔍 输入关键词搜索...', menu_button_text: '',
+  body_vars: { config: [], dynamic: [] }, body_templates: {},
 };
 const BOT_BRAND_VARS = [
   { token: '{品牌}', raw: '{brand}', cls: 'var-brand', label: '品牌名' },
@@ -4140,25 +4141,6 @@ function botMenuLocalizeTokens(raw) {
   let out = String(raw == null ? '' : raw);
   for (const v of BOT_BRAND_VARS) out = out.split(v.raw).join(v.token);
   return out;
-}
-function botMenuHighlightTokens(container, text) {
-  const input = String(text == null ? '' : text);
-  const re = /(\{品牌\}|\{英文\}|\{频道\}|\{备用\}|\{brand\}|\{latin\}|\{channel\}|\{backup\})/g;
-  const nodes = [];
-  let last = 0;
-  for (const m of input.matchAll(re)) {
-    if (m.index > last) nodes.push(document.createTextNode(input.slice(last, m.index)));
-    const token = m[0];
-    const hit = BOT_BRAND_VARS.find((v) => v.token === token || v.raw === token);
-    const span = document.createElement('span');
-    span.className = `var-token ${hit ? hit.cls : ''}`.trim();
-    span.textContent = hit ? hit.token : token;
-    nodes.push(span);
-    last = m.index + token.length;
-  }
-  if (last < input.length) nodes.push(document.createTextNode(input.slice(last)));
-  container.replaceChildren(...nodes);
-  container.append(document.createTextNode('\n'));
 }
 const BOT_VISIBILITY = [
   ['all', '全部'],
@@ -4313,12 +4295,15 @@ async function renderBots() {
   BOT_SCHEMA.reply_keyboard = Array.isArray(schemaData.reply_keyboard) ? schemaData.reply_keyboard : [];
   BOT_SCHEMA.commands = Array.isArray(schemaData.commands) ? schemaData.commands : [];
   BOT_SCHEMA.input_field_placeholder = schemaData.input_field_placeholder || '输入关键词搜索...';
+  BOT_SCHEMA.body_vars = schemaData.body_vars || { config: [], dynamic: [] };
+  BOT_SCHEMA.body_templates = schemaData.body_templates || {};
 
   const bots = Array.isArray(ov.bots) ? ov.bots : [];
   const botUsername = (publicMenu && publicMenu.bot_username ? String(publicMenu.bot_username).replace(/^@/, '') : '')
     || String(BOT_SCHEMA.bot_username || '').replace(/^@/, '') || 'sousou_bot';
   // rootText 只保存后台配置的原始模板（含 {brand} 等占位），渲染后的欢迎语来自 previewRoot.text。
   let rootText = rootData && typeof rootData.text === 'string' ? rootData.text : '';
+  let rootHintText = rootData && typeof rootData.hint === 'string' ? rootData.hint : '';
   let rootSaveTimer = null;
   let all = Array.isArray(menuData.menu_items) ? menuData.menu_items.map((n) => ({ ...n })) : [];
   let previewRoot = null;
@@ -4982,16 +4967,18 @@ async function renderBots() {
     paintAll();
   };
 
-  const scheduleRootSave = (text) => {
-    rootText = text;
+  const scheduleRootSave = (text = rootText, hint = rootHintText) => {
+    if (typeof text === 'string') rootText = text;
+    if (typeof hint === 'string') rootHintText = hint;
     setSaveStatus('待保存…', 'pending');
     if (rootSaveTimer) clearTimeout(rootSaveTimer);
     rootSaveTimer = setTimeout(async () => {
       rootSaveTimer = null;
       setSaveStatus('保存中…', 'saving');
       try {
-        const res = await api('/api/admin/menu-root', { method: 'POST', body: { text: rootText } });
+        const res = await api('/api/admin/menu-root', { method: 'POST', body: { text: rootText, hint: rootHintText } });
         if (res && typeof res.text === 'string') rootText = res.text;
+        if (res && typeof res.hint === 'string') rootHintText = res.hint;
         setSaveStatus('已自动保存', 'saved');
         await loadPreview();
       } catch (err) {
@@ -5210,7 +5197,9 @@ async function renderBots() {
         : (previewFor === 'root' ? previewRoot : null);
 
     let bodyText = '';
-    if (realPage && typeof realPage.text === 'string' && realPage.text !== '') {
+    if (!currentPage && !simPreview && rootText.trim()) {
+      bodyText = botMenuPlainText(botMenuExpandBrand(rootText));
+    } else if (realPage && typeof realPage.text === 'string' && realPage.text !== '') {
       bodyText = botMenuPlainText(realPage.text);
     } else if (simPreview) {
       bodyText = '（该页面暂无正文）';
@@ -5547,6 +5536,18 @@ async function renderBots() {
     }
     if (rows.length) card.append(kb);
     chat.append(card);
+    // /start 真实流程 = 第一条欢迎语（含内联菜单）+ 第二条输入框提示（携带 ReplyKeyboardMarkup）。
+    if (!currentPage && !simPreview) {
+      const hintTpl = rootHintText.trim() ? rootHintText : ((BOT_SCHEMA.body_templates && BOT_SCHEMA.body_templates.start_hint) || '');
+      const hintText = rootHintText.trim()
+        ? botMenuPlainText(botMenuExpandBrand(rootHintText)).trim()
+        : ((previewRoot && previewRoot.hint_text) || botMenuPlainText(botMenuExpandBrand(hintTpl))).trim();
+      if (hintText) {
+        chat.append(h('div', { class: 'phone-bot-card phone-hint-card' },
+          h('div', { class: 'phone-text-area' },
+            h('div', { class: 'phone-text', text: hintText }))));
+      }
+    }
     screen.append(chat);
 
     const cmdPop = h('div', { class: 'phone-cmd-pop', role: 'listbox', 'aria-label': '命令列表', hidden: true });
@@ -5803,17 +5804,6 @@ async function renderBots() {
     }
   };
 
-  const insertTextAtCursor = (ta, text) => {
-    const start = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
-    const end = ta.selectionEnd == null ? ta.value.length : ta.selectionEnd;
-    ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
-    const pos = start + text.length;
-    ta.selectionStart = pos;
-    ta.selectionEnd = pos;
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    ta.focus();
-  };
-
   let helpPop = null;
   const closeHelpPop = () => {
     if (helpPop) { helpPop.remove(); helpPop = null; }
@@ -5848,27 +5838,337 @@ async function renderBots() {
     h('span', { text: title }),
     helpText ? helpDot(helpText) : null);
 
-  const makeHighlightedEditor = ({ value = '', placeholder = '', rows = 4, ariaLabel = '页面正文', onInput } = {}) => {
-    const ta = h('textarea', { rows, class: 'bot-body-input', placeholder, 'aria-label': ariaLabel });
-    const hl = h('pre', { class: 'bot-body-highlight', 'aria-hidden': 'true' });
-    const wrap = h('div', { class: 'bot-body-editor' }, hl, ta);
-    const syncHighlight = () => botMenuHighlightTokens(hl, ta.value);
-    const setValue = (v) => {
-      ta.value = v == null ? '' : String(v);
-      syncHighlight();
-    };
-    ta.value = String(value == null ? '' : value);
-    syncHighlight();
-    ta.addEventListener('input', () => { syncHighlight(); if (onInput) onInput(ta.value); });
-    ta.addEventListener('scroll', () => { hl.scrollTop = ta.scrollTop; hl.scrollLeft = ta.scrollLeft; });
-    return { wrap, ta, setValue, syncHighlight };
+  const BOT_VAR_CLASS = { '品牌': 'var-brand', '英文': 'var-latin', '频道': 'var-channel', '备用': 'var-backup' };
+  const botTokenCanon = (key) => {
+    const k = String(key || '').trim();
+    if (k === 'brand') return '品牌';
+    if (k === 'latin') return '英文';
+    if (k === 'channel') return '频道';
+    if (k === 'backup') return '备用';
+    return k;
+  };
+  const botVarMap = () => {
+    const map = new Map();
+    for (const v of BOT_BRAND_VARS) {
+      const key = v.token.slice(1, -1);
+      map.set(key, { key, label: v.label, description: '系统设置 → 品牌配置', kind: 'config' });
+    }
+    for (const v of ((BOT_SCHEMA.body_vars && BOT_SCHEMA.body_vars.dynamic) || [])) {
+      map.set(v.key, { ...v, kind: 'dynamic' });
+    }
+    return map;
+  };
+  const botDynamicVarsFor = (templateKey) => {
+    if (!templateKey) return [];
+    const dyn = (BOT_SCHEMA.body_vars && BOT_SCHEMA.body_vars.dynamic) || [];
+    return dyn.filter((v) => Array.isArray(v.templates) && v.templates.includes(templateKey));
+  };
+  const templateKeyForNode = (node) => {
+    if (!node) return '';
+    const p = node.payload && typeof node.payload === 'object' ? node.payload : {};
+    switch (node.kind) {
+      case 'submenu': return 'submenu';
+      case 'builtin': {
+        const page = String(p.page || '');
+        return page === 'earn_invite' ? 'me_invite' : page;
+      }
+      case 'hot_keywords': return 'hot_keywords';
+      case 'category_list': return 'category_list';
+      case 'ranking_index': return 'ranking_index';
+      case 'ranking_board': return 'ranking_board';
+      case 'page': return 'help';
+      case 'action':
+        if (p.action === 'me') return 'me_overview';
+        if (p.action === 'earn') return 'earn';
+        if (p.action === 'group_manage') return 'me_assets_group';
+        if (p.action === 'channel_manage') return 'me_assets_channel';
+        return '';
+      default: return '';
+    }
   };
 
-  const brandVarChips = (ta) => h('div', { class: 'bot-var-chips' },
-    BOT_BRAND_VARS.map((v) => h('button', {
-      type: 'button', class: `bot-var-chip ${v.cls}`, title: `插入 ${v.token}（${v.label}）`, text: v.token,
-      onclick: () => insertTextAtCursor(ta, v.token),
-    })));
+  const botConfigValue = (key) => {
+    const b = BOT_SCHEMA.brand || brandState || {};
+    switch (key) {
+      case '品牌': return String(b.name || '');
+      case '英文': return String(b.latin || '');
+      case '频道': return String(b.official_channel || '');
+      case '备用': return String(b.backup_bot || '');
+      default: return '';
+    }
+  };
+  const botConfigValueMap = () => {
+    const out = {};
+    for (const v of BOT_BRAND_VARS) {
+      const key = v.token.slice(1, -1);
+      out[key] = botConfigValue(key);
+    }
+    return out;
+  };
+
+  /** 行内 Token 编辑器：普通文字可编辑；{变量} 为不可编辑原子胶囊（显示变量当前内容，未配置/无结果时显示变量定义名）。 */
+  const makeTokenEditor = ({ value = '', placeholder = '', ariaLabel = '页面正文', onInput, onBlur } = {}) => {
+    const varMap = botVarMap();
+    const varValues = new Map(Object.entries(botConfigValueMap()));
+    const editor = h('div', {
+      class: 'bot-token-editor',
+      contenteditable: 'true',
+      role: 'textbox',
+      'aria-multiline': 'true',
+      'aria-label': ariaLabel,
+      'data-placeholder': placeholder || '',
+      spellcheck: 'false',
+    });
+    const wrap = h('div', { class: 'bot-body-editor' }, editor);
+    let composing = false;
+    let savedRange = null;
+
+    const tokenDisplayText = (key) => {
+      const raw = varValues.get(key);
+      const flat = botMenuPlainText(String(raw == null ? '' : raw)).replace(/\s+/g, ' ').trim();
+      if (!flat) return key;
+      return flat.length > 28 ? `${flat.slice(0, 28)}…` : flat;
+    };
+    const decorateToken = (span) => {
+      const key = span.dataset.token || '';
+      const spec = varMap.get(key);
+      const raw = botMenuPlainText(String(varValues.get(key) == null ? '' : varValues.get(key))).trim();
+      span.textContent = tokenDisplayText(key);
+      span.title = `${spec ? (spec.label || key) + ' · ' + key : key}${spec && spec.description ? ' · ' + spec.description : ''}${raw ? ' · 当前内容：' + (raw.length > 120 ? raw.slice(0, 120) + '…' : raw) : ' · 未配置 / 暂无内容'}`;
+    };
+    const tokenSpan = (rawKey) => {
+      const canonical = botTokenCanon(rawKey);
+      const spec = varMap.get(canonical);
+      const span = document.createElement('span');
+      const cls = spec && spec.kind === 'dynamic' ? 'var-dynamic' : (BOT_VAR_CLASS[canonical] || 'var-config');
+      span.className = `bot-token ${cls}`;
+      span.setAttribute('contenteditable', 'false');
+      span.dataset.token = canonical;
+      decorateToken(span);
+      return span;
+    };
+    const appendParsed = (parent, text) => {
+      const str = String(text == null ? '' : text);
+      const re = /\{([^{}\n]{1,32})\}/g;
+      let last = 0;
+      let m;
+      while ((m = re.exec(str))) {
+        if (m.index > last) parent.append(document.createTextNode(str.slice(last, m.index)));
+        const canonical = botTokenCanon(m[1]);
+        if (varMap.has(canonical)) parent.append(tokenSpan(canonical));
+        else parent.append(document.createTextNode(m[0]));
+        last = m.index + m[0].length;
+      }
+      if (last < str.length) parent.append(document.createTextNode(str.slice(last)));
+    };
+    const serializeChildren = (node) => {
+      let out = '';
+      for (const child of node.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          out += (child.nodeValue || '').replace(/\u200b/g, '').replace(/\u00a0/g, ' ');
+        } else if (child.nodeType === Node.ELEMENT_NODE) {
+          if (child.classList.contains('bot-token')) {
+            out += '{' + (child.dataset.token || child.textContent || '') + '}';
+          } else if (child.tagName === 'BR') {
+            out += '\n';
+          } else {
+            const isBlock = child.tagName === 'DIV' || child.tagName === 'P';
+            if (isBlock && out && !out.endsWith('\n')) out += '\n';
+            out += serializeChildren(child);
+          }
+        }
+      }
+      return out;
+    };
+    const serialize = () => serializeChildren(editor);
+    const syncEmpty = () => editor.classList.toggle('is-empty', serialize().length === 0);
+    const emit = () => {
+      syncEmpty();
+      if (onInput) onInput(serialize());
+    };
+    const saveSelection = () => {
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount) return;
+      const r = sel.getRangeAt(0);
+      if (editor.contains(r.startContainer) && editor.contains(r.endContainer)) savedRange = r.cloneRange();
+    };
+    const currentRange = () => {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount) {
+        const r = sel.getRangeAt(0);
+        if (editor.contains(r.startContainer) && editor.contains(r.endContainer)) return r.cloneRange();
+      }
+      if (savedRange && editor.contains(savedRange.startContainer)) return savedRange.cloneRange();
+      const end = document.createRange();
+      end.selectNodeContents(editor);
+      end.collapse(false);
+      return end;
+    };
+    const setCaretAfter = (node) => {
+      const sel = window.getSelection();
+      if (!sel) return;
+      sel.removeAllRanges();
+      const r = document.createRange();
+      if (node && node.parentNode) r.setStartAfter(node);
+      else { r.selectNodeContents(editor); r.collapse(false); }
+      r.collapse(true);
+      sel.addRange(r);
+      savedRange = r.cloneRange();
+    };
+    const insertText = (text) => {
+      if (!text) return;
+      const r = currentRange();
+      r.deleteContents();
+      const tn = document.createTextNode(String(text).replace(/\r\n/g, '\n'));
+      r.insertNode(tn);
+      editor.focus();
+      setCaretAfter(tn);
+      emit();
+    };
+    const insertParsedText = (text) => {
+      const raw = String(text || '').replace(/\r\n/g, '\n');
+      if (!raw) return;
+      const r = currentRange();
+      r.deleteContents();
+      const frag = document.createDocumentFragment();
+      appendParsed(frag, raw);
+      const nodes = Array.from(frag.childNodes);
+      r.insertNode(frag);
+      editor.focus();
+      if (nodes.length) setCaretAfter(nodes[nodes.length - 1]);
+      emit();
+    };
+    const insertToken = (rawKey) => {
+      const canonical = botTokenCanon(rawKey);
+      if (!canonical) return;
+      const r = currentRange();
+      r.deleteContents();
+      const span = tokenSpan(canonical);
+      r.insertNode(span);
+      const zw = document.createTextNode('\u200b');
+      span.after(zw);
+      editor.focus();
+      setCaretAfter(zw);
+      emit();
+    };
+    const removeAdjacentToken = (direction) => {
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount) return false;
+      const r = sel.getRangeAt(0);
+      if (!r.collapsed || !editor.contains(r.startContainer)) return false;
+      const sc = r.startContainer;
+      const so = r.startOffset;
+      let cand = null;
+      if (sc.nodeType === Node.TEXT_NODE) {
+        if (direction === 'back' && so === 0) {
+          let sib = sc.previousSibling;
+          while (sib && sib.nodeType === Node.TEXT_NODE && !(sib.nodeValue || '').replace(/\u200b/g, '')) sib = sib.previousSibling;
+          if (sib && sib.nodeType === Node.ELEMENT_NODE && sib.classList.contains('bot-token')) cand = sib;
+        } else if (direction === 'fwd' && so === (sc.nodeValue || '').length) {
+          let sib = sc.nextSibling;
+          while (sib && sib.nodeType === Node.TEXT_NODE && !(sib.nodeValue || '').replace(/\u200b/g, '')) sib = sib.nextSibling;
+          if (sib && sib.nodeType === Node.ELEMENT_NODE && sib.classList.contains('bot-token')) cand = sib;
+        }
+      } else if (sc === editor) {
+        const idx = direction === 'back' ? so - 1 : so;
+        const sib = editor.childNodes[idx];
+        if (sib && sib.nodeType === Node.ELEMENT_NODE && sib.classList.contains('bot-token')) cand = sib;
+      }
+      if (!cand) return false;
+      const next = cand.nextSibling;
+      if (next && next.nodeType === Node.TEXT_NODE && !(next.nodeValue || '').replace(/\u200b/g, '')) next.remove();
+      const marker = document.createTextNode('\u200b');
+      cand.replaceWith(marker);
+      setCaretAfter(marker);
+      emit();
+      return true;
+    };
+    const setValue = (v) => {
+      editor.replaceChildren();
+      appendParsed(editor, v == null ? '' : String(v));
+      syncEmpty();
+      savedRange = null;
+    };
+    editor.addEventListener('keydown', (e) => {
+      if (e.isComposing || composing) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        insertText('\n');
+      } else if (e.key === 'Backspace') {
+        if (removeAdjacentToken('back')) e.preventDefault();
+      } else if (e.key === 'Delete') {
+        if (removeAdjacentToken('fwd')) e.preventDefault();
+      }
+    });
+    editor.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const text = ((e.clipboardData || window.clipboardData) && (e.clipboardData || window.clipboardData).getData('text/plain')) || '';
+      if (text) insertParsedText(text);
+    });
+    editor.addEventListener('compositionstart', () => { composing = true; });
+    editor.addEventListener('compositionend', () => { composing = false; saveSelection(); emit(); });
+    editor.addEventListener('input', () => { if (composing) return; saveSelection(); emit(); });
+    editor.addEventListener('keyup', saveSelection);
+    editor.addEventListener('mouseup', saveSelection);
+    editor.addEventListener('focus', saveSelection);
+    editor.addEventListener('blur', () => { saveSelection(); if (onBlur) onBlur(serialize()); });
+    editor.addEventListener('drop', (e) => e.preventDefault());
+    setValue(value);
+    const setVarValues = (values) => {
+      if (!values) return;
+      for (const [k, v] of Object.entries(values)) {
+        varValues.set(botTokenCanon(k), String(v == null ? '' : v));
+      }
+      editor.querySelectorAll('.bot-token').forEach((span) => decorateToken(span));
+    };
+    return {
+      wrap,
+      el: editor,
+      setValue,
+      getValue: serialize,
+      insertToken,
+      setVarValues,
+      focus: () => editor.focus(),
+      setPlaceholder: (text) => editor.setAttribute('data-placeholder', text || ''),
+    };
+  };
+
+  /** 底部变量栏：配置变量色块（有配置显示内容，无配置显示变量名） + 动态变量选择器（选定义名，插入后显示内容）。 */
+  const makeVarBar = (editor, templateKey) => {
+    const dynVars = templateKey ? botDynamicVarsFor(templateKey) : [];
+    const configChips = BOT_BRAND_VARS.map((v) => {
+      const key = v.token.slice(1, -1);
+      const value = botConfigValue(key).trim();
+      const label = value || v.token;
+      return h('button', {
+        type: 'button', class: `bot-var-chip ${v.cls}`,
+        title: `插入变量 {${key}}（${v.label}）${value ? ' · 当前内容：' + value : ' · 未配置，显示变量名'}`,
+        text: label.length > 20 ? label.slice(0, 20) + '…' : label,
+        onmousedown: (e) => e.preventDefault(),
+        onclick: () => editor.insertToken(key),
+      });
+    });
+    let dynSelect = null;
+    if (dynVars.length) {
+      dynSelect = h('select', {
+        class: 'bot-dyn-select', 'aria-label': '添加动态变量', title: '选择动态变量（插入后显示该变量在当前页面的实时内容）',
+      });
+      dynSelect.append(h('option', { value: '', text: '＋ 动态变量' }));
+      for (const v of dynVars) {
+        dynSelect.append(h('option', { value: v.key, text: `{${v.key}}` }));
+        const opt = dynSelect.lastElementChild;
+        if (opt && v.description) opt.title = v.description;
+      }
+      dynSelect.addEventListener('change', () => {
+        const key = dynSelect.value;
+        if (!key) return;
+        editor.insertToken(key);
+        dynSelect.value = '';
+      });
+    }
+    return h('div', { class: 'bot-var-bar' },
+      h('div', { class: 'bot-var-chips' }, ...configChips, dynSelect));
+  };
 
   const targetValueOf = (node) => {
     if (!node) return 'submenu';
@@ -6107,9 +6407,8 @@ async function renderBots() {
         paintPhone();
         scheduleBotProfileSave();
       });
-      const shortEditor = makeHighlightedEditor({
+      const shortEditor = makeTokenEditor({
         value: botMenuLocalizeTokens(profileForm.short_description || ''),
-        rows: 3,
         ariaLabel: '简介',
         placeholder: defaults.short_description ? botMenuLocalizeTokens(defaults.short_description) : 'Bot 资料页简介',
         onInput: (value) => {
@@ -6119,11 +6418,9 @@ async function renderBots() {
           scheduleBotProfileSave();
         },
       });
-      shortEditor.ta.maxLength = limits.short_description;
       const shortCount = h('span', { class: 'bot-char-count', text: `${String(profileForm.short_description || '').length}/${limits.short_description}` });
-      const descEditor = makeHighlightedEditor({
+      const descEditor = makeTokenEditor({
         value: botMenuLocalizeTokens(profileForm.description || ''),
-        rows: 6,
         ariaLabel: '描述',
         placeholder: defaults.description ? botMenuLocalizeTokens(defaults.description) : '首次打开聊天时的说明',
         onInput: (value) => {
@@ -6133,7 +6430,6 @@ async function renderBots() {
           scheduleBotProfileSave();
         },
       });
-      descEditor.ta.maxLength = limits.description;
       const descCount = h('span', { class: 'bot-char-count', text: `${String(profileForm.description || '').length}/${limits.description}` });
       const resetField = (key, editor, count, limit) => {
         const v = botMenuLocalizeTokens(defaults[key] || '');
@@ -6162,12 +6458,12 @@ async function renderBots() {
             h('div', { class: 'bot-body-head' },
               sectionTitle('简介', 'Bot API setMyShortDescription（0–120 字符）：显示在 Bot 资料页的简介区域，支持品牌变量，点击下方色块插入。'),
               shortCount, shortReset),
-            shortEditor.wrap, brandVarChips(shortEditor.ta)),
+            shortEditor.wrap, makeVarBar(shortEditor, '')),
           h('div', { class: 'bot-inspector-section is-grow' },
             h('div', { class: 'bot-body-head' },
               sectionTitle('描述', 'Bot API setMyDescription（0–512 字符）：用户首次打开与 Bot 的私聊时显示，支持品牌变量，点击下方色块插入。'),
               descCount, descReset),
-            descEditor.wrap, brandVarChips(descEditor.ta)))));
+            descEditor.wrap, makeVarBar(descEditor, '')))));
       return;
     }
     if (botMenuDesigner.menuButton) {
@@ -6236,39 +6532,58 @@ async function renderBots() {
     const sel = view.selected;
     if (!sel) {
       saveStatusEl = null;
-      let rootDirty = false;
-      const rootSeq = ++bodySeq;
-      const expandedPreview = h('div', { class: 'bot-expand-preview', text: rootText.trim() ? botMenuExpandBrand(rootText) : '当前使用内置默认欢迎语' });
-      const rootEditor = makeHighlightedEditor({
-        value: botMenuLocalizeTokens(rootText || ''),
-        rows: 4,
-        ariaLabel: '根欢迎语',
-        placeholder: '内置欢迎语加载中…',
-        onInput: (value) => {
-          rootDirty = true;
-          expandedPreview.textContent = value.trim() ? botMenuExpandBrand(value) : '当前使用内置默认欢迎语';
-          scheduleRootSave(value);
+      const defaultRootTpl = (BOT_SCHEMA.body_templates && BOT_SCHEMA.body_templates.root) || '';
+      const defaultHintTpl = (BOT_SCHEMA.body_templates && BOT_SCHEMA.body_templates.start_hint) || '';
+      const effectiveRootTpl = rootText.trim() ? rootText : defaultRootTpl;
+      const effectiveHintTpl = rootHintText.trim() ? rootHintText : defaultHintTpl;
+      let rootEditor;
+      let hintEditor;
+      const rootResetBtn = h('button', {
+        type: 'button', class: 'bot-link-btn', text: '恢复默认',
+        onclick: () => {
+          rootEditor.setValue(botMenuLocalizeTokens(defaultRootTpl));
+          scheduleRootSave('', rootHintText);
         },
       });
-      // 未自定义时把 /start 当前的真实内置欢迎语回显进输入框（不改不落库）。
-      const applyRootPreview = async () => {
-        if (rootDirty || rootText.trim()) return;
-        let text = previewRoot && typeof previewRoot.text === 'string' ? previewRoot.text : '';
-        if (!text) {
-          try {
-            const p = await api(`/api/admin/menu-preview${previewParams()}`);
-            if (p && typeof p.text === 'string') text = p.text;
-          } catch (_) { return; }
-        }
-        if (rootSeq !== bodySeq || rootDirty || rootText.trim()) return;
-        const plain = botMenuPlainText(text).trim();
-        if (plain && !rootEditor.ta.value.trim()) {
-          rootEditor.setValue(plain);
-          expandedPreview.textContent = plain;
-          rootEditor.ta.placeholder = '留空使用内置欢迎语；支持 HTML 与变量占位';
-        }
-      };
-      applyRootPreview();
+      rootEditor = makeTokenEditor({
+        value: botMenuLocalizeTokens(effectiveRootTpl),
+        ariaLabel: '根欢迎语',
+        placeholder: '编辑 /start 欢迎语文案，或插入品牌变量…',
+        onInput: (value) => {
+          scheduleRootSave(value, rootHintText);
+          paintPhone();
+        },
+        onBlur: () => {
+          if (!rootEditor.getValue().trim() && defaultRootTpl) {
+            rootEditor.setValue(botMenuLocalizeTokens(defaultRootTpl));
+            paintPhone();
+          }
+        },
+      });
+      const hintResetBtn = h('button', {
+        type: 'button', class: 'bot-link-btn', text: '恢复默认',
+        onclick: () => {
+          hintEditor.setValue(botMenuLocalizeTokens(defaultHintTpl));
+          scheduleRootSave(rootText, '');
+          paintPhone();
+        },
+      });
+      hintEditor = makeTokenEditor({
+        value: botMenuLocalizeTokens(effectiveHintTpl),
+        ariaLabel: '输入框提示消息',
+        placeholder: '第二条消息提示文案…',
+        onInput: (value) => {
+          scheduleRootSave(rootText, value);
+          paintPhone();
+        },
+        onBlur: () => {
+          if (!hintEditor.getValue().trim() && defaultHintTpl) {
+            hintEditor.setValue(botMenuLocalizeTokens(defaultHintTpl));
+            paintPhone();
+          }
+        },
+      });
+      hintEditor.el.classList.add('is-compact');
       const searchInput = h('input', { type: 'search', placeholder: '文案或 ID', 'aria-label': '快速定位按钮' });
       const resultsEl = h('div', { class: 'bot-quick-results' });
       const jumpTo = (node) => {
@@ -6301,10 +6616,17 @@ async function renderBots() {
             h('h3', { text: rootText.trim() ? '根菜单（自定义欢迎语）' : '根菜单' }))),
         h('div', { class: 'bot-inspector-scroll' },
           h('div', { class: 'bot-inspector-section is-grow' },
-            sectionTitle('根欢迎语', '编辑 /start 欢迎语原文；支持 Telegram HTML；变量 {品牌} {英文} {频道} {备用} 点击下方色块插入，发送时展开；留空恢复内置欢迎语。'),
+            h('div', { class: 'bot-body-head' },
+              sectionTitle('第一条消息 · 根欢迎语', '触发 /start 时发送的第一条消息；支持 Telegram HTML；文字可自由编辑，品牌变量以彩色 token 嵌入（点击下方色块插入）；清空恢复内置欢迎语。'),
+              rootResetBtn),
             rootEditor.wrap,
-            brandVarChips(rootEditor.ta),
-            expandedPreview),
+            makeVarBar(rootEditor, 'root')),
+          h('div', { class: 'bot-inspector-section' },
+            h('div', { class: 'bot-body-head' },
+              sectionTitle('第二条消息 · 输入框提示', '紧随其后的第二条消息，携带 ReplyKeyboardMarkup（🏠 首页 / 🧭 发现 / 👤 我的）；清空恢复内置提示。'),
+              hintResetBtn),
+            hintEditor.wrap,
+            makeVarBar(hintEditor, 'start_hint')),
           h('div', { class: 'bot-inspector-section bot-quick-section' },
             h('label', { class: 'field' },
               h('span', { class: 'bot-field-label' }, '快速定位按钮'),
@@ -6365,67 +6687,64 @@ async function renderBots() {
       targetSelect.el);
     const targetExtras = h('div', { class: 'bot-target-extras' });
 
-    // ---- 3. 页面正文：当前内容回显 + 中文变量高亮 ----
+    // ---- 3. 页面正文：Token 模板（可编辑文案 + 不可编辑变量） ----
     const bodyKinds = ['submenu', 'builtin', 'hot_keywords', 'category_list', 'ranking_index', 'ranking_board', 'page'];
+    const bodyTplKey = templateKeyForNode(sel);
+    const defaultBodyTpl = (BOT_SCHEMA.body_templates && BOT_SCHEMA.body_templates[bodyTplKey]) || '';
     const bodySourceHint = h('span', { class: 'bot-body-source' });
     const bodyResetBtn = h('button', { type: 'button', class: 'bot-link-btn', text: '恢复内置', hidden: true });
-    const bodyEditor = makeHighlightedEditor({
-      value: sel.body_text ? botMenuLocalizeTokens(sel.body_text) : '',
-      rows: 4,
+    let bodyEditor;
+    const refreshBodySource = () => {
+      const custom = !!(sel.body_text && sel.body_text.trim());
+      bodySourceHint.textContent = custom ? '已自定义模板' : '当前使用内置模板';
+      bodyResetBtn.hidden = !custom;
+    };
+    bodyEditor = makeTokenEditor({
+      value: botMenuLocalizeTokens(sel.body_text && sel.body_text.trim() ? sel.body_text : defaultBodyTpl),
       ariaLabel: '页面正文',
-      placeholder: '留空使用内置正文；输入后覆盖内置正文',
+      placeholder: '编辑正文文案或插入变量…',
       onInput: (value) => {
         bodyDirty = true;
         sel.body_text = value;
         refreshBodySource();
         scheduleSave(sel.id, 500);
       },
+      onBlur: () => {
+        if (!sel.body_text || !sel.body_text.trim()) {
+          bodyEditor.setValue(botMenuLocalizeTokens(defaultBodyTpl));
+          refreshBodySource();
+        }
+      },
     });
-    const refreshBodySource = () => {
-      const custom = !!(sel.body_text && sel.body_text.trim());
-      bodySourceHint.textContent = custom ? '已覆盖内置正文' : (bodyEditor.ta.value.trim() ? '当前内置正文（编辑即覆盖）' : '');
-      bodyResetBtn.hidden = !custom;
-    };
-    const applyBodyPreview = async () => {
-      if (bodyDirty || (sel.body_text && sel.body_text.trim())) return;
-      const seq = ++bodySeq;
-      let text = '';
-      if (view.currentPage && Number(view.currentPage.id) === Number(sel.id) && previewFor === Number(view.currentPage.id) && previewPage && typeof previewPage.text === 'string') {
-        text = previewPage.text;
-      } else {
-        try {
-          const p = await api(`/api/admin/menu-preview${previewParams({ node_id: Number(sel.id) })}`);
-          if (p && typeof p.text === 'string') text = p.text;
-        } catch (_) { return; }
-      }
-      if (seq !== bodySeq || bodyDirty || (sel.body_text && sel.body_text.trim())) return;
-      const plain = botMenuPlainText(text).trim();
-      if (plain) {
-        bodyEditor.setValue(plain);
-        refreshBodySource();
-      }
-    };
-    bodyResetBtn.addEventListener('click', async () => {
+    bodyResetBtn.addEventListener('click', () => {
       bodyDirty = false;
       sel.body_text = '';
-      bodyEditor.setValue('');
+      bodyEditor.setValue(botMenuLocalizeTokens(defaultBodyTpl));
       refreshBodySource();
       scheduleSave(sel.id, 0);
-      await applyBodyPreview();
     });
+    if (bodyTplKey && botDynamicVarsFor(bodyTplKey).length) {
+      api(`/api/admin/menu-preview${previewParams({ node_id: Number(sel.id) })}`).then((p) => {
+        if (!p || !Array.isArray(p.body_vars)) return;
+        if (Number(botMenuDesigner.selected) !== Number(sel.id)) return;
+        const vals = {};
+        for (const v of p.body_vars) vals[v.key] = v.value || '';
+        bodyEditor.setVarValues(vals);
+      }).catch(() => {});
+    }
     const bodyField = h('div', { class: 'bot-inspector-section is-grow' },
       h('div', { class: 'bot-body-head' },
-        sectionTitle('页面正文', '留空时显示并跟随内置动态正文；编辑后保存为正文覆盖。支持 Telegram HTML 与变量占位（点击下方色块插入）。'),
+        sectionTitle('页面正文', '正文由可编辑文案 + 不可编辑变量 token 组成：配置变量来自系统设置，动态变量由页面实时数据填充；直接编辑文字或插入变量；清空恢复内置模板。'),
         bodySourceHint, bodyResetBtn),
-      bodyEditor.wrap, brandVarChips(bodyEditor.ta));
+      bodyEditor.wrap,
+      makeVarBar(bodyEditor, bodyTplKey));
     const syncBodyField = () => {
       const show = bodyKinds.includes(sel.kind);
       bodyField.hidden = !show;
       if (!show) return;
-      bodyEditor.ta.placeholder = sel.kind === 'submenu'
-        ? '自定义菜单正文（支持 HTML）'
-        : '留空使用内置动态正文；填写后覆盖';
-      if (!sel.body_text || !sel.body_text.trim()) applyBodyPreview();
+      bodyEditor.setPlaceholder(sel.kind === 'submenu'
+        ? '自定义菜单正文（支持 HTML 与变量）'
+        : '编辑页面文案或插入变量；清空恢复内置模板');
       refreshBodySource();
     };
     const renderTargetExtras = () => {

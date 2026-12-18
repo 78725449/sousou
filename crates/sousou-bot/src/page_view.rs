@@ -71,6 +71,20 @@ impl ButtonSpec {
     }
 }
 
+/// 页面正文的模板元数据：说明 `body` 由哪个默认模板（含 `{变量}` token）与哪些动态变量实时渲染而来。
+/// Telegram/MiniApp 适配器只读 `body`；后台编排器利用它把所有页面统一还原成可编辑的 token 模板。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BodyTemplateMeta {
+    /// 模板键（root / submenu / hot_keywords / 各 builtin page key …），决定可用动态变量集合。
+    pub key: &'static str,
+    /// 内置默认模板（含 `{配置变量}` 与 `{动态变量}` 占位）。
+    pub default_template: String,
+    /// 本次实际使用的模板（节点正文覆盖存在时覆盖默认模板）。
+    pub template: String,
+    /// 本次渲染用到的动态变量值（HTML 安全；由页面渲染器提供）。
+    pub vars: std::collections::BTreeMap<&'static str, String>,
+}
+
 /// 适配器无关的一页内容。`title` 只用于导航/预览元数据，`body` 才是消息正文。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageView {
@@ -79,6 +93,8 @@ pub struct PageView {
     pub rows: Vec<Vec<ButtonSpec>>,
     /// 产出本页的能力 id（用于埋点、权限与三个适配器对齐）。
     pub capability: Option<&'static str>,
+    /// 正文模板元数据（仅模板驱动的页面有；供后台编排器把正文还原为 token 模板）。
+    pub body_template: Option<BodyTemplateMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +130,7 @@ pub const MAX_CALLBACK_BYTES: usize = 64;
 
 impl PageView {
     pub fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
-        Self { title: title.into(), body: body.into(), rows: Vec::new(), capability: None }
+        Self { title: title.into(), body: body.into(), rows: Vec::new(), capability: None, body_template: None }
     }
 
     pub fn with_capability(mut self, id: &'static str) -> Self {

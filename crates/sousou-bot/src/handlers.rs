@@ -544,8 +544,9 @@ async fn handle_message(
             .reply_markup(kb)
             .await?;
         // SOSO 同款第二条提示消息：携带 ReplyKeyboardMarkup（首页 / 发现 / 我的）与输入框占位符。
+        let hint = crate::menu::start_hint_text(&ctx).await;
         let _ = bot
-            .send_message(msg.chat.id, "👇 在输入框发送你想找的关键词")
+            .send_message(msg.chat.id, hint)
             .reply_markup(reply_keyboard_markup())
             .await;
         return Ok(());
@@ -1668,9 +1669,31 @@ pub struct MenuPreviewButton {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+pub struct MenuPreviewVar {
+    pub key: String,
+    pub label: String,
+    pub description: String,
+    /// `config` = 品牌配置变量；`dynamic` = 页面实时数据变量。
+    pub kind: &'static str,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct MenuPreviewPage {
     pub text: String,
     pub rows: Vec<Vec<MenuPreviewButton>>,
+    /// 当前生效的正文模板（节点覆盖优先，否则为默认模板）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_template: Option<String>,
+    /// 内置默认正文模板。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_template_default: Option<String>,
+    /// 模板 key（submenu / hot_keywords / 各 builtin page key …）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_template_key: Option<String>,
+    /// 当前页面可用变量（配置 + 动态）及其实时渲染值。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_vars: Vec<MenuPreviewVar>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1682,6 +1705,61 @@ pub struct MenuRootPreview {
     pub rows: Vec<Vec<MenuPreviewButton>>,
     /// 聊天底部常驻菜单按钮文案（仅在配置了 https public_base_url 时存在）。
     pub menu_button: Option<String>,
+    /// /start 第二条消息（输入框提示语）的真实文案。
+    pub hint_text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_template_default: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_template_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_vars: Vec<MenuPreviewVar>,
+}
+
+fn preview_var_list(
+    template_key: &str,
+    brand: &crate::brand::Brand,
+    values: &std::collections::BTreeMap<&'static str, String>,
+) -> Vec<MenuPreviewVar> {
+    let mut out = Vec::new();
+    for spec in crate::body_vars::CONFIG_VARS {
+        out.push(MenuPreviewVar {
+            key: spec.key.to_string(),
+            label: spec.label.to_string(),
+            description: spec.description.to_string(),
+            kind: "config",
+            value: crate::body_vars::resolve_var(spec.key, brand, values).unwrap_or_default(),
+        });
+    }
+    for spec in crate::body_vars::dynamic_vars_for(template_key) {
+        out.push(MenuPreviewVar {
+            key: spec.key.to_string(),
+            label: spec.label.to_string(),
+            description: spec.description.to_string(),
+            kind: "dynamic",
+            value: values.get(spec.key).cloned().unwrap_or_default(),
+        });
+    }
+    out
+}
+
+fn preview_page_view(page: &PageView, brand: &crate::brand::Brand) -> MenuPreviewPage {
+    let mut out = MenuPreviewPage {
+        text: page.text().to_string(),
+        rows: preview_rows(page.rows.clone()),
+        body_template: None,
+        body_template_default: None,
+        body_template_key: None,
+        body_vars: Vec::new(),
+    };
+    if let Some(meta) = &page.body_template {
+        out.body_template = Some(meta.template.clone());
+        out.body_template_default = Some(meta.default_template.clone());
+        out.body_template_key = Some(meta.key.to_string());
+        out.body_vars = preview_var_list(meta.key, brand, &meta.vars);
+    }
+    out
 }
 
 fn preview_button(b: &crate::page_view::ButtonSpec) -> MenuPreviewButton {
@@ -2028,11 +2106,20 @@ pub async fn preview_menu_root(
     let page = start_page(&ctx).await;
     let text = page.body.clone();
     let rows = preview_rows(page.rows);
+    let (default_tpl, effective_tpl) = crate::menu::root_welcome_templates(&ctx).await;
+    let hint_text = crate::menu::start_hint_text(&ctx).await;
+    let empty = std::collections::BTreeMap::new();
+    let body_vars = preview_var_list("root", &ctx.brand, &empty);
     MenuRootPreview {
         text,
         fixed_rows: Vec::new(),
         rows,
         menu_button,
+        hint_text,
+        body_template: Some(effective_tpl),
+        body_template_default: Some(default_tpl),
+        body_template_key: Some("root".to_string()),
+        body_vars,
     }
 }
 
@@ -2116,7 +2203,7 @@ pub async fn preview_capability(
     let brand = crate::brand::load(&engine).await;
     let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
     let page = capability_preview_page(&ctx, uid, display_name, capability, args).await?;
-    Some(MenuPreviewPage { text: page.text().to_string(), rows: preview_rows(page.rows) })
+    Some(preview_page_view(&page, &ctx.brand))
 }
 
 /// Admin preview: 按 Bot 真实渲染路径生成指定菜单节点的文本与完整键盘（含内置页默认按钮 / 能力页）。
@@ -2145,7 +2232,7 @@ pub async fn preview_menu_node(
             capability_preview_page(&ctx, uid, display_name, capability, args).await?
         }
     };
-    Some(MenuPreviewPage { text: page.text().to_string(), rows: preview_rows(page.rows) })
+    Some(preview_page_view(&page, &ctx.brand))
 }
 /// 编排页模拟器：用与线上 Bot 相同的 PageView 渲染器/搜索引擎处理一条命令或关键词消息。
 /// 只读、无副作用（不发送 Telegram 请求、不记搜索日志）；供后台手机模拟「发送消息」。
@@ -2175,7 +2262,7 @@ pub async fn simulate_bot_message(
             },
             _ => start_page(&ctx).await,
         };
-        return Some(MenuPreviewPage { text: page.text().to_string(), rows: preview_rows(page.rows) });
+        return Some(preview_page_view(&page, &ctx.brand));
     }
     if input.starts_with('/') {
         let name = command_head(input).trim_start_matches('/').to_ascii_lowercase();
@@ -2210,7 +2297,7 @@ pub async fn simulate_bot_message(
                 .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
             },
         };
-        return Some(MenuPreviewPage { text: page.text().to_string(), rows: preview_rows(page.rows) });
+        return Some(preview_page_view(&page, &ctx.brand));
     }
 
     // 关键词搜索：与 Bot 私聊搜索同一 SearchEngine + render_search_page。
@@ -2241,7 +2328,7 @@ pub async fn simulate_bot_message(
         Err(e) => PageView::new("", format!("搜索暂时不可用：{}", html_escape(&e.to_string())))
             .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
     };
-    Some(MenuPreviewPage { text: page.text().to_string(), rows: preview_rows(page.rows) })
+    Some(preview_page_view(&page, &ctx.brand))
 }
 
 #[cfg(test)]

@@ -148,7 +148,8 @@ pub(crate) async fn configured_menu_rows(ctx: &BotRuntimeContext) -> Vec<Vec<But
     menu_rows_for(ctx, &roots, &hash)
 }
 
-pub(crate) async fn root_welcome_text(ctx: &BotRuntimeContext) -> String {
+pub(crate) async fn root_welcome_templates(ctx: &BotRuntimeContext) -> (String, String) {
+    let default = crate::body_vars::default_template("root").unwrap_or_default().to_string();
     let custom = ctx
         .engine
         .storage
@@ -158,21 +159,34 @@ pub(crate) async fn root_welcome_text(ctx: &BotRuntimeContext) -> String {
         .flatten()
         .and_then(|v| v.as_str().map(|s| s.to_string()))
         .filter(|s| !s.trim().is_empty());
-    match custom {
-        Some(text) => ctx.brand.expand(&text),
-        None => start_welcome(&ctx.brand),
-    }
+    let effective = custom.unwrap_or_else(|| default.clone());
+    (default, effective)
 }
 
-fn start_welcome(brand: &crate::brand::Brand) -> String {
-    // 对齐 SOSO 采集版 /start 欢迎语（品牌名走变量；两段合并为一条消息发送）。
-    format!(
-        "🔍 发送关键词来寻找群组、频道或视频。\n\
-🚀 每月 500万+ 用户用 {latin} 搜遍全网\n\
-群组 · 频道 · 视频\n\n\
-👇 在输入框发送你想找的关键词",
-        latin = brand.latin,
-    )
+pub(crate) async fn root_welcome_text(ctx: &BotRuntimeContext) -> String {
+    let (_, effective) = root_welcome_templates(ctx).await;
+    crate::body_vars::resolve_template(&effective, &ctx.brand, &std::collections::BTreeMap::new())
+}
+
+/// /start 第二条消息（带 ReplyKeyboardMarkup 的提示语）的默认/生效模板。
+pub(crate) async fn start_hint_templates(ctx: &BotRuntimeContext) -> (String, String) {
+    let default = crate::body_vars::default_template("start_hint").unwrap_or_default().to_string();
+    let custom = ctx
+        .engine
+        .storage
+        .get_setting("bot_menu_start_hint")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .filter(|s| !s.trim().is_empty());
+    let effective = custom.unwrap_or_else(|| default.clone());
+    (default, effective)
+}
+
+pub(crate) async fn start_hint_text(ctx: &BotRuntimeContext) -> String {
+    let (_, effective) = start_hint_templates(ctx).await;
+    crate::body_vars::resolve_template(&effective, &ctx.brand, &std::collections::BTreeMap::new())
 }
 
 /// /start 主菜单：仅编排层根节点（对齐 SOSO 8 入口），作为 PageView 交给 Telegram 适配器。
@@ -194,12 +208,35 @@ pub(crate) fn menu_back_callback(node: &MenuItem, hash: &str) -> String {
 }
 
 /// 渲染任意菜单树节点：builtin 动态页 / submenu 自定义子菜单 / 叶子快捷方式。
-pub(crate) fn menu_node_text_override(ctx: &BotRuntimeContext, node: &MenuItem, default_text: String) -> String {
-    if node.body_text.trim().is_empty() {
-        default_text
-    } else {
-        ctx.brand.expand(&node.body_text)
+/// 把节点正文覆盖（模板）写回 PageView.body_template，再统一按 token 模板重新渲染正文；
+/// 这样动态变量由页面渲染器提供、文案覆盖只改模板，不再整段覆盖动态数据。
+fn apply_node_body_template(ctx: &BotRuntimeContext, node: &MenuItem, page: &mut PageView) {
+    if let Some(meta) = page.body_template.as_mut() {
+        if !node.body_text.trim().is_empty() {
+            meta.template = node.body_text.trim().to_string();
+        }
+        page.body = crate::body_vars::resolve_template(&meta.template, &ctx.brand, &meta.vars);
+    } else if !node.body_text.trim().is_empty() {
+        page.body = crate::body_vars::resolve_template(
+            &node.body_text,
+            &ctx.brand,
+            &std::collections::BTreeMap::new(),
+        );
     }
+}
+
+fn submenu_page_template(ctx: &BotRuntimeContext, node: &MenuItem) -> (String, String, std::collections::BTreeMap<&'static str, String>) {
+    let default_tpl = crate::body_vars::default_template("submenu")
+        .unwrap_or_default()
+        .to_string();
+    let mut vars: std::collections::BTreeMap<&'static str, String> = std::collections::BTreeMap::new();
+    vars.insert("按钮名", html_escape(&ctx.brand.expand(&node.label)));
+    let effective = if node.body_text.trim().is_empty() {
+        default_tpl.clone()
+    } else {
+        node.body_text.trim().to_string()
+    };
+    (default_tpl, effective, vars)
 }
 
 fn capability_for_page(page: &str) -> &'static str {
@@ -242,47 +279,50 @@ pub(crate) async fn render_menu_node(
         "builtin" => {
             let page_name = node.payload.get("page").and_then(|v| v.as_str()).unwrap_or("");
             let mut page = render_builtin_page(ctx, uid, display_name, page_name, &back_cb).await?;
-            page.body = menu_node_text_override(ctx, node, page.body);
+            apply_node_body_template(ctx, node, &mut page);
             page.capability = Some(capability_for_page(page_name));
             page.rows.extend(menu_rows_for(ctx, &children, &hash));
             page.push_row(vec![ButtonSpec::callback("🔙 返回", back_cb)]);
             Some(page)
         }
         "submenu" => {
-            let text = if node.body_text.trim().is_empty() {
-                format!("<b>{}</b>", html_escape(&ctx.brand.expand(&node.label)))
-            } else {
-                ctx.brand.expand(&node.body_text)
-            };
-            let mut page = PageView::new("", menu_node_text_override(ctx, node, text)).with_capability("menu.tree");
+            let (default_tpl, effective, vars) = submenu_page_template(ctx, node);
+            let body = crate::body_vars::resolve_template(&effective, &ctx.brand, &vars);
+            let mut page = PageView::new("", body).with_capability("menu.tree");
+            page.body_template = Some(crate::page_view::BodyTemplateMeta {
+                key: "submenu",
+                default_template: default_tpl,
+                template: effective,
+                vars,
+            });
             page.rows = menu_rows_for(ctx, &children, &hash);
             page.push_row(vec![ButtonSpec::callback("🔙 返回", back_cb)]);
             Some(page)
         }
         "hot_keywords" => {
             let mut page = render_hot_page(ctx, HotWindow::DEFAULT).await;
-            page.body = menu_node_text_override(ctx, node, page.body);
+            apply_node_body_template(ctx, node, &mut page);
             Some(page)
         }
         "category_list" => {
             let mut page = render_discover_categories(ctx).await;
-            page.body = menu_node_text_override(ctx, node, page.body);
+            apply_node_body_template(ctx, node, &mut page);
             Some(page)
         }
         "ranking_index" => {
             let mut page = render_rank_overview(ctx).await;
-            page.body = menu_node_text_override(ctx, node, page.body);
+            apply_node_body_template(ctx, node, &mut page);
             Some(page)
         }
         "ranking_board" => {
             let board = node.payload.get("board").and_then(|v| v.as_str()).unwrap_or("");
             let mut page = render_rank_board(ctx, board).await;
-            page.body = menu_node_text_override(ctx, node, page.body);
+            apply_node_body_template(ctx, node, &mut page);
             Some(page)
         }
         "page" => {
             let mut page = render_help_home(ctx).await;
-            page.body = menu_node_text_override(ctx, node, page.body);
+            apply_node_body_template(ctx, node, &mut page);
             Some(page)
         }
         "action" => {
@@ -293,19 +333,22 @@ pub(crate) async fn render_menu_node(
                 "channel_manage" => Some(render_me_assets(ctx, uid, "channel").await),
                 _ => None,
             }?;
-            page.body = menu_node_text_override(ctx, node, page.body);
+            apply_node_body_template(ctx, node, &mut page);
             Some(page)
         }
         _ => {
             if children.is_empty() {
                 None
             } else {
-                let text = if node.body_text.trim().is_empty() {
-                    format!("<b>{}</b>", html_escape(&ctx.brand.expand(&node.label)))
-                } else {
-                    node.body_text.clone()
-                };
-                let mut page = PageView::new("", menu_node_text_override(ctx, node, text)).with_capability("menu.tree");
+                let (default_tpl, effective, vars) = submenu_page_template(ctx, node);
+                let body = crate::body_vars::resolve_template(&effective, &ctx.brand, &vars);
+                let mut page = PageView::new("", body).with_capability("menu.tree");
+                page.body_template = Some(crate::page_view::BodyTemplateMeta {
+                    key: "submenu",
+                    default_template: default_tpl,
+                    template: effective,
+                    vars,
+                });
                 page.rows = menu_rows_for(ctx, &children, &hash);
                 page.push_row(vec![ButtonSpec::callback("🔙 返回", back_cb)]);
                 Some(page)

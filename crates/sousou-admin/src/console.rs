@@ -4961,23 +4961,77 @@ async fn get_menu_root_admin(State(st): State<AdminState>) -> ApiResult {
         .await?
         .and_then(|v| v.as_str().map(|s| s.to_string()))
         .unwrap_or_default();
-    Ok(Json(json!({ "text": text })))
+    let hint = st
+        .engine
+        .storage
+        .get_setting("bot_menu_start_hint")
+        .await?
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
+    Ok(Json(json!({ "text": text, "hint": hint })))
 }
 
 #[derive(Deserialize)]
 struct MenuRootReq {
     #[serde(default)]
     text: String,
+    #[serde(default)]
+    hint: Option<String>,
 }
 
 async fn set_menu_root_admin(State(st): State<AdminState>, Json(body): Json<MenuRootReq>) -> ApiResult {
     let text = body.text.trim().to_string();
+    if !text.is_empty() {
+        sousou_bot::body_vars::validate_template(&text, "root")
+            .map_err(|e| ApiError::bad_request(format!("body template: {e}")))?;
+    }
     st.engine
         .storage
         .put_setting("bot_menu_root_text", &json!(text))
         .await?;
+    let hint = body.hint.map(|s| s.trim().to_string());
+    if let Some(h) = &hint {
+        if !h.is_empty() {
+            sousou_bot::body_vars::validate_template(h, "start_hint")
+                .map_err(|e| ApiError::bad_request(format!("body template: {e}")))?;
+        }
+        st.engine
+            .storage
+            .put_setting("bot_menu_start_hint", &json!(h))
+            .await?;
+    }
+    let saved_hint = st
+        .engine
+        .storage
+        .get_setting("bot_menu_start_hint")
+        .await?
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
     audit(&st, "menu.root.update", "menu_root", json!({})).await;
-    Ok(Json(json!({ "text": text })))
+    Ok(Json(json!({ "text": text, "hint": saved_hint })))
+}
+
+fn menu_template_key<'a>(kind: &str, payload: &'a serde_json::Value) -> Option<&'a str> {
+    match kind {
+        "submenu" => Some("submenu"),
+        "builtin" => {
+            let page = payload.get("page").and_then(|v| v.as_str())?;
+            Some(if page == "earn_invite" { "me_invite" } else { page })
+        }
+        "hot_keywords" => Some("hot_keywords"),
+        "category_list" => Some("category_list"),
+        "ranking_index" => Some("ranking_index"),
+        "ranking_board" => Some("ranking_board"),
+        "page" => Some("help"),
+        "action" => match payload.get("action").and_then(|v| v.as_str()) {
+            Some("me") => Some("me_overview"),
+            Some("earn") => Some("earn"),
+            Some("group_manage") => Some("me_assets_group"),
+            Some("channel_manage") => Some("me_assets_channel"),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -5077,6 +5131,13 @@ async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(body): Json<M
         }
         _ => {}
     }
+    let body_text_trimmed = body.body_text.trim();
+    if !body_text_trimmed.is_empty() {
+        let tpl_key = menu_template_key(kind, &payload).unwrap_or("");
+        sousou_bot::body_vars::validate_template(body_text_trimmed, tpl_key)
+            .map_err(|e| ApiError::bad_request(format!("body template: {e}")))?;
+    }
+
     let visibility = match body.visibility.trim() {
         "" | "all" => "all".to_string(),
         "private" => "private".to_string(),
@@ -6093,6 +6154,11 @@ pub async fn admin_orchestration_schema(State(st): State<AdminState>) -> ApiResu
             { "id": "new_message", "title": "下条打开", "description": "发送一条新消息" },
             { "id": "url", "title": "打开链接", "description": "直接打开 URL / WebApp" },
         ],
+        "body_vars": {
+            "config": sousou_bot::body_vars::CONFIG_VARS,
+            "dynamic": sousou_bot::body_vars::DYNAMIC_VARS,
+        },
+        "body_templates": sousou_bot::body_vars::all_templates(),
         "brand": brand,
         "menu_button_text": brand.menu_button_text(),
         "bot_username": st.config.bot_endpoints.first().map(|b| b.username.clone()),

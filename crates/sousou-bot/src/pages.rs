@@ -52,7 +52,47 @@ pub fn builtin_page_spec(key: &str) -> Option<&'static BuiltinPageSpec> {
 }
 
 fn view(text: String, rows: Vec<Vec<ButtonSpec>>) -> PageView {
-    PageView { title: String::new(), body: text, rows, capability: None }
+    PageView { title: String::new(), body: text, rows, capability: None, body_template: None }
+}
+
+/// 模板驱动页面：正文由 `body_vars::default_template(key)` + 动态变量渲染，
+/// 同时把模板元数据挂到 PageView，Telegram / MiniApp / 后台编排共用同一份结果。
+fn tpl_view(
+    ctx: &BotRuntimeContext,
+    key: &'static str,
+    vars: &[(&'static str, String)],
+    rows: Vec<Vec<ButtonSpec>>,
+) -> PageView {
+    let mut map: std::collections::BTreeMap<&'static str, String> = std::collections::BTreeMap::new();
+    for (k, v) in vars {
+        map.insert(*k, v.clone());
+    }
+    let tpl = crate::body_vars::default_template(key).unwrap_or_default().to_string();
+    let body = crate::body_vars::resolve_template(&tpl, &ctx.brand, &map);
+    let mut pv = view(body, rows);
+    pv.body_template = Some(crate::page_view::BodyTemplateMeta {
+        key,
+        default_template: tpl.clone(),
+        template: tpl,
+        vars: map,
+    });
+    pv
+}
+
+/// 无 ctx 参数的静态模板页（仅配置变量，不含运行期数据）。
+fn static_tpl_view(key: &'static str, rows: Vec<Vec<ButtonSpec>>) -> PageView {
+    let brand = crate::brand::current();
+    let map = std::collections::BTreeMap::new();
+    let tpl = crate::body_vars::default_template(key).unwrap_or_default().to_string();
+    let body = crate::body_vars::resolve_template(&tpl, &brand, &map);
+    let mut pv = view(body, rows);
+    pv.body_template = Some(crate::page_view::BodyTemplateMeta {
+        key,
+        default_template: tpl.clone(),
+        template: tpl,
+        vars: map,
+    });
+    pv
 }
 /// 🧭 发现领域及关键词（Miniapp 发现页左侧领域导航与 Bot「发现」共用）。
 /// 发现领域的热度来源：近三天热搜池（先有搜索计数，再有领域归属）。
@@ -66,10 +106,10 @@ pub(crate) async fn discover_hot_clusters(
 /// 未归类的热搜词进入「新热词」桶。
 pub(crate) async fn render_discover_categories(ctx: &BotRuntimeContext) -> PageView {
     let (clusters, _unmatched) = discover_hot_clusters(ctx).await;
-    let text = if clusters.is_empty() {
-        "🧭 发现领域\n\n暂无分类，请在后台「热搜管理 → 内容分类」创建。".to_string()
+    let hint = if clusters.is_empty() {
+        "暂无分类，请在后台「热搜管理 → 内容分类」创建。".to_string()
     } else {
-        "🧭 发现领域\n\n点击领域查看关键词：".to_string()
+        "点击领域查看关键词：".to_string()
     };
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     let mut row: Vec<ButtonSpec> = Vec::new();
@@ -86,7 +126,7 @@ pub(crate) async fn render_discover_categories(ctx: &BotRuntimeContext) -> PageV
         rows.push(row);
     }
     rows.push(vec![ButtonSpec::callback("🔙 返回", "a:nav.start")]);
-    view(text, rows).with_capability("discover.categories")
+    tpl_view(ctx, "category_list", &[("分类提示", hint)], rows).with_capability("discover.categories")
 }
 
 /// 🧭 领域关键词（menu|discover|<idx> / menu|discover|new）：
@@ -239,7 +279,7 @@ pub(crate) fn short_button_label(text: &str, max_chars: usize) -> String {
 
 pub(crate) async fn render_rank_overview(ctx: &BotRuntimeContext) -> PageView {
     let defs = ordered_ranking_defs(&ctx.engine.storage.list_ranking_defs().await.unwrap_or_default());
-    let mut text = String::from("<b>🏆 排行榜</b>\n按收录与运营数据定时重算；点下方按钮查看完整榜单。\n");
+    let mut sections: Vec<String> = Vec::new();
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     let mut btn_row: Vec<ButtonSpec> = Vec::new();
     for d in &defs {
@@ -252,23 +292,22 @@ pub(crate) async fn render_rank_overview(ctx: &BotRuntimeContext) -> PageView {
             .flatten()
             .and_then(|s| s.items.as_array().cloned())
             .unwrap_or_default();
-        text.push_str(&format!(
-            "\n<b>{} {}</b>\n",
-            rank_board_icon(&d.key),
-            escape_html(&d.title)
-        ));
+        let mut sec = format!("<b>{} {}</b>\n", rank_board_icon(&d.key), escape_html(&d.title));
         if items.is_empty() {
-            text.push_str("暂无达标榜单数据\n");
+            sec.push_str("暂无达标榜单数据");
         } else {
-            for (i, it) in items.iter().take(3).enumerate() {
-                let title = rank_item_title(it);
-                text.push_str(&format!(
-                    "{}. {}\n",
-                    i + 1,
-                    escape_html(if title.is_empty() { "—" } else { title.as_str() })
-                ));
-            }
+            let lines: Vec<String> = items
+                .iter()
+                .take(3)
+                .enumerate()
+                .map(|(i, it)| {
+                    let title = rank_item_title(it);
+                    format!("{}. {}", i + 1, escape_html(if title.is_empty() { "—" } else { title.as_str() }))
+                })
+                .collect();
+            sec.push_str(&lines.join("\n"));
         }
+        sections.push(sec);
         btn_row.push(ButtonSpec::callback(
             format!("{} {}", rank_board_icon(&d.key), d.title),
             format!("a:ranking.board:{}", d.key),
@@ -281,7 +320,8 @@ pub(crate) async fn render_rank_overview(ctx: &BotRuntimeContext) -> PageView {
         rows.push(btn_row);
     }
     rows.push(vec![ButtonSpec::callback("🔙 返回", "a:nav.start")]);
-    view(text, rows).with_capability("ranking.overview")
+    tpl_view(ctx, "ranking_index", &[("榜单总览", sections.join("\n\n"))], rows)
+        .with_capability("ranking.overview")
 }
 
 pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> PageView {
@@ -298,16 +338,12 @@ pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> Pag
         .flatten()
         .and_then(|s| s.items.as_array().cloned())
         .unwrap_or_default();
-    let mut text = format!(
-        "<b>{} {}</b>\n",
-        rank_board_icon(&def.key),
-        escape_html(&def.title)
-    );
+    let board_title = format!("{} {}", rank_board_icon(&def.key), escape_html(&def.title));
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
-    if items.is_empty() {
-        text.push_str("\n暂无达标榜单数据");
+    let entries_text = if items.is_empty() {
+        "暂无达标榜单数据".to_string()
     } else {
-        text.push('\n');
+        let mut lines: Vec<String> = Vec::new();
         for (i, it) in items.iter().take(10).enumerate() {
             let title = rank_item_title(it);
             let title_disp = if title.is_empty() {
@@ -316,16 +352,11 @@ pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> Pag
                 title.clone()
             };
             let sub = rank_item_sub(it, &def.key);
-            text.push_str(&format!(
-                "{}. <b>{}</b>{}\n",
-                i + 1,
-                escape_html(&title_disp),
-                if sub.is_empty() {
-                    String::new()
-                } else {
-                    format!("\n   <i>{}</i>", escape_html(&sub))
-                }
-            ));
+            let mut line = format!("{}. <b>{}</b>", i + 1, escape_html(&title_disp));
+            if !sub.is_empty() {
+                line.push_str(&format!("\n   <i>{}</i>", escape_html(&sub)));
+            }
+            lines.push(line);
             if i < 5 && !title.is_empty() {
                 let token = query_token(&title);
                 if ctx.engine.storage.put_query_token(&token, &title).await.is_ok() {
@@ -336,12 +367,19 @@ pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> Pag
                 }
             }
         }
-    }
+        lines.join("\n")
+    };
     rows.push(vec![
         ButtonSpec::callback("🔙 返回榜单", "a:ranking.overview"),
         ButtonSpec::callback("🏠 首页", "a:nav.start"),
     ]);
-    view(text, rows).with_capability("ranking.board")
+    tpl_view(
+        ctx,
+        "ranking_board",
+        &[("榜单标题", board_title), ("榜单条目", entries_text)],
+        rows,
+    )
+    .with_capability("ranking.board")
 }
 // ============================================================================
 // 我的 / 营销中心 / 充值 / 邀请 / 增长台 / 增长报表 / 召回提醒
@@ -462,44 +500,55 @@ pub(crate) async fn render_me_overview(
     let first = a.owned.first().map(|g| g.chat_title.clone()).unwrap_or_default();
     let auto = a.groups.len();
     let assist = a.channels.len();
-    let mut text = String::new();
-    text.push_str("👤 <b>我的</b>\n");
-    text.push_str(&format!("🆔 {} · {}\n\n", uid, html_escape(display_name)));
-    text.push_str("💰 余额\n");
-    text.push_str(&format!(
-        "营销 {} · 联盟 {} · 邀请 0.0000\n",
-        fmt_usdt4(a.wallet.ad_balance_cents),
-        fmt_usdt4(a.wallet.earning_balance_cents)
-    ));
-    text.push_str("💸 提现：小程序提交，管理员审核。\n\n");
-    text.push_str(&format!("🏘 我的群 {} · 频道 {}\n", a.groups.len(), a.channels.len()));
-    text.push_str(&format!("📌 待办：自动自荐 {} · 助力 {}\n", auto, assist));
-    if first.is_empty() {
-        text.push_str("🎯 建议先做：添加群组或频道后生成增长建议");
+    let suggestion = if first.is_empty() {
+        "添加群组或频道后生成增长建议".to_string()
     } else {
-        text.push_str(&format!("🎯 建议先做：为「{}」开启自荐", html_escape(&first)));
-    }
-    let _ = auto;
-    view(text, Vec::new()).with_capability("me.overview")
+        format!("为「{}」开启自荐", html_escape(&first))
+    };
+    tpl_view(
+        ctx,
+        "me_overview",
+        &[
+            ("用户ID", uid.to_string()),
+            ("用户昵称", html_escape(display_name)),
+            ("营销余额", fmt_usdt4(a.wallet.ad_balance_cents)),
+            ("联盟余额", fmt_usdt4(a.wallet.earning_balance_cents)),
+            ("群组数", a.groups.len().to_string()),
+            ("频道数", a.channels.len().to_string()),
+            ("待办自荐", auto.to_string()),
+            ("待办助力", assist.to_string()),
+            ("增长建议", suggestion),
+        ],
+        Vec::new(),
+    )
+    .with_capability("me.overview")
 }
 
 pub(crate) async fn render_me_marketing(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let a = me_assets(ctx, uid).await;
     let analytics = ctx.engine.storage.query_analytics(30, 5).await.ok();
-    let mut text = String::new();
-    text.push_str(&format!("📈 <b>{} 营销中心</b>\n\n", ctx.brand.name));
-    text.push_str(&format!("🪙 营销余额: {} USDT\n\n", fmt_usdt2(a.wallet.ad_balance_cents)));
-    text.push_str("📊 <b>平台搜索活跃（近30天）</b>\n");
-    if let Some(an) = analytics {
-        text.push_str(&format!("• 总搜索：{}\n• 活跃用户：{}\n", an.total_queries, an.unique_users));
+    let stats = if let Some(an) = analytics {
+        let mut lines = vec![
+            format!("• 总搜索：{}", an.total_queries),
+            format!("• 活跃用户：{}", an.unique_users),
+        ];
         for (bot, cnt) in an.by_bot.iter().take(6) {
-            text.push_str(&format!("• @{} 搜索：{}\n", html_escape(bot), cnt));
+            lines.push(format!("• @{} 搜索：{}", html_escape(bot), cnt));
         }
+        lines.join("\n")
     } else {
-        text.push_str("• 暂无统计数据\n");
-    }
-    text.push_str("\n👇 请选择广告类型");
-    view(text, Vec::new()).with_capability("me.marketing")
+        "• 暂无统计数据".to_string()
+    };
+    tpl_view(
+        ctx,
+        "me_marketing",
+        &[
+            ("营销余额", fmt_usdt2(a.wallet.ad_balance_cents)),
+            ("平台活跃统计", stats),
+        ],
+        Vec::new(),
+    )
+    .with_capability("me.marketing")
 }
 
 pub(crate) async fn render_me_bills(ctx: &BotRuntimeContext, uid: i64) -> PageView {
@@ -509,49 +558,43 @@ pub(crate) async fn render_me_bills(ctx: &BotRuntimeContext, uid: i64) -> PageVi
         .list_payment_orders_for_user(uid, 10)
         .await
         .unwrap_or_default();
-    let mut text = String::from("📜 <b>历史账单</b>\n");
-    if orders.is_empty() {
-        text.push_str("\n暂无充值订单。");
+    let bills_text = if orders.is_empty() {
+        "\n暂无充值订单。".to_string()
     } else {
-        for o in &orders {
-            let st = match o.status.as_str() {
-                "paid" => "已支付",
-                "pending" | "created" => "待支付",
-                "expired" => "已过期",
-                "failed" => "失败",
-                other => other,
-            };
-            text.push_str(&format!(
-                "\n🧾 <code>{}</code>\n{} · {}\n",
-                html_escape(&o.order_id),
-                fmt_usdt2(o.amount_cents),
-                st
-            ));
-        }
-    }
-    view(text, Vec::new()).with_capability("me.billing")
+        let blocks: Vec<String> = orders
+            .iter()
+            .map(|o| {
+                let st = match o.status.as_str() {
+                    "paid" => "已支付",
+                    "pending" | "created" => "待支付",
+                    "expired" => "已过期",
+                    "failed" => "失败",
+                    other => other,
+                };
+                format!("\n🧾 <code>{}</code>\n{} · {}", html_escape(&o.order_id), fmt_usdt2(o.amount_cents), st)
+            })
+            .collect();
+        blocks.join("\n")
+    };
+    tpl_view(ctx, "me_bills", &[("账单列表", bills_text)], Vec::new()).with_capability("me.billing")
 }
 
 pub(crate) fn render_me_recharge(_back_cb: &str) -> PageView {
-    view("👇 请选择存款方式".to_string(), Vec::new()).with_capability("me.recharge")
+    static_tpl_view("me_recharge", Vec::new()).with_capability("me.recharge")
 }
 
 pub(crate) fn render_me_usdt(ctx: &BotRuntimeContext) -> PageView {
     let Some(pay) = &ctx.payment else {
-        return view(
-            "⚠️ 当前实例未配置在线支付，请联系管理员手动充值。".to_string(),
+        return tpl_view(
+            ctx,
+            "me_usdt",
+            &[("充值说明", "⚠️ 当前实例未配置在线支付，请联系管理员手动充值。".to_string())],
             Vec::new(),
-        ).with_capability("me.recharge");
+        )
+        .with_capability("me.recharge");
     };
     let p = pay.provider();
     let s = pay.settings();
-    let text = format!(
-        "💳 <b>USDT (TRC20) 充值</b>\n\n支持 {} / {}\n单笔 {} – {} USDT\n支付成功后自动到账。\n\n请选择充值金额：",
-        p.token().to_uppercase(),
-        p.network(),
-        fmt_usdt2(s.min_cents),
-        fmt_usdt2(s.max_cents)
-    );
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     for cents in [1000_i64, 5000, 10000] {
         if cents >= s.min_cents && cents <= s.max_cents {
@@ -559,7 +602,14 @@ pub(crate) fn render_me_usdt(ctx: &BotRuntimeContext) -> PageView {
         }
     }
     rows.push(vec![me_cb("✏️ 自定义金额", "a:me.recharge:custom")]);
-    view(text, rows).with_capability("me.recharge")
+    let detail = format!(
+        "支持 {} / {}\n单笔 {} – {} USDT\n支付成功后自动到账。\n\n请选择充值金额：",
+        p.token().to_uppercase(),
+        p.network(),
+        fmt_usdt2(s.min_cents),
+        fmt_usdt2(s.max_cents)
+    );
+    tpl_view(ctx, "me_usdt", &[("充值说明", detail)], rows).with_capability("me.recharge")
 }
 
 pub(crate) async fn render_me_invite(
@@ -580,25 +630,22 @@ pub(crate) async fn render_me_invite(
         pct_encode(&link),
         pct_encode(&share_text)
     );
-    let mut text = String::new();
-    text.push_str("💌 <b>邀请好友</b>\n\n");
-    text.push_str("🎁 分享奖励：每邀请 1 个有效用户，奖励 0.2024 USDT\n");
-    text.push_str("🎁 二级分享奖励：好友再邀请 1 个有效用户，奖励 0.002 USDT\n");
-    text.push_str("🎁 搜索奖励：好友每次使用搜索，最高奖励 0.03 USDT\n");
-    text.push_str("🎁 二级搜索奖励：好友的好友搜索，奖励 0.0009 USDT\n\n");
-    text.push_str("💡 奖励余额满 30 USDT 可在小程序申请提现，管理员人工审核后处理\n");
-    text.push_str("🛡️ 正常收益会继续累计；异常流量会在提现审核时复核\n");
-    text.push_str("⚠️ 虚假用户/刷量会被封禁并取消违规收益\n\n");
-    text.push_str("💰 奖励余额: 0.0000\n");
-    text.push_str("💰 预计今日搜索收益: 0（次日发放到奖励余额）\n");
-    text.push_str(&format!("👛 群主收益余额: {}\n\n", fmt_usdt4(a.wallet.earning_balance_cents)));
-    text.push_str("🔗 邀请链接（点击复制）：\n");
-    text.push_str(&format!("<code>{}</code>", html_escape(&link)));
     let _ = back_cb;
     let rows = vec![
         vec![me_url("📨 电报分享 ↗", &tg_share), me_url("𝕏 分享到 X ↗", &x_share)],
     ];
-    view(text, rows).with_capability("me.invite")
+    tpl_view(
+        ctx,
+        "me_invite",
+        &[
+            ("奖励余额", "0.0000".to_string()),
+            ("今日预估收益", "0（次日发放到奖励余额）".to_string()),
+            ("群主收益余额", fmt_usdt4(a.wallet.earning_balance_cents)),
+            ("邀请链接", html_escape(&link)),
+        ],
+        rows,
+    )
+    .with_capability("me.invite")
 }
 
 pub(crate) async fn growth_state(ctx: &BotRuntimeContext, chat_id: i64) -> serde_json::Value {
@@ -698,131 +745,154 @@ pub(crate) async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> PageV
     let auto = a.owned.len().saturating_sub(snap.self_on);
     let first_off = snap.self_off_first.clone().unwrap_or_default();
     let first_html = html_escape(&first_off);
-    let mut text = String::new();
-    text.push_str(&format!("🚀 <b>{}增长台</b>\n", ctx.brand.name));
-    text.push_str("把搜索曝光、免费增长、付费放大和商业承接放在一个地方。\n\n");
-    text.push_str("📊 <b>经营总览</b>\n");
-    text.push_str(&format!("管理资产：群组 {} · 频道 {}\n", a.groups.len(), a.channels.len()));
-    text.push_str(&format!(
-        "搜索流量：近7天曝光 0（群频道 0 · 频道内容 0）\n"
-    ));
-    text.push_str(&format!(
-        "增长结果：相似推荐获得 {} 次点击 · 互推点击 {}\n",
-        snap.similar_in, snap.mutual_click
-    ));
-    text.push_str(&format!(
-        "增长动作：自动自荐 {} 次（默认每 1 天 1 次） · 互推 {} 次 · 助力 {}\n\n",
-        snap.self_on, snap.mutual_on, snap.assist
-    ));
-    text.push_str("🩺 <b>经营诊断</b>\n");
-    text.push_str(&format!("待提交收录：{}\n", a.owned.len().saturating_sub(snap.indexed)));
-    text.push_str("待开通内容收录：0\n");
-    text.push_str(&format!("可开启自动自荐：{}\n", auto));
-    text.push_str(&format!("可开启 {}互推：{}\n", ctx.brand.name, a.owned.len().saturating_sub(snap.mutual_on)));
-    text.push_str(&format!("可分享助力链接：{}\n", snap.shareable));
-    text.push_str(&format!("待召回对象：{}\n", snap.recall.len()));
+    let overview = format!(
+        "管理资产：群组 {} · 频道 {}\n搜索流量：近7天曝光 0（群频道 0 · 频道内容 0）\n增长结果：相似推荐获得 {} 次点击 · 互推点击 {}\n增长动作：自动自荐 {} 次（默认每 1 天 1 次） · 互推 {} 次 · 助力 {}",
+        a.groups.len(),
+        a.channels.len(),
+        snap.similar_in,
+        snap.mutual_click,
+        snap.self_on,
+        snap.mutual_on,
+        snap.assist
+    );
+    let mut diagnosis = format!(
+        "待提交收录：{}\n待开通内容收录：0\n可开启自动自荐：{}\n可开启 {}互推：{}\n可分享助力链接：{}\n待召回对象：{}",
+        a.owned.len().saturating_sub(snap.indexed),
+        auto,
+        ctx.brand.name,
+        a.owned.len().saturating_sub(snap.mutual_on),
+        snap.shareable,
+        snap.recall.len()
+    );
     if !first_off.is_empty() {
-        text.push_str(&format!("例如：{}\n", first_html));
+        diagnosis.push_str(&format!("\n例如：{}", first_html));
     }
-    text.push('\n');
-    if auto > 0 {
-        text.push_str(&format!("下一步：有 {} 个 chat 可以开启自动自荐，先补基础曝光。\n", auto));
+    let next_step = if auto > 0 {
+        let mut s_next = format!("下一步：有 {} 个 chat 可以开启自动自荐，先补基础曝光。", auto);
         if !first_off.is_empty() {
-            text.push_str("\n🎯 <b>优先推进对象</b>\n");
-            text.push_str(&format!("1. 自动自荐 · {}\n", first_html));
-            text.push_str(&format!("2. 助力分享 · {}\n", first_html));
-            text.push_str(&format!("\n已定位到「{}」，点击首个高亮按钮可直接处理。", first_html));
+            s_next.push_str(&format!(
+                "\n\n🎯 <b>优先推进对象</b>\n1. 自动自荐 · {}\n2. 助力分享 · {}\n\n已定位到「{}」，点击首个高亮按钮可直接处理。",
+                first_html, first_html, first_html
+            ));
         }
+        s_next
     } else if a.owned.is_empty() {
-        text.push_str("下一步：添加群组或频道后，再开启自动自荐补充曝光。");
+        "下一步：添加群组或频道后，再开启自动自荐补充曝光。".to_string()
     } else {
-        text.push_str("下一步：当前没有待处理事项，保持运营节奏即可。");
-    }
+        "下一步：当前没有待处理事项，保持运营节奏即可。".to_string()
+    };
     let action_label = if first_off.is_empty() {
         if snap.self_on > 0 { "📣 关闭自动自荐".to_string() } else { "📣 开启自动自荐".to_string() }
     } else {
         format!("📣 为「{}」开启自荐", first_off)
     };
     let rows = vec![vec![me_cb(action_label, "a:growth.auto_self:toggle")]];
-    view(text, rows).with_capability("me.growth")
+    tpl_view(
+        ctx,
+        "me_growth",
+        &[
+            ("经营总览", overview),
+            ("经营诊断", diagnosis),
+            ("下一步建议", next_step),
+        ],
+        rows,
+    )
+    .with_capability("me.growth")
 }
 
 pub(crate) async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let a = me_assets(ctx, uid).await;
     let snap = growth_snapshot(ctx, uid).await;
     let weekly_on = weekly_report_enabled(ctx, uid).await;
-    let mut text = String::new();
-    text.push_str("📈 <b>增长报表</b>\n");
-    text.push_str(&format!("👥 群组资产：{}\n", a.groups.len()));
-    text.push_str(&format!("📣 频道资产：{}\n", a.channels.len()));
-    text.push_str("🟢 已开通内容收录频道：0\n");
-    text.push_str(&format!(
-        "🟢 已开启自动自荐：{}（群组 {} / 频道 {}）\n",
+    let asset_stats = format!(
+        "👥 群组资产：{}\n📣 频道资产：{}\n🟢 已开通内容收录频道：0\n🟢 已开启自动自荐：{}（群组 {} / 频道 {}）\n🤝 已开启 {}互推：{}",
+        a.groups.len(),
+        a.channels.len(),
         snap.self_on,
         a.groups.len().min(snap.self_on),
-        snap.self_on.saturating_sub(a.groups.len())
-    ));
-    text.push_str(&format!("🤝 已开启 {}互推：{}\n\n", ctx.brand.name, snap.mutual_on));
-    text.push_str("📊 <b>累计数据</b>\n");
-    text.push_str(&format!(
-        "自荐累计发送：{}\n自荐累计加分：{:.3}\n互推累计发送：{}\n互推去重点击：{}\n",
-        snap.self_sent, snap.self_score, snap.mutual_sent, snap.mutual_click
-    ));
-    text.push_str(&format!(
-        "相似推荐带出点击：{}\n相似推荐获得点击：{}\n助力累计：{}\n搜索分享带来搜索：{}\n",
-        snap.similar_out, snap.similar_in, snap.assist, snap.share_search
-    ));
-    text.push_str(&format!("待召回对象：{}\n", snap.recall.len()));
-    text.push_str("群运营周报：每周一，仅发群主\n\n");
-    text.push_str("📊 <b>近7天趋势</b>\n");
-    text.push_str("自动自荐：近7天 0 · 持平\n互推发送：近7天 0 · 持平\n互推点击：近7天 0 · 持平\n");
-    text.push_str("相似带出：近7天 0 · 持平\n相似获得：近7天 0 · 持平\n助力：近7天 0 · 持平\n搜索分享：近7天 0 · 持平\n\n");
-    if !snap.recall.is_empty() {
-        text.push_str(&format!("📌 当前优先：有 {} 个 chat 待处理，先补基础曝光。\n\n", snap.recall.len()));
+        snap.self_on.saturating_sub(a.groups.len()),
+        ctx.brand.name,
+        snap.mutual_on
+    );
+    let cumulative = format!(
+        "自荐累计发送：{}\n自荐累计加分：{:.3}\n互推累计发送：{}\n互推去重点击：{}\n相似推荐带出点击：{}\n相似推荐获得点击：{}\n助力累计：{}\n搜索分享带来搜索：{}\n待召回对象：{}\n群运营周报：每周一，仅发群主\n\n📊 <b>近7天趋势</b>\n自动自荐：近7天 0 · 持平\n互推发送：近7天 0 · 持平\n互推点击：近7天 0 · 持平\n相似带出：近7天 0 · 持平\n相似获得：近7天 0 · 持平\n助力：近7天 0 · 持平\n搜索分享：近7天 0 · 持平",
+        snap.self_sent,
+        snap.self_score,
+        snap.mutual_sent,
+        snap.mutual_click,
+        snap.similar_out,
+        snap.similar_in,
+        snap.assist,
+        snap.share_search,
+        snap.recall.len()
+    );
+    let priority = if !snap.recall.is_empty() {
+        format!("📌 当前优先：有 {} 个 chat 待处理，先补基础曝光。", snap.recall.len())
     } else {
-        text.push_str("📌 当前优先：暂无待处理项。\n\n");
-    }
-    text.push_str("🏆 <b>当前带量前三</b>\n");
-    if a.owned.is_empty() {
-        text.push_str("暂无数据");
+        "📌 当前优先：暂无待处理项。".to_string()
+    };
+    let top3 = if a.owned.is_empty() {
+        "暂无数据".to_string()
     } else {
-        for (i, g) in a.owned.iter().take(3).enumerate() {
-            text.push_str(&format!(
-                "{}. {} · 互推 {} / 相似带出 {} / 相似获得 {} / 助力 {}\n",
-                i + 1,
-                html_escape(&g.chat_title),
-                snap.mutual_on,
-                snap.similar_out,
-                snap.similar_in,
-                snap.assist
-            ));
-        }
-    }
+        let lines: Vec<String> = a
+            .owned
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(i, g)| {
+                format!(
+                    "{}. {} · 互推 {} / 相似带出 {} / 相似获得 {} / 助力 {}",
+                    i + 1,
+                    html_escape(&g.chat_title),
+                    snap.mutual_on,
+                    snap.similar_out,
+                    snap.similar_in,
+                    snap.assist
+                )
+            })
+            .collect();
+        lines.join("\n")
+    };
     let weekly_label = if weekly_on { "🔕 关闭群周报" } else { "🔔 开启群周报" };
     let rows = vec![vec![me_cb(weekly_label, "a:me.report:weekly")]];
-    view(text, rows).with_capability("me.report")
+    tpl_view(
+        ctx,
+        "me_report",
+        &[
+            ("资产统计", asset_stats),
+            ("累计数据", cumulative),
+            ("当前优先", priority),
+            ("当前带量前三", top3),
+        ],
+        rows,
+    )
+    .with_capability("me.report")
 }
 
 pub(crate) async fn render_me_recall(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let snap = growth_snapshot(ctx, uid).await;
-    let mut text = String::new();
-    text.push_str("🔔 <b>召回提醒</b>\n\n");
-    text.push_str(&format!("待召回对象: {}\n\n优先处理\n", snap.recall.len()));
-    if snap.recall.is_empty() {
-        text.push_str("暂无待召回对象。");
+    let recall_stats = format!("待召回对象: {}\n\n优先处理", snap.recall.len());
+    let recall_list = if snap.recall.is_empty() {
+        "暂无待召回对象。".to_string()
     } else {
-        for (i, (_id, title, reason, kind)) in snap.recall.iter().enumerate() {
-            let icon = if *kind == "channel" { "📣" } else { "👥" };
-            text.push_str(&format!(
-                "{}. {} {} · {}\n   ↳ {}。\n",
-                i + 1,
-                icon,
-                html_escape(title),
-                if *kind == "channel" { "频道" } else { "群组" },
-                html_escape(reason)
-            ));
-        }
-    }
+        let lines: Vec<String> = snap
+            .recall
+            .iter()
+            .enumerate()
+            .map(|(i, (_id, title, reason, kind))| {
+                let icon = if *kind == "channel" { "📣" } else { "👥" };
+                format!(
+                    "{}. {} {} · {}\n   ↳ {}。",
+                    i + 1,
+                    icon,
+                    html_escape(title),
+                    if *kind == "channel" { "频道" } else { "群组" },
+                    html_escape(reason)
+                )
+            })
+            .collect();
+        lines.join("\n")
+    };
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     for (i, (_id, title, _reason, kind)) in snap.recall.iter().take(6).enumerate() {
         rows.push(vec![me_cb(
@@ -830,7 +900,13 @@ pub(crate) async fn render_me_recall(ctx: &BotRuntimeContext, uid: i64) -> PageV
             format!("a:me.assets:{}", kind),
         )]);
     }
-    view(text, rows).with_capability("me.recall")
+    tpl_view(
+        ctx,
+        "me_recall",
+        &[("待召回统计", recall_stats), ("召回列表", recall_list)],
+        rows,
+    )
+    .with_capability("me.recall")
 }
 
 /// 昵称 / 简介推广奖励领取：检查 Telegram 资料 → 每日一次 → 记账入联盟余额。
@@ -914,32 +990,23 @@ pub(crate) async fn render_me_assets(
     let a = me_assets(ctx, uid).await;
     let is_channel = kind == "channel";
     let list = if is_channel { &a.channels } else { &a.groups };
-    let mut text = if is_channel {
-        String::from("📣 <b>频道管理</b>\n")
+    let asset_list = if list.is_empty() {
+        "\n还没有管理中的群组或频道。".to_string()
     } else {
-        String::from("👥 <b>群组管理</b>\n")
+        let items: Vec<String> = list
+            .iter()
+            .take(20)
+            .map(|g| {
+                let uname = g
+                    .chat_username
+                    .as_deref()
+                    .map(|u| format!(" (@{})", u))
+                    .unwrap_or_default();
+                format!("\n• {}{}", html_escape(&g.chat_title), html_escape(&uname))
+            })
+            .collect();
+        items.join("")
     };
-    if is_channel {
-        text.push_str(&format!(
-            "\n💰 待提现\n≈ {} USDT\n💡 提示：余额 >= 30 U 将在每月 5 日前自动提取到 Okpay 钱包。\n",
-            fmt_usdt4(a.wallet.earning_balance_cents)
-        ));
-        text.push_str("\n👇 以下是您的频道列表\n添加时请核对目标频道名；授权后会显示收录与增长条件。\n");
-    } else {
-        text.push_str("\n👇 以下是您的群组列表\n添加时请核对目标群名；授权后可查看收录条件，按需配置群管。\n");
-    }
-    text.push_str(&format!("\n共 {} 个\n", list.len()));
-    for g in list.iter().take(20) {
-        let uname = g
-            .chat_username
-            .as_deref()
-            .map(|u| format!(" (@{})", u))
-            .unwrap_or_default();
-        text.push_str(&format!("\n• {}{}", html_escape(&g.chat_title), html_escape(&uname)));
-    }
-    if list.is_empty() {
-        text.push_str("\n还没有管理中的群组或频道。");
-    }
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     for g in list.iter().take(10) {
         rows.push(vec![ButtonSpec::callback(
@@ -958,7 +1025,14 @@ pub(crate) async fn render_me_assets(
             url.to_string(),
         )]);
     }
-    view(text, rows).with_capability("me.assets")
+    let key = if is_channel { "me_assets_channel" } else { "me_assets_group" };
+    let earning = fmt_usdt4(a.wallet.earning_balance_cents);
+    let count = list.len().to_string();
+    let mut vars: Vec<(&'static str, String)> = vec![("资产数量", count), ("资产列表", asset_list)];
+    if is_channel {
+        vars.push(("群主收益余额", earning));
+    }
+    tpl_view(ctx, key, &vars, rows).with_capability("me.assets")
 }
 
 /// 🏦 收益提现页：余额、门槛与申请入口（提交动作走 `a:wallet.withdraw:new` 的输入态）。
@@ -983,35 +1057,12 @@ pub(crate) async fn render_wallet_withdraw(ctx: &BotRuntimeContext, uid: i64) ->
 // ---------------------------------------------------------------------------
 
 pub(crate) async fn render_help_home(ctx: &BotRuntimeContext) -> PageView {
-    let mut text = String::new();
-    text.push_str(&format!("❓ <b>{} 使用帮助</b>\n\n", ctx.brand.name));
-    text.push_str("💡 最快的用法：直接给我发送一个关键词，立即搜索群组、频道、视频。\n\n");
-    text.push_str(&format!("{} 也是群主和频道主的增长工具。选择你现在要做的事：\n\n", ctx.brand.name));
-    text.push_str("🔍 找资源：搜索群组、频道、视频、音乐和帖子\n");
-    text.push_str(&format!("📥 收录群/频道：进入 {} 搜索流量池，让更多用户能找到你\n", ctx.brand.name));
-    text.push_str("🛡 管理群/频道：反垃圾、验证、统计与运营\n");
-    text.push_str("📈 增长与曝光：查看曝光、使用自荐、互推和助力\n");
-    text.push_str("💲 营销与赚钱：购买流量或参与推广收益\n\n");
-    text.push_str(&format!(
-        "认准 {} 永久用户名：@{}",
-        ctx.brand.name,
-        html_escape(&ctx.endpoint.username)
-    ));
-    view(text, Vec::new()).with_capability("help.home")
+    let bot = html_escape(&ctx.endpoint.username);
+    tpl_view(ctx, "help", &[("机器人用户名", bot)], Vec::new()).with_capability("help.home")
 }
 
 pub(crate) async fn render_help_search(ctx: &BotRuntimeContext) -> PageView {
     let bot = html_escape(&ctx.endpoint.username);
-    let mut text = String::new();
-    text.push_str(&format!("🔍 <b>怎么使用 {} 搜索</b>\n\n", ctx.brand.name));
-    text.push_str("私聊搜索\n");
-    text.push_str("直接发送关键词，例如 电影、音乐、AI工具。结果支持群组、频道、视频、图片、音乐和帖子筛选。\n\n");
-    text.push_str("在任意聊天中搜索\n");
-    text.push_str(&format!("输入 @{} 关键词，从结果中点选并发送。\n\n", bot));
-    text.push_str("在群聊里搜索\n");
-    text.push_str("发送 /s 关键词 或 /so 关键词。群主开启群内搜索后，也可以直接发送普通关键词。\n\n");
-    text.push_str("查群/频道状态\n");
-    text.push_str(&format!("把公开链接或 @用户名 直接发给 {}，即可查看收录、权重、曝光和相似推荐。", ctx.brand.name));
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     let example = "电影";
     let token = query_token(example);
@@ -1020,85 +1071,27 @@ pub(crate) async fn render_help_search(ctx: &BotRuntimeContext) -> PageView {
             rows.push(vec![ButtonSpec::url(format!("🔍 搜「{}」", example), url.to_string())]);
         }
     }
-    view(text, rows).with_capability("help.home")
+    tpl_view(ctx, "help_search", &[("机器人用户名", bot)], rows).with_capability("help.home")
 }
 
 pub(crate) fn render_help_index(ctx: &BotRuntimeContext) -> PageView {
-    let mut text = String::new();
-    text.push_str("📕 <b>怎么收录群组或频道</b>\n\n");
-    text.push_str("1. 群组或频道需要有可公开访问的链接\n");
-    text.push_str(&format!("2. 把 {} 添加为管理员，让资料和内容保持更新\n", ctx.brand.name));
-    text.push_str("3. 打开「群组管理」或「频道管理」检查状态\n");
-    text.push_str("4. 满足条件后点击「提交收录」，通过审核即可进入公开搜索\n\n");
-    text.push_str("频道还可以申请内容收录，让具体帖子、视频和图片直接获得搜索曝光。\n\n");
-    text.push_str(&format!("💡 直接把群/频道链接发给 {}，也能立即查看当前缺少哪一步。", ctx.brand.name));
-    let _ = &ctx.endpoint.username;
-    view(text, Vec::new()).with_capability("help.home")
+    tpl_view(ctx, "help_index", &[], Vec::new()).with_capability("help.home")
 }
 
 pub(crate) fn render_help_admin() -> PageView {
-    let mut text = String::new();
-    text.push_str("🛡 <b>群组与频道管理</b>\n\n");
-    text.push_str("群组\n");
-    text.push_str("反广告、入群验证、强制关注、欢迎消息、新成员限制、警告/禁言/踢出、签到、红包、抽奖、群统计和群内搜索。\n\n");
-    text.push_str("频道\n");
-    text.push_str("收录状态、内容收录、定时发帖、自动按钮、互推、自荐、助力、曝光与转化数据。\n\n");
-    text.push_str("管理员常用命令\n");
-    text.push_str("/config 打开群设置 · /stats 查看统计\n");
-    text.push_str("/warn 警告 · /mute 10m 禁言\n");
-    text.push_str("/ban 封禁 · /del 删除消息\n");
-    text.push_str("/submit 提交收录（需机器人管理员）· /report 举报违规\n\n");
-    text.push_str("💡 管理命令需要在群内使用；处罚类命令请回复目标消息。");
-    view(text, Vec::new()).with_capability("help.home")
+    static_tpl_view("help_admin", Vec::new()).with_capability("help.home")
 }
 
 pub(crate) fn render_help_growth(ctx: &BotRuntimeContext) -> PageView {
-    let mut text = String::new();
-    text.push_str("📈 <b>增长与曝光</b>\n\n");
-    text.push_str(&format!("{} 把群主和频道主的增长动作集中在「{}增长台」：\n\n", ctx.brand.name, ctx.brand.name));
-    text.push_str("📊 真实曝光：查看今日、昨日及近 7/30 天的群频道卡片曝光和频道内容曝光\n");
-    text.push_str(&format!("🎖 {} 权重：公开显示 0-10 评级，值越高代表综合评级越高；具体公式不公开\n", ctx.brand.name));
-    text.push_str("🔁 自动自荐：持续补充免费公开曝光\n");
-    text.push_str(&format!("🤝 {}互推：和同类群频道交换真实访客\n", ctx.brand.name));
-    text.push_str("⚡ 助力：邀请用户帮助目标获得更多曝光\n");
-    text.push_str("💲 营销中心：用关键词/广告等产品放大流量\n\n");
-    text.push_str("💡 先完成收录，再在增长台处理系统给出的唯一下一步。");
-    view(text, Vec::new()).with_capability("help.home")
+    tpl_view(ctx, "help_growth", &[], Vec::new()).with_capability("help.home")
 }
 
 pub(crate) fn render_help_commands(ctx: &BotRuntimeContext) -> PageView {
-    let mut text = String::new();
-    text.push_str(&format!("⌨️ <b>{} 常用命令</b>\n\n", ctx.brand.name));
-    text.push_str("私聊\n");
-    text.push_str("/start 首页 · /help 使用帮助\n");
-    text.push_str("/hotkeys 热搜 · /rank 群频道榜\n");
-    text.push_str("/key 关键词 查询关键词广告价格\n");
-    text.push_str("/stickers 贴纸库 · /invite 邀请好友\n");
-    text.push_str("/recharge 充值 · /privacy 隐私政策\n");
-    text.push_str("/submit 提交收录 · /report 举报 · /cancel 取消输入\n\n");
-    text.push_str("群成员\n");
-    text.push_str("/s 关键词 搜索 · /msgrank 今日发言榜\n");
-    text.push_str("/mygroup 我的群资料（仅自己可见）\n");
-    text.push_str("/verify 私聊发送，继续未完成的入群验证\n\n");
-    text.push_str("群管理员\n");
-    text.push_str("/config 设置 · /reload 刷新权限 · /stats 统计\n");
-    text.push_str("/warn /warns /unwarn 警告管理\n");
-    text.push_str("/tag 答疑志愿者 · /untag 清除\n");
-    text.push_str("/grouptools 群工具卡 · /poll 投票 · /quiz 答题\n");
-    text.push_str("/save 标题 加入群精华 · /guide 查看 · /guard 加强守群30分钟\n");
-    text.push_str("/mute /unmute /ban /unban /kick /del 成员治理\n\n");
-    text.push_str("💡 群内管理命令需要机器人具备管理员权限；标注筹备中的命令由统一能力页提示。");
-    view(text, Vec::new()).with_capability("help.home")
+    tpl_view(ctx, "help_commands", &[], Vec::new()).with_capability("help.home")
 }
 
 pub(crate) fn render_help_announce(ctx: &BotRuntimeContext) -> PageView {
-    let mut text = String::new();
-    text.push_str("📰 <b>官方公告</b>\n\n");
-    text.push_str(&format!("• {} 搜索与收录持续开放，提交后进入审核队列。\n", ctx.brand.name));
-    text.push_str("• 群主收益按日结算，满额可在小程序申请提现，管理员人工复核。\n");
-    text.push_str(&format!("• 官方频道：{}\n", ctx.brand.official_channel));
-    text.push_str(&format!("• 备用机器人：{}\n", ctx.brand.backup_bot));
-    view(text, Vec::new()).with_capability("help.home")
+    tpl_view(ctx, "help_announce", &[], Vec::new()).with_capability("help.home")
 }
 
 // ---------------------------------------------------------------------------
@@ -1113,38 +1106,18 @@ pub(crate) async fn render_earn_home(ctx: &BotRuntimeContext, uid: i64) -> PageV
         pct_encode(&link),
         pct_encode(&share_text)
     );
-    let mut text = String::new();
-    text.push_str(&format!("🎁 <b>来 {} 一起赚奖励</b>\n\n", ctx.brand.name));
-    text.push_str("1) 邀请好友：每邀请 1 位有效好友 +0.2024 USDT，好友产生有效搜索后可获得持续奖励\n");
-    text.push_str(&format!("2) 新手推广奖励：简介挂个人邀请链接，昵称含 {}，首次各 +0.5 USDT，参与期间每项每天最多领取一次\n", ctx.brand.name));
-    text.push_str("3) 关注官方频道：新手奖励 +0.3 USDT，之后每日可领随机奖励\n\n");
-    text.push_str("邀请链接：\n");
-    text.push_str(&format!("<code>{}</code>", html_escape(&link)));
-    let _ = &ctx.endpoint.username;
     let rows = vec![vec![me_url("🎁 一键分享赚 USDT ↗", &tg_share)]];
-    view(text, rows).with_capability("earn.home")
+    tpl_view(ctx, "earn", &[("邀请链接", html_escape(&link))], rows).with_capability("earn.home")
 }
 
 pub(crate) fn render_earn_badge(ctx: &BotRuntimeContext) -> PageView {
-    let mut text = String::new();
-    text.push_str("🏷 <b>昵称新手推广奖励</b>\n\n");
-    text.push_str(&format!("将 {} 加入昵称，即可领取奖励。\n", ctx.brand.name));
-    text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
-    text.push_str("轻触复制\n");
-    text.push_str(&format!("<code>{}</code>", ctx.brand.name));
     let rows = vec![vec![me_cb("🎁 领取奖励", "a:earn.badge:claim")]];
-    view(text, rows).with_capability("earn.badge")
+    tpl_view(ctx, "earn_badge", &[], rows).with_capability("earn.badge")
 }
 
 pub(crate) fn render_earn_bio(ctx: &BotRuntimeContext) -> PageView {
-    let mut text = String::new();
-    text.push_str("🏅 <b>个人简介推广奖励</b>\n\n");
-    text.push_str("把个人邀请链接挂到 Telegram 简介，即可领取奖励。\n");
-    text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
-    text.push_str("轻触复制\n");
-    text.push_str(&format!("<code>{}</code>", ctx.brand.share_text()));
     let rows = vec![vec![me_cb("🎁 领取奖励", "a:earn.bio:claim")]];
-    view(text, rows).with_capability("earn.bio")
+    tpl_view(ctx, "earn_bio", &[], rows).with_capability("earn.bio")
 }
 
 pub(crate) fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str) -> PageView {
@@ -1155,14 +1128,9 @@ pub(crate) fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str
         pct_encode(&link),
         pct_encode(&share_text)
     );
-    let text = format!(
-        "🎁 <b>一键分享赚 USDT</b>\n\n把邀请链接分享给好友，好友使用{}搜索即可获得奖励。\n\n邀请链接：\n<code>{}</code>",
-        ctx.brand.name,
-        html_escape(&link)
-    );
     let _ = back_cb;
     let rows = vec![vec![me_url("🎁 一键分享赚 USDT ↗", &tg_share)]];
-    view(text, rows).with_capability("earn.invite")
+    tpl_view(ctx, "earn_share", &[("邀请链接", html_escape(&link))], rows).with_capability("earn.invite")
 }
 
 /// 群管面板：Bot `/config` 与回调刷新共用，写入与 MiniApp 增长页同一份 `group_settings`。
@@ -1272,19 +1240,19 @@ pub(crate) async fn render_hot_page(
 ) -> PageView {
     let hot = crate::queries::hot_keywords(&ctx.engine, window, 10).await.keywords;
 
-    let mut text = format!("🔥 热搜榜 · {}\n", window.label());
+    let mut hot_text = String::new();
     if hot.is_empty() {
         let fallback = ctx.engine.storage.list_keywords(10).await.unwrap_or_default();
         if fallback.is_empty() {
-            text.push_str("\n该时间窗暂无搜索记录。\n直接发送关键词即可搜索。");
+            hot_text.push_str("该时间窗暂无搜索记录。\n直接发送关键词即可搜索。");
         } else {
-            text.push_str("\n暂无搜索记录，先看看运营配置热词：\n");
+            hot_text.push_str("暂无搜索记录，先看看运营配置热词：\n");
             for (i, k) in fallback.iter().enumerate() {
-                text.push_str(&format!("{}. {} · {}次\n", i + 1, k.title, k.sea));
+                hot_text.push_str(&format!("{}. {} · {}次\n", i + 1, k.title, k.sea));
             }
+            hot_text = hot_text.trim_end_matches('\n').to_string();
         }
     } else {
-        text.push('\n');
         for (i, r) in hot.iter().enumerate() {
             let mark = match r.trend.as_deref() {
                 Some("new") => " 🆕",
@@ -1292,8 +1260,9 @@ pub(crate) async fn render_hot_page(
                 Some("hot") => " 🔥",
                 _ => "",
             };
-            text.push_str(&format!("{}. {} · {}次{}\n", i + 1, r.keyword, r.count, mark));
+            hot_text.push_str(&format!("{}. {} · {}次{}\n", i + 1, r.keyword, r.count, mark));
         }
+        hot_text = hot_text.trim_end_matches('\n').to_string();
     }
 
     let mut kb_rows: Vec<Vec<ButtonSpec>> = Vec::new();
@@ -1333,7 +1302,13 @@ pub(crate) async fn render_hot_page(
         kb_rows.push(kw_row);
     }
     kb_rows.push(vec![ButtonSpec::callback("🔙 返回菜单", "a:nav.start")]);
-    view(text, kb_rows).with_capability("hot.window")
+    tpl_view(
+        ctx,
+        "hot_keywords",
+        &[("时间窗", window.label().to_string()), ("热搜词列表", hot_text)],
+        kb_rows,
+    )
+    .with_capability("hot.window")
 }
 
 
