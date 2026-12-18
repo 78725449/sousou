@@ -217,7 +217,7 @@ pub fn render_search_page(
     let mark = |on: bool, label: &str| if on { format!("✓{label}") } else { label.to_string() };
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let cb = |kind: &str, vsub: &str, sort: &str, page: usize, minor: &str| {
-        format!("s|{qid}|all|{vsub}|{sort}|{page}|{kind}|{minor}")
+        format!("s:{qid}:all:{vsub}:{sort}:{page}:{kind}:{minor}")
     };
 
     const CATEGORY_BUTTONS: &[(&str, &str)] = &[
@@ -310,7 +310,7 @@ pub fn render_search_page(
             if matches!(first.document.doc_kind, DocKind::Channel | DocKind::Group) && first.document.peer_id != 0 {
                 rows.push(vec![InlineKeyboardButton::callback(
                     format!("「{}」详情与相关频道", truncate(&first.document.peer_title, 14)),
-                    format!("p|{}|{qid}", first.document.peer_id),
+                    format!("a:search.peer:{}:{qid}", first.document.peer_id),
                 )]);
             }
         }
@@ -376,7 +376,7 @@ pub fn render_peer_preview_card(card: &PeerPreviewCard, back_qid: &str) -> (Stri
             row.push(InlineKeyboardButton::url("打开频道", url));
         }
     }
-    row.push(InlineKeyboardButton::callback("‹ 返回结果", format!("s|{back_qid}|all|all|rel|1")));
+    row.push(InlineKeyboardButton::callback("‹ 返回结果", format!("s:{back_qid}:all:all:rel:1")));
     (html, InlineKeyboardMarkup::new(vec![row]))
 }
 
@@ -401,3 +401,4 @@ mod tests {
         assert_eq!(format_count(210_000_000), "2.1亿");
     }
 }
+

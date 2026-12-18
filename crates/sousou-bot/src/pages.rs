@@ -74,7 +74,7 @@ pub(crate) async fn render_discover_categories(ctx: &BotRuntimeContext) -> (Stri
     for (idx, c) in clusters.iter().enumerate() {
         row.push(InlineKeyboardButton::callback(
             format!("{} {}", c.emoji, c.name),
-            format!("menu|discover|{idx}"),
+            format!("a:discover.categories:{idx}"),
         ));
         if row.len() == 3 {
             rows.push(std::mem::take(&mut row));
@@ -83,7 +83,7 @@ pub(crate) async fn render_discover_categories(ctx: &BotRuntimeContext) -> (Stri
     if !row.is_empty() {
         rows.push(row);
     }
-    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "menu|home")]);
+    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "a:nav.start")]);
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -141,7 +141,7 @@ pub(crate) async fn render_discover_keywords(
     if !row.is_empty() {
         rows.push(row);
     }
-    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "menu|discover")]);
+    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "a:discover.categories")]);
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -269,7 +269,7 @@ pub(crate) async fn render_rank_overview(ctx: &BotRuntimeContext) -> (String, In
         }
         btn_row.push(InlineKeyboardButton::callback(
             format!("{} {}", rank_board_icon(&d.key), d.title),
-            format!("rank|{}", d.key),
+            format!("a:ranking.board:{}", d.key),
         ));
         if btn_row.len() == 2 {
             rows.push(std::mem::take(&mut btn_row));
@@ -278,7 +278,7 @@ pub(crate) async fn render_rank_overview(ctx: &BotRuntimeContext) -> (String, In
     if !btn_row.is_empty() {
         rows.push(btn_row);
     }
-    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "menu|home")]);
+    rows.push(vec![InlineKeyboardButton::callback("🔙 返回", "a:nav.start")]);
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -329,15 +329,15 @@ pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> (St
                 if ctx.engine.storage.put_query_token(&token, &title).await.is_ok() {
                     rows.push(vec![InlineKeyboardButton::callback(
                         format!("🔎 {}", short_button_label(&title_disp, 18)),
-                        format!("s|{token}|all|all|rel|1|all|0"),
+                        format!("s:{token}:all:all:rel:1:all:0"),
                     )]);
                 }
             }
         }
     }
     rows.push(vec![
-        InlineKeyboardButton::callback("🔙 返回榜单", "menu|rank"),
-        InlineKeyboardButton::callback("🏠 首页", "menu|home"),
+        InlineKeyboardButton::callback("🔙 返回榜单", "a:ranking.overview"),
+        InlineKeyboardButton::callback("🏠 首页", "a:nav.start"),
     ]);
     (text, InlineKeyboardMarkup::new(rows))
 }
@@ -352,7 +352,7 @@ pub(crate) fn me_cb(label: impl Into<String>, data: impl Into<String>) -> Inline
 pub(crate) fn me_url(label: impl Into<String>, raw: &str) -> InlineKeyboardButton {
     match Url::parse(raw) {
         Ok(u) => InlineKeyboardButton::url(label.into(), u),
-        Err(_) => InlineKeyboardButton::callback(label.into(), "me|soon|链接"),
+        Err(_) => InlineKeyboardButton::callback(label.into(), "a:nav.soon:链接"),
     }
 }
 
@@ -553,10 +553,10 @@ pub(crate) fn render_me_usdt(ctx: &BotRuntimeContext) -> (String, InlineKeyboard
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     for cents in [1000_i64, 5000, 10000] {
         if cents >= s.min_cents && cents <= s.max_cents {
-            rows.push(vec![me_cb(format!("💳 充值 {}", cents / 100), format!("w|recharge|{}", cents))]);
+            rows.push(vec![me_cb(format!("💳 充值 {}", cents / 100), format!("a:me.recharge:{}", cents))]);
         }
     }
-    rows.push(vec![me_cb("✏️ 自定义金额", "w|recharge|custom")]);
+    rows.push(vec![me_cb("✏️ 自定义金额", "a:me.recharge:custom")]);
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -774,7 +774,7 @@ pub(crate) async fn render_me_growth(ctx: &BotRuntimeContext, uid: i64) -> (Stri
     } else {
         format!("📣 为「{}」开启自荐", first_off)
     };
-    let rows = vec![vec![me_cb(action_label, "me|autoself")]];
+    let rows = vec![vec![me_cb(action_label, "a:growth.auto_self:toggle")]];
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -830,7 +830,7 @@ pub(crate) async fn render_me_report(ctx: &BotRuntimeContext, uid: i64) -> (Stri
         }
     }
     let weekly_label = if weekly_on { "🔕 关闭群周报" } else { "🔔 开启群周报" };
-    let rows = vec![vec![me_cb(weekly_label, "me|weekly")]];
+    let rows = vec![vec![me_cb(weekly_label, "a:me.report:weekly")]];
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -859,7 +859,7 @@ pub(crate) async fn render_me_recall(ctx: &BotRuntimeContext, uid: i64) -> (Stri
     for (i, (_id, title, _reason, kind)) in snap.recall.iter().take(6).enumerate() {
         rows.push(vec![me_cb(
             format!("{}. {}", i + 1, title),
-            format!("me|assets|{}", kind),
+            format!("a:me.assets:{}", kind),
         )]);
     }
     (text, InlineKeyboardMarkup::new(rows))
@@ -1110,7 +1110,7 @@ pub(crate) fn render_earn_badge() -> (String, InlineKeyboardMarkup) {
     text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
     text.push_str("轻触复制\n");
     text.push_str("<code>搜搜</code>");
-    let rows = vec![vec![me_cb("🎁 领取奖励", "earn|claim_badge")]];
+    let rows = vec![vec![me_cb("🎁 领取奖励", "a:earn.badge:claim")]];
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1121,7 +1121,7 @@ pub(crate) fn render_earn_bio() -> (String, InlineKeyboardMarkup) {
     text.push_str("首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n");
     text.push_str("轻触复制\n");
     text.push_str("<code>来搜搜搜索，发现更多频道与群组</code>");
-    let rows = vec![vec![me_cb("🎁 领取奖励", "earn|claim_bio")]];
+    let rows = vec![vec![me_cb("🎁 领取奖励", "a:earn.bio:claim")]];
     (text, InlineKeyboardMarkup::new(rows))
 }
 
@@ -1240,7 +1240,7 @@ pub(crate) async fn render_hot_page(
                 } else {
                     w.label().to_string()
                 };
-                InlineKeyboardButton::callback(label, format!("menu|hot|{}", w.code()))
+                InlineKeyboardButton::callback(label, format!("a:hot.window:{}", w.code()))
             })
             .collect(),
     );
@@ -1266,9 +1266,11 @@ pub(crate) async fn render_hot_page(
     if !kw_row.is_empty() {
         kb_rows.push(kw_row);
     }
-    kb_rows.push(vec![InlineKeyboardButton::callback("🔙 返回菜单", "menu|home")]);
+    kb_rows.push(vec![InlineKeyboardButton::callback("🔙 返回菜单", "a:nav.start")]);
     (text, InlineKeyboardMarkup::new(kb_rows))
 }
+
+
 
 
 

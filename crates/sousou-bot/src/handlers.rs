@@ -1,6 +1,7 @@
 use crate::menu::*;
+use crate::page_view::PageView;
 use crate::pages::*;
-use crate::render::{clean_title, escape_html, query_token, render_peer_preview_card, render_search_page, PageContext};
+use crate::render::{clean_title, escape_html, query_token, render_search_page, PageContext};
 use chrono::Utc;
 use sousou_algo::SafetySentinel;
 use sousou_core::*;
@@ -10,7 +11,7 @@ use std::sync::Arc;
 use teloxide::{
     adaptors::{throttle::Limits, Throttle},
     payloads::{
-        AnswerCallbackQuerySetters, AnswerInlineQuerySetters, EditMessageTextSetters,
+        AnswerInlineQuerySetters, EditMessageTextSetters,
         SendMessageSetters, SetChatMenuButtonSetters, SetMyCommandsSetters,
         SetMyDescriptionSetters, SetMyShortDescriptionSetters,
     },
@@ -28,6 +29,22 @@ use teloxide::{
 /// Telegram's documented limits (about 1 msg/s per chat, 20 msg/min per group, ~30 msg/s
 /// overall) instead of running into 429s.
 pub type TgBot = Throttle<Bot>;
+
+/// PageView → Telegram 适配器出口。渲染失败时给出可恢复的提示，不让点击静默失败。
+fn page_parts(page: PageView) -> (String, InlineKeyboardMarkup) {
+    match page.into_telegram() {
+        Ok(parts) => parts,
+        Err(err) => {
+            warn!("page view rejected: {err}");
+            (
+                "页面暂时无法显示，请返回 /start 重试。".to_string(),
+                InlineKeyboardMarkup::new(Vec::<Vec<InlineKeyboardButton>>::new()),
+            )
+        }
+    }
+}
+
+
 
 /// Builds a Bot and applies the optional Telegram Bot API relay (`BOT_API_BASE` or
 /// `TELOXIDE_API_URL`). The relay keeps the bot working where api.telegram.org is blocked.
@@ -147,7 +164,7 @@ impl MultiBotOrchestrator {
 
                 let handler = dptree::entry()
                     .branch(Update::filter_message().endpoint(handle_message))
-                    .branch(Update::filter_callback_query().endpoint(handle_callback))
+                    .branch(Update::filter_callback_query().endpoint(crate::callbacks::handle_callback))
                     .branch(Update::filter_inline_query().endpoint(handle_inline_query))
                     .branch(Update::filter_chosen_inline_result().endpoint(handle_chosen_inline_result))
                     .branch(Update::filter_my_chat_member().endpoint(handle_my_chat_member));
@@ -427,11 +444,10 @@ async fn handle_message(
             // onboarding itself happens in the my_chat_member handler.
             return Ok(());
         }
-        let rows = start_menu_rows(&ctx).await;
-        let welcome = root_welcome_text(&ctx).await;
+        let (welcome, kb) = page_parts(start_page(&ctx).await);
         bot.send_message(msg.chat.id, welcome)
             .parse_mode(ParseMode::Html)
-            .reply_markup(InlineKeyboardMarkup::new(rows))
+            .reply_markup(kb)
             .await?;
         return Ok(());
     }
@@ -458,7 +474,7 @@ async fn handle_message(
             let Some(user_id) = uid else {
                 return Ok(());
             };
-            let (text, kb) = render_me_invite(&ctx, user_id, "menu|home").await;
+            let (text, kb) = render_me_invite(&ctx, user_id, "a:nav.start").await;
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(kb)
@@ -860,17 +876,17 @@ async fn handle_message(
         );
         let mut wallet_rows = vec![vec![InlineKeyboardButton::callback(
             "🔄 一键将群收益 1:1 转为广告推广金",
-            "w|swap_all",
+            "a:wallet.swap_all",
         )]];
         if ctx.payment.is_some() {
             wallet_rows.push(vec![
-                InlineKeyboardButton::callback("💳 充值 $10", "w|recharge|1000"),
-                InlineKeyboardButton::callback("💳 充值 $50", "w|recharge|5000"),
-                InlineKeyboardButton::callback("💳 充值 $100", "w|recharge|10000"),
+                InlineKeyboardButton::callback("💳 充值 $10", "a:me.recharge:1000"),
+                InlineKeyboardButton::callback("💳 充值 $50", "a:me.recharge:5000"),
+                InlineKeyboardButton::callback("💳 充值 $100", "a:me.recharge:10000"),
             ]);
             wallet_rows.push(vec![InlineKeyboardButton::callback(
                 "✏️ 自定义金额",
-                "w|recharge|custom",
+                "a:me.recharge:custom",
             )]);
         }
         let kb = InlineKeyboardMarkup::new(wallet_rows);
@@ -962,10 +978,10 @@ async fn handle_message(
         );
         let kb = InlineKeyboardMarkup::new(vec![
             vec![
-                InlineKeyboardButton::callback("切换 搜索开关", format!("g|srch|{}", msg.chat.id.0)),
-                InlineKeyboardButton::callback("切换 全词/前缀 触发", format!("g|trig|{}", msg.chat.id.0)),
+                InlineKeyboardButton::callback("切换 搜索开关", format!("g:{}:search", msg.chat.id.0)),
+                InlineKeyboardButton::callback("切换 全词/前缀 触发", format!("g:{}:trigger", msg.chat.id.0)),
             ],
-            vec![InlineKeyboardButton::callback("切换 私密群收录开关", format!("g|idx|{}", msg.chat.id.0))],
+            vec![InlineKeyboardButton::callback("切换 私密群收录开关", format!("g:{}:index", msg.chat.id.0))],
         ]);
         bot.send_message(msg.chat.id, text)
             .parse_mode(ParseMode::Html)
@@ -1269,7 +1285,7 @@ async fn send_search(
 }
 
 /// True when `user_id` is the creator or an administrator of the chat.
-async fn is_chat_admin(bot: &TgBot, chat_id: ChatId, user_id: i64) -> bool {
+pub(crate) async fn is_chat_admin(bot: &TgBot, chat_id: ChatId, user_id: i64) -> bool {
     bot.get_chat_member(chat_id, UserId(user_id as u64))
         .await
         .map(|m| m.is_privileged())
@@ -1427,725 +1443,6 @@ async fn configure_bot_profile(bot: &TgBot) {
         .await;
 }
 
-async fn handle_callback(
-    bot: TgBot,
-    q: CallbackQuery,
-    ctx: BotRuntimeContext,
-) -> std::result::Result<(), teloxide::RequestError> {
-    let Some(data) = q.data.clone() else {
-        return Ok(());
-    };
-    let uid = Some(q.from.id.0 as i64);
-    let parts: Vec<&str> = data.split('|').collect();
-
-    match parts.as_slice() {
-        // Pagination / Branch Tab / Video Sub-Filter / Sort / Content-kind facet:
-        // s|qid|cat|vsub|sort|page[|kind]
-        ["s", qid, cat_str, vsub_str, sort_str, page_str, kind_rest @ ..] => {
-            let kind_str: &str = kind_rest.first().copied().unwrap_or("all");
-            let minor_filter = kind_rest.get(1).copied() == Some("1");
-            let search_task = ctx
-                .engine
-                .storage
-                .get_search_task_by_token(qid)
-                .await
-                .ok()
-                .flatten();
-            if let Some(task) = &search_task {
-                let caller = q.from.id.0 as i64;
-                if task.tg_user_id.is_some_and(|uid| uid != caller) {
-                    let _ = bot
-                        .answer_callback_query(q.id.clone())
-                        .text("这不是你的搜索结果，请重新发送关键词。")
-                        .show_alert(true)
-                        .await;
-                    return Ok(());
-                }
-                if task.expires_at.is_some_and(|at| at <= Utc::now()) {
-                    let _ = bot
-                        .answer_callback_query(q.id.clone())
-                        .text("这条搜索已过期，请重新发送关键词。")
-                        .show_alert(true)
-                        .await;
-                    return Ok(());
-                }
-            }
-            let Some(raw_query) = ctx.engine.storage.get_query_token(qid).await.ok().flatten() else {
-                let _ = bot
-                    .answer_callback_query(q.id.clone())
-                    .text("这条搜索已过期，请重新发送关键词。")
-                    .show_alert(true)
-                    .await;
-                return Ok(());
-            };
-            if let Some(task) = &search_task {
-                let payload = serde_json::json!({
-                    "cat": cat_str,
-                    "vsub": vsub_str,
-                    "sort": sort_str,
-                    "page": page_str,
-                    "kind": kind_str,
-                    "minor_filter": minor_filter,
-                });
-                let _ = ctx
-                    .engine
-                    .storage
-                    .record_search_task_event(task.id, "callback", &payload)
-                    .await;
-            }
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            // Branch: channel | group | content. Legacy `video` tab -> content + kind=video.
-            let cat: &str = cat_str;
-            let (branch_filter, kind_from_legacy) = match cat {
-                "" | "all" => (None, None),
-                "video" => (Some("content".to_string()), Some("video")),
-                other => (Some(other.to_string()), None),
-            };
-            let kind_eff: &str = if !kind_str.is_empty() && kind_str != "all" {
-                kind_str
-            } else {
-                kind_from_legacy.unwrap_or("")
-            };
-            let mut facets = std::collections::BTreeMap::new();
-            if !kind_eff.is_empty() {
-                facets.insert("kind".to_string(), kind_eff.to_string());
-            }
-            let req = SearchRequest {
-                raw_query,
-                category_filter: DocKind::from_str_lossy(cat_str),
-                branch_filter,
-                video_filter: {
-                    // Accept legacy codes (all/long/hd/sub/pack) plus profile-declared ones;
-                    // unknown/disabled codes degrade to `all` (R-16).
-                    let vsub: &str = vsub_str;
-                    let parsed = VideoSubFilter::from_code(vsub);
-                    let declared = sousou_algo::vertical::current()
-                        .quick_filters()
-                        .iter()
-                        .any(|(c, _)| *c == vsub);
-                    if vsub == "all" || parsed.code() == vsub || declared {
-                        parsed
-                    } else {
-                        VideoSubFilter::All
-                    }
-                },
-                facets,
-                minor_filter,
-                sort_mode: SortMode::from_code(sort_str),
-                page: page_str.parse().unwrap_or(1),
-                page_size: 8,
-                tg_user_id: uid,
-                source_group_id: None,
-                bot_profile: ctx.endpoint.profile_mode,
-                explain: false,
-                record_search_log: false,
-            };
-            if let Ok(resp) = ctx.engine.search(req.clone()).await {
-                let in_group = q.regular_message().map(|m| m.chat.is_group() || m.chat.is_supergroup()).unwrap_or(false);
-                let (html, kb) = render_search_page(
-                    &resp,
-                    &req,
-                    qid,
-                    ctx.endpoint.companion_bot_username.as_deref(),
-                    if in_group { PageContext::Group } else { PageContext::Private },
-                );
-                if let Some(message) = q.regular_message() {
-                    let _ = bot
-                        .edit_message_text(message.chat.id, message.id, html)
-                        .parse_mode(ParseMode::Html)
-                        .disable_link_preview(true)
-                        .reply_markup(kb)
-                        .await;
-                }
-            }
-        }
-        // 编排菜单：热搜时间窗筛选（今天 / 近三天 / 近七天 / 近一月 / 近三月），原地刷新文本与键盘。
-        ["menu", "hot", win] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let window = HotWindow::from_code(win).unwrap_or(HotWindow::DEFAULT);
-            let (text, kb) = render_hot_page(&ctx, window).await;
-            if let Some(message) = q.regular_message() {
-                let _ = bot
-                    .edit_message_text(message.chat.id, message.id, text)
-                    .reply_markup(kb)
-                    .await;
-            }
-        }
-        // 返回 /start 主菜单。
-        ["menu", "home"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            if let Some(message) = q.regular_message() {
-                let rows = start_menu_rows(&ctx).await;
-                let welcome = root_welcome_text(&ctx).await;
-                let _ = bot
-                    .edit_message_text(message.chat.id, message.id, welcome)
-                    .parse_mode(ParseMode::Html)
-                    .reply_markup(InlineKeyboardMarkup::new(rows))
-                    .await;
-            }
-        }
-        // 发现领域 -> 展开该领域关键词（点关键词才真正搜索）
-        ["menu", "discover", idx_str] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let idx = idx_str.parse::<usize>().ok();
-            let (text, kb) = render_discover_keywords(&ctx, idx).await;
-            if let Some(message) = q.regular_message() {
-                let _ = bot
-                    .edit_message_text(message.chat.id, message.id, text)
-                    .reply_markup(kb)
-                    .await;
-            }
-        }
-        // 多级菜单节点：menu|node|<id>
-        ["menu", "node", id_str] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let Ok(node_id) = id_str.parse::<i64>() else {
-                return Ok(());
-            };
-            let uid = q.from.id.0 as i64;
-            let name = tg_display_name(&q.from);
-            let open_new = menu_node_opens_new_message(&ctx, node_id).await;
-            match render_menu_node(&ctx, uid, &name, node_id).await {
-                Some((text, kb)) => {
-                    if open_new {
-                        if let Some(message) = q.regular_message() {
-                            let _ = bot
-                                .send_message(message.chat.id, text)
-                                .parse_mode(ParseMode::Html)
-                                .disable_link_preview(true)
-                                .reply_markup(kb)
-                                .await;
-                        }
-                    } else {
-                        show_callback_page(&bot, &q, &text, kb).await;
-                    }
-                }
-                None => {
-                    let rows = start_menu_rows(&ctx).await;
-                    if let Some(message) = q.regular_message() {
-                        let welcome = root_welcome_text(&ctx).await;
-                        let _ = bot
-                            .edit_message_text(message.chat.id, message.id, welcome)
-                            .parse_mode(ParseMode::Html)
-                            .reply_markup(InlineKeyboardMarkup::new(rows))
-                            .await;
-                    }
-                }
-            }
-        }
-        // 编排菜单回调: menu|hot|discover|rank|help|me|earn
-        ["menu", key] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            if *key == "rank" {
-                let (text, kb) = render_rank_overview(&ctx).await;
-                show_callback_page(&bot, &q, &text, kb).await;
-                return Ok(());
-            }
-            if *key == "hot" {
-                let (text, kb) = render_hot_page(&ctx, HotWindow::DEFAULT).await;
-                if let Some(message) = q.regular_message() {
-                    let _ = bot
-                        .edit_message_text(message.chat.id, message.id, text)
-                        .reply_markup(kb)
-                        .await;
-                }
-                return Ok(());
-            }
-            if *key == "discover" {
-                let (text, kb) = render_discover_categories(&ctx).await;
-                if let Some(message) = q.regular_message() {
-                    let _ = bot
-                        .edit_message_text(message.chat.id, message.id, text)
-                        .reply_markup(kb)
-                        .await;
-                }
-                return Ok(());
-            }
-            if *key == "me" {
-                let uid = q.from.id.0 as i64;
-                let name = tg_display_name(&q.from);
-                let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "me_overview").await {
-                    Some(v) => v,
-                    None => render_me_overview(&ctx, uid, &name).await,
-                };
-                show_callback_page(&bot, &q, &text, kb).await;
-                return Ok(());
-            }
-            if *key == "earn" {
-                let uid = q.from.id.0 as i64;
-                let name = tg_display_name(&q.from);
-                let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "earn").await {
-                    Some(v) => v,
-                    None => render_earn_home(&ctx, uid).await,
-                };
-                show_callback_page(&bot, &q, &text, kb).await;
-                return Ok(());
-            }
-            if *key == "help" {
-                let uid = q.from.id.0 as i64;
-                let name = tg_display_name(&q.from);
-                let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "help").await {
-                    Some(v) => v,
-                    None => render_help_home(&ctx).await,
-                };
-                show_callback_page(&bot, &q, &text, kb).await;
-                return Ok(());
-            }
-            let text = match *key {
-                "me" => "👤 我的：余额、充值、邀请、增长台与群频道资产都在「我的」菜单；收录用 /submit，举报用 /report。".to_string(),
-                "earn" => "🎁 赚钱：把 Bot 拉进群，群成员每次搜索都能为群主累计 UV 收益；在「我的 → 邀请好友」查看、1:1 兑换推广金。".to_string(),
-                _ => "🤝 直接发送关键词即可搜索；/submit 提交群组或频道收录。".to_string(),
-            };
-            if let Some(message) = q.regular_message() {
-                let _ = bot.send_message(message.chat.id, text).await;
-            }
-        }
-        // 群频道榜详情（点条目前 5 可直达搜索）
-        ["rank", def_key] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_rank_board(&ctx, def_key).await;
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["help", "search"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_search(&ctx);
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["help", "index"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_index(&ctx);
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["help", "admin"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_admin();
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["help", "growth"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_growth();
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["help", "commands"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_commands();
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["help", "announce"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_help_announce();
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["help", "support"] => {
-            let _ = bot
-                .answer_callback_query(q.id.clone())
-                .text("联系客服：请私聊 @sousou_vip_bot 或在本 Bot 内发送 /report 留言。")
-                .show_alert(true)
-                .await;
-        }
-        ["help", "cmd_group"] => {
-            let _ = bot
-                .answer_callback_query(q.id.clone())
-                .text("请在群内发送 /config 打开群设置。")
-                .show_alert(true)
-                .await;
-        }
-        ["earn", "invite"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let uid = q.from.id.0 as i64;
-            let (text, kb) = render_me_invite(&ctx, uid, "menu|earn").await;
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["earn", "badge"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_earn_badge();
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["earn", "bio"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_earn_bio();
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["earn", "claim_badge"] => {
-            let uid = q.from.id.0 as i64;
-            let msg = claim_promo_reward(&bot, &ctx, uid, "badge").await;
-            let _ = bot.answer_callback_query(q.id.clone()).text(msg).show_alert(true).await;
-        }
-        ["earn", "claim_bio"] => {
-            let uid = q.from.id.0 as i64;
-            let msg = claim_promo_reward(&bot, &ctx, uid, "bio").await;
-            let _ = bot.answer_callback_query(q.id.clone()).text(msg).show_alert(true).await;
-        }
-        ["me", "overview"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let uid = q.from.id.0 as i64;
-            let name = tg_display_name(&q.from);
-            let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "me_overview").await {
-                Some(v) => v,
-                None => render_me_overview(&ctx, uid, &name).await,
-            };
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["me", "marketing"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let uid = q.from.id.0 as i64;
-            let name = tg_display_name(&q.from);
-            let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "me_marketing").await {
-                Some(v) => v,
-                None => render_me_marketing(&ctx, uid).await,
-            };
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["me", "bills"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let uid = q.from.id.0 as i64;
-            let (text, kb) = render_me_bills(&ctx, uid).await;
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["me", "recharge", rest @ ..] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let name = tg_display_name(&q.from);
-            let (text, kb) = match try_render_tree_page(&ctx, q.from.id.0 as i64, &name, "me_recharge").await {
-                Some(v) => v,
-                None => {
-                    let back = if rest.first().copied() == Some("marketing") { "me|marketing" } else { "me|overview" };
-                    render_me_recharge(back)
-                }
-            };
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["me", "usdt"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let (text, kb) = render_me_usdt(&ctx);
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["me", "okpay"] => {
-            let _ = bot
-                .answer_callback_query(q.id.clone())
-                .text("Okpay 付款即将上线，请选择 USDT (TRC20)。")
-                .show_alert(true)
-                .await;
-        }
-        ["me", "invite"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let uid = q.from.id.0 as i64;
-            let name = tg_display_name(&q.from);
-            let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "me_invite").await {
-                Some(v) => v,
-                None => render_me_invite(&ctx, uid, "menu|me").await,
-            };
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["me", "growth"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let uid = q.from.id.0 as i64;
-            let name = tg_display_name(&q.from);
-            let (text, kb) = match try_render_tree_page(&ctx, uid, &name, "me_growth").await {
-                Some(v) => v,
-                None => render_me_growth(&ctx, uid).await,
-            };
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["me", "report"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let uid = q.from.id.0 as i64;
-            let (text, kb) = render_me_report(&ctx, uid).await;
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["me", "recall"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let uid = q.from.id.0 as i64;
-            let (text, kb) = render_me_recall(&ctx, uid).await;
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["me", "weekly"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let uid = q.from.id.0 as i64;
-            let current = weekly_report_enabled(&ctx, uid).await;
-            let key = format!("weekly_report:{}", uid);
-            let _ = ctx.engine.storage.put_setting(&key, &serde_json::json!(!current)).await;
-            let (text, kb) = render_me_report(&ctx, uid).await;
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["me", "assets", kind] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let uid = q.from.id.0 as i64;
-            let (text, kb) = render_me_assets(&ctx, uid, kind).await;
-            show_callback_page(&bot, &q, &text, kb).await;
-        }
-        ["me", "ad", label] => {
-            let msg = format!("{}：请在管理后台创建广告计划。", label);
-            let _ = bot
-                .answer_callback_query(q.id.clone())
-                .text(msg)
-                .show_alert(true)
-                .await;
-        }
-        ["me", "soon", label] => {
-            let msg = format!("{}即将上线", label);
-            let _ = bot
-                .answer_callback_query(q.id.clone())
-                .text(msg)
-                .show_alert(true)
-                .await;
-        }
-        ["me", "autoself"] => {
-            let uid = q.from.id.0 as i64;
-            let a = me_assets(&ctx, uid).await;
-            let mut target: Option<(i64, String, bool)> = None;
-            for g in &a.owned {
-                let on = growth_flag(&ctx, g.chat_id, "self_recommend").await;
-                if !on {
-                    target = Some((g.chat_id, g.chat_title.clone(), on));
-                    break;
-                }
-            }
-            if target.is_none() {
-                if let Some(g) = a.owned.first() {
-                    let on = growth_flag(&ctx, g.chat_id, "self_recommend").await;
-                    target = Some((g.chat_id, g.chat_title.clone(), on));
-                }
-            }
-            if let Some((cid, title, cur)) = target {
-                let next = !cur;
-                let ok = set_growth_flag(&ctx, cid, "self_recommend", next).await;
-                let msg = if ok {
-                    if next {
-                        format!("✅ 已为「{}」开启自动自荐", title)
-                    } else {
-                        format!("已关闭「{}」的自动自荐", title)
-                    }
-                } else {
-                    "自动自荐设置保存失败，请稍后重试。".to_string()
-                };
-                let _ = bot.answer_callback_query(q.id.clone()).text(msg).show_alert(true).await;
-                let (text, kb) = render_me_growth(&ctx, uid).await;
-                show_callback_page(&bot, &q, &text, kb).await;
-            } else {
-                let _ = bot
-                    .answer_callback_query(q.id.clone())
-                    .text("还没有可开启自动自荐的群组或频道，请先添加。")
-                    .show_alert(true)
-                    .await;
-            }
-        }
-        // In-Bot Secondary Channel Aggregation Preview: p|peer_id|back_qid
-        ["p", peer_id_str, back_qid] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            if let Ok(peer_id) = peer_id_str.parse::<i64>() {
-                if let Ok(card) = ctx.engine.build_peer_preview(peer_id).await {
-                    let (html, kb) = render_peer_preview_card(&card, back_qid);
-                    if let Some(message) = q.regular_message() {
-                        let _ = bot
-                            .edit_message_text(message.chat.id, message.id, html)
-                            .parse_mode(ParseMode::Html)
-                            .disable_link_preview(true)
-                            .reply_markup(kb)
-                            .await;
-                    }
-                }
-            }
-        }
-        // 1:1 Internal Loop Swap (Group UV Earnings -> Ad Balance)
-        ["w", "swap_all"] => {
-            let user_id = q.from.id.0 as i64;
-            let wallet = ctx.engine.storage.get_wallet(user_id).await.unwrap_or_default();
-            if wallet.earning_balance_cents > 0 {
-                if let Ok(updated) = ctx
-                    .engine
-                    .storage
-                    .swap_earning_to_ad_balance(user_id, wallet.earning_balance_cents)
-                    .await
-                {
-                    let _ = bot
-                        .answer_callback_query(q.id.clone())
-                        .await;
-                    if let Some(message) = q.regular_message() {
-                        let text = format!(
-                            "✅ <b>1:1 免手续费兑换成功！</b>\n📢 当前广告推广金余额：<code>${:.2} USDT</code>\n🏆 剩余可提现群收益：<code>${:.2} USDT</code>",
-                            updated.ad_balance_cents as f64 / 100.0,
-                            updated.earning_balance_cents as f64 / 100.0
-                        );
-                        let _ = bot
-                            .edit_message_text(message.chat.id, message.id, text)
-                            .parse_mode(ParseMode::Html)
-                            .await;
-                    }
-                    return Ok(());
-                }
-            }
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-        }
-        // Wallet custom amount: edit the current message into an amount prompt.
-        ["w", "recharge", "custom"] => {
-            if let Some(message) = q.regular_message() {
-                if message.chat.is_group() || message.chat.is_supergroup() {
-                    let _ = bot
-                        .answer_callback_query(q.id.clone())
-                        .text("请私聊机器人进行充值。")
-                        .show_alert(true)
-                        .await;
-                    return Ok(());
-                }
-            }
-            let Some(payment) = &ctx.payment else {
-                let _ = bot
-                    .answer_callback_query(q.id.clone())
-                    .text("当前实例未配置在线支付。")
-                    .show_alert(true)
-                    .await;
-                return Ok(());
-            };
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            if let Some(message) = q.regular_message() {
-                let (min_usdt, max_usdt) = (
-                    payment.settings().min_cents as f64 / 100.0,
-                    payment.settings().max_cents as f64 / 100.0,
-                );
-                let prompt = format!(
-                    "✏️ <b>请输入要充值的金额（USDT）</b>
-
-直接发送数字即可，例如 <code>12.5</code> 或 <code>$20</code>。
-范围：<code>${:.2} – ${:.2}</code>。
-发送 /cancel 或点下方按钮取消。",
-                    min_usdt, max_usdt
-                );
-                let markup = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
-                    "取消充值",
-                    "w|recharge|cancel",
-                )]]);
-                let mut prompt_id = None;
-                let edited = bot
-                    .edit_message_text(message.chat.id, message.id, prompt.clone())
-                    .parse_mode(ParseMode::Html)
-                    .reply_markup(markup.clone())
-                    .await;
-                if edited.is_ok() {
-                    prompt_id = Some(message.id.0);
-                } else {
-                    let sent = bot
-                        .send_message(message.chat.id, prompt)
-                        .parse_mode(ParseMode::Html)
-                        .reply_markup(markup)
-                        .await;
-                    if let Ok(sent) = sent {
-                        prompt_id = Some(sent.id.0);
-                    }
-                }
-                if let Some(id) = prompt_id {
-                    ctx.recharge_prompts
-                        .retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(600));
-                    ctx.recharge_prompts
-                        .insert(q.from.id.0 as i64, (id, std::time::Instant::now()));
-                }
-            }
-        }
-
-        // Cancel the custom recharge prompt: w|recharge|cancel
-        ["w", "recharge", "cancel"] => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let user_id = q.from.id.0 as i64;
-            if let Some((_, (prompt_id, _))) = ctx.recharge_prompts.remove(&user_id) {
-                if let Some(message) = q.regular_message() {
-                    let _ = bot
-                        .edit_message_text(message.chat.id, MessageId(prompt_id), "已取消充值。")
-                        .await;
-                }
-            }
-        }
-        // Wallet preset recharge buttons: w|recharge|<cents>
-        ["w", "recharge", cents_str] => {
-            if let Some(message) = q.regular_message() {
-                if message.chat.is_group() || message.chat.is_supergroup() {
-                    let _ = bot
-                        .answer_callback_query(q.id.clone())
-                        .text("请私聊机器人进行充值。")
-                        .show_alert(true)
-                        .await;
-                    return Ok(());
-                }
-            }
-            let Some(payment) = &ctx.payment else {
-                let _ = bot
-                    .answer_callback_query(q.id.clone())
-                    .text("当前实例未配置在线支付。")
-                    .show_alert(true)
-                    .await;
-                return Ok(());
-            };
-            let cents = cents_str.parse::<i64>().unwrap_or(0);
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            match payment.create_order(q.from.id.0 as i64, cents).await {
-                Ok(order) => {
-                    let url = order.payment_url.clone().unwrap_or_default();
-                    if let Ok(parsed) = Url::parse(&url) {
-                        let kb = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::url(
-                            "💳 打开收银台",
-                            parsed,
-                        )]]);
-                        if let Some(message) = q.regular_message() {
-                            let _ = bot
-                                .edit_message_text(
-                                    message.chat.id,
-                                    message.id,
-                                    format!(
-                                        "🧾 充值订单 <code>{}</code>\n金额 <code>${:.2}</code>\n支付成功后自动到账。",
-                                        order.order_id,
-                                        order.amount_cents as f64 / 100.0
-                                    ),
-                                )
-                                .parse_mode(ParseMode::Html)
-                                .reply_markup(kb)
-                                .await;
-                        }
-                    }
-                }
-                Err(e) => {
-                    let _ = bot
-                        .answer_callback_query(q.id.clone())
-                        .text(format!("创建订单失败：{e}"))
-                        .show_alert(true)
-                        .await;
-                }
-            }
-        }
-        // Group settings toggles
-        ["g", action, chat_id_str] => {
-            if let Ok(cid) = chat_id_str.parse::<i64>() {
-                if !is_chat_admin(&bot, ChatId(cid), q.from.id.0 as i64).await {
-                    let _ = bot
-                        .answer_callback_query(q.id.clone())
-                        .text("只有群主或管理员可以修改设置。")
-                        .show_alert(true)
-                        .await;
-                    return Ok(());
-                }
-                let _ = bot.answer_callback_query(q.id.clone()).await;
-                if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(cid).await {
-                    {
-                        if *action == "srch" {
-                            gs.search_enabled = !gs.search_enabled;
-                        } else if *action == "trig" {
-                            gs.trigger_mode = if gs.trigger_mode == "prefix" {
-                                "all".to_string()
-                            } else {
-                                "prefix".to_string()
-                            };
-                        } else if *action == "idx" {
-                            gs.allow_public_index = !gs.allow_public_index;
-                        }
-                        let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
-                    }
-                }
-            }
-        }
-        // Page indicator ("2/5"): nothing to do.
-        _ => {
-            let _ = bot.answer_callback_query(q.id).await;
-        }
-    }
-    Ok(())
-}
 
 async fn handle_inline_query(
     bot: TgBot,
@@ -2440,7 +1737,7 @@ pub async fn preview_menu_node(
     node_id: i64,
 ) -> Option<MenuPreviewPage> {
     let ctx = preview_bot_context(engine, payment, username, public_base_url);
-    let (text, kb) = render_menu_node(&ctx, uid, display_name, node_id).await?;
+    let (text, kb) = page_parts(render_menu_node(&ctx, uid, display_name, node_id).await?);
     Some(MenuPreviewPage { text, rows: preview_rows(kb) })
 }
 #[cfg(test)]
@@ -2523,7 +1820,7 @@ mod hot_page_tests {
         assert!(marketing.contains("营销余额"));
         assert!(mkb.inline_keyboard.is_empty(), "marketing static keyboard must be tree-driven");
 
-        let (recharge, kb) = render_me_recharge("me|overview");
+        let (recharge, kb) = render_me_recharge("a:me.overview");
         assert!(recharge.contains("请选择存款方式"));
         assert!(kb.inline_keyboard.is_empty(), "recharge static keyboard must be tree-driven");
 
@@ -2531,7 +1828,7 @@ mod hot_page_tests {
         assert!(usdt.contains("未配置在线支付") || usdt.contains("USDT"));
         assert!(kb.inline_keyboard.is_empty(), "no payment configured => no amount buttons");
 
-        let (invite, kb) = render_me_invite(&ctx, 42, "menu|me").await;
+        let (invite, kb) = render_me_invite(&ctx, 42, "a:me.overview").await;
         assert!(invite.contains("start=a_42"), "{invite}");
         assert_eq!(kb.inline_keyboard.len(), 1, "invite keeps only dynamic share row");
         assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("电报分享"))));
@@ -2615,7 +1912,7 @@ mod hot_page_tests {
         assert_eq!(labels, vec!["今天", "近三天✓", "近七天", "近一月", "近三月"]);
         assert_eq!(
             row0[1].kind,
-            teloxide::types::InlineKeyboardButtonKind::CallbackData("menu|hot|3d".into())
+            teloxide::types::InlineKeyboardButtonKind::CallbackData("a:hot.window:3d".into())
         );
         // keyword deep-link button + back button are present
         assert!(kb
@@ -2643,7 +1940,7 @@ mod hot_page_tests {
         assert_eq!(first, vec!["🔍 同城交友", "🔞 成人内容", "🧩 兴趣社区"]);
         assert_eq!(
             kb.inline_keyboard[0][0].kind,
-            teloxide::types::InlineKeyboardButtonKind::CallbackData("menu|discover|0".into())
+            teloxide::types::InlineKeyboardButtonKind::CallbackData("a:discover.categories:0".into())
         );
         assert!(kb
             .inline_keyboard
@@ -2745,7 +2042,7 @@ mod hot_page_tests {
                 _ => None,
             })
             .collect();
-        for board in ["rank|newcomer", "rank|channel", "rank|group", "rank|video"] {
+        for board in ["a:ranking.board:newcomer", "a:ranking.board:channel", "a:ranking.board:group", "a:ranking.board:video"] {
             assert!(callbacks.iter().any(|c| c == board), "missing {board}: {callbacks:?}");
         }
     }
@@ -2778,14 +2075,32 @@ mod hot_page_tests {
             .unwrap();
         assert!(board_item.id > 0);
         let rows = configured_menu_rows(&ctx).await;
+        let expected_suffix = format!(":{}", board_item.id);
         let has_direct = rows.iter().flatten().any(|b| {
             b.text == "📣 频道榜"
                 && matches!(
                     &b.kind,
-                    teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == "rank|channel"
+                    teloxide::types::InlineKeyboardButtonKind::CallbackData(d)
+                        if d.starts_with("m:") && d.ends_with(&expected_suffix)
                 )
         });
-        assert!(has_direct, "ranking_board item should route to rank|channel");
+        assert!(has_direct, "ranking_board item should route to its menu node");
+    }
+
+    fn page_text(page: &PageView) -> &str {
+        page.text()
+    }
+
+    fn page_labels(page: &PageView) -> Vec<String> {
+        page.rows.iter().flatten().map(|b| b.text.clone()).collect()
+    }
+
+    fn page_callback(page: &PageView, label: &str) -> Option<String> {
+        page.rows
+            .iter()
+            .flatten()
+            .find(|b| b.text == label)
+            .map(|b| b.target.clone())
     }
 
     #[tokio::test]
@@ -2797,13 +2112,14 @@ mod hot_page_tests {
             .find(|m| m.parent_id.is_none() && m.payload.get("page").and_then(|v| v.as_str()) == Some("me_overview"))
             .expect("me root node")
             .clone();
-        let (text, kb) = render_menu_node(&ctx, 42, "测试用户", me.id)
+        let page = render_menu_node(&ctx, 42, "测试用户", me.id)
             .await
             .expect("render me tree node");
-        assert!(text.contains("我的"), "{text}");
+        assert!(page_text(&page).contains("我的"));
         assert!(
-            kb.inline_keyboard.iter().flatten().any(|b| b.text == "📈 营销中心"),
-            "missing marketing child: {kb:?}"
+            page_labels(&page).iter().any(|l| l == "📈 营销中心"),
+            "missing marketing child: {:?}",
+            page_labels(&page)
         );
 
         let marketing = all
@@ -2814,11 +2130,11 @@ mod hot_page_tests {
             })
             .expect("marketing node")
             .clone();
-        let (mtext, mkb) = render_menu_node(&ctx, 42, "测试用户", marketing.id)
+        let mpage = render_menu_node(&ctx, 42, "测试用户", marketing.id)
             .await
             .expect("render marketing");
-        assert!(mtext.contains("营销中心"), "{mtext}");
-        let mlabels: Vec<String> = mkb.inline_keyboard.iter().flatten().map(|b| b.text.clone()).collect();
+        assert!(page_text(&mpage).contains("营销中心"));
+        let mlabels = page_labels(&mpage);
         assert!(mlabels.iter().any(|l| l == "🥇 关键词排名广告"), "{mlabels:?}");
         assert!(mlabels.iter().any(|l| l == "🔙 返回"), "{mlabels:?}");
 
@@ -2859,30 +2175,19 @@ mod hot_page_tests {
             })
             .await
             .unwrap();
-        let (stext, skb) = render_menu_node(&ctx, 42, "测试用户", sub.id).await.unwrap();
-        assert!(stext.contains("自定义正文"), "{stext}");
-        assert!(skb.inline_keyboard.iter().flatten().any(|b| b.text == "👉 子按钮"), "{skb:?}");
-        let (_ctext, ckb) = render_menu_node(&ctx, 42, "测试用户", child.id).await.unwrap();
-        let back = ckb
-            .inline_keyboard
-            .iter()
-            .flatten()
-            .find(|b| b.text == "🔙 返回")
-            .expect("child back button");
-        assert!(matches!(
-            &back.kind,
-            teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == &format!("menu|node|{}", sub.id)
-        ));
+        let spage = render_menu_node(&ctx, 42, "测试用户", sub.id).await.unwrap();
+        assert!(page_text(&spage).contains("自定义正文"));
+        assert!(page_labels(&spage).iter().any(|l| l == "👉 子按钮"));
+        let cpage = render_menu_node(&ctx, 42, "测试用户", child.id).await.unwrap();
+        let back = page_callback(&cpage, "🔙 返回").expect("child back button");
+        assert!(back.starts_with("m:") && back.ends_with(&format!(":{}", sub.id)), "{back}");
 
-        // 旧入口（menu|me / me|overview）走树节点，展示可编排的「我的」按钮
-        let (tree_text, tree_kb) = try_render_tree_page(&ctx, 42, "测试用户", "me_overview")
+        // 旧入口走树节点，展示可编排的「我的」按钮
+        let tree_page = try_render_tree_page(&ctx, 42, "测试用户", "me_overview")
             .await
             .expect("tree me overview");
-        assert!(tree_text.contains("我的"), "{tree_text}");
-        assert!(
-            tree_kb.inline_keyboard.iter().flatten().any(|b| b.text == "📈 营销中心"),
-            "{tree_kb:?}"
-        );
+        assert!(page_text(&tree_page).contains("我的"));
+        assert!(page_labels(&tree_page).iter().any(|l| l == "📈 营销中心"));
 
         // 删除父节点时级联删除子节点
         assert!(ctx.engine.storage.delete_menu_item(sub.id).await.unwrap());
@@ -2893,6 +2198,8 @@ mod hot_page_tests {
     #[tokio::test]
     async fn menu_click_modes_route_new_message_url_and_text_override() {
         let ctx = test_ctx().await;
+        let all = ctx.engine.storage.list_menu_items().await.unwrap();
+        let hash = menu_hash(&all);
         let mut node = MenuItem {
             id: 77,
             parent_id: None,
@@ -2906,26 +2213,26 @@ mod hot_page_tests {
             visibility: "all".into(),
             enabled: true,
         };
-        let inline_btn = menu_item_button(&ctx, &node).unwrap();
+        let inline_btn = menu_item_button(&ctx, &node, &hash).unwrap();
+        let expected = format!("m:{hash}:77");
         assert!(matches!(
             &inline_btn.kind,
-            teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == "menu|hot"
+            teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == &expected
         ));
         node.payload = serde_json::json!({"mode": "new_message"});
-        let new_btn = menu_item_button(&ctx, &node).unwrap();
+        let new_btn = menu_item_button(&ctx, &node, &hash).unwrap();
         assert!(matches!(
             &new_btn.kind,
-            teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == "menu|node|77"
+            teloxide::types::InlineKeyboardButtonKind::CallbackData(d) if d == &expected
         ));
 
         let mut link_node = node.clone();
         link_node.id = 78;
         link_node.kind = "url".into();
         link_node.payload = serde_json::json!({"url": "https://example.com/a"});
-        let link_btn = menu_item_button(&ctx, &link_node).unwrap();
+        let link_btn = menu_item_button(&ctx, &link_node, &hash).unwrap();
         assert!(matches!(link_btn.kind, teloxide::types::InlineKeyboardButtonKind::Url(_)));
 
-        let all = ctx.engine.storage.list_menu_items().await.unwrap();
         let me = all
             .iter()
             .find(|m| m.parent_id.is_none() && m.payload.get("page").and_then(|v| v.as_str()) == Some("me_overview"))
@@ -2940,8 +2247,8 @@ mod hot_page_tests {
             })
             .await
             .unwrap();
-        let (text, _kb) = render_menu_node(&ctx, 42, "测试用户", updated.id).await.unwrap();
-        assert!(text.contains("自定义我的正文"), "{text}");
+        let page = render_menu_node(&ctx, 42, "测试用户", updated.id).await.unwrap();
+        assert!(page_text(&page).contains("自定义我的正文"));
     }
 }
 #[cfg(test)]
@@ -2996,6 +2303,17 @@ mod rank_render_tests {
         assert_eq!(search_text_units("a中"), 3);
     }
 }
+
+
+
+
+
+
+
+
+
+
+
 
 
 
