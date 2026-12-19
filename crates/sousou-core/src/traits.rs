@@ -1,4 +1,10 @@
 use crate::error::Result;
+use crate::ads::{AdOrder, AdOrderDraft, AdRevenueCandidate, AdSlot, KeywordTrafficSnapshot};
+use crate::traffic::{TrafficEvent, TrafficToken};
+use crate::earning::{
+    EarningCreditOutcome, EarningCreditRequest, GroupUvRewardCandidate, InviteRewardCandidate, Referral,
+    SearchRewardCandidate,
+};
 use crate::models::*;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -102,16 +108,106 @@ pub trait StorageRepository: Send + Sync {
     async fn list_group_settings(&self) -> Result<Vec<GroupSettings>>;
     /// 某位用户的「我的群频道」：按其 owner_tg_uid 列出已绑定的群组/频道。
     async fn list_group_settings_by_owner(&self, owner_tg_uid: i64) -> Result<Vec<GroupSettings>>;
-    async fn record_group_search_uv(
-        &self,
-        group_id: i64,
-        searcher_uid: i64,
-        reward_cents: i64,
-    ) -> Result<bool>;
-
     // --- Commercial Ads & Unified Wallets ---
     async fn list_active_ads(&self, include_nsfw: bool) -> Result<Vec<AdCampaign>>;
     async fn create_ad_campaign(&self, ad: AdCampaign) -> Result<i64>;
+
+    // --- Unified ad catalog (6 SOSO kinds) & order state machine ---
+    async fn list_ad_slots(&self, include_disabled: bool) -> Result<Vec<AdSlot>>;
+    async fn get_ad_slot(&self, id: i64) -> Result<Option<AdSlot>>;
+    async fn upsert_ad_slot(&self, slot: &AdSlot) -> Result<AdSlot>;
+    /// 有订单历史的广告位不可删除（返回 false），只能停用。
+    async fn delete_ad_slot(&self, id: i64) -> Result<bool>;
+    /// 创建订单：校验名额/幂等，生成 `pending_payment`（免费单直接 `pending_review`）。
+    /// 价格与规则全部快照自广告位；余额校验与扣款统一在 `pay_ad_order` 完成。
+    async fn create_ad_order(&self, owner_tg_uid: i64, draft: &AdOrderDraft) -> Result<AdOrder>;
+    /// 支付待支付订单：再次校验名额与营销余额，幂等扣款并进入 `pending_review`；
+    /// 余额不足返回 `InsufficientBalance`，订单保持 `pending_payment` 以便充值后重试。
+    async fn pay_ad_order(&self, id: i64, owner_tg_uid: i64) -> Result<AdOrder>;
+    async fn get_ad_order(&self, id: i64) -> Result<Option<AdOrder>>;
+    /// 支付后/审核前复用 `ad_orders` 的 title/target_url/content 更新创意；仅订单所有者可改。
+    async fn update_ad_order_creative(
+        &self,
+        id: i64,
+        owner_tg_uid: i64,
+        title: &str,
+        target_url: &str,
+        content: &str,
+    ) -> Result<Option<AdOrder>>;
+    async fn list_ad_orders(
+        &self,
+        status: Option<&str>,
+        owner_tg_uid: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>>;
+    /// 按关键词与广告类型读取订单（关键词排名库存/名次占用查询复用）。
+    async fn list_ad_orders_for_keyword(
+        &self,
+        kind: &str,
+        keyword: &str,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>>;
+    /// 当前有效（已审核、在投放期内）的关键词排名订单，按名次升序。
+    async fn list_active_keyword_rank_orders(
+        &self,
+        keyword: &str,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>>;
+    /// 统一关键词广告候选：匹配查询词的有效名次订单（精确匹配自然排在最前，
+    /// 其次为查询词包含的已购买关键词，更长匹配优先），再按名次升序。
+    async fn list_active_keyword_rank_candidates(
+        &self,
+        query: &str,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>>;
+    /// 统一关键词流量/库存特征快照；未验证指标不在此臆造。
+    async fn keyword_traffic_snapshot(
+        &self,
+        keyword: &str,
+        capacity: i32,
+        now: DateTime<Utc>,
+    ) -> Result<KeywordTrafficSnapshot>;
+    /// 统一漏斗事件入口（曝光/点击/到达/加入/验证/退出等）；广告不再走独立事件表。
+    async fn record_traffic_events(&self, events: &[TrafficEvent]) -> Result<()>;
+    /// 读取统一事件（按任务/订单过滤）；用于任务时间线与漏斗核验。
+    async fn list_traffic_events(
+        &self,
+        task_id: Option<i64>,
+        order_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<TrafficEvent>>;
+    /// 批量签发统一流量令牌（`traffic_tokens`）。
+    async fn create_traffic_tokens(&self, tokens: &[TrafficToken]) -> Result<()>;
+    async fn get_traffic_token(&self, token: &str) -> Result<Option<TrafficToken>>;
+    /// 原子消费单次令牌；校验过期与使用状态；用户绑定由调用方按 purpose 校验。
+    async fn consume_traffic_token(&self, token: &str) -> Result<Option<TrafficToken>>;
+    /// 按 purpose + target_ref 反查最近的有效令牌（邀请链接/验证挑战/互推目标）。
+    async fn find_traffic_token_by_target(
+        &self,
+        purpose: &str,
+        target_ref: &str,
+    ) -> Result<Option<TrafficToken>>;
+    /// 通用广告库存提醒订阅（唯一键：owner_tg_uid + inventory_key）。
+    async fn set_ad_inventory_reminder(
+        &self,
+        owner_tg_uid: i64,
+        inventory_key: &str,
+        subscribed: bool,
+    ) -> Result<()>;
+    async fn list_ad_inventory_reminders(&self, owner_tg_uid: i64) -> Result<Vec<String>>;
+    async fn count_ad_inventory_reminders(&self, inventory_key: &str) -> Result<i64>;
+    /// 审核：驳回退款；通过后搜索广告自动生成投放影子，外部广告进入待投放。
+    async fn review_ad_order(&self, id: i64, approve: bool, note: &str) -> Result<Option<AdOrder>>;
+    async fn mark_ad_order_delivered(&self, id: i64, message_id: Option<i64>) -> Result<Option<AdOrder>>;
+    async fn mark_ad_order_delivery_issue(&self, id: i64, error: &str) -> Result<Option<AdOrder>>;
+    /// 未投放前退款（幂等）；激活后的订单不在此接口退款。
+    async fn refund_ad_order(&self, id: i64, note: &str) -> Result<Option<AdOrder>>;
+    /// 到期收尾：active 且 ends_at<=now 的订单转 completed，并停用对应投放影子。
+    async fn expire_ad_orders(&self, now: chrono::DateTime<chrono::Utc>) -> Result<u64>;
+    /// 频道/群组广告分成候选（已激活订单 + 目标群主 + 分成比例）。
+    async fn list_ad_revenue_candidates(&self) -> Result<Vec<AdRevenueCandidate>>;
     /// Bills one impression at the campaign's CPM bid with millicent precision
     /// (`bid_cpm_cents` per 1000 impressions == `bid_cpm_cents` millicents each).
     /// Wallet-billed campaigns debit the owner's ad balance atomically; the daily
@@ -149,6 +245,30 @@ pub trait StorageRepository: Send + Sync {
     async fn upsert_user_ban(&self, ban: &UserBan) -> Result<UserBan>;
     async fn list_wallet_transactions(&self, tg_user_id: Option<i64>, limit: usize) -> Result<Vec<WalletTransaction>>;
     async fn finance_summary(&self) -> Result<FinanceSummary>;
+
+    // --- Earning engine: referrals, unified ledger credits, settlement inputs ---
+    async fn get_referral(&self, invitee_uid: i64) -> Result<Option<Referral>>;
+    /// first-touch 归因：仅插入不存在记录时返回 true。
+    async fn bind_referral(&self, referral: &Referral) -> Result<bool>;
+    async fn user_has_search_activity(&self, tg_user_id: i64) -> Result<bool>;
+    async fn count_earning_events(&self, beneficiary_uid: i64, tx_kind: &str, source_ref: &str) -> Result<i64>;
+    /// 唯一收益入账入口：幂等（tx_id）+ 事务内校验上限 + 余额与不可变流水同事务。
+    async fn credit_earning(&self, req: &EarningCreditRequest) -> Result<EarningCreditOutcome>;
+    async fn sum_earning_by_kind(&self, beneficiary_uid: i64) -> Result<HashMap<String, i64>>;
+    /// 已达有效用户窗口（绑定后 N 天内至少一次有效搜索）且尚未入账的邀请奖励。
+    async fn list_pending_invite_rewards(&self, valid_within_days: i64) -> Result<Vec<InviteRewardCandidate>>;
+    /// 某自然日按被邀请人聚合的有效搜索次数（含邀请人/二级邀请人）。
+    async fn list_search_reward_candidates(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<SearchRewardCandidate>>;
+    /// 某自然日按群聚合的独立搜索用户数（排除群主本人）。
+    async fn list_group_uv_reward_candidates(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<GroupUvRewardCandidate>>;
 
     // --- Payment orders (provider-agnostic recharge) ---
     async fn create_payment_order(&self, order: &PaymentOrder) -> Result<()>;
@@ -361,7 +481,7 @@ pub trait StorageRepository: Send + Sync {
     async fn list_search_tasks(
         &self,
         status: Option<&str>,
-        source_kind: Option<&str>,
+        entry_kind: Option<&str>,
         q: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SearchTask>>;
@@ -383,12 +503,7 @@ pub trait StorageRepository: Send + Sync {
         collection_task_id: Option<i64>,
         aggregation_state: &str,
     ) -> Result<bool>;
-    async fn record_search_task_event(
-        &self,
-        task_id: i64,
-        kind: &str,
-        payload: &serde_json::Value,
-    ) -> Result<SearchTaskEvent>;
+    /// 任务时间线：读取统一 `traffic_events` 中该任务的记录（只读投影）。
     async fn list_search_task_events(&self, task_id: i64, limit: usize) -> Result<Vec<SearchTaskEvent>>;
     async fn count_recent_search_tasks_by_user(
         &self,
@@ -510,6 +625,13 @@ pub trait StorageRepository: Send + Sync {
         chat_type: &str,
     ) -> Result<()>;
     async fn get_user_recent_queries(&self, tg_user_id: i64, limit: usize) -> Result<Vec<String>>;
+    /// 单个关键词在 `[from, to)` 内的实际搜索次数（关键词排名查价/广告曝光口径）。
+    async fn keyword_search_count(
+        &self,
+        keyword: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<i64>;
     /// 热搜词统计：search_logs 中 `[from, to)` 内的非空 query_raw 按次数排行。
     async fn hot_keywords(
         &self,
@@ -533,8 +655,9 @@ pub trait StorageRepository: Send + Sync {
         bot_profile: &str,
         section: &str,
         result_source: &str,
+        search_task_id: Option<i64>,
     ) -> Result<()> {
-        let _ = (branch, bot_profile, section, result_source);
+        let _ = (branch, bot_profile, section, result_source, search_task_id);
         self.record_search_log(
             tg_user_id,
             source_group_id,

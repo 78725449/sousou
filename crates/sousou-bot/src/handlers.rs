@@ -2,8 +2,9 @@ use crate::input::{InputKind, PendingInput, PendingInputs, INPUT_TTL};
 use crate::menu::*;
 use crate::page_view::PageView;
 use crate::pages::*;
-use crate::render::{clean_title, escape_html, query_token, render_search_page, PageContext};
+use crate::render::{build_search_tracked_links, clean_title, escape_html, query_token, render_search_page, PageContext};
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use sousou_algo::SafetySentinel;
 use sousou_core::*;
 use sousou_crawler::SnowballTarget;
@@ -31,7 +32,8 @@ use teloxide::{
 /// overall) instead of running into 429s.
 pub type TgBot = Throttle<Bot>;
 
-/// PageView → Telegram 适配器出口。渲染失败时给出可恢复的提示，不让点击静默失败。
+/// PageView → Telegram 适配器出口（仅测试/无副作用预览使用；实时交付走 `page_parts_tracked`）。
+#[cfg(test)]
 fn page_parts(page: PageView) -> (String, InlineKeyboardMarkup) {
     match page.into_telegram() {
         Ok(parts) => parts,
@@ -72,6 +74,24 @@ pub struct BotRuntimeContext {
     pub brand: crate::brand::Brand,
     /// 用户克隆 BOT 的受益人/所有者；系统级 BOT 与环境变量主 BOT 为 None。
     pub owner_tg_uid: Option<i64>,
+    /// 环境变量配置的主 BOT 用户名（`TELOXIDE_TOKEN` / `BOT_MATRIX_CONFIG`）。
+    /// 平台级 BOT 目录由 `platform_bot_directory()` 与本值 + DB 实例实时汇总。
+    pub env_bot_usernames: Vec<String>,
+    /// 后台编排/测试预览：禁止签发真实 traffic token / 写事件。
+    pub preview: bool,
+}
+
+impl BotRuntimeContext {
+    /// 平台级 BOT 目录（env 主 BOT + DB 系统级 BOT）的唯一运行时读取入口。
+    pub async fn platform_bot_directory(&self) -> crate::sub_bot::PlatformBotDirectory {
+        let instances = self
+            .engine
+            .storage
+            .list_bot_instances()
+            .await
+            .unwrap_or_default();
+        crate::sub_bot::platform_bot_directory(&self.env_bot_usernames, &instances)
+    }
 }
 
 /// ReplyKeyboardMarkup 主菜单（与 SOSO 实测底栏一致）：按稳定 key → label 单一声明，发送与解析共用。
@@ -138,6 +158,8 @@ struct BotLaunchSpec {
     bind_webapp_menu: bool,
     /// 用户克隆 BOT 的受益人；系统级/环境变量 BOT 为 None。
     owner_tg_uid: Option<i64>,
+    /// 环境变量配置的主 BOT 用户名（克隆回跳与系统 BOT 冲突校验共用）。
+    env_bot_usernames: Vec<String>,
 }
 
 /// 主 Bot（env 配置）与用户子 Bot（DB 实例）共用的唯一启动器：
@@ -157,6 +179,7 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
         mut shutdown,
         bind_webapp_menu,
         owner_tg_uid,
+        env_bot_usernames,
     } = spec;
     let uname = endpoint.username.clone();
     info!("Launching Telegram Bot @{} (mode={:?})", uname, endpoint.profile_mode);
@@ -177,6 +200,8 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
         bot_id,
         brand: brand.clone(),
         owner_tg_uid,
+        env_bot_usernames,
+        preview: false,
     };
 
     if owner_tg_uid.is_some() {
@@ -217,9 +242,19 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
         .branch(Update::filter_callback_query().endpoint(crate::callbacks::handle_callback))
         .branch(Update::filter_inline_query().endpoint(handle_inline_query))
         .branch(Update::filter_chosen_inline_result().endpoint(handle_chosen_inline_result))
-        .branch(Update::filter_my_chat_member().endpoint(handle_my_chat_member));
+        .branch(Update::filter_my_chat_member().endpoint(handle_my_chat_member))
+        .branch(Update::filter_chat_member().endpoint(handle_chat_member))
+        .branch(Update::filter_chat_join_request().endpoint(handle_chat_join_request))
+        // Bot API 10.5 managed_bot：teloxide 0.17 未识别该类型，以原始 JSON 保留在 Error(Value) 中。
+        .branch(
+            dptree::filter_map(|update: teloxide::types::Update| match update.kind {
+                teloxide::types::UpdateKind::Error(v) if v.get("managed_bot").is_some() => Some(v),
+                _ => None,
+            })
+            .endpoint(handle_managed_bot_update),
+        );
 
-    let mut dispatcher = Dispatcher::builder(bot, handler)
+    let mut dispatcher = Dispatcher::builder(bot.clone(), handler)
         .dependencies(dptree::deps![ctx])
         .build();
 
@@ -229,7 +264,18 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
         let _ = token.shutdown();
     });
 
-    dispatcher.dispatch().await;
+    if owner_tg_uid.is_none() {
+        // 系统级 BOT：用原始长轮询监听器显式订阅 managed_bot，其余行为与 teloxide 默认轮询一致。
+        let _ = bot.delete_webhook().await;
+        let raw_bot = crate::profile::bot_for_token(&endpoint.token);
+        let listener = crate::managed_bots::ManagedBotPolling::new(raw_bot);
+        let error_handler = teloxide::error_handlers::LoggingErrorHandler::with_custom_text(
+            "An error from the update listener",
+        );
+        dispatcher.dispatch_with_listener(listener, error_handler).await;
+    } else {
+        dispatcher.dispatch().await;
+    }
 }
 
 /// Runs env-configured main bots plus DB-backed user sub-bots concurrently,
@@ -254,6 +300,12 @@ impl MultiBotOrchestrator {
             info!("No TELOXIDE_TOKEN / BOT_MATRIX_CONFIG configured; Telegram main Bots idle (sub-Bots still supervised)");
         }
 
+        let env_usernames: Vec<String> = self
+            .config
+            .bot_endpoints
+            .iter()
+            .map(|b| b.username.clone())
+            .collect();
         for ep in &self.config.bot_endpoints {
             let bot: TgBot = crate::profile::bot_for_token(&ep.token).throttle(Limits::default());
             let ep = ep.clone();
@@ -263,6 +315,7 @@ impl MultiBotOrchestrator {
             let withdraw_min_cents = self.config.withdraw_min_cents;
             let payment = self.payment.clone();
             let rx = shutdown.clone();
+            let env_usernames = env_usernames.clone();
 
             tokio::spawn(async move {
                 let brand = crate::brand::load(&engine).await;
@@ -281,6 +334,7 @@ impl MultiBotOrchestrator {
                     shutdown: rx,
                     bind_webapp_menu: true,
                     owner_tg_uid: None,
+                    env_bot_usernames: env_usernames,
                 })
                 .await;
             });
@@ -295,6 +349,12 @@ impl MultiBotOrchestrator {
         let group_prefixes = self.config.group_search_prefixes.clone();
         let public_base_url = self.config.public_base_url.clone();
         let withdraw_min_cents = self.config.withdraw_min_cents;
+        let env_usernames: Vec<String> = self
+            .config
+            .bot_endpoints
+            .iter()
+            .map(|b| b.username.clone())
+            .collect();
 
         tokio::spawn(async move {
             let handles: Arc<dashmap::DashMap<String, SubBotHandle>> = Arc::new(dashmap::DashMap::new());
@@ -315,6 +375,7 @@ impl MultiBotOrchestrator {
                             &group_prefixes,
                             &public_base_url,
                             withdraw_min_cents,
+                            &env_usernames,
                         ).await;
                     }
                     _ = sweep_ticker.tick() => {
@@ -337,6 +398,7 @@ async fn sync_sub_bot_instances(
     group_prefixes: &[String],
     public_base_url: &Option<String>,
     withdraw_min_cents: i64,
+    env_usernames: &[String],
 ) {
     let instances = match engine.storage.list_bot_instances().await {
         Ok(rows) => rows,
@@ -417,6 +479,7 @@ async fn sync_sub_bot_instances(
             shutdown: stop_rx,
             bind_webapp_menu: false,
             owner_tg_uid: inst.owner_tg_uid,
+            env_bot_usernames: env_usernames.to_vec(),
         }));
         info!("Started sub-bot @{key} (owner={:?})", inst.owner_tg_uid);
     }
@@ -523,7 +586,7 @@ async fn clone_bot_flow(
     // 安全：先删除含 Token 的用户消息（失败不阻塞流程）。
     let _ = bot.delete_message(msg.chat.id, msg.id).await;
     let Some(token) = crate::sub_bot::extract_bot_token(raw_text) else {
-        let prompt = crate::sub_bot::clone_prompt_text(&ctx.brand);
+        let prompt = crate::sub_bot::clone_prompt_text(&ctx.brand, &ctx.endpoint.username);
         if let Ok(sent) = bot
             .send_message(msg.chat.id, prompt)
             .parse_mode(ParseMode::Html)
@@ -537,7 +600,7 @@ async fn clone_bot_flow(
         return Ok(());
     };
 
-    let system_usernames = vec![ctx.endpoint.username.clone()];
+    let system_usernames = ctx.platform_bot_directory().await.system_usernames;
     match crate::sub_bot::bind_bot_instance(
         &ctx.engine,
         crate::sub_bot::BindScope::UserClone,
@@ -549,26 +612,7 @@ async fn clone_bot_flow(
     .await
     {
         Ok(inst) => {
-            // 通过子 Bot 向受益人推送使用规则（best-effort；失败则在系统 BOT 回执里附上全文）。
-            let rules = crate::sub_bot::usage_rules(&ctx.brand);
-            let child_bot = crate::profile::bot_for_token(&token);
-            let pushed = child_bot
-                .send_message(UserId(user_id as u64), &rules)
-                .await
-                .is_ok();
-            let reply = crate::sub_bot::clone_success_text(&ctx.brand, &inst, pushed);
-            let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
-            if let Ok(url) = format!("https://t.me/{}", inst.bot_username).parse() {
-                rows.push(vec![InlineKeyboardButton::url("🤖 打开机器人", url)]);
-            }
-            bot.send_message(msg.chat.id, reply)
-                .parse_mode(ParseMode::Html)
-                .disable_link_preview(true)
-                .reply_markup(InlineKeyboardMarkup::new(rows))
-                .await?;
-            if !pushed {
-                bot.send_message(msg.chat.id, rules).await?;
-            }
+            send_clone_success(&bot, &ctx, msg.chat.id, user_id, &token, &inst).await?;
         }
         Err(err) => {
             let fail = format!(
@@ -580,6 +624,98 @@ async fn clone_bot_flow(
                     PendingInput::new(InputKind::CloneBotToken, msg.chat.id.0, sent.id.0),
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+/// 克隆成功回执 + 使用规则推送（手动转发 Token 与 Telegram Managed Bots 快捷创建共用唯一实现）。
+async fn send_clone_success(
+    bot: &TgBot,
+    ctx: &BotRuntimeContext,
+    chat_id: teloxide::types::ChatId,
+    user_id: i64,
+    token: &str,
+    inst: &BotInstance,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let rules = crate::sub_bot::usage_rules(&ctx.brand);
+    let child_bot = crate::profile::bot_for_token(token);
+    let pushed = child_bot
+        .send_message(UserId(user_id as u64), &rules)
+        .await
+        .is_ok();
+    let reply = crate::sub_bot::clone_success_text(&ctx.brand, inst, pushed);
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    if let Ok(url) = format!("https://t.me/{}", inst.bot_username).parse() {
+        rows.push(vec![InlineKeyboardButton::url("🤖 打开机器人", url)]);
+    }
+    bot.send_message(chat_id, reply)
+        .parse_mode(ParseMode::Html)
+        .disable_link_preview(true)
+        .reply_markup(InlineKeyboardMarkup::new(rows))
+        .await?;
+    if !pushed {
+        bot.send_message(chat_id, rules).await?;
+    }
+    Ok(())
+}
+
+/// Telegram Managed Bots：用户通过「点击此处」创建受管 BOT 后，系统 BOT 收到 `managed_bot` 更新。
+/// 用 manager 令牌调 `getManagedBotToken` 取 Token 并自动走同一套用户克隆绑定流程。
+async fn handle_managed_bot_update(
+    bot: TgBot,
+    value: serde_json::Value,
+    ctx: BotRuntimeContext,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let ctx = live_ctx(ctx);
+    if ctx.owner_tg_uid.is_some() {
+        return Ok(());
+    }
+    let Some(ev) = crate::managed_bots::parse_managed_bot_update(&value) else {
+        return Ok(());
+    };
+    let chat_id = teloxide::types::ChatId(ev.creator_uid);
+    let token = match crate::managed_bots::fetch_managed_bot_token(&ctx.endpoint.token, ev.bot_id)
+        .await
+    {
+        Ok(token) => token,
+        Err(e) => {
+            warn!("managed bot @{} token fetch failed: {e}", ev.bot_username);
+            let _ = bot
+                .send_message(
+                    chat_id,
+                    format!(
+                        "❌ 机器人 @{} 创建成功，但平台获取 Token 失败：{e}
+请改用手动方式：把 @BotFather 的 Token 消息转发给我。",
+                        ev.bot_username
+                    ),
+                )
+                .await;
+            return Ok(());
+        }
+    };
+    let system_usernames = ctx.platform_bot_directory().await.system_usernames;
+    match crate::sub_bot::bind_bot_instance(
+        &ctx.engine,
+        crate::sub_bot::BindScope::UserClone,
+        &token,
+        None,
+        Some(ev.creator_uid),
+        &system_usernames,
+    )
+    .await
+    {
+        Ok(inst) => {
+            let _ = send_clone_success(&bot, &ctx, chat_id, ev.creator_uid, &token, &inst).await;
+        }
+        Err(e) => {
+            warn!("managed bot @{} bind failed: {e}", ev.bot_username);
+            let _ = bot
+                .send_message(
+                    chat_id,
+                    format!("❌ 机器人 @{} 绑定失败：{e}", ev.bot_username),
+                )
+                .await;
         }
     }
     Ok(())
@@ -597,6 +733,11 @@ async fn handle_message(
     }
     crate::sub_bot::touch_bot_activity(&ctx).await;
     let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
+    let actor = crate::render_frame::actor_from_message(
+        &msg,
+        &ctx,
+        if is_group { EntryKind::OwnSearchGroup } else { EntryKind::BotPrivate },
+    );
     // 群事件去重：Telegram 重投同一消息时不重复触发搜索/欢迎/验证。
     if is_group {
         let key = format!("msg:{}", msg.id.0);
@@ -627,6 +768,18 @@ async fn handle_message(
     }
 
     let uid = msg.from.as_ref().map(|u| u.id.0 as i64);
+
+    // 系统级 BOT：私聊转发 @BotFather 的 Token 消息（或直接粘贴纯 Token / 复制整段 BotFather 文本）时，
+    // 自动进入克隆绑定流程；无需「开始克隆」按钮，也不会再出现二层克隆提示页。
+    if !is_group && ctx.owner_tg_uid.is_none() {
+        if let Some(user_id) = uid {
+            let forwarded = msg.forward_origin().is_some();
+            if crate::sub_bot::looks_like_bot_token_submission(trimmed, forwarded) {
+                ctx.inputs.remove(user_id);
+                return clone_bot_flow(&bot, &ctx, &msg, user_id, trimmed).await;
+            }
+        }
+    }
 
     // 群内忽略规则（含命令）：bot / 匿名管理员 / 转发 / via_bot / 编辑消息。
     if is_group {
@@ -718,11 +871,18 @@ async fn handle_message(
             if command_args(trimmed, "/cancel").is_some() {
                 if let Some(input) = ctx.inputs.take(user_id) {
                     let ack = match input.kind {
-                        InputKind::RechargeAmount => "已取消充值。",
+                        InputKind::RechargeAmount => {
+                            set_recharge_return_order(&ctx, user_id, None).await;
+                            "已取消充值。"
+                        }
                         InputKind::SubmitTarget => "已取消收录申请。",
                         InputKind::ReportTarget => "已取消举报。",
                         InputKind::WithdrawRequest => "已取消提现申请。",
                         InputKind::CloneBotToken => "已取消克隆机器人。",
+                        InputKind::AdOrderDraft => {
+                            clear_ad_order_draft(&ctx, user_id).await;
+                            "已取消广告下单。"
+                        }
                     };
                     if bot
                         .edit_message_text(msg.chat.id, MessageId(input.prompt_id), ack)
@@ -733,11 +893,20 @@ async fn handle_message(
                     }
                     return Ok(());
                 }
+                // 确认阶段已脱离 PendingInput；仍允许 /cancel 清理广告下单草稿。
+                if load_ad_order_draft(&ctx, user_id).await.is_some() {
+                    clear_ad_order_draft(&ctx, user_id).await;
+                    bot.send_message(msg.chat.id, "已取消广告下单。").await?;
+                    return Ok(());
+                }
             }
             if !trimmed.starts_with('/') {
                 if let Some(input) = ctx.inputs.get(user_id) {
                     if input.is_expired(INPUT_TTL) {
                         ctx.inputs.remove(user_id);
+                        if input.kind == InputKind::AdOrderDraft {
+                            clear_ad_order_draft(&ctx, user_id).await;
+                        }
                     } else if input.chat_id == msg.chat.id.0 {
                         match input.kind {
                             InputKind::SubmitTarget => {
@@ -755,6 +924,9 @@ async fn handle_message(
                             InputKind::WithdrawRequest => {
                                 ctx.inputs.remove(user_id);
                                 return withdraw_flow(&bot, &ctx, &msg, user_id, trimmed).await;
+                            }
+                            InputKind::AdOrderDraft => {
+                                return ad_order_flow(&bot, &ctx, &msg, user_id, trimmed).await;
                             }
                             InputKind::RechargeAmount => {
                                 let prompt_id = input.prompt_id;
@@ -791,6 +963,7 @@ async fn handle_message(
                                         return Ok(());
                                     }
                                     ctx.inputs.remove(user_id);
+                                    let return_order = take_recharge_return_order(&ctx, user_id).await;
                                     send_recharge_order(
                                         &bot,
                                         payment,
@@ -798,6 +971,7 @@ async fn handle_message(
                                         user_id,
                                         cents,
                                         Some(MessageId(prompt_id)),
+                                        return_order,
                                     )
                                     .await?;
                                     return Ok(());
@@ -869,14 +1043,14 @@ async fn handle_message(
             let name = user_label(&msg);
             let page = match capability {
                 "nav.start" => start_page(&ctx).await,
-                "discover.categories" => render_discover_categories(&ctx).await,
+                "discover.categories" => render_discover_categories(&ctx, user_id, 0).await,
                 "me.overview" => match try_render_tree_page(&ctx, user_id, &name, "me_overview").await {
                     Some(page) => page,
                     None => render_me_overview(&ctx, user_id, &name).await,
                 },
                 _ => start_page(&ctx).await,
             };
-            let (text, kb) = page_parts(page);
+            let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), page).await;
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
                 .disable_link_preview(true)
@@ -890,21 +1064,247 @@ async fn handle_message(
     if let Some(args) = command_args(trimmed, "/start") {
         // Deep-link payload: t.me/<bot>?start=<payload> arrives as "/start <payload>".
         let payload = args.split_whitespace().next().unwrap_or("");
-        if let Some(token) = payload.strip_prefix("q_") {
-            match ctx.engine.storage.get_query_token(token).await.ok().flatten() {
-                Some(query) if !is_group => {
-                    send_search(&bot, &ctx, msg.chat.id, &query, uid, &user_label(&msg), None).await?;
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
         if is_group {
             // "/start@bot add" after the user picked this group from a startgroup link;
             // onboarding itself happens in the my_chat_member handler.
             return Ok(());
         }
-        let (welcome, kb) = page_parts(start_page(&ctx).await);
+
+        if !payload.is_empty() {
+            if let Ok(Some(token)) = ctx.engine.storage.get_traffic_token(payload).await {
+                if token.is_usable(Utc::now()) {
+                    let token_entry = EntryKind::from_code(&token.entry_kind)
+                        .unwrap_or(EntryKind::DeepLink);
+                    let start_actor = actor.clone().with_entry(
+                        if matches!(token_entry, EntryKind::Legacy | EntryKind::AdminPreview) {
+                            EntryKind::DeepLink
+                        } else {
+                            token_entry
+                        },
+                    );
+                    let trace = TrafficRef::from_token(&token);
+                    let event = TrafficEvent::new(TRAFFIC_EVENT_BOT_START, &start_actor, &trace)
+                        .with_attribution(AttributionLevel::Exact)
+                        .with_surface("deep_link")
+                        .with_target(&token.target_kind, token.target_ref.clone(), token.target_url.clone())
+                        .with_meta(serde_json::json!({ "purpose": token.purpose }));
+                    let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
+
+                    match token.purpose_enum() {
+                        Some(TrafficPurpose::SearchIntent) => {
+                            let keyword = if !token.target_ref.trim().is_empty() {
+                                token.target_ref.trim().to_string()
+                            } else {
+                                token
+                                    .meta
+                                    .get("keyword")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string()
+                            };
+                            if !keyword.is_empty() {
+                                let search_actor = actor.clone().with_entry(EntryKind::DeepLink);
+                                send_search(
+                                    &bot,
+                                    &ctx,
+                                    &search_actor,
+                                    Some(token.token.clone()),
+                                    msg.chat.id,
+                                    &keyword,
+                                    &user_label(&msg),
+                                    None,
+                                )
+                                .await?;
+                                return Ok(());
+                            }
+                        }
+                        Some(TrafficPurpose::Interpush) | Some(TrafficPurpose::GroupJoin) => {
+                            let page = render_interpush_landing(&token);
+                            let (text, kb) = crate::render_frame::page_parts_tracked(
+                                &ctx,
+                                &start_actor,
+                                EntryKind::Interpush,
+                                &trace,
+                                page,
+                            )
+                            .await;
+                            let _ = bot
+                                .send_message(msg.chat.id, text)
+                                .parse_mode(ParseMode::Html)
+                                .disable_link_preview(true)
+                                .reply_markup(kb)
+                                .await;
+                            let impression = TrafficEvent::new(
+                                TRAFFIC_EVENT_IMPRESSION,
+                                &start_actor,
+                                &trace,
+                            )
+                            .with_attribution(AttributionLevel::Exact)
+                            .with_surface("interpush_landing")
+                            .with_target("interpush", token.target_ref.clone(), token.target_url.clone());
+                            let _ = ctx.engine.storage.record_traffic_events(&[impression]).await;
+                            return Ok(());
+                        }
+                        Some(TrafficPurpose::GroupVerify) => {
+                            match crate::group_modules::complete_group_verify(
+                                &bot,
+                                &ctx,
+                                &token,
+                                &start_actor,
+                                "start",
+                            )
+                            .await
+                            {
+                                Ok(true) => {
+                                    let _ = bot
+                                        .send_message(msg.chat.id, "✅ 验证成功，已解除群内限制。")
+                                        .await;
+                                }
+                                Ok(false) => {
+                                    let _ = bot
+                                        .send_message(
+                                            msg.chat.id,
+                                            "请确认你已加入目标群组/频道后再点击验证。",
+                                        )
+                                        .await;
+                                }
+                                Err(e) => warn!("group verify failed: {e}"),
+                            }
+                            return Ok(());
+                        }
+                        Some(TrafficPurpose::Referral) => {
+                            if let Some(invitee_uid) = start_actor.tg_user_id {
+                                if let Ok(inviter_uid) = token.target_ref.trim().parse::<i64>() {
+                                    match attribute_referral(
+                                        ctx.engine.storage.as_ref(),
+                                        invitee_uid,
+                                        inviter_uid,
+                                        &ctx.endpoint.username,
+                                    )
+                                    .await
+                                    {
+                                        Ok(true) => info!(
+                                            invitee = invitee_uid,
+                                            inviter = inviter_uid,
+                                            "referral attributed"
+                                        ),
+                                        Ok(false) => {}
+                                        Err(e) => warn!("referral attribution failed: {e}"),
+                                    }
+                                }
+                            }
+                        }
+                        Some(TrafficPurpose::CloneBot) => {
+                            let target_ok = token.target_ref.trim().is_empty()
+                                || token
+                                    .target_ref
+                                    .trim()
+                                    .trim_start_matches('@')
+                                    .eq_ignore_ascii_case(
+                                        ctx.endpoint.username.trim().trim_start_matches('@'),
+                                    );
+                            if ctx.owner_tg_uid.is_none() && target_ok {
+                                let uid_value = uid.unwrap_or(0);
+                                let name = user_label(&msg);
+                                let page = match try_render_tree_page(
+                                    &ctx,
+                                    uid_value,
+                                    &name,
+                                    crate::sub_bot::CLONE_BOT_PAGE,
+                                )
+                                .await
+                                {
+                                    Some(v) => v,
+                                    None => crate::pages::render_me_clone_bot(&ctx),
+                                };
+                                let (text, kb) = crate::render_frame::page_parts_tracked(
+                                    &ctx,
+                                    &start_actor,
+                                    start_actor.entry_kind,
+                                    &trace,
+                                    page,
+                                )
+                                .await;
+                                bot.send_message(msg.chat.id, text)
+                                    .parse_mode(ParseMode::Html)
+                                    .disable_link_preview(true)
+                                    .reply_markup(kb)
+                                    .await?;
+                                return Ok(());
+                            }
+                        }
+                        _ => {}
+                    }
+
+                    let page = start_page(&ctx).await;
+                    let (welcome, kb) = crate::render_frame::page_parts_tracked(
+                        &ctx,
+                        &start_actor,
+                        start_actor.entry_kind,
+                        &trace,
+                        page,
+                    )
+                    .await;
+                    bot.send_message(msg.chat.id, welcome)
+                        .parse_mode(ParseMode::Html)
+                        .reply_markup(kb)
+                        .await?;
+                    let hint = crate::menu::start_hint_text(&ctx).await;
+                    let _ = bot
+                        .send_message(msg.chat.id, hint)
+                        .reply_markup(reply_keyboard_markup())
+                        .await;
+                    return Ok(());
+                }
+            }
+        }
+
+        // 旧深链迁移读取窗口（只读，不再签发）：q_ / a_。
+        if let Some(qt) = payload.strip_prefix("q_") {
+            if let Some(query) = ctx.engine.storage.get_query_token(qt).await.ok().flatten() {
+                let deep_actor = actor.clone().with_entry(EntryKind::DeepLink);
+                send_search(
+                    &bot,
+                    &ctx,
+                    &deep_actor,
+                    None,
+                    msg.chat.id,
+                    &query,
+                    &user_label(&msg),
+                    None,
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+        if let (Some(invitee_uid), Some(inviter_uid)) = (uid, parse_start_referral(payload)) {
+            match attribute_referral(
+                ctx.engine.storage.as_ref(),
+                invitee_uid,
+                inviter_uid,
+                &ctx.endpoint.username,
+            )
+            .await
+            {
+                Ok(true) => info!(
+                    invitee = invitee_uid,
+                    inviter = inviter_uid,
+                    "referral attributed"
+                ),
+                Ok(false) => {}
+                Err(e) => warn!("referral attribution failed: {e}"),
+            }
+        }
+
+        let home_page = start_page(&ctx).await;
+        let (welcome, kb) = crate::render_frame::page_parts_tracked(
+            &ctx,
+            &actor,
+            actor.entry_kind,
+            &TrafficRef::default(),
+            home_page,
+        )
+        .await;
         bot.send_message(msg.chat.id, welcome)
             .parse_mode(ParseMode::Html)
             .reply_markup(kb)
@@ -927,7 +1327,7 @@ async fn handle_message(
                     Some(page) => page,
                     None => render_help_home(&ctx).await,
                 };
-                let (text, kb) = page_parts(page);
+                let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), page).await;
                 bot.send_message(msg.chat.id, text)
                     .parse_mode(ParseMode::Html)
                     .reply_markup(kb)
@@ -940,7 +1340,7 @@ async fn handle_message(
     // SOSO 私聊快捷命令：只做能力入口，不承载业务实现。
     if !is_group {
         if command_args(trimmed, "/hotkeys").is_some() {
-            let (text, kb) = page_parts(render_hot_page(&ctx, HotWindow::DEFAULT).await);
+            let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), render_hot_page(&ctx, HotWindow::DEFAULT).await).await;
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(kb)
@@ -948,7 +1348,7 @@ async fn handle_message(
             return Ok(());
         }
         if command_args(trimmed, "/rank").is_some() {
-            let (text, kb) = page_parts(render_rank_overview(&ctx).await);
+            let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), render_rank_overview(&ctx).await).await;
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(kb)
@@ -959,7 +1359,7 @@ async fn handle_message(
             let Some(user_id) = uid else {
                 return Ok(());
             };
-            let (text, kb) = page_parts(render_me_invite(&ctx, user_id, "a:nav.start").await);
+            let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), render_me_invite(&ctx, user_id, "a:nav.start").await).await;
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(kb)
@@ -1071,7 +1471,7 @@ async fn handle_message(
             .await?;
             return Ok(());
         }
-        send_recharge_order(&bot, payment, msg.chat.id, user_id, cents, None).await?;
+        send_recharge_order(&bot, payment, msg.chat.id, user_id, cents, None, None).await?;
         return Ok(());
     }
 
@@ -1086,7 +1486,7 @@ async fn handle_message(
             return Ok(());
         }
         let current = ensure_group_settings(&bot, &ctx, &msg.chat, Some(user_id)).await;
-        let (text, kb) = page_parts(render_group_config_page(&ctx, &current));
+        let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), render_group_config_page(&ctx, &current)).await;
         bot.send_message(msg.chat.id, text)
             .parse_mode(ParseMode::Html)
             .reply_markup(kb)
@@ -1142,6 +1542,21 @@ async fn handle_message(
             }
             return Ok(());
         }
+        if name == "key" && !is_group {
+            let arg = command_args(trimmed, "/key").unwrap_or("").trim().to_string();
+            let page = if arg.is_empty() {
+                render_keyword_ad_home(&ctx).await
+            } else {
+                render_keyword_rank_page(&ctx, uid.unwrap_or(0), &arg).await
+            };
+            let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), page).await;
+            bot.send_message(msg.chat.id, text)
+                .parse_mode(ParseMode::Html)
+                .disable_link_preview(true)
+                .reply_markup(kb)
+                .await?;
+            return Ok(());
+        }
         if let Some(spec) = crate::commands::find(&name) {
             if let Some(page) = crate::capabilities::planned_page(spec.capability) {
                 let allowed = if is_group && spec.scope == crate::commands::CommandScope::GroupAdmin {
@@ -1153,7 +1568,7 @@ async fn handle_message(
                     true
                 };
                 if allowed && spec.published {
-                    let (text, kb) = page_parts(page);
+                    let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), page).await;
                     bot.send_message(msg.chat.id, text)
                         .parse_mode(ParseMode::Html)
                         .reply_markup(kb)
@@ -1163,7 +1578,7 @@ async fn handle_message(
                 // /help 已在上方分支处理。
             } else if !is_group && spec.published {
                 // Ready 能力但无独立命令分支：回到对应菜单入口。
-                let (text, kb) = page_parts(start_page(&ctx).await);
+                let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), start_page(&ctx).await).await;
                 bot.send_message(msg.chat.id, text)
                     .parse_mode(ParseMode::Html)
                     .reply_markup(kb)
@@ -1220,7 +1635,7 @@ async fn handle_message(
     }
 
     let group = is_group.then_some((msg.chat.id.0, msg.id, auto_delete_secs));
-    send_search(&bot, &ctx, msg.chat.id, &query_text, uid, &user_label(&msg), group).await?;
+    send_search(&bot, &ctx, &actor, None, msg.chat.id, &query_text, &user_label(&msg), group).await?;
     Ok(())
 }
 
@@ -1442,16 +1857,19 @@ fn search_text_units(text: &str) -> usize {
 
 /// Runs a search and posts the first result page. In groups the reply quotes the
 /// question, is sent silently and is removed after `auto_delete_secs`.
+/// 结果/广告链接通过唯一 TrafficLinkBuilder 签发，渲染层不自行拼跳转 URL。
 async fn send_search(
     bot: &TgBot,
     ctx: &BotRuntimeContext,
+    actor: &ActorContext,
+    initial_token: Option<String>,
     chat_id: ChatId,
     query_text: &str,
-    uid: Option<i64>,
     user_name: &str,
     group: Option<(i64, MessageId, u32)>,
 ) -> std::result::Result<(), teloxide::RequestError> {
     let started = std::time::Instant::now();
+    let uid = actor.tg_user_id.filter(|v| *v > 0);
     let base_token = query_token(query_text);
     let chat_title = if group.is_some() {
         ctx.engine
@@ -1470,7 +1888,8 @@ async fn send_search(
         .storage
         .create_search_task(&SearchTask {
             query_token: base_token.clone(),
-            source_kind: if group.is_some() { "bot_group" } else { "bot_private" }.to_string(),
+            entry_kind: actor.entry_kind.as_str().to_string(),
+            traffic_token: initial_token.clone(),
             bot_id: ctx.bot_id,
             bot_username: ctx.endpoint.username.clone(),
             chat_id: chat_id.0,
@@ -1491,17 +1910,17 @@ async fn send_search(
         .await
         .ok();
     let qid = if let Some(t) = &task {
-        let unique = format!("{base_token}-{}", t.id);
+        let unique = t.id.to_string();
         if let Err(e) = ctx.engine.storage.set_search_task_token(t.id, &unique).await {
-            warn!("could not persist unique query token: {e}");
+            warn!("could not persist search task token: {e}");
         }
         unique
     } else {
-        base_token
+        if let Err(e) = ctx.engine.storage.put_query_token(&base_token, query_text).await {
+            warn!("could not persist fallback query token: {e}");
+        }
+        base_token.clone()
     };
-    if let Err(e) = ctx.engine.storage.put_query_token(&qid, query_text).await {
-        warn!("could not persist query token: {e}");
-    }
 
     let req = SearchRequest {
         raw_query: query_text.to_string(),
@@ -1516,8 +1935,18 @@ async fn send_search(
         tg_user_id: uid,
         source_group_id: group.map(|(gid, _, _)| gid),
         bot_profile: ctx.endpoint.profile_mode,
+        bot_username: ctx.endpoint.username.clone(),
         explain: false,
         record_search_log: true,
+        search_task_id: task.as_ref().map(|t| t.id),
+        entry_kind: actor.entry_kind.as_str().to_string(),
+        traffic_token: initial_token.clone(),
+        identity_source: actor.identity_source.as_str().to_string(),
+    };
+    let trace = TrafficRef {
+        traffic_token: initial_token.clone(),
+        search_task_id: task.as_ref().map(|t| t.id),
+        ..Default::default()
     };
 
     // 聚合搜索（Bot / MiniApp 同一实现）：
@@ -1534,7 +1963,10 @@ async fn send_search(
         )
         .await
         {
-            let filled = resp.hits.len() + usize::from(resp.top_ad.is_some()) >= req.page_size;
+            let filled = resp.hits.len()
+                + resp.ranked_ads.len()
+                + usize::from(resp.top_ad.is_some())
+                >= req.page_size;
             if !filled {
                 let state = sousou_crawler::collection::wait_for_keyword_task(
                     ctx.engine.storage.as_ref(),
@@ -1566,13 +1998,24 @@ async fn send_search(
 
     match search_result {
         Ok(resp) => {
-            let (html, kb) = page_parts(render_search_page(
+            let builder = crate::render_frame::live_link_builder(ctx);
+            let tracked = build_search_tracked_links(&resp, &req, actor, &trace, &builder).await;
+            let page = render_search_page(
                 &resp,
                 &req,
                 &qid,
                 ctx.endpoint.companion_bot_username.as_deref(),
+                Some(&tracked),
                 if group.is_some() { PageContext::Group } else { PageContext::Private },
-            ));
+            );
+            let (html, kb) = crate::render_frame::page_parts_tracked(
+                ctx,
+                actor,
+                actor.entry_kind,
+                &trace,
+                page,
+            )
+            .await;
             let mut send = bot
                 .send_message(chat_id, html)
                 .parse_mode(ParseMode::Html)
@@ -1755,6 +2198,35 @@ async fn handle_my_chat_member(
         return Ok(());
     }
     let adder = upd.from.id.0 as i64;
+    if joined {
+        let actor = ActorContext::new(
+            Some(adder),
+            IdentitySource::ChatMemberUpdate,
+            ctx.bot_id,
+            ctx.endpoint.username.clone(),
+            Some(chat.id.0),
+            if is_channel {
+                ChatKind::Channel
+            } else if chat.is_supergroup() {
+                ChatKind::Supergroup
+            } else {
+                ChatKind::Group
+            },
+            EntryKind::GroupModule,
+            upd.from.full_name(),
+        );
+        let mut event = TrafficEvent::new(TRAFFIC_EVENT_BOT_ADDED, &actor, &TrafficRef::default())
+            .with_attribution(AttributionLevel::Direct)
+            .with_surface("my_chat_member")
+            .with_target("chat", chat.id.0.to_string(), "")
+            .with_meta(serde_json::json!({
+                "chat_title": chat.title().unwrap_or(""),
+                "bot_username": ctx.endpoint.username,
+            }));
+        event.source_chat_id = Some(chat.id.0);
+        event.source_group_id = Some(chat.id.0);
+        let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
+    }
     let adder_is_admin = is_chat_admin(&bot, chat.id, adder).await;
     let mut gs = ensure_group_settings(&bot, &ctx, chat, adder_is_admin.then_some(adder)).await;
     if gs.bot_is_admin != bot_admin {
@@ -1793,6 +2265,164 @@ async fn handle_my_chat_member(
     Ok(())
 }
 
+/// 群/频道成员状态变化：只在 Bot 有管理员权限时由 Telegram 推送；记录精确 joined/left。
+async fn handle_chat_member(
+    bot: TgBot,
+    upd: ChatMemberUpdated,
+    ctx: BotRuntimeContext,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let ctx = live_ctx(ctx);
+    if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
+        return Ok(());
+    }
+    crate::sub_bot::touch_bot_activity(&ctx).await;
+    let chat = &upd.chat;
+    if !(chat.is_group() || chat.is_supergroup() || chat.is_channel()) {
+        return Ok(());
+    }
+    let user = &upd.new_chat_member.user;
+    if user.is_bot {
+        return Ok(());
+    }
+    let joined = upd.new_chat_member.is_present() && !upd.old_chat_member.is_present();
+    let left = !upd.new_chat_member.is_present() && upd.old_chat_member.is_present();
+    if !joined && !left {
+        return Ok(());
+    }
+    let uid = user.id.0 as i64;
+    let actor = ActorContext::new(
+        Some(uid),
+        IdentitySource::ChatMemberUpdate,
+        ctx.bot_id,
+        ctx.endpoint.username.clone(),
+        Some(chat.id.0),
+        if chat.is_channel() {
+            ChatKind::Channel
+        } else if chat.is_supergroup() {
+            ChatKind::Supergroup
+        } else {
+            ChatKind::Group
+        },
+        EntryKind::GroupModule,
+        user.full_name(),
+    );
+    let mut trace = TrafficRef::default();
+    let mut meta = serde_json::json!({
+        "via_join_request": upd.via_join_request,
+        "via_chat_folder_invite_link": upd.via_chat_folder_invite_link,
+    });
+    if let Some(link) = &upd.invite_link {
+        meta["invite_link"] = serde_json::json!(link.invite_link);
+        if let Some(name) = &link.name {
+            meta["invite_name"] = serde_json::json!(name);
+        }
+        if let Ok(Some(token)) = ctx
+            .engine
+            .storage
+            .find_traffic_token_by_target("group_join", &link.invite_link)
+            .await
+        {
+            trace = TrafficRef::from_token(&token);
+        }
+    }
+    let event_type = if joined {
+        TRAFFIC_EVENT_JOINED
+    } else {
+        TRAFFIC_EVENT_LEFT
+    };
+    let mut event = TrafficEvent::new(event_type, &actor, &trace)
+        .with_attribution(AttributionLevel::Exact)
+        .with_surface("chat_member")
+        .with_target("chat", chat.id.0.to_string(), "")
+        .with_meta(meta)
+        .with_dedupe(format!(
+            "member:{event_type}:{}:{}:{}",
+            chat.id.0,
+            uid,
+            upd.date.timestamp()
+        ));
+    event.source_chat_id = Some(chat.id.0);
+    event.source_group_id = Some(chat.id.0);
+    let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
+    Ok(())
+}
+
+/// 入群申请：记录精确 join_request；若 group_security:<chat_id>.auto_approve_join = true 则自动批准。
+async fn handle_chat_join_request(
+    bot: TgBot,
+    req: teloxide::types::ChatJoinRequest,
+    ctx: BotRuntimeContext,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let ctx = live_ctx(ctx);
+    if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
+        return Ok(());
+    }
+    crate::sub_bot::touch_bot_activity(&ctx).await;
+    let chat = &req.chat;
+    if !(chat.is_group() || chat.is_supergroup() || chat.is_channel()) || req.from.is_bot {
+        return Ok(());
+    }
+    let actor = ActorContext::new(
+        Some(req.from.id.0 as i64),
+        IdentitySource::ChatJoinRequest,
+        ctx.bot_id,
+        ctx.endpoint.username.clone(),
+        Some(chat.id.0),
+        if chat.is_channel() {
+            ChatKind::Channel
+        } else if chat.is_supergroup() {
+            ChatKind::Supergroup
+        } else {
+            ChatKind::Group
+        },
+        EntryKind::GroupModule,
+        req.from.full_name(),
+    );
+    let mut trace = TrafficRef::default();
+    let mut meta = serde_json::json!({ "bio": req.bio });
+    if let Some(link) = &req.invite_link {
+        meta["invite_link"] = serde_json::json!(link.invite_link);
+        if let Some(name) = &link.name {
+            meta["invite_name"] = serde_json::json!(name);
+        }
+        if let Ok(Some(token)) = ctx
+            .engine
+            .storage
+            .find_traffic_token_by_target("group_join", &link.invite_link)
+            .await
+        {
+            trace = TrafficRef::from_token(&token);
+        }
+    }
+    let mut event = TrafficEvent::new(TRAFFIC_EVENT_JOIN_REQUEST, &actor, &trace)
+        .with_attribution(AttributionLevel::Exact)
+        .with_surface("chat_join_request")
+        .with_target("chat", chat.id.0.to_string(), "")
+        .with_meta(meta)
+        .with_dedupe(format!(
+            "join_request:{}:{}:{}",
+            chat.id.0,
+            req.from.id.0,
+            req.date.timestamp()
+        ));
+    event.source_chat_id = Some(chat.id.0);
+    event.source_group_id = Some(chat.id.0);
+    let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
+    let auto_approve = ctx
+        .engine
+        .storage
+        .get_setting(&format!("group_security:{}", chat.id.0))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.get("auto_approve_join").and_then(|b| b.as_bool()))
+        .unwrap_or(false);
+    if auto_approve {
+        let _ = bot.approve_chat_join_request(chat.id, req.from.id).await;
+    }
+    Ok(())
+}
+
 /// Inline feedback (enable with BotFather /setinlinefeedback): the result a user
 /// actually picked is a click signal for ranking.
 async fn handle_chosen_inline_result(
@@ -1800,13 +2430,42 @@ async fn handle_chosen_inline_result(
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
     let ctx = live_ctx(ctx);
-    if let Some(doc_id) = r.result_id.strip_prefix("d:") {
-        if let Ok(Some(doc)) = ctx.engine.storage.get_document(doc_id).await {
+    let mut doc_id: Option<String> = None;
+    let mut trace = TrafficRef::default();
+    if let Some(token_str) = r.result_id.strip_prefix("t:") {
+        if let Ok(Some(row)) = ctx.engine.storage.get_traffic_token(token_str).await {
+            if row.purpose == TrafficPurpose::ResultOpen.as_str() {
+                doc_id = Some(row.target_ref.clone());
+                trace = TrafficRef::from_token(&row);
+            }
+        }
+    }
+    if doc_id.is_none() {
+        doc_id = r.result_id.strip_prefix("d:").map(str::to_string);
+    }
+    if let Some(doc_id) = doc_id {
+        if let Ok(Some(doc)) = ctx.engine.storage.get_document(&doc_id).await {
             let _ = ctx
                 .engine
                 .storage
                 .record_click(&doc.doc_id, Some(r.from.id.0 as i64), doc.doc_kind)
                 .await;
+            let actor = ActorContext::new(
+                Some(r.from.id.0 as i64),
+                IdentitySource::TelegramChosenInlineResult,
+                ctx.bot_id,
+                ctx.endpoint.username.clone(),
+                None,
+                ChatKind::Unknown,
+                EntryKind::InlineQuery,
+                r.from.full_name(),
+            );
+            let mut event = TrafficEvent::new(TRAFFIC_EVENT_CLICK, &actor, &trace)
+                .with_attribution(AttributionLevel::Direct)
+                .with_surface("inline_query")
+                .with_target("doc", doc.doc_id.clone(), doc.url.clone());
+            event.source_chat_id = None;
+            let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
         }
     }
     Ok(())
@@ -1833,6 +2492,10 @@ async fn configure_bot_profile(
     configure_bot_commands(bot, brand).await;
     if let Err(e) = crate::profile::push_to_token(token, profile).await {
         tracing::warn!(error = %e, "push bot profile failed");
+    }
+    // Bot API 10.5：系统级 BOT 用自身 Token 自动开启 Bot Management Mode（克隆页「点击此处」快捷创建依赖它）。
+    if let Err(e) = crate::managed_bots::enable_management_mode(token).await {
+        tracing::warn!(error = %e, "enable Bot Management Mode failed");
     }
 }
 
@@ -1865,21 +2528,74 @@ async fn handle_inline_query(
 
     // `offset` is the page Telegram asks for when the user scrolls (next_offset below).
     let page: usize = q.offset.parse().unwrap_or(1).max(1);
+    let actor = ActorContext::new(
+        Some(q.from.id.0 as i64),
+        IdentitySource::TelegramInlineQuery,
+        ctx.bot_id,
+        ctx.endpoint.username.clone(),
+        None,
+        ChatKind::Unknown,
+        EntryKind::InlineQuery,
+        q.from.full_name(),
+    );
     let req = SearchRequest {
         raw_query: query_str.to_string(),
         page,
         page_size: 20,
         tg_user_id: Some(q.from.id.0 as i64),
         bot_profile: ctx.endpoint.profile_mode,
+        bot_username: ctx.endpoint.username.clone(),
         record_search_log: false,
+        entry_kind: EntryKind::InlineQuery.as_str().to_string(),
+        traffic_token: None,
+        identity_source: IdentitySource::TelegramInlineQuery.as_str().to_string(),
         ..Default::default()
     };
 
     let Ok(resp) = ctx.engine.search(req).await else {
         return Ok(());
     };
-    let token = query_token(query_str);
-    let _ = ctx.engine.storage.put_query_token(&token, query_str).await;
+    let builder = crate::render_frame::live_link_builder(&ctx);
+    let query_norm = normalize_keyword(query_str);
+    let mut tracked_urls: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut result_tokens: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for hit in &resp.hits {
+        let d = &hit.document;
+        if let Ok(token) = builder
+            .mint_token(
+                &actor,
+                &TrafficRef::default(),
+                TrafficPurpose::ResultOpen,
+                "doc",
+                &d.doc_id,
+                &d.url,
+                EntryKind::InlineQuery,
+                serde_json::json!({ "query_norm": query_norm, "surface": "inline_query" }),
+            )
+            .await
+        {
+            let url = match builder.public_origin() {
+                Some(origin) => format!("{origin}/r/{}", token.token),
+                None => d.url.clone(),
+            };
+            tracked_urls.insert(d.doc_id.clone(), url);
+            result_tokens.insert(d.doc_id.clone(), token.token);
+        }
+    }
+    let start_param = match builder
+        .search_deep_link(&actor, &TrafficRef::default(), query_str, EntryKind::InlineQuery)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|url| url.split("start=").nth(1).map(str::to_string))
+    {
+        Some(param) => param,
+        None => {
+            let token = query_token(query_str);
+            let _ = ctx.engine.storage.put_query_token(&token, query_str).await;
+            format!("q_{token}")
+        }
+    };
 
     let articles: Vec<InlineQueryResult> = resp
         .hits
@@ -1895,16 +2611,28 @@ async fn handle_inline_query(
                 desc.push("⚠️ 疑似高仿".into());
             }
             let desc = desc.join(" · ");
+            let href = tracked_urls
+                .get(&d.doc_id)
+                .cloned()
+                .unwrap_or_else(|| d.url.clone());
             let msg_html = format!(
                 "{} <a href=\"{}\">{}</a>\n<i>{}</i>",
                 d.doc_kind.icon(),
-                escape_html(&d.url),
+                escape_html(&href),
                 escape_html(&title),
                 escape_html(&desc)
             );
-            // Stable ids (`d:<doc_id>`, max 64 bytes) let chosen_inline_result feedback
-            // credit the right document and let Telegram cache results correctly.
-            let id = if d.doc_id.len() <= 62 { format!("d:{}", d.doc_id) } else { format!("h:{}", query_token(&d.doc_id)) };
+            // 结果 id 携带统一 traffic token（`t:<token>`，36 字节），chosen_inline_result 据此拿到链路。
+            let id = result_tokens
+                .get(&d.doc_id)
+                .map(|token| format!("t:{token}"))
+                .unwrap_or_else(|| {
+                    if d.doc_id.len() <= 62 {
+                        format!("d:{}", d.doc_id)
+                    } else {
+                        format!("h:{}", query_token(&d.doc_id))
+                    }
+                });
             let item = InlineQueryResultArticle::new(
                 id,
                 format!("{} {}", d.doc_kind.icon(), title),
@@ -1924,7 +2652,7 @@ async fn handle_inline_query(
         .cache_time(60)
         .button(InlineQueryResultsButton {
             text: format!("在机器人里看「{}」的全部结果", truncate_chars(query_str, 12)),
-            kind: InlineQueryResultsButtonKind::StartParameter(format!("q_{token}")),
+            kind: InlineQueryResultsButtonKind::StartParameter(start_param),
         });
     if resp.has_next_page {
         answer = answer.next_offset((page + 1).to_string());
@@ -1948,6 +2676,7 @@ async fn send_recharge_order(
     user_id: i64,
     cents: i64,
     edit_message: Option<MessageId>,
+    return_order: Option<i64>,
 ) -> std::result::Result<(), teloxide::RequestError> {
     match payment.create_order(user_id, cents).await {
         Ok(order) => {
@@ -1956,12 +2685,18 @@ async fn send_recharge_order(
             if let Ok(parsed) = Url::parse(&url) {
                 rows.push(vec![InlineKeyboardButton::url("💳 打开收银台", parsed)]);
             }
+            if let Some(order_id) = return_order {
+                rows.push(vec![InlineKeyboardButton::callback(
+                    "↩️ 返回广告订单",
+                    format!("a:ads.center:order:{order_id}"),
+                )]);
+            }
             let expires = order
                 .expires_at
                 .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
                 .unwrap_or_else(|| "以收银台显示为准".to_string());
             let text = format!(
-                "🧾 <b>支付订单已创建</b>\n订单号：<code>{}</code>\n金额：<code>${:.2}</code>\n到期：{}\n\n支付成功后会自动记入推广金余额，可在「我的」菜单查看。",
+                "🧾 <b>支付订单已创建</b>\n订单号：<code>{}</code>\n金额：<code>${:.2}</code>\n到期：{}\n\n支付成功后会自动记入营销余额，可在「我的」菜单查看。",
                 order.order_id,
                 order.amount_cents as f64 / 100.0,
                 expires
@@ -2446,6 +3181,667 @@ async fn submit_target_flow(
         return Ok(());
 }
 
+// ---------------------------------------------------------------------------
+// 营销中心 · 广告下单（ad_slots → ad_orders，统一状态机）
+// ---------------------------------------------------------------------------
+
+const AD_ORDER_DRAFT_PREFIX: &str = "ad_order_draft:";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AdOrderFlowState {
+    slot_id: i64,
+    request_key: String,
+    step: String,
+    title: String,
+    target_url: String,
+    keyword: String,
+    match_mode: String,
+    target_chat: String,
+    content: String,
+    /// 非空表示这是对已有订单的支付后创意编辑，不创建新订单。
+    #[serde(default)]
+    edit_order_id: Option<i64>,
+}
+
+fn ad_order_draft_key(uid: i64) -> String {
+    format!("{AD_ORDER_DRAFT_PREFIX}{uid}")
+}
+
+async fn load_ad_order_draft(ctx: &BotRuntimeContext, uid: i64) -> Option<AdOrderFlowState> {
+    let value = ctx
+        .engine
+        .storage
+        .get_setting(&ad_order_draft_key(uid))
+        .await
+        .ok()
+        .flatten()?;
+    if value.is_null() || value.as_object().is_some_and(|o| o.is_empty()) {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
+
+async fn save_ad_order_draft(ctx: &BotRuntimeContext, uid: i64, state: &AdOrderFlowState) -> bool {
+    let Ok(value) = serde_json::to_value(state) else {
+        return false;
+    };
+    ctx.engine
+        .storage
+        .put_setting(&ad_order_draft_key(uid), &value)
+        .await
+        .is_ok()
+}
+
+pub(crate) async fn clear_ad_order_draft(ctx: &BotRuntimeContext, uid: i64) {
+    let _ = ctx
+        .engine
+        .storage
+        .put_setting(&ad_order_draft_key(uid), &serde_json::json!({}))
+        .await;
+}
+
+fn ad_order_step_before_external(slot: &AdSlot) -> &'static str {
+    if ad_kind_is_external(&slot.kind) {
+        if slot.target_chat.trim().is_empty() {
+            "target_chat"
+        } else {
+            "content"
+        }
+    } else {
+        "confirm"
+    }
+}
+
+fn ad_order_step_after_keyword(slot: &AdSlot, keyword: &str) -> &'static str {
+    if !keyword.trim().is_empty() && ad_kind_uses_keyword(&slot.kind) {
+        "match_mode"
+    } else {
+        ad_order_step_before_external(slot)
+    }
+}
+
+fn ad_order_cancel_markup(request_key: &str) -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+        "取消下单",
+        format!("a:ads.center:cancel:{request_key}"),
+    )]])
+}
+
+fn ad_order_prompt(step: &str, slot: &AdSlot, state: &AdOrderFlowState) -> String {
+    let editing = state.edit_order_id.is_some();
+    let body = match step {
+        "title" if editing => "✏️ <b>修改广告创意 · 标题</b>\n\n请输入广告标题（1–80 字）：".to_string(),
+        "title" => "📝 <b>广告下单 · 标题</b>\n\n请输入广告标题（1–80 字）：".to_string(),
+        "url" if editing => "✏️ <b>修改广告创意 · 链接</b>\n\n请输入跳转链接（以 http:// 或 https:// 开头）：".to_string(),
+        "url" => "🔗 <b>广告下单 · 链接</b>\n\n请输入跳转链接（以 http:// 或 https:// 开头）：".to_string(),
+        "keyword" if ad_kind_requires_keyword(&slot.kind) => {
+            format!(
+                "🔑 <b>广告下单 · 关键词</b>\n\n请输入「{}」的触发关键词/品牌词：",
+                html_escape(ad_kind_label(&slot.kind))
+            )
+        }
+        "keyword" => "🔑 <b>广告下单 · 关键词（可选）</b>\n\n请输入触发关键词；发送 <code>-</code> 表示全站投放：".to_string(),
+        "match_mode" => {
+            let current = if state.match_mode == "exact" { "精确匹配" } else { "模糊匹配" };
+            format!(
+                "🎯 <b>广告下单 · 匹配方式</b>\n\n当前：{current}\n发送 <code>1</code> 使用模糊匹配，<code>2</code> 使用精确匹配："
+            )
+        }
+        "target_chat" => "📌 <b>广告下单 · 投放目标</b>\n\n请输入目标群/频道的数字 ID 或 @用户名：".to_string(),
+        "content" => "✍️ <b>广告下单 · 文案（可选）</b>\n\n请输入广告文案；发送 <code>-</code> 跳过：".to_string(),
+        _ => "🧾 <b>请确认广告订单</b>".to_string(),
+    };
+    format!("{body}\n\n发送 /cancel 或点下方按钮取消。")
+}
+
+fn ad_order_confirm_text(slot: &AdSlot, state: &AdOrderFlowState, wallet: &WalletAccount) -> String {
+    let mut lines = vec![
+        "🧾 <b>请确认广告订单</b>\n".to_string(),
+        format!("广告位：{}", html_escape(&slot.name)),
+        format!("类型：{}", html_escape(ad_kind_label(&slot.kind))),
+        format!("标题：{}", html_escape(&state.title)),
+        format!("链接：{}", html_escape(&state.target_url)),
+    ];
+    if !state.keyword.trim().is_empty() {
+        let mode = if state.match_mode == "exact" { "精确匹配" } else { "模糊匹配" };
+        lines.push(format!(
+            "关键词：{}（{mode}）",
+            html_escape(state.keyword.trim())
+        ));
+    } else if ad_kind_uses_keyword(&slot.kind) {
+        lines.push("关键词：全站投放".to_string());
+    }
+    if ad_kind_is_external(&slot.kind) {
+        let target = if state.target_chat.trim().is_empty() {
+            slot.target_chat.trim()
+        } else {
+            state.target_chat.trim()
+        };
+        lines.push(format!("投放目标：{}", html_escape(target)));
+        if !state.content.trim().is_empty() {
+            lines.push(format!("广告文案：{}", html_escape(state.content.trim())));
+        }
+    }
+    lines.push(format!("投放时长：{} 天", slot.duration_days));
+    lines.push(format!("应付金额：<code>{} USDT</code>", fmt_usdt2(slot.price_cents)));
+    lines.push(format!("当前营销余额：<code>{} USDT</code>", fmt_usdt2(wallet.ad_balance_cents)));
+    lines.push("\n提交订单后可在订单确认页支付；余额不足时先充值，返回订单即可继续支付。".to_string());
+    lines.push("支付后进入人工审核；驳回时全额退回营销余额。".to_string());
+    lines.join("\n")
+}
+
+fn ad_order_edit_confirm_text(state: &AdOrderFlowState) -> String {
+    format!(
+        "✏️ <b>确认修改广告创意</b>\n\n订单编号：<code>#{}</code>\n标题：{}\n链接：{}\n\n保存后立即回到订单页，不会重新扣款；若订单仍在审核前，将按新创意进入审核。",
+        state.edit_order_id.unwrap_or(0),
+        html_escape(&state.title),
+        html_escape(&state.target_url),
+    )
+}
+
+async fn send_ad_order_prompt(
+    bot: &TgBot,
+    ctx: &BotRuntimeContext,
+    chat_id: ChatId,
+    uid: i64,
+    slot: &AdSlot,
+    state: &AdOrderFlowState,
+) -> std::result::Result<(), teloxide::RequestError> {
+    ctx.inputs.remove(uid);
+    if state.step == "confirm" {
+        let wallet = ctx.engine.storage.get_wallet(uid).await.unwrap_or_default();
+        let text = if state.edit_order_id.is_some() {
+            ad_order_edit_confirm_text(state)
+        } else {
+            ad_order_confirm_text(slot, state, &wallet)
+        };
+        let submit_label = if state.edit_order_id.is_some() {
+            "📝 保存修改"
+        } else {
+            "📝 提交订单"
+        };
+        let markup = InlineKeyboardMarkup::new(vec![vec![
+            InlineKeyboardButton::callback(
+                submit_label,
+                format!("a:ads.center:confirm:{}", state.request_key),
+            ),
+            InlineKeyboardButton::callback(
+                "取消",
+                format!("a:ads.center:cancel:{}", state.request_key),
+            ),
+        ]]);
+        bot.send_message(chat_id, text)
+            .parse_mode(ParseMode::Html)
+            .disable_link_preview(true)
+            .reply_markup(markup)
+            .await?;
+        return Ok(());
+    }
+    let text = ad_order_prompt(&state.step, slot, state);
+    let sent = bot
+        .send_message(chat_id, text)
+        .parse_mode(ParseMode::Html)
+        .disable_link_preview(true)
+        .reply_markup(ad_order_cancel_markup(&state.request_key))
+        .await?;
+    ctx.inputs.prune(INPUT_TTL);
+    ctx.inputs.set(
+        uid,
+        PendingInput::new(InputKind::AdOrderDraft, chat_id.0, sent.id.0),
+    );
+    Ok(())
+}
+
+async fn answer_ad_order_alert(bot: &TgBot, q: &CallbackQuery, text: impl Into<String>) {
+    let _ = bot
+        .answer_callback_query(q.id.clone())
+        .text(text.into())
+        .show_alert(true)
+        .await;
+}
+
+pub(crate) async fn ad_order_start(
+    bot: &TgBot,
+    q: &CallbackQuery,
+    ctx: &BotRuntimeContext,
+    slot_id: i64,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let uid = q.from.id.0 as i64;
+    let Some(message) = q.regular_message() else {
+        answer_ad_order_alert(bot, q, "请私聊机器人购买广告。").await;
+        return Ok(());
+    };
+    if !message.chat.is_private() {
+        answer_ad_order_alert(bot, q, "请私聊机器人购买广告。").await;
+        return Ok(());
+    }
+    let Some(slot) = ctx.engine.storage.get_ad_slot(slot_id).await.ok().flatten() else {
+        answer_ad_order_alert(bot, q, "广告位不存在或已下线。").await;
+        return Ok(());
+    };
+    if !slot.enabled {
+        answer_ad_order_alert(bot, q, "该广告位暂未开放购买。").await;
+        return Ok(());
+    }
+    // 不再在进入下单向导前拦截余额：先完成订单，再在订单确认页按余额显示立即支付 / 立即充值。
+    let state = AdOrderFlowState {
+        slot_id: slot.id,
+        request_key: uuid::Uuid::new_v4().to_string(),
+        step: "title".to_string(),
+        match_mode: "broad".to_string(),
+        ..Default::default()
+    };
+    if !save_ad_order_draft(ctx, uid, &state).await {
+        answer_ad_order_alert(bot, q, "下单会话保存失败，请稍后重试。").await;
+        return Ok(());
+    }
+    let _ = bot.answer_callback_query(q.id.clone()).await;
+    send_ad_order_prompt(bot, ctx, message.chat.id, uid, &slot, &state).await?;
+    Ok(())
+}
+
+pub(crate) async fn ad_order_cancel(
+    bot: &TgBot,
+    q: &CallbackQuery,
+    ctx: &BotRuntimeContext,
+    expected_key: Option<&str>,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let uid = q.from.id.0 as i64;
+    if let (Some(expected), Some(state)) = (
+        expected_key.filter(|k| !k.is_empty()),
+        load_ad_order_draft(ctx, uid).await,
+    ) {
+        if state.request_key != expected {
+            answer_ad_order_alert(bot, q, "该下单会话已失效，请使用最新消息。").await;
+            return Ok(());
+        }
+    }
+    ctx.inputs.remove(uid);
+    clear_ad_order_draft(ctx, uid).await;
+    let _ = bot.answer_callback_query(q.id.clone()).await;
+    if let Some(message) = q.regular_message() {
+        let markup = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+            "↩️ 广告中心",
+            "a:ads.center",
+        )]]);
+        let _ = bot
+            .edit_message_text(message.chat.id, message.id, "已取消广告下单。")
+            .reply_markup(markup)
+            .await;
+    }
+    Ok(())
+}
+
+/// 支付后 / 审核前编辑已有订单创意：复用 ad_orders 的 title/target_url/content，不新建订单。
+pub(crate) async fn ad_order_creative_start(
+    bot: &TgBot,
+    q: &CallbackQuery,
+    ctx: &BotRuntimeContext,
+    order_id: i64,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let uid = q.from.id.0 as i64;
+    let Some(message) = q.regular_message() else {
+        answer_ad_order_alert(bot, q, "请私聊机器人修改广告创意。").await;
+        return Ok(());
+    };
+    if !message.chat.is_private() {
+        answer_ad_order_alert(bot, q, "请私聊机器人修改广告创意。").await;
+        return Ok(());
+    }
+    let Some(order) = ctx
+        .engine
+        .storage
+        .get_ad_order(order_id)
+        .await
+        .ok()
+        .flatten()
+        .filter(|o| o.owner_tg_uid == uid)
+    else {
+        answer_ad_order_alert(bot, q, "订单不存在或无权查看。").await;
+        return Ok(());
+    };
+    if !matches!(order.status.as_str(), AD_ORDER_PENDING_PAYMENT | AD_ORDER_PENDING_REVIEW) {
+        answer_ad_order_alert(bot, q, "订单已进入投放或终结，不能修改创意。").await;
+        return Ok(());
+    }
+    let Some(slot) = ctx.engine.storage.get_ad_slot(order.slot_id).await.ok().flatten() else {
+        answer_ad_order_alert(bot, q, "广告位不存在或已下线。").await;
+        return Ok(());
+    };
+    let state = AdOrderFlowState {
+        slot_id: order.slot_id,
+        request_key: format!("edit:{}", order.id),
+        step: "title".to_string(),
+        title: order.title,
+        target_url: order.target_url,
+        keyword: order.keyword,
+        match_mode: order.match_mode,
+        target_chat: order.target_chat,
+        content: order.content,
+        edit_order_id: Some(order.id),
+    };
+    if !save_ad_order_draft(ctx, uid, &state).await {
+        answer_ad_order_alert(bot, q, "编辑会话保存失败，请稍后重试。").await;
+        return Ok(());
+    }
+    let _ = bot.answer_callback_query(q.id.clone()).await;
+    send_ad_order_prompt(bot, ctx, message.chat.id, uid, &slot, &state).await?;
+    Ok(())
+}
+
+pub(crate) async fn ad_order_confirm(
+    bot: &TgBot,
+    q: &CallbackQuery,
+    ctx: &BotRuntimeContext,
+    expected_key: &str,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let uid = q.from.id.0 as i64;
+    let Some(message) = q.regular_message() else {
+        answer_ad_order_alert(bot, q, "请私聊机器人完成广告下单。").await;
+        return Ok(());
+    };
+    if !message.chat.is_private() {
+        answer_ad_order_alert(bot, q, "请私聊机器人完成广告下单。").await;
+        return Ok(());
+    }
+    let Some(state) = load_ad_order_draft(ctx, uid).await else {
+        answer_ad_order_alert(bot, q, "下单会话已失效，请重新选择广告位。").await;
+        return Ok(());
+    };
+    if !expected_key.is_empty() && state.request_key != expected_key {
+        answer_ad_order_alert(bot, q, "该确认按钮已失效，请使用最新的确认消息。").await;
+        return Ok(());
+    }
+    if state.step != "confirm" {
+        answer_ad_order_alert(bot, q, "请先完成当前下单步骤。").await;
+        return Ok(());
+    }
+    let Some(slot) = ctx.engine.storage.get_ad_slot(state.slot_id).await.ok().flatten() else {
+        clear_ad_order_draft(ctx, uid).await;
+        answer_ad_order_alert(bot, q, "广告位不存在或已下线。").await;
+        return Ok(());
+    };
+    if let Some(order_id) = state.edit_order_id {
+        ctx.inputs.remove(uid);
+        clear_ad_order_draft(ctx, uid).await;
+        match ctx
+            .engine
+            .storage
+            .update_ad_order_creative(
+                order_id,
+                uid,
+                &state.title,
+                &state.target_url,
+                &state.content,
+            )
+            .await
+        {
+            Ok(Some(_)) => {
+                let _ = bot.answer_callback_query(q.id.clone()).await;
+                if let Some(page) = render_ad_order_page(ctx, uid, order_id).await {
+                    let (text, kb) = crate::render_frame::page_parts_for_callback(ctx, q, page).await;
+                    show_callback_page(bot, q, &text, kb).await;
+                } else {
+                    answer_ad_order_alert(bot, q, "创意已保存，但订单页暂时无法显示。").await;
+                }
+            }
+            Ok(None) => answer_ad_order_alert(bot, q, "订单不存在或无权查看。").await,
+            Err(e) => answer_ad_order_alert(bot, q, format!("保存失败：{e}")).await,
+        }
+        return Ok(());
+    }
+    let draft = AdOrderDraft {
+        slot_id: slot.id,
+        request_key: state.request_key.clone(),
+        title: state.title.clone(),
+        target_url: state.target_url.clone(),
+        keyword: state.keyword.clone(),
+        content: state.content.clone(),
+        match_mode: state.match_mode.clone(),
+        is_nsfw: false,
+        target_chat: state.target_chat.clone(),
+        rank_position: None,
+        ..Default::default()
+    };
+    match ctx.engine.storage.create_ad_order(uid, &draft).await {
+        Ok(order) => {
+            ctx.inputs.remove(uid);
+            clear_ad_order_draft(ctx, uid).await;
+            if let Some(page) = render_ad_order_page(ctx, uid, order.id).await {
+                let _ = bot.answer_callback_query(q.id.clone()).await;
+                let (text, kb) = crate::render_frame::page_parts_for_callback(ctx, q, page).await;
+                show_callback_page(bot, q, &text, kb).await;
+            } else {
+                answer_ad_order_alert(bot, q, "订单已创建，但订单页暂时无法显示，请返回广告中心查看。").await;
+            }
+        }
+        Err(e) => {
+            ctx.inputs.remove(uid);
+            clear_ad_order_draft(ctx, uid).await;
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let text = format!(
+                "❌ <b>下单失败</b>\n\n{}\n\n请返回广告中心重新选择广告位。",
+                html_escape(&e.to_string())
+            );
+            let markup = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+                "↩️ 广告中心",
+                "a:ads.center",
+            )]]);
+            let _ = bot
+                .edit_message_text(message.chat.id, message.id, text)
+                .parse_mode(ParseMode::Html)
+                .reply_markup(markup)
+                .await;
+        }
+    }
+    Ok(())
+}
+
+/// 待支付订单点击「立即支付」：统一调用 `pay_ad_order`，余额不足时刷新订单页显示「立即充值」。
+pub(crate) async fn ad_order_pay(
+    bot: &TgBot,
+    q: &CallbackQuery,
+    ctx: &BotRuntimeContext,
+    order_id: i64,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let uid = q.from.id.0 as i64;
+    let Some(message) = q.regular_message() else {
+        answer_ad_order_alert(bot, q, "请私聊机器人完成广告支付。").await;
+        return Ok(());
+    };
+    if !message.chat.is_private() {
+        answer_ad_order_alert(bot, q, "请私聊机器人完成广告支付。").await;
+        return Ok(());
+    }
+    match ctx.engine.storage.pay_ad_order(order_id, uid).await {
+        Ok(_) => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            if let Some(page) = render_ad_order_page(ctx, uid, order_id).await {
+                let (text, kb) = crate::render_frame::page_parts_for_callback(ctx, q, page).await;
+                show_callback_page(bot, q, &text, kb).await;
+            } else {
+                answer_ad_order_alert(bot, q, "订单不存在或已失效。").await;
+            }
+        }
+        Err(SousouError::InsufficientBalance { required, available }) => {
+            answer_ad_order_alert(
+                bot,
+                q,
+                format!(
+                    "营销余额不足：需要 {} USDT，当前 {} USDT，请先充值。",
+                    fmt_usdt2(required),
+                    fmt_usdt2(available)
+                ),
+            )
+            .await;
+            if let Some(page) = render_ad_order_page(ctx, uid, order_id).await {
+                let (text, kb) = crate::render_frame::page_parts_for_callback(ctx, q, page).await;
+                show_callback_page(bot, q, &text, kb).await;
+            }
+        }
+        Err(e) => {
+            answer_ad_order_alert(bot, q, format!("支付失败：{}", e)).await;
+            if let Some(page) = render_ad_order_page(ctx, uid, order_id).await {
+                let (text, kb) = crate::render_frame::page_parts_for_callback(ctx, q, page).await;
+                show_callback_page(bot, q, &text, kb).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+const AD_RECHARGE_RETURN_PREFIX: &str = "ad_recharge_return:";
+
+pub(crate) async fn set_recharge_return_order(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    order_id: Option<i64>,
+) {
+    let key = format!("{AD_RECHARGE_RETURN_PREFIX}{uid}");
+    let value = order_id.map(|id| serde_json::json!(id)).unwrap_or(serde_json::json!(null));
+    let _ = ctx.engine.storage.put_setting(&key, &value).await;
+}
+
+pub(crate) async fn take_recharge_return_order(ctx: &BotRuntimeContext, uid: i64) -> Option<i64> {
+    let key = format!("{AD_RECHARGE_RETURN_PREFIX}{uid}");
+    let value = ctx.engine.storage.get_setting(&key).await.ok().flatten();
+    let _ = ctx
+        .engine
+        .storage
+        .put_setting(&key, &serde_json::json!(null))
+        .await;
+    value.and_then(|v| v.as_i64())
+}
+
+async fn ad_order_flow(
+    bot: &TgBot,
+    ctx: &BotRuntimeContext,
+    msg: &Message,
+    uid: i64,
+    raw: &str,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let Some(mut state) = load_ad_order_draft(ctx, uid).await else {
+        ctx.inputs.remove(uid);
+        bot.send_message(msg.chat.id, "广告下单会话已失效，请返回广告中心重新选择。")
+            .await?;
+        return Ok(());
+    };
+    let Some(slot) = ctx.engine.storage.get_ad_slot(state.slot_id).await.ok().flatten() else {
+        ctx.inputs.remove(uid);
+        clear_ad_order_draft(ctx, uid).await;
+        bot.send_message(msg.chat.id, "广告位不存在或已下线。").await?;
+        return Ok(());
+    };
+    if !slot.enabled {
+        ctx.inputs.remove(uid);
+        clear_ad_order_draft(ctx, uid).await;
+        bot.send_message(msg.chat.id, "该广告位暂未开放购买。").await?;
+        return Ok(());
+    }
+    let text = raw.trim();
+    let mut error: Option<&'static str> = None;
+    match state.step.as_str() {
+        "title" => {
+            if text.is_empty() || text.chars().count() > 80 {
+                error = Some("广告标题需为 1–80 字。");
+            } else {
+                state.title = text.to_string();
+                state.step = "url".to_string();
+            }
+        }
+        "url" => {
+            if text.is_empty()
+                || text.chars().count() > 500
+                || !(text.starts_with("https://") || text.starts_with("http://"))
+            {
+                error = Some("链接需以 http:// 或 https:// 开头，且不超过 500 字。");
+            } else {
+                state.target_url = text.to_string();
+                state.step = if state.edit_order_id.is_some() {
+                    "confirm".to_string()
+                } else if ad_kind_uses_keyword(&slot.kind) {
+                    "keyword".to_string()
+                } else {
+                    ad_order_step_before_external(&slot).to_string()
+                };
+            }
+        }
+        "keyword" => {
+            let keyword = if text == "-" { "" } else { text };
+            if ad_kind_requires_keyword(&slot.kind) && keyword.is_empty() {
+                error = Some("该广告位必须填写关键词/品牌词。");
+            } else if keyword.chars().count() > 80 {
+                error = Some("关键词不超过 80 字。");
+            } else {
+                state.keyword = keyword.to_string();
+                state.step = ad_order_step_after_keyword(&slot, keyword).to_string();
+            }
+        }
+        "match_mode" => {
+            let mode = match text.to_ascii_lowercase().as_str() {
+                "1" | "模糊" | "broad" | "b" => Some("broad"),
+                "2" | "精确" | "exact" | "e" => Some("exact"),
+                _ => None,
+            };
+            if let Some(mode) = mode {
+                state.match_mode = mode.to_string();
+                state.step = ad_order_step_before_external(&slot).to_string();
+            } else {
+                error = Some("请发送 1（模糊匹配）或 2（精确匹配）。");
+            }
+        }
+        "target_chat" => {
+            if !ad_target_chat_valid(text) {
+                error = Some("目标须为数字群 ID 或 @频道/群组用户名。");
+            } else {
+                state.target_chat = text.to_string();
+                state.step = "content".to_string();
+            }
+        }
+        "content" => {
+            let content = if text == "-" { "" } else { text };
+            if content.chars().count() > 1000 {
+                error = Some("广告文案不超过 1000 字。");
+            } else {
+                state.content = content.to_string();
+                state.step = "confirm".to_string();
+            }
+        }
+        _ => {
+            ctx.inputs.remove(uid);
+            clear_ad_order_draft(ctx, uid).await;
+            bot.send_message(msg.chat.id, "下单状态异常，请返回广告中心重新开始。")
+                .await?;
+            return Ok(());
+        }
+    }
+    if let Some(message) = error {
+        ctx.inputs.remove(uid);
+        let prompt = format!(
+            "⚠️ {message}\n\n{}",
+            ad_order_prompt(&state.step, &slot, &state)
+        );
+        let sent = bot
+            .send_message(msg.chat.id, prompt)
+            .parse_mode(ParseMode::Html)
+            .disable_link_preview(true)
+            .reply_markup(ad_order_cancel_markup(&state.request_key))
+            .await?;
+        ctx.inputs.set(
+            uid,
+            PendingInput::new(InputKind::AdOrderDraft, msg.chat.id.0, sent.id.0),
+        );
+        return Ok(());
+    }
+    if !save_ad_order_draft(ctx, uid, &state).await {
+        ctx.inputs.remove(uid);
+        bot.send_message(msg.chat.id, "下单会话保存失败，请稍后重试。").await?;
+        return Ok(());
+    }
+    send_ad_order_prompt(bot, ctx, msg.chat.id, uid, &slot, &state).await?;
+    Ok(())
+}
+
 fn preview_bot_context(
     engine: Arc<SearchEngine>,
     payment: Option<Arc<sousou_payments::PaymentService>>,
@@ -2470,6 +3866,8 @@ fn preview_bot_context(
         bot_id: 0,
         brand,
         owner_tg_uid: None,
+        env_bot_usernames: Vec::new(),
+        preview: true,
     }
 }
 
@@ -2521,7 +3919,14 @@ pub async fn capability_preview_page(
     let page = match capability {
         "nav.start" => crate::menu::start_page(ctx).await,
         "hot.window" => crate::pages::render_hot_page(ctx, HotWindow::from_code(arg).unwrap_or(HotWindow::DEFAULT)).await,
-        "discover.categories" => crate::pages::render_discover_categories(ctx).await,
+        "discover.categories" => crate::pages::render_discover_categories(ctx, uid, 0).await,
+        "ads.keyword_price" => {
+            if arg.is_empty() {
+                crate::pages::render_keyword_ad_home(ctx).await
+            } else {
+                crate::pages::render_keyword_rank_page(ctx, uid, arg).await
+            }
+        }
         "ranking.overview" => crate::pages::render_rank_overview(ctx).await,
         "ranking.board" => {
             crate::pages::render_rank_board(ctx, if arg.is_empty() { "newcomer" } else { arg }).await
@@ -2549,10 +3954,12 @@ pub async fn capability_preview_page(
         "help.commands" => crate::pages::render_help_commands(ctx),
         "help.announce" => crate::pages::render_help_announce(ctx),
         "earn.home" => crate::pages::render_earn_home(ctx, uid).await,
-        "earn.invite" => crate::pages::render_earn_share(ctx, uid, "a:nav.start"),
+        "earn.invite" => crate::pages::render_earn_share(ctx, uid, "a:nav.start").await,
         "earn.badge" => crate::pages::render_earn_badge(ctx),
         "earn.bio" => crate::pages::render_earn_bio(ctx),
+        "earn.follow" => crate::pages::render_earn_follow(ctx, uid).await,
         "wallet.withdraw" => crate::pages::render_wallet_withdraw(ctx, uid).await,
+        "ads.center" => crate::pages::render_ads_center(ctx, uid, arg).await,
         _ => {
             let meta = crate::capabilities::find(capability)?;
             let status = if crate::capabilities::planned_page(capability).is_some() { "Planned" } else { "Ready" };
@@ -2620,6 +4027,76 @@ pub async fn preview_menu_node(
 }
 /// 编排页模拟器：用与线上 Bot 相同的 PageView 渲染器/搜索引擎处理一条命令或关键词消息。
 /// 只读、无副作用（不发送 Telegram 请求、不记搜索日志）；供后台手机模拟「发送消息」。
+/// 模拟器搜索请求构造（唯一实现）：与真实 Bot 使用同一 SearchRequest 字段语义。
+#[allow(clippy::too_many_arguments)]
+fn preview_search_request(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    raw_query: &str,
+    cat: &str,
+    vsub: &str,
+    sort: &str,
+    page: usize,
+    kind: &str,
+    minor: bool,
+) -> SearchRequest {
+    let (branch_filter, kind_from_legacy) = match cat {
+        "" | "all" => (None, None),
+        "video" => (Some("content".to_string()), Some("video")),
+        other => (Some(other.to_string()), None),
+    };
+    let kind_eff: &str = if !kind.is_empty() && kind != "all" {
+        kind
+    } else {
+        kind_from_legacy.unwrap_or("")
+    };
+    let mut facets = std::collections::BTreeMap::new();
+    if !kind_eff.is_empty() {
+        facets.insert("kind".to_string(), kind_eff.to_string());
+    }
+    let parsed_vsub = VideoSubFilter::from_code(vsub);
+    let declared = sousou_algo::vertical::current()
+        .quick_filters()
+        .iter()
+        .any(|(c, _)| *c == vsub);
+    let video_filter = if vsub == "all" || parsed_vsub.code() == vsub || declared {
+        parsed_vsub
+    } else {
+        VideoSubFilter::All
+    };
+    SearchRequest {
+        raw_query: raw_query.to_string(),
+        category_filter: DocKind::from_str_lossy(cat),
+        branch_filter,
+        video_filter,
+        facets,
+        minor_filter: minor,
+        sort_mode: SortMode::from_code(sort),
+        page: page.max(1),
+        page_size: 8,
+        tg_user_id: if uid > 0 { Some(uid) } else { None },
+        source_group_id: None,
+        bot_profile: ctx.endpoint.profile_mode,
+        bot_username: ctx.endpoint.username.clone(),
+        explain: false,
+        record_search_log: false,
+        search_task_id: None,
+        entry_kind: EntryKind::AdminPreview.as_str().to_string(),
+        traffic_token: None,
+        identity_source: IdentitySource::SystemPreview.as_str().to_string(),
+    }
+}
+
+async fn render_preview_search(ctx: &BotRuntimeContext, req: &SearchRequest, qid: &str) -> PageView {
+    match ctx.engine.search(req.clone()).await {
+        Ok(resp) => render_search_page(&resp, req, qid, None, None, PageContext::Private),
+        Err(SousouError::SafetyBlocked(_)) => PageView::new("", "⛔ 查询包含平台违禁红线词汇，已拦截。")
+            .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
+        Err(e) => PageView::new("", format!("搜索暂时不可用：{}", html_escape(&e.to_string())))
+            .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
+    }
+}
+
 pub async fn simulate_bot_message(
     engine: Arc<SearchEngine>,
     payment: Option<Arc<sousou_payments::PaymentService>>,
@@ -2639,7 +4116,7 @@ pub async fn simulate_bot_message(
     if let Some(capability) = reply_keyboard_action(input) {
         let page = match capability {
             "nav.start" => start_page(&ctx).await,
-            "discover.categories" => render_discover_categories(&ctx).await,
+            "discover.categories" => render_discover_categories(&ctx, uid, 0).await,
             "me.overview" => match try_render_tree_page(&ctx, uid, display_name, "me_overview").await {
                 Some(page) => page,
                 None => render_me_overview(&ctx, uid, display_name).await,
@@ -2656,6 +4133,14 @@ pub async fn simulate_bot_message(
         };
         let page = match name.as_str() {
             "start" => start_page(&ctx).await,
+            "key" => {
+                let arg = command_args(input, "/key").unwrap_or("").trim();
+                if arg.is_empty() {
+                    render_keyword_ad_home(&ctx).await
+                } else {
+                    render_keyword_rank_page(&ctx, uid, arg).await
+                }
+            },
             "help" => match try_render_tree_page(&ctx, uid, display_name, "help").await {
                 Some(page) => page,
                 None => render_help_home(&ctx).await,
@@ -2685,33 +4170,40 @@ pub async fn simulate_bot_message(
     }
 
     // 关键词搜索：与 Bot 私聊搜索同一 SearchEngine + render_search_page。
-    let req = SearchRequest {
-        raw_query: input.to_string(),
-        category_filter: None,
-        video_filter: VideoSubFilter::All,
-        facets: Default::default(),
-        branch_filter: None,
-        minor_filter: false,
-        sort_mode: SortMode::Relevance,
-        page: 1,
-        page_size: 8,
-        tg_user_id: if uid > 0 { Some(uid) } else { None },
-        source_group_id: None,
-        bot_profile: BotProfileMode::FullAccess,
-        explain: false,
-        record_search_log: false,
-    };
-    let page = match ctx.engine.search(req.clone()).await {
-        Ok(resp) => {
-            let qid = query_token(input);
-            let _ = ctx.engine.storage.put_query_token(&qid, input).await;
-            render_search_page(&resp, &req, &qid, None, PageContext::Private)
-        }
-        Err(SousouError::SafetyBlocked(_)) => PageView::new("", "⛔ 查询包含平台违禁红线词汇，已拦截。")
-            .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
-        Err(e) => PageView::new("", format!("搜索暂时不可用：{}", html_escape(&e.to_string())))
-            .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
-    };
+    let req = preview_search_request(&ctx, uid, input, "all", "all", "rel", 1, "all", false);
+    let page = render_preview_search(&ctx, &req, &query_token(input)).await;
+    Some(preview_page_view(&page, &ctx.brand))
+}
+
+/// 编排页/模拟器：按真实 `s:` 回调状态（分类/筛选/排序/分页）重渲染搜索结果页（只读，无副作用）。
+pub async fn simulate_bot_search_callback(
+    engine: Arc<SearchEngine>,
+    payment: Option<Arc<sousou_payments::PaymentService>>,
+    username: &str,
+    public_base_url: Option<String>,
+    uid: i64,
+    text: &str,
+    callback: &str,
+) -> Option<MenuPreviewPage> {
+    let input = text.trim();
+    if input.is_empty() {
+        return None;
+    }
+    let parsed = crate::render::parse_search_callback(callback)?;
+    let brand = crate::brand::load(&engine).await;
+    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
+    let req = preview_search_request(
+        &ctx,
+        uid,
+        input,
+        parsed.cat,
+        parsed.vsub,
+        parsed.sort,
+        parsed.page,
+        parsed.kind,
+        parsed.minor,
+    );
+    let page = render_preview_search(&ctx, &req, parsed.qid).await;
     Some(preview_page_view(&page, &ctx.brand))
 }
 
@@ -2782,6 +4274,8 @@ mod hot_page_tests {
             bot_id: 0,
             brand: crate::brand::Brand::default(),
             owner_tg_uid: None,
+            env_bot_usernames: Vec::new(),
+            preview: false,
         }
     }
 
@@ -2810,7 +4304,7 @@ mod hot_page_tests {
         assert!(kb.inline_keyboard.is_empty(), "no payment configured => no amount buttons");
 
         let (invite, kb) = tg(render_me_invite(&ctx, 42, "a:me.overview").await);
-        assert!(invite.contains("start=a_42"), "{invite}");
+        assert!(invite.contains("start=t") && !invite.contains("start=a_"), "{invite}");
         assert_eq!(kb.inline_keyboard.len(), 1, "invite keeps only dynamic share row");
         assert!(kb.inline_keyboard.iter().any(|row| row.iter().any(|b| b.text.contains("电报分享"))));
 
@@ -2876,7 +4370,7 @@ mod hot_page_tests {
 
         let (earn, ekb) = tg(render_earn_home(&ctx, 42).await);
         assert!(earn.contains("一起赚奖励"));
-        assert_eq!(ekb.inline_keyboard.len(), 1, "earn keeps only dynamic share row");
+        assert!(ekb.inline_keyboard.is_empty(), "earn share entry comes from menu tree child node");
 
         let (badge, kb) = tg(render_earn_badge(&ctx));
         assert!(badge.contains("昵称新手推广奖励"));
@@ -2916,17 +4410,26 @@ mod hot_page_tests {
     #[tokio::test]
     async fn discover_page_lists_category_buttons_three_per_row() {
         let ctx = test_ctx().await;
-        let (text, kb) = tg(render_discover_categories(&ctx).await);
-        assert!(text.contains("发现领域"), "{text}");
-        assert_eq!(kb.inline_keyboard.len(), 10); // 27 / 3 = 9 rows + back row
-        let first: Vec<&str> = kb.inline_keyboard[0]
+        let (text, kb) = tg(render_discover_categories(&ctx, 42, 0).await);
+        assert!(text.contains("发现更多"), "{text}");
+        assert!(text.contains("选择你感兴趣的类别"), "{text}");
+        assert!(text.contains("星际穿越"), "top recommendation is clickable: {text}");
+        assert!(text.contains("start=t"), "recommendation uses traffic token deep link: {text}");
+        assert_eq!(kb.inline_keyboard.len(), 11); // refresh + 27 / 3 = 9 rows + back
+        let first: Vec<&str> = kb.inline_keyboard[1]
             .iter()
             .map(|b| b.text.as_str())
             .collect();
         assert_eq!(first, vec!["🔍 同城交友", "🔞 成人内容", "🧩 兴趣社区"]);
         assert_eq!(
-            kb.inline_keyboard[0][0].kind,
+            kb.inline_keyboard[1][0].kind,
             teloxide::types::InlineKeyboardButtonKind::CallbackData("a:discover.categories:0".into())
+        );
+        let refresh = &kb.inline_keyboard[0][0];
+        assert_eq!(refresh.text, "🔄 换一批");
+        assert_eq!(
+            refresh.kind,
+            teloxide::types::InlineKeyboardButtonKind::CallbackData("a:discover.categories:r:1".into())
         );
         assert!(kb
             .inline_keyboard
@@ -2937,26 +4440,52 @@ mod hot_page_tests {
     }
 
     #[tokio::test]
-    async fn discover_category_expands_keyword_buttons_then_search() {
+    async fn discover_category_shows_only_actual_hit_keywords_sorted_by_count() {
         let ctx = test_ctx().await;
-        let (text, kb) = tg(render_discover_keywords(&ctx, Some(0)).await);
+        let cat = ctx.engine.storage.list_hot_categories().await.unwrap()[0].clone();
+        for (kw, times) in [("同城交友", 1), ("同城群", 3), ("附近交友", 5)] {
+            for _ in 0..times {
+                ctx.engine
+                    .storage
+                    .record_search_log(None, None, "test_bot", kw, "all", 1, 10, "private")
+                    .await
+                    .unwrap();
+            }
+            ctx.engine
+                .storage
+                .upsert_hot_keyword_meta(&HotKeywordMeta {
+                    keyword: kw.to_string(),
+                    category_id: Some(cat.id),
+                    enabled: true,
+                    sort: 0,
+                })
+                .await
+                .unwrap();
+        }
+        let (text, kb) = tg(render_discover_keywords(&ctx, 42, Some(0)).await);
+        assert!(text.contains("按触发次数排序的命中关键词"), "{text}");
         assert!(text.contains("同城交友"), "{text}");
-        assert!(text.contains("点击关键词即可搜索"), "{text}");
         let first: Vec<&str> = kb.inline_keyboard[0]
             .iter()
             .map(|b| b.text.as_str())
             .collect();
-        assert_eq!(first, vec!["同城交友", "同城群", "附近交友"]);
-        // 关键词按钮是 /start q_<token> 深链，点它才真正搜索。
+        assert_eq!(first, vec!["附近交友", "同城群", "同城交友"]);
+        // 关键词按钮是统一 traffic token 深链，点它才真正搜索。
         match &kb.inline_keyboard[0][0].kind {
             teloxide::types::InlineKeyboardButtonKind::Url(url) => {
-                assert!(url.as_str().contains("start=q_"), "{url}");
+                assert!(url.as_str().contains("start=t"), "{url}");
             }
             other => panic!("expected url button, got {other:?}"),
         }
         let last = kb.inline_keyboard.last().unwrap();
         assert_eq!(last.len(), 1);
         assert_eq!(last[0].text, "🔙 返回");
+
+        // 没有实际命中记录的分类不展示分类种子词表兜底。
+        let (empty_text, empty_kb) = tg(render_discover_keywords(&ctx, 42, Some(1)).await);
+        assert!(empty_text.contains("该分类暂无命中关键词"), "{empty_text}");
+        assert_eq!(empty_kb.inline_keyboard.len(), 1);
+        assert_eq!(empty_kb.inline_keyboard[0][0].text, "🔙 返回");
     }
 
     #[tokio::test]
@@ -2965,10 +4494,11 @@ mod hot_page_tests {
         for c in ctx.engine.storage.list_hot_categories().await.unwrap() {
             ctx.engine.storage.delete_hot_category(&c.slug).await.unwrap();
         }
-        let (text, kb) = tg(render_discover_categories(&ctx).await);
+        let (text, kb) = tg(render_discover_categories(&ctx, 42, 0).await);
         assert!(text.contains("暂无分类"), "{text}");
-        assert_eq!(kb.inline_keyboard.len(), 1);
-        assert_eq!(kb.inline_keyboard[0][0].text, "🔙 返回");
+        assert_eq!(kb.inline_keyboard.len(), 2); // refresh + back
+        assert_eq!(kb.inline_keyboard[0][0].text, "🔄 换一批");
+        assert_eq!(kb.inline_keyboard[1][0].text, "🔙 返回");
     }
 
     #[tokio::test]
@@ -3010,27 +4540,127 @@ mod hot_page_tests {
     }
 
     #[tokio::test]
-    async fn rank_overview_lists_four_named_boards() {
+    async fn simulator_search_callback_replays_state_from_s_callback() {
         let ctx = test_ctx().await;
-        let (text, kb) = page_parts(render_rank_overview(&ctx).await);
-        assert!(text.contains("🏆 排行榜"), "{text}");
-        for name in ["⭐ 新秀榜", "📣 频道榜", "👥 群组榜", "🎉 内容榜"] {
-            assert!(text.contains(name), "missing {name}: {text}");
-        }
-        assert!(!text.contains("群频道榜"), "{text}");
-        assert!(!text.contains("视频榜"), "{text}");
-        let callbacks: Vec<String> = kb
-            .inline_keyboard
+        sousou_index::seed::seed_demo_ecosystem(&ctx.engine).await.unwrap();
+        let page = simulate_bot_search_callback(
+            ctx.engine.clone(),
+            None,
+            "test_bot",
+            None,
+            0,
+            "Web3 链上阿尔法",
+            "s:previewqid:all:all:new:1:all:1",
+        )
+        .await
+        .expect("preview search callback");
+        assert!(page.text.contains("Web3 链上阿尔法"), "{}", page.text);
+        let controls = page
+            .rows
             .iter()
-            .flatten()
-            .filter_map(|b| match &b.kind {
-                teloxide::types::InlineKeyboardButtonKind::CallbackData(d) => Some(d.clone()),
-                _ => None,
+            .find(|r| r.iter().any(|b| b.text.contains("过滤")))
+            .expect("controls row");
+        let labels: Vec<&str> = controls.iter().map(|b| b.text.as_str()).collect();
+        assert!(labels.iter().any(|l| l.contains("综合")), "{labels:?}");
+        assert!(labels.iter().any(|l| l.contains("返回首页")), "{labels:?}");
+    }
+
+    #[tokio::test]
+    async fn rank_overview_renders_four_tabs_in_one_row_and_defaults_to_newcomer() {
+        let ctx = test_ctx().await;
+        let page = render_rank_overview(&ctx).await;
+        let text = page.body.clone();
+
+        // 四榜 tab 必须同一行，且默认选中新秀榜。
+        let tabs = &page.rows[0];
+        assert_eq!(tabs.len(), 4, "four board tabs share one row");
+        let labels: Vec<&str> = tabs.iter().map(|b| b.text.as_str()).collect();
+        assert!(labels[0].contains("新秀榜") && labels[0].starts_with('✓'), "{labels:?}");
+        for name in ["频道榜", "群组榜", "内容榜"] {
+            assert!(labels.iter().any(|l| l.contains(name)), "missing {name}: {labels:?}");
+        }
+        assert!(text.contains("⭐ 新秀榜"), "{text}");
+        for board in ["newcomer", "channel", "group", "video"] {
+            let expected = format!("a:ranking.board:{board}:all:rel:0:1");
+            assert!(tabs.iter().any(|b| b.target == expected), "missing {expected}: {tabs:?}");
+        }
+
+        // 默认未选中内容榜：不出现内容子榜行；控制行只有 最新 · 过滤 · 返回首页（无下一页）。
+        assert_eq!(page.rows.len(), 2, "tabs + controls only (no data, no next page)");
+        let controls = page.rows.last().unwrap();
+        let labels: Vec<&str> = controls.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(labels, vec!["🆕 最新", "🔞 过滤", "🏠 返回首页"], "{labels:?}");
+        assert_eq!(controls[2].target, "a:nav.start");
+        assert_eq!(controls[0].target, "a:ranking.board:newcomer:all:new:0:1");
+    }
+
+    #[tokio::test]
+    async fn rank_content_board_loads_sub_row_and_switches_heading() {
+        let ctx = test_ctx().await;
+        let total = render_rank_board(&ctx, "video").await;
+        assert!(total.body.contains("🎉 内容总榜"), "{}", total.body);
+        // 内容子榜行向上展开：位于四榜 tab 行上方。
+        let subs = &total.rows[0];
+        assert_eq!(subs.len(), 5, "video/photo/music/message/file row above tabs");
+        let labels: Vec<&str> = subs.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(labels, vec!["🎬 视频", "🖼️ 图片", "🎧 音乐", "💬 消息", "📁 文件"], "{labels:?}");
+        assert!(subs.iter().any(|b| b.target == "a:ranking.board:video:photo:rel:0:1"));
+        let tabs = &total.rows[1];
+        assert_eq!(tabs.len(), 4);
+        assert!(tabs[3].text.starts_with('✓'));
+        assert!(tabs[3].text.contains("内容榜"));
+
+        let photo = render_rank_board(&ctx, "video:photo:rel:0:1").await;
+        assert!(photo.body.contains("🖼️ 图片榜"), "{}", photo.body);
+        assert!(photo.rows[0].iter().any(|b| b.text.starts_with('✓') && b.text.contains("图片")));
+        assert!(photo.rows[1].iter().any(|b| b.text.contains("内容榜") && b.text.starts_with('✓')));
+
+        // 切换到其他榜单时不保留内容子榜行。
+        let channel = render_rank_board(&ctx, "channel").await;
+        assert_eq!(channel.rows.len(), 2, "channel board has no content sub row");
+        assert!(channel.body.contains("📣 频道榜"), "{}", channel.body);
+    }
+
+    #[tokio::test]
+    async fn rank_board_toggles_sort_filter_and_only_shows_next_when_more_pages() {
+        let ctx = test_ctx().await;
+        let items: Vec<serde_json::Value> = (0..12)
+            .map(|i| {
+                serde_json::json!({
+                    "title": format!("条目{i}"),
+                    "username": format!("peer_{i}"),
+                    "member_count": 100 + i,
+                    "grade": "E",
+                    "is_nsfw": i == 0,
+                    "activity_at": format!("2026-12-{:02}T00:00:00+00:00", i + 1),
+                })
             })
             .collect();
-        for board in ["a:ranking.board:newcomer", "a:ranking.board:channel", "a:ranking.board:group", "a:ranking.board:video"] {
-            assert!(callbacks.iter().any(|c| c == board), "missing {board}: {callbacks:?}");
-        }
+        ctx.engine
+            .storage
+            .save_ranking_snapshot("newcomer", &serde_json::Value::Array(items))
+            .await
+            .unwrap();
+
+        let first = render_rank_board(&ctx, "newcomer:all:rel:0:1").await;
+        assert!(first.body.contains("第 1/2 页"), "{}", first.body);
+        let controls: Vec<&str> = first.rows.last().unwrap().iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(controls, vec!["🆕 最新", "🔞 过滤", "下一页", "🏠 返回首页"], "{controls:?}");
+        assert_eq!(first.rows.last().unwrap()[2].target, "a:ranking.board:newcomer:all:rel:0:2");
+
+        let second = render_rank_board(&ctx, "newcomer:all:rel:0:2").await;
+        assert!(second.body.contains("11. "), "{}", second.body);
+        let controls: Vec<&str> = second.rows.last().unwrap().iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(controls, vec!["🆕 最新", "🔞 过滤", "🏠 返回首页"], "last page hides 下一页: {controls:?}");
+
+        let latest = render_rank_board(&ctx, "newcomer:all:new:0:1").await;
+        assert!(latest.body.contains("1. <b>条目11</b>"), "{}", latest.body);
+        assert_eq!(latest.rows.last().unwrap()[0].text, "♻️ 综合");
+        assert_eq!(latest.rows.last().unwrap()[0].target, "a:ranking.board:newcomer:all:rel:0:1");
+
+        let filtered = render_rank_board(&ctx, "newcomer:all:rel:1:1").await;
+        assert!(!filtered.body.contains("条目0"), "NSFW item filtered: {}", filtered.body);
+        assert_eq!(filtered.rows.last().unwrap()[1].text, "🔄 过滤");
     }
 
     #[tokio::test]
@@ -3045,14 +4675,29 @@ mod hot_page_tests {
             m.kind == "capability"
                 && m.payload.get("capability").and_then(|v| v.as_str()) == Some("wallet.withdraw")
         }));
-        assert!(items.iter().any(|m| {
-            m.kind == "capability"
-                && m.payload.get("capability").and_then(|v| v.as_str()) == Some("ads.center")
-        }));
+        let ad_args: Vec<&str> = items
+            .iter()
+            .filter(|m| {
+                m.kind == "capability"
+                    && m.payload.get("capability").and_then(|v| v.as_str()) == Some("ads.center")
+            })
+            .filter_map(|m| m.payload.get("args").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(ad_args.len(), 6, "six marketing buttons map to six catalog kinds");
+        for kind in [
+            "keyword_rank",
+            "brand_cert",
+            "search_top_carousel",
+            "search_bottom_button",
+            "group_pinned_carousel",
+            "channel_ad",
+        ] {
+            assert!(ad_args.contains(&kind), "missing ads.center args={kind}");
+        }
     }
 
     #[tokio::test]
-    async fn default_root_menu_matches_soso_eight_entries() {
+    async fn default_root_menu_matches_soso_eight_entries_plus_clone_last_row() {
         let ctx = test_ctx().await;
         let page = start_page(&ctx).await;
         let labels: Vec<String> = page.rows.iter().flatten().map(|b| b.text.clone()).collect();
@@ -3061,8 +4706,9 @@ mod hot_page_tests {
             vec![
                 "🔥 热搜", "🧭 发现", "🏆 群频道榜", "👤 我的",
                 "🤝 帮助", "🎁 赚钱", "👥 群组管理", "📣 频道管理",
+                "🤖 克隆机器人",
             ],
-            "根菜单必须与 SOSO 采集版一致（4 行 × 2 列，无额外固定按钮）"
+            "根菜单 = SOSO 采集版 4 行 × 2 列 + 克隆机器人独占最后一行"
         );
         let root = preview_menu_root(
             ctx.engine.clone(),
@@ -3074,8 +4720,113 @@ mod hot_page_tests {
         )
         .await;
         assert!(root.fixed_rows.is_empty());
-        assert_eq!(root.rows.iter().map(|r| r.len()).collect::<Vec<_>>(), vec![2, 2, 2, 2]);
+        assert_eq!(root.rows.iter().map(|r| r.len()).collect::<Vec<_>>(), vec![2, 2, 2, 2, 1]);
         assert_eq!(root.rows[0][0].node_id.is_some(), true, "root preview rows carry node ids");
+        let all = ctx.engine.storage.list_menu_items().await.unwrap();
+        assert!(
+            !all.iter().any(|m| m.parent_id.is_some()
+                && m.payload.get("page").and_then(|v| v.as_str()) == Some("me_clone_bot")),
+            "克隆机器人不再挂在「我的」子菜单"
+        );
+    }
+
+    #[tokio::test]
+    async fn cloned_bot_clone_entry_deep_links_to_main_bot_with_traffic_token() {
+        let mut ctx = test_ctx().await;
+        ctx.endpoint.username = "clone_bot".into();
+        ctx.owner_tg_uid = Some(42);
+        ctx.env_bot_usernames = vec!["main_bot".into()];
+        let actor = ActorContext::new(
+            Some(42),
+            IdentitySource::TelegramMessage,
+            0,
+            "clone_bot",
+            Some(42),
+            ChatKind::Private,
+            EntryKind::BotPrivate,
+            "tester",
+        );
+        let page = start_page(&ctx).await;
+        assert!(page.rows.iter().flatten().any(|b| b.text == "🤖 克隆机器人"));
+        let (_, kb) = crate::render_frame::page_parts_tracked(
+            &ctx,
+            &actor,
+            actor.entry_kind,
+            &TrafficRef::default(),
+            page,
+        )
+        .await;
+        let button = kb
+            .inline_keyboard
+            .iter()
+            .flatten()
+            .find(|b| b.text == "🤖 克隆机器人")
+            .expect("clone button present on cloned bot root menu");
+        let teloxide::types::InlineKeyboardButtonKind::Url(url) = &button.kind else {
+            panic!("cloned bot clone entry must be a URL deep link: {:?}", button.kind);
+        };
+        let link = url.as_str();
+        assert!(link.starts_with("https://t.me/main_bot?start=t"), "{link}");
+        let token = link.split("start=").nth(1).unwrap();
+        let row = ctx.engine.storage.get_traffic_token(token).await.unwrap().unwrap();
+        assert_eq!(row.purpose, "clone_bot");
+        assert_eq!(row.target_ref, "main_bot");
+        assert_eq!(row.creator_tg_uid, 42);
+        assert_eq!(row.bot_username, "clone_bot");
+    }
+
+    #[tokio::test]
+    async fn cloned_bot_clone_entry_is_hidden_when_no_system_bot_can_redirect() {
+        let mut ctx = test_ctx().await;
+        ctx.endpoint.username = "clone_bot".into();
+        ctx.owner_tg_uid = Some(42);
+        let actor = ActorContext::new(
+            Some(42),
+            IdentitySource::TelegramMessage,
+            0,
+            "clone_bot",
+            Some(42),
+            ChatKind::Private,
+            EntryKind::BotPrivate,
+            "tester",
+        );
+        let page = start_page(&ctx).await;
+        let (_, kb) =
+            crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), page)
+                .await;
+        assert!(
+            kb.inline_keyboard
+                .iter()
+                .flatten()
+                .all(|b| b.text != "🤖 克隆机器人"),
+            "unresolvable clone entry must not stay as a dead button"
+        );
+    }
+
+    #[tokio::test]
+    async fn clone_page_opens_directly_on_system_bot_and_is_blocked_on_cloned_bot() {
+        let ctx = test_ctx().await;
+        let page = try_render_tree_page(&ctx, 42, "测试用户", crate::sub_bot::CLONE_BOT_PAGE)
+            .await
+            .expect("system bot clone page");
+        let labels = page_labels(&page);
+        assert_eq!(labels, vec!["🔙 返回"], "clone page keeps only the menu back row: {labels:?}");
+        let text = page_text(&page);
+        assert!(text.contains("克隆搜搜机器人"), "{text}");
+        assert!(!text.contains("开始克隆"), "no extra start-clone step: {text}");
+        assert!(text.contains("@BotFather"), "{text}");
+        assert!(text.contains("@test_bot"), "{text}");
+        assert!(text.contains("https://t.me/newbot/test_bot/bot"), "{text}");
+        assert!(text.contains("https://t.me/BotFather?start=newbot"), "{text}");
+        assert!(text.contains("https://t.me/BotFather?start=setuserpic"), "{text}");
+        let mut cloned = ctx.clone();
+        cloned.owner_tg_uid = Some(42);
+        assert!(
+            try_render_tree_page(&cloned, 42, "测试用户", crate::sub_bot::CLONE_BOT_PAGE)
+                .await
+                .is_none(),
+            "cloned bot must not open clone page through forged menu callback"
+        );
     }
 
     #[tokio::test]
@@ -3353,6 +5104,327 @@ mod hot_page_tests {
             .unwrap();
         let page = render_menu_node(&ctx, 42, "测试用户", updated.id).await.unwrap();
         assert!(page_text(&page).contains("自定义我的正文"));
+    }
+
+    #[tokio::test]
+    async fn ads_center_renders_catalog_then_enabled_slots() {
+        let ctx = test_ctx().await;
+        let (root_text, root_kb) = tg(render_ads_center(&ctx, 42, "").await);
+        assert!(root_text.contains("营销中心"), "{root_text}");
+        let type_buttons = root_kb
+            .inline_keyboard
+            .iter()
+            .flatten()
+            .filter(|b| match &b.kind {
+                teloxide::types::InlineKeyboardButtonKind::CallbackData(d) => {
+                    d.starts_with("a:ads.center:") && d.matches(':').count() == 2
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(type_buttons, 6, "catalog renders exactly six ad kinds");
+
+        let mut keyword_slot = ctx
+            .engine
+            .storage
+            .list_ad_slots(true)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.kind == AD_KIND_KEYWORD_RANK)
+            .unwrap();
+        keyword_slot.enabled = true;
+        ctx.engine.storage.upsert_ad_slot(&keyword_slot).await.unwrap();
+        let (keyword_text, _) = tg(render_ads_center(&ctx, 42, AD_KIND_KEYWORD_RANK).await);
+        assert!(keyword_text.contains("关键词排名广告"), "{keyword_text}");
+        assert!(keyword_text.contains("/key 关键词"), "{keyword_text}");
+
+        let mut slot = ctx
+            .engine
+            .storage
+            .list_ad_slots(true)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.kind == AD_KIND_SEARCH_TOP_CAROUSEL)
+            .unwrap();
+        slot.enabled = true;
+        slot.price_cents = 1234;
+        let saved = ctx.engine.storage.upsert_ad_slot(&slot).await.unwrap();
+        let (kind_text, kind_kb) = tg(render_ads_center(&ctx, 42, AD_KIND_SEARCH_TOP_CAROUSEL).await);
+        assert!(kind_text.contains("搜索结果顶部轮播广告"), "{kind_text}");
+        assert!(kind_kb.inline_keyboard.iter().flatten().any(|b| {
+            b.text.contains("12.34 USDT")
+                && matches!(
+                    &b.kind,
+                    teloxide::types::InlineKeyboardButtonKind::CallbackData(d)
+                        if d == &format!("a:ads.center:buy:{}", saved.id)
+                )
+        }));
+    }
+
+    #[tokio::test]
+    async fn ad_order_page_switches_between_recharge_and_pay_by_balance() {
+        let ctx = test_ctx().await;
+        let mut slot = ctx
+            .engine
+            .storage
+            .list_ad_slots(true)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.kind == AD_KIND_SEARCH_TOP_CAROUSEL)
+            .unwrap();
+        slot.enabled = true;
+        slot.price_cents = 300;
+        slot.capacity = 2;
+        let slot = ctx.engine.storage.upsert_ad_slot(&slot).await.unwrap();
+        let draft = AdOrderDraft {
+            slot_id: slot.id,
+            request_key: "order-page-balance".into(),
+            title: "余额感知订单".into(),
+            target_url: "https://t.me/example".into(),
+            keyword: "alpha".into(),
+            ..Default::default()
+        };
+        let order = ctx.engine.storage.create_ad_order(42, &draft).await.unwrap();
+        assert_eq!(order.status, AD_ORDER_PENDING_PAYMENT);
+
+        let (poor_text, poor_kb) = tg(
+            render_ad_order_page(&ctx, 42, order.id)
+                .await
+                .expect("order page"),
+        );
+        assert!(poor_text.contains("立即充值") || poor_text.contains("余额不足"), "{poor_text}");
+        assert!(poor_kb.inline_keyboard.iter().flatten().any(|b| matches!(
+            &b.kind,
+            teloxide::types::InlineKeyboardButtonKind::CallbackData(d)
+                if d == &format!("a:ads.center:recharge:{}", order.id)
+        )));
+
+        ctx.engine
+            .storage
+            .credit_ad_wallet(42, 300, "deposit:order-page", "recharge")
+            .await
+            .unwrap();
+        let (rich_text, rich_kb) = tg(
+            render_ad_order_page(&ctx, 42, order.id)
+                .await
+                .expect("order page"),
+        );
+        assert!(rich_text.contains("立即支付"), "{rich_text}");
+        assert!(rich_kb.inline_keyboard.iter().flatten().any(|b| matches!(
+            &b.kind,
+            teloxide::types::InlineKeyboardButtonKind::CallbackData(d)
+                if d == &format!("a:ads.center:pay:{}", order.id)
+        )));
+
+        let paid = ctx.engine.storage.pay_ad_order(order.id, 42).await.unwrap();
+        assert_eq!(paid.status, AD_ORDER_PENDING_REVIEW);
+        let (paid_text, _) = tg(
+            render_ad_order_page(&ctx, 42, order.id)
+                .await
+                .expect("order page"),
+        );
+        assert!(paid_text.contains("待审核"), "{paid_text}");
+        assert!(render_ad_order_page(&ctx, 43, order.id).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn keyword_rank_page_quote_and_reminder_flow() {
+        let ctx = test_ctx().await;
+        let mut slot = ctx
+            .engine
+            .storage
+            .list_ad_slots(true)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.kind == AD_KIND_KEYWORD_RANK)
+            .unwrap();
+        slot.enabled = true;
+        slot.price_cents = 1_000;
+        slot.duration_days = 30;
+        slot.rank_prices_cents = (1..=10).map(|n| n * 1_000).collect();
+        let slot = ctx.engine.storage.upsert_ad_slot(&slot).await.unwrap();
+
+        for _ in 0..2 {
+            ctx.engine
+                .storage
+                .record_search_log(None, None, "test_bot", "Alpha", "all", 1, 10, "private")
+                .await
+                .unwrap();
+        }
+        let (text, kb) = tg(render_keyword_rank_page(&ctx, 42, "Alpha").await);
+        assert!(text.contains("Alpha"), "{text}");
+        assert!(text.contains("第2名 · 20.00 USDT/月"), "{text}");
+        assert!(kb.inline_keyboard.iter().flatten().any(|b| matches!(
+            &b.kind,
+            teloxide::types::InlineKeyboardButtonKind::CallbackData(d)
+                if d.starts_with("a:ads.keyword:buy:")
+        )));
+
+        let order = quote_keyword_rank_order(
+            ctx.engine.storage.as_ref(),
+            &slot,
+            42,
+            "Alpha",
+            2,
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(order.price_cents, 2_000);
+        assert!(order.quote_expires_at.is_some());
+        let (quote_text, quote_kb) = tg(render_keyword_rank_quote(&ctx, 42, order.id).await);
+        assert!(quote_text.contains("24小时"), "{quote_text}");
+        assert!(quote_kb.inline_keyboard.iter().flatten().any(|b| {
+            b.text.contains("确认支付")
+                && matches!(
+                    &b.kind,
+                    teloxide::types::InlineKeyboardButtonKind::CallbackData(d)
+                        if d == &format!("a:ads.center:order:{}", order.id)
+                )
+        }));
+
+        let active_draft = AdOrderDraft {
+            slot_id: slot.id,
+            request_key: "kwrank:active".into(),
+            title: "关键词排名".into(),
+            target_url: "https://t.me/example".into(),
+            keyword: "Alpha".into(),
+            rank_position: Some(1),
+            ..Default::default()
+        };
+        let active_order = ctx.engine.storage.create_ad_order(42, &active_draft).await.unwrap();
+        ctx.engine
+            .storage
+            .credit_ad_wallet(42, 10_000, "dep:kwrank", "test")
+            .await
+            .unwrap();
+        let paid = ctx.engine.storage.pay_ad_order(active_order.id, 42).await.unwrap();
+        let active = ctx
+            .engine
+            .storage
+            .review_ad_order(paid.id, true, "ok")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(active.status, AD_ORDER_ACTIVE);
+
+        let (sold_text, sold_kb) = tg(render_keyword_rank_page(&ctx, 42, "Alpha").await);
+        assert!(sold_text.contains("已售"), "{sold_text}");
+        assert!(sold_kb
+            .inline_keyboard
+            .iter()
+            .flatten()
+            .any(|b| b.text.contains("到期提醒")));
+
+        set_keyword_rank_reminder(ctx.engine.storage.as_ref(), 42, "Alpha", 1, true)
+            .await
+            .unwrap();
+        let (remind_text, remind_kb) = tg(render_keyword_rank_reminder(&ctx, 42, "Alpha", 1, true).await);
+        assert!(remind_text.contains("已订阅广告位到期提醒"), "{remind_text}");
+        assert!(remind_kb
+            .inline_keyboard
+            .iter()
+            .flatten()
+            .any(|b| b.text == "取消到期提醒"));
+    }
+
+    #[tokio::test]
+    async fn keyword_rank_paid_order_exposes_edit_creative_and_reuses_order_fields() {
+        let ctx = test_ctx().await;
+        let mut slot = ctx
+            .engine
+            .storage
+            .list_ad_slots(true)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.kind == AD_KIND_KEYWORD_RANK)
+            .unwrap();
+        slot.enabled = true;
+        slot.rank_prices_cents = (1..=10).map(|n| n * 1_000).collect();
+        let slot = ctx.engine.storage.upsert_ad_slot(&slot).await.unwrap();
+        ctx.engine
+            .storage
+            .credit_ad_wallet(42, 10_000, "dep:edit-creative", "test")
+            .await
+            .unwrap();
+        let order = quote_keyword_rank_order(
+            ctx.engine.storage.as_ref(),
+            &slot,
+            42,
+            "创意测试词",
+            1,
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+        let paid = ctx.engine.storage.pay_ad_order(order.id, 42).await.unwrap();
+        assert_eq!(paid.status, AD_ORDER_PENDING_REVIEW);
+
+        let (text, kb) = tg(
+            render_ad_order_page(&ctx, 42, paid.id)
+                .await
+                .expect("order page"),
+        );
+        assert!(text.contains("编辑创意"), "{text}");
+        assert!(kb.inline_keyboard.iter().flatten().any(|b| matches!(
+            &b.kind,
+            teloxide::types::InlineKeyboardButtonKind::CallbackData(d)
+                if d == &format!("a:ads.center:creative:{}", paid.id)
+        )));
+
+        let edited = ctx
+            .engine
+            .storage
+            .update_ad_order_creative(
+                paid.id,
+                42,
+                "关键词排名广告",
+                "https://t.me/keyword_rank_creative",
+                "",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(edited.target_url, "https://t.me/keyword_rank_creative");
+        let (edited_text, _) = tg(
+            render_ad_order_page(&ctx, 42, paid.id)
+                .await
+                .expect("order page"),
+        );
+        assert!(edited_text.contains("https://t.me/keyword_rank_creative"), "{edited_text}");
+        let active = ctx
+            .engine
+            .storage
+            .review_ad_order(paid.id, true, "ok")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(active.status, AD_ORDER_ACTIVE);
+    }
+
+    #[test]
+    fn ad_order_flow_step_machine_skips_fields_not_applicable_to_kind() {
+        let keyword_slot = default_ad_slots()
+            .into_iter()
+            .find(|s| s.kind == AD_KIND_KEYWORD_RANK)
+            .unwrap();
+        assert!(ad_kind_uses_keyword(&keyword_slot.kind));
+        assert_eq!(ad_order_step_after_keyword(&keyword_slot, "alpha"), "match_mode");
+        assert_eq!(ad_order_step_before_external(&keyword_slot), "confirm");
+
+        let mut ext = default_ad_slots()
+            .into_iter()
+            .find(|s| s.kind == AD_KIND_CHANNEL_AD)
+            .unwrap();
+        assert!(!ad_kind_uses_keyword(&ext.kind));
+        assert_eq!(ad_order_step_before_external(&ext), "target_chat");
+        ext.target_chat = "-100123456".into();
+        assert_eq!(ad_order_step_before_external(&ext), "content");
     }
 }
 #[cfg(test)]

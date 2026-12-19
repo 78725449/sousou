@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 use sousou_core::*;
 use crate::page_view::{ButtonSpec, PageView};
+use std::collections::HashMap;
 use url::Url;
 
 /// Deterministic short token for a query, so pagination `callback_data` and `/start`
@@ -151,19 +152,180 @@ fn meta_line(hit: &RankedHit) -> String {
     line
 }
 
+/// 搜索页每条结果/广告的唯一跳转 URL（由 TrafficLinkBuilder 签发，渲染层不自行拼 token）。
+#[derive(Debug, Default, Clone)]
+pub struct SearchTrackedLinks {
+    /// Bot 渲染用 URL（有 PUBLIC_BASE_URL 时为 `/r/{token}`，否则退回目标 URL）。
+    pub ranked_ads: HashMap<i64, String>,
+    pub campaigns: HashMap<i64, String>,
+    pub results: HashMap<String, String>,
+    /// MiniApp 使用的令牌映射（不依赖 PUBLIC_BASE_URL，走 `/api/traffic/open` 精确归因）。
+    pub ranked_ad_tokens: HashMap<i64, String>,
+    pub campaign_tokens: HashMap<i64, String>,
+    pub result_tokens: HashMap<String, String>,
+}
+
+/// 为本次搜索结果页签发点击令牌；同一 search_task 下每条结果/广告各一枚，同任务重渲染可复用。
+pub async fn build_search_tracked_links(
+    resp: &SearchResponse,
+    req: &SearchRequest,
+    actor: &ActorContext,
+    base_trace: &TrafficRef,
+    builder: &TrafficLinkBuilder<'_>,
+) -> SearchTrackedLinks {
+    let mut out = SearchTrackedLinks::default();
+    if !builder.is_live() {
+        return out;
+    }
+    let query_norm = normalize_keyword(&req.raw_query);
+    let origin = builder.public_origin();
+    for ad in &resp.ranked_ads {
+        let mut trace = base_trace.clone();
+        trace.order_id = Some(ad.order_id);
+        trace.campaign_id = None;
+        let Ok(token) = builder
+            .mint_token(
+                actor,
+                &trace,
+                TrafficPurpose::AdClick,
+                "ad_order",
+                &ad.order_id.to_string(),
+                &ad.target_url,
+                actor.entry_kind,
+                serde_json::json!({
+                    "placement": AD_KIND_KEYWORD_RANK,
+                    "rank": ad.rank,
+                    "query_norm": query_norm,
+                    "keyword_norm": if ad.keyword_norm.is_empty() { query_norm.clone() } else { ad.keyword_norm.clone() },
+                }),
+            )
+            .await
+        else {
+            continue;
+        };
+        out.ranked_ad_tokens.insert(ad.order_id, token.token.clone());
+        out.ranked_ads.insert(
+            ad.order_id,
+            match &origin {
+                Some(origin) => format!("{origin}/r/{}", token.token),
+                None => ad.target_url.clone(),
+            },
+        );
+    }
+    for (placement, ad) in [
+        ("search_top", resp.top_ad.as_ref()),
+        ("button_sponsor", resp.button_sponsor.as_ref()),
+    ] {
+        let Some(ad) = ad else { continue };
+        let mut trace = base_trace.clone();
+        trace.campaign_id = Some(ad.campaign_id);
+        let Ok(token) = builder
+            .mint_token(
+                actor,
+                &trace,
+                TrafficPurpose::AdClick,
+                "ad_campaign",
+                &ad.campaign_id.to_string(),
+                &ad.target_url,
+                actor.entry_kind,
+                serde_json::json!({
+                    "placement": placement,
+                    "query_norm": query_norm,
+                }),
+            )
+            .await
+        else {
+            continue;
+        };
+        out.campaign_tokens.insert(ad.campaign_id, token.token.clone());
+        out.campaigns.insert(
+            ad.campaign_id,
+            match &origin {
+                Some(origin) => format!("{origin}/r/{}", token.token),
+                None => ad.target_url.clone(),
+            },
+        );
+    }
+    for hit in &resp.hits {
+        let d = &hit.document;
+        let trace = base_trace.clone();
+        let Ok(token) = builder
+            .mint_token(
+                actor,
+                &trace,
+                TrafficPurpose::ResultOpen,
+                "doc",
+                &d.doc_id,
+                &d.url,
+                actor.entry_kind,
+                serde_json::json!({ "query_norm": query_norm }),
+            )
+            .await
+        else {
+            continue;
+        };
+        out.result_tokens.insert(d.doc_id.clone(), token.token.clone());
+        out.results.insert(
+            d.doc_id.clone(),
+            match &origin {
+                Some(origin) => format!("{origin}/r/{}", token.token),
+                None => d.url.clone(),
+            },
+        );
+    }
+    out
+}
+
+/// 搜索页回调 `s:<qid>:<cat>:<vsub>:<sort>:<page>:<kind>:<minor>` 的唯一解析器
+/// （真实 Bot 分页/筛选与后台编排搜索回调预览共用）。
+pub(crate) struct SearchCallbackData<'a> {
+    pub qid: &'a str,
+    pub cat: &'a str,
+    pub vsub: &'a str,
+    pub sort: &'a str,
+    pub page: usize,
+    pub kind: &'a str,
+    pub minor: bool,
+}
+
+pub(crate) fn parse_search_callback(data: &str) -> Option<SearchCallbackData<'_>> {
+    // 同时兼容旧 `s|qid|...` 已发出消息。
+    let (rest, sep) = if let Some(r) = data.strip_prefix("s:") {
+        (r, ':')
+    } else if let Some(r) = data.strip_prefix("s|") {
+        (r, '|')
+    } else {
+        return None;
+    };
+    let mut it = rest.split(sep);
+    let qid = it.next().unwrap_or("");
+    let cat = it.next().unwrap_or("all");
+    let vsub = it.next().unwrap_or("all");
+    let sort = it.next().unwrap_or("rel");
+    let page = it
+        .next()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let kind = it.next().unwrap_or("all");
+    let minor = it.next().map(|s| s == "1").unwrap_or(false);
+    Some(SearchCallbackData { qid, cat, vsub, sort, page, kind, minor })
+}
+
 /// Renders one search result page (Telegram HTML) and its inline keyboard.
 pub fn render_search_page(
     resp: &SearchResponse,
     req: &SearchRequest,
     qid: &str,
     companion_video_bot: Option<&str>,
+    tracked: Option<&SearchTrackedLinks>,
     ctx: PageContext,
 ) -> PageView {
     let mut html = String::with_capacity(2048);
     let query = escape_html(&truncate(resp.query.trim(), 30));
     let pages = resp.total_candidates.div_ceil(resp.page_size.max(1)).max(1);
 
-    if resp.hits.is_empty() {
+    if resp.hits.is_empty() && resp.ranked_ads.is_empty() {
         html.push_str(&format!("🔎 <b>{query}</b>\n\n没有找到相关结果。\n"));
         html.push_str("• 换个更短的关键词，或检查拼写是否正确\n");
         if ctx == PageContext::Private {
@@ -176,26 +338,51 @@ pub fn render_search_page(
         }
         html.push('\n');
 
+        if !resp.ranked_ads.is_empty() {
+            html.push_str("\n📌 <i>广告</i>\n");
+            for (idx, ad) in resp.ranked_ads.iter().enumerate() {
+                let href = tracked
+                    .and_then(|t| t.ranked_ads.get(&ad.order_id).cloned())
+                    .unwrap_or_else(|| ad.target_url.clone());
+                html.push_str(&format!(
+                    "{}. <a href=\"{}\">{}</a>\n",
+                    idx + 1,
+                    escape_html(&href),
+                    escape_html(&truncate(&ad.title, 40))
+                ));
+            }
+        }
+
         if let Some(ad) = &resp.top_ad {
+            let href = tracked
+                .and_then(|t| t.campaigns.get(&ad.campaign_id).cloned())
+                .unwrap_or_else(|| ad.target_url.clone());
             html.push_str(&format!(
                 "\n📌 <i>广告</i> <a href=\"{}\">{}</a>\n",
-                escape_html(&ad.target_url),
+                escape_html(&href),
                 escape_html(&truncate(&ad.title, 40))
             ));
         }
         html.push('\n');
 
-        let offset = (resp.page - 1) * resp.page_size;
-        for (idx, hit) in resp.hits.iter().enumerate() {
-            let d = &hit.document;
-            let title = clean_title(&d.title, &d.peer_title, 34);
-            html.push_str(&format!(
-                "{}. <a href=\"{}\">{}</a>\n    {}\n",
-                offset + idx + 1,
-                escape_html(&d.url),
-                escape_html(&title),
-                meta_line(hit)
-            ));
+        if resp.hits.is_empty() {
+            html.push_str("暂无自然结果。\n");
+        } else {
+            let offset = (resp.page - 1) * resp.page_size;
+            for (idx, hit) in resp.hits.iter().enumerate() {
+                let d = &hit.document;
+                let title = clean_title(&d.title, &d.peer_title, 34);
+                let href = tracked
+                    .and_then(|t| t.results.get(&d.doc_id).cloned())
+                    .unwrap_or_else(|| d.url.clone());
+                html.push_str(&format!(
+                    "{}. <a href=\"{}\">{}</a>\n    {}\n",
+                    offset + idx + 1,
+                    escape_html(&href),
+                    escape_html(&title),
+                    meta_line(hit)
+                ));
+            }
         }
     }
 
@@ -209,7 +396,7 @@ pub fn render_search_page(
 
     // ---- keyboard (极搜-style layout) ----
     // Row 1: 8 category buttons (emoji only) → filter results by `facets["kind"]`.
-    // Row 2: [综合/最新 toggle] [🔞/🔄 过滤 toggle (minor content)] [‹ 上一页] [下一页].
+    // Row 2: [综合/最新 toggle] [🔞/🔄 过滤 toggle (minor content)] [‹ 上一页] [下一页(如有)] [🏠 返回首页].
     let kind_code = req.kind_filter().map(|k| k.as_str()).unwrap_or("all");
     let sort_code = req.sort_mode.code();
     let minor_code = if req.minor_filter { "1" } else { "0" };
@@ -301,6 +488,7 @@ pub fn render_search_page(
                 cb(kind_code, vsub_code, sort_code, resp.page + 1, minor_code),
             ));
         }
+        controls.push(ButtonSpec::callback("🏠 返回首页", "a:nav.start"));
         rows.push(controls);
     }
 
@@ -317,7 +505,10 @@ pub fn render_search_page(
     }
 
     if let Some(btn_ad) = &resp.button_sponsor {
-        if let Ok(parsed_url) = Url::parse(&btn_ad.target_url) {
+        let href = tracked
+            .and_then(|t| t.campaigns.get(&btn_ad.campaign_id).cloned())
+            .unwrap_or_else(|| btn_ad.target_url.clone());
+        if let Ok(parsed_url) = Url::parse(&href) {
             let label = truncate(&btn_ad.title, 30);
             let label = if label.chars().next().is_some_and(is_decoration) { label } else { format!("📌 {label}") };
             rows.push(vec![ButtonSpec::url(label, parsed_url.to_string())]);
@@ -394,12 +585,62 @@ mod tests {
     }
 
     #[test]
+    fn parses_search_callback_state_with_defaults() {
+        let parsed = parse_search_callback("s:qid1:all:photo:new:3:photo:1").unwrap();
+        assert_eq!(parsed.qid, "qid1");
+        assert_eq!(parsed.cat, "all");
+        assert_eq!(parsed.vsub, "photo");
+        assert_eq!(parsed.sort, "new");
+        assert_eq!(parsed.page, 3);
+        assert_eq!(parsed.kind, "photo");
+        assert!(parsed.minor);
+        let legacy = parse_search_callback("s|qid2|channel").unwrap();
+        assert_eq!(legacy.qid, "qid2");
+        assert_eq!(legacy.cat, "channel");
+        assert_eq!(legacy.page, 1);
+        assert!(!legacy.minor);
+        assert!(parse_search_callback("a:ranking.board:newcomer").is_none());
+    }
+
+    #[test]
+    fn search_control_row_has_conditional_next_and_home_after_filter() {
+        let req = SearchRequest { raw_query: "测试".into(), page_size: 10, ..Default::default() };
+        let resp = |has_next: bool| SearchResponse {
+            query: "测试".into(),
+            normalized_query: "测试".into(),
+            extracted_codes: vec![],
+            total_candidates: 25,
+            page: 1,
+            page_size: 10,
+            has_next_page: has_next,
+            safe_ios_filtered_count: 0,
+            latency_ms: 0,
+            top_ad: None,
+            button_sponsor: None,
+            ranked_ads: vec![],
+            hits: vec![],
+        };
+        let page = render_search_page(&resp(true), &req, "qid", None, None, PageContext::Private);
+        let row = page.rows.iter().find(|r| r.iter().any(|b| b.text.contains("过滤"))).unwrap();
+        let labels: Vec<&str> = row.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(labels, vec!["🆕 最新", "🔞 过滤", "下一页", "🏠 返回首页"], "{labels:?}");
+        assert_eq!(row.last().unwrap().target, "a:nav.start");
+        assert_eq!(row[2].target, "s:qid:all:all:rel:2:all:0");
+
+        let last = render_search_page(&resp(false), &req, "qid", None, None, PageContext::Private);
+        let row = last.rows.iter().find(|r| r.iter().any(|b| b.text.contains("过滤"))).unwrap();
+        let labels: Vec<&str> = row.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(labels, vec!["🆕 最新", "🔞 过滤", "🏠 返回首页"], "{labels:?}");
+    }
+
+    #[test]
     fn counts_read_naturally() {
         assert_eq!(format_count(980), "980");
         assert_eq!(format_count(65_432), "6.5万");
         assert_eq!(format_count(130_000), "13万");
         assert_eq!(format_count(210_000_000), "2.1亿");
     }
+
 }
 
 

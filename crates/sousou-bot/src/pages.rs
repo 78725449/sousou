@@ -4,12 +4,12 @@
 
 use crate::handlers::{html_escape, truncate_chars, BotRuntimeContext, TgBot};
 use crate::page_view::{ButtonSpec, PageView};
-use crate::render::{escape_html, query_token};
+use crate::render::{escape_html, format_count, query_token};
 use chrono::Utc;
 use sousou_core::*;
 use teloxide::prelude::*;
 use teloxide::sugar::request::RequestLinkPreviewExt;
-use teloxide::types::{ChatId, InlineKeyboardMarkup, ParseMode};
+use teloxide::types::{ChatId, ChatMemberKind, InlineKeyboardMarkup, ParseMode, Recipient, UserId};
 use url::Url;
 /// 内置页面清单（唯一来源）：后台编排/校验与渲染共用，禁止在前端另维护一份。
 #[derive(Debug, Clone, Copy)]
@@ -23,7 +23,7 @@ pub struct BuiltinPageSpec {
 
 pub const BUILTIN_PAGES: &[BuiltinPageSpec] = &[
     BuiltinPageSpec { key: "me_overview", title: "我的 · 首页", group: "我的", description: "用户中心概览（余额/群频道/建议）", admin_route: None },
-    BuiltinPageSpec { key: "me_marketing", title: "我的 · 营销中心", group: "我的", description: "广告类型入口与搜索活跃数据", admin_route: Some("#ads-list") },
+    BuiltinPageSpec { key: "me_marketing", title: "我的 · 营销中心", group: "我的", description: "广告类型入口与搜索活跃数据", admin_route: Some("#ad-slots") },
     BuiltinPageSpec { key: "me_bills", title: "我的 · 历史账单", group: "我的", description: "用户最近充值订单", admin_route: Some("#payments") },
     BuiltinPageSpec { key: "me_recharge", title: "我的 · 充值方式", group: "我的", description: "充值方式选择页（USDT/Okpay 由子节点提供）", admin_route: Some("#payment-channels") },
     BuiltinPageSpec { key: "me_usdt", title: "我的 · USDT 充值", group: "我的", description: "USDT-TRC20 金额选择与下单入口", admin_route: Some("#payment-channels") },
@@ -33,7 +33,7 @@ pub const BUILTIN_PAGES: &[BuiltinPageSpec] = &[
     BuiltinPageSpec { key: "me_recall", title: "增长 · 召回提醒", group: "增长", description: "待召回对象与优先处理项", admin_route: None },
     BuiltinPageSpec { key: "me_assets_group", title: "群组管理", group: "资产", description: "我的群组列表 + 添加新群组 + 群设置入口", admin_route: Some("#collection") },
     BuiltinPageSpec { key: "me_assets_channel", title: "频道管理", group: "资产", description: "我的频道列表 + 添加新频道 + 频道设置入口", admin_route: Some("#collection") },
-    BuiltinPageSpec { key: "me_clone_bot", title: "我的 · 克隆机器人", group: "我的", description: "通过 @BotFather Token 创建用户克隆 BOT（对话内授权）", admin_route: Some("#sub-bots") },
+    BuiltinPageSpec { key: "me_clone_bot", title: "首页 · 克隆机器人", group: "首页", description: "通过 @BotFather Token 创建用户克隆 BOT（对话内授权）", admin_route: Some("#sub-bots") },
     BuiltinPageSpec { key: "help", title: "帮助 · 首页", group: "帮助", description: "使用帮助入口总览", admin_route: None },
     BuiltinPageSpec { key: "help_search", title: "帮助 · 搜索教程", group: "帮助", description: "搜索用法说明 + 示例搜索按钮", admin_route: None },
     BuiltinPageSpec { key: "help_index", title: "帮助 · 收录教程", group: "帮助", description: "群组/频道收录步骤说明", admin_route: Some("#submission-queue") },
@@ -46,6 +46,7 @@ pub const BUILTIN_PAGES: &[BuiltinPageSpec] = &[
     BuiltinPageSpec { key: "earn_invite", title: "赚钱 · 邀请好友", group: "赚钱", description: "与「我的 · 邀请好友」共用同一页面", admin_route: None },
     BuiltinPageSpec { key: "earn_badge", title: "赚钱 · 昵称奖励", group: "赚钱", description: "昵称推广奖励领取", admin_route: None },
     BuiltinPageSpec { key: "earn_bio", title: "赚钱 · 个人简介奖励", group: "赚钱", description: "简介推广奖励领取", admin_route: None },
+    BuiltinPageSpec { key: "earn_follow", title: "赚钱 · 关注官方频道", group: "赚钱", description: "关注官方频道奖励领取", admin_route: None },
 ];
 
 pub fn builtin_page_spec(key: &str) -> Option<&'static BuiltinPageSpec> {
@@ -95,26 +96,100 @@ fn static_tpl_view(key: &'static str, rows: Vec<Vec<ButtonSpec>>) -> PageView {
     });
     pv
 }
-/// 🧭 发现领域及关键词（Miniapp 发现页左侧领域导航与 Bot「发现」共用）。
-/// 发现领域的热度来源：近三天热搜池（先有搜索计数，再有领域归属）。
-pub(crate) async fn discover_hot_clusters(
+/// 🧭 发现更多及关键词（Bot「发现」页；MiniApp 发现页不受影响）。
+/// 分类区读取已启用分类及其实际命中关键词（按时间窗搜索次数降序）。
+pub(crate) async fn discover_hot_categories(
     ctx: &BotRuntimeContext,
-) -> (Vec<sousou_core::discover::DomainCluster>, Vec<(String, i64)>) {
-    let data = crate::queries::discover_domains(&ctx.engine, HotWindow::ThreeDays, 6).await;
-    (data.clusters, data.unmatched)
+) -> (Vec<sousou_core::discover::CategoryCluster>, Vec<(String, i64)>) {
+    let data = crate::queries::discover_categories(&ctx.engine, HotWindow::ThreeDays, 6).await;
+    (data.categories, data.unmatched)
 }
-/// 🧭 发现首页（menu|discover）：领域来自热搜词的聚类，按热度总量排序；
-/// 未归类的热搜词进入「新热词」桶。
-pub(crate) async fn render_discover_categories(ctx: &BotRuntimeContext) -> PageView {
-    let (clusters, _unmatched) = discover_hot_clusters(ctx).await;
-    let hint = if clusters.is_empty() {
+
+/// 顶部智能推荐位：统一项模型 → HTML 行内可点击链接（复用 /start q_<token> 搜索）。
+/// 搜索深链：唯一通过 TrafficLinkBuilder 签发 search_intent token（未绑定用户，点开 /start 后取真实身份）。
+/// 预览模式不写库，仅给一个不可解析的占位；失败时不回退到旧 `q_` 格式。
+async fn search_intent_link(ctx: &BotRuntimeContext, keyword: &str) -> Option<String> {
+    let keyword = keyword.trim();
+    if keyword.is_empty() {
+        return None;
+    }
+    if ctx.preview {
+        return Some(format!(
+            "https://t.me/{}?start=preview_search_{}",
+            ctx.endpoint.username,
+            query_token(keyword)
+        ));
+    }
+    let actor = ActorContext::new(
+        None,
+        IdentitySource::BotApi,
+        ctx.bot_id,
+        ctx.endpoint.username.clone(),
+        None,
+        ChatKind::Private,
+        EntryKind::DeepLink,
+        String::new(),
+    );
+    let builder = crate::render_frame::live_link_builder(ctx);
+    builder
+        .search_deep_link(&actor, &TrafficRef::default(), keyword, EntryKind::DeepLink)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn render_discover_recommendations(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    round: usize,
+) -> String {
+    let items = crate::discover_more::recommendations_round(ctx, uid, round).await;
+    if items.is_empty() {
+        return "✨ <b>为你推荐</b>\n暂无推荐，发送关键词开始探索。".to_string();
+    }
+    let mut lines = vec!["✨ <b>为你推荐</b>".to_string()];
+    for (idx, item) in items.iter().enumerate() {
+        let crate::discover_more::DiscoverAction::SearchKeyword(keyword) = &item.action;
+        let Some(url) = search_intent_link(ctx, keyword).await else {
+            continue;
+        };
+        let mut line = format!(
+            "{}. {} <a href=\"{}\">{}</a>",
+            idx + 1,
+            item.icon,
+            escape_html(&url),
+            html_escape(&item.title)
+        );
+        if let Some(subtitle) = &item.subtitle {
+            line.push_str(&format!(" · {}", html_escape(subtitle)));
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
+/// 🧭 发现更多（Bot 菜单「发现」页）：顶部智能推荐位 + 中部内容分类网格 + Bot 专属换一批。
+/// 分类顺序由后台分类管理决定；未命中任何分类的搜索词进入「新热词」桶。
+pub(crate) async fn render_discover_categories(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    round: usize,
+) -> PageView {
+    let (categories, _unmatched) = discover_hot_categories(ctx).await;
+    let hint = if categories.is_empty() {
         "暂无分类，请在后台「热搜管理 → 内容分类」创建。".to_string()
     } else {
-        "点击领域查看关键词：".to_string()
+        String::new()
     };
+    let recommendation = render_discover_recommendations(ctx, uid, round).await;
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    // 「换一批」固定在分类按钮之前，作为键盘第一行；只刷新顶部推荐位。
+    rows.push(vec![ButtonSpec::callback(
+        "🔄 换一批",
+        format!("a:discover.categories:r:{}", round.wrapping_add(1)),
+    )]);
     let mut row: Vec<ButtonSpec> = Vec::new();
-    for (idx, c) in clusters.iter().enumerate() {
+    for (idx, c) in categories.iter().enumerate() {
         row.push(ButtonSpec::callback(
             format!("{} {}", c.emoji, c.name),
             format!("a:discover.categories:{idx}"),
@@ -127,55 +202,57 @@ pub(crate) async fn render_discover_categories(ctx: &BotRuntimeContext) -> PageV
         rows.push(row);
     }
     rows.push(vec![ButtonSpec::callback("🔙 返回", "a:nav.start")]);
-    tpl_view(ctx, "category_list", &[("分类提示", hint)], rows).with_capability("discover.categories")
+    tpl_view(
+        ctx,
+        "category_list",
+        &[("推荐位", recommendation), ("分类提示", hint)],
+        rows,
+    )
+    .with_capability("discover.categories")
 }
 
-/// 🧭 领域关键词（menu|discover|<idx> / menu|discover|new）：
-/// 热搜词在前（按热度），策展词表兜底；点关键词才真正执行搜索。
+/// 🧭 分类命中关键词（menu|discover|<idx> / menu|discover|new）：
+/// 只列出实际命中该分类内容的搜索关键词，按搜索次数降序；点关键词才真正执行搜索。
 pub(crate) async fn render_discover_keywords(
     ctx: &BotRuntimeContext,
+    uid: i64,
     sel: Option<usize>,
 ) -> PageView {
-    let (clusters, unmatched) = discover_hot_clusters(ctx).await;
+    let (categories, unmatched) = discover_hot_categories(ctx).await;
     let mut words: Vec<String> = Vec::new();
     let text = match sel {
         None => {
             for (k, _) in &unmatched {
                 words.push(k.clone());
             }
-            "🔥 新热词\n\n尚未归类的热搜词，下一个领域就从这里长出来：\n\n点击关键词即可搜索：".to_string()
+            "🔥 新热词\n\n尚未归入分类的搜索词：\n\n点击关键词即可搜索：".to_string()
         }
         Some(i) => {
-            let Some(c) = clusters.get(i) else {
-                return render_discover_categories(ctx).await;
+            let Some(c) = categories.get(i) else {
+                return render_discover_categories(ctx, uid, 0).await;
             };
-            for (k, _) in &c.hot {
+            for (k, _) in &c.keywords {
                 words.push(k.clone());
             }
-            for kw in &c.catalog {
-                if !words.iter().any(|w| w == kw) {
-                    words.push(kw.clone());
-                }
+            if words.is_empty() {
+                format!(
+                    "🧭 {} {}\n\n该分类暂无命中关键词。\n\n只有用户搜索并命中该分类内容后，关键词才会出现在这里。",
+                    c.emoji, c.name
+                )
+            } else {
+                format!(
+                    "🧭 {} {}\n\n按触发次数排序的命中关键词：\n\n点击关键词即可搜索：",
+                    c.emoji, c.name
+                )
             }
-            format!(
-                "🧭 {} {}\n\n热搜词按热度排序，分类词表作为补充。\n\n点击关键词即可搜索：",
-                c.emoji, c.name
-            )
         }
     };
     words.truncate(12);
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     let mut row: Vec<ButtonSpec> = Vec::new();
     for kw in words {
-        let token = query_token(&kw);
-        if ctx.engine.storage.put_query_token(&token, &kw).await.is_err() {
-            continue;
-        }
-        if let Ok(url) = Url::parse(&format!(
-            "https://t.me/{}?start=q_{}",
-            ctx.endpoint.username, token
-        )) {
-            row.push(ButtonSpec::url(kw, url.to_string()));
+        if let Some(url) = search_intent_link(ctx, &kw).await {
+            row.push(ButtonSpec::url(kw, url));
             if row.len() == 3 {
                 rows.push(std::mem::take(&mut row));
             }
@@ -209,6 +286,129 @@ pub fn ordered_ranking_defs(defs: &[RankingDef]) -> Vec<RankingDef> {
         .iter()
         .filter_map(|key| defs.iter().find(|d| d.enabled && d.key == *key).cloned())
         .collect()
+}
+
+/// 四榜 tab 固定键与兜底标题（同一行展示；缺 def 时仍可见）。
+const RANK_TAB_KEYS: [(&str, &str); 4] = [
+    ("newcomer", "新秀榜"),
+    ("channel", "频道榜"),
+    ("group", "群组榜"),
+    ("video", "内容榜"),
+];
+
+/// 内容榜子榜固定键：视频 / 图片 / 音乐 / 消息 / 文件（仅 board=video 时展示）。
+const RANK_CONTENT_SUBS: [(&str, &str, &str); 5] = [
+    ("video", "🎬", "视频"),
+    ("photo", "🖼️", "图片"),
+    ("music", "🎧", "音乐"),
+    ("message", "💬", "消息"),
+    ("file", "📁", "文件"),
+];
+
+const RANK_PAGE_SIZE: usize = 10;
+
+/// Bot 榜单页统一状态：`a:ranking.board:<board>:<sub>:<sort>:<minor>:<page>`。
+#[derive(Debug, Clone)]
+pub(crate) struct RankPageState {
+    pub board: String,
+    /// 仅 `board=video` 有效：all / video / photo / music / message / file。
+    pub sub: String,
+    /// rel（综合，默认）| new（最新）。
+    pub sort: String,
+    /// 过滤成人内容（与搜索页 minor 过滤同一语义）。
+    pub minor: bool,
+    pub page: usize,
+}
+
+impl Default for RankPageState {
+    fn default() -> Self {
+        Self {
+            board: "newcomer".to_string(),
+            sub: "all".to_string(),
+            sort: "rel".to_string(),
+            minor: false,
+            page: 1,
+        }
+    }
+}
+
+impl RankPageState {
+    /// 兼容旧回调：允许只传 board（如 `newcomer`），缺省字段取默认值。
+    pub(crate) fn parse(raw: &str) -> Self {
+        let mut st = Self::default();
+        let parts: Vec<&str> = raw.split(':').collect();
+        let get = |i: usize| parts.get(i).copied().unwrap_or("").trim();
+        if RANK_TAB_KEYS.iter().any(|(k, _)| *k == get(0)) {
+            st.board = get(0).to_string();
+        }
+        let sub = get(1);
+        if sub == "all" || RANK_CONTENT_SUBS.iter().any(|(k, _, _)| *k == sub) {
+            st.sub = sub.to_string();
+        }
+        if st.board != "video" {
+            st.sub = "all".to_string();
+        }
+        if get(2) == "new" {
+            st.sort = "new".to_string();
+        }
+        st.minor = get(3) == "1";
+        if let Ok(page) = get(4).parse::<usize>() {
+            st.page = page.max(1);
+        }
+        st
+    }
+
+    fn with_board(&self, board: &str) -> Self {
+        Self {
+            board: board.to_string(),
+            sub: "all".to_string(),
+            sort: self.sort.clone(),
+            minor: self.minor,
+            page: 1,
+        }
+    }
+
+    fn with_sub(&self, sub: &str) -> Self {
+        Self {
+            sub: sub.to_string(),
+            page: 1,
+            ..self.clone()
+        }
+    }
+
+    fn with_sort(&self, sort: &str) -> Self {
+        Self {
+            sort: sort.to_string(),
+            page: 1,
+            ..self.clone()
+        }
+    }
+
+    fn with_minor(&self, minor: bool) -> Self {
+        Self {
+            minor,
+            page: 1,
+            ..self.clone()
+        }
+    }
+
+    fn with_page(&self, page: usize) -> Self {
+        Self {
+            page,
+            ..self.clone()
+        }
+    }
+
+    fn callback(&self) -> String {
+        format!(
+            "a:ranking.board:{}:{}:{}:{}:{}",
+            self.board,
+            self.sub,
+            self.sort,
+            if self.minor { 1 } else { 0 },
+            self.page
+        )
+    }
 }
 
 pub(crate) fn rank_item_title(it: &serde_json::Value) -> String {
@@ -278,109 +478,207 @@ pub(crate) fn short_button_label(text: &str, max_chars: usize) -> String {
     out
 }
 
-pub(crate) async fn render_rank_overview(ctx: &BotRuntimeContext) -> PageView {
-    let defs = ordered_ranking_defs(&ctx.engine.storage.list_ranking_defs().await.unwrap_or_default());
-    let mut sections: Vec<String> = Vec::new();
-    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
-    let mut btn_row: Vec<ButtonSpec> = Vec::new();
-    for d in &defs {
-        let items = ctx
-            .engine
+fn rank_tab_title(defs: &[RankingDef], key: &str, fallback: &str) -> String {
+    ordered_ranking_defs(defs)
+        .into_iter()
+        .find(|d| d.key == key)
+        .map(|d| d.title.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn rank_heading(defs: &[RankingDef], board: &str, sub: &str) -> String {
+    if board == "video" {
+        let fallback = match sub {
+            "video" => "🎬 视频榜",
+            "photo" => "🖼️ 图片榜",
+            "music" => "🎧 音乐榜",
+            "message" => "💬 消息榜",
+            "file" => "📁 文件榜",
+            _ => "🎉 内容总榜",
+        };
+        return fallback.to_string();
+    }
+    let fallback = RANK_TAB_KEYS
+        .iter()
+        .find(|(k, _)| *k == board)
+        .map(|(_, t)| *t)
+        .unwrap_or("榜单");
+    format!("{} {}", rank_board_icon(board), rank_tab_title(defs, board, fallback))
+}
+
+fn rank_item_timestamp(it: &serde_json::Value, board: &str) -> i64 {
+    let keys: &[&str] = match board {
+        "video" => &["published_at"],
+        "newcomer" => &["first_indexed_at", "activity_at"],
+        _ => &["activity_at", "first_indexed_at", "published_at"],
+    };
+    for key in keys {
+        if let Some(ts) = it
+            .get(*key)
+            .and_then(|v| v.as_str())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.timestamp())
+        {
+            return ts;
+        }
+    }
+    0
+}
+
+/// 榜单页唯一渲染入口（四榜 tab + 内容子榜 + 最新/过滤/下一页/返回首页）。
+async fn render_rank_page(ctx: &BotRuntimeContext, state: &RankPageState, template_key: &'static str) -> PageView {
+    let defs = ctx.engine.storage.list_ranking_defs().await.unwrap_or_default();
+    let mut items: Vec<serde_json::Value> = if state.board == "video" {
+        build_content_boards(ctx.engine.storage.as_ref())
+            .await
+            .get(&state.sub)
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+    } else {
+        ctx.engine
             .storage
-            .get_ranking_snapshot(&d.key)
+            .get_ranking_snapshot(&state.board)
             .await
             .ok()
             .flatten()
             .and_then(|s| s.items.as_array().cloned())
-            .unwrap_or_default();
-        let mut sec = format!("<b>{} {}</b>\n", rank_board_icon(&d.key), escape_html(&d.title));
-        if items.is_empty() {
-            sec.push_str("暂无达标榜单数据");
-        } else {
-            let lines: Vec<String> = items
-                .iter()
-                .take(3)
-                .enumerate()
-                .map(|(i, it)| {
-                    let title = rank_item_title(it);
-                    format!("{}. {}", i + 1, escape_html(if title.is_empty() { "—" } else { title.as_str() }))
-                })
-                .collect();
-            sec.push_str(&lines.join("\n"));
-        }
-        sections.push(sec);
-        btn_row.push(ButtonSpec::callback(
-            format!("{} {}", rank_board_icon(&d.key), d.title),
-            format!("a:ranking.board:{}", d.key),
-        ));
-        if btn_row.len() == 2 {
-            rows.push(std::mem::take(&mut btn_row));
-        }
-    }
-    if !btn_row.is_empty() {
-        rows.push(btn_row);
-    }
-    rows.push(vec![ButtonSpec::callback("🔙 返回", "a:nav.start")]);
-    tpl_view(ctx, "ranking_index", &[("榜单总览", sections.join("\n\n"))], rows)
-        .with_capability("ranking.overview")
-}
-
-pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, key: &str) -> PageView {
-    let defs = ordered_ranking_defs(&ctx.engine.storage.list_ranking_defs().await.unwrap_or_default());
-    let Some(def) = defs.iter().find(|d| d.key == key) else {
-        return render_rank_overview(ctx).await;
+            .unwrap_or_default()
     };
-    let items = ctx
-        .engine
-        .storage
-        .get_ranking_snapshot(&def.key)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|s| s.items.as_array().cloned())
-        .unwrap_or_default();
-    let board_title = format!("{} {}", rank_board_icon(&def.key), escape_html(&def.title));
-    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
-    let entries_text = if items.is_empty() {
+
+    if state.minor {
+        items.retain(|it| !it.get("is_nsfw").and_then(|v| v.as_bool()).unwrap_or(false));
+    }
+    if state.sort == "new" {
+        if state.board == "video" {
+            sort_content_items(&mut items, "new");
+        } else {
+            items.sort_by(|a, b| {
+                rank_item_timestamp(b, &state.board).cmp(&rank_item_timestamp(a, &state.board))
+            });
+        }
+    }
+
+    let total = items.len();
+    let total_pages = total.div_ceil(RANK_PAGE_SIZE).max(1);
+    let page = state.page.clamp(1, total_pages);
+    let start = (page - 1) * RANK_PAGE_SIZE;
+    let has_next = page < total_pages;
+
+    let entries_text = if total == 0 {
         "暂无达标榜单数据".to_string()
     } else {
         let mut lines: Vec<String> = Vec::new();
-        for (i, it) in items.iter().take(10).enumerate() {
+        if total_pages > 1 {
+            lines.push(format!("<i>第 {}/{} 页</i>", page, total_pages));
+        }
+        for (offset, it) in items.iter().skip(start).take(RANK_PAGE_SIZE).enumerate() {
+            let rank_no = start + offset + 1;
             let title = rank_item_title(it);
             let title_disp = if title.is_empty() {
-                format!("条目 {}", i + 1)
+                format!("条目 {}", rank_no)
             } else {
-                title.clone()
+                title
             };
-            let sub = rank_item_sub(it, &def.key);
-            let mut line = format!("{}. <b>{}</b>", i + 1, escape_html(&title_disp));
+            let sub = rank_item_sub(it, if state.board == "video" { "video" } else { &state.board });
+            let mut line = format!("{}. <b>{}</b>", rank_no, escape_html(&title_disp));
             if !sub.is_empty() {
                 line.push_str(&format!("\n   <i>{}</i>", escape_html(&sub)));
             }
             lines.push(line);
-            if i < 5 && !title.is_empty() {
-                let token = query_token(&title);
-                if ctx.engine.storage.put_query_token(&token, &title).await.is_ok() {
-                    rows.push(vec![ButtonSpec::callback(
-                        format!("🔎 {}", short_button_label(&title_disp, 18)),
-                        format!("s:{token}:all:all:rel:1:all:0"),
-                    )]);
-                }
-            }
         }
         lines.join("\n")
     };
-    rows.push(vec![
-        ButtonSpec::callback("🔙 返回榜单", "a:ranking.overview"),
-        ButtonSpec::callback("🏠 首页", "a:nav.start"),
-    ]);
-    tpl_view(
-        ctx,
-        "ranking_board",
-        &[("榜单标题", board_title), ("榜单条目", entries_text)],
-        rows,
-    )
-    .with_capability("ranking.board")
+
+    let heading = rank_heading(&defs, &state.board, &state.sub);
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+
+    // 内容子榜行（仅 board=video）：向上展开，位于四榜 tab 行上方。
+    if state.board == "video" {
+        rows.push(
+            RANK_CONTENT_SUBS
+                .iter()
+                .map(|(code, icon, label)| {
+                    let on = state.sub == *code;
+                    ButtonSpec::callback(
+                        format!("{}{} {}", if on { "✓" } else { "" }, icon, label),
+                        state.with_sub(code).callback(),
+                    )
+                })
+                .collect(),
+        );
+    }
+
+    // 四榜 tab 行（默认新秀榜）；内容子榜行向上展开，排在它的上方。
+    rows.push(
+        RANK_TAB_KEYS
+            .iter()
+            .map(|(key, fallback)| {
+                let on = state.board == *key;
+                let title = rank_tab_title(&defs, key, fallback);
+                ButtonSpec::callback(
+                    format!("{}{} {}", if on { "✓" } else { "" }, rank_board_icon(key), title),
+                    state.with_board(key).callback(),
+                )
+            })
+            .collect(),
+    );
+
+    // 控制行：最新/综合（两态互斥，默认综合但显示“最新”）· 过滤 · 下一页(有条件) · 返回首页。
+    let mut controls: Vec<ButtonSpec> = Vec::new();
+    let (next_sort, sort_label) = if state.sort == "new" {
+        ("rel", "♻️ 综合")
+    } else {
+        ("new", "🆕 最新")
+    };
+    controls.push(ButtonSpec::callback(
+        sort_label,
+        state.with_sort(next_sort).callback(),
+    ));
+    let (next_minor, minor_label) = if state.minor {
+        (false, "🔄 过滤")
+    } else {
+        (true, "🔞 过滤")
+    };
+    controls.push(ButtonSpec::callback(
+        minor_label,
+        state.with_minor(next_minor).callback(),
+    ));
+    if has_next {
+        controls.push(ButtonSpec::callback(
+            "下一页",
+            state.with_page(page + 1).callback(),
+        ));
+    }
+    controls.push(ButtonSpec::callback("🏠 返回首页", "a:nav.start"));
+    rows.push(controls);
+
+    if template_key == "ranking_board" {
+        tpl_view(
+            ctx,
+            "ranking_board",
+            &[
+                ("榜单标题", escape_html(&heading)),
+                ("榜单条目", entries_text),
+            ],
+            rows,
+        )
+        .with_capability("ranking.board")
+    } else {
+        let overview = format!("<b>{}</b>\n\n{}", escape_html(&heading), entries_text);
+        tpl_view(ctx, "ranking_index", &[("榜单总览", overview)], rows)
+            .with_capability("ranking.overview")
+    }
+}
+
+pub(crate) async fn render_rank_overview(ctx: &BotRuntimeContext) -> PageView {
+    render_rank_page(ctx, &RankPageState::default(), "ranking_index").await
+}
+
+/// `raw` 可为旧式单个 board key（newcomer|channel|group|video），
+/// 或完整状态串 `board:sub:sort:minor:page`（后台编排实时切换用）。
+pub(crate) async fn render_rank_board(ctx: &BotRuntimeContext, raw: &str) -> PageView {
+    render_rank_page(ctx, &RankPageState::parse(raw), "ranking_board").await
 }
 // ============================================================================
 // 我的 / 营销中心 / 充值 / 邀请 / 增长台 / 增长报表 / 召回提醒
@@ -552,6 +850,502 @@ pub(crate) async fn render_me_marketing(ctx: &BotRuntimeContext, uid: i64) -> Pa
     .with_capability("me.marketing")
 }
 
+/// 营销中心 · 统一广告中心（6 类 SOSO 广告位目录 → 广告位列表 → 购买入口）。
+pub(crate) async fn render_ads_center(ctx: &BotRuntimeContext, uid: i64, kind: &str) -> PageView {
+    let kind = kind.trim();
+    if kind == AD_KIND_KEYWORD_RANK {
+        return render_keyword_ad_home(ctx).await;
+    }
+    let wallet = ctx.engine.storage.get_wallet(uid).await.unwrap_or_default();
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    if kind.is_empty() || !ad_kind_valid(kind) {
+        let text = format!(
+            "📈 <b>{} 营销中心</b>\n\n🪙 营销余额：<code>{}</code> USDT\n\n👇 请选择广告类型：",
+            html_escape(&ctx.brand.name),
+            fmt_usdt2(wallet.ad_balance_cents)
+        );
+        for chunk in AD_KIND_OPTIONS.chunks(2) {
+            rows.push(
+                chunk
+                    .iter()
+                    .map(|(key, label)| {
+                        ButtonSpec::callback((*label).to_string(), format!("a:ads.center:{key}"))
+                    })
+                    .collect(),
+            );
+        }
+        rows.push(vec![
+            ButtonSpec::callback("💳 充值", "a:me.recharge"),
+            ButtonSpec::callback("📜 历史账单", "a:me.billing"),
+        ]);
+        return view(text, rows).with_capability("ads.center");
+    }
+    let label = ad_kind_label(kind);
+    let mut text = format!(
+        "📈 <b>{label}</b>\n\n🪙 营销余额：<code>{}</code> USDT\n",
+        fmt_usdt2(wallet.ad_balance_cents)
+    );
+    let slots: Vec<AdSlot> = ctx
+        .engine
+        .storage
+        .list_ad_slots(false)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.kind == kind)
+        .collect();
+    if slots.is_empty() {
+        text.push_str("\n该类型暂未开放广告位，请稍后在后台启用。\n");
+    } else {
+        text.push_str("\n👇 选择广告位购买（价格与投放时长由后台配置）：\n");
+        for s in &slots {
+            let price = if s.price_cents > 0 {
+                format!("{} USDT", fmt_usdt2(s.price_cents))
+            } else {
+                "免费".to_string()
+            };
+            rows.push(vec![ButtonSpec::callback(
+                format!("🛒 {} · {} / {} 天", s.name, price, s.duration_days),
+                format!("a:ads.center:buy:{}", s.id),
+            )]);
+        }
+    }
+    let orders = ctx
+        .engine
+        .storage
+        .list_ad_orders(None, Some(uid), 5)
+        .await
+        .unwrap_or_default();
+    if !orders.is_empty() {
+        text.push_str("\n🧾 <b>我的最近广告订单</b>\n");
+        for o in orders {
+            text.push_str(&format!(
+                "• #{} {} · {} · {} USDT\n",
+                o.id,
+                html_escape(&o.title),
+                ad_order_status_label(&o.status),
+                fmt_usdt2(o.price_cents)
+            ));
+        }
+    }
+    rows.push(vec![
+        ButtonSpec::callback("🔄 刷新", format!("a:ads.center:{kind}")),
+        ButtonSpec::callback("↩️ 返回", "a:ads.center"),
+    ]);
+    view(text, rows).with_capability("ads.center")
+}
+
+fn rank_emoji(rank: i32) -> &'static str {
+    const EMOJI: [&str; 11] = ["", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"];
+    EMOJI.get(rank.max(0) as usize).copied().unwrap_or("•")
+}
+
+fn keyword_rank_unit(days: i32) -> String {
+    if days == 30 {
+        "月".to_string()
+    } else {
+        format!("{days}天")
+    }
+}
+
+fn beijing_time(dt: chrono::DateTime<Utc>) -> String {
+    let offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+    dt.with_timezone(&offset).format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+async fn store_keyword_token(ctx: &BotRuntimeContext, keyword: &str) -> Option<String> {
+    let token = query_token(keyword);
+    ctx.engine
+        .storage
+        .put_query_token(&token, keyword)
+        .await
+        .ok()
+        .map(|_| token)
+}
+
+fn keyword_rank_unavailable(ctx: &BotRuntimeContext, message: &str) -> PageView {
+    let _ = ctx;
+    view(
+        message.to_string(),
+        vec![vec![ButtonSpec::callback("🔙 返回", "a:ads.center")]],
+    )
+    .with_capability("ads.keyword_price")
+}
+
+/// 关键词排名广告首页：/key 入口、热门关键词、7天内到期。
+pub(crate) async fn render_keyword_ad_home(ctx: &BotRuntimeContext) -> PageView {
+    let _ = ctx;
+    let text = "🔑 <b>关键词排名广告</b>\n\n发送 <code>/key 关键词</code> 查询命中分类、实际搜索次数与 1–10 名次报价。\n\n点击下方按钮查看热门关键词或 7 天内到期的名次。".to_string();
+    let rows = vec![
+        vec![
+            ButtonSpec::callback("🔥 热门关键词", "a:ads.keyword:hot"),
+            ButtonSpec::callback("⏳ 7天内到期", "a:ads.keyword:expiring"),
+        ],
+        vec![ButtonSpec::callback("🔙 返回", "a:ads.center")],
+    ];
+    view(text, rows).with_capability("ads.keyword_price")
+}
+
+/// `/key 关键词`：名次库存 + 实际搜索次数 + 购买/到期提醒入口。
+pub(crate) async fn render_keyword_rank_page(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    keyword: &str,
+) -> PageView {
+    let keyword = keyword.trim();
+    if keyword.is_empty() {
+        return render_keyword_ad_home(ctx).await;
+    }
+    let Some(slot) = primary_keyword_rank_slot(ctx.engine.storage.as_ref())
+        .await
+        .ok()
+        .flatten()
+    else {
+        return keyword_rank_unavailable(ctx, "关键词排名广告暂未配置。");
+    };
+    if !slot.enabled {
+        return keyword_rank_unavailable(ctx, "关键词排名广告暂未开放，请稍后再试。");
+    }
+    let board = match build_keyword_rank_board(
+        ctx.engine.storage.as_ref(),
+        &slot,
+        keyword,
+        Some(uid),
+        Utc::now(),
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(e) => {
+            return keyword_rank_unavailable(ctx, &format!("查询失败：{}", html_escape(&e.to_string())));
+        }
+    };
+    let Some(token) = store_keyword_token(ctx, &board.keyword).await else {
+        return keyword_rank_unavailable(ctx, "暂时无法生成关键词按钮，请稍后重试。");
+    };
+    let unit = keyword_rank_unit(board.duration_days);
+    let mut text = format!(
+        "🔑 关键词：{}\n📂 命中分类：{}\n📈 昨日直接搜索：{}\n🔗 昨日关联展现：{}\n📈 前日直接搜索：{}\n🔗 前日关联展现：{}\n📉 近7日搜索量：{}\n👤 近7日搜索人数：{} 人\n📣 已售名次：{}/{} · 到期提醒订阅：{} 人\n\n",
+        html_escape(&board.keyword),
+        html_escape(board.category_name.as_deref().unwrap_or("未分类")),
+        board.yesterday_searches,
+        board.snapshot.related_impressions_yesterday,
+        board.day_before_searches,
+        board.snapshot.related_impressions_day_before,
+        board.seven_day_searches,
+        board.snapshot.seven_day_unique_searchers,
+        board.occupied_count,
+        board.ranks.len(),
+        board.reminder_count,
+    );
+    for entry in &board.ranks {
+        let price = fmt_usdt2(entry.price_cents);
+        let status = if entry.pending_review {
+            "待审核".to_string()
+        } else if entry.occupied {
+            match entry.expires_at {
+                Some(exp) => format!("已售（到期 {}）", beijing_time(exp)),
+                None => "已售".to_string(),
+            }
+        } else {
+            "可购买".to_string()
+        };
+        text.push_str(&format!(
+            "{} 第{}名 · {} USDT/{} · {}\n",
+            rank_emoji(entry.rank),
+            entry.rank,
+            price,
+            unit,
+            status
+        ));
+    }
+    if !board.related.is_empty() {
+        text.push_str("\n🔗 同分类热搜词：");
+        text.push_str(
+            &board
+                .related
+                .iter()
+                .map(|(kw, n)| format!("{} · {}次", html_escape(kw), n))
+                .collect::<Vec<_>>()
+                .join("、"),
+        );
+    }
+
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    let mut rank_row: Vec<ButtonSpec> = Vec::new();
+    for entry in &board.ranks {
+        let btn = if !entry.occupied {
+            ButtonSpec::callback(
+                format!("{} 立即购买", rank_emoji(entry.rank)),
+                format!("a:ads.keyword:buy:{token}:{}", entry.rank),
+            )
+        } else if entry.pending_review {
+            ButtonSpec::callback(
+                format!("{} 待审核", rank_emoji(entry.rank)),
+                format!("a:ads.keyword:busy:{}", entry.rank),
+            )
+        } else if entry.expires_at.is_some() {
+            if entry.reminder_subscribed {
+                ButtonSpec::callback(
+                    format!("{} 取消提醒", rank_emoji(entry.rank)),
+                    format!("a:ads.keyword:unremind:{token}:{}", entry.rank),
+                )
+            } else {
+                ButtonSpec::callback(
+                    format!("{} 到期提醒", rank_emoji(entry.rank)),
+                    format!("a:ads.keyword:remind:{token}:{}", entry.rank),
+                )
+            }
+        } else {
+            ButtonSpec::callback(
+                format!("{} 已售", rank_emoji(entry.rank)),
+                format!("a:ads.keyword:busy:{}", entry.rank),
+            )
+        };
+        rank_row.push(btn);
+        if rank_row.len() == 2 {
+            rows.push(std::mem::take(&mut rank_row));
+        }
+    }
+    if !rank_row.is_empty() {
+        rows.push(rank_row);
+    }
+    let mut rel_row: Vec<ButtonSpec> = Vec::new();
+    for (kw, n) in &board.related {
+        if let Some(rel_token) = store_keyword_token(ctx, kw).await {
+            rel_row.push(ButtonSpec::callback(
+                format!("{} · {}次", truncate_chars(kw, 14), n),
+                format!("a:ads.keyword:view:{rel_token}"),
+            ));
+            if rel_row.len() == 2 {
+                rows.push(std::mem::take(&mut rel_row));
+            }
+        }
+    }
+    if !rel_row.is_empty() {
+        rows.push(rel_row);
+    }
+    rows.push(vec![
+        ButtonSpec::callback("🔥 热门关键词", "a:ads.keyword:hot"),
+        ButtonSpec::callback("⏳ 7天内到期", "a:ads.keyword:expiring"),
+    ]);
+    rows.push(vec![ButtonSpec::callback("🔙 返回", "a:ads.keyword:home")]);
+    view(text, rows).with_capability("ads.keyword_price")
+}
+
+/// 立即购买名次后的 24h 锁价确认页（复用统一订单确认页完成支付）。
+pub(crate) async fn render_keyword_rank_quote(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    order_id: i64,
+) -> PageView {
+    let Some(order) = ctx
+        .engine
+        .storage
+        .get_ad_order(order_id)
+        .await
+        .ok()
+        .flatten()
+        .filter(|o| o.owner_tg_uid == uid && o.kind == AD_KIND_KEYWORD_RANK)
+    else {
+        return view(
+            "订单不存在或无权查看。".to_string(),
+            vec![vec![ButtonSpec::callback("🔙 返回", "a:ads.center")]],
+        )
+        .with_capability("ads.keyword_price");
+    };
+    let Some(token) = store_keyword_token(ctx, &order.keyword).await else {
+        return keyword_rank_unavailable(ctx, "暂时无法生成关键词按钮，请稍后重试。");
+    };
+    let rank = order.rank_position.unwrap_or(0);
+    let mut rows = vec![vec![ButtonSpec::callback(
+        "↩️ 返回",
+        format!("a:ads.keyword:view:{token}"),
+    )]];
+    if order.status == AD_ORDER_PENDING_PAYMENT {
+        let expired = order.quote_expires_at.is_some_and(|until| until <= Utc::now());
+        let mut text = format!(
+            "关键词：{}\n名次：{}\n\n价格：{} USDT\n\n⏳ 该专属报价24小时内只降不涨，锁价不保留名次。",
+            html_escape(&order.keyword),
+            rank_emoji(rank),
+            fmt_usdt2(order.price_cents),
+        );
+        if expired {
+            text.push_str("\n\n⚠️ 该报价已超过24小时，请返回重新查询价格。");
+        } else {
+            rows[0].push(ButtonSpec::callback(
+                "✅ 确认支付",
+                format!("a:ads.center:order:{}", order.id),
+            ));
+        }
+        view(text, rows).with_capability("ads.keyword_price")
+    } else {
+        let text = format!(
+            "关键词：{}\n名次：{}\n价格：{} USDT\n\n当前状态：{}",
+            html_escape(&order.keyword),
+            rank_emoji(rank),
+            fmt_usdt2(order.price_cents),
+            html_escape(ad_order_status_label(&order.status)),
+        );
+        rows.push(vec![ButtonSpec::callback(
+            "查看订单",
+            format!("a:ads.center:order:{}", order.id),
+        )]);
+        view(text, rows).with_capability("ads.keyword_price")
+    }
+}
+
+/// 已售名次的到期提醒订阅/取消结果页。
+pub(crate) async fn render_keyword_rank_reminder(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    keyword: &str,
+    rank: i32,
+    subscribed: bool,
+) -> PageView {
+    let keyword = keyword.trim();
+    let Some(slot) = primary_keyword_rank_slot(ctx.engine.storage.as_ref())
+        .await
+        .ok()
+        .flatten()
+    else {
+        return keyword_rank_unavailable(ctx, "关键词排名广告暂未配置。");
+    };
+    let board = match build_keyword_rank_board(
+        ctx.engine.storage.as_ref(),
+        &slot,
+        keyword,
+        Some(uid),
+        Utc::now(),
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(e) => {
+            return keyword_rank_unavailable(ctx, &format!("查询失败：{}", html_escape(&e.to_string())));
+        }
+    };
+    let Some(token) = store_keyword_token(ctx, &board.keyword).await else {
+        return keyword_rank_unavailable(ctx, "暂时无法生成关键词按钮，请稍后重试。");
+    };
+    let Some(entry) = board.ranks.iter().find(|r| r.rank == rank) else {
+        return keyword_rank_unavailable(ctx, "名次无效。");
+    };
+    let expiry = entry
+        .expires_at
+        .map(beijing_time)
+        .unwrap_or_else(|| "待审核".to_string());
+    let title = if subscribed {
+        "✅ 已订阅广告位到期提醒"
+    } else {
+        "已取消广告位到期提醒"
+    };
+    let text = format!(
+        "{}\n\n关键词：{} · 第{}名\n今日市场价：{} USDT/{}\n广告位到期时间（北京时间）：{}\n昨日直接搜索：{} 次\n近7日搜索量：{} 次\n\n🔔 该名次到期时会通知您。购买价格以届时报价为准。",
+        title,
+        html_escape(&board.keyword),
+        rank,
+        fmt_usdt2(entry.price_cents),
+        keyword_rank_unit(board.duration_days),
+        expiry,
+        board.yesterday_searches,
+        board.seven_day_searches,
+    );
+    let toggle = if subscribed {
+        ButtonSpec::callback(
+            "取消到期提醒",
+            format!("a:ads.keyword:unremind:{token}:{rank}"),
+        )
+    } else {
+        ButtonSpec::callback(
+            "订阅到期提醒",
+            format!("a:ads.keyword:remind:{token}:{rank}"),
+        )
+    };
+    let rows = vec![
+        vec![toggle],
+        vec![ButtonSpec::callback(
+            "查看全部名次和价格",
+            format!("a:ads.keyword:view:{token}"),
+        )],
+    ];
+    view(text, rows).with_capability("ads.keyword_price")
+}
+
+/// 热门关键词（按近 7 日实际搜索次数） → 分别打开 `/key 关键词` 页面。
+pub(crate) async fn render_keyword_rank_hot(ctx: &BotRuntimeContext) -> PageView {
+    let data = crate::queries::hot_keywords(&ctx.engine, HotWindow::SevenDays, 10).await;
+    let mut text = "🔥 热门关键词\n\n按近7日搜索次数排序，点击查看名次与报价：".to_string();
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    let mut row: Vec<ButtonSpec> = Vec::new();
+    for (idx, r) in data.keywords.iter().enumerate() {
+        if let Some(token) = store_keyword_token(ctx, &r.keyword).await {
+            row.push(ButtonSpec::callback(
+                format!("{}. {} · {}次", idx + 1, truncate_chars(&r.keyword, 14), r.count),
+                format!("a:ads.keyword:view:{token}"),
+            ));
+            if row.len() == 2 {
+                rows.push(std::mem::take(&mut row));
+            }
+        }
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    if data.keywords.is_empty() {
+        text.push_str("\n\n暂无搜索记录。");
+    }
+    rows.push(vec![ButtonSpec::callback("🔙 返回", "a:ads.keyword:home")]);
+    view(text, rows).with_capability("ads.keyword_price")
+}
+
+/// 7 天内到期的关键词排名名次。
+pub(crate) async fn render_keyword_rank_expiring(ctx: &BotRuntimeContext) -> PageView {
+    let orders = expiring_keyword_rank_orders(ctx.engine.storage.as_ref(), Utc::now(), 7)
+        .await
+        .unwrap_or_default();
+    let mut text = "⏳ 关键词排名 · 7天内到期\n\n".to_string();
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    if orders.is_empty() {
+        text.push_str("暂无 7 天内到期的关键词。");
+    } else {
+        let mut seen = std::collections::HashSet::new();
+        let mut row: Vec<ButtonSpec> = Vec::new();
+        for o in &orders {
+            let rank = o.rank_position.unwrap_or(0);
+            if !seen.insert((o.keyword.to_lowercase(), rank)) {
+                continue;
+            }
+            text.push_str(&format!(
+                "• {} · 第{}名 · 到期 {}\n",
+                html_escape(&o.keyword),
+                rank,
+                o.ends_at.map(beijing_time).unwrap_or_else(|| "—".to_string())
+            ));
+            if rows.len() < 6 {
+                if let Some(token) = store_keyword_token(ctx, &o.keyword).await {
+                    row.push(ButtonSpec::callback(
+                        format!("{} · 第{}名", truncate_chars(&o.keyword, 14), rank),
+                        format!("a:ads.keyword:view:{token}"),
+                    ));
+                    if row.len() == 2 {
+                        rows.push(std::mem::take(&mut row));
+                    }
+                }
+            }
+        }
+        if !row.is_empty() {
+            rows.push(row);
+        }
+    }
+    rows.push(vec![
+        ButtonSpec::callback("查看全部", "a:ads.keyword:home"),
+        ButtonSpec::callback("热门关键词", "a:ads.keyword:hot"),
+    ]);
+    rows.push(vec![ButtonSpec::callback("🔙 返回", "a:ads.keyword:home")]);
+    view(text, rows).with_capability("ads.keyword_price")
+}
+
 pub(crate) async fn render_me_bills(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let orders = ctx
         .engine
@@ -585,24 +1379,46 @@ pub(crate) fn render_me_recharge(_back_cb: &str) -> PageView {
 }
 
 pub(crate) fn render_me_usdt(ctx: &BotRuntimeContext) -> PageView {
+    render_me_usdt_inner(ctx, None)
+}
+
+/// 广告订单专用充值金额页：复用同一 USDT 金额页，仅在回调与返回按钮上携带订单号。
+pub(crate) fn render_me_usdt_for_order(ctx: &BotRuntimeContext, order_id: i64) -> PageView {
+    render_me_usdt_inner(ctx, Some(order_id))
+}
+
+fn render_me_usdt_inner(ctx: &BotRuntimeContext, order_id: Option<i64>) -> PageView {
+    let back_row = order_id.map(|id| {
+        vec![me_cb("↩️ 返回订单", format!("a:ads.center:order:{id}"))]
+    });
     let Some(pay) = &ctx.payment else {
         return tpl_view(
             ctx,
             "me_usdt",
             &[("充值说明", "⚠️ 当前实例未配置在线支付，请联系管理员手动充值。".to_string())],
-            Vec::new(),
+            back_row.into_iter().collect(),
         )
         .with_capability("me.recharge");
     };
     let p = pay.provider();
     let s = pay.settings();
+    let suffix = order_id.map(|id| format!(":{id}")).unwrap_or_default();
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     for cents in [1000_i64, 5000, 10000] {
         if cents >= s.min_cents && cents <= s.max_cents {
-            rows.push(vec![me_cb(format!("💳 充值 {}", cents / 100), format!("a:me.recharge:{}", cents))]);
+            rows.push(vec![me_cb(
+                format!("💳 充值 {}", cents / 100),
+                format!("a:me.recharge:{cents}{suffix}"),
+            )]);
         }
     }
-    rows.push(vec![me_cb("✏️ 自定义金额", "a:me.recharge:custom")]);
+    rows.push(vec![me_cb(
+        "✏️ 自定义金额",
+        format!("a:me.recharge:custom{suffix}"),
+    )]);
+    if let Some(row) = back_row {
+        rows.push(row);
+    }
     let detail = format!(
         "支持 {} / {}\n单笔 {} – {} USDT\n支付成功后自动到账。\n\n请选择充值金额：",
         p.token().to_uppercase(),
@@ -613,13 +1429,149 @@ pub(crate) fn render_me_usdt(ctx: &BotRuntimeContext) -> PageView {
     tpl_view(ctx, "me_usdt", &[("充值说明", detail)], rows).with_capability("me.recharge")
 }
 
+/// 广告订单专用存款方式页：复用 `me_recharge` 模板，入口携带订单号，返回回到订单确认页。
+pub(crate) fn render_ad_order_recharge(order_id: i64) -> PageView {
+    let rows = vec![
+        vec![ButtonSpec::callback(
+            "⚪ USDT (TRC20)",
+            format!("a:me.recharge:usdt:{order_id}"),
+        )],
+        vec![ButtonSpec::callback(
+            "💰 Okpay 付款",
+            format!("a:ads.center:recharge:okpay:{order_id}"),
+        )],
+        vec![ButtonSpec::callback(
+            "↩️ 返回订单",
+            format!("a:ads.center:order:{order_id}"),
+        )],
+    ];
+    static_tpl_view("me_recharge", rows).with_capability("ads.center")
+}
+
+fn ad_center_back_cb(kind: &str) -> String {
+    if ad_kind_valid(kind) {
+        format!("a:ads.center:{kind}")
+    } else {
+        "a:ads.center".to_string()
+    }
+}
+
+/// 统一广告订单确认页：订单号 / 类型 / 价格 / 说明 / 营销余额 + 余额感知按钮。
+/// 待支付且余额充足 → 立即支付；余额不足 → 立即充值（充值后返回本页刷新）。
+pub(crate) async fn render_ad_order_page(
+    ctx: &BotRuntimeContext,
+    uid: i64,
+    order_id: i64,
+) -> Option<PageView> {
+    let order = ctx
+        .engine
+        .storage
+        .get_ad_order(order_id)
+        .await
+        .ok()
+        .flatten()?;
+    if order.owner_tg_uid != uid {
+        return None;
+    }
+    let wallet = ctx.engine.storage.get_wallet(uid).await.unwrap_or_default();
+    let mut text = format!(
+        "🧾 <b>订单确认</b>\n\n订单编号：<code>#{}</code>\n广告位：{}\n类型：{}\n标题：{}\n",
+        order.id,
+        html_escape(&order.slot_name),
+        html_escape(ad_kind_label(&order.kind)),
+        html_escape(&order.title),
+    );
+    if !order.target_url.trim().is_empty() {
+        text.push_str(&format!("链接：{}\n", html_escape(&order.target_url)));
+    }
+    if order.kind == AD_KIND_KEYWORD_RANK {
+        if let Some(rank) = order.rank_position {
+            text.push_str(&format!("名次：{}\n", rank_emoji(rank)));
+        }
+    }
+    if !order.keyword.trim().is_empty() {
+        let mode = if order.match_mode == "exact" { "精确匹配" } else { "模糊匹配" };
+        text.push_str(&format!(
+            "关键词：{}（{mode}）\n",
+            html_escape(order.keyword.trim())
+        ));
+    } else if ad_kind_uses_keyword(&order.kind) {
+        text.push_str("关键词：全站投放\n");
+    }
+    if ad_kind_is_external(&order.kind) {
+        text.push_str(&format!("投放目标：{}\n", html_escape(&order.target_chat)));
+        if !order.content.trim().is_empty() {
+            text.push_str(&format!("广告文案：{}\n", html_escape(order.content.trim())));
+        }
+    }
+    text.push_str(&format!("投放时长：{} 天\n", order.duration_days));
+    text.push_str(&format!(
+        "应付金额：<code>{} USDT</code>\n当前营销余额：<code>{} USDT</code>\n",
+        fmt_usdt2(order.price_cents),
+        fmt_usdt2(wallet.ad_balance_cents),
+    ));
+
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    if order.status == AD_ORDER_PENDING_PAYMENT {
+        let shortfall = (order.price_cents - wallet.ad_balance_cents).max(0);
+        if shortfall > 0 {
+            text.push_str(&format!(
+                "\n当前状态：待支付\n余额不足，还差 <code>{} USDT</code>。充值完成后返回本页即可支付。",
+                fmt_usdt2(shortfall)
+            ));
+            rows.push(vec![ButtonSpec::callback(
+                "💳 立即充值",
+                format!("a:ads.center:recharge:{}", order.id),
+            )]);
+        } else {
+            text.push_str("\n当前状态：待支付\n余额充足，点击「立即支付」完成扣款并提交审核。");
+            rows.push(vec![ButtonSpec::callback(
+                format!("✅ 立即支付 {} USDT", fmt_usdt2(order.price_cents)),
+                format!("a:ads.center:pay:{}", order.id),
+            )]);
+        }
+        text.push_str("\n\n支付后进入人工审核；驳回时全额退回营销余额。");
+    } else {
+        text.push_str(&format!(
+            "\n当前状态：{}\n",
+            html_escape(ad_order_status_label(&order.status))
+        ));
+        if order.status == AD_ORDER_PENDING_REVIEW {
+            text.push_str("✅ 已完成支付，等待管理员审核；驳回时全额退回营销余额。");
+            if order.kind == AD_KIND_KEYWORD_RANK && order.target_url.trim().is_empty() {
+                text.push_str("\n\n关键词排名订单已支付；请点击下方「编辑创意」补全投放链接后进入审核。");
+            }
+        }
+    }
+    if matches!(order.status.as_str(), AD_ORDER_PENDING_PAYMENT | AD_ORDER_PENDING_REVIEW) {
+        rows.push(vec![ButtonSpec::callback(
+            "✏️ 编辑创意",
+            format!("a:ads.center:creative:{}", order.id),
+        )]);
+    }
+    rows.push(vec![
+        ButtonSpec::callback("🔄 刷新", format!("a:ads.center:order:{}", order.id)),
+        ButtonSpec::callback("↩️ 返回", ad_center_back_cb(&order.kind)),
+    ]);
+    Some(view(text, rows).with_capability("ads.center"))
+}
+
+/// 邀请链接：统一由 TrafficLinkBuilder 签发 referral token（预览模式回退展示用途 URL，不写库）。
+async fn referral_link(ctx: &BotRuntimeContext, uid: i64) -> String {
+    let builder = crate::render_frame::live_link_builder(ctx);
+    match builder.referral_deep_link(uid, EntryKind::DeepLink).await {
+        Ok(Some(link)) => link,
+        _ => format!("https://t.me/{}?start=preview_invite_{}", ctx.endpoint.username, uid),
+    }
+}
+
 pub(crate) async fn render_me_invite(
     ctx: &BotRuntimeContext,
     uid: i64,
     back_cb: &str,
 ) -> PageView {
     let a = me_assets(ctx, uid).await;
-    let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
+    let link = referral_link(ctx, uid).await;
     let share_text = ctx.brand.share_text();
     let tg_share = format!(
         "https://t.me/share/url?url={}&text={}",
@@ -632,6 +1584,21 @@ pub(crate) async fn render_me_invite(
         pct_encode(&share_text)
     );
     let _ = back_cb;
+    let rules = load_rules(ctx.engine.storage.as_ref()).await.unwrap_or_default();
+    let reward_balance = reward_wallet_cents(ctx, uid).await;
+    let estimate = estimate_today_search_reward_cents(
+        ctx.engine.storage.as_ref(),
+        &rules,
+        uid,
+        Utc::now(),
+    )
+    .await
+    .unwrap_or(0);
+    let estimate_text = if estimate > 0 {
+        format!("{}（次日发放到奖励余额）", fmt_usdt4(estimate))
+    } else {
+        "0（次日发放到奖励余额）".to_string()
+    };
     let rows = vec![
         vec![me_url("📨 电报分享 ↗", &tg_share), me_url("𝕏 分享到 X ↗", &x_share)],
     ];
@@ -639,10 +1606,14 @@ pub(crate) async fn render_me_invite(
         ctx,
         "me_invite",
         &[
-            ("奖励余额", "0.0000".to_string()),
-            ("今日预估收益", "0（次日发放到奖励余额）".to_string()),
+            ("奖励余额", fmt_usdt4(reward_balance)),
+            ("今日预估收益", estimate_text),
             ("群主收益余额", fmt_usdt4(a.wallet.earning_balance_cents)),
             ("邀请链接", html_escape(&link)),
+            ("一级邀请奖励", fmt_usdt4(rules.invite.l1_cents)),
+            ("二级邀请奖励", fmt_usdt4(rules.invite.l2_cents)),
+            ("一级搜索返佣", fmt_usdt4(rules.invite.search_l1_per_valid_cents)),
+            ("二级搜索返佣", fmt_usdt4(rules.invite.search_l2_per_valid_cents)),
         ],
         rows,
     )
@@ -910,77 +1881,141 @@ pub(crate) async fn render_me_recall(ctx: &BotRuntimeContext, uid: i64) -> PageV
     .with_capability("me.recall")
 }
 
-/// 昵称 / 简介推广奖励领取：检查 Telegram 资料 → 每日一次 → 记账入联盟余额。
+/// 官方频道用户名（兼容 `@name` / `t.me/name` / 完整链接），返回不含 @ 与域名的裸用户名。
+fn official_channel_username(ctx: &BotRuntimeContext) -> String {
+    ctx.brand
+        .official_channel
+        .trim()
+        .trim_start_matches("https://t.me/")
+        .trim_start_matches("http://t.me/")
+        .trim_start_matches("t.me/")
+        .trim_start_matches('@')
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// 推广任务奖励（昵称 / 简介 / 关注官方频道）：检查 Telegram 状态 → 统一收益引擎幂等入账。
 pub(crate) async fn claim_promo_reward(
     bot: &TgBot,
     ctx: &BotRuntimeContext,
     uid: i64,
     kind: &str,
 ) -> String {
-    let chat = match bot.get_chat(ChatId(uid)).await {
-        Ok(c) => c,
-        Err(_) => return "无法读取 Telegram 资料，请稍后重试。".to_string(),
+    let rules = load_rules(ctx.engine.storage.as_ref()).await.unwrap_or_default();
+    let task_enabled = match kind {
+        "badge" => rules.promo.enabled && rules.promo.badge_enabled,
+        "bio" => rules.promo.enabled && rules.promo.bio_enabled,
+        "follow" => rules.follow_channel.enabled,
+        _ => return "未知奖励类型。".to_string(),
     };
-    let eligible = if kind == "badge" {
-        let mut name = chat.first_name().unwrap_or("").to_string();
-        if let Some(last) = chat.last_name() {
-            name.push(' ');
-            name.push_str(last);
-        }
-        let lower = name.to_lowercase();
-        lower.contains(&ctx.brand.name.to_lowercase()) || lower.contains(&ctx.brand.latin.to_lowercase())
-    } else {
-        let bio = chat.bio().unwrap_or("");
-        let lower = bio.to_lowercase();
-        lower.contains("t.me/") || lower.contains(&ctx.brand.name.to_lowercase()) || lower.contains(&ctx.brand.latin.to_lowercase())
-    };
-    if !eligible {
-        return if kind == "badge" {
-            format!("暂未满足领取条件：请先把昵称加入「{}」后再领取。", ctx.brand.name)
-        } else {
-            "暂未满足领取条件：请先把邀请链接挂到个人简介后再领取。".to_string()
+    if !task_enabled {
+        return match kind {
+            "follow" => "关注官方频道奖励当前未开启。".to_string(),
+            _ => "推广奖励当前未开启。".to_string(),
         };
     }
-    let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
-    let today = Utc::now().with_timezone(&tz).format("%Y-%m-%d").to_string();
-    let key = format!("promo_reward:{}", uid);
-    let mut cur = ctx
-        .engine
-        .storage
-        .get_setting(&key)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| serde_json::json!({}));
-    if !cur.is_object() {
-        cur = serde_json::json!({});
-    }
-    let last_key = format!("{kind}_last");
-    let claims_key = format!("{kind}_claims");
-    if cur.get(&last_key).and_then(|v| v.as_str()) == Some(today.as_str()) {
-        return "今日已领取，明天再来。".to_string();
-    }
-    let claims = cur.get(&claims_key).and_then(|v| v.as_i64()).unwrap_or(0);
-    let cents: i64 = if claims == 0 {
-        50
-    } else {
-        (Utc::now().timestamp_subsec_nanos() as i64 % 5) + 1
+    let eligible = match kind {
+        "badge" => {
+            let chat = match bot.get_chat(ChatId(uid)).await {
+                Ok(c) => c,
+                Err(_) => return "无法读取 Telegram 资料，请稍后重试。".to_string(),
+            };
+            let mut name = chat.first_name().unwrap_or("").to_string();
+            if let Some(last) = chat.last_name() {
+                name.push(' ');
+                name.push_str(last);
+            }
+            let lower = name.to_lowercase();
+            lower.contains(&ctx.brand.name.to_lowercase()) || lower.contains(&ctx.brand.latin.to_lowercase())
+        }
+        "bio" => {
+            let chat = match bot.get_chat(ChatId(uid)).await {
+                Ok(c) => c,
+                Err(_) => return "无法读取 Telegram 资料，请稍后重试。".to_string(),
+            };
+            let bio = chat.bio().unwrap_or("");
+            let lower = bio.to_lowercase();
+            lower.contains("t.me/")
+                || lower.contains(&ctx.brand.name.to_lowercase())
+                || lower.contains(&ctx.brand.latin.to_lowercase())
+        }
+        "follow" => {
+            let name = official_channel_username(ctx);
+            if name.is_empty() {
+                return "尚未配置官方频道，请联系管理员。".to_string();
+            }
+            let channel = format!("@{name}");
+            match bot
+                .get_chat_member(Recipient::ChannelUsername(channel), UserId(uid as u64))
+                .await
+            {
+                Ok(member) => matches!(
+                    member.kind,
+                    ChatMemberKind::Owner(_) | ChatMemberKind::Administrator(_) | ChatMemberKind::Member(_)
+                ),
+                Err(_) => return "无法确认关注状态，请先关注官方频道后再试。".to_string(),
+            }
+        }
+        _ => return "未知奖励类型。".to_string(),
     };
-    let tx_id = format!("promo:{uid}:{kind}:{today}");
-    let memo = if kind == "badge" { "昵称推广奖励" } else { "简介推广奖励" };
-    match ctx
+    if !eligible {
+        return match kind {
+            "badge" => format!("暂未满足领取条件：请先把昵称加入「{}」后再领取。", ctx.brand.name),
+            "bio" => "暂未满足领取条件：请先把邀请链接挂到个人简介后再领取。".to_string(),
+            "follow" => "暂未满足领取条件：请先关注官方频道后再领取。".to_string(),
+            _ => "暂未满足领取条件。".to_string(),
+        };
+    }
+    let prior = ctx
         .engine
         .storage
-        .adjust_wallet(uid, BalanceKind::Earning, cents, &tx_id, memo)
+        .count_earning_events(uid, TX_KIND_PROMO_REWARD, kind)
         .await
-    {
-        Ok(_) => {}
-        Err(e) => return format!("发放失败：{e}"),
+        .unwrap_or(0);
+    let rand = Utc::now().timestamp_subsec_nanos();
+    let Some(cents) = promo_reward_cents(&rules, kind, prior, rand) else {
+        return "当前奖励金额未配置。".to_string();
+    };
+    let now = Utc::now();
+    let day = beijing_day(now);
+    let tx_id = format!("promo:{uid}:{kind}:{}", day_str(day));
+    let memo = match kind {
+        "badge" => "昵称推广奖励",
+        "bio" => "简介推广奖励",
+        "follow" => "关注官方频道奖励",
+        _ => "推广奖励",
+    };
+    let req = EarningCreditRequest {
+        beneficiary_uid: uid,
+        amount_cents: cents,
+        tx_kind: TX_KIND_PROMO_REWARD.to_string(),
+        tx_id,
+        memo: memo.to_string(),
+        source_ref: kind.to_string(),
+        earning_day: Some(day),
+        user_daily_cap_cents: None,
+        user_lifetime_cap_cents: None,
+        global_daily_cap_cents: None,
+    };
+    match ctx.engine.storage.credit_earning(&req).await {
+        Ok(EarningCreditOutcome::Credited) => {
+            format!("✅ 已领取 {:.2} USDT，已计入联盟余额。", cents as f64 / 100.0)
+        }
+        Ok(EarningCreditOutcome::Duplicate) => "今日已领取，明天再来。".to_string(),
+        Ok(EarningCreditOutcome::Capped) => "今日奖励额度已用完。".to_string(),
+        Err(e) => format!("发放失败：{e}"),
     }
-    cur[&last_key] = serde_json::json!(today);
-    cur[&claims_key] = serde_json::json!(claims + 1);
-    let _ = ctx.engine.storage.put_setting(&key, &cur).await;
-    format!("✅ 已领取 {:.2} USDT，已计入联盟余额。", cents as f64 / 100.0)
+}
+
+/// 推广奖励余额：昵称/简介/关注频道 + 邀请奖励 + 好友搜索返佣（账本衍生值）。
+async fn reward_wallet_cents(ctx: &BotRuntimeContext, uid: i64) -> i64 {
+    let totals = earning_totals_by_kind(ctx.engine.storage.as_ref(), uid)
+        .await
+        .unwrap_or_default();
+    [TX_KIND_PROMO_REWARD, TX_KIND_INVITE_REWARD, TX_KIND_SEARCH_REWARD]
+        .iter()
+        .map(|kind| totals.get(*kind).copied().unwrap_or(0))
+        .sum()
 }
 
 pub(crate) async fn render_me_assets(
@@ -1066,11 +2101,8 @@ pub(crate) async fn render_help_search(ctx: &BotRuntimeContext) -> PageView {
     let bot = html_escape(&ctx.endpoint.username);
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     let example = "电影";
-    let token = query_token(example);
-    if ctx.engine.storage.put_query_token(&token, example).await.is_ok() {
-        if let Ok(url) = Url::parse(&format!("https://t.me/{}?start=q_{}", ctx.endpoint.username, token)) {
-            rows.push(vec![ButtonSpec::url(format!("🔍 搜「{}」", example), url.to_string())]);
-        }
+    if let Some(url) = search_intent_link(ctx, example).await {
+        rows.push(vec![ButtonSpec::url(format!("🔍 搜「{}」", example), url)]);
     }
     tpl_view(ctx, "help_search", &[("机器人用户名", bot)], rows).with_capability("help.home")
 }
@@ -1100,15 +2132,9 @@ pub(crate) fn render_help_announce(ctx: &BotRuntimeContext) -> PageView {
 // ---------------------------------------------------------------------------
 
 pub(crate) async fn render_earn_home(ctx: &BotRuntimeContext, uid: i64) -> PageView {
-    let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
-    let share_text = ctx.brand.share_text();
-    let tg_share = format!(
-        "https://t.me/share/url?url={}&text={}",
-        pct_encode(&link),
-        pct_encode(&share_text)
-    );
-    let rows = vec![vec![me_url("🎁 一键分享赚 USDT ↗", &tg_share)]];
-    tpl_view(ctx, "earn", &[("邀请链接", html_escape(&link))], rows).with_capability("earn.home")
+    let link = referral_link(ctx, uid).await;
+    // 分享入口由菜单树子节点（一键分享赚 USDT → earn_share 页）提供，页面不再重复拼一条 URL 按钮。
+    tpl_view(ctx, "earn", &[("邀请链接", html_escape(&link))], Vec::new()).with_capability("earn.home")
 }
 
 pub(crate) fn render_earn_badge(ctx: &BotRuntimeContext) -> PageView {
@@ -1121,8 +2147,40 @@ pub(crate) fn render_earn_bio(ctx: &BotRuntimeContext) -> PageView {
     tpl_view(ctx, "earn_bio", &[], rows).with_capability("earn.bio")
 }
 
-pub(crate) fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str) -> PageView {
-    let link = format!("https://t.me/{}?start=a_{}", ctx.endpoint.username, uid);
+pub(crate) async fn render_earn_follow(ctx: &BotRuntimeContext, uid: i64) -> PageView {
+    let rules = load_rules(ctx.engine.storage.as_ref()).await.unwrap_or_default();
+    let reward_balance = reward_wallet_cents(ctx, uid).await;
+    let daily_text = if rules.follow_channel.daily_min_cents >= rules.follow_channel.daily_max_cents {
+        fmt_usdt4(rules.follow_channel.daily_min_cents)
+    } else {
+        format!(
+            "{} ~ {}",
+            fmt_usdt4(rules.follow_channel.daily_min_cents),
+            fmt_usdt4(rules.follow_channel.daily_max_cents)
+        )
+    };
+    let mut rows = vec![vec![me_cb("🎁 领取奖励", "a:earn.follow:claim")]];
+    let channel = official_channel_username(ctx);
+    if !channel.is_empty() {
+        if let Ok(url) = Url::parse(&format!("https://t.me/{channel}")) {
+            rows.push(vec![ButtonSpec::url("📢 打开官方频道 ↗", url.to_string())]);
+        }
+    }
+    tpl_view(
+        ctx,
+        "earn_follow",
+        &[
+            ("首次奖励", fmt_usdt4(rules.follow_channel.first_cents)),
+            ("每日随机奖励", daily_text),
+            ("奖励余额", fmt_usdt4(reward_balance)),
+        ],
+        rows,
+    )
+    .with_capability("earn.follow")
+}
+
+pub(crate) async fn render_earn_share(ctx: &BotRuntimeContext, uid: i64, back_cb: &str) -> PageView {
+    let link = referral_link(ctx, uid).await;
     let share_text = ctx.brand.share_text();
     let tg_share = format!(
         "https://t.me/share/url?url={}&text={}",
@@ -1196,10 +2254,13 @@ pub(crate) fn render_group_config_page(ctx: &BotRuntimeContext, gs: &GroupSettin
     ];
     view(text, rows).with_capability("group.settings")
 }
-/// 我的 → 克隆机器人：说明 + 开始按钮（实际 Token 接收在私聊 PendingInput 中完成）。
+/// 克隆机器人（根菜单最后一行）：参考模板文案 + 可点击链接；
+/// 不再单独渲染「开始克隆」按钮与第二层提示页：用户转发 @BotFather Token 消息即自动进入绑定流程。
 pub(crate) fn render_me_clone_bot(ctx: &BotRuntimeContext) -> PageView {
-    let rows = vec![vec![ButtonSpec::callback("🤖 开始克隆", "a:bot.clone:start")]];
-    tpl_view(ctx, "me_clone_bot", &[], rows).with_capability("bot.clone")
+    let vars: Vec<(&'static str, String)> = crate::sub_bot::clone_bot_page_vars(&ctx.endpoint.username)
+        .into_iter()
+        .collect();
+    tpl_view(ctx, "me_clone_bot", &vars, Vec::new()).with_capability("bot.clone")
 }
 
 /// 内置动态页面渲染器（文本 + 默认键盘）；由 menu_items 的 kind=builtin 节点引用。
@@ -1231,9 +2292,10 @@ pub(crate) async fn render_builtin_page(
         "help_commands" => Some(render_help_commands(ctx)),
         "help_announce" => Some(render_help_announce(ctx)),
         "earn" => Some(render_earn_home(ctx, uid).await),
-        "earn_share" => Some(render_earn_share(ctx, uid, back_cb)),
+        "earn_share" => Some(render_earn_share(ctx, uid, back_cb).await),
         "earn_badge" => Some(render_earn_badge(ctx)),
         "earn_bio" => Some(render_earn_bio(ctx)),
+        "earn_follow" => Some(render_earn_follow(ctx, uid).await),
         _ => None,
     }
 }
@@ -1289,14 +2351,7 @@ pub(crate) async fn render_hot_page(
     );
     let mut kw_row: Vec<ButtonSpec> = Vec::new();
     for (i, r) in hot.iter().enumerate() {
-        let token = query_token(&r.keyword);
-        if ctx.engine.storage.put_query_token(&token, &r.keyword).await.is_err() {
-            continue;
-        }
-        if let Ok(url) = Url::parse(&format!(
-            "https://t.me/{}?start=q_{}",
-            ctx.endpoint.username, token
-        )) {
+        if let Some(url) = search_intent_link(ctx, &r.keyword).await {
             kw_row.push(ButtonSpec::url(
                 format!("{}. {}", i + 1, truncate_chars(&r.keyword, 22)),
                 url,
@@ -1337,3 +2392,57 @@ pub(crate) async fn render_hot_page(
 
 
 
+
+/// 互推承接落地卡：与 HUTUI 截图同构（来源上下文 / 目标卡 / 社会证明 / 主 CTA / 首页兜底）。
+/// 只消费 `traffic_tokens` 的数据，不单独维护计数；CTA 的 URL 由交付层统一换成新的 traffic token。
+pub(crate) fn render_interpush_landing(token: &TrafficToken) -> PageView {
+    let meta = &token.meta;
+    let get = |k: &str| meta.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    let title = {
+        let v = get("title");
+        if v.is_empty() { "推荐频道/群组" } else { v }
+    };
+    let kind = get("kind");
+    let members = meta
+        .get("member_count")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let category = get("category");
+    let social = get("social_proof");
+    let source = get("source_title");
+    let target_url = if !token.target_url.trim().is_empty() {
+        token.target_url.trim()
+    } else {
+        get("target_url")
+    };
+    let kind_label = if kind == "group" { "👥 群组" } else { "📢 频道" };
+    let mut html = String::new();
+    if !source.is_empty() {
+        html.push_str(&format!("来自 <i>{}</i>\n\n", escape_html(source)));
+    }
+    html.push_str("🤝 <b>为你推荐</b>\n\n");
+    html.push_str(&format!("<b>{}</b>\n{}", escape_html(title), kind_label));
+    if members > 0 {
+        html.push_str(&format!(" · {} 人", format_count(members)));
+    }
+    if !category.is_empty() {
+        html.push_str(&format!(" · {}", escape_html(category)));
+    }
+    if !social.is_empty() {
+        html.push_str(&format!("\n🔥 {}", escape_html(social)));
+    } else {
+        html.push_str("\n🔥 已有用户从这里进入");
+    }
+    html.push_str("\n\n👇 点击标题或下方按钮一键进入");
+    let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
+    if !target_url.is_empty() {
+        if let Ok(url) = url::Url::parse(target_url) {
+            rows.push(vec![ButtonSpec::url(
+                format!("👉 进入「{}」", truncate_chars(title, 20)),
+                url.to_string(),
+            )]);
+        }
+    }
+    rows.push(vec![ButtonSpec::callback("🏠 首页", "a:nav.start")]);
+    view(html, rows).with_capability("interpush.landing")
+}

@@ -117,13 +117,13 @@
 - **现状**：处置风险已统一承载 `event_type = report | risk_warning`，并支持下架/警告/忽略三种处置；当前仅在演示种子中写入风险预警示例事件。风险分类占比/阈值达到预警条件时自动写入 `risk_warning` 事件的链路尚未实现。
 - **处理方向**：在统一风险分类统计任务中调用 `create_moderation_event("risk_warning", None, target, reason, snapshot)`，复用同一处置风险队列与状态机，不新建平行事件表。
 
-## TD-015 子 Bot 收益归属与查询统计未接结算
+## TD-015 子 Bot 渠道收益与查询统计未接结算
 
-- **状态**：待适配
+- **状态**：部分完成（2026-12-19：遥测与统一收益引擎已就绪；渠道分成未接）
 - **发现时间**：2026-12-18
 - **位置**：`bot_instances.owner_tg_uid`、`search_logs.bot_username`、`search_tasks.bot_username`、`submission_reviews.source_bot_username`
-- **现状**：子 Bot 实例、归属、加密 Token、动态拉起/停止、资料对齐与漂移暂停已落地；`search_tasks.bot_username` 与 `submission_reviews.source_bot_username` 已能按渠道区分，但 `search_logs.bot_username` 目前写入的是 profile mode（`full_access/safe_ios`，见 `sousou-algo/src/pipeline.rs`），且 `bot_instances.total_queries` 尚未汇总、子 Bot 带来的广告/推广收益也未按 `owner_tg_uid` 结算或分账。
-- **处理方向**：先给统一搜索遥测补真实 `bot_username`（不改 video 排序输出），再以 `bot_instances.owner_tg_uid` 为来源归属，统一从 `search_tasks` / `search_logs` / 钱包账本聚合查询与收益；复用现有钱包账本幂等记账，不新建平行收益表；`revenue_enabled=false`（资料漂移）期间禁止产生可结算收益。
+- **现状**：`search_logs.bot_username` 已改为真实 Bot 用户名（`SearchRequest.bot_username`，profile mode 仍写 `bot_profile` 列）；统一收益引擎（`credit_earning`、`channel_revenue` 类型、`revenue_enabled` 闸门与 `docs/earning-contract.md`）已落地。尚未实现：按 `bot_instances.owner_tg_uid` 将子 Bot 归因的广告实收/渠道收益结算到受益人、`bot_instances.total_queries` 汇总、BOT 列表「渠道收益」列。
+- **处理方向**：广告扣费或日结事件带渠道 `bot_username` → 调用 `credit_earning(tx_kind=channel_revenue)`，闸门 `is_active && revenue_enabled`，系统级 BOT（owner 为空）留平台；`total_queries` 从 `search_tasks` 汇总；不新建平行收益表。
 
 ## TD-016 子 Bot 内打开 MiniApp 的平台级身份方案
 
@@ -132,3 +132,43 @@
 - **位置**：`crates/sousou-admin/src/lib.rs::webapp_session`、`crates/sousou-bot/src/handlers.rs::launch_bot_runtime`
 - **现状**：Telegram `initData` 由打开 MiniApp 的 Bot Token 签名。用户自建子 Bot 的 Token 由用户掌握，若用其验证平台 `/api/webapp/*`，绑定人可伪造任意用户身份访问钱包/订单；因此当前只信任平台自营 Bot Token，且子 Bot 不下发 MiniApp 菜单按钮，MiniApp「我的机器人」由主 Bot 提供。
 - **处理方向**：如未来需要子 Bot 内使用 MiniApp，必须增加独立于 Bot Token 的平台账号绑定/会话签发机制（例如主 Bot 登录确认后签发短期会话），绝不可直接加入子 Bot Token 验签集合。
+
+
+## TD-017 SOSO 剩余收益源与广告变现链路
+
+- **状态**：部分完成（2026-12-19 统一广告系统已落地，其余待接）
+- **发现时间**：2026-12-19
+- **位置**：`docs/ads-contract.md`、`migrations/0041_ad_slots_orders.sql`、`crates/sousou-core/src/ads.rs`、`crates/sousou-storage/src/{pg_redis,memory}.rs`、`crates/sousou-admin/src/{console.rs,admin/admin.js}`、`referrals` 与钱包账本
+- **已完成**：六类广告位目录 `ad_slots`（`keyword_rank / brand_cert / search_top_carousel / search_bottom_button / group_pinned_carousel / channel_ad`）+ 订单状态机 `ad_orders`（请求幂等、价格/规则快照、容量、审核、到期、驳回/幂等退款）；搜索类订单自动生成预付费 `ad_campaigns` 影子；外部群组/频道订单自动投递 + `delivery_issue` 人工接管；频道/群组广告按 `revenue_share_bps` 经统一收益引擎写 `channel_revenue`；后台「广告位 / 广告订单」与 Bot 营销中心下单向导；见 `docs/ads-contract.md`。
+- **剩余**：邀请排行榜 / 下级列表 / 佣金账单 / 红利计划 UI；小程序提现页、提现手续费与自动出款；违规收益反冲（`earning_clawback` 已预留类型但无入口）；`Botgram 变现`；搜索顶部多卡轮播渲染（当前沿用单 `SponsoredSlot` 竞价胜者）；广告订单状态通知与子 Bot 渠道归属（订单尚无 `bot_username` 字段）。
+- **处理方向**：邀请下游数据直接从 `referrals` + 账本衍生查询，不建平行结算表；违规回收只追加 `earning_clawback` 反冲流水；广告扩展继续扩充 `ad_slots`/`ad_orders` 字段，不新增平行表。
+
+
+## TD-018 广告产品模型与 SOSO 实测标准层偏离
+
+- **状态**：部分完成（关键词排名样版已落地；其余广告位待补证；禁止猜测式设计）
+- **发现时间**：2026-12-19
+- **位置**：`migrations/0041_ad_slots_orders.sql`、`crates/sousou-core/src/ads.rs`、`crates/sousou-bot/src/{handlers,pages}.rs`、`docs/ads-contract.md`、`docs/soso-ad-standard.md`、`docs/ads-standard-refactor-plan.md`
+- **已观察事实**：当前 `ad_slots` 是通用槽位（价格/时长/容量/目标/分成），仅能支撑 v1 订单/支付/退款/到期与预付费影子。实测 SOSO 前台六类入口呈现明显不同：
+  1. 关键词排名：有 `/key 关键词` 查价页；页面显示 1–10 名次月价、已售/到期提醒、24h 报价确认页；文案写智能推荐、前序空缺递补、组合词补位。
+  2. 品牌认证：3/6/12 月价格与赠展示量；草稿含品牌词/标题/链接/简介/封面/两排按钮（`&&`、`#p/#g/#r`、自定义 Emoji、`##`）、预览与校验；“先提交审核，审核通过后再付款”拦截。
+  3. 搜索结果顶部/底部：两页均有 6 档展示量套餐、购买/转移入口、广告草稿（标题/链接/暂停/投放诊断/总展现上限/启动/最近展现）；顶部有开始时间、底部无；**两页钱包是否共享/独立未验证**。
+  4. 群组置顶消息轮播：页面文案为所有搜索群轮播、800U/月、每群每次30分钟、覆盖19266群/在投88个/页面预估次数；广告主不选目标群；草稿含文本/图片/按钮、待付款、预览强制广告披露。
+  5. 频道广告：页面为官方审核频道目录（频道名/成员数/ID/链接/NFT链接），按频道展示置顶1/3/7/30天（100/200/700/2000U）与消息广告100U，购买前收集广告文本，附频道统计/“为Ta助力”入口。
+- **明确偏离**：当前 0041/0042 仍缺少上述品牌富创意与先审后付、展示量套餐/草稿/诊断、群置顶全群轮播（反而让广告主选 `target_chat`）、频道官方目录/多价格档位（反而让广告主填任意 `target_chat`）。
+- **已推进（2026-12-19）**：`0043_ad_keyword_rank.sql` 落地关键词排名样版：`/key 关键词` 查价、1–10 名次库存、后台可配置名次价格台架、24h 锁价待支付、统一订单确认页支付、到期提醒订阅/Bot 任务；`0044_keyword_traffic.sql` 落地统一流量事实（`search_logs.query_norm/search_task_id` 幂等、`ad_events`、`ad_orders.quote_snapshot`）与固定名次搜索投放（`SearchResponse.ranked_ads`、`/r/ad/{order_id}` 点击归因），并移除 `keyword_rank` 的 `ad_campaigns` 竞价影子。仍待实现：动态定价公式与未验证指标、支付时重报价；统一关键词广告匹配（精确/包含关系只参与排序，不另设组合词广告类型或命名分支）与前序空缺递补已落地；关联展现由 `query_norm <> keyword_norm` 的曝光统计；购买关键词自动参与智能推荐为已确认规则；支付后创意复用已落盘的 `ad_orders` 字段并补编辑入口；11–20 扩容为明确不采纳项。
+- **未验证项（禁止推断）**：关键词各指标/保护价公式；品牌审核标准/续费是否重审；顶部/底部钱包是否共享、转移规则、扣减时点、轮播算法、展现上限关系、日志粒度；群置顶入池条件、调度公平性、次数是否承诺、实际发送账号、群主分成；频道目录来源/归属、支付后履约/取消置顶、分账；点击追踪/反作弊/退款 SLA；0041 是否已有真实数据。详见 `docs/ads-standard-refactor-plan.md` 第 4 节。
+- **处理方向**：先补可观察证据（仅经用户明确授权的最小真实购买观察支付后流程；参考项目只能作为“候选假设”且需标注，不得当作 SOSO 事实）；证据补齐后再设计 0042，每个表/字段/默认值必须回指实测事实或明确的我方决策。在此之前不写迁移、不设默认值、不删 0041 数据；长期保留“唯一订单/账本、不建平行表”的架构约束。
+
+## TD-019 关键词排名统一流量特征与动态定价尚未校准
+
+- **状态**：底座已落地，模型待证据（2026-12-19：0044）
+- **位置**：`crates/sousou-core/src/{keyword.rs,ads.rs,keyword_rank.rs}`、`crates/sousou-storage/src/{pg_redis,memory}.rs`、`migrations/0044_keyword_traffic.sql`、`docs/ads-standard-refactor-plan.md` §4.1.2/§4.1.6
+- **已完成**：统一 `normalize_keyword`；`search_logs` 按 `search_task_id` 幂等并增加 `query_norm`；`traffic_events` 统一记录自然结果/广告曝光与点击（0045 已取代 `ad_events`）；`KeywordTrafficSnapshot` 统一从 `search_logs / traffic_events / ad_orders / ad_inventory_reminders` 聚合；`quote_keyword_rank` 以统一入口产出 `quote_snapshot` 并固化到订单；`keyword_rank` 有效订单以固定名次直投到精确关键词首屏并写曝光；`/r/{token}` 统一记录点击后跳转（0045 已取代 `/r/ad/{order_id}`）。
+- **仍待补证/实现**：
+  - `keyword_rank` 仍使用后台 10 档 `rank_prices_cents` 台架；动态模型与支付时重报价（24h 只降不涨）待在样本校准后接入 `quote_keyword_rank`。报价窗口已固定为“当日之前完整 7 日”（不含当天），页面有 `pricing_week_*` 快照字段。
+  - 只有一套关键词广告候选池/匹配算法：查询词与已购关键词的精确/包含关系只影响排序（精确 > 包含 > 更长匹配优先），不新增“组合词广告”类型、优先级分支或 surface 命名；`ad_events` 保存 `query_norm` 与匹配到的已购 `keyword_norm`，二者不同即计入关联展现；前序空缺由名次紧凑输出递补；购买关键词自动参与智能推荐为已确认规则；具体召回/排序权重页面未给出，未编造，流量入口待接入。
+  - 11–20 扩容：SOSO 页面可见，但我方明确不采用该机制，固定 1–10 名，不作为待办。
+  - 创意：已复用 `ad_orders.title/target_url/content` 落盘字段，并补上 `update_ad_order_creative` 与 Bot 订单页「编辑创意」入口；Bot 外链经 `/r/{token}` 只可按 `token_bound`（私聊）或 `unknown`（群聊/转发）记录，不能冒充真实点击者；MiniApp 经 `initData` 精确归因。
+  - 其余 SOSO 指标（近7日定价有效量、预计月展现、需求保护价/低搜索量限价、分类潜力/购买热度）的公式待样本校准，未验证前不写死。
+- **处理方向**：继续以 `docs/soso-ad-standard.md` 实测样本为主证据，先补样本再在唯一 `quote_keyword_rank` 函数内接入模型；不新建平行流量表/定价表/投放路径。

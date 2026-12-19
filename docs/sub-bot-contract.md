@@ -8,7 +8,7 @@
 | 类型 | 创建入口 | 受益人 | 说明 |
 | --- | --- | --- | --- |
 | 系统级多 BOT | 后台 **BOT管理 → BOT列表 → 添加BOT**（手动输入 Token）；环境变量 `TELOXIDE_TOKEN` / `BOT_MATRIX_CONFIG` 的主 BOT 也归入此类 | **品牌名**（`brand.name`），不是用户 | 由系统托管，不经过 Bot 会话传递 Token；不归属任何用户 |
-| 用户克隆 BOT | 系统级 BOT 对话：**我的 → 克隆机器人** | **发送 Token 的 Telegram 用户**（`owner_tg_uid`） | 该用户即来源/受益人，享有渠道收益分成 |
+| 用户克隆 BOT | 系统级 BOT 根菜单最后一行：**🤖 克隆机器人**（用户克隆 BOT 点击该入口时经 `clone_bot` 深链跳主 BOT `/start` 直达克隆页） | **发送 Token 的 Telegram 用户**（`owner_tg_uid`） | 该用户即来源/受益人，享有渠道收益分成 |
 
 - **渠道 = Bot**（`bot_username`），**受益人 = 渠道收益归属**。`BOT列表` 统一用「受益人」列，避免和用户列表的「来源」混淆。
 - **用户列表**「频道/群组/bot」列显示 `x/x/x`：该用户作为来源/受益人的频道数 / 群组数 / 创建的克隆 BOT 数；仅有克隆 BOT、尚未有频道群组的用户也会出现在用户列表。
@@ -21,6 +21,7 @@
 **独立**：`bot_username` / `bot_id`、`owner_tg_uid`、加密 Token、自定义 `bot_name`、`is_active`、`profile_aligned / profile_drift / revenue_enabled`。
 
 - 主 Bot 仍来自环境变量；DB 实例由 supervisor 每 20 秒对账：启用则拉起、停用/删除则停止、`token_cipher` 变更则重启。
+- **平台主 BOT / 系统 BOT 目录唯一来源**：`sub_bot::platform_bot_directory(env_usernames, instances)` 汇总 env 与 DB 系统级 BOT（`owner_tg_uid IS NULL`）；`BotRuntimeContext::platform_bot_directory()` 在运行时实时读取（DB 增删系统 BOT 无需重启）。主 BOT 优先取环境变量首个主 BOT，否则取最早创建且启用的系统级 DB BOT；克隆冲突校验与克隆入口回跳目标共用该目录，不新增 BOT 角色字段。
 - 删除实例只停止平台托管并删除平台记录，不删除 Telegram 上的 Bot。
 
 ## 3. 系统级多 BOT（后台添加）
@@ -32,14 +33,23 @@
 
 ## 4. 用户克隆 BOT（系统 BOT 对话创建）
 
-- 系统级 BOT 的「我的」菜单有「🤖 克隆机器人」（`me_clone_bot` 内置页 / `bot.clone` 能力）；用户克隆 BOT 的菜单渲染层会隐藏该入口，不能继续克隆。
+- 「🤖 克隆机器人」固定在根菜单最后一行（`slot=4, sort=10`；迁移 `0046` 将旧「我的 → 克隆机器人」迁至首页）。系统级 BOT 点击直接打开 `me_clone_bot` 克隆页；用户克隆 BOT 点击同一节点时，交付层 `render_frame::page_parts_tracked` 将其改写为 `https://t.me/<main_bot>?start=<clone_bot token>`（`TrafficPurpose::CloneBot`），主 BOT `/start` 验明目标后直接渲染克隆页（带返回），再由用户点击「开始克隆」。用户克隆 BOT 不能通过伪造菜单回调直接打开克隆页；若目录中不存在可回跳的系统主 BOT，则交付层直接隐藏该入口，避免出现点不开的死按钮。
+- 克隆页文案与链接（2026-12-19 对齐参考版）：
+  - 页面只读模板 `body_vars::me_clone_bot`（唯一文案来源），首段 `➕ 克隆{品牌}机器人：` + 4 条能力/收益/资料守卫说明；不再有「开始克隆」按钮与第二层提示页，点入口即展示说明并等待转发。
+  - 动态链接变量（`sub_bot::clone_bot_page_vars`，模板中引用）：`{快捷创建}` = `https://t.me/newbot/<当前Bot>/bot`（Telegram Managed Bots 快捷创建）；`{BotFather链接}` = `https://t.me/BotFather`；`{新建机器人命令}` = `https://t.me/BotFather?start=newbot`；`{当前Bot链接}` = `https://t.me/<当前Bot>`（可见文本 `@<当前Bot>`）；`{头像命令}` = `https://t.me/BotFather?start=setuserpic`。全部以 HTML 内嵌链接渲染，后台编排编辑器中显示变量对应的可读文本。
+  - 快捷创建属于 Telegram Managed Bots 能力，已全自动兜底：
+  - **自动开启 Bot Management Mode**：Bot API 10.5（2026-11-22）新增 `setMySettings { can_manage_bots: true }`，系统级 BOT 在初始化（`configure_bot_profile`）和后台添加系统 BOT（`bind_bot_instance(System)` / 同步资料）时用自身 Token 自动开启，无需再进 @BotFather MiniApp 手动设置。
+  - **自动接收 `managed_bot`**：`crates/sousou-bot/src/managed_bots.rs::ManagedBotPolling` 为系统级 BOT 提供原始长轮询监听器，显式 `allowed_updates` 包含 `managed_bot`（teloxide 0.17 的 `AllowedUpdate` 尚无该类型），其它更新仍复用同一 dispatcher 与 teloxide 解析（未知更新落入 `UpdateKind::Error(Value)` 保留原始 JSON）；旧 Bot API 不支持时自动退回不含 `managed_bot` 的列表。
+  - **自动绑定**：`handle_managed_bot_update` 解析 `ManagedBotUpdated{user,bot}` → `getManagedBotToken(user_id=bot.id)` 取 Token → `bind_bot_instance(BindScope::UserClone, owner=创建者 uid)` → `send_clone_success` 发送回执/使用规则（与手动转发共用同一实现）；手动转发 BotFather Token 消息的兜底流程保持有效。
 - 流程：
-  1. 用户点击开始 → 进入 `PendingInput::CloneBotToken`（仅私聊）；提示用户到 @BotFather 获取 Token；
-  2. 用户发送 Token 或整段 BotFather 消息 → 平台提取 Token（`sub_bot::extract_bot_token`），**立即删除含 Token 的消息**；
-  3. `getMe` 校验 Token → username/bot_id；Token 用 `BOT_TOKEN_ENC_KEY` 认证加密；
-  4. 发送者 `uid` 直接写入 `owner_tg_uid`（受益人）；
-  5. 名称初始化为平台默认名（必须含品牌关键词），推送 `BotProfile` 的简介/描述；
-  6. 通过该子 Bot 尝试向用户私聊推送使用规则（`sub_bot::usage_rules`）；若用户尚未 /start 子 Bot，则在系统 BOT 回执中附上规则全文。
+  1. 用户点 `🤖 克隆机器人`（系统级 BOT 直接打开克隆页；用户克隆 BOT 先经 `clone_bot` 深链回主 BOT `/start` 直达克隆页）；
+  2. 用户按页面指引创建机器人，将 @BotFather 的 Token 消息**转发**给当前系统 BOT（或直接粘贴纯 Token / 复制整段 BotFather 文本）；
+  3. `handle_message` 私聊自动识别 `sub_bot::looks_like_bot_token_submission`（转发消息含 Token、纯 Token、或 BotFather `Use this token / HTTP API / Keep your token` 文案）→ 进入 `clone_bot_flow`，**立即删除含 Token 的消息**；不再要求先点「开始克隆」进入 `PendingInput`；
+  4. 平台提取 Token（`sub_bot::extract_bot_token`）→ `getMe` 校验 username/bot_id → `BOT_TOKEN_ENC_KEY` 认证加密；
+  5. 发送者 `uid` 直接写入 `owner_tg_uid`（受益人）；
+  6. 名称初始化为平台默认名（必须含品牌关键词），推送 `BotProfile` 的简介/描述；
+  7. 通过该子 Bot 尝试向用户私聊推送使用规则（`sub_bot::usage_rules`）；若用户尚未 /start 子 Bot，则在系统 BOT 回执中附上规则全文。
+  - 兼容：旧消息的 `a:bot.clone:start` 回调直接返回同一克隆页（不再发第二层提示）；`/cancel` 可清理遗留的 `PendingInput::CloneBotToken`。
 - 每个用户最多 `MAX_SUB_BOTS_PER_USER = 3` 个；同一 Bot 不能重复绑定给其他用户。
 - 绑定、改名、后台保存全局资料均复用 `profile::push_to_token`，不另写推送逻辑。
 
@@ -57,6 +67,7 @@
 
 ## 6. 安全边界
 
+- 跨 BOT 克隆深链：`clone_bot` token 由用户克隆 BOT 按真实 actor 与血缘签发，`target_ref` 记录主 BOT 用户名；`wrap_url` 对已签发的 `clone_bot` 跨 BOT 深链原样保留（不二次包装成 `/r/{token}`）；主 BOT `/start` 校验目标 BOT 与 `owner_tg_uid` 后才展示克隆页。
 - Token 加密：`v1:` + hex(nonce16 || ciphertext || tag32)，HMAC-SHA256 PRF-CTR + Encrypt-then-MAC；主密钥 `BOT_TOKEN_ENC_KEY`；未配置时拒绝添加/克隆（HTTP 503 / 明确提示），主 Bot 环境变量路径不受影响。
 - `token_cipher` 永不序列化/返回；后台与 MiniApp 只显示 `token_masked`。
 - `/api/webapp/*` 的 `initData` 只信任平台自营 Bot Token（env `bot_endpoints`）；用户克隆 BOT 的 Token 不参与验签，避免受益人伪造任意用户身份访问钱包/订单。子 Bot 不下发 MiniApp 菜单按钮。

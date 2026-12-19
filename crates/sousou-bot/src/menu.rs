@@ -116,16 +116,13 @@ pub(crate) fn menu_item_button(
     Some(button.with_node_id(it.id))
 }
 
-/// 仅系统级 BOT 可见的节点（用户克隆 BOT 共享菜单树，但不能继续克隆）。
-fn is_owner_only_node(it: &MenuItem) -> bool {
+/// 克隆入口节点（内置克隆页 / bot.clone 能力）：
+/// 系统级 BOT 直接打开克隆页；用户克隆 BOT 在交付层改写为主 BOT `/start <clone_token>` 深链。
+pub(crate) fn is_clone_entry_node(it: &MenuItem) -> bool {
     (it.kind == "builtin"
         && it.payload.get("page").and_then(|v| v.as_str()) == Some(crate::sub_bot::CLONE_BOT_PAGE))
         || (it.kind == "capability"
             && it.payload.get("capability").and_then(|v| v.as_str()) == Some("bot.clone"))
-}
-
-fn menu_node_owner_only(ctx: &BotRuntimeContext, it: &MenuItem) -> bool {
-    ctx.owner_tg_uid.is_some() && is_owner_only_node(it)
 }
 
 pub(crate) fn menu_rows_for(
@@ -136,9 +133,6 @@ pub(crate) fn menu_rows_for(
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     let mut current_slot = i32::MIN;
     for it in items {
-        if menu_node_owner_only(ctx, it) {
-            continue;
-        }
         let Some(btn) = menu_item_button(ctx, it, hash) else { continue };
         if it.slot != current_slot {
             rows.push(Vec::new());
@@ -209,7 +203,7 @@ pub(crate) async fn start_page(ctx: &BotRuntimeContext) -> PageView {
     let all = ctx.engine.storage.list_menu_items().await.unwrap_or_default();
     let hash = menu_hash(&all);
     let roots = menu_items_for_parent(&all, None);
-    // 根菜单严格由 menu_items 树渲染（对齐 SOSO 采集版 8 个入口），不再拼接固定入口行。
+    // 根菜单严格由 menu_items 树渲染（SOSO 采集版 8 个入口 + 最后一行克隆机器人），不再拼接固定入口行。
     let rows = menu_rows_for(ctx, &roots, &hash);
     let text = root_welcome_text(ctx).await;
     PageView::new("", text).with_capability("nav.start").with_rows(rows)
@@ -271,6 +265,7 @@ fn capability_for_page(page: &str) -> &'static str {
         "earn_share" => "earn.invite",
         "earn_badge" => "earn.badge",
         "earn_bio" => "earn.bio",
+        "earn_follow" => "earn.follow",
         _ => "menu.tree",
     }
 }
@@ -289,7 +284,8 @@ pub(crate) async fn render_menu_node(
     let node = all
         .iter()
         .find(|m| m.id == node_id && m.enabled && (m.visibility == "all" || m.visibility == "private"))?;
-    if menu_node_owner_only(ctx, node) {
+    // 用户克隆 BOT 不能直接打开克隆页；合法入口在交付层改写为主 BOT 深链。
+    if ctx.owner_tg_uid.is_some() && is_clone_entry_node(node) {
         return None;
     }
     let children = menu_items_for_parent(&all, Some(node.id));
@@ -324,7 +320,7 @@ pub(crate) async fn render_menu_node(
             Some(page)
         }
         "category_list" => {
-            let mut page = render_discover_categories(ctx).await;
+            let mut page = render_discover_categories(ctx, uid, 0).await;
             apply_node_body_template(ctx, node, &mut page);
             Some(page)
         }
@@ -414,15 +410,19 @@ mod tests {
     }
 
     #[test]
-    fn clone_menu_is_owner_only() {
+    fn clone_entry_node_is_recognized_for_redirect() {
         let mut clone = item(9, "克隆机器人");
         clone.kind = "builtin".to_string();
         clone.payload = serde_json::json!({"page": "me_clone_bot"});
-        assert!(is_owner_only_node(&clone));
+        assert!(is_clone_entry_node(&clone));
+        let mut clone_cap = item(11, "克隆机器人能力");
+        clone_cap.kind = "capability".to_string();
+        clone_cap.payload = serde_json::json!({"capability": "bot.clone"});
+        assert!(is_clone_entry_node(&clone_cap));
         let mut other = item(10, "我的");
         other.kind = "builtin".to_string();
         other.payload = serde_json::json!({"page": "me_overview"});
-        assert!(!is_owner_only_node(&other));
+        assert!(!is_clone_entry_node(&other));
     }
 
     #[test]

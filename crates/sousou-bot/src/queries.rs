@@ -1,11 +1,11 @@
 //! 能力数据查询层：Bot 渲染器与 MiniApp（admin 公共 API）共用的只读能力实现。
 //!
-//! 这里不出现 Telegram / HTML / JSON 结构，只返回领域数据结构；
+//! 这里不出现 Telegram / HTML / JSON 结构，只返回分类等业务数据结构；
 //! Bot 适配器渲染成 PageView，MiniApp 适配器渲染成既有 `/api/*` 响应，
 //! 两边使用同一份热搜、发现分类数据与安全过滤规则。
 
 use chrono::Utc;
-use sousou_core::discover::DomainCluster;
+use sousou_core::discover::CategoryCluster;
 use sousou_core::*;
 use sousou_index::SearchEngine;
 
@@ -61,16 +61,17 @@ pub async fn hot_keywords(engine: &SearchEngine, window: HotWindow, limit: usize
 pub struct DiscoverData {
     pub window: HotWindow,
     pub total: usize,
-    pub clusters: Vec<DomainCluster>,
+    pub categories: Vec<CategoryCluster>,
     pub unmatched: Vec<(String, i64)>,
 }
 
-/// 发现领域 = 热搜池的聚类视图：先有搜索计数，再有领域归属。
-/// `per_domain` 为每个领域取前 N 个关键词 + 未归类词数量上限。
-pub async fn discover_domains(
+/// 发现页分类命中关键词：分类来自 `hot_categories`，关键词分类归属来自搜索命中内容
+/// 所写入的 `hot_keyword_meta.category_id`；分类内严格按时间窗搜索次数降序。
+/// `per_category` 为每个分类取前 N 个命中关键词 + 未归类词数量上限。
+pub async fn discover_categories(
     engine: &SearchEngine,
     window: HotWindow,
-    per_domain: usize,
+    per_category: usize,
 ) -> DiscoverData {
     let now = Utc::now();
     let (from, to) = window.range(now);
@@ -87,31 +88,33 @@ pub async fn discover_domains(
         })
         .collect();
     let total = sanitized.len();
-    // 分类完全由后台编排：删空就是没有分类，不再回退到内置列表。
+    // 分类完全由后台维护：删空就是没有分类，不回退到内置列表。
     let stored = engine.storage.list_hot_categories().await.unwrap_or_default();
-    let mut domains: Vec<sousou_core::discover::DomainSpec> = Vec::new();
+    let mut category_specs: Vec<sousou_core::discover::CategorySpec> = Vec::new();
     let mut id_to_index: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
     for c in stored.iter().filter(|c| c.enabled) {
-        id_to_index.insert(c.id, domains.len());
-        domains.push(sousou_core::discover::DomainSpec {
+        id_to_index.insert(c.id, category_specs.len());
+        category_specs.push(sousou_core::discover::CategorySpec {
             emoji: c.emoji.clone(),
             name: c.name.clone(),
-            keywords: c.keywords.clone(),
         });
     }
     let meta = engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
-    let rules: Vec<sousou_core::discover::ClusterRule> = meta
+    let rules: Vec<sousou_core::discover::CategoryRule> = meta
         .iter()
-        .map(|m| sousou_core::discover::ClusterRule {
+        .map(|m| sousou_core::discover::CategoryRule {
             keyword: m.keyword.clone(),
             category_index: m.category_id.and_then(|id| id_to_index.get(&id).copied()),
             enabled: m.enabled,
-            sort: m.sort as i64,
         })
         .collect();
-    let (clusters, unmatched) =
-        sousou_core::discover::cluster_with_rules(&sanitized, &domains, &rules, per_domain);
-    DiscoverData { window, total, clusters, unmatched }
+    let (categories, unmatched) = sousou_core::discover::cluster_by_category(
+        &sanitized,
+        &category_specs,
+        &rules,
+        per_category,
+    );
+    DiscoverData { window, total, categories, unmatched }
 }
 
 // ---------------------------------------------------------------------------

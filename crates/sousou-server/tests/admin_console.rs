@@ -93,49 +93,6 @@ async fn console_requires_the_admin_token() {
 }
 
 #[tokio::test]
-async fn ad_review_flow_gates_serving_and_is_audited() {
-    let h = Harness::start().await;
-    h.storage.credit_ad_wallet(5001, 1_000, "dep-5001", "test").await.unwrap();
-    let id = h
-        .storage
-        .create_ad_campaign(AdCampaign {
-            owner_tg_uid: 5001,
-            advertiser: "UID:5001".into(),
-            placement: "top_keyword".into(),
-            keywords: vec!["搜搜测试词".into()],
-            match_mode: "broad".into(),
-            title: "pending creative".into(),
-            target_url: "https://t.me/example".into(),
-            bid_cpm_cents: 500,
-            daily_budget_cents: 1_000,
-            audit_status: "pending".into(),
-            is_active: true,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-
-    let (_, queue) = h.admin("GET", "/api/admin/ads?status=pending", None).await;
-    assert!(queue.as_array().unwrap().iter().any(|a| a["id"] == id));
-
-    let (status, _) = h.admin("POST", &format!("/api/admin/ads/{id}/review"), Some(json!({"approve": false}))).await;
-    assert_eq!(status, 400, "rejection without a note is refused");
-    let (status, ad) = h
-        .admin("POST", &format!("/api/admin/ads/{id}/review"), Some(json!({"approve": true, "note": ""})))
-        .await;
-    assert_eq!((status, ad["audit_status"].as_str()), (200, Some("approved")));
-    assert!(h.storage.list_active_ads(true).await.unwrap().iter().any(|a| a.id == id));
-
-    let (status, ad) = h.admin("POST", &format!("/api/admin/ads/{id}/active"), Some(json!({"active": false}))).await;
-    assert_eq!((status, ad["is_active"].as_bool()), (200, Some(false)));
-    assert_eq!(h.admin("POST", "/api/admin/ads/999999/review", Some(json!({"approve": true}))).await.0, 404);
-
-    let (_, audit) = h.admin("GET", "/api/admin/audit", None).await;
-    let actions: Vec<&str> = audit.as_array().unwrap().iter().filter_map(|e| e["action"].as_str()).collect();
-    assert!(actions.contains(&"ad.approve") && actions.contains(&"ad.pause"), "{actions:?}");
-}
-
-#[tokio::test]
 async fn manual_adjustments_are_validated_idempotent_and_ledgered() {
     let h = Harness::start().await;
     let credit = json!({"balance": "ad", "amount_cents": 500, "memo": "offline USDT", "request_id": "req-1"});
@@ -1346,3 +1303,275 @@ async fn collection_switches_trigger_own_search_and_harvest() {
     }));
 }
 
+
+
+#[tokio::test]
+async fn unified_ad_slots_and_order_lifecycle_http() {
+    let h = Harness::start().await;
+    let owner = 5010;
+    let beneficiary = 5011;
+    let chat_id = -1005010;
+
+    h.storage
+        .upsert_group_settings(&GroupSettings {
+            chat_id,
+            chat_title: "HTTP 广告分成频道".into(),
+            owner_tg_uid: beneficiary,
+            trigger_mode: "prefix".into(),
+            auto_delete_secs: 60,
+            allow_public_index: false,
+            safe_mode: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let (status, created) = h
+        .admin(
+            "POST",
+            "/api/admin/ad-slots",
+            Some(json!({
+                "id": 0,
+                "slot_key": "http_test_channel_ad",
+                "name": "HTTP 测试频道广告",
+                "kind": "channel_ad",
+                "description": "integration",
+                "price_cents": 1000,
+                "duration_days": 7,
+                "capacity": 2,
+                "target_chat": chat_id.to_string(),
+                "revenue_share_bps": 2500,
+                "enabled": true
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{created}");
+    let slot_id = created["slot"]["id"].as_i64().unwrap();
+
+    let (status, options) = h.admin("GET", "/api/admin/ad-options", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(options["kinds"].as_array().unwrap().len(), 6);
+    assert_eq!(options["statuses"].as_array().unwrap().len(), 8);
+    assert_eq!(options["kinds"][0]["value"], "keyword_rank");
+    assert_eq!(options["kinds"][4]["external"], true);
+
+    let (status, slots) = h.admin("GET", "/api/admin/ad-slots", None).await;
+    assert_eq!(status, 200);
+    assert!(slots["slots"].as_array().unwrap().iter().any(|s| s["id"] == slot_id));
+
+    let (status, body) = h
+        .admin(
+            "POST",
+            &format!("/api/admin/wallets/{owner}/adjust"),
+            Some(json!({"balance": "ad", "amount_cents": 2000, "memo": "ad test funding", "request_id": "ad-http-1"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    let draft = AdOrderDraft {
+        slot_id,
+        request_key: "http-order-1".into(),
+        title: "HTTP 广告订单".into(),
+        target_url: "https://t.me/example".into(),
+        content: "HTTP test".into(),
+        ..Default::default()
+    };
+    let order = h.storage.create_ad_order(owner, &draft).await.unwrap();
+    assert_eq!(order.status, AD_ORDER_PENDING_PAYMENT);
+    let order = h.storage.pay_ad_order(order.id, owner).await.unwrap();
+
+    let (status, list) = h
+        .admin(
+            "GET",
+            "/api/admin/ad-orders?status=pending_review&kind=channel_ad&q=HTTP",
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert!(list.as_array().unwrap().iter().any(|o| o["id"] == order.id), "{list}");
+
+    let (status, reviewed) = h
+        .admin(
+            "POST",
+            &format!("/api/admin/ad-orders/{}/review", order.id),
+            Some(json!({"approve": true, "note": ""})),
+        )
+        .await;
+    assert_eq!(status, 200, "{reviewed}");
+    assert_eq!(reviewed["status"], "dispatching");
+
+    let (status, delivered) = h
+        .admin(
+            "POST",
+            &format!("/api/admin/ad-orders/{}/deliver", order.id),
+            Some(json!({"message_id": 321})),
+        )
+        .await;
+    assert_eq!(status, 200, "{delivered}");
+    assert_eq!(delivered["status"], "active");
+    assert_eq!(delivered["delivery_message_id"], 321);
+
+    let (status, blocked_refund) = h
+        .admin(
+            "POST",
+            &format!("/api/admin/ad-orders/{}/refund", order.id),
+            Some(json!({"note": "too late"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{blocked_refund}");
+
+    let (status, settle) = h
+        .admin("POST", "/api/admin/earnings/settle", Some(json!({})))
+        .await;
+    assert_eq!(status, 200, "{settle}");
+    assert_eq!(settle["ad_revenue_orders"], 1);
+    assert_eq!(settle["ad_revenue_cents"], 250);
+    assert_eq!(
+        h.storage.get_wallet(beneficiary).await.unwrap().earning_balance_cents,
+        250
+    );
+
+    let second = h
+        .storage
+        .create_ad_order(
+            owner,
+            &AdOrderDraft {
+                request_key: "http-order-2".into(),
+                ..draft
+            },
+        )
+        .await
+        .unwrap();
+    let second = h.storage.pay_ad_order(second.id, owner).await.unwrap();
+    let (status, rejected) = h
+        .admin(
+            "POST",
+            &format!("/api/admin/ad-orders/{}/review", second.id),
+            Some(json!({"approve": false, "note": "素材不符"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{rejected}");
+    assert_eq!(rejected["status"], "rejected");
+    assert_eq!(h.storage.get_wallet(owner).await.unwrap().ad_balance_cents, 1000);
+
+    let (status, conflict) = h
+        .admin("DELETE", &format!("/api/admin/ad-slots/{slot_id}"), None)
+        .await;
+    assert_eq!(status, 409, "{conflict}");
+}
+
+
+#[tokio::test]
+async fn keyword_rank_click_redirect_records_event_and_never_open_redirects() {
+    let h = Harness::start().await;
+    let owner = 55_001i64;
+    let mut slot = h
+        .storage
+        .list_ad_slots(true)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.kind == AD_KIND_KEYWORD_RANK)
+        .unwrap();
+    slot.enabled = true;
+    slot.rank_prices_cents = (1..=10).map(|n| n * 1_000).collect();
+    let slot = h.storage.upsert_ad_slot(&slot).await.unwrap();
+    h.storage
+        .credit_ad_wallet(owner, 10_000, "dep:kwclick", "test")
+        .await
+        .unwrap();
+    let order = h
+        .storage
+        .create_ad_order(
+            owner,
+            &AdOrderDraft {
+                slot_id: slot.id,
+                request_key: "kwclick:1".into(),
+                title: "点击测试".into(),
+                target_url: "https://t.me/click_target".into(),
+                keyword: "Click Keyword".into(),
+                rank_position: Some(1),
+                quoted_price_cents: Some(1_000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let paid = h.storage.pay_ad_order(order.id, owner).await.unwrap();
+    let active = h
+        .storage
+        .review_ad_order(paid.id, true, "ok")
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut token = TrafficToken::new(
+        TrafficPurpose::AdClick,
+        owner,
+        0,
+        "",
+        EntryKind::BotPrivate,
+    );
+    token.token = "tkwclicktest".to_string();
+    token.order_id = Some(active.id);
+    token.target_kind = "ad_order".to_string();
+    token.target_ref = active.id.to_string();
+    token.target_url = active.target_url.clone();
+    token.meta = serde_json::json!({
+        "placement": AD_KIND_KEYWORD_RANK,
+        "keyword_norm": normalize_keyword("Click Keyword"),
+        "query_norm": normalize_keyword("Click Keyword"),
+        "rank": 1,
+    });
+    h.storage
+        .create_traffic_tokens(&[token.clone()])
+        .await
+        .unwrap();
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let resp = client
+        .get(format!("{}/r/{}", h.base, token.token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 302);
+    assert_eq!(
+        resp.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("https://t.me/click_target")
+    );
+
+    let snapshot = h
+        .storage
+        .keyword_traffic_snapshot(
+            "Click Keyword",
+            AD_KEYWORD_RANK_COUNT,
+            chrono::Utc::now() + chrono::Duration::days(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snapshot.ad_clicks_yesterday, 1);
+
+    let missing = client
+        .get(format!("{}/r/t_missing_link", h.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status().as_u16(), 404);
+
+    // HTTP 跳转无法证明真实点击者：bot_private 令牌只按 token_bound 归属；无 target 的令牌不可跳转。
+    let events = h
+        .storage
+        .list_traffic_events(None, Some(active.id), 20)
+        .await
+        .unwrap();
+    assert!(events.iter().any(|e| {
+        e.event_type == TRAFFIC_EVENT_CLICK
+            && e.attribution_level == AttributionLevel::TokenBound.as_str()
+            && e.tg_user_id == Some(owner)
+    }));
+}

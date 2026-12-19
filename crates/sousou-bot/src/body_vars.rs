@@ -45,11 +45,17 @@ pub const CONFIG_VARS: &[BodyVarSpec] = &[
 pub const DYNAMIC_VARS: &[BodyVarSpec] = &[
     BodyVarSpec { key: "时间窗", label: "热搜时间窗", description: "当前热搜时间窗名称（如今天 / 近三天 / 近七天）", kind: BodyVarKind::Dynamic, templates: &["hot_keywords"] },
     BodyVarSpec { key: "热搜词列表", label: "热搜词列表", description: "当前时间窗的热搜词列表；无搜索时回退运营热词或空态提示", kind: BodyVarKind::Dynamic, templates: &["hot_keywords"] },
-    BodyVarSpec { key: "分类提示", label: "分类提示", description: "发现领域页引导文案（有分类 / 暂无分类）", kind: BodyVarKind::Dynamic, templates: &["category_list"] },
-    BodyVarSpec { key: "榜单总览", label: "榜单总览", description: "四个榜单的标题与前三名概览", kind: BodyVarKind::Dynamic, templates: &["ranking_index"] },
+    BodyVarSpec { key: "推荐位", label: "推荐位", description: "发现更多页顶部智能推荐位（统一项模型渲染）", kind: BodyVarKind::Dynamic, templates: &["category_list"] },
+    BodyVarSpec { key: "分类提示", label: "分类提示", description: "发现更多页分类空态提示", kind: BodyVarKind::Dynamic, templates: &["category_list"] },
+    BodyVarSpec { key: "榜单总览", label: "榜单总览", description: "当前选中榜单（四榜与内容子榜）的标题与当前页条目", kind: BodyVarKind::Dynamic, templates: &["ranking_index"] },
     BodyVarSpec { key: "榜单标题", label: "榜单标题", description: "当前榜单图标与标题", kind: BodyVarKind::Dynamic, templates: &["ranking_board"] },
-    BodyVarSpec { key: "榜单条目", label: "榜单条目", description: "当前榜单前 10 条明细或空态", kind: BodyVarKind::Dynamic, templates: &["ranking_board"] },
+    BodyVarSpec { key: "榜单条目", label: "榜单条目", description: "当前榜单当前页明细（每页 10 条）或空态", kind: BodyVarKind::Dynamic, templates: &["ranking_board"] },
     BodyVarSpec { key: "按钮名", label: "按钮名", description: "当前子菜单按钮名称", kind: BodyVarKind::Dynamic, templates: &["submenu"] },
+    BodyVarSpec { key: "快捷创建", label: "快捷创建入口", description: "Telegram 托管机器人快捷创建链接（点击此处）", kind: BodyVarKind::Dynamic, templates: &["me_clone_bot"] },
+    BodyVarSpec { key: "BotFather链接", label: "@BotFather 链接", description: "打开 @BotFather 的可点击链接", kind: BodyVarKind::Dynamic, templates: &["me_clone_bot"] },
+    BodyVarSpec { key: "新建机器人命令", label: "/newbot 命令链接", description: "打开 @BotFather 并携带 /newbot 命令", kind: BodyVarKind::Dynamic, templates: &["me_clone_bot"] },
+    BodyVarSpec { key: "当前Bot链接", label: "当前 Bot 链接", description: "当前机器人 @username 可点击链接（用于接收 BotFather 消息转发）", kind: BodyVarKind::Dynamic, templates: &["me_clone_bot"] },
+    BodyVarSpec { key: "头像命令", label: "/setuserpic 命令链接", description: "打开 @BotFather 并携带 /setuserpic 命令", kind: BodyVarKind::Dynamic, templates: &["me_clone_bot"] },
     BodyVarSpec { key: "用户ID", label: "用户 ID", description: "当前用户 Telegram ID", kind: BodyVarKind::Dynamic, templates: &["me_overview"] },
     BodyVarSpec { key: "用户昵称", label: "用户昵称", description: "当前用户 Telegram 昵称", kind: BodyVarKind::Dynamic, templates: &["me_overview"] },
     BodyVarSpec { key: "营销余额", label: "营销余额", description: "营销余额（USDT，4 位小数）", kind: BodyVarKind::Dynamic, templates: &["me_overview", "me_marketing"] },
@@ -62,8 +68,14 @@ pub const DYNAMIC_VARS: &[BodyVarSpec] = &[
     BodyVarSpec { key: "平台活跃统计", label: "平台活跃统计", description: "近 30 天平台搜索与活跃用户统计", kind: BodyVarKind::Dynamic, templates: &["me_marketing"] },
     BodyVarSpec { key: "账单列表", label: "账单列表", description: "最近充值订单列表或空态", kind: BodyVarKind::Dynamic, templates: &["me_bills"] },
     BodyVarSpec { key: "充值说明", label: "充值说明", description: "在线支付支持的网络/限额说明；未配置支付时为提示文案", kind: BodyVarKind::Dynamic, templates: &["me_usdt"] },
-    BodyVarSpec { key: "奖励余额", label: "奖励余额", description: "邀请奖励余额（展示值）", kind: BodyVarKind::Dynamic, templates: &["me_invite"] },
-    BodyVarSpec { key: "今日预估收益", label: "今日预估收益", description: "预计今日搜索收益说明", kind: BodyVarKind::Dynamic, templates: &["me_invite"] },
+    BodyVarSpec { key: "奖励余额", label: "奖励余额", description: "推广/邀请/搜索返佣累计收益（USDT，4 位小数）", kind: BodyVarKind::Dynamic, templates: &["me_invite", "earn_follow"] },
+    BodyVarSpec { key: "今日预估收益", label: "今日预估收益", description: "预计今日搜索收益（次日结算到奖励余额）", kind: BodyVarKind::Dynamic, templates: &["me_invite"] },
+    BodyVarSpec { key: "一级邀请奖励", label: "一级邀请奖励", description: "有效邀请的一级奖励（USDT）", kind: BodyVarKind::Dynamic, templates: &["me_invite"] },
+    BodyVarSpec { key: "二级邀请奖励", label: "二级邀请奖励", description: "有效邀请的二级奖励（USDT）", kind: BodyVarKind::Dynamic, templates: &["me_invite"] },
+    BodyVarSpec { key: "一级搜索返佣", label: "一级搜索返佣", description: "好友单次有效搜索的一级返佣上限（USDT）", kind: BodyVarKind::Dynamic, templates: &["me_invite"] },
+    BodyVarSpec { key: "二级搜索返佣", label: "二级搜索返佣", description: "好友单次有效搜索的二级返佣上限（USDT）", kind: BodyVarKind::Dynamic, templates: &["me_invite"] },
+    BodyVarSpec { key: "首次奖励", label: "首次奖励", description: "关注官方频道首次奖励（USDT）", kind: BodyVarKind::Dynamic, templates: &["earn_follow"] },
+    BodyVarSpec { key: "每日随机奖励", label: "每日随机奖励", description: "关注官方频道每日随机奖励范围（USDT）", kind: BodyVarKind::Dynamic, templates: &["earn_follow"] },
     BodyVarSpec { key: "群主收益余额", label: "群主收益余额", description: "群主收益余额（USDT，4 位小数）", kind: BodyVarKind::Dynamic, templates: &["me_invite", "me_assets_channel"] },
     BodyVarSpec { key: "邀请链接", label: "邀请链接", description: "当前用户的专属邀请链接", kind: BodyVarKind::Dynamic, templates: &["me_invite", "earn", "earn_share"] },
     BodyVarSpec { key: "经营总览", label: "经营总览", description: "增长台经营总览数据", kind: BodyVarKind::Dynamic, templates: &["me_growth"] },
@@ -91,13 +103,13 @@ pub fn default_template(key: &str) -> Option<&'static str> {
         "hot_keywords" => r#"🔥 热搜榜 · {时间窗}
 
 {热搜词列表}"#,
-        "category_list" => r#"🧭 发现领域
+        "category_list" => r#"🧭 发现更多
 
+{推荐位}
+
+选择你感兴趣的类别：
 {分类提示}"#,
-        "ranking_index" => r#"<b>🏆 排行榜</b>
-按收录与运营数据定时重算；点下方按钮查看完整榜单。
-
-{榜单总览}"#,
+        "ranking_index" => r#"{榜单总览}"#,
         "ranking_board" => r#"<b>{榜单标题}</b>
 
 {榜单条目}"#,
@@ -127,10 +139,10 @@ pub fn default_template(key: &str) -> Option<&'static str> {
 {充值说明}"#,
         "me_invite" => r#"💌 <b>邀请好友</b>
 
-🎁 分享奖励：每邀请 1 个有效用户，奖励 0.2024 USDT
-🎁 二级分享奖励：好友再邀请 1 个有效用户，奖励 0.002 USDT
-🎁 搜索奖励：好友每次使用搜索，最高奖励 0.03 USDT
-🎁 二级搜索奖励：好友的好友搜索，奖励 0.0009 USDT
+🎁 分享奖励：每邀请 1 个有效用户，奖励 {一级邀请奖励} USDT
+🎁 二级分享奖励：好友再邀请 1 个有效用户，奖励 {二级邀请奖励} USDT
+🎁 搜索奖励：好友每次使用搜索，最高奖励 {一级搜索返佣} USDT
+🎁 二级搜索奖励：好友的好友搜索，奖励 {二级搜索返佣} USDT
 
 💡 奖励余额满 30 USDT 可在小程序申请提现，管理员人工审核后处理
 🛡️ 正常收益会继续累计；异常流量会在提现审核时复核
@@ -185,16 +197,25 @@ pub fn default_template(key: &str) -> Option<&'static str> {
 
 共 {资产数量} 个
 {资产列表}"#,
-        "me_clone_bot" => r#"🤖 <b>克隆机器人</b>
+        "me_clone_bot" => r#"➕ <b>克隆{品牌}机器人</b>：
 
-创建属于你的{品牌}克隆机器人：
 • 与平台共享菜单、搜索、收录与钱包能力
+• 你将成为该克隆机器人的受益人，享有渠道收益分成
 • 绑定后自动初始化机器人名称（须包含「{品牌}」或「{英文}」）与简介/描述
-• 你将成为该 BOT 的受益人，享有渠道收益分成
-• 仅在系统级 BOT 的此菜单中接收 Token，绑定后消息自动删除
 • 机器人工作前会校验名称/签名，触发使用规则将立即停用并通知你
 
-点击下方按钮开始，按提示发送 @BotFather 的 Bot Token。"#,
+快捷创建👉 {快捷创建} 并按照步骤操作。
+
+如果上述方法对您无效，请按以下步骤操作：
+
+• 前往 {BotFather链接}
+• 启动机器人，发送 {新建机器人命令}
+• 输入机器人名称
+• 输入机器人用户名
+• 将您从 BotFather 收到的消息转发给 {当前Bot链接}
+• 完成！
+
+📸 如果您想设置机器人头像，请向 {BotFather链接} 发送 {头像命令}，选择机器人，然后发送新图片。"#,
         "help" => r#"❓ <b>{品牌} 使用帮助</b>
 
 💡 最快的用法：直接给我发送一个关键词，立即搜索群组、频道、视频。
@@ -290,9 +311,9 @@ pub fn default_template(key: &str) -> Option<&'static str> {
 • 备用机器人：{备用}"#,
         "earn" => r#"🎁 <b>来 {品牌} 一起赚奖励</b>
 
-1) 邀请好友：每邀请 1 位有效好友 +0.2024 USDT，好友产生有效搜索后可获得持续奖励
-2) 新手推广奖励：简介挂个人邀请链接，昵称含 {品牌}，首次各 +0.5 USDT，参与期间每项每天最多领取一次
-3) 关注官方频道：新手奖励 +0.3 USDT，之后每日可领随机奖励
+1) 邀请好友：每邀请 1 位有效好友即可获得奖励，好友产生有效搜索后可获得持续搜索返佣
+2) 新手推广奖励：简介挂个人邀请链接，昵称含 {品牌}，首次各 +0.50 USDT，之后每日可领随机奖励
+3) 关注官方频道：首次可领奖励，之后每日可领随机奖励
 
 邀请链接：
 <code>{邀请链接}</code>"#,
@@ -316,6 +337,12 @@ pub fn default_template(key: &str) -> Option<&'static str> {
 
 轻触复制
 <code>来{品牌}搜索，发现更多频道与群组</code>"#,
+        "earn_follow" => r#"📢 <b>关注官方频道</b>
+
+关注官方频道 {频道} 即可领取奖励。
+首次奖励 {首次奖励} USDT；之后每日随机奖励 {每日随机奖励} USDT，每天最多领取一次。
+
+💰 当前奖励余额: {奖励余额}"#,
         _ => return None,
     })
 }
@@ -337,7 +364,7 @@ pub fn all_template_keys() -> Vec<&'static str> {
         "me_overview", "me_marketing", "me_bills", "me_recharge", "me_usdt",
         "me_invite", "me_growth", "me_report", "me_recall", "me_assets_group", "me_assets_channel", "me_clone_bot",
         "help", "help_search", "help_index", "help_admin", "help_growth", "help_commands", "help_announce",
-        "earn", "earn_share", "earn_badge", "earn_bio",
+        "earn", "earn_share", "earn_badge", "earn_bio", "earn_follow",
     ] {
         if default_template(key).is_some() {
             out.push(key);

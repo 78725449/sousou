@@ -44,7 +44,7 @@
 - 用户克隆 BOT 运行同一份后端能力；名称可自定义但必须包含品牌关键词（`brand.name` 或 `brand.latin`，大小写不敏感），简介与描述由平台**强制沿用全局模板**：
   1. 名称校验：`profile::validate_sub_bot_name`；默认名 `default_sub_bot_name`（`{品牌}助手`）。不符合关键词约束直接拒绝；
   2. 期望资料：`profile::named_profile(&global_profile, &brand, &bot_name)`（名称取实例名，简介/描述取全局 `BotProfile` 模板）；
-  3. 系统级 BOT 由后台手动添加 Token（受益人为品牌名），用户克隆 BOT 只在系统级 BOT 的「我的 → 克隆机器人」对话中接收 Token（发送者 uid 即受益人与 owner）；绑定通过 `sub_bot::bind_bot_instance` 推送 `profile::push_to_token`；
+  3. 系统级 BOT 由后台手动添加 Token（受益人为品牌名），用户克隆 BOT 只在系统级 BOT 根菜单最后一行「克隆机器人」对话中接收 Token（发送者 uid 即受益人与 owner）；绑定通过 `sub_bot::bind_bot_instance` 推送 `profile::push_to_token`；
   4. 用户克隆 BOT 启动与每次工作前调用 `sub_bot::guard_user_bot_profile`（30s 缓存），用 `getMyName / getMyShortDescription / getMyDescription` 回读并与期望 `diff`：
      - 对齐 → `profile_aligned=true, revenue_enabled=true`；
      - 漂移（改名/改签名/改描述，或品牌变更后名称失去品牌词）→ 立即停用 `is_active=false`、`profile_aligned=false, revenue_enabled=false`，并由该子 BOT 通知受益人；本次更新不处理。

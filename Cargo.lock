@@ -4217,6 +4217,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dashmap",
+ "futures",
  "hex",
  "hmac 0.12.1",
  "serde",

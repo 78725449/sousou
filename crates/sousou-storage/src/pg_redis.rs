@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use sousou_core::*;
@@ -38,6 +38,13 @@ const BRAND_VARIABLES_SQL: &str = include_str!("../../../migrations/0036_brand_v
 const BOT_MENU_SOSO_ALIGNMENT_SQL: &str = include_str!("../../../migrations/0037_bot_menu_soso_alignment.sql");
 const SUB_BOT_INSTANCES_SQL: &str = include_str!("../../../migrations/0038_sub_bot_instances.sql");
 const BOT_CLONE_MENU_SQL: &str = include_str!("../../../migrations/0039_bot_clone_menu.sql");
+const EARNING_ENGINE_SQL: &str = include_str!("../../../migrations/0040_earning_engine.sql");
+const AD_SLOTS_ORDERS_SQL: &str = include_str!("../../../migrations/0041_ad_slots_orders.sql");
+const AD_ORDER_PENDING_PAYMENT_SQL: &str = include_str!("../../../migrations/0042_ad_order_pending_payment.sql");
+const AD_KEYWORD_RANK_SQL: &str = include_str!("../../../migrations/0043_ad_keyword_rank.sql");
+const KEYWORD_TRAFFIC_SQL: &str = include_str!("../../../migrations/0044_keyword_traffic.sql");
+const TRAFFIC_UNIFIED_SQL: &str = include_str!("../../../migrations/0045_traffic_unified.sql");
+const CLONE_BOT_HOME_MENU_SQL: &str = include_str!("../../../migrations/0046_clone_bot_home_menu.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -47,12 +54,22 @@ macro_rules! ad_columns {
         "id, owner_tg_uid, advertiser, placement, keywords, match_mode, title, target_url, \
          is_nsfw, bid_cpm_cents, daily_budget_cents, \
          CASE WHEN spent_day = CURRENT_DATE THEN spent_today_cents ELSE 0 END AS spent_today_cents, \
-         impressions, clicks, audit_status, is_active, total_spent_cents, review_note"
+         impressions, clicks, audit_status, is_active, total_spent_cents, review_note, prepaid, order_id"
     };
 }
 
 fn db_err(e: sqlx::Error) -> SousouError {
     SousouError::Storage(e.to_string())
+}
+
+fn ad_slot_db_err(e: sqlx::Error) -> SousouError {
+    if e.as_database_error()
+        .is_some_and(|d| d.is_unique_violation())
+    {
+        SousouError::Config("ad_slot: slot_key 已存在".into())
+    } else {
+        db_err(e)
+    }
 }
 
 /// `VERTICAL_PROFILE@1` written on every indexed document (R-14). Storage has no
@@ -374,6 +391,13 @@ impl PostgresRedisStorage {
             ("0037_bot_menu_soso_alignment", BOT_MENU_SOSO_ALIGNMENT_SQL),
             ("0038_sub_bot_instances", SUB_BOT_INSTANCES_SQL),
             ("0039_bot_clone_menu", BOT_CLONE_MENU_SQL),
+            ("0040_earning_engine", EARNING_ENGINE_SQL),
+            ("0041_ad_slots_orders", AD_SLOTS_ORDERS_SQL),
+            ("0042_ad_order_pending_payment", AD_ORDER_PENDING_PAYMENT_SQL),
+            ("0043_ad_keyword_rank", AD_KEYWORD_RANK_SQL),
+            ("0044_keyword_traffic", KEYWORD_TRAFFIC_SQL),
+            ("0045_traffic_unified", TRAFFIC_UNIFIED_SQL),
+            ("0046_clone_bot_home_menu", CLONE_BOT_HOME_MENU_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -471,7 +495,8 @@ impl PostgresRedisStorage {
         SearchTask {
             id: r.get("id"),
             query_token: r.try_get("query_token").unwrap_or_default(),
-            source_kind: r.try_get("source_kind").unwrap_or_default(),
+            entry_kind: r.try_get("entry_kind").unwrap_or_default(),
+            traffic_token: r.try_get("traffic_token").ok().flatten(),
             bot_id: r.try_get("bot_id").unwrap_or(0),
             bot_username: r.try_get("bot_username").unwrap_or_default(),
             chat_id: r.try_get("chat_id").unwrap_or(0),
@@ -505,6 +530,59 @@ impl PostgresRedisStorage {
             kind: r.get("kind"),
             payload: r.try_get("payload").unwrap_or_else(|_| serde_json::json!({})),
             created_at: r.try_get("created_at").ok().flatten(),
+        }
+    }
+
+    fn row_to_traffic_token(r: &sqlx::postgres::PgRow) -> TrafficToken {
+        TrafficToken {
+            token: r.get("token"),
+            purpose: r.get("purpose"),
+            creator_tg_uid: r.try_get("creator_tg_uid").unwrap_or(0),
+            bot_id: r.try_get("bot_id").unwrap_or(0),
+            bot_username: r.try_get("bot_username").unwrap_or_default(),
+            entry_kind: r.try_get("entry_kind").unwrap_or_default(),
+            search_task_id: r.try_get("search_task_id").ok().flatten(),
+            order_id: r.try_get("order_id").ok().flatten(),
+            campaign_id: r.try_get("campaign_id").ok().flatten(),
+            source_chat_id: r.try_get("source_chat_id").ok().flatten(),
+            target_kind: r.try_get("target_kind").unwrap_or_default(),
+            target_ref: r.try_get("target_ref").unwrap_or_default(),
+            target_url: r.try_get("target_url").unwrap_or_default(),
+            meta: r.try_get("meta").unwrap_or_else(|_| serde_json::json!({})),
+            expires_at: r.try_get("expires_at").ok().flatten(),
+            single_use: r.try_get("single_use").unwrap_or(false),
+            used_at: r.try_get("used_at").ok().flatten(),
+            created_at: r.try_get("created_at").ok().flatten(),
+        }
+    }
+
+    fn row_to_traffic_event(r: &sqlx::postgres::PgRow) -> TrafficEvent {
+        TrafficEvent {
+            id: r.get("id"),
+            event_type: r.get("event_type"),
+            occurred_at: r.try_get("occurred_at").ok().flatten(),
+            received_at: r.try_get("received_at").ok().flatten(),
+            tg_user_id: r.try_get("tg_user_id").ok().flatten(),
+            identity_source: r.try_get("identity_source").unwrap_or_default(),
+            traffic_token: r.try_get("traffic_token").ok().flatten(),
+            search_task_id: r.try_get("search_task_id").ok().flatten(),
+            order_id: r.try_get("order_id").ok().flatten(),
+            campaign_id: r.try_get("campaign_id").ok().flatten(),
+            entry_kind: r.try_get("entry_kind").unwrap_or_default(),
+            surface: r.try_get("surface").unwrap_or_default(),
+            bot_username: r.try_get("bot_username").unwrap_or_default(),
+            source_chat_id: r.try_get("source_chat_id").ok().flatten(),
+            source_group_id: r.try_get("source_group_id").ok().flatten(),
+            target_kind: r.try_get("target_kind").unwrap_or_default(),
+            target_ref: r.try_get("target_ref").unwrap_or_default(),
+            target_url: r.try_get("target_url").unwrap_or_default(),
+            placement: r.try_get("placement").unwrap_or_default(),
+            rank_position: r.try_get::<Option<i16>, _>("rank_position").ok().flatten().map(i32::from),
+            query_norm: r.try_get("query_norm").unwrap_or_default(),
+            matched_keyword_norm: r.try_get("matched_keyword_norm").unwrap_or_default(),
+            attribution_level: r.try_get("attribution_level").unwrap_or_default(),
+            meta: r.try_get("meta").unwrap_or_else(|_| serde_json::json!({})),
+            dedupe_key: r.try_get("dedupe_key").ok().flatten(),
         }
     }
 
@@ -576,6 +654,71 @@ impl PostgresRedisStorage {
             is_active: r.get("is_active"),
             total_spent_cents: r.get("total_spent_cents"),
             review_note: r.get("review_note"),
+            prepaid: r.try_get("prepaid").unwrap_or(false),
+            order_id: r.try_get("order_id").ok().flatten(),
+        }
+    }
+
+    fn row_to_ad_slot(r: &sqlx::postgres::PgRow) -> AdSlot {
+        let rank_prices_cents = r
+            .try_get::<serde_json::Value, _>("rank_prices_cents")
+            .ok()
+            .and_then(|v| serde_json::from_value::<Vec<i64>>(v).ok())
+            .unwrap_or_default();
+        AdSlot {
+            id: r.get("id"),
+            slot_key: r.get("slot_key"),
+            name: r.get("name"),
+            kind: r.get("kind"),
+            description: r.try_get("description").unwrap_or_default(),
+            price_cents: r.get("price_cents"),
+            duration_days: r.get("duration_days"),
+            capacity: r.get("capacity"),
+            target_chat: r.try_get("target_chat").unwrap_or_default(),
+            revenue_share_bps: r.try_get("revenue_share_bps").unwrap_or(0),
+            rank_prices_cents,
+            enabled: r.get("enabled"),
+        }
+    }
+
+    fn row_to_ad_order(r: &sqlx::postgres::PgRow) -> AdOrder {
+        AdOrder {
+            id: r.get("id"),
+            owner_tg_uid: r.get("owner_tg_uid"),
+            slot_id: r.get("slot_id"),
+            request_key: r.try_get("request_key").unwrap_or_default(),
+            slot_name: r.get("slot_name"),
+            kind: r.get("kind"),
+            price_cents: r.get("price_cents"),
+            duration_days: r.get("duration_days"),
+            target_chat: r.try_get("target_chat").unwrap_or_default(),
+            rank_position: r
+                .try_get::<Option<i16>, _>("rank_position")
+                .ok()
+                .flatten()
+                .map(i32::from),
+            quote_expires_at: r.try_get("quote_expires_at").ok().flatten(),
+            quote_snapshot: r
+                .try_get::<serde_json::Value, _>("quote_snapshot")
+                .unwrap_or_else(|_| serde_json::json!({})),
+            title: r.get("title"),
+            target_url: r.get("target_url"),
+            keyword: r.try_get("keyword").unwrap_or_default(),
+            content: r.try_get("content").unwrap_or_default(),
+            match_mode: r.try_get("match_mode").unwrap_or_else(|_| "broad".to_string()),
+            is_nsfw: r.try_get("is_nsfw").unwrap_or(false),
+            revenue_share_bps: r.try_get("revenue_share_bps").unwrap_or(0),
+            status: r.get("status"),
+            review_note: r.try_get("review_note").unwrap_or_default(),
+            reviewed_at: r.try_get("reviewed_at").ok().flatten(),
+            starts_at: r.try_get("starts_at").ok().flatten(),
+            ends_at: r.try_get("ends_at").ok().flatten(),
+            delivered_at: r.try_get("delivered_at").ok().flatten(),
+            delivery_message_id: r.try_get("delivery_message_id").ok().flatten(),
+            delivery_error: r.try_get("delivery_error").unwrap_or_default(),
+            refunded_at: r.try_get("refunded_at").ok().flatten(),
+            created_at: r.try_get("created_at").ok().flatten(),
+            updated_at: r.try_get("updated_at").ok().flatten(),
         }
     }
 
@@ -658,9 +801,25 @@ impl PostgresRedisStorage {
         amount_cents: i64,
         memo: &str,
     ) -> Result<bool> {
+        Self::insert_ledger_src(conn, tx_id, tg_user_id, tx_kind, balance, amount_cents, memo, "", None).await
+    }
+
+    /// Inserts a ledger row with a source reference (group/bot/invitee/task key).
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_ledger_src(
+        conn: &mut sqlx::PgConnection,
+        tx_id: &str,
+        tg_user_id: i64,
+        tx_kind: &str,
+        balance: BalanceKind,
+        amount_cents: i64,
+        memo: &str,
+        source_ref: &str,
+        earning_day: Option<NaiveDate>,
+    ) -> Result<bool> {
         let res = sqlx::query(
-            "INSERT INTO wallet_transactions (tx_id, tg_user_id, tx_kind, amount_cents, balance_kind, memo) \
-             VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (tx_id) DO NOTHING",
+            "INSERT INTO wallet_transactions (tx_id, tg_user_id, tx_kind, amount_cents, balance_kind, memo, source_ref, earning_day) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (tx_id) DO NOTHING",
         )
         .bind(tx_id)
         .bind(tg_user_id)
@@ -668,10 +827,41 @@ impl PostgresRedisStorage {
         .bind(amount_cents)
         .bind(balance.as_str())
         .bind(memo)
+        .bind(source_ref)
+        .bind(earning_day)
         .execute(conn)
         .await
         .map_err(db_err)?;
         Ok(res.rows_affected() > 0)
+    }
+
+    /// Refunds a prepaid ad order to the owner's ad wallet (idempotent on tx_id).
+    async fn refund_ad_order_wallet(conn: &mut sqlx::PgConnection, order: &AdOrder) -> Result<bool> {
+        if order.price_cents <= 0 {
+            return Ok(false);
+        }
+        Self::lock_wallet(conn, order.owner_tg_uid).await?;
+        let fresh = Self::insert_ledger(
+            conn,
+            &format!("adorder:{}:refund", order.id),
+            order.owner_tg_uid,
+            "ad_refund",
+            BalanceKind::Ad,
+            order.price_cents,
+            &format!("广告订单 #{} 退款", order.id),
+        )
+        .await?;
+        if fresh {
+            sqlx::query(
+                "UPDATE wallets SET ad_balance_cents = ad_balance_cents + $2, updated_at = NOW() WHERE tg_user_id = $1",
+            )
+            .bind(order.owner_tg_uid)
+            .bind(order.price_cents)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        }
+        Ok(fresh)
     }
 
     /// Ensures a wallet row exists and locks it for the rest of the transaction.
@@ -1508,66 +1698,6 @@ impl StorageRepository for PostgresRedisStorage {
             .collect())
     }
 
-    async fn record_group_search_uv(
-        &self,
-        group_id: i64,
-        searcher_uid: i64,
-        reward_cents: i64,
-    ) -> Result<bool> {
-        let Some(settings) = self.get_group_settings(group_id).await? else {
-            return Ok(false);
-        };
-        if settings.owner_tg_uid == searcher_uid {
-            return Ok(false);
-        }
-        let mut conn = self.redis.clone();
-        let day = Utc::now().format("%Y-%m-%d").to_string();
-        let uv_key = format!("sousou:uv:{group_id}:{day}");
-        let added: bool = redis::cmd("PFADD")
-            .arg(&uv_key)
-            .arg(searcher_uid)
-            .query_async(&mut conn)
-            .await
-            .unwrap_or(false);
-        if !added {
-            return Ok(false);
-        }
-        let mut tx = self.pg.begin().await.map_err(db_err)?;
-        sqlx::query(
-            r#"
-            INSERT INTO wallets (tg_user_id, earning_balance_cents, total_earned_cents)
-            VALUES ($1, $2, $2)
-            ON CONFLICT (tg_user_id) DO UPDATE SET
-                earning_balance_cents = wallets.earning_balance_cents + $2,
-                total_earned_cents = wallets.total_earned_cents + $2,
-                updated_at = NOW()
-            "#,
-        )
-        .bind(settings.owner_tg_uid)
-        .bind(reward_cents)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        // One aggregated ledger row per group per day keeps the ledger reconcilable
-        // without writing a row for every single searcher.
-        sqlx::query(
-            r#"
-            INSERT INTO wallet_transactions (tx_id, tg_user_id, tx_kind, amount_cents, balance_kind, memo)
-            VALUES ($1, $2, 'group_uv_reward', $3, 'earning', $4)
-            ON CONFLICT (tx_id) DO UPDATE SET amount_cents = wallet_transactions.amount_cents + EXCLUDED.amount_cents
-            "#,
-        )
-        .bind(format!("uv:{group_id}:{day}"))
-        .bind(settings.owner_tg_uid)
-        .bind(reward_cents)
-        .bind(format!("group {group_id} UV rewards {day}"))
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        tx.commit().await.map_err(db_err)?;
-        Ok(true)
-    }
-
     async fn list_active_ads(&self, include_nsfw: bool) -> Result<Vec<AdCampaign>> {
         let rows = sqlx::query(concat!(
             "SELECT ",
@@ -1575,9 +1705,9 @@ impl StorageRepository for PostgresRedisStorage {
             " FROM ad_campaigns a \
              LEFT JOIN wallets w ON w.tg_user_id = a.owner_tg_uid \
              WHERE a.is_active = TRUE AND a.audit_status = 'approved' \
-               AND (a.spent_day <> CURRENT_DATE OR a.spent_today_cents < a.daily_budget_cents) \
+               AND (a.prepaid OR a.spent_day <> CURRENT_DATE OR a.spent_today_cents < a.daily_budget_cents) \
                AND ($1 OR a.is_nsfw = FALSE) \
-               AND (a.owner_tg_uid = 0 OR COALESCE(w.ad_balance_cents, 0) > 0)"
+               AND (a.prepaid OR a.owner_tg_uid = 0 OR COALESCE(w.ad_balance_cents, 0) > 0)"
         ))
             .bind(include_nsfw)
             .fetch_all(&self.pg)
@@ -1589,8 +1719,8 @@ impl StorageRepository for PostgresRedisStorage {
     async fn create_ad_campaign(&self, ad: AdCampaign) -> Result<i64> {
         let row = sqlx::query(
             r#"
-            INSERT INTO ad_campaigns (owner_tg_uid, advertiser, placement, keywords, match_mode, title, target_url, is_nsfw, bid_cpm_cents, daily_budget_cents, audit_status, is_active, review_note)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+            INSERT INTO ad_campaigns (owner_tg_uid, advertiser, placement, keywords, match_mode, title, target_url, is_nsfw, bid_cpm_cents, daily_budget_cents, audit_status, is_active, review_note, prepaid, order_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
             RETURNING id
             "#,
         )
@@ -1607,6 +1737,8 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(&ad.audit_status)
         .bind(ad.is_active)
         .bind(&ad.review_note)
+        .bind(ad.prepaid)
+        .bind(ad.order_id)
         .fetch_one(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;
@@ -1616,7 +1748,7 @@ impl StorageRepository for PostgresRedisStorage {
     async fn charge_ad_impression(&self, campaign_id: i64) -> Result<()> {
         let mut tx = self.pg.begin().await.map_err(db_err)?;
         let Some(row) = sqlx::query(
-            "SELECT owner_tg_uid, bid_cpm_cents, spend_remainder_millicents FROM ad_campaigns WHERE id = $1 FOR UPDATE",
+            "SELECT owner_tg_uid, bid_cpm_cents, spend_remainder_millicents, prepaid, order_id FROM ad_campaigns WHERE id = $1 FOR UPDATE",
         )
         .bind(campaign_id)
         .fetch_optional(&mut *tx)
@@ -1625,6 +1757,17 @@ impl StorageRepository for PostgresRedisStorage {
         else {
             return Ok(());
         };
+        let prepaid: bool = row.try_get("prepaid").unwrap_or(false);
+        let order_id: Option<i64> = row.try_get("order_id").ok().flatten();
+        if prepaid || order_id.is_some() {
+            sqlx::query("UPDATE ad_campaigns SET impressions = impressions + 1 WHERE id = $1")
+                .bind(campaign_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            tx.commit().await.map_err(db_err)?;
+            return Ok(());
+        }
         let owner: i64 = row.get("owner_tg_uid");
         let bid_cpm: i32 = row.get("bid_cpm_cents");
         let remainder: i32 = row.get("spend_remainder_millicents");
@@ -2017,6 +2160,1194 @@ impl StorageRepository for PostgresRedisStorage {
         self.get_wallet(tg_user_id).await
     }
 
+    // ------------------------------------------------------------------
+    // Unified ad catalog (ad_slots) & order state machine (ad_orders)
+    // ------------------------------------------------------------------
+
+    async fn list_ad_slots(&self, include_disabled: bool) -> Result<Vec<AdSlot>> {
+        let rows = sqlx::query(
+            "SELECT id, slot_key, name, kind, description, price_cents, duration_days, capacity, \
+                    target_chat, revenue_share_bps, rank_prices_cents, enabled \
+             FROM ad_slots WHERE ($1 OR enabled = TRUE) ORDER BY id ASC",
+        )
+        .bind(include_disabled)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_ad_slot).collect())
+    }
+
+    async fn get_ad_slot(&self, id: i64) -> Result<Option<AdSlot>> {
+        let row = sqlx::query(
+            "SELECT id, slot_key, name, kind, description, price_cents, duration_days, capacity, \
+                    target_chat, revenue_share_bps, rank_prices_cents, enabled FROM ad_slots WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.as_ref().map(Self::row_to_ad_slot))
+    }
+
+    async fn upsert_ad_slot(&self, slot: &AdSlot) -> Result<AdSlot> {
+        validate_ad_slot(slot)?;
+        let key = slot.slot_key.trim();
+        if key.is_empty() {
+            return Err(SousouError::Config("ad_slot: slot_key 不能为空".into()));
+        }
+        let row = if slot.id > 0 {
+            let row = sqlx::query(
+                "UPDATE ad_slots SET slot_key=$2, name=$3, kind=$4, description=$5, price_cents=$6, \
+                 duration_days=$7, capacity=$8, target_chat=$9, revenue_share_bps=$10, rank_prices_cents=$11, enabled=$12, updated_at=NOW() \
+                 WHERE id=$1 RETURNING id, slot_key, name, kind, description, price_cents, duration_days, capacity, \
+                 target_chat, revenue_share_bps, rank_prices_cents, enabled",
+            )
+            .bind(slot.id)
+            .bind(key)
+            .bind(slot.name.trim())
+            .bind(slot.kind.trim())
+            .bind(slot.description.trim())
+            .bind(slot.price_cents)
+            .bind(slot.duration_days)
+            .bind(slot.capacity)
+            .bind(slot.target_chat.trim())
+            .bind(slot.revenue_share_bps)
+            .bind(serde_json::json!(slot.rank_prices_cents))
+            .bind(slot.enabled)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(ad_slot_db_err)?;
+            row.ok_or_else(|| SousouError::NotFound(format!("ad slot #{}", slot.id)))?
+        } else {
+            sqlx::query(
+                "INSERT INTO ad_slots (slot_key, name, kind, description, price_cents, duration_days, capacity, target_chat, revenue_share_bps, rank_prices_cents, enabled) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) \
+                 RETURNING id, slot_key, name, kind, description, price_cents, duration_days, capacity, target_chat, revenue_share_bps, rank_prices_cents, enabled",
+            )
+            .bind(key)
+            .bind(slot.name.trim())
+            .bind(slot.kind.trim())
+            .bind(slot.description.trim())
+            .bind(slot.price_cents)
+            .bind(slot.duration_days)
+            .bind(slot.capacity)
+            .bind(slot.target_chat.trim())
+            .bind(slot.revenue_share_bps)
+            .bind(serde_json::json!(slot.rank_prices_cents))
+            .bind(slot.enabled)
+            .fetch_one(&self.pg)
+            .await
+            .map_err(ad_slot_db_err)?
+        };
+        Ok(Self::row_to_ad_slot(&row))
+    }
+
+    async fn delete_ad_slot(&self, id: i64) -> Result<bool> {
+        let used: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM ad_orders WHERE slot_id = $1")
+            .bind(id)
+            .fetch_one(&self.pg)
+            .await
+            .map_err(db_err)?;
+        if used > 0 {
+            return Ok(false);
+        }
+        let res = sqlx::query("DELETE FROM ad_slots WHERE id = $1")
+            .bind(id)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn create_ad_order(&self, owner_tg_uid: i64, draft: &AdOrderDraft) -> Result<AdOrder> {
+        if owner_tg_uid <= 0 {
+            return Err(SousouError::Config("ad_order: 用户无效".into()));
+        }
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let slot_row = sqlx::query(
+            "SELECT id, slot_key, name, kind, description, price_cents, duration_days, capacity, \
+                    target_chat, revenue_share_bps, rank_prices_cents, enabled FROM ad_slots WHERE id = $1 FOR UPDATE",
+        )
+        .bind(draft.slot_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let Some(slot_row) = slot_row else {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::NotFound(format!("ad slot #{}", draft.slot_id)));
+        };
+        let slot = Self::row_to_ad_slot(&slot_row);
+
+        let request_key = draft.request_key.trim();
+        if !request_key.is_empty() {
+            let lock_key = format!("adorder:{}:{}", owner_tg_uid, request_key);
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+                .bind(&lock_key)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            if let Some(existing) = sqlx::query(
+                "SELECT * FROM ad_orders WHERE owner_tg_uid = $1 AND request_key = $2",
+            )
+            .bind(owner_tg_uid)
+            .bind(request_key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            {
+                tx.rollback().await.map_err(db_err)?;
+                return Ok(Self::row_to_ad_order(&existing));
+            }
+        }
+        if !slot.enabled {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::Config("广告位暂未开放购买".into()));
+        }
+        validate_ad_order_draft(&slot, draft)?;
+
+        let keyword = normalize_keyword(&draft.keyword);
+        let target_chat = if !ad_kind_is_external(&slot.kind) {
+            String::new()
+        } else if draft.target_chat.trim().is_empty() {
+            slot.target_chat.trim().to_string()
+        } else {
+            draft.target_chat.trim().to_string()
+        };
+        let is_keyword_rank = slot.kind == AD_KIND_KEYWORD_RANK;
+        let rank_position = if is_keyword_rank { draft.rank_position } else { None };
+        let unit_price = if let Some(rank) = rank_position {
+            draft
+                .quoted_price_cents
+                .or_else(|| keyword_rank_price_cents(&slot, rank))
+                .ok_or_else(|| SousouError::Config("ad_order: 关键词排名价格未配置".into()))?
+        } else {
+            slot.price_cents
+        };
+        if is_keyword_rank {
+            let rank = rank_position.unwrap_or(0);
+            let occupied: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*)::bigint FROM ad_orders WHERE kind = $1 AND lower(keyword) = $2 \
+                 AND rank_position = $3 \
+                 AND (status = 'pending_review' OR (status = 'active' AND ends_at > NOW()))",
+            )
+            .bind(AD_KIND_KEYWORD_RANK)
+            .bind(&keyword)
+            .bind(rank as i16)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if occupied > 0 {
+                tx.rollback().await.map_err(db_err)?;
+                return Err(SousouError::Config(
+                    "该名次已售，请选择其他名次或订阅到期提醒".into(),
+                ));
+            }
+        } else {
+            let scoped_capacity = ad_capacity_scoped_by_keyword(&slot.kind, &keyword);
+            let live_count: i64 = if scoped_capacity {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*)::bigint FROM ad_orders WHERE slot_id = $1 AND lower(keyword) = $2 \
+                     AND (status IN ('pending_review', 'dispatching', 'delivery_issue') \
+                          OR (status = 'active' AND ends_at > NOW()))",
+                )
+                .bind(slot.id)
+                .bind(&keyword)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?
+            } else {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*)::bigint FROM ad_orders WHERE slot_id = $1 \
+                     AND (status IN ('pending_review', 'dispatching', 'delivery_issue') \
+                          OR (status = 'active' AND ends_at > NOW()))",
+                )
+                .bind(slot.id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?
+            };
+            if live_count >= slot.capacity as i64 {
+                tx.rollback().await.map_err(db_err)?;
+                return Err(SousouError::Config("该广告位名额已满，请稍后购买".into()));
+            }
+        }
+
+        let match_mode = if draft.match_mode.trim().is_empty() { "broad" } else { draft.match_mode.trim() };
+        let pending_status = if unit_price > 0 {
+            AD_ORDER_PENDING_PAYMENT
+        } else {
+            AD_ORDER_PENDING_REVIEW
+        };
+        let quote_expires_at = if is_keyword_rank {
+            Some(Utc::now() + chrono::Duration::hours(AD_KEYWORD_QUOTE_TTL_HOURS))
+        } else {
+            None
+        };
+        let quote_snapshot = draft
+            .quote_snapshot
+            .clone()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let row = sqlx::query(
+            "INSERT INTO ad_orders \
+             (owner_tg_uid, slot_id, request_key, slot_name, kind, price_cents, duration_days, target_chat, \
+              rank_position, quote_expires_at, quote_snapshot, title, target_url, keyword, content, match_mode, is_nsfw, \
+              revenue_share_bps, status) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) \
+             RETURNING *",
+        )
+        .bind(owner_tg_uid)
+        .bind(slot.id)
+        .bind(request_key)
+        .bind(&slot.name)
+        .bind(&slot.kind)
+        .bind(unit_price)
+        .bind(slot.duration_days)
+        .bind(&target_chat)
+        .bind(rank_position.map(|rank| rank as i16))
+        .bind(quote_expires_at)
+        .bind(&quote_snapshot)
+        .bind(draft.title.trim())
+        .bind(draft.target_url.trim())
+        .bind(&keyword)
+        .bind(draft.content.trim())
+        .bind(match_mode)
+        .bind(draft.is_nsfw)
+        .bind(slot.revenue_share_bps)
+        .bind(pending_status)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let order = Self::row_to_ad_order(&row);
+        tx.commit().await.map_err(db_err)?;
+        Ok(order)
+    }
+
+    async fn pay_ad_order(&self, id: i64, owner_tg_uid: i64) -> Result<AdOrder> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let row = sqlx::query("SELECT * FROM ad_orders WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let Some(row) = row else {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::NotFound(format!("ad order #{id}")));
+        };
+        let mut order = Self::row_to_ad_order(&row);
+        if order.owner_tg_uid != owner_tg_uid {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::NotFound(format!("ad order #{id}")));
+        }
+        if order.status != AD_ORDER_PENDING_PAYMENT {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(order);
+        }
+        let slot_row = sqlx::query(
+            "SELECT id, slot_key, name, kind, description, price_cents, duration_days, capacity, \
+                    target_chat, revenue_share_bps, rank_prices_cents, enabled FROM ad_slots WHERE id = $1 FOR UPDATE",
+        )
+        .bind(order.slot_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let Some(slot_row) = slot_row else {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::NotFound(format!("ad slot #{}", order.slot_id)));
+        };
+        let slot = Self::row_to_ad_slot(&slot_row);
+        if !slot.enabled {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::Config("广告位暂未开放购买".into()));
+        }
+        if order.kind == AD_KIND_KEYWORD_RANK {
+            let rank = order.rank_position.unwrap_or(0);
+            let occupied: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*)::bigint FROM ad_orders WHERE id <> $1 AND kind = $2 \
+                 AND lower(keyword) = $3 AND rank_position = $4 \
+                 AND (status = 'pending_review' OR (status = 'active' AND ends_at > NOW()))",
+            )
+            .bind(order.id)
+            .bind(AD_KIND_KEYWORD_RANK)
+            .bind(&order.keyword)
+            .bind(rank as i16)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if occupied > 0 {
+                tx.rollback().await.map_err(db_err)?;
+                return Err(SousouError::Config(
+                    "该名次已售，请选择其他名次或订阅到期提醒".into(),
+                ));
+            }
+        } else {
+            let scoped_capacity = ad_capacity_scoped_by_keyword(&slot.kind, &order.keyword);
+            let live_count: i64 = if scoped_capacity {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*)::bigint FROM ad_orders WHERE id <> $1 AND slot_id = $2 AND lower(keyword) = $3 \
+                     AND (status IN ('pending_review', 'dispatching', 'delivery_issue') \
+                          OR (status = 'active' AND ends_at > NOW()))",
+                )
+                .bind(order.id)
+                .bind(slot.id)
+                .bind(&order.keyword)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?
+            } else {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*)::bigint FROM ad_orders WHERE id <> $1 AND slot_id = $2 \
+                     AND (status IN ('pending_review', 'dispatching', 'delivery_issue') \
+                          OR (status = 'active' AND ends_at > NOW()))",
+                )
+                .bind(order.id)
+                .bind(slot.id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?
+            };
+            if live_count >= slot.capacity as i64 {
+                tx.rollback().await.map_err(db_err)?;
+                return Err(SousouError::Config("该广告位名额已满，请稍后购买".into()));
+            }
+        }
+        if order.price_cents > 0 {
+            let wallet = Self::lock_wallet(&mut tx, owner_tg_uid).await?;
+            if wallet.ad_balance_cents < order.price_cents {
+                tx.rollback().await.map_err(db_err)?;
+                return Err(SousouError::InsufficientBalance {
+                    required: order.price_cents,
+                    available: wallet.ad_balance_cents,
+                });
+            }
+            sqlx::query(
+                "UPDATE wallets SET ad_balance_cents = ad_balance_cents - $2, updated_at = NOW() WHERE tg_user_id = $1",
+            )
+            .bind(owner_tg_uid)
+            .bind(order.price_cents)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            Self::insert_ledger(
+                &mut tx,
+                &format!("adorder:{}:pay", order.id),
+                owner_tg_uid,
+                "ad_purchase",
+                BalanceKind::Ad,
+                -order.price_cents,
+                &format!("购买广告位 {} #{}", order.slot_name, order.id),
+            )
+            .await?;
+        }
+        let updated = sqlx::query(
+            "UPDATE ad_orders SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING *",
+        )
+        .bind(order.id)
+        .bind(AD_ORDER_PENDING_REVIEW)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        order = Self::row_to_ad_order(&updated);
+        Ok(order)
+    }
+
+    async fn get_ad_order(&self, id: i64) -> Result<Option<AdOrder>> {
+        let row = sqlx::query("SELECT * FROM ad_orders WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.as_ref().map(Self::row_to_ad_order))
+    }
+
+    async fn update_ad_order_creative(
+        &self,
+        id: i64,
+        owner_tg_uid: i64,
+        title: &str,
+        target_url: &str,
+        content: &str,
+    ) -> Result<Option<AdOrder>> {
+        validate_ad_order_creative(title, target_url, content)?;
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let row = sqlx::query("SELECT * FROM ad_orders WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let Some(row) = row else {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(None);
+        };
+        let order = Self::row_to_ad_order(&row);
+        if order.owner_tg_uid != owner_tg_uid {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(None);
+        }
+        if !matches!(order.status.as_str(), AD_ORDER_PENDING_PAYMENT | AD_ORDER_PENDING_REVIEW) {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::Config(
+                "订单已进入投放或终结，不能修改创意".into(),
+            ));
+        }
+        let updated = sqlx::query(
+            "UPDATE ad_orders SET title = $2, target_url = $3, content = $4, updated_at = NOW() \
+             WHERE id = $1 RETURNING *",
+        )
+        .bind(id)
+        .bind(title.trim())
+        .bind(target_url.trim())
+        .bind(content.trim())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some(Self::row_to_ad_order(&updated)))
+    }
+
+    async fn list_ad_orders(
+        &self,
+        status: Option<&str>,
+        owner_tg_uid: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>> {
+        let status = status.map(str::trim).filter(|s| !s.is_empty());
+        let rows = sqlx::query(
+            "SELECT * FROM ad_orders \
+             WHERE ($1::text IS NULL OR status = $1) \
+               AND ($2::bigint IS NULL OR owner_tg_uid = $2) \
+             ORDER BY id DESC LIMIT $3",
+        )
+        .bind(status)
+        .bind(owner_tg_uid)
+        .bind(limit.clamp(1, 1000) as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_ad_order).collect())
+    }
+
+    async fn list_ad_orders_for_keyword(
+        &self,
+        kind: &str,
+        keyword: &str,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>> {
+        let keyword_norm = normalize_keyword(keyword);
+        let rows = sqlx::query(
+            "SELECT * FROM ad_orders WHERE kind = $1 AND lower(keyword) = $2 \
+             ORDER BY id DESC LIMIT $3",
+        )
+        .bind(kind)
+        .bind(keyword_norm)
+        .bind(limit.clamp(1, 1000) as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_ad_order).collect())
+    }
+
+    async fn list_active_keyword_rank_orders(
+        &self,
+        keyword: &str,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>> {
+        let keyword_norm = normalize_keyword(keyword);
+        if keyword_norm.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(
+            "SELECT * FROM ad_orders \
+             WHERE kind = 'keyword_rank' AND lower(keyword) = $1 AND status = 'active' \
+               AND (starts_at IS NULL OR starts_at <= $2) AND ends_at > $2 \
+             ORDER BY rank_position ASC NULLS LAST, id ASC LIMIT $3",
+        )
+        .bind(keyword_norm)
+        .bind(now)
+        .bind(limit.clamp(1, 1000) as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_ad_order).collect())
+    }
+
+    async fn list_active_keyword_rank_candidates(
+        &self,
+        query: &str,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>> {
+        let query_norm = normalize_keyword(query);
+        if query_norm.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(
+            "SELECT * FROM ad_orders \
+             WHERE kind = 'keyword_rank' AND status = 'active' \
+               AND (starts_at IS NULL OR starts_at <= $2) AND ends_at > $2 \
+               AND btrim(keyword) <> '' \
+               AND (lower(keyword) = $1 OR strpos($1, lower(keyword)) > 0) \
+             ORDER BY (lower(keyword) = $1) DESC, length(lower(keyword)) DESC, \
+                      rank_position ASC NULLS LAST, id ASC LIMIT $3",
+        )
+        .bind(query_norm)
+        .bind(now)
+        .bind(limit.clamp(1, 1000) as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_ad_order).collect())
+    }
+
+    async fn keyword_traffic_snapshot(
+        &self,
+        keyword: &str,
+        capacity: i32,
+        now: DateTime<Utc>,
+    ) -> Result<KeywordTrafficSnapshot> {
+        let keyword_norm = normalize_keyword(keyword);
+        if keyword_norm.is_empty() {
+            return Ok(KeywordTrafficSnapshot::empty(keyword_norm, capacity, now));
+        }
+        let (y0, y1) = HotWindow::Yesterday.range(now);
+        let (d0, d1) = (y0 - chrono::Duration::days(1), y0);
+        let (w0, w1) = HotWindow::SevenDays.range(now);
+        let (pw0, pw1) = pricing_week_window(now);
+        let since_30d = now - chrono::Duration::days(30);
+
+        let search = sqlx::query(
+            "SELECT \
+               COUNT(*) FILTER (WHERE created_at >= $2 AND created_at < $3)::bigint AS yesterday, \
+               COUNT(*) FILTER (WHERE created_at >= $4 AND created_at < $5)::bigint AS day_before, \
+               COUNT(*) FILTER (WHERE created_at >= $6 AND created_at < $7)::bigint AS seven_day, \
+               COUNT(DISTINCT tg_user_id) FILTER (WHERE created_at >= $6 AND created_at < $7 AND tg_user_id IS NOT NULL)::bigint AS searchers, \
+               COUNT(*) FILTER (WHERE created_at >= $8 AND created_at < $9)::bigint AS pricing_week, \
+               COUNT(DISTINCT tg_user_id) FILTER (WHERE created_at >= $8 AND created_at < $9 AND tg_user_id IS NOT NULL)::bigint AS pricing_searchers \
+             FROM search_logs WHERE query_norm = $1",
+        )
+        .bind(&keyword_norm)
+        .bind(y0)
+        .bind(y1)
+        .bind(d0)
+        .bind(d1)
+        .bind(w0)
+        .bind(w1)
+        .bind(pw0)
+        .bind(pw1)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+
+        let events = sqlx::query(
+            "SELECT \
+               COUNT(*) FILTER (WHERE event_type = 'impression')::bigint AS impressions, \
+               COUNT(*) FILTER (WHERE event_type = 'click')::bigint AS clicks \
+             FROM traffic_events WHERE matched_keyword_norm = $1 AND placement <> '' AND occurred_at >= $2 AND occurred_at < $3",
+        )
+        .bind(&keyword_norm)
+        .bind(y0)
+        .bind(y1)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+
+        let related = sqlx::query(
+            "SELECT \
+               COUNT(*) FILTER (WHERE created_at >= $2 AND created_at < $3)::bigint AS day_before, \
+               COUNT(*) FILTER (WHERE created_at >= $3 AND created_at < $4)::bigint AS yesterday \
+             FROM traffic_events \
+             WHERE matched_keyword_norm = $1 AND event_type = 'impression' AND placement <> '' \
+               AND query_norm <> '' AND query_norm <> matched_keyword_norm",
+        )
+        .bind(&keyword_norm)
+        .bind(d0)
+        .bind(y0)
+        .bind(y1)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+
+        let orders = sqlx::query(
+            "SELECT \
+               COUNT(DISTINCT rank_position) FILTER (WHERE status = 'pending_review' OR (status = 'active' AND ends_at > $2))::bigint AS occupied, \
+               COUNT(*) FILTER (WHERE status IN ('pending_review', 'active', 'completed') AND created_at >= $3)::bigint AS paid_30d \
+             FROM ad_orders WHERE kind = 'keyword_rank' AND lower(keyword) = $1",
+        )
+        .bind(&keyword_norm)
+        .bind(now)
+        .bind(since_30d)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+
+        let last_paid_price_cents: Option<i64> = sqlx::query_scalar(
+            "SELECT price_cents FROM ad_orders \
+             WHERE kind = 'keyword_rank' AND lower(keyword) = $1 \
+               AND status IN ('pending_review', 'active', 'completed') \
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        .bind(&keyword_norm)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+
+        let prefix = format!("keyword_rank:{keyword_norm}:");
+        let reminder_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM ad_inventory_reminders \
+             WHERE left(inventory_key, length($1)) = $1",
+        )
+        .bind(&prefix)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+
+        let occupied_ranks = orders.try_get::<i64, _>("occupied").unwrap_or(0).max(0) as usize;
+        let open_ranks = (capacity.max(0) as usize).saturating_sub(occupied_ranks);
+        Ok(KeywordTrafficSnapshot {
+            keyword_norm,
+            computed_at: now,
+            yesterday_searches: search.get("yesterday"),
+            day_before_searches: search.get("day_before"),
+            seven_day_searches: search.get("seven_day"),
+            seven_day_unique_searchers: search.get("searchers"),
+            pricing_week_start: pw0,
+            pricing_week_end: pw1,
+            pricing_week_searches: search.get("pricing_week"),
+            pricing_week_unique_searchers: search.get("pricing_searchers"),
+            related_impressions_yesterday: related.try_get::<i64, _>("yesterday").unwrap_or(0),
+            related_impressions_day_before: related.try_get::<i64, _>("day_before").unwrap_or(0),
+            occupied_ranks,
+            open_ranks,
+            reminder_count,
+            paid_orders_30d: orders.try_get::<i64, _>("paid_30d").unwrap_or(0),
+            last_paid_price_cents,
+            ad_impressions_yesterday: events.try_get::<i64, _>("impressions").unwrap_or(0),
+            ad_clicks_yesterday: events.try_get::<i64, _>("clicks").unwrap_or(0),
+        })
+    }
+
+    async fn record_traffic_events(&self, events: &[TrafficEvent]) -> Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now();
+        let mut touched_tasks: Vec<i64> = Vec::new();
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        for event in events {
+            let occurred_at = event.occurred_at.unwrap_or(now);
+            let received_at = event.received_at.unwrap_or(now);
+            sqlx::query(
+                r#"
+                INSERT INTO traffic_events
+                    (event_type, occurred_at, received_at, tg_user_id, identity_source,
+                     traffic_token, search_task_id, order_id, campaign_id, entry_kind, surface,
+                     bot_username, source_chat_id, source_group_id, target_kind, target_ref,
+                     target_url, placement, rank_position, query_norm, matched_keyword_norm,
+                     attribution_level, meta, dedupe_key)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+                ON CONFLICT DO NOTHING
+                "#,
+            )
+            .bind(&event.event_type)
+            .bind(occurred_at)
+            .bind(received_at)
+            .bind(event.tg_user_id)
+            .bind(&event.identity_source)
+            .bind(&event.traffic_token)
+            .bind(event.search_task_id)
+            .bind(event.order_id)
+            .bind(event.campaign_id)
+            .bind(&event.entry_kind)
+            .bind(&event.surface)
+            .bind(&event.bot_username)
+            .bind(event.source_chat_id)
+            .bind(event.source_group_id)
+            .bind(&event.target_kind)
+            .bind(&event.target_ref)
+            .bind(&event.target_url)
+            .bind(&event.placement)
+            .bind(event.rank_position.map(|rank| rank as i16))
+            .bind(&event.query_norm)
+            .bind(&event.matched_keyword_norm)
+            .bind(&event.attribution_level)
+            .bind(&event.meta)
+            .bind(&event.dedupe_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if event.surface == "search_callback" {
+                if let Some(task_id) = event.search_task_id {
+                    touched_tasks.push(task_id);
+                }
+            }
+        }
+        for task_id in touched_tasks {
+            sqlx::query(
+                r#"
+                UPDATE search_tasks SET
+                    revision = revision + 1,
+                    interaction_count = interaction_count + 1,
+                    last_interaction_at = NOW(),
+                    updated_at = NOW()
+                WHERE id = $1
+                "#,
+            )
+            .bind(task_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn list_traffic_events(
+        &self,
+        task_id: Option<i64>,
+        order_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<TrafficEvent>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT * FROM traffic_events
+            WHERE ($1::bigint IS NULL OR search_task_id = $1)
+              AND ($2::bigint IS NULL OR order_id = $2)
+            ORDER BY id ASC
+            LIMIT $3
+            "#,
+        )
+        .bind(task_id)
+        .bind(order_id)
+        .bind(limit.clamp(1, 5000) as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_traffic_event).collect())
+    }
+
+    async fn create_traffic_tokens(&self, tokens: &[TrafficToken]) -> Result<()> {
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        for token in tokens {
+            sqlx::query(
+                r#"
+                INSERT INTO traffic_tokens
+                    (token, purpose, creator_tg_uid, bot_id, bot_username, entry_kind,
+                     search_task_id, order_id, campaign_id, source_chat_id, target_kind,
+                     target_ref, target_url, meta, expires_at, single_use, used_at, created_at)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,COALESCE($18, NOW()))
+                ON CONFLICT (token) DO NOTHING
+                "#,
+            )
+            .bind(&token.token)
+            .bind(&token.purpose)
+            .bind(token.creator_tg_uid)
+            .bind(token.bot_id)
+            .bind(&token.bot_username)
+            .bind(&token.entry_kind)
+            .bind(token.search_task_id)
+            .bind(token.order_id)
+            .bind(token.campaign_id)
+            .bind(token.source_chat_id)
+            .bind(&token.target_kind)
+            .bind(&token.target_ref)
+            .bind(&token.target_url)
+            .bind(&token.meta)
+            .bind(token.expires_at)
+            .bind(token.single_use)
+            .bind(token.used_at)
+            .bind(token.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn get_traffic_token(&self, token: &str) -> Result<Option<TrafficToken>> {
+        let token = token.trim();
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let row = sqlx::query("SELECT * FROM traffic_tokens WHERE token = $1")
+            .bind(token)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.as_ref().map(Self::row_to_traffic_token))
+    }
+
+    async fn consume_traffic_token(&self, token: &str) -> Result<Option<TrafficToken>> {
+        let token = token.trim();
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let row = sqlx::query("SELECT * FROM traffic_tokens WHERE token = $1 FOR UPDATE")
+            .bind(token)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let mut record = Self::row_to_traffic_token(&row);
+        if !record.is_usable(Utc::now()) {
+            return Ok(None);
+        }
+        if record.single_use {
+            let used_at = Utc::now();
+            sqlx::query("UPDATE traffic_tokens SET used_at = NOW() WHERE token = $1")
+                .bind(token)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            record.used_at = Some(used_at);
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some(record))
+    }
+
+    async fn find_traffic_token_by_target(
+        &self,
+        purpose: &str,
+        target_ref: &str,
+    ) -> Result<Option<TrafficToken>> {
+        let row = sqlx::query(
+            r#"
+            SELECT * FROM traffic_tokens
+            WHERE purpose = $1 AND target_ref = $2
+              AND (expires_at IS NULL OR expires_at > NOW())
+              AND (NOT single_use OR used_at IS NULL)
+            ORDER BY created_at DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(purpose)
+        .bind(target_ref)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.as_ref().map(Self::row_to_traffic_token))
+    }
+
+    async fn set_ad_inventory_reminder(
+        &self,
+        owner_tg_uid: i64,
+        inventory_key: &str,
+        subscribed: bool,
+    ) -> Result<()> {
+        let key = inventory_key.trim();
+        if owner_tg_uid <= 0 || key.is_empty() {
+            return Err(SousouError::Config("ad_reminder: 参数无效".into()));
+        }
+        if subscribed {
+            sqlx::query(
+                "INSERT INTO ad_inventory_reminders (owner_tg_uid, inventory_key) VALUES ($1, $2) \
+                 ON CONFLICT (owner_tg_uid, inventory_key) DO NOTHING",
+            )
+            .bind(owner_tg_uid)
+            .bind(key)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        } else {
+            sqlx::query("DELETE FROM ad_inventory_reminders WHERE owner_tg_uid = $1 AND inventory_key = $2")
+                .bind(owner_tg_uid)
+                .bind(key)
+                .execute(&self.pg)
+                .await
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    async fn list_ad_inventory_reminders(&self, owner_tg_uid: i64) -> Result<Vec<String>> {
+        let rows = sqlx::query_scalar(
+            "SELECT inventory_key FROM ad_inventory_reminders WHERE owner_tg_uid = $1 ORDER BY inventory_key",
+        )
+        .bind(owner_tg_uid)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows)
+    }
+
+    async fn count_ad_inventory_reminders(&self, inventory_key: &str) -> Result<i64> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM ad_inventory_reminders WHERE inventory_key = $1",
+        )
+        .bind(inventory_key.trim())
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(count)
+    }
+
+    async fn review_ad_order(&self, id: i64, approve: bool, note: &str) -> Result<Option<AdOrder>> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let row = sqlx::query("SELECT * FROM ad_orders WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let Some(row) = row else {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(None);
+        };
+        let order = Self::row_to_ad_order(&row);
+        if order.status != AD_ORDER_PENDING_REVIEW {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::Config(format!(
+                "订单当前状态为 {}，不能审核",
+                order.status
+            )));
+        }
+        if approve && order.kind == AD_KIND_KEYWORD_RANK && order.target_url.trim().is_empty() {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::Config(
+                "关键词排名订单缺少投放链接，待补全创意后再审核".into(),
+            ));
+        }
+        let note = note.trim();
+        let updated = if approve {
+            if order.kind == AD_KIND_KEYWORD_RANK {
+                // 固定名次库存：直接激活订单，不创建通用竞价影子。
+                let updated = sqlx::query(
+                    "UPDATE ad_orders SET status = 'active', review_note = $2, reviewed_at = NOW(), \
+                     starts_at = NOW(), ends_at = NOW() + ($3::int * INTERVAL '1 day'), delivered_at = NOW(), \
+                     updated_at = NOW() WHERE id = $1 RETURNING *",
+                )
+                .bind(order.id)
+                .bind(note)
+                .bind(order.duration_days)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                Self::row_to_ad_order(&updated)
+            } else if let Some(placement) = ad_placement_for_kind(&order.kind) {
+                let keywords: Vec<String> = if order.keyword.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![order.keyword.trim().to_string()]
+                };
+                let bid_weight = (order.price_cents / (order.duration_days.max(1) as i64))
+                    .clamp(1, i32::MAX as i64) as i32;
+                let campaign = sqlx::query(
+                    "INSERT INTO ad_campaigns \
+                     (owner_tg_uid, advertiser, placement, keywords, match_mode, title, target_url, is_nsfw, \
+                      bid_cpm_cents, daily_budget_cents, audit_status, is_active, review_note, prepaid, order_id) \
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,0,'approved',TRUE,'',TRUE,$10) RETURNING id",
+                )
+                .bind(order.owner_tg_uid)
+                .bind(format!("UID:{}", order.owner_tg_uid))
+                .bind(placement)
+                .bind(&keywords)
+                .bind(&order.match_mode)
+                .bind(&order.title)
+                .bind(&order.target_url)
+                .bind(order.is_nsfw)
+                .bind(bid_weight)
+                .bind(order.id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                let _campaign_id: i64 = campaign.get("id");
+                let updated = sqlx::query(
+                    "UPDATE ad_orders SET status = 'active', review_note = $2, reviewed_at = NOW(), \
+                     starts_at = NOW(), ends_at = NOW() + ($3::int * INTERVAL '1 day'), delivered_at = NOW(), \
+                     updated_at = NOW() WHERE id = $1 RETURNING *",
+                )
+                .bind(order.id)
+                .bind(note)
+                .bind(order.duration_days)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                Self::row_to_ad_order(&updated)
+            } else {
+                let updated = sqlx::query(
+                    "UPDATE ad_orders SET status = 'dispatching', review_note = $2, reviewed_at = NOW(), \
+                     updated_at = NOW() WHERE id = $1 RETURNING *",
+                )
+                .bind(order.id)
+                .bind(note)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                Self::row_to_ad_order(&updated)
+            }
+        } else {
+            let updated = sqlx::query(
+                "UPDATE ad_orders SET status = 'rejected', review_note = $2, reviewed_at = NOW(), \
+                 refunded_at = NOW(), updated_at = NOW() WHERE id = $1 RETURNING *",
+            )
+            .bind(order.id)
+            .bind(note)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            Self::refund_ad_order_wallet(&mut tx, &order).await?;
+            Self::row_to_ad_order(&updated)
+        };
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some(updated))
+    }
+
+    async fn mark_ad_order_delivered(&self, id: i64, message_id: Option<i64>) -> Result<Option<AdOrder>> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let row = sqlx::query("SELECT * FROM ad_orders WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let Some(row) = row else {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(None);
+        };
+        let order = Self::row_to_ad_order(&row);
+        if !order.is_external()
+            || !matches!(order.status.as_str(), AD_ORDER_DISPATCHING | AD_ORDER_DELIVERY_ISSUE)
+        {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::Config("只有待投放/投放异常的外部广告订单可以确认投放".into()));
+        }
+        let updated = sqlx::query(
+            "UPDATE ad_orders SET status = 'active', starts_at = NOW(), \
+             ends_at = NOW() + ($3::int * INTERVAL '1 day'), delivered_at = NOW(), \
+             delivery_message_id = COALESCE($2, delivery_message_id), delivery_error = '', updated_at = NOW() \
+             WHERE id = $1 RETURNING *",
+        )
+        .bind(order.id)
+        .bind(message_id)
+        .bind(order.duration_days)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some(Self::row_to_ad_order(&updated)))
+    }
+
+    async fn mark_ad_order_delivery_issue(&self, id: i64, error: &str) -> Result<Option<AdOrder>> {
+        let row = sqlx::query(
+            "UPDATE ad_orders SET status = 'delivery_issue', delivery_error = $2, updated_at = NOW() \
+             WHERE id = $1 AND status IN ('dispatching', 'delivery_issue') \
+               AND kind IN ('group_pinned_carousel', 'channel_ad') RETURNING *",
+        )
+        .bind(id)
+        .bind(error.trim())
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.as_ref().map(Self::row_to_ad_order))
+    }
+
+    async fn refund_ad_order(&self, id: i64, note: &str) -> Result<Option<AdOrder>> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let row = sqlx::query("SELECT * FROM ad_orders WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let Some(row) = row else {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(None);
+        };
+        let order = Self::row_to_ad_order(&row);
+        if matches!(order.status.as_str(), AD_ORDER_REFUNDED | AD_ORDER_REJECTED) {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(Some(order));
+        }
+        if matches!(order.status.as_str(), AD_ORDER_ACTIVE | AD_ORDER_COMPLETED) {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::Config("已开始投放的订单不能直接退款".into()));
+        }
+        if order.status == AD_ORDER_PENDING_PAYMENT {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(SousouError::Config("未支付订单不能退款".into()));
+        }
+        let updated = sqlx::query(
+            "UPDATE ad_orders SET status = 'refunded', refunded_at = NOW(), \
+             review_note = COALESCE(NULLIF($2, ''), review_note), updated_at = NOW() \
+             WHERE id = $1 RETURNING *",
+        )
+        .bind(order.id)
+        .bind(note.trim())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        Self::refund_ad_order_wallet(&mut tx, &order).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some(Self::row_to_ad_order(&updated)))
+    }
+
+    async fn expire_ad_orders(&self, now: DateTime<Utc>) -> Result<u64> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let rows = sqlx::query(
+            "SELECT id FROM ad_orders WHERE status = 'active' AND ends_at IS NOT NULL AND ends_at <= $1 FOR UPDATE",
+        )
+        .bind(now)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let ids: Vec<i64> = rows.iter().map(|r| r.get("id")).collect();
+        if ids.is_empty() {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(0);
+        }
+        sqlx::query("UPDATE ad_orders SET status = 'completed', updated_at = NOW() WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query("UPDATE ad_campaigns SET is_active = FALSE WHERE order_id = ANY($1)")
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(ids.len() as u64)
+    }
+
+    async fn list_ad_revenue_candidates(&self) -> Result<Vec<AdRevenueCandidate>> {
+        let rows = sqlx::query(
+            "SELECT o.id AS order_id, o.slot_id, o.slot_name, o.target_chat, \
+                    g.owner_tg_uid AS beneficiary_uid, o.price_cents, o.revenue_share_bps \
+             FROM ad_orders o \
+             JOIN group_settings g ON ( \
+                 g.chat_id::text = btrim(o.target_chat) \
+                 OR (btrim(o.target_chat) LIKE '@%' \
+                     AND lower(ltrim(COALESCE(g.chat_username, ''), '@')) = lower(substring(btrim(o.target_chat) FROM 2))) \
+             ) \
+             WHERE o.status IN ('active', 'completed') \
+               AND o.revenue_share_bps > 0 AND btrim(o.target_chat) <> '' \
+               AND g.owner_tg_uid > 0 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM wallet_transactions w \
+                   WHERE w.tx_id = 'adrev:order:' || o.id::text \
+               )",
+        )
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| AdRevenueCandidate {
+                order_id: r.get("order_id"),
+                slot_id: r.get("slot_id"),
+                slot_name: r.get("slot_name"),
+                target_chat: r.get("target_chat"),
+                beneficiary_uid: r.get("beneficiary_uid"),
+                price_cents: r.get("price_cents"),
+                revenue_share_bps: r.get("revenue_share_bps"),
+            })
+            .collect())
+    }
+
     async fn record_search_log(
         &self,
         tg_user_id: Option<i64>,
@@ -2028,13 +3359,15 @@ impl StorageRepository for PostgresRedisStorage {
         latency_ms: u64,
         chat_type: &str,
     ) -> Result<()> {
+        let query_norm = normalize_keyword(query);
         let _ = sqlx::query(
-            "INSERT INTO search_logs (tg_user_id, source_group_id, bot_username, query_raw, category, result_count, latency_ms, source_chat_type) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+            "INSERT INTO search_logs (tg_user_id, source_group_id, bot_username, query_raw, query_norm, category, result_count, latency_ms, source_chat_type) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         )
         .bind(tg_user_id)
         .bind(source_group_id)
         .bind(bot_username)
         .bind(query)
+        .bind(&query_norm)
         .bind(category)
         .bind(result_count as i32)
         .bind(latency_ms as i32)
@@ -2059,14 +3392,17 @@ impl StorageRepository for PostgresRedisStorage {
         bot_profile: &str,
         section: &str,
         result_source: &str,
+        search_task_id: Option<i64>,
     ) -> Result<()> {
+        let query_norm = normalize_keyword(query);
         let _ = sqlx::query(
-            "INSERT INTO search_logs (tg_user_id, source_group_id, bot_username, query_raw, category, result_count, latency_ms, source_chat_type, branch, bot_profile, section, result_source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+            "INSERT INTO search_logs (tg_user_id, source_group_id, bot_username, query_raw, query_norm, category, result_count, latency_ms, source_chat_type, branch, bot_profile, section, result_source, search_task_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING",
         )
         .bind(tg_user_id)
         .bind(source_group_id)
         .bind(bot_username)
         .bind(query)
+        .bind(&query_norm)
         .bind(category)
         .bind(result_count as i32)
         .bind(latency_ms as i32)
@@ -2075,6 +3411,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(bot_profile)
         .bind(section)
         .bind(result_source)
+        .bind(search_task_id)
         .execute(&self.pg)
         .await;
         Ok(())
@@ -2286,6 +3623,303 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(rows.iter().map(Self::row_to_wallet).collect())
     }
 
+    // ------------------------------------------------------------------
+    // Earning engine: referrals, unified credits, settlement inputs
+    // ------------------------------------------------------------------
+
+    async fn get_referral(&self, invitee_uid: i64) -> Result<Option<Referral>> {
+        let row = sqlx::query(
+            "SELECT invitee_uid, inviter_uid, grand_uid, source_bot_username, created_at FROM referrals WHERE invitee_uid = $1",
+        )
+        .bind(invitee_uid)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(|r| Referral {
+            invitee_uid: r.get("invitee_uid"),
+            inviter_uid: r.get("inviter_uid"),
+            grand_uid: r.get("grand_uid"),
+            source_bot_username: r.get("source_bot_username"),
+            created_at: r.get("created_at"),
+        }))
+    }
+
+    async fn bind_referral(&self, referral: &Referral) -> Result<bool> {
+        let res = sqlx::query(
+            "INSERT INTO referrals (invitee_uid, inviter_uid, grand_uid, source_bot_username, created_at) \
+             VALUES ($1,$2,$3,$4,$5) ON CONFLICT (invitee_uid) DO NOTHING",
+        )
+        .bind(referral.invitee_uid)
+        .bind(referral.inviter_uid)
+        .bind(referral.grand_uid)
+        .bind(&referral.source_bot_username)
+        .bind(referral.created_at)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn user_has_search_activity(&self, tg_user_id: i64) -> Result<bool> {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM search_tasks WHERE tg_user_id = $1 LIMIT 1)",
+        )
+        .bind(tg_user_id)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(exists)
+    }
+
+    async fn count_earning_events(&self, beneficiary_uid: i64, tx_kind: &str, source_ref: &str) -> Result<i64> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM wallet_transactions \
+             WHERE tg_user_id = $1 AND tx_kind = $2 AND source_ref = $3 AND balance_kind = 'earning' AND amount_cents > 0",
+        )
+        .bind(beneficiary_uid)
+        .bind(tx_kind)
+        .bind(source_ref)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(n)
+    }
+
+    async fn credit_earning(&self, req: &EarningCreditRequest) -> Result<EarningCreditOutcome> {
+        if req.amount_cents <= 0 {
+            return Err(SousouError::Internal("earning amount must be positive".into()));
+        }
+        if req.beneficiary_uid <= 0 {
+            return Err(SousouError::Internal("earning beneficiary must be positive".into()));
+        }
+        if req.tx_id.trim().is_empty() {
+            return Err(SousouError::Internal("earning tx_id must not be empty".into()));
+        }
+        if !is_earning_tx_kind(&req.tx_kind) {
+            return Err(SousouError::Internal(format!("unsupported earning tx_kind: {}", req.tx_kind)));
+        }
+        let has_caps = req.user_daily_cap_cents.is_some()
+            || req.user_lifetime_cap_cents.is_some()
+            || req.global_daily_cap_cents.is_some();
+        if has_caps && req.earning_day.is_none() {
+            return Err(SousouError::Internal("earning caps require earning_day".into()));
+        }
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        if req.global_daily_cap_cents.is_some() {
+            let key = format!(
+                "earning:{}:{}",
+                req.tx_kind,
+                req.earning_day.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default()
+            );
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+                .bind(&key)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        }
+        let _wallet = Self::lock_wallet(&mut tx, req.beneficiary_uid).await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM wallet_transactions WHERE tx_id = $1)",
+        )
+        .bind(&req.tx_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if exists {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(EarningCreditOutcome::Duplicate);
+        }
+        if let Some(cap) = req.user_daily_cap_cents {
+            let spent: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(amount_cents), 0)::bigint FROM wallet_transactions \
+                 WHERE tg_user_id = $1 AND tx_kind = $2 AND balance_kind = 'earning' \
+                   AND amount_cents > 0 AND earning_day = $3::date",
+            )
+            .bind(req.beneficiary_uid)
+            .bind(&req.tx_kind)
+            .bind(req.earning_day.unwrap())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if spent.saturating_add(req.amount_cents) > cap {
+                tx.rollback().await.map_err(db_err)?;
+                return Ok(EarningCreditOutcome::Capped);
+            }
+        }
+        if let Some(cap) = req.user_lifetime_cap_cents {
+            let spent: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(amount_cents), 0)::bigint FROM wallet_transactions \
+                 WHERE tg_user_id = $1 AND tx_kind = $2 AND balance_kind = 'earning' AND amount_cents > 0",
+            )
+            .bind(req.beneficiary_uid)
+            .bind(&req.tx_kind)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if spent.saturating_add(req.amount_cents) > cap {
+                tx.rollback().await.map_err(db_err)?;
+                return Ok(EarningCreditOutcome::Capped);
+            }
+        }
+        if let Some(cap) = req.global_daily_cap_cents {
+            let spent: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(amount_cents), 0)::bigint FROM wallet_transactions \
+                 WHERE tx_kind = $1 AND balance_kind = 'earning' AND amount_cents > 0 \
+                   AND earning_day = $2::date",
+            )
+            .bind(&req.tx_kind)
+            .bind(req.earning_day.unwrap())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if spent.saturating_add(req.amount_cents) > cap {
+                tx.rollback().await.map_err(db_err)?;
+                return Ok(EarningCreditOutcome::Capped);
+            }
+        }
+        let fresh = Self::insert_ledger_src(
+            &mut tx,
+            &req.tx_id,
+            req.beneficiary_uid,
+            &req.tx_kind,
+            BalanceKind::Earning,
+            req.amount_cents,
+            &req.memo,
+            &req.source_ref,
+            req.earning_day,
+        )
+        .await?;
+        if !fresh {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(EarningCreditOutcome::Duplicate);
+        }
+        sqlx::query(
+            "UPDATE wallets SET earning_balance_cents = earning_balance_cents + $2, \
+             total_earned_cents = total_earned_cents + $2, updated_at = NOW() WHERE tg_user_id = $1",
+        )
+        .bind(req.beneficiary_uid)
+        .bind(req.amount_cents)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(EarningCreditOutcome::Credited)
+    }
+
+    async fn sum_earning_by_kind(&self, beneficiary_uid: i64) -> Result<HashMap<String, i64>> {
+        let rows = sqlx::query(
+            "SELECT tx_kind, COALESCE(SUM(amount_cents), 0)::bigint AS total FROM wallet_transactions \
+             WHERE tg_user_id = $1 AND balance_kind = 'earning' GROUP BY tx_kind",
+        )
+        .bind(beneficiary_uid)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(|r| (r.get("tx_kind"), r.get("total"))).collect())
+    }
+
+    async fn list_pending_invite_rewards(&self, valid_within_days: i64) -> Result<Vec<InviteRewardCandidate>> {
+        let rows = sqlx::query(
+            "SELECT r.invitee_uid, r.inviter_uid AS beneficiary_uid, 1 AS level \
+             FROM referrals r \
+             WHERE r.inviter_uid > 0 AND r.inviter_uid <> r.invitee_uid \
+               AND EXISTS (SELECT 1 FROM search_tasks t WHERE t.tg_user_id = r.invitee_uid \
+                           AND t.status = 'done' AND t.result_count > 0 AND btrim(t.keyword) <> '' \
+                           AND t.entry_kind IN ('bot_private', 'own_search_group', 'miniapp') \
+                           AND t.created_at >= r.created_at \
+                           AND t.created_at <= r.created_at + make_interval(days => $1::int)) \
+               AND NOT EXISTS (SELECT 1 FROM wallet_transactions w \
+                               WHERE w.tx_id = 'invite:l1:' || r.inviter_uid::text || ':' || r.invitee_uid::text) \
+             UNION ALL \
+             SELECT r.invitee_uid, r.grand_uid AS beneficiary_uid, 2 AS level \
+             FROM referrals r \
+             WHERE r.grand_uid IS NOT NULL AND r.grand_uid > 0 \
+               AND r.grand_uid <> r.invitee_uid AND r.grand_uid <> r.inviter_uid \
+               AND EXISTS (SELECT 1 FROM search_tasks t WHERE t.tg_user_id = r.invitee_uid \
+                           AND t.status = 'done' AND t.result_count > 0 AND btrim(t.keyword) <> '' \
+                           AND t.entry_kind IN ('bot_private', 'own_search_group', 'miniapp') \
+                           AND t.created_at >= r.created_at \
+                           AND t.created_at <= r.created_at + make_interval(days => $1::int)) \
+               AND NOT EXISTS (SELECT 1 FROM wallet_transactions w \
+                               WHERE w.tx_id = 'invite:l2:' || r.grand_uid::text || ':' || r.invitee_uid::text) \
+             ORDER BY 3, 2, 1",
+        )
+        .bind(valid_within_days.clamp(1, 90) as i32)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| InviteRewardCandidate {
+                invitee_uid: r.get("invitee_uid"),
+                beneficiary_uid: r.get("beneficiary_uid"),
+                level: r.get("level"),
+            })
+            .collect())
+    }
+
+    async fn list_search_reward_candidates(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<SearchRewardCandidate>> {
+        let rows = sqlx::query(
+            "SELECT r.invitee_uid, r.inviter_uid, r.grand_uid, COUNT(t.id)::bigint AS valid_searches \
+             FROM referrals r \
+             JOIN search_tasks t ON t.tg_user_id = r.invitee_uid \
+             WHERE t.status = 'done' AND t.result_count > 0 AND btrim(t.keyword) <> '' \
+               AND t.entry_kind IN ('bot_private', 'own_search_group', 'miniapp') \
+               AND t.created_at >= r.created_at AND t.created_at >= $1 AND t.created_at < $2 \
+             GROUP BY r.invitee_uid, r.inviter_uid, r.grand_uid \
+             HAVING COUNT(t.id) > 0",
+        )
+        .bind(start)
+        .bind(end)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| SearchRewardCandidate {
+                invitee_uid: r.get("invitee_uid"),
+                inviter_uid: r.get("inviter_uid"),
+                grand_uid: r.get("grand_uid"),
+                valid_searches: r.get("valid_searches"),
+            })
+            .collect())
+    }
+
+    async fn list_group_uv_reward_candidates(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<GroupUvRewardCandidate>> {
+        let rows = sqlx::query(
+            "SELECT g.chat_id AS group_id, g.owner_tg_uid, COUNT(DISTINCT t.tg_user_id)::bigint AS unique_searchers \
+             FROM group_settings g \
+             JOIN search_tasks t ON t.source_group_id = g.chat_id \
+             WHERE g.owner_tg_uid > 0 \
+               AND t.entry_kind = 'own_search_group' \
+               AND t.tg_user_id IS NOT NULL AND t.tg_user_id > 0 AND t.tg_user_id <> g.owner_tg_uid \
+               AND t.status = 'done' AND t.result_count > 0 AND btrim(t.keyword) <> '' \
+               AND t.created_at >= $1 AND t.created_at < $2 \
+             GROUP BY g.chat_id, g.owner_tg_uid",
+        )
+        .bind(start)
+        .bind(end)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| GroupUvRewardCandidate {
+                group_id: r.get("group_id"),
+                owner_tg_uid: r.get("owner_tg_uid"),
+                unique_searchers: r.get("unique_searchers"),
+            })
+            .collect())
+    }
+
     async fn list_search_users(&self, limit: usize) -> Result<Vec<(i64, i64, DateTime<Utc>)>> {
         let rows = sqlx::query(
             r#"
@@ -2378,7 +4012,7 @@ impl StorageRepository for PostgresRedisStorage {
 
     async fn list_wallet_transactions(&self, tg_user_id: Option<i64>, limit: usize) -> Result<Vec<WalletTransaction>> {
         let rows = sqlx::query(
-            "SELECT tx_id, tg_user_id, tx_kind, amount_cents, balance_kind, memo, created_at FROM wallet_transactions \
+            "SELECT tx_id, tg_user_id, tx_kind, amount_cents, balance_kind, memo, source_ref, earning_day, created_at FROM wallet_transactions \
              WHERE ($1::bigint IS NULL OR tg_user_id = $1) ORDER BY created_at DESC LIMIT $2",
         )
         .bind(tg_user_id)
@@ -2395,6 +4029,8 @@ impl StorageRepository for PostgresRedisStorage {
                 amount_cents: r.get("amount_cents"),
                 balance_kind: r.get("balance_kind"),
                 memo: r.get("memo"),
+                source_ref: r.get("source_ref"),
+                earning_day: r.get("earning_day"),
                 created_at: r.get("created_at"),
             })
             .collect())
@@ -2411,7 +4047,7 @@ impl StorageRepository for PostgresRedisStorage {
                     WHERE tx_kind = 'ad_spend' AND created_at >= CURRENT_DATE) AS spend_today,
                 (SELECT COUNT(*) FROM withdrawal_requests WHERE status = 'pending') AS wd_count,
                 (SELECT COALESCE(SUM(amount_cents), 0)::bigint FROM withdrawal_requests WHERE status = 'pending') AS wd_cents,
-                (SELECT COUNT(*) FROM ad_campaigns WHERE audit_status = 'pending') AS ads_pending,
+                (SELECT COUNT(*) FROM ad_orders WHERE status = 'pending_review') AS ads_pending,
                 (SELECT COUNT(*) FROM content_reports WHERE status = 'open') AS reports_open,
                 (SELECT COUNT(*) FROM tg_peers WHERE status = 'pending') AS peers_pending
             "#,
@@ -4078,16 +5714,17 @@ impl StorageRepository for PostgresRedisStorage {
         let row = sqlx::query(
             r#"
             INSERT INTO search_tasks
-                (query_token, source_kind, bot_id, bot_username, chat_id, chat_title,
+                (query_token, entry_kind, traffic_token, bot_id, bot_username, chat_id, chat_title,
                  source_group_id, tg_user_id, user_name, keyword, filters, status,
                  aggregation_state, result_count, latency_ms, message_id, collection_task_id,
-                 revision, interaction_count, error, expires_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+                 revision, interaction_count, error, expires_at, created_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,COALESCE($23, NOW()))
             RETURNING *
             "#,
         )
         .bind(&task.query_token)
-        .bind(if task.source_kind.trim().is_empty() { "bot_private" } else { task.source_kind.trim() })
+        .bind(if task.entry_kind.trim().is_empty() { "bot_private" } else { task.entry_kind.trim() })
+        .bind(&task.traffic_token)
         .bind(task.bot_id)
         .bind(&task.bot_username)
         .bind(task.chat_id)
@@ -4107,6 +5744,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(task.interaction_count)
         .bind(&task.error)
         .bind(expires_at)
+        .bind(task.created_at)
         .fetch_one(&self.pg)
         .await
         .map_err(db_err)?;
@@ -4140,7 +5778,7 @@ impl StorageRepository for PostgresRedisStorage {
     async fn list_search_tasks(
         &self,
         status: Option<&str>,
-        source_kind: Option<&str>,
+        entry_kind: Option<&str>,
         q: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SearchTask>> {
@@ -4149,7 +5787,7 @@ impl StorageRepository for PostgresRedisStorage {
             r#"
             SELECT * FROM search_tasks
             WHERE ($1::text IS NULL OR status = $1)
-              AND ($2::text IS NULL OR source_kind = $2)
+              AND ($2::text IS NULL OR entry_kind = $2)
               AND ($3::text IS NULL
                    OR keyword ILIKE '%' || $3 || '%'
                    OR user_name ILIKE '%' || $3 || '%'
@@ -4160,7 +5798,7 @@ impl StorageRepository for PostgresRedisStorage {
             "#,
         )
         .bind(status)
-        .bind(source_kind)
+        .bind(entry_kind)
         .bind(needle)
         .bind(limit.max(1) as i64)
         .fetch_all(&self.pg)
@@ -4251,44 +5889,19 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn record_search_task_event(
-        &self,
-        task_id: i64,
-        kind: &str,
-        payload: &serde_json::Value,
-    ) -> Result<SearchTaskEvent> {
-        let payload = if payload.is_null() { serde_json::json!({}) } else { payload.clone() };
-        let mut tx = self.pg.begin().await.map_err(db_err)?;
-        let row = sqlx::query(
-            "INSERT INTO search_task_events (task_id, kind, payload) VALUES ($1,$2,$3) RETURNING *",
-        )
-        .bind(task_id)
-        .bind(kind)
-        .bind(payload)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        sqlx::query(
-            r#"
-            UPDATE search_tasks SET
-                revision = revision + 1,
-                interaction_count = interaction_count + 1,
-                last_interaction_at = NOW(),
-                updated_at = NOW()
-            WHERE id = $1
-            "#,
-        )
-        .bind(task_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        tx.commit().await.map_err(db_err)?;
-        Ok(Self::row_to_search_task_event(&row))
-    }
-
     async fn list_search_task_events(&self, task_id: i64, limit: usize) -> Result<Vec<SearchTaskEvent>> {
         let rows = sqlx::query(
-            "SELECT * FROM search_task_events WHERE task_id = $1 ORDER BY id ASC LIMIT $2",
+            r#"
+            SELECT id,
+                   search_task_id AS task_id,
+                   COALESCE(meta->>'legacy_kind', event_type) AS kind,
+                   meta AS payload,
+                   occurred_at AS created_at
+            FROM traffic_events
+            WHERE search_task_id = $1
+            ORDER BY id ASC
+            LIMIT $2
+            "#,
         )
         .bind(task_id)
         .bind(limit.max(1) as i64)
@@ -4846,6 +6459,29 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(row.as_ref().map(row_to_ranking_snapshot))
     }
 
+    async fn keyword_search_count(
+        &self,
+        keyword: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<i64> {
+        let needle = normalize_keyword(keyword);
+        if needle.is_empty() {
+            return Ok(0);
+        }
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM search_logs \
+             WHERE created_at >= $1 AND created_at < $2 AND query_norm = $3",
+        )
+        .bind(from)
+        .bind(to)
+        .bind(needle)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(count)
+    }
+
     async fn hot_keywords(
         &self,
         from: DateTime<Utc>,
@@ -4853,9 +6489,11 @@ impl StorageRepository for PostgresRedisStorage {
         limit: usize,
     ) -> Result<Vec<(String, i64)>> {
         let rows = sqlx::query(
-            "SELECT query_raw, COUNT(*)::bigint AS n FROM search_logs
+            "SELECT CASE WHEN query_norm <> '' THEN query_norm ELSE lower(btrim(query_raw)) END AS kw,
+                    COUNT(*)::bigint AS n
+             FROM search_logs
              WHERE created_at >= $1 AND created_at < $2 AND btrim(query_raw) <> ''
-             GROUP BY query_raw ORDER BY n DESC, query_raw ASC LIMIT $3",
+             GROUP BY 1 ORDER BY n DESC, kw ASC LIMIT $3",
         )
         .bind(from)
         .bind(to)
@@ -4863,7 +6501,7 @@ impl StorageRepository for PostgresRedisStorage {
         .fetch_all(&self.pg)
         .await
         .map_err(db_err)?;
-        Ok(rows.iter().map(|r| (r.get::<String, _>("query_raw"), r.get::<i64, _>("n"))).collect())
+        Ok(rows.iter().map(|r| (r.get::<String, _>("kw"), r.get::<i64, _>("n"))).collect())
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {

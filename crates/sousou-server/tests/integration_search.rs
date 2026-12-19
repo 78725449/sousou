@@ -108,7 +108,7 @@ async fn test_end_to_end_video_vertical_anti_bait_scam_and_monetization() {
         .await
         .unwrap();
 
-    let _ = engine
+    let resp = engine
         .search(SearchRequest {
             raw_query: "Rust 量化".into(),
             tg_user_id: Some(999_002),
@@ -117,7 +117,34 @@ async fn test_end_to_end_video_vertical_anti_bait_scam_and_monetization() {
         })
         .await
         .unwrap();
-
+    assert!(!resp.hits.is_empty());
+    // 群搜索分成是日结（由 search_tasks 聚合），不在搜索热路径里直接加钱。
+    assert_eq!(storage.get_wallet(777_001).await.unwrap().earning_balance_cents, 0);
+    let now = chrono::Utc::now();
+    storage
+        .create_search_task(&SearchTask {
+            query_token: "uv-settlement-test".into(),
+            entry_kind: "own_search_group".into(),
+            bot_username: "test_bot".into(),
+            chat_id: -100888,
+            source_group_id: Some(-100888),
+            tg_user_id: Some(999_002),
+            keyword: "Rust 量化".into(),
+            status: "done".into(),
+            result_count: 1,
+            created_at: Some(now),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let summary = settle_earnings_day(
+        storage.as_ref(),
+        &EarningRules::default(),
+        beijing_day(now),
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.group_uv_credited, 1);
     let owner_wallet = storage.get_wallet(777_001).await.unwrap();
     assert_eq!(owner_wallet.earning_balance_cents, 2);
     let swapped = storage.swap_earning_to_ad_balance(777_001, 2).await.unwrap();
@@ -396,4 +423,209 @@ async fn collected_tiers_rank_before_uncollected_f_and_g() {
     let pos = |name: &str| order.iter().position(|x| *x == name).unwrap_or_else(|| panic!("{name} missing: {order:?}"));
     assert!(pos("tier_chan") < pos("tier_f"), "{order:?}");
     assert!(pos("tier_f") < pos("tier_g"), "{order:?}");
+}
+
+#[tokio::test]
+async fn keyword_rank_active_order_is_delivered_on_exact_search_with_idempotent_events() {
+    use chrono::{Duration, Utc};
+
+    let storage = Arc::new(MemoryStorage::new());
+    let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
+    seed_demo_ecosystem(&engine).await.unwrap();
+
+    let owner = 880_001i64;
+    let keyword = "Web3 链上阿尔法";
+    let mut slot = storage
+        .list_ad_slots(true)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.kind == AD_KIND_KEYWORD_RANK)
+        .unwrap();
+    slot.enabled = true;
+    slot.duration_days = 30;
+    slot.rank_prices_cents = (1..=10).map(|n| n * 1_000).collect();
+    let slot = storage.upsert_ad_slot(&slot).await.unwrap();
+    storage
+        .credit_ad_wallet(owner, 50_000, "dep:kwrank:search", "test deposit")
+        .await
+        .unwrap();
+    let draft = AdOrderDraft {
+        slot_id: slot.id,
+        request_key: "kwrank:search:active".into(),
+        title: "关键词排名测试".into(),
+        target_url: "https://t.me/rank_click_target".into(),
+        keyword: keyword.into(),
+        rank_position: Some(2),
+        quoted_price_cents: Some(2_000),
+        ..Default::default()
+    };
+    let order = storage.create_ad_order(owner, &draft).await.unwrap();
+    let paid = storage.pay_ad_order(order.id, owner).await.unwrap();
+    let active = storage
+        .review_ad_order(paid.id, true, "ok")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.status, AD_ORDER_ACTIVE);
+
+    let req = SearchRequest {
+        raw_query: keyword.into(),
+        page: 1,
+        page_size: 8,
+        tg_user_id: Some(owner),
+        bot_profile: BotProfileMode::FullAccess,
+        record_search_log: true,
+        search_task_id: Some(990_001),
+        ..Default::default()
+    };
+    let first = engine.search(req.clone()).await.unwrap();
+    assert_eq!(first.ranked_ads.len(), 1, "exact keyword rank ad should be delivered");
+    assert_eq!(first.ranked_ads[0].order_id, active.id);
+    assert_eq!(first.ranked_ads[0].rank, 2);
+
+    // 聚合搜索重跑同一任务：搜索日志与曝光均只记一次。
+    let second = engine.search(req).await.unwrap();
+    assert_eq!(second.ranked_ads.len(), 1);
+
+    let snapshot = storage
+        .keyword_traffic_snapshot(keyword, AD_KEYWORD_RANK_COUNT, Utc::now() + Duration::days(1))
+        .await
+        .unwrap();
+    assert_eq!(snapshot.yesterday_searches, 1, "same search_task_id must log once");
+    assert_eq!(snapshot.ad_impressions_yesterday, 1, "same task impression must dedupe");
+    assert_eq!(snapshot.occupied_ranks, 1);
+}
+
+
+#[tokio::test]
+async fn keyword_rank_exact_wins_and_combo_keyword_backfills_as_related_impression() {
+    use chrono::{Duration, Utc};
+
+    let storage = Arc::new(MemoryStorage::new());
+    let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
+    seed_demo_ecosystem(&engine).await.unwrap();
+
+    let owner = 880_002i64;
+    let base_keyword = format!("支付{owner}");
+    let combo_query = format!("跨境{base_keyword}");
+    let mut slot = storage
+        .list_ad_slots(true)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.kind == AD_KIND_KEYWORD_RANK)
+        .unwrap();
+    slot.enabled = true;
+    slot.duration_days = 30;
+    slot.rank_prices_cents = (1..=10).map(|n| n * 1_000).collect();
+    let slot = storage.upsert_ad_slot(&slot).await.unwrap();
+    storage
+        .credit_ad_wallet(owner, 50_000, "dep:kwrank:combo", "test deposit")
+        .await
+        .unwrap();
+
+    let base_order = storage
+        .create_ad_order(
+            owner,
+            &AdOrderDraft {
+                slot_id: slot.id,
+                request_key: format!("kwrank:combo:{owner}"),
+                title: "组合词补位测试".into(),
+                target_url: "https://t.me/combo_fill".into(),
+                keyword: base_keyword.clone(),
+                rank_position: Some(1),
+                quoted_price_cents: Some(1_000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let base_paid = storage.pay_ad_order(base_order.id, owner).await.unwrap();
+    let base_active = storage
+        .review_ad_order(base_paid.id, true, "ok")
+        .await
+        .unwrap()
+        .unwrap();
+
+    let combo_req = SearchRequest {
+        raw_query: combo_query.clone(),
+        page: 1,
+        page_size: 8,
+        tg_user_id: Some(owner),
+        bot_profile: BotProfileMode::FullAccess,
+        record_search_log: true,
+        search_task_id: Some(990_101),
+        ..Default::default()
+    };
+    let combo_resp = engine.search(combo_req).await.unwrap();
+    assert_eq!(combo_resp.ranked_ads.len(), 1, "base keyword should backfill");
+    assert_eq!(combo_resp.ranked_ads[0].order_id, base_active.id);
+
+    let combo_snapshot = storage
+        .keyword_traffic_snapshot(
+            &base_keyword,
+            AD_KEYWORD_RANK_COUNT,
+            Utc::now() + Duration::days(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        combo_snapshot.related_impressions_yesterday, 1,
+        "combo fallback is an associated impression of the bought keyword"
+    );
+
+    // 组合词本身有广告时，优先精确/组合词广告，不再用更短购买词补位。
+    let exact_order = storage
+        .create_ad_order(
+            owner,
+            &AdOrderDraft {
+                slot_id: slot.id,
+                request_key: format!("kwrank:exact:{owner}"),
+                title: "组合词自有广告".into(),
+                target_url: "https://t.me/exact_wins".into(),
+                keyword: combo_query.clone(),
+                rank_position: Some(1),
+                quoted_price_cents: Some(1_000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let exact_paid = storage.pay_ad_order(exact_order.id, owner).await.unwrap();
+    let exact_active = storage
+        .review_ad_order(exact_paid.id, true, "ok")
+        .await
+        .unwrap()
+        .unwrap();
+
+    let exact_req = SearchRequest {
+        raw_query: combo_query,
+        page: 1,
+        page_size: 8,
+        tg_user_id: Some(owner),
+        bot_profile: BotProfileMode::FullAccess,
+        record_search_log: true,
+        search_task_id: Some(990_102),
+        ..Default::default()
+    };
+    let exact_resp = engine.search(exact_req).await.unwrap();
+    assert_eq!(exact_resp.ranked_ads.len(), 1);
+    assert_eq!(
+        exact_resp.ranked_ads[0].order_id, exact_active.id,
+        "the query's own ad takes priority over combo fallback"
+    );
+
+    let combo_snapshot = storage
+        .keyword_traffic_snapshot(
+            &base_keyword,
+            AD_KEYWORD_RANK_COUNT,
+            Utc::now() + Duration::days(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        combo_snapshot.related_impressions_yesterday, 1,
+        "exact ad search must not count as the shorter keyword's related impression"
+    );
 }

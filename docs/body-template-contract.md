@@ -45,10 +45,13 @@ pub body_template: Option<BodyTemplateMeta>
 | `hot_keywords` | `🔥 热搜榜 · {时间窗}
 
 {热搜词列表}` | `时间窗` `热搜词列表` |
-| `category_list` | `🧭 发现领域
+| `category_list` | `🧭 发现更多
 
-{分类提示}` | `分类提示` |
-| `ranking_index` | 排行榜头 + `{榜单总览}` | `榜单总览` |
+{推荐位}
+
+选择你感兴趣的类别：
+{分类提示}` | `推荐位` `分类提示` |
+| `ranking_index` | `{榜单总览}`（当前选中榜单的标题与当前页条目，与 `ranking_board` 渲染一致） | `榜单总览` |
 | `ranking_board` | `<b>{榜单标题}</b>
 
 {榜单条目}` | `榜单标题` `榜单条目` |

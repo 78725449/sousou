@@ -17,7 +17,6 @@ pub struct HomeMixerPipeline {
     storage: Arc<dyn StorageRepository>,
     ads: AdAuctionEngine,
     weights: SharedWeights,
-    uv_reward_cents: i64,
 }
 
 impl HomeMixerPipeline {
@@ -26,7 +25,6 @@ impl HomeMixerPipeline {
         embedder: Option<Arc<dyn Embedder>>,
         sources: Vec<Arc<dyn CandidateSource>>,
         weights: SharedWeights,
-        uv_reward_cents: i64,
     ) -> Self {
         let hydrator = QueryHydrator::new(storage.clone(), embedder);
         let ads = AdAuctionEngine::new(storage.clone());
@@ -36,7 +34,6 @@ impl HomeMixerPipeline {
             storage,
             ads,
             weights,
-            uv_reward_cents,
         }
     }
 
@@ -508,7 +505,8 @@ impl HomeMixerPipeline {
             .take(page_size)
             .collect();
 
-        // Stage 7: SideEffects (Ad Auction, Impressions, Group Owner UV Revenue Flywheel, Search Log)
+        // Stage 7: SideEffects (Ad Auction, Keyword Rank Ads, Impressions, Search Log)
+        let keyword_norm = normalize_keyword(&req.raw_query);
         let (top_ad, button_sponsor) = if page == 1 {
             self.ads.select_ads(&hydrated, req.bot_profile).await
         } else {
@@ -540,10 +538,10 @@ impl HomeMixerPipeline {
                         .list_hot_keyword_meta(5000)
                         .await
                         .unwrap_or_default();
-                    let lower = keyword.to_lowercase();
+                    let lower = normalize_keyword(keyword);
                     if let Some(current) = existing
                         .iter()
-                        .find(|m| m.keyword.to_lowercase() == lower)
+                        .find(|m| normalize_keyword(&m.keyword) == lower)
                     {
                         if current.category_id != category_id {
                             let mut meta = current.clone();
@@ -568,13 +566,153 @@ impl HomeMixerPipeline {
         let shown_ids: Vec<String> = page_hits.iter().map(|h| h.document.doc_id.clone()).collect();
         let _ = self.storage.record_impressions(&shown_ids).await;
 
-        if let (Some(gid), Some(uid)) = (req.source_group_id, req.tg_user_id) {
-            if !page_hits.is_empty() {
-                let _ = self
-                    .storage
-                    .record_group_search_uv(gid, uid, self.uv_reward_cents)
-                    .await;
+        let event_entry_kind = if req.entry_kind.trim().is_empty() {
+            EntryKind::Legacy.as_str().to_string()
+        } else {
+            req.entry_kind.trim().to_string()
+        };
+        let event_identity = if req.identity_source.trim().is_empty() {
+            IdentitySource::Unknown.as_str().to_string()
+        } else {
+            req.identity_source.trim().to_string()
+        };
+        let event_bot = req.bot_username.trim();
+        let event_bot = if event_bot.is_empty() { "unknown" } else { event_bot };
+        let event_attribution = if req.tg_user_id.is_some()
+            && (req.search_task_id.is_some() || req.traffic_token.is_some())
+        {
+            AttributionLevel::Direct.as_str().to_string()
+        } else {
+            AttributionLevel::Unknown.as_str().to_string()
+        };
+        let mut events: Vec<TrafficEvent> = Vec::new();
+        // 自然结果曝光也进入统一事件流；同一 search_task 重跑聚合时由 dedupe_key 幂等。
+        if page == 1 {
+            for hit in &page_hits {
+                let doc = &hit.document;
+                let mut event = TrafficEvent {
+                    event_type: TRAFFIC_EVENT_IMPRESSION.to_string(),
+                    occurred_at: Some(Utc::now()),
+                    received_at: Some(Utc::now()),
+                    tg_user_id: req.tg_user_id,
+                    identity_source: event_identity.clone(),
+                    traffic_token: req.traffic_token.clone(),
+                    search_task_id: req.search_task_id,
+                    entry_kind: event_entry_kind.clone(),
+                    surface: "search_results".to_string(),
+                    bot_username: event_bot.to_string(),
+                    source_chat_id: req.source_group_id,
+                    source_group_id: req.source_group_id,
+                    target_kind: "doc".to_string(),
+                    target_ref: doc.doc_id.clone(),
+                    target_url: doc.url.clone(),
+                    query_norm: keyword_norm.clone(),
+                    attribution_level: event_attribution.clone(),
+                    ..TrafficEvent::default()
+                };
+                if let Some(task_id) = req.search_task_id {
+                    event = event.with_dedupe(format!("imp:doc:{task_id}:{}", doc.doc_id));
+                }
+                events.push(event);
             }
+        }
+
+        // 关键词排名首屏：只维护一套关键词广告候选匹配；精确匹配自然优先于包含匹配，
+        // 同匹配组内按购买名次升序输出（渲染层紧凑编号，实现空缺递补）。
+        let mut ranked_ads: Vec<RankedAdSlot> = Vec::new();
+        if page == 1 && !keyword_norm.is_empty() {
+            let now = Utc::now();
+            let candidates = self
+                .storage
+                .list_active_keyword_rank_candidates(&keyword_norm, now, 200)
+                .await
+                .unwrap_or_default();
+            let best_keyword = candidates.first().map(|o| normalize_keyword(&o.keyword));
+            let orders: Vec<AdOrder> = candidates
+                .into_iter()
+                .filter(|o| Some(normalize_keyword(&o.keyword)) == best_keyword)
+                .take(AD_KEYWORD_RANK_COUNT as usize)
+                .collect();
+            for order in orders {
+                let Some(rank) = order.rank_position else { continue };
+                if order.target_url.trim().is_empty() {
+                    continue;
+                }
+                let matched_keyword = normalize_keyword(&order.keyword);
+                let mut event = TrafficEvent {
+                    event_type: TRAFFIC_EVENT_IMPRESSION.to_string(),
+                    occurred_at: Some(Utc::now()),
+                    received_at: Some(Utc::now()),
+                    tg_user_id: req.tg_user_id,
+                    identity_source: event_identity.clone(),
+                    traffic_token: req.traffic_token.clone(),
+                    search_task_id: req.search_task_id,
+                    order_id: Some(order.id),
+                    entry_kind: event_entry_kind.clone(),
+                    surface: "search".to_string(),
+                    bot_username: event_bot.to_string(),
+                    source_chat_id: req.source_group_id,
+                    source_group_id: req.source_group_id,
+                    target_kind: "ad_order".to_string(),
+                    target_ref: order.id.to_string(),
+                    target_url: order.target_url.clone(),
+                    placement: AD_KIND_KEYWORD_RANK.to_string(),
+                    rank_position: Some(rank),
+                    query_norm: keyword_norm.clone(),
+                    matched_keyword_norm: matched_keyword.clone(),
+                    attribution_level: event_attribution.clone(),
+                    ..TrafficEvent::default()
+                };
+                if let Some(task_id) = req.search_task_id {
+                    event = event.with_dedupe(format!("imp:ad:{task_id}:{}:{rank}", order.id));
+                }
+                events.push(event);
+                ranked_ads.push(RankedAdSlot {
+                    order_id: order.id,
+                    rank,
+                    title: order.title.clone(),
+                    target_url: order.target_url.clone(),
+                    advertiser: format!("UID:{}", order.owner_tg_uid),
+                    keyword_norm: matched_keyword.clone(),
+                });
+            }
+        }
+
+        // 其他搜索广告（顶部轮播/底部按钮）同样进入统一事件主干。
+        for (placement, ad) in [("search_top", top_ad.as_ref()), ("button_sponsor", button_sponsor.as_ref())] {
+            let Some(ad) = ad else { continue };
+            let mut event = TrafficEvent {
+                event_type: TRAFFIC_EVENT_IMPRESSION.to_string(),
+                occurred_at: Some(Utc::now()),
+                received_at: Some(Utc::now()),
+                tg_user_id: req.tg_user_id,
+                identity_source: event_identity.clone(),
+                traffic_token: req.traffic_token.clone(),
+                search_task_id: req.search_task_id,
+                campaign_id: Some(ad.campaign_id),
+                entry_kind: event_entry_kind.clone(),
+                surface: "search".to_string(),
+                bot_username: event_bot.to_string(),
+                source_chat_id: req.source_group_id,
+                source_group_id: req.source_group_id,
+                target_kind: "ad_campaign".to_string(),
+                target_ref: ad.campaign_id.to_string(),
+                target_url: ad.target_url.clone(),
+                placement: placement.to_string(),
+                query_norm: keyword_norm.clone(),
+                // 通用竞价广告不归属关键词排名特征统计；保留 query_norm/placement 供整体分析。
+                matched_keyword_norm: String::new(),
+                attribution_level: event_attribution.clone(),
+                ..TrafficEvent::default()
+            };
+            if let Some(task_id) = req.search_task_id {
+                event = event.with_dedupe(format!("imp:campaign:{task_id}:{placement}:{}", ad.campaign_id));
+            }
+            events.push(event);
+        }
+
+        if !events.is_empty() {
+            let _ = self.storage.record_traffic_events(&events).await;
         }
 
         let latency_ms = started.elapsed().as_millis() as u64;
@@ -588,17 +726,16 @@ impl HomeMixerPipeline {
         } else {
             "full_access"
         };
+        // 渠道归因写真实 Bot 用户名（此前误写 profile mode，TD-015）。
+        let telemetry_bot = req.bot_username.trim();
+        let telemetry_bot = if telemetry_bot.is_empty() { "unknown" } else { telemetry_bot };
         if req.record_search_log {
             let _ = self
                 .storage
                 .record_search_log_ext(
                     req.tg_user_id,
                     req.source_group_id,
-                    if req.bot_profile == BotProfileMode::SafeIos {
-                        "safe_ios"
-                    } else {
-                        "full_access"
-                    },
+                    telemetry_bot,
                     &req.raw_query,
                     cat_label,
                     total_candidates,
@@ -612,6 +749,7 @@ impl HomeMixerPipeline {
                     bot_profile_label,
                     "own",
                     "own",
+                    req.search_task_id,
                 )
                 .await;
         }
@@ -628,6 +766,7 @@ impl HomeMixerPipeline {
             latency_ms,
             top_ad,
             button_sponsor,
+            ranked_ads,
             hits: page_hits,
         })
     }

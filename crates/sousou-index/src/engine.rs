@@ -74,7 +74,6 @@ impl SearchEngine {
             Some(embedder.clone()),
             sources,
             config.weights.clone(),
-            config.uv_reward_cents_per_search,
         );
 
         Ok(Arc::new(Self {
@@ -98,7 +97,6 @@ impl SearchEngine {
             Some(embedder.clone()),
             sources,
             weights.clone(),
-            2,
         );
         Ok(Arc::new(Self {
             storage,

@@ -161,7 +161,6 @@ pub struct AppConfig {
     /// Prepended to search queries only, not to indexed documents (instruction-tuned
     /// embedders such as Qwen3-Embedding separate relevant from unrelated far better).
     pub embedding_query_instruction: String,
-    pub uv_reward_cents_per_search: i64,
     pub ad_click_share_ratio: f64,
     pub payment_webhook_secret: String,
     pub public_base_url: Option<String>,
@@ -358,10 +357,6 @@ impl AppConfig {
             embedding_query_instruction: env::var("EMBEDDING_QUERY_INSTRUCTION")
                 .map(|v| v.replace("\\n", "\n"))
                 .unwrap_or_default(),
-            uv_reward_cents_per_search: env::var("UV_REWARD_CENTS_PER_SEARCH")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(2),
             ad_click_share_ratio: env::var("AD_CLICK_SHARE_RATIO")
                 .ok()
                 .and_then(|v| v.parse().ok())

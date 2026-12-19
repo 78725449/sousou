@@ -64,19 +64,20 @@
 
 ## 数据映射
 
-- 余额：`wallet.ad_balance_cents`（营销）、`wallet.earning_balance_cents`（联盟/群主收益）、邀请 0。
+- 余额：`wallet.ad_balance_cents`（营销）、`wallet.earning_balance_cents`（收益总额：含群主搜索分成 + 邀请/搜索返佣 + 推广任务奖励）。「奖励余额」= 账本中 `promo_reward + invite_reward + search_reward` 合计（`earning_totals_by_kind` 衍生，不设独立钱包桶）；「今日预估收益」按当天 `search_tasks` 与当前收益规则实时估算，次日结算。
 - 我的群/频道：`list_group_settings_by_owner(uid)`，按 `chat_type == channel` 分组；`/api/groups/mine` 额外返回成员/在线/曝光、收录状态、welcome/captcha/shield/timed_ads/menu/public_index 等状态字段，供经营概览与增长事项使用。
 - 营销中心平台活跃：Bot 读 `query_analytics(30)`；Miniapp 营销工具提示前往 Bot。
-- 邀请链接：`https://t.me/<bot_username>?start=a_<uid>`。
+- 邀请链接：`https://t.me/<bot_username>?start=a_<uid>`。私聊 `/start a_<uid>` 由服务端 first-touch 写入 `referrals`（禁止自邀、不覆盖已有归属、已有搜索历史的老用户不归因）；一级/二级奖励与好友搜索返佣由统一收益引擎按北京时间日结，规则见 `docs/earning-contract.md`。
 - 充值：Bot 复用 `w|recharge|...` / `w|recharge|custom`。
 - 增长周报开关：Bot setting `weekly_report:<uid>`。
 - 增长开关与累计：Bot setting `group_growth:<chat_id>`（`self_recommend` / `mutual_push` / `self_recommend_interval_days`（默认 1）/ `self_sent` / `self_score` / `mutual_sent` / `mutual_click` / `similar_out` / `similar_in` / `assist` / `share_search`），Bot 增长台/报表/召回与 `/api/groups/mine` 共用该数据。
 - 增长开关写入：Miniapp `POST /api/groups/growth-toggle {chat_id,key,value}`（仅群主），Bot「为…开启自荐」按钮同样写 `group_growth:<chat_id>`。
-- 昵称/简介奖励：领取时用 Bot API `getChat` 校验昵称含「搜搜」或简介含邀请链接/搜搜，按上海时区每日一次；首次 0.50 USDT、后续 0.01–0.05 USDT，写入 `promo_reward:<uid>` 并以前缀幂等键 `promo:<uid>:<kind>:<date>` 计入联盟余额（`adjust_wallet` Earning）。
+- 推广任务奖励（昵称 / 简介 / 关注官方频道）：领取时用 Bot API `getChat`（昵称含品牌名或简介含邀请链接/品牌名）或 `getChatMember`（关注官方频道）校验，按北京时间每日一次；首次与后续随机金额由 `EarningRules` 配置（默认 0.50 / 0.01–0.05，关注频道 0.30 / 0.01–0.03）。统一经 `credit_earning` 写入 `promo_reward`（幂等键 `promo:<uid>:<kind>:<day>`，`source_ref=<kind>`），不再走 `adjust_wallet`；`earn_follow` 页面展示真实奖励余额与当前规则金额。
 
 ## 待接入占位
 
-- 自助广告投放、营销优惠码、邀请奖励/佣金/下级/提现/排行榜/红利计划。
+- 自助广告投放（6 类广告位与频道/群组变现分账）、营销优惠码、邀请佣金账单/下级列表/排行榜/红利计划、小程序提现页与自动出款。
+- 已落地（2026-12-19）：统一收益引擎（`docs/earning-contract.md`）、邀请归因、邀请一级/二级奖励、好友搜索一级/二级返佣、关注官方频道奖励、群搜索分成日结（从 `search_tasks` 聚合）、昵称/简介奖励迁入统一账本。
 - 自动自荐/互推的“真实执行”（定时发送、换量任务）；相似推荐、助力、搜索分享的日级趋势仍待采集管线回填（当前累计值可写 `group_growth:<chat_id>`，近 7 天趋势维持占位）。
 - 付费放大、Botgram 变现、群运营周报的真实统计与执行。
 - Okpay 付款。

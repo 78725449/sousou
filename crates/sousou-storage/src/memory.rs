@@ -21,7 +21,6 @@ pub struct MemoryStorage {
     accounts: DashMap<String, CrawlerAccount>,
     blacklist: RwLock<Vec<(i64, String, String, String)>>,
     groups: DashMap<i64, GroupSettings>,
-    group_daily_uv: DashMap<(i64, String), HashSet<i64>>,
     ads: DashMap<i64, AdCampaign>,
     wallets: DashMap<i64, WalletAccount>,
     seen_txs: DashMap<String, bool>,
@@ -60,10 +59,15 @@ pub struct MemoryStorage {
     collection_sources: RwLock<Vec<CollectionSource>>,
     collection_tasks: RwLock<Vec<CollectionTask>>,
     search_tasks: RwLock<Vec<SearchTask>>,
-    search_task_events: RwLock<Vec<SearchTaskEvent>>,
+    traffic_tokens: RwLock<HashMap<String, TrafficToken>>,
+    traffic_events: RwLock<Vec<TrafficEvent>>,
     bot_jobs: RwLock<Vec<BotJob>>,
     group_events: RwLock<HashSet<(String, i64, String)>>,
     bot_instances: RwLock<Vec<BotInstance>>,
+    referrals: RwLock<HashMap<i64, Referral>>,
+    ad_slots: RwLock<Vec<AdSlot>>,
+    ad_orders: RwLock<Vec<AdOrder>>,
+    ad_inventory_reminders: DashMap<(i64, String), DateTime<Utc>>,
 }
 
 #[derive(Clone)]
@@ -72,6 +76,8 @@ struct MemSearchLog {
     tg_user_id: Option<i64>,
     bot_username: String,
     query: String,
+    query_norm: String,
+    search_task_id: Option<i64>,
     result_count: usize,
     latency_ms: u64,
 }
@@ -106,11 +112,11 @@ fn push_menu_node(
     id
 }
 
-/// 主菜单树默认种子：与 migrations/0017 + 0034 + 0035 保持一致（内存 fallback 也能直接渲染多级菜单）。
+/// 主菜单树默认种子：与 migrations/0017 + 0034 + 0035 + 0046 保持一致（内存 fallback 也能直接渲染多级菜单）。
 fn default_menu_items() -> Vec<MenuItem> {
     let mut items = Vec::new();
 
-    // 根菜单：严格对齐 SOSO 实测版 8 个入口（4 行 × 2 列）
+    // 根菜单：SOSO 实测版 8 个入口（4 行 × 2 列）+ 克隆机器人独占最后一行
     push_menu_node(&mut items, None, 0, 10, "热搜", "🔥", "hot_keywords", "", serde_json::json!({}));
     push_menu_node(&mut items, None, 0, 20, "发现", "🧭", "category_list", "", serde_json::json!({}));
     push_menu_node(&mut items, None, 1, 10, "群频道榜", "🏆", "ranking_index", "", serde_json::json!({}));
@@ -119,6 +125,7 @@ fn default_menu_items() -> Vec<MenuItem> {
     let earn = push_menu_node(&mut items, None, 2, 20, "赚钱", "🎁", "builtin", "", serde_json::json!({"page": "earn"}));
     push_menu_node(&mut items, None, 3, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
     push_menu_node(&mut items, None, 3, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
+    push_menu_node(&mut items, None, 4, 10, "克隆机器人", "🤖", "builtin", "", serde_json::json!({"page": "me_clone_bot"}));
 
     // 我的
     let marketing = push_menu_node(&mut items, Some(me), 0, 10, "营销中心", "📈", "builtin", "", serde_json::json!({"page": "me_marketing"}));
@@ -128,19 +135,28 @@ fn default_menu_items() -> Vec<MenuItem> {
     // 群组管理 / 频道管理页的“添加”按钮由 render_me_assets 动态渲染（所有入口一致），不再挂静态子节点。
     push_menu_node(&mut items, Some(me), 3, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
     push_menu_node(&mut items, Some(me), 3, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
-    push_menu_node(&mut items, Some(me), 4, 10, "克隆机器人", "🤖", "builtin", "", serde_json::json!({"page": "me_clone_bot"}));
 
     // 我的 → 营销中心
-    let ads: [(&str, &str); 6] = [
-        ("关键词排名广告", "🥇"),
-        ("品牌认证广告", "🔵"),
-        ("搜索结果顶部轮播广告", "🔍"),
-        ("搜索结果底部按钮", "⚪"),
-        ("群组置顶轮播广告", "📌"),
-        ("频道广告", "📣"),
+    let ads: [(&str, &str, &str); 6] = [
+        ("关键词排名广告", "🥇", "keyword_rank"),
+        ("品牌认证广告", "🔵", "brand_cert"),
+        ("搜索结果顶部轮播广告", "🔍", "search_top_carousel"),
+        ("搜索结果底部按钮", "⚪", "search_bottom_button"),
+        ("群组置顶轮播广告", "📌", "group_pinned_carousel"),
+        ("频道广告", "📣", "channel_ad"),
     ];
-    for (i, (label, icon)) in ads.iter().enumerate() {
-        push_menu_node(&mut items, Some(marketing), i as i32, 10, label, icon, "capability", "", serde_json::json!({"capability": "ads.center"}));
+    for (i, (label, icon, kind)) in ads.iter().enumerate() {
+        push_menu_node(
+            &mut items,
+            Some(marketing),
+            i as i32,
+            10,
+            label,
+            icon,
+            "capability",
+            "",
+            serde_json::json!({"capability": "ads.center", "args": kind}),
+        );
     }
     let recharge_mkt = push_menu_node(&mut items, Some(marketing), 6, 10, "充值", "💳", "builtin", "", serde_json::json!({"page": "me_recharge"}));
     push_menu_node(&mut items, Some(marketing), 6, 20, "历史账单", "📜", "builtin", "", serde_json::json!({"page": "me_bills"}));
@@ -211,7 +227,7 @@ fn default_menu_items() -> Vec<MenuItem> {
     let earn_invite = push_menu_node(&mut items, Some(earn), 1, 10, "邀请好友", "📨", "builtin", "", serde_json::json!({"page": "earn_invite"}));
     push_menu_node(&mut items, Some(earn), 2, 10, "个人简介奖励", "🏅", "builtin", "", serde_json::json!({"page": "earn_bio"}));
     push_menu_node(&mut items, Some(earn), 2, 20, "昵称奖励", "🏷", "builtin", "", serde_json::json!({"page": "earn_badge"}));
-    push_menu_node(&mut items, Some(earn), 3, 10, "关注官方频道", "📢", "builtin", "", serde_json::json!({"page": "help_announce"}));
+    push_menu_node(&mut items, Some(earn), 3, 10, "关注官方频道", "📢", "builtin", "", serde_json::json!({"page": "earn_follow"}));
     push_menu_node(&mut items, Some(earn), 4, 10, "添加到群组", "➕", "action", "", serde_json::json!({"action": "add_to_group"}));
 
     // 赚钱 → 邀请好友 子入口（与我的 → 邀请好友一致，全部指向能力目录）
@@ -249,7 +265,7 @@ impl MemoryStorage {
             enabled: true,
         })
         .collect();
-        let hot_categories: Vec<HotCategory> = sousou_core::discover::builtin_domain_specs()
+        let hot_categories: Vec<HotCategory> = sousou_core::discover::builtin_category_specs()
             .into_iter()
             .enumerate()
             .map(|(i, d)| HotCategory {
@@ -257,7 +273,8 @@ impl MemoryStorage {
                 slug: format!("hot-{:02}", i + 1),
                 emoji: d.emoji,
                 name: d.name,
-                keywords: d.keywords,
+                // 分类关键词只能来自实际搜索命中，不再播种词表。
+                keywords: Vec::new(),
                 sort: ((i + 1) * 10) as i32,
                 enabled: true,
             })
@@ -277,7 +294,6 @@ impl MemoryStorage {
             accounts: DashMap::new(),
             blacklist: RwLock::new(Vec::new()),
             groups: DashMap::new(),
-            group_daily_uv: DashMap::new(),
             ads: DashMap::new(),
             wallets: DashMap::new(),
             seen_txs: DashMap::new(),
@@ -313,10 +329,15 @@ impl MemoryStorage {
             collection_sources: RwLock::new(Vec::new()),
             collection_tasks: RwLock::new(Vec::new()),
             search_tasks: RwLock::new(Vec::new()),
-            search_task_events: RwLock::new(Vec::new()),
+            traffic_tokens: RwLock::new(HashMap::new()),
+            traffic_events: RwLock::new(Vec::new()),
             bot_jobs: RwLock::new(Vec::new()),
             group_events: RwLock::new(HashSet::new()),
             bot_instances: RwLock::new(Vec::new()),
+            referrals: RwLock::new(HashMap::new()),
+            ad_slots: RwLock::new(default_ad_slots()),
+            ad_orders: RwLock::new(Vec::new()),
+            ad_inventory_reminders: DashMap::new(),
         };
         store.seed_demo_submissions();
         store
@@ -449,6 +470,21 @@ impl MemoryStorage {
         amount_cents: i64,
         memo: &str,
     ) -> bool {
+        self.push_ledger_src(tx_id, tg_user_id, tx_kind, balance, amount_cents, memo, "", None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_ledger_src(
+        &self,
+        tx_id: &str,
+        tg_user_id: i64,
+        tx_kind: &str,
+        balance: BalanceKind,
+        amount_cents: i64,
+        memo: &str,
+        source_ref: &str,
+        earning_day: Option<NaiveDate>,
+    ) -> bool {
         if self.seen_txs.insert(tx_id.to_string(), true).is_some() {
             return false;
         }
@@ -459,6 +495,8 @@ impl MemoryStorage {
             amount_cents,
             balance_kind: balance.as_str().to_string(),
             memo: memo.to_string(),
+            source_ref: source_ref.to_string(),
+            earning_day,
             created_at: Utc::now(),
         });
         true
@@ -479,8 +517,29 @@ impl MemoryStorage {
             amount_cents: delta,
             balance_kind: balance.as_str().to_string(),
             memo: memo.to_string(),
+            source_ref: String::new(),
+            earning_day: None,
             created_at: Utc::now(),
         });
+    }
+
+    /// Refunds a prepaid ad order to the owner's ad wallet (idempotent on ledger tx_id).
+    fn refund_ad_order_wallet(&self, order: &AdOrder) -> bool {
+        if order.price_cents <= 0 {
+            return false;
+        }
+        let fresh = self.push_ledger(
+            &format!("adorder:{}:refund", order.id),
+            order.owner_tg_uid,
+            "ad_refund",
+            BalanceKind::Ad,
+            order.price_cents,
+            &format!("广告订单 #{} 退款", order.id),
+        );
+        if fresh {
+            self.wallet_mut(order.owner_tg_uid).ad_balance_cents += order.price_cents;
+        }
+        fresh
     }
 
     fn wallet_mut(&self, tg_user_id: i64) -> dashmap::mapref::one::RefMut<'_, i64, WalletAccount> {
@@ -488,6 +547,50 @@ impl MemoryStorage {
             tg_user_id,
             ..Default::default()
         })
+    }
+}
+
+
+impl MemoryStorage {
+    fn push_memory_search_log(
+        &self,
+        tg_user_id: Option<i64>,
+        bot_username: &str,
+        query: &str,
+        result_count: usize,
+        latency_ms: u64,
+        search_task_id: Option<i64>,
+    ) {
+        let mut logs = self.search_logs.write();
+        if let Some(task_id) = search_task_id {
+            if logs.iter().any(|log| log.search_task_id == Some(task_id)) {
+                return;
+            }
+        }
+        self.queries_today.fetch_add(1, Ordering::Relaxed);
+        if logs.len() >= MEM_SEARCH_LOG_CAP {
+            logs.drain(..MEM_SEARCH_LOG_CAP / 10);
+        }
+        logs.push(MemSearchLog {
+            at: Utc::now(),
+            tg_user_id,
+            bot_username: bot_username.to_string(),
+            query: query.to_string(),
+            query_norm: normalize_keyword(query),
+            search_task_id,
+            result_count,
+            latency_ms,
+        });
+        drop(logs);
+        if let Some(uid) = tg_user_id {
+            let trimmed = query.trim();
+            if !trimmed.is_empty() {
+                let mut list = self.user_queries.entry(uid).or_default();
+                list.retain(|q| q != trimmed);
+                list.insert(0, trimmed.to_string());
+                list.truncate(10);
+            }
+        }
     }
 }
 
@@ -822,51 +925,15 @@ impl StorageRepository for MemoryStorage {
         Ok(out)
     }
 
-    async fn record_group_search_uv(
-        &self,
-        group_id: i64,
-        searcher_uid: i64,
-        reward_cents: i64,
-    ) -> Result<bool> {
-        let Some(group) = self.groups.get(&group_id) else {
-            return Ok(false);
-        };
-        let owner_uid = group.owner_tg_uid;
-        drop(group);
-        if owner_uid == searcher_uid {
-            return Ok(false);
-        }
-        let day = Utc::now().format("%Y-%m-%d").to_string();
-        let mut set = self.group_daily_uv.entry((group_id, day)).or_default();
-        if !set.insert(searcher_uid) {
-            return Ok(false);
-        }
-        drop(set);
-        let _guard = self.money_lock.lock();
-        {
-            let mut w = self.wallet_mut(owner_uid);
-            w.earning_balance_cents += reward_cents;
-            w.total_earned_cents += reward_cents;
-        }
-        let day = Utc::now().format("%Y-%m-%d").to_string();
-        self.bump_ledger(
-            &format!("uv:{group_id}:{day}"),
-            owner_uid,
-            "group_uv_reward",
-            BalanceKind::Earning,
-            reward_cents,
-            &format!("group {group_id} UV rewards {day}"),
-        );
-        Ok(true)
-    }
-
     async fn list_active_ads(&self, include_nsfw: bool) -> Result<Vec<AdCampaign>> {
         Ok(self
             .ads
             .iter()
             .filter(|a| {
                 let c = a.value();
-                let owner_can_pay = !c.is_wallet_billed()
+                let prepaid = c.prepaid || c.order_id.is_some();
+                let owner_can_pay = prepaid
+                    || !c.is_wallet_billed()
                     || self
                         .wallets
                         .get(&c.owner_tg_uid)
@@ -874,7 +941,7 @@ impl StorageRepository for MemoryStorage {
                         .unwrap_or(false);
                 c.is_active
                     && c.audit_status == "approved"
-                    && self.effective_spent_today(c) < c.daily_budget_cents
+                    && (prepaid || self.effective_spent_today(c) < c.daily_budget_cents)
                     && (include_nsfw || !c.is_nsfw)
                     && owner_can_pay
             })
@@ -900,6 +967,12 @@ impl StorageRepository for MemoryStorage {
         let Some(ad) = self.ads.get(&campaign_id).map(|a| a.clone()) else {
             return Ok(());
         };
+        if ad.prepaid || ad.order_id.is_some() {
+            if let Some(mut a) = self.ads.get_mut(&campaign_id) {
+                a.impressions += 1;
+            }
+            return Ok(());
+        }
         let today = Self::today();
         let (day, remainder) = self.ad_billing.get(&campaign_id).map(|b| *b).unwrap_or((today, 0));
         let acc = remainder as i64 + ad.bid_cpm_cents.max(0) as i64;
@@ -943,6 +1016,963 @@ impl StorageRepository for MemoryStorage {
             return Ok(Some(ad.target_url.clone()));
         }
         Ok(None)
+    }
+
+    async fn list_ad_slots(&self, include_disabled: bool) -> Result<Vec<AdSlot>> {
+        let mut slots: Vec<AdSlot> = self
+            .ad_slots
+            .read()
+            .iter()
+            .filter(|s| include_disabled || s.enabled)
+            .cloned()
+            .collect();
+        slots.sort_by_key(|s| s.id);
+        Ok(slots)
+    }
+
+    async fn get_ad_slot(&self, id: i64) -> Result<Option<AdSlot>> {
+        Ok(self.ad_slots.read().iter().find(|s| s.id == id).cloned())
+    }
+
+    async fn upsert_ad_slot(&self, slot: &AdSlot) -> Result<AdSlot> {
+        validate_ad_slot(slot)?;
+        let key = slot.slot_key.trim().to_string();
+        if key.is_empty() {
+            return Err(SousouError::Config("ad_slot: slot_key 不能为空".into()));
+        }
+        let mut rows = self.ad_slots.write();
+        if slot.id > 0 {
+            if rows.iter().any(|s| s.id != slot.id && s.slot_key == key) {
+                return Err(SousouError::Config("ad_slot: slot_key 已存在".into()));
+            }
+            let Some(existing) = rows.iter_mut().find(|s| s.id == slot.id) else {
+                return Err(SousouError::NotFound(format!("ad slot #{}", slot.id)));
+            };
+            *existing = AdSlot {
+                id: slot.id,
+                slot_key: key,
+                name: slot.name.trim().to_string(),
+                kind: slot.kind.trim().to_string(),
+                description: slot.description.trim().to_string(),
+                price_cents: slot.price_cents,
+                duration_days: slot.duration_days,
+                capacity: slot.capacity,
+                target_chat: slot.target_chat.trim().to_string(),
+                revenue_share_bps: slot.revenue_share_bps,
+                rank_prices_cents: slot.rank_prices_cents.clone(),
+                enabled: slot.enabled,
+            };
+            Ok(existing.clone())
+        } else {
+            if rows.iter().any(|s| s.slot_key == key) {
+                return Err(SousouError::Config("ad_slot: slot_key 已存在".into()));
+            }
+            let id = rows.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+            let created = AdSlot {
+                id,
+                slot_key: key,
+                name: slot.name.trim().to_string(),
+                kind: slot.kind.trim().to_string(),
+                description: slot.description.trim().to_string(),
+                price_cents: slot.price_cents,
+                duration_days: slot.duration_days,
+                capacity: slot.capacity,
+                target_chat: slot.target_chat.trim().to_string(),
+                revenue_share_bps: slot.revenue_share_bps,
+                rank_prices_cents: slot.rank_prices_cents.clone(),
+                enabled: slot.enabled,
+            };
+            rows.push(created.clone());
+            Ok(created)
+        }
+    }
+
+    async fn delete_ad_slot(&self, id: i64) -> Result<bool> {
+        if self.ad_orders.read().iter().any(|o| o.slot_id == id) {
+            return Ok(false);
+        }
+        let mut rows = self.ad_slots.write();
+        let before = rows.len();
+        rows.retain(|s| s.id != id);
+        Ok(rows.len() != before)
+    }
+
+    async fn create_ad_order(&self, owner_tg_uid: i64, draft: &AdOrderDraft) -> Result<AdOrder> {
+        if owner_tg_uid <= 0 {
+            return Err(SousouError::Config("ad_order: 用户无效".into()));
+        }
+        let _guard = self.money_lock.lock();
+        let slot = self
+            .ad_slots
+            .read()
+            .iter()
+            .find(|s| s.id == draft.slot_id)
+            .cloned()
+            .ok_or_else(|| SousouError::NotFound(format!("ad slot #{}", draft.slot_id)))?;
+        let request_key = draft.request_key.trim().to_string();
+        if !request_key.is_empty() {
+            if let Some(existing) = self
+                .ad_orders
+                .read()
+                .iter()
+                .find(|o| o.owner_tg_uid == owner_tg_uid && o.request_key == request_key)
+            {
+                return Ok(existing.clone());
+            }
+        }
+        if !slot.enabled {
+            return Err(SousouError::Config("广告位暂未开放购买".into()));
+        }
+        validate_ad_order_draft(&slot, draft)?;
+        let keyword = normalize_keyword(&draft.keyword);
+        let target_chat = if !ad_kind_is_external(&slot.kind) {
+            String::new()
+        } else if draft.target_chat.trim().is_empty() {
+            slot.target_chat.trim().to_string()
+        } else {
+            draft.target_chat.trim().to_string()
+        };
+        let now = Utc::now();
+        let is_keyword_rank = slot.kind == AD_KIND_KEYWORD_RANK;
+        let rank_position = if is_keyword_rank { draft.rank_position } else { None };
+        let unit_price = if let Some(rank) = rank_position {
+            draft
+                .quoted_price_cents
+                .or_else(|| keyword_rank_price_cents(&slot, rank))
+                .ok_or_else(|| SousouError::Config("ad_order: 关键词排名价格未配置".into()))?
+        } else {
+            slot.price_cents
+        };
+        if is_keyword_rank {
+            let rank = rank_position.unwrap_or(0);
+            let occupied = self.ad_orders.read().iter().any(|o| {
+                o.kind == AD_KIND_KEYWORD_RANK
+                    && o.keyword.eq_ignore_ascii_case(&keyword)
+                    && o.rank_position == Some(rank)
+                    && (o.status == AD_ORDER_PENDING_REVIEW
+                        || (o.status == AD_ORDER_ACTIVE && o.ends_at.is_some_and(|e| e > now)))
+            });
+            if occupied {
+                return Err(SousouError::Config(
+                    "该名次已售，请选择其他名次或订阅到期提醒".into(),
+                ));
+            }
+        } else {
+            let scoped = ad_capacity_scoped_by_keyword(&slot.kind, &keyword);
+            let live_count = self
+                .ad_orders
+                .read()
+                .iter()
+                .filter(|o| {
+                    o.slot_id == slot.id
+                        && (!scoped || o.keyword.eq_ignore_ascii_case(&keyword))
+                        && (matches!(o.status.as_str(), "pending_review" | "dispatching" | "delivery_issue")
+                            || (o.status == "active" && o.ends_at.is_some_and(|e| e > now)))
+                })
+                .count();
+            if live_count >= slot.capacity as usize {
+                return Err(SousouError::Config("该广告位名额已满，请稍后购买".into()));
+            }
+        }
+        let id = self.ad_orders.read().iter().map(|o| o.id).max().unwrap_or(0) + 1;
+        // 创建订单只快照价格与规则，不扣款、不占名额；支付在 pay_ad_order 中统一完成。
+        let pending_status = if unit_price > 0 {
+            AD_ORDER_PENDING_PAYMENT
+        } else {
+            AD_ORDER_PENDING_REVIEW
+        };
+        let quote_expires_at = if is_keyword_rank {
+            Some(now + Duration::hours(AD_KEYWORD_QUOTE_TTL_HOURS))
+        } else {
+            None
+        };
+        let order = AdOrder {
+            id,
+            owner_tg_uid,
+            slot_id: slot.id,
+            request_key,
+            slot_name: slot.name.clone(),
+            kind: slot.kind.clone(),
+            price_cents: unit_price,
+            duration_days: slot.duration_days,
+            target_chat,
+            rank_position,
+            quote_expires_at,
+            quote_snapshot: draft
+                .quote_snapshot
+                .clone()
+                .unwrap_or_else(|| serde_json::json!({})),
+            title: draft.title.trim().to_string(),
+            target_url: draft.target_url.trim().to_string(),
+            keyword,
+            content: draft.content.trim().to_string(),
+            match_mode: if draft.match_mode.trim().is_empty() {
+                "broad".to_string()
+            } else {
+                draft.match_mode.trim().to_string()
+            },
+            is_nsfw: draft.is_nsfw,
+            revenue_share_bps: slot.revenue_share_bps,
+            status: pending_status.to_string(),
+            review_note: String::new(),
+            reviewed_at: None,
+            starts_at: None,
+            ends_at: None,
+            delivered_at: None,
+            delivery_message_id: None,
+            delivery_error: String::new(),
+            refunded_at: None,
+            created_at: Some(now),
+            updated_at: Some(now),
+        };
+        self.ad_orders.write().push(order.clone());
+        Ok(order)
+    }
+
+    async fn pay_ad_order(&self, id: i64, owner_tg_uid: i64) -> Result<AdOrder> {
+        let _guard = self.money_lock.lock();
+        let Some(mut order) = self.ad_orders.read().iter().find(|o| o.id == id).cloned() else {
+            return Err(SousouError::NotFound(format!("ad order #{id}")));
+        };
+        if order.owner_tg_uid != owner_tg_uid {
+            return Err(SousouError::NotFound(format!("ad order #{id}")));
+        }
+        // 幂等：已支付或已终结的订单重复点击直接返回原状态，不重复扣款。
+        if order.status != AD_ORDER_PENDING_PAYMENT {
+            return Ok(order);
+        }
+        let slot = self
+            .ad_slots
+            .read()
+            .iter()
+            .find(|s| s.id == order.slot_id)
+            .cloned()
+            .ok_or_else(|| SousouError::NotFound(format!("ad slot #{}", order.slot_id)))?;
+        if !slot.enabled {
+            return Err(SousouError::Config("广告位暂未开放购买".into()));
+        }
+        let now = Utc::now();
+        if order.kind == AD_KIND_KEYWORD_RANK {
+            let rank = order.rank_position.unwrap_or(0);
+            let occupied = self.ad_orders.read().iter().any(|o| {
+                o.id != order.id
+                    && o.kind == AD_KIND_KEYWORD_RANK
+                    && o.keyword.eq_ignore_ascii_case(&order.keyword)
+                    && o.rank_position == Some(rank)
+                    && (o.status == AD_ORDER_PENDING_REVIEW
+                        || (o.status == AD_ORDER_ACTIVE && o.ends_at.is_some_and(|e| e > now)))
+            });
+            if occupied {
+                return Err(SousouError::Config(
+                    "该名次已售，请选择其他名次或订阅到期提醒".into(),
+                ));
+            }
+        } else {
+            let scoped = ad_capacity_scoped_by_keyword(&slot.kind, &order.keyword);
+            let live_count = self
+                .ad_orders
+                .read()
+                .iter()
+                .filter(|o| {
+                    o.id != order.id
+                        && o.slot_id == slot.id
+                        && (!scoped || o.keyword.eq_ignore_ascii_case(&order.keyword))
+                        && (matches!(o.status.as_str(), "pending_review" | "dispatching" | "delivery_issue")
+                            || (o.status == "active" && o.ends_at.is_some_and(|e| e > now)))
+                })
+                .count();
+            if live_count >= slot.capacity as usize {
+                return Err(SousouError::Config("该广告位名额已满，请稍后购买".into()));
+            }
+        }
+        if order.price_cents > 0 {
+            let available = self
+                .wallets
+                .get(&owner_tg_uid)
+                .map(|w| w.ad_balance_cents)
+                .unwrap_or(0);
+            if available < order.price_cents {
+                return Err(SousouError::InsufficientBalance {
+                    required: order.price_cents,
+                    available,
+                });
+            }
+            self.wallet_mut(owner_tg_uid).ad_balance_cents -= order.price_cents;
+            let memo = format!("购买广告位 {} #{}", order.slot_name, order.id);
+            if !self.push_ledger(
+                &format!("adorder:{}:pay", order.id),
+                owner_tg_uid,
+                "ad_purchase",
+                BalanceKind::Ad,
+                -order.price_cents,
+                &memo,
+            ) {
+                self.wallet_mut(owner_tg_uid).ad_balance_cents += order.price_cents;
+                return Err(SousouError::Internal("重复的广告订单支付键".into()));
+            }
+        }
+        order.status = AD_ORDER_PENDING_REVIEW.to_string();
+        order.updated_at = Some(now);
+        if let Some(row) = self.ad_orders.write().iter_mut().find(|o| o.id == id) {
+            *row = order.clone();
+        }
+        Ok(order)
+    }
+
+    async fn get_ad_order(&self, id: i64) -> Result<Option<AdOrder>> {
+        Ok(self.ad_orders.read().iter().find(|o| o.id == id).cloned())
+    }
+
+    async fn update_ad_order_creative(
+        &self,
+        id: i64,
+        owner_tg_uid: i64,
+        title: &str,
+        target_url: &str,
+        content: &str,
+    ) -> Result<Option<AdOrder>> {
+        validate_ad_order_creative(title, target_url, content)?;
+        let mut rows = self.ad_orders.write();
+        let Some(order) = rows.iter_mut().find(|o| o.id == id) else {
+            return Ok(None);
+        };
+        if order.owner_tg_uid != owner_tg_uid {
+            return Ok(None);
+        }
+        if !matches!(order.status.as_str(), AD_ORDER_PENDING_PAYMENT | AD_ORDER_PENDING_REVIEW) {
+            return Err(SousouError::Config(
+                "订单已进入投放或终结，不能修改创意".into(),
+            ));
+        }
+        order.title = title.trim().to_string();
+        order.target_url = target_url.trim().to_string();
+        order.content = content.trim().to_string();
+        order.updated_at = Some(Utc::now());
+        let updated = order.clone();
+        drop(rows);
+        Ok(Some(updated))
+    }
+
+    async fn list_ad_orders(
+        &self,
+        status: Option<&str>,
+        owner_tg_uid: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>> {
+        let status = status.map(str::trim).filter(|s| !s.is_empty());
+        let mut rows: Vec<AdOrder> = self
+            .ad_orders
+            .read()
+            .iter()
+            .filter(|o| status.is_none_or(|s| o.status == s))
+            .filter(|o| owner_tg_uid.is_none_or(|u| o.owner_tg_uid == u))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.id.cmp(&a.id));
+        rows.truncate(limit.clamp(1, 1000));
+        Ok(rows)
+    }
+
+    async fn list_ad_orders_for_keyword(
+        &self,
+        kind: &str,
+        keyword: &str,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>> {
+        let needle = normalize_keyword(keyword);
+        let mut rows: Vec<AdOrder> = self
+            .ad_orders
+            .read()
+            .iter()
+            .filter(|o| o.kind == kind && normalize_keyword(&o.keyword) == needle)
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.id.cmp(&a.id));
+        rows.truncate(limit.clamp(1, 1000));
+        Ok(rows)
+    }
+
+    async fn list_active_keyword_rank_orders(
+        &self,
+        keyword: &str,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>> {
+        let needle = normalize_keyword(keyword);
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut rows: Vec<AdOrder> = self
+            .ad_orders
+            .read()
+            .iter()
+            .filter(|o| {
+                o.kind == AD_KIND_KEYWORD_RANK
+                    && normalize_keyword(&o.keyword) == needle
+                    && o.status == AD_ORDER_ACTIVE
+                    && o.starts_at.is_none_or(|s| s <= now)
+                    && o.ends_at.is_some_and(|e| e > now)
+            })
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| {
+            a.rank_position
+                .unwrap_or(i32::MAX)
+                .cmp(&b.rank_position.unwrap_or(i32::MAX))
+                .then(a.id.cmp(&b.id))
+        });
+        rows.truncate(limit.clamp(1, 1000));
+        Ok(rows)
+    }
+
+    async fn list_active_keyword_rank_candidates(
+        &self,
+        query: &str,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<AdOrder>> {
+        let query_norm = normalize_keyword(query);
+        if query_norm.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut rows: Vec<AdOrder> = self
+            .ad_orders
+            .read()
+            .iter()
+            .filter(|o| {
+                let kw = normalize_keyword(&o.keyword);
+                o.kind == AD_KIND_KEYWORD_RANK
+                    && o.status == AD_ORDER_ACTIVE
+                    && o.starts_at.is_none_or(|s| s <= now)
+                    && o.ends_at.is_some_and(|e| e > now)
+                    && !kw.is_empty()
+                    && (kw == query_norm || query_norm.contains(&kw))
+            })
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| {
+            let ka = normalize_keyword(&a.keyword);
+            let kb = normalize_keyword(&b.keyword);
+            (kb == query_norm)
+                .cmp(&(ka == query_norm))
+                .then(kb.chars().count().cmp(&ka.chars().count()))
+                .then(
+                    a.rank_position
+                        .unwrap_or(i32::MAX)
+                        .cmp(&b.rank_position.unwrap_or(i32::MAX)),
+                )
+                .then(a.id.cmp(&b.id))
+        });
+        rows.truncate(limit.clamp(1, 1000));
+        Ok(rows)
+    }
+
+    async fn keyword_traffic_snapshot(
+        &self,
+        keyword: &str,
+        capacity: i32,
+        now: DateTime<Utc>,
+    ) -> Result<KeywordTrafficSnapshot> {
+        let keyword_norm = normalize_keyword(keyword);
+        if keyword_norm.is_empty() {
+            return Ok(KeywordTrafficSnapshot::empty(keyword_norm, capacity, now));
+        }
+        let (y0, y1) = HotWindow::Yesterday.range(now);
+        let (d0, d1) = (y0 - Duration::days(1), y0);
+        let (w0, w1) = HotWindow::SevenDays.range(now);
+        let (pw0, pw1) = pricing_week_window(now);
+        let since_30d = now - Duration::days(30);
+
+        let logs = self.search_logs.read();
+        let mut yesterday_searches = 0i64;
+        let mut day_before_searches = 0i64;
+        let mut seven_day_searches = 0i64;
+        let mut searchers = HashSet::new();
+        let mut pricing_week_searches = 0i64;
+        let mut pricing_searchers = HashSet::new();
+        for log in logs.iter() {
+            if log.query_norm != keyword_norm {
+                continue;
+            }
+            if log.at >= y0 && log.at < y1 {
+                yesterday_searches += 1;
+            }
+            if log.at >= d0 && log.at < d1 {
+                day_before_searches += 1;
+            }
+            if log.at >= w0 && log.at < w1 {
+                seven_day_searches += 1;
+                if let Some(uid) = log.tg_user_id {
+                    searchers.insert(uid);
+                }
+            }
+            if log.at >= pw0 && log.at < pw1 {
+                pricing_week_searches += 1;
+                if let Some(uid) = log.tg_user_id {
+                    pricing_searchers.insert(uid);
+                }
+            }
+        }
+
+        let mut ad_impressions_yesterday = 0i64;
+        let mut ad_clicks_yesterday = 0i64;
+        let mut related_impressions_yesterday = 0i64;
+        let mut related_impressions_day_before = 0i64;
+        for event in self.traffic_events.read().iter() {
+            if event.placement.trim().is_empty() || event.matched_keyword_norm != keyword_norm {
+                continue;
+            }
+            let at = event.occurred_at.unwrap_or_else(Utc::now);
+            let in_yesterday = at >= y0 && at < y1;
+            let in_day_before = at >= d0 && at < d1;
+            if in_yesterday {
+                match event.event_type.as_str() {
+                    TRAFFIC_EVENT_IMPRESSION => ad_impressions_yesterday += 1,
+                    TRAFFIC_EVENT_CLICK => ad_clicks_yesterday += 1,
+                    _ => {}
+                }
+            }
+            if event.event_type == TRAFFIC_EVENT_IMPRESSION
+                && !event.query_norm.is_empty()
+                && event.query_norm != event.matched_keyword_norm
+            {
+                if in_yesterday {
+                    related_impressions_yesterday += 1;
+                } else if in_day_before {
+                    related_impressions_day_before += 1;
+                }
+            }
+        }
+
+        let orders = self.ad_orders.read();
+        let mut occupied: HashSet<i32> = HashSet::new();
+        let mut paid_orders_30d = 0i64;
+        let mut last_paid: Option<(DateTime<Utc>, i64)> = None;
+        for order in orders.iter() {
+            if order.kind != AD_KIND_KEYWORD_RANK
+                || normalize_keyword(&order.keyword) != keyword_norm
+            {
+                continue;
+            }
+            let live = order.status == AD_ORDER_PENDING_REVIEW
+                || (order.status == AD_ORDER_ACTIVE && order.ends_at.is_some_and(|e| e > now));
+            if live {
+                if let Some(rank) = order.rank_position {
+                    occupied.insert(rank);
+                }
+            }
+            let paid = matches!(
+                order.status.as_str(),
+                AD_ORDER_PENDING_REVIEW | AD_ORDER_ACTIVE | AD_ORDER_COMPLETED
+            );
+            if paid {
+                if order.created_at.is_some_and(|at| at >= since_30d) {
+                    paid_orders_30d += 1;
+                }
+                let at = order.created_at.unwrap_or(DateTime::<Utc>::MIN_UTC);
+                if last_paid.map(|(prev, _)| at > prev).unwrap_or(true) {
+                    last_paid = Some((at, order.price_cents));
+                }
+            }
+        }
+        let prefix = format!("keyword_rank:{keyword_norm}:");
+        let reminder_count = self
+            .ad_inventory_reminders
+            .iter()
+            .filter(|entry| entry.key().1.starts_with(&prefix))
+            .count() as i64;
+
+        let occupied_ranks = occupied.len();
+        let open_ranks = (capacity.max(0) as usize).saturating_sub(occupied_ranks);
+        Ok(KeywordTrafficSnapshot {
+            keyword_norm,
+            computed_at: now,
+            yesterday_searches,
+            day_before_searches,
+            seven_day_searches,
+            seven_day_unique_searchers: searchers.len() as i64,
+            pricing_week_start: pw0,
+            pricing_week_end: pw1,
+            pricing_week_searches,
+            pricing_week_unique_searchers: pricing_searchers.len() as i64,
+            related_impressions_yesterday,
+            related_impressions_day_before,
+            occupied_ranks,
+            open_ranks,
+            reminder_count,
+            paid_orders_30d,
+            last_paid_price_cents: last_paid.map(|(_, price)| price),
+            ad_impressions_yesterday,
+            ad_clicks_yesterday,
+        })
+    }
+
+    async fn record_traffic_events(&self, events: &[TrafficEvent]) -> Result<()> {
+        let now = Utc::now();
+        let mut touched_tasks: Vec<i64> = Vec::new();
+        {
+            let mut rows = self.traffic_events.write();
+            for event in events {
+                if let Some(key) = event
+                    .dedupe_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|key| !key.is_empty())
+                {
+                    if rows.iter().any(|row| row.dedupe_key.as_deref() == Some(key)) {
+                        continue;
+                    }
+                }
+                let mut row = event.clone();
+                if row.id <= 0 {
+                    row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                }
+                if row.occurred_at.is_none() {
+                    row.occurred_at = Some(now);
+                }
+                if row.received_at.is_none() {
+                    row.received_at = Some(now);
+                }
+                if row.attribution_level.trim().is_empty() {
+                    row.attribution_level = AttributionLevel::Unknown.as_str().to_string();
+                }
+                if row.search_task_id.is_some() && row.surface == "search_callback" {
+                    if let Some(task_id) = row.search_task_id {
+                        touched_tasks.push(task_id);
+                    }
+                }
+                rows.push(row);
+            }
+        }
+        if !touched_tasks.is_empty() {
+            let mut tasks = self.search_tasks.write();
+            for task_id in touched_tasks {
+                if let Some(task) = tasks.iter_mut().find(|t| t.id == task_id) {
+                    task.revision += 1;
+                    task.interaction_count += 1;
+                    task.last_interaction_at = Some(now);
+                    task.updated_at = Some(now);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn list_traffic_events(
+        &self,
+        task_id: Option<i64>,
+        order_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<TrafficEvent>> {
+        let mut rows: Vec<TrafficEvent> = self
+            .traffic_events
+            .read()
+            .iter()
+            .filter(|e| task_id.is_none_or(|id| e.search_task_id == Some(id)))
+            .filter(|e| order_id.is_none_or(|id| e.order_id == Some(id)))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        rows.truncate(limit.clamp(1, 5000));
+        Ok(rows)
+    }
+
+    async fn create_traffic_tokens(&self, tokens: &[TrafficToken]) -> Result<()> {
+        let mut rows = self.traffic_tokens.write();
+        let now = Utc::now();
+        for token in tokens {
+            let mut row = token.clone();
+            if row.created_at.is_none() {
+                row.created_at = Some(now);
+            }
+            rows.insert(row.token.clone(), row);
+        }
+        Ok(())
+    }
+
+    async fn get_traffic_token(&self, token: &str) -> Result<Option<TrafficToken>> {
+        Ok(self.traffic_tokens.read().get(token.trim()).cloned())
+    }
+
+    async fn consume_traffic_token(&self, token: &str) -> Result<Option<TrafficToken>> {
+        let now = Utc::now();
+        let mut rows = self.traffic_tokens.write();
+        let Some(row) = rows.get_mut(token.trim()) else {
+            return Ok(None);
+        };
+        if !row.is_usable(now) {
+            return Ok(None);
+        }
+        if row.single_use {
+            row.used_at = Some(now);
+        }
+        Ok(Some(row.clone()))
+    }
+
+    async fn find_traffic_token_by_target(
+        &self,
+        purpose: &str,
+        target_ref: &str,
+    ) -> Result<Option<TrafficToken>> {
+        let now = Utc::now();
+        Ok(self
+            .traffic_tokens
+            .read()
+            .values()
+            .filter(|t| t.purpose == purpose && t.target_ref == target_ref && t.is_usable(now))
+            .max_by(|a, b| a.created_at.cmp(&b.created_at))
+            .cloned())
+    }
+
+    async fn set_ad_inventory_reminder(
+        &self,
+        owner_tg_uid: i64,
+        inventory_key: &str,
+        subscribed: bool,
+    ) -> Result<()> {
+        let key = inventory_key.trim();
+        if owner_tg_uid <= 0 || key.is_empty() {
+            return Err(SousouError::Config("ad_reminder: 参数无效".into()));
+        }
+        let map_key = (owner_tg_uid, key.to_string());
+        if subscribed {
+            self.ad_inventory_reminders.insert(map_key, Utc::now());
+        } else {
+            self.ad_inventory_reminders.remove(&map_key);
+        }
+        Ok(())
+    }
+
+    async fn list_ad_inventory_reminders(&self, owner_tg_uid: i64) -> Result<Vec<String>> {
+        let mut keys: Vec<String> = self
+            .ad_inventory_reminders
+            .iter()
+            .filter(|e| e.key().0 == owner_tg_uid)
+            .map(|e| e.key().1.clone())
+            .collect();
+        keys.sort();
+        Ok(keys)
+    }
+
+    async fn count_ad_inventory_reminders(&self, inventory_key: &str) -> Result<i64> {
+        let key = inventory_key.trim();
+        Ok(self
+            .ad_inventory_reminders
+            .iter()
+            .filter(|e| e.key().1 == key)
+            .count() as i64)
+    }
+
+    async fn review_ad_order(&self, id: i64, approve: bool, note: &str) -> Result<Option<AdOrder>> {
+        let _guard = self.money_lock.lock();
+        let Some(existing) = self.ad_orders.read().iter().find(|o| o.id == id).cloned() else {
+            return Ok(None);
+        };
+        if existing.status != AD_ORDER_PENDING_REVIEW {
+            return Err(SousouError::Config(format!(
+                "订单当前状态为 {}，不能审核",
+                existing.status
+            )));
+        }
+        if approve && existing.kind == AD_KIND_KEYWORD_RANK && existing.target_url.trim().is_empty() {
+            return Err(SousouError::Config(
+                "关键词排名订单缺少投放链接，待补全创意后再审核".into(),
+            ));
+        }
+        let now = Utc::now();
+        let mut order = existing;
+        order.review_note = note.trim().to_string();
+        order.reviewed_at = Some(now);
+        order.updated_at = Some(now);
+        if approve {
+            if order.kind == AD_KIND_KEYWORD_RANK {
+                // 固定名次库存：直接激活订单，不创建通用竞价影子。
+                order.status = AD_ORDER_ACTIVE.to_string();
+                order.starts_at = Some(now);
+                order.ends_at = Some(now + Duration::days(order.duration_days as i64));
+                order.delivered_at = Some(now);
+            } else if let Some(placement) = ad_placement_for_kind(&order.kind) {
+                let keywords: Vec<String> = if order.keyword.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![order.keyword.trim().to_string()]
+                };
+                let bid_weight = (order.price_cents / (order.duration_days.max(1) as i64))
+                    .clamp(1, i32::MAX as i64) as i32;
+                let campaign_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                self.ads.insert(
+                    campaign_id,
+                    AdCampaign {
+                        id: campaign_id,
+                        owner_tg_uid: order.owner_tg_uid,
+                        advertiser: format!("UID:{}", order.owner_tg_uid),
+                        placement: placement.to_string(),
+                        keywords,
+                        match_mode: order.match_mode.clone(),
+                        title: order.title.clone(),
+                        target_url: order.target_url.clone(),
+                        is_nsfw: order.is_nsfw,
+                        bid_cpm_cents: bid_weight,
+                        daily_budget_cents: 0,
+                        audit_status: "approved".to_string(),
+                        is_active: true,
+                        prepaid: true,
+                        order_id: Some(order.id),
+                        ..Default::default()
+                    },
+                );
+                order.status = AD_ORDER_ACTIVE.to_string();
+                order.starts_at = Some(now);
+                order.ends_at = Some(now + Duration::days(order.duration_days as i64));
+                order.delivered_at = Some(now);
+            } else {
+                order.status = AD_ORDER_DISPATCHING.to_string();
+            }
+        } else {
+            order.status = AD_ORDER_REJECTED.to_string();
+            order.refunded_at = Some(now);
+            self.refund_ad_order_wallet(&order);
+        }
+        if let Some(row) = self.ad_orders.write().iter_mut().find(|o| o.id == id) {
+            *row = order.clone();
+        }
+        Ok(Some(order))
+    }
+
+    async fn mark_ad_order_delivered(&self, id: i64, message_id: Option<i64>) -> Result<Option<AdOrder>> {
+        let _guard = self.money_lock.lock();
+        let mut rows = self.ad_orders.write();
+        let Some(order) = rows.iter_mut().find(|o| o.id == id) else {
+            return Ok(None);
+        };
+        if !order.is_external()
+            || !matches!(order.status.as_str(), AD_ORDER_DISPATCHING | AD_ORDER_DELIVERY_ISSUE)
+        {
+            return Err(SousouError::Config("只有待投放/投放异常的外部广告订单可以确认投放".into()));
+        }
+        let now = Utc::now();
+        order.status = AD_ORDER_ACTIVE.to_string();
+        order.starts_at = Some(now);
+        order.ends_at = Some(now + Duration::days(order.duration_days as i64));
+        order.delivered_at = Some(now);
+        if message_id.is_some() {
+            order.delivery_message_id = message_id;
+        }
+        order.delivery_error.clear();
+        order.updated_at = Some(now);
+        Ok(Some(order.clone()))
+    }
+
+    async fn mark_ad_order_delivery_issue(&self, id: i64, error: &str) -> Result<Option<AdOrder>> {
+        let mut rows = self.ad_orders.write();
+        let Some(order) = rows.iter_mut().find(|o| o.id == id) else {
+            return Ok(None);
+        };
+        if !order.is_external()
+            || !matches!(order.status.as_str(), AD_ORDER_DISPATCHING | AD_ORDER_DELIVERY_ISSUE)
+        {
+            return Ok(None);
+        }
+        order.status = AD_ORDER_DELIVERY_ISSUE.to_string();
+        order.delivery_error = error.trim().to_string();
+        order.updated_at = Some(Utc::now());
+        Ok(Some(order.clone()))
+    }
+
+    async fn refund_ad_order(&self, id: i64, note: &str) -> Result<Option<AdOrder>> {
+        let _guard = self.money_lock.lock();
+        let Some(existing) = self.ad_orders.read().iter().find(|o| o.id == id).cloned() else {
+            return Ok(None);
+        };
+        if matches!(existing.status.as_str(), AD_ORDER_REFUNDED | AD_ORDER_REJECTED) {
+            return Ok(Some(existing));
+        }
+        if matches!(existing.status.as_str(), AD_ORDER_ACTIVE | AD_ORDER_COMPLETED) {
+            return Err(SousouError::Config("已开始投放的订单不能直接退款".into()));
+        }
+        if existing.status == AD_ORDER_PENDING_PAYMENT {
+            return Err(SousouError::Config("未支付订单不能退款".into()));
+        }
+        let mut order = existing;
+        order.status = AD_ORDER_REFUNDED.to_string();
+        order.refunded_at = Some(Utc::now());
+        order.updated_at = order.refunded_at;
+        if !note.trim().is_empty() {
+            order.review_note = note.trim().to_string();
+        }
+        self.refund_ad_order_wallet(&order);
+        if let Some(row) = self.ad_orders.write().iter_mut().find(|o| o.id == id) {
+            *row = order.clone();
+        }
+        Ok(Some(order))
+    }
+
+    async fn expire_ad_orders(&self, now: DateTime<Utc>) -> Result<u64> {
+        let _guard = self.money_lock.lock();
+        let mut expired_ids = Vec::new();
+        {
+            let mut rows = self.ad_orders.write();
+            for order in rows.iter_mut() {
+                if order.status == AD_ORDER_ACTIVE && order.ends_at.is_some_and(|e| e <= now) {
+                    order.status = AD_ORDER_COMPLETED.to_string();
+                    order.updated_at = Some(now);
+                    expired_ids.push(order.id);
+                }
+            }
+        }
+        if !expired_ids.is_empty() {
+            for mut ad in self.ads.iter_mut() {
+                if ad.order_id.is_some_and(|oid| expired_ids.contains(&oid)) {
+                    ad.is_active = false;
+                }
+            }
+        }
+        Ok(expired_ids.len() as u64)
+    }
+
+    async fn list_ad_revenue_candidates(&self) -> Result<Vec<AdRevenueCandidate>> {
+        let orders = self.ad_orders.read();
+        let groups: Vec<GroupSettings> = self.groups.iter().map(|g| g.value().clone()).collect();
+        let mut out = Vec::new();
+        for o in orders.iter() {
+            if !matches!(o.status.as_str(), AD_ORDER_ACTIVE | AD_ORDER_COMPLETED)
+                || o.revenue_share_bps <= 0
+                || o.target_chat.trim().is_empty()
+            {
+                continue;
+            }
+            if self.seen_txs.contains_key(&format!("adrev:order:{}", o.id)) {
+                continue;
+            }
+            let target = o.target_chat.trim();
+            let owner = if let Ok(chat_id) = target.parse::<i64>() {
+                groups.iter().find(|g| g.chat_id == chat_id).map(|g| g.owner_tg_uid)
+            } else if let Some(username) = target.strip_prefix('@') {
+                groups
+                    .iter()
+                    .find(|g| {
+                        g.chat_username
+                            .as_deref()
+                            .is_some_and(|u| u.trim_start_matches('@').eq_ignore_ascii_case(username))
+                    })
+                    .map(|g| g.owner_tg_uid)
+            } else {
+                None
+            };
+            let Some(beneficiary_uid) = owner.filter(|u| *u > 0) else {
+                continue;
+            };
+            out.push(AdRevenueCandidate {
+                order_id: o.id,
+                slot_id: o.slot_id,
+                slot_name: o.slot_name.clone(),
+                target_chat: o.target_chat.clone(),
+                beneficiary_uid,
+                price_cents: o.price_cents,
+                revenue_share_bps: o.revenue_share_bps,
+            });
+        }
+        Ok(out)
     }
 
     async fn get_wallet(&self, tg_user_id: i64) -> Result<WalletAccount> {
@@ -1009,30 +2039,41 @@ impl StorageRepository for MemoryStorage {
         latency_ms: u64,
         _chat_type: &str,
     ) -> Result<()> {
-        self.queries_today.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut logs = self.search_logs.write();
-            if logs.len() >= MEM_SEARCH_LOG_CAP {
-                logs.drain(..MEM_SEARCH_LOG_CAP / 10);
-            }
-            logs.push(MemSearchLog {
-                at: Utc::now(),
-                tg_user_id,
-                bot_username: bot_username.to_string(),
-                query: query.to_string(),
-                result_count,
-                latency_ms,
-            });
-        }
-        if let Some(uid) = tg_user_id {
-            let trimmed = query.trim();
-            if !trimmed.is_empty() {
-                let mut list = self.user_queries.entry(uid).or_default();
-                list.retain(|q| q != trimmed);
-                list.insert(0, trimmed.to_string());
-                list.truncate(10);
-            }
-        }
+        self.push_memory_search_log(
+            tg_user_id,
+            bot_username,
+            query,
+            result_count,
+            latency_ms,
+            None,
+        );
+        Ok(())
+    }
+
+    async fn record_search_log_ext(
+        &self,
+        tg_user_id: Option<i64>,
+        _source_group_id: Option<i64>,
+        bot_username: &str,
+        query: &str,
+        _category: &str,
+        result_count: usize,
+        latency_ms: u64,
+        _chat_type: &str,
+        _branch: &str,
+        _bot_profile: &str,
+        _section: &str,
+        _result_source: &str,
+        search_task_id: Option<i64>,
+    ) -> Result<()> {
+        self.push_memory_search_log(
+            tg_user_id,
+            bot_username,
+            query,
+            result_count,
+            latency_ms,
+            search_task_id,
+        );
         Ok(())
     }
 
@@ -1445,6 +2486,272 @@ impl StorageRepository for MemoryStorage {
             .collect())
     }
 
+    async fn get_referral(&self, invitee_uid: i64) -> Result<Option<Referral>> {
+        Ok(self.referrals.read().get(&invitee_uid).cloned())
+    }
+
+    async fn bind_referral(&self, referral: &Referral) -> Result<bool> {
+        let mut map = self.referrals.write();
+        if map.contains_key(&referral.invitee_uid) {
+            return Ok(false);
+        }
+        map.insert(referral.invitee_uid, referral.clone());
+        Ok(true)
+    }
+
+    async fn user_has_search_activity(&self, tg_user_id: i64) -> Result<bool> {
+        Ok(self
+            .search_tasks
+            .read()
+            .iter()
+            .any(|t| t.tg_user_id == Some(tg_user_id)))
+    }
+
+    async fn count_earning_events(&self, beneficiary_uid: i64, tx_kind: &str, source_ref: &str) -> Result<i64> {
+        Ok(self
+            .ledger
+            .read()
+            .iter()
+            .filter(|t| {
+                t.tg_user_id == beneficiary_uid
+                    && t.tx_kind == tx_kind
+                    && t.source_ref == source_ref
+                    && t.balance_kind == "earning"
+                    && t.amount_cents > 0
+            })
+            .count() as i64)
+    }
+
+    async fn credit_earning(&self, req: &EarningCreditRequest) -> Result<EarningCreditOutcome> {
+        if req.amount_cents <= 0 {
+            return Err(SousouError::Internal("earning amount must be positive".into()));
+        }
+        if req.beneficiary_uid <= 0 {
+            return Err(SousouError::Internal("earning beneficiary must be positive".into()));
+        }
+        if req.tx_id.trim().is_empty() {
+            return Err(SousouError::Internal("earning tx_id must not be empty".into()));
+        }
+        if !is_earning_tx_kind(&req.tx_kind) {
+            return Err(SousouError::Internal(format!("unsupported earning tx_kind: {}", req.tx_kind)));
+        }
+        let has_caps = req.user_daily_cap_cents.is_some()
+            || req.user_lifetime_cap_cents.is_some()
+            || req.global_daily_cap_cents.is_some();
+        if has_caps && req.earning_day.is_none() {
+            return Err(SousouError::Internal("earning caps require earning_day".into()));
+        }
+        let _guard = self.money_lock.lock();
+        if self.seen_txs.contains_key(&req.tx_id) {
+            return Ok(EarningCreditOutcome::Duplicate);
+        }
+        {
+            let ledger = self.ledger.read();
+            if let Some(cap) = req.user_daily_cap_cents {
+                let day = req.earning_day.expect("checked earning_day");
+                let spent: i64 = ledger
+                    .iter()
+                    .filter(|t| {
+                        t.tg_user_id == req.beneficiary_uid
+                            && t.tx_kind == req.tx_kind
+                            && t.balance_kind == "earning"
+                            && t.amount_cents > 0
+                            && t.earning_day == Some(day)
+                    })
+                    .map(|t| t.amount_cents)
+                    .sum();
+                if spent.saturating_add(req.amount_cents) > cap {
+                    return Ok(EarningCreditOutcome::Capped);
+                }
+            }
+            if let Some(cap) = req.user_lifetime_cap_cents {
+                let spent: i64 = ledger
+                    .iter()
+                    .filter(|t| {
+                        t.tg_user_id == req.beneficiary_uid
+                            && t.tx_kind == req.tx_kind
+                            && t.balance_kind == "earning"
+                            && t.amount_cents > 0
+                    })
+                    .map(|t| t.amount_cents)
+                    .sum();
+                if spent.saturating_add(req.amount_cents) > cap {
+                    return Ok(EarningCreditOutcome::Capped);
+                }
+            }
+            if let Some(cap) = req.global_daily_cap_cents {
+                let day = req.earning_day.expect("checked earning_day");
+                let spent: i64 = ledger
+                    .iter()
+                    .filter(|t| {
+                        t.tx_kind == req.tx_kind
+                            && t.balance_kind == "earning"
+                            && t.amount_cents > 0
+                            && t.earning_day == Some(day)
+                    })
+                    .map(|t| t.amount_cents)
+                    .sum();
+                if spent.saturating_add(req.amount_cents) > cap {
+                    return Ok(EarningCreditOutcome::Capped);
+                }
+            }
+        }
+        {
+            let mut w = self.wallet_mut(req.beneficiary_uid);
+            w.earning_balance_cents += req.amount_cents;
+            w.total_earned_cents += req.amount_cents;
+        }
+        if !self.push_ledger_src(
+            &req.tx_id,
+            req.beneficiary_uid,
+            &req.tx_kind,
+            BalanceKind::Earning,
+            req.amount_cents,
+            &req.memo,
+            &req.source_ref,
+            req.earning_day,
+        ) {
+            // Should be unreachable under money_lock; keep the wallet untouched if it happens.
+            let mut w = self.wallet_mut(req.beneficiary_uid);
+            w.earning_balance_cents -= req.amount_cents;
+            w.total_earned_cents -= req.amount_cents;
+            return Ok(EarningCreditOutcome::Duplicate);
+        }
+        Ok(EarningCreditOutcome::Credited)
+    }
+
+    async fn sum_earning_by_kind(&self, beneficiary_uid: i64) -> Result<HashMap<String, i64>> {
+        let mut out: HashMap<String, i64> = HashMap::new();
+        for t in self
+            .ledger
+            .read()
+            .iter()
+            .filter(|t| t.tg_user_id == beneficiary_uid && t.balance_kind == "earning")
+        {
+            *out.entry(t.tx_kind.clone()).or_insert(0) += t.amount_cents;
+        }
+        Ok(out)
+    }
+
+    async fn list_pending_invite_rewards(&self, valid_within_days: i64) -> Result<Vec<InviteRewardCandidate>> {
+        let days = valid_within_days.clamp(1, 90);
+        let referrals: Vec<Referral> = self.referrals.read().values().cloned().collect();
+        let tasks = self.search_tasks.read();
+        let valid_invitee = |r: &Referral| {
+            tasks.iter().any(|t| {
+                t.tg_user_id == Some(r.invitee_uid)
+                    && t.status == "done"
+                    && t.result_count > 0
+                    && !t.keyword.trim().is_empty()
+                    && matches!(t.entry_kind.as_str(), "bot_private" | "own_search_group" | "miniapp")
+                    && t.created_at.map(|at| {
+                        at >= r.created_at && at <= r.created_at + Duration::days(days)
+                    }).unwrap_or(false)
+            })
+        };
+        let mut out = Vec::new();
+        for r in referrals {
+            if r.inviter_uid > 0 && r.inviter_uid != r.invitee_uid && valid_invitee(&r) {
+                let tx_id = format!("invite:l1:{}:{}", r.inviter_uid, r.invitee_uid);
+                if !self.seen_txs.contains_key(&tx_id) {
+                    out.push(InviteRewardCandidate {
+                        invitee_uid: r.invitee_uid,
+                        beneficiary_uid: r.inviter_uid,
+                        level: 1,
+                    });
+                }
+            }
+            if let Some(grand) = r.grand_uid {
+                if grand > 0 && grand != r.invitee_uid && grand != r.inviter_uid && valid_invitee(&r) {
+                    let tx_id = format!("invite:l2:{}:{}", grand, r.invitee_uid);
+                    if !self.seen_txs.contains_key(&tx_id) {
+                        out.push(InviteRewardCandidate {
+                            invitee_uid: r.invitee_uid,
+                            beneficiary_uid: grand,
+                            level: 2,
+                        });
+                    }
+                }
+            }
+        }
+        out.sort_by_key(|c| (c.level, c.beneficiary_uid, c.invitee_uid));
+        Ok(out)
+    }
+
+    async fn list_search_reward_candidates(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<SearchRewardCandidate>> {
+        let referrals: Vec<Referral> = self.referrals.read().values().cloned().collect();
+        let tasks = self.search_tasks.read();
+        let mut out = Vec::new();
+        for r in referrals {
+            let n = tasks
+                .iter()
+                .filter(|t| {
+                    t.tg_user_id == Some(r.invitee_uid)
+                        && t.status == "done"
+                        && t.result_count > 0
+                        && !t.keyword.trim().is_empty()
+                        && matches!(t.entry_kind.as_str(), "bot_private" | "own_search_group" | "miniapp")
+                        && t.created_at.map(|at| at >= r.created_at && at >= start && at < end).unwrap_or(false)
+                })
+                .count() as i64;
+            if n > 0 {
+                out.push(SearchRewardCandidate {
+                    invitee_uid: r.invitee_uid,
+                    inviter_uid: r.inviter_uid,
+                    grand_uid: r.grand_uid,
+                    valid_searches: n,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    async fn list_group_uv_reward_candidates(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<GroupUvRewardCandidate>> {
+        let groups: Vec<GroupSettings> = self.groups.iter().map(|g| g.value().clone()).collect();
+        let tasks = self.search_tasks.read();
+        let mut out = Vec::new();
+        for g in groups {
+            if g.owner_tg_uid <= 0 {
+                continue;
+            }
+            let mut users = HashSet::new();
+            for t in tasks.iter() {
+                if t.source_group_id != Some(g.chat_id)
+                    || t.entry_kind != "own_search_group"
+                    || t.status != "done"
+                    || t.result_count <= 0
+                    || t.keyword.trim().is_empty()
+                {
+                    continue;
+                }
+                let Some(uid) = t.tg_user_id else { continue };
+                if uid <= 0 || uid == g.owner_tg_uid {
+                    continue;
+                }
+                let Some(at) = t.created_at else { continue };
+                if at >= start && at < end {
+                    users.insert(uid);
+                }
+            }
+            if !users.is_empty() {
+                out.push(GroupUvRewardCandidate {
+                    group_id: g.chat_id,
+                    owner_tg_uid: g.owner_tg_uid,
+                    unique_searchers: users.len() as i64,
+                });
+            }
+        }
+        Ok(out)
+    }
+
     async fn finance_summary(&self) -> Result<FinanceSummary> {
         let today = Self::today();
         let mut out = FinanceSummary::default();
@@ -1464,7 +2771,12 @@ impl StorageRepository for MemoryStorage {
             out.pending_withdrawals += 1;
             out.pending_withdrawal_cents += w.amount_cents;
         }
-        out.pending_ad_reviews = self.ads.iter().filter(|a| a.audit_status == "pending").count() as i64;
+        out.pending_ad_reviews = self
+            .ad_orders
+            .read()
+            .iter()
+            .filter(|o| o.status == AD_ORDER_PENDING_REVIEW)
+            .count() as i64;
         out.open_reports = self.reports.read().iter().filter(|r| r.status == "open").count() as i64;
         out.pending_peer_reviews = self.peers.iter().filter(|p| p.status == "pending").count() as i64;
         Ok(out)
@@ -2795,7 +4107,7 @@ impl StorageRepository for MemoryStorage {
         if row.expires_at.is_none() {
             row.expires_at = Some(now + Duration::hours(24));
         }
-        row.created_at = Some(now);
+        row.created_at = Some(task.created_at.unwrap_or(now));
         row.updated_at = Some(now);
         self.search_tasks.write().push(row.clone());
         Ok(row)
@@ -2827,7 +4139,7 @@ impl StorageRepository for MemoryStorage {
     async fn list_search_tasks(
         &self,
         status: Option<&str>,
-        source_kind: Option<&str>,
+        entry_kind: Option<&str>,
         q: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SearchTask>> {
@@ -2837,7 +4149,7 @@ impl StorageRepository for MemoryStorage {
             .read()
             .iter()
             .filter(|t| status.is_none_or(|s| t.status == s))
-            .filter(|t| source_kind.is_none_or(|s| t.source_kind == s))
+            .filter(|t| entry_kind.is_none_or(|s| t.entry_kind == s))
             .filter(|t| {
                 needle.as_ref().is_none_or(|n| {
                     t.keyword.to_lowercase().contains(n)
@@ -2922,38 +4234,24 @@ impl StorageRepository for MemoryStorage {
         Ok(true)
     }
 
-    async fn record_search_task_event(
-        &self,
-        task_id: i64,
-        kind: &str,
-        payload: &serde_json::Value,
-    ) -> Result<SearchTaskEvent> {
-        let now = Utc::now();
-        let event = SearchTaskEvent {
-            id: self.next_id.fetch_add(1, Ordering::Relaxed),
-            task_id,
-            kind: kind.to_string(),
-            payload: if payload.is_null() { serde_json::json!({}) } else { payload.clone() },
-            created_at: Some(now),
-        };
-        self.search_task_events.write().push(event.clone());
-        let mut rows = self.search_tasks.write();
-        if let Some(row) = rows.iter_mut().find(|t| t.id == task_id) {
-            row.revision += 1;
-            row.interaction_count += 1;
-            row.last_interaction_at = Some(now);
-            row.updated_at = Some(now);
-        }
-        Ok(event)
-    }
-
     async fn list_search_task_events(&self, task_id: i64, limit: usize) -> Result<Vec<SearchTaskEvent>> {
         let mut rows: Vec<SearchTaskEvent> = self
-            .search_task_events
+            .traffic_events
             .read()
             .iter()
-            .filter(|e| e.task_id == task_id)
-            .cloned()
+            .filter(|e| e.search_task_id == Some(task_id))
+            .map(|e| SearchTaskEvent {
+                id: e.id,
+                task_id,
+                kind: e
+                    .meta
+                    .get("legacy_kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&e.event_type)
+                    .to_string(),
+                payload: e.meta.clone(),
+                created_at: e.occurred_at,
+            })
             .collect();
         rows.sort_by(|a, b| a.id.cmp(&b.id));
         rows.truncate(limit.max(1));
@@ -3327,6 +4625,24 @@ impl StorageRepository for MemoryStorage {
         Ok(self.ranking_snapshots.read().get(rank_key).cloned())
     }
 
+    async fn keyword_search_count(
+        &self,
+        keyword: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<i64> {
+        let needle = normalize_keyword(keyword);
+        if needle.is_empty() {
+            return Ok(0);
+        }
+        Ok(self
+            .search_logs
+            .read()
+            .iter()
+            .filter(|log| log.at >= from && log.at < to && log.query_norm == needle)
+            .count() as i64)
+    }
+
     async fn hot_keywords(
         &self,
         from: DateTime<Utc>,
@@ -3335,11 +4651,8 @@ impl StorageRepository for MemoryStorage {
     ) -> Result<Vec<(String, i64)>> {
         let mut counts: HashMap<String, i64> = HashMap::new();
         for log in self.search_logs.read().iter() {
-            if log.at >= from && log.at < to {
-                let kw = log.query.trim();
-                if !kw.is_empty() {
-                    *counts.entry(kw.to_string()).or_insert(0) += 1;
-                }
+            if log.at >= from && log.at < to && !log.query_norm.is_empty() {
+                *counts.entry(log.query_norm.clone()).or_insert(0) += 1;
             }
         }
         let mut rows: Vec<(String, i64)> = counts.into_iter().collect();
@@ -3649,6 +4962,8 @@ mod hot_window_storage_tests {
             tg_user_id: None,
             bot_username: "bot".to_string(),
             query: query.to_string(),
+            query_norm: normalize_keyword(query),
+            search_task_id: None,
             result_count: 0,
             latency_ms: 0,
         });
@@ -3741,7 +5056,7 @@ mod hot_window_storage_tests {
                 tg_user_id: Some(42),
                 chat_id: -1001,
                 chat_title: "测试群".into(),
-                source_kind: "bot_group".into(),
+                entry_kind: "own_search_group".into(),
                 bot_username: "bot".into(),
                 ..Default::default()
             })
@@ -3774,11 +5089,19 @@ mod hot_window_storage_tests {
             .complete_search_task(task.id, "done", 3, 120, Some(55), "")
             .await
             .unwrap();
-        let ev = storage
-            .record_search_task_event(task.id, "callback", &serde_json::json!({"page":"2"}))
+        storage
+            .record_traffic_events(&[TrafficEvent {
+                event_type: TRAFFIC_EVENT_CLICK.to_string(),
+                search_task_id: Some(task.id),
+                surface: "search_callback".to_string(),
+                meta: serde_json::json!({"legacy_kind": "callback", "page": "2"}),
+                ..TrafficEvent::default()
+            }])
             .await
             .unwrap();
-        assert_eq!(ev.task_id, task.id);
+        let events = storage.list_search_task_events(task.id, 10).await.unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "callback");
         let after = storage.get_search_task(task.id).await.unwrap().unwrap();
         assert_eq!(after.status, "done");
         assert_eq!(after.result_count, 3);
@@ -3793,7 +5116,7 @@ mod hot_window_storage_tests {
         );
         assert_eq!(storage.count_recent_search_tasks_by_chat(-1001, 60).await.unwrap(), 1);
         let tasks = storage
-            .list_search_tasks(Some("done"), Some("bot_group"), Some("测试"), 10)
+            .list_search_tasks(Some("done"), Some("own_search_group"), Some("测试"), 10)
             .await
             .unwrap();
         assert_eq!(tasks.len(), 1);

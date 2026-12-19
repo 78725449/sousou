@@ -437,6 +437,9 @@ pub struct SearchRequest {
     pub tg_user_id: Option<i64>,
     pub source_group_id: Option<i64>,
     pub bot_profile: BotProfileMode,
+    /// 真实渠道（Bot 用户名），用于 search_logs 遥测与渠道归因；不参与排序。
+    #[serde(default)]
+    pub bot_username: String,
     pub explain: bool,
     /// 对外分支筛选：channel | group | video | content | sticker（R-11 规范化）。
     #[serde(default)]
@@ -447,6 +450,18 @@ pub struct SearchRequest {
     /// 是否计入 search_logs（热搜统计）；翻页 / 筛选 / feed 预置查询不重复记。
     #[serde(default = "default_search_log_on")]
     pub record_search_log: bool,
+    /// 首屏用户搜索任务 ID；同一任务重跑聚合时由存储层幂等去重。
+    #[serde(default)]
+    pub search_task_id: Option<i64>,
+    /// 统一入口类型（EntryKind::as_str）：bot_private / own_search_group / miniapp / inline_query / deep_link ...
+    #[serde(default)]
+    pub entry_kind: String,
+    /// 统一流量令牌（深链/互推/群验证等入口带入）。
+    #[serde(default)]
+    pub traffic_token: Option<String>,
+    /// 身份来源（IdentitySource::as_str）。
+    #[serde(default)]
+    pub identity_source: String,
 }
 
 fn default_search_log_on() -> bool {
@@ -466,10 +481,15 @@ impl Default for SearchRequest {
             tg_user_id: None,
             source_group_id: None,
             bot_profile: BotProfileMode::FullAccess,
+            bot_username: String::new(),
             explain: false,
             branch_filter: None,
             minor_filter: false,
             record_search_log: true,
+            search_task_id: None,
+            entry_kind: String::new(),
+            traffic_token: None,
+            identity_source: String::new(),
         }
     }
 }
@@ -606,6 +626,19 @@ pub struct SponsoredSlot {
     pub advertiser: String,
 }
 
+/// 固定名次关键词排名广告（按购买名次排序，搜索首屏广告块展示）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RankedAdSlot {
+    pub order_id: i64,
+    pub rank: i32,
+    pub title: String,
+    pub target_url: String,
+    pub advertiser: String,
+    /// 命中的已购关键词（规范化）；用于点击/曝光归因，不等同于用户搜索词。
+    #[serde(default)]
+    pub keyword_norm: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResponse {
     pub query: String,
@@ -619,6 +652,9 @@ pub struct SearchResponse {
     pub latency_ms: u64,
     pub top_ad: Option<SponsoredSlot>,
     pub button_sponsor: Option<SponsoredSlot>,
+    /// 关键词排名名次广告：来自有效 ad_orders，精确关键词首屏展示。
+    #[serde(default)]
+    pub ranked_ads: Vec<RankedAdSlot>,
     pub hits: Vec<RankedHit>,
 }
 
@@ -736,8 +772,12 @@ fn default_search_rate_per_chat() -> u32 {
 pub struct SearchTask {
     pub id: i64,
     pub query_token: String,
-    /// bot_private | bot_group | miniapp
-    pub source_kind: String,
+    /// 统一入口类型（EntryKind::as_str）：bot_private / own_search_group / miniapp / inline_query / deep_link
+    #[serde(default)]
+    pub entry_kind: String,
+    /// 统一流量令牌（若本任务由 traffic_token 深链发起）。
+    #[serde(default)]
+    pub traffic_token: Option<String>,
     pub bot_id: i64,
     pub bot_username: String,
     pub chat_id: i64,
@@ -766,7 +806,7 @@ pub struct SearchTask {
     pub finished_at: Option<DateTime<Utc>>,
 }
 
-/// 搜索任务交互事件（回调翻页/筛选、MiniApp 打开结果等）。
+/// 搜索任务时间线事件（`traffic_events` 的只读投影，供任务队列 UI 展示；不再单独建表写入）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SearchTaskEvent {
     pub id: i64,
@@ -849,6 +889,12 @@ pub struct AdCampaign {
     /// Reviewer note shown to the advertiser when a campaign is rejected.
     #[serde(default)]
     pub review_note: String,
+    /// 订单预付费投放影子：不按千次扣钱包，只统计展示/点击用于竞价与审计。
+    #[serde(default)]
+    pub prepaid: bool,
+    /// 来源订单（ad_orders.id）；官方直投/种子广告为 None。
+    #[serde(default)]
+    pub order_id: Option<i64>,
 }
 
 impl AdCampaign {
@@ -953,6 +999,12 @@ pub struct WalletTransaction {
     pub amount_cents: i64,
     pub balance_kind: String,
     pub memo: String,
+    /// 来源对象引用（群 ID / 好友 uid / 任务名 / bot username 等），用于聚合与审计。
+    #[serde(default)]
+    pub source_ref: String,
+    /// 收益归属自然日（北京时间）；仅收益类流水填写。
+    #[serde(default)]
+    pub earning_day: Option<NaiveDate>,
     pub created_at: DateTime<Utc>,
 }
 

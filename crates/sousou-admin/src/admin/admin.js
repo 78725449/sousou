@@ -100,7 +100,7 @@ const time = (iso) => h('time', { datetime: iso || null, text: fmtTime(iso) });
 const toCents = (usd) => Math.round(parseFloat(usd) * 100);
 
 const LABELS = {
-  placement: { top_keyword: '关键词置顶', button_sponsor: '底部赞助按钮', inline_top: '内联置顶' },
+  placement: { top_keyword: '关键词排名', button_sponsor: '底部按钮', inline_top: '内联置顶', brand: '品牌认证', search_top: '搜索顶部轮播' },
   audit: { pending: ['待审核', 'warn'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
   withdrawal: { pending: ['待打款', 'warn'], paid: ['已打款', 'good'], rejected: ['已驳回', 'bad'] },
   report: { open: ['待处理', 'warn'], resolved: ['已下架', 'good'], dismissed: ['已忽略', ''] },
@@ -120,7 +120,7 @@ const LABELS = {
   taskKind: { keyword_collect: '关键词采集', link_collect: '链接采集', submission_collect: '收录采集' },
   searchTaskState: { running: ['进行中', 'warn'], done: ['完成', 'good'], failed: ['失败', 'bad'] },
   searchAgg: { not_needed: '无需聚合', disabled: '聚合关闭', queued: '聚合排队', running: '聚合中', done: '聚合完成', failed: '聚合失败' },
-  searchSource: { bot_private: 'Bot 私聊', bot_group: 'Bot 群内', miniapp: 'MiniApp' },
+  searchSource: { bot_private: 'Bot 私聊', own_search_group: '自有搜索群', miniapp: 'MiniApp', inline_query: '内联查询', deep_link: '深链', interpush: '互推', admin_preview: '后台预览' },
   taskTrigger: {
     own_search: '用户搜索', group_listen: '群监听', group_active: '群内主动', bot_fallback: '第三方回退',
     harvest: '顺路采集', submission: '收录申请', manual: '人工',
@@ -133,12 +133,18 @@ const LABELS = {
   payment: { created: ['已创建', ''], pending: ['待支付', 'warn'], paid: ['已支付', 'good'], expired: ['已过期', ''], failed: ['失败', 'bad'] },
   txKind: {
     usdt_deposit: 'USDT 充值', admin_credit: '后台上分', admin_debit: '后台扣减', ad_spend: '广告消耗',
-    group_uv_reward: '群 UV 分成', earning_to_ad_swap: '收益兑换推广金', withdraw_request: '提现冻结', withdraw_refund: '提现退回',
+    group_uv_reward: '群搜索分成', earning_to_ad_swap: '收益兑换推广金', withdraw_request: '提现冻结', withdraw_refund: '提现退回',
+    promo_reward: '推广任务奖励', invite_reward: '邀请奖励', search_reward: '好友搜索返佣',
+    channel_revenue: '渠道分成', earning_clawback: '收益回收', ad_purchase: '广告购买', ad_refund: '广告退款',
   },
   balance: { ad: '推广金', earning: '群收益' },
   action: {
     'ad.approve': '通过广告', 'ad.reject': '驳回广告', 'ad.pause': '暂停广告', 'ad.resume': '恢复广告',
+    'ad_slot.create': '新增广告位', 'ad_slot.update': '更新广告位', 'ad_slot.delete': '删除广告位',
+    'ad_order.approve': '通过广告订单', 'ad_order.reject': '驳回广告订单', 'ad_order.deliver': '确认广告投放',
+    'ad_order.issue': '标记投放异常', 'ad_order.refund': '退款广告订单',
     'wallet.adjust': '调整余额', 'withdrawal.paid': '提现已打款', 'withdrawal.reject': '驳回提现',
+    'earning_rules.update': '更新收益规则', 'earnings.settle': '结算收益',
     'content.takedown': '下架内容', 'report.resolve': '处理举报', 'blacklist.remove': '删除黑名单规则',
     'weights.update': '更新排序权重',
     'peer.approve': '通过频道', 'peer.reject': '拒绝频道',
@@ -974,7 +980,7 @@ async function renderOverview(params = new URLSearchParams()) {
       : null,
     h('h2', { class: 'group-title', text: '待处理' }),
     h('div', { class: 'tiles' },
-      todoTile('待审广告', f.pending_ad_reviews, hashFor('ads-review', { status: 'pending' })),
+      todoTile('待审广告', f.pending_ad_reviews, hashFor('ads-list', { status: 'pending_review' })),
       todoTile('待处理提现', f.pending_withdrawals, hashFor('withdrawals', { status: 'pending' }),
         f.pending_withdrawals > 0 ? `合计 ${money(f.pending_withdrawal_cents)}` : null),
       todoTile('待处理风险', f.open_reports, hashFor('reports', { status: 'open' })),
@@ -1007,194 +1013,341 @@ async function renderOverview(params = new URLSearchParams()) {
 
 // ---------------------------------------------------------------------------- ads
 
-async function renderAds(params, opts = {}) {
-  const status = params.get('status') || (opts.review ? 'pending' : 'all');
-  const ads = await api(`/api/admin/ads?status=${encodeURIComponent(status)}&limit=200`);
+// 广告类型与订单状态字典由 /api/admin/ad-options 提供；前端只保留语义色映射。
+let AD_SCHEMA = { kinds: [], statuses: [] };
+const AD_STATUS_TONE = {
+  pending_payment: 'orange', pending_review: 'warn', dispatching: 'orange', delivery_issue: 'bad',
+  active: 'good', completed: '', rejected: 'bad', refunded: '',
+};
+const adKindMeta = (kind) => AD_SCHEMA.kinds.find((k) => k.value === kind) || {};
+const adKindLabel = (kind) => adKindMeta(kind).label || kind;
+const isExternalAdKind = (kind) => Boolean(adKindMeta(kind).external);
+const adOrderStatusLabel = (status) => (AD_SCHEMA.statuses.find((s) => s.value === status) || {}).label || status;
+const adOrderStatusBadge = (status) => h('span', {
+  class: `badge ${AD_STATUS_TONE[status] || ''}`.trim(), text: adOrderStatusLabel(status),
+});
+const quoteSourceLabel = (order) => {
+  const source = order && order.quote_snapshot && typeof order.quote_snapshot === 'object'
+    ? order.quote_snapshot.pricing_source : '';
+  if (source === 'rank_price_ladder') return '名次配置';
+  if (source === 'base_price') return '基础价';
+  return '';
+};
+function adKindOptions(includeAll = false) {
+  const items = AD_SCHEMA.kinds.map((k) => [k.value, k.label]);
+  return includeAll ? [['all', '全部类型']].concat(items) : items;
+}
+function adOrderStatusOptions() {
+  return [['all', '全部状态']].concat(AD_SCHEMA.statuses.map((s) => [s.value, s.label]));
+}
 
-  const actionsFor = (ad) => {
+function parseRankPrices(value, kind) {
+  if (kind !== 'keyword_rank') return [];
+  const raw = String(value || '').trim();
+  if (!raw) return [];
+  return raw.split(/[\s,，]+/).filter(Boolean).map(toCents);
+}
+
+async function saveAdSlot(slot, values) {
+  const external = isExternalAdKind(values.kind);
+  const rankPrices = parseRankPrices(values.rank_prices, values.kind);
+  if (rankPrices.length && rankPrices.length !== 10) {
+    throw new Error('关键词排名名次价格必须恰好填写 10 个（留空则统一使用基础价格）');
+  }
+  if (rankPrices.some((v) => !Number.isFinite(v) || v < 0)) {
+    throw new Error('名次价格必须是不小于 0 的数字');
+  }
+  const body = {
+    id: slot?.id || 0,
+    slot_key: slot?.slot_key || '',
+    name: values.name,
+    kind: values.kind,
+    description: values.description || '',
+    price_cents: toCents(values.price),
+    duration_days: Number(values.duration_days),
+    capacity: Number(values.capacity),
+    target_chat: external ? (values.target_chat || '') : '',
+    revenue_share_bps: Math.round(parseFloat(values.share || '0') * 100),
+    rank_prices_cents: rankPrices,
+    enabled: Boolean(values.enabled),
+  };
+  const r = await api('/api/admin/ad-slots', { method: 'POST', body });
+  return r.slot;
+}
+
+async function renderAdSlots(params) {
+  const [schema, data] = await Promise.all([api('/api/admin/ad-options'), api('/api/admin/ad-slots')]);
+  AD_SCHEMA = schema || AD_SCHEMA;
+  const allSlots = Array.isArray(data.slots) ? data.slots : [];
+  const kind = params.get('kind') || 'all';
+  const status = params.get('status') || 'all';
+  const q = (params.get('q') || '').trim();
+  const needle = q.toLowerCase();
+  const slots = allSlots.filter((s) => {
+    if (kind !== 'all' && s.kind !== kind) return false;
+    if (status === 'on' && !s.enabled) return false;
+    if (status === 'off' && s.enabled) return false;
+    if (needle) {
+      const hay = `${s.name} ${s.description || ''} ${s.target_chat || ''} ${adKindLabel(s.kind)} ${money(s.price_cents)}`.toLowerCase();
+      if (!hay.includes(needle)) return false;
+    }
+    return true;
+  });
+  const go = (patch) => { location.hash = hashFor('ad-slots', { kind, status, q, ...patch }); };
+
+  const openSlotForm = async (slot = null) => {
+    const done = await formDialog({
+      title: slot ? `编辑广告位「${slot.name}」` : '添加广告位',
+      description: '广告位是唯一产品目录：订单会快照这里的价格、时长、容量、目标和分成比例。',
+      fields: [
+        { name: 'name', label: '名称', required: true, maxlength: 80, value: slot?.name || '' },
+        { name: 'kind', label: '类型', type: 'select', value: slot?.kind || 'keyword_rank', options: adKindOptions() },
+        { name: 'description', label: '说明', type: 'textarea', maxlength: 500, value: slot?.description || '' },
+        { name: 'price', label: '基础价格（USDT）', type: 'number', required: true, min: '0', step: '0.01', value: ((slot?.price_cents || 0) / 100).toFixed(2) },
+        { name: 'rank_prices', label: '名次月价（仅关键词排名）', placeholder: '第1名,第2名,…,第10名（USDT）', value: (slot?.rank_prices_cents || []).map((c) => (c / 100).toFixed(2)).join(', '), help: '可选：恰好 10 个 USDT 数值，对应第 1–10 名；留空则 10 个名次统一使用基础价格。' },
+        { name: 'duration_days', label: '投放时长（天）', type: 'number', required: true, min: '1', max: '365', step: '1', value: String(slot?.duration_days || 7) },
+        { name: 'capacity', label: '同时容量', type: 'number', required: true, min: '1', max: '50', step: '1', value: String(slot?.capacity || 1) },
+        { name: 'target_chat', label: '目标群/频道（仅群组置顶/频道广告）', placeholder: '-100… 或 @channel', maxlength: 64, value: slot?.target_chat || '', help: '群组置顶与频道广告启用前必填；搜索类广告留空。' },
+        { name: 'share', label: '群主/频道主分成（%）', type: 'number', required: true, min: '0', max: '100', step: '0.01', value: ((slot?.revenue_share_bps || 0) / 100).toFixed(2), help: '仅群组置顶与频道广告订单激活后按该比例分账；留 0 表示不分成。' },
+        { name: 'enabled', label: '启用（用户可购买）', type: 'checkbox', value: slot?.enabled ?? false },
+      ],
+      submitLabel: slot ? '保存' : '添加',
+      onSubmit: async (values) => {
+        if (isExternalAdKind(values.kind) && !String(values.target_chat || '').trim()) {
+          throw new Error('群组置顶/频道广告必须填写目标群 ID 或 @频道名');
+        }
+        await saveAdSlot(slot, values);
+        return true;
+      },
+    });
+    if (done) {
+      toast(slot ? `广告位「${slot.name}」已保存` : '广告位已添加');
+      await afterMutation();
+    }
+  };
+
+  const toggleSlot = (slot) => switchEl({
+    checked: slot.enabled,
+    label: `${slot.name} 启用状态`,
+    onChange: async (next) => {
+      await saveAdSlot(slot, {
+        name: slot.name,
+        kind: slot.kind,
+        description: slot.description,
+        price: (slot.price_cents / 100).toFixed(2),
+        rank_prices: (slot.rank_prices_cents || []).map((c) => (c / 100).toFixed(2)).join(', '),
+        duration_days: String(slot.duration_days),
+        capacity: String(slot.capacity),
+        target_chat: slot.target_chat,
+        share: (slot.revenue_share_bps / 100).toFixed(2),
+        enabled: next,
+      });
+      toast(next ? `已启用「${slot.name}」` : `已停用「${slot.name}」`);
+      await afterMutation();
+    },
+  });
+
+  const deleteSlot = (slot) => button('删除', async () => {
+    const done = await formDialog({
+      title: `删除广告位「${slot.name}」？`,
+      description: '已有订单历史的广告位不能删除，请改为停用。',
+      submitLabel: '删除',
+      tone: 'danger',
+      onSubmit: () => api(`/api/admin/ad-slots/${slot.id}`, { method: 'DELETE' }),
+    });
+    if (done) {
+      toast(`已删除广告位「${slot.name}」`);
+      await afterMutation();
+    }
+  }, 'btn btn-sm btn-danger');
+
+  const table = dataTable({
+    caption: '广告位',
+    rows: slots,
+    empty: '没有符合条件的广告位。',
+    columns: [
+      { label: '名称', render: (s) => [h('b', { text: s.name }), s.description ? h('span', { class: 'sub wrap-anywhere', text: s.description }) : null] },
+      { label: '类型', render: (s) => h('span', { class: 'chip', text: adKindLabel(s.kind) }) },
+      { label: '价格', num: true, render: (s) => s.price_cents > 0 ? money(s.price_cents) : '免费' },
+      { label: '时长', num: true, render: (s) => `${s.duration_days} 天` },
+      { label: '容量', num: true, render: (s) => String(s.capacity) },
+      { label: '目标', render: (s) => isExternalAdKind(s.kind) ? (s.target_chat || h('span', { class: 'muted', text: '未配置' })) : h('span', { class: 'muted', text: '—' }) },
+      { label: '分成', num: true, render: (s) => s.revenue_share_bps > 0 ? `${(s.revenue_share_bps / 100).toFixed(2).replace(/\.?0+$/, '')}%` : h('span', { class: 'muted', text: '—' }) },
+      { label: '状态', render: toggleSlot },
+      { label: '操作', render: (s) => h('div', { class: 'actions' }, button('编辑', () => openSlotForm(s), 'btn btn-sm'), deleteSlot(s)) },
+    ],
+  });
+
+  const searchInput = h('input', { type: 'search', value: q, placeholder: '广告位名称 / 类型 / 目标', 'aria-label': '搜索广告位' });
+  searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') go({ q: searchInput.value.trim() }); });
+  const toolbar = h('div', { class: 'toolbar' },
+    filterSelect('kind', kind, adKindOptions(true), '类型', (v) => go({ kind: v })),
+    filterSelect('status', status, [['all', '全部状态'], ['on', '启用'], ['off', '停用']], '状态', (v) => go({ status: v })),
+    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), searchInput),
+    button('搜索', () => go({ q: searchInput.value.trim() }), 'btn btn-sm btn-primary'),
+    button('添加', () => openSlotForm(), 'btn btn-sm'),
+    refreshButton());
+  return { body: h('div', { class: 'stack' }, toolbar, table) };
+}
+
+async function renderAdOrders(params) {
+  const status = params.get('status') || 'all';
+  const kind = params.get('kind') || 'all';
+  const q = (params.get('q') || '').trim();
+  const query = new URLSearchParams({ limit: '500' });
+  if (status !== 'all') query.set('status', status);
+  if (kind !== 'all') query.set('kind', kind);
+  if (q) query.set('q', q);
+  const [schema, orders] = await Promise.all([
+    api('/api/admin/ad-options'),
+    api(`/api/admin/ad-orders?${query.toString()}`),
+  ]);
+  AD_SCHEMA = schema || AD_SCHEMA;
+  const go = (patch) => { location.hash = hashFor('ads-list', { status, kind, q, ...patch }); };
+
+  const approveOrder = async (order) => {
+    const updated = await api(`/api/admin/ad-orders/${order.id}/review`, { method: 'POST', body: { approve: true, note: '' } });
+    if (updated.status === 'delivery_issue') {
+      toast(`订单 #${order.id} 已通过，自动投放异常：${updated.delivery_error || '请人工处理'}`, 'error');
+    } else if (updated.status === 'dispatching') {
+      toast(`订单 #${order.id} 已通过，待投放`);
+    } else {
+      toast(`订单 #${order.id} 已通过并开始投放`);
+    }
+    await afterMutation();
+  };
+
+  const rejectOrder = async (order) => {
+    const done = await formDialog({
+      title: `驳回广告订单 #${order.id}`,
+      description: '驳回后立即全额退回广告主的营销余额。',
+      summary: kv([['广告位', order.slot_name], ['标题', order.title], ['退款', money(order.price_cents)]]),
+      fields: [{ name: 'note', label: '驳回原因', type: 'textarea', required: true, maxlength: 300, placeholder: '例如：落地页与标题不符' }],
+      submitLabel: '驳回',
+      tone: 'danger',
+      onSubmit: (v) => api(`/api/admin/ad-orders/${order.id}/review`, { method: 'POST', body: { approve: false, note: v.note } }),
+    });
+    if (done) { toast(`订单 #${order.id} 已驳回并退款`); await afterMutation(); }
+  };
+
+  const deliverOrder = async (order) => {
+    const done = await formDialog({
+      title: `确认投放订单 #${order.id}`,
+      description: '用于人工确认外部群组/频道广告已发出；填写 Telegram 消息 ID 便于后续追踪。',
+      summary: kv([['目标', order.target_chat || '—'], ['标题', order.title]]),
+      fields: [{ name: 'message_id', label: '消息 ID（可选）', type: 'number', min: '1', step: '1', placeholder: '留空表示仅确认投放' }],
+      submitLabel: '确认投放',
+      onSubmit: (v) => api(`/api/admin/ad-orders/${order.id}/deliver`, {
+        method: 'POST', body: { message_id: v.message_id ? Number(v.message_id) : null },
+      }),
+    });
+    if (done) { toast(`订单 #${order.id} 已确认投放`); await afterMutation(); }
+  };
+
+  const issueOrder = async (order) => {
+    const done = await formDialog({
+      title: `标记投放异常 #${order.id}`,
+      description: '订单会停留在投放异常，可继续人工确认投放或退款。',
+      fields: [{ name: 'error', label: '异常说明', type: 'textarea', required: true, maxlength: 500, value: order.delivery_error || '' }],
+      submitLabel: '标记异常',
+      tone: 'danger',
+      onSubmit: (v) => api(`/api/admin/ad-orders/${order.id}/issue`, { method: 'POST', body: { error: v.error } }),
+    });
+    if (done) { toast(`订单 #${order.id} 已标记投放异常`); await afterMutation(); }
+  };
+
+  const refundOrder = async (order) => {
+    const done = await formDialog({
+      title: `退款订单 #${order.id}`,
+      description: '仅未开始投放的订单可退款；退款原路退回广告主的营销余额。',
+      summary: kv([['金额', money(order.price_cents)], ['广告主', `用户 ${order.owner_tg_uid}`]]),
+      fields: [{ name: 'note', label: '备注（可选）', type: 'textarea', maxlength: 300 }],
+      submitLabel: `退款 ${money(order.price_cents)}`,
+      tone: 'danger',
+      onSubmit: (v) => api(`/api/admin/ad-orders/${order.id}/refund`, { method: 'POST', body: { note: v.note || '' } }),
+    });
+    if (done) { toast(`订单 #${order.id} 已退款`); await afterMutation(); }
+  };
+
+  const actionsFor = (o) => {
     const out = [];
-    if (ad.audit_status !== 'approved') {
-      out.push(button(ad.audit_status === 'rejected' ? '重新通过' : '通过', async () => {
-        await api(`/api/admin/ads/${ad.id}/review`, { method: 'POST', body: { approve: true, note: '' } });
-        toast(`广告 #${ad.id} 已通过，开始投放`);
-        await afterMutation();
-      }, 'btn btn-sm btn-primary'));
+    if (o.status === 'pending_review') {
+      out.push(button('通过', () => approveOrder(o), 'btn btn-sm btn-good'));
+      out.push(button('驳回', () => rejectOrder(o), 'btn btn-sm btn-danger'));
     }
-    if (ad.audit_status !== 'rejected') {
-      out.push(button('驳回', async () => {
-        const done = await formDialog({
-          title: `驳回广告 #${ad.id}`,
-          description: '驳回原因会记在广告上，方便广告主修改后重新提交。',
-          summary: kv([['标题', ad.title], ['链接', extLink(ad.target_url)]]),
-          fields: [{ name: 'note', label: '驳回原因', type: 'textarea', required: true, placeholder: '例如：落地页与标题不符' }],
-          submitLabel: '驳回',
-          tone: 'danger',
-          onSubmit: (v) => api(`/api/admin/ads/${ad.id}/review`, { method: 'POST', body: { approve: false, note: v.note } }),
-        });
-        if (done) { toast(`广告 #${ad.id} 已驳回`); await afterMutation(); }
-      }));
+    if (isExternalAdKind(o.kind) && (o.status === 'dispatching' || o.status === 'delivery_issue')) {
+      out.push(button('确认投放', () => deliverOrder(o), 'btn btn-sm btn-good'));
+      out.push(button('标记异常', () => issueOrder(o), 'btn btn-sm btn-warn'));
     }
-    if (ad.audit_status === 'approved') {
-      out.push(button(ad.is_active ? '暂停' : '恢复', async () => {
-        await api(`/api/admin/ads/${ad.id}/active`, { method: 'POST', body: { active: !ad.is_active } });
-        toast(`广告 #${ad.id} 已${ad.is_active ? '暂停' : '恢复投放'}`);
-        await afterMutation();
-      }));
+    if (o.status === 'dispatching' || o.status === 'delivery_issue') {
+      out.push(button('退款', () => refundOrder(o), 'btn btn-sm btn-danger'));
     }
-    return h('div', { class: 'actions' }, out);
+    return h('div', { class: 'actions' }, out.length ? out : [h('span', { class: 'muted', text: '—' })]);
+  };
+
+  const orderTarget = (o) => {
+    const parts = [];
+    if (o.keyword) {
+      parts.push(h('span', { class: 'chip', text: o.keyword }));
+      if (o.rank_position) parts.push(h('span', { class: 'chip', text: `第${o.rank_position}名` }));
+      parts.push(h('span', { class: 'sub', text: o.match_mode === 'exact' ? '精确匹配' : '模糊匹配' }));
+    } else if (adKindMeta(o.kind).uses_keyword) {
+      parts.push(h('span', { class: 'chip', text: '全站' }));
+    }
+    if (isExternalAdKind(o.kind)) {
+      parts.push(h('span', { class: 'sub wrap-anywhere', text: `目标：${o.target_chat || '—'}` }));
+    }
+    if (o.content) parts.push(h('span', { class: 'sub wrap-anywhere', text: o.content }));
+    return parts.length ? parts : [h('span', { class: 'muted', text: '—' })];
   };
 
   const table = dataTable({
-    caption: '广告计划',
-    rows: ads,
-    empty: status === 'pending' ? '没有待审核的广告。' : '没有符合条件的广告。',
+    caption: '广告订单',
+    rows: orders,
+    empty: status === 'pending_review' ? '没有待审核的广告订单。' : '没有符合条件的广告订单。',
     columns: [
       {
-        label: '计划',
-        render: (a) => [
-          h('span', { class: 'mono muted', text: `#${a.id} ` }), extLink(a.target_url, a.title),
-          h('span', { class: 'sub' },
-            a.keywords.length ? a.keywords.map((k) => h('span', { class: 'chip', text: k })) : h('span', { class: 'chip', text: '全站' }),
-            a.match_mode === 'exact' ? ' 精确匹配' : ' 模糊匹配',
-            a.is_nsfw ? ' · 成人' : ''),
-        ],
+        label: '订单',
+        render: (o) => h('div', { class: 'cell-main' },
+          h('div', { class: 'row actions-nowrap' }, h('span', { class: 'mono muted', text: `#${o.id}` }), extLink(o.target_url, o.title)),
+          h('span', { class: 'sub', text: `${o.slot_name} · ${adKindLabel(o.kind)}` })),
       },
-      {
-        label: '广告主',
-        render: (a) => {
-          if (!a.owner_tg_uid) return [h('span', { text: a.advertiser }), h('span', { class: 'sub', text: '官方 · 线下结算' })];
-          // Self-serve ads are named "UID:<owner>" by the bot; don't print the id twice.
-          if (a.advertiser === `UID:${a.owner_tg_uid}`) return ['用户 ', uidLink(a.owner_tg_uid)];
-          return [h('span', { text: a.advertiser }), h('span', { class: 'sub' }, '用户 ', uidLink(a.owner_tg_uid))];
-        },
-      },
-      { label: '位置', render: (a) => LABELS.placement[a.placement] || a.placement },
-      { label: '出价 / 千次', num: true, render: (a) => money(a.bid_cpm_cents) },
-      { label: '今日 / 日预算', num: true, render: (a) => `${money(a.spent_today_cents)} / ${money(a.daily_budget_cents)}` },
-      { label: '累计消耗', num: true, render: (a) => money(a.total_spent_cents) },
-      {
-        label: '展示 / 点击', num: true,
-        render: (a) => [`${fmtCompact(a.impressions)} / ${fmtCompact(a.clicks)}`, h('span', { class: 'sub', text: `CTR ${fmtPct(a.clicks, a.impressions)}` })],
-      },
+      { label: '广告主', render: (o) => o.owner_tg_uid > 0 ? ['用户 ', uidLink(o.owner_tg_uid)] : '官方' },
+      { label: '投放内容', render: (o) => h('div', { class: 'cell-main' }, orderTarget(o)) },
+      { label: '金额', num: true, render: (o) => { const source = quoteSourceLabel(o); return [h('b', { text: money(o.price_cents) }), h('span', { class: 'sub', text: `${o.duration_days} 天${source ? ` · ${source}` : ''}` })]; } },
       {
         label: '状态',
-        render: (a) => [badge(LABELS.audit, a.audit_status), ' ',
-          a.audit_status === 'approved' && !a.is_active ? h('span', { class: 'badge', text: '已暂停' }) : null,
-          a.review_note ? h('span', { class: 'sub wrap-anywhere', text: a.review_note }) : null],
+        render: (o) => h('div', { class: 'cell-main' },
+          adOrderStatusBadge(o.status),
+          o.review_note ? h('span', { class: 'sub wrap-anywhere', text: o.review_note }) : null,
+          o.delivery_error ? h('span', { class: 'sub wrap-anywhere', text: o.delivery_error }) : null),
+      },
+      {
+        label: '时间',
+        render: (o) => h('div', { class: 'cell-main' },
+          h('span', { class: 'sub', text: `创建 ${fmtTime(o.created_at)}` }),
+          o.starts_at ? h('span', { class: 'sub', text: `${fmtTime(o.starts_at)} → ${fmtTime(o.ends_at)}` }) : null,
+          o.delivery_message_id ? h('span', { class: 'sub', text: `消息 #${o.delivery_message_id}` }) : null),
       },
       { label: '操作', render: actionsFor },
     ],
   });
 
-  return {
-    actions: [h('button', { type: 'button', class: 'btn btn-primary', text: '新建官方广告', onclick: () => newHouseAd(opts.sectionId || 'ads-list') })],
-    body: h('div', { class: 'stack' },
-      filterTabs(opts.sectionId || 'ads', status, [['pending', '待审核'], ['approved', '已通过'], ['rejected', '已驳回'], ['all', '全部']], '按审核状态筛选'),
-      table),
-  };
-}
-
-async function newHouseAd(sectionId = 'ads-list') {
-  const id = await formDialog({
-    title: '新建官方广告',
-    description: '官方 / 线下结算的赞助位：不从任何钱包扣费，创建后直接投放。',
-    fields: [
-      { name: 'title', label: '广告标题', required: true, maxlength: 80 },
-      { name: 'target_url', label: '跳转链接', type: 'url', required: true, pattern: 'https://.*', placeholder: 'https://t.me/…' },
-      { name: 'keywords', label: '触发关键词', placeholder: '用逗号分隔；留空表示全站投放' },
-      { name: 'placement', label: '广告位', type: 'select', value: 'top_keyword', options: Object.entries(LABELS.placement) },
-      { name: 'match_mode', label: '关键词匹配', type: 'select', value: 'broad', options: [['broad', '模糊匹配（包含即命中）'], ['exact', '精确匹配']] },
-      { name: 'advertiser', label: '广告主名称', value: '官方直投', maxlength: 40 },
-      { name: 'bid', label: '出价（美元 / 千次展示）', type: 'number', required: true, min: '0.01', step: '0.01', value: '3.00', help: '竞价排序用，官方广告不扣费' },
-      { name: 'budget', label: '每日预算（美元）', type: 'number', required: true, min: '1', step: '0.01', value: '100.00' },
-      { name: 'is_nsfw', label: '成人内容（iOS 合规机器人不展示）', type: 'checkbox' },
-    ],
-    submitLabel: '创建并投放',
-    onSubmit: async (v) => {
-      const r = await api('/api/ads', {
-        method: 'POST',
-        body: {
-          id: 0, owner_tg_uid: 0, advertiser: v.advertiser || '官方直投', placement: v.placement,
-          keywords: v.keywords.split(/[,，]/).map((k) => k.trim()).filter(Boolean), match_mode: v.match_mode,
-          title: v.title, target_url: v.target_url, is_nsfw: v.is_nsfw,
-          bid_cpm_cents: toCents(v.bid), daily_budget_cents: toCents(v.budget), spent_today_cents: 0,
-          impressions: 0, clicks: 0, audit_status: 'approved', is_active: true,
-        },
-      });
-      return r.campaign_id;
-    },
-  });
-  if (id) {
-    toast(`官方广告 #${id} 已创建并开始投放`);
-    location.hash = hashFor(sectionId, { status: 'approved' });
-  }
+  const searchInput = h('input', { type: 'search', value: q, placeholder: '订单号 / 标题 / 广告主 / 关键词 / 目标', 'aria-label': '搜索广告订单' });
+  searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') go({ q: searchInput.value.trim() }); });
+  const toolbar = h('div', { class: 'toolbar' },
+    filterSelect('status', status, adOrderStatusOptions(), '状态', (v) => go({ status: v })),
+    filterSelect('kind', kind, adKindOptions(true), '类型', (v) => go({ kind: v })),
+    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), searchInput),
+    button('搜索', () => go({ q: searchInput.value.trim() }), 'btn btn-sm btn-primary'),
+    refreshButton());
+  return { body: h('div', { class: 'stack' }, toolbar, table) };
 }
 
 function brandField(name, label, value, placeholder) {
   return h('label', { class: 'field' },
     h('span', { text: label }),
     h('input', { type: 'text', name, value: value || '', placeholder, autocomplete: 'off' }));
-}
-
-function adPriceInput(name, label, cents, help) {
-  return h('label', { class: 'field' },
-    h('span', { text: label }),
-    h('input', {
-      type: 'number', name, min: '0.01', step: '0.01',
-      value: (Number(cents || 0) / 100).toFixed(2),
-    }),
-    help ? h('small', { class: 'help', text: help }) : null);
-}
-
-async function renderAdPricing() {
-  const data = await api('/api/admin/ad-pricing');
-  const p = data.pricing || {};
-  const placements = p.placements || {};
-  const form = h('form', {
-    class: 'stack',
-    onsubmit: async (e) => {
-      e.preventDefault();
-      const usd = (name) => toCents(form.elements.namedItem(name)?.value || '0');
-      const body = {
-        pricing: {
-          currency: 'USD',
-          min_bid_cents: usd('min_bid'),
-          default_daily_budget_cents: usd('default_budget'),
-          placements: {
-            top_keyword: { label: '关键词置顶', floor_cents: usd('top_keyword_floor'), suggested_cents: usd('top_keyword_suggested') },
-            button_sponsor: { label: '底部赞助按钮', floor_cents: usd('button_sponsor_floor'), suggested_cents: usd('button_sponsor_suggested') },
-            inline_top: { label: '内联置顶', floor_cents: usd('inline_top_floor'), suggested_cents: usd('inline_top_suggested') },
-          },
-        },
-      };
-      try {
-        await api('/api/admin/ad-pricing', { method: 'POST', body });
-        toast('广告定价已保存');
-        await afterMutation();
-      } catch (err) {
-        toast(`保存失败：${errorMessage(err)}`);
-      }
-    },
-  });
-
-  const placementCard = (key, label) => formCard(label, '底价用于审核参考，建议价用于新建广告预填。', [
-    adPriceInput(`${key}_floor`, '底价 CPM（美元）', placements[key]?.floor_cents),
-    adPriceInput(`${key}_suggested`, '建议价 CPM（美元）', placements[key]?.suggested_cents),
-  ]);
-
-  form.append(
-    formCard('全局定价', '自助广告创建时读取；最低 CPM 同时作为出价下限。', [
-      adPriceInput('min_bid', '最低 CPM 出价（美元）', p.min_bid_cents),
-      adPriceInput('default_budget', '默认每日预算（美元）', p.default_daily_budget_cents),
-    ]),
-    h('h2', { class: 'group-title', text: '广告位价格' }),
-    h('div', { class: 'cols' },
-      placementCard('top_keyword', '关键词置顶'),
-      placementCard('button_sponsor', '底部赞助按钮'),
-      placementCard('inline_top', '内联置顶')),
-    formActions(h('button', { type: 'submit', class: 'btn btn-primary', text: '保存广告定价' })));
-
-  return { actions: [], body: form };
 }
 
 // ---------------------------------------------------------------------------- withdrawals
@@ -1849,12 +2002,19 @@ function renderExplainResult(resp) {
   const meta = h('p', { class: 'muted small' },
     `归一化：${resp.normalized_query || '—'} · 识别番号：${resp.extracted_codes.length ? resp.extracted_codes.join('、') : '无'} · 候选 ${fmtNum(resp.total_candidates)} 条 · 耗时 ${resp.latency_ms} ms`,
     resp.safe_ios_filtered_count ? ` · iOS 合规屏蔽 ${resp.safe_ios_filtered_count} 条` : '');
-  const ad = resp.top_ad ? h('div', { class: 'hit-card' },
-    h('div', { class: 'meta' }, h('span', { class: 'badge warn', text: `置顶广告 #${resp.top_ad.campaign_id}` }), resp.top_ad.advertiser),
-    h('h3', {}, extLink(resp.top_ad.target_url, resp.top_ad.title))) : null;
-  if (!resp.hits.length) return h('div', { class: 'stack' }, meta, ad, h('p', { class: 'empty', text: '没有结果。' }));
+  const adNodes = (Array.isArray(resp.ranked_ads) ? resp.ranked_ads : []).map((ad) => h('div', { class: 'hit-card' },
+    h('div', { class: 'meta' },
+      h('span', { class: 'badge warn', text: `关键词排名 #${ad.order_id}` }),
+      `第 ${ad.rank} 名 · ${ad.advertiser || ''}`),
+    h('h3', {}, extLink(ad.target_url, ad.title))));
+  if (resp.top_ad) {
+    adNodes.push(h('div', { class: 'hit-card' },
+      h('div', { class: 'meta' }, h('span', { class: 'badge warn', text: `置顶广告 #${resp.top_ad.campaign_id}` }), resp.top_ad.advertiser),
+      h('h3', {}, extLink(resp.top_ad.target_url, resp.top_ad.title))));
+  }
+  if (!resp.hits.length) return h('div', { class: 'stack' }, meta, ...adNodes, h('p', { class: 'empty', text: '没有结果。' }));
 
-  return h('div', { class: 'stack' }, meta, ad, h('ol', { class: 'hits' }, resp.hits.map((hit, i) => {
+  return h('div', { class: 'stack' }, meta, ...adNodes, h('ol', { class: 'hits' }, resp.hits.map((hit, i) => {
     const d = hit.document;
     const b = hit.breakdown || {};
     const body = d.body.length > 220 ? `${d.body.slice(0, 220)}…` : d.body;
@@ -2149,6 +2309,145 @@ async function renderAudit() {
   };
 }
 
+// ---------------------------------------------------------------------------- earning rules
+
+async function renderEarningRules() {
+  const data = await api('/api/admin/earning-rules');
+  const r = data.rules || {};
+  const inv = r.invite || {};
+  const promo = r.promo || {};
+  const follow = r.follow_channel || {};
+  const uv = r.group_uv || {};
+  const usd = (cents) => (Number(cents || 0) / 100).toFixed(2);
+  const num = (name) => {
+    const el = form.elements.namedItem(name);
+    return toCents(el ? el.value : '0');
+  };
+  const checked = (name) => Boolean(form.elements.namedItem(name)?.checked);
+
+  const form = h('form', {
+    class: 'stack',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const body = {
+        invite: {
+          enabled: checked('invite_enabled'),
+          l1_cents: num('invite_l1'),
+          l2_cents: num('invite_l2'),
+          valid_within_days: Math.max(1, Math.round(Number(form.elements.namedItem('invite_days')?.value || 1))),
+          search_enabled: checked('invite_search_enabled'),
+          search_l1_per_valid_cents: num('invite_search_l1'),
+          search_l2_per_valid_cents: num('invite_search_l2'),
+          search_friend_daily_cap_cents: num('invite_search_friend_cap'),
+          search_daily_cap_cents: num('invite_search_daily_cap'),
+          search_lifetime_cap_cents: num('invite_search_lifetime_cap'),
+          search_global_daily_cap_cents: num('invite_search_global_cap'),
+          global_daily_cap_cents: num('invite_global_cap'),
+        },
+        promo: {
+          enabled: checked('promo_enabled'),
+          badge_enabled: checked('promo_badge_enabled'),
+          bio_enabled: checked('promo_bio_enabled'),
+          first_cents: num('promo_first'),
+          daily_min_cents: num('promo_min'),
+          daily_max_cents: num('promo_max'),
+        },
+        follow_channel: {
+          enabled: checked('follow_enabled'),
+          first_cents: num('follow_first'),
+          daily_min_cents: num('follow_min'),
+          daily_max_cents: num('follow_max'),
+        },
+        group_uv: {
+          enabled: checked('uv_enabled'),
+          cents_per_uv: num('uv_cents'),
+          group_daily_cap_cents: num('uv_group_cap'),
+          global_daily_cap_cents: num('uv_global_cap'),
+        },
+      };
+      const nums = [
+        ...Object.values(body.invite).filter((v) => typeof v === 'number'),
+        ...Object.values(body.promo).filter((v) => typeof v === 'number'),
+        ...Object.values(body.follow_channel).filter((v) => typeof v === 'number'),
+        ...Object.values(body.group_uv).filter((v) => typeof v === 'number'),
+      ];
+      if (nums.some((v) => !Number.isFinite(v) || v < 0)) {
+        toast('金额与上限不能为负数');
+        return;
+      }
+      if (body.promo.daily_min_cents > body.promo.daily_max_cents || body.follow_channel.daily_min_cents > body.follow_channel.daily_max_cents) {
+        toast('每日随机下限不能大于上限');
+        return;
+      }
+      try {
+        await api('/api/admin/earning-rules', { method: 'POST', body });
+        toast('收益规则已保存，立即生效');
+        await afterMutation();
+      } catch (err) {
+        toast(`保存失败：${errorMessage(err)}`);
+      }
+    },
+  });
+
+  form.append(
+    h('div', { class: 'callout' },
+      h('b', { text: '统一收益引擎。' }),
+      h('span', { text: ' 所有用户收益都写入同一钱包账本；金额最小单位为 $0.01（1 分），日界为北京时间（UTC+8）。搜索类收益按自然日聚合、次日结算；违规回收使用追加的反冲流水。' })),
+    formCard('邀请与好友搜索返佣', '有效用户 = 点击邀请链接绑定后 N 天内完成一次有效搜索（首页、非空关键词、有自然结果）。好友搜索返佣按日结算到受益人收益余额。', [
+      fieldEl({ type: 'checkbox', name: 'invite_enabled', label: '启用邀请奖励与好友搜索返佣', value: inv.enabled }, 'earn'),
+      fieldEl({ type: 'number', name: 'invite_l1', label: '一级邀请奖励（美元）', value: usd(inv.l1_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'invite_l2', label: '二级邀请奖励（美元）', value: usd(inv.l2_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'invite_days', label: '有效用户窗口（天）', value: Number(inv.valid_within_days || 7), min: 1, max: 90, step: '1' }, 'earn'),
+      fieldEl({ type: 'checkbox', name: 'invite_search_enabled', label: '启用好友搜索返佣', value: inv.search_enabled }, 'earn'),
+      fieldEl({ type: 'number', name: 'invite_search_l1', label: '一级：每次有效搜索返佣（美元）', value: usd(inv.search_l1_per_valid_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'invite_search_l2', label: '二级：每次有效搜索返佣（美元）', value: usd(inv.search_l2_per_valid_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'invite_search_friend_cap', label: '单个好友每日返佣上限（美元，0=不限）', value: usd(inv.search_friend_daily_cap_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'invite_search_daily_cap', label: '单受益人每日上限（美元，0=不限）', value: usd(inv.search_daily_cap_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'invite_search_lifetime_cap', label: '单受益人累计上限（美元，0=不限）', value: usd(inv.search_lifetime_cap_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'invite_search_global_cap', label: '全站每日搜索返佣上限（美元，0=不限）', value: usd(inv.search_global_daily_cap_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'invite_global_cap', label: '全站每日邀请奖励上限（美元，0=不限）', value: usd(inv.global_daily_cap_cents), min: 0, step: '0.01' }, 'earn'),
+    ]),
+    formCard('推广任务奖励', '昵称奖与简介奖每日各限一次；首次按首次奖励，之后在每日随机范围内发放。', [
+      fieldEl({ type: 'checkbox', name: 'promo_enabled', label: '启用推广任务奖励', value: promo.enabled }, 'earn'),
+      fieldEl({ type: 'checkbox', name: 'promo_badge_enabled', label: '昵称奖励', value: promo.badge_enabled }, 'earn'),
+      fieldEl({ type: 'checkbox', name: 'promo_bio_enabled', label: '个人简介奖励', value: promo.bio_enabled }, 'earn'),
+      fieldEl({ type: 'number', name: 'promo_first', label: '首次奖励（美元）', value: usd(promo.first_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'promo_min', label: '后续每日随机下限（美元）', value: usd(promo.daily_min_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'promo_max', label: '后续每日随机上限（美元）', value: usd(promo.daily_max_cents), min: 0, step: '0.01' }, 'earn'),
+    ]),
+    formCard('关注官方频道奖励', '用户关注系统设置中的官方频道后，每日可领一次；首次与后续随机奖励分别配置。', [
+      fieldEl({ type: 'checkbox', name: 'follow_enabled', label: '启用关注官方频道奖励', value: follow.enabled }, 'earn'),
+      fieldEl({ type: 'number', name: 'follow_first', label: '首次奖励（美元）', value: usd(follow.first_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'follow_min', label: '每日随机下限（美元）', value: usd(follow.daily_min_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'follow_max', label: '每日随机上限（美元）', value: usd(follow.daily_max_cents), min: 0, step: '0.01' }, 'earn'),
+    ]),
+    formCard('群搜索分成（UV）', '按群 + 北京时间自然日去重搜索用户计费，排除群主本人；次日结算到群主收益余额。', [
+      fieldEl({ type: 'checkbox', name: 'uv_enabled', label: '启用群搜索分成', value: uv.enabled }, 'earn'),
+      fieldEl({ type: 'number', name: 'uv_cents', label: '每个独立搜索用户分成（美元）', value: usd(uv.cents_per_uv), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'uv_group_cap', label: '单群每日上限（美元，0=不限）', value: usd(uv.group_daily_cap_cents), min: 0, step: '0.01' }, 'earn'),
+      fieldEl({ type: 'number', name: 'uv_global_cap', label: '全站每日上限（美元，0=不限）', value: usd(uv.global_daily_cap_cents), min: 0, step: '0.01' }, 'earn'),
+    ]),
+    formActions(h('button', { type: 'submit', class: 'btn btn-primary', text: '保存收益规则' })));
+
+  const settleCard = formCard('结算状态', '后台每 5 分钟自动补结已完成自然日，并补发已达标的邀请奖励；可手动立即触发（幂等，不会重复入账）。', [
+    kv([
+      ['结算游标（下一个待结日）', data.cursor || '尚未初始化（首次结算从当天开始）'],
+      ['手动结算', button('立即结算', async () => {
+        try {
+          const res = await api('/api/admin/earnings/settle', { method: 'POST', body: {} });
+          const sm = res.summary || {};
+          toast(`结算完成：入账 ${sm.credited_cents || 0} 分（${sm.credited_cents ? (sm.credited_cents / 100).toFixed(2) : '0.00'} USDT），重复 ${sm.duplicates || 0}，达上限 ${sm.capped || 0}`);
+          await afterMutation();
+        } catch (err) {
+          toast(`结算失败：${errorMessage(err)}`);
+        }
+      }, 'btn')],
+    ]),
+  ]);
+
+  return { actions: [], body: h('div', { class: 'stack' }, form, settleCard) };
+}
+
 // ---------------------------------------------------------------------------- payment channels
 
 async function renderPaymentChannels() {
@@ -2351,11 +2650,10 @@ const SECTIONS = [
   { id: 'user-list', group: '运维管理', label: '用户列表', title: '用户列表', desc: '渠道、来源、频道群组、状态、余额与近期搜索；点击当前余额列可排序。', render: renderUserList },
   { id: 'reports', group: '运维管理', label: '处置风险', countKey: 'open_reports', title: '处置风险', desc: '统一处置用户举报与风险预警事件；支持下架、警告与忽略。', render: renderReports },
   { id: 'content', group: '运维管理', hidden: true, label: '自动下架', countKey: 'pending_peer_reviews', title: '自动下架', desc: '检索已收录频道、审核自动发现的频道、下架违规内容与管理黑名单。', render: renderContent },
-  { id: 'ads-list', group: '营销管理', label: '广告列表', title: '广告列表', desc: '全部广告计划与投放状态；可暂停、恢复或新建官方广告。', render: (p) => renderAds(p, { review: false, sectionId: 'ads-list' }) },
-  { id: 'ads-review', group: '营销管理', label: '广告审核', countKey: 'pending_ad_reviews', title: '广告审核', desc: '用户通过 /newad 或 Miniapp 购买广告的审核列表；通过后才会投放。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
-  { id: 'ad-pricing', group: '营销管理', label: '广告定价', title: '广告定价', desc: '配置自助广告最低 CPM、默认日预算与各广告位建议价。', render: renderAdPricing },
-  { id: 'ads', hidden: true, label: '广告审核（旧）', title: '广告审核', desc: '旧入口，已迁移到「营销管理 → 广告审核」。', render: (p) => renderAds(p, { review: true, sectionId: 'ads-review' }) },
+  { id: 'ad-slots', group: '营销管理', label: '广告位', title: '广告位', desc: '统一 6 类广告产品目录：价格、时长、容量、目标与频道/群组分成。', render: renderAdSlots },
+  { id: 'ads-list', group: '营销管理', label: '广告订单', countKey: 'pending_ad_reviews', title: '广告订单', desc: '统一广告订单状态机：审核、投放、确认、异常、退款与到期。', render: renderAdOrders },
   { id: 'finance-overview', group: '财务管理', label: '财务概览', title: '财务概览', desc: '收入、支出、余额与待结算金额一览。', render: renderFinanceOverview },
+  { id: 'earning-rules', group: '财务管理', label: '收益规则', title: '收益规则', desc: '统一配置群搜索分成、邀请与好友搜索返佣、推广任务奖励的开关、金额与上限；修改后立即生效。', render: renderEarningRules },
   { id: 'withdrawals', group: '财务管理', label: '提现管理', countKey: 'pending_withdrawals', title: '提现管理', desc: '群主收益提现。申请时已冻结对应金额；线下打款后标记已打款，驳回会自动退回。', render: renderWithdrawals },
   { id: 'payments', group: '财务管理', label: '订单详情', title: '订单详情', desc: 'EPUSDT 充值订单、回调状态与到账金额。', render: renderPayments },
   { id: 'wallets', group: '财务管理', hidden: true, label: '钱包与流水', title: '钱包与流水', desc: '查询用户余额和流水，手动上分或扣减。每次调整都会写入流水和操作日志。', render: renderWallets },
@@ -2433,8 +2731,8 @@ const NAV_GROUPS = [
   { id: 'hot', label: '热搜管理', icon: 'hot', sections: ['hot-keywords', 'hot-categories'] },
   { id: 'rankings', label: '榜单管理', icon: 'rankings', sections: ['ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video'] },
   { id: 'collection', label: '运维管理', icon: 'collection', sections: ['user-list', 'collection', 'collection-items', 'submission-queue', 'reports', 'rule-center'] },
-  { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ads-list', 'ads-review', 'ad-pricing'] },
-  { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
+  { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ad-slots', 'ads-list'] },
+  { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'earning-rules', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
   { id: 'crawler', label: '任务管理', icon: 'crawler', sections: ['task-queue', 'crawl-queue', 'crawl-list', 'crawl-sources', 'crawl-accounts', 'crawl-nodes'] },
   { id: 'bots', label: 'BOT管理', icon: 'bots', sections: ['bots', 'sub-bots'] },
   { id: 'system', label: '系统管理', icon: 'system', sections: ['system-settings', 'permissions', 'ranking', 'audit'] },
@@ -2447,9 +2745,26 @@ function refreshButton() {
 function parseRoute() {
   const raw = location.hash.replace(/^#\/?/, '');
   const [id, qs] = raw.split('?');
-  const normalizedId = id === 'ads' ? 'ads-review' : id === 'crawler' ? 'crawl-list' : id;
+  const normalizedId = (id === 'ads' || id === 'ads-review')
+    ? 'ads-list'
+    : id === 'ad-pricing'
+      ? 'ad-slots'
+      : id === 'crawler'
+        ? 'crawl-list'
+        : id;
+  const params = new URLSearchParams(qs || '');
+  if (id === 'ads' || id === 'ads-review' || id === 'ads-list') {
+    const legacyStatus = params.get('status');
+    if (!legacyStatus) {
+      if (id !== 'ads-list') params.set('status', 'pending_review');
+    } else if (legacyStatus === 'pending') {
+      params.set('status', 'pending_review');
+    } else if (legacyStatus === 'approved') {
+      params.set('status', 'active');
+    }
+  }
   const section = SECTIONS.find((sec) => sec.id === normalizedId) || SECTIONS[0];
-  return { section, params: new URLSearchParams(qs || '') };
+  return { section, params };
 }
 
 function pageHead(section, actions = []) {
@@ -2463,7 +2778,7 @@ function pageHead(section, actions = []) {
 }
 
 const LIST_SECTIONS = new Set([
-  'user-list', 'ads-list', 'ads-review', 'reports', 'content', 'keywords',
+  'user-list', 'ad-slots', 'ads-list', 'reports', 'content', 'keywords',
   'withdrawals', 'payments', 'transactions', 'audit',
   'task-queue', 'crawl-list', 'crawl-queue', 'crawl-sources', 'crawl-accounts', 'crawl-nodes', 'collection-items', 'bots', 'sub-bots',
   'hot-keywords', 'hot-categories',
@@ -3595,7 +3910,7 @@ async function renderTaskQueue(params) {
     openDrawer(`搜索任务 #${t.id}`, h('div', { class: 'stack' },
       drawerSection('任务信息', kv([
         ['发起时间', time(t.created_at)],
-        ['来源', `${LABELS.searchSource[t.source_kind] || t.source_kind}${t.bot_username ? ` · @${t.bot_username}` : ''}`],
+        ['来源', `${LABELS.searchSource[t.entry_kind] || t.entry_kind}${t.bot_username ? ` · @${t.bot_username}` : ''}`],
         ['场景', t.chat_title || (t.chat_id ? String(t.chat_id) : '—')],
         ['用户', t.tg_user_id ? `${t.user_name || '—'} · ${t.tg_user_id}` : (t.user_name || '—')],
         ['关键词', t.keyword],
@@ -3632,7 +3947,7 @@ async function renderTaskQueue(params) {
       {
         label: '来源',
         render: (t) => h('div', { class: 'cell-main' },
-          h('b', { text: LABELS.searchSource[t.source_kind] || t.source_kind }),
+          h('b', { text: LABELS.searchSource[t.entry_kind] || t.entry_kind }),
           h('span', { text: t.bot_username ? `@${t.bot_username}` : (t.chat_title || '—') })),
       },
       {
@@ -4307,7 +4622,7 @@ function botMenuTargetSummary(node, childCount) {
     case 'webapp': return `${node.kind === 'webapp' ? 'WebApp' : '外链'}：${p.url || '—'}`;
     case 'submenu': return childCount ? `自定义子菜单 · ${childCount} 个子按钮` : '自定义子菜单 · 暂无子按钮';
     case 'hot_keywords': return '内置页：热搜榜';
-    case 'category_list': return '内置页：发现领域';
+    case 'category_list': return '内置页：发现更多';
     case 'ranking_index': return '内置页：排行榜总览';
     default: return botMenuKindLabel(node.kind);
   }
@@ -4348,7 +4663,7 @@ async function renderSubBots(params = new URLSearchParams()) {
 
   const bindDialog = () => formDialog({
     title: '添加系统 BOT',
-    description: `仅用于系统级多 BOT：后台手动填写 Token，由系统托管，受益人显示品牌名「${brandName}」。用户级克隆 BOT 请在系统 BOT 对话的「我的 → 克隆机器人」中创建。名称必须包含 ${keywordHint}，简介/描述由平台统一下发。`,
+    description: `仅用于系统级多 BOT：后台手动填写 Token，由系统托管，受益人显示品牌名「${brandName}」。用户级克隆 BOT 请在系统 BOT 首页最后一行「克隆机器人」中创建。名称必须包含 ${keywordHint}，简介/描述由平台统一下发。`,
     fields: [
       { name: 'token', label: 'Bot Token', required: true, placeholder: '123456789:AA...', help: 'Token 会加密存储；环境变量中的主 BOT 不能再重复添加。' },
       { name: 'name', label: 'BOT 名称', required: true, value: defaultName, maxlength: 64, help: `必须包含 ${keywordHint}，最多 64 个字符。` },
@@ -4434,7 +4749,7 @@ async function renderSubBots(params = new URLSearchParams()) {
     rows,
     empty: (q || channel !== 'all' || beneficiary !== 'all' || status !== 'all')
       ? '没有符合筛选条件的 BOT。'
-      : '还没有 BOT。系统级多 BOT 可通过「添加BOT」接入；用户级克隆 BOT 由系统 BOT 对话中的「克隆机器人」创建。',
+      : '还没有 BOT。系统级多 BOT 可通过「添加BOT」接入；用户级克隆 BOT 由系统 BOT 首页最后一行「克隆机器人」创建。',
     columns: [
       {
         label: 'BOT',
@@ -5048,6 +5363,23 @@ async function renderBots() {
     }
   };
 
+  /** 编排预览：按真实 s: 回调状态重渲染搜索结果页（与线上 Bot 同源）。 */
+  const openSearchCallbackPreview = async (callback) => {
+    const keyword = simPreview && simPreview.kind === 'message' ? simPreview.input : '';
+    if (!keyword) return;
+    try {
+      const res = await api('/api/admin/bot-simulate', {
+        method: 'POST',
+        body: { text: keyword, callback, uid: PREVIEW_UID, name: PREVIEW_NAME },
+      });
+      if (!res || !res.page) throw new Error('empty response');
+      simPreview = { kind: 'message', input: keyword, label: simPreview ? simPreview.label : keyword, page: res.page };
+      paintPhone();
+    } catch (err) {
+      toast(`搜索分页预览失败：${errorMessage(err)}`, 'error');
+    }
+  };
+
   const sendSimulatorInput = async (text) => {
     const raw = String(text == null ? '' : text).trim();
     if (!raw) return;
@@ -5437,7 +5769,7 @@ async function renderBots() {
         return;
       }
       if (typeof b.callback === 'string' && b.callback.startsWith('s:')) {
-        toast('搜索分页与结果点击由真实 Bot 处理；此处展示实时首屏结果');
+        openSearchCallbackPreview(b.callback);
         return;
       }
       toast(`真实交互按钮：${b.text}`);

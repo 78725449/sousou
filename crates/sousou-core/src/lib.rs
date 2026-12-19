@@ -1,15 +1,27 @@
 pub mod discover;
+pub mod ads;
+pub mod earning;
 pub mod hot;
+pub mod keyword;
+pub mod keyword_rank;
 pub mod config;
+pub mod content_boards;
 pub mod error;
 pub mod heartbeat;
 pub mod models;
 pub mod traits;
+pub mod traffic;
 
 pub use config::{federation_enabled, AppConfig, BotEndpointConfig, EmbeddingMode, RankingWeights, SharedWeights};
 pub use error::{Result, SousouError};
+pub use ads::*;
+pub use content_boards::*;
+pub use keyword::*;
+pub use keyword_rank::*;
+pub use earning::*;
 pub use models::*;
 pub use traits::*;
+pub use traffic::*;
 
 /// reqwest is built with `rustls-no-provider`: any binary or test process that builds an
 /// HTTP client must install a crypto provider first. Idempotent; safe to call anywhere.

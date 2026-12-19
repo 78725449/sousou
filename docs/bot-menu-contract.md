@@ -13,8 +13,8 @@
 - 支持的 `kind`：
   - `submenu`：自定义子菜单页，显示 `body_text` + 子节点按钮；无子节点时只显示正文
   - `builtin`：内置动态页面（`payload.page` 取值见 `console.rs::BUILTIN_MENU_PAGES`），正文由 Bot 实时生成；若节点配置了子节点，则键盘改用树里的子按钮
-  - `hot_keywords` / `category_list` / `ranking_index`：热搜榜 / 发现领域 / 排行榜总览
-  - `ranking_board`：直达指定榜单（`payload.board` ∈ `newcomer|channel|group|video`）
+  - `hot_keywords` / `category_list` / `ranking_index`：热搜榜 / 发现更多（页面名；根菜单按钮仍为 `🧭 发现`，见 `docs/discover-more-slot-contract.md`） / 群频道榜（四榜 tab 同页切换，默认新秀榜）
+  - `ranking_board`：直达指定榜单（`payload.board` ∈ `newcomer|channel|group|video`；也接受完整状态串 `board:sub:sort:minor:page`）
   - `action`：快捷动作（`me|earn|add_to_group|add_to_channel`）
   - `url` / `webapp`：外链 / 小程序入口（`payload.url` 必须 `https://`）
   - `page`：旧版帮助页兼容
@@ -29,14 +29,19 @@
   - `capability`：直接生成 `a:<capability_id>[:<args>]`；Ready 调用真实能力，Planned 由 `planned_page()` 统一渲染“筹备中 + 🏠 首页”。
   - `url` / `webapp` / `action(add_to_group|add_to_channel)` 直接输出外链按钮，不经过回调。
 - 旧 maotan 回调（`me| / earn| / help| / menu| / rank| / w| / p|`）已不再解析；旧消息按钮点击仅返回回调应答。
-- 默认种子（`migrations/0017` + `0034` + `0035` + `0036` + `0037`，内存 fallback 同构）：
-  - 根菜单（严格对齐 SOSO 采集版，4 行 × 2 列）：`🔥热搜 / 🧭发现 / 🏆群频道榜 / 👤我的 / 🤝帮助 / 🎁赚钱 / 👥群组管理 / 📣频道管理`
+- **克隆机器人页（2026-12-19 对齐参考版）**：根菜单最后一行 `🤖 克隆机器人` 打开 `me_clone_bot`（参考文案：`➕ 克隆{品牌}机器人：` + 能力/收益/资料守卫说明 + 快捷创建 `点击此处` + BotFather 手动步骤 + 头像提示），页面不再有「开始克隆」按钮，也不再有第二层提示页；`点击此处` / `@BotFather` / `/newbot` / `@当前Bot` / `/setuserpic` 均为内嵌链接变量（`sub_bot::clone_bot_page_vars`）。私聊转发 BotFather Token 消息或粘贴纯 Token 自动进入克隆绑定，无需先进入 PendingInput。
+- 默认种子（`migrations/0017` + `0034` + `0035` + `0036` + `0037` + `0046`，内存 fallback 同构）：
+  - 根菜单（SOSO 采集版 4 行 × 2 列 + 最后一行）：`🔥热搜 / 🧭发现 / 🏆群频道榜 / 👤我的 / 🤝帮助 / 🎁赚钱 / 👥群组管理 / 📣频道管理`；第 5 行独占 `🤖克隆机器人`。系统级 BOT 点击直达 `me_clone_bot`；用户克隆 BOT 点击由交付层改写为主 BOT `/start <clone_bot token>` 深链（详见 `docs/sub-bot-contract.md`）。
   - 「我的」下挂：营销中心（→ 6 类广告能力 / 充值 / 历史账单 / 营销优惠码）、充值（→ USDT / Okpay）、邀请好友（→ 佣金账单/下级列表/申请提现/今日邀请排行榜/红利计划）、{brand}增长台、群组管理、频道管理
   - 「帮助」下挂：搜索教程、收录教程、群主管理、增长曝光、常用命令、官方公告、联系客服、营销中心、赚钱
   - 「赚钱」下挂：一键分享赚 USDT、邀请好友、个人简介奖励、昵称奖励、关注官方频道、添加到群组
   - 群组/频道管理页：资产按钮（`g:<chat>:view`）与 `➕ 添加新群组/新频道 ↗` 由 `render_me_assets` 动态渲染，不挂静态子节点。
   - 未实现的广告/邀请/Okpay/付费放大/Botgram 等按钮一律为 `kind=capability` 的 Planned 能力节点，不再写 `即将上线` 文案。
-- 排行榜固定四榜：`⭐ 新秀榜 / 📣 频道榜 / 👥 群组榜 / 🎉 内容榜`（旧三榜定义由 `0034` 清理）。
+- **群频道榜 / 四榜（2026-12-19 对齐）**：固定四榜同页展示，`⭐ 新秀榜 / 📣 频道榜 / 👥 群组榜 / 🎉 内容榜` 四个 tab 同一行（当前选中加 `✓`，默认新秀榜）；点击 tab 通过 `a:ranking.board:<board>:<sub>:<sort>:<minor>:<page>` 实时切换（后台编排与真实 Bot 走同一能力预览）。选中内容榜时展示 `🎉 内容总榜`，五类内容子榜 `🎬 视频 / 🖼️ 图片 / 🎧 音乐 / 💬 消息 / 📁 文件` **向上展开在四榜 tab 行上方**（成为键盘首行）；点击子榜切换为 `🎬 视频榜` 等（再点内容榜 tab 回到总榜）。其余榜单不显示内容子行，四榜 tab 即首行。
+  - 控制行固定在最后一行：`🆕 最新`（默认 `sort=rel` 综合排序，但按钮显示“最新”；切换后 `sort=new`，按钮变 `♻️ 综合`，两态互斥）→ `🔞 过滤`（`minor=1` 排除 NSFW，激活后显示 `🔄 过滤`）→ `下一页`（仅当筛选排序后总页数 > 当前页才出现，每页 10 条）→ `🏠 返回首页`（`a:nav.start`，恒显）。
+  - 榜单数据唯一来源：新秀/频道/群组读 `ranking_snapshots`；内容总榜及五类子榜读 `sousou_core::build_content_boards`（与 `/api/rankings` 的 `content_boards`、后台「内容收录」同源，只取已收录 active 内容，最多 50 条）。
+  - 搜索关键词结果页控制行同样在 `最新/综合`、`过滤` 之后追加 `下一页`（仅 `has_next_page` 时）与 `🏠 返回首页`（恒显）；搜索页第一行分类默认全部展开，榜单页分类仅在选中内容榜后展开。
+  - 赚钱首页不再重复渲染动态 `🎁 一键分享赚 USDT ↗` URL 行；分享入口只保留菜单树子节点（`一键分享赚 USDT → earn_share`）。
 
 ## 后台可视化设计器（BOT 管理 `#bots`）— v3 同源编排工作台（2026-12-18）
 
@@ -116,7 +121,7 @@
 
 - **静态导航按钮**：全部来自 `menu_items` 树（后台可视化编排），包含「我的 / 营销中心 / 充值 / 邀请好友 / 增长台 / 群组管理 / 频道管理 / 帮助各页 / 赚钱各页 / 邀请好友占位入口 / 添加群组与频道动作」等。
 - **动态数据按钮**：留在内置渲染器里，只返回真正依赖用户/实时数据的按钮行：
-  - 热搜时间窗 + 热词、发现领域、排行榜四榜与条目
+  - 热搜时间窗 + 热词、发现更多、排行榜四榜与条目
   - USDT 充值金额档位与自定义金额（未配置支付时为空）
   - 邀请好友 / 一键分享（电报、X 分享链接，含 uid）
   - 增长台「为 xxx 开启自荐」、增长报表「开启/关闭群周报」、召回提醒对象列表

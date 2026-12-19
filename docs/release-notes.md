@@ -32,7 +32,7 @@
 
 ### 1.4 明确边界
 
-默认不做：MinIO/S3 对象存储、ClickHouse、Vue/Nuxt 前端重写、动态插件热加载、Bot 切 webhook、Meilisearch/ES 替换 Tantivy、提前拆微服务、独立广告/提现新表。
+默认不做：MinIO/S3 对象存储、ClickHouse、Vue/Nuxt 前端重写、动态插件热加载、Bot 切 webhook、Meilisearch/ES 替换 Tantivy、提前拆微服务、第二套广告目录/订单表或提现新表（统一广告已落地，详见 `docs/ads-contract.md`）。
 
 ## 2. 当前开发阶段
 
@@ -57,19 +57,21 @@
 - 真实关键词执行器与搜索触发（2026-12-17）：executor 协议号向搜索群/第三方 Bot 发关键词、解析按钮链接并回调翻页；`listener` 账号流式监听搜索群用户关键词；Bot/MiniApp 搜索异步触发 `own_search` 高优先级任务并按 queued 任务提权；`collection_switches` 控制聚合搜索（默认开）与顺路采集（默认关），打开顺路采集自动生成 `link_collect` 子任务；采集列表工具栏提供两个开关。
 - 任务管理 / 用户搜索任务（迁移 `0031`，2026-12-17）：`search_tasks` 记录每次 Bot/MiniApp 搜索（来源、用户、关键词、筛选、状态、聚合状态、耗时、结果数、关联采集任务、过期）；`search_task_events` 记录 callback 翻页/筛选与 MiniApp 打开结果；`collection_tasks.search_task_id` 关联派生采集任务；`bot_jobs` 持久化延迟删除并替代进程内 sleep；`group_events` 做群消息去重。
 - 群内搜索门禁（2026-12-17）：`group_settings` 增加 `search_enabled / search_max_units / search_rate_per_user_min / search_rate_per_chat_min / admin_exempt`；忽略 bot/匿名/转发/via_bot/编辑消息；长度全角 2/半角 1；管理员豁免；关闭搜索不影响欢迎/验证/屏蔽词。
-- 父子 Bot（2026-12-18，12-19 收敛）：迁移 `0038_bot_instances` + `0039_bot_clone_menu`；系统级多 BOT 由后台「BOT管理 → 添加BOT」手动 Token 添加（受益人为品牌名）；用户克隆 BOT 由系统 BOT 对话「我的 → 克隆机器人」接收 Token 创建（发送者 uid 即受益人），自动初始化名称/签名并推送使用规则；启动与每次工作前校验资料，违规立即停用并由子 Bot 通知；后台列表列名为「受益人」，用户列表「频道/群组/bot」显示 x/x/x。详见 `docs/sub-bot-contract.md`。
+- 父子 Bot（2026-12-18，12-19 收敛）：迁移 `0038_bot_instances` + `0039_bot_clone_menu` + `0046_clone_bot_home_menu`；系统级多 BOT 由后台「BOT管理 → 添加BOT」手动 Token 添加（受益人为品牌名）；「克隆机器人」固定在根菜单最后一行，系统级 BOT 直达克隆页，用户克隆 BOT 经 `clone_bot` 深链跳主 BOT `/start` 直达克隆页后接收 Token 创建（发送者 uid 即受益人），自动初始化名称/签名并推送使用规则；启动与每次工作前校验资料，违规立即停用并由子 Bot 通知；后台列表列名为「受益人」，用户列表「频道/群组/bot」显示 x/x/x。详见 `docs/sub-bot-contract.md`。
+- 统一收益引擎（2026-12-19，迁移 `0040_earning_engine.sql`）：所有用户收益经唯一 `StorageRepository::credit_earning` 写入同一 `wallet_transactions`（append-only、`tx_id` 幂等、`source_ref` + `earning_day`；不建平行收益表、不新增余额桶；`adjust_wallet` 仅限人工调账）。已接入：群搜索 UV 分成（从 `search_tasks` 按北京时间日结，移除搜索热路径发钱）、邀请一级/二级奖励（`/start a_<uid>` 服务端 first-touch `referrals`，两级固化、7 天有效用户窗口）、好友搜索一级/二级返佣（次日结算 + 好友/受益人/全站上限）、昵称/简介奖励迁入 `promo_reward`、新增「关注官方频道」`earn_follow` 页面与 `promo_reward` 奖励。修复 `search_logs.bot_username` 写真实渠道；后台新增「财务管理 → 收益规则」与 `GET/POST /api/admin/earning-rules`、`POST /api/admin/earnings/settle`；服务端每 5 分钟幂等结算。详见 `docs/earning-contract.md`。
 - 后台导航（2026-12-17）：`采集管理` 改名 `任务管理`（任务队列 / 采集队列 / 采集列表 / 渠道配置 / 采集账号 / 采集节点）；`收录列表` 改名 `频道群组`，新增 `收录内容`（视频/图片/音乐/消息/机器人/文件，按收录时间倒序）。
 
 ### 2.2 尚未完成
 
 - 聚合搜索“广告 + 自有优先 + 第三方去重后补位”的展示融合（开关、任务触发、G 档线索已落，前端融合仍待接）。
 - 完整群管能力执行层（入群验证状态机、搜索验证码、欢迎模板/清理、广告拦截/防刷、定时群发、关键词回复、频道 `channel_post` 自动收录）——见 TD-012。
-- 批量动作逐页接入（广告审核/广告列表/举报/采集队列/BOT/提现导出等）。
+- 批量动作逐页接入（广告订单/举报/采集队列/BOT/提现导出等）。
 - 系统设置、权限配置的表单化迁移。
 - 采集节点调度、分布式 `sousou-agent` 的生产化。
 - 第三方搜索协议号执行器真号联调（TD-009）。
 - 财务对账、通知告警、备份恢复、版本发布记录。
-- 子 Bot 收益结算与查询统计（TD-015）；子 Bot 内打开 MiniApp 的独立会话签发（TD-016）。
+- 子 Bot 渠道收益结算（`channel_revenue` 分账、`total_queries` 汇总、BOT 列表收益列，TD-015 剩余部分）与子 Bot 内打开 MiniApp 的独立会话签发（TD-016）。
+- SOSO 其余收益源（邀请排行榜/下级/佣金账单/红利计划 UI、小程序提现与自动出款、违规回收反冲）见 TD-017；六类广告位与频道/群组广告变现分账已于 2026-12-19 落地（`docs/ads-contract.md`）。
 
 ## 3. 已取得里程碑
 
@@ -91,7 +93,9 @@
 | 2026-12-17 | 关键词执行器与触发链路 | MTProto executor 发词/解析/回调翻页；listener 更新流监听关键词；搜索入口异步触发聚合任务；聚合搜索/顺路采集开关（TD-009 待真号联调） |
 | 2026-12-17 | 任务管理与搜索门禁 | 迁移 `0031`：`search_tasks` / `search_task_events` / `bot_jobs` / `group_events`；任务队列页面；收录内容页面；群内搜索开关/长度/限速/豁免/去重；延迟删除持久化 |
 | 2026-12-17 | 运维页面重构与处置风险 | `收录内容→内容收录`、`审核风控→风控审核`、`举报处理→处置风险`；资源/链接并入类型/内容；顶部选择器顺序与状态体系统一；迁移 `0033` 支持举报与风险预警事件、警告状态 |
-| 2026-12-18/19 | 父子 Bot 与 BOT列表 | 迁移 `0038_bot_instances` + `0039_bot_clone_menu`；系统级多 BOT 仅由后台「BOT列表 → 添加BOT」创建，用户克隆 BOT 仅由系统 BOT 对话「我的 → 克隆机器人」创建；Token 加密（`BOT_TOKEN_ENC_KEY`）、资料守卫/停用通知、收益受益人；BOT列表顶部渠道/受益人/状态筛选+搜索、状态开关、活跃用户、最后活跃；用户列表 x/x/x |
+| 2026-12-18/19 | 父子 Bot 与 BOT列表 | 迁移 `0038_bot_instances` + `0039_bot_clone_menu` + `0046_clone_bot_home_menu`；系统级多 BOT 仅由后台「BOT列表 → 添加BOT」创建，用户克隆 BOT 由根菜单最后一行「克隆机器人」在系统 BOT 对话创建（用户克隆 BOT 点击时经 `clone_bot` 深链跳主 BOT `/start` 直达克隆页）；Token 加密（`BOT_TOKEN_ENC_KEY`）、资料守卫/停用通知、收益受益人；BOT列表顶部渠道/受益人/状态筛选+搜索、状态开关、活跃用户、最后活跃；用户列表 x/x/x |
+| 2026-12-19 | 统一收益引擎 | 迁移 `0040_earning_engine.sql`：`referrals` 两级邀请归因、账本 `source_ref/earning_day`、`credit_earning` 唯一入账（幂等 + 日/累计/全站上限）；群搜索分成/邀请/好友搜索返佣/昵称简介关注频道任务迁入统一引擎；后台收益规则页与结算 API；`search_logs.bot_username` 修复；见 `docs/earning-contract.md` |
+| 2026-12-19 | 统一广告系统 | 迁移 `0041_ad_slots_orders.sql`：`ad_slots` 六类广告产品目录 + `ad_orders` 唯一订单状态机（价格/规则快照、容量、请求幂等、审核、到期、驳回/幂等退款）；搜索订单自动生成预付费 `ad_campaigns` 影子；外部群/频道投递与 `delivery_issue` 人工接管；频道/群组广告分成走 `credit_earning(channel_revenue)`（`adrev:order:{id}` 幂等）；后台「营销管理 → 广告位 / 广告订单」与 Bot 营销中心下单向导；见 `docs/ads-contract.md` |
 
 关键提交：
 
@@ -134,7 +138,7 @@
 
 ### P0（下一阶段立即做）
 
-1. **批量动作逐页接入**：广告审核、广告列表、举报处理、采集队列、BOT 管理、提现导出。
+1. **批量动作逐页接入**：广告订单、举报处理、采集队列、BOT 管理、提现导出。
 2. **系统设置 / 权限配置表单化**：从只读 panel 迁移到 `formCard`。
 3. **聚合搜索 + 顺路采集**：搜索默认聚合；自有结果优先、广告最前、聚合去重后补位；视觉上不分区的统一列表；开关可配置。
 4. **收录规则与四榜算法**：先把评级阈值、样本门槛、榜单权重跑通，再接入定时重算。
@@ -157,7 +161,7 @@
 
 - **前端资源嵌入**：`admin.js/admin.css` 通过 `include_str!` 编译进二进制，改完必须重新构建并 cache-bust。
 - **旧链接**：`#analytics` 已回落控制中心；外部系统若依赖独立分析页需改链接。
-- **迁移编号**：当前最新 `0039_bot_clone_menu.sql`，下一个 `0040`；旧文档中的 0008/0026 等编号已过期。
+- **迁移编号**：当前最新 `0041_ad_slots_orders.sql`，下一个 `0042`；旧文档中的 0008/0026 等编号已过期。
 - **视频基线**：任何泛化改动不得改变 `VERTICAL_PROFILE=video` 输出；`SafetySentinel` 不可弱化。
 - **生产前置（2026-12-19 锁定）**：
   - **`BOT_TOKEN_ENC_KEY`**：子 Bot Token 静态加密主密钥（AES 替代方案 `v1:` 认证加密）；生产环境必须固定配置并做密钥备份（64 位 hex 或强口令），只放服务端环境变量/密钥管理，禁止入 Git/前端/日志。**密钥丢失或更换会导致已有 `bot_instances.token_cipher` 无法解密，必须重新录入 Token**。
@@ -207,15 +211,50 @@ cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Au
 
 进入条件：
 
-- 批量动作至少覆盖广告审核、举报、采集队列。
+- 批量动作至少覆盖广告订单、举报、采集队列。
 - 聚合搜索与顺路采集可开关，且自有/聚合去重排序稳定。
 - 四榜算法与收录规则可配置并定时重算。
 - 系统设置/权限配置完成表单化。
 
+## 2026-12-19 Managed Bots 自动开启与快捷创建自动绑定
+
+- 新增 `crates/sousou-bot/src/managed_bots.rs`：`enable_management_mode`（Bot API 10.5 `setMySettings { can_manage_bots: true }`）、`fetch_managed_bot_token`（`getManagedBotToken`）、`parse_managed_bot_update` 与 `ManagedBotPolling` 原始长轮询监听器（显式 `allowed_updates` 含 `managed_bot`，保留 teloxide 对其它更新的解析；不支持时自动回退）。
+- 系统级 BOT 初始化（`configure_bot_profile`）、后台添加系统 BOT（`bind_bot_instance(System)`）与同步系统 BOT 资料时自动开启 Bot Management Mode，无需再在 @BotFather MiniApp 手动设置。
+- 系统级 BOT 改用 `ManagedBotPolling` 分发；`managed_bot` 更新自动执行 `getManagedBotToken` → `bind_bot_instance(UserClone)` → `send_clone_success`，快捷创建后可自动完成绑定；手动转发 BotFather Token 消息的兜底路径保持有效。
+- 单元测试：`managed_bots` 解析/URL 构造测试，`sousou-bot` 共 79 项通过。
+
+## 2026-12-19 克隆机器人页文案与嵌套修复
+
+- `body_vars.rs::me_clone_bot` 改为参考版文案（`➕ 克隆{品牌}机器人：` + 4 条说明 + 快捷创建 + BotFather 手动步骤 + 头像提示）；新增 5 个动态链接变量：`快捷创建`（`https://t.me/newbot/<当前Bot>/bot`）、`BotFather链接`、`新建机器人命令`（`?start=newbot`）、`当前Bot链接`、`头像命令`（`?start=setuserpic`），由 `sub_bot::clone_bot_page_vars` 统一生成。
+- 修复克隆页嵌套：移除 `开始克隆` 按钮与第二层 `clone_bot_prompt` 提示页（旧 `a:bot.clone:start` 回到同一页），克隆页只保留菜单的返回行。
+- 私聊转发 @BotFather 的 Token 消息/粘贴纯 Token 自动识别进入 `clone_bot_flow`（`looks_like_bot_token_submission`），无需 PendingInput；消息仍立即删除。快捷创建为 Telegram Managed Bots 链接，需在 BotFather Mini App 为当前 Bot 开启 Bot Management Mode。
+
+## 2026-12-19 Bot 群频道榜重构与内容榜同源
+
+- `pages.rs` 新增统一 `render_rank_page` / `RankPageState`：群频道榜（`ranking_index`）与指定榜单（`ranking_board`）共用一套页面；四榜 tab 同一行、默认新秀榜；选中内容榜显示内容总榜，五类内容子榜行向上展开在四榜 tab 上方；末行 `最新（综合两态）· 过滤 · 下一页（仅确有下一页）· 返回首页`。回调 `a:ranking.board:<board>:<sub>:<sort>:<minor>:<page>`，后台编排能力预览可实时切换。
+- 新增 `sousou-core/src/content_boards.rs`：`build_content_boards` 与 `content_lifecycle_status` 收口 Admin `/api/rankings` 与 Bot 内容榜为唯一实现；内容榜只取已收录 active 内容，每页 10 条、单榜上限 50 条；综合按浏览/转发，最新按发布时间；过滤排除 NSFW。
+- 搜索关键词结果页控制行在 `过滤` 后追加条件 `下一页` 与 `🏠 返回首页`。
+- 赚钱首页移除重复的动态分享 URL 行，仅保留菜单树 `一键分享赚 USDT → earn_share`。
+
+## 2026-12-19 克隆入口置底与跨 BOT 深链
+
+- 迁移 `0046_clone_bot_home_menu.sql`：将「克隆机器人」从「我的」子菜单迁至根菜单最后一行（`slot=4, sort=10`），并清理旧子节点/重复根节点；`memory.rs` 默认种子同步。
+- 新增 `TrafficPurpose::CloneBot`（`clone_bot`）与 `TrafficLinkBuilder::clone_bot_deep_link`：用户克隆 BOT 的根/子菜单克隆入口在 `render_frame::page_parts_tracked` 交付层被改写为主 BOT `https://t.me/<main_bot>?start=<token>`；`wrap_url` 保留已签发的跨 BOT 深链，不再包 `/r/{token}`；主 BOT `/start` 校验目标后直接渲染 `me_clone_bot` 克隆页。
+- 新增 `sub_bot::platform_bot_directory` 与 `BotRuntimeContext::platform_bot_directory()`：环境变量首个主 BOT 优先，否则最早创建且启用的系统级 DB BOT；env + DB 系统 BOT 运行时实时汇总，统一用于克隆冲突校验与克隆入口回跳目标。
+
+## 2026-12-19 统一流量主干（traffic_tokens / traffic_events）
+
+- 迁移 `0045_traffic_unified.sql`：新增 `traffic_tokens` 与 `traffic_events`，回填并移除旧 `ad_events` / `search_task_events`；`search_tasks.source_kind` 迁移为 `entry_kind` 并增加 `traffic_token`。
+- 新增 `crates/sousou-core/src/traffic.rs`：`ActorContext`、`EntryKind`、`TrafficToken`、`TrafficRef`、`TrafficEvent`、`TrafficLinkBuilder` 作为唯一身份/令牌/事件/链接主干。
+- Bot：`/start` 统一 token dispatcher（搜索/互推/验证/邀请）；`/r/{token}` 统一跳转；所有 PageView 交付层统一包装外链/深链；`s:<search_task_id>` 搜索回调；`chat_member`、`chat_join_request`、`my_chat_member` 写入 `traffic_events`；群验证改用单次 `group_verify` token。
+- MiniApp/Admin：`/api/traffic/open`（initData 验证后记录精确点击并返回服务端目标）； `/api/webapp/invite-link` 服务端签发 referral token；搜索响应返回 `tracked` 令牌映射；移除 `/api/search/task-event` 与 `/r/ad/{id}`。
+- 采集域保持隔离：第三方搜索群监听仍只入 `keyword_collect`，不写 `traffic_events`。
+- 回归：`cargo test --workspace` 通过；新增 `crates/sousou-storage/tests/traffic.rs` 与 `render_frame` 单元测试。
+
 ## 2026-12-19 父子 BOT / BOT列表与运维安全契约（务必保留）
 
 - **系统级多 BOT 唯一入口**：后台 `BOT管理 → BOT列表 → 添加BOT`（手动填 Token + 名称）。环境变量 `TELOXIDE_TOKEN` / `BOT_MATRIX_CONFIG` 的主 BOT 作为启动引导与只读行合并展示；不再从其他页面或 MiniApp 添加系统 BOT。
-- **用户克隆 BOT 唯一入口**：系统级 BOT 对话中 `我的 → 克隆机器人`。发送 Token 的 Telegram 用户即 `owner_tg_uid` / 受益人，自动初始化名称（必须含品牌关键词）、简介/描述并推送使用规则；Token 消息立即删除；每用户最多 3 个；克隆入口对子 BOT 隐藏。
+- **用户克隆 BOT 唯一入口**：根菜单最后一行 `🤖 克隆机器人`（迁移 `0046`）。系统级 BOT 点击直达克隆页；用户克隆 BOT 点击经统一 `clone_bot` 深链跳主 BOT `/start` 直达克隆页，再由用户点击开始。发送 Token 的 Telegram 用户即 `owner_tg_uid` / 受益人，自动初始化名称（必须含品牌关键词）、简介/描述并推送使用规则；Token 消息立即删除；每用户最多 3 个。
 - **BOT列表表单契约**：顶部容器为 渠道 / 受益人 / 状态 选择器 + 搜索框 + 搜索 + 添加BOT + 刷新；列表列为 BOT / 受益人 / 状态（开关）/ 资料 / 活跃用户（近 7 天去重搜索用户）/ 最后活跃（最后处理更新或搜索任务时间）/ 操作。后台添加的系统级 BOT 与用户克隆 BOT 除「受益人」列外视觉与操作一致（系统级=品牌名，用户克隆=用户 uid）。
 - **资料守卫**：用户克隆 BOT 启动与每次工作入口第一步校验名称/签名/描述；违规立即 `is_active=false`、暂停收益，并用该子 BOT 通知受益人。
 - **职责解耦**：添加系统级 BOT 只写一条 `bot_instances`（`owner_tg_uid=NULL`）并推资料，由 supervisor 每 20 秒读取并复用同一 `launch_bot_runtime`（菜单/PageView/搜索/钱包共用）；无按 BOT 硬编码、无需重启或改环境变量。同一 `bot_username` 禁止同时作为环境变量主 BOT 与后台系统 BOT，禁止把用户已克隆 BOT 再加入系统 BOT，避免重复 polling。

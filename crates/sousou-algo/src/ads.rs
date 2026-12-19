@@ -32,10 +32,25 @@ impl AdAuctionEngine {
             let quality_factor = (0.6 + quality_ctr * 8.0).clamp(0.5, 2.5);
 
             match ad.placement.as_str() {
-                "top_keyword" => {
+                // 通用顶部广告/品牌认证竞价（存量 top_keyword 影子与 brand）；
+                // keyword_rank 由固定名次直投路径处理，不进入此竞价。
+                "top_keyword" | "brand" => {
                     let match_boost = Self::keyword_match_score(ad, &query.normalized_text);
                     if match_boost > 0.0 {
                         let rank_score = (ad.bid_cpm_cents as f64) * quality_factor * match_boost;
+                        if best_top.map(|(s, _)| rank_score > s).unwrap_or(true) {
+                            best_top = Some((rank_score, ad));
+                        }
+                    }
+                }
+                "search_top" => {
+                    let kw_boost = if ad.keywords.is_empty() {
+                        0.65
+                    } else {
+                        Self::keyword_match_score(ad, &query.normalized_text)
+                    };
+                    if kw_boost > 0.0 {
+                        let rank_score = (ad.bid_cpm_cents as f64) * quality_factor * kw_boost;
                         if best_top.map(|(s, _)| rank_score > s).unwrap_or(true) {
                             best_top = Some((rank_score, ad));
                         }

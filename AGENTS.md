@@ -16,6 +16,8 @@
 ## 1.1 用户开发偏好（长期有效，必须遵循）
 
 - **随时以巧思把零散实现统一成优秀架构**：在开发过程中一旦发现前面有杂乱、重复或割裂的实现，应主动停下来提炼统一模型，用一套更干净的架构覆盖并造福已经实现的地方，而不是继续叠加补丁。
+- **唯一实现高于兼容旧结构**：设计前提不是“先不破坏现有架构”，而是“先确保架构唯一实现”。如果存在更好的统一方案，应主动重构/替换旧实现与过渡分支，不为兼容旧结构保留第二套实现或并行兼容层。兼容只用于受保护基线（如 video 基线、SafetySentinel）、历史数据迁移和外部协议边界，不能成为继续维护旧架构的理由。
+- **对外功能必须带身份与链路 ID（长期契约）**：每个对外入口、命令、按钮、群内功能、MiniApp 操作、互推/跳转都必须从 Telegram 更新或已验证的 initData/深链获取 `tg_user_id`，并携带 `traffic_token` / `search_task_id` 等追踪 ID，统一写入链路事件，保证从入口到后续行为可追溯；不得新增无法取得身份与上下文的裸外链入口。若 Telegram 客观上无法提供用户 ID（如原生外链点击），必须先经过可控桥接（callback、深链 `/start <token>`、MiniApp、`/r/{token}`），或在事件中明确标记 `unknown`，严禁用昵称/用户名模糊匹配冒充真实身份。
 - **每次改动先问「能造福哪些既有实现」**：新能力优先做成可复用契约/组件/渲染器，让根欢迎语、节点正文、资料页、Bot/MiniApp/后台预览等共用同一实现；反对堆厚代码与多套并行实现（唯一实现）。
 - **交互契约**：文案可编辑、动态数据不可编辑但可内嵌为变量 token；配置变量在系统设置维护；动态变量由后端注册表提供并按页面过滤；具体见 `docs/body-template-contract.md`。
 
@@ -49,13 +51,13 @@
 
 ## 4. 明确不做 / 需明确批准才做（scope guard）
 
-默认**不要**引入：MinIO/S3 对象存储、ClickHouse、Vue/Nuxt 前端重写、动态插件框架、Bot 切 webhook、Meilisearch/ES 替换 Tantivy、提前拆 `collector-control` / `management-service` 微服务、独立广告类型/提现新表（已有 `ad_campaigns` / `wallets` / `withdrawals`）。
+默认**不要**引入：MinIO/S3 对象存储、ClickHouse、Vue/Nuxt 前端重写、动态插件框架、Bot 切 webhook、Meilisearch/ES 替换 Tantivy、提前拆 `collector-control` / `management-service` 微服务、第二套广告目录/订单表或提现新表（统一广告已落地：产品目录 `ad_slots`、订单状态机 `ad_orders`，`ad_campaigns` 仅为搜索投放影子；钱包/提现已有 `wallets` / `withdrawals`）。
 
 新增第三方依赖或新 crate，必须在 commit message 里说明理由；优先复用 workspace 依赖。
 
 ## 5. 数据与迁移
 
-- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0039_bot_clone_menu.sql`，下一个从 `0040` 开始**。
+- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0044_keyword_traffic.sql`，下一个从 `0045` 开始**。
 - 只增不删；改类型先加新列 → 双写 → 回填 → 切换读取 → 再清理。
 - 时间字段用 `TIMESTAMPTZ`，不要新增 `varchar` 时间。
 - 新表带 `created_at` / `updated_at`；资金流水类表只追加。
@@ -157,11 +159,11 @@
 
 **内容分类：人工创建的类别体系**
 
-- 分类是人工创建、排序、启停的类别，不是自动聚类附属品；`keywords` 仅作内部归类匹配种子，后台界面不暴露其编辑；热搜词的分类字段语义是「内容分类」：用户搜索该关键词后，以命中的首条内容所属分类自动写入 `hot_keyword_meta.category_id`（来源 peer 热点分类优先，命中成人内容且无分类时归入「成人内容」），后台不再人工选择。
+- 分类是人工创建、排序、启停的频道/群组内容类别，不是自动聚类附属品；**不维护分类关键词词表，也不用词面匹配兜底归类**（`hot_categories.keywords` 仅保留历史字段，不参与归类/展示）；热搜词的分类字段语义是「命中分类」：用户搜索该关键词后，以命中的首条内容所属分类写入 `hot_keyword_meta.category_id`（来源 peer 内容分类优先，命中成人内容且无分类时归入「成人内容」）。**分类页关键词 = 曾经命中该分类内容的搜索关键词，按时间窗搜索次数降序；无命中记录即空态。** 关键词排名广告只能从关键词搜索次数了解曝光，不决定自然命中。
 - 后台分类列表：`拖拽排序 / # / 图标 / 名称 / 状态（开关）/ 操作`（无复选框列、无顶部工具栏容器），所有列显示区域居中；顺序写 `hot_categories.sort`，状态写 `enabled`，实时生效；图标/名称列双击行内编辑；操作列位于末尾，以 🗑️ 表情按钮表示；列表底部固定一行居中 `+`，点击后在行内输入新分类图标与名称（✓ 保存 / ✕ 取消）即可新增；列表不限制内部容器高度，随页面自然滚动。
 - 分类列表不设复选框列；`#` 序号保留；布局与收录列表一致。
 - 后台分类顺序 = Bot 发现页按钮顺序（从左到右、从上到下）= MiniApp 发现页左侧分类导航顺序（从上到下）。
-- 预置分类与人工新建分类完全同权：同一套增删改、拖拽、启停逻辑；禁止运行时 `DISCOVER_DOMAINS` 等硬编码兜底。
+- 预置分类与人工新建分类完全同权：同一套增删改、拖拽、启停逻辑；运行时分类只来自数据库，`BUILTIN_CATEGORIES` 仅用于内存演示/测试播种。
 - 删除分类后，关联热搜词的 `category_id` 置空为「未分类」。
 
 **数据模型目标**
@@ -207,7 +209,7 @@
 3. **重启竞态**：服务停机时打开的后台会落到 `data:` 错误页，之后导航可能被浏览器策略拦截；关掉错误页或开新标签，不要在错误页上反复 `goto`。
 4. **`node --check` 路径**：在 SuperTG 根目录执行 `node --check sousou\crates\sousou-admin\src\admin\admin.js`；不要在 `sousou` 子目录里用相对路径。
 5. **旧文档会过期**：导航、迁移编号、权限说明变更时，同步更新 `docs/admin-navigation.md`、`docs/release-notes.md` 本节；不要只改代码。
-6. **迁移编号**：当前最新 `0038_sub_bot_instances.sql`，下一个从 `0039` 开始；旧文档里的 0008/0030 等编号已过期。
+6. **迁移编号**：当前最新 `0044_keyword_traffic.sql`，下一个从 `0045` 开始；旧文档里的 0008/0030/0040 等编号已过期。
 7. **前端路由**：新增/改名页面必须同步 `SECTIONS`、`NAV_GROUPS`、`pageHead` 面包屑与旧 hash 回落，否则会出现“页面能开但导航不亮/面包屑错位”。
 
 ## 13. 协作与交付偏好
@@ -316,10 +318,10 @@
 ### 16.5 任务管理 / 用户搜索任务 / 群内搜索门禁契约（2026-12-17 锁定）
 
   - **导航**：`采集管理` 改名 `任务管理`，子导航固定为 `任务队列 / 采集队列 / 采集列表 / 渠道配置 / 采集账号 / 采集节点`；`收录管理` 改名 `运维管理`，子导航固定为 `用户列表 / 频道群组 / 内容收录 / 风控审核 / 处置风险 / 规则中心（收录规则 / 下架规则 / 命中规则）`（用户管理与内容治理不再独立成一级导航）。
-- **两张任务表语义分离**：`search_tasks` 是**用户搜索任务台账**（Bot 私聊 / Bot 群内 / MiniApp），每次新搜索写一条，翻页/筛选/回调只更新同一条并追加 `search_task_events`；它不是 worker 抢租约的队列。`collection_tasks` 仍是后台**采集队列**，通过 `search_task_id` 关联由搜索派生的 `keyword_collect` 任务。
+- **两张任务表语义分离**：`search_tasks` 是**用户搜索任务台账**（Bot 私聊 / 自有搜索群 / MiniApp / inline / deep link），每次新搜索写一条，翻页/筛选/回调只更新同一条并写统一 `traffic_events`（任务时间线是 `traffic_events` 的只读投影；原 `search_task_events` 表已由 0045 回填移除）；它不是 worker 抢租约的队列。`collection_tasks` 仍是后台**采集队列**，通过 `search_task_id` 关联由搜索派生的 `keyword_collect` 任务。
 - **任务字段**：`status = running | done | failed`；`aggregation_state = not_needed | disabled | queued | running | done | failed`；聚合搜索开关关闭时也必须记录任务（`aggregation_state=disabled`），不因开关关闭丢记录。记录首屏耗时（`latency_ms`）、结果数、消息 ID、交互次数、revision、过期时间（24h）。
-- **点击口径**：Bot 内联结果里的原生蓝字链接点击**不可观测**，只记录 callback 翻页/筛选与 MiniApp `open_result` 事件；不得伪造未观测的点击。对应接口 `POST /api/search/task-event`。
-- **唯一查询 token**：`<query_hash>-<task_id>`；搜索回调 `s|qid|...` 必须按 `query_token` 查到任务，校验点击者 `tg_user_id == 任务发起人` 且未过期；不通过则 alert 拒绝，不翻页。
+- **点击口径**：结果/广告外链统一走 `/r/{token}`（私聊 `token_bound`、群聊/转发 `unknown`，不冒充真实点击者）；MiniApp 点击经 `POST /api/traffic/open`（`initData` 已验证用户，`exact`）；Bot callback 记录真实 `from.id`。旧 `POST /api/search/task-event` 已移除，全部写 `traffic_events`。
+- **唯一搜索回调引用**：`s:<search_task_id>:...` 直接按任务 ID 取 `SearchTask.keyword`（翻页/筛选不重复计搜索意图）；私聊校验点击者 `tg_user_id == 任务发起人`，自有搜索群允许同群成员点击（点击者写入事件 actor，任务发起人仍在 `search_tasks.tg_user_id`）。`query_token` 仅保留给广告关键词内部回调与旧消息迁移读取，不再用于搜索深链。
 - **群内搜索门禁**（`group_settings`）：`search_enabled`（默认 true）、`search_max_units`（默认 20；半角 1 / 全角 2）、`search_rate_per_user_min`（默认 30）、`search_rate_per_chat_min`（默认 20）、`admin_exempt`（默认 true）。执行顺序：群事件去重 → 群管模块（屏蔽词/欢迎/验证）→ 忽略 bot/匿名/转发/`via_bot`/编辑消息 → `search_enabled` 与 `trigger_mode` → 长度（管理员豁免；超限能删就删）→ 限速（管理员豁免）→ 创建 `search_tasks` → 搜索。关闭搜索不影响欢迎/验证/屏蔽词等群管模块。
 - **通用出站任务 `bot_jobs`**：群内搜索消息延迟删除等“稍后执行”动作统一入队（`lease_owner / lease_until / attempts / dedupe_key`，`FOR UPDATE SKIP LOCKED`），每个 Bot 端点一个调度循环；禁止再用进程内 `sleep` 做延迟清理。后续欢迎清理、验证提醒、定时消息复用同一张表。
 - **事件去重 `group_events`**：按 `(bot_username, chat_id, event_key)` 唯一，消息键为 `msg:<message_id>`，防止 Telegram 重投导致重复欢迎/验证/搜索。
@@ -335,7 +337,8 @@
 - **编辑器 HTML 识别（2026-12-18，容器原则）**：不得清理 `body_vars.rs` 默认模板与 `pages.rs` 动态输出中的 Telegram HTML 标签。后台编排容器（Token 编辑器）本身识别 `<b>/<strong>/<i>/<em>/<u>/<s>/<del>/<strike>/<code>/<pre>/<blockquote>/<a href>/<br>` 为行内格式 DOM（显示加粗/斜体/等宽/下划线/删除线/链接/换行，不显示标签符号），保存时重新序列化为规范 Telegram HTML（`<b>/<i>/<u>/<s>/<code>/<pre>/<blockquote>/<a href>/<br>`），文本节点自动转义 `& < >`；未知标签按普通文字显示并转义。手机预览与编辑器使用同一套白名单语义，确保后台所见即 TG 所得。
 - **编排交互 v3.7（2026-12-18）**：保留模板中的 Telegram HTML 标签（`<b>/<i>/<code>` 是 TG 加粗/等宽的唯一依据，不可删除）；后台手机正文改用白名单 `renderTelegramHtml` 真实渲染成 `<strong>/<em>/<code>/<a>`，与 TG 实际显示一致（不再把标签当纯文本抹掉）。按钮统一「单击 = 执行点击 + 右侧面板同步显示该按钮内容」：编排节点的容器/页面按钮单击直接 `openNode`（进入页面并选中该节点），能力节点单击选中并实时打开能力页，URL 单击打开；彻底移除双击展开约定、手机内文本/按钮双击编辑、右键「编辑按钮文案/编辑当前层文本/编辑菜单文本」以及 `inlineEditButton`/`inlineEditText`。取消独立「模拟预览」模式与空白右栏：点击真实动态按钮或发送消息时直接调用真实后端渲染接口（`menu-preview` / `bot-simulate`，无副作用）并在同一手机内展示「实时页面/消息测试」，右侧面板保持当前编排内容；手机头部提供「↩ 编排」退出实时预览，正文只读且不出现「模拟」字样。BotMenuButton 单击选中编辑（右键可打开 MiniApp）。
 - **Bot 资料契约（Bot 资料页与克隆 Bot，2026-12-18）**：`crates/sousou-bot/src/profile.rs` 的 `BotProfile` / `ResolvedBotProfile` 是主 Bot 与未来用户克隆子 Bot 共用的唯一资料模型，详见 `docs/bot-profile-contract.md`。可经 Bot API 设置：名称（`setMyName`）、简介（`setMyShortDescription`）、描述（`setMyDescription`，启动与保存时经 `profile::push_to_token` 推送）；仅 @BotFather 可改：头像、@username、主 Mini App（打开应用）。后台 `GET/POST /api/admin/bot-profile` 存取模板（支持品牌变量），保存后立即向已配置 Token 的 Bot 推送；点击编排手机顶部头像/标题进入手机内 Bot 资料页预览 + 右侧资料编辑面板。克隆 Bot 必须强制设置为平台资料，`ResolvedBotProfile::diff/matches` 是对齐校验入口，供后续推广收益发放与「资料被改后禁用能力」判定复用；不得在克隆流程另写一套资料字段。
-- **BOT 与克隆机器人契约（2026-12-19 收敛）**：`BOT管理` 导航下分「菜单编排」与「BOT列表」。系统级多 BOT 由后台「添加BOT」手动填 Token（env 主 BOT 合并展示），受益人是品牌名；用户级克隆 BOT 只在系统级 BOT 的「我的 → 克隆机器人」私聊流程中接收 @BotFather Token 创建，发送者 uid 即 `owner_tg_uid`/受益人，自动初始化名称（必须含品牌关键词）与签名并推送使用规则；用户克隆 BOT 隐藏克隆入口，启动与每次工作入口第一步由 `sub_bot::guard_user_bot_profile` 校验资料，违规立即 `is_active=false`、停用收益并用该子 Bot 通知受益人。`BOT列表` 列名为 BOT/受益人/状态(开关)/资料/活跃用户/最后活跃/操作，顶部有渠道/受益人/状态选择器+搜索框+搜索按钮，系统级与用户克隆 BOT 除受益人外视觉与操作一致；用户列表「频道/群组/bot」显示 `频道数/群组数/克隆BOT数`（x/x/x）。共用 `menu_items`/`PageView`/`launch_bot_runtime`/`SearchEngine`/钱包；Token 用 `BOT_TOKEN_ENC_KEY` 加密落库；`/api/webapp/*` 仅信任平台自营 Bot Token，子 Bot 不下发 MiniApp 菜单按钮，MiniApp「我的机器人」不提供 Token 绑定（唯一入口是 Bot 对话）。详见 `docs/sub-bot-contract.md`。
+- **BOT 与克隆机器人契约（2026-12-19 收敛）**：`BOT管理` 导航下分「菜单编排」与「BOT列表」。系统级多 BOT 由后台「添加BOT」手动填 Token（env 主 BOT 合并展示），受益人是品牌名；「🤖 克隆机器人」固定在根菜单最后一行（迁移 `0046`）：系统级 BOT 点击直达 `me_clone_bot` 克隆页，用户克隆 BOT 点击由交付层改写为主 BOT `/start <clone_bot token>` 深链（`TrafficPurpose::CloneBot`，主 BOT = env 首个主 BOT，否则最早启用的系统级 DB BOT），主 BOT `/start` 验目标后直达克隆页再由用户点击开始，私聊接收 @BotFather Token 创建，发送者 uid 即 `owner_tg_uid`/受益人；用户克隆 BOT 不得通过伪造回调直接打开克隆页；无可回跳系统主 BOT 时克隆入口从该克隆 BOT 的键盘隐藏（不留死按钮）。自动初始化名称（必须含品牌关键词）与签名并推送使用规则；启动与每次工作入口第一步由 `sub_bot::guard_user_bot_profile` 校验资料，违规立即 `is_active=false`、停用收益并用该子 Bot 通知受益人。`BOT列表` 列名为 BOT/受益人/状态(开关)/资料/活跃用户/最后活跃/操作，顶部有渠道/受益人/状态选择器+搜索框+搜索按钮，系统级与用户克隆 BOT 除受益人外视觉与操作一致；用户列表「频道/群组/bot」显示 `频道数/群组数/克隆BOT数`（x/x/x）。共用 `menu_items`/`PageView`/`launch_bot_runtime`/`SearchEngine`/钱包；Token 用 `BOT_TOKEN_ENC_KEY` 加密落库；`/api/webapp/*` 仅信任平台自营 Bot Token，子 Bot 不下发 MiniApp 菜单按钮，MiniApp「我的机器人」不提供 Token 绑定（唯一入口是 Bot 对话）。详见 `docs/sub-bot-contract.md`。
+- **统一收益引擎契约（2026-12-19 锁定）**：所有用户收益（`promo_reward` 任务奖励、`invite_reward` 邀请奖励、`search_reward` 好友搜索返佣、`group_uv_reward` 群搜索分成、`channel_revenue` 渠道/广告分成、`earning_clawback` 违规回收）只经 `StorageRepository::credit_earning` 写入同一 `wallet_transactions`（append-only，`tx_id` 幂等，`source_ref` + `earning_day` 审计，事务内校验个人日/累计与全站日上限）；不新建平行收益表、不新增余额桶，`adjust_wallet` 仅限后台人工调账。归因在服务端：`/start a_<uid>` first-touch 写 `referrals`（禁止自邀，两级固化）；有效搜索/UV 从 `search_tasks` 聚合（`status=done`、`result_count>0`、非空词、bot_private/bot_group/miniapp；排除翻页/无结果/群主本人）；所有自然日与次日结算统一北京时间（UTC+8），金额最小单位沿用「分」（0.01 USDT），规则存 `app_settings.earning_rules`，后台「财务管理 → 收益规则」可视化修改并提供 `GET/POST /api/admin/earning-rules`、`POST /api/admin/earnings/settle`。搜索热路径不得直接发钱，`record_group_search_uv` 已移除。详见 `docs/earning-contract.md`。
 - **唯一能力目录**：`crates/sousou-bot/src/capabilities.rs`。新增任何 Bot/MiniApp 能力必须先登记 `Capability`（id / title / group / status / surfaces / miniapp 策略），再写实现；未实现的能力为 `Planned`，由 `planned_page()` 统一渲染“筹备中”，禁止挂空壳入口。
 - **唯一页面契约**：`crates/sousou-bot/src/page_view.rs`。业务只产出 `PageView { title, body, rows, capability }`；Telegram 键盘、MiniApp JSON、后台预览都由各自适配器消费同一份 PageView。`pages.rs` / `menu.rs` / `render.rs` 已全部改为原生 PageView，`from_legacy` 桥接已删除。
 - **三个平级适配器，一套业务**：
@@ -343,7 +346,7 @@
   - MiniApp 适配器 → 现有主题组件；
   - 后台编排适配器 → 与 Telegram 同构的真实预览，写操作只写 `menu_items`。
 - **MiniApp 品牌与剩余页面（2026-12-18）**：MiniApp 通过公开 `GET /api/brand` 读取同一份品牌配置（`BRAND`），不再写死品牌名；「我的」页已接入真实子页面：邀请中心（专属邀请链接 + 分享 + 收益余额）、任务中心（`GET /api/webapp/tasks`，按 `tg_user_id` 读 `search_tasks`，经 `queries::user_search_tasks`）、我的收藏（本机 `sousou_favorites` 元数据 + 视频卡收藏联动）；移除「即将上线/贴纸库」空壳入口。
-- **MiniApp 前两页 UI 冻结 ≠ 能力冻结**：搜索页热榜、发现页（含榜单标签）的既有 UI/交互保持不动（`MiniappPolicy::Frozen`），但底层仍走同一批能力与同一份数据；不得为这两页另写业务实现，只允许专用渲染组件。`crates/sousou-bot/src/queries.rs` 是 Bot 与 MiniApp 共用的只读能力数据层：`/api/hot-keywords`、`/api/discover/domains`、`/api/webapp/growth`、`/api/webapp/me` 必须调用它，禁止在 admin 侧复制热搜/聚类/增长汇总逻辑。
+- **MiniApp 前两页 UI 冻结 ≠ 能力冻结**：搜索页热榜、发现页（含榜单标签）的既有 UI/交互保持不动（`MiniappPolicy::Frozen`），但底层仍走同一批能力与同一份数据；不得为这两页另写业务实现，只允许专用渲染组件。`crates/sousou-bot/src/queries.rs` 是 Bot 与 MiniApp 共用的只读能力数据层：`/api/hot-keywords`、`/api/discover/categories`、`/api/webapp/growth`、`/api/webapp/me` 必须调用它，禁止在 admin 侧复制热搜/聚类/增长汇总逻辑。
 - **命令与导航**：`crates/sousou-bot/src/commands.rs` 是斜杠命令的唯一来源；`menu_items` 是多级按钮导航的唯一来源；二者只指向 capability，不承载业务。旧 maotan 命令（`/wallet /withdraw /newad /group_settings`）及其 handler 分支已彻底删除（`/start ad_center` 深链、`a:wallet.swap_all` 同步移除）；迁移期别名不再保留。
 - **回调协议**：`m:<menu_hash>:<node>`（菜单树，版本化）、`a:<capability_id>:<args>`（能力动作）、`s:`（搜索会话，保留）、`g:`（群管状态机，保留）。新代码禁止再新增 `me| / earn| / help| / menu| / rank| / p| / w|` 等旧命名空间。菜单节点 `kind=capability` 直接产出 `a:<capability_id>[:<args>]` 回调；`Ready` 走真实实现，`Planned` 由 `capabilities::planned_page()` 统一渲染“筹备中 + 🏠 首页”；后台 API `GET /api/admin/capabilities` 是唯一目录出口，菜单默认种子中未实现的入口均写为 capability 节点（禁止把“即将上线”写进 body_text）。
 - **菜单后台校验**：`POST /api/admin/menu-items` 校验 kind/payload（含 capability 存在且 Ready、url/webapp https、builtin page、action/board 枚举、parent 环检测）与每行最多 5 个按钮（同 parent+slot）；后台编排器每行 ≤5、拖拽换行/入行由同一校验兜底。
@@ -352,7 +355,9 @@
 - **群管与命令（2026-12-18）**：`group_modules.rs` 执行违禁词/链接清理/转发清理/频道马甲清理/反刷屏/入群验证/欢迎消息；治理命令 `/warn /unwarn /warns /mute /unmute /ban /unban /kick /del` 与 `/s /so /mygroup /verify` 已上线，全部实时验权并写审计。`/config` 为 PageView 面板，与 MiniApp 群组配置共用 `group_settings` + `group_security:<chat>`。`PendingInput` 已覆盖充值/收录/举报三类输入态。
 - **聚合搜索首屏契约（2026-12-18）**：Bot 与 MiniApp 共用 `sousou_crawler::collection::{start_search_aggregation, wait_for_keyword_task, aggregation_wait_timeout}`（禁止在两端各写一套）。自有结果（`hits` + `top_ad`）已填满一页 → 立即返回，第三方任务后台继续补后续页；不足一页 → 等待该关键词采集任务（`AGGREGATION_WAIT_SECS` 默认 12s），`done` 后重跑一次搜索纳入 G 档线索，`failed`/超时只返回自有结果。关键词任务失败在 worker 自动重试一次（配置类错误除外），手动重试仍走 `/api/admin/collection-tasks/{id}/retry`。`search.aggregate` 状态为 Ready。
 - **后台编排适配器 v3（2026-12-18）**：`GET /api/admin/orchestration-schema` 为唯一 schema（能力+arg_spec、`pages::BUILTIN_PAGES`、榜单、动作、特殊页、kinds、click_modes、品牌、`menu_button_text`、`input_field_placeholder`、`reply_keyboard`、`commands`）；`GET /api/admin/menu-preview` 支持 `node_id` / `capability+args` / `uid+name`；`POST /api/admin/bot-simulate` 以同一套 `PageView` + `SearchEngine` 处理模拟输入（`/start` `/help` `/cancel`、已注册命令、ReplyKeyboard 文本、关键词搜索），后台手机内可直接输入消息/命令并看到与线上 Bot 同源的返回。手机采用与 TG 客户端同构的输入栏：左侧 BotMenuButton（品牌模板）、附件、输入框（展开态占位 `🔍 输入关键词搜索...` / 收起态 `输入消息...`）、右侧按钮合并态 3 个（展开键盘/表情/麦克风）、展开态隐藏表情仅保留收起键盘/麦克风，下方 ReplyKeyboardMarkup 行（🏠 首页 / 🧭 发现 / 👤 我的，与 `handlers::REPLY_KEYBOARD` 同源）；客户端原生按钮（附件/表情/麦克风、资料页消息/静音/更多）只提示不伪造配置。右侧面板与手机同高（`min(760px, calc(100vh - 170px))`）、紧贴屏幕内滚动、无底部操作区与「可见性与状态」（启停/可见范围改由右键菜单切换）；按钮标题为单一 emoji+文案输入框；页面正文回显当前真实内容（内置正文未自定义时只读回显，编辑即覆盖，可「恢复内置」），变量 chip 与正文高亮同色且显示中文 `{品牌}/{英文}/{频道}/{备用}`；所有长说明收敛为 `?` 正圆帮助按钮（点击弹出、点别处/Esc 自动消失）；保存自动落 `menu_items` 并刷新同源预览。【v3.3 补充】模拟输入框键入 `/` 按 `commands` 的 private 可见命令弹出与 TG 同款补全列表（前缀过滤、↑↓/Tab/Enter/Esc、点击即发送，风格左对齐）；输入任意非空内容自动收起展开的 ReplyKeyboard（保留焦点与光标）；手机与右侧面板高度 `calc(100vh - 132px)`（页面不出现外层滚动）、手机列宽 450px、聊天区 `flex:0 0 auto` 内容 + 滚轮/触控滚动；右侧面板容器不内滚（`overflow:hidden`），顶部标题+触发方式同行、动作目标独占一行并使用可搜索下拉（`createSearchableSelect`，fixed 弹层可搜索筛选），页面正文/根欢迎语编辑器 `is-grow` 弹性填满剩余空间；管理页预览身份固定 `uid=88888888`（`name=用户88888888`），移除 UID 输入；左下角 BotMenuButton 可直接左键选中（`.is-selected`）、双击打开 `/feed`、右键编辑/恢复，右侧面板编辑其品牌模板 `brand_menu_button`（自动保存 `/api/admin/brand`）并展示只读点击目标，不再在根面板显示静态「左下角按钮」组件。【v3.4 补充】节点面板「按钮标题」「触发方式」等宽 1:1；动作目标的可搜索下拉将当前选中项说明（能力分组/Ready/Planned、内置页说明、榜单/动作/特殊页描述等）内嵌在选择器触发器的选项名后以浅色文本展示，下拉列表仍只显示名称，不再在下方堆 `.bot-target-meta` 信息卡（只保留可交互项：能力参数、URL 配置、前往配置链接）。Bot 资料页按对话页面板同一逻辑重写：右侧仅显示 Bot API 可编辑的三项（Bot 名称 `setMyName` / 简介 `setMyShortDescription` / 描述 `setMyDescription`），去掉「机器人资料」与「机器人名称」重复标题、只读徽章与底部说明行；简介/描述复用页面正文的变量高亮编辑器 + 变量色块 + 字符计数 + 恢复默认，保存改为与节点/菜单一致的 700ms 防抖自动保存（共用 `saveState`），不再单独提供保存按钮；手机资料页标签简化为「简介 / 描述」，不再显示技术方法与说明脚注。禁止在 admin.js 重新拼装 Telegram 键盘或复制后端枚举。
-- **SOSO 菜单对齐（2026-12-18 复核）**：根菜单严格 8 个入口（4 行 × 2 列）：`🔥热搜/🧭发现`、`🏆群频道榜/👤我的`、`🤝帮助/🎁赚钱`、`👥群组管理/📣频道管理`；不再拼接固定入口行（WebApp/拉我进群/内联搜索），常驻 BotMenuButton 统一由品牌组件 `brand_menu_button` 模板展开（默认 `{英文}发现`），由 `setChatMenuButton` 下发。群组/频道管理页由 `render_me_assets` 动态渲染资产按钮（`g:<chat>:view`）与 `➕ 添加新群组/新频道 ↗`。`申请提现` 走 `a:wallet.withdraw`（PendingInput::WithdrawRequest，`金额 地址`）。默认菜单种子与迁移 `0037_bot_menu_soso_alignment.sql` 同步。
+- **SOSO 菜单对齐（2026-12-18 复核）**：根菜单为 SOSO 8 个入口（4 行 × 2 列）：`🔥热搜/🧭发现`、`🏆群频道榜/👤我的`、`🤝帮助/🎁赚钱`、`👥群组管理/📣频道管理`，最后一行独占 `🤖 克隆机器人`（迁移 `0046`）；不再拼接固定入口行（WebApp/拉我进群/内联搜索），常驻 BotMenuButton 统一由品牌组件 `brand_menu_button` 模板展开（默认 `{英文}发现`），由 `setChatMenuButton` 下发。群组/频道管理页由 `render_me_assets` 动态渲染资产按钮（`g:<chat>:view`）与 `➕ 添加新群组/新频道 ↗`。`申请提现` 走 `a:wallet.withdraw`（PendingInput::WithdrawRequest，`金额 地址`）。默认菜单种子与迁移 `0037_bot_menu_soso_alignment.sql`、`0046_clone_bot_home_menu.sql` 同步。
+- **Bot 克隆机器人页（2026-12-19 重做）**：`me_clone_bot` 文案以 `body_vars.rs` 模板为唯一来源（参考版：`➕ 克隆{品牌}机器人：` + 4 条说明 + `快捷创建👉 点击此处` + BotFather 手动步骤 + 头像提示）；`render_me_clone_bot` 仅输出模板自带的行内链接变量（`sub_bot::clone_bot_page_vars`：`https://t.me/newbot/<当前Bot>/bot`、`https://t.me/BotFather`、`?start=newbot`、`?start=setuserpic`、`https://t.me/<当前Bot>`），不再输出「开始克隆」按钮或独立 `clone_bot_prompt` 提示页（旧 `a:bot.clone:start` 仅回同一页）。私聊自动识别转发 BotFather Token 消息/纯 Token（`sub_bot::looks_like_bot_token_submission`）并走 `clone_bot_flow`，避免页面嵌套重复。系统级 BOT 初始化/添加时通过 Bot API 10.5 `setMySettings{can_manage_bots:true}` 自动开启 Bot Management Mode（`managed_bots::enable_management_mode`）；系统 BOT 使用 `managed_bots::ManagedBotPolling` 原始长轮询显式订阅 `managed_bot`（teloxide 0.17 尚无该 AllowedUpdate 变体），收到后 `getManagedBotToken` 取 Token 并自动走 `bind_bot_instance(UserClone)`（`handle_managed_bot_update` 与手动转发共用 `send_clone_success`）。
+- **Bot 群频道榜（2026-12-19）**：`/rank` 与菜单节点 `ranking_index` 共用 `render_rank_page`（`pages.rs`）：四榜 tab 同行（默认新秀榜），`board=video`（内容榜）时五类内容子榜行向上展开、位于四榜 tab 行上方；最后一行控制条固定 `最新/综合`（默认 `sort=rel` 综合、按钮显示“最新”）→ `过滤` → `下一页`（仅实际有下一页）→ `🏠 返回首页`。回调统一 `a:ranking.board:<board>:<sub>:<sort>:<minor>:<page>`，后台编排通过能力预览实时切换（`callbacks.rs` 接收完整参数串）。内容榜与 `/api/rankings` 的 `content_boards` 共用 `sousou_core::build_content_boards`（`content_boards.rs`，同时承载 `content_lifecycle_status`，严禁复制第二套）；搜索页控制行在过滤后同样追加条件 `下一页` 与 `返回首页`；赚钱首页去掉重复的动态分享 URL 行，仅保留菜单树 `earn_share` 子节点。
 - **迁移状态（2026-12-18）**：`m:` / `a:` / `s:` / `g:` 分发已在 `callbacks.rs` 落地；旧 `me| / earn| / help| / menu| / rank| / w| / p|` 已不再由任何页面生成；`pages.rs` / `menu.rs` / `render.rs` 已原生产出 PageView；充值输入态已迁移到 `PendingInput`。MiniApp 增长/我的已切到 `/api/webapp/*` 与 `queries::owner_growth`，旧 `/api/feed`、`/api/groups/*`、`/api/payments/webapp/*` 已删除。
 
 
@@ -360,3 +365,28 @@
 
 
 
+
+## 18. 统一广告系统契约（v1 记录；产品模型待按 SOSO 实测证据重构）
+
+> 详细 v1 契约见 `docs/ads-contract.md`；**SOSO 实测广告标准层见 `docs/soso-ad-standard.md`**；**证据清单与未验证事项见 `docs/ads-standard-refactor-plan.md`**。涉及广告目录、下单、审核、投放、退款、频道分成的改动先读这三个文档。
+> 流量/转化与互推链路设计见 `docs/traffic-conversion-contract.md`；**§1–§9 是已确认硬契约，§10 是唯一实现同步改造方案**。新入口一律先接入 `ActorContext` + `TrafficToken` + `traffic_events`，不得新增第二套 token/事件/跳转/搜索群实现。
+>
+> ⚠️ 2026-12-19 实测结论：当前 0041–0043 实现（`ad_slots` 通用槽位 + `ad_orders` + 6 kind，0042 补 `pending_payment`，0043 补关键词排名名次库存/价格台架/提醒）是“统一订单/支付内核 + 首个关键词排名样版”，与已观察页面存在明确偏离：
+> - 关键词排名页面存在 `/key 关键词` 查价、1–10 名次月价/已售/到期提醒、24h 锁价确认页、空位递补/智能推荐/组合词补位文案；
+> - 品牌认证页面有资质说明、3/6/12 月套餐与赠展示量、品牌词/标题/链接/简介/封面/两排按钮、预览校验、“先提交审核，审核通过后再付款”拦截；
+> - 搜索顶部/底部页面有 6 档展示量套餐与购买/转移入口、广告草稿、总展现上限、启动校验、投放诊断、最近展现入口；
+> - 群组置顶页面写“所有搜索群轮流置顶、800U/月、每群每次30分钟”，广告主界面不选目标群；
+> - 频道广告页面为官方审核频道目录（成员数/ID/链接/NFT 链接）+ 置顶1/3/7/30天或消息广告价格。
+>
+> **未验证项禁止推断**：关键词定价公式、顶部/底部展示量钱包是否共享/转移规则/扣减/轮播算法、群置顶入池群与调度/分成、频道目录归属与履约、品牌审核续费规则、分账与 SLA 等，详见 `docs/ads-standard-refactor-plan.md` 第 4 节。在未知项补齐前，不猜测未验证的定价公式/履约/审核规则，不把推测写成标准；禁止在旧通用槽位上继续堆未验证字段。
+> - `0042_ad_order_pending_payment.sql` 仅新增 `pending_payment` 状态，落地已确认的订单确认页 + 余额感知支付决策。
+> - `0043_ad_keyword_rank.sql` 是关键词排名样版；`0044_keyword_traffic.sql` 是历史流量底座（`search_logs.query_norm/search_task_id`、`ad_events`、`ad_orders.quote_snapshot`），其 `ad_events` 与 `/r/ad/{order_id}` 已被 0045 收敛。定价公式仍未验证，名次价格继续由后台配置台架给出（留空回退基础价），不写公式；创意复用 `ad_orders` 已落盘字段并支持支付后编辑；统一关键词广告匹配（精确/包含仅参与排序，不设组合词广告类型或命名分支）与前序空缺递补已落地；关联展现由 `query_norm <> keyword_norm` 的曝光统计；购买关键词自动参与智能推荐为已确认规则（具体召回/排序待明确）；11–20 扩容为明确不采纳项；保护价/预计月展现等公式待样本校准。
+> - `0045_traffic_unified.sql`（2026-12-19 已实施）：创建 `traffic_tokens` / `traffic_events`，回填并移除 `ad_events` / `search_task_events`，`search_tasks.source_kind` 迁移为 `entry_kind` + `traffic_token`；Bot / MiniApp / 群验证 / 互推 / 广告 / 搜索统一走 `ActorContext + TrafficToken + TrafficLinkBuilder + traffic_events`；`/r/{token}` 替代 `/r/ad/{id}`，`POST /api/traffic/open` 替代 `/api/search/task-event`；`chat_member` / `chat_join_request` / `my_chat_member` 已入事件流；`q_`/`a_` 仅保留 `/start` 迁移读取兜底（不再签发）。详见 `docs/traffic-conversion-contract.md` §10。
+
+- **唯一目录**：`ad_slots`（6 类：`keyword_rank / brand_cert / search_top_carousel / search_bottom_button / group_pinned_carousel / channel_ad`）是唯一广告产品目录；价格、时长、容量、目标群/频道、分成 bps 均由后台配置并在创建订单时快照。
+- **唯一订单状态机**：`ad_orders`；`pending_payment --pay--> pending_review -> active`（搜索类）或 `dispatching -> active`（外部类），`delivery_issue` 为外部投放异常；`rejected/refunded` 仅在未投放前；`completed` 由到期任务收尾。`create_ad_order` 不扣款不占名额，`pay_ad_order` 再次校验名额/余额并幂等扣款；关键词排名以 `(keyword, rank_position)` 占用 1–10 名次，`quote_expires_at` 记录 24h 锁价，到期提醒由 `ad_inventory_reminders` + `bot_jobs` 执行；禁止绕开订单直接改投放状态。
+- **搜索投放影子**：除 `keyword_rank` 外的搜索类订单审核通过后由存储层自动插入 `ad_campaigns`（`prepaid=true, order_id`）；预付费曝光不按千次扣钱包，只统计展示/点击；到期停用影子。`keyword_rank` 审核通过直接激活 `ad_orders`，由搜索首屏按名次直投 `ranked_ads`，不生成竞价影子。旧 `/api/ads`、`/api/admin/ads*` HTTP 入口已移除；`ad_campaigns` 仅作为通用搜索竞价影子与存量/种子内部维护。
+- **幂等与账本**：下单 `request_key` 唯一；支付 `pay_ad_order` 幂等（已支付/终结订单直接返回）；扣款 `adorder:{id}:pay`（`ad_purchase`）、退款 `adorder:{id}:refund`（`ad_refund`）、频道分成 `adrev:order:{id}`（`channel_revenue`），全部只追加、可重放不重复入账。
+- **频道/群变现**：`revenue_share_bps` 从订单快照取，向下取整分，经统一收益引擎 `credit_earning` 入 `earning` 余额；按 `target_chat` 匹配 `group_settings.owner_tg_uid`，不建平行收益表。
+- **外部投递**：走主 Bot Token 的 `sousou_bot::ads_delivery`；失败进 `delivery_issue`，后台可人工确认投放/标记异常/退款，不伪造成功。
+- **后台页面**：营销管理仅保留「广告位」「广告订单」两页（列表统一 `dataTable` + 顶部工具栏）；`#ads-review`/`#ads` 回落到广告订单待审核筛选，`#ad-pricing` 回落到广告位。Bot 营销中心 6 个按钮统一走 `ads.center` + `args=<kind>`。

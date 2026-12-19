@@ -26,11 +26,17 @@ const MAX_ADJUST_CENTS: i64 = 10_000_000;
 pub fn console_routes(state: AdminState) -> Router<AdminState> {
     Router::new()
         .route("/api/admin/overview", get(overview))
-        .route("/api/admin/ads", get(list_ads))
-        .route("/api/admin/ads/{id}/review", post(review_ad))
-        .route("/api/admin/ads/{id}/active", post(set_ad_active))
-        .route("/api/admin/ad-pricing", get(admin_get_ad_pricing).post(admin_set_ad_pricing))
+        .route("/api/admin/ad-options", get(admin_ad_options))
+        .route("/api/admin/ad-slots", get(admin_list_ad_slots).post(admin_upsert_ad_slot))
+        .route("/api/admin/ad-slots/{id}", delete(admin_delete_ad_slot))
+        .route("/api/admin/ad-orders", get(admin_list_ad_orders))
+        .route("/api/admin/ad-orders/{id}/review", post(admin_review_ad_order))
+        .route("/api/admin/ad-orders/{id}/deliver", post(admin_deliver_ad_order))
+        .route("/api/admin/ad-orders/{id}/issue", post(admin_ad_order_issue))
+        .route("/api/admin/ad-orders/{id}/refund", post(admin_refund_ad_order))
         .route("/api/admin/payment-channels", get(admin_get_payment_channels).post(admin_set_payment_channels))
+        .route("/api/admin/earning-rules", get(admin_get_earning_rules).post(admin_set_earning_rules))
+        .route("/api/admin/earnings/settle", post(admin_settle_earnings))
         .route("/api/admin/users", get(admin_list_users))
         .route("/api/admin/users/{uid}/ban", post(admin_set_user_ban))
         .route("/api/admin/wallets", get(list_wallets))
@@ -160,6 +166,10 @@ impl ApiError {
     fn not_found(msg: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, msg)
     }
+
+    fn conflict(msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, msg)
+    }
 }
 
 impl From<SousouError> for ApiError {
@@ -231,144 +241,266 @@ struct ListParams {
     limit: Option<usize>,
 }
 
-async fn list_ads(State(st): State<AdminState>, Query(p): Query<ListParams>) -> ApiResult {
-    let ads = st
+// ----------------------------------------------------------------------------
+// 统一广告系统：广告位目录（ad_slots）+ 广告订单状态机（ad_orders）
+// ----------------------------------------------------------------------------
+
+async fn admin_ad_options() -> ApiResult {
+    let kinds: Vec<Value> = AD_KIND_OPTIONS
+        .iter()
+        .map(|(value, label)| {
+            json!({
+                "value": value,
+                "label": label,
+                "external": ad_kind_is_external(value),
+                "requires_keyword": ad_kind_requires_keyword(value),
+                "uses_keyword": ad_kind_uses_keyword(value),
+            })
+        })
+        .collect();
+    let statuses: Vec<Value> = AD_ORDER_STATUS_OPTIONS
+        .iter()
+        .map(|(value, label)| json!({ "value": value, "label": label }))
+        .collect();
+    Ok(Json(json!({ "kinds": kinds, "statuses": statuses })))
+}
+
+async fn admin_list_ad_slots(State(st): State<AdminState>) -> ApiResult {
+    let slots = st.engine.storage.list_ad_slots(true).await?;
+    Ok(Json(json!({ "slots": slots })))
+}
+
+async fn admin_upsert_ad_slot(
+    State(st): State<AdminState>,
+    Json(mut slot): Json<AdSlot>,
+) -> ApiResult {
+    if slot.slot_key.trim().is_empty() {
+        if slot.id > 0 {
+            return Err(ApiError::bad_request("更新广告位时 slot_key 不能为空"));
+        }
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        slot.slot_key = format!("{}_{}", slot.kind.trim(), &suffix[..8]);
+    }
+    validate_ad_slot(&slot).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let saving_id = slot.id;
+    let saved = st
         .engine
         .storage
-        .list_ads_admin(status_filter(&p.status), clamp_limit(p.limit, 100, 500))
+        .upsert_ad_slot(&slot)
+        .await
+        .map_err(map_ad_order_error)?;
+    audit(
+        &st,
+        if saving_id > 0 { "ad_slot.update" } else { "ad_slot.create" },
+        &format!("ad_slot:{}", saved.id),
+        json!({ "slot_key": saved.slot_key, "kind": saved.kind, "enabled": saved.enabled }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "slot": saved })))
+}
+
+async fn admin_delete_ad_slot(
+    State(st): State<AdminState>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    if st.engine.storage.get_ad_slot(id).await?.is_none() {
+        return Err(ApiError::not_found(format!("ad slot #{id}")));
+    }
+    let deleted = st.engine.storage.delete_ad_slot(id).await?;
+    if !deleted {
+        return Err(ApiError::conflict("广告位已有订单历史，不能删除，请改为停用"));
+    }
+    audit(&st, "ad_slot.delete", &format!("ad_slot:{id}"), json!({})).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize, Default)]
+struct AdOrdersQuery {
+    status: Option<String>,
+    kind: Option<String>,
+    owner: Option<i64>,
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn admin_list_ad_orders(
+    State(st): State<AdminState>,
+    Query(q): Query<AdOrdersQuery>,
+) -> ApiResult {
+    let status = q.status.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+    let kind = q.kind.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+    let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+    let mut orders = st
+        .engine
+        .storage
+        .list_ad_orders(status, q.owner.filter(|u| *u > 0), clamp_limit(q.limit, 200, 1000))
         .await?;
-    Ok(Json(json!(ads)))
+    if let Some(kind) = kind {
+        orders.retain(|o| o.kind == kind);
+    }
+    if let Some(needle) = needle {
+        orders.retain(|o| {
+            o.title.to_lowercase().contains(&needle)
+                || o.slot_name.to_lowercase().contains(&needle)
+                || o.kind.to_lowercase().contains(&needle)
+                || o.keyword.to_lowercase().contains(&needle)
+                || o.target_url.to_lowercase().contains(&needle)
+                || o.target_chat.to_lowercase().contains(&needle)
+                || o.content.to_lowercase().contains(&needle)
+                || o.owner_tg_uid.to_string().contains(&needle)
+                || o.id.to_string() == needle.as_str()
+        });
+    }
+    Ok(Json(json!(orders)))
 }
 
 #[derive(Deserialize)]
-struct ReviewAdReq {
+struct AdReviewReq {
     approve: bool,
     #[serde(default)]
     note: String,
 }
 
-async fn review_ad(
+fn map_ad_order_error(e: SousouError) -> ApiError {
+    match e {
+        SousouError::Config(msg) => ApiError::conflict(msg),
+        other => other.into(),
+    }
+}
+
+async fn try_deliver_external_ad(st: &AdminState, order: &AdOrder) -> AdOrder {
+    let Some(ep) = st.config.bot_endpoints.first() else {
+        return order.clone();
+    };
+    if ep.token.trim().is_empty() {
+        return order.clone();
+    }
+    let pin = order.kind == AD_KIND_GROUP_PINNED_CAROUSEL;
+    match sousou_bot::ads_delivery::deliver_ad_message(
+        &ep.token,
+        &order.target_chat,
+        &order.slot_name,
+        &order.title,
+        &order.target_url,
+        &order.content,
+        pin,
+    )
+    .await
+    {
+        Ok(message_id) => match st.engine.storage.mark_ad_order_delivered(order.id, Some(message_id)).await {
+            Ok(Some(updated)) => updated,
+            _ => st.engine.storage.get_ad_order(order.id).await.ok().flatten().unwrap_or_else(|| order.clone()),
+        },
+        Err(err) => match st.engine.storage.mark_ad_order_delivery_issue(order.id, &err).await {
+            Ok(Some(updated)) => updated,
+            _ => st.engine.storage.get_ad_order(order.id).await.ok().flatten().unwrap_or_else(|| order.clone()),
+        },
+    }
+}
+
+async fn admin_review_ad_order(
     State(st): State<AdminState>,
     Path(id): Path<i64>,
-    Json(body): Json<ReviewAdReq>,
+    Json(body): Json<AdReviewReq>,
 ) -> ApiResult {
     if !body.approve && body.note.trim().is_empty() {
-        return Err(ApiError::bad_request("a rejection needs a note for the advertiser"));
+        return Err(ApiError::bad_request("驳回订单必须填写原因"));
     }
-    let ad = st
+    let mut order = st
         .engine
         .storage
-        .review_ad_campaign(id, body.approve, body.note.trim())
-        .await?
-        .ok_or_else(|| ApiError::not_found(format!("ad campaign #{id}")))?;
+        .review_ad_order(id, body.approve, body.note.trim())
+        .await
+        .map_err(map_ad_order_error)?
+        .ok_or_else(|| ApiError::not_found(format!("ad order #{id}")))?;
+    if body.approve && order.status == AD_ORDER_DISPATCHING {
+        order = try_deliver_external_ad(&st, &order).await;
+    }
     audit(
         &st,
-        if body.approve { "ad.approve" } else { "ad.reject" },
-        &format!("ad:{id}"),
-        json!({ "note": body.note, "owner_tg_uid": ad.owner_tg_uid }),
+        if body.approve { "ad_order.approve" } else { "ad_order.reject" },
+        &format!("ad_order:{id}"),
+        json!({ "approve": body.approve, "note": body.note, "status": order.status }),
     )
     .await;
-    Ok(Json(json!(ad)))
+    Ok(Json(json!(order)))
+}
+
+#[derive(Deserialize, Default)]
+struct AdDeliverReq {
+    #[serde(default)]
+    message_id: Option<i64>,
+}
+
+async fn admin_deliver_ad_order(
+    State(st): State<AdminState>,
+    Path(id): Path<i64>,
+    Json(body): Json<AdDeliverReq>,
+) -> ApiResult {
+    let order = st
+        .engine
+        .storage
+        .mark_ad_order_delivered(id, body.message_id.filter(|m| *m > 0))
+        .await
+        .map_err(map_ad_order_error)?
+        .ok_or_else(|| ApiError::not_found(format!("ad order #{id}")))?;
+    audit(
+        &st,
+        "ad_order.deliver",
+        &format!("ad_order:{id}"),
+        json!({ "message_id": body.message_id }),
+    )
+    .await;
+    Ok(Json(json!(order)))
 }
 
 #[derive(Deserialize)]
-struct SetActiveReq {
-    active: bool,
+struct AdIssueReq {
+    error: String,
 }
 
-async fn set_ad_active(
+async fn admin_ad_order_issue(
     State(st): State<AdminState>,
     Path(id): Path<i64>,
-    Json(body): Json<SetActiveReq>,
+    Json(body): Json<AdIssueReq>,
 ) -> ApiResult {
-    let ad = st
+    if body.error.trim().is_empty() {
+        return Err(ApiError::bad_request("请填写投放异常说明"));
+    }
+    let order = st
         .engine
         .storage
-        .set_ad_active(id, body.active)
-        .await?
-        .ok_or_else(|| ApiError::not_found(format!("ad campaign #{id}")))?;
-    audit(&st, if body.active { "ad.resume" } else { "ad.pause" }, &format!("ad:{id}"), json!({})).await;
-    Ok(Json(json!(ad)))
+        .mark_ad_order_delivery_issue(id, body.error.trim())
+        .await
+        .map_err(map_ad_order_error)?
+        .ok_or_else(|| ApiError::conflict("当前订单不在待投放状态"))?;
+    audit(&st, "ad_order.issue", &format!("ad_order:{id}"), json!({ "error": body.error })).await;
+    Ok(Json(json!(order)))
 }
 
-const AD_PRICING_KEY: &str = "ad_pricing";
-
-fn default_ad_pricing() -> Value {
-    json!({
-        "currency": "USD",
-        "min_bid_cents": 100,
-        "default_daily_budget_cents": 100000,
-        "placements": {
-            "top_keyword": { "label": "关键词置顶", "floor_cents": 100, "suggested_cents": 300 },
-            "button_sponsor": { "label": "底部赞助按钮", "floor_cents": 200, "suggested_cents": 500 },
-            "inline_top": { "label": "内联置顶", "floor_cents": 300, "suggested_cents": 800 }
-        }
-    })
+#[derive(Deserialize, Default)]
+struct AdRefundReq {
+    #[serde(default)]
+    note: String,
 }
 
-fn validate_ad_pricing(v: &Value) -> std::result::Result<(), String> {
-    let min_bid = v
-        .get("min_bid_cents")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| "min_bid_cents must be an integer".to_string())?;
-    if min_bid < 1 {
-        return Err("min_bid_cents must be at least 1".to_string());
-    }
-    let budget = v
-        .get("default_daily_budget_cents")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| "default_daily_budget_cents must be an integer".to_string())?;
-    if budget < min_bid {
-        return Err("default_daily_budget_cents must be >= min_bid_cents".to_string());
-    }
-    let placements = v
-        .get("placements")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "placements must be an object".to_string())?;
-    for (key, p) in placements {
-        let floor = p
-            .get("floor_cents")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| format!("placements.{key}.floor_cents must be an integer"))?;
-        let suggested = p
-            .get("suggested_cents")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| format!("placements.{key}.suggested_cents must be an integer"))?;
-        if floor < 1 || suggested < floor {
-            return Err(format!("placements.{key} requires 1 <= floor <= suggested"));
-        }
-    }
-    Ok(())
-}
-
-async fn load_ad_pricing(st: &AdminState) -> Value {
-    let mut out = default_ad_pricing();
-    if let Ok(Some(stored)) = st.engine.storage.get_setting(AD_PRICING_KEY).await {
-        deep_merge(&mut out, &stored);
-    }
-    out
-}
-
-pub async fn admin_get_ad_pricing(State(st): State<AdminState>) -> ApiResult {
-    Ok(Json(json!({ "pricing": load_ad_pricing(&st).await })))
-}
-
-pub async fn admin_set_ad_pricing(
+async fn admin_refund_ad_order(
     State(st): State<AdminState>,
-    Json(body): Json<Value>,
+    Path(id): Path<i64>,
+    Json(body): Json<AdRefundReq>,
 ) -> ApiResult {
-    let pricing = match body.get("pricing") {
-        Some(v) => v.clone(),
-        None => body.clone(),
-    };
-    validate_ad_pricing(&pricing).map_err(ApiError::bad_request)?;
-    st.engine
+    let order = st
+        .engine
         .storage
-        .put_setting(AD_PRICING_KEY, &pricing)
-        .await?;
-    audit(&st, "ad_pricing.update", AD_PRICING_KEY, pricing.clone()).await;
-    Ok(Json(json!({ "ok": true, "pricing": pricing })))
+        .refund_ad_order(id, body.note.trim())
+        .await
+        .map_err(map_ad_order_error)?
+        .ok_or_else(|| ApiError::not_found(format!("ad order #{id}")))?;
+    audit(&st, "ad_order.refund", &format!("ad_order:{id}"), json!({ "note": body.note })).await;
+    Ok(Json(json!(order)))
 }
+
+// __AD_SLOT_ORDERS__
 
 const PAYMENT_CHANNELS_KEY: &str = "payment_channels";
 
@@ -593,10 +725,10 @@ async fn admin_list_users(
 
     let wallets = st.engine.storage.list_wallets(2000).await?;
     let search_users = st.engine.storage.list_search_users(1000).await?;
-    let ads = st
+    let ad_orders = st
         .engine
         .storage
-        .list_ads_admin(None, 2000)
+        .list_ad_orders(None, None, 2000)
         .await
         .unwrap_or_default();
     let mut users: std::collections::HashMap<i64, AdminUserRow> = std::collections::HashMap::new();
@@ -615,10 +747,10 @@ async fn admin_list_users(
         row.search_count = count;
         row.last_search_at = Some(last);
     }
-    for ad in ads {
-        if ad.owner_tg_uid != 0 {
-            let row = users.entry(ad.owner_tg_uid).or_default();
-            row.tg_user_id = ad.owner_tg_uid;
+    for order in ad_orders {
+        if order.owner_tg_uid > 0 {
+            let row = users.entry(order.owner_tg_uid).or_default();
+            row.tg_user_id = order.owner_tg_uid;
             row.ad_count += 1;
         }
     }
@@ -864,31 +996,6 @@ fn review_lifecycle_status(peer: Option<&TgPeer>, review: &SubmissionReview) -> 
             }
         }
         _ => "pending",
-    }
-}
-
-fn content_lifecycle_status(
-    peer: Option<&TgPeer>,
-    review: Option<&SubmissionReview>,
-) -> &'static str {
-    if let Some(p) = peer {
-        if matches!(p.status.as_str(), "dead" | "blacklisted") {
-            return "down";
-        }
-    }
-    if let Some(r) = review {
-        match r.status.as_str() {
-            "observing" => return "observing",
-            "pending" => return "pending",
-            "rejected" => return "down",
-            "approved" => return "active",
-            _ => {}
-        }
-    }
-    match peer {
-        Some(p) if p.status == "active" && p.is_collected_tier() => "active",
-        Some(_) => "pending",
-        None => "down",
     }
 }
 
@@ -5808,7 +5915,7 @@ pub async fn webapp_tasks(headers: HeaderMap, State(st): State<AdminState>) -> A
                 "aggregation_state": t.aggregation_state,
                 "result_count": t.result_count,
                 "latency_ms": t.latency_ms,
-                "source_kind": t.source_kind,
+                "entry_kind": t.entry_kind,
                 "created_at": t.created_at,
             })
         })
@@ -5865,100 +5972,8 @@ pub async fn public_rankings(State(st): State<AdminState>) -> ApiResult {
         out.push(json!({ "def": d, "snapshot": snapshot, "entries": entries }));
     }
 
-    // 内容总榜 + 内容子榜（video / photo / music / message / file）：只取已收录（active）内容，按浏览量降序。
-    let content_doc_kinds = [
-        DocKind::Video,
-        DocKind::Photo,
-        DocKind::Audio,
-        DocKind::Post,
-        DocKind::Article,
-        DocKind::File,
-    ];
-    let content_docs = st
-        .engine
-        .storage
-        .list_documents_admin(&content_doc_kinds, 4000, 0)
-        .await
-        .unwrap_or_default();
-    let content_peer_ids: Vec<i64> = content_docs.iter().map(|d| d.peer_id).collect();
-    let content_peers: HashMap<i64, TgPeer> = st
-        .engine
-        .storage
-        .get_peers_batch(&content_peer_ids)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-    let content_reviews = st
-        .engine
-        .storage
-        .list_submission_reviews(None, None, 5000, 0)
-        .await
-        .unwrap_or_default();
-    let content_reviews_by_chat: HashMap<i64, SubmissionReview> =
-        content_reviews.into_iter().map(|r| (r.chat_id, r)).collect();
-    let mut content_items: Vec<Value> = Vec::new();
-    for d in &content_docs {
-        let peer = content_peers.get(&d.peer_id);
-        if content_lifecycle_status(peer, content_reviews_by_chat.get(&d.peer_id)) != "active" {
-            continue;
-        }
-        let kind = match d.doc_kind {
-            DocKind::Video => "video",
-            DocKind::Photo => "photo",
-            DocKind::Audio => "music",
-            DocKind::Post | DocKind::Article => "message",
-            DocKind::File => "file",
-            _ => continue,
-        };
-        let title = if d.title.trim().is_empty() { d.url.clone() } else { d.title.clone() };
-        content_items.push(json!({
-            "doc_id": d.doc_id,
-            "kind": kind,
-            "title": title,
-            "url": d.url,
-            "views": d.views,
-            "forwards": d.forwards,
-            "replies": d.replies,
-            "is_nsfw": d.is_nsfw,
-            "published_at": d.published_at.to_rfc3339(),
-            "source_peer_id": d.peer_id,
-            "source_peer_title": peer.map(|p| p.title.clone()),
-            "source_peer_username": peer.and_then(|p| p.username.clone()),
-            "avg_views": d.views,
-        }));
-    }
-    content_items.sort_by(|a, b| {
-        b.get("views").and_then(Value::as_i64).unwrap_or(0)
-            .cmp(&a.get("views").and_then(Value::as_i64).unwrap_or(0))
-            .then_with(|| b.get("forwards").and_then(Value::as_i64).unwrap_or(0)
-                .cmp(&a.get("forwards").and_then(Value::as_i64).unwrap_or(0)))
-            .then_with(|| a.get("doc_id").and_then(Value::as_str).unwrap_or("")
-                .cmp(b.get("doc_id").and_then(Value::as_str).unwrap_or("")))
-    });
-    let mut content_boards = serde_json::Map::new();
-    let mut push_content_board = |key: &str, filter_kind: Option<&str>| {
-        let items: Vec<Value> = content_items
-            .iter()
-            .filter(|it| filter_kind.is_none_or(|k| it.get("kind").and_then(Value::as_str) == Some(k)))
-            .take(50)
-            .enumerate()
-            .map(|(i, it)| {
-                let mut obj = it.clone();
-                if let Some(map) = obj.as_object_mut() {
-                    map.insert("rank".to_string(), json!(i + 1));
-                }
-                obj
-            })
-            .collect();
-        content_boards.insert(key.to_string(), Value::Array(items));
-    };
-    push_content_board("all", None);
-    push_content_board("video", Some("video"));
-    push_content_board("photo", Some("photo"));
-    push_content_board("music", Some("music"));
-    push_content_board("message", Some("message"));
-    push_content_board("file", Some("file"));
+    // 内容总榜 + 五类子榜与 Bot 榜单页共用 sousou_core::build_content_boards（唯一实现）。
+    let content_boards = build_content_boards(st.engine.storage.as_ref()).await;
 
     Ok(Json(json!({ "rankings": out, "content_boards": content_boards })))
 }
@@ -6022,53 +6037,51 @@ pub async fn public_hot_keywords(
 }
 
 #[derive(Deserialize)]
-pub struct DiscoverDomainsQuery {
+pub struct DiscoverCategoriesQuery {
     pub window: Option<String>,
     pub limit: Option<usize>,
 }
 
-/// 发现领域 = 热搜池的聚类视图：先有搜索计数，再有领域归属。
-pub async fn public_discover_domains(
+/// 发现页分类 = 已启用分类 + 实际命中该分类内容的搜索关键词（按时间窗搜索次数降序）。
+pub async fn public_discover_categories(
     State(st): State<AdminState>,
-    Query(q): Query<DiscoverDomainsQuery>,
+    Query(q): Query<DiscoverCategoriesQuery>,
 ) -> ApiResult {
     let window = q
         .window
         .as_deref()
         .and_then(HotWindow::from_code)
         .unwrap_or(HotWindow::DEFAULT);
-    let per_domain = q.limit.unwrap_or(8).clamp(1, 12);
-    let data = sousou_bot::queries::discover_domains(&st.engine, window, per_domain).await;
+    let per_category = q.limit.unwrap_or(8).clamp(1, 12);
+    let data = sousou_bot::queries::discover_categories(&st.engine, window, per_category).await;
     let total = data.total;
-    let domains_json: Vec<serde_json::Value> = data
-        .clusters
+    let categories_json: Vec<serde_json::Value> = data
+        .categories
         .into_iter()
         .map(|c| {
-            let catalog = c.catalog.clone();
             json!({
                 "emoji": c.emoji,
                 "name": c.name,
                 "total": c.total,
                 "keywords": c
-                    .hot
+                    .keywords
                     .into_iter()
                     .map(|(k, n)| json!({ "keyword": k, "count": n }))
                     .collect::<Vec<_>>(),
-                "catalog": catalog,
             })
         })
         .collect();
     let new_hot: Vec<serde_json::Value> = data
         .unmatched
         .into_iter()
-        .take(per_domain)
+        .take(per_category)
         .map(|(k, n)| json!({ "keyword": k, "count": n }))
         .collect();
     Ok(Json(json!({
         "window": window.code(),
         "label": window.label(),
         "total": total,
-        "domains": domains_json,
+        "categories": categories_json,
         "new_hot": new_hot,
     })))
 }
@@ -6164,7 +6177,7 @@ pub async fn admin_orchestration_schema(State(st): State<AdminState>) -> ApiResu
         ],
         "special_kinds": [
             { "kind": "hot_keywords", "title": "热搜榜（内置）", "description": "按时间窗展示热搜词，点击直接搜索" },
-            { "kind": "category_list", "title": "发现领域（内置）", "description": "内容分类来自「热搜管理 → 内容分类」" },
+            { "kind": "category_list", "title": "发现更多（内置）", "description": "顶部推荐位 + 内容分类来自「热搜管理 → 内容分类」" },
             { "kind": "ranking_index", "title": "群频道榜（内置）", "description": "四榜总览，由「榜单管理」与算法快照驱动" },
         ],
         "kinds": [
@@ -6174,7 +6187,7 @@ pub async fn admin_orchestration_schema(State(st): State<AdminState>) -> ApiResu
             { "id": "ranking_board", "title": "指定榜单", "description": "直达四榜中的某一个榜单" },
             { "id": "action", "title": "快捷动作", "description": "加群/加频道等深链动作" },
             { "id": "hot_keywords", "title": "热搜榜（内置）", "description": "热搜时间窗与热词按钮" },
-            { "id": "category_list", "title": "发现领域（内置）", "description": "内容分类聚类视图" },
+            { "id": "category_list", "title": "发现更多（内置）", "description": "顶部推荐位与内容分类聚类视图" },
             { "id": "ranking_index", "title": "排行榜总览（内置）", "description": "四榜总览" },
             { "id": "page", "title": "旧版帮助页（兼容）", "description": "迁移期保留" },
         ],
@@ -6220,6 +6233,9 @@ pub struct BotSimulateReq {
     pub uid: Option<i64>,
     #[serde(default)]
     pub name: Option<String>,
+    /// 可选：真实搜索回调 `s:...`，用于编排预览里实时切换搜索结果页。
+    #[serde(default)]
+    pub callback: Option<String>,
 }
 
 /// 编排页手机模拟器：调用与线上 Bot 相同的渲染/搜索函数处理一条命令或关键词消息（只读无副作用）。
@@ -6239,16 +6255,32 @@ pub async fn admin_bot_simulate(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "超级管理员".to_string());
-    let page = sousou_bot::handlers::simulate_bot_message(
-        st.engine.clone(),
-        st.payment.clone(),
-        &username,
-        st.config.public_base_url.clone(),
-        uid,
-        &name,
-        &req.text,
-    )
-    .await;
+    let page = match req.callback.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(callback) => {
+            sousou_bot::handlers::simulate_bot_search_callback(
+                st.engine.clone(),
+                st.payment.clone(),
+                &username,
+                st.config.public_base_url.clone(),
+                uid,
+                &req.text,
+                callback,
+            )
+            .await
+        }
+        None => {
+            sousou_bot::handlers::simulate_bot_message(
+                st.engine.clone(),
+                st.payment.clone(),
+                &username,
+                st.config.public_base_url.clone(),
+                uid,
+                &name,
+                &req.text,
+            )
+            .await
+        }
+    };
     Ok(Json(json!({ "page": page })))
 }
 
@@ -6288,6 +6320,77 @@ pub async fn admin_set_brand(
     }
     let brand = sousou_bot::brand::load(&st.engine).await;
     Ok(Json(json!({ "ok": true, "brand": brand })))
+}
+
+// ----------------------------------------------------------------------------
+// 统一收益引擎：规则配置与结算触发（唯一账本，见 docs/earning-contract.md）
+// ----------------------------------------------------------------------------
+
+pub async fn admin_get_earning_rules(State(st): State<AdminState>) -> ApiResult {
+    let rules = load_rules(st.engine.storage.as_ref()).await?;
+    let cursor = st
+        .engine
+        .storage
+        .get_setting(EARNING_SETTLEMENT_CURSOR_KEY)
+        .await?
+        .and_then(|v| v.as_str().map(str::to_string));
+    Ok(Json(json!({
+        "rules": rules,
+        "defaults": EarningRules::default(),
+        "cursor": cursor,
+    })))
+}
+
+pub async fn admin_set_earning_rules(
+    State(st): State<AdminState>,
+    Json(rules): Json<EarningRules>,
+) -> ApiResult {
+    validate_rules(&rules).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    save_rules(st.engine.storage.as_ref(), &rules).await?;
+    audit(&st, "earning_rules.update", EARNING_RULES_KEY, json!(rules)).await;
+    Ok(Json(json!({ "ok": true, "rules": rules })))
+}
+
+#[derive(Deserialize)]
+pub struct SettleEarningsReq {
+    pub day: Option<String>,
+}
+
+pub async fn admin_settle_earnings(
+    State(st): State<AdminState>,
+    Json(req): Json<SettleEarningsReq>,
+) -> ApiResult {
+    let summary = match req.day.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let day = parse_day(raw)
+                .ok_or_else(|| ApiError::bad_request("day must be YYYY-MM-DD"))?;
+            let rules = load_rules(st.engine.storage.as_ref()).await?;
+            settle_earnings_day(st.engine.storage.as_ref(), &rules, day).await?
+        }
+        None => settle_earnings(st.engine.storage.as_ref(), Utc::now()).await?,
+    };
+    let ad_expired = expire_ad_orders(st.engine.storage.as_ref()).await.unwrap_or(0);
+    let (ad_revenue_orders, ad_revenue_cents) =
+        settle_ad_revenues_now(st.engine.storage.as_ref()).await.unwrap_or((0, 0));
+    audit(
+        &st,
+        "earnings.settle",
+        req.day.as_deref().unwrap_or("auto"),
+        json!({
+            "summary": summary,
+            "ad_expired": ad_expired,
+            "ad_revenue_orders": ad_revenue_orders,
+            "ad_revenue_cents": ad_revenue_cents,
+        }),
+    )
+    .await;
+    Ok(Json(json!({
+        "ok": true,
+        "summary": summary,
+        "ad_expired": ad_expired,
+        "ad_revenue_orders": ad_revenue_orders,
+        "ad_revenue_cents": ad_revenue_cents,
+    })))
 }
 
 // ----------------------------------------------------------------------------
@@ -6753,6 +6856,11 @@ async fn admin_sync_bot_instance_profile(
             StatusCode::BAD_GATEWAY,
             format!("同步 Telegram 资料失败：{e}"),
         ));
+    }
+    if inst.owner_tg_uid.is_none() {
+        if let Err(e) = sousou_bot::managed_bots::enable_management_mode(&token).await {
+            tracing::warn!("enable Bot Management Mode failed for @{}: {e}", inst.bot_username);
+        }
     }
     st.engine
         .storage
@@ -7532,17 +7640,6 @@ mod submission_weight_tests {
         let mut weights = default_algorithm_weights();
         weights["channel"]["quality"] = json!(0.9);
         assert!(validate_algorithm_weights(&weights).is_err());
-    }
-
-    #[test]
-    fn ad_pricing_requires_floor_at_or_below_suggested() {
-        let mut pricing = default_ad_pricing();
-        validate_ad_pricing(&pricing).unwrap();
-        pricing["placements"]["top_keyword"]["suggested_cents"] = json!(50);
-        assert!(validate_ad_pricing(&pricing).is_err());
-        pricing = default_ad_pricing();
-        pricing["default_daily_budget_cents"] = json!(10);
-        assert!(validate_ad_pricing(&pricing).is_err());
     }
 }
 

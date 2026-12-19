@@ -101,6 +101,47 @@ async fn main() -> anyhow::Result<()> {
     if let Some(service) = &payment {
         service.spawn_maintenance(shutdown_rx.clone());
     }
+    // 5.1 统一收益引擎周期结算：按北京时间自然日聚合搜索收益 + 邀请奖励（幂等）。
+    {
+        let eng = engine.clone();
+        let mut rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(300));
+            loop {
+                tokio::select! {
+                    _ = rx.changed() => break,
+                    _ = ticker.tick() => {
+                        match sousou_core::ads::expire_ad_orders(eng.storage.as_ref()).await {
+                            Ok(n) if n > 0 => info!(expired = n, "Ad orders expired"),
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!("Ad expiry failed: {e}"),
+                        }
+                        match sousou_core::earning::settle_earnings_now(eng.storage.as_ref()).await {
+                            Ok(s) if s.credited_cents > 0 || s.duplicates > 0 || s.capped > 0 || !s.days.is_empty() => {
+                                info!(
+                                    days = ?s.days,
+                                    invite = s.invite_credited,
+                                    search = s.search_credited,
+                                    group_uv = s.group_uv_credited,
+                                    credited_cents = s.credited_cents,
+                                    duplicates = s.duplicates,
+                                    capped = s.capped,
+                                    "Earnings settled"
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!("Earnings settlement failed: {e}"),
+                        }
+                        match sousou_core::ads::settle_ad_revenues_now(eng.storage.as_ref()).await {
+                            Ok((n, cents)) if n > 0 => info!(orders = n, cents, "Ad revenue shared"),
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!("Ad revenue settlement failed: {e}"),
+                        }
+                    }
+                }
+            }
+        });
+    }
     let bot_orchestrator = MultiBotOrchestrator::new(config.clone(), engine.clone(), payment.clone());
     bot_orchestrator.spawn_all(shutdown_rx);
 

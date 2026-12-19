@@ -1,198 +1,130 @@
-//! 发现领域：热搜词的聚类视图。
+//! 发现页分类：频道/群组内容的分类与命中关键词视图。
 //!
-//! 链路：`search_logs`（按次计数） → 热搜池（时间窗聚合） → 领域聚类。
-//! 领域不是搜索前的固定分类，而是对已经产生的热搜词做归类：
-//! 命中领域词表的词归入该领域，未命中的词进入「新热词」桶，等待后续收敛。
+//! 分类由 `hot_categories` 管理；频道/群组及其内容的分类归属由收录/采集时的分类算法决定。
+//! 搜索发生后，系统只能观察到「哪些搜索关键词命中了哪个分类的内容」：
+//! 分类页只展示实际命中该分类的关键词，并按时间窗内搜索次数降序排列；不做词表匹配兜底。
 
 #[derive(Clone, Copy, Debug)]
-pub struct DiscoverDomain {
+pub struct BuiltinCategory {
     pub emoji: &'static str,
     pub name: &'static str,
-    pub keywords: &'static [&'static str],
 }
 
-pub const DISCOVER_DOMAINS: &[DiscoverDomain] = &[
-    DiscoverDomain { emoji: "🔍", name: "同城交友", keywords: &["同城交友", "同城群", "附近交友", "交友群", "同城约"] },
-    DiscoverDomain { emoji: "🔞", name: "成人内容", keywords: &["成人内容", "18+", "成人视频", "福利资源", "成人频道"] },
-    DiscoverDomain { emoji: "🧩", name: "兴趣社区", keywords: &["兴趣社区", "兴趣群", "爱好者", "同好", "交流群"] },
-    DiscoverDomain { emoji: "🍉", name: "新闻吃瓜", keywords: &["新闻吃瓜", "吃瓜", "爆料", "热搜", "资讯"] },
-    DiscoverDomain { emoji: "🎵", name: "音乐分享", keywords: &["音乐分享", "无损音乐", "音乐", "歌单", "MV"] },
-    DiscoverDomain { emoji: "🎬", name: "影视资源", keywords: &["影视资源", "高清电影", "电影", "电视剧", "中字"] },
-    DiscoverDomain { emoji: "₿", name: "币圈区块链", keywords: &["币圈区块链", "Web3", "比特币", "以太坊", "链上"] },
-    DiscoverDomain { emoji: "💻", name: "编程开发", keywords: &["编程开发", "Rust", "Python", "编程", "开源"] },
-    DiscoverDomain { emoji: "📌", name: "招聘求职", keywords: &["招聘求职", "招聘", "求职", "兼职", "远程工作"] },
-    DiscoverDomain { emoji: "🎮", name: "游戏娱乐", keywords: &["游戏娱乐", "游戏", "手游", "Steam", "开黑"] },
-    DiscoverDomain { emoji: "🌐", name: "科学上网", keywords: &["科学上网", "节点", "代理", "机场", "VPN"] },
-    DiscoverDomain { emoji: "🚀", name: "科技前沿", keywords: &["科技前沿", "AI", "科技", "数码", "前沿"] },
-    DiscoverDomain { emoji: "💰", name: "金融投资", keywords: &["金融投资", "股票", "外汇", "投资", "量化"] },
-    DiscoverDomain { emoji: "✨", name: "二次元动漫", keywords: &["二次元动漫", "二次元", "动漫", "番剧", "漫画"] },
-    DiscoverDomain { emoji: "📖", name: "小说阅读", keywords: &["小说阅读", "小说", "网文", "言情", "玄幻"] },
-    DiscoverDomain { emoji: "📺", name: "主播直播", keywords: &["主播直播", "直播", "主播", "才艺", "PK"] },
-    DiscoverDomain { emoji: "🤖", name: "人工智能", keywords: &["人工智能", "AI", "大模型", "ChatGPT", "DeepSeek"] },
-    DiscoverDomain { emoji: "🏛️", name: "政治时事", keywords: &["政治时事", "时事", "国际", "评论", "新闻"] },
-    DiscoverDomain { emoji: "🛍️", name: "电商好物", keywords: &["电商好物", "电商", "优惠", "好物", "折扣"] },
-    DiscoverDomain { emoji: "🧰", name: "软件工具", keywords: &["软件工具", "软件", "工具", "插件", "开源软件"] },
-    DiscoverDomain { emoji: "🎓", name: "教育学习", keywords: &["教育学习", "学习", "课程", "考研", "英语"] },
-    DiscoverDomain { emoji: "🏃", name: "健康运动", keywords: &["健康运动", "健身", "跑步", "运动", "养生"] },
-    DiscoverDomain { emoji: "🍜", name: "美食旅行", keywords: &["美食旅行", "美食", "旅行", "探店", "攻略"] },
-    DiscoverDomain { emoji: "🎨", name: "设计创意", keywords: &["设计创意", "设计", "创意", "UI", "PS"] },
-    DiscoverDomain { emoji: "❤️", name: "情感交流", keywords: &["情感交流", "情感", "恋爱", "树洞", "倾诉"] },
-    DiscoverDomain { emoji: "📦", name: "资源分享", keywords: &["资源分享", "资源", "网盘", "合集", "分享"] },
-    DiscoverDomain { emoji: "🤖", name: "机器人", keywords: &["机器人", "Bot", "TG机器人", "自动化", "脚本"] },
+/// 仅用于内存演示与单元测试的初始分类（名称/图标），不携带关键词词表。
+pub const BUILTIN_CATEGORIES: &[BuiltinCategory] = &[
+    BuiltinCategory { emoji: "🔍", name: "同城交友" },
+    BuiltinCategory { emoji: "🔞", name: "成人内容" },
+    BuiltinCategory { emoji: "🧩", name: "兴趣社区" },
+    BuiltinCategory { emoji: "🍉", name: "新闻吃瓜" },
+    BuiltinCategory { emoji: "🎵", name: "音乐分享" },
+    BuiltinCategory { emoji: "🎬", name: "影视资源" },
+    BuiltinCategory { emoji: "₿", name: "币圈区块链" },
+    BuiltinCategory { emoji: "💻", name: "编程开发" },
+    BuiltinCategory { emoji: "📌", name: "招聘求职" },
+    BuiltinCategory { emoji: "🎮", name: "游戏娱乐" },
+    BuiltinCategory { emoji: "🌐", name: "科学上网" },
+    BuiltinCategory { emoji: "🚀", name: "科技前沿" },
+    BuiltinCategory { emoji: "💰", name: "金融投资" },
+    BuiltinCategory { emoji: "✨", name: "二次元动漫" },
+    BuiltinCategory { emoji: "📖", name: "小说阅读" },
+    BuiltinCategory { emoji: "📺", name: "主播直播" },
+    BuiltinCategory { emoji: "🤖", name: "人工智能" },
+    BuiltinCategory { emoji: "🏛️", name: "政治时事" },
+    BuiltinCategory { emoji: "🛍️", name: "电商好物" },
+    BuiltinCategory { emoji: "🧰", name: "软件工具" },
+    BuiltinCategory { emoji: "🎓", name: "教育学习" },
+    BuiltinCategory { emoji: "🏃", name: "健康运动" },
+    BuiltinCategory { emoji: "🍜", name: "美食旅行" },
+    BuiltinCategory { emoji: "🎨", name: "设计创意" },
+    BuiltinCategory { emoji: "❤️", name: "情感交流" },
+    BuiltinCategory { emoji: "📦", name: "资源分享" },
+    BuiltinCategory { emoji: "🤖", name: "机器人" },
 ];
 
-/// 运行时可配置的领域定义（只来自 hot_categories 表；不使用内置兜底）。
+/// 运行时可配置的分类定义（只来自 `hot_categories` 表；不使用内置兜底）。
 #[derive(Clone, Debug, Default)]
-pub struct DomainSpec {
+pub struct CategorySpec {
     pub emoji: String,
     pub name: String,
-    pub keywords: Vec<String>,
 }
 
-/// 热搜词的运营覆盖规则（来自 hot_keyword_meta 表）。
+/// 关键词的命中分类规则（来自 `hot_keyword_meta`）。
 #[derive(Clone, Debug, Default)]
-pub struct ClusterRule {
+pub struct CategoryRule {
     pub keyword: String,
     pub category_index: Option<usize>,
     pub enabled: bool,
-    /// 手动排序（越小越靠前；0 表示未编排，按热度）。
-    pub sort: i64,
 }
 
 #[derive(Clone, Debug)]
-pub struct DomainCluster {
+pub struct CategoryCluster {
     pub emoji: String,
     pub name: String,
     pub total: i64,
-    pub hot: Vec<(String, i64)>,
-    /// 分类自身的关键词种子（来自数据库），用于前端兜底展示。
-    pub catalog: Vec<String>,
+    /// 命中该分类内容的实际搜索关键词，按时间窗搜索次数降序。
+    pub keywords: Vec<(String, i64)>,
 }
 
-fn keyword_matches(domain_kw: &str, hot_kw: &str) -> bool {
-    let d = domain_kw.to_lowercase();
-    let h = hot_kw.to_lowercase();
-    if d.is_empty() || h.is_empty() {
-        return false;
-    }
-    if d == h {
-        return true;
-    }
-    let d_len = d.chars().count();
-    let h_len = h.chars().count();
-    (d_len >= 2 && h.contains(&d)) || (h_len >= 2 && d.contains(&h))
-}
-
-/// 把热搜池聚类到领域：先到先得（领域顺序即优先级），领域按热度总量降序。
-/// 返回 `(领域簇, 未归类的新热词)`；新热词保持原热度顺序。
-pub fn cluster_hot_keywords(
-    hot: &[(String, i64)],
-    per_domain: usize,
-) -> (Vec<DomainCluster>, Vec<(String, i64)>) {
-    let per_domain = per_domain.max(1);
-    let mut buckets: Vec<Vec<(String, i64)>> = vec![Vec::new(); DISCOVER_DOMAINS.len()];
-    let mut unmatched: Vec<(String, i64)> = Vec::new();
-    for (kw, count) in hot {
-        let mut placed = false;
-        for (i, domain) in DISCOVER_DOMAINS.iter().enumerate() {
-            if domain.keywords.iter().any(|dk| keyword_matches(dk, kw)) {
-                buckets[i].push((kw.clone(), *count));
-                placed = true;
-                break;
-            }
-        }
-        if !placed {
-            unmatched.push((kw.clone(), *count));
-        }
-    }
-    let clusters: Vec<DomainCluster> = DISCOVER_DOMAINS
+/// 内置分类仅用于内存演示数据与单元测试；生产运行时分类来自数据库。
+pub fn builtin_category_specs() -> Vec<CategorySpec> {
+    BUILTIN_CATEGORIES
         .iter()
-        .zip(buckets.into_iter())
-        .map(|(d, mut hot)| {
-            let total: i64 = hot.iter().map(|(_, c)| *c).sum();
-            hot.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-            hot.truncate(per_domain);
-            DomainCluster {
-                emoji: d.emoji.to_string(),
-                name: d.name.to_string(),
-                total,
-                hot,
-                catalog: d.keywords.iter().map(|k| (*k).to_string()).collect(),
-            }
-        })
-        .collect();
-    // 领域列是人工编排的固定顺序，热度只影响领域内的词序，绝不重排领域。
-    (clusters, unmatched)
-}
-
-/// 内置领域只用于内存演示数据与单元测试；生产运行时不得作为分类兜底。
-pub fn builtin_domain_specs() -> Vec<DomainSpec> {
-    DISCOVER_DOMAINS
-        .iter()
-        .map(|d| DomainSpec {
-            emoji: d.emoji.to_string(),
-            name: d.name.to_string(),
-            keywords: d.keywords.iter().map(|k| (*k).to_string()).collect(),
+        .map(|c| CategorySpec {
+            emoji: c.emoji.to_string(),
+            name: c.name.to_string(),
         })
         .collect()
 }
 
-/// 聚类（带运营覆盖）：显式归类优先于词表匹配；停用词不参与；
-/// 人工 `sort` 优先于自然热度，剩余按搜索次数降序。
-pub fn cluster_with_rules(
+/// 按命中分类聚合搜索关键词：
+/// - 只使用 `hot_keyword_meta.category_id`（由搜索命中结果所属分类写入）；
+/// - 停用关键词跳过；未命中分类的关键词进入「新热词」桶；
+/// - 分类顺序保持人工编排，分类内关键词严格按搜索次数降序。
+pub fn cluster_by_category(
     hot: &[(String, i64)],
-    domains: &[DomainSpec],
-    rules: &[ClusterRule],
-    per_domain: usize,
-) -> (Vec<DomainCluster>, Vec<(String, i64)>) {
-    let per_domain = per_domain.max(1);
-    let mut rule_map: std::collections::HashMap<String, &ClusterRule> = std::collections::HashMap::new();
+    categories: &[CategorySpec],
+    rules: &[CategoryRule],
+    per_category: usize,
+) -> (Vec<CategoryCluster>, Vec<(String, i64)>) {
+    let per_category = per_category.max(1);
+    let mut rule_map: std::collections::HashMap<String, &CategoryRule> =
+        std::collections::HashMap::new();
     for r in rules {
         rule_map.insert(r.keyword.to_lowercase(), r);
     }
-    let mut buckets: Vec<Vec<(String, i64, i64)>> = vec![Vec::new(); domains.len()];
+    let mut buckets: Vec<Vec<(String, i64)>> = vec![Vec::new(); categories.len()];
     let mut unmatched: Vec<(String, i64)> = Vec::new();
     for (kw, count) in hot {
         let lower = kw.to_lowercase();
-        let rule = rule_map.get(&lower).copied();
-        if rule.map(|r| !r.enabled).unwrap_or(false) {
-            continue;
-        }
-        let sort = rule.map(|r| r.sort).filter(|s| *s > 0).unwrap_or(i64::MAX);
-        let explicit = rule.and_then(|r| r.category_index).filter(|i| *i < domains.len());
-        if let Some(i) = explicit {
-            buckets[i].push((kw.clone(), *count, sort));
-            continue;
-        }
-        let mut placed = false;
-        for (i, domain) in domains.iter().enumerate() {
-            if domain.keywords.iter().any(|dk| keyword_matches(dk, kw)) {
-                buckets[i].push((kw.clone(), *count, sort));
-                placed = true;
-                break;
+        if let Some(rule) = rule_map.get(&lower) {
+            if !rule.enabled {
+                continue;
+            }
+            if let Some(i) = rule
+                .category_index
+                .filter(|i| *i < categories.len())
+            {
+                buckets[i].push((kw.clone(), *count));
+                continue;
             }
         }
-        if !placed {
-            unmatched.push((kw.clone(), *count));
-        }
+        unmatched.push((kw.clone(), *count));
     }
-    let clusters: Vec<DomainCluster> = domains
+    let clusters = categories
         .iter()
-        .zip(buckets.into_iter())
-        .map(|(d, mut hot)| {
-            hot.sort_by(|a, b| {
-                a.2.cmp(&b.2)
-                    .then(b.1.cmp(&a.1))
-                    .then(a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        .zip(buckets)
+        .map(|(spec, mut words)| {
+            words.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
             });
-            let total: i64 = hot.iter().map(|(_, c, _)| (*c).max(0)).sum();
-            let words: Vec<(String, i64)> = hot.into_iter().take(per_domain).map(|(k, c, _)| (k, c)).collect();
-            DomainCluster {
-                emoji: d.emoji.clone(),
-                name: d.name.clone(),
+            let total: i64 = words.iter().map(|(_, c)| (*c).max(0)).sum();
+            words.truncate(per_category);
+            CategoryCluster {
+                emoji: spec.emoji.clone(),
+                name: spec.name.clone(),
                 total,
-                hot: words,
-                catalog: d.keywords.clone(),
+                keywords: words,
             }
         })
         .collect();
@@ -203,72 +135,71 @@ pub fn cluster_with_rules(
 mod tests {
     use super::*;
 
-    #[test]
-    fn hot_words_are_clustered_into_domains() {
-        let hot = vec![
-            ("电影".to_string(), 9),
-            ("高清电影".to_string(), 7),
-            ("比特币".to_string(), 3),
-            ("完全未知词".to_string(), 5),
-        ];
-        let (clusters, unmatched) = cluster_hot_keywords(&hot, 3);
-        let film = clusters.iter().find(|c| c.name == "影视资源").unwrap();
-        assert_eq!(film.total, 16);
-        assert_eq!(film.hot.first().map(|(k, _)| k.as_str()), Some("电影"));
-        let coin = clusters.iter().find(|c| c.name == "币圈区块链").unwrap();
-        assert_eq!(coin.total, 3);
-        assert_eq!(unmatched, vec![("完全未知词".to_string(), 5)]);
-        // 领域列保持编排顺序：同城交友恒为第一，热度不会重排领域。
-        assert_eq!(clusters.first().map(|c| c.name.as_str()), Some("同城交友"));
-        let film_idx = clusters.iter().position(|c| c.name == "影视资源").unwrap();
-        let coin_idx = clusters.iter().position(|c| c.name == "币圈区块链").unwrap();
-        assert!(film_idx < coin_idx);
+    fn rule(keyword: &str, category_index: Option<usize>, enabled: bool) -> CategoryRule {
+        CategoryRule {
+            keyword: keyword.to_string(),
+            category_index,
+            enabled,
+        }
     }
 
     #[test]
-    fn rules_override_membership_and_manual_order() {
+    fn category_keywords_only_come_from_hit_mappings_and_sort_by_count() {
+        let categories = vec![
+            CategorySpec { emoji: "🎬".into(), name: "影视资源".into() },
+            CategorySpec { emoji: "🎵".into(), name: "音乐分享".into() },
+        ];
+        let hot = vec![
+            ("电影".to_string(), 5),
+            ("高清电影".to_string(), 9),
+            ("偶尔看".to_string(), 2),
+            ("完全未知词".to_string(), 7),
+        ];
+        let rules = vec![
+            rule("电影", Some(0), true),
+            rule("高清电影", Some(0), true),
+            rule("偶尔看", Some(0), true),
+        ];
+        let (clusters, unmatched) = cluster_by_category(&hot, &categories, &rules, 2);
+        let film = &clusters[0];
+        assert_eq!(film.total, 16);
+        assert_eq!(
+            film.keywords,
+            vec![("高清电影".to_string(), 9), ("电影".to_string(), 5)]
+        );
+        assert!(clusters[1].keywords.is_empty());
+        // 未命中分类的词不会因为分类名称/词面相似而被猜测归类。
+        assert_eq!(unmatched, vec![("完全未知词".to_string(), 7)]);
+    }
+
+    #[test]
+    fn disabled_keyword_is_skipped_and_category_order_is_preserved() {
+        let categories = vec![
+            CategorySpec { emoji: "🎬".into(), name: "影视资源".into() },
+            CategorySpec { emoji: "🎵".into(), name: "音乐分享".into() },
+        ];
         let hot = vec![
             ("电影".to_string(), 1),
-            ("自定义词".to_string(), 2),
-            ("隐藏词".to_string(), 9),
+            ("音乐".to_string(), 9),
+            ("禁用词".to_string(), 10),
         ];
-        let domains = builtin_domain_specs();
         let rules = vec![
-            ClusterRule {
-                keyword: "电影".to_string(),
-                category_index: Some(5),
-                enabled: true,
-                sort: 1,
-            },
-            ClusterRule {
-                keyword: "自定义词".to_string(),
-                category_index: Some(5),
-                enabled: true,
-                sort: 0,
-            },
-            ClusterRule {
-                keyword: "隐藏词".to_string(),
-                category_index: None,
-                enabled: false,
-                sort: 0,
-            },
+            rule("电影", Some(0), true),
+            rule("音乐", Some(1), true),
+            rule("禁用词", Some(1), false),
         ];
-        let (clusters, unmatched) = cluster_with_rules(&hot, &domains, &rules, 5);
+        let (clusters, unmatched) = cluster_by_category(&hot, &categories, &rules, 8);
+        assert_eq!(clusters[0].name, "影视资源");
+        assert_eq!(clusters[1].name, "音乐分享");
+        assert_eq!(clusters[0].keywords, vec![("电影".to_string(), 1)]);
+        assert_eq!(clusters[1].keywords, vec![("音乐".to_string(), 9)]);
         assert!(unmatched.is_empty());
-        let film = clusters.iter().find(|c| c.name == "影视资源").unwrap();
-        assert_eq!(film.hot.first().map(|(k, _)| k.as_str()), Some("电影"));
-        assert!(film.hot.iter().any(|(k, _)| k == "自定义词"));
-        assert!(!clusters.iter().any(|c| c.hot.iter().any(|(k, _)| k == "隐藏词")));
     }
 
     #[test]
-    fn unmatched_hot_words_stay_in_original_order() {
-        let hot = vec![
-            ("新词A".to_string(), 2),
-            ("新词B".to_string(), 8),
-        ];
-        let (_, unmatched) = cluster_hot_keywords(&hot, 5);
-        assert_eq!(unmatched.len(), 2);
-        assert_eq!(unmatched[0].0, "新词A");
+    fn builtin_categories_are_seed_names_without_keyword_lists() {
+        let specs = builtin_category_specs();
+        assert_eq!(specs.len(), 27);
+        assert_eq!(specs[0].name, "同城交友");
     }
 }

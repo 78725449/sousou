@@ -2,7 +2,12 @@
 //! 配置来自 `group_settings` 与 `group_security:<chat_id>`（与 MiniApp 群组配置/策略同一数据源）。
 
 use crate::handlers::{is_chat_admin, BotRuntimeContext, TgBot};
+use chrono::Utc;
 use dashmap::DashMap;
+use sousou_core::{
+    ActorContext, AttributionLevel, ChatKind, EntryKind, IdentitySource, TrafficEvent,
+    TrafficPurpose, TrafficRef, TrafficToken, TRAFFIC_EVENT_VERIFIED,
+};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use teloxide::prelude::*;
@@ -65,18 +70,50 @@ pub async fn handle_group_message(
                 continue;
             }
             if settings.captcha_enabled {
-                // 未验证前禁止发言，点击「我不是机器人」后解除限制。
+                // 未验证前禁止发言；使用统一 traffic_tokens（group_verify, single_use）做挑战。
                 let _ = bot
                     .restrict_chat_member(msg.chat.id, user.id, ChatPermissions::empty())
                     .await;
-                let kb = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
-                    "✅ 我不是机器人",
-                    format!("cap|{}|{}", chat_id, user.id.0),
-                )]]);
-                let _ = bot
-                    .send_message(msg.chat.id, format!("👋 {}，请点击下方按钮完成验证。", user.full_name()))
-                    .reply_markup(kb)
-                    .await;
+                let actor = ActorContext::new(
+                    Some(user.id.0 as i64),
+                    IdentitySource::TelegramMessage,
+                    ctx.bot_id,
+                    ctx.endpoint.username.clone(),
+                    Some(chat_id),
+                    if msg.chat.is_supergroup() { ChatKind::Supergroup } else { ChatKind::Group },
+                    EntryKind::GroupModule,
+                    user.full_name(),
+                );
+                let builder = crate::render_frame::live_link_builder(ctx);
+                let callback_data = match builder
+                    .mint_token(
+                        &actor,
+                        &TrafficRef::default(),
+                        TrafficPurpose::GroupVerify,
+                        "chat_verify",
+                        &chat_id.to_string(),
+                        "",
+                        EntryKind::GroupModule,
+                        serde_json::json!({ "chat_id": chat_id, "via": "captcha" }),
+                    )
+                    .await
+                {
+                    Ok(token) => format!("t:{}", token.token),
+                    Err(e) => {
+                        tracing::warn!("group verify token mint failed: {e}");
+                        String::new()
+                    }
+                };
+                if !callback_data.is_empty() {
+                    let kb = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+                        "✅ 我不是机器人",
+                        callback_data,
+                    )]]);
+                    let _ = bot
+                        .send_message(msg.chat.id, format!("👋 {}，请点击下方按钮完成验证。", user.full_name()))
+                        .reply_markup(kb)
+                        .await;
+                }
             }
         }
         if let Some(cfg) = &settings.welcome_config {
@@ -89,7 +126,23 @@ pub async fn handle_group_message(
                     cfg.get("button_text").and_then(|v| v.as_str()),
                     cfg.get("button_url").and_then(|v| v.as_str()),
                 ) {
-                    if let Ok(url) = url::Url::parse(bu) {
+                    // 群公告/欢迎语面向所有成员，不绑定个人：使用匿名 Actor（uid=None）签公开 token。
+                    let group_actor = ActorContext::new(
+                        None,
+                        IdentitySource::BotApi,
+                        ctx.bot_id,
+                        ctx.endpoint.username.clone(),
+                        Some(chat_id),
+                        if msg.chat.is_supergroup() { ChatKind::Supergroup } else { ChatKind::Group },
+                        EntryKind::GroupModule,
+                        String::new(),
+                    );
+                    let builder = crate::render_frame::live_link_builder(ctx);
+                    let tracked = builder
+                        .wrap_url(&group_actor, &TrafficRef::default(), bu, EntryKind::GroupModule)
+                        .await
+                        .unwrap_or_else(|_| bu.to_string());
+                    if let Ok(url) = url::Url::parse(&tracked) {
                         sent = sent.reply_markup(InlineKeyboardMarkup::new(vec![vec![
                             InlineKeyboardButton::url(bt.to_string(), url),
                         ]]));
@@ -138,4 +191,98 @@ pub async fn handle_group_message(
     }
     let _ = bot.delete_message(msg.chat.id, msg.id).await;
     Ok(true)
+}
+
+
+/// 完成群/频道验证挑战：校验令牌归属与成员状态，原子消费单次令牌，解除禁言并写 `verified`。
+/// 同一 helper 供 callback 与 `/start <verify_token>` 共用。
+pub async fn complete_group_verify(
+    bot: &TgBot,
+    ctx: &BotRuntimeContext,
+    token: &TrafficToken,
+    actor: &ActorContext,
+    via: &str,
+) -> Result<bool, teloxide::RequestError> {
+    if token.purpose != TrafficPurpose::GroupVerify.as_str() {
+        return Ok(false);
+    }
+    let Some(uid) = actor.tg_user_id.filter(|v| *v > 0) else {
+        return Ok(false);
+    };
+    if token.creator_tg_uid != 0 && token.creator_tg_uid != uid {
+        return Ok(false);
+    }
+    let chat_id = token
+        .source_chat_id
+        .or_else(|| token.meta.get("chat_id").and_then(|v| v.as_i64()));
+    let Some(chat_id) = chat_id else {
+        return Ok(false);
+    };
+    if !token.is_usable(Utc::now()) {
+        return Ok(false);
+    }
+    let member = bot
+        .get_chat_member(ChatId(chat_id), UserId(uid as u64))
+        .await?;
+    if !member.is_present() {
+        return Ok(false);
+    }
+    let Some(consumed) = ctx
+        .engine
+        .storage
+        .consume_traffic_token(&token.token)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return Ok(false);
+    };
+    let _ = bot
+        .restrict_chat_member(ChatId(chat_id), UserId(uid as u64), ChatPermissions::all())
+        .await;
+    let mut event = TrafficEvent::new(
+        TRAFFIC_EVENT_VERIFIED,
+        actor,
+        &TrafficRef::from_token(&consumed),
+    )
+    .with_attribution(AttributionLevel::Exact)
+    .with_surface(via)
+    .with_target("chat_verify", chat_id.to_string(), consumed.target_url.clone())
+    .with_meta(serde_json::json!({ "via": via, "chat_id": chat_id }));
+    event.source_chat_id = Some(chat_id);
+    let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
+    Ok(true)
+}
+
+/// 为群/频道邀请链接签发 `group_join` token（`target_ref` 存 Telegram invite_link URL）。
+/// `handle_chat_member` / `handle_chat_join_request` 会用 `invite_link` 反查该 token 并精确归因。
+pub async fn mint_group_join_token(
+    ctx: &BotRuntimeContext,
+    actor: &ActorContext,
+    chat_id: i64,
+    invite_link_url: &str,
+    meta: serde_json::Value,
+) -> Option<TrafficToken> {
+    let invite_link_url = invite_link_url.trim();
+    if invite_link_url.is_empty() {
+        return None;
+    }
+    let mut meta = if meta.is_object() { meta } else { serde_json::json!({}) };
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert("chat_id".to_string(), serde_json::json!(chat_id));
+    }
+    let builder = crate::render_frame::live_link_builder(ctx);
+    builder
+        .mint_token(
+            actor,
+            &TrafficRef::default(),
+            TrafficPurpose::GroupJoin,
+            "telegram_invite",
+            invite_link_url,
+            invite_link_url,
+            EntryKind::GroupModule,
+            meta,
+        )
+        .await
+        .ok()
 }

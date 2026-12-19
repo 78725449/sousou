@@ -6,7 +6,8 @@ use sousou_core::BotJob;
 use sousou_index::SearchEngine;
 use std::sync::Arc;
 use teloxide::prelude::*;
-use teloxide::types::{ChatId, MessageId};
+use teloxide::sugar::request::RequestLinkPreviewExt;
+use teloxide::types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode};
 use tokio::sync::watch;
 use tracing::{debug, warn};
 
@@ -33,6 +34,37 @@ pub async fn enqueue_delete_message(
     };
     if let Err(e) = ctx.engine.storage.enqueue_bot_job(&job).await {
         warn!("enqueue delete_message job failed: {e}");
+    }
+}
+
+/// 订阅已售关键词名次时，登记一个到期的提醒任务（取消订阅后执行时自动跳过）。
+pub async fn enqueue_keyword_rank_reminder(
+    ctx: &BotRuntimeContext,
+    owner_uid: i64,
+    keyword: &str,
+    rank: i32,
+    inventory_key: &str,
+    order_id: i64,
+    expires_at: chrono::DateTime<Utc>,
+) {
+    let job = BotJob {
+        bot_username: ctx.endpoint.username.clone(),
+        chat_id: owner_uid,
+        job_kind: "keyword_rank_expiry_reminder".to_string(),
+        dedupe_key: Some(format!(
+            "kwrank-remind:{inventory_key}:{order_id}:{owner_uid}"
+        )),
+        payload: serde_json::json!({
+            "keyword": keyword,
+            "rank": rank,
+            "inventory_key": inventory_key,
+            "order_id": order_id,
+        }),
+        run_at: expires_at,
+        ..Default::default()
+    };
+    if let Err(e) = ctx.engine.storage.enqueue_bot_job(&job).await {
+        warn!("enqueue keyword_rank_expiry_reminder failed: {e}");
     }
 }
 
@@ -108,6 +140,56 @@ async fn execute_job(bot: &TgBot, engine: &Arc<SearchEngine>, job: BotJob) {
                             Err(text)
                         }
                     }
+                }
+            }
+        }
+        "keyword_rank_expiry_reminder" => {
+            let key = job
+                .payload
+                .get("inventory_key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let still_subscribed = engine
+                .storage
+                .list_ad_inventory_reminders(job.chat_id)
+                .await
+                .unwrap_or_default()
+                .iter()
+                .any(|k| k == key);
+            if !still_subscribed || key.is_empty() {
+                Ok(())
+            } else {
+                let keyword = job
+                    .payload
+                    .get("keyword")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let rank = job
+                    .payload
+                    .get("rank")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                if keyword.is_empty() || rank <= 0 {
+                    Err("keyword_rank_expiry_reminder payload invalid".to_string())
+                } else {
+                    let token = crate::render::query_token(&keyword);
+                    let _ = engine.storage.put_query_token(&token, &keyword).await;
+                    let safe_kw = crate::handlers::html_escape(&keyword);
+                    let text = format!(
+                        "🔔 <b>关键词排名广告位到期提醒</b>\n\n关键词：{safe_kw}\n名次：第{rank}名\n\n该名次已到期释放，可返回 <code>/key {safe_kw}</code> 查看最新名次与价格。"
+                    );
+                    let kb = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+                        "查看名次与价格",
+                        format!("a:ads.keyword:view:{token}"),
+                    )]]);
+                    bot.send_message(ChatId(job.chat_id), text)
+                        .parse_mode(ParseMode::Html)
+                        .disable_link_preview(true)
+                        .reply_markup(kb)
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
                 }
             }
         }

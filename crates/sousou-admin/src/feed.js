@@ -80,7 +80,7 @@ const KIND_LABELS = {
 };
 
 function freshSearch() {
-  return { chip: 'all', sort: 'rel', minor: false, videoFilter: 'all', contentKind: '', page: 1, data: null, record: true, filtersOpen: false, taskId: null };
+  return { chip: 'all', sort: 'rel', minor: false, videoFilter: 'all', contentKind: '', page: 1, data: null, record: true, filtersOpen: false, taskId: null, tracked: {} };
 }
 
 function loadFlag(key) {
@@ -159,6 +159,8 @@ const state = {
     botsData: null,
     bots: [],
     botsLoading: false,
+    inviteLink: '',
+    inviteLoading: false,
     digest: loadFlag('sousou_daily_digest'),
   },
   recent: loadRecentQueries(),
@@ -235,14 +237,20 @@ function openLink(raw) {
   else window.open(url, '_blank', 'noopener');
 }
 
-function openResultLink(raw, docId) {
-  const taskId = state.search.taskId;
-  if (taskId && initData) {
-    api('/api/search/task-event', {
-      method: 'POST',
-      body: JSON.stringify({ task_id: taskId, kind: 'open_result', target: raw || '', doc_id: docId || '' }),
-    }).catch(() => {});
+async function openTrackedToken(token, fallbackUrl) {
+  if (token && initData) {
+    try {
+      const res = await api('/api/traffic/open', { method: 'POST', body: JSON.stringify({ token }) });
+      if (res && res.url) { openLink(res.url); return; }
+    } catch (_) { /* fall through to server target */ }
   }
+  if (fallbackUrl) openLink(fallbackUrl);
+}
+
+function openResultLink(raw, docId) {
+  const key = `doc:${docId || ''}`;
+  const token = (state.search.tracked && state.search.tracked[key]) || '';
+  if (token && initData) { openTrackedToken(token, raw); return; }
   openLink(raw);
 }
 
@@ -310,7 +318,16 @@ function likeButton(d) {
     btn.setAttribute('aria-pressed', 'true');
     btn.textContent = `❤️ ${base + 1}`;
     try {
-      await api('/api/search/like', { method: 'POST', body: JSON.stringify({ doc_id: d.doc_id, doc_kind: d.doc_kind }) });
+      const token = (state.search.tracked && state.search.tracked[`doc:${d.doc_id || ''}`]) || '';
+      await api('/api/search/like', {
+        method: 'POST',
+        body: JSON.stringify({
+          doc_id: d.doc_id,
+          doc_kind: d.doc_kind,
+          traffic_token: token,
+          task_id: state.search.taskId || null,
+        }),
+      });
     } catch {
       liked = false;
       btn.classList.remove('liked');
@@ -322,14 +339,20 @@ function likeButton(d) {
 }
 
 function promotedPost(p) {
-  const href = safeUrl(p.target_url);
+  const key = p.order_id ? `ad_order:${Number(p.order_id)}`
+    : (p.campaign_id ? `ad_campaign:${Number(p.campaign_id)}` : '');
+  const token = key && state.search.tracked ? state.search.tracked[key] : '';
+  const target = safeUrl(p.target_url);
   return h('article', { class: 'post' },
     h('div', { class: 'post-head' },
       h('div', { class: 'author' }, h('span', { text: `📢 ${p.advertiser || '推广'}` })),
       h('span', { class: 'promoted-tag', text: '推广 Promoted' })),
     h('div', { class: 'post-title', text: p.title || '' }),
-    href ? h('div', { class: 'actions' },
-      h('button', { type: 'button', class: 'act-btn open-tg', text: '👉 立即查看详情 ↗', onclick: () => openLink(p.target_url) })) : null);
+    (token || target) ? h('div', { class: 'actions' },
+      h('button', {
+        type: 'button', class: 'act-btn open-tg', text: '👉 立即查看详情 ↗',
+        onclick: () => { if (token && initData) openTrackedToken(token, target); else if (target) openLink(target); },
+      })) : null);
 }
 
 function videoHitCard(hit) {
@@ -779,6 +802,7 @@ async function fetchSearch() {
     if (seq !== state.reqSeq) return;
     state.search.data = data;
     state.search.record = false;
+    state.search.tracked = data.tracked || {};
     if (data.task_id) state.search.taskId = data.task_id;
     renderSearchResults(data);
   } catch {
@@ -886,6 +910,8 @@ function renderSearchResults(data) {
     nodes.push(vRow);
   }
 
+  const rankedAds = Array.isArray(data.ranked_ads) ? data.ranked_ads : [];
+  for (const ad of rankedAds) nodes.push(promotedPost(ad));
   if (data.top_ad) nodes.push(promotedPost(data.top_ad));
 
   const hits = data.hits || [];
@@ -936,7 +962,7 @@ function renderSearchResults(data) {
 }
 
 // ---------------------------------------------------------------------------
-// 发现页：信息地图 + 领域热门词浏览器
+// 发现页：信息地图 + 分类命中关键词浏览器
 // ---------------------------------------------------------------------------
 
 async function loadDiscover() {
@@ -945,18 +971,18 @@ async function loadDiscover() {
   let rankings = [];
   let dims = {};
   let menu = {};
-  let domains = { domains: [], new_hot: [] };
+  let discoverData = { categories: [], new_hot: [] };
   try {
     const [r1, r2, r3, r4] = await Promise.all([
       api('/api/rankings').catch(() => ({ rankings: [] })),
       api('/api/dimensions').catch(() => ({ categories: [], facets: [], quick_filters: [] })),
       api('/api/menu').catch(() => ({ menu_items: [], bot_username: null })),
-      api('/api/discover/domains?window=3d&limit=8').catch(() => ({ domains: [], new_hot: [] })),
+      api('/api/discover/categories?window=3d&limit=8').catch(() => ({ categories: [], new_hot: [] })),
     ]);
     rankings = (r1 && r1.rankings) || [];
     dims = r2 || {};
     menu = r3 || {};
-    domains = r4 || domains;
+    discoverData = r4 || discoverData;
   } catch (_) {
     rankings = [];
     dims = {};
@@ -968,8 +994,8 @@ async function loadDiscover() {
     : 0;
   state.discover = {
     rankings, dims, menu,
-    domains: (domains && domains.domains) || [],
-    newHot: (domains && domains.new_hot) || [],
+    categories: (discoverData && discoverData.categories) || [],
+    newHot: (discoverData && discoverData.new_hot) || [],
     selected: prevSelected,
   };
   renderDiscover();
@@ -995,35 +1021,30 @@ function renderDiscover() {
       h('div', { class: 'disc-hero-sub', text: '在此发现更多热门线索' })),
     h('div', { class: 'disc-hero-art', text: '🗺️' })));
 
-  // 2) 群组分类浏览器：左侧胶囊导航 + 右侧该领域热门词
-  // 分类完全由后台编排（热搜管理 → 内容分类）：新增/删除/排序同时作用于 Bot 与 Miniapp；
-  // API 不可用时才退回本地内置词表。
-  const apiDomains = Array.isArray(d.domains) ? d.domains.filter((x) => x && x.name) : [];
-  const domainList = apiDomains.length
-    ? apiDomains.map((x) => {
-      const seen = new Set();
-      const words = [];
-      const hot = (Array.isArray(x.keywords) ? x.keywords : [])
+  // 2) 分类命中关键词浏览器：左侧分类导航 + 右侧实际命中该分类的关键词（按搜索次数排序）
+  // 分类完全由后台维护（热搜管理 → 内容分类）：新增/删除/排序同时作用于 Bot 与 Miniapp；
+  // 关键词只来自实际搜索命中，不再拼接分类词表兜底。
+  const apiCategories = Array.isArray(d.categories) ? d.categories.filter((x) => x && x.name) : [];
+  const categoryList = apiCategories.length
+    ? apiCategories.map((x) => ({
+      icon: x.emoji || '•',
+      name: String(x.name),
+      keywords: (Array.isArray(x.keywords) ? x.keywords : [])
         .map((k) => (typeof k === 'string' ? k : (k && k.keyword) || ''))
-        .filter(Boolean);
-      const catalog = (Array.isArray(x.catalog) ? x.catalog : []).map(String);
-      for (const w of hot.concat(catalog)) {
-        if (!seen.has(w)) { seen.add(w); words.push(w); }
-      }
-      return { icon: x.emoji || '•', name: String(x.name), keywords: words };
-    })
+        .filter(Boolean),
+    }))
     : [];
-  if (!domainList.length) {
+  if (!categoryList.length) {
     nodes.push(h('section', { class: 'disc-browser' },
       h('div', { class: 'empty', text: '暂无分类，请在后台「热搜管理 → 内容分类」创建。' })));
     view.replaceChildren(...nodes);
     return;
   }
-  const catCount = domainList.length;
+  const catCount = categoryList.length;
   const selIdx = Math.min(Math.max(Number(d.selected) || 0, 0), Math.max(catCount - 1, 0));
-  const selCat = domainList[selIdx] || { icon: '•', name: '领域', keywords: [] };
-  const nav = h('div', { class: 'disc-nav', id: 'disc-nav', role: 'tablist', 'aria-label': '群组分类' });
-  domainList.forEach((cat, i) => {
+  const selCat = categoryList[selIdx] || { icon: '•', name: '分类', keywords: [] };
+  const nav = h('div', { class: 'disc-nav', id: 'disc-nav', role: 'tablist', 'aria-label': '内容分类' });
+  categoryList.forEach((cat, i) => {
     const on = i === selIdx;
     nav.append(h('button', {
       type: 'button',
@@ -1985,17 +2006,27 @@ function meSubpageHeader(title, sub) {
       sub ? h('div', { class: 'me-handle', text: sub }) : null));
 }
 
+async function ensureInviteLink() {
+  if (state.me.inviteLink || state.me.inviteLoading || !initData) return;
+  state.me.inviteLoading = true;
+  try {
+    const res = await api('/api/webapp/invite-link');
+    if (res && res.link) state.me.inviteLink = res.link;
+  } catch (_) { /* stay empty; user can retry by reopening */ }
+  state.me.inviteLoading = false;
+  if (state.me.page === 'invite') renderMe();
+}
+
 function renderInvitePageNodes() {
-  const user = tgUser();
-  const bot = state.me.bot;
-  const link = user && user.id && bot ? `https://t.me/${bot}?start=a_${user.id}` : '';
+  const link = state.me.inviteLink || '';
+  if (!link) ensureInviteLink();
   const shareText = `来${BRAND.name}搜索，发现更多频道与群组`;
   const nodes = [meSubpageHeader('邀请中心', '邀请好友加入搜索，持续获得奖励')];
   const card = h('section', { class: 'growth-card' },
     h('div', { class: 'growth-card-title', text: '💌 我的邀请链接' }),
     link
       ? h('div', { class: 'wallet-note', style: 'word-break:break-all;margin-top:8px', text: link })
-      : h('div', { class: 'growth-card-sub', text: '请在 Telegram 内打开以生成专属邀请链接。' }));
+      : h('div', { class: 'growth-card-sub', text: initData ? '正在生成专属邀请链接…' : '请在 Telegram 内打开以生成专属邀请链接。' }));
   if (link) {
     card.append(h('div', { style: 'display:flex;gap:8px;margin-top:10px;flex-wrap:wrap' },
       h('button', {
@@ -2077,7 +2108,7 @@ async function loadMyBots() {
 }
 
 function renderBotsPageNodes() {
-  const nodes = [meSubpageHeader('我的机器人', '通过系统 BOT 的「我的 → 克隆机器人」创建；共用同一套菜单、搜索与钱包')];
+  const nodes = [meSubpageHeader('我的机器人', '通过系统 BOT 首页的「克隆机器人」创建；共用同一套菜单、搜索与钱包')];
   if (!initData) {
     nodes.push(h('section', { class: 'growth-card' },
       h('div', { class: 'growth-card-sub', text: '请在 Telegram 内打开后管理你的机器人。' })));
@@ -2113,13 +2144,13 @@ function renderBotsPageNodes() {
   });
   nodes.push(h('section', { class: 'growth-card' },
     h('div', { class: 'growth-card-title', text: '🤖 创建克隆机器人' }),
-    h('div', { class: 'growth-card-sub', text: `Token 授权只能在系统 BOT 对话中完成：打开 Bot →「我的」→「克隆机器人」→ 发送 @BotFather 的 Token。成功后将自动初始化名称（须包含 ${keywordHint}）与签名，并推送使用规则；你即成为该 BOT 的受益人，享有渠道收益分成。每个用户最多 ${maxPerUser} 个。` }),
+    h('div', { class: 'growth-card-sub', text: `Token 授权只能在系统 BOT 对话中完成：打开 Bot → 首页最后一行「克隆机器人」→ 发送 @BotFather 的 Token。成功后将自动初始化名称（须包含 ${keywordHint}）与签名，并推送使用规则；你即成为该 BOT 的受益人，享有渠道收益分成。每个用户最多 ${maxPerUser} 个。` }),
     h('div', { style: 'margin-top:12px' }, openBtn)));
 
   if (!bots.length) {
     nodes.push(h('section', { class: 'growth-card growth-empty-center' },
       h('div', { class: 'growth-card-title', text: '🤖 还没有克隆机器人' }),
-      h('div', { class: 'growth-card-sub', text: '在系统 BOT 对话中通过「我的 → 克隆机器人」创建后，你会成为该 BOT 的受益人，搜索、收录和推广都与主 Bot 共用同一套能力。' })));
+      h('div', { class: 'growth-card-sub', text: '在系统 BOT 首页「克隆机器人」创建后，你会成为该 BOT 的受益人，搜索、收录和推广都与主 Bot 共用同一套能力。' })));
     return nodes;
   }
 
@@ -2364,6 +2395,12 @@ for (const item of document.querySelectorAll('#bottom-nav .nav-item')) {
 
 async function boot() {
   await loadBrand();
+  try {
+    const incoming = new URLSearchParams(location.search).get('traffic_token');
+    if (incoming && initData) {
+      await api('/api/traffic/open', { method: 'POST', body: JSON.stringify({ token: incoming }) });
+    }
+  } catch (_) { /* non-blocking visit attribution */ }
   updateChrome();
   renderHome();
 }

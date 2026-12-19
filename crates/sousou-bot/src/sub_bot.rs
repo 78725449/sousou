@@ -2,7 +2,7 @@
 //!
 //! 唯一约束：
 //! - 后台「BOT管理 → 添加BOT」只创建/更新**系统级 BOT**（owner_tg_uid = None，受益人=品牌名）；
-//! - 用户级克隆 BOT 只在系统级 BOT 的「我的 → 克隆机器人」私聊流程中接收 Token 创建，
+//! - 用户级克隆 BOT 由根菜单最后一行「克隆机器人」进入（用户克隆 BOT 点击时经 `clone_bot` 深链跳主 BOT `/start` 直达克隆页），在私聊流程中接收 Token 创建，
 //!   发送 Token 的 Telegram 用户即 owner_tg_uid / 受益人；
 //! - 用户克隆 BOT 在启动与每次工作前校验名称/签名/描述，触发使用规则时立即停用并由该子 Bot 通知用户。
 
@@ -33,6 +33,68 @@ pub enum BindScope {
     System,
     /// 系统级 BOT 对话中的「克隆机器人」：来源/受益人为发送 Token 的用户。
     UserClone,
+}
+
+/// 平台级 BOT 目录（env 主 BOT + DB 系统级 BOT）：平台主 BOT 定位与系统 BOT 冲突校验的唯一来源。
+#[derive(Debug, Clone, Default)]
+pub struct PlatformBotDirectory {
+    /// 克隆入口统一回跳的主 BOT：环境变量首个主 BOT，否则最早创建且启用的系统级 BOT。
+    pub main_bot_username: Option<String>,
+    /// 平台自营系统级 BOT 用户名（env + DB `owner_tg_uid IS NULL`），禁止被用户克隆或后台重复绑定。
+    pub system_usernames: Vec<String>,
+}
+
+fn push_unique_username(out: &mut Vec<String>, raw: &str) {
+    let username = raw.trim().trim_start_matches('@');
+    if username.is_empty()
+        || out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(username))
+    {
+        return;
+    }
+    out.push(username.to_string());
+}
+
+/// 汇总当前平台系统级 BOT 与主 BOT 目标；所有 BOT 运行时读取同一份目录。
+pub fn platform_bot_directory(env_usernames: &[String], instances: &[BotInstance]) -> PlatformBotDirectory {
+    let mut system_usernames = Vec::new();
+    for username in env_usernames {
+        push_unique_username(&mut system_usernames, username);
+    }
+    let mut db_system_bots: Vec<&BotInstance> = instances
+        .iter()
+        .filter(|inst| inst.owner_tg_uid.is_none())
+        .collect();
+    db_system_bots.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| {
+                a.bot_username
+                    .to_ascii_lowercase()
+                    .cmp(&b.bot_username.to_ascii_lowercase())
+            })
+    });
+    for inst in &db_system_bots {
+        push_unique_username(&mut system_usernames, &inst.bot_username);
+    }
+    let main_bot_username = env_usernames
+        .iter()
+        .map(|u| u.trim().trim_start_matches('@'))
+        .find(|u| !u.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            db_system_bots
+                .iter()
+                .filter(|inst| inst.is_active)
+                .map(|inst| inst.bot_username.trim().trim_start_matches('@'))
+                .find(|u| !u.is_empty())
+                .map(str::to_string)
+        });
+    PlatformBotDirectory {
+        main_bot_username,
+        system_usernames,
+    }
 }
 
 #[derive(Debug)]
@@ -258,16 +320,66 @@ pub async fn bind_bot_instance(
         .storage
         .set_bot_instance_profile_state(&saved.bot_username, true, &[], true)
         .await;
+    // 系统级 BOT：立即用 Token 自动开启 Bot Management Mode（快捷创建克隆机器人所需）。
+    if scope == BindScope::System {
+        if let Err(e) = crate::managed_bots::enable_management_mode(token).await {
+            tracing::warn!(
+                "enable Bot Management Mode failed for @{}: {e}",
+                saved.bot_username
+            );
+        }
+    }
     Ok(saved)
 }
 
-/// 「克隆机器人」输入提示（HTML，供系统级 BOT 对话使用）。
-pub fn clone_prompt_text(brand: &Brand) -> String {
-    let name = crate::render::escape_html(&brand.name);
-    let latin = crate::render::escape_html(&brand.latin);
-    format!(
-        "🤖 <b>克隆机器人</b>\n\n请按以下步骤操作：\n1. 打开 @BotFather 发送 <code>/newbot</code> 创建机器人，或对已有机器人发送 <code>/token</code>\n2. 复制形如 <code>123456789:ABC...</code> 的 Bot Token\n3. 直接发送到本对话（平台收到后会自动删除该消息）\n\n绑定后平台将自动初始化机器人名称（必须包含「{name}」或「{latin}」）与简介/描述，并推送使用规则。\n你将成为该 BOT 的受益人，享有渠道收益分成；机器人工作前会校验资料，触发使用规则将立即停用并通知你。\n\n发送 /cancel 取消。"
-    )
+/// 「创建/克隆机器人」页（me_clone_bot）的动态变量：把托管快捷创建、@BotFather、
+/// 命令快捷链接与当前 Bot 都做成可点击 HTML 链接（页面模板 `body_vars::me_clone_bot` 为唯一文案来源）。
+pub fn clone_bot_page_vars(bot_username: &str) -> std::collections::BTreeMap<&'static str, String> {
+    let username = bot_username.trim().trim_start_matches('@');
+    let username = if username.is_empty() { "bot" } else { username };
+    let mut vars = std::collections::BTreeMap::new();
+    // Telegram Managed Bots 快捷创建：https://t.me/newbot/{manager_bot_username}/{new_username}
+    vars.insert(
+        "快捷创建",
+        format!("<a href=\"https://t.me/newbot/{username}/bot\">点击此处</a>"),
+    );
+    vars.insert(
+        "BotFather链接",
+        "<a href=\"https://t.me/BotFather\">@BotFather</a>".to_string(),
+    );
+    vars.insert(
+        "新建机器人命令",
+        "<a href=\"https://t.me/BotFather?start=newbot\">/newbot</a>".to_string(),
+    );
+    vars.insert(
+        "当前Bot链接",
+        format!("<a href=\"https://t.me/{username}\">@{username}</a>"),
+    );
+    vars.insert(
+        "头像命令",
+        "<a href=\"https://t.me/BotFather?start=setuserpic\">/setuserpic</a>".to_string(),
+    );
+    vars
+}
+
+/// 「克隆机器人」页面 HTML（与 `body_vars::me_clone_bot` 模板单一来源）。
+pub fn clone_prompt_text(brand: &Brand, bot_username: &str) -> String {
+    let tpl = crate::body_vars::default_template("me_clone_bot").unwrap_or_default();
+    crate::body_vars::resolve_template(&tpl, brand, &clone_bot_page_vars(bot_username))
+}
+
+/// 私聊转发 @BotFather 的 Token 消息（或直接粘贴纯 Token / 复制整段 BotFather 文本）时，
+/// 自动识别为克隆绑定提交，无须先点「开始克隆」。
+pub fn looks_like_bot_token_submission(text: &str, forwarded: bool) -> bool {
+    let trimmed = text.trim();
+    let Some(token) = extract_bot_token(trimmed) else {
+        return false;
+    };
+    if forwarded || trimmed == token {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("use this token") || lower.contains("http api") || lower.contains("keep your token")
 }
 
 /// 克隆成功回执（HTML）；`rules_pushed` 表示使用规则是否已通过该子 Bot 私聊送达。
@@ -418,10 +530,78 @@ mod tests {
     }
 
     #[test]
+    fn clone_page_links_and_token_submission_detection() {
+        let vars = clone_bot_page_vars("sousou_bot");
+        assert!(vars.get("快捷创建").unwrap().contains("https://t.me/newbot/sousou_bot/bot"));
+        assert!(vars.get("快捷创建").unwrap().contains("点击此处"));
+        assert!(vars.get("BotFather链接").unwrap().contains("https://t.me/BotFather"));
+        assert!(vars.get("新建机器人命令").unwrap().contains("https://t.me/BotFather?start=newbot"));
+        assert!(vars.get("当前Bot链接").unwrap().contains("https://t.me/sousou_bot"));
+        assert!(vars.get("头像命令").unwrap().contains("https://t.me/BotFather?start=setuserpic"));
+
+        let token = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
+        assert!(looks_like_bot_token_submission(token, false));
+        let botfather = format!("Use this token to access the HTTP API:\n{token}\nKeep your token secure.");
+        assert!(looks_like_bot_token_submission(&botfather, false));
+        assert!(looks_like_bot_token_submission("anything", true) == false);
+        assert!(!looks_like_bot_token_submission("普通搜索词", false));
+    }
+
+    #[test]
     fn rules_include_brand_and_limit() {
         let rules = usage_rules(&Brand::default());
         assert!(rules.contains("搜搜"));
         assert!(rules.contains("SouSou"));
         assert!(rules.contains(&profile::MAX_SUB_BOTS_PER_USER.to_string()));
+    }
+
+    #[test]
+    fn platform_directory_prefers_env_main_and_earliest_active_system_bot() {
+        use chrono::{Duration, Utc};
+        let now = Utc::now();
+        let inst = |username: &str, owner: Option<i64>, created: chrono::DateTime<Utc>, active: bool| {
+            BotInstance {
+                bot_username: username.to_string(),
+                bot_id: Some(1),
+                owner_tg_uid: owner,
+                bot_name: username.to_string(),
+                token_cipher: "v1:x".to_string(),
+                token_masked: "1:***".to_string(),
+                profile_mode: BotProfileMode::FullAccess,
+                companion_bot_username: None,
+                is_active: active,
+                profile_aligned: true,
+                profile_drift: Vec::new(),
+                revenue_enabled: true,
+                last_profile_check_at: None,
+                last_seen_at: None,
+                total_queries: 0,
+                created_at: created,
+                updated_at: created,
+            }
+        };
+        let instances = vec![
+            inst("clone_a", Some(11), now, true),
+            inst("system_late", None, now, true),
+            inst("system_early", None, now - Duration::days(2), true),
+            inst("system_paused", None, now - Duration::days(5), false),
+        ];
+        let env = vec!["env_main".to_string()];
+        let dir = platform_bot_directory(&env, &instances);
+        assert_eq!(dir.main_bot_username.as_deref(), Some("env_main"));
+        assert!(dir.system_usernames.iter().any(|u| u == "env_main"));
+        assert!(dir.system_usernames.iter().any(|u| u == "system_early"));
+        assert!(!dir.system_usernames.iter().any(|u| u == "clone_a"));
+        assert_eq!(
+            dir.system_usernames
+                .iter()
+                .filter(|u| u.starts_with("system_"))
+                .count(),
+            3,
+            "all DB system bots are reserved, including paused ones"
+        );
+
+        let dir_db_only = platform_bot_directory(&[], &instances);
+        assert_eq!(dir_db_only.main_bot_username.as_deref(), Some("system_early"));
     }
 }

@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Query as UrlQuery, State},
+    extract::{Path, Query as UrlQuery, State},
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse},
     routing::{get, post},
@@ -56,9 +56,11 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/feed.js", get(serve_feed_js))
         .route("/api/health", get(health_check))
         .route("/api/metrics", get(get_metrics))
+        .route("/r/{token}", get(traffic_redirect))
         .route("/api/weights", get(get_weights).put(update_weights))
         .route("/api/search/explain", post(explain_search))
-        .route("/api/search/task-event", post(record_search_task_event_webapp))
+        .route("/api/traffic/open", post(open_traffic_token_webapp))
+        .route("/api/webapp/invite-link", get(webapp_invite_link))
         .route("/api/search/like", post(webapp_like_result))
         .route("/api/dimensions", get(console::public_dimensions))
         .route("/api/federation/snapshot", get(console::public_federation_snapshot))
@@ -66,7 +68,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/brand", get(console::public_brand))
         .route("/api/rankings", get(console::public_rankings))
         .route("/api/hot-keywords", get(console::public_hot_keywords))
-        .route("/api/discover/domains", get(console::public_discover_domains))
+        .route("/api/discover/categories", get(console::public_discover_categories))
         .route("/api/webapp/growth", get(console::webapp_growth))
         .route("/api/webapp/me", get(console::webapp_me))
         .route("/api/webapp/tasks", get(console::webapp_tasks))
@@ -85,7 +87,6 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/crawler/accounts/{id}/roles", axum::routing::post(set_crawler_account_roles))
         .route("/api/crawler/queue", get(list_queue))
         .route("/api/crawler/submit", post(submit_crawl))
-        .route("/api/ads", get(list_ads).post(create_ad))
         .route("/api/blacklist", get(list_blacklist).post(add_blacklist))
         .route("/api/payments/usdt-webhook", post(usdt_deposit_webhook))
         .route("/api/payments/epusdt/notify", post(epusdt_notify))
@@ -474,21 +475,178 @@ pub(crate) fn default_bot_username(config: &AppConfig) -> Option<String> {
 struct WebappLikeReq {
     doc_id: String,
     doc_kind: String,
+    #[serde(default)]
+    traffic_token: Option<String>,
+    #[serde(default)]
+    task_id: Option<i64>,
 }
 
-/// MiniApp 搜索结果点赞：写入点击信号，匿名/伪造调用拒绝。
+fn webapp_actor(
+    session: Option<&WebAppSession>,
+    st: &AdminState,
+    entry_kind: EntryKind,
+) -> ActorContext {
+    let uid = session.map(|s| s.uid);
+    let bot = session
+        .and_then(|s| s.bot_username.clone())
+        .or_else(|| default_bot_username(&st.config))
+        .unwrap_or_default();
+    ActorContext::new(
+        uid,
+        if uid.is_some() {
+            IdentitySource::TelegramInitData
+        } else {
+            IdentitySource::Unknown
+        },
+        0,
+        bot,
+        None,
+        ChatKind::Private,
+        entry_kind,
+        String::new(),
+    )
+}
+
+/// MiniApp 邀请中心：服务端签发 referral token 深链（不在前端拼 inviter uid）。
+async fn webapp_invite_link(headers: HeaderMap, State(st): State<AdminState>) -> impl IntoResponse {
+    let Some(session) = webapp_session(&headers, &st).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing or invalid Telegram initData" })),
+        );
+    };
+    let bot = session
+        .bot_username
+        .clone()
+        .or_else(|| default_bot_username(&st.config))
+        .unwrap_or_default();
+    let builder = TrafficLinkBuilder::live(
+        st.engine.storage.as_ref(),
+        0,
+        bot,
+        st.config.public_base_url.as_deref(),
+    );
+    match builder
+        .referral_deep_link(session.uid, EntryKind::DeepLink)
+        .await
+    {
+        Ok(Some(link)) => (StatusCode::OK, Json(json!({ "link": link }))),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "invite link unavailable" })),
+        ),
+    }
+}
+
+/// MiniApp 搜索结果点赞：写入统一流量事件 + 排序点击状态，匿名/伪造调用拒绝。
 async fn webapp_like_result(
     headers: HeaderMap,
     State(st): State<AdminState>,
     Json(body): Json<WebappLikeReq>,
 ) -> impl IntoResponse {
-    let Some(uid) = webapp_session(&headers, &st).await.map(|s| s.uid) else {
+    let Some(session) = webapp_session(&headers, &st).await else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "open inside Telegram" })));
     };
+    let uid = session.uid;
     let kind = DocKind::from_str_lossy(&body.doc_kind).unwrap_or(DocKind::Video);
     let _ = st.engine.storage.record_click(&body.doc_id, Some(uid), kind).await;
+    let actor = webapp_actor(Some(&session), &st, EntryKind::MiniApp);
+    let mut trace = TrafficRef::default();
+    if let Some(token_str) = body.traffic_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(Some(row)) = st.engine.storage.get_traffic_token(token_str).await {
+            if row.is_usable(chrono::Utc::now()) {
+                trace = TrafficRef::from_token(&row);
+            }
+        }
+    }
+    if !trace.has_trace() {
+        if let Some(task_id) = body.task_id {
+            if let Ok(Some(task)) = st.engine.storage.get_search_task(task_id).await {
+                if task.tg_user_id.is_none() || task.tg_user_id == Some(uid) {
+                    trace.search_task_id = Some(task.id);
+                }
+            }
+        }
+    }
+    let event = TrafficEvent::new(TRAFFIC_EVENT_LIKE, &actor, &trace)
+        .with_attribution(AttributionLevel::Exact)
+        .with_surface("miniapp_like")
+        .with_target("doc", body.doc_id.clone(), "");
+    let _ = st.engine.storage.record_traffic_events(&[event]).await;
     (StatusCode::OK, Json(json!({ "liked": true })))
 }
+
+/// 统一 traffic token 跳转：记录点击后 302 到签发时保存的服务端目标（不接受客户端 URL）。
+/// 私聊/明确单用户令牌按 `token_bound`（无法证明实际点击者）；群聊/来源未知保持 `unknown`。
+async fn traffic_redirect(
+    State(st): State<AdminState>,
+    Path(token): Path<String>,
+) -> axum::response::Response {
+    let Ok(Some(row)) = st.engine.storage.get_traffic_token(&token).await else {
+        return (StatusCode::NOT_FOUND, "link not found").into_response();
+    };
+    if !row.is_usable(chrono::Utc::now()) {
+        return (StatusCode::NOT_FOUND, "link expired").into_response();
+    }
+    let target = row.target_url.trim().to_string();
+    if !(target.starts_with("https://") || target.starts_with("http://")) {
+        return (StatusCode::NOT_FOUND, "link target invalid").into_response();
+    }
+    let (uid, identity, attribution) = if row.entry_kind == "bot_private" && row.creator_tg_uid > 0 {
+        (
+            Some(row.creator_tg_uid),
+            IdentitySource::RedirectToken,
+            AttributionLevel::TokenBound,
+        )
+    } else {
+        (None, IdentitySource::Unknown, AttributionLevel::Unknown)
+    };
+    let actor = ActorContext::new(
+        uid,
+        identity,
+        row.bot_id,
+        row.bot_username.clone(),
+        row.source_chat_id,
+        ChatKind::Unknown,
+        row.entry_kind_enum(),
+        String::new(),
+    );
+    let trace = TrafficRef::from_token(&row);
+    let mut event = TrafficEvent::new(TRAFFIC_EVENT_CLICK, &actor, &trace)
+        .with_attribution(attribution)
+        .with_surface("redirect")
+        .with_target(&row.target_kind, row.target_ref.clone(), target.clone())
+        .with_meta(json!({
+            "purpose": row.purpose,
+            "token_owner_uid": row.creator_tg_uid,
+            "server_validated": true,
+        }));
+    // 广告类令牌保留签发时的关键词/名次/场景，供关键词流量快照复用。
+    if let Some(placement) = row.meta.get("placement").and_then(|v| v.as_str()) {
+        event.placement = placement.to_string();
+    }
+    if let Some(keyword_norm) = row.meta.get("keyword_norm").and_then(|v| v.as_str()) {
+        event.matched_keyword_norm = keyword_norm.to_string();
+    }
+    if let Some(query_norm) = row.meta.get("query_norm").and_then(|v| v.as_str()) {
+        event.query_norm = query_norm.to_string();
+    }
+    event.rank_position = row
+        .meta
+        .get("rank")
+        .and_then(|v| v.as_i64())
+        .map(|v| v as i32);
+    let _ = st.engine.storage.record_traffic_events(&[event]).await;
+    if row.single_use {
+        let _ = st.engine.storage.consume_traffic_token(&row.token).await;
+    }
+    let mut headers = HeaderMap::new();
+    if let Ok(value) = axum::http::HeaderValue::from_str(&target) {
+        headers.insert(header::LOCATION, value);
+    }
+    (StatusCode::FOUND, headers).into_response()
+}
+
 async fn health_check() -> impl IntoResponse {
     Json(json!({ "status": "ok", "service": "sousou-hybrid-search" }))
 }
@@ -570,6 +728,7 @@ async fn explain_search(
         .as_ref()
         .and_then(|s| s.bot_username.clone())
         .or_else(|| default_bot_username(&st.config));
+    let actor = webapp_actor(session.as_ref(), &st, EntryKind::MiniApp);
     let first_search = body.record_search.unwrap_or(true) && !body.query.trim().is_empty();
     let request_task_id = body.task_id;
     let filters = json!({
@@ -589,7 +748,8 @@ async fn explain_search(
             .storage
             .create_search_task(&SearchTask {
                 query_token: String::new(),
-                source_kind: "miniapp".to_string(),
+                entry_kind: EntryKind::MiniApp.as_str().to_string(),
+                traffic_token: None,
                 bot_id: 0,
                 bot_username,
                 chat_id: 0,
@@ -605,6 +765,11 @@ async fn explain_search(
             })
             .await
             .ok()
+    } else if let Some(tid) = request_task_id {
+        match st.engine.storage.get_search_task(tid).await {
+            Ok(Some(t)) if t.tg_user_id.is_none() || t.tg_user_id == uid => Some(t),
+            _ => None,
+        }
     } else {
         None
     };
@@ -628,7 +793,12 @@ async fn explain_search(
         tg_user_id: uid,
         source_group_id: None,
         bot_profile: profile,
+        bot_username: session_bot.clone().unwrap_or_default(),
         explain: true,
+        search_task_id: task.as_ref().map(|t| t.id),
+        entry_kind: EntryKind::MiniApp.as_str().to_string(),
+        traffic_token: task.as_ref().and_then(|t| t.traffic_token.clone()),
+        identity_source: actor.identity_source.as_str().to_string(),
     };
 
     // 与 Bot 共用的聚合搜索首屏策略（唯一实现见 sousou_crawler::collection）：
@@ -645,7 +815,10 @@ async fn explain_search(
             )
             .await
             {
-                let filled = resp.hits.len() + usize::from(resp.top_ad.is_some()) >= req.page_size;
+                let filled = resp.hits.len()
+                    + resp.ranked_ads.len()
+                    + usize::from(resp.top_ad.is_some())
+                    >= req.page_size;
                 if !filled {
                     let state = sousou_crawler::collection::wait_for_keyword_task(
                         st.engine.storage.as_ref(),
@@ -694,8 +867,38 @@ async fn explain_search(
             }
             let mut value = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
             let out_task_id = task.as_ref().map(|t| t.id).or(request_task_id);
-            if let (Some(obj), Some(id)) = (value.as_object_mut(), out_task_id) {
-                obj.insert("task_id".to_string(), json!(id));
+            if let Some(obj) = value.as_object_mut() {
+                if let Some(id) = out_task_id {
+                    obj.insert("task_id".to_string(), json!(id));
+                }
+                let mut tracked_map = serde_json::Map::new();
+                if uid.is_some() {
+                    let trace = TrafficRef {
+                        traffic_token: task.as_ref().and_then(|t| t.traffic_token.clone()),
+                        search_task_id: task.as_ref().map(|t| t.id),
+                        ..Default::default()
+                    };
+                    let builder = TrafficLinkBuilder::live(
+                        st.engine.storage.as_ref(),
+                        0,
+                        session_bot.clone().unwrap_or_default(),
+                        st.config.public_base_url.as_deref(),
+                    );
+                    let tracked = sousou_bot::render::build_search_tracked_links(
+                        &resp, &req, &actor, &trace, &builder,
+                    )
+                    .await;
+                    for (doc_id, tok) in tracked.result_tokens {
+                        tracked_map.insert(format!("doc:{doc_id}"), json!(tok));
+                    }
+                    for (order_id, tok) in tracked.ranked_ad_tokens {
+                        tracked_map.insert(format!("ad_order:{order_id}"), json!(tok));
+                    }
+                    for (campaign_id, tok) in tracked.campaign_tokens {
+                        tracked_map.insert(format!("ad_campaign:{campaign_id}"), json!(tok));
+                    }
+                }
+                obj.insert("tracked".to_string(), json!(tracked_map));
             }
             (StatusCode::OK, Json(value))
         }
@@ -713,22 +916,15 @@ async fn explain_search(
 }
 
 #[derive(Deserialize)]
-struct SearchTaskEventReq {
-    task_id: i64,
-    #[serde(default)]
-    kind: Option<String>,
-    #[serde(default)]
-    target: Option<String>,
-    #[serde(default)]
-    doc_id: Option<String>,
-    #[serde(default)]
-    payload: Option<serde_json::Value>,
+struct OpenTrafficTokenReq {
+    token: String,
 }
 
-async fn record_search_task_event_webapp(
+/// MiniApp 外链打开：initData 已验证用户身份；先写统一 click 事件并返回服务端目标。
+async fn open_traffic_token_webapp(
     headers: HeaderMap,
     State(st): State<AdminState>,
-    Json(body): Json<SearchTaskEventReq>,
+    Json(body): Json<OpenTrafficTokenReq>,
 ) -> impl IntoResponse {
     let Some(session) = webapp_session(&headers, &st).await else {
         return (
@@ -736,36 +932,39 @@ async fn record_search_task_event_webapp(
             Json(json!({ "error": "missing or invalid Telegram initData" })),
         );
     };
-    let uid = session.uid;
-    let Some(task) = st.engine.storage.get_search_task(body.task_id).await.ok().flatten() else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "search task not found" })),
-        );
+    let Ok(Some(row)) = st.engine.storage.get_traffic_token(&body.token).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "link not found" })));
     };
-    if task.tg_user_id.is_some_and(|owner| owner != uid) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": "not your search task" })),
-        );
+    if !row.is_usable(chrono::Utc::now()) {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "link expired" })));
     }
-    let kind = body
-        .kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("open_result");
-    let payload = json!({
-        "target": body.target,
-        "doc_id": body.doc_id,
-        "extra": body.payload.unwrap_or_else(|| json!({})),
-    });
-    let _ = st
-        .engine
-        .storage
-        .record_search_task_event(task.id, kind, &payload)
-        .await;
-    (StatusCode::OK, Json(json!({ "ok": true })))
+    let target = row.target_url.trim().to_string();
+    let webapp_button = row.target_kind == "webapp";
+    if !webapp_button && !(target.starts_with("https://") || target.starts_with("http://")) {
+        return (StatusCode::CONFLICT, Json(json!({ "error": "link target invalid" })));
+    }
+    if row.single_use {
+        let Ok(Some(_)) = st.engine.storage.consume_traffic_token(&row.token).await else {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "link already used" })));
+        };
+    }
+    let actor = webapp_actor(Some(&session), &st, EntryKind::MiniApp);
+    let trace = TrafficRef::from_token(&row);
+    let surface = if webapp_button { "miniapp_webapp_button" } else { "miniapp_open" };
+    let event = TrafficEvent::new(TRAFFIC_EVENT_CLICK, &actor, &trace)
+        .with_attribution(AttributionLevel::Exact)
+        .with_surface(surface)
+        .with_target(&row.target_kind, row.target_ref.clone(), target.clone())
+        .with_meta(json!({
+            "purpose": row.purpose,
+            "token_owner_uid": row.creator_tg_uid,
+        }));
+    let _ = st.engine.storage.record_traffic_events(&[event]).await;
+    if webapp_button {
+        (StatusCode::OK, Json(json!({ "ok": true, "url": "" })))
+    } else {
+        (StatusCode::OK, Json(json!({ "url": target })))
+    }
 }
 
 async fn trigger_tgcred(headers: HeaderMap, State(st): State<AdminState>) -> impl IntoResponse {
@@ -874,28 +1073,6 @@ async fn submit_crawl(
         .await
         .unwrap_or(false);
     (StatusCode::OK, Json(json!({ "mode": "queued", "enqueued": queued })))
-}
-
-async fn list_ads(headers: HeaderMap, State(st): State<AdminState>) -> impl IntoResponse {
-    if let Err(resp) = check_admin_token(&headers, &st.config.admin_api_token) {
-        return resp;
-    }
-    let ads = st.engine.storage.list_active_ads(true).await.unwrap_or_default();
-    (StatusCode::OK, Json(json!(ads)))
-}
-
-async fn create_ad(
-    headers: HeaderMap,
-    State(st): State<AdminState>,
-    Json(ad): Json<AdCampaign>,
-) -> impl IntoResponse {
-    if let Err(resp) = check_admin_token(&headers, &st.config.admin_api_token) {
-        return resp;
-    }
-    match st.engine.storage.create_ad_campaign(ad).await {
-        Ok(id) => (StatusCode::OK, Json(json!({ "campaign_id": id }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
-    }
 }
 
 #[derive(Deserialize)]
