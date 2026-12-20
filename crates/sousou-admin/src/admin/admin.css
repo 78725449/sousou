@@ -638,6 +638,14 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .chip.chip-ai { background: color-mix(in oklab, #8b5cf6 18%, transparent); color: #a78bfa; }
 .chip.chip-human { background: var(--mute-bg); color: var(--text-2); }
 .workorder-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 10px; background: var(--surface-2); }
+/* 审核工单：三列网格，首行 = 类型 / 分类 / 语言，第二行 = 四个风险开关，第三行 = 未成年风险 + 理由(占两列) */
+.workorder-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; align-items: end; }
+.workorder-grid > * { min-width: 0; }
+.workorder-col { min-width: 0; }
+.workorder-span-2 { grid-column: span 2; }
+.workorder-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.workorder-toggle > input[type="checkbox"] { flex: none; width: 16px; height: 16px; }
+.workorder-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 
 .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; vertical-align: middle; }
 .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }

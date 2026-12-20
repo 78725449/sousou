@@ -3604,15 +3604,6 @@ async function renderSubmissionQueue(params) {
     return h('span', { class: `chip grade-${t.toLowerCase()}`, text: `${t}+` });
   };
   // 审核工单：AI 初筛与人工结论是同一张表（AI 预填、人工核对修改）。
-  const WORK_ORDER_FIELDS = [
-    ['language', '语言', 'text'],
-    ['is_gambling', '网赌', 'bool'],
-    ['is_fraud', '诈骗 / 灰产', 'bool'],
-    ['is_other_illegal', '其他违法', 'bool'],
-    ['adult_content', '成人内容', 'bool'],
-    ['minor_risk', '未成年风险', 'select'],
-    ['reason', '理由', 'text'],
-  ];
   const MINOR_OPTIONS = [['none', '无'], ['possible', '可能'], ['likely', '高']];
   const aiVerdictLabel = (v) => ({ accept: '建议通过', reject: '建议驳回', review: '需人工判断' }[v] || (v ? String(v) : ''));
   // 工单字段：human 覆盖优先，其次 AI 预填（AI 帮助人填表）。
@@ -3628,18 +3619,19 @@ async function renderSubmissionQueue(params) {
       reason: human.reason ?? ai.reason ?? '',
     };
   };
-  const workOrderEditor = (r, human) => {
+  // 审核工单布局：首行 = 类型 / 分类 / 语言；第二行 = 四个风险开关；第三行 = 未成年风险 + 理由。
+  // 字段来源徽标（AI 预填 / 人工）保留在 label 旁；AI 建议结论放到工单底部的小字。
+  const workOrderEditor = (r, human, kindSelect, categorySelect) => {
     const ai = r.ai_result && typeof r.ai_result === 'object' ? r.ai_result : {};
     const hasAi = Object.keys(ai).length > 0;
     const values = workOrderValues(r, human);
-    const wrap = h('div', { class: 'stack' });
+    const wrap = h('div', { class: 'workorder-grid' });
     const bind = (key) => {
       const el = wrap.querySelector(`[data-human="${key}"]`);
       if (!el) return;
       values[key] = el.type === 'checkbox' ? el.checked : el.value;
       human[key] = values[key];
     };
-    // 字段右上角来源徽标：AI 预填 / 人工填写。
     const tag = (key) => {
       const fromAi = hasAi && ai[key] !== undefined && human[key] === undefined;
       return h('span', {
@@ -3648,34 +3640,59 @@ async function renderSubmissionQueue(params) {
         text: fromAi ? 'AI 预填' : '人工',
       });
     };
-    const field = (key, label, node) => h('label', { class: 'field' },
-      h('span', { class: 'row actions-nowrap' }, h('span', { text: label }), tag(key)), node);
-    for (const [key, label, kind] of WORK_ORDER_FIELDS) {
-      if (kind === 'bool') {
-        wrap.append(h('label', { class: 'field-row' },
-          h('span', { class: 'row actions-nowrap' }, h('span', { text: label }), tag(key)),
-          h('input', { type: 'checkbox', 'data-human': key, checked: values[key], onchange: () => bind(key) })));
-      } else if (kind === 'select') {
-        wrap.append(field(key, label, selectMenu({
-          value: values[key], options: MINOR_OPTIONS, ariaLabel: label,
-          onChange: (v) => { values[key] = v; human[key] = v; }, width: 160,
-        })));
-      } else {
-        wrap.append(field(key, label, h('input', {
-          class: 'input', type: 'text', 'data-human': key, value: values[key],
-          placeholder: key === 'reason' ? '一句话结论（可选）' : '', oninput: () => bind(key),
-        })));
-      }
+    const labelRow = (key, text) => h('span', { class: 'row actions-nowrap' }, h('span', { text }), tag(key));
+
+    // 第 1 行：类型 / 分类 / 语言（三个选择器并排）
+    const LANG_OPTIONS = [
+      ['zh', '中文'], ['en', '英文'], ['ru', '俄文'], ['ja', '日文'], ['ko', '韩文'], ['other', '其他'],
+    ];
+    const langVal = values.language || '';
+    const langOptions = LANG_OPTIONS.some(([v]) => v === langVal) || !langVal
+      ? [['', '未判断'], ...LANG_OPTIONS]
+      : [['', '未判断'], ...LANG_OPTIONS, [langVal, langVal]];
+    wrap.append(
+      h('label', { class: 'field workorder-col' }, h('span', { text: '类型' }), kindSelect),
+      h('label', { class: 'field workorder-col' }, h('span', { text: '分类' }), categorySelect),
+      h('label', { class: 'field workorder-col' },
+        labelRow('language', '语言'),
+        selectMenu({
+          value: langVal, options: langOptions, ariaLabel: '语言',
+          onChange: (v) => { values.language = v; human.language = v; }, width: 140,
+        })),
+    );
+    // 第 2 行：四个风险开关（并排）
+    const toggles = [
+      ['is_gambling', '网赌'], ['is_fraud', '诈骗 / 灰产'],
+      ['is_other_illegal', '其他违法'], ['adult_content', '成人内容'],
+    ];
+    for (const [key, label] of toggles) {
+      wrap.append(h('label', { class: 'field-row workorder-col workorder-toggle' },
+        labelRow(key, label),
+        h('input', { type: 'checkbox', 'data-human': key, checked: values[key], onchange: () => bind(key) })));
     }
+    // 第 3 行：未成年风险（选择器） + 理由（占两列）
+    wrap.append(
+      h('label', { class: 'field workorder-col' },
+        labelRow('minor_risk', '未成年风险'),
+        selectMenu({
+          value: values.minor_risk, options: MINOR_OPTIONS, ariaLabel: '未成年风险',
+          onChange: (v) => { values.minor_risk = v; human.minor_risk = v; }, width: 160,
+        })),
+      h('label', { class: 'field workorder-col workorder-span-2' },
+        labelRow('reason', '理由'),
+        h('input', {
+          class: 'input', type: 'text', 'data-human': 'reason', value: values.reason,
+          placeholder: '一句话结论（可选）', oninput: () => bind('reason'),
+        })),
+    );
     Object.assign(human, values);
-    // 顶部一行说明：AI 是否已帮填 + 建议结论。
-    const head = hasAi
-      ? h('div', { class: 'workorder-head' },
-        h('span', { class: 'chip chip-ai', text: '🤖 AI 已预填' }),
+    const foot = hasAi
+      ? h('div', { class: 'workorder-foot' },
+        h('span', { class: 'chip chip-ai', text: '🤖 AI 预填' }),
         ai.verdict ? h('span', { class: 'chip', text: aiVerdictLabel(ai.verdict) }) : null,
         ai.model ? h('span', { class: 'sub', text: `模型 ${ai.model}` }) : null)
-      : h('div', { class: 'workorder-head' }, h('span', { class: 'chip chip-human', text: '✍️ 纯人工填写' }));
-    return h('div', { class: 'stack' }, head, wrap);
+      : h('div', { class: 'workorder-foot' }, h('span', { class: 'chip chip-human', text: '✍️ 纯人工填写' }));
+    return h('div', { class: 'stack' }, wrap, foot);
   };
 
   const openDetail = (r) => {
@@ -3709,8 +3726,6 @@ async function renderSubmissionQueue(params) {
           button('收录', () => renderDecision('approve'), `btn btn-sm ${decisionMode === 'approve' ? 'btn-good' : ''}`),
           button('驳回', () => renderDecision('reject'), `btn btn-sm ${decisionMode === 'reject' ? 'btn-danger' : ''}`),
         ),
-        h('label', { class: 'field' }, h('span', { text: '类型' }), kindSelect),
-        h('label', { class: 'field' }, h('span', { text: '分类' }), categorySelect),
         mode === 'reject' ? noteField : null,
       );
     };
@@ -3726,9 +3741,9 @@ async function renderSubmissionQueue(params) {
       toast(approve ? '已收录（F）' : '已驳回');
       await afterMutation();
     }, 'btn btn-primary');
-    // 抽屉只放「列表里没有的」：审核工单（AI 预填/人工核对）+ 提交与审核元信息 + 结论操作。
+    // 抽屉只放「列表里没有的」：审核工单（类型/分类/语言首行并排）+ 提交与审核 + 结论。
     openDrawer(r.chat_title || r.chat_username || `#${r.id}`, h('div', { class: 'stack' },
-      pending ? drawerSection('审核工单', workOrderEditor(r, human)) : null,
+      pending ? drawerSection('审核工单', workOrderEditor(r, human, kindSelect, categorySelect)) : null,
       drawerSection('提交与审核', kv([
         ['提交时间', time(r.created_at)],
         ['等待时长', `${(r.wait_hours || 0).toFixed(1)} 小时`],
