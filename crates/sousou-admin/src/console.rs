@@ -985,12 +985,21 @@ async fn enqueue_notify(
     vars: serde_json::Value,
     dedupe_key: &str,
 ) {
-    let Some(bot) = st.config.bot_endpoints.first() else {
-        return;
+    // 发送 Bot：env 主 Bot 优先；没有 env 时回退到最早启用的系统级 DB BOT（owner 为空）。
+    let bot_username = if let Some(bot) = st.config.bot_endpoints.first() {
+        bot.username.clone()
+    } else {
+        let mut instances = st.engine.storage.list_bot_instances().await.unwrap_or_default();
+        instances.retain(|i| i.is_active && i.owner_tg_uid.is_none());
+        instances.sort_by_key(|i| i.created_at);
+        match instances.first() {
+            Some(i) => i.bot_username.clone(),
+            None => return,
+        }
     };
     sousou_bot::jobs::enqueue_notify(
         st.engine.storage.as_ref(),
-        &bot.username,
+        &bot_username,
         uid,
         template,
         vars,
