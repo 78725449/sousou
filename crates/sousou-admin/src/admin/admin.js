@@ -3629,7 +3629,6 @@ async function renderSubmissionQueue(params) {
     其他违法: '毒品、武器、泄露数据等违法内容。',
     成人内容: '成人 / 色情内容标签（仅标签，成人内容本身允许）。',
     未成年风险: '涉未成年线索：无 / 可能 / 高。',
-    理由: '一句话审核结论（会存档到 human_result）。',
     驳回理由: '必填；会通过通知层推送给提交人。',
   };
   // 工单字段：human 覆盖优先，其次 AI 预填（AI 帮助人填表）。
@@ -3646,11 +3645,10 @@ async function renderSubmissionQueue(params) {
     };
   };
   // 字段行：标题 + 帮助按钮 与 选择器 同一行（先标题后选择器）。
-  const fieldRow = (label, helpText, control, extra = null) => h('div', { class: 'workorder-field' },
+  const fieldRow = (label, helpText, control) => h('div', { class: 'workorder-field' },
     h('div', { class: 'workorder-label' },
       h('span', { text: label }),
-      helpText ? helpTip(helpText) : null,
-      extra),
+      helpText ? helpTip(helpText) : null),
     h('div', { class: 'workorder-control' }, control));
   const workOrderEditor = (r, human, kindSelect, categorySelect) => {
     const ai = r.ai_result && typeof r.ai_result === 'object' ? r.ai_result : {};
@@ -3658,15 +3656,6 @@ async function renderSubmissionQueue(params) {
     const values = workOrderValues(r, human);
     const grid = h('div', { class: 'workorder-grid' });
     const setValue = (key, v) => { values[key] = v; human[key] = v; };
-    // 字段来源徽标：AI 预填（紫） / 人工（灰）。
-    const tag = (key) => {
-      const fromAi = hasAi && ai[key] !== undefined && human[key] === undefined;
-      return h('span', {
-        class: `chip ${fromAi ? 'chip-ai' : 'chip-human'}`,
-        title: fromAi ? 'AI 预填，可修改' : '人工填写',
-        text: fromAi ? 'AI 预填' : '人工',
-      });
-    };
     const langVal = values.language || '';
     const langOptions = LANG_OPTIONS.some(([v]) => v === langVal) || !langVal
       ? LANG_OPTIONS
@@ -3682,11 +3671,11 @@ async function renderSubmissionQueue(params) {
       fieldRow('语言', FIELD_HELP['语言'], selectMenu({
         value: langVal, options: langOptions, ariaLabel: '语言',
         className: 'workorder-select', onChange: (v) => setValue('language', v),
-      }), tag('language')),
+      })),
       fieldRow('未成年风险', FIELD_HELP['未成年风险'], selectMenu({
         value: values.minor_risk, options: MINOR_OPTIONS, ariaLabel: '未成年风险',
         className: 'workorder-select', onChange: (v) => setValue('minor_risk', v),
-      }), tag('minor_risk')),
+      })),
     );
     // 第 3-4 行：四个风险开关（一行两个）
     for (const [key, label] of [
@@ -3697,26 +3686,17 @@ async function renderSubmissionQueue(params) {
       input.addEventListener('change', () => setValue(key, input.checked));
       grid.append(h('div', { class: 'workorder-toggle' },
         h('div', { class: 'workorder-label' },
-          h('span', { text: label }), helpTip(FIELD_HELP[label] || ''), tag(key)),
+          h('span', { text: label }), helpTip(FIELD_HELP[label] || '')),
         h('label', { class: 'switch', title: label }, input, h('span', { class: 'track' }))));
     }
-    // 最后一行：理由（占满整行）
-    grid.append(h('div', { class: 'workorder-field workorder-span-2' },
-      h('div', { class: 'workorder-label' }, h('span', { text: '理由' }), helpTip(FIELD_HELP['理由']), tag('reason')),
-      h('div', { class: 'workorder-control' },
-        h('input', {
-          class: 'input', type: 'text', value: values.reason,
-          placeholder: '一句话结论（可选）', oninput: (e) => setValue('reason', e.target.value),
-        }))));
     Object.assign(human, values);
 
-    // AI 建议（一行小字，不抢眼；无 AI 时显示纯人工填写）。
+    // AI 建议：只留一行小字（无徽标）。
     const foot = hasAi
       ? h('div', { class: 'workorder-foot' },
-        h('span', { class: 'chip chip-ai', text: '🤖 AI 预填' }),
         ai.verdict ? h('span', { class: 'sub', text: AI_VERDICT_LABEL[ai.verdict] || String(ai.verdict) }) : null,
         ai.model ? h('span', { class: 'sub', text: `· 模型 ${ai.model}` }) : null)
-      : h('div', { class: 'workorder-foot' }, h('span', { class: 'chip chip-human', text: '✍️ 纯人工填写' }));
+      : null;
     return h('div', { class: 'stack' }, grid, foot);
   };
 
@@ -3729,8 +3709,31 @@ async function renderSubmissionQueue(params) {
     const human = r.human_result && typeof r.human_result === 'object' ? { ...r.human_result } : {};
     const capTip = caps.length ? caps.map((c) => `${c.on ? '✅' : '⛔'} ${c.label}`).join('\n') : '暂无已接入能力';
     const pending = ['pending_review', 'pending_rating'].includes(r.lifecycle_status);
-    const noteField = h('textarea', { class: 'input', name: 'note', rows: '2', placeholder: '驳回时必填，会推送给提交人' });
+    // 驳回理由：制式标准理由选择器；选「其他」时补一行自定义说明。
+    const REJECT_REASONS = [
+      ['', '请选择驳回理由'],
+      ['违规内容', '违规内容（色情 / 暴力 / 违法）'],
+      ['网赌诈骗', '网赌 / 诈骗 / 灰产'],
+      ['涉未成年', '涉未成年风险'],
+      ['广告引流', '广告引流 / 刷量'],
+      ['低质重复', '低质 / 重复 / 关键词堆砌'],
+      ['非中文', '非中文内容'],
+      ['规模不足', '规模不足 / 信息不完整'],
+      ['其他', '其他（手动填写）'],
+    ];
+    let rejectReason = '';
+    const rejectOtherField = h('textarea', { class: 'input', name: 'note', rows: '2', placeholder: '请填写具体驳回原因（会推送给提交人）' });
     const reviewNoteField = h('textarea', { class: 'input', name: 'review_note', rows: '2', placeholder: '审核备注（可选，仅存档）' });
+    const rejectReasonSelect = selectMenu({
+      value: '',
+      options: REJECT_REASONS,
+      ariaLabel: '驳回理由',
+      className: 'workorder-select',
+      onChange: (v) => {
+        rejectReason = v === '其他' ? '' : v;
+        if (rejectOtherField.parentElement) rejectOtherField.parentElement.style.display = v === '其他' ? '' : 'none';
+      },
+    });
     const kindSelect = selectMenu({
       value: r.kind === 'group' ? 'group' : 'channel',
       options: [['channel', '📣 频道'], ['group', '👥 群组']],
@@ -3752,9 +3755,10 @@ async function renderSubmissionQueue(params) {
     const renderDecision = (mode) => {
       decisionMode = mode;
       const noteBlock = mode === 'reject'
-        ? h('label', { class: 'field' },
-          h('span', { class: 'row actions-nowrap' }, h('span', { text: '驳回理由（必填，会推送给提交人）' }), helpTip(FIELD_HELP['驳回理由'])),
-          noteField)
+        ? h('div', { class: 'stack' },
+          fieldRow('驳回理由', FIELD_HELP['驳回理由'], rejectReasonSelect),
+          h('label', { class: 'field', style: { display: 'none' } },
+            h('span', { text: '具体原因（必填，会推送给提交人）' }), rejectOtherField))
         : h('label', { class: 'field' },
           h('span', { class: 'row actions-nowrap' }, h('span', { text: '审核备注（可选，仅存档）' })),
           reviewNoteField);
@@ -3768,18 +3772,18 @@ async function renderSubmissionQueue(params) {
     const applyBtn = button('应用', async () => {
       if (!pending) { toast('该记录已处理'); return; }
       const approve = decisionMode === 'approve';
-      const note = (approve ? reviewNoteField.value : noteField.value).trim();
-      if (!approve && !note) { toast('驳回必须填写原因'); return; }
+      const note = approve
+        ? reviewNoteField.value.trim()
+        : (rejectReason === '其他' ? rejectOtherField.value.trim() : rejectReason);
+      if (!approve && !note) { toast('请选择驳回理由'); return; }
       const kind = kindSelect.querySelector('.select-menu-label')?.textContent?.includes('群组') ? 'group' : 'channel';
       const body = { approve, note, human_result: human, corrected_kind: kind || r.kind };
       await reviewApi(r, body);
       toast(approve ? '已收录（F）' : '已驳回');
       await afterMutation();
     }, 'btn btn-primary');
-    // 抽屉只放「列表里没有的」：审核结论（互斥按钮） + 工单 + 六项元信息（无标题、两列三行）。
+    // 抽屉：顶部六项元信息 → 审核结论（互斥按钮 + 随结论展开的备注/驳回理由） → 审核工单 → 底部悬浮应用。
     openDrawer(r.chat_title || r.chat_username || `#${r.id}`, h('div', { class: 'stack' },
-      pending ? decisionWrap : null,
-      pending ? workOrderEditor(r, human, kindSelect, categorySelect) : null,
       infoGrid([
         ['提交时间', time(r.created_at)],
         ['等待时长', `${(r.wait_hours || 0).toFixed(1)} 小时`],
@@ -3788,6 +3792,8 @@ async function renderSubmissionQueue(params) {
         ['审核备注', r.review_note || '—'],
         ['审核时间', r.reviewed_at ? time(r.reviewed_at) : '—'],
       ]),
+      pending ? decisionWrap : null,
+      pending ? workOrderEditor(r, human, kindSelect, categorySelect) : null,
     ), pending ? h('div', { class: 'drawer-actions' }, applyBtn) : null);
   };
   const columns = [

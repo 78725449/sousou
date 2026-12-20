@@ -658,7 +658,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .workorder-decision.is-full .seg button { flex: 1 1 0; }
 /* 抽屉底部悬浮动作行 */
 .drawer-foot { position: sticky; bottom: 0; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--surface); display: flex; justify-content: flex-end; gap: 8px; }
-.drawer-foot .btn { min-width: 120px; }
+.drawer-foot .btn { flex: 1 1 auto; width: 100%; min-height: 38px; font-size: 14px; }
 .workorder-grid .workorder-select { width: 100%; }
 .workorder-toggle > span { min-width: 0; }
 .workorder-decision { display: flex; align-items: center; gap: 8px; }
