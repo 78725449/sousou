@@ -2775,7 +2775,7 @@ const NAV_GROUPS = [
   { id: 'control', label: '控制中心', icon: 'control', direct: true, sections: ['overview'] },
   { id: 'hot', label: '热搜管理', icon: 'hot', sections: ['hot-keywords', 'hot-categories'] },
   { id: 'rankings', label: '榜单管理', icon: 'rankings', sections: ['ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video'] },
-  { id: 'collection', label: '运维管理', icon: 'collection', sections: ['user-list', 'collection', 'collection-items', 'submission-queue', 'reports', 'rule-center'] },
+  { id: 'collection', label: '运维管理', icon: 'collection', sections: ['user-list', 'collection', 'submission-queue', 'collection-items', 'reports', 'rule-center'] },
   { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ad-slots', 'ads-list'] },
   { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'earning-rules', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
   { id: 'crawler', label: '任务管理', icon: 'crawler', sections: ['task-queue'] },

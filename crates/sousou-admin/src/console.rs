@@ -4153,6 +4153,29 @@ pub async fn admin_quick_peer(
         st.engine.storage.set_peer_status(peer_id, status).await?;
         // 主体索引开关联动其内容：隐藏主体 = 其全部内容一并隐藏；重新索引 = 恢复。
         st.engine.storage.set_peer_documents_status(peer_id, status).await?;
+        // 联动全文/向量索引：隐藏 → 移除；恢复 → 按 DB 行重建（与入库同一实现）。
+        let doc_ids = st.engine.storage.list_peer_document_ids(peer_id).await.unwrap_or_default();
+        if status == PEER_STATUS_HIDDEN {
+            let _ = st.engine.lexical.remove_documents(&doc_ids);
+            let _ = st.engine.vector.remove_documents(&doc_ids).await;
+        } else {
+            for id in &doc_ids {
+                if let Ok(Some(doc)) = st.engine.storage.get_document(id).await {
+                    let _ = st.engine.lexical.upsert_document(&doc);
+                }
+            }
+            let mut to_embed = Vec::new();
+            for id in &doc_ids {
+                if let Ok(Some(doc)) = st.engine.storage.get_document(id).await {
+                    if doc.has_vector {
+                        to_embed.push(doc);
+                    }
+                }
+            }
+            if !to_embed.is_empty() {
+                st.engine.embed_and_upsert_public(&to_embed).await;
+            }
+        }
         changed.push(format!("status={status}"));
     }
     if let Some(doc_id) = body.get("doc_id").and_then(Value::as_str) {
@@ -4164,6 +4187,23 @@ pub async fn admin_quick_peer(
             _ => return Err(ApiError::bad_request("doc_status 只能是 indexed 或 hidden")),
         };
         st.engine.storage.set_document_status(doc_id, status).await?;
+        // 索引开关 = 是否进全文/向量索引：关 → 从索引移除；开 → 按 DB 行重建索引。
+        match status {
+            PEER_STATUS_HIDDEN => {
+                let ids = vec![doc_id.to_string()];
+                let _ = st.engine.lexical.remove_documents(&ids);
+                let _ = st.engine.vector.remove_documents(&ids).await;
+            }
+            PEER_STATUS_INDEXED => {
+                if let Some(doc) = st.engine.storage.get_document(doc_id).await? {
+                    let _ = st.engine.lexical.upsert_document(&doc);
+                    if doc.has_vector {
+                        let _ = st.engine.embed_and_upsert_public(&[doc]).await;
+                    }
+                }
+            }
+            _ => {}
+        }
         changed.push(format!("doc={doc_id}:{status}"));
     }
     if let Some(v) = body.get("category_id") {

@@ -358,6 +358,7 @@ mod tests {
             is_nsfw: false,
             has_vector: false,
             tier: String::new(),
+            gate_reason: String::new(),
             status: sousou_core::PEER_STATUS_INDEXED.to_string(),
             views,
             forwards,

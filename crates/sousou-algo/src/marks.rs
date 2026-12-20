@@ -91,12 +91,20 @@ pub fn peer_marks(
     out
 }
 
-/// 内容标记：成人 / 诱饵短片 / 短视频预览 / 跨频道重复。
+/// 内容标记：成人 / 诱饵短片 / 短视频预览 / 跨频道重复 / 软门禁原因（低质 / 违规广告）。
 /// `duplicate` 由调用方按 simhash 跨频道重复（>=3 个频道）判定后传入。
 pub fn document_marks(doc: &IndexedDocument, duplicate: bool) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     if doc.is_nsfw {
         push_unique(&mut out, "adult", "🔞", "成人");
+    }
+    // 软门禁原因 → 标记（低质 / 违规广告）；内容索引页能看到为什么被隐藏。
+    match doc.gate_reason.as_str() {
+        "low_value_noise" => push_unique(&mut out, "low_quality", "⚠️", "低质"),
+        "lure_ad" | "promotion" | "cross_posted_ad" => {
+            push_unique(&mut out, "ad", "📢", "违规广告")
+        }
+        _ => {}
     }
     if doc.doc_kind == DocKind::Video || doc.doc_kind == DocKind::Post || doc.doc_kind == DocKind::Article {
         let vq = evaluate_video_quality(doc.doc_kind, &doc.title, &doc.body, &doc.media_meta);

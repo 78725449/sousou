@@ -768,6 +768,20 @@ async fn handle_message(
         &ctx,
         if is_group { EntryKind::OwnSearchGroup } else { EntryKind::BotPrivate },
     );
+    // 封禁拦截：Bot 入口统一闸门（与 MiniApp / 后台共用 user_bans）。
+    if let Some(uid) = msg.from.as_ref().map(|u| u.id.0 as i64).filter(|u| *u > 0) {
+        if let Ok(Some(ban)) = ctx.engine.storage.get_user_ban(uid).await {
+            if !is_group {
+                let _ = bot
+                    .send_message(
+                        msg.chat.id,
+                        format!("⛔ 你的账号已被限制：{}", if ban.reason.is_empty() { "违反平台规则" } else { ban.reason.as_str() }),
+                    )
+                    .await;
+            }
+            return Ok(());
+        }
+    }
     // 群事件去重：Telegram 重投同一消息时不重复触发搜索/欢迎/验证。
     if is_group {
         let key = format!("msg:{}", msg.id.0);

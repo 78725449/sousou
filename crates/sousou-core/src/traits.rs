@@ -242,6 +242,8 @@ pub trait StorageRepository: Send + Sync {
     /// 每个用户在最近一次搜索/提交记录中使用的 Bot（渠道）。
     async fn list_user_channels(&self) -> Result<HashMap<i64, String>>;
     async fn list_user_bans(&self) -> Result<Vec<UserBan>>;
+    /// 读取单个用户的有效封禁（仅 active=true 返回 Some）。
+    async fn get_user_ban(&self, tg_user_id: i64) -> Result<Option<UserBan>>;
     async fn upsert_user_ban(&self, ban: &UserBan) -> Result<UserBan>;
     async fn list_wallet_transactions(&self, tg_user_id: Option<i64>, limit: usize) -> Result<Vec<WalletTransaction>>;
     async fn finance_summary(&self) -> Result<FinanceSummary>;

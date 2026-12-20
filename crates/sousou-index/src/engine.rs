@@ -1,5 +1,5 @@
 use crate::embedder::MultiBackendEmbedder;
-use crate::gate::{GateDecision, ValueGate};
+use crate::gate::{GateDecision, GateReason, ValueGate};
 use crate::lexical::TantivyLexicalIndex;
 use crate::vector::HybridVectorStore;
 use sousou_algo::{
@@ -183,6 +183,7 @@ impl SearchEngine {
             has_vector: true,
             tier: peer.tier.clone(),
             status: PEER_STATUS_INDEXED.to_string(),
+            gate_reason: String::new(),
             views: peer.avg_views as i32,
             forwards: 0,
             replies: 0,
@@ -227,6 +228,11 @@ impl SearchEngine {
         stored
     }
 
+    /// 后台索引开关「重新索引」用：按 DB 行重建向量（与入库同一实现）。
+    pub async fn embed_and_upsert_public(&self, docs: &[IndexedDocument]) {
+        self.embed_and_upsert(docs).await;
+    }
+
     async fn embed_and_upsert(&self, docs: &[IndexedDocument]) {
         // Documents are embedded as passages; only search queries get the query instruction.
         let inputs: Vec<String> = docs.iter().map(|d| format!("{} {} {}", d.title, d.peer_title, d.body)).collect();
@@ -244,6 +250,7 @@ impl SearchEngine {
     /// Safety + value gate, enrichment, storage and lexical indexing. Returns the stored
     /// document when it should also get a vector.
     async fn store_document(&self, mut doc: IndexedDocument) -> Result<Option<IndexedDocument>> {
+        // 硬门禁：SafetySentinel 零容忍，命中即不入库（合规风险；peer 级另行拉黑）。
         let decision = match ValueGate::inspect(&doc) {
             Ok(d) => d,
             Err(SousouError::SafetyBlocked(reason)) => {
@@ -256,10 +263,6 @@ impl SearchEngine {
             Err(e) => return Err(e),
         };
 
-        if decision == GateDecision::DropLowValueNoise {
-            return Ok(None);
-        }
-
         let full_text = format!("{} {}", doc.title, doc.body);
         if doc.media_codes.is_empty() {
             doc.media_codes = vertical::current().extract_entities(&full_text);
@@ -271,9 +274,25 @@ impl SearchEngine {
         if doc.media_fingerprint == 0 {
             doc.media_fingerprint = vertical::current().fingerprint(doc.doc_kind, &doc.media_meta);
         }
-        doc.has_vector = decision == GateDecision::FullHybridVector;
 
-        if self.is_cross_posted_ad(&doc).await {
+        // 软门禁（噪音 / 引流广告 / 推广 / 跨频道复制广告）：入库 + 隐藏 + 原因标记，
+        // 不写全文索引、不向量化；内容索引页可翻开关恢复。
+        let mut hidden_reason: Option<GateReason> = match decision {
+            GateDecision::Hidden(reason) => Some(reason),
+            _ => None,
+        };
+        if hidden_reason.is_none() && self.is_cross_posted_ad(&doc).await {
+            hidden_reason = Some(GateReason::CrossPostedAd);
+        }
+        doc.has_vector = decision == GateDecision::FullHybridVector && hidden_reason.is_none();
+
+        if let Some(reason) = hidden_reason {
+            doc.status = PEER_STATUS_HIDDEN.to_string();
+            doc.gate_reason = reason.code().to_string();
+            // 已隐藏内容不进全文/向量索引（防止旧索引残留被搜到）。
+            let _ = self.lexical.remove_documents(&[doc.doc_id.clone()]);
+            let _ = self.vector.remove_documents(&[doc.doc_id.clone()]).await;
+            self.storage.upsert_document(&doc).await?;
             return Ok(None);
         }
 
@@ -301,13 +320,13 @@ impl SearchEngine {
         others.len() >= CROSS_POST_MIN_PEERS - 1
     }
 
-    /// Removes promotional text pasted into many channels (see [`Self::is_cross_posted_ad`])
-    /// across the whole index. Returns how many posts were removed.
+    /// 跨频道复制广告（同一文本出现在 >=3 个频道）统一转为隐藏 + 原因标记（行保留）。
+    /// 返回本次转为隐藏的条数。
     pub async fn sweep_cross_posted_ads(&self) -> Result<usize> {
-        let mut doomed = Vec::new();
+        let mut doomed: Vec<String> = Vec::new();
         for simhash in self.storage.cross_posted_simhashes(CROSS_POST_MIN_PEERS).await? {
             for doc in self.storage.list_documents_by_simhash(simhash).await? {
-                if is_cross_post_candidate(&doc) {
+                if is_cross_post_candidate(&doc) && doc.status != PEER_STATUS_HIDDEN {
                     doomed.push(doc.doc_id);
                 }
             }
@@ -315,8 +334,16 @@ impl SearchEngine {
         if doomed.is_empty() {
             return Ok(0);
         }
-        info!("Removing {} cross-posted ad copies", doomed.len());
-        self.takedown_documents(&doomed).await?;
+        for id in &doomed {
+            if let Ok(Some(mut d)) = self.storage.get_document(id).await {
+                d.status = PEER_STATUS_HIDDEN.to_string();
+                d.gate_reason = GateReason::CrossPostedAd.code().to_string();
+                let _ = self.storage.upsert_document(&d).await;
+            }
+        }
+        let _ = self.lexical.remove_documents(&doomed);
+        let _ = self.vector.remove_documents(&doomed).await;
+        info!("Hid {} cross-posted ad copies", doomed.len());
         Ok(doomed.len())
     }
 
@@ -373,12 +400,21 @@ impl SearchEngine {
                     unsafe_ids.push(doc.doc_id.clone());
                     first_reason.get_or_insert(reason);
                 }
-                Ok(GateDecision::DropLowValueNoise) => dropped_ids.push(doc.doc_id.clone()),
+                Ok(GateDecision::Hidden(reason)) => {
+                    // 软门禁：改为隐藏 + 原因（DB 行保留，可人工翻回）。
+                    let mut hidden = doc.clone();
+                    hidden.status = PEER_STATUS_HIDDEN.to_string();
+                    hidden.gate_reason = reason.code().to_string();
+                    let _ = self.storage.upsert_document(&hidden).await;
+                    dropped_ids.push(doc.doc_id.clone());
+                }
                 _ => {}
             }
         }
         if !dropped_ids.is_empty() {
-            self.takedown_documents(&dropped_ids).await?;
+            // 仅从全文/向量索引移除（DB 行保留为 hidden）。
+            self.lexical.remove_documents(&dropped_ids)?;
+            let _ = self.vector.remove_documents(&dropped_ids).await;
         }
         if let Some(reason) = &first_reason {
             self.takedown_documents(&unsafe_ids).await?;

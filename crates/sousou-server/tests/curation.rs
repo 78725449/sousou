@@ -104,6 +104,7 @@ fn post(peer_id: i64, msg_id: i64, body: &str) -> IndexedDocument {
         has_vector: false,
         tier: String::new(),
         status: PEER_STATUS_INDEXED.to_string(),
+        gate_reason: String::new(),
         views: 0,
         forwards: 0,
         replies: 0,
@@ -353,15 +354,19 @@ async fn lure_ads_are_not_indexed_and_old_ones_are_swept_without_holding_the_cha
     engine.ingest_peer(peer(-7001, "gaoxiaol", "宫本武藏（语音包）【老哥社群】", "老哥社群 每日更新")).await.unwrap();
     engine.ingest_document(post(-7001, 1, "今日更新：第 3 期语音包合集，共 42 条，音质 320k，已整理分类")).await.unwrap();
     let ad = post(-7001, 1705, "🔥🔥🔥 同学聚会变成多人淫趴，资源太敏感，频道不能发，自行加群搜索观看吧 👇👇👇 https://t.me/+p1Jq4GnK42hiYjg1");
-    // New ads are dropped at the gate...
+    // 软门禁：广告入库但隐藏（带原因标记），不进全文索引。
     engine.ingest_document(ad.clone()).await.unwrap();
-    assert!(!storage.list_peer_document_ids(-7001).await.unwrap().contains(&ad.doc_id), "not indexed");
-    // ...and ones stored before the rule existed are swept.
+    let stored = storage.get_document(&ad.doc_id).await.unwrap().expect("ad stored hidden");
+    assert_eq!(stored.status, "hidden", "ad is hidden, not dropped");
+    assert_eq!(stored.gate_reason, "lure_ad");
+    // ...and ones stored before the rule existed are swept (hidden + marked).
     storage.upsert_document(&ad).await.unwrap();
     let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
     let summary = crawler.rereview_all(false).await.unwrap();
     assert_eq!(summary.ad_posts_removed, 1, "{summary:?}");
-    assert!(!storage.list_peer_document_ids(-7001).await.unwrap().contains(&ad.doc_id));
+    let swept = storage.get_document(&ad.doc_id).await.unwrap().expect("swept ad row kept");
+    assert_eq!(swept.status, "hidden");
+    assert_eq!(swept.gate_reason, "lure_ad");
     assert_eq!(storage.get_peer(-7001).await.unwrap().unwrap().status, "indexed", "an ad does not hold the channel");
 }
 
@@ -396,14 +401,20 @@ async fn a_promotion_pasted_into_many_channels_is_dropped_but_the_advertisers_co
         let s = storage.clone();
         async move { s.list_peer_document_ids(-8001 - i as i64).await.unwrap().iter().any(|id| id.ends_with(&format!(":{msg}"))) }
     };
-    assert!(!has(2, 1).await, "third placement not indexed");
+    // 第三份跨频道复制广告：入库但隐藏（带 gate_reason）。
+    let third = storage.get_document(&format!("msg:{}:1", -8003)).await.unwrap().expect("third copy row kept");
+    assert_eq!(third.status, "hidden", "third placement hidden");
+    assert_eq!(third.gate_reason, "cross_posted_ad");
     assert!(has(3, 1).await, "advertiser keeps its own post");
 
-    // The sweep removes the earlier placements too.
+    // 重扫：更早的两份也转为隐藏 + 标记（行保留）。
     let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
     let summary = crawler.rereview_all(false).await.unwrap();
     assert!(summary.ad_posts_removed >= 2, "{summary:?}");
-    assert!(!has(0, 1).await && !has(1, 1).await, "earlier placements swept");
+    for i in 0..2 {
+        let d = storage.get_document(&format!("msg:{}:1", -8001 - i as i64)).await.unwrap().expect("row kept");
+        assert_eq!(d.status, "hidden", "earlier placement hidden");
+    }
     assert!(has(3, 1).await, "advertiser's copy survives the sweep");
     for i in 0..3 {
         assert!(has(i, 2).await, "news repost in channel {i} kept");

@@ -110,6 +110,7 @@ impl ArticleExtractor {
             has_vector: true,
             tier: String::new(),
             status: PEER_STATUS_INDEXED.to_string(),
+            gate_reason: String::new(),
             views: 0,
             forwards: 0,
             replies: 0,

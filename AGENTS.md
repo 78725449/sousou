@@ -211,7 +211,15 @@
 ## 11.9 项目状态板
 
 - 当前阶段、本轮范围、未决决策、已知缺口与「下一步」统一记录在仓库根 `PROJECT_STATE.md`；新会话先读它，收尾时更新它。
-- 当前已确认待做（下次开发先做）：运维管理子导航把「收录审核」上移到「内容索引」上方、「频道群组」下方 → `用户列表 / 频道群组 / 收录审核 / 内容索引 / 处置风险 / 规则中心`。
+- 运维管理子导航顺序（2026-12-21 已落地）：`用户列表 / 频道群组 / 收录审核 / 内容索引 / 处置风险 / 规则中心`。
+
+## 11.9.1 内容软门禁与封禁拦截（2026-12-21 锁定）
+
+- **内容全入库（软门禁）**：`ValueGate` 未通过（`GateReason`：`low_value_noise` / `lure_ad` / `promotion` / `cross_posted_ad`）→ **入库 `hidden` + `gate_reason`**，不写全文索引、不向量化；内容索引页可见（标记 ⚠️低质 / 📢违规广告），索引开关可翻回。
+- **硬门禁不变**：`SafetySentinel` 零容忍仍直接拒绝不入库（合规风险）。
+- **索引开关 = 是否进全文/向量索引**：关 → `lexical.remove_documents` + `vector.remove_documents`（DB 行保留）；开 → 按 DB 行 `lexical.upsert_document`，`has_vector` 时重新 embedding。主体开关联动其全部内容。
+- **召回过滤提前**：`lexical`/`vector` 取回时先判 `doc.is_indexed()`，隐藏内容不占召回名额；`rebuild_vectors` 只重建 `indexed`。
+- **封禁拦截**：`get_user_ban(uid)` 统一闸门 —— Bot 消息/回调入口、MiniApp `explain_search` 入口；封禁/解封通过通知层告知本人。
 
 ## 11.10 通知层契约（2026-12-21 锁定）
 

@@ -838,6 +838,7 @@ impl PostgresRedisStorage {
             clicks: row.get::<i64, _>("clicks") as u64,
             simhash: row.get::<i64, _>("simhash") as u64,
             status: row.try_get("status").unwrap_or_else(|_| "indexed".to_string()),
+            gate_reason: row.try_get("gate_reason").unwrap_or_default(),
             published_at: row.get("published_at"),
             indexed_at: row.get("indexed_at"),
         }
@@ -1031,9 +1032,9 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO indexed_documents (
                 doc_id, doc_kind, peer_id, peer_username, peer_title, message_id, url, title, body,
                 media_codes, media_meta, media_fingerprint, is_nsfw, has_vector, tier, views, forwards,
-                replies, impressions, clicks, simhash, status, published_at, entity_keys, profile_version,
+                replies, impressions, clicks, simhash, status, gate_reason, published_at, entity_keys, profile_version,
                 indexed_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,NOW())
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,NOW())
             ON CONFLICT (doc_id) DO UPDATE SET
                 title = EXCLUDED.title,
                 body = EXCLUDED.body,
@@ -1049,6 +1050,7 @@ impl StorageRepository for PostgresRedisStorage {
                 forwards = GREATEST(indexed_documents.forwards, EXCLUDED.forwards),
                 simhash = EXCLUDED.simhash,
                 status = EXCLUDED.status,
+                gate_reason = EXCLUDED.gate_reason,
                 indexed_at = NOW()
             "#,
         )
@@ -1074,6 +1076,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(doc.clicks as i64)
         .bind(doc.simhash as i64)
         .bind(if doc.status.trim().is_empty() { "indexed".to_string() } else { doc.status.clone() })
+        .bind(&doc.gate_reason)
         .bind(doc.published_at)
         .bind(&doc.media_codes)
         .bind(active_profile_version())
@@ -3924,6 +3927,17 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(db_err)?;
         Ok(rows.iter().map(row_to_user_ban).collect())
+    }
+
+    async fn get_user_ban(&self, tg_user_id: i64) -> Result<Option<UserBan>> {
+        let row = sqlx::query(
+            "SELECT tg_user_id, active, reason, banned_by, banned_at, updated_at FROM user_bans WHERE tg_user_id = $1 AND active = TRUE",
+        )
+        .bind(tg_user_id)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.as_ref().map(row_to_user_ban))
     }
 
     async fn upsert_user_ban(&self, ban: &UserBan) -> Result<UserBan> {

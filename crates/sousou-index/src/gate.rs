@@ -3,12 +3,54 @@ use sousou_core::{DocKind, IndexedDocument, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateDecision {
-    /// Drop low-value chatter / noise ("111", "签到", empty stickers) before touching disk.
-    DropLowValueNoise,
+    /// 软门禁未通过：**入库但隐藏**（不写全文/向量索引），带原因标记；可在内容索引页翻开关。
+    Hidden(GateReason),
     /// Index in Tantivy BM25 lexical engine only (saves ~90% vector compute & RAM).
     LexicalOnly,
     /// High-value asset (Channel/Group card, Video, File, Article, or viral post) -> Lexical + Dense Vector!
     FullHybridVector,
+}
+
+/// 软门禁隐藏原因（写入 `indexed_documents.gate_reason`，并映射到标记列）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateReason {
+    /// 低质噪音：短闲聊 / 签到 / 111 等
+    LowValueNoise,
+    /// 引流广告：加群看片等 lure 文案
+    LureAd,
+    /// 推广广告：广告标记词 / 外链列表
+    Promotion,
+    /// 跨频道复制广告（同一文本出现在 >=3 个频道）
+    CrossPostedAd,
+}
+
+impl GateReason {
+    pub fn code(self) -> &'static str {
+        match self {
+            GateReason::LowValueNoise => "low_value_noise",
+            GateReason::LureAd => "lure_ad",
+            GateReason::Promotion => "promotion",
+            GateReason::CrossPostedAd => "cross_posted_ad",
+        }
+    }
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "low_value_noise" => Some(GateReason::LowValueNoise),
+            "lure_ad" => Some(GateReason::LureAd),
+            "promotion" => Some(GateReason::Promotion),
+            "cross_posted_ad" => Some(GateReason::CrossPostedAd),
+            _ => None,
+        }
+    }
+    /// 标记列的 (key, emoji, label)
+    pub fn mark(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            GateReason::LowValueNoise => ("low_quality", "⚠️", "低质"),
+            GateReason::LureAd | GateReason::Promotion | GateReason::CrossPostedAd => {
+                ("ad", "📢", "违规广告")
+            }
+        }
+    }
 }
 
 /// Enforces zero-tolerance safety red-lines and selective vectorization economics.
@@ -33,15 +75,18 @@ impl ValueGate {
             && !doc.media_meta.has_direct_media
             && combined_chars < 8
         {
-            return Ok(GateDecision::DropLowValueNoise);
+            return Ok(GateDecision::Hidden(GateReason::LowValueNoise));
         }
 
         // 4. Ads, not content: "join my group to watch" bait, posts marked as ads, and link
         //    lists pointing at other chats.
         if !matches!(doc.doc_kind, DocKind::Channel | DocKind::Group) {
             let text = format!("{} {}", doc.title, doc.body);
-            if is_lure_ad(&text) || is_promotion(&text, doc.peer_username.as_deref()) {
-                return Ok(GateDecision::DropLowValueNoise);
+            if is_lure_ad(&text) {
+                return Ok(GateDecision::Hidden(GateReason::LureAd));
+            }
+            if is_promotion(&text, doc.peer_username.as_deref()) {
+                return Ok(GateDecision::Hidden(GateReason::Promotion));
             }
         }
 
@@ -49,7 +94,7 @@ impl ValueGate {
         if doc.doc_kind == DocKind::Post && combined_chars <= 12 {
             let trimmed = doc.body.trim();
             if trivial_phrases.iter().any(|p| trimmed == *p) {
-                return Ok(GateDecision::DropLowValueNoise);
+                return Ok(GateDecision::Hidden(GateReason::LowValueNoise));
             }
         }
 

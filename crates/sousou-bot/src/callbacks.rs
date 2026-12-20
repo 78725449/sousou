@@ -76,6 +76,15 @@ pub(crate) async fn handle_callback(
         return Ok(());
     }
     crate::sub_bot::touch_bot_activity(&ctx).await;
+    // 封禁拦截：回调入口统一闸门。
+    if let Ok(Some(ban)) = ctx.engine.storage.get_user_ban(q.from.id.0 as i64).await {
+        let _ = bot
+            .answer_callback_query(q.id.clone())
+            .text(format!("⛔ 你的账号已被限制：{}", if ban.reason.is_empty() { "违反平台规则" } else { ban.reason.as_str() }))
+            .show_alert(true)
+            .await;
+        return Ok(());
+    }
     // 用户展示资料缓存（昵称 / @username）：回调同样顺手刷新。
     {
         let u = &q.from;

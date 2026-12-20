@@ -733,6 +733,25 @@ async fn explain_search(
     };
     let session = webapp_session(&headers, &st).await;
     let uid = session.as_ref().map(|s| s.uid);
+    // 封禁拦截：MiniApp 搜索入口统一闸门（与 Bot 入口共用 user_bans）。
+    let banned_reason: Option<String> = match uid {
+        Some(uid) => st
+            .engine
+            .storage
+            .get_user_ban(uid)
+            .await
+            .ok()
+            .flatten()
+            .map(|b| b.reason),
+        None => None,
+    };
+    if let Some(reason) = banned_reason {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "account banned", "reason": reason })),
+        )
+            .into_response();
+    }
     let session_bot = session
         .as_ref()
         .and_then(|s| s.bot_username.clone())
@@ -862,7 +881,7 @@ async fn explain_search(
                 }
                 obj.insert("tracked".to_string(), json!(tracked_map));
             }
-            (StatusCode::OK, Json(value))
+            (StatusCode::OK, Json(value)).into_response()
         }
         Err(e) => {
             if let Some(t) = &task {
@@ -872,7 +891,7 @@ async fn explain_search(
                     .complete_search_task(t.id, "failed", 0, 0, None, &e.to_string())
                     .await;
             }
-            (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() })))
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response()
         }
     }
 }

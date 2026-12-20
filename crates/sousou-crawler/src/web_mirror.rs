@@ -346,6 +346,7 @@ impl WebMirrorScraper {
                 has_vector: false,
                 tier: String::new(),
                 status: PEER_STATUS_INDEXED.to_string(),
+                gate_reason: String::new(),
                 views,
                 forwards: 0,
                 replies: 0,

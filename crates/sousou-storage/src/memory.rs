@@ -2432,6 +2432,15 @@ impl StorageRepository for MemoryStorage {
         Ok(self.user_bans.read().clone())
     }
 
+    async fn get_user_ban(&self, tg_user_id: i64) -> Result<Option<UserBan>> {
+        Ok(self
+            .user_bans
+            .read()
+            .iter()
+            .find(|b| b.tg_user_id == tg_user_id && b.active)
+            .cloned())
+    }
+
     async fn upsert_user_ban(&self, ban: &UserBan) -> Result<UserBan> {
         let now = Utc::now();
         let mut rows = self.user_bans.write();

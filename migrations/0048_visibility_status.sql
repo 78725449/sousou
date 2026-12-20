@@ -22,6 +22,10 @@ ALTER TABLE indexed_documents
     ADD CONSTRAINT indexed_documents_status_check CHECK (status IN ('indexed', 'hidden'));
 CREATE INDEX IF NOT EXISTS idx_docs_status ON indexed_documents (status);
 
+-- 软门禁隐藏原因（空串 = 通过门禁）：low_value_noise / lure_ad / promotion / cross_posted_ad
+ALTER TABLE indexed_documents
+    ADD COLUMN IF NOT EXISTS gate_reason TEXT NOT NULL DEFAULT '';
+
 -- 3) 收录审核只保留审核流程状态（已通过的行退出工作台，下架属于可见性状态）
 UPDATE admission_reviews SET flow_status = 'human_rejected' WHERE flow_status = 'down';
 ALTER TABLE admission_reviews DROP CONSTRAINT IF EXISTS admission_reviews_flow_status_check;
