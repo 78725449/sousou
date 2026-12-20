@@ -635,6 +635,9 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .chip.bad  { background: var(--bad-bg);  color: var(--bad-fg); }
 .chip.orange { background: var(--orange-bg); color: var(--orange-fg); }
 .chip.info { background: color-mix(in oklab, var(--focus) 15%, transparent); color: var(--focus); }
+.chip.chip-ai { background: color-mix(in oklab, #8b5cf6 18%, transparent); color: #a78bfa; }
+.chip.chip-human { background: var(--mute-bg); color: var(--text-2); }
+.workorder-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 10px; background: var(--surface-2); }
 
 .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; vertical-align: middle; }
 .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
