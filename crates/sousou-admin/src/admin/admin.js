@@ -3650,9 +3650,7 @@ async function renderSubmissionQueue(params) {
       h('span', { text: label }),
       helpText ? helpTip(helpText) : null),
     h('div', { class: 'workorder-control' }, control));
-  const workOrderEditor = (r, human, kindSelect, categorySelect) => {
-    const ai = r.ai_result && typeof r.ai_result === 'object' ? r.ai_result : {};
-    const hasAi = Object.keys(ai).length > 0;
+  const workOrderEditor = (r, human, kindSelect, categorySelect, decisionNode = null) => {
     const values = workOrderValues(r, human);
     const grid = h('div', { class: 'workorder-grid' });
     const setValue = (key, v) => { values[key] = v; human[key] = v; };
@@ -3690,14 +3688,9 @@ async function renderSubmissionQueue(params) {
         h('label', { class: 'switch', title: label }, input, h('span', { class: 'track' }))));
     }
     Object.assign(human, values);
-
-    // AI 建议：只留一行小字（无徽标）。
-    const foot = hasAi
-      ? h('div', { class: 'workorder-foot' },
-        ai.verdict ? h('span', { class: 'sub', text: AI_VERDICT_LABEL[ai.verdict] || String(ai.verdict) }) : null,
-        ai.model ? h('span', { class: 'sub', text: `· 模型 ${ai.model}` }) : null)
-      : null;
-    return h('div', { class: 'stack' }, grid, foot);
+    // 收录 / 驳回 紧跟在四个开关下方（原来「需人工判断」的位置）。
+    if (decisionNode) grid.append(decisionNode);
+    return h('div', { class: 'stack' }, grid);
   };
 
   // 两列信息网格（比纵向 kv 更省空间）。
@@ -3723,7 +3716,19 @@ async function renderSubmissionQueue(params) {
     ];
     let rejectReason = '';
     const rejectOtherField = h('textarea', { class: 'input', name: 'note', rows: '2', placeholder: '请填写具体驳回原因（会推送给提交人）' });
-    const reviewNoteField = h('textarea', { class: 'input', name: 'review_note', rows: '2', placeholder: '审核备注（可选，仅存档）' });
+    // 审核备注：预填 AI 的结论/理由（= AI 的审核备注），人工可改。
+    const aiNote = (() => {
+      const ai = r.ai_result && typeof r.ai_result === 'object' ? r.ai_result : {};
+      const v = ai.verdict ? (AI_VERDICT_LABEL[ai.verdict] || String(ai.verdict)) : '';
+      const reason = ai.reason ? String(ai.reason) : '';
+      const parts = [v, reason].filter(Boolean);
+      return parts.join(' · ');
+    })();
+    const reviewNoteField = h('textarea', {
+      class: 'input', name: 'review_note', rows: '2',
+      placeholder: '审核备注（可选，仅存档）',
+      value: human.reason || aiNote,
+    });
     const rejectReasonSelect = selectMenu({
       value: '',
       options: REJECT_REASONS,
@@ -3750,7 +3755,7 @@ async function renderSubmissionQueue(params) {
       },
     });
     // 审核结论：收录 / 驳回 = 占满整行的互斥分段按钮；驳回→驳回理由，收录→审核备注。
-    const decisionWrap = h('div', { class: 'stack' });
+    const decisionWrap = h('div', { class: 'workorder-decision-block' });
     let decisionMode = 'approve';
     const renderDecision = (mode) => {
       decisionMode = mode;
@@ -3782,7 +3787,7 @@ async function renderSubmissionQueue(params) {
       toast(approve ? '已收录（F）' : '已驳回');
       await afterMutation();
     }, 'btn btn-primary');
-    // 抽屉：顶部六项元信息 → 审核结论（互斥按钮 + 随结论展开的备注/驳回理由） → 审核工单 → 底部悬浮应用。
+    // 抽屉：顶部六项元信息 → 工单（四个开关下方是 收录/驳回 互斥按钮） → 底部悬浮应用。
     openDrawer(r.chat_title || r.chat_username || `#${r.id}`, h('div', { class: 'stack' },
       infoGrid([
         ['提交时间', time(r.created_at)],
@@ -3792,8 +3797,7 @@ async function renderSubmissionQueue(params) {
         ['审核备注', r.review_note || '—'],
         ['审核时间', r.reviewed_at ? time(r.reviewed_at) : '—'],
       ]),
-      pending ? decisionWrap : null,
-      pending ? workOrderEditor(r, human, kindSelect, categorySelect) : null,
+      pending ? workOrderEditor(r, human, kindSelect, categorySelect, decisionWrap) : null,
     ), pending ? h('div', { class: 'drawer-actions' }, applyBtn) : null);
   };
   const columns = [
