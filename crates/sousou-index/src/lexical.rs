@@ -289,6 +289,10 @@ impl CandidateSource for TantivyLexicalIndex {
                     .and_then(|v| v.as_str())
                 {
                     if let Ok(doc) = serde_json::from_str::<IndexedDocument>(json_str) {
+                        // 索引开关关闭（已隐藏）的内容不占召回名额：payload 里带着状态，直接跳过。
+                        if !doc.is_indexed() {
+                            continue;
+                        }
                         out.push(RecalledCandidate {
                             document: doc,
                             lexical_rank: Some(rank_idx + 1),

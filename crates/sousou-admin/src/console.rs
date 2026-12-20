@@ -75,6 +75,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/menu-root", get(get_menu_root_admin).post(set_menu_root_admin))
         .route("/api/admin/menu-preview", get(preview_menu_admin))
         .route("/api/admin/brand", get(admin_get_brand).post(admin_set_brand))
+        .route("/api/admin/notify-templates", get(admin_get_notify_templates).post(admin_set_notify_templates))
         .route("/api/admin/bot-profile", get(admin_get_bot_profile).post(admin_set_bot_profile))
         .route(
             "/api/admin/bot-instances",
@@ -943,6 +944,25 @@ async fn admin_set_user_ban(
             updated_at: None,
         })
         .await?;
+    if body.banned {
+        enqueue_notify(
+            &st,
+            uid,
+            "user_banned",
+            json!({ "原因": reason }),
+            &format!("user_ban:{uid}:{}", ban.banned_at.map(|t| t.timestamp()).unwrap_or(0)),
+        )
+        .await;
+    } else {
+        enqueue_notify(
+            &st,
+            uid,
+            "user_unbanned",
+            json!({}),
+            &format!("user_unban:{uid}:{}", ban.updated_at.map(|t| t.timestamp()).unwrap_or(0)),
+        )
+        .await;
+    }
     audit(
         &st,
         if body.banned { "user.ban" } else { "user.unban" },
@@ -954,6 +974,93 @@ async fn admin_set_user_ban(
 }
 
 /// 频道群组状态 = 全局可见性两态（已索引 / 已隐藏）。
+
+
+/// 通知层：系统事件触发的主动推送统一入 `bot_jobs`（`job_kind = "notify"`）。
+/// 发送 Bot 取主 Bot（env 首个端点）；同一事件用事件身份做 dedupe_key，重复触发只发一次。
+async fn enqueue_notify(
+    st: &AdminState,
+    uid: i64,
+    template: &str,
+    vars: serde_json::Value,
+    dedupe_key: &str,
+) {
+    let Some(bot) = st.config.bot_endpoints.first() else {
+        return;
+    };
+    sousou_bot::jobs::enqueue_notify(
+        st.engine.storage.as_ref(),
+        &bot.username,
+        uid,
+        template,
+        vars,
+        dedupe_key,
+        None,
+    )
+    .await;
+}
+
+/// 通知模板（默认 + 覆盖值）给后台编辑页。
+async fn notify_templates_view(st: &AdminState) -> Vec<Value> {
+    let overrides = sousou_bot::notify::load_overrides(st.engine.storage.as_ref()).await;
+    sousou_bot::notify::TEMPLATES
+        .iter()
+        .map(|t| {
+            let effective = sousou_bot::notify::effective_template(t.key, &overrides);
+            json!({
+                "key": t.key,
+                "label": t.label,
+                "description": t.description,
+                "default": t.default,
+                "effective": effective,
+                "overridden": overrides.get(t.key).is_some_and(|v| !v.trim().is_empty()),
+                "vars": t.vars,
+            })
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+pub struct NotifyTemplatesReq {
+    /// key → 模板文本；空串表示恢复默认。
+    #[serde(default)]
+    pub templates: std::collections::BTreeMap<String, String>,
+}
+
+pub async fn admin_get_notify_templates(State(st): State<AdminState>) -> ApiResult {
+    Ok(Json(json!({
+        "templates": notify_templates_view(&st).await,
+        "brand": sousou_bot::brand::load(&st.engine).await,
+    })))
+}
+
+pub async fn admin_set_notify_templates(
+    State(st): State<AdminState>,
+    Json(body): Json<NotifyTemplatesReq>,
+) -> ApiResult {
+    // 校验：key 必须存在、变量必须合法；空串 = 恢复默认（从覆盖值中移除）。
+    let mut merged: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for (key, text) in &body.templates {
+        let Some(spec) = sousou_bot::notify::spec(key) else {
+            return Err(ApiError::bad_request(format!("未知通知模板 {key}")));
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > 2000 {
+            return Err(ApiError::bad_request(format!("模板 {} 过长（最多 2000 字）", spec.label)));
+        }
+        sousou_bot::notify::validate(key, trimmed).map_err(ApiError::bad_request)?;
+        merged.insert(key.clone(), trimmed.to_string());
+    }
+    st.engine
+        .storage
+        .put_setting(sousou_bot::notify::SETTINGS_KEY, &json!(merged))
+        .await?;
+    audit(&st, "notify_templates.update", "notify_templates", json!({ "keys": merged.keys().collect::<Vec<_>>() })).await;
+    Ok(Json(json!({ "ok": true, "templates": notify_templates_view(&st).await })))
+}
 
 /// 渠道（Bot）显示名：bot_instances.bot_name；env 主 Bot 无名字时回退 username。
 async fn channel_names_map(st: &AdminState) -> HashMap<String, String> {
@@ -1112,6 +1219,18 @@ async fn mark_withdrawal_paid(
         return Err(ApiError::bad_request("payout_tx_hash is required"));
     }
     let req = st.engine.storage.complete_withdrawal(id, hash).await?;
+    enqueue_notify(
+        &st,
+        req.tg_user_id,
+        "withdrawal_paid",
+        json!({
+            "金额": format!("{:.2}", req.amount_cents as f64 / 100.0),
+            "链": req.chain,
+            "哈希": hash,
+        }),
+        &format!("withdrawal:{id}:paid"),
+    )
+    .await;
     audit(
         &st,
         "withdrawal.paid",
@@ -1137,6 +1256,17 @@ async fn reject_withdrawal(
         return Err(ApiError::bad_request("reason is required"));
     }
     let req = st.engine.storage.reject_withdrawal(id, reason).await?;
+    enqueue_notify(
+        &st,
+        req.tg_user_id,
+        "withdrawal_rejected",
+        json!({
+            "金额": format!("{:.2}", req.amount_cents as f64 / 100.0),
+            "原因": reason,
+        }),
+        &format!("withdrawal:{id}:rejected"),
+    )
+    .await;
     audit(
         &st,
         "withdrawal.reject",
@@ -4477,6 +4607,33 @@ pub async fn admin_review_admission(
         peer.updated_at = Utc::now();
         let _ = st.engine.storage.upsert_peer(&peer).await;
         let _ = st.engine.storage.set_peer_documents_status(peer.id, PEER_STATUS_HIDDEN).await;
+    }
+    // 通知提交人（审核结果回推；事件身份幂等）。
+    if review.submitted_by > 0 {
+        let title = if updated.chat_title.trim().is_empty() {
+            updated.chat_username.clone().unwrap_or_else(|| format!("#{}", updated.chat_id))
+        } else {
+            updated.chat_title.clone()
+        };
+        if body.approve {
+            enqueue_notify(
+                &st,
+                review.submitted_by,
+                "admission_approved",
+                json!({ "频道名": title, "评级": if updated.tier.is_empty() { "F" } else { updated.tier.as_str() } }),
+                &format!("admission:{id}:approved"),
+            )
+            .await;
+        } else {
+            enqueue_notify(
+                &st,
+                review.submitted_by,
+                "admission_rejected",
+                json!({ "频道名": title, "原因": body.note.trim() }),
+                &format!("admission:{id}:rejected"),
+            )
+            .await;
+        }
     }
     audit(
         &st,

@@ -68,6 +68,41 @@ pub async fn enqueue_keyword_rank_reminder(
     }
 }
 
+/// 系统事件触发的主动推送：统一入 `bot_jobs`（`job_kind = "notify"`）。
+///
+/// - `template` 为 `notify::TEMPLATES` 的 key；`vars` 为动态变量 JSON；
+/// - `dedupe_key` 必须是**事件身份**（如 `admission:12:approved`），保证同一事件只发一次；
+/// - `buttons` 可选：`[[[文案, url], ...], ...]` 渲染为内联键盘行。
+pub async fn enqueue_notify(
+    storage: &dyn sousou_core::StorageRepository,
+    bot_username: &str,
+    uid: i64,
+    template: &str,
+    vars: serde_json::Value,
+    dedupe_key: &str,
+    buttons: Option<serde_json::Value>,
+) {
+    if uid <= 0 || bot_username.trim().is_empty() {
+        return;
+    }
+    let mut payload = serde_json::json!({ "template": template, "vars": vars });
+    if let Some(b) = buttons {
+        payload["buttons"] = b;
+    }
+    let job = BotJob {
+        bot_username: bot_username.trim().trim_start_matches('@').to_string(),
+        chat_id: uid,
+        job_kind: "notify".to_string(),
+        dedupe_key: Some(dedupe_key.to_string()),
+        payload,
+        run_at: Utc::now(),
+        ..Default::default()
+    };
+    if let Err(e) = storage.enqueue_bot_job(&job).await {
+        warn!("enqueue notify job failed: {e}");
+    }
+}
+
 /// 每个 Bot 端点一个轻量调度循环；按租约领取到期任务，不在消息处理里 sleep。
 pub fn spawn_worker(
     bot: TgBot,
@@ -143,6 +178,75 @@ async fn execute_job(bot: &TgBot, engine: &Arc<SearchEngine>, job: BotJob) {
                 }
             }
         }
+        "notify" => {
+            let template = job
+                .payload
+                .get("template")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if template.is_empty() {
+                Err("notify payload missing template".to_string())
+            } else {
+                let brand = crate::brand::load(engine).await;
+                let overrides = crate::notify::load_overrides(engine.storage.as_ref()).await;
+                let vars_json = job.payload.get("vars").cloned().unwrap_or(serde_json::json!({}));
+                let vars = crate::notify::vars_from_json(&vars_json);
+                let text = crate::notify::render(template, &brand, &vars, &overrides);
+                let mut req = bot
+                    .send_message(ChatId(job.chat_id), text)
+                    .parse_mode(ParseMode::Html)
+                    .disable_link_preview(true);
+                if let Some(rows) = job.payload.get("buttons").and_then(|b| b.as_array()) {
+                    let mut kb: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+                    for row in rows {
+                        let mut line: Vec<InlineKeyboardButton> = Vec::new();
+                        if let Some(cells) = row.as_array() {
+                            for cell in cells {
+                                let pair = cell.as_array();
+                                let label = pair
+                                    .and_then(|p| p.first())
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let url = pair
+                                    .and_then(|p| p.get(1))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if !label.is_empty() && !url.is_empty() {
+                                    line.push(InlineKeyboardButton::url(
+                                        label.to_string(),
+                                        url.parse().unwrap_or_else(|_| "https://t.me".parse().unwrap()),
+                                    ));
+                                }
+                            }
+                        }
+                        if !line.is_empty() {
+                            kb.push(line);
+                        }
+                    }
+                    if !kb.is_empty() {
+                        req = req.reply_markup(InlineKeyboardMarkup::new(kb));
+                    }
+                }
+                match req.await {
+                    Ok(_) => Ok(()),
+                    Err(e) => {
+                        let text = e.to_string();
+                        // 终态错误：用户拉黑机器人 / 会话不存在 / 用户注销 —— 重试没有意义，按完成处理。
+                        if text.contains("bot was blocked by the user")
+                            || text.contains("chat not found")
+                            || text.contains("user is deactivated")
+                            || text.contains("PEER_ID_INVALID")
+                            || text.contains("CHAT_WRITE_FORBIDDEN")
+                        {
+                            debug!("notify job #{} terminal: {text}", job.id);
+                            Ok(())
+                        } else {
+                            Err(text)
+                        }
+                    }
+                }
+            }
+        }
         "keyword_rank_expiry_reminder" => {
             let key = job
                 .payload
@@ -175,10 +279,12 @@ async fn execute_job(bot: &TgBot, engine: &Arc<SearchEngine>, job: BotJob) {
                 } else {
                     let token = crate::render::query_token(&keyword);
                     let _ = engine.storage.put_query_token(&token, &keyword).await;
-                    let safe_kw = crate::handlers::html_escape(&keyword);
-                    let text = format!(
-                        "🔔 <b>关键词排名广告位到期提醒</b>\n\n关键词：{safe_kw}\n名次：第{rank}名\n\n该名次已到期释放，可返回 <code>/key {safe_kw}</code> 查看最新名次与价格。"
-                    );
+                    let brand = crate::brand::load(engine).await;
+                    let overrides = crate::notify::load_overrides(engine.storage.as_ref()).await;
+                    let mut vars: std::collections::BTreeMap<&'static str, String> = std::collections::BTreeMap::new();
+                    vars.insert("关键词", crate::handlers::html_escape(&keyword));
+                    vars.insert("名次", rank.to_string());
+                    let text = crate::notify::render("keyword_rank_expiry", &brand, &vars, &overrides);
                     let kb = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
                         "查看名次与价格",
                         format!("a:ads.keyword:view:{token}"),

@@ -15,6 +15,7 @@ pub mod pages;
 pub mod queries;
 pub mod jobs;
 pub mod managed_bots;
+pub mod notify;
 pub mod render;
 pub mod render_frame;
 pub mod token_crypto;

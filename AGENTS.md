@@ -213,6 +213,15 @@
 - 当前阶段、本轮范围、未决决策、已知缺口与「下一步」统一记录在仓库根 `PROJECT_STATE.md`；新会话先读它，收尾时更新它。
 - 当前已确认待做（下次开发先做）：运维管理子导航把「收录审核」上移到「内容索引」上方、「频道群组」下方 → `用户列表 / 频道群组 / 收录审核 / 内容索引 / 处置风险 / 规则中心`。
 
+## 11.10 通知层契约（2026-12-21 锁定）
+
+- **边界**：用户动作 → handler 直接 `send_message`（交互回执，不进通知层）；**系统事件 → 通知层**（审核结果、封禁/解封、提现结果、子 Bot 停用、关键词到期）。
+- **唯一实现**：`sousou-bot/src/notify.rs`（模板注册表 + 渲染 + 校验）+ `jobs.rs` 的 `job_kind="notify"` 分支；入队 `jobs::enqueue_notify(storage, bot, uid, template, vars, dedupe_key, buttons)`，落 `bot_jobs`（复用租约/重试）。
+- **幂等**：`dedupe_key` 必须是**事件身份**（如 `admission:{id}:approved`、`user_ban:{uid}:{ts}`），重复触发只发一条。
+- **重试**：瞬时错误（429/5xx/网络）重试 3 次；**终态错误**（bot blocked by user / chat not found / user deactivated / PEER_ID_INVALID / CHAT_WRITE_FORBIDDEN）直接算完成，不重试。
+- **模板可编辑**：默认文案在 `notify::TEMPLATES`，覆盖值存 `app_settings.notify_templates`（JSON map）；系统设置页「通知模板」区块编辑，留空或改回默认 = 恢复内置文案；变量用 `{变量名}`，校验复用 `body_vars`（配置变量全局可用 + 模板声明的动态变量）。
+- **接口**：`GET/POST /api/admin/notify-templates`。
+
 ## 12. 已知坑与恢复手册
 
 1. **前端资源是 `include_str!` 嵌入的**：改 `admin.js` / `admin.css` 后必须 `cargo build -p sousou-server` 并重启；浏览器还要 cache-bust（`?v=...`）或开新标签，否则会看到旧界面。

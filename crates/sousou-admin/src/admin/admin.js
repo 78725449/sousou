@@ -4019,10 +4019,11 @@ async function renderTaskQueue(params) {
 // ----------------------------------------------------------------------------
 
 async function renderSystemSettings() {
-  const [health, ov, brandRes] = await Promise.all([
+  const [health, ov, brandRes, notifyRes] = await Promise.all([
     api('/api/health').catch(() => ({ status: 'error' })),
     api('/api/admin/overview'),
     api('/api/admin/brand').catch(() => ({ brand: {} })),
+    api('/api/admin/notify-templates').catch(() => ({ templates: [] })),
   ]);
   const m = ov.metrics || {};
   const brand = brandRes.brand || {};
@@ -4056,6 +4057,38 @@ async function renderSystemSettings() {
       brandField('brand_menu_button', '左下角发现按钮（BotMenuButton）', brand.menu_button || '{英文}发现', '{英文}发现'),
     ]),
     formActions(h('button', { type: 'submit', class: 'btn btn-primary', text: '保存品牌配置' })));
+  // 通知模板：默认文案在代码里，覆盖值存 app_settings.notify_templates；留空 = 恢复默认。
+  const notifyTemplates = Array.isArray(notifyRes.templates) ? notifyRes.templates : [];
+  const notifyFields = notifyTemplates.map((t) => h('label', { class: 'field' },
+    h('span', { text: `${t.label}${t.overridden ? '（已自定义）' : ''}` }),
+    h('textarea', {
+      class: 'input', name: `notify_${t.key}`, rows: '3',
+      'data-default': t.default,
+      'aria-label': t.label,
+    }, t.effective || t.default),
+    h('small', { class: 'help', text: `${t.description} · 可用变量：${(t.vars || []).map((v) => `{${v}}`).join(' ')}（另可用 {品牌} {英文} {频道} {备用}）` }),
+  ));
+  const saveNotify = async (e, form) => {
+    e.preventDefault();
+    const templates = {};
+    for (const t of notifyTemplates) {
+      const el = form.elements.namedItem(`notify_${t.key}`);
+      const val = String(el?.value || '').trim();
+      // 与默认一致或留空 → 不写入覆盖值（恢复默认）。
+      if (val && val !== String(t.default || '').trim()) templates[t.key] = val;
+    }
+    try {
+      await api('/api/admin/notify-templates', { method: 'POST', body: { templates } });
+      toast('通知模板已保存，Bot 下次推送即生效');
+      await afterMutation();
+    } catch (err) {
+      toast(`保存失败：${errorMessage(err)}`);
+    }
+  };
+  const notifyForm = h('form', { class: 'stack', onsubmit: (e) => saveNotify(e, notifyForm) },
+    formCard('通知模板', '系统事件触发的主动推送统一走通知层（审核结果、封禁/解封、提现结果、子 Bot 停用、到期提醒）。这里改的是文案；留空或改回默认即恢复内置文案。变量用 {变量名} 占位。',
+      notifyFields.length ? notifyFields : [h('p', { class: 'muted', text: '暂无通知模板。' })]),
+    formActions(h('button', { type: 'submit', class: 'btn btn-primary', text: '保存通知模板' })));
   return {
     actions: [refreshButton()],
     body: h('div', { class: 'stack' },
@@ -4066,6 +4099,7 @@ async function renderSystemSettings() {
         tile('待采集任务', fmtCompact(m.queued_crawl_tasks)),
         tile('今日搜索', fmtCompact(m.queries_today))),
       panel('品牌配置', brandForm, { hint: '保存后 Bot 下一条消息即按新品牌渲染；Telegram 个人资料与命令菜单在 Bot 重启后刷新。' }),
+      panel('通知模板', notifyForm, { hint: '默认文案在代码中，修改后的覆盖值存 app_settings；保存后 Bot 下次推送即生效。' }),
       h('h2', { class: 'group-title', text: '后台任务' }),
       h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, (ov.jobs || {})[key], staleMin))),
       panel('配置边界', h('div', { class: 'stack' },

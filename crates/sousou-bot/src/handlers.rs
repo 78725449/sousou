@@ -556,15 +556,21 @@ async fn sweep_sub_bot_profiles(handles: &Arc<dashmap::DashMap<String, SubBotHan
             );
             if inst.profile_aligned {
                 if let Some(owner) = inst.owner_tg_uid.filter(|uid| *uid > 0) {
-                    let bot = crate::profile::bot_for_token(&token);
+                    // 主动推送统一走通知层（事件身份幂等；瞬时失败重试）。
                     let fields = drift.join(" / ");
-                    let text = format!(
-                        "⚠️ 检测到机器人 @{} 的资料与平台要求不一致（{}）。\n请在 @BotFather 恢复包含品牌关键词的名称，并同步平台简介/描述；重新对齐前将暂停推广收益相关能力。",
-                        inst.bot_username, fields
-                    );
-                    if let Err(e) = bot.send_message(UserId(owner as u64), text).await {
-                        warn!("notify sub-bot owner {owner} failed: {e}");
-                    }
+                    crate::jobs::enqueue_notify(
+                        engine.storage.as_ref(),
+                        &brand.name,
+                        owner,
+                        "sub_bot_drift",
+                        serde_json::json!({
+                            "机器人用户名": inst.bot_username,
+                            "字段": fields,
+                        }),
+                        &format!("sub_bot_drift:{}:{owner}", inst.bot_username),
+                        None,
+                    )
+                    .await;
                 }
             }
         }

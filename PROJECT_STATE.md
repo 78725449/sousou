@@ -14,6 +14,8 @@
 
 ## 已完成（最近）
 
+- 通知层落地：`notify.rs` + `bot_jobs` 的 `notify` 分支 + 模板存 `app_settings.notify_templates`（系统设置页可编辑）；已接入审核结果 / 封禁解封 / 提现结果 / 子 Bot 资料漂移 / 关键词到期；索引过滤提前到候选源（已隐藏不占召回名额）。
+
 - `1852542` 全局可见性状态收敛（迁移 `0048`：`tg_peers.status` / `indexed_documents.status` = `indexed|hidden`；`admission_reviews.flow_status` 去 `down`；新增 `tg_users` 昵称缓存）。
 - 标记列唯一推导 `sousou_algo::peer_marks` / `document_marks`（主体 15 类、内容 4 类）。
 - 渠道/来源/类型/内容统一两行单元格（上昵称站内、下用户名外链；无用户名两行同一站内链接）。

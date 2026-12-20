@@ -206,6 +206,10 @@ impl CandidateSource for HybridVectorStore {
                         if let Some(payload) = pt.payload {
                             if let Some(doc_val) = payload.get("doc") {
                                 if let Ok(doc) = serde_json::from_value::<IndexedDocument>(doc_val.clone()) {
+                                    // 已隐藏内容不占召回名额（payload 带状态，先过滤）。
+                                    if !doc.is_indexed() {
+                                        continue;
+                                    }
                                     hits.push(RecalledCandidate {
                                         document: doc,
                                         lexical_rank: None,
@@ -229,10 +233,12 @@ impl CandidateSource for HybridVectorStore {
             .fallback_mem
             .iter()
             .filter(|entry| {
-                request
-                    .category_filter
-                    .map(|cat| entry.value().1.doc_kind == cat)
-                    .unwrap_or(true)
+                let doc = &entry.value().1;
+                doc.is_indexed()
+                    && request
+                        .category_filter
+                        .map(|cat| doc.doc_kind == cat)
+                        .unwrap_or(true)
             })
             .map(|entry| {
                 let (vec, doc) = entry.value();

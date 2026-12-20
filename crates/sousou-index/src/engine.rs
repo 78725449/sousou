@@ -331,10 +331,12 @@ impl SearchEngine {
                 .list_peer_top_documents(peer.id, 100_000)
                 .await?
                 .into_iter()
-                .filter(|d| d.has_vector)
+                .filter(|d| d.has_vector && d.is_indexed())
                 .collect();
             if let Ok(Some(card)) = self.storage.get_document(&format!("peer:{}", peer.id)).await {
-                docs.push(card);
+                if card.is_indexed() {
+                    docs.push(card);
+                }
             }
             for chunk in docs.chunks(32) {
                 let inputs: Vec<String> = chunk.iter().map(|d| format!("{} {} {}", d.title, d.peer_title, d.body)).collect();
