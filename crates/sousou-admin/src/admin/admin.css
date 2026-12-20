@@ -639,16 +639,27 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .chip.chip-human { background: var(--mute-bg); color: var(--text-2); }
 .workorder-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 10px; background: var(--surface-2); }
 /* 审核工单：三列网格，首行 = 类型 / 分类 / 语言，第二行 = 四个风险开关，第三行 = 未成年风险 + 理由(占两列) */
-.workorder-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; align-items: end; }
+.workorder-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; align-items: center; }
 .workorder-grid > * { min-width: 0; }
 .workorder-col { min-width: 0; }
 .workorder-span-2 { grid-column: span 2; }
 .workorder-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
 .workorder-toggle > input[type="checkbox"] { flex: none; width: 16px; height: 16px; }
 .workorder-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+/* 字段行：标题（+帮助+徽标） 与 控件 同一行，先标题后控件 */
+.workorder-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.workorder-field > .workorder-label { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--text-2); font-weight: 600; white-space: nowrap; }
+.workorder-field > .workorder-control { flex: 1 1 auto; min-width: 0; display: flex; }
+.workorder-field > .workorder-control > * { flex: 1 1 auto; min-width: 0; }
+.workorder-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.workorder-toggle > .workorder-label { display: flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--text-2); font-weight: 600; min-width: 0; }
+.workorder-decision.is-full { display: block; }
+.workorder-decision.is-full .seg { display: flex; width: 100%; }
+.workorder-decision.is-full .seg button { flex: 1 1 0; }
+/* 抽屉底部悬浮动作行 */
+.drawer-foot { position: sticky; bottom: 0; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--surface); display: flex; justify-content: flex-end; gap: 8px; }
+.drawer-foot .btn { min-width: 120px; }
 .workorder-grid .workorder-select { width: 100%; }
-.workorder-toggles { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
-.workorder-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
 .workorder-toggle > span { min-width: 0; }
 .workorder-decision { display: flex; align-items: center; gap: 8px; }
 .workorder-decision.is-approve .seg button[aria-pressed="true"] { color: var(--good-fg); }

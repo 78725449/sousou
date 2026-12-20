@@ -3205,6 +3205,18 @@ function infoDot(text) {
   return dot;
 }
 
+// 悬浮帮助：鼠标移入/聚焦显示，移出/失焦隐藏（与 infoDot 的点击式提示并存）。
+function helpTip(text) {
+  const dot = h('button', { type: 'button', class: 'info-dot', 'aria-label': text, text: 'i' });
+  const open = () => showTip(dot, text);
+  const close = () => { const t = document.getElementById('ui-tip'); if (t) t.hidden = true; };
+  dot.addEventListener('mouseenter', open);
+  dot.addEventListener('focus', open);
+  dot.addEventListener('mouseleave', close);
+  dot.addEventListener('blur', close);
+  return dot;
+}
+
 function showTip(anchor, text) {
   let tip = document.getElementById('ui-tip');
   if (!tip) {
@@ -3274,7 +3286,7 @@ function switchEl({ checked, disabled = false, label = '', onChange }) {
   return h('label', { class: 'switch', title: label }, input, h('span', { class: 'track' }));
 }
 
-function openDrawer(title, body) {
+function openDrawer(title, body, footer = null) {
   closeDrawer();
   const backdrop = h('div', { class: 'drawer-backdrop' });
   backdrop.addEventListener('click', closeDrawer);
@@ -3282,7 +3294,8 @@ function openDrawer(title, body) {
     h('div', { class: 'drawer-head' },
       h('h2', { class: 'drawer-title', text: title }),
       button('关闭', closeDrawer, 'btn btn-sm btn-quiet')),
-    h('div', { class: 'drawer-body' }, body));
+    h('div', { class: 'drawer-body' }, body),
+    footer ? h('div', { class: 'drawer-foot' }, footer) : null);
   document.body.append(backdrop, panel);
   document.addEventListener('keydown', drawerEsc);
   setTimeout(() => panel.querySelector('button')?.focus(), 0);
@@ -3607,6 +3620,18 @@ async function renderSubmissionQueue(params) {
   const MINOR_OPTIONS = [['none', '无'], ['possible', '可能'], ['likely', '高']];
   const LANG_OPTIONS = [['', '未判断'], ['zh', '中文'], ['en', '英文'], ['ru', '俄文'], ['ja', '日文'], ['ko', '韩文'], ['other', '其他']];
   const AI_VERDICT_LABEL = { accept: '建议通过', reject: '建议驳回', review: '需人工判断' };
+  const FIELD_HELP = {
+    类型: '频道 / 群组（由机器人侧强特征判定，可人工纠正）。',
+    分类: '内容分类（收录时打标）；改动会立即写入该频道/群组。',
+    语言: '内容主语言（AI 初筛或人工判断）。',
+    网赌: '频道本身是网赌平台或推广网赌。',
+    '诈骗 / 灰产': '诈骗、洗钱、跑分、黑产等。',
+    其他违法: '毒品、武器、泄露数据等违法内容。',
+    成人内容: '成人 / 色情内容标签（仅标签，成人内容本身允许）。',
+    未成年风险: '涉未成年线索：无 / 可能 / 高。',
+    理由: '一句话审核结论（会存档到 human_result）。',
+    驳回理由: '必填；会通过通知层推送给提交人。',
+  };
   // 工单字段：human 覆盖优先，其次 AI 预填（AI 帮助人填表）。
   const workOrderValues = (r, human) => {
     const ai = r.ai_result && typeof r.ai_result === 'object' ? r.ai_result : {};
@@ -3620,6 +3645,13 @@ async function renderSubmissionQueue(params) {
       reason: human.reason ?? ai.reason ?? '',
     };
   };
+  // 字段行：标题 + 帮助按钮 与 选择器 同一行（先标题后选择器）。
+  const fieldRow = (label, helpText, control, extra = null) => h('div', { class: 'workorder-field' },
+    h('div', { class: 'workorder-label' },
+      h('span', { text: label }),
+      helpText ? helpTip(helpText) : null,
+      extra),
+    h('div', { class: 'workorder-control' }, control));
   const workOrderEditor = (r, human, kindSelect, categorySelect) => {
     const ai = r.ai_result && typeof r.ai_result === 'object' ? r.ai_result : {};
     const hasAi = Object.keys(ai).length > 0;
@@ -3635,50 +3667,47 @@ async function renderSubmissionQueue(params) {
         text: fromAi ? 'AI 预填' : '人工',
       });
     };
-    const labelRow = (key, text) => h('span', { class: 'row actions-nowrap' }, h('span', { text }), tag(key));
-
-    // 第 1 行：类型 / 分类 / 语言（三个选择器并排）
     const langVal = values.language || '';
     const langOptions = LANG_OPTIONS.some(([v]) => v === langVal) || !langVal
       ? LANG_OPTIONS
       : [...LANG_OPTIONS, [langVal, langVal]];
-    grid.append(
-      h('label', { class: 'field' }, h('span', { text: '类型' }), kindSelect),
-      h('label', { class: 'field' }, h('span', { text: '分类' }), categorySelect),
-      h('label', { class: 'field' }, labelRow('language', '语言'), selectMenu({
-        value: langVal, options: langOptions, ariaLabel: '语言',
-        className: 'workorder-select',
-        onChange: (v) => setValue('language', v),
-      })),
-    );
 
-    // 第 2 行：四个风险开关（2×2，开关组件与全站一致）
-    const toggles = h('div', { class: 'workorder-toggles' });
+    // 第 1 行：类型 | 分类（一行两个）
+    grid.append(
+      fieldRow('类型', FIELD_HELP['类型'], kindSelect),
+      fieldRow('分类', FIELD_HELP['分类'], categorySelect),
+    );
+    // 第 2 行：语言 | 未成年风险（一行两个）
+    grid.append(
+      fieldRow('语言', FIELD_HELP['语言'], selectMenu({
+        value: langVal, options: langOptions, ariaLabel: '语言',
+        className: 'workorder-select', onChange: (v) => setValue('language', v),
+      }), tag('language')),
+      fieldRow('未成年风险', FIELD_HELP['未成年风险'], selectMenu({
+        value: values.minor_risk, options: MINOR_OPTIONS, ariaLabel: '未成年风险',
+        className: 'workorder-select', onChange: (v) => setValue('minor_risk', v),
+      }), tag('minor_risk')),
+    );
+    // 第 3-4 行：四个风险开关（一行两个）
     for (const [key, label] of [
       ['is_gambling', '网赌'], ['is_fraud', '诈骗 / 灰产'],
       ['is_other_illegal', '其他违法'], ['adult_content', '成人内容'],
     ]) {
       const input = h('input', { type: 'checkbox', checked: values[key] });
       input.addEventListener('change', () => setValue(key, input.checked));
-      toggles.append(h('div', { class: 'workorder-toggle' },
-        labelRow(key, label),
+      grid.append(h('div', { class: 'workorder-toggle' },
+        h('div', { class: 'workorder-label' },
+          h('span', { text: label }), helpTip(FIELD_HELP[label] || ''), tag(key)),
         h('label', { class: 'switch', title: label }, input, h('span', { class: 'track' }))));
     }
-    grid.append(toggles);
-
-    // 第 3 行：未成年风险（选择器） + 理由（占两列）
-    grid.append(
-      h('label', { class: 'field' }, labelRow('minor_risk', '未成年风险'), selectMenu({
-        value: values.minor_risk, options: MINOR_OPTIONS, ariaLabel: '未成年风险',
-        className: 'workorder-select',
-        onChange: (v) => setValue('minor_risk', v),
-      })),
-      h('label', { class: 'field workorder-span-2' }, labelRow('reason', '理由'),
+    // 最后一行：理由（占满整行）
+    grid.append(h('div', { class: 'workorder-field workorder-span-2' },
+      h('div', { class: 'workorder-label' }, h('span', { text: '理由' }), helpTip(FIELD_HELP['理由']), tag('reason')),
+      h('div', { class: 'workorder-control' },
         h('input', {
           class: 'input', type: 'text', value: values.reason,
           placeholder: '一句话结论（可选）', oninput: (e) => setValue('reason', e.target.value),
-        })),
-    );
+        }))));
     Object.assign(human, values);
 
     // AI 建议（一行小字，不抢眼；无 AI 时显示纯人工填写）。
@@ -3701,6 +3730,7 @@ async function renderSubmissionQueue(params) {
     const capTip = caps.length ? caps.map((c) => `${c.on ? '✅' : '⛔'} ${c.label}`).join('\n') : '暂无已接入能力';
     const pending = ['pending_review', 'pending_rating'].includes(r.lifecycle_status);
     const noteField = h('textarea', { class: 'input', name: 'note', rows: '2', placeholder: '驳回时必填，会推送给提交人' });
+    const reviewNoteField = h('textarea', { class: 'input', name: 'review_note', rows: '2', placeholder: '审核备注（可选，仅存档）' });
     const kindSelect = selectMenu({
       value: r.kind === 'group' ? 'group' : 'channel',
       options: [['channel', '📣 频道'], ['group', '👥 群组']],
@@ -3716,24 +3746,29 @@ async function renderSubmissionQueue(params) {
         toast('分类已更新');
       },
     });
-    // 审核结论：收录 / 驳回 = 选择器（分段控件），驳回时才展开理由。
+    // 审核结论：收录 / 驳回 = 占满整行的互斥分段按钮；驳回→驳回理由，收录→审核备注。
     const decisionWrap = h('div', { class: 'stack' });
     let decisionMode = 'approve';
     const renderDecision = (mode) => {
       decisionMode = mode;
+      const noteBlock = mode === 'reject'
+        ? h('label', { class: 'field' },
+          h('span', { class: 'row actions-nowrap' }, h('span', { text: '驳回理由（必填，会推送给提交人）' }), helpTip(FIELD_HELP['驳回理由'])),
+          noteField)
+        : h('label', { class: 'field' },
+          h('span', { class: 'row actions-nowrap' }, h('span', { text: '审核备注（可选，仅存档）' })),
+          reviewNoteField);
       decisionWrap.replaceChildren(
-        h('div', { class: `workorder-decision ${mode === 'approve' ? 'is-approve' : 'is-reject'}` },
+        h('div', { class: `workorder-decision is-full ${mode === 'approve' ? 'is-approve' : 'is-reject'}` },
           segmented([['approve', '收录'], ['reject', '驳回']], mode, (v) => renderDecision(v), '审核结论')),
-        mode === 'reject'
-          ? h('label', { class: 'field' }, h('span', { text: '驳回理由（必填，会推送给提交人）' }), noteField)
-          : null,
+        noteBlock,
       );
     };
     renderDecision(decisionMode);
     const applyBtn = button('应用', async () => {
       if (!pending) { toast('该记录已处理'); return; }
       const approve = decisionMode === 'approve';
-      const note = noteField.value.trim();
+      const note = (approve ? reviewNoteField.value : noteField.value).trim();
       if (!approve && !note) { toast('驳回必须填写原因'); return; }
       const kind = kindSelect.querySelector('.select-menu-label')?.textContent?.includes('群组') ? 'group' : 'channel';
       const body = { approve, note, human_result: human, corrected_kind: kind || r.kind };
@@ -3741,19 +3776,19 @@ async function renderSubmissionQueue(params) {
       toast(approve ? '已收录（F）' : '已驳回');
       await afterMutation();
     }, 'btn btn-primary');
-    // 抽屉只放「列表里没有的」：审核结论 + 审核工单 + 提交与审核。
+    // 抽屉只放「列表里没有的」：审核结论（互斥按钮） + 工单 + 六项元信息（无标题、两列三行）。
     openDrawer(r.chat_title || r.chat_username || `#${r.id}`, h('div', { class: 'stack' },
-      pending ? drawerSection('审核结论', h('div', { class: 'stack' }, decisionWrap, h('div', { class: 'drawer-actions' }, applyBtn))) : null,
-      pending ? drawerSection('审核工单', workOrderEditor(r, human, kindSelect, categorySelect)) : null,
-      drawerSection('提交与审核', infoGrid([
+      pending ? decisionWrap : null,
+      pending ? workOrderEditor(r, human, kindSelect, categorySelect) : null,
+      infoGrid([
         ['提交时间', time(r.created_at)],
         ['等待时长', `${(r.wait_hours || 0).toFixed(1)} 小时`],
         ['机器人管理员', r.live_bot_admin ? '✅' : '❌'],
         ['机器人能力', caps.length ? h('span', { title: capTip, text: `${caps.filter((c) => c.on).length}/${caps.length}` }) : '—'],
         ['审核备注', r.review_note || '—'],
         ['审核时间', r.reviewed_at ? time(r.reviewed_at) : '—'],
-      ])),
-    ));
+      ]),
+    ), pending ? h('div', { class: 'drawer-actions' }, applyBtn) : null);
   };
   const columns = [
     { label: '渠道', render: (r) => channelCell(r, (ch) => go({ channel: ch })) },
