@@ -1,5 +1,6 @@
 pub mod ads;
 pub mod keywords;
+pub mod marks;
 pub mod pipeline;
 pub mod query;
 pub mod simhash;
@@ -14,6 +15,7 @@ pub use pipeline::HomeMixerPipeline;
 pub use query::{normalize_cjk, QueryHydrator};
 pub use simhash::{compute_simhash, hamming_distance, GLOBAL_JIEBA};
 pub use quality::{content_quality, is_keyword_stuffed, QualityTier};
+pub use marks::{document_marks, peer_marks};
 pub use tgcred::{compute_tgcred_and_scam_risk, PeerScoreOutput};
 pub use vertical::{current as current_vertical_profile, GenericProfile, VerticalProfile, VideoProfile};
 pub use video_vertical::{

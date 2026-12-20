@@ -160,7 +160,7 @@ pub fn evaluate_channel(
     let fresh = freshness(now, Some(last), w.channel.freshness_half_life_hours);
     let score = clamp01(w.channel.quality * q + w.channel.freshness * fresh);
     let qualified = peer.peer_type == "channel"
-        && peer.status == "active"
+        && peer.is_indexed()
         && is_collected_tier(&peer.tier)
         && !peer.impersonation_risk
         && peer.member_count >= w.thresholds.channel_min_members
@@ -200,7 +200,7 @@ pub fn evaluate_group(
     let score = clamp01(w.group.online * online + w.group.activity * activity + w.group.freshness * fresh);
     let zombie = peer.member_count >= 5000 && raw_online_ratio < 0.003 && posters < 0.002;
     let qualified = matches!(peer.peer_type.as_str(), "group" | "forum")
-        && peer.status == "active"
+        && peer.is_indexed()
         && is_collected_tier(&peer.tier)
         && !peer.impersonation_risk
         && peer.member_count >= w.thresholds.group_min_members
@@ -241,7 +241,7 @@ pub fn evaluate_video(
         score = clamp01(score * 0.7);
     }
     let source_ok = source_peer.is_some_and(|p| {
-        p.status == "active" && !p.impersonation_risk && is_collected_tier(&p.tier)
+        p.is_indexed() && !p.impersonation_risk && is_collected_tier(&p.tier)
     }) && source_quality.is_some_and(|q| q >= GRADE_E_MIN);
     let qualified = !vq.is_bait_clip && source_ok && score >= GRADE_E_MIN;
     BoardEval { score, qualified }
@@ -280,7 +280,7 @@ pub fn evaluate_newcomer(
     let in_window = is_f && age_days.is_some_and(|d| d <= window);
     let qualified = in_window
         && matches!(peer.peer_type.as_str(), "channel" | "group" | "forum")
-        && peer.status == "active"
+        && peer.is_indexed()
         && is_collected_tier(&peer.tier)
         && !peer.impersonation_risk
         && peer.member_count >= w.thresholds.newcomer_min_members
@@ -311,7 +311,7 @@ mod tests {
             impersonation_risk: false,
             is_nsfw: false,
             simhash: 0,
-            status: "active".into(),
+            status: sousou_core::PEER_STATUS_INDEXED.into(),
             tier: "E".to_string(),
             tier_since: Some(chrono::Utc::now()),
             resident_account_id: None,
@@ -358,6 +358,7 @@ mod tests {
             is_nsfw: false,
             has_vector: false,
             tier: String::new(),
+            status: sousou_core::PEER_STATUS_INDEXED.to_string(),
             views,
             forwards,
             replies: 0,

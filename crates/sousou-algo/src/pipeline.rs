@@ -125,6 +125,13 @@ impl HomeMixerPipeline {
             }
         }
         let blacklisted = self.storage.blacklisted_peers(&peer_keys).await.unwrap_or_default();
+        // 内容级可见性（索引开关关闭 = 已隐藏）：候选来自索引 payload，可能滞后，统一查库判定。
+        let candidate_doc_ids: Vec<String> = merged.keys().cloned().collect();
+        let hidden_docs = self
+            .storage
+            .hidden_document_ids(&candidate_doc_ids)
+            .await
+            .unwrap_or_default();
 
         // Stage 4: Visibility & Vertical Sub-Filter (Blacklist + Safe-iOS + Video [>15m / 4K / Sub])
         let mut visible_candidates = Vec::with_capacity(merged.len());
@@ -132,10 +139,13 @@ impl HomeMixerPipeline {
 
         for (_, cand) in merged {
             let doc = &cand.document;
+            if hidden_docs.contains(&doc.doc_id) {
+                continue;
+            }
             if let Some(peer) = peers_map.get(&doc.peer_id) {
                 // Only `active` peers are searchable: blacklisted (taken down), pending
                 // (held by curation for review) and dead (retired) peers stay hidden.
-                if matches!(peer.status.as_str(), "blacklisted" | "pending" | "dead") {
+                if !peer.is_indexed() {
                     continue;
                 }
             }

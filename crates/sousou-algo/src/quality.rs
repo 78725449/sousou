@@ -149,7 +149,7 @@ mod tests {
             impersonation_risk: false,
             is_nsfw: false,
             simhash: 0,
-            status: "active".into(),
+            status: sousou_core::PEER_STATUS_INDEXED.into(),
             tier: "E".to_string(),
             tier_since: Some(chrono::Utc::now()),
             resident_account_id: None,

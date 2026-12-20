@@ -16,27 +16,12 @@ pub const CONTENT_BOARD_LIMIT: usize = 50;
 /// 频道/群组与收录内容统一的生命周期判定（Bot / Admin 共用）。
 pub fn content_lifecycle_status(
     peer: Option<&TgPeer>,
-    review: Option<&AdmissionReview>,
+    _review: Option<&AdmissionReview>,
 ) -> &'static str {
-    if let Some(p) = peer {
-        if matches!(p.status.as_str(), "dead" | "blacklisted") {
-            return "down";
-        }
-    }
-    if let Some(r) = review {
-        match r.flow_status.as_str() {
-            "pending_review" => return "pending_review",
-            "pending_rating" => return "pending_rating",
-            "rejected" => return "rejected",
-            "human_rejected" => return "human_rejected",
-            "approved" => return "active",
-            _ => {}
-        }
-    }
+    // 内容/主体的可见性只有两态：已索引 / 已隐藏（审核流程归 admission_reviews 管）。
     match peer {
-        Some(p) if p.status == "active" && p.is_collected_tier() => "active",
-        Some(_) => "pending_review",
-        None => "down",
+        Some(p) if p.is_indexed() => "indexed",
+        _ => "hidden",
     }
 }
 
@@ -144,7 +129,7 @@ pub async fn build_content_boards(storage: &dyn StorageRepository) -> serde_json
         .iter()
         .filter_map(|d| {
             let peer = peers.get(&d.peer_id);
-            if content_lifecycle_status(peer, reviews.get(&d.peer_id)) != "active" {
+            if content_lifecycle_status(peer, reviews.get(&d.peer_id)) != "indexed" || !d.is_indexed() {
                 return None;
             }
             content_board_item(d, peer)

@@ -46,6 +46,7 @@ const KEYWORD_TRAFFIC_SQL: &str = include_str!("../../../migrations/0044_keyword
 const TRAFFIC_UNIFIED_SQL: &str = include_str!("../../../migrations/0045_traffic_unified.sql");
 const CLONE_BOT_HOME_MENU_SQL: &str = include_str!("../../../migrations/0046_clone_bot_home_menu.sql");
 const ADMISSION_REVIEW_SQL: &str = include_str!("../../../migrations/0047_admission_review.sql");
+const VISIBILITY_STATUS_SQL: &str = include_str!("../../../migrations/0048_visibility_status.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -376,6 +377,7 @@ impl PostgresRedisStorage {
             ("0045_traffic_unified", TRAFFIC_UNIFIED_SQL),
             ("0046_clone_bot_home_menu", CLONE_BOT_HOME_MENU_SQL),
             ("0047_admission_review", ADMISSION_REVIEW_SQL),
+            ("0048_visibility_status", VISIBILITY_STATUS_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -835,6 +837,7 @@ impl PostgresRedisStorage {
             impressions: row.get::<i64, _>("impressions") as u64,
             clicks: row.get::<i64, _>("clicks") as u64,
             simhash: row.get::<i64, _>("simhash") as u64,
+            status: row.try_get("status").unwrap_or_else(|_| "indexed".to_string()),
             published_at: row.get("published_at"),
             indexed_at: row.get("indexed_at"),
         }
@@ -944,7 +947,7 @@ impl StorageRepository for PostgresRedisStorage {
     }
 
     async fn list_all_peers(&self) -> Result<Vec<TgPeer>> {
-        let rows = sqlx::query("SELECT * FROM tg_peers WHERE status IN ('active', 'pending')")
+        let rows = sqlx::query("SELECT * FROM tg_peers WHERE status = 'indexed'")
             .fetch_all(&self.pg)
             .await
             .map_err(|e| SousouError::Storage(e.to_string()))?;
@@ -1028,9 +1031,9 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO indexed_documents (
                 doc_id, doc_kind, peer_id, peer_username, peer_title, message_id, url, title, body,
                 media_codes, media_meta, media_fingerprint, is_nsfw, has_vector, tier, views, forwards,
-                replies, impressions, clicks, simhash, published_at, entity_keys, profile_version,
+                replies, impressions, clicks, simhash, status, published_at, entity_keys, profile_version,
                 indexed_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,NOW())
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,NOW())
             ON CONFLICT (doc_id) DO UPDATE SET
                 title = EXCLUDED.title,
                 body = EXCLUDED.body,
@@ -1045,6 +1048,7 @@ impl StorageRepository for PostgresRedisStorage {
                 views = GREATEST(indexed_documents.views, EXCLUDED.views),
                 forwards = GREATEST(indexed_documents.forwards, EXCLUDED.forwards),
                 simhash = EXCLUDED.simhash,
+                status = EXCLUDED.status,
                 indexed_at = NOW()
             "#,
         )
@@ -1069,6 +1073,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(doc.impressions as i64)
         .bind(doc.clicks as i64)
         .bind(doc.simhash as i64)
+        .bind(if doc.status.trim().is_empty() { "indexed".to_string() } else { doc.status.clone() })
         .bind(doc.published_at)
         .bind(&doc.media_codes)
         .bind(active_profile_version())
@@ -1438,10 +1443,10 @@ impl StorageRepository for PostgresRedisStorage {
         .map_err(|e| SousouError::Storage(e.to_string()))?;
         if rule_type == "peer_id" {
             if let Ok(pid) = pattern.parse::<i64>() {
-                self.set_peer_status(pid, "blacklisted").await?;
+                self.set_peer_status(pid, "hidden").await?;
             }
         } else if rule_type == "username" {
-            sqlx::query("UPDATE tg_peers SET status = 'blacklisted', updated_at = NOW() WHERE LOWER(username) = LOWER($1)")
+            sqlx::query("UPDATE tg_peers SET status = 'hidden', updated_at = NOW() WHERE LOWER(username) = LOWER($1)")
                 .bind(pattern.trim_start_matches('@'))
                 .execute(&self.pg)
                 .await
@@ -3984,7 +3989,7 @@ impl StorageRepository for PostgresRedisStorage {
                 (SELECT COALESCE(SUM(amount_cents), 0)::bigint FROM withdrawal_requests WHERE status = 'pending') AS wd_cents,
                 (SELECT COUNT(*) FROM ad_orders WHERE status = 'pending_review') AS ads_pending,
                 (SELECT COUNT(*) FROM content_reports WHERE status = 'open') AS reports_open,
-                (SELECT COUNT(*) FROM tg_peers WHERE status = 'pending') AS peers_pending
+                (SELECT COUNT(*) FROM admission_reviews WHERE flow_status IN ('pending_review','pending_rating')) AS peers_pending
             "#,
         )
         .fetch_one(&self.pg)
@@ -4211,14 +4216,14 @@ impl StorageRepository for PostgresRedisStorage {
         let pattern: String = row.get("pattern");
         if rule_type == "peer_id" {
             if let Ok(pid) = pattern.parse::<i64>() {
-                sqlx::query("UPDATE tg_peers SET status = 'active', updated_at = NOW() WHERE id = $1 AND status = 'blacklisted'")
+                sqlx::query("UPDATE tg_peers SET status = 'indexed', updated_at = NOW() WHERE id = $1 AND status = 'hidden'")
                     .bind(pid)
                     .execute(&self.pg)
                     .await
                     .map_err(db_err)?;
             }
         } else if rule_type == "username" {
-            sqlx::query("UPDATE tg_peers SET status = 'active', updated_at = NOW() WHERE LOWER(username) = LOWER($1) AND status = 'blacklisted'")
+            sqlx::query("UPDATE tg_peers SET status = 'indexed', updated_at = NOW() WHERE LOWER(username) = LOWER($1) AND status = 'hidden'")
                 .bind(pattern.trim_start_matches('@'))
                 .execute(&self.pg)
                 .await
@@ -4235,6 +4240,80 @@ impl StorageRepository for PostgresRedisStorage {
             .await
             .map_err(db_err)?;
         Ok(res.rows_affected() > 0)
+    }
+
+    async fn set_document_status(&self, doc_id: &str, status: &str) -> Result<bool> {
+        let res = sqlx::query("UPDATE indexed_documents SET status = $2 WHERE doc_id = $1")
+            .bind(doc_id)
+            .bind(status)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn set_peer_documents_status(&self, peer_id: i64, status: &str) -> Result<usize> {
+        let res = sqlx::query("UPDATE indexed_documents SET status = $2 WHERE peer_id = $1")
+            .bind(peer_id)
+            .bind(status)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() as usize)
+    }
+
+    async fn hidden_document_ids(&self, doc_ids: &[String]) -> Result<std::collections::HashSet<String>> {
+        if doc_ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT doc_id FROM indexed_documents WHERE doc_id = ANY($1) AND status = 'hidden'",
+        )
+        .bind(doc_ids)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    async fn get_user_profiles(&self, tg_user_ids: &[i64]) -> Result<HashMap<i64, TgUserProfile>> {
+        if tg_user_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query(
+            "SELECT tg_user_id, username, nickname FROM tg_users WHERE tg_user_id = ANY($1)",
+        )
+        .bind(tg_user_ids)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        let mut out = HashMap::new();
+        for r in rows {
+            let uid: i64 = r.get("tg_user_id");
+            out.insert(uid, TgUserProfile {
+                tg_user_id: uid,
+                username: r.try_get("username").unwrap_or_default(),
+                nickname: r.try_get("nickname").unwrap_or_default(),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn upsert_user_profile(&self, profile: &TgUserProfile) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO tg_users (tg_user_id, username, nickname, updated_at) VALUES ($1,$2,$3,NOW()) \
+             ON CONFLICT (tg_user_id) DO UPDATE SET \
+               username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE tg_users.username END, \
+               nickname = CASE WHEN EXCLUDED.nickname <> '' THEN EXCLUDED.nickname ELSE tg_users.nickname END, \
+               updated_at = NOW()",
+        )
+        .bind(profile.tg_user_id)
+        .bind(profile.username.trim().trim_start_matches('@'))
+        .bind(profile.nickname.trim())
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(())
     }
 
     async fn set_peer_tier(

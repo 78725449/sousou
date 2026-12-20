@@ -1,7 +1,7 @@
 use chrono::Utc;
 use scraper::{Html, Selector};
 use sha2::{Digest, Sha256};
-use sousou_core::{DocKind, IndexedDocument, MediaMeta, Result, SousouError};
+use sousou_core::{DocKind, IndexedDocument, MediaMeta, Result, SousouError, PEER_STATUS_INDEXED};
 use std::time::Duration;
 
 /// Fetches and parses `telegra.ph` and Instant View articles into clean searchable documents.
@@ -109,6 +109,7 @@ impl ArticleExtractor {
             is_nsfw: false,
             has_vector: true,
             tier: String::new(),
+            status: PEER_STATUS_INDEXED.to_string(),
             views: 0,
             forwards: 0,
             replies: 0,

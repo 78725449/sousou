@@ -144,7 +144,7 @@ impl ThreeChannelCrawler {
                 let peer_id = deterministic_peer_id(&uname);
                 let existing = self.engine.storage.get_peer(peer_id).await.ok().flatten();
                 // Taken-down peers stay down: never re-ingest them through discovery.
-                if existing.as_ref().is_some_and(|p| p.status == "blacklisted")
+                if existing.as_ref().is_some_and(|p| p.status == PEER_STATUS_HIDDEN)
                     || self
                         .engine
                         .storage
@@ -246,11 +246,11 @@ impl ThreeChannelCrawler {
                 let mut peer = output.peer.clone();
                 peer.is_nsfw |= ai_adult;
                 if held {
-                    peer.status = "pending".into();
+                    peer.status = PEER_STATUS_HIDDEN.into();
                     peer.tier = String::new();
                     peer.tier_since = None;
                 } else if let Some(tier) = approved_tier {
-                    peer.status = "active".into();
+                    peer.status = PEER_STATUS_INDEXED.into();
                     peer.tier = tier.to_string();
                     peer.tier_since = Some(chrono::Utc::now());
                 }
@@ -546,14 +546,14 @@ impl ThreeChannelCrawler {
             .find_peers_by_title(&candidate.title)
             .await?
             .into_iter()
-            .filter(|t| t.status != "dead" && curation::same_chat(t, candidate))
+            .filter(|t| t.is_indexed() && curation::same_chat(t, candidate))
             .collect();
         if twins.is_empty() {
             return Ok(Twins::None);
         }
         for t in &twins {
             let admin = matches!(self.engine.storage.get_peer_review(t.id).await, Ok(Some(r)) if r.source == "admin");
-            if admin || t.status == "blacklisted" {
+            if admin || !t.is_indexed() {
                 return Ok(Twins::KeepOther(t.username.clone().unwrap_or_default()));
             }
         }
@@ -614,12 +614,12 @@ impl ThreeChannelCrawler {
                 self.engine.retire_peer(peer_id).await?;
             }
             Verdict::Review(_) => {
-                self.engine.storage.set_peer_status(peer_id, "pending").await?;
+                self.engine.storage.set_peer_status(peer_id, PEER_STATUS_HIDDEN).await?;
             }
             Verdict::Accept => {
                 if let Ok(Some(p)) = self.engine.storage.get_peer(peer_id).await {
-                    if p.status == "pending" {
-                        self.engine.storage.set_peer_status(peer_id, "active").await?;
+                    if !p.is_indexed() {
+                        self.engine.storage.set_peer_status(peer_id, PEER_STATUS_INDEXED).await?;
                     }
                 }
             }
@@ -637,7 +637,7 @@ impl ThreeChannelCrawler {
         }
         let mut retired = std::collections::HashSet::new();
         for peer in self.engine.storage.list_all_peers().await? {
-            if !matches!(peer.status.as_str(), "active" | "pending") || retired.contains(&peer.id) {
+            if retired.contains(&peer.id) {
                 continue;
             }
             summary.checked += 1;
@@ -665,7 +665,7 @@ impl ThreeChannelCrawler {
                     if sweep.unsafe_removed > 0 {
                         summary.unsafe_posts_removed += sweep.unsafe_removed;
                         let now = self.engine.storage.get_peer(peer.id).await.ok().flatten().map(|p| p.status);
-                        if matches!(now.as_deref(), Some("pending" | "blacklisted")) {
+                        if now.as_deref() == Some(PEER_STATUS_HIDDEN) {
                             summary.held_for_review += 1;
                             continue; // held (or taken down) by the sweep; keep that decision
                         }

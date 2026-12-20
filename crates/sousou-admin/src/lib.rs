@@ -459,6 +459,16 @@ pub(crate) async fn webapp_session(headers: &HeaderMap, st: &AdminState) -> Opti
         .ok()?
         .as_secs() as i64;
     let verified = webapp_auth::verify_init_data(init_data, &refs, now, WEBAPP_INIT_MAX_AGE_SECS)?;
+    // 顺手刷新用户展示资料（昵称 / @username）；身份仍只认 verified.id。
+    let _ = st
+        .engine
+        .storage
+        .upsert_user_profile(&sousou_core::TgUserProfile {
+            tg_user_id: verified.id,
+            username: verified.username.clone(),
+            nickname: verified.nickname.clone(),
+        })
+        .await;
     Some(WebAppSession {
         uid: verified.id,
         bot_username: usernames.get(verified.bot_index).cloned().flatten(),

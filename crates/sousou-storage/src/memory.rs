@@ -64,6 +64,7 @@ pub struct MemoryStorage {
     ad_slots: RwLock<Vec<AdSlot>>,
     ad_orders: RwLock<Vec<AdOrder>>,
     ad_inventory_reminders: DashMap<(i64, String), DateTime<Utc>>,
+    user_profiles: DashMap<i64, TgUserProfile>,
 }
 
 #[derive(Clone)]
@@ -330,6 +331,7 @@ impl MemoryStorage {
             ad_slots: RwLock::new(default_ad_slots()),
             ad_orders: RwLock::new(Vec::new()),
             ad_inventory_reminders: DashMap::new(),
+            user_profiles: DashMap::new(),
         };
         store.seed_demo_submissions();
         store
@@ -377,6 +379,16 @@ impl MemoryStorage {
             make(4, 1999, "web3_alpha_vip888", "Web3 链上阿尔法研究院【官方客服带单VIP】", "channel", 89_000, "approved", "F", 96),
             make(5, 2002, "vip_bait_spammer", "每日热门资源预览馆", "channel", 35_000, "rejected", "", 120),
         ];
+        // Demo fixtures: give the rejected / held rows an AI screening payload so the 标记 column
+        // shows the real refusal reasons (gambling / minor risk) exactly as production rows do.
+        let mut rows = rows;
+        for r in rows.iter_mut() {
+            match r.chat_id {
+                2002 => r.ai_result = serde_json::json!({ "verdict": "reject", "is_gambling": true, "minor_risk": "none" }),
+                1002 => r.ai_result = serde_json::json!({ "verdict": "review", "is_gambling": false, "minor_risk": "possible" }),
+                _ => {}
+            }
+        }
         *self.admission_reviews.write() = rows;
         for (chat_id, title, kind, caps) in [
             (
@@ -613,7 +625,7 @@ impl StorageRepository for MemoryStorage {
         Ok(self
             .peers
             .iter()
-            .filter(|e| matches!(e.status.as_str(), "active" | "pending"))
+            .filter(|e| e.status == PEER_STATUS_INDEXED)
             .map(|e| e.value().clone())
             .collect())
     }
@@ -651,7 +663,11 @@ impl StorageRepository for MemoryStorage {
     }
 
     async fn upsert_document(&self, doc: &IndexedDocument) -> Result<()> {
-        self.docs.insert(doc.doc_id.clone(), doc.clone());
+        let mut d = doc.clone();
+        if d.status.trim().is_empty() {
+            d.status = PEER_STATUS_INDEXED.to_string();
+        }
+        self.docs.insert(doc.doc_id.clone(), d);
         Ok(())
     }
 
@@ -842,14 +858,14 @@ impl StorageRepository for MemoryStorage {
         if rule_type == "peer_id" {
             if let Ok(pid) = pattern.parse::<i64>() {
                 if let Some(mut p) = self.peers.get_mut(&pid) {
-                    p.status = "blacklisted".to_string();
+                    p.status = PEER_STATUS_HIDDEN.to_string();
                 }
             }
         } else if rule_type == "username" {
             let uname = pattern.trim_start_matches('@').to_ascii_lowercase();
             for mut p in self.peers.iter_mut() {
                 if p.username.as_deref().map(|u| u.to_ascii_lowercase()) == Some(uname.clone()) {
-                    p.status = "blacklisted".to_string();
+                    p.status = PEER_STATUS_HIDDEN.to_string();
                 }
             }
         }
@@ -2746,7 +2762,12 @@ impl StorageRepository for MemoryStorage {
             .filter(|o| o.status == AD_ORDER_PENDING_REVIEW)
             .count() as i64;
         out.open_reports = self.reports.read().iter().filter(|r| r.status == "open").count() as i64;
-        out.pending_peer_reviews = self.peers.iter().filter(|p| p.status == "pending").count() as i64;
+        out.pending_peer_reviews = self
+            .admission_reviews
+            .read()
+            .iter()
+            .filter(|r| matches!(r.flow_status.as_str(), "pending_review" | "pending_rating"))
+            .count() as i64;
         Ok(out)
     }
 
@@ -2927,8 +2948,8 @@ impl StorageRepository for MemoryStorage {
                 "username" => p.username.as_deref().map(|u| u.to_ascii_lowercase()) == Some(uname.clone()),
                 _ => false,
             };
-            if hit && p.status == "blacklisted" {
-                p.status = "active".into();
+            if hit && p.status == PEER_STATUS_HIDDEN {
+                p.status = PEER_STATUS_INDEXED.into();
             }
         }
         Ok(true)
@@ -2940,6 +2961,61 @@ impl StorageRepository for MemoryStorage {
         };
         p.status = status.to_string();
         Ok(true)
+    }
+
+    async fn set_document_status(&self, doc_id: &str, status: &str) -> Result<bool> {
+        let Some(mut d) = self.docs.get_mut(doc_id) else {
+            return Ok(false);
+        };
+        d.status = status.to_string();
+        Ok(true)
+    }
+
+    async fn set_peer_documents_status(&self, peer_id: i64, status: &str) -> Result<usize> {
+        let mut n = 0usize;
+        for mut d in self.docs.iter_mut() {
+            if d.peer_id == peer_id {
+                d.status = status.to_string();
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    async fn hidden_document_ids(&self, doc_ids: &[String]) -> Result<std::collections::HashSet<String>> {
+        let mut out = std::collections::HashSet::new();
+        for id in doc_ids {
+            if let Some(d) = self.docs.get(id) {
+                if d.status == PEER_STATUS_HIDDEN {
+                    out.insert(id.clone());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn get_user_profiles(&self, tg_user_ids: &[i64]) -> Result<HashMap<i64, TgUserProfile>> {
+        let mut out = HashMap::new();
+        for id in tg_user_ids {
+            if let Some(p) = self.user_profiles.get(id) {
+                out.insert(*id, p.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    async fn upsert_user_profile(&self, profile: &TgUserProfile) -> Result<()> {
+        let mut entry = self.user_profiles.entry(profile.tg_user_id).or_default();
+        let uname = profile.username.trim().trim_start_matches('@');
+        if !uname.is_empty() {
+            entry.username = uname.to_string();
+        }
+        let nick = profile.nickname.trim();
+        if !nick.is_empty() {
+            entry.nickname = nick.to_string();
+        }
+        entry.tg_user_id = profile.tg_user_id;
+        Ok(())
     }
     async fn set_peer_tier(
         &self,

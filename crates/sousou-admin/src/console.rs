@@ -820,6 +820,8 @@ async fn admin_list_users(
         }
     }
 
+    let channel_names = channel_names_map(&st).await;
+    let user_profiles = user_profiles_map(&st, &users.keys().copied().collect::<Vec<_>>()).await;
     let available_channels: Vec<String> = {
         let mut set = std::collections::BTreeSet::new();
         for row in users.values() {
@@ -848,7 +850,15 @@ async fn admin_list_users(
                 }
             }
             if let Some(nd) = needle.as_deref() {
-                let hay = format!("{} {}", row.tg_user_id, row.channel).to_ascii_lowercase();
+                let prof = user_profiles.get(&row.tg_user_id);
+                let hay = format!(
+                    "{} {} {} {}",
+                    row.tg_user_id,
+                    row.channel,
+                    prof.map(|p| p.username.as_str()).unwrap_or(""),
+                    prof.map(|p| p.nickname.as_str()).unwrap_or(""),
+                )
+                .to_ascii_lowercase();
                 if !hay.contains(nd) {
                     return false;
                 }
@@ -890,6 +900,14 @@ async fn admin_list_users(
             let mut value = serde_json::to_value(&r).unwrap_or_else(|_| json!({}));
             value["roles"] = roles;
             value["status"] = json!(if r.banned { "banned" } else { "normal" });
+            value["profile"] = user_profiles
+                .get(&r.tg_user_id)
+                .map(profile_json)
+                .unwrap_or(Value::Null);
+            value["channel_name"] = json!(channel_names
+                .get(&r.channel.trim().trim_start_matches('@').to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default());
             value
         })
         .collect::<Vec<_>>();
@@ -935,41 +953,50 @@ async fn admin_set_user_ban(
     Ok(Json(json!({ "ok": true, "ban": ban })))
 }
 
-fn peer_lifecycle_status(peer: &TgPeer, review: Option<&AdmissionReview>) -> &'static str {
-    if matches!(peer.status.as_str(), "dead" | "blacklisted") {
-        return "down";
-    }
-    if let Some(r) = review {
-        return match r.flow_status.as_str() {
-            "pending_review" => "pending_review",
-            "pending_rating" => "pending_rating",
-            "approved" => "approved",
-            "rejected" => "rejected",
-            "human_rejected" => "human_rejected",
-            "down" => "down",
-            _ => "pending_review",
-        };
-    }
-    if peer.is_collected_tier() {
-        "approved"
-    } else {
-        "pending_review"
-    }
-}
+/// 频道群组状态 = 全局可见性两态（已索引 / 已隐藏）。
 
-fn review_lifecycle_status(peer: Option<&TgPeer>, review: &AdmissionReview) -> &'static str {
-    if let Some(p) = peer {
-        if matches!(p.status.as_str(), "dead" | "blacklisted") {
-            return "down";
+/// 渠道（Bot）显示名：bot_instances.bot_name；env 主 Bot 无名字时回退 username。
+async fn channel_names_map(st: &AdminState) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = HashMap::new();
+    for b in st.engine.storage.list_bot_instances().await.unwrap_or_default() {
+        let key = b.bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        if !key.is_empty() && !b.bot_name.trim().is_empty() {
+            out.insert(key, b.bot_name.trim().to_string());
         }
     }
+    for ep in &st.config.bot_endpoints {
+        let key = ep.username.trim().trim_start_matches('@').to_ascii_lowercase();
+        out.entry(key).or_insert_with(|| ep.username.trim().trim_start_matches('@').to_string());
+    }
+    out
+}
+
+/// 用户展示资料（昵称 / @username）批量读取；无记录的用户不出现在 map 中。
+async fn user_profiles_map(st: &AdminState, uids: &[i64]) -> HashMap<i64, TgUserProfile> {
+    let mut ids: Vec<i64> = uids.iter().copied().filter(|u| *u > 0).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return HashMap::new();
+    }
+    st.engine.storage.get_user_profiles(&ids).await.unwrap_or_default()
+}
+
+fn profile_json(p: &TgUserProfile) -> Value {
+    json!({ "username": p.username, "nickname": p.nickname })
+}
+
+fn peer_lifecycle_status(peer: &TgPeer, _review: Option<&AdmissionReview>) -> &'static str {
+    if peer.is_indexed() { "indexed" } else { "hidden" }
+}
+
+/// 收录审核状态 = 审核流程状态（不含已通过：通过的行退出工作台；不含已下架：下架归可见性状态）。
+fn review_lifecycle_status(_peer: Option<&TgPeer>, review: &AdmissionReview) -> &'static str {
     match review.flow_status.as_str() {
         "pending_review" => "pending_review",
         "pending_rating" => "pending_rating",
-        "approved" => "approved",
         "rejected" => "rejected",
         "human_rejected" => "human_rejected",
-        "down" => "down",
         _ => "pending_review",
     }
 }
@@ -1532,6 +1559,30 @@ async fn list_reports(
     }
 
     items.truncate(limit);
+    let channel_names = channel_names_map(&st).await;
+    let report_uids: Vec<i64> = items
+        .iter()
+        .filter_map(|r| r.get("submitted_by").and_then(Value::as_i64))
+        .filter(|u| *u > 0)
+        .collect();
+    let report_profiles = user_profiles_map(&st, &report_uids).await;
+    for r in items.iter_mut() {
+        let ch = r.get("channel").and_then(Value::as_str).unwrap_or("").to_string();
+        let uid = r.get("submitted_by").and_then(Value::as_i64).filter(|u| *u > 0);
+        if let Some(obj) = r.as_object_mut() {
+            obj.insert(
+                "channel_name".into(),
+                json!(channel_names
+                    .get(&ch.trim().trim_start_matches('@').to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_default()),
+            );
+            obj.insert(
+                "source_profile".into(),
+                json!(uid.and_then(|u| report_profiles.get(&u)).map(profile_json)),
+            );
+        }
+    }
     Ok(Json(json!({
         "items": items,
         "channels": channels_set.into_iter().collect::<Vec<_>>(),
@@ -1779,7 +1830,7 @@ async fn review_peer(
         })
         .await?;
     let removed = if body.approve {
-        st.engine.storage.set_peer_status(id, "active").await?;
+        st.engine.storage.set_peer_status(id, PEER_STATUS_INDEXED).await?;
         // Paused crawler: the refresh loop picks the channel up once crawling is back on.
         if let Some(username) = peer.username.clone().filter(|_| st.config.crawler_enabled) {
             let crawler = st.crawler.clone();
@@ -3099,6 +3150,7 @@ pub async fn admin_collection_items(
         .as_deref()
         .map(str::trim)
         .map(str::to_ascii_lowercase)
+        .map(|s| if s == "active" { "indexed".to_string() } else { s })
         .filter(|s| !s.is_empty() && s != "all");
     let source_kind = q
         .source_kind
@@ -3163,9 +3215,19 @@ pub async fn admin_collection_items(
     let category_names: std::collections::HashMap<i64, String> =
         hot_categories.iter().map(|c| (c.id, c.name.clone())).collect();
 
+    let channel_names = channel_names_map(&st).await;
     let mut rows: Vec<(chrono::DateTime<Utc>, Value)> = Vec::new();
     let mut channels_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut sources_set: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+    // 跨频道重复（同一 simhash 出现在 >=3 个频道）用于内容标记。
+    let cross_posted: std::collections::HashSet<u64> = st
+        .engine
+        .storage
+        .cross_posted_simhashes(3)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     let doc_kinds = doc_kinds_for_collection(&kind);
     if !doc_kinds.is_empty() {
         let docs = st
@@ -3236,7 +3298,7 @@ pub async fn admin_collection_items(
             if let Some(uid) = submitted_by {
                 sources_set.insert(uid);
             }
-            let lifecycle = content_lifecycle_status(peer, review);
+            let lifecycle = if d.status == PEER_STATUS_HIDDEN { "hidden" } else { "indexed" };
             if let Some(stf) = status.as_deref() {
                 if lifecycle != stf {
                     continue;
@@ -3342,6 +3404,7 @@ pub async fn admin_collection_items(
                     "replies": d.replies,
                     "reactions": null,
                     "is_nsfw": d.is_nsfw,
+                    "marks": sousou_algo::document_marks(&d, cross_posted.contains(&d.simhash)),
                     "source_id": d.peer_id,
                     "source_kind": resource_kind.clone(),
                     "source_title": resource_title.clone(),
@@ -3362,6 +3425,24 @@ pub async fn admin_collection_items(
         }
     }
 
+    let user_profiles = user_profiles_map(&st, &sources_set.iter().copied().collect::<Vec<_>>()).await;
+    for (_, v) in rows.iter_mut() {
+        let channel = v.get("channel").and_then(Value::as_str).unwrap_or("").to_string();
+        let uid = v.get("submitted_by").and_then(Value::as_i64).filter(|u| *u > 0);
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert(
+                "channel_name".into(),
+                json!(channel_names
+                    .get(&channel.trim().trim_start_matches('@').to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_default()),
+            );
+            obj.insert(
+                "source_profile".into(),
+                json!(uid.and_then(|u| user_profiles.get(&u)).map(profile_json)),
+            );
+        }
+    }
     rows.sort_by(|a, b| b.0.cmp(&a.0));
     rows.truncate(limit);
     let resource_info = match resource_peer_id {
@@ -3533,6 +3614,16 @@ pub async fn admin_list_peers(
             std::collections::HashMap::new()
         };
 
+    let channel_names = channel_names_map(&st).await;
+    let peer_reviews: std::collections::HashMap<i64, PeerReview> = {
+        let mut map = std::collections::HashMap::new();
+        for view in peers.iter() {
+            if let Some(r) = view.review.clone() {
+                map.insert(view.peer.id, r);
+            }
+        }
+        map
+    };
     let mut rows: Vec<Value> = Vec::new();
     let mut channels_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut sources_set: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
@@ -3550,7 +3641,7 @@ pub async fn admin_list_peers(
         } else if p.peer_type == "group" {
             groups += 1;
         }
-        if p.status == "pending" {
+        if !p.is_indexed() {
             pending += 1;
         }
         let gs = settings.get(&p.id);
@@ -3641,8 +3732,8 @@ pub async fn admin_list_peers(
             _ => {}
         }
         match blacklist_filter.as_str() {
-            "yes" if p.status != "blacklisted" => continue,
-            "no" if p.status == "blacklisted" => continue,
+            "yes" if p.is_indexed() => continue,
+            "no" if !p.is_indexed() => continue,
             _ => {}
         }
         let mut categories: Vec<Value> = Vec::new();
@@ -3664,6 +3755,32 @@ pub async fn admin_list_peers(
                 "emoji": "🔞",
             }));
         }
+        let marks = sousou_algo::peer_marks(Some(&p), peer_reviews.get(&p.id), review);
+        let settings_json = match gs {
+            Some(g) => json!({
+                "managed": true,
+                "owner_tg_uid": g.owner_tg_uid,
+                "bot_is_admin": g.bot_is_admin,
+                "allow_public_index": g.allow_public_index,
+                "safe_mode": g.safe_mode,
+                "trigger_mode": g.trigger_mode,
+                "auto_delete_secs": g.auto_delete_secs,
+                "search_enabled": g.search_enabled,
+                "search_max_units": g.search_max_units,
+                "search_rate_per_user_min": g.search_rate_per_user_min,
+                "search_rate_per_chat_min": g.search_rate_per_chat_min,
+                "admin_exempt": g.admin_exempt,
+                "shield_words": g.shield_words.len(),
+                "has_welcome": g.welcome_config.is_some(),
+                "has_timed_ads": g.timed_ads.is_some(),
+                "self_promo_enabled": g.self_promo_enabled,
+            }),
+            None => json!({ "managed": false }),
+        };
+        let channel_name = channel_names
+            .get(&channel.trim().trim_start_matches('@').to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default();
         rows.push(json!({
             "id": p.id,
             "username": p.username,
@@ -3677,39 +3794,36 @@ pub async fn admin_list_peers(
             "tgcred_score": p.tgcred_score,
             "tier": p.tier,
             "is_nsfw": p.is_nsfw,
+            "impersonation_risk": p.impersonation_risk,
+            "marks": marks,
             "doc_count": view.doc_count,
             "avg_views": p.avg_views,
             "hot_category_id": hot_category_id,
             "hot_category_name": hot_category_id.and_then(|id| category_names.get(&id).cloned()),
             "categories": categories,
             "channel": channel,
+            "channel_name": channel_name,
             "submitted_by": submitted_by,
             "last_message_at": p.last_message_at,
             "updated_at": p.updated_at,
-            "settings": match gs {
-                Some(g) => json!({
-                    "managed": true,
-                    "owner_tg_uid": g.owner_tg_uid,
-                    "bot_is_admin": g.bot_is_admin,
-                    "allow_public_index": g.allow_public_index,
-                    "safe_mode": g.safe_mode,
-                    "trigger_mode": g.trigger_mode,
-                    "auto_delete_secs": g.auto_delete_secs,
-                    "search_enabled": g.search_enabled,
-                    "search_max_units": g.search_max_units,
-                    "search_rate_per_user_min": g.search_rate_per_user_min,
-                    "search_rate_per_chat_min": g.search_rate_per_chat_min,
-                    "admin_exempt": g.admin_exempt,
-                    "shield_words": g.shield_words.len(),
-                    "has_welcome": g.welcome_config.is_some(),
-                    "has_timed_ads": g.timed_ads.is_some(),
-                    "self_promo_enabled": g.self_promo_enabled,
-                }),
-                None => json!({ "managed": false }),
-            },
+            "settings": settings_json,
         }));
     }
 
+    // 来源用户展示资料（昵称 / @username）批量补齐。
+    let profile_ids: Vec<i64> = rows
+        .iter()
+        .filter_map(|r| r.get("submitted_by").and_then(Value::as_i64))
+        .filter(|u| *u > 0)
+        .collect();
+    let user_profiles = user_profiles_map(&st, &profile_ids).await;
+    for r in rows.iter_mut() {
+        let uid = r.get("submitted_by").and_then(Value::as_i64).filter(|u| *u > 0);
+        let profile = uid.and_then(|u| user_profiles.get(&u)).map(profile_json);
+        if let Some(obj) = r.as_object_mut() {
+            obj.insert("source_profile".into(), profile.unwrap_or(Value::Null));
+        }
+    }
     let total_filtered = rows.len();
     let page: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
     Ok(Json(json!({
@@ -3892,11 +4006,26 @@ pub async fn admin_quick_peer(
     let mut changed: Vec<String> = Vec::new();
     if let Some(status) = body.get("status").and_then(Value::as_str) {
         let status = status.trim();
-        if !["pending", "active", "blacklisted", "dead"].contains(&status) {
-            return Err(ApiError::bad_request("status 只能是 pending/active/blacklisted/dead"));
-        }
+        let status = match status {
+            "active" | "indexed" => PEER_STATUS_INDEXED,
+            "pending" | "dead" | "blacklisted" | "hidden" => PEER_STATUS_HIDDEN,
+            _ => return Err(ApiError::bad_request("status 只能是 indexed 或 hidden")),
+        };
         st.engine.storage.set_peer_status(peer_id, status).await?;
+        // 主体索引开关联动其内容：隐藏主体 = 其全部内容一并隐藏；重新索引 = 恢复。
+        st.engine.storage.set_peer_documents_status(peer_id, status).await?;
         changed.push(format!("status={status}"));
+    }
+    if let Some(doc_id) = body.get("doc_id").and_then(Value::as_str) {
+        let doc_id = doc_id.trim();
+        let status = body.get("doc_status").and_then(Value::as_str).unwrap_or("");
+        let status = match status {
+            "indexed" | "active" => PEER_STATUS_INDEXED,
+            "hidden" => PEER_STATUS_HIDDEN,
+            _ => return Err(ApiError::bad_request("doc_status 只能是 indexed 或 hidden")),
+        };
+        st.engine.storage.set_document_status(doc_id, status).await?;
+        changed.push(format!("doc={doc_id}:{status}"));
     }
     if let Some(v) = body.get("category_id") {
         let category = if v.is_null() { None } else { v.as_i64() };
@@ -4089,8 +4218,18 @@ pub async fn admin_list_admission_reviews(
         .map(|g| (g.chat_id, g))
         .collect();
 
+    let channel_names = channel_names_map(&st).await;
+    let source_ids: Vec<i64> = all_sources_set
+        .iter()
+        .filter_map(|s| s.parse::<i64>().ok())
+        .collect();
+    let user_profiles = user_profiles_map(&st, &source_ids).await;
     let mut rows: Vec<(AdmissionReview, &'static str)> = Vec::new();
     for review in fetched {
+        // 已通过的行退出审核工作台（它们归频道群组管）。
+        if review.flow_status == "approved" && status_filter.is_none() {
+            continue;
+        }
         let peer = peers.get(&review.chat_id);
         let lifecycle = review_lifecycle_status(peer, &review);
         if let Some(pid) = peer_filter {
@@ -4109,7 +4248,7 @@ pub async fn admin_list_admission_reviews(
             }
         }
         if let Some(stf) = status_filter.as_deref() {
-            if lifecycle != stf && review.tier.to_ascii_lowercase() != stf {
+            if lifecycle != stf {
                 continue;
             }
         }
@@ -4132,13 +4271,16 @@ pub async fn admin_list_admission_reviews(
             }
         }
         if let Some(needle) = needle.as_deref() {
+            let prof = user_profiles.get(&review.submitted_by);
             let hay = format!(
-                "{} {} {} {} {}",
+                "{} {} {} {} {} {} {}",
                 review.chat_title.to_lowercase(),
                 review.chat_username.as_deref().map(str::to_lowercase).unwrap_or_default(),
                 review.chat_id,
                 review.submitted_by,
                 review.source_bot_username.to_lowercase(),
+                prof.map(|p| p.username.to_lowercase()).unwrap_or_default(),
+                prof.map(|p| p.nickname.to_lowercase()).unwrap_or_default(),
             );
             if !hay.contains(needle) {
                 continue;
@@ -4188,11 +4330,35 @@ pub async fn admin_list_admission_reviews(
             obj.insert("grade".into(), json!(review.tier.clone()));
             obj.insert("is_nsfw".into(), json!(peer.map(|p| p.is_nsfw).unwrap_or(false)));
             obj.insert("channel".into(), json!(review.source_bot_username.clone()));
+            obj.insert(
+                "channel_name".into(),
+                json!(channel_names
+                    .get(&review.source_bot_username.trim().trim_start_matches('@').to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_default()),
+            );
+            obj.insert(
+                "source_profile".into(),
+                json!(if review.submitted_by > 0 {
+                    user_profiles.get(&review.submitted_by).map(profile_json)
+                } else {
+                    None
+                }),
+            );
             obj.insert("tgcred_score".into(), json!(peer.map(|p| p.tgcred_score)));
             obj.insert("quality_score".into(), json!(peer.map(|p| p.quality_score)));
             obj.insert("categories".into(), json!(categories));
             obj.insert("snapshot".into(), snapshot);
             obj.insert("lifecycle_status".into(), json!(lifecycle));
+            obj.insert("impersonation_risk".into(), json!(peer.map(|p| p.impersonation_risk).unwrap_or(false)));
+            obj.insert(
+                "marks".into(),
+                json!(sousou_algo::peer_marks(
+                    peer,
+                    st.engine.storage.get_peer_review(review.chat_id).await.ok().flatten().as_ref(),
+                    Some(&review),
+                )),
+            );
         }
         out.push(value);
     }
@@ -4282,7 +4448,7 @@ pub async fn admin_review_admission(
     if body.approve {
         let mut crawl_username = updated.chat_username.clone();
         if let Some(mut peer) = st.engine.storage.get_peer(review.chat_id).await? {
-            peer.status = "active".to_string();
+            peer.status = PEER_STATUS_INDEXED.to_string();
             if let Some(kind) = corrected_kind.as_deref() {
                 peer.peer_type = kind.to_string();
             }
@@ -4293,6 +4459,8 @@ pub async fn admin_review_admission(
                 crawl_username = peer.username.clone();
             }
             let _ = st.engine.storage.upsert_peer(&peer).await;
+            // 通过即恢复该主体内容的索引状态。
+            let _ = st.engine.storage.set_peer_documents_status(peer.id, PEER_STATUS_INDEXED).await;
         }
         if let Some(uname) = crawl_username {
             let target = SnowballTarget::PublicUsername(
@@ -4303,11 +4471,12 @@ pub async fn admin_review_admission(
             let _ = st.engine.storage.enqueue_crawl_task(task).await;
         }
     } else if let Some(mut peer) = st.engine.storage.get_peer(review.chat_id).await? {
-        peer.status = "dead".to_string();
+        peer.status = PEER_STATUS_HIDDEN.to_string();
         peer.tier = String::new();
         peer.tier_since = None;
         peer.updated_at = Utc::now();
         let _ = st.engine.storage.upsert_peer(&peer).await;
+        let _ = st.engine.storage.set_peer_documents_status(peer.id, PEER_STATUS_HIDDEN).await;
     }
     audit(
         &st,
@@ -5357,7 +5526,7 @@ pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSumma
         let mut rows: Vec<&TgPeer> = peers_all
             .iter()
             .filter(|p| branch == "all" || branch_of(p) == branch)
-            .filter(|p| p.status == "active")
+            .filter(|p| p.is_indexed())
             .collect();
         match def.metric.as_str() {
             "most_active" => rows.sort_by(|a, b| {

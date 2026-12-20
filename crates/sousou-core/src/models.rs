@@ -339,7 +339,15 @@ pub struct TgPeer {
     pub updated_at: DateTime<Utc>,
 }
 
+/// 全局可见性状态：唯一两态（索引开关即状态）。
+pub const PEER_STATUS_INDEXED: &str = "indexed";
+pub const PEER_STATUS_HIDDEN: &str = "hidden";
+
 impl TgPeer {
+    /// 是否对外可搜（已索引）。
+    pub fn is_indexed(&self) -> bool {
+        self.status == PEER_STATUS_INDEXED
+    }
     /// 已评级（G/F/E/D 都算收录；空串=未评级/未收录）。
     pub fn is_collected_tier(&self) -> bool {
         matches!(self.tier.trim().to_ascii_uppercase().as_str(), "D" | "E" | "F" | "G")
@@ -383,8 +391,31 @@ pub struct IndexedDocument {
     pub impressions: u64,
     pub clicks: u64,
     pub simhash: u64,
+    /// 内容可见性：indexed 已索引 / hidden 已隐藏（与主体状态同口径）。
+    #[serde(default = "default_doc_status")]
+    pub status: String,
     pub published_at: DateTime<Utc>,
     pub indexed_at: DateTime<Utc>,
+}
+
+fn default_doc_status() -> String {
+    PEER_STATUS_INDEXED.to_string()
+}
+
+impl IndexedDocument {
+    pub fn is_indexed(&self) -> bool {
+        self.status != PEER_STATUS_HIDDEN
+    }
+}
+
+/// 用户展示资料缓存（昵称 / @username）。身份唯一事实仍是 `tg_user_id`。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TgUserProfile {
+    pub tg_user_id: i64,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub nickname: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

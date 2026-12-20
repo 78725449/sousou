@@ -76,6 +76,31 @@ pub(crate) async fn handle_callback(
         return Ok(());
     }
     crate::sub_bot::touch_bot_activity(&ctx).await;
+    // 用户展示资料缓存（昵称 / @username）：回调同样顺手刷新。
+    {
+        let u = &q.from;
+        let nickname = {
+            let mut parts: Vec<&str> = Vec::new();
+            if !u.first_name.trim().is_empty() {
+                parts.push(u.first_name.as_str());
+            }
+            if let Some(last) = u.last_name.as_deref() {
+                if !last.trim().is_empty() {
+                    parts.push(last);
+                }
+            }
+            parts.join(" ")
+        };
+        let _ = ctx
+            .engine
+            .storage
+            .upsert_user_profile(&sousou_core::TgUserProfile {
+                tg_user_id: u.id.0 as i64,
+                username: u.username.clone().unwrap_or_default(),
+                nickname,
+            })
+            .await;
+    }
     let Some(data) = q.data.clone() else {
         return Ok(());
     };

@@ -182,6 +182,7 @@ impl SearchEngine {
             is_nsfw: peer.is_nsfw,
             has_vector: true,
             tier: peer.tier.clone(),
+            status: PEER_STATUS_INDEXED.to_string(),
             views: peer.avg_views as i32,
             forwards: 0,
             replies: 0,
@@ -396,8 +397,8 @@ impl SearchEngine {
         if reason.contains("zero-tolerance") {
             // Even a channel a human approved goes back for review on a hard-block hit.
             if let Ok(Some(peer)) = self.storage.get_peer(peer_id).await {
-                if peer.status == "active" {
-                    let _ = self.storage.set_peer_status(peer_id, "pending").await;
+                if peer.is_indexed() {
+                    let _ = self.storage.set_peer_status(peer_id, PEER_STATUS_HIDDEN).await;
                 }
             }
             self.record_safety_review(peer_id, "review", "csam_suspect", &format!("帖子命中硬拦截词：{reason}")).await;
@@ -414,8 +415,8 @@ impl SearchEngine {
             return;
         }
         if let Ok(Some(peer)) = self.storage.get_peer(peer_id).await {
-            if peer.status == "active" {
-                let _ = self.storage.set_peer_status(peer_id, "pending").await;
+            if peer.is_indexed() {
+                let _ = self.storage.set_peer_status(peer_id, PEER_STATUS_HIDDEN).await;
             }
         }
         self.record_safety_review(peer_id, "review", "csam_suspect", &format!("消息命中（{total} 条）：{reason}")).await;
@@ -516,7 +517,7 @@ impl SearchEngine {
             doc_ids.push(card_id);
         }
         let removed = self.takedown_documents(&doc_ids).await?;
-        self.storage.set_peer_status(peer_id, "dead").await?;
+        self.storage.set_peer_status(peer_id, PEER_STATUS_HIDDEN).await?;
         Ok(removed)
     }
 
@@ -535,7 +536,7 @@ impl SearchEngine {
                 .add_blacklist_rule("peer_id", &peer_id.to_string(), reason)
                 .await?;
         }
-        self.storage.set_peer_status(peer_id, "blacklisted").await?;
+        self.storage.set_peer_status(peer_id, PEER_STATUS_HIDDEN).await?;
         Ok(removed)
     }
 
@@ -547,7 +548,7 @@ impl SearchEngine {
             .list_all_peers()
             .await?
             .into_iter()
-            .filter(|p| matches!(p.status.as_str(), "active" | "pending"))
+            .filter(|p| p.is_indexed())
             .collect();
         let edges = self.storage.list_graph_edges().await?;
         if peers.is_empty() {

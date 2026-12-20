@@ -95,7 +95,7 @@ async fn peer_scores_update_in_one_batch_without_touching_updated_at() {
             impersonation_risk: false,
             is_nsfw: false,
             simhash: 0,
-            status: "active".into(),
+            status: PEER_STATUS_INDEXED.into(),
             tier: "E".to_string(),
             tier_since: Some(chrono::Utc::now()),
             quality_score: 0.5,
@@ -122,7 +122,7 @@ async fn peer_scores_update_in_one_batch_without_touching_updated_at() {
 async fn live_peers_include_held_ones_but_not_retired_ones() {
     for (name, store) in backends().await {
         let base = -((SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() % 1_000_000_000) as i64) - 5_000_000_000;
-        for (offset, status) in [(0, "active"), (1, "pending"), (2, "dead"), (3, "blacklisted")] {
+        for (offset, status) in [(0, "indexed"), (1, "indexed"), (2, "hidden"), (3, "hidden")] {
             let id = base - offset;
             store
                 .upsert_peer(&TgPeer {
@@ -140,7 +140,7 @@ async fn live_peers_include_held_ones_but_not_retired_ones() {
                     impersonation_risk: false,
                     is_nsfw: false,
                     simhash: 0,
-                    status: "active".into(),
+                    status: PEER_STATUS_INDEXED.into(),
                     tier: "E".to_string(),
                     tier_since: Some(chrono::Utc::now()),
                     quality_score: 0.5,
@@ -155,7 +155,7 @@ async fn live_peers_include_held_ones_but_not_retired_ones() {
         }
         let live: Vec<i64> = store.list_all_peers().await.unwrap().into_iter().map(|p| p.id).filter(|id| (base - 3..=base).contains(id)).collect();
         assert!(live.contains(&base) && live.contains(&(base - 1)), "[{name}] {live:?}");
-        assert_eq!(live.len(), 2, "[{name}] retired and taken-down peers are not live: {live:?}");
+        assert_eq!(live.len(), 2, "[{name}] hidden peers are not live: {live:?}");
         let by_title = store.find_peers_by_title("t").await.unwrap();
         assert!(!by_title.is_empty(), "[{name}]");
     }

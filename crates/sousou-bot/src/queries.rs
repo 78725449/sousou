@@ -263,7 +263,7 @@ pub async fn owner_growth(engine: &SearchEngine, uid: i64) -> OwnerGrowthData {
         if gs.timed_ads.is_none() {
             optimizable += 1;
         }
-        let indexed = peer.as_ref().map(|p| p.status == "active").unwrap_or(false);
+        let indexed = peer.as_ref().map(|p| p.is_indexed()).unwrap_or(false);
         summary.optimizable += optimizable;
         if kind == "channel" {
             summary.channels += 1;

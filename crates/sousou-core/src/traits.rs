@@ -334,6 +334,16 @@ pub trait StorageRepository: Send + Sync {
     async fn resolve_report(&self, id: i64, status: &str, resolution: &str) -> Result<Option<ContentReport>>;
     async fn remove_blacklist_rule(&self, id: i64) -> Result<bool>;
     async fn set_peer_status(&self, peer_id: i64, status: &str) -> Result<bool>;
+    /// 内容可见性开关（indexed / hidden）。
+    async fn set_document_status(&self, doc_id: &str, status: &str) -> Result<bool>;
+    /// 某主体下所有内容的可见性（随主体索引开关联动）。
+    async fn set_peer_documents_status(&self, peer_id: i64, status: &str) -> Result<usize>;
+    /// 候选文档中处于隐藏状态的 doc_id 集合（搜索时过滤用）。
+    async fn hidden_document_ids(&self, doc_ids: &[String]) -> Result<std::collections::HashSet<String>>;
+    /// 读取用户展示资料缓存（昵称 / @username）。
+    async fn get_user_profiles(&self, tg_user_ids: &[i64]) -> Result<HashMap<i64, TgUserProfile>>;
+    /// 写入/更新用户展示资料缓存（Bot 消息、回调、MiniApp 验签时顺手调用）。
+    async fn upsert_user_profile(&self, profile: &TgUserProfile) -> Result<()>;
 
     /// 生命周期档位流转（G/F/E/D）：认领或审核通过 F/G→E，到期 E→D 等。
     async fn set_peer_tier(

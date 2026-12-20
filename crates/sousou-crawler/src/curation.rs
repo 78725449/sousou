@@ -10,6 +10,7 @@
 
 use regex::Regex;
 use sousou_algo::{keywords, SafetySentinel};
+use sousou_core::PEER_STATUS_INDEXED;
 use std::sync::LazyLock;
 
 /// Phone numbers and messenger ids in a description: "电话微信 19870051683", "vx: abc_123".
@@ -351,7 +352,7 @@ mod tests {
             impersonation_risk: false,
             is_nsfw: false,
             simhash: 0,
-            status: "active".into(),
+            status: PEER_STATUS_INDEXED.into(),
             tier: "E".to_string(),
             tier_since: Some(chrono::Utc::now()),
             quality_score: 0.5,

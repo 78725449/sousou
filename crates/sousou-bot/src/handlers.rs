@@ -733,6 +733,30 @@ async fn handle_message(
     }
     crate::sub_bot::touch_bot_activity(&ctx).await;
     let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
+    // 用户展示资料缓存（昵称 / @username）：每条消息顺手刷新；身份仍是 tg_user_id。
+    if let Some(u) = msg.from.as_ref().filter(|u| !u.is_bot) {
+        let nickname = {
+            let mut parts: Vec<&str> = Vec::new();
+            if !u.first_name.trim().is_empty() {
+                parts.push(u.first_name.as_str());
+            }
+            if let Some(last) = u.last_name.as_deref() {
+                if !last.trim().is_empty() {
+                    parts.push(last);
+                }
+            }
+            parts.join(" ")
+        };
+        let _ = ctx
+            .engine
+            .storage
+            .upsert_user_profile(&sousou_core::TgUserProfile {
+                tg_user_id: u.id.0 as i64,
+                username: u.username.clone().unwrap_or_default(),
+                nickname,
+            })
+            .await;
+    }
     let actor = crate::render_frame::actor_from_message(
         &msg,
         &ctx,
@@ -1021,7 +1045,7 @@ async fn handle_message(
                         impersonation_risk: false,
                         is_nsfw: false,
                         simhash: 0,
-                        status: "active".to_string(),
+                        status: PEER_STATUS_INDEXED.to_string(),
                         tier: "E".to_string(),
                         tier_since: Some(chrono::Utc::now()),
                         quality_score: 0.5,

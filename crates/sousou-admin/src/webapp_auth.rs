@@ -33,6 +33,10 @@ pub struct VerifiedWebAppUser {
     pub id: i64,
     /// Which bot's token signed the data (the Mini App opens from several bots).
     pub bot_index: usize,
+    /// Telegram @username (display cache only; identity remains `id`).
+    pub username: String,
+    /// Telegram display name (first_name + last_name).
+    pub nickname: String,
 }
 
 /// Verifies `init_data` against each bot token; returns the user when one matches and the
@@ -69,7 +73,21 @@ pub fn verify_init_data(init_data: &str, bot_tokens: &[&str], now_unix: i64, max
         return None;
     }
     let user: serde_json::Value = serde_json::from_str(field("user")?).ok()?;
-    Some(VerifiedWebAppUser { id: user.get("id")?.as_i64()?, bot_index })
+    let id = user.get("id")?.as_i64()?;
+    let username = user
+        .get("username")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('@')
+        .to_string();
+    let nickname = {
+        let first = user.get("first_name").and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+        let last = user.get("last_name").and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+        let full = format!("{first} {last}").trim().to_string();
+        if full.is_empty() { username.clone() } else { full }
+    };
+    Some(VerifiedWebAppUser { id, bot_index, username, nickname })
 }
 
 #[cfg(test)]
@@ -110,7 +128,9 @@ mod tests {
         let data = sign(&fields, "111:AAA");
 
         let ok = verify_init_data(&data, &["999:ZZZ", "111:AAA"], 1_700_000_100, 86_400).unwrap();
-        assert_eq!(ok, VerifiedWebAppUser { id: 777000123, bot_index: 1 });
+        assert_eq!(ok.id, 777000123);
+        assert_eq!(ok.bot_index, 1);
+        assert_eq!(ok.nickname, "Ann");
 
         assert!(verify_init_data(&data, &["999:ZZZ"], 1_700_000_100, 86_400).is_none(), "wrong bot token");
         assert!(verify_init_data(&data, &["111:AAA"], 1_700_000_000 + 90_000, 86_400).is_none(), "expired");

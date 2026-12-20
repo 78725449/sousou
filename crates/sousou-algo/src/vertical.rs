@@ -172,6 +172,7 @@ mod tests {
             is_nsfw: false,
             has_vector: false,
             tier: String::new(),
+            status: sousou_core::PEER_STATUS_INDEXED.to_string(),
             views: 0,
             forwards: 0,
             replies: 0,

@@ -223,6 +223,7 @@ fn has_scam_title_bait(title: &str) -> bool {
 
 #[cfg(test)]
 mod view_data_tests {
+    use sousou_core::PEER_STATUS_INDEXED;
     use super::*;
 
     fn channel(members: i32, avg_views: f64) -> TgPeer {
@@ -241,7 +242,7 @@ mod view_data_tests {
             impersonation_risk: false,
             is_nsfw: false,
             simhash: 0,
-            status: "active".into(),
+            status: PEER_STATUS_INDEXED.into(),
             tier: "E".to_string(),
             tier_since: Some(chrono::Utc::now()),
             quality_score: 0.5,

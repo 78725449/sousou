@@ -22,7 +22,7 @@ fn peer(id: i64, username: &str, title: &str, about: &str) -> TgPeer {
         impersonation_risk: false,
         is_nsfw: false,
         simhash: 0,
-        status: "active".into(),
+        status: PEER_STATUS_INDEXED.into(),
         tier: "E".to_string(),
         tier_since: Some(chrono::Utc::now()),
         quality_score: 0.5,
@@ -70,12 +70,12 @@ async fn rereview_cleans_off_topic_and_harmful_peers_but_respects_admin() {
         let storage = storage.clone();
         async move { storage.get_peer(id).await.unwrap().unwrap().status }
     };
-    assert_eq!(status(-1001).await, "active");
-    assert_eq!(status(-1002).await, "blacklisted", "casino is taken down for good");
+    assert_eq!(status(-1001).await, "indexed");
+    assert_eq!(status(-1002).await, "hidden", "casino is hidden for good");
     assert!(storage.is_peer_blacklisted(-1002, Some("casino_zh")).await.unwrap());
-    assert_eq!(status(-1003).await, "dead", "off-language is retired, not blacklisted");
+    assert_eq!(status(-1003).await, "hidden", "off-language is hidden");
     assert!(!storage.is_peer_blacklisted(-1003, Some("walt_news_cis")).await.unwrap());
-    assert_eq!(status(-1004).await, "active", "admin decision stands");
+    assert_eq!(status(-1004).await, "indexed", "admin decision stands");
     assert_eq!(storage.get_peer_review(-1002).await.unwrap().unwrap().reason_code, "gambling");
 
     // Retired / taken-down peers no longer surface in search.
@@ -103,6 +103,7 @@ fn post(peer_id: i64, msg_id: i64, body: &str) -> IndexedDocument {
         is_nsfw: true,
         has_vector: false,
         tier: String::new(),
+        status: PEER_STATUS_INDEXED.to_string(),
         views: 0,
         forwards: 0,
         replies: 0,
@@ -125,15 +126,15 @@ async fn flagged_messages_are_removed_and_a_repeat_holds_the_channel_instead_of_
     // Minor-coded term + sexual term in one message: that message is refused; one stray
     // post does not hide the whole channel.
     assert!(engine.ingest_document(post(id, 2, "萝莉 色色 合集")).await.is_err());
-    assert_eq!(storage.get_peer(id).await.unwrap().unwrap().status, "active", "first hit: post only");
+    assert_eq!(storage.get_peer(id).await.unwrap().unwrap().status, "indexed", "first hit: post only");
     // Up to the threshold (10 by default) only the posts go...
     for n in 0..8 {
         assert!(engine.ingest_document(post(id, 100 + n, &format!("萝莉 色色 合集 第{n}弹"))).await.is_err());
     }
-    assert_eq!(storage.get_peer(id).await.unwrap().unwrap().status, "active", "9 hits: posts only");
+    assert_eq!(storage.get_peer(id).await.unwrap().unwrap().status, "indexed", "9 hits: posts only");
     // ...the 10th holds the channel for a human, not blacklisted behind the admin's back.
     assert!(engine.ingest_document(post(id, 4, "萝莉 色色 新合集")).await.is_err());
-    assert_eq!(storage.get_peer(id).await.unwrap().unwrap().status, "pending");
+    assert_eq!(storage.get_peer(id).await.unwrap().unwrap().status, "hidden");
     assert!(!storage.is_peer_blacklisted(id, Some("adult_chan")).await.unwrap());
     let review = storage.get_peer_review(id).await.unwrap().unwrap();
     assert_eq!((review.verdict.as_str(), review.reason_code.as_str()), ("review", "csam_suspect"));
@@ -141,7 +142,7 @@ async fn flagged_messages_are_removed_and_a_repeat_holds_the_channel_instead_of_
     assert!(storage.get_document(&format!("msg:{id}:1")).await.unwrap().is_some(), "kept for the reviewer");
 
     // After an admin approved the channel, a repeat hit only drops that message.
-    storage.set_peer_status(id, "active").await.unwrap();
+    storage.set_peer_status(id, "indexed").await.unwrap();
     storage
         .record_peer_review(&PeerReview {
             peer_id: id,
@@ -154,12 +155,12 @@ async fn flagged_messages_are_removed_and_a_repeat_holds_the_channel_instead_of_
         .await
         .unwrap();
     assert!(engine.ingest_document(post(id, 3, "萝莉 色色 合集")).await.is_err());
-    assert_eq!(storage.get_peer(id).await.unwrap().unwrap().status, "active");
+    assert_eq!(storage.get_peer(id).await.unwrap().unwrap().status, "indexed");
 
     // A hard-block phrase in a post hides the channel at once, even an approved one, for a
     // human to confirm; not a permanent blacklist (news and channel rules once tripped it).
     assert!(engine.ingest_document(post(id, 4, "出售儿童色情资源")).await.is_err());
-    assert_eq!(storage.get_peer(id).await.unwrap().unwrap().status, "pending");
+    assert_eq!(storage.get_peer(id).await.unwrap().unwrap().status, "hidden");
     assert!(!storage.is_peer_blacklisted(id, Some("adult_chan")).await.unwrap());
     assert!(storage.get_document(&format!("msg:{id}:4")).await.unwrap().is_none());
     // News on such a case, and a rule forbidding it, are indexed normally.
@@ -167,7 +168,7 @@ async fn flagged_messages_are_removed_and_a_repeat_holds_the_channel_instead_of_
     engine.ingest_peer(peer(news, "sea_news", "东南亚大事件", "东南亚新闻 爆料")).await.unwrap();
     engine.ingest_document(post(news, 1, "警方通报：一男子涉嫌猥亵幼女已被刑拘")).await.unwrap();
     engine.ingest_document(post(news, 2, "本频道只发新闻，严禁儿童色情内容，违者封禁")).await.unwrap();
-    assert_eq!(storage.get_peer(news).await.unwrap().unwrap().status, "active");
+    assert_eq!(storage.get_peer(news).await.unwrap().unwrap().status, "indexed");
     // In a channel's own name the phrase still takes it down for good.
     assert!(engine.ingest_peer(peer(-2003, "bad_name", "儿童色情资源分享", "")).await.is_err());
     assert!(storage.is_peer_blacklisted(-2003, Some("bad_name")).await.unwrap());
@@ -209,11 +210,11 @@ async fn rereview_retires_tiny_discovered_peers_but_keeps_groups_the_bot_serves(
         let s = storage.clone();
         async move { s.get_peer(id).await.unwrap().unwrap().status }
     };
-    assert_eq!(st(-3001).await, "dead", "tiny link-farm group retired");
+    assert_eq!(st(-3001).await, "hidden", "tiny link-farm group retired");
     assert_eq!(storage.get_peer_review(-3001).await.unwrap().unwrap().reason_code, "too_small");
-    assert_eq!(st(-3002).await, "dead", "mid-size directory-style group is a link farm");
+    assert_eq!(st(-3002).await, "hidden", "mid-size directory-style group is a link farm");
     assert_eq!(storage.get_peer_review(-3002).await.unwrap().unwrap().reason_code, "spam_directory");
-    assert_eq!(st(-3003).await, "active", "a group the bot was added to is kept");
+    assert_eq!(st(-3003).await, "indexed", "a group the bot was added to is kept");
     assert!(!storage.is_peer_blacklisted(-3001, Some("sdfghdtb")).await.unwrap(), "retired, not blacklisted");
 }
 
@@ -237,7 +238,7 @@ async fn rereview_folds_one_group_under_several_usernames_into_one_entry() {
     let mut tiny_held = peer(-4004, "mkvhy", "小群", "");
     tiny_held.peer_type = "group".into();
     tiny_held.member_count = 11;
-    tiny_held.status = "pending".into();
+    tiny_held.status = "hidden".into();
     engine.ingest_peer(tiny_held).await.unwrap();
 
     let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
@@ -247,14 +248,14 @@ async fn rereview_folds_one_group_under_several_usernames_into_one_entry() {
         let s = storage.clone();
         async move { s.get_peer(id).await.unwrap().unwrap().status }
     };
-    assert_eq!(st(-4002).await, "active", "the plain handle is kept");
-    assert_eq!(st(-4001).await, "dead");
-    assert_eq!(st(-4003).await, "dead");
+    assert_eq!(st(-4002).await, "indexed", "the plain handle is kept");
+    assert_eq!(st(-4001).await, "hidden");
+    assert_eq!(st(-4003).await, "hidden");
     let review = storage.get_peer_review(-4001).await.unwrap().unwrap();
     assert_eq!(review.reason_code, "duplicate");
     assert!(review.note.contains("@smvts"), "{}", review.note);
     assert!(!storage.is_peer_blacklisted(-4001, Some("ts202112ts")).await.unwrap(), "an alias is retired, not banned");
-    assert_eq!(st(-4004).await, "dead", "held tiny peers are size-gated too");
+    assert_eq!(st(-4004).await, "hidden", "held tiny peers are size-gated too");
 }
 
 #[tokio::test]
@@ -337,7 +338,7 @@ async fn rereview_sweeps_stored_posts_with_the_current_safety_rules() {
     let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
     let summary = crawler.rereview_all(false).await.unwrap();
     assert_eq!(summary.unsafe_posts_removed, 10, "{summary:?}");
-    assert_eq!(storage.get_peer(-6001).await.unwrap().unwrap().status, "pending", "hidden until a human decides");
+    assert_eq!(storage.get_peer(-6001).await.unwrap().unwrap().status, "hidden", "hidden until a human decides");
     assert_eq!(storage.get_peer_review(-6001).await.unwrap().unwrap().reason_code, "csam_suspect");
     let ids = storage.list_peer_document_ids(-6001).await.unwrap();
     assert!(!ids.contains(&bad.doc_id), "the post itself is gone: {ids:?}");
@@ -361,7 +362,7 @@ async fn lure_ads_are_not_indexed_and_old_ones_are_swept_without_holding_the_cha
     let summary = crawler.rereview_all(false).await.unwrap();
     assert_eq!(summary.ad_posts_removed, 1, "{summary:?}");
     assert!(!storage.list_peer_document_ids(-7001).await.unwrap().contains(&ad.doc_id));
-    assert_eq!(storage.get_peer(-7001).await.unwrap().unwrap().status, "active", "an ad does not hold the channel");
+    assert_eq!(storage.get_peer(-7001).await.unwrap().unwrap().status, "indexed", "an ad does not hold the channel");
 }
 
 #[tokio::test]
@@ -433,11 +434,11 @@ async fn batched_ingest_stores_like_single_ingest_and_still_enforces_safety() {
     let ids = storage.list_peer_document_ids(-9001).await.unwrap();
     assert!(ids.iter().any(|i| i.ends_with(":1")) && ids.iter().any(|i| i.ends_with(":2")), "{ids:?}");
     assert!(!ids.iter().any(|i| i.ends_with(":3")), "unsafe post not stored");
-    assert_eq!(storage.get_peer(-9001).await.unwrap().unwrap().status, "active", "one hit removes the post only");
+    assert_eq!(storage.get_peer(-9001).await.unwrap().unwrap().status, "indexed", "one hit removes the post only");
     // A news report on such a case is kept.
     engine.ingest_documents(vec![mk(5, "警方抓获一名嫌疑人，涉嫌诱骗未成年少女裸聊，受害者年仅15岁")]).await;
     assert!(storage.list_peer_document_ids(-9001).await.unwrap().iter().any(|i| i.ends_with(":5")), "news kept");
     // Reaching the threshold (10 unsafe posts) holds the channel, as with single ingest.
     engine.ingest_documents((0..9).map(|n| mk(10 + n, &format!("第一次下海 处女 才16岁 喜欢年纪小的来 {n}号"))).collect()).await;
-    assert_eq!(storage.get_peer(-9001).await.unwrap().unwrap().status, "pending");
+    assert_eq!(storage.get_peer(-9001).await.unwrap().unwrap().status, "hidden");
 }

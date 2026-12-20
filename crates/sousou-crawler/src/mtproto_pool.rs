@@ -613,7 +613,7 @@ impl MtprotoAccountPool {
                     impersonation_risk: false,
                     is_nsfw: false,
                     simhash: 0,
-                    status: "active".to_string(),
+                    status: PEER_STATUS_INDEXED.to_string(),
                     tier: "E".to_string(),
                     tier_since: Some(chrono::Utc::now()),
                     resident_account_id: Some(acc_id.clone()),
@@ -638,7 +638,7 @@ impl MtprotoAccountPool {
         let mut evicted = 0usize;
         for mut peer in stale {
             if let Some(acc_id) = peer.resident_account_id.take() {
-                peer.status = "dead".to_string();
+                peer.status = PEER_STATUS_HIDDEN.to_string();
                 let _ = self.storage.upsert_peer(&peer).await;
                 let slots = self.slots.read();
                 for s in slots.iter() {

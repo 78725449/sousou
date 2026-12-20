@@ -178,7 +178,7 @@ async fn report_takedown_removes_peer_from_search() {
     assert!(!search().await.hits.iter().any(|hit| hit.document.peer_id == 2001), "taken-down peer must vanish");
     assert!(h.storage.get_document("msg:2001:888").await.unwrap().is_none());
     let (_, peers) = h.admin("GET", "/api/admin/peers?q=hd_cinema", None).await;
-    assert_eq!(peers[0]["status"], "blacklisted");
+    assert_eq!(peers[0]["status"], "hidden");
     assert_eq!(peers[0]["doc_count"], 0);
 
     // Single-message takedown by link, and pre-emptive username block for unknown peers.
@@ -843,7 +843,7 @@ async fn tier_lifecycle_f_graduates_to_e_after_window() {
         impersonation_risk: false,
         is_nsfw: false,
         simhash: 0,
-        status: "active".into(),
+        status: PEER_STATUS_INDEXED.into(),
         tier: "F".into(),
         tier_since: Some(old_f),
         resident_account_id: None,
