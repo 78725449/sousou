@@ -303,7 +303,7 @@ fn default_quality_score() -> f64 {
     0.5
 }
 fn default_resource_tier() -> String {
-    "D".to_string()
+    String::new()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -327,11 +327,10 @@ pub struct TgPeer {
     pub is_nsfw: bool,
     pub simhash: u64,
     pub status: String,
-    /// 资源档位：G 关键词线索（未采集）、F 已采集待认领、E 已收录·新秀扶持期、D 已收录·扶持期满。
-    /// 与审核状态 `status` 正交；默认 D（历史已收录资源毕业状态）。
+    /// 评级：G 浅收录（AI 通过）、F 全量收录（人工确认）、E 新秀期满、D 预留；空串=未评级。
     #[serde(default = "default_resource_tier")]
     pub tier: String,
-    /// 进入当前档位的时间；新秀榜 30 天窗口以 E 档的 `tier_since` 起算。
+    /// 进入当前评级的时间；新秀榜 30 天窗口以 F 的 `tier_since` 起算。
     #[serde(default)]
     pub tier_since: Option<DateTime<Utc>>,
     pub resident_account_id: Option<String>,
@@ -341,18 +340,19 @@ pub struct TgPeer {
 }
 
 impl TgPeer {
-    /// 已收录档位（D/E）。G/F 虽可搜索但不算「已收录」，不得进入榜单/收录默认口径。
+    /// 已评级（G/F/E/D 都算收录；空串=未评级/未收录）。
     pub fn is_collected_tier(&self) -> bool {
-        matches!(self.tier.trim().to_ascii_uppercase().as_str(), "D" | "E")
+        matches!(self.tier.trim().to_ascii_uppercase().as_str(), "D" | "E" | "F" | "G")
     }
 
-    /// 搜索优先层：D/E = 2（已收录，同权），F = 1，G = 0（未知按已收录兼容）。
+    /// 搜索层级：D=4 > E=3 > F=2 > G=1 > 未评级=0。
     pub fn search_tier_rank(&self) -> u8 {
         match self.tier.trim().to_ascii_uppercase().as_str() {
-            "G" => 0,
-            "F" => 1,
-            "E" | "D" => 2,
-            _ => 2,
+            "D" => 4,
+            "E" => 3,
+            "F" => 2,
+            "G" => 1,
+            _ => 0,
         }
     }
 }
@@ -374,6 +374,9 @@ pub struct IndexedDocument {
     pub media_fingerprint: u64,
     pub is_nsfw: bool,
     pub has_vector: bool,
+    /// 内容独立评级：空串 / G / F（算法后续实现）。
+    #[serde(default)]
+    pub tier: String,
     pub views: i32,
     pub forwards: i32,
     pub replies: i32,
@@ -767,7 +770,7 @@ fn default_search_rate_per_chat() -> u32 {
 }
 
 /// 任务管理：一次用户搜索（Bot / MiniApp）的操作台账。
-/// 翻页/筛选只更新同一条，不新建任务；派生采集任务通过 `collection_task_id` 反查。
+/// 翻页/筛选只更新同一条，不新建任务。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SearchTask {
     pub id: i64,
@@ -790,12 +793,9 @@ pub struct SearchTask {
     pub filters: serde_json::Value,
     /// running | done | failed
     pub status: String,
-    /// not_needed | disabled | queued | running | done | failed
-    pub aggregation_state: String,
     pub result_count: i32,
     pub latency_ms: i64,
     pub message_id: Option<i32>,
-    pub collection_task_id: Option<i64>,
     pub revision: i64,
     pub interaction_count: i64,
     pub last_interaction_at: Option<DateTime<Utc>>,
@@ -945,6 +945,13 @@ pub struct CrawlTask {
     pub source: String,
     pub priority: i32,
     pub submitted_by: Option<i64>,
+    /// shallow（首屏浅收录 G）| full（全量历史收录 F）
+    #[serde(default = "default_crawl_stage")]
+    pub stage: String,
+}
+
+fn default_crawl_stage() -> String {
+    "shallow".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1105,9 +1112,9 @@ pub struct PeerReview {
     pub reviewed_at: DateTime<Utc>,
 }
 
-/// 用户提交的收录申请：必须先把机器人拉进群/频道并设为管理员，才会进入审核队列。
+/// 收录审核记录（唯一审核事实源）：来源可以是用户提交、自动发现、关键词/第三方、雪球、导入。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct SubmissionReview {
+pub struct AdmissionReview {
     #[serde(default)]
     pub id: i64,
     pub chat_id: i64,
@@ -1118,27 +1125,26 @@ pub struct SubmissionReview {
     /// channel | group
     #[serde(default)]
     pub kind: String,
+    /// user_submit | auto_discover | keyword | third_party | snowball | import
+    #[serde(default)]
+    pub origin: String,
     #[serde(default)]
     pub submitted_by: i64,
     #[serde(default)]
     pub member_count: i32,
-    /// 提交/审核时机器人是否仍为管理员（前置条件）。
+    /// 提交/审核时机器人是否仍为管理员（用户提交前置条件）。
     #[serde(default)]
     pub bot_admin: bool,
-    /// pending | approved | rejected
+    /// pending_review | pending_rating | approved | rejected | human_rejected | down
     #[serde(default)]
-    pub status: String,
+    pub flow_status: String,
+    /// 评级：空串 / G / F / E / D
+    #[serde(default)]
+    pub tier: String,
+    #[serde(default)]
+    pub tier_since: Option<DateTime<Utc>>,
     #[serde(default)]
     pub review_note: String,
-    /// 人工矫正算法不贴切的分类（channel / group / video）。
-    #[serde(default)]
-    pub corrected_kind: Option<String>,
-    /// 人工矫正评级（0..1），优先级高于算法分。
-    #[serde(default)]
-    pub corrected_score: Option<f64>,
-    /// 提交时按算法权重计算的初评分，审核时可覆盖。
-    #[serde(default)]
-    pub algorithm_score: f64,
     #[serde(default)]
     pub reviewed_by: Option<i64>,
     #[serde(default)]
@@ -1147,10 +1153,16 @@ pub struct SubmissionReview {
     pub created_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub updated_at: Option<DateTime<Utc>>,
-    /// 渠道：提交该收录申请的 Bot 用户名（无 @）。
+    /// 渠道：提交/发现该资源的 Bot 用户名（无 @）。
     #[serde(default)]
     pub source_bot_username: String,
-    /// 审核时快照（TGCred / 质量 / 分类 / 人数等），JSONB。
+    /// AI 初筛结果（语言/赌博/诈骗/违法/成人/未成年风险/理由/模型/结论）。
+    #[serde(default)]
+    pub ai_result: serde_json::Value,
+    /// 人工审核结果（与 ai_result 同结构，人工可改）。
+    #[serde(default)]
+    pub human_result: serde_json::Value,
+    /// 审核时快照（TGCred / 质量 / 分类 / 人数等）。
     #[serde(default)]
     pub snapshot: serde_json::Value,
 }
@@ -1168,17 +1180,6 @@ pub struct UserBan {
     pub banned_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub updated_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct SubmissionObservation {
-    pub submission_id: i64,
-    pub started_at: DateTime<Utc>,
-    pub last_checked_at: Option<DateTime<Utc>>,
-    pub sample_posts: i32,
-    pub metric_score: f64,
-    pub decision_source: String,
-    pub decided_at: Option<DateTime<Utc>>,
 }
 
 /// 逐日指标（审核队列按天展示）。
@@ -1374,79 +1375,6 @@ pub struct DiscoveryLink {
 // ---------------------------------------------------------------------------
 // P3: federation snapshots, collector nodes, menu orchestration, rankings
 // ---------------------------------------------------------------------------
-
-/// 采集渠道配置：搜索群组（被动监听/群内主动）或第三方搜索 Bot（主动/回退）。
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct CollectionSource {
-    pub id: i64,
-    pub name: String,
-    /// search_group | third_party_bot
-    pub kind: String,
-    /// listen | active | listen_active | fallback
-    pub mode: String,
-    pub target: String,
-    pub enabled: bool,
-    pub priority: i32,
-    pub rate_limit_per_min: i32,
-    pub max_pages: i32,
-    pub reply_timeout_secs: i32,
-    pub parser_version: String,
-    pub bound_account: Option<String>,
-    pub note: String,
-    pub last_cursor: Option<String>,
-    pub last_activity_at: Option<DateTime<Utc>>,
-    pub last_error: String,
-    pub created_at: Option<DateTime<Utc>>,
-    pub updated_at: Option<DateTime<Utc>>,
-}
-
-/// 统一采集任务：keyword_collect / link_collect / submission_collect。
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct CollectionTask {
-    pub id: i64,
-    pub kind: String,
-    pub source_id: Option<i64>,
-    pub target: String,
-    /// own_search | group_listen | group_active | bot_fallback | harvest | submission | manual
-    pub trigger: String,
-    pub priority: i32,
-    /// queued | processing | done | failed
-    pub state: String,
-    #[serde(default)]
-    pub payload: serde_json::Value,
-    pub result_count: i32,
-    pub attempts: i32,
-    pub lease_owner: Option<String>,
-    pub lease_until: Option<DateTime<Utc>>,
-    pub error: String,
-    pub parent_task_id: Option<i64>,
-    /// 来源用户搜索任务（任务队列 → 采集队列可反查）。
-    #[serde(default)]
-    pub search_task_id: Option<i64>,
-    pub created_at: Option<DateTime<Utc>>,
-    pub updated_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct KeywordSnapshot {
-    pub id: i64,
-    pub keyword: String,
-    pub engine: String,
-    pub fetched_at: Option<DateTime<Utc>>,
-    pub expires_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct FederatedItem {
-    pub id: i64,
-    pub snapshot_id: i64,
-    pub position: i32,
-    pub username: String,
-    pub title: String,
-    pub member_count: i32,
-    pub kind: String,
-    pub state: String,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CollectorNode {

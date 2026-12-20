@@ -245,11 +245,11 @@ pub async fn owner_growth(engine: &SearchEngine, uid: i64) -> OwnerGrowthData {
         });
         let submission = engine
             .storage
-            .get_submission_review_by_chat(gs.chat_id)
+            .get_admission_review_by_chat(gs.chat_id)
             .await
             .ok()
             .flatten();
-        let submission_status = submission.as_ref().map(|s| s.status.clone()).unwrap_or_default();
+        let submission_status = submission.as_ref().map(|s| s.flow_status.clone()).unwrap_or_default();
         let mut optimizable = 0i64;
         if gs.welcome_config.is_none() {
             optimizable += 1;

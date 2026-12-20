@@ -17,7 +17,7 @@ async fn backends() -> Vec<(&'static str, Store)> {
 }
 
 fn task(target: &str) -> CrawlTask {
-    CrawlTask { target: target.into(), source: "test".into(), priority: 40, submitted_by: None }
+    CrawlTask { target: target.into(), source: "test".into(), priority: 40, submitted_by: None, stage: "shallow".into() }
 }
 
 /// Pops until `target` comes out (other tests may share the Postgres queue).

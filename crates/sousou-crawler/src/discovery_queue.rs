@@ -36,6 +36,7 @@ pub async fn record_and_maybe_harvest(
     let mut queued = 0usize;
     for link in &pending {
         let task = CrawlTask {
+            stage: "shallow".to_string(),
             target: format!("@{}", link.username.trim_start_matches('@')),
             source: "discovery".to_string(),
             priority: 10,

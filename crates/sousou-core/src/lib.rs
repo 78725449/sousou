@@ -12,7 +12,7 @@ pub mod models;
 pub mod traits;
 pub mod traffic;
 
-pub use config::{federation_enabled, AppConfig, BotEndpointConfig, EmbeddingMode, RankingWeights, SharedWeights};
+pub use config::{AppConfig, BotEndpointConfig, EmbeddingMode, RankingWeights, SharedWeights};
 pub use error::{Result, SousouError};
 pub use ads::*;
 pub use content_boards::*;

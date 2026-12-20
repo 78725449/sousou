@@ -45,6 +45,7 @@ const AD_KEYWORD_RANK_SQL: &str = include_str!("../../../migrations/0043_ad_keyw
 const KEYWORD_TRAFFIC_SQL: &str = include_str!("../../../migrations/0044_keyword_traffic.sql");
 const TRAFFIC_UNIFIED_SQL: &str = include_str!("../../../migrations/0045_traffic_unified.sql");
 const CLONE_BOT_HOME_MENU_SQL: &str = include_str!("../../../migrations/0046_clone_bot_home_menu.sql");
+const ADMISSION_REVIEW_SQL: &str = include_str!("../../../migrations/0047_admission_review.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -197,28 +198,7 @@ fn row_to_discovery_link(r: &sqlx::postgres::PgRow) -> DiscoveryLink {
     }
 }
 
-fn row_to_keyword_snapshot(r: &sqlx::postgres::PgRow) -> KeywordSnapshot {
-    KeywordSnapshot {
-        id: r.get("id"),
-        keyword: r.get("keyword"),
-        engine: r.get("engine"),
-        fetched_at: r.get("fetched_at"),
-        expires_at: r.get("expires_at"),
-    }
-}
 
-fn row_to_federated_item(r: &sqlx::postgres::PgRow) -> FederatedItem {
-    FederatedItem {
-        id: r.get("id"),
-        snapshot_id: r.get("snapshot_id"),
-        position: r.get("position"),
-        username: r.get("username"),
-        title: r.get("title"),
-        member_count: r.get("member_count"),
-        kind: r.get("kind"),
-        state: r.get("state"),
-    }
-}
 
 fn row_to_collector_node(r: &sqlx::postgres::PgRow) -> CollectorNode {
     CollectorNode {
@@ -270,34 +250,31 @@ fn row_to_ranking_entry(r: &sqlx::postgres::PgRow) -> RankingEntry {
     }
 }
 
-fn row_to_submission_review(r: &sqlx::postgres::PgRow) -> SubmissionReview {
-    SubmissionReview {
+fn row_to_admission_review(r: &sqlx::postgres::PgRow) -> AdmissionReview {
+    AdmissionReview {
         id: r.get("id"),
         chat_id: r.get("chat_id"),
         chat_username: r.get("chat_username"),
         chat_title: r.get("chat_title"),
         kind: r.get("kind"),
+        origin: r.try_get("origin").unwrap_or_else(|_| "user_submit".to_string()),
         submitted_by: r.get("submitted_by"),
         member_count: r.get("member_count"),
         bot_admin: r.get("bot_admin"),
-        status: r.get("status"),
-        review_note: r.get("review_note"),
-        corrected_kind: r.get("corrected_kind"),
-        corrected_score: r.get("corrected_score"),
-        algorithm_score: r.get("algorithm_score"),
-        reviewed_by: r.get("reviewed_by"),
-        reviewed_at: r.get("reviewed_at"),
-        created_at: r.get("created_at"),
-        updated_at: r.get("updated_at"),
-        source_bot_username: r
-            .try_get::<String, _>("source_bot_username")
-            .unwrap_or_default(),
-        snapshot: r
-            .try_get::<serde_json::Value, _>("snapshot")
-            .unwrap_or_else(|_| serde_json::json!({})),
+        flow_status: r.get("flow_status"),
+        tier: r.try_get("tier").unwrap_or_default(),
+        tier_since: r.try_get("tier_since").ok().flatten(),
+        review_note: r.try_get("review_note").unwrap_or_default(),
+        reviewed_by: r.try_get("reviewed_by").ok().flatten(),
+        reviewed_at: r.try_get("reviewed_at").ok().flatten(),
+        created_at: r.try_get("created_at").ok().flatten(),
+        updated_at: r.try_get("updated_at").ok().flatten(),
+        source_bot_username: r.try_get("source_bot_username").unwrap_or_default(),
+        ai_result: r.try_get("ai_result").unwrap_or_else(|_| serde_json::json!({})),
+        human_result: r.try_get("human_result").unwrap_or_else(|_| serde_json::json!({})),
+        snapshot: r.try_get("snapshot").unwrap_or_else(|_| serde_json::json!({})),
     }
 }
-
 fn row_to_user_ban(r: &sqlx::postgres::PgRow) -> UserBan {
     UserBan {
         tg_user_id: r.get("tg_user_id"),
@@ -398,6 +375,7 @@ impl PostgresRedisStorage {
             ("0044_keyword_traffic", KEYWORD_TRAFFIC_SQL),
             ("0045_traffic_unified", TRAFFIC_UNIFIED_SQL),
             ("0046_clone_bot_home_menu", CLONE_BOT_HOME_MENU_SQL),
+            ("0047_admission_review", ADMISSION_REVIEW_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -445,52 +423,6 @@ impl PostgresRedisStorage {
         result
     }
 
-    fn row_to_collection_source(r: &sqlx::postgres::PgRow) -> CollectionSource {
-        CollectionSource {
-            id: r.get("id"),
-            name: r.get("name"),
-            kind: r.get("kind"),
-            mode: r.get("mode"),
-            target: r.get("target"),
-            enabled: r.get("enabled"),
-            priority: r.get("priority"),
-            rate_limit_per_min: r.get("rate_limit_per_min"),
-            max_pages: r.get("max_pages"),
-            reply_timeout_secs: r.get("reply_timeout_secs"),
-            parser_version: r.get("parser_version"),
-            bound_account: r.get("bound_account"),
-            note: r.get("note"),
-            last_cursor: r.get("last_cursor"),
-            last_activity_at: r.get("last_activity_at"),
-            last_error: r.get("last_error"),
-            created_at: r.get("created_at"),
-            updated_at: r.get("updated_at"),
-        }
-    }
-
-    fn row_to_collection_task(r: &sqlx::postgres::PgRow) -> CollectionTask {
-        CollectionTask {
-            id: r.get("id"),
-            kind: r.get("kind"),
-            source_id: r.get("source_id"),
-            target: r.get("target"),
-            trigger: r.get("trigger_kind"),
-            priority: r.get("priority"),
-            state: r.get("state"),
-            payload: r.try_get("payload").unwrap_or_else(|_| serde_json::json!({})),
-            result_count: r.get("result_count"),
-            attempts: r.get("attempts"),
-            lease_owner: r.get("lease_owner"),
-            lease_until: r.get("lease_until"),
-            error: r.get("error"),
-            parent_task_id: r.get("parent_task_id"),
-            search_task_id: r.try_get::<Option<i64>, _>("search_task_id").ok().flatten(),
-            created_at: r.get("created_at"),
-            updated_at: r.get("updated_at"),
-            finished_at: r.get("finished_at"),
-        }
-    }
-
     fn row_to_search_task(r: &sqlx::postgres::PgRow) -> SearchTask {
         SearchTask {
             id: r.get("id"),
@@ -507,11 +439,9 @@ impl PostgresRedisStorage {
             keyword: r.get("keyword"),
             filters: r.try_get("filters").unwrap_or_else(|_| serde_json::json!({})),
             status: r.get("status"),
-            aggregation_state: r.get("aggregation_state"),
             result_count: r.try_get("result_count").unwrap_or(0),
             latency_ms: r.try_get("latency_ms").unwrap_or(0),
             message_id: r.try_get("message_id").ok().flatten(),
-            collection_task_id: r.try_get("collection_task_id").ok().flatten(),
             revision: r.try_get("revision").unwrap_or(0),
             interaction_count: r.try_get("interaction_count").unwrap_or(0),
             last_interaction_at: r.try_get("last_interaction_at").ok().flatten(),
@@ -625,7 +555,7 @@ impl PostgresRedisStorage {
             is_nsfw: row.get("is_nsfw"),
             simhash: row.get::<i64, _>("simhash") as u64,
             status: row.get("status"),
-            tier: row.try_get("tier").unwrap_or_else(|_| "D".to_string()),
+            tier: row.try_get("tier").unwrap_or_default(),
             tier_since: row.try_get("tier_since").ok().flatten(),
             resident_account_id: row.get("resident_account_id"),
             last_crawled_msg_id: row.get("last_crawled_msg_id"),
@@ -898,6 +828,7 @@ impl PostgresRedisStorage {
             media_fingerprint: row.get::<i64, _>("media_fingerprint") as u64,
             is_nsfw: row.get("is_nsfw"),
             has_vector: row.get("has_vector"),
+            tier: row.try_get("tier").unwrap_or_default(),
             views: row.get("views"),
             forwards: row.get("forwards"),
             replies: row.get("replies"),
@@ -1096,10 +1027,10 @@ impl StorageRepository for PostgresRedisStorage {
             r#"
             INSERT INTO indexed_documents (
                 doc_id, doc_kind, peer_id, peer_username, peer_title, message_id, url, title, body,
-                media_codes, media_meta, media_fingerprint, is_nsfw, has_vector, views, forwards,
+                media_codes, media_meta, media_fingerprint, is_nsfw, has_vector, tier, views, forwards,
                 replies, impressions, clicks, simhash, published_at, entity_keys, profile_version,
                 indexed_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,NOW())
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,NOW())
             ON CONFLICT (doc_id) DO UPDATE SET
                 title = EXCLUDED.title,
                 body = EXCLUDED.body,
@@ -1110,6 +1041,7 @@ impl StorageRepository for PostgresRedisStorage {
                 media_fingerprint = EXCLUDED.media_fingerprint,
                 is_nsfw = EXCLUDED.is_nsfw,
                 has_vector = EXCLUDED.has_vector,
+                tier = CASE WHEN indexed_documents.tier = 'F' THEN 'F' ELSE EXCLUDED.tier END,
                 views = GREATEST(indexed_documents.views, EXCLUDED.views),
                 forwards = GREATEST(indexed_documents.forwards, EXCLUDED.forwards),
                 simhash = EXCLUDED.simhash,
@@ -1130,6 +1062,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(doc.media_fingerprint as i64)
         .bind(doc.is_nsfw)
         .bind(doc.has_vector)
+        .bind(&doc.tier)
         .bind(doc.views)
         .bind(doc.forwards)
         .bind(doc.replies)
@@ -1334,6 +1267,7 @@ impl StorageRepository for PostgresRedisStorage {
                 source: r.get("source"),
                 priority: r.get("priority"),
                 submitted_by: r.get("submitted_by_tg_uid"),
+                stage: "shallow".to_string(),
             };
             let payload = serde_json::to_string(&task).unwrap_or_default();
             let _: std::result::Result<i64, _> = conn.zadd("sousou:crawl_zset", payload, task.priority).await;
@@ -1359,6 +1293,7 @@ impl StorageRepository for PostgresRedisStorage {
                         source: r.get("source"),
                         priority: r.get("priority"),
                         submitted_by: r.get("submitted_by_tg_uid"),
+                        stage: "shallow".to_string(),
                     },
                     r.get("state"),
                 )
@@ -3956,7 +3891,7 @@ impl StorageRepository for PostgresRedisStorage {
                 UNION ALL
                 SELECT submitted_by AS tg_user_id, source_bot_username AS bot_username,
                        COALESCE(updated_at, created_at) AS created_at
-                FROM submission_reviews
+                FROM admission_reviews
                 WHERE submitted_by > 0 AND source_bot_username <> ''
             ) t
             ORDER BY tg_user_id, created_at DESC
@@ -4322,13 +4257,20 @@ impl StorageRepository for PostgresRedisStorage {
 
     async fn graduate_expired_newcomers(&self, cutoff: DateTime<Utc>) -> Result<usize> {
         let res = sqlx::query(
-            "UPDATE tg_peers SET tier = 'D', tier_since = NOW(), updated_at = NOW() \
-             WHERE tier = 'E' AND tier_since IS NOT NULL AND tier_since <= $1",
+            "UPDATE tg_peers SET tier = 'E', tier_since = NOW(), updated_at = NOW() \
+             WHERE tier = 'F' AND tier_since IS NOT NULL AND tier_since <= $1",
         )
         .bind(cutoff)
         .execute(&self.pg)
         .await
         .map_err(db_err)?;
+        let _ = sqlx::query(
+            "UPDATE admission_reviews SET tier = 'E', tier_since = NOW(), updated_at = NOW() \
+             WHERE tier = 'F' AND tier_since IS NOT NULL AND tier_since <= $1",
+        )
+        .bind(cutoff)
+        .execute(&self.pg)
+        .await;
         Ok(res.rows_affected() as usize)
     }
 
@@ -5139,64 +5081,6 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(rows.iter().map(row_to_discovery_link).collect())
     }
 
-    async fn save_keyword_snapshot(
-        &self,
-        keyword: &str,
-        engine: &str,
-        items: &[FederatedItem],
-        ttl_secs: i64,
-    ) -> Result<i64> {
-        let row = sqlx::query(
-            "INSERT INTO keyword_snapshots (keyword, engine, expires_at) VALUES ($1, $2, NOW() + ($3 || ' seconds')::interval) RETURNING id",
-        )
-        .bind(keyword.trim())
-        .bind(engine)
-        .bind(ttl_secs.max(1).to_string())
-        .fetch_one(&self.pg)
-        .await
-        .map_err(db_err)?;
-        let id: i64 = row.get("id");
-        for (idx, item) in items.iter().enumerate() {
-            let kind = if item.kind.is_empty() { "channel" } else { item.kind.as_str() };
-            let state = if item.state.is_empty() { "federated" } else { item.state.as_str() };
-            sqlx::query(
-                "INSERT INTO federated_items (snapshot_id, position, username, title, member_count, kind, state) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (snapshot_id, position) DO NOTHING",
-            )
-            .bind(id)
-            .bind(idx as i32)
-            .bind(&item.username)
-            .bind(&item.title)
-            .bind(item.member_count)
-            .bind(kind)
-            .bind(state)
-            .execute(&self.pg)
-            .await
-            .map_err(db_err)?;
-        }
-        Ok(id)
-    }
-
-    async fn latest_keyword_snapshot(&self, keyword: &str) -> Result<Option<(KeywordSnapshot, Vec<FederatedItem>)>> {
-        let snap = sqlx::query(
-            "SELECT * FROM keyword_snapshots WHERE lower(keyword) = lower($1) AND expires_at > NOW() ORDER BY id DESC LIMIT 1",
-        )
-        .bind(keyword.trim())
-        .fetch_optional(&self.pg)
-        .await
-        .map_err(db_err)?;
-        let Some(snap) = snap else {
-            return Ok(None);
-        };
-        let snapshot = row_to_keyword_snapshot(&snap);
-        let rows = sqlx::query("SELECT * FROM federated_items WHERE snapshot_id = $1 ORDER BY position")
-            .bind(snapshot.id)
-            .fetch_all(&self.pg)
-            .await
-            .map_err(db_err)?;
-        Ok(Some((snapshot, rows.iter().map(row_to_federated_item).collect())))
-    }
-
     async fn upsert_collector_node(&self, node_id: &str, capabilities: &[String]) -> Result<CollectorNode> {
         let row = sqlx::query(
             "INSERT INTO collector_nodes (node_id, capabilities) VALUES ($1, $2) \
@@ -5248,6 +5132,7 @@ impl StorageRepository for PostgresRedisStorage {
                     source: r.get("source"),
                     priority: r.get("priority"),
                     submitted_by: r.get("submitted_by_tg_uid"),
+                    stage: "shallow".to_string(),
                 },
             )
         }))
@@ -5410,303 +5295,8 @@ impl StorageRepository for PostgresRedisStorage {
 
     // --- 采集管理：渠道配置 + 统一采集任务队列 ---
 
-    async fn list_collection_sources(&self) -> Result<Vec<CollectionSource>> {
-        let rows = sqlx::query("SELECT * FROM collection_sources ORDER BY priority DESC, id ASC")
-            .fetch_all(&self.pg)
-            .await
-            .map_err(db_err)?;
-        Ok(rows.iter().map(Self::row_to_collection_source).collect())
-    }
-
-    async fn upsert_collection_source(&self, source: &CollectionSource) -> Result<CollectionSource> {
-        let kind = source.kind.trim();
-        let mode = if source.mode.trim().is_empty() { "listen" } else { source.mode.trim() };
-        let parser_version = if source.parser_version.trim().is_empty() { "v1" } else { source.parser_version.trim() };
-        let rate = if source.rate_limit_per_min <= 0 { 6 } else { source.rate_limit_per_min };
-        let max_pages = if source.max_pages <= 0 { 20 } else { source.max_pages };
-        let timeout = if source.reply_timeout_secs <= 0 { 15 } else { source.reply_timeout_secs };
-
-        if source.id > 0 {
-            let updated = sqlx::query(
-                r#"
-                UPDATE collection_sources SET
-                    name = $2, kind = $3, mode = $4, target = $5, enabled = $6,
-                    priority = $7, rate_limit_per_min = $8, max_pages = $9,
-                    reply_timeout_secs = $10, parser_version = $11, bound_account = $12,
-                    note = $13, last_cursor = $14, last_activity_at = $15, last_error = $16,
-                    updated_at = NOW()
-                WHERE id = $1
-                RETURNING *
-                "#,
-            )
-            .bind(source.id)
-            .bind(source.name.trim())
-            .bind(kind)
-            .bind(mode)
-            .bind(source.target.trim())
-            .bind(source.enabled)
-            .bind(source.priority)
-            .bind(rate)
-            .bind(max_pages)
-            .bind(timeout)
-            .bind(parser_version)
-            .bind(&source.bound_account)
-            .bind(&source.note)
-            .bind(&source.last_cursor)
-            .bind(source.last_activity_at)
-            .bind(&source.last_error)
-            .fetch_optional(&self.pg)
-            .await
-            .map_err(db_err)?;
-            if let Some(row) = updated {
-                return Ok(Self::row_to_collection_source(&row));
-            }
-        }
-
-        let row = sqlx::query(
-            r#"
-            INSERT INTO collection_sources
-                (name, kind, mode, target, enabled, priority, rate_limit_per_min, max_pages,
-                 reply_timeout_secs, parser_version, bound_account, note, last_cursor,
-                 last_activity_at, last_error)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-            RETURNING *
-            "#,
-        )
-        .bind(source.name.trim())
-        .bind(kind)
-        .bind(mode)
-        .bind(source.target.trim())
-        .bind(source.enabled)
-        .bind(source.priority)
-        .bind(rate)
-        .bind(max_pages)
-        .bind(timeout)
-        .bind(parser_version)
-        .bind(&source.bound_account)
-        .bind(&source.note)
-        .bind(&source.last_cursor)
-        .bind(source.last_activity_at)
-        .bind(&source.last_error)
-        .fetch_one(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(Self::row_to_collection_source(&row))
-    }
-
-    async fn delete_collection_source(&self, id: i64) -> Result<bool> {
-        let res = sqlx::query("DELETE FROM collection_sources WHERE id = $1")
-            .bind(id)
-            .execute(&self.pg)
-            .await
-            .map_err(db_err)?;
-        Ok(res.rows_affected() > 0)
-    }
-
-    async fn list_collection_tasks(
-        &self,
-        state: Option<&str>,
-        kind: Option<&str>,
-        source_id: Option<i64>,
-        limit: usize,
-    ) -> Result<Vec<CollectionTask>> {
-        let rows = sqlx::query(
-            r#"
-            SELECT * FROM collection_tasks
-            WHERE ($1::text IS NULL OR state = $1)
-              AND ($2::text IS NULL OR kind = $2)
-              AND ($3::bigint IS NULL OR source_id = $3)
-            ORDER BY priority DESC, id DESC
-            LIMIT $4
-            "#,
-        )
-        .bind(state)
-        .bind(kind)
-        .bind(source_id)
-        .bind(limit.max(1) as i64)
-        .fetch_all(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(rows.iter().map(Self::row_to_collection_task).collect())
-    }
-
-    async fn get_collection_task(&self, id: i64) -> Result<Option<CollectionTask>> {
-        let row = sqlx::query("SELECT * FROM collection_tasks WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pg)
-            .await
-            .map_err(db_err)?;
-        Ok(row.as_ref().map(Self::row_to_collection_task))
-    }
-
-    async fn create_collection_task(&self, task: &CollectionTask) -> Result<CollectionTask> {
-        let state = if task.state.trim().is_empty() { "queued" } else { task.state.trim() };
-        let trigger = if task.trigger.trim().is_empty() { "manual" } else { task.trigger.trim() };
-        let payload = if task.payload.is_null() { serde_json::json!({}) } else { task.payload.clone() };
-        let row = sqlx::query(
-            r#"
-            INSERT INTO collection_tasks
-                (kind, source_id, target, trigger_kind, priority, state, payload,
-                 result_count, attempts, lease_owner, lease_until, error, parent_task_id, search_task_id)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-            RETURNING *
-            "#,
-        )
-        .bind(task.kind.trim())
-        .bind(task.source_id)
-        .bind(task.target.trim())
-        .bind(trigger)
-        .bind(task.priority)
-        .bind(state)
-        .bind(payload)
-        .bind(task.result_count)
-        .bind(task.attempts)
-        .bind(&task.lease_owner)
-        .bind(task.lease_until)
-        .bind(&task.error)
-        .bind(task.parent_task_id)
-        .bind(task.search_task_id)
-        .fetch_one(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(Self::row_to_collection_task(&row))
-    }
-
-    async fn claim_collection_task(
-        &self,
-        kinds: &[String],
-        owner: &str,
-        lease_secs: i64,
-    ) -> Result<Option<CollectionTask>> {
-        let row = sqlx::query(
-            r#"
-            WITH candidate AS (
-                SELECT id FROM collection_tasks
-                WHERE (state = 'queued'
-                       OR (state = 'processing' AND (lease_until IS NULL OR lease_until <= NOW())))
-                  AND (cardinality($1::text[]) = 0 OR kind = ANY($1::text[]))
-                ORDER BY priority DESC, id ASC
-                LIMIT 1
-                FOR UPDATE SKIP LOCKED
-            )
-            UPDATE collection_tasks t
-            SET state = 'processing',
-                attempts = t.attempts + 1,
-                lease_owner = $2,
-                lease_until = NOW() + ($3::bigint * INTERVAL '1 second'),
-                updated_at = NOW()
-            FROM candidate
-            WHERE t.id = candidate.id
-            RETURNING t.*
-            "#,
-        )
-        .bind(kinds.to_vec())
-        .bind(owner)
-        .bind(lease_secs.max(30))
-        .fetch_optional(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(row.as_ref().map(Self::row_to_collection_task))
-    }
-
-    async fn finish_collection_task(
-        &self,
-        id: i64,
-        state: &str,
-        result_count: i32,
-        error: &str,
-        payload: Option<&serde_json::Value>,
-    ) -> Result<bool> {
-        let res = sqlx::query(
-            r#"
-            UPDATE collection_tasks SET
-                state = $2,
-                result_count = $3,
-                error = $4,
-                payload = COALESCE($5::jsonb, payload),
-                lease_owner = NULL,
-                lease_until = NULL,
-                updated_at = NOW(),
-                finished_at = CASE WHEN $2 IN ('done', 'failed') THEN NOW() ELSE NULL END
-            WHERE id = $1
-            "#,
-        )
-        .bind(id)
-        .bind(state)
-        .bind(result_count)
-        .bind(error)
-        .bind(payload)
-        .execute(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(res.rows_affected() > 0)
-    }
-
-    async fn retry_collection_task(&self, id: i64) -> Result<Option<CollectionTask>> {
-        let row = sqlx::query(
-            r#"
-            UPDATE collection_tasks SET
-                state = 'queued',
-                error = '',
-                lease_owner = NULL,
-                lease_until = NULL,
-                finished_at = NULL,
-                updated_at = NOW()
-            WHERE id = $1
-            RETURNING *
-            "#,
-        )
-        .bind(id)
-        .fetch_optional(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(row.as_ref().map(Self::row_to_collection_task))
-    }
-
-    async fn boost_collection_task(
-        &self,
-        id: i64,
-        trigger: &str,
-        priority: i32,
-    ) -> Result<Option<CollectionTask>> {
-        let row = sqlx::query(
-            r#"
-            UPDATE collection_tasks SET
-                trigger_kind = CASE WHEN $2 > priority THEN $3 ELSE trigger_kind END,
-                priority = GREATEST(priority, $2),
-                updated_at = NOW()
-            WHERE id = $1 AND state = 'queued'
-            RETURNING *
-            "#,
-        )
-        .bind(id)
-        .bind(priority)
-        .bind(trigger)
-        .fetch_optional(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(row.as_ref().map(Self::row_to_collection_task))
-    }
-
-    async fn set_collection_task_search_task(&self, id: i64, search_task_id: i64) -> Result<bool> {
-        let res = sqlx::query(
-            "UPDATE collection_tasks SET search_task_id = $2, updated_at = NOW() WHERE id = $1",
-        )
-        .bind(id)
-        .bind(search_task_id)
-        .execute(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(res.rows_affected() > 0)
-    }
-
     async fn create_search_task(&self, task: &SearchTask) -> Result<SearchTask> {
         let status = if task.status.trim().is_empty() { "running" } else { task.status.trim() };
-        let aggregation = if task.aggregation_state.trim().is_empty() {
-            "not_needed"
-        } else {
-            task.aggregation_state.trim()
-        };
         let filters = if task.filters.is_null() { serde_json::json!({}) } else { task.filters.clone() };
         let expires_at = task
             .expires_at
@@ -5716,9 +5306,9 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO search_tasks
                 (query_token, entry_kind, traffic_token, bot_id, bot_username, chat_id, chat_title,
                  source_group_id, tg_user_id, user_name, keyword, filters, status,
-                 aggregation_state, result_count, latency_ms, message_id, collection_task_id,
+                 result_count, latency_ms, message_id,
                  revision, interaction_count, error, expires_at, created_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,COALESCE($23, NOW()))
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,COALESCE($21, NOW()))
             RETURNING *
             "#,
         )
@@ -5735,11 +5325,9 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(&task.keyword)
         .bind(filters)
         .bind(status)
-        .bind(aggregation)
         .bind(task.result_count)
         .bind(task.latency_ms)
         .bind(task.message_id)
-        .bind(task.collection_task_id)
         .bind(task.revision)
         .bind(task.interaction_count)
         .bind(&task.error)
@@ -5859,30 +5447,6 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(latency_ms)
         .bind(message_id)
         .bind(error)
-        .execute(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(res.rows_affected() > 0)
-    }
-
-    async fn link_search_task_collection(
-        &self,
-        id: i64,
-        collection_task_id: Option<i64>,
-        aggregation_state: &str,
-    ) -> Result<bool> {
-        let res = sqlx::query(
-            r#"
-            UPDATE search_tasks SET
-                collection_task_id = COALESCE($2, collection_task_id),
-                aggregation_state = $3,
-                updated_at = NOW()
-            WHERE id = $1
-            "#,
-        )
-        .bind(id)
-        .bind(collection_task_id)
-        .bind(aggregation_state)
         .execute(&self.pg)
         .await
         .map_err(db_err)?;
@@ -6075,31 +5639,35 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn upsert_submission_review(&self, review: &SubmissionReview) -> Result<SubmissionReview> {
-        let status = if review.status.is_empty() { "pending" } else { review.status.as_str() };
+    async fn upsert_admission_review(&self, review: &AdmissionReview) -> Result<AdmissionReview> {
+        let flow = if review.flow_status.is_empty() { "pending_review" } else { review.flow_status.as_str() };
+        let tier = review.tier.trim().to_ascii_uppercase();
+        let origin = if review.origin.trim().is_empty() { "user_submit" } else { review.origin.as_str() };
         let row = sqlx::query(
             r#"
-            INSERT INTO submission_reviews (
-                chat_id, chat_username, chat_title, kind, submitted_by, member_count,
-                bot_admin, status, review_note, corrected_kind, corrected_score, algorithm_score,
-                reviewed_by, reviewed_at, source_bot_username, snapshot, updated_at
+            INSERT INTO admission_reviews (
+                chat_id, chat_username, chat_title, kind, origin, submitted_by, member_count,
+                bot_admin, flow_status, tier, tier_since, review_note, reviewed_by, reviewed_at,
+                source_bot_username, ai_result, human_result, snapshot, updated_at
             )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NOW())
             ON CONFLICT (chat_id) DO UPDATE SET
                 chat_username = EXCLUDED.chat_username,
                 chat_title = EXCLUDED.chat_title,
                 kind = EXCLUDED.kind,
+                origin = EXCLUDED.origin,
                 submitted_by = EXCLUDED.submitted_by,
                 member_count = EXCLUDED.member_count,
                 bot_admin = EXCLUDED.bot_admin,
-                status = EXCLUDED.status,
+                flow_status = EXCLUDED.flow_status,
+                tier = EXCLUDED.tier,
+                tier_since = EXCLUDED.tier_since,
                 review_note = EXCLUDED.review_note,
-                corrected_kind = EXCLUDED.corrected_kind,
-                corrected_score = EXCLUDED.corrected_score,
-                algorithm_score = EXCLUDED.algorithm_score,
                 reviewed_by = EXCLUDED.reviewed_by,
                 reviewed_at = EXCLUDED.reviewed_at,
                 source_bot_username = EXCLUDED.source_bot_username,
+                ai_result = EXCLUDED.ai_result,
+                human_result = EXCLUDED.human_result,
                 snapshot = EXCLUDED.snapshot,
                 updated_at = NOW()
             RETURNING *
@@ -6109,53 +5677,55 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(&review.chat_username)
         .bind(&review.chat_title)
         .bind(&review.kind)
+        .bind(origin)
         .bind(review.submitted_by)
         .bind(review.member_count)
         .bind(review.bot_admin)
-        .bind(status)
+        .bind(flow)
+        .bind(&tier)
+        .bind(review.tier_since)
         .bind(&review.review_note)
-        .bind(&review.corrected_kind)
-        .bind(review.corrected_score)
-        .bind(review.algorithm_score)
         .bind(review.reviewed_by)
         .bind(review.reviewed_at)
         .bind(&review.source_bot_username)
+        .bind(&review.ai_result)
+        .bind(&review.human_result)
         .bind(&review.snapshot)
         .fetch_one(&self.pg)
         .await
         .map_err(db_err)?;
-        Ok(row_to_submission_review(&row))
+        Ok(row_to_admission_review(&row))
     }
 
-    async fn get_submission_review(&self, id: i64) -> Result<Option<SubmissionReview>> {
-        let row = sqlx::query("SELECT * FROM submission_reviews WHERE id = $1")
+    async fn get_admission_review(&self, id: i64) -> Result<Option<AdmissionReview>> {
+        let row = sqlx::query("SELECT * FROM admission_reviews WHERE id = $1")
             .bind(id)
             .fetch_optional(&self.pg)
             .await
             .map_err(db_err)?;
-        Ok(row.as_ref().map(row_to_submission_review))
+        Ok(row.as_ref().map(row_to_admission_review))
     }
 
-    async fn get_submission_review_by_chat(&self, chat_id: i64) -> Result<Option<SubmissionReview>> {
-        let row = sqlx::query("SELECT * FROM submission_reviews WHERE chat_id = $1")
+    async fn get_admission_review_by_chat(&self, chat_id: i64) -> Result<Option<AdmissionReview>> {
+        let row = sqlx::query("SELECT * FROM admission_reviews WHERE chat_id = $1")
             .bind(chat_id)
             .fetch_optional(&self.pg)
             .await
             .map_err(db_err)?;
-        Ok(row.as_ref().map(row_to_submission_review))
+        Ok(row.as_ref().map(row_to_admission_review))
     }
 
-    async fn list_submission_reviews(
+    async fn list_admission_reviews(
         &self,
         status: Option<&str>,
         kind: Option<&str>,
         limit: usize,
         offset: usize,
-    ) -> Result<Vec<SubmissionReview>> {
+    ) -> Result<Vec<AdmissionReview>> {
         let rows = sqlx::query(
             r#"
-            SELECT * FROM submission_reviews
-            WHERE ($1::text IS NULL OR status = $1)
+            SELECT * FROM admission_reviews
+            WHERE ($1::text IS NULL OR flow_status = $1 OR UPPER(tier) = UPPER($1))
               AND ($2::text IS NULL OR kind = $2)
             ORDER BY updated_at DESC, id DESC
             LIMIT $3 OFFSET $4
@@ -6168,106 +5738,42 @@ impl StorageRepository for PostgresRedisStorage {
         .fetch_all(&self.pg)
         .await
         .map_err(db_err)?;
-        Ok(rows.iter().map(row_to_submission_review).collect())
+        Ok(rows.iter().map(row_to_admission_review).collect())
     }
 
-    async fn review_submission(
+    async fn review_admission(
         &self,
         id: i64,
-        status: &str,
-        corrected_kind: Option<&str>,
-        corrected_score: Option<f64>,
+        flow_status: &str,
+        tier: &str,
         note: &str,
         reviewed_by: i64,
-    ) -> Result<Option<SubmissionReview>> {
+        human_result: Option<&serde_json::Value>,
+    ) -> Result<Option<AdmissionReview>> {
+        let tier = tier.trim().to_ascii_uppercase();
         let row = sqlx::query(
             r#"
-            UPDATE submission_reviews
-            SET status = $2, corrected_kind = $3, corrected_score = $4, review_note = $5,
-                reviewed_by = $6, reviewed_at = NOW(), updated_at = NOW()
+            UPDATE admission_reviews
+            SET flow_status = $2, tier = $3,
+                tier_since = CASE WHEN $3 = '' THEN NULL ELSE NOW() END,
+                review_note = $4, reviewed_by = $5, reviewed_at = NOW(),
+                human_result = COALESCE($6::jsonb, human_result), updated_at = NOW()
             WHERE id = $1
             RETURNING *
             "#,
         )
         .bind(id)
-        .bind(status)
-        .bind(corrected_kind)
-        .bind(corrected_score)
+        .bind(flow_status)
+        .bind(&tier)
         .bind(note)
         .bind(reviewed_by)
+        .bind(human_result)
         .fetch_optional(&self.pg)
         .await
         .map_err(db_err)?;
-        Ok(row.as_ref().map(row_to_submission_review))
+        Ok(row.as_ref().map(row_to_admission_review))
     }
 
-    async fn upsert_submission_observation(&self, o: &SubmissionObservation) -> Result<()> {
-        sqlx::query(
-            r#"
-            INSERT INTO submission_observation
-                (submission_id, started_at, last_checked_at, sample_posts, metric_score, decision_source, decided_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7)
-            ON CONFLICT (submission_id) DO UPDATE SET
-                last_checked_at = EXCLUDED.last_checked_at,
-                sample_posts = EXCLUDED.sample_posts,
-                metric_score = EXCLUDED.metric_score,
-                decision_source = EXCLUDED.decision_source,
-                decided_at = EXCLUDED.decided_at
-            "#,
-        )
-        .bind(o.submission_id)
-        .bind(o.started_at)
-        .bind(o.last_checked_at)
-        .bind(o.sample_posts)
-        .bind(o.metric_score)
-        .bind(&o.decision_source)
-        .bind(o.decided_at)
-        .execute(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(())
-    }
-
-    async fn get_submission_observation(
-        &self,
-        submission_id: i64,
-    ) -> Result<Option<SubmissionObservation>> {
-        let row = sqlx::query("SELECT * FROM submission_observation WHERE submission_id = $1")
-            .bind(submission_id)
-            .fetch_optional(&self.pg)
-            .await
-            .map_err(db_err)?;
-        Ok(row.as_ref().map(|r| SubmissionObservation {
-            submission_id: r.get("submission_id"),
-            started_at: r.get("started_at"),
-            last_checked_at: r.try_get("last_checked_at").ok(),
-            sample_posts: r.get("sample_posts"),
-            metric_score: r.get("metric_score"),
-            decision_source: r.get("decision_source"),
-            decided_at: r.try_get("decided_at").ok(),
-        }))
-    }
-
-    async fn list_open_submission_observations(&self) -> Result<Vec<SubmissionObservation>> {
-        let rows = sqlx::query(
-            "SELECT * FROM submission_observation WHERE decided_at IS NULL ORDER BY started_at ASC",
-        )
-        .fetch_all(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(rows
-            .iter()
-            .map(|r| SubmissionObservation {
-                submission_id: r.get("submission_id"),
-                started_at: r.get("started_at"),
-                last_checked_at: r.try_get("last_checked_at").ok(),
-                sample_posts: r.get("sample_posts"),
-                metric_score: r.get("metric_score"),
-                decision_source: r.get("decision_source"),
-                decided_at: r.try_get("decided_at").ok(),
-            })
-            .collect())
-    }
 
     async fn peer_window_stats(
         &self,

@@ -1904,7 +1904,6 @@ async fn send_search(
                 "minor_filter": false,
             }),
             status: "running".to_string(),
-            aggregation_state: "not_needed".to_string(),
             ..Default::default()
         })
         .await
@@ -1949,52 +1948,8 @@ async fn send_search(
         ..Default::default()
     };
 
-    // 聚合搜索（Bot / MiniApp 同一实现）：
-    // 自有结果（含广告）已填满一页 → 立即返回，第三方任务后台继续补后续页；
-    // 不足一页 → 等待第三方任务完成（失败由 worker 重试一次），再重跑一次纳入 G 档线索；
-    // 超时/失败 → 仅返回自有结果，任务继续后台执行。
-    let mut search_result = ctx.engine.search(req.clone()).await;
-    if let Ok(resp) = &search_result {
-        let stid = task.as_ref().map(|t| t.id);
-        if let Some(ctid) = sousou_crawler::collection::start_search_aggregation(
-            ctx.engine.storage.as_ref(),
-            query_text,
-            stid,
-        )
-        .await
-        {
-            let filled = resp.hits.len()
-                + resp.ranked_ads.len()
-                + usize::from(resp.top_ad.is_some())
-                >= req.page_size;
-            if !filled {
-                let state = sousou_crawler::collection::wait_for_keyword_task(
-                    ctx.engine.storage.as_ref(),
-                    ctid,
-                    sousou_crawler::collection::aggregation_wait_timeout(),
-                )
-                .await;
-                if state == "done" {
-                    if let Ok(fresh) = ctx.engine.search(req.clone()).await {
-                        search_result = Ok(fresh);
-                    }
-                }
-                let agg_state = match state {
-                    "done" => "done",
-                    "failed" => "failed",
-                    "timeout" => "queued",
-                    _ => "not_needed",
-                };
-                if let Some(id) = stid {
-                    let _ = ctx
-                        .engine
-                        .storage
-                        .link_search_task_collection(id, Some(ctid), agg_state)
-                        .await;
-                }
-            }
-        }
-    }
+    // 第三方搜索只作为采集适配器，不直接进入搜索结果页（当前不做搜索时聚合）。
+    let search_result = ctx.engine.search(req.clone()).await;
 
     match search_result {
         Ok(resp) => {
@@ -3088,19 +3043,19 @@ async fn submit_target_flow(
         let existing = ctx
             .engine
             .storage
-            .get_submission_review_by_chat(chat_id.0)
+            .get_admission_review_by_chat(chat_id.0)
             .await
             .ok()
             .flatten();
         if let Some(existing) = existing {
-            if existing.status == "approved" {
+            if existing.flow_status == "approved" || !existing.tier.is_empty() {
                 bot.send_message(msg.chat.id, "ℹ️ 该群组/频道已经收录，无需重复提交。").await?;
                 return Ok(());
             }
-            if existing.status == "pending" || existing.status == "observing" {
+            if existing.flow_status == "pending_review" || existing.flow_status == "pending_rating" {
                 bot.send_message(
                     msg.chat.id,
-                    "⏳ 该群组/频道已进入 3 天观察期，达标后会自动收录；期间请保持机器人为管理员。",
+                    "⏳ 该群组/频道已提交收录申请，正在等待审核；期间请保持机器人为管理员。",
                 )
                 .await?;
                 return Ok(());
@@ -3110,25 +3065,27 @@ async fn submit_target_flow(
         let review = match ctx
             .engine
             .storage
-            .upsert_submission_review(&SubmissionReview {
+            .upsert_admission_review(&AdmissionReview {
                 id: 0,
                 chat_id: chat_id.0,
                 chat_username: Some(username.to_string()),
                 chat_title: chat_title.clone(),
                 kind: if is_channel { "channel" } else { "group" }.to_string(),
+                origin: "user_submit".to_string(),
                 submitted_by: uid,
                 member_count: members,
                 bot_admin: true,
-                status: "observing".to_string(),
+                flow_status: "pending_review".to_string(),
+                tier: String::new(),
+                tier_since: None,
                 review_note: String::new(),
-                corrected_kind: None,
-                corrected_score: None,
-                algorithm_score: 0.0,
                 reviewed_by: None,
                 reviewed_at: None,
                 created_at: None,
                 updated_at: None,
                 source_bot_username: ctx.endpoint.username.clone(),
+                ai_result: serde_json::json!({}),
+                human_result: serde_json::json!({}),
                 snapshot: serde_json::json!({
                     "channel": ctx.endpoint.username.clone(),
                     "source": uid,
@@ -3147,20 +3104,6 @@ async fn submit_target_flow(
                 return Ok(());
             }
         };
-
-        let _ = ctx
-            .engine
-            .storage
-            .upsert_submission_observation(&sousou_core::SubmissionObservation {
-                submission_id: review.id,
-                started_at: chrono::Utc::now(),
-                last_checked_at: None,
-                sample_posts: 0,
-                metric_score: 0.0,
-                decision_source: String::new(),
-                decided_at: None,
-            })
-            .await;
 
         let queue_target = SnowballTarget::PublicUsername(username.to_ascii_lowercase());
         let queued = ctx

@@ -2058,10 +2058,9 @@ function renderInvitePageNodes() {
 }
 
 const TASK_STATUS = { done: '已完成', failed: '失败', running: '进行中', queued: '排队中' };
-const AGG_LABELS = { disabled: '聚合关闭', not_needed: '未触发', queued: '聚合中', done: '聚合完成', failed: '聚合失败', running: '聚合中' };
 
 function renderTasksPageNodes() {
-  const nodes = [meSubpageHeader('任务中心', '你的关键词搜索任务与聚合采集状态')];
+  const nodes = [meSubpageHeader('任务中心', '你的关键词搜索任务状态')];
   if (!initData) {
     nodes.push(h('section', { class: 'growth-card' },
       h('div', { class: 'growth-card-sub', text: '请在 Telegram 内打开查看搜索任务。' })));
@@ -2076,7 +2075,7 @@ function renderTasksPageNodes() {
   }
   const list = h('div', { class: 'me-list-card' });
   for (const t of tasks) {
-    const meta = `${TASK_STATUS[t.status] || t.status || '—'} · ${Number(t.result_count) || 0} 条 · ${Number(t.latency_ms) || 0}ms · ${AGG_LABELS[t.aggregation_state] || t.aggregation_state || '—'}`;
+    const meta = `${TASK_STATUS[t.status] || t.status || '—'} · ${Number(t.result_count) || 0} 条 · ${Number(t.latency_ms) || 0}ms`;
     list.append(meRow('🔎', 'ic-blue', t.keyword || '未命名搜索', meta, () => runSearch(t.keyword || '')));
   }
   nodes.push(h('div', { class: 'me-section-title', text: `最近 ${tasks.length} 条` }));

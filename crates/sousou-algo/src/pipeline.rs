@@ -11,6 +11,42 @@ use std::time::Instant;
 /// Twitter `Home-Mixer` inspired 7-stage asynchronous retrieval & ranking pipeline:
 /// 1. QueryHydrator -> 2. CandidateSources (Tantivy + Qdrant) -> 3. FeatureHydrator
 /// -> 4. VisibilityFilter -> 5. HeavyRanker (White-box) -> 6. DiversitySelector -> 7. SideEffects
+/// Natural result tier quotas for a page: base 4D/3E/2F/1G for 10 slots, scaled for other page sizes.
+fn tier_quotas(page_size: usize, ad_count: usize) -> [usize; 4] {
+    let size = page_size.max(1);
+    let base = [4usize, 3, 2, 1]; // D,E,F,G
+    let mut quotas = [0usize; 4];
+    if size == 10 {
+        quotas = base;
+    } else {
+        let mut used = 0usize;
+        let mut rem: Vec<(usize, usize)> = Vec::new();
+        for (i, b) in base.iter().enumerate() {
+            let exact = (*b * size) as f64 / 10.0;
+            let floor = exact.floor() as usize;
+            quotas[i] = floor;
+            used += floor;
+            rem.push((((exact - floor as f64) * 1000.0) as usize, i));
+        }
+        rem.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut k = 0;
+        while used < size {
+            quotas[rem[k % 4].1] += 1;
+            used += 1;
+            k += 1;
+        }
+    }
+    // Ads take slots from the lowest tier first: G → F → E → D.
+    let mut ads = ad_count.min(size);
+    for i in (0..4).rev() {
+        let take = ads.min(quotas[i]);
+        quotas[i] -= take;
+        ads -= take;
+        if ads == 0 { break; }
+    }
+    quotas
+}
+
 pub struct HomeMixerPipeline {
     hydrator: QueryHydrator,
     sources: Vec<Arc<dyn CandidateSource>>,
@@ -220,7 +256,7 @@ impl HomeMixerPipeline {
             let doc = cand.document;
             let peer = peers_map.get(&doc.peer_id);
             // G/F 未收录档位仍然可被搜到，但永远排在已收录（D/E，同权）之后。
-            tier_by_doc.insert(doc.doc_id.clone(), peer.map(|p| p.search_tier_rank()).unwrap_or(2));
+            tier_by_doc.insert(doc.doc_id.clone(), peer.map(|p| p.search_tier_rank()).unwrap_or(0));
             let peer_tgcred = peer.map(|p| p.tgcred_score).unwrap_or(0.18);
             let peer_members = peer.map(|p| p.member_count).unwrap_or(0);
             let impersonation_warning = peer.map(|p| p.impersonation_risk).unwrap_or(false);
@@ -372,8 +408,8 @@ impl HomeMixerPipeline {
         }
 
         scored_hits.sort_by(|a, b| {
-            let ta = tier_by_doc.get(&a.document.doc_id).copied().unwrap_or(2);
-            let tb = tier_by_doc.get(&b.document.doc_id).copied().unwrap_or(2);
+            let ta = tier_by_doc.get(&a.document.doc_id).copied().unwrap_or(0);
+            let tb = tier_by_doc.get(&b.document.doc_id).copied().unwrap_or(0);
             tb.cmp(&ta).then_with(|| b.score.total_cmp(&a.score))
         });
 
@@ -413,105 +449,86 @@ impl HomeMixerPipeline {
             selected.push(hit);
         }
 
-        // ---- P3: aggregate ("federated") results, appended AFTER own results ----
-        // Underlying order: ads (top_ad slot) -> own hits -> deduped snapshot items.
-        // The merged list is ONE flat stream (no visible section): pagination slices it as a whole.
-        if sousou_core::federation_enabled() {
-            if let Ok(Some((snap, items))) = self.storage.latest_keyword_snapshot(&req.raw_query).await {
-                let own_usernames: HashSet<String> = selected
-                    .iter()
-                    .filter_map(|h| h.document.peer_username.as_ref())
-                    .map(|u| u.trim_start_matches('@').to_ascii_lowercase())
-                    .collect();
-                // Aggregate items are channel/group cards: never part of the `content` branch,
-                // and excluded whenever a content-kind facet is selected.
-                let excludes_aggregate = req.branch() == Some("content") || req.kind_filter().is_some();
-                if !excludes_aggregate {
-                    let branch_filter = req.branch();
-                    let mut seen: HashSet<String> = HashSet::new();
-                    for item in items {
-                        let uname = item.username.trim().trim_start_matches('@').to_ascii_lowercase();
-                        if uname.is_empty() || !seen.insert(uname.clone()) {
-                            continue;
-                        }
-                        if own_usernames.contains(&uname) {
-                            continue;
-                        }
-                        let kind_l = item.kind.to_ascii_lowercase();
-                        let item_branch = if kind_l == "group" || kind_l == "forum" { "group" } else { "channel" };
-                        if let Some(b) = branch_filter {
-                            if item_branch != b {
-                                continue;
-                            }
-                        }
-                        // Already-collected peers never show up as federated.
-                        if self
-                            .storage
-                            .find_peer_by_username(&uname)
-                            .await
-                            .ok()
-                            .flatten()
-                            .is_some()
-                        {
-                            continue;
-                        }
-                        let now = Utc::now();
-                        let doc_kind = if item_branch == "group" { DocKind::Group } else { DocKind::Channel };
-                        let doc = IndexedDocument {
-                            doc_id: format!("fed:{}:{}", snap.id, item.position),
-                            doc_kind,
-                            peer_id: 0,
-                            peer_username: Some(uname.clone()),
-                            peer_title: item.title.clone(),
-                            message_id: None,
-                            url: format!("https://t.me/{uname}"),
-                            title: item.title.clone(),
-                            body: String::new(),
-                            media_codes: Vec::new(),
-                            media_meta: MediaMeta::default(),
-                            media_fingerprint: 0,
-                            is_nsfw: false,
-                            has_vector: false,
-                            views: 0,
-                            forwards: 0,
-                            replies: 0,
-                            impressions: 0,
-                            clicks: 0,
-                            simhash: 0,
-                            published_at: now,
-                            indexed_at: now,
-                        };
-                        selected.push(RankedHit {
-                            document: doc,
-                            peer_tgcred: 0.0,
-                            peer_member_count: item.member_count,
-                            impersonation_warning: false,
-                            is_short_preview_clip: false,
-                            folded_similar_count: 0,
-                            score: 0.0,
-                            breakdown: None,
-                        });
-                    }
-                }
-            }
-        }
-
-        let total_candidates = selected.len();
-        let start_idx = (page - 1) * page_size;
-        let has_next_page = total_candidates > start_idx + page_size;
-        let page_hits: Vec<RankedHit> = selected
-            .into_iter()
-            .skip(start_idx)
-            .take(page_size)
-            .collect();
-
-        // Stage 7: SideEffects (Ad Auction, Keyword Rank Ads, Impressions, Search Log)
         let keyword_norm = normalize_keyword(&req.raw_query);
         let (top_ad, button_sponsor) = if page == 1 {
             self.ads.select_ads(&hydrated, req.bot_profile).await
         } else {
             (None, None)
         };
+        // 关键词排名首屏广告数量：用于首页自然位次扣减（广告占满整页时自然位次为 0）。
+        let mut keyword_rank_ad_count = 0usize;
+        if page == 1 && !keyword_norm.is_empty() {
+            let now = Utc::now();
+            let candidates = self
+                .storage
+                .list_active_keyword_rank_candidates(&keyword_norm, now, 200)
+                .await
+                .unwrap_or_default();
+            let best_keyword = candidates.first().map(|o| normalize_keyword(&o.keyword));
+            keyword_rank_ad_count = candidates
+                .into_iter()
+                .filter(|o| Some(normalize_keyword(&o.keyword)) == best_keyword)
+                .take(AD_KEYWORD_RANK_COUNT as usize)
+                .filter(|o| o.rank_position.is_some() && !o.target_url.trim().is_empty())
+                .count();
+        }
+        let ad_count_for_page = if page == 1 {
+            usize::from(top_ad.is_some()) + keyword_rank_ad_count
+        } else {
+            0
+        };
+
+        let total_candidates = selected.len();
+        // 每页自然位次配额：默认 4D/3E/2F/1G；广告按 G→F→E→D 从低到高扣减，占满整页则全广告。
+        let mut buckets: [std::collections::VecDeque<RankedHit>; 4] = Default::default();
+        let mut unranked: std::collections::VecDeque<RankedHit> = std::collections::VecDeque::new();
+        for hit in selected {
+            let rank = tier_by_doc.get(&hit.document.doc_id).copied().unwrap_or(0);
+            match rank {
+                4 => buckets[0].push_back(hit),
+                3 => buckets[1].push_back(hit),
+                2 => buckets[2].push_back(hit),
+                1 => buckets[3].push_back(hit),
+                _ => unranked.push_back(hit),
+            }
+        }
+        let mut page_hits: Vec<RankedHit> = Vec::new();
+        for p in 1..=page {
+            let ad_n = if p == 1 { ad_count_for_page } else { 0 };
+            let q = tier_quotas(page_size, ad_n);
+            let mut current: Vec<RankedHit> = Vec::new();
+            for i in 0..4 {
+                for _ in 0..q[i] {
+                    if let Some(hit) = buckets[i].pop_front() {
+                        current.push(hit);
+                    }
+                }
+            }
+            let want = page_size.saturating_sub(ad_n);
+            while current.len() < want {
+                let mut filled = false;
+                for i in 0..4 {
+                    if let Some(hit) = buckets[i].pop_front() {
+                        current.push(hit);
+                        filled = true;
+                        break;
+                    }
+                }
+                if !filled {
+                    if let Some(hit) = unranked.pop_front() {
+                        current.push(hit);
+                        filled = true;
+                    }
+                }
+                if !filled { break; }
+            }
+            if p == page {
+                page_hits = current;
+            }
+        }
+        let has_next_page = buckets.iter().any(|b| !b.is_empty()) || !unranked.is_empty();
+
+        // Stage 7: SideEffects (Keyword Rank Ads, Impressions, Search Log)
 
         // 用户搜索后：以命中的首条内容所属分类决定该关键词的内容分类（hot_keyword_meta.category_id）。
         if req.record_search_log && page == 1 {

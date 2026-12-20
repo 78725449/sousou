@@ -300,7 +300,7 @@ search_observed / issued
 | `SearchTask` / `search_tasks` / `search_logs` | `models.rs`、`0031_task_queue_and_group_jobs.sql`、`0044_keyword_traffic.sql` | 搜索任务台账与搜索意图事实；作为搜索任务的唯一上下文 |
 | `ad_orders` / `ad_slots` / `quote_keyword_rank` | `core/ads.rs`、`core/keyword_rank.rs` | 广告交易、库存与报价；事件只关联订单/活动，不另建广告点击清单 |
 | `group_settings` / `bot_is_admin` / `group_modules` | `storage`、`sousou-bot/src/group_modules.rs` | 群/频道权限与开关；不新建平行权限表 |
-| `mtproto_pool::run_listener_stream` + `collection_tasks` | `crates/sousou-crawler/src` | 第三方搜索群监听只进入采集域；保持隔离 |
+| 第三方搜索采集适配器 | `crates/sousou-crawler/src` | 仅产出候选进入主流水线；不进入 `traffic_events` |
 | 统一收益引擎 / 子 Bot 受益人 | `core/earning.rs`、`sub_bot.rs` | 只消费订单与归因事实，不重复记录行为事件 |
 
 #### 必须替换/收敛的现状
@@ -492,7 +492,7 @@ pub struct RenderFrame<'a> {
 | 互推/推荐位 | 用户点击第 1 层入口后 `/start <token>` 的 `message.from.id` | `traffic_token`（purpose=interpush）+ 来源/目标 campaign | `/start` 统一 dispatch → 同一 `PageView` 承接卡；CTA 再签 token；不单独计数表 | click → bot_start → impression（卡片）→ click（CTA）→ joined/verified（若可观测） |
 | 克隆入口（用户克隆 BOT → 主 BOT） | 用户点击克隆入口后打开主 BOT `/start <token>` 的 `message.from.id` | `traffic_token`（purpose=clone_bot）+ 源渠道 `bot_username` | 交付层签发 `https://t.me/<main_bot>?start=<token>`；主 BOT `/start` 验目标后直达 `me_clone_bot`；不再二次包装 `/r/{token}` | click（源头按钮）→ bot_start（主 BOT）→ 克隆页展示 → 开始克隆；`target_ref=主 BOT` |
 | 群/频道加入与验证 | `chat_member` / `chat_join_request` / `/start <verify_token>` 的真实用户 | `traffic_token`（purpose=group_join/group_verify）+ 邀请链接/`chat_id` | Bot 为管理员时被动观测；`createChatInviteLink` 名称/URL 匹配；验证用单次 token + `getChatMember` 复核 | join_request → joined → verified；退出记 left；无权限保持 unknown |
-| 第三方搜索群监听 | 无（仅 Collector 协议号） | 不进入 `traffic_events`；只写 `collection_tasks`（kind=`keyword_collect`） | 仅关键词入队；结果由其他通道/机器任务消费 | 不参与转化漏斗，不计用户/点击 |
+| 第三方搜索采集适配器 | 无 | 不进入 `traffic_events`；候选统一进入主流水线 | 不直接进搜索结果页；不参与转化漏斗，不计用户/点击 |
 
 ### 10.6 实施顺序与验收（建议四个批次）
 

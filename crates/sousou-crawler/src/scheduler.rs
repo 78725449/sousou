@@ -21,7 +21,7 @@ fn env_i32(key: &str, default: i32) -> i32 {
 
 /// Sources that mean a person asked for this target (not automatic discovery).
 fn is_explicit_source(source: &str) -> bool {
-    matches!(source, "admin" | "user_submit")
+    matches!(source, "admin" | "user_submit" | "owner_submit" | "human_approved")
 }
 
 /// Channels smaller than this are not worth a similar-channel lookup.
@@ -115,7 +115,7 @@ impl ThreeChannelCrawler {
 
     /// Runs a task and records its outcome in the crawl queue.
     pub async fn crawl(&self, task: &CrawlTask) -> Result<usize> {
-        let result = self.process(&task.target, &task.source).await;
+        let result = self.process(&task.target, &task.source, &task.stage).await;
         let (state, reason) = match &result {
             Ok(CrawlOutcome::Indexed(_)) => ("indexed", None),
             Ok(CrawlOutcome::Rejected(why)) => ("rejected", Some(why.clone())),
@@ -131,7 +131,7 @@ impl ThreeChannelCrawler {
         }
     }
 
-    async fn process(&self, raw_target: &str, source: &str) -> Result<CrawlOutcome> {
+    async fn process(&self, raw_target: &str, source: &str, stage: &str) -> Result<CrawlOutcome> {
         let explicit = is_explicit_source(source);
         let Some(parsed) = SnowballTarget::parse_single(raw_target) else {
             return Err(SousouError::Crawler(format!(
@@ -213,35 +213,92 @@ impl ThreeChannelCrawler {
                         .map(|d| d.body.clone())
                         .collect(),
                 };
-                let (verdict, source, ai_adult) = self.curate(peer_id, &sample, false).await;
+                let is_full = stage.eq_ignore_ascii_case("full");
+                let (verdict, source, ai_adult, ai_json) = self.curate(peer_id, &sample, false).await;
                 if let Verdict::Reject(reason, _) = &verdict {
                     self.apply_verdict(peer_id, existing.is_some(), &verdict, source).await?;
+                    self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, source, &ai_json, if is_full { "full" } else { "shallow" }).await;
                     return Ok(CrawlOutcome::Rejected(reason.code().into()));
                 }
-                let held = matches!(verdict, Verdict::Review(_));
-                let output = self.web_mirror.crawl_history(&uname, output, stop_at).await;
+                // 只有 AI 初筛通过（G）或人工确认通过（F）才进入索引；规则通过但未接入 AI 时
+                // 保持待审核，不自动评级；AI/规则要求人工判断时保持待评级。
+                let approved_tier: Option<&str> = match &verdict {
+                    Verdict::Accept if is_full => Some("F"),
+                    Verdict::Accept if source == "ai" => Some("G"),
+                    Verdict::Accept if source == "admin" || source == "human_approved" => {
+                        Some(if is_full { "F" } else { "G" })
+                    }
+                    _ => None,
+                };
+                let held = approved_tier.is_none();
+                let effective_verdict = if held && matches!(verdict, Verdict::Accept) {
+                    Verdict::Review("规则通过，等待人工审核".to_string())
+                } else {
+                    verdict.clone()
+                };
+                // 浅收录（G）只抓首屏；人工确认后的全量收录（F）才抓历史。
+                let output = if is_full && !held {
+                    self.web_mirror.crawl_history(&uname, output, stop_at).await
+                } else {
+                    output
+                };
 
-                let mut peer = output.peer;
+                let mut peer = output.peer.clone();
                 peer.is_nsfw |= ai_adult;
-                if held && existing.is_none() {
+                if held {
                     peer.status = "pending".into();
+                    peer.tier = String::new();
+                    peer.tier_since = None;
+                } else if let Some(tier) = approved_tier {
+                    peer.status = "active".into();
+                    peer.tier = tier.to_string();
+                    peer.tier_since = Some(chrono::Utc::now());
                 }
-                self.engine.ingest_peer(peer).await?;
-                self.apply_verdict(peer_id, true, &verdict, source).await?;
+                let stored_peer = if let Some(tier) = approved_tier {
+                    let mut p = peer.clone();
+                    p.tier = tier.to_string();
+                    p.tier_since = Some(chrono::Utc::now());
+                    p
+                } else {
+                    let mut p = peer.clone();
+                    p.tier = String::new();
+                    p.tier_since = None;
+                    p
+                };
+                self.engine.ingest_peer(stored_peer).await?;
+                if let Some(tier) = approved_tier {
+                    let _ = self.engine.storage.set_peer_tier(peer_id, tier, Some(chrono::Utc::now())).await;
+                }
+                self.apply_verdict(peer_id, true, &effective_verdict, source).await?;
+                let _admission = self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, source, &ai_json, if is_full { "full" } else { "shallow" }).await;
 
                 // Cross-promotion hubs mix casino / laundering ads into normal posts.
                 let docs: Vec<IndexedDocument> = output
                     .documents
                     .into_iter()
                     .filter(|doc| !curation::is_harmful_ad(&format!("{} {}", doc.title, doc.body)))
+                    .map(|mut d| {
+                        if let Some(tier) = approved_tier {
+                            d.tier = tier.to_string();
+                        }
+                        d
+                    })
                     .collect();
-                let count = 1 + self.engine.ingest_documents(docs).await;
-                if held {
-                    // Not expanded until a human approves it.
+                // 浅收录 G 只建卡片 + 首屏样本索引；人工确认的 F 全量收录才补齐历史内容。
+                let count = if !held {
+                    if is_full {
+                        1 + self.engine.ingest_documents(docs).await
+                    } else {
+                        let shallow: Vec<IndexedDocument> = docs.into_iter().take(20).collect();
+                        1 + self.engine.ingest_documents(shallow).await
+                    }
+                } else {
+                    0
+                };
+                if held || !is_full {
                     return Ok(CrawlOutcome::Indexed(count));
                 }
                 if source != "admin" && member_count < self.min_members_expand {
-                    // Indexed, but too small to vouch for the places it links to.
                     return Ok(CrawlOutcome::Indexed(count));
                 }
 
@@ -342,6 +399,92 @@ impl ThreeChannelCrawler {
         }
     }
 
+    async fn record_admission_result(
+        &self,
+        peer_id: i64,
+        username: &str,
+        peer: &TgPeer,
+        kind: AccountKind,
+        verdict: &Verdict,
+        source: &str,
+        ai_json: &serde_json::Value,
+        stage: &str,
+    ) -> AdmissionReview {
+        let existing = self.engine.storage.get_admission_review_by_chat(peer_id).await.ok().flatten();
+        let is_full = stage.eq_ignore_ascii_case("full");
+        let is_admin_decision = source == "admin" || source == "human_approved";
+        // 已有人工确认的 F/E/D 不因重采集降级。
+        let keep_existing_approved = existing.as_ref().is_some_and(|r| {
+            r.flow_status == "approved" && matches!(r.tier.to_ascii_uppercase().as_str(), "F" | "E" | "D")
+        });
+        let (flow_status, tier) = if keep_existing_approved {
+            ("approved", existing.as_ref().map(|r| r.tier.clone()).unwrap_or_default())
+        } else {
+            match (is_full, source, verdict) {
+                (_, _, Verdict::Reject(_, _)) => {
+                    (if is_admin_decision { "human_rejected" } else { "rejected" }, String::new())
+                }
+                (_, _, Verdict::Review(_)) => ("pending_rating", String::new()),
+                (true, _, Verdict::Accept) => ("approved", "F".to_string()),
+                // AI 初筛通过只给 G（浅收录）；人工确认才给 F。
+                (false, "ai", Verdict::Accept) => ("approved", "G".to_string()),
+                // 人工直接抓取（admin 手动）或已有管理员结论：视为浅收录通过 G。
+                (false, "admin" | "human_approved", Verdict::Accept) => ("approved", "G".to_string()),
+                // 仅规则通过（未配置 AI 或 AI 不可用）：进入待审核，不自动评级。
+                (false, _, Verdict::Accept) => ("pending_review", String::new()),
+            }
+        };
+        let tier = if tier.is_empty() {
+            existing.as_ref().map(|r| r.tier.clone()).unwrap_or_default()
+        } else {
+            tier.to_string()
+        };
+        let now = chrono::Utc::now();
+        let snapshot = serde_json::json!({
+            "channel": existing.as_ref().map(|r| r.source_bot_username.clone()).unwrap_or_default(),
+            "kind": if kind == AccountKind::Group { "group" } else { "channel" },
+            "chat_title": peer.title,
+            "chat_username": username,
+            "member_count": peer.member_count,
+            "tgcred_score": peer.tgcred_score,
+            "quality_score": peer.quality_score,
+            "stage": if is_full { "full" } else { "shallow" },
+            "captured_at": now,
+        });
+        let row = AdmissionReview {
+            id: existing.as_ref().map(|r| r.id).unwrap_or(0),
+            chat_id: peer_id,
+            chat_username: Some(username.to_string()),
+            chat_title: peer.title.clone(),
+            kind: if kind == AccountKind::Group { "group" } else { "channel" }.to_string(),
+            origin: existing.as_ref().map(|r| r.origin.clone()).unwrap_or_else(|| "auto_discover".to_string()),
+            submitted_by: existing.as_ref().map(|r| r.submitted_by).unwrap_or(0),
+            member_count: peer.member_count,
+            bot_admin: existing.as_ref().map(|r| r.bot_admin).unwrap_or(false),
+            flow_status: flow_status.to_string(),
+            tier,
+            tier_since: if matches!(flow_status, "approved") {
+                existing.as_ref().and_then(|r| r.tier_since).or(Some(now))
+            } else {
+                None
+            },
+            review_note: existing.as_ref().map(|r| r.review_note.clone()).unwrap_or_default(),
+            reviewed_by: existing.as_ref().and_then(|r| r.reviewed_by),
+            reviewed_at: existing.as_ref().and_then(|r| r.reviewed_at),
+            created_at: existing.as_ref().and_then(|r| r.created_at),
+            updated_at: Some(now),
+            source_bot_username: existing.as_ref().map(|r| r.source_bot_username.clone()).unwrap_or_default(),
+            ai_result: if !ai_json.is_null() && ai_json.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+                ai_json.clone()
+            } else {
+                existing.as_ref().map(|r| r.ai_result.clone()).unwrap_or_default()
+            },
+            human_result: existing.as_ref().map(|r| r.human_result.clone()).unwrap_or_default(),
+            snapshot,
+        };
+        self.engine.storage.upsert_admission_review(&row).await.unwrap_or(row)
+    }
+
     /// Runs the curation gates for a peer. An earlier admin decision stands (the CSAM
     /// sentinel still applies); otherwise rules run first and the AI reviewer, when
     /// configured, sees whatever the rules accept unless it already accepted this peer.
@@ -349,26 +492,26 @@ impl ThreeChannelCrawler {
     /// `fresh_ai` asks the model again even when it accepted this peer before (used after
     /// the review policy changes). The flag is the model's adult-content label (false
     /// whenever the model was not asked).
-    async fn curate(&self, peer_id: i64, sample: &PeerSample, fresh_ai: bool) -> (Verdict, &'static str, bool) {
+    async fn curate(&self, peer_id: i64, sample: &PeerSample, fresh_ai: bool) -> (Verdict, &'static str, bool, serde_json::Value) {
         let rules = curation::rule_verdict(sample, self.language_scope);
         let prior = self.engine.storage.get_peer_review(peer_id).await.ok().flatten();
         if let Some(p) = &prior {
             if p.source == "admin" {
                 return match rules {
-                    Verdict::Reject(curation::RejectReason::Csam, _) => (rules, "rules", false),
-                    _ if p.verdict == "accept" => (Verdict::Accept, "admin", false),
-                    _ => (Verdict::Reject(curation::RejectReason::Policy, format!("admin: {}", p.note)), "admin", false),
+                    Verdict::Reject(curation::RejectReason::Csam, _) => (rules, "rules", false, serde_json::json!({})),
+                    _ if p.verdict == "accept" => (Verdict::Accept, "admin", false, serde_json::json!({})),
+                    _ => (Verdict::Reject(curation::RejectReason::Policy, format!("admin: {}", p.note)), "admin", false, serde_json::json!({})),
                 };
             }
         }
         if rules != Verdict::Accept {
-            return (rules, "rules", false);
+            return (rules, "rules", false, serde_json::json!({}));
         }
         let Some(reviewer) = &self.reviewer else {
-            return (Verdict::Accept, "rules", false);
+            return (Verdict::Accept, "rules", false, serde_json::json!({}));
         };
         if !fresh_ai && prior.as_ref().is_some_and(|p| p.source == "ai" && p.verdict == "accept") {
-            return (Verdict::Accept, "ai", false);
+            return (Verdict::Accept, "ai", false, serde_json::json!({}));
         }
         // The rules above already weighed how much of the feed is casino / laundering ads
         // (and those posts are never indexed), so the model judges the channel's own
@@ -378,14 +521,17 @@ impl ThreeChannelCrawler {
         match reviewer.review(&own).await {
             Ok(r) => {
                 sousou_core::heartbeat::ok("ai_review", Some(format!("@{}", sample.username)));
-                (r.verdict, "ai", r.adult)
+                {
+                    let ai_json = r.to_json(reviewer.model());
+                    (r.verdict, "ai", r.adult, ai_json)
+                }
             }
             Err(e) => {
                 // A reviewer outage must not stall crawling: fall back to the rules, and
                 // record it as a rules decision so the AI gets another look next time.
                 warn!("AI review unavailable for @{}: {e}", sample.username);
                 sousou_core::heartbeat::err("ai_review", format!("@{}: {e}", sample.username));
-                (Verdict::Accept, "rules", false)
+                (Verdict::Accept, "rules", false, serde_json::json!({"error": e.to_string()}))
             }
         }
     }
@@ -566,7 +712,7 @@ impl ThreeChannelCrawler {
                 is_group: peer.peer_type != "channel",
                 messages: docs.into_iter().map(|d| d.body).filter(|b| !b.trim().is_empty()).collect(),
             };
-            let (verdict, source, ai_adult) = self.curate(peer.id, &sample, fresh_ai).await;
+            let (verdict, source, ai_adult, _ai_json) = self.curate(peer.id, &sample, fresh_ai).await;
             if ai_adult && !is_adult && self.engine.storage.set_peer_nsfw(peer.id, true).await.unwrap_or(false) {
                 summary.marked_adult += 1;
             }

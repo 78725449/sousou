@@ -103,6 +103,7 @@ impl SnowballTarget {
             source: source.to_string(),
             priority,
             submitted_by,
+            stage: "shallow".to_string(),
         }
     }
 }

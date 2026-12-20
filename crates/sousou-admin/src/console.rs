@@ -70,8 +70,6 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/keyword-targets/{id}", delete(delete_keyword_target_admin))
         .route("/api/admin/discovery/links", get(list_discovery_links_admin).post(record_discovery_links_admin))
         .route("/api/admin/discovery/harvest", post(harvest_discovery_links_admin))
-        .route("/api/admin/federation/snapshots", post(create_federation_snapshot))
-        .route("/api/admin/federation/snapshot", get(get_federation_snapshot_admin))
         .route("/api/admin/collector/nodes", get(list_collector_nodes_admin))
         .route("/api/admin/menu-items", get(list_menu_items_admin).post(upsert_menu_item_admin))
         .route("/api/admin/menu-root", get(get_menu_root_admin).post(set_menu_root_admin))
@@ -105,24 +103,9 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/peers/{id}/settings", post(admin_update_peer_settings))
         .route("/api/admin/peers/{id}/claim", post(admin_claim_peer))
         .route("/api/admin/peers/{id}/quick", post(admin_quick_peer))
-        .route("/api/admin/submission-reviews", get(admin_list_submission_reviews))
-        .route("/api/admin/submission-reviews/{id}/review", post(admin_review_submission))
+        .route("/api/admin/admission-reviews", get(admin_list_admission_reviews))
+        .route("/api/admin/admission-reviews/{id}/review", post(admin_review_admission))
         .route("/api/admin/algorithm-weights", get(admin_get_algorithm_weights).post(admin_set_algorithm_weights))
-        .route(
-            "/api/admin/collection-sources",
-            get(admin_list_collection_sources).post(admin_upsert_collection_source),
-        )
-        .route("/api/admin/collection-sources/{id}", delete(admin_delete_collection_source))
-        .route(
-            "/api/admin/collection-tasks",
-            get(admin_list_collection_tasks).post(admin_create_collection_task),
-        )
-        .route("/api/admin/collection-tasks/{id}/retry", post(admin_retry_collection_task))
-        .route("/api/admin/collection-list", get(admin_collection_list))
-        .route(
-            "/api/admin/collection-switches",
-            get(admin_get_collection_switches).post(admin_set_collection_switches),
-        )
         .route("/api/admin/search-tasks", get(admin_list_search_tasks))
         .route("/api/admin/search-tasks/{id}/events", get(admin_search_task_events))
         .route_layer(middleware::from_fn_with_state(state, require_admin))
@@ -788,7 +771,7 @@ async fn admin_list_users(
     let all_reviews = st
         .engine
         .storage
-        .list_submission_reviews(None, None, 5000, 0)
+        .list_admission_reviews(None, None, 5000, 0)
         .await
         .unwrap_or_default();
     let all_settings = st
@@ -797,7 +780,7 @@ async fn admin_list_users(
         .list_group_settings()
         .await
         .unwrap_or_default();
-    let reviews_by_chat: std::collections::HashMap<i64, SubmissionReview> = all_reviews
+    let reviews_by_chat: std::collections::HashMap<i64, AdmissionReview> = all_reviews
         .into_iter()
         .map(|r| (r.chat_id, r))
         .collect();
@@ -952,50 +935,42 @@ async fn admin_set_user_ban(
     Ok(Json(json!({ "ok": true, "ban": ban })))
 }
 
-fn peer_lifecycle_status(peer: &TgPeer, review: Option<&SubmissionReview>) -> &'static str {
+fn peer_lifecycle_status(peer: &TgPeer, review: Option<&AdmissionReview>) -> &'static str {
     if matches!(peer.status.as_str(), "dead" | "blacklisted") {
         return "down";
     }
     if let Some(r) = review {
-        match r.status.as_str() {
-            "rejected" => return "rejected",
-            "approved" => return "active",
-            "observing" => return "observing",
-            "pending" => {
-                return if peer.is_collected_tier() {
-                    "pending"
-                } else {
-                    "pending_collect"
-                };
-            }
-            _ => {}
-        }
+        return match r.flow_status.as_str() {
+            "pending_review" => "pending_review",
+            "pending_rating" => "pending_rating",
+            "approved" => "approved",
+            "rejected" => "rejected",
+            "human_rejected" => "human_rejected",
+            "down" => "down",
+            _ => "pending_review",
+        };
     }
     if peer.is_collected_tier() {
-        "active"
+        "approved"
     } else {
-        "pending_collect"
+        "pending_review"
     }
 }
 
-fn review_lifecycle_status(peer: Option<&TgPeer>, review: &SubmissionReview) -> &'static str {
+fn review_lifecycle_status(peer: Option<&TgPeer>, review: &AdmissionReview) -> &'static str {
     if let Some(p) = peer {
         if matches!(p.status.as_str(), "dead" | "blacklisted") {
             return "down";
         }
     }
-    match review.status.as_str() {
+    match review.flow_status.as_str() {
+        "pending_review" => "pending_review",
+        "pending_rating" => "pending_rating",
+        "approved" => "approved",
         "rejected" => "rejected",
-        "approved" => "active",
-        "observing" => "observing",
-        "pending" => {
-            if peer.map(|p| p.is_collected_tier()).unwrap_or(false) {
-                "pending"
-            } else {
-                "pending_collect"
-            }
-        }
-        _ => "pending",
+        "human_rejected" => "human_rejected",
+        "down" => "down",
+        _ => "pending_review",
     }
 }
 
@@ -1242,10 +1217,10 @@ async fn list_reports(
     let reviews = st
         .engine
         .storage
-        .list_submission_reviews(None, None, 5000, 0)
+        .list_admission_reviews(None, None, 5000, 0)
         .await
         .unwrap_or_default();
-    let reviews_by_chat: std::collections::HashMap<i64, SubmissionReview> =
+    let reviews_by_chat: std::collections::HashMap<i64, AdmissionReview> =
         reviews.into_iter().map(|r| (r.chat_id, r)).collect();
     let settings = st
         .engine
@@ -2537,10 +2512,10 @@ pub async fn admin_list_ranking_entries(
     let reviews = st
         .engine
         .storage
-        .list_submission_reviews(None, None, 5000, 0)
+        .list_admission_reviews(None, None, 5000, 0)
         .await
         .unwrap_or_default();
-    let reviews_by_chat: HashMap<i64, SubmissionReview> =
+    let reviews_by_chat: HashMap<i64, AdmissionReview> =
         reviews.into_iter().map(|r| (r.chat_id, r)).collect();
     if let Some(n) = &needle {
         entries.retain(|e| e.title.to_lowercase().contains(n) || e.target.to_lowercase().contains(n));
@@ -3050,45 +3025,6 @@ fn score_for_submission(
     }
 }
 
-fn ranking_targets_for(kind: &str, members: i32, has_video_signal: bool, weights: &Value) -> Vec<&'static str> {
-    let group_min = threshold(weights, "group_min_members", 50);
-    let channel_min = threshold(weights, "channel_min_members", 100);
-    let newcomer_min = threshold(weights, "newcomer_min_members", 50);
-    let mut out = Vec::new();
-    match kind {
-        "channel" => {
-            if members >= channel_min {
-                out.push("channel");
-            }
-            if has_video_signal && members >= newcomer_min {
-                out.push("video");
-            }
-            if members >= newcomer_min {
-                out.push("newcomer");
-            }
-        }
-        "group" => {
-            if members >= group_min {
-                out.push("group");
-            }
-            if has_video_signal && members >= newcomer_min {
-                out.push("video");
-            }
-            if members >= newcomer_min {
-                out.push("newcomer");
-            }
-        }
-        "video" => {
-            out.push("video");
-            if members >= newcomer_min {
-                out.push("newcomer");
-            }
-        }
-        _ => {}
-    }
-    out
-}
-
 fn validate_algorithm_weights(v: &Value) -> std::result::Result<(), String> {
     if !v.is_object() {
         return Err("weights must be a JSON object".to_string());
@@ -3121,111 +3057,17 @@ fn validate_algorithm_weights(v: &Value) -> std::result::Result<(), String> {
     Ok(())
 }
 
-async fn apply_submission_to_rankings(
-    st: &AdminState,
-    review: &SubmissionReview,
-    weights: &Value,
-) -> Result<Vec<String>> {
-    let mut peer = st.engine.storage.get_peer(review.chat_id).await?;
-    if peer.is_none() {
-        if let Some(uname) = review.chat_username.as_deref() {
-            peer = st.engine.storage.find_peer_by_username(uname).await?;
-        }
-    }
-    let kind = review
-        .corrected_kind
-        .as_deref()
-        .unwrap_or(review.kind.as_str())
-        .trim()
-        .to_ascii_lowercase();
-    let members = peer
-        .as_ref()
-        .map(|p| p.member_count)
-        .unwrap_or(review.member_count)
-        .max(review.member_count);
-    let score = review
-        .corrected_score
-        .map(clamp01)
-        .unwrap_or_else(|| score_for_submission(&kind, peer.as_ref(), members, weights));
-    let has_video_signal = peer
-        .as_ref()
-        .map(|p| p.avg_views > 0.0 || p.quality_score > 0.25)
-        .unwrap_or(false);
-    let video_score = score_for_submission("video", peer.as_ref(), members, weights);
-    let target = review
-        .chat_username
-        .as_deref()
-        .map(|u| format!("@{}", u.trim().trim_start_matches('@')))
-        .filter(|u| u.len() > 1)
-        .unwrap_or_else(|| review.chat_id.to_string());
-    let title = if review.chat_title.trim().is_empty() {
-        target.clone()
-    } else {
-        review.chat_title.clone()
-    };
-
-    if let Some(mut p) = peer {
-        if kind == "channel" || kind == "group" {
-            p.peer_type = kind.clone();
-        }
-        p.status = "active".to_string();
-        p.member_count = members;
-        // 审核通过/认领：F/G 或未建档资源进入 E 档，新秀 30 天从此刻起算；已 E/D 保持原状。
-        if !matches!(p.tier.as_str(), "D" | "E") {
-            p.tier = "E".to_string();
-            p.tier_since = Some(Utc::now());
-        } else if p.tier == "E" && p.tier_since.is_none() {
-            p.tier_since = Some(Utc::now());
-        }
-        p.updated_at = Utc::now();
-        let _ = st.engine.storage.upsert_peer(&p).await;
-    }
-
-    let mut applied = Vec::new();
-    for def_key in ranking_targets_for(&kind, members, has_video_signal, weights) {
-        let existing = st.engine.storage.list_ranking_entries(def_key).await.unwrap_or_default();
-        if existing.iter().any(|e| {
-            e.target == target
-                && e.meta
-                    .get("source")
-                    .and_then(Value::as_str)
-                    .unwrap_or("manual")
-                    != "algorithm"
-        }) {
-            continue;
-        }
-        let entry_kind = if def_key == "video" { "video" } else { kind.as_str() };
-        let entry_title = if def_key == "video" {
-            format!("{title} · 视频内容")
-        } else {
-            title.clone()
-        };
-        let entry_score = if def_key == "video" { video_score } else { score };
-        st.engine
-            .storage
-            .upsert_ranking_entry(&RankingEntry {
-                id: 0,
-                def_key: def_key.to_string(),
-                target: target.clone(),
-                title: entry_title,
-                kind: entry_kind.to_string(),
-                sort: 0,
-                pinned: false,
-                hidden: false,
-                score: entry_score,
-                meta: json!({
-                    "source": "algorithm",
-                    "submission_id": review.id,
-                    "scope": if def_key == "video" { "peer_video" } else { "peer" },
-                    "algorithm_score": review.algorithm_score,
-                    "corrected_score": review.corrected_score,
-                    "weights_version": weights.get("version").cloned().unwrap_or(json!(1)),
-                }),
-            })
-            .await?;
-        applied.push(def_key.to_string());
-    }
-    Ok(applied)
+#[derive(Deserialize)]
+pub struct CollectionItemsQuery {
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub resource: Option<String>,
+    pub source: Option<String>,
+    pub source_kind: Option<String>,
+    pub channel: Option<String>,
+    pub category: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<usize>,
 }
 
 fn doc_kinds_for_collection(kind: &str) -> Vec<DocKind> {
@@ -3245,19 +3087,6 @@ fn doc_kinds_for_collection(kind: &str) -> Vec<DocKind> {
         ],
         _ => vec![],
     }
-}
-
-#[derive(Deserialize)]
-pub struct CollectionItemsQuery {
-    pub kind: Option<String>,
-    pub status: Option<String>,
-    pub resource: Option<String>,
-    pub source: Option<String>,
-    pub source_kind: Option<String>,
-    pub channel: Option<String>,
-    pub category: Option<String>,
-    pub q: Option<String>,
-    pub limit: Option<usize>,
 }
 
 pub async fn admin_collection_items(
@@ -3360,10 +3189,10 @@ pub async fn admin_collection_items(
         let reviews = st
             .engine
             .storage
-            .list_submission_reviews(None, None, 5000, 0)
+            .list_admission_reviews(None, None, 5000, 0)
             .await
             .unwrap_or_default();
-        let reviews_by_chat: std::collections::HashMap<i64, SubmissionReview> =
+        let reviews_by_chat: std::collections::HashMap<i64, AdmissionReview> =
             reviews.into_iter().map(|r| (r.chat_id, r)).collect();
         let settings_by_chat: std::collections::HashMap<i64, GroupSettings> = st
             .engine
@@ -3674,10 +3503,10 @@ pub async fn admin_list_peers(
     let reviews = st
         .engine
         .storage
-        .list_submission_reviews(None, None, 5000, 0)
+        .list_admission_reviews(None, None, 5000, 0)
         .await
         .unwrap_or_default();
-    let reviews_by_chat: std::collections::HashMap<i64, SubmissionReview> =
+    let reviews_by_chat: std::collections::HashMap<i64, AdmissionReview> =
         reviews.into_iter().map(|r| (r.chat_id, r)).collect();
     let doc_kinds_by_peer: std::collections::HashMap<i64, std::collections::BTreeSet<String>> =
         if content_filter.is_some() {
@@ -4144,18 +3973,6 @@ pub async fn admin_quick_peer(
     Ok(Json(json!({ "ok": true, "changes": changed })))
 }
 
-#[derive(Deserialize)]
-pub struct SubmissionReviewsQuery {
-    pub status: Option<String>,
-    pub kind: Option<String>,
-    pub category: Option<String>,
-    pub channel: Option<String>,
-    pub source: Option<String>,
-    pub content: Option<String>,
-    pub peer: Option<i64>,
-    pub q: Option<String>,
-    pub limit: Option<usize>,
-}
 
 fn submission_capabilities(gs: Option<&GroupSettings>) -> Vec<Value> {
     let flag = |key: &str, label: &str, on: bool| json!({ "key": key, "label": label, "on": on });
@@ -4190,9 +4007,22 @@ fn merge_submission_snapshot(existing: &Value, fallback: Value) -> Value {
     Value::Object(out)
 }
 
-pub async fn admin_list_submission_reviews(
+#[derive(Deserialize)]
+pub struct AdmissionReviewsQuery {
+    pub status: Option<String>,
+    pub kind: Option<String>,
+    pub category: Option<String>,
+    pub channel: Option<String>,
+    pub source: Option<String>,
+    pub content: Option<String>,
+    pub peer: Option<i64>,
+    pub q: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub async fn admin_list_admission_reviews(
     State(st): State<AdminState>,
-    Query(q): Query<SubmissionReviewsQuery>,
+    Query(q): Query<AdmissionReviewsQuery>,
 ) -> ApiResult {
     let status_filter = q
         .status
@@ -4200,11 +4030,7 @@ pub async fn admin_list_submission_reviews(
         .map(str::trim)
         .map(str::to_ascii_lowercase)
         .filter(|s| !s.is_empty() && s != "all");
-    let kind = q
-        .kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "all");
+    let kind = q.kind.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
     let limit = q.limit.unwrap_or(200).min(500);
     let needle = q
         .q
@@ -4230,27 +4056,17 @@ pub async fn admin_list_submission_reviews(
         .map(str::trim)
         .filter(|v| !v.is_empty() && *v != "all")
         .map(str::to_string);
-    let content_filter = q
-        .content
-        .as_deref()
-        .map(str::trim)
-        .map(str::to_ascii_lowercase)
-        .filter(|v| !v.is_empty() && v != "all");
     let peer_filter = q.peer;
 
     let fetched = st
         .engine
         .storage
-        .list_submission_reviews(None, kind, 2000, 0)
+        .list_admission_reviews(None, kind, 2000, 0)
         .await?;
     let mut all_channels_set = std::collections::BTreeSet::new();
     let mut all_sources_set = std::collections::BTreeSet::new();
     for r in &fetched {
-        let ch = r
-            .source_bot_username
-            .trim()
-            .trim_start_matches('@')
-            .to_string();
+        let ch = r.source_bot_username.trim().trim_start_matches('@').to_string();
         if !ch.is_empty() {
             all_channels_set.insert(ch);
         }
@@ -4258,29 +4074,12 @@ pub async fn admin_list_submission_reviews(
             all_sources_set.insert(r.submitted_by.to_string());
         }
     }
-
     let ids_all: Vec<i64> = fetched.iter().map(|r| r.chat_id).collect();
-    let peers = st
-        .engine
-        .storage
-        .get_peers_batch(&ids_all)
-        .await
-        .unwrap_or_default();
-    let peer_categories = st
-        .engine
-        .storage
-        .peer_hot_categories(&ids_all)
-        .await
-        .unwrap_or_default();
-    let hot_categories = st
-        .engine
-        .storage
-        .list_hot_categories()
-        .await
-        .unwrap_or_default();
-    let category_map: std::collections::HashMap<i64, &HotCategory> =
-        hot_categories.iter().map(|c| (c.id, c)).collect();
-    let settings_map: std::collections::HashMap<i64, GroupSettings> = st
+    let peers = st.engine.storage.get_peers_batch(&ids_all).await.unwrap_or_default();
+    let peer_categories = st.engine.storage.peer_hot_categories(&ids_all).await.unwrap_or_default();
+    let hot_categories = st.engine.storage.list_hot_categories().await.unwrap_or_default();
+    let category_map: HashMap<i64, &HotCategory> = hot_categories.iter().map(|c| (c.id, c)).collect();
+    let settings_map: HashMap<i64, GroupSettings> = st
         .engine
         .storage
         .list_group_settings()
@@ -4289,32 +4088,8 @@ pub async fn admin_list_submission_reviews(
         .into_iter()
         .map(|g| (g.chat_id, g))
         .collect();
-    let doc_kinds_by_peer: std::collections::HashMap<i64, std::collections::BTreeSet<String>> =
-        if content_filter.is_some() {
-            let mut map: std::collections::HashMap<i64, std::collections::BTreeSet<String>> =
-                std::collections::HashMap::new();
-            let all_kinds = doc_kinds_for_collection("all");
-            if let Ok(docs) = st
-                .engine
-                .storage
-                .list_documents_admin(&all_kinds, 2000, 0)
-                .await
-            {
-                for d in docs {
-                    let ck = match d.doc_kind {
-                        DocKind::Audio => "music".to_string(),
-                        DocKind::Post | DocKind::Article => "message".to_string(),
-                        other => other.as_str().to_string(),
-                    };
-                    map.entry(d.peer_id).or_default().insert(ck);
-                }
-            }
-            map
-        } else {
-            std::collections::HashMap::new()
-        };
 
-    let mut rows: Vec<(SubmissionReview, &'static str)> = Vec::new();
+    let mut rows: Vec<(AdmissionReview, &'static str)> = Vec::new();
     for review in fetched {
         let peer = peers.get(&review.chat_id);
         let lifecycle = review_lifecycle_status(peer, &review);
@@ -4324,13 +4099,7 @@ pub async fn admin_list_submission_reviews(
             }
         }
         if let Some(ch) = channel_filter.as_deref() {
-            if review
-                .source_bot_username
-                .trim()
-                .trim_start_matches('@')
-                .to_ascii_lowercase()
-                != ch
-            {
+            if review.source_bot_username.trim().trim_start_matches('@').to_ascii_lowercase() != ch {
                 continue;
             }
         }
@@ -4339,41 +4108,23 @@ pub async fn admin_list_submission_reviews(
                 continue;
             }
         }
-        if let Some(cf) = content_filter.as_deref() {
-            if !doc_kinds_by_peer
-                .get(&review.chat_id)
-                .map(|kinds| kinds.contains(cf))
-                .unwrap_or(false)
-            {
-                continue;
-            }
-        }
         if let Some(stf) = status_filter.as_deref() {
-            if lifecycle != stf {
+            if lifecycle != stf && review.tier.to_ascii_lowercase() != stf {
                 continue;
             }
         }
         if let Some(cat) = category_filter.as_deref() {
-            let peer_category = peer_categories
-                .get(&review.chat_id)
-                .and_then(|v| *v);
+            let peer_category = peer_categories.get(&review.chat_id).and_then(|v| *v);
             if cat == "none" {
-                let ok = peer
-                    .map(|p| peer_category.is_none() && !p.is_nsfw)
-                    .unwrap_or(true);
+                let ok = peer.map(|p| peer_category.is_none() && !p.is_nsfw).unwrap_or(true);
                 if !ok {
                     continue;
                 }
             } else {
                 let selected_id = cat.parse::<i64>().ok();
-                let selected_name = selected_id
-                    .and_then(|id| category_map.get(&id))
-                    .map(|c| c.name.as_str());
+                let selected_name = selected_id.and_then(|id| category_map.get(&id)).map(|c| c.name.as_str());
                 let ok = peer
-                    .map(|p| {
-                        peer_category == selected_id
-                            || (p.is_nsfw && selected_name == Some("成人内容"))
-                    })
+                    .map(|p| peer_category == selected_id || (p.is_nsfw && selected_name == Some("成人内容")))
                     .unwrap_or(false);
                 if !ok {
                     continue;
@@ -4384,11 +4135,7 @@ pub async fn admin_list_submission_reviews(
             let hay = format!(
                 "{} {} {} {} {}",
                 review.chat_title.to_lowercase(),
-                review
-                    .chat_username
-                    .as_deref()
-                    .map(str::to_lowercase)
-                    .unwrap_or_default(),
+                review.chat_username.as_deref().map(str::to_lowercase).unwrap_or_default(),
                 review.chat_id,
                 review.submitted_by,
                 review.source_bot_username.to_lowercase(),
@@ -4400,88 +4147,26 @@ pub async fn admin_list_submission_reviews(
         rows.push((review, lifecycle));
     }
     rows.truncate(limit);
-    let ids: Vec<i64> = rows.iter().map(|(r, _)| r.chat_id).collect();
-    let metrics = st
-        .engine
-        .storage
-        .peer_window_stats(&ids, 3)
-        .await
-        .unwrap_or_default();
-    let daily = st
-        .engine
-        .storage
-        .peer_daily_stats(&ids, 3)
-        .await
-        .unwrap_or_default();
     let now = Utc::now();
     let mut out: Vec<Value> = Vec::with_capacity(rows.len());
     for (review, lifecycle) in rows {
-        let observation = st
-            .engine
-            .storage
-            .get_submission_observation(review.id)
-            .await
-            .ok()
-            .flatten();
         let peer = peers.get(&review.chat_id);
         let settings = settings_map.get(&review.chat_id);
-        let live_bot_admin = settings
-            .map(|g| g.bot_is_admin)
-            .unwrap_or(review.bot_admin);
-        let window = metrics.get(&review.chat_id);
-        let score = observation
-            .as_ref()
-            .map(|o| o.metric_score)
-            .filter(|s| *s > 0.0)
-            .unwrap_or(review.algorithm_score);
+        let live_bot_admin = settings.map(|g| g.bot_is_admin).unwrap_or(review.bot_admin);
         let wait_hours = review
             .created_at
             .map(|t| (now - t).num_minutes() as f64 / 60.0)
             .unwrap_or(0.0);
-
         let mut categories: Vec<Value> = Vec::new();
-        let peer_category = peer_categories
-            .get(&review.chat_id)
-            .and_then(|v| *v);
+        let peer_category = peer_categories.get(&review.chat_id).and_then(|v| *v);
         if let Some(cat) = peer_category.and_then(|id| category_map.get(&id)) {
-            categories.push(json!({
-                "id": cat.id,
-                "name": cat.name,
-                "emoji": cat.emoji,
-            }));
+            categories.push(json!({ "id": cat.id, "name": cat.name, "emoji": cat.emoji }));
         }
         if peer.map(|p| p.is_nsfw).unwrap_or(false)
-            && !categories
-                .iter()
-                .any(|c| c.get("name").and_then(Value::as_str) == Some("成人内容"))
+            && !categories.iter().any(|c| c.get("name").and_then(Value::as_str) == Some("成人内容"))
         {
-            categories.push(json!({
-                "id": Value::Null,
-                "name": "成人内容",
-                "emoji": "🔞",
-            }));
+            categories.push(json!({ "id": Value::Null, "name": "成人内容", "emoji": "🔞" }));
         }
-
-        let snap_tgcred = review
-            .snapshot
-            .get("tgcred_score")
-            .and_then(Value::as_f64);
-        let snap_quality = review
-            .snapshot
-            .get("quality_score")
-            .and_then(Value::as_f64);
-        let tgcred_score = peer.map(|p| p.tgcred_score).or(snap_tgcred);
-        let quality_score = peer.map(|p| p.quality_score).or(snap_quality);
-        let grade = peer
-            .map(|p| p.tier.clone())
-            .or_else(|| {
-                review
-                    .snapshot
-                    .get("grade")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            });
-
         let fallback_snapshot = json!({
             "channel": review.source_bot_username.clone(),
             "source": review.submitted_by,
@@ -4491,41 +4176,20 @@ pub async fn admin_list_submission_reviews(
             "member_count": peer.map(|p| p.member_count).unwrap_or(review.member_count),
             "tgcred_score": peer.map(|p| p.tgcred_score).unwrap_or(0.0),
             "quality_score": peer.map(|p| p.quality_score).unwrap_or(0.5),
-            "grade": grade.clone(),
-            "score": score,
-            "categories": categories.clone(),
-            "is_nsfw": peer.map(|p| p.is_nsfw).unwrap_or(false),
+            "grade": review.tier.clone(),
             "captured_at": now,
         });
         let snapshot = merge_submission_snapshot(&review.snapshot, fallback_snapshot);
-
         let mut value = serde_json::to_value(&review).unwrap_or_else(|_| json!({}));
         if let Some(obj) = value.as_object_mut() {
-            obj.insert("observation".into(), json!(observation));
-            obj.insert("metrics".into(), json!(window));
-            obj.insert(
-                "daily".into(),
-                json!(daily.get(&review.chat_id).cloned().unwrap_or_default()),
-            );
-            obj.insert(
-                "capabilities".into(),
-                json!(submission_capabilities(settings)),
-            );
+            obj.insert("capabilities".into(), json!(submission_capabilities(settings)));
             obj.insert("live_bot_admin".into(), json!(live_bot_admin));
             obj.insert("wait_hours".into(), json!(wait_hours));
-            obj.insert("grade".into(), json!(grade));
-            obj.insert("score".into(), json!(score));
-            obj.insert(
-                "is_nsfw".into(),
-                json!(peer.map(|p| p.is_nsfw).unwrap_or(false)),
-            );
-            obj.insert(
-                "avg_views".into(),
-                json!(peer.map(|p| p.avg_views).unwrap_or(0.0)),
-            );
+            obj.insert("grade".into(), json!(review.tier.clone()));
+            obj.insert("is_nsfw".into(), json!(peer.map(|p| p.is_nsfw).unwrap_or(false)));
             obj.insert("channel".into(), json!(review.source_bot_username.clone()));
-            obj.insert("tgcred_score".into(), json!(tgcred_score));
-            obj.insert("quality_score".into(), json!(quality_score));
+            obj.insert("tgcred_score".into(), json!(peer.map(|p| p.tgcred_score)));
+            obj.insert("quality_score".into(), json!(peer.map(|p| p.quality_score)));
             obj.insert("categories".into(), json!(categories));
             obj.insert("snapshot".into(), snapshot);
             obj.insert("lifecycle_status".into(), json!(lifecycle));
@@ -4544,20 +4208,20 @@ pub async fn admin_list_submission_reviews(
 }
 
 #[derive(Deserialize)]
-pub struct ReviewSubmissionReq {
+pub struct ReviewAdmissionReq {
     pub approve: bool,
     #[serde(default)]
     pub note: String,
     #[serde(default)]
     pub corrected_kind: Option<String>,
     #[serde(default)]
-    pub corrected_score: Option<f64>,
+    pub human_result: Option<Value>,
 }
 
-pub async fn admin_review_submission(
+pub async fn admin_review_admission(
     State(st): State<AdminState>,
     Path(id): Path<i64>,
-    Json(body): Json<ReviewSubmissionReq>,
+    Json(body): Json<ReviewAdmissionReq>,
 ) -> ApiResult {
     if !body.approve && body.note.trim().is_empty() {
         return Err(ApiError::bad_request("驳回必须填写原因"));
@@ -4565,16 +4229,17 @@ pub async fn admin_review_submission(
     let review = st
         .engine
         .storage
-        .get_submission_review(id)
+        .get_admission_review(id)
         .await?
-        .ok_or_else(|| ApiError::not_found(format!("submission review #{id}")))?;
-    if review.status != "pending" && review.status != "observing" {
+        .ok_or_else(|| ApiError::not_found(format!("admission review #{id}")))?;
+    if review.flow_status != "pending_review" && review.flow_status != "pending_rating" {
         return Err(ApiError::bad_request("该申请已经处理过"));
     }
-    if body.approve && !review.bot_admin {
-        return Err(ApiError::bad_request("机器人不是群组/频道管理员，不能通过收录"));
-    }
-    if body.approve {
+    let needs_admin_check = review.origin == "user_submit" || review.origin == "owner_submit";
+    if body.approve && needs_admin_check {
+        if !review.bot_admin {
+            return Err(ApiError::bad_request("机器人不是群组/频道管理员，不能通过收录"));
+        }
         if let Some(gs) = st.engine.storage.get_group_settings(review.chat_id).await? {
             if !gs.bot_is_admin {
                 return Err(ApiError::bad_request("机器人已被取消管理员，不能通过收录"));
@@ -4585,40 +4250,23 @@ pub async fn admin_review_submission(
         .corrected_kind
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase());
-    if let Some(k) = corrected_kind.as_deref() {
-        if !matches!(k, "channel" | "group" | "video") {
-            return Err(ApiError::bad_request("corrected_kind must be channel/group/video"));
-        }
-    }
-    if let Some(score) = body.corrected_score {
-        if !(0.0..=1.0).contains(&score) {
-            return Err(ApiError::bad_request("corrected_score must be within 0..1"));
-        }
-    }
-    let status = if body.approve { "approved" } else { "rejected" };
-    let updated = st
+        .filter(|k| *k == "channel" || *k == "group")
+        .map(str::to_string);
+    let flow = if body.approve { "approved" } else { "human_rejected" };
+    let tier = if body.approve { "F" } else { "" };
+    let human = body.human_result.clone().unwrap_or_else(|| json!({}));
+    let mut updated = st
         .engine
         .storage
-        .review_submission(
-            id,
-            status,
-            corrected_kind.as_deref(),
-            body.corrected_score,
-            body.note.trim(),
-            0,
-        )
+        .review_admission(id, flow, tier, body.note.trim(), 0, Some(&human))
         .await?
-        .ok_or_else(|| ApiError::not_found(format!("submission review #{id}")))?;
-
-    if let Ok(Some(mut obs)) = st.engine.storage.get_submission_observation(review.id).await {
-        obs.decided_at = Some(Utc::now());
-        obs.last_checked_at = Some(Utc::now());
-        obs.decision_source = "manual".to_string();
-        let _ = st.engine.storage.upsert_submission_observation(&obs).await;
+        .ok_or_else(|| ApiError::not_found(format!("admission review #{id}")))?;
+    if let Some(kind) = corrected_kind.clone() {
+        if updated.kind != kind {
+            updated.kind = kind;
+            updated = st.engine.storage.upsert_admission_review(&updated).await?;
+        }
     }
-
     let _ = st
         .engine
         .storage
@@ -4631,31 +4279,44 @@ pub async fn admin_review_submission(
             reviewed_at: Utc::now(),
         })
         .await;
-
-    let weights = load_algorithm_weights(&st).await;
-    let ranking_targets = if body.approve {
-        apply_submission_to_rankings(&st, &updated, &weights).await?
-    } else {
-        Vec::new()
-    };
-    capture_submission_snapshot(
-        &st,
-        &updated,
-        updated.corrected_score.unwrap_or(updated.algorithm_score),
-    )
-    .await;
+    if body.approve {
+        let mut crawl_username = updated.chat_username.clone();
+        if let Some(mut peer) = st.engine.storage.get_peer(review.chat_id).await? {
+            peer.status = "active".to_string();
+            if let Some(kind) = corrected_kind.as_deref() {
+                peer.peer_type = kind.to_string();
+            }
+            peer.tier = "F".to_string();
+            peer.tier_since = Some(Utc::now());
+            peer.updated_at = Utc::now();
+            if crawl_username.is_none() {
+                crawl_username = peer.username.clone();
+            }
+            let _ = st.engine.storage.upsert_peer(&peer).await;
+        }
+        if let Some(uname) = crawl_username {
+            let target = SnowballTarget::PublicUsername(
+                uname.trim().trim_start_matches('@').to_ascii_lowercase(),
+            );
+            let mut task = target.to_crawl_task("human_approved", 90, None);
+            task.stage = "full".to_string();
+            let _ = st.engine.storage.enqueue_crawl_task(task).await;
+        }
+    } else if let Some(mut peer) = st.engine.storage.get_peer(review.chat_id).await? {
+        peer.status = "dead".to_string();
+        peer.tier = String::new();
+        peer.tier_since = None;
+        peer.updated_at = Utc::now();
+        let _ = st.engine.storage.upsert_peer(&peer).await;
+    }
     audit(
         &st,
-        if body.approve { "submission.approve" } else { "submission.reject" },
-        &format!("submission:{id}"),
-        json!({ "chat_id": review.chat_id, "kind": review.kind, "ranking_targets": ranking_targets }),
+        if body.approve { "admission.approve" } else { "admission.reject" },
+        &format!("admission:{id}"),
+        json!({ "chat_id": review.chat_id, "kind": updated.kind, "tier": updated.tier }),
     )
     .await;
-    Ok(Json(json!({
-        "ok": true,
-        "review": updated,
-        "ranking_targets": ranking_targets,
-    })))
+    Ok(Json(json!({ "ok": true, "review": updated })))
 }
 
 pub async fn admin_get_algorithm_weights(State(st): State<AdminState>) -> ApiResult {
@@ -4724,14 +4385,14 @@ pub async fn apply_group_indexing(
     if let Some(existing) = st
         .engine
         .storage
-        .get_submission_review_by_chat(gs.chat_id)
+        .get_admission_review_by_chat(gs.chat_id)
         .await?
     {
-        if existing.status == "approved" {
+        if existing.flow_status == "approved" || !existing.tier.is_empty() {
             return Ok(Json(json!({ "ok": true, "status": "approved", "queued": false, "already": true })));
         }
-        if existing.status == "pending" {
-            return Ok(Json(json!({ "ok": true, "status": "pending", "queued": false, "already": true })));
+        if existing.flow_status == "pending_review" || existing.flow_status == "pending_rating" {
+            return Ok(Json(json!({ "ok": true, "status": "pending_review", "queued": false, "already": true })));
         }
     }
     let peer = st
@@ -4741,30 +4402,24 @@ pub async fn apply_group_indexing(
         .await
         .ok()
         .flatten();
-    let members = peer
-        .as_ref()
-        .map(|p| p.member_count)
-        .unwrap_or(0)
-        .max(0);
-    let weights = load_algorithm_weights(&st).await;
-    let score = score_for_submission(kind, peer.as_ref(), members, &weights);
+    let members = peer.as_ref().map(|p| p.member_count).unwrap_or(0).max(0);
     let review = st
         .engine
         .storage
-        .upsert_submission_review(&SubmissionReview {
+        .upsert_admission_review(&AdmissionReview {
             id: 0,
             chat_id: gs.chat_id,
             chat_username: Some(username.trim_start_matches('@').to_string()),
             chat_title: gs.chat_title.clone(),
             kind: kind.to_string(),
+            origin: "user_submit".to_string(),
             submitted_by: uid,
             member_count: members,
             bot_admin: true,
-            status: "pending".to_string(),
+            flow_status: "pending_review".to_string(),
+            tier: String::new(),
+            tier_since: None,
             review_note: String::new(),
-            corrected_kind: None,
-            corrected_score: None,
-            algorithm_score: score,
             reviewed_by: None,
             reviewed_at: None,
             created_at: None,
@@ -4775,6 +4430,8 @@ pub async fn apply_group_indexing(
                 .first()
                 .map(|b| b.username.clone())
                 .unwrap_or_default(),
+            ai_result: json!({}),
+            human_result: json!({}),
             snapshot: json!({
                 "channel": st.config.bot_endpoints.first().map(|b| b.username.clone()).unwrap_or_default(),
                 "source": uid,
@@ -4801,142 +4458,14 @@ pub async fn apply_group_indexing(
     .await;
     Ok(Json(json!({
         "ok": true,
-        "status": review.status,
+        "status": review.flow_status,
         "queued": queued,
         "member_count": members,
     })))
 }
 
-// P3: federation snapshots (aggregate section), collector nodes, agent tasks
+// P3: collector nodes, agent tasks
 // ----------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct FederationItemReq {
-    username: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    member_count: i32,
-    #[serde(default)]
-    kind: String,
-}
-
-#[derive(Deserialize)]
-struct FederationSnapshotReq {
-    keyword: String,
-    #[serde(default)]
-    engine: String,
-    #[serde(default)]
-    ttl_secs: Option<i64>,
-    items: Vec<FederationItemReq>,
-}
-
-async fn create_federation_snapshot(
-    State(st): State<AdminState>,
-    Json(body): Json<FederationSnapshotReq>,
-) -> ApiResult {
-    let keyword = body.keyword.trim();
-    if keyword.is_empty() {
-        return Err(ApiError::bad_request("keyword is required"));
-    }
-    let engine = if body.engine.trim().is_empty() {
-        "aggregate".to_string()
-    } else {
-        body.engine.trim().to_string()
-    };
-    let ttl_secs = body.ttl_secs.unwrap_or(3600).clamp(60, 7 * 24 * 3600);
-    let items: Vec<FederatedItem> = body
-        .items
-        .into_iter()
-        .filter(|i| !i.username.trim().trim_start_matches('@').is_empty())
-        .map(|i| FederatedItem {
-            id: 0,
-            snapshot_id: 0,
-            position: 0,
-            username: i.username.trim().trim_start_matches('@').to_string(),
-            title: i.title,
-            member_count: i.member_count,
-            kind: if i.kind.trim().is_empty() { "channel".into() } else { i.kind.trim().to_string() },
-            state: "federated".to_string(),
-        })
-        .collect();
-    let snapshot_id = st.engine.storage.save_keyword_snapshot(keyword, &engine, &items, ttl_secs).await?;
-
-    // Every aggregated result is also a discovered link (link-only; harvest gated by switch).
-    let links: Vec<DiscoveryLink> = items
-        .iter()
-        .map(|i| DiscoveryLink {
-            id: 0,
-            keyword: keyword.to_string(),
-            source: "aggregate".to_string(),
-            username: i.username.clone(),
-            title: i.title.clone(),
-            member_count: i.member_count,
-            kind: i.kind.clone(),
-            harvest_state: "pending".to_string(),
-            discovered_at: None,
-        })
-        .collect();
-    let harvest = sousou_crawler::discovery_queue::harvest_enabled();
-    let (recorded, queued) = sousou_crawler::discovery_queue::record_and_maybe_harvest(
-        st.engine.storage.as_ref(),
-        &links,
-        50,
-        harvest,
-    )
-    .await?;
-
-    audit(
-        &st,
-        "federation.snapshot.create",
-        &format!("snapshot:{snapshot_id}"),
-        json!({ "keyword": keyword, "items": items.len(), "recorded_links": recorded, "queued": queued }),
-    )
-    .await;
-    Ok(Json(json!({
-        "snapshot_id": snapshot_id,
-        "keyword": keyword,
-        "items": items.len(),
-        "ttl_secs": ttl_secs,
-        "recorded_links": recorded,
-        "queued": queued,
-    })))
-}
-
-/// Public: the aggregate ("federated") section for a keyword reads the latest snapshot only.
-pub async fn public_federation_snapshot(
-    State(st): State<AdminState>,
-    Query(q): Query<KeywordTargetQuery>,
-) -> ApiResult {
-    let Some(keyword) = q.keyword.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        return Err(ApiError::bad_request("keyword query parameter is required"));
-    };
-    match st.engine.storage.latest_keyword_snapshot(keyword).await? {
-        Some((snap, items)) => Ok(Json(json!({
-            "section": "federated",
-            "available": true,
-            "keyword": keyword,
-            "snapshot_id": snap.id,
-            "engine": snap.engine,
-            "fetched_at": snap.fetched_at,
-            "expires_at": snap.expires_at,
-            "items": items,
-        }))),
-        None => Ok(Json(json!({
-            "section": "federated",
-            "available": false,
-            "keyword": keyword,
-            "items": [],
-        }))),
-    }
-}
-
-async fn get_federation_snapshot_admin(
-    State(st): State<AdminState>,
-    Query(q): Query<KeywordTargetQuery>,
-) -> ApiResult {
-    public_federation_snapshot(State(st), Query(q)).await
-}
 
 async fn list_collector_nodes_admin(State(st): State<AdminState>) -> ApiResult {
     let nodes = st.engine.storage.list_collector_nodes(200).await?;
@@ -5622,8 +5151,8 @@ fn snapshot_from_entries(
                 "quality_score": peer.map(|p| p.quality_score).unwrap_or(0.0),
                 "tgcred_score": peer.map(|p| p.tgcred_score).unwrap_or(0.0),
                 "score": e.score,
-                "tier": peer.map(|p| p.tier.clone()).unwrap_or_else(|| "D".to_string()),
-                "grade": peer.map(|p| p.tier.clone()).unwrap_or_else(|| "D".to_string()),
+                "tier": peer.map(|p| p.tier.clone()).unwrap_or_default(),
+                "grade": peer.map(|p| p.tier.clone()).unwrap_or_default(),
                 "target": e.target,
                 "peer_id": peer.map(|p| p.id),
                 "is_nsfw": peer.map(|p| p.is_nsfw).unwrap_or(false),
@@ -5636,7 +5165,7 @@ fn snapshot_from_entries(
     Value::Array(items)
 }
 
-/// E 档新秀扶持期满（默认 30 天，读取 `ranking_weights.newcomer.window_days`）自动毕业为 D。
+/// F 档新秀扶持期满（默认 30 天，读取 `ranking_weights.newcomer.window_days`）自动升级为 E。
 /// 与四榜重算共用定时任务；返回本次升级数量。
 pub async fn expire_newcomer_tiers(st: &AdminState) -> Result<usize> {
     let weights = load_algorithm_weights(st).await;
@@ -5912,7 +5441,6 @@ pub async fn webapp_tasks(headers: HeaderMap, State(st): State<AdminState>) -> A
                 "id": t.id,
                 "keyword": t.keyword,
                 "status": t.status,
-                "aggregation_state": t.aggregation_state,
                 "result_count": t.result_count,
                 "latency_ms": t.latency_ms,
                 "entry_kind": t.entry_kind,
@@ -7611,7 +7139,7 @@ pub async fn toggle_group_growth(
 }
 
 #[cfg(test)]
-mod submission_weight_tests {
+mod admission_weight_tests {
     use super::*;
 
     #[test]
@@ -7622,768 +7150,11 @@ mod submission_weight_tests {
     }
 
     #[test]
-    fn submission_score_and_targets_follow_thresholds() {
-        let weights = default_algorithm_weights();
-        let channel = score_for_submission("channel", None, 120, &weights);
-        let group = score_for_submission("group", None, 120, &weights);
-        assert!((0.0..=1.0).contains(&channel));
-        assert!((0.0..=1.0).contains(&group));
-        let targets = ranking_targets_for("channel", 120, true, &weights);
-        assert!(targets.contains(&"channel"));
-        assert!(targets.contains(&"newcomer"));
-        assert!(targets.contains(&"video"));
-        assert!(ranking_targets_for("channel", 10, false, &weights).is_empty());
-    }
-
-    #[test]
     fn invalid_weight_sum_is_rejected() {
         let mut weights = default_algorithm_weights();
         weights["channel"]["quality"] = json!(0.9);
         assert!(validate_algorithm_weights(&weights).is_err());
     }
-}
-
-// ----------------------------------------------------------------------------
-// 收录观察期：3 天窗口 → 自动收录 / 自动驳回 / 掉管理员即时驳回
-// ----------------------------------------------------------------------------
-
-const OBSERVATION_HOURS: i64 = 72;
-const OBSERVATION_MIN_POSTS: i64 = 10;
-const OBSERVATION_MIN_SCORE: f64 = 0.20;
-
-fn window_score(peer: Option<&TgPeer>, stats: &PeerWindowStats) -> f64 {
-    let quality = peer.map(|p| p.quality_score).unwrap_or(0.5);
-    let avg_views = if stats.posts > 0 {
-        stats.views as f64 / stats.posts as f64
-    } else {
-        0.0
-    };
-    let reach = (avg_views / 5000.0).clamp(0.0, 1.0);
-    let engage_raw = if stats.views > 0 {
-        (stats.forwards + stats.replies * 2) as f64 / stats.views as f64
-    } else {
-        0.0
-    };
-    let engage = (engage_raw * 20.0).clamp(0.0, 1.0);
-    (0.6 * quality + 0.25 * reach + 0.15 * engage).clamp(0.0, 1.0)
-}
-
-async fn notify_submitter(st: &AdminState, tg_uid: i64, text: &str) {
-    if tg_uid <= 0 {
-        return;
-    }
-    let Some(endpoint) = st.config.bot_endpoints.first() else {
-        return;
-    };
-    let base = std::env::var("TELOXIDE_API_URL")
-        .unwrap_or_else(|_| "https://api.telegram.org".to_string());
-    let url = format!("{}/bot{}/sendMessage", base.trim_end_matches('/'), endpoint.token);
-    let body = json!({ "chat_id": tg_uid, "text": text });
-    match reqwest::Client::new().post(&url).json(&body).send().await {
-        Ok(resp) if resp.status().is_success() => {}
-        Ok(resp) => tracing::warn!("notify submitter failed: {}", resp.status()),
-        Err(e) => tracing::warn!("notify submitter error: {e}"),
-    }
-}
-
-async fn capture_submission_snapshot(st: &AdminState, review: &SubmissionReview, score: f64) {
-    let peer = st
-        .engine
-        .storage
-        .get_peer(review.chat_id)
-        .await
-        .ok()
-        .flatten();
-    let hot_categories = st
-        .engine
-        .storage
-        .list_hot_categories()
-        .await
-        .unwrap_or_default();
-    let peer_categories = st
-        .engine
-        .storage
-        .peer_hot_categories(&[review.chat_id])
-        .await
-        .unwrap_or_default();
-    let mut categories: Vec<Value> = Vec::new();
-    let peer_category = peer_categories.get(&review.chat_id).and_then(|v| *v);
-    if let Some(p) = peer.as_ref() {
-        if let Some(cat) = peer_category
-            .and_then(|id| hot_categories.iter().find(|c| c.id == id))
-        {
-            categories.push(json!({
-                "id": cat.id,
-                "name": cat.name,
-                "emoji": cat.emoji,
-            }));
-        }
-        if p.is_nsfw
-            && !categories
-                .iter()
-                .any(|c| c.get("name").and_then(Value::as_str) == Some("成人内容"))
-        {
-            categories.push(json!({
-                "id": Value::Null,
-                "name": "成人内容",
-                "emoji": "🔞",
-            }));
-        }
-    }
-    let snapshot = json!({
-        "channel": review.source_bot_username.clone(),
-        "source": review.submitted_by,
-        "kind": review.kind.clone(),
-        "chat_title": review.chat_title.clone(),
-        "chat_username": review.chat_username.clone(),
-        "member_count": peer.as_ref().map(|p| p.member_count).unwrap_or(review.member_count),
-        "tgcred_score": peer.as_ref().map(|p| p.tgcred_score).unwrap_or(0.0),
-        "quality_score": peer.as_ref().map(|p| p.quality_score).unwrap_or(0.5),
-        "grade": peer.as_ref().map(|p| p.tier.clone()).unwrap_or_default(),
-        "score": score,
-        "categories": categories,
-        "is_nsfw": peer.as_ref().map(|p| p.is_nsfw).unwrap_or(false),
-        "captured_at": Utc::now(),
-    });
-    let mut stored = review.clone();
-    stored.snapshot = snapshot;
-    let _ = st.engine.storage.upsert_submission_review(&stored).await;
-}
-
-async fn reject_submission(st: &AdminState, review: &SubmissionReview, note: &str, source: &str) {
-    if let Ok(Some(updated)) = st
-        .engine
-        .storage
-        .review_submission(review.id, "rejected", None, None, note, 0)
-        .await
-    {
-        capture_submission_snapshot(
-            st,
-            &updated,
-            updated.corrected_score.unwrap_or(updated.algorithm_score),
-        )
-        .await;
-    }
-    let _ = st
-        .engine
-        .storage
-        .record_peer_review(&PeerReview {
-            peer_id: review.chat_id,
-            verdict: "reject".to_string(),
-            reason_code: source.to_string(),
-            source: "system".to_string(),
-            note: note.to_string(),
-            reviewed_at: Utc::now(),
-        })
-        .await;
-    audit(
-        st,
-        "submission.reject",
-        &format!("submission:{}", review.id),
-        json!({ "source": source, "note": note }),
-    )
-    .await;
-    notify_submitter(st, review.submitted_by, note).await;
-}
-
-async fn approve_submission(
-    st: &AdminState,
-    review: &SubmissionReview,
-    score: f64,
-    source: &str,
-) -> Result<Vec<String>> {
-    let updated = st
-        .engine
-        .storage
-        .review_submission(review.id, "approved", None, Some(score), "", 0)
-        .await?
-        .ok_or_else(|| SousouError::NotFound(format!("submission {}", review.id)))?;
-    let _ = st
-        .engine
-        .storage
-        .record_peer_review(&PeerReview {
-            peer_id: review.chat_id,
-            verdict: "accept".to_string(),
-            reason_code: source.to_string(),
-            source: "system".to_string(),
-            note: String::new(),
-            reviewed_at: Utc::now(),
-        })
-        .await;
-    let weights = load_algorithm_weights(st).await;
-    let targets = apply_submission_to_rankings(st, &updated, &weights).await?;
-    capture_submission_snapshot(st, &updated, score).await;
-    audit(
-        st,
-        "submission.approve",
-        &format!("submission:{}", review.id),
-        json!({ "source": source, "score": score, "ranking_targets": targets }),
-    )
-    .await;
-    notify_submitter(
-        st,
-        review.submitted_by,
-        &format!(
-            "✅ 你的收录申请已通过（综合分 {:.2}），已进入 E 级收录并开启 30 天新秀榜扶持。",
-            score
-        ),
-    )
-    .await;
-    Ok(targets)
-}
-
-pub async fn evaluate_observations(st: &AdminState) {
-    let observations = match st.engine.storage.list_open_submission_observations().await {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!("load observations failed: {e}");
-            return;
-        }
-    };
-    for mut observation in observations {
-        let Some(review) = st
-            .engine
-            .storage
-            .get_submission_review(observation.submission_id)
-            .await
-            .ok()
-            .flatten()
-        else {
-            continue;
-        };
-        if review.status != "observing" {
-            observation.decided_at = Some(Utc::now());
-            observation.decision_source = "stale".to_string();
-            let _ = st
-                .engine
-                .storage
-                .upsert_submission_observation(&observation)
-                .await;
-            continue;
-        }
-        let settings = st
-            .engine
-            .storage
-            .get_group_settings(review.chat_id)
-            .await
-            .ok()
-            .flatten();
-        let is_admin = settings
-            .as_ref()
-            .map(|g| g.bot_is_admin)
-            .unwrap_or(review.bot_admin);
-        if !is_admin {
-            let note = format!(
-                "检测到「{}」被解除了管理员权限，本次收录申请失败，请在目标频道/群组将机器人设为管理员后重新提交收录申请。",
-                if review.chat_title.trim().is_empty() {
-                    review.chat_id.to_string()
-                } else {
-                    review.chat_title.clone()
-                }
-            );
-            reject_submission(st, &review, &note, "admin_lost").await;
-            observation.last_checked_at = Some(Utc::now());
-            observation.decided_at = Some(Utc::now());
-            observation.decision_source = "admin_lost".to_string();
-            let _ = st
-                .engine
-                .storage
-                .upsert_submission_observation(&observation)
-                .await;
-            continue;
-        }
-        if Utc::now() - observation.started_at < chrono::Duration::hours(OBSERVATION_HOURS) {
-            continue;
-        }
-        let stats = st
-            .engine
-            .storage
-            .peer_window_stats(&[review.chat_id], 3)
-            .await
-            .unwrap_or_default()
-            .get(&review.chat_id)
-            .cloned()
-            .unwrap_or_default();
-        let peer = st.engine.storage.get_peer(review.chat_id).await.ok().flatten();
-        let score = window_score(peer.as_ref(), &stats);
-        observation.last_checked_at = Some(Utc::now());
-        observation.sample_posts = stats.posts as i32;
-        observation.metric_score = score;
-        if stats.posts < OBSERVATION_MIN_POSTS || score < OBSERVATION_MIN_SCORE {
-            let note = format!(
-                "3 天观察期结束：综合分 {:.2}，样本 {} 条，未达到收录门槛（≥{:.2} 且样本 ≥{} 条），本次申请自动驳回。",
-                score,
-                stats.posts,
-                OBSERVATION_MIN_SCORE,
-                OBSERVATION_MIN_POSTS
-            );
-            reject_submission(st, &review, &note, "auto_reject").await;
-            observation.decided_at = Some(Utc::now());
-            observation.decision_source = "auto_reject".to_string();
-        } else {
-            let _ = approve_submission(st, &review, score, "auto_approve").await;
-            observation.decided_at = Some(Utc::now());
-            observation.decision_source = "auto_approve".to_string();
-        }
-        let _ = st
-            .engine
-            .storage
-            .upsert_submission_observation(&observation)
-            .await;
-    }
-}
-
-// ----------------------------------------------------------------------------
-// 采集管理：渠道配置 + 统一采集任务队列 + 采集列表
-// ----------------------------------------------------------------------------
-
-pub async fn admin_list_collection_sources(State(st): State<AdminState>) -> ApiResult {
-    let rows = st.engine.storage.list_collection_sources().await?;
-    Ok(Json(json!({ "sources": rows })))
-}
-
-#[derive(Deserialize)]
-pub struct CollectionSourceReq {
-    #[serde(default)]
-    pub id: i64,
-    pub name: Option<String>,
-    pub kind: Option<String>,
-    pub mode: Option<String>,
-    pub target: Option<String>,
-    pub enabled: Option<bool>,
-    pub priority: Option<i32>,
-    pub rate_limit_per_min: Option<i32>,
-    pub max_pages: Option<i32>,
-    pub reply_timeout_secs: Option<i32>,
-    pub parser_version: Option<String>,
-    pub bound_account: Option<String>,
-    pub note: Option<String>,
-}
-
-fn valid_source_mode(kind: &str, mode: &str) -> bool {
-    match kind {
-        "search_group" => matches!(mode, "listen" | "active" | "listen_active"),
-        "third_party_bot" => matches!(mode, "active" | "fallback"),
-        _ => false,
-    }
-}
-
-pub async fn admin_upsert_collection_source(
-    State(st): State<AdminState>,
-    Json(body): Json<CollectionSourceReq>,
-) -> ApiResult {
-    let existing = if body.id > 0 {
-        let rows = st.engine.storage.list_collection_sources().await?;
-        let found = rows.into_iter().find(|s| s.id == body.id);
-        if found.is_none() {
-            return Err(ApiError::not_found(format!("collection source #{}", body.id)));
-        }
-        found
-    } else {
-        None
-    };
-
-    let kind = body
-        .kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| existing.as_ref().map(|s| s.kind.clone()))
-        .unwrap_or_default();
-    if !matches!(kind.as_str(), "search_group" | "third_party_bot") {
-        return Err(ApiError::bad_request(
-            "kind must be search_group or third_party_bot",
-        ));
-    }
-    let default_mode = if kind == "search_group" { "listen" } else { "fallback" };
-    let mode = body
-        .mode
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| existing.as_ref().map(|s| s.mode.clone()))
-        .unwrap_or_else(|| default_mode.to_string());
-    if !valid_source_mode(&kind, &mode) {
-        return Err(ApiError::bad_request(format!(
-            "invalid mode {mode} for {kind}"
-        )));
-    }
-    let target = body
-        .target
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| existing.as_ref().map(|s| s.target.clone()))
-        .unwrap_or_default();
-    if target.is_empty() {
-        return Err(ApiError::bad_request("target is required"));
-    }
-    let name = body
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| existing.as_ref().map(|s| s.name.clone()))
-        .unwrap_or_else(|| target.clone());
-
-    let source = CollectionSource {
-        id: body.id,
-        name,
-        kind,
-        mode,
-        target,
-        enabled: body.enabled.or_else(|| existing.as_ref().map(|s| s.enabled)).unwrap_or(true),
-        priority: body.priority.or_else(|| existing.as_ref().map(|s| s.priority)).unwrap_or(10),
-        rate_limit_per_min: body
-            .rate_limit_per_min
-            .or_else(|| existing.as_ref().map(|s| s.rate_limit_per_min))
-            .unwrap_or(6)
-            .clamp(1, 600),
-        max_pages: body
-            .max_pages
-            .or_else(|| existing.as_ref().map(|s| s.max_pages))
-            .unwrap_or(20)
-            .clamp(1, 200),
-        reply_timeout_secs: body
-            .reply_timeout_secs
-            .or_else(|| existing.as_ref().map(|s| s.reply_timeout_secs))
-            .unwrap_or(15)
-            .clamp(1, 300),
-        parser_version: body
-            .parser_version
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| existing.as_ref().map(|s| s.parser_version.clone()))
-            .unwrap_or_else(|| "v1".to_string()),
-        bound_account: match body.bound_account.as_deref() {
-            Some(v) => {
-                let t = v.trim();
-                if t.is_empty() { None } else { Some(t.to_string()) }
-            }
-            None => existing.as_ref().and_then(|s| s.bound_account.clone()),
-        },
-        note: body
-            .note
-            .or_else(|| existing.as_ref().map(|s| s.note.clone()))
-            .unwrap_or_default(),
-        last_cursor: existing.as_ref().and_then(|s| s.last_cursor.clone()),
-        last_activity_at: existing.as_ref().and_then(|s| s.last_activity_at),
-        last_error: existing.as_ref().map(|s| s.last_error.clone()).unwrap_or_default(),
-        created_at: existing.as_ref().and_then(|s| s.created_at),
-        updated_at: existing.as_ref().and_then(|s| s.updated_at),
-    };
-    let saved = st.engine.storage.upsert_collection_source(&source).await?;
-    audit(
-        &st,
-        "collection_source.upsert",
-        &saved.id.to_string(),
-        json!({ "kind": saved.kind, "mode": saved.mode, "enabled": saved.enabled }),
-    )
-    .await;
-    Ok(Json(json!({ "source": saved })))
-}
-
-pub async fn admin_delete_collection_source(
-    State(st): State<AdminState>,
-    Path(id): Path<i64>,
-) -> ApiResult {
-    let deleted = st.engine.storage.delete_collection_source(id).await?;
-    if !deleted {
-        return Err(ApiError::not_found(format!("collection source #{id}")));
-    }
-    audit(&st, "collection_source.delete", &id.to_string(), json!({})).await;
-    Ok(Json(json!({ "ok": true })))
-}
-
-#[derive(Deserialize)]
-pub struct CollectionTasksQuery {
-    state: Option<String>,
-    kind: Option<String>,
-    source_id: Option<i64>,
-    limit: Option<usize>,
-}
-
-pub async fn admin_list_collection_tasks(
-    State(st): State<AdminState>,
-    Query(q): Query<CollectionTasksQuery>,
-) -> ApiResult {
-    let state = q
-        .state
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "all");
-    let kind = q
-        .kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "all");
-    let limit = clamp_limit(q.limit, 200, 1000);
-    let tasks = st
-        .engine
-        .storage
-        .list_collection_tasks(state, kind, q.source_id, limit)
-        .await?;
-    Ok(Json(json!({ "tasks": tasks })))
-}
-
-#[derive(Deserialize)]
-pub struct CreateCollectionTaskReq {
-    pub kind: String,
-    pub target: String,
-    pub source_id: Option<i64>,
-    pub trigger: Option<String>,
-    pub priority: Option<i32>,
-    pub immediate: Option<bool>,
-    pub payload: Option<Value>,
-}
-
-pub async fn admin_create_collection_task(
-    State(st): State<AdminState>,
-    Json(body): Json<CreateCollectionTaskReq>,
-) -> ApiResult {
-    let kind = body.kind.trim().to_ascii_lowercase();
-    if !matches!(
-        kind.as_str(),
-        "keyword_collect" | "link_collect" | "submission_collect"
-    ) {
-        return Err(ApiError::bad_request(
-            "kind must be keyword_collect, link_collect or submission_collect",
-        ));
-    }
-    let target = body.target.trim();
-    if target.is_empty() {
-        return Err(ApiError::bad_request("target is required"));
-    }
-    let trigger = body
-        .trigger
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("manual")
-        .to_string();
-    if !matches!(
-        trigger.as_str(),
-        "own_search" | "group_listen" | "group_active" | "bot_fallback" | "harvest" | "submission" | "manual"
-    ) {
-        return Err(ApiError::bad_request(format!("unknown trigger: {trigger}")));
-    }
-    let immediate = body.immediate.unwrap_or(false);
-    let priority = if immediate { 100 } else { body.priority.unwrap_or(10) };
-    if let Some(source_id) = body.source_id {
-        let sources = st.engine.storage.list_collection_sources().await?;
-        match sources.into_iter().find(|s| s.id == source_id) {
-            Some(s) if s.enabled => {}
-            Some(_) => return Err(ApiError::bad_request("source is disabled")),
-            None => return Err(ApiError::bad_request(format!("unknown source #{source_id}"))),
-        }
-    }
-    let payload = body.payload.unwrap_or_else(|| json!({}));
-    let task = if kind == "keyword_collect" && payload.as_object().map(|o| o.is_empty()).unwrap_or(true) {
-        st.crawler
-            .enqueue_keyword_task(target, body.source_id, &trigger, priority)
-            .await?
-    } else {
-        st.engine
-            .storage
-            .create_collection_task(&CollectionTask {
-                kind,
-                source_id: body.source_id,
-                target: target.to_string(),
-                trigger,
-                priority,
-                state: "queued".to_string(),
-                payload,
-                ..Default::default()
-            })
-            .await?
-    };
-    audit(
-        &st,
-        "collection_task.create",
-        &task.id.to_string(),
-        json!({ "kind": task.kind, "target": task.target, "priority": task.priority, "immediate": immediate }),
-    )
-    .await;
-    Ok(Json(json!({ "task": task, "immediate": immediate })))
-}
-
-pub async fn admin_retry_collection_task(
-    State(st): State<AdminState>,
-    Path(id): Path<i64>,
-) -> ApiResult {
-    let tasks = st.engine.storage.list_collection_tasks(None, None, None, 1000).await?;
-    let Some(task) = tasks.into_iter().find(|t| t.id == id) else {
-        return Err(ApiError::not_found(format!("collection task #{id}")));
-    };
-    if task.state == "processing" {
-        return Err(ApiError::bad_request("task is currently processing; retry after lease expiry"));
-    }
-    let Some(requeued) = st.engine.storage.retry_collection_task(id).await? else {
-        return Err(ApiError::not_found(format!("collection task #{id}")));
-    };
-    audit(&st, "collection_task.retry", &id.to_string(), json!({})).await;
-    Ok(Json(json!({ "task": requeued })))
-}
-
-#[derive(Deserialize)]
-pub struct CollectionListQuery {
-    kind: Option<String>,
-    category: Option<String>,
-    q: Option<String>,
-    limit: Option<usize>,
-}
-
-pub async fn admin_collection_list(
-    State(st): State<AdminState>,
-    Query(q): Query<CollectionListQuery>,
-) -> ApiResult {
-    let kind = q.kind.as_deref().unwrap_or("all").trim().to_ascii_lowercase();
-    let category = q
-        .category
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "all")
-        .map(str::to_string);
-    let needle = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let limit = clamp_limit(q.limit, 200, 500);
-
-    let peers = st
-        .engine
-        .storage
-        .search_peers_admin(needle, None, 1000, 0)
-        .await?;
-    let categories = st.engine.storage.list_hot_categories().await.unwrap_or_default();
-    let tasks = st
-        .engine
-        .storage
-        .list_collection_tasks(None, None, None, 1000)
-        .await
-        .unwrap_or_default();
-
-    // 来源归因：任务 payload.result_peer_ids 反查关键词与来源渠道（不建第二张结果表）。
-    let mut origin_by_peer: HashMap<i64, (Option<i64>, String, String)> = HashMap::new();
-    for t in &tasks {
-        let keyword = t
-            .payload
-            .get("keyword")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| if t.kind == "keyword_collect" { t.target.clone() } else { String::new() });
-        let source_name = t
-            .payload
-            .get("source_name")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| t.trigger.clone());
-        let ids = t
-            .payload
-            .get("result_peer_ids")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        for v in ids {
-            if let Some(pid) = v.as_i64() {
-                origin_by_peer.entry(pid).or_insert((Some(t.id), source_name.clone(), keyword.clone()));
-            }
-        }
-    }
-
-    let mut rows: Vec<Value> = Vec::new();
-    for view in peers {
-        let p = view.peer;
-        if kind != "all" && p.peer_type != kind {
-            continue;
-        }
-        if let Some(cat) = category.as_deref() {
-            let ok = if cat == "none" {
-                view.hot_category_id.is_none()
-            } else {
-                view.hot_category_id.map(|id| id.to_string() == cat).unwrap_or(false)
-            };
-            if !ok {
-                continue;
-            }
-        }
-        let origin = origin_by_peer.get(&p.id);
-        rows.push(json!({
-            "id": p.id,
-            "title": p.title,
-            "username": p.username,
-            "kind": p.peer_type,
-            "tier": p.tier,
-            "status": p.status,
-            "hot_category_id": view.hot_category_id,
-            "member_count": p.member_count,
-            "doc_count": view.doc_count,
-            "is_nsfw": p.is_nsfw,
-            "source": origin.map(|o| o.1.clone()).unwrap_or_default(),
-            "keyword": origin.map(|o| o.2.clone()).unwrap_or_default(),
-            "task_id": origin.and_then(|o| o.0),
-            "updated_at": p.updated_at,
-        }));
-    }
-    rows.sort_by(|a, b| {
-        let ta = a.get("tier").and_then(|v| v.as_str()).unwrap_or("D");
-        let tb = b.get("tier").and_then(|v| v.as_str()).unwrap_or("D");
-        tier_sort_key(ta)
-            .cmp(&tier_sort_key(tb))
-            .then_with(|| a.get("updated_at").and_then(|v| v.as_str()).cmp(&b.get("updated_at").and_then(|v| v.as_str())))
-    });
-    rows.truncate(limit);
-    Ok(Json(json!({
-        "rows": rows,
-        "categories": categories.iter().map(|c| json!({
-            "id": c.id, "slug": c.slug, "name": c.name, "emoji": c.emoji,
-        })).collect::<Vec<_>>(),
-    })))
-}
-
-fn tier_sort_key(tier: &str) -> u8 {
-    match tier.trim().to_ascii_uppercase().as_str() {
-        "G" => 0,
-        "F" => 1,
-        "E" => 2,
-        "D" => 3,
-        _ => 4,
-    }
-}
-
-pub async fn admin_get_collection_switches(State(st): State<AdminState>) -> ApiResult {
-    let switches =
-        sousou_crawler::collection::load_collection_switches(st.engine.storage.as_ref()).await;
-    Ok(Json(json!(switches)))
-}
-
-#[derive(Deserialize)]
-pub struct CollectionSwitchesReq {
-    pub federation_search_enabled: Option<bool>,
-    pub harvest_enabled: Option<bool>,
-}
-
-pub async fn admin_set_collection_switches(
-    State(st): State<AdminState>,
-    Json(body): Json<CollectionSwitchesReq>,
-) -> ApiResult {
-    let mut switches =
-        sousou_crawler::collection::load_collection_switches(st.engine.storage.as_ref()).await;
-    if let Some(v) = body.federation_search_enabled {
-        switches.federation_search_enabled = v;
-    }
-    if let Some(v) = body.harvest_enabled {
-        switches.harvest_enabled = v;
-    }
-    let saved =
-        sousou_crawler::collection::save_collection_switches(st.engine.storage.as_ref(), &switches)
-            .await?;
-    audit(&st, "collection_switches.update", "collection", json!(saved)).await;
-    Ok(Json(json!(saved)))
 }
 
 #[derive(Deserialize)]

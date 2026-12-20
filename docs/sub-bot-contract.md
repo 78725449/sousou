@@ -12,7 +12,7 @@
 
 - **渠道 = Bot**（`bot_username`），**受益人 = 渠道收益归属**。`BOT列表` 统一用「受益人」列，避免和用户列表的「来源」混淆。
 - **用户列表**「频道/群组/bot」列显示 `x/x/x`：该用户作为来源/受益人的频道数 / 群组数 / 创建的克隆 BOT 数；仅有克隆 BOT、尚未有频道群组的用户也会出现在用户列表。
-- `search_tasks.bot_username` 与 `submission_reviews.source_bot_username` 已按真实渠道记录；`search_logs` 仍写 profile mode，日志渠道归因见 TD-015。
+- `search_tasks.bot_username` 与 `admission_reviews.source_bot_username` 已按真实渠道记录；`search_logs` 仍写 profile mode，日志渠道归因见 TD-015。
 
 ## 2. 共用与独立（唯一实现）
 

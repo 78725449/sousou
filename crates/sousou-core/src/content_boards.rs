@@ -3,7 +3,7 @@
 //! 内容总榜 + 五类子榜（video / photo / music / message / file）只取已收录（active）内容，
 //! 口径与「内容收录」页一致；排序默认按浏览量降序，其次转发降序与 doc_id。
 
-use crate::models::{DocKind, IndexedDocument, SubmissionReview, TgPeer};
+use crate::models::{AdmissionReview, DocKind, IndexedDocument, TgPeer};
 use crate::traits::StorageRepository;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ pub const CONTENT_BOARD_LIMIT: usize = 50;
 /// 频道/群组与收录内容统一的生命周期判定（Bot / Admin 共用）。
 pub fn content_lifecycle_status(
     peer: Option<&TgPeer>,
-    review: Option<&SubmissionReview>,
+    review: Option<&AdmissionReview>,
 ) -> &'static str {
     if let Some(p) = peer {
         if matches!(p.status.as_str(), "dead" | "blacklisted") {
@@ -24,17 +24,18 @@ pub fn content_lifecycle_status(
         }
     }
     if let Some(r) = review {
-        match r.status.as_str() {
-            "observing" => return "observing",
-            "pending" => return "pending",
-            "rejected" => return "down",
+        match r.flow_status.as_str() {
+            "pending_review" => return "pending_review",
+            "pending_rating" => return "pending_rating",
+            "rejected" => return "rejected",
+            "human_rejected" => return "human_rejected",
             "approved" => return "active",
             _ => {}
         }
     }
     match peer {
         Some(p) if p.status == "active" && p.is_collected_tier() => "active",
-        Some(_) => "pending",
+        Some(_) => "pending_review",
         None => "down",
     }
 }
@@ -132,8 +133,8 @@ pub async fn build_content_boards(storage: &dyn StorageRepository) -> serde_json
         .unwrap_or_default()
         .into_iter()
         .collect();
-    let reviews: HashMap<i64, SubmissionReview> = storage
-        .list_submission_reviews(None, None, 5000, 0)
+    let reviews: HashMap<i64, AdmissionReview> = storage
+        .list_admission_reviews(None, None, 5000, 0)
         .await
         .unwrap_or_default()
         .into_iter()

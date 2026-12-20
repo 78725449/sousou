@@ -422,17 +422,6 @@ pub trait StorageRepository: Send + Sync {
     /// Move up to `limit` pending links to `queued` and return them.
     async fn queue_pending_discovery_links(&self, limit: usize) -> Result<Vec<DiscoveryLink>>;
 
-    // --- Federation snapshots (P3 aggregate section) ---
-    /// Persist an immutable keyword snapshot (with its ordered items, TTL in seconds).
-    async fn save_keyword_snapshot(
-        &self,
-        keyword: &str,
-        engine: &str,
-        items: &[FederatedItem],
-        ttl_secs: i64,
-    ) -> Result<i64>;
-    /// Latest non-expired snapshot + items for a keyword.
-    async fn latest_keyword_snapshot(&self, keyword: &str) -> Result<Option<(KeywordSnapshot, Vec<FederatedItem>)>>;
 
     // --- Collector nodes & crawl task lease (P3 agent) ---
     async fn upsert_collector_node(&self, node_id: &str, capabilities: &[String]) -> Result<CollectorNode>;
@@ -440,39 +429,6 @@ pub trait StorageRepository: Send + Sync {
     /// Agent claim: moves one queued (or lease-expired) crawl task to processing.
     async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(i64, CrawlTask)>>;
     async fn complete_crawl_task_by_id(&self, id: i64, state: &str, reason: Option<&str>) -> Result<bool>;
-
-    // --- 采集管理：渠道配置 + 统一任务队列 ---
-    async fn list_collection_sources(&self) -> Result<Vec<CollectionSource>>;
-    async fn upsert_collection_source(&self, source: &CollectionSource) -> Result<CollectionSource>;
-    async fn delete_collection_source(&self, id: i64) -> Result<bool>;
-    async fn list_collection_tasks(
-        &self,
-        state: Option<&str>,
-        kind: Option<&str>,
-        source_id: Option<i64>,
-        limit: usize,
-    ) -> Result<Vec<CollectionTask>>;
-    async fn get_collection_task(&self, id: i64) -> Result<Option<CollectionTask>>;
-    async fn create_collection_task(&self, task: &CollectionTask) -> Result<CollectionTask>;
-    async fn claim_collection_task(
-        &self,
-        kinds: &[String],
-        owner: &str,
-        lease_secs: i64,
-    ) -> Result<Option<CollectionTask>>;
-    async fn finish_collection_task(
-        &self,
-        id: i64,
-        state: &str,
-        result_count: i32,
-        error: &str,
-        payload: Option<&serde_json::Value>,
-    ) -> Result<bool>;
-    async fn retry_collection_task(&self, id: i64) -> Result<Option<CollectionTask>>;
-    /// 只在任务仍排队时提升优先级/触发来源（交互搜索插队）；执行中不抢占。
-    async fn boost_collection_task(&self, id: i64, trigger: &str, priority: i32) -> Result<Option<CollectionTask>>;
-    /// 采集任务反查来源搜索任务。
-    async fn set_collection_task_search_task(&self, id: i64, search_task_id: i64) -> Result<bool>;
 
     // --- 任务管理：用户搜索任务台账、交互事件、通用出站任务与群事件去重 ---
     async fn create_search_task(&self, task: &SearchTask) -> Result<SearchTask>;
@@ -496,12 +452,6 @@ pub trait StorageRepository: Send + Sync {
         latency_ms: i64,
         message_id: Option<i32>,
         error: &str,
-    ) -> Result<bool>;
-    async fn link_search_task_collection(
-        &self,
-        id: i64,
-        collection_task_id: Option<i64>,
-        aggregation_state: &str,
     ) -> Result<bool>;
     /// 任务时间线：读取统一 `traffic_events` 中该任务的记录（只读投影）。
     async fn list_search_task_events(&self, task_id: i64, limit: usize) -> Result<Vec<SearchTaskEvent>>;
@@ -540,32 +490,28 @@ pub trait StorageRepository: Send + Sync {
     async fn reorder_ranking_entries(&self, def_key: &str, ids: &[i64]) -> Result<usize>;
     async fn delete_ranking_entry(&self, id: i64) -> Result<bool>;
 
-    // --- 收录管理：用户申请、人工复核与收录内容列表 ---
+    // --- 收录审核（admission_reviews）：唯一审核事实源 ---
     /// 按 `chat_id` 唯一写入；重复提交会刷新申请内容。
-    async fn upsert_submission_review(&self, review: &SubmissionReview) -> Result<SubmissionReview>;
-    async fn get_submission_review(&self, id: i64) -> Result<Option<SubmissionReview>>;
-    async fn get_submission_review_by_chat(&self, chat_id: i64) -> Result<Option<SubmissionReview>>;
-    async fn list_submission_reviews(
+    async fn upsert_admission_review(&self, review: &AdmissionReview) -> Result<AdmissionReview>;
+    async fn get_admission_review(&self, id: i64) -> Result<Option<AdmissionReview>>;
+    async fn get_admission_review_by_chat(&self, chat_id: i64) -> Result<Option<AdmissionReview>>;
+    async fn list_admission_reviews(
         &self,
         status: Option<&str>,
         kind: Option<&str>,
         limit: usize,
         offset: usize,
-    ) -> Result<Vec<SubmissionReview>>;
-    async fn review_submission(
+    ) -> Result<Vec<AdmissionReview>>;
+    async fn review_admission(
         &self,
         id: i64,
-        status: &str,
-        corrected_kind: Option<&str>,
-        corrected_score: Option<f64>,
+        flow_status: &str,
+        tier: &str,
         note: &str,
         reviewed_by: i64,
-    ) -> Result<Option<SubmissionReview>>;
-    // --- Submission observation (3-day review window) ---
-    async fn upsert_submission_observation(&self, observation: &SubmissionObservation) -> Result<()>;
-    async fn get_submission_observation(&self, submission_id: i64) -> Result<Option<SubmissionObservation>>;
-    async fn list_open_submission_observations(&self) -> Result<Vec<SubmissionObservation>>;
-    /// 3-day window metrics for the given peers (posts / views / forwards / replies / searches).
+        human_result: Option<&serde_json::Value>,
+    ) -> Result<Option<AdmissionReview>>;
+    /// 榜单/搜索/后台用的采集窗口指标（非观察期）。
     async fn peer_window_stats(&self, peer_ids: &[i64], days: i32) -> Result<HashMap<i64, PeerWindowStats>>;
     /// Per-day metrics for the last `days` days (oldest first).
     async fn peer_daily_stats(

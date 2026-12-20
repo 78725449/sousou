@@ -11,7 +11,6 @@ pub struct MemoryStorage {
     peers: DashMap<i64, TgPeer>,
     peer_categories: DashMap<i64, Option<i64>>,
     peer_hot_categories: DashMap<i64, Option<i64>>,
-    submission_observations: DashMap<i64, SubmissionObservation>,
     docs: DashMap<String, IndexedDocument>,
     edges: RwLock<HashMap<(i64, i64, EdgeKind), f64>>,
     user_clicks: DashMap<i64, HashMap<DocKind, u64>>,
@@ -48,16 +47,13 @@ pub struct MemoryStorage {
     keywords: RwLock<Vec<Keyword>>,
     keyword_targets: RwLock<Vec<KeywordTarget>>,
     discovery_links: RwLock<Vec<DiscoveryLink>>,
-    snapshots: RwLock<Vec<(KeywordSnapshot, Vec<FederatedItem>)>>,
     collector_nodes: RwLock<Vec<CollectorNode>>,
     menu_items: RwLock<Vec<MenuItem>>,
     ranking_defs: RwLock<Vec<RankingDef>>,
     ranking_snapshots: RwLock<HashMap<String, RankingSnapshot>>,
     ranking_entries: RwLock<Vec<RankingEntry>>,
-    submission_reviews: RwLock<Vec<SubmissionReview>>,
+    admission_reviews: RwLock<Vec<AdmissionReview>>,
     user_bans: RwLock<Vec<UserBan>>,
-    collection_sources: RwLock<Vec<CollectionSource>>,
-    collection_tasks: RwLock<Vec<CollectionTask>>,
     search_tasks: RwLock<Vec<SearchTask>>,
     traffic_tokens: RwLock<HashMap<String, TrafficToken>>,
     traffic_events: RwLock<Vec<TrafficEvent>>,
@@ -283,7 +279,6 @@ impl MemoryStorage {
             peers: DashMap::new(),
             peer_categories: DashMap::new(),
             peer_hot_categories: DashMap::new(),
-            submission_observations: DashMap::new(),
             docs: DashMap::new(),
             edges: RwLock::new(HashMap::new()),
             user_clicks: DashMap::new(),
@@ -318,16 +313,13 @@ impl MemoryStorage {
             keywords: RwLock::new(Vec::new()),
             keyword_targets: RwLock::new(Vec::new()),
             discovery_links: RwLock::new(Vec::new()),
-            snapshots: RwLock::new(Vec::new()),
             collector_nodes: RwLock::new(Vec::new()),
             menu_items: RwLock::new(default_menu_items()),
             ranking_defs: RwLock::new(ranking_defs),
             ranking_snapshots: RwLock::new(HashMap::new()),
             ranking_entries: RwLock::new(Vec::new()),
-            submission_reviews: RwLock::new(Vec::new()),
+            admission_reviews: RwLock::new(Vec::new()),
             user_bans: RwLock::new(Vec::new()),
-            collection_sources: RwLock::new(Vec::new()),
-            collection_tasks: RwLock::new(Vec::new()),
             search_tasks: RwLock::new(Vec::new()),
             traffic_tokens: RwLock::new(HashMap::new()),
             traffic_events: RwLock::new(Vec::new()),
@@ -343,8 +335,8 @@ impl MemoryStorage {
         store
     }
 
-    /// Demo console data: a few submissions across every status so the review
-    /// queue is explorable without a live bot.
+    /// Demo console data: a few admission reviews across every flow/tier so the
+    /// 收录审核 page is explorable without a live bot.
     fn seed_demo_submissions(&self) {
         let now = Utc::now();
         let make = |id: i64,
@@ -353,49 +345,39 @@ impl MemoryStorage {
                     title: &str,
                     kind: &str,
                     members: i32,
-                    status: &str,
-                    score: f64,
-                    hours_ago: i64| SubmissionReview {
+                    flow_status: &str,
+                    tier: &str,
+                    hours_ago: i64| AdmissionReview {
             id,
             chat_id,
             chat_username: Some(username.to_string()),
             chat_title: title.to_string(),
             kind: kind.to_string(),
+            origin: "user_submit".to_string(),
             submitted_by: 7100001,
             member_count: members,
             bot_admin: true,
-            status: status.to_string(),
+            flow_status: flow_status.to_string(),
+            tier: tier.to_string(),
+            tier_since: if tier.is_empty() { None } else { Some(now - chrono::Duration::hours(hours_ago)) },
             review_note: String::new(),
-            corrected_kind: None,
-            corrected_score: None,
-            algorithm_score: score,
             reviewed_by: None,
             reviewed_at: None,
             created_at: Some(now - chrono::Duration::hours(hours_ago)),
             updated_at: Some(now),
             source_bot_username: "sousou_bot".to_string(),
+            ai_result: serde_json::json!({}),
+            human_result: serde_json::json!({}),
             snapshot: serde_json::json!({}),
         };
         let rows = vec![
-            make(1, 1002, "rust_zh_group", "Rust 高性能后端与搜索引擎技术群", "group", 21_500, "observing", 0.72, 30),
-            make(2, 2001, "hd_cinema_archive", "蓝光原盘中字正片直出库 4K", "channel", 128_000, "observing", 0.81, 10),
-            make(3, 2003, "repost_clone_mirror", "搬运号镜像影院", "channel", 9_400, "pending", 0.55, 2),
-            make(4, 1999, "web3_alpha_vip888", "Web3 链上阿尔法研究院【官方客服带单VIP】", "channel", 89_000, "approved", 0.61, 96),
-            make(5, 2002, "vip_bait_spammer", "每日热门资源预览馆", "channel", 35_000, "rejected", 0.28, 120),
+            make(1, 1002, "rust_zh_group", "Rust 高性能后端与搜索引擎技术群", "group", 21_500, "pending_rating", "", 30),
+            make(2, 2001, "hd_cinema_archive", "蓝光原盘中字正片直出库 4K", "channel", 128_000, "approved", "G", 10),
+            make(3, 2003, "repost_clone_mirror", "搬运号镜像影院", "channel", 9_400, "pending_review", "", 2),
+            make(4, 1999, "web3_alpha_vip888", "Web3 链上阿尔法研究院【官方客服带单VIP】", "channel", 89_000, "approved", "F", 96),
+            make(5, 2002, "vip_bait_spammer", "每日热门资源预览馆", "channel", 35_000, "rejected", "", 120),
         ];
-        *self.submission_reviews.write() = rows;
-        self.submission_observations.insert(
-            1,
-            SubmissionObservation {
-                submission_id: 1,
-                started_at: now - chrono::Duration::hours(30),
-                last_checked_at: None,
-                sample_posts: 0,
-                metric_score: 0.0,
-                decision_source: String::new(),
-                decided_at: None,
-            },
-        );
+        *self.admission_reviews.write() = rows;
         for (chat_id, title, kind, caps) in [
             (
                 1002_i64,
@@ -426,19 +408,6 @@ impl MemoryStorage {
                 },
             );
         }
-
-        self.submission_observations.insert(
-            2,
-            SubmissionObservation {
-                submission_id: 2,
-                started_at: now - chrono::Duration::hours(10),
-                last_checked_at: None,
-                sample_posts: 0,
-                metric_score: 0.0,
-                decision_source: String::new(),
-                decided_at: None,
-            },
-        );
     }
 
     fn today() -> NaiveDate {
@@ -610,8 +579,7 @@ impl StorageRepository for MemoryStorage {
                 next.tier_since = existing.tier_since;
             }
         } else if next.tier.trim().is_empty() {
-            next.tier = "E".to_string();
-            next.tier_since = Some(Utc::now());
+            next.tier = String::new();
         }
         self.peers.insert(peer.id, next);
         Ok(())
@@ -2427,7 +2395,7 @@ impl StorageRepository for MemoryStorage {
                 consider(uid, &task.bot_username, at, &mut latest);
             }
         }
-        for review in self.submission_reviews.read().iter() {
+        for review in self.admission_reviews.read().iter() {
             if review.submitted_by > 0 && !review.source_bot_username.is_empty() {
                 let at = review.updated_at.or(review.created_at).unwrap_or(epoch);
                 consider(
@@ -2990,13 +2958,25 @@ impl StorageRepository for MemoryStorage {
 
     async fn graduate_expired_newcomers(&self, cutoff: DateTime<Utc>) -> Result<usize> {
         let mut n = 0usize;
+        let mut graduated: Vec<i64> = Vec::new();
         for mut e in self.peers.iter_mut() {
             let p = e.value_mut();
-            if p.tier.eq_ignore_ascii_case("E") && p.tier_since.is_some_and(|t| t <= cutoff) {
-                p.tier = "D".to_string();
+            if p.tier.eq_ignore_ascii_case("F") && p.tier_since.is_some_and(|t| t <= cutoff) {
+                p.tier = "E".to_string();
                 p.tier_since = Some(Utc::now());
                 p.updated_at = Utc::now();
+                graduated.push(p.id);
                 n += 1;
+            }
+        }
+        if !graduated.is_empty() {
+            let mut reviews = self.admission_reviews.write();
+            for review in reviews.iter_mut() {
+                if graduated.contains(&review.chat_id) && review.tier.eq_ignore_ascii_case("F") {
+                    review.tier = "E".to_string();
+                    review.tier_since = Some(Utc::now());
+                    review.updated_at = Some(Utc::now());
+                }
             }
         }
         Ok(n)
@@ -3668,51 +3648,6 @@ impl StorageRepository for MemoryStorage {
         Ok(out)
     }
 
-    async fn save_keyword_snapshot(
-        &self,
-        keyword: &str,
-        engine: &str,
-        items: &[FederatedItem],
-        ttl_secs: i64,
-    ) -> Result<i64> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let now = Utc::now();
-        let mut stored: Vec<FederatedItem> = Vec::with_capacity(items.len());
-        for (idx, item) in items.iter().enumerate() {
-            let mut row = item.clone();
-            row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            row.snapshot_id = id;
-            row.position = idx as i32;
-            if row.state.is_empty() {
-                row.state = "federated".to_string();
-            }
-            if row.kind.is_empty() {
-                row.kind = "channel".to_string();
-            }
-            stored.push(row);
-        }
-        let snap = KeywordSnapshot {
-            id,
-            keyword: keyword.trim().to_string(),
-            engine: engine.to_string(),
-            fetched_at: Some(now),
-            expires_at: Some(now + Duration::seconds(ttl_secs.max(1))),
-        };
-        self.snapshots.write().push((snap, stored));
-        Ok(id)
-    }
-
-    async fn latest_keyword_snapshot(&self, keyword: &str) -> Result<Option<(KeywordSnapshot, Vec<FederatedItem>)>> {
-        let needle = keyword.trim().to_lowercase();
-        let now = Utc::now();
-        let snapshots = self.snapshots.read();
-        let found = snapshots
-            .iter()
-            .rev()
-            .find(|(s, _)| s.keyword.trim().to_lowercase() == needle && s.expires_at.is_some_and(|e| e > now));
-        Ok(found.cloned())
-    }
-
     async fn upsert_collector_node(&self, node_id: &str, capabilities: &[String]) -> Result<CollectorNode> {
         let mut rows = self.collector_nodes.write();
         let now = Utc::now();
@@ -3891,215 +3826,12 @@ impl StorageRepository for MemoryStorage {
         Ok(rows.len() != before)
     }
 
-    async fn list_collection_sources(&self) -> Result<Vec<CollectionSource>> {
-        let mut rows = self.collection_sources.read().clone();
-        rows.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.id.cmp(&b.id)));
-        Ok(rows)
-    }
-
-    async fn upsert_collection_source(&self, source: &CollectionSource) -> Result<CollectionSource> {
-        let now = Utc::now();
-        let mut rows = self.collection_sources.write();
-        if source.id > 0 {
-            if let Some(existing) = rows.iter_mut().find(|s| s.id == source.id) {
-                let created = existing.created_at;
-                *existing = source.clone();
-                existing.id = source.id;
-                existing.created_at = source.created_at.or(created).or(Some(now));
-                existing.updated_at = Some(now);
-                return Ok(existing.clone());
-            }
-        }
-        let mut row = source.clone();
-        row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        row.created_at = row.created_at.or(Some(now));
-        row.updated_at = Some(now);
-        rows.push(row.clone());
-        Ok(row)
-    }
-
-    async fn delete_collection_source(&self, id: i64) -> Result<bool> {
-        let mut rows = self.collection_sources.write();
-        let before = rows.len();
-        rows.retain(|s| s.id != id);
-        let removed = rows.len() != before;
-        drop(rows);
-        if removed {
-            let mut tasks = self.collection_tasks.write();
-            for t in tasks.iter_mut().filter(|t| t.source_id == Some(id)) {
-                t.source_id = None;
-            }
-        }
-        Ok(removed)
-    }
-
-    async fn list_collection_tasks(
-        &self,
-        state: Option<&str>,
-        kind: Option<&str>,
-        source_id: Option<i64>,
-        limit: usize,
-    ) -> Result<Vec<CollectionTask>> {
-        let mut rows: Vec<CollectionTask> = self
-            .collection_tasks
-            .read()
-            .iter()
-            .filter(|t| state.is_none_or(|s| t.state == s))
-            .filter(|t| kind.is_none_or(|k| t.kind == k))
-            .filter(|t| source_id.is_none_or(|id| t.source_id == Some(id)))
-            .cloned()
-            .collect();
-        rows.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.id.cmp(&b.id)));
-        rows.truncate(limit);
-        Ok(rows)
-    }
-
-    async fn get_collection_task(&self, id: i64) -> Result<Option<CollectionTask>> {
-        Ok(self
-            .collection_tasks
-            .read()
-            .iter()
-            .find(|t| t.id == id)
-            .cloned())
-    }
-
-    async fn create_collection_task(&self, task: &CollectionTask) -> Result<CollectionTask> {
-        let now = Utc::now();
-        let mut row = task.clone();
-        row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        if row.state.trim().is_empty() {
-            row.state = "queued".to_string();
-        }
-        if row.trigger.trim().is_empty() {
-            row.trigger = "manual".to_string();
-        }
-        row.created_at = Some(now);
-        row.updated_at = Some(now);
-        self.collection_tasks.write().push(row.clone());
-        Ok(row)
-    }
-
-    async fn claim_collection_task(
-        &self,
-        kinds: &[String],
-        owner: &str,
-        lease_secs: i64,
-    ) -> Result<Option<CollectionTask>> {
-        let now = Utc::now();
-        let lease_until = now + chrono::Duration::seconds(lease_secs.max(30));
-        let mut rows = self.collection_tasks.write();
-        let mut candidates: Vec<usize> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                (t.state == "queued"
-                    || (t.state == "processing"
-                        && t.lease_until.map(|u| u <= now).unwrap_or(true)))
-                    && (kinds.is_empty() || kinds.iter().any(|k| k == &t.kind))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        candidates.sort_by(|&a, &b| {
-            rows[b]
-                .priority
-                .cmp(&rows[a].priority)
-                .then(rows[a].id.cmp(&rows[b].id))
-        });
-        let Some(idx) = candidates.first().copied() else {
-            return Ok(None);
-        };
-        let row = &mut rows[idx];
-        row.state = "processing".to_string();
-        row.attempts += 1;
-        row.lease_owner = Some(owner.to_string());
-        row.lease_until = Some(lease_until);
-        row.updated_at = Some(now);
-        Ok(Some(row.clone()))
-    }
-
-    async fn finish_collection_task(
-        &self,
-        id: i64,
-        state: &str,
-        result_count: i32,
-        error: &str,
-        payload: Option<&serde_json::Value>,
-    ) -> Result<bool> {
-        let now = Utc::now();
-        let mut rows = self.collection_tasks.write();
-        let Some(row) = rows.iter_mut().find(|t| t.id == id) else {
-            return Ok(false);
-        };
-        row.state = state.to_string();
-        row.result_count = result_count;
-        row.error = error.to_string();
-        if let Some(p) = payload {
-            row.payload = p.clone();
-        }
-        row.lease_owner = None;
-        row.lease_until = None;
-        row.updated_at = Some(now);
-        row.finished_at = if matches!(state, "done" | "failed") {
-            Some(now)
-        } else {
-            None
-        };
-        Ok(true)
-    }
-
-    async fn retry_collection_task(&self, id: i64) -> Result<Option<CollectionTask>> {
-        let now = Utc::now();
-        let mut rows = self.collection_tasks.write();
-        let Some(row) = rows.iter_mut().find(|t| t.id == id) else {
-            return Ok(None);
-        };
-        row.state = "queued".to_string();
-        row.error.clear();
-        row.lease_owner = None;
-        row.lease_until = None;
-        row.finished_at = None;
-        row.updated_at = Some(now);
-        Ok(Some(row.clone()))
-    }
-
-    async fn boost_collection_task(
-        &self,
-        id: i64,
-        trigger: &str,
-        priority: i32,
-    ) -> Result<Option<CollectionTask>> {
-        let now = Utc::now();
-        let mut rows = self.collection_tasks.write();
-        let Some(row) = rows.iter_mut().find(|t| t.id == id && t.state == "queued") else {
-            return Ok(None);
-        };
-        if priority > row.priority {
-            row.priority = priority;
-            row.trigger = trigger.to_string();
-            row.updated_at = Some(now);
-        }
-        Ok(Some(row.clone()))
-    }
-    async fn set_collection_task_search_task(&self, id: i64, search_task_id: i64) -> Result<bool> {
-        let now = Utc::now();
-        let mut rows = self.collection_tasks.write();
-        if let Some(row) = rows.iter_mut().find(|t| t.id == id) {
-            row.search_task_id = Some(search_task_id);
-            row.updated_at = Some(now);
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     async fn create_search_task(&self, task: &SearchTask) -> Result<SearchTask> {
         let now = Utc::now();
         let mut row = task.clone();
         row.id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if row.status.trim().is_empty() {
             row.status = "running".to_string();
-        }
-        if row.aggregation_state.trim().is_empty() {
-            row.aggregation_state = "not_needed".to_string();
         }
         if row.filters.is_null() {
             row.filters = serde_json::json!({});
@@ -4213,24 +3945,6 @@ impl StorageRepository for MemoryStorage {
         if matches!(status, "done" | "failed") {
             row.finished_at = Some(now);
         }
-        Ok(true)
-    }
-
-    async fn link_search_task_collection(
-        &self,
-        id: i64,
-        collection_task_id: Option<i64>,
-        aggregation_state: &str,
-    ) -> Result<bool> {
-        let mut rows = self.search_tasks.write();
-        let Some(row) = rows.iter_mut().find(|t| t.id == id) else {
-            return Ok(false);
-        };
-        if collection_task_id.is_some() {
-            row.collection_task_id = collection_task_id;
-        }
-        row.aggregation_state = aggregation_state.to_string();
-        row.updated_at = Some(Utc::now());
         Ok(true)
     }
 
@@ -4397,28 +4111,26 @@ impl StorageRepository for MemoryStorage {
             .insert((bot_username.to_string(), chat_id, event_key.to_string())))
     }
 
-    async fn upsert_submission_review(&self, review: &SubmissionReview) -> Result<SubmissionReview> {
+    async fn upsert_admission_review(&self, review: &AdmissionReview) -> Result<AdmissionReview> {
         let now = Utc::now();
-        let mut rows = self.submission_reviews.write();
+        let mut rows = self.admission_reviews.write();
         if let Some(existing) = rows.iter_mut().find(|r| r.chat_id == review.chat_id) {
             existing.chat_username = review.chat_username.clone();
             existing.chat_title = review.chat_title.clone();
             existing.kind = review.kind.clone();
+            existing.origin = if review.origin.trim().is_empty() { "user_submit".to_string() } else { review.origin.clone() };
             existing.submitted_by = review.submitted_by;
             existing.member_count = review.member_count;
             existing.bot_admin = review.bot_admin;
-            existing.status = if review.status.is_empty() {
-                "pending".to_string()
-            } else {
-                review.status.clone()
-            };
+            existing.flow_status = if review.flow_status.trim().is_empty() { "pending_review".to_string() } else { review.flow_status.clone() };
+            existing.tier = review.tier.trim().to_ascii_uppercase();
+            existing.tier_since = review.tier_since;
             existing.review_note = review.review_note.clone();
-            existing.corrected_kind = review.corrected_kind.clone();
-            existing.corrected_score = review.corrected_score;
-            existing.algorithm_score = review.algorithm_score;
             existing.reviewed_by = review.reviewed_by;
             existing.reviewed_at = review.reviewed_at;
             existing.source_bot_username = review.source_bot_username.clone();
+            existing.ai_result = review.ai_result.clone();
+            existing.human_result = review.human_result.clone();
             existing.snapshot = review.snapshot.clone();
             existing.updated_at = Some(now);
             if existing.created_at.is_none() {
@@ -4426,65 +4138,53 @@ impl StorageRepository for MemoryStorage {
             }
             return Ok(existing.clone());
         }
-        let row = SubmissionReview {
+        let row = AdmissionReview {
             id: self.next_id.fetch_add(1, Ordering::Relaxed),
             chat_id: review.chat_id,
             chat_username: review.chat_username.clone(),
             chat_title: review.chat_title.clone(),
             kind: review.kind.clone(),
+            origin: if review.origin.trim().is_empty() { "user_submit".to_string() } else { review.origin.clone() },
             submitted_by: review.submitted_by,
             member_count: review.member_count,
             bot_admin: review.bot_admin,
-            status: if review.status.is_empty() {
-                "pending".to_string()
-            } else {
-                review.status.clone()
-            },
+            flow_status: if review.flow_status.trim().is_empty() { "pending_review".to_string() } else { review.flow_status.clone() },
+            tier: review.tier.trim().to_ascii_uppercase(),
+            tier_since: review.tier_since,
             review_note: review.review_note.clone(),
-            corrected_kind: review.corrected_kind.clone(),
-            corrected_score: review.corrected_score,
-            algorithm_score: review.algorithm_score,
             reviewed_by: review.reviewed_by,
             reviewed_at: review.reviewed_at,
             created_at: Some(now),
             updated_at: Some(now),
             source_bot_username: review.source_bot_username.clone(),
+            ai_result: review.ai_result.clone(),
+            human_result: review.human_result.clone(),
             snapshot: review.snapshot.clone(),
         };
         rows.push(row.clone());
         Ok(row)
     }
 
-    async fn get_submission_review(&self, id: i64) -> Result<Option<SubmissionReview>> {
-        Ok(self
-            .submission_reviews
-            .read()
-            .iter()
-            .find(|r| r.id == id)
-            .cloned())
+    async fn get_admission_review(&self, id: i64) -> Result<Option<AdmissionReview>> {
+        Ok(self.admission_reviews.read().iter().find(|r| r.id == id).cloned())
     }
 
-    async fn get_submission_review_by_chat(&self, chat_id: i64) -> Result<Option<SubmissionReview>> {
-        Ok(self
-            .submission_reviews
-            .read()
-            .iter()
-            .find(|r| r.chat_id == chat_id)
-            .cloned())
+    async fn get_admission_review_by_chat(&self, chat_id: i64) -> Result<Option<AdmissionReview>> {
+        Ok(self.admission_reviews.read().iter().find(|r| r.chat_id == chat_id).cloned())
     }
 
-    async fn list_submission_reviews(
+    async fn list_admission_reviews(
         &self,
         status: Option<&str>,
         kind: Option<&str>,
         limit: usize,
         offset: usize,
-    ) -> Result<Vec<SubmissionReview>> {
-        let mut rows: Vec<SubmissionReview> = self
-            .submission_reviews
+    ) -> Result<Vec<AdmissionReview>> {
+        let mut rows: Vec<AdmissionReview> = self
+            .admission_reviews
             .read()
             .iter()
-            .filter(|r| status.is_none_or(|s| r.status == s))
+            .filter(|r| status.is_none_or(|s| r.flow_status == s || r.tier.eq_ignore_ascii_case(s)))
             .filter(|r| kind.is_none_or(|k| r.kind == k))
             .cloned()
             .collect();
@@ -4492,50 +4192,30 @@ impl StorageRepository for MemoryStorage {
         Ok(rows.into_iter().skip(offset).take(limit).collect())
     }
 
-    async fn review_submission(
+    async fn review_admission(
         &self,
         id: i64,
-        status: &str,
-        corrected_kind: Option<&str>,
-        corrected_score: Option<f64>,
+        flow_status: &str,
+        tier: &str,
         note: &str,
         reviewed_by: i64,
-    ) -> Result<Option<SubmissionReview>> {
-        let mut rows = self.submission_reviews.write();
+        human_result: Option<&serde_json::Value>,
+    ) -> Result<Option<AdmissionReview>> {
+        let mut rows = self.admission_reviews.write();
         let Some(row) = rows.iter_mut().find(|r| r.id == id) else {
             return Ok(None);
         };
-        row.status = status.to_string();
-        row.corrected_kind = corrected_kind.map(str::to_string);
-        row.corrected_score = corrected_score;
+        row.flow_status = flow_status.to_string();
+        row.tier = tier.trim().to_ascii_uppercase();
+        row.tier_since = if row.tier.is_empty() { None } else { Some(Utc::now()) };
         row.review_note = note.to_string();
         row.reviewed_by = Some(reviewed_by);
         row.reviewed_at = Some(Utc::now());
+        if let Some(h) = human_result {
+            row.human_result = h.clone();
+        }
         row.updated_at = Some(Utc::now());
         Ok(Some(row.clone()))
-    }
-
-    async fn upsert_submission_observation(&self, o: &SubmissionObservation) -> Result<()> {
-        self.submission_observations.insert(o.submission_id, o.clone());
-        Ok(())
-    }
-
-    async fn get_submission_observation(
-        &self,
-        submission_id: i64,
-    ) -> Result<Option<SubmissionObservation>> {
-        Ok(self.submission_observations.get(&submission_id).map(|v| v.clone()))
-    }
-
-    async fn list_open_submission_observations(&self) -> Result<Vec<SubmissionObservation>> {
-        let mut out: Vec<SubmissionObservation> = self
-            .submission_observations
-            .iter()
-            .filter(|o| o.decided_at.is_none())
-            .map(|o| o.value().clone())
-            .collect();
-        out.sort_by_key(|o| o.started_at);
-        Ok(out)
     }
 
     async fn peer_window_stats(
@@ -4799,72 +4479,73 @@ mod hot_window_storage_tests {
     }
 
     #[tokio::test]
-    async fn submission_review_roundtrip_and_approval() {
+    async fn admission_review_roundtrip_and_approval() {
         let storage = MemoryStorage::new();
-        // 该测试验证单条申请的状态机，不依赖演示种子数据。
-        storage.submission_reviews.write().clear();
+        storage.admission_reviews.write().clear();
         let pending = storage
-            .upsert_submission_review(&SubmissionReview {
+            .upsert_admission_review(&AdmissionReview {
                 id: 0,
                 chat_id: -100123,
                 chat_username: Some("demo_channel".to_string()),
                 chat_title: "演示频道".to_string(),
                 kind: "channel".to_string(),
+                origin: "user_submit".to_string(),
                 submitted_by: 42,
                 member_count: 120,
                 bot_admin: true,
-                status: "pending".to_string(),
-                algorithm_score: 0.5,
+                flow_status: "pending_review".to_string(),
                 ..Default::default()
             })
             .await
             .unwrap();
-        assert_eq!(pending.status, "pending");
+        assert_eq!(pending.flow_status, "pending_review");
+        assert!(pending.tier.is_empty());
         let list = storage
-            .list_submission_reviews(Some("pending"), Some("channel"), 10, 0)
+            .list_admission_reviews(Some("pending_review"), Some("channel"), 10, 0)
             .await
             .unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].chat_id, -100123);
 
         let approved = storage
-            .review_submission(pending.id, "approved", Some("channel"), Some(0.88), "人工校正", 0)
+            .review_admission(pending.id, "approved", "F", "人工通过", 0, None)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(approved.status, "approved");
-        assert_eq!(approved.corrected_kind.as_deref(), Some("channel"));
-        assert_eq!(approved.corrected_score, Some(0.88));
+        assert_eq!(approved.flow_status, "approved");
+        assert_eq!(approved.tier, "F");
+        assert!(approved.tier_since.is_some());
         let by_chat = storage
-            .get_submission_review_by_chat(-100123)
+            .get_admission_review_by_chat(-100123)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(by_chat.status, "approved");
+        assert_eq!(by_chat.flow_status, "approved");
         assert!(storage
-            .list_submission_reviews(Some("pending"), None, 10, 0)
+            .list_admission_reviews(Some("pending_review"), None, 10, 0)
             .await
             .unwrap()
             .is_empty());
 
         let again = storage
-            .upsert_submission_review(&SubmissionReview {
+            .upsert_admission_review(&AdmissionReview {
                 id: 0,
                 chat_id: -100123,
                 chat_username: Some("demo_channel".to_string()),
                 chat_title: "演示频道".to_string(),
                 kind: "channel".to_string(),
+                origin: "user_submit".to_string(),
                 submitted_by: 42,
                 member_count: 130,
                 bot_admin: true,
-                status: "pending".to_string(),
+                flow_status: "pending_review".to_string(),
                 ..Default::default()
             })
             .await
             .unwrap();
-        assert_eq!(again.status, "pending");
+        assert_eq!(again.flow_status, "pending_review");
         assert!(again.reviewed_by.is_none());
-        assert!(again.corrected_kind.is_none());
+        assert!(again.tier.is_empty());
     }
 
     #[tokio::test]
@@ -5069,22 +4750,6 @@ mod hot_window_storage_tests {
             storage.get_search_task_by_token("tok-1").await.unwrap().unwrap().id,
             task.id
         );
-        let ct = storage
-            .create_collection_task(&CollectionTask {
-                kind: "keyword_collect".into(),
-                target: "测试关键词".into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        storage
-            .set_collection_task_search_task(ct.id, task.id)
-            .await
-            .unwrap();
-        storage
-            .link_search_task_collection(task.id, Some(ct.id), "queued")
-            .await
-            .unwrap();
         storage
             .complete_search_task(task.id, "done", 3, 120, Some(55), "")
             .await
@@ -5106,8 +4771,6 @@ mod hot_window_storage_tests {
         assert_eq!(after.status, "done");
         assert_eq!(after.result_count, 3);
         assert_eq!(after.message_id, Some(55));
-        assert_eq!(after.collection_task_id, Some(ct.id));
-        assert_eq!(after.aggregation_state, "queued");
         assert_eq!(after.interaction_count, 1);
         assert_eq!(after.revision, 1);
         assert_eq!(

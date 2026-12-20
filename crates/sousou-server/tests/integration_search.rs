@@ -395,12 +395,12 @@ async fn collected_tiers_rank_before_uncollected_f_and_g() {
     engine.ingest_peer(tier_peer(9002, "tier_f", "F")).await.unwrap();
     engine.ingest_peer(tier_peer(9003, "tier_g", "G")).await.unwrap();
 
-    // 生命周期流转：G 首次采集成功 → F；D/E 重采集不回到 E。
-    engine.ingest_peer(tier_peer(9004, "tier_g2", "G")).await.unwrap();
-    let mut regathered = tier_peer(9004, "tier_g2", "E");
-    regathered.title = "tierordercheck tier_g2 recrawled".into();
+    // 重采集不覆盖已有评级；新入库保持空评级。
+    engine.ingest_peer(tier_peer(9004, "tier_empty", "")).await.unwrap();
+    let mut regathered = tier_peer(9004, "tier_empty", "E");
+    regathered.title = "tierordercheck tier_empty recrawled".into();
     engine.ingest_peer(regathered).await.unwrap();
-    assert_eq!(h_storage_tier(&storage, 9004).await, "F");
+    assert_eq!(h_storage_tier(&storage, 9004).await, "");
     let mut recrawled_d = tier_peer(9001, "tier_chan", "E");
     recrawled_d.title = "tierordercheck tier_chan recrawled".into();
     engine.ingest_peer(recrawled_d).await.unwrap();
@@ -423,6 +423,7 @@ async fn collected_tiers_rank_before_uncollected_f_and_g() {
     let pos = |name: &str| order.iter().position(|x| *x == name).unwrap_or_else(|| panic!("{name} missing: {order:?}"));
     assert!(pos("tier_chan") < pos("tier_f"), "{order:?}");
     assert!(pos("tier_f") < pos("tier_g"), "{order:?}");
+    assert!(pos("tier_g") < pos("tier_empty"), "{order:?}");
 }
 
 #[tokio::test]

@@ -42,7 +42,7 @@
 
 - Rust 2024 workspace，10 个 crate：core / storage / algo / index / crawler / bot / admin / payments / server / agent。
 - 搜索与索引基座：Tantivy + Qdrant 向量 + 视频垂类算法 + 多 Bot 矩阵 + MiniApp `/feed`。
-- 运营后台：控制中心、热搜管理、榜单管理、运维管理（用户列表 / 频道群组 / 内容收录 / 风控审核 / 处置风险 / 规则中心：收录规则/下架规则/命中规则）、营销管理、财务管理、任务管理、BOT 管理、系统管理。
+- 运营后台：控制中心、热搜管理、榜单管理、运维管理（用户列表 / 频道群组 / 内容收录 / 收录审核 / 处置风险 / 规则中心：收录规则/下架规则/命中规则）、营销管理、财务管理、任务管理、BOT 管理、系统管理。
 - 收录闭环：提交申请 → 72 小时观察 → 综合分 ≥ 0.20 且样本 ≥ 10 自动通过；不达标自动驳回；掉管理员立即驳回并私聊通知。
 - 群组能力字典：`group_settings.capabilities`，审核风控显示真实能力使用数（x/8）。
 - 后台 UI 契约：`dataTable` 单一列表实现、`listShell` 统一骨架、`formCard` 表单契约、`selectMenu` 统一下拉、`bulkbar` 批量条。
@@ -53,9 +53,9 @@
 - 资源生命周期档位：`tg_peers.tier`（G 关键词线索 / F 已采集待认领 / E 已收录·新秀扶持 / D 扶持期满）+ `tier_since`；搜索排序已收录 D/E 同权 > F > G；E 满 30 天由重算任务自动毕业为 D；新秀榜只收 E 且 `tier_since` 30 天内；存量资源默认 D；后台资源等级展示改为生命周期档位。
 - 热搜榜 / 内容分类契约已落地：迁移 `0027` 移除 `pinned / hidden / weight`，新增 `enabled`；热搜与分类均支持拖拽排序、状态开关、勾选框与序号；三端共用后端顺序；分类选择器全局 120px。
 - 协议号角色池与统一租约（迁移 `0029`）：`resident / similar / listener / executor / executor_reserved`；统一 `MtprotoAccountPool` 领取/释放，交互任务优先预留槽且不越过 FloodWait。
-- 采集编排主干（迁移 `0030`）：`collection_sources` 渠道配置（搜索群/第三方 Bot）+ `collection_tasks` 统一任务队列（租约、优先级、立即执行、失败重试）；G 档线索入库 `ingest_peer_clue`；后台采集管理改为采集列表/采集队列/渠道配置/采集账号/采集节点；后台 worker `spawn_collection_workers` 随采集开关启动。
-- 真实关键词执行器与搜索触发（2026-12-17）：executor 协议号向搜索群/第三方 Bot 发关键词、解析按钮链接并回调翻页；`listener` 账号流式监听搜索群用户关键词；Bot/MiniApp 搜索异步触发 `own_search` 高优先级任务并按 queued 任务提权；`collection_switches` 控制聚合搜索（默认开）与顺路采集（默认关），打开顺路采集自动生成 `link_collect` 子任务；采集列表工具栏提供两个开关。
-- 任务管理 / 用户搜索任务（迁移 `0031`，2026-12-17）：`search_tasks` 记录每次 Bot/MiniApp 搜索（来源、用户、关键词、筛选、状态、聚合状态、耗时、结果数、关联采集任务、过期）；`search_task_events` 记录 callback 翻页/筛选与 MiniApp 打开结果；`collection_tasks.search_task_id` 关联派生采集任务；`bot_jobs` 持久化延迟删除并替代进程内 sleep；`group_events` 做群消息去重。
+- 采集编排主干（迁移 `0030`，2026-12-20 已收敛删除）：旧 `collection_sources` / `collection_tasks` / `ingest_peer_clue` / `spawn_collection_workers` 平行采集层移除；第三方搜索只作采集适配器进入主流水线。
+- 搜索时聚合与顺路采集（2026-12-20 已停用）：第三方搜索只作采集适配器，产出候选进入主流水线；不直接进入搜索结果页，`listener` 角色与 `collection_switches` 已删除。
+- 任务管理 / 用户搜索任务（迁移 `0031`，2026-12-20 收敛）：`search_tasks` 记录每次 Bot/MiniApp 搜索（来源、用户、关键词、筛选、状态、耗时、结果数、过期）；`search_task_events` 记录 callback 翻页/筛选与 MiniApp 打开结果；旧 `aggregation_state` / `collection_task_id` 已清理；`bot_jobs` 持久化延迟删除；`group_events` 做群消息去重。
 - 群内搜索门禁（2026-12-17）：`group_settings` 增加 `search_enabled / search_max_units / search_rate_per_user_min / search_rate_per_chat_min / admin_exempt`；忽略 bot/匿名/转发/via_bot/编辑消息；长度全角 2/半角 1；管理员豁免；关闭搜索不影响欢迎/验证/屏蔽词。
 - 父子 Bot（2026-12-18，12-19 收敛）：迁移 `0038_bot_instances` + `0039_bot_clone_menu` + `0046_clone_bot_home_menu`；系统级多 BOT 由后台「BOT管理 → 添加BOT」手动 Token 添加（受益人为品牌名）；「克隆机器人」固定在根菜单最后一行，系统级 BOT 直达克隆页，用户克隆 BOT 经 `clone_bot` 深链跳主 BOT `/start` 直达克隆页后接收 Token 创建（发送者 uid 即受益人），自动初始化名称/签名并推送使用规则；启动与每次工作前校验资料，违规立即停用并由子 Bot 通知；后台列表列名为「受益人」，用户列表「频道/群组/bot」显示 x/x/x。详见 `docs/sub-bot-contract.md`。
 - 统一收益引擎（2026-12-19，迁移 `0040_earning_engine.sql`）：所有用户收益经唯一 `StorageRepository::credit_earning` 写入同一 `wallet_transactions`（append-only、`tx_id` 幂等、`source_ref` + `earning_day`；不建平行收益表、不新增余额桶；`adjust_wallet` 仅限人工调账）。已接入：群搜索 UV 分成（从 `search_tasks` 按北京时间日结，移除搜索热路径发钱）、邀请一级/二级奖励（`/start a_<uid>` 服务端 first-touch `referrals`，两级固化、7 天有效用户窗口）、好友搜索一级/二级返佣（次日结算 + 好友/受益人/全站上限）、昵称/简介奖励迁入 `promo_reward`、新增「关注官方频道」`earn_follow` 页面与 `promo_reward` 奖励。修复 `search_logs.bot_username` 写真实渠道；后台新增「财务管理 → 收益规则」与 `GET/POST /api/admin/earning-rules`、`POST /api/admin/earnings/settle`；服务端每 5 分钟幂等结算。详见 `docs/earning-contract.md`。
@@ -63,7 +63,7 @@
 
 ### 2.2 尚未完成
 
-- 聚合搜索“广告 + 自有优先 + 第三方去重后补位”的展示融合（开关、任务触发、G 档线索已落，前端融合仍待接）。
+- 搜索时聚合已停用；第三方搜索仅采集适配器，不参与搜索结果展示。
 - 完整群管能力执行层（入群验证状态机、搜索验证码、欢迎模板/清理、广告拦截/防刷、定时群发、关键词回复、频道 `channel_post` 自动收录）——见 TD-012。
 - 批量动作逐页接入（广告订单/举报/采集队列/BOT/提现导出等）。
 - 系统设置、权限配置的表单化迁移。
@@ -92,7 +92,7 @@
 | 2026-12-17 | 采集编排主干 | 迁移 0030；渠道配置 + 统一任务队列 + G 档线索入库 + 采集管理五页整改 |
 | 2026-12-17 | 关键词执行器与触发链路 | MTProto executor 发词/解析/回调翻页；listener 更新流监听关键词；搜索入口异步触发聚合任务；聚合搜索/顺路采集开关（TD-009 待真号联调） |
 | 2026-12-17 | 任务管理与搜索门禁 | 迁移 `0031`：`search_tasks` / `search_task_events` / `bot_jobs` / `group_events`；任务队列页面；收录内容页面；群内搜索开关/长度/限速/豁免/去重；延迟删除持久化 |
-| 2026-12-17 | 运维页面重构与处置风险 | `收录内容→内容收录`、`审核风控→风控审核`、`举报处理→处置风险`；资源/链接并入类型/内容；顶部选择器顺序与状态体系统一；迁移 `0033` 支持举报与风险预警事件、警告状态 |
+| 2026-12-17 | 运维页面重构与处置风险 | `收录内容→内容收录`、`审核风控→收录审核`、`举报处理→处置风险`；资源/链接并入类型/内容；顶部选择器顺序与状态体系统一；迁移 `0033` 支持举报与风险预警事件、警告状态 |
 | 2026-12-18/19 | 父子 Bot 与 BOT列表 | 迁移 `0038_bot_instances` + `0039_bot_clone_menu` + `0046_clone_bot_home_menu`；系统级多 BOT 仅由后台「BOT列表 → 添加BOT」创建，用户克隆 BOT 由根菜单最后一行「克隆机器人」在系统 BOT 对话创建（用户克隆 BOT 点击时经 `clone_bot` 深链跳主 BOT `/start` 直达克隆页）；Token 加密（`BOT_TOKEN_ENC_KEY`）、资料守卫/停用通知、收益受益人；BOT列表顶部渠道/受益人/状态筛选+搜索、状态开关、活跃用户、最后活跃；用户列表 x/x/x |
 | 2026-12-19 | 统一收益引擎 | 迁移 `0040_earning_engine.sql`：`referrals` 两级邀请归因、账本 `source_ref/earning_day`、`credit_earning` 唯一入账（幂等 + 日/累计/全站上限）；群搜索分成/邀请/好友搜索返佣/昵称简介关注频道任务迁入统一引擎；后台收益规则页与结算 API；`search_logs.bot_username` 修复；见 `docs/earning-contract.md` |
 | 2026-12-19 | 统一广告系统 | 迁移 `0041_ad_slots_orders.sql`：`ad_slots` 六类广告产品目录 + `ad_orders` 唯一订单状态机（价格/规则快照、容量、请求幂等、审核、到期、驳回/幂等退款）；搜索订单自动生成预付费 `ad_campaigns` 影子；外部群/频道投递与 `delivery_issue` 人工接管；频道/群组广告分成走 `credit_earning(channel_revenue)`（`adrev:order:{id}` 幂等）；后台「营销管理 → 广告位 / 广告订单」与 Bot 营销中心下单向导；见 `docs/ads-contract.md` |
@@ -114,7 +114,7 @@
 ### 4.2 收录与审核
 
 - 收录列表：类型、状态、分类、内容过滤、拉新推送均可行内修改；状态只读；支持勾选与基础批量条。
-- 风控审核：状态（全部/待采集/观察期/待审核/已收录/已驳回/已下架）+ 渠道/来源/类型/内容/状态/分类筛选与搜索；TGCred/质量、收录快照与逐日详情抽屉。
+- 收录审核：状态（全部/待采集/观察期/待审核/已收录/已驳回/已下架）+ 渠道/来源/类型/内容/状态/分类筛选与搜索；TGCred/质量、收录快照与逐日详情抽屉。
 - 内容收录：资源与链接合并进类型/内容列；支持渠道/来源/类型/内容/状态/分类筛选。
 - 处置风险：合并用户举报与风险预警事件，列固定为渠道/来源/类型/内容/状态/原因/操作；操作支持下架、警告、忽略。
 - 收录规则：A–E 评级阈值、观察期、自动通过/驳回规则。
@@ -205,14 +205,14 @@ cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Au
 
 - 完成控制中心、收录观察期、群组能力字典、后台列表/表单统一、侧栏折叠与搜索分析合并。
 - 明确后台 UI 契约、已知坑与协作偏好。
-- 聚合搜索、榜单算法、批量动作、采集节点生产化仍后置。
+- 榜单算法、批量动作、采集节点生产化仍后置。
 
 ### v0.2 — 计划中
 
 进入条件：
 
 - 批量动作至少覆盖广告订单、举报、采集队列。
-- 聚合搜索与顺路采集可开关，且自有/聚合去重排序稳定。
+- 搜索时聚合与顺路采集已停用。
 - 四榜算法与收录规则可配置并定时重算。
 - 系统设置/权限配置完成表单化。
 

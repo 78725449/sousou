@@ -62,8 +62,7 @@ async fn main() -> anyhow::Result<()> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     if config.crawler_enabled {
         crawler.spawn_workers(config.crawler_concurrency, shutdown_rx.clone());
-        crawler.spawn_collection_workers(1, shutdown_rx.clone());
-    } else {
+        } else {
         info!("Crawler paused (CRAWLER_ENABLED=false): nothing is fetched, queued tasks wait");
         sousou_core::heartbeat::ok("crawler", "已暂停（CRAWLER_ENABLED=false）".to_string());
     }
@@ -159,7 +158,6 @@ async fn main() -> anyhow::Result<()> {
             let mut ticker = tokio::time::interval(Duration::from_secs(600));
             loop {
                 ticker.tick().await;
-                sousou_admin::console::evaluate_observations(&observer).await;
                 match sousou_admin::console::recompute_rankings(&observer).await {
                     Ok(summary) => tracing::debug!(
                         "Rankings recomputed: {} boards, {} entries upserted, {} pruned",

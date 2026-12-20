@@ -171,6 +171,7 @@ mod tests {
             media_fingerprint: 0,
             is_nsfw: false,
             has_vector: false,
+            tier: String::new(),
             views: 0,
             forwards: 0,
             replies: 0,

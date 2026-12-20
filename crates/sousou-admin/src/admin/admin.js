@@ -105,7 +105,7 @@ const LABELS = {
   withdrawal: { pending: ['待打款', 'warn'], paid: ['已打款', 'good'], rejected: ['已驳回', 'bad'] },
   report: { open: ['待处理', 'warn'], resolved: ['已下架', 'good'], dismissed: ['已忽略', ''] },
   peer: { active: ['正常', 'good'], pending: ['待审核', 'warn'], blacklisted: ['已拉黑', 'bad'], dead: ['已下线', ''] },
-  submission: { observing: ['观察中', 'orange'], pending: ['待审核', 'warn'], approved: ['已通过', 'good'], rejected: ['已驳回', 'bad'] },
+  submission: { pending_review: ['待审核', 'warn'], pending_rating: ['待评级', 'orange'], approved: ['已通过', 'good'], rejected: ['未通过', 'bad'], human_rejected: ['已驳回', 'bad'], down: ['已下架', 'bad'] },
   verdict: { accept: ['通过', 'good'], reject: ['拒绝', 'bad'], review: ['待人工', 'warn'] },
   reviewSource: { rules: '规则', ai: 'AI', admin: '人工' },
   reason: {
@@ -692,18 +692,19 @@ function fmtScore(value) {
 }
 
 const LIFECYCLE_STATUS = {
-  pending_collect: ['待采集', ''],
-  observing: ['观察期', 'orange'],
-  pending: ['待审核', 'warn'],
-  active: ['已收录', 'good'],
-  rejected: ['已驳回', 'bad'],
+  pending_review: ['待审核', 'warn'],
+  pending_rating: ['待评级', 'orange'],
+  approved: ['已通过', 'good'],
+  rejected: ['未通过', 'bad'],
+  human_rejected: ['已驳回', 'bad'],
   down: ['已下架', 'bad'],
 };
 const USER_STATUS_OPTIONS = [['all', '全部状态'], ['normal', '正常'], ['banned', '封禁']];
 const PEER_STATUS_OPTIONS = [
-  ['all', '全部状态'], ['pending_collect', '待采集'], ['observing', '观察期'],
-  ['pending', '待审核'], ['active', '已收录'], ['rejected', '已驳回'], ['down', '已下架'],
+  ['all', '全部状态'], ['pending_review', '待审核'], ['pending_rating', '待评级'],
+  ['approved', '已通过'], ['rejected', '未通过'], ['human_rejected', '已驳回'], ['down', '已下架'],
 ];
+const ADMISSION_STATUS_OPTIONS = PEER_STATUS_OPTIONS;
 const RISK_STATUS_OPTIONS = [
   ['all', '全部状态'], ['open', '待处理'], ['resolved', '已下架'],
   ['warned', '已警告'], ['dismissed', '已忽略'],
@@ -976,7 +977,7 @@ async function renderOverview(params = new URLSearchParams()) {
     m.total_documents === 0
       ? h('div', { class: 'callout' },
         h('span', { text: '索引是空的：用户现在搜不到任何内容。先配置渠道或在采集队列添加任务。' }),
-        h('a', { class: 'btn btn-primary', href: '#crawl-queue', text: '去采集' }))
+        h('a', { class: 'btn btn-primary', href: '#submission-queue', text: '去审核' }))
       : null,
     h('h2', { class: 'group-title', text: '待处理' }),
     h('div', { class: 'tiles' },
@@ -2638,13 +2639,13 @@ const SECTIONS = [
   { id: 'overview', group: '控制中心', label: '控制中心', title: '控制中心', desc: '待处理事项、搜索分析、资金与索引状态一览。', render: renderOverview },
   { id: 'hot-keywords', group: '热搜管理', label: '热搜榜单', title: '热搜榜单', desc: '创建与编排热搜词：调整顺序、命中分类与启用状态。', render: renderHotKeywords },
   { id: 'hot-categories', group: '热搜管理', label: '内容分类', title: '内容分类', desc: '管理发现页的分类：顺序、图标、名称与启用状态。', render: renderHotCategories },
-  { id: 'ranking-newcomer', group: '榜单管理', label: '新秀榜单', title: '新秀榜单', desc: '与频道群组同源；仅显示已收录且评级为 E 的频道与群组。', render: (p) => renderCollection(p, { board: 'newcomer' }) },
+  { id: 'ranking-newcomer', group: '榜单管理', label: '新秀榜单', title: '新秀榜单', desc: '与频道群组同源；仅显示已收录且评级为 F 的频道与群组。', render: (p) => renderCollection(p, { board: 'newcomer' }) },
   { id: 'ranking-channel', group: '榜单管理', label: '频道榜单', title: '频道榜单', desc: '与频道群组同源；仅显示已收录的频道。', render: (p) => renderCollection(p, { board: 'channel' }) },
   { id: 'ranking-group', group: '榜单管理', label: '群组榜单', title: '群组榜单', desc: '与频道群组同源；仅显示已收录的群组。', render: (p) => renderCollection(p, { board: 'group' }) },
   { id: 'ranking-video', group: '榜单管理', label: '内容榜单', title: '内容榜单', desc: '与内容收录同源；仅显示已收录的内容。', render: (p) => renderCollectionDocs(p, { board: 'video' }) },
-  { id: 'collection', group: '运维管理', label: '频道群组', title: '频道群组', desc: '已收录的频道与群组；类型列合并资源，评级查看风控审核。', render: renderCollection },
+  { id: 'collection', group: '运维管理', label: '频道群组', title: '频道群组', desc: '已收录的频道与群组；类型列合并资源，评级查看收录审核。', render: renderCollection },
   { id: 'collection-items', group: '运维管理', label: '内容收录', title: '内容收录', desc: '已收录的视频、图片、音乐、消息与文件；按收录时间倒序。', render: renderCollectionItems },
-  { id: 'submission-queue', group: '运维管理', label: '风控审核', title: '风控审核', desc: '群主/频道主把机器人设为管理员后提交的收录申请；可查看快照与详情。', render: renderSubmissionQueue },
+  { id: 'submission-queue', group: '运维管理', label: '收录审核', title: '收录审核', desc: '频道/群组收录审核：AI 初筛通过为 G，人工确认通过为 F。', render: renderSubmissionQueue },
   { id: 'rule-center', group: '运维管理', label: '规则中心', title: '规则中心', desc: '统一管理收录规则、下架规则与命中规则。', render: renderRuleCenter },
   { id: 'algorithm-weights', group: '运维管理', hidden: true, label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAdmissionRules },
   { id: 'user-list', group: '运维管理', label: '用户列表', title: '用户列表', desc: '渠道、来源、频道群组、状态、余额与近期搜索；点击当前余额列可排序。', render: renderUserList },
@@ -2660,11 +2661,6 @@ const SECTIONS = [
   { id: 'transactions', group: '财务管理', label: '收支明细', title: '收支明细', desc: '全站钱包流水：充值、广告消耗、群分成、提现冻结/退回与余额兑换。', render: renderTransactions },
   { id: 'payment-channels', group: '财务管理', label: '收款通道', title: '收款通道', desc: '配置收款通道启停、单笔充值范围与记账模式；密钥由环境变量管理。', render: renderPaymentChannels },
   { id: 'task-queue', group: '任务管理', label: '任务队列', title: '任务队列', desc: '用户通过 Bot / MiniApp 发起的搜索任务、耗时、聚合状态与交互事件。', render: renderTaskQueue },
-  { id: 'crawl-queue', group: '任务管理', label: '采集队列', title: '采集队列', desc: '统一采集任务的调度状态。', render: renderCrawlQueue },
-  { id: 'crawl-list', group: '任务管理', label: '采集列表', title: '采集列表', desc: '采集生命周期资源与来源归因。', render: renderCrawlList },
-  { id: 'crawl-sources', group: '任务管理', label: '渠道配置', title: '渠道配置', desc: '搜索群组与第三方搜索 Bot 渠道。', render: renderCrawlSources },
-  { id: 'crawl-accounts', group: '任务管理', label: '采集账号', title: '采集账号', desc: '协议号健康度、限流状态与角色配置。', render: renderCrawlAccounts },
-  { id: 'crawl-nodes', group: '任务管理', label: '采集节点', title: '采集节点', desc: '分布式采集节点的心跳与在线状态。', render: renderCrawlNodes },
   { id: 'system-settings', group: '系统管理', label: '系统设置', title: '系统设置', desc: '服务状态、索引指标与后台任务心跳；敏感配置由环境变量管理。', render: renderSystemSettings },
   { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
   { id: 'bots', group: 'BOT管理', label: '菜单编排', title: '菜单编排', desc: '仿手机预览的多级菜单树设计器：与线上 Bot 共用同一份 PageView 与实时预览。', render: renderBots },
@@ -2733,7 +2729,7 @@ const NAV_GROUPS = [
   { id: 'collection', label: '运维管理', icon: 'collection', sections: ['user-list', 'collection', 'collection-items', 'submission-queue', 'reports', 'rule-center'] },
   { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ad-slots', 'ads-list'] },
   { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'earning-rules', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
-  { id: 'crawler', label: '任务管理', icon: 'crawler', sections: ['task-queue', 'crawl-queue', 'crawl-list', 'crawl-sources', 'crawl-accounts', 'crawl-nodes'] },
+  { id: 'crawler', label: '任务管理', icon: 'crawler', sections: ['task-queue'] },
   { id: 'bots', label: 'BOT管理', icon: 'bots', sections: ['bots', 'sub-bots'] },
   { id: 'system', label: '系统管理', icon: 'system', sections: ['system-settings', 'permissions', 'ranking', 'audit'] },
 ];
@@ -2750,7 +2746,7 @@ function parseRoute() {
     : id === 'ad-pricing'
       ? 'ad-slots'
       : id === 'crawler'
-        ? 'crawl-list'
+        ? 'task-queue'
         : id;
   const params = new URLSearchParams(qs || '');
   if (id === 'ads' || id === 'ads-review' || id === 'ads-list') {
@@ -2780,7 +2776,7 @@ function pageHead(section, actions = []) {
 const LIST_SECTIONS = new Set([
   'user-list', 'ad-slots', 'ads-list', 'reports', 'content', 'keywords',
   'withdrawals', 'payments', 'transactions', 'audit',
-  'task-queue', 'crawl-list', 'crawl-queue', 'crawl-sources', 'crawl-accounts', 'crawl-nodes', 'collection-items', 'bots', 'sub-bots',
+  'task-queue', 'collection-items', 'bots', 'sub-bots',
   'hot-keywords', 'hot-categories',
   'ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video',
 ]);
@@ -3136,7 +3132,7 @@ async function renderHotCategories() {
 }
 
 // ----------------------------------------------------------------------------
-// 运维管理：用户 / 频道群组 / 内容收录 / 风控审核 / 处置风险 / 规则中心
+// 运维管理：用户 / 频道群组 / 内容收录 / 收录审核 / 处置风险 / 规则中心
 // ----------------------------------------------------------------------------
 
 const COLLECTION_KINDS = [
@@ -3260,7 +3256,7 @@ const CONTENT_KINDS = [
 ];
 
 const CONTENT_STATUS = [
-  ['all', '全部状态'], ['observing', '观察期'], ['pending', '待审核'], ['active', '已收录'], ['down', '已下架'],
+  ['all', '全部状态'], ['pending_review', '待审核'], ['pending_rating', '待评级'], ['active', '已通过'], ['rejected', '未通过'], ['human_rejected', '已驳回'], ['down', '已下架'],
 ];
 
 const CONTENT_SOURCES = [
@@ -3459,7 +3455,7 @@ async function renderCollection(params, opts = {}) {
   else if (!PEER_KINDS.has(kind)) kind = 'all';
 
   const qs = new URLSearchParams({ kind, status, q, channel, source, content, category, limit: '100' });
-  if (board === 'newcomer') qs.set('tier', 'E');
+  if (board === 'newcomer') qs.set('tier', 'F');
   const data = await api(`/api/admin/peers/manage?${qs.toString()}`);
   const rows = Array.isArray(data.rows) ? data.rows : [];
   const categories = Array.isArray(data.categories) ? data.categories : [];
@@ -3483,13 +3479,14 @@ async function renderCollection(params, opts = {}) {
   const statusChip = (row) => lifecycleChip(row.lifecycle_status);
 
   const ratingCell = (row) => {
-    const tier = resourceTier(row);
+    const tier = String(row.tier || '').toUpperCase();
+    if (!tier) return h('span', { class: 'muted', text: '—' });
     return h('a', {
       class: `chip grade-${tier.toLowerCase()}`,
       href: hashFor('submission-queue', { status: 'all', peer: row.id }),
-      title: '查看该频道/群组的风控审核记录',
+      title: '查看该频道/群组的收录审核记录',
       style: { textDecoration: 'none' },
-      text: `${tier} · ${row.doc_count ?? 0}条`,
+      text: `${tier}+ · ${row.doc_count ?? 0}条`,
     });
   };
 
@@ -3554,14 +3551,8 @@ async function renderCollection(params, opts = {}) {
   return { body: h('div', { class: 'stack' }, toolbar, table), actions: [] };
 }
 
-function hoursLeft(observation) {
-  if (!observation?.started_at) return null;
-  const elapsed = (Date.now() - new Date(observation.started_at).getTime()) / 3600000;
-  return Math.max(0, 72 - elapsed);
-}
-
 async function renderSubmissionQueue(params) {
-  const status = params.get('status') || 'pending';
+  const status = params.get('status') || 'all';
   const kind = params.get('kind') || 'all';
   const channel = params.get('channel') || 'all';
   const source = params.get('source') || 'all';
@@ -3571,7 +3562,7 @@ async function renderSubmissionQueue(params) {
   const q = params.get('q') || '';
   const qs = new URLSearchParams({ status, kind, channel, source, content, category, q, limit: '300' });
   if (peer) qs.set('peer', peer);
-  const data = await api(`/api/admin/submission-reviews?${qs.toString()}`);
+  const data = await api(`/api/admin/admission-reviews?${qs.toString()}`);
   const rows = Array.isArray(data.reviews) ? data.reviews : [];
   const categories = Array.isArray(data.categories) ? data.categories : [];
 
@@ -3581,149 +3572,191 @@ async function renderSubmissionQueue(params) {
       peer: peer || null, q: q || null, ...patch,
     });
   };
-
-  const reviewApi = (r, body) => api(`/api/admin/submission-reviews/${r.id}/review`, { method: 'POST', body });
-
-  const approve = (r) => button('收录', async () => {
-    const left = hoursLeft(r.observation);
-    const done = await formDialog({
-      title: `立即收录「${r.chat_title || r.chat_username || r.chat_id}」？`,
-      description: left === null ? '通过后写入榜单并进入采集队列。' : `将跳过剩余 ${left.toFixed(1)} 小时观察期，立即通过。`,
-      summary: kv([
-        ['目标', r.chat_username ? `@${r.chat_username}` : String(r.chat_id)],
-        ['类型', LABELS.peerType[r.kind] || r.kind],
-        ['成员数', fmtCompact(r.member_count)],
-        ['机器人管理员', r.live_bot_admin ? '✅' : '❌'],
-      ]),
-      submitLabel: '确认收录',
-      onSubmit: () => reviewApi(r, { approve: true, note: '人工收录（跳过观察期）' }),
-    });
-    if (done !== null) { toast('已收录'); await afterMutation(); }
-  }, 'btn btn-sm btn-good');
-
-  const reject = (r) => button('驳回', async () => {
-    const done = await formDialog({
-      title: `驳回「${r.chat_title || r.chat_username || r.chat_id}」`,
-      description: '驳回原因会通知提交人，并记录在风控审核。',
-      fields: [{ name: 'note', label: '驳回原因', type: 'textarea', required: true }],
-      submitLabel: '驳回', tone: 'danger',
-      onSubmit: (v) => reviewApi(r, { approve: false, note: v.note }),
-    });
-    if (done !== null) { toast('已驳回'); await afterMutation(); }
-  }, 'btn btn-sm btn-danger');
-
-  const scoreCell = (v) => (v == null || Number.isNaN(Number(v))
-    ? h('span', { class: 'muted', text: '—' })
-    : h('span', { class: 'mono', text: Number(v).toFixed(3) }));
-
-  const typeCell = (r) => resourceCellView({
-    kind: r.kind,
-    title: r.chat_title || r.chat_username,
-    username: r.chat_username,
-    id: r.chat_id,
+  const reviewApi = (r, body) => api(`/api/admin/admission-reviews/${r.id}/review`, { method: 'POST', body });
+  const gradeCell = (r) => {
+    const t = String(r.tier || '').toUpperCase();
+    if (!t) return h('span', { class: 'muted', text: '—' });
+    return h('span', { class: `chip grade-${t.toLowerCase()}`, text: `${t}+` });
+  };
+  const typeSelect = (r) => selectMenu({
+    value: r.kind === 'group' ? 'group' : 'channel',
+    options: [['channel', '📣 频道'], ['group', '👥 群组']],
+    ariaLabel: '类型',
+    onChange: async (v) => {
+      await api(`/api/admin/peers/${r.chat_id}/quick`, { method: 'POST', body: { peer_type: v } });
+      toast('类型已更新');
+      await afterMutation();
+    },
+    width: 92,
   });
-
+  const categorySelect = (r) => {
+    const current = Array.isArray(r.categories) && r.categories.length ? String(r.categories[0].id ?? '') : '';
+    return selectMenu({
+      value: current,
+      options: [['', '未分类'], ...categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`])],
+      ariaLabel: '分类',
+      onChange: async (v) => {
+        await api(`/api/admin/peers/${r.chat_id}/quick`, { method: 'POST', body: { hot_category_id: v ? Number(v) : null } });
+        toast('分类已更新');
+        await afterMutation();
+      },
+      width: 112,
+    });
+  };
+  const markChips = (r) => {
+    const marks = [];
+    if (r.is_nsfw) marks.push('🔞 成人');
+    if (r.risk_tags && Array.isArray(r.risk_tags)) marks.push(...r.risk_tags);
+    if (!marks.length) return h('span', { class: 'muted', text: '—' });
+    return h('div', { class: 'row' }, marks.map((t) => h('span', { class: 'chip', text: t })));
+  };
+  const aiFields = [
+    ['language', '语言'], ['is_gambling', '网赌'], ['is_fraud', '诈骗/灰产'], ['is_other_illegal', '其他违法'],
+    ['adult_content', '成人内容'], ['minor_risk', '未成年风险'], ['reason', '理由'],
+  ];
+  const tri = (v) => (v === true ? '是' : v === false ? '否' : '—');
+  const aiValue = (key, v) => {
+    if (key === 'minor_risk') return v ? String(v) : '—';
+    if (key === 'reason' || key === 'language') return v ? String(v) : '—';
+    return tri(v);
+  };
+  const aiSection = (r) => {
+    const ai = r.ai_result && typeof r.ai_result === 'object' ? r.ai_result : {};
+    if (!Object.keys(ai).length) return h('p', { class: 'muted', text: '未配置 AI 或 AI 不可用：纯人工审核' });
+    return kv([
+      ['结论', ai.verdict || '—'],
+      ...aiFields.map(([key, label]) => [label, aiValue(key, ai[key])]),
+      ['模型', ai.model || '—'],
+    ]);
+  };
+  const humanEditor = (r, human) => {
+    const wrap = h('div', { class: 'stack' });
+    const values = {
+      language: human.language ?? r.ai_result?.language ?? '',
+      is_gambling: Boolean(human.is_gambling ?? r.ai_result?.is_gambling),
+      is_fraud: Boolean(human.is_fraud ?? r.ai_result?.is_fraud),
+      is_other_illegal: Boolean(human.is_other_illegal ?? r.ai_result?.is_other_illegal),
+      adult_content: Boolean(human.adult_content ?? r.ai_result?.adult_content),
+      minor_risk: human.minor_risk ?? r.ai_result?.minor_risk ?? 'none',
+      reason: human.reason ?? r.ai_result?.reason ?? '',
+    };
+    const bind = (key) => {
+      const el = wrap.querySelector(`[data-human="${key}"]`);
+      if (!el) return;
+      if (el.type === 'checkbox') values[key] = el.checked;
+      else values[key] = el.value;
+      human[key] = values[key];
+    };
+    const boolRow = (key, label) => h('label', { class: 'field-row' },
+      h('span', { text: label }),
+      h('input', { type: 'checkbox', 'data-human': key, checked: values[key], onchange: () => bind(key) }));
+    const textRow = (key, label, placeholder = '') => h('label', { class: 'field' },
+      h('span', { text: label }),
+      h('input', { class: 'input', type: 'text', 'data-human': key, value: values[key], placeholder, oninput: () => bind(key) }));
+    const selectRow = (key, label, options) => h('label', { class: 'field' },
+      h('span', { text: label }),
+      selectMenu({
+        value: values[key], options, ariaLabel: label,
+        onChange: (v) => { values[key] = v; human[key] = v; },
+        width: 160,
+      }));
+    wrap.append(
+      textRow('language', '语言'),
+      boolRow('is_gambling', '网赌'),
+      boolRow('is_fraud', '诈骗/灰产'),
+      boolRow('is_other_illegal', '其他违法'),
+      boolRow('adult_content', '成人内容'),
+      selectRow('minor_risk', '未成年风险', [['none', '无'], ['possible', '可能'], ['likely', '高']]),
+      textRow('reason', '理由'),
+    );
+    Object.assign(human, values);
+    return wrap;
+  };
   const openDetail = (r) => {
     const snap = r.snapshot && typeof r.snapshot === 'object' ? r.snapshot : {};
-    const snapCats = Array.isArray(snap.categories) ? snap.categories : r.categories;
-    const days = Array.isArray(r.daily) ? r.daily : [];
-    const metrics = r.metrics || {};
     const caps = Array.isArray(r.capabilities) ? r.capabilities : [];
+    const human = r.human_result && typeof r.human_result === 'object' ? { ...r.human_result } : {};
     const capTip = caps.length ? caps.map((c) => `${c.on ? '✅' : '⛔'} ${c.label}`).join('\n') : '暂无已接入能力';
+    const pending = ['pending_review', 'pending_rating'].includes(r.lifecycle_status);
+    const noteField = h('textarea', { class: 'input', name: 'note', rows: '2', placeholder: '驳回时必填，会推送给提交人' });
+    const kindSelect = selectMenu({
+      value: r.kind === 'group' ? 'group' : 'channel',
+      options: [['channel', '📣 频道'], ['group', '👥 群组']],
+      ariaLabel: '类型', width: 140,
+    });
+    const decisionWrap = h('div', { class: 'stack' });
+    let decisionMode = 'approve';
+    const renderDecision = (mode) => {
+      decisionMode = mode;
+      decisionWrap.replaceChildren(
+        h('div', { class: 'row' },
+          button('收录', () => renderDecision('approve'), `btn btn-sm ${decisionMode === 'approve' ? 'btn-good' : ''}`),
+          button('驳回', () => renderDecision('reject'), `btn btn-sm ${decisionMode === 'reject' ? 'btn-danger' : ''}`),
+        ),
+        h('label', { class: 'field' }, h('span', { text: '类型' }), kindSelect),
+        mode === 'reject' ? noteField : null,
+      );
+    };
+    renderDecision(decisionMode);
+    const applyBtn = button('应用', async () => {
+      if (!pending) { toast('该记录已处理'); return; }
+      const approve = decisionMode === 'approve';
+      const note = noteField.value.trim();
+      if (!approve && !note) { toast('驳回必须填写原因'); return; }
+      const kind = kindSelect.querySelector('.select-menu-label')?.textContent?.includes('群组') ? 'group' : 'channel';
+      const body = { approve, note, human_result: human, corrected_kind: kind || r.kind };
+      await reviewApi(r, body);
+      toast(approve ? '已收录（F）' : '已驳回');
+      await afterMutation();
+    }, 'btn btn-primary');
     openDrawer(r.chat_title || r.chat_username || `#${r.id}`, h('div', { class: 'stack' },
-      drawerSection('收录快照', kv([
+      drawerSection('基本信息', kv([
         ['渠道', channelChip(snap.channel ?? r.channel)],
         ['来源', sourceLink(snap.source ?? r.submitted_by)],
-        ['类型', resourceTypeChip(snap.kind ?? r.kind)],
+        ['类型', resourceTypeChip(r.kind)],
         ['资源', `${r.chat_title || snap.chat_title || '—'}${r.chat_username ? ` · @${r.chat_username}` : ''}`],
         ['人数', fmtCompact(snap.member_count ?? r.member_count)],
-        ['TGCred', fmtScore(snap.tgcred_score)],
-        ['质量', fmtScore(snap.quality_score)],
-        ['分类', categoryChips(snapCats)],
-        ['评级', snap.grade || r.grade || '—'],
-        ['算法分', fmtScore(snap.score ?? r.score)],
-        ['审核状态', lifecycleChip(r.lifecycle_status)],
-        ['审核备注', r.review_note || '—'],
-        ['提交时间', time(r.created_at)],
-        ['审核时间', r.reviewed_at ? time(r.reviewed_at) : '—'],
+        ['状态', lifecycleChip(r.lifecycle_status)],
+        ['评级', gradeCell(r)],
+        ['分类', categoryChips(r.categories)],
+        ['标记', markChips(r)],
+        ['机器人管理员', r.live_bot_admin ? '✅' : '❌'],
+        ['机器人能力', caps.length ? h('span', { title: capTip, text: `${caps.filter((c) => c.on).length}/${caps.length}` }) : '—'],
       ])),
-      drawerSection('收录以来', h('div', { class: 'stack' },
+      drawerSection('AI 初筛产出', aiSection(r)),
+      drawerSection('人工审核', h('div', { class: 'stack' },
         kv([
-          ['当前 TGCred', scoreCell(r.tgcred_score)],
-          ['当前质量', scoreCell(r.quality_score)],
-          ['当前分类', categoryChips(r.categories)],
-          ['当前人数', fmtCompact(r.member_count)],
-          ['生命周期', lifecycleChip(r.lifecycle_status)],
-          ['观察期样本', fmtCompact(metrics.posts || 0)],
-          ['近3天浏览', fmtCompact(metrics.views || 0)],
-          ['近3天转发', fmtCompact(metrics.forwards || 0)],
-          ['近3天回复', fmtCompact(metrics.replies || 0)],
-          ['近3天搜索', fmtCompact(metrics.searches || 0)],
-          ['机器人管理员', r.live_bot_admin ? '✅' : '❌'],
-          ['机器人能力', caps.length ? h('span', { title: capTip, text: `${caps.filter((c) => c.on).length}/${caps.length}` }) : '—'],
+          ['提交时间', time(r.created_at)],
+          ['等待时长', `${(r.wait_hours || 0).toFixed(1)} 小时`],
+          ['审核备注', r.review_note || '—'],
+          ['审核时间', r.reviewed_at ? time(r.reviewed_at) : '—'],
         ]),
-        days.length ? dataTable({
-          caption: '每日指标',
-          rows: days,
-          selectable: false,
-          columns: [
-            { label: '日期', render: (d) => String(d.day || '').slice(0, 10) },
-            { label: '帖子/消息', num: true, render: (d) => fmtCompact(d.posts || 0) },
-            { label: '浏览', num: true, render: (d) => fmtCompact(d.views || 0) },
-            { label: '转发', num: true, render: (d) => fmtCompact(d.forwards || 0) },
-            { label: '回复', num: true, render: (d) => fmtCompact(d.replies || 0) },
-            { label: '搜索', num: true, render: (d) => fmtCompact(d.searches || 0) },
-          ],
-        }) : h('p', { class: 'muted', text: '暂无逐日数据' }),
-      ))
+        pending ? humanEditor(r, human) : null,
+      )),
+      pending ? drawerSection('审核操作', h('div', { class: 'stack' }, decisionWrap, applyBtn)) : null,
     ));
   };
-
   const columns = [
     { label: '渠道', render: (r) => channelCell(r.channel) },
     { label: '来源', render: (r) => sourceCell(r.submitted_by) },
-    { label: '类型', render: typeCell },
+    { label: '类型', render: (r) => typeSelect(r) },
     { label: '人数', num: true, render: (r) => fmtCompact(r.member_count) },
     { label: '状态', render: (r) => lifecycleChip(r.lifecycle_status) },
-    { label: 'TGCred', num: true, render: (r) => scoreCell(r.tgcred_score) },
-    { label: '质量', num: true, render: (r) => scoreCell(r.quality_score) },
-    { label: '分类', render: (r) => categoryChips(r.categories) },
-    {
-      label: '操作',
-      render: (r) => (['observing', 'pending', 'pending_collect'].includes(r.lifecycle_status))
-        ? h('div', { class: 'row actions-nowrap' }, approve(r), reject(r))
-        : h('span', { class: 'muted', text: '—' }),
-    },
-    {
-      label: '详情', class: 'tight',
-      render: (r) => h('a', {
-        href: '#', class: 'link-quiet', text: '详情',
-        onclick: (e) => { e.preventDefault(); openDetail(r); },
-      }),
-    },
+    { label: '评级', render: (r) => gradeCell(r) },
+    { label: '分类', render: (r) => categorySelect(r) },
+    { label: '标记', render: (r) => markChips(r) },
+    { label: '查看', class: 'tight', render: (r) => h('a', { href: '#', class: 'link-quiet', text: '查看', onclick: (e) => { e.preventDefault(); openDetail(r); } }) },
   ];
-
   const toolbar = h('div', { class: 'toolbar list-toolbar' },
     filterSelectCompact('channel', channel, channelSelectOptions(data), '渠道', (v) => go({ channel: v })),
     filterSelectCompact('source', source, sourceSelectOptions(data), '来源', (v) => go({ source: v })),
     filterSelectCompact('kind', kind, CONTENT_SOURCES, '类型', (v) => go({ kind: v })),
     filterSelectCompact('content', content, CONTENT_KINDS, '内容', (v) => go({ content: v })),
-    filterSelectCompact('status', status, PEER_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
+    filterSelectCompact('status', status, ADMISSION_STATUS_OPTIONS, '状态', (v) => go({ status: v })),
     filterSelectCompact('category', category, categorySelectOptions(categories), '分类', (v) => go({ category: v })),
-    peer ? h('button', {
-      type: 'button', class: 'chip', title: '清除资源筛选',
-      text: `资源 #${peer} ×`,
-      onclick: () => go({ peer: null }),
-    }) : null,
+    peer ? h('button', { type: 'button', class: 'chip', title: '清除资源筛选', text: `资源 #${peer} ×`, onclick: () => go({ peer: null }) }) : null,
     ...searchBar(q, '机器人 / 用户 / 频道 / 群组（名称或 ID）', (val) => go({ q: val, peer: null })));
-
-  const table = dataTable({
-    caption: '风控审核',
-    rows,
-    columns,
-    empty: '当前筛选条件下没有审核记录。',
-  });
-
+  const table = dataTable({ caption: '收录审核', rows, columns, empty: '当前筛选条件下没有审核记录。' });
   return { body: h('div', { class: 'stack' }, toolbar, table), actions: [] };
 }
 
@@ -3915,10 +3948,9 @@ async function renderTaskQueue(params) {
         ['用户', t.tg_user_id ? `${t.user_name || '—'} · ${t.tg_user_id}` : (t.user_name || '—')],
         ['关键词', t.keyword],
         ['筛选条件', JSON.stringify(t.filters || {})],
-        ['状态', `${LABELS.searchTaskState[t.status]?.[0] || t.status} · ${LABELS.searchAgg[t.aggregation_state] || t.aggregation_state}`],
+        ['状态', LABELS.searchTaskState[t.status]?.[0] || t.status],
         ['耗时', `${fmtNum(t.latency_ms || 0)} ms`],
         ['结果数', fmtNum(t.result_count || 0)],
-        ['关联采集任务', t.collection_task_id ? `#${t.collection_task_id}` : '—'],
         ['交互次数', fmtNum(t.interaction_count || 0)],
         ['过期时间', t.expires_at ? time(t.expires_at) : '—'],
       ])),
@@ -3963,391 +3995,12 @@ async function renderTaskQueue(params) {
           badge(LABELS.searchTaskState, t.status),
           t.error ? h('span', { class: 'sub wrap-anywhere', text: t.error }) : null),
       },
-      { label: '聚合', class: 'tight', render: (t) => LABELS.searchAgg[t.aggregation_state] || t.aggregation_state },
       { label: '耗时', num: true, class: 'tight', render: (t) => `${fmtNum(t.latency_ms || 0)} ms` },
       { label: '结果', num: true, class: 'tight', render: (t) => fmtNum(t.result_count || 0) },
-      {
-        label: '关联采集',
-        class: 'tight',
-        render: (t) => (t.collection_task_id
-          ? h('a', { href: hashFor('crawl-queue'), text: `#${t.collection_task_id}` })
-          : h('span', { class: 'muted', text: '—' })),
-      },
       { label: '操作', class: 'tight', render: (t) => button('详情', () => openDetail(t), 'btn btn-sm') },
     ],
   });
   return { body: h('div', {}, toolbar, table), actions: [] };
-}
-
-// ----------------------------------------------------------------------------
-// 采集管理
-// ----------------------------------------------------------------------------
-
-function crawlGo(section, current, patch) {
-  location.hash = hashFor(section, { ...current, ...patch });
-}
-
-async function renderCrawlList(params) {
-  const kind = params.get('kind') || 'all';
-  const category = params.get('category') || 'all';
-  const q = params.get('q') || '';
-  const qs = new URLSearchParams({ kind, category, q, limit: '300' });
-  const [data, sw] = await Promise.all([
-    api(`/api/admin/collection-list?${qs.toString()}`),
-    api('/api/admin/collection-switches').catch(() => ({ federation_search_enabled: true, harvest_enabled: false })),
-  ]);
-  const rows = Array.isArray(data.rows) ? data.rows : [];
-  const categories = Array.isArray(data.categories) ? data.categories : [];
-  const catName = new Map(categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]));
-  const current = { kind, category, q };
-  const go = (patch) => crawlGo('crawl-list', current, patch);
-
-  const search = h('input', {
-    type: 'search', value: q, placeholder: '标题 / 用户名',
-    'aria-label': '搜索采集资源',
-  });
-  search.addEventListener('keydown', (e) => { if (e.key === 'Enter') go({ q: search.value.trim() }); });
-
-  const categoryOptions = [['all', '全部分类'], ['none', '未分类']].concat(
-    categories.map((c) => [String(c.id), `${c.emoji || ''} ${c.name}`.trim()]),
-  );
-
-  const saveSwitch = (patch) => api('/api/admin/collection-switches', { method: 'POST', body: patch });
-  const switchField = (label, checked, patch) => h('div', { class: 'switch-field' },
-    h('span', { text: label }),
-    switchEl({
-      checked: Boolean(checked), label,
-      onChange: async (v) => {
-        await saveSwitch({ [patch]: v });
-        toast(`${label}已${v ? '开启' : '关闭'}`);
-      },
-    }));
-
-  const toolbar = h('div', { class: 'toolbar list-toolbar' },
-    filterSelect('kind', kind, [
-      ['all', '全部类型'], ['channel', '📣 频道'], ['group', '👥 群组'], ['bot', '🤖 机器人'],
-    ], '类型', (v) => go({ kind: v })),
-    filterSelect('category', category, categoryOptions, '分类', (v) => go({ category: v })),
-    switchField('聚合搜索', sw.federation_search_enabled, 'federation_search_enabled'),
-    switchField('顺路采集', sw.harvest_enabled, 'harvest_enabled'),
-    h('div', { class: 'searchbox grow-sm' }, h('span', { class: 'ico', text: '🔍' }), search),
-    button('搜索', () => go({ q: search.value.trim() }), 'btn btn-sm btn-primary'),
-    refreshButton());
-
-  const tierLabel = { G: 'G · 线索', F: 'F · 待认领', E: 'E · 新秀', D: 'D · 已收录' };
-  const tierChip = (row) => {
-    const raw = String(row.tier || 'D').toUpperCase();
-    const tier = ['G', 'F', 'E', 'D'].includes(raw) ? raw : 'D';
-    return h('span', { class: `chip grade-${tier.toLowerCase()}`, text: tierLabel[tier] });
-  };
-  const kindLabel = (k) => `${KIND_ICONS[k] || ''} ${k === 'channel' ? '频道' : k === 'group' ? '群组' : k === 'bot' ? '机器人' : k}`.trim();
-
-  const table = dataTable({
-    caption: '采集列表',
-    rows,
-    empty: q || kind !== 'all' || category !== 'all' ? '没有匹配的采集资源。' : '还没有采集资源。',
-    columns: [
-      {
-        label: '资源',
-        render: (row) => h('div', { class: 'cell-main' },
-          h('b', { text: row.title || `#${row.id}` }),
-          h('span', { text: `${row.username ? `@${row.username} · ` : ''}${row.id}` })),
-      },
-      { label: '类型', class: 'tight', render: (row) => kindLabel(row.kind) },
-      { label: '档位', class: 'tight', render: tierChip },
-      { label: '状态', class: 'tight', render: (row) => badge(LABELS.peer, row.status) },
-      { label: '分类', class: 'tight', render: (row) => (row.hot_category_id != null ? (catName.get(String(row.hot_category_id)) || '未分类') : '未分类') },
-      { label: '来源渠道', render: (row) => row.source || h('span', { class: 'muted', text: '—' }) },
-      { label: '来源关键词', render: (row) => (row.keyword ? h('span', { class: 'wrap-anywhere', text: row.keyword }) : h('span', { class: 'muted', text: '—' })) },
-      { label: '成员', num: true, class: 'tight', render: (row) => fmtCompact(row.member_count) },
-      { label: '内容数', num: true, class: 'tight', render: (row) => fmtNum(row.doc_count ?? 0) },
-      { label: '更新时间', class: 'tight', render: (row) => time(row.updated_at) },
-    ],
-  });
-
-  return { body: h('div', {}, toolbar, table), actions: [] };
-}
-
-async function renderCrawlQueue(params) {
-  const state = params.get('state') || 'all';
-  const kind = params.get('kind') || 'all';
-  const qs = new URLSearchParams({ state, kind, limit: '300' });
-  const [taskData, sourceData] = await Promise.all([
-    api(`/api/admin/collection-tasks?${qs.toString()}`),
-    api('/api/admin/collection-sources').catch(() => ({ sources: [] })),
-  ]);
-  const tasks = Array.isArray(taskData.tasks) ? taskData.tasks : [];
-  const sources = Array.isArray(sourceData.sources) ? sourceData.sources : [];
-  const sourceName = new Map(sources.map((s) => [s.id, s.name]));
-  const current = { state, kind };
-  const go = (patch) => crawlGo('crawl-queue', current, patch);
-
-  const retryTask = async (t) => {
-    await api(`/api/admin/collection-tasks/${t.id}/retry`, { method: 'POST' });
-    toast(`任务 #${t.id} 已重新加入队列`);
-    await afterMutation();
-  };
-
-  const openAdd = () => formDialog({
-    title: '添加采集任务',
-    fields: [
-      { name: 'kind', label: '任务类型', type: 'select', value: 'keyword_collect', options: Object.entries(LABELS.taskKind) },
-      { name: 'target', label: '目标', required: true, placeholder: '关键词，或 @频道 / t.me 链接', maxlength: 500 },
-      {
-        name: 'source_id', label: '来源渠道', type: 'select', value: '',
-        options: [['', '自动选择']].concat(sources.filter((s) => s.enabled).map((s) => [String(s.id), `${s.name}（${LABELS.sourceKind[s.kind] || s.kind}）`])),
-      },
-      { name: 'trigger', label: '触发来源', type: 'select', value: 'manual', options: Object.entries(LABELS.taskTrigger) },
-      { name: 'priority', label: '优先级', type: 'number', value: '10', min: '-100', max: '1000' },
-      { name: 'payload', label: '附加数据（JSON，可选）', type: 'textarea', placeholder: '{"mock_results":["@demo"]}', maxlength: 4000 },
-      { name: 'immediate', label: '立即执行（高优先级插队）', type: 'checkbox', value: false },
-    ],
-    submitLabel: '添加',
-    onSubmit: async (v) => {
-      let payload = {};
-      if (v.payload) {
-        try { payload = JSON.parse(v.payload); } catch { throw new Error('附加数据不是合法 JSON'); }
-      }
-      const body = {
-        kind: v.kind, target: v.target, trigger: v.trigger,
-        priority: Number(v.priority || 10), immediate: Boolean(v.immediate), payload,
-      };
-      if (v.source_id) body.source_id = Number(v.source_id);
-      const r = await api('/api/admin/collection-tasks', { method: 'POST', body });
-      toast(r.immediate ? '已添加任务（立即执行）' : '已加入采集队列');
-    },
-  });
-
-  const addTask = button('添加任务', async () => {
-    const done = await openAdd();
-    if (done !== null) await afterMutation();
-  }, 'btn btn-sm btn-primary');
-
-  const toolbar = h('div', { class: 'toolbar list-toolbar' },
-    segmented([
-      ['all', '全部'], ['processing', '采集中'], ['queued', '待采集'], ['done', '完成'], ['failed', '失败'],
-    ], state, (v) => go({ state: v }), '采集状态'),
-    filterSelect('kind', kind, [
-      ['all', '全部任务'], ['keyword_collect', '关键词采集'], ['link_collect', '链接采集'], ['submission_collect', '收录采集'],
-    ], '任务类型', (v) => go({ kind: v })),
-    h('span', { class: 'grow' }),
-    addTask,
-    refreshButton());
-
-  const table = dataTable({
-    caption: '采集队列',
-    rows: tasks,
-    empty: '暂无采集任务。',
-    columns: [
-      {
-        label: '任务',
-        render: (t) => h('div', { class: 'cell-main' },
-          h('b', { text: `#${t.id} ${LABELS.taskKind[t.kind] || t.kind}` }),
-          h('span', { text: `优先级 ${fmtNum(t.priority)}` })),
-      },
-      { label: '目标', render: (t) => h('span', { class: 'wrap-anywhere', text: t.target }) },
-      {
-        label: '来源渠道',
-        render: (t) => {
-          const fromPayload = t.payload && typeof t.payload === 'object' ? t.payload.source_name : '';
-          return fromPayload || (t.source_id != null ? sourceName.get(t.source_id) : '') || h('span', { class: 'muted', text: '—' });
-        },
-      },
-      { label: '触发来源', render: (t) => LABELS.taskTrigger[t.trigger] || t.trigger },
-      { label: '状态', render: (t) => h('div', { class: 'cell-main' }, badge(LABELS.taskState, t.state), t.error ? h('span', { class: 'sub wrap-anywhere', text: t.error }) : null) },
-      { label: '结果数', num: true, render: (t) => fmtNum(t.result_count ?? 0) },
-      { label: '尝试', num: true, render: (t) => fmtNum(t.attempts ?? 0) },
-      { label: '更新时间', render: (t) => time(t.updated_at) },
-      {
-        label: '操作',
-        render: (t) => (t.state === 'failed'
-          ? button('重试', () => retryTask(t), 'btn btn-sm')
-          : h('span', { class: 'muted', text: '—' })),
-      },
-    ],
-  });
-
-  return { body: h('div', {}, toolbar, table), actions: [] };
-}
-
-function sourcePayload(s, patch = {}) {
-  const merged = { ...s, ...patch };
-  return {
-    id: Number(merged.id || 0),
-    name: merged.name || '',
-    kind: merged.kind,
-    mode: merged.mode,
-    target: merged.target || '',
-    enabled: Boolean(merged.enabled),
-    priority: Number(merged.priority ?? 10),
-    rate_limit_per_min: Number(merged.rate_limit_per_min ?? 6),
-    max_pages: Number(merged.max_pages ?? 20),
-    reply_timeout_secs: Number(merged.reply_timeout_secs ?? 15),
-    parser_version: merged.parser_version || 'v1',
-    bound_account: merged.bound_account || '',
-    note: merged.note || '',
-  };
-}
-
-async function renderCrawlSources() {
-  const data = await api('/api/admin/collection-sources');
-  const sources = Array.isArray(data.sources) ? data.sources : [];
-
-  const saveSource = (s) => api('/api/admin/collection-sources', { method: 'POST', body: sourcePayload(s) });
-
-  const dialog = (s) => {
-    const editing = Boolean(s);
-    const v = s || {};
-    return formDialog({
-      title: editing ? `编辑渠道 · ${v.name}` : '添加渠道',
-      fields: [
-        { name: 'name', label: '名称', required: true, value: v.name || '', maxlength: 100 },
-        { name: 'kind', label: '渠道类型', type: 'select', value: v.kind || 'search_group', options: Object.entries(LABELS.sourceKind) },
-        { name: 'mode', label: '运行模式', type: 'select', value: v.mode || 'listen', options: Object.entries(LABELS.sourceMode) },
-        { name: 'target', label: '目标链接', required: true, value: v.target || '', placeholder: 'https://t.me/xxx 或 @username', maxlength: 300 },
-        { name: 'priority', label: '优先级', type: 'number', value: String(v.priority ?? 10), min: '-100', max: '1000' },
-        { name: 'rate_limit_per_min', label: '每分钟限速', type: 'number', value: String(v.rate_limit_per_min ?? 6), min: '1', max: '600' },
-        { name: 'max_pages', label: '最大页数', type: 'number', value: String(v.max_pages ?? 20), min: '1', max: '200' },
-        { name: 'reply_timeout_secs', label: '回复超时（秒）', type: 'number', value: String(v.reply_timeout_secs ?? 15), min: '1', max: '300' },
-        { name: 'parser_version', label: '解析版本', value: v.parser_version || 'v1', maxlength: 20 },
-        { name: 'bound_account', label: '绑定账号（可选）', value: v.bound_account || '', maxlength: 120 },
-        { name: 'note', label: '备注', value: v.note || '', maxlength: 300 },
-        { name: 'enabled', label: '启用', type: 'checkbox', value: v.enabled !== false },
-      ],
-      submitLabel: editing ? '保存' : '添加',
-      onSubmit: async (f) => {
-        await api('/api/admin/collection-sources', {
-          method: 'POST',
-          body: sourcePayload({
-            id: editing ? v.id : 0, name: f.name, kind: f.kind, mode: f.mode, target: f.target,
-            enabled: Boolean(f.enabled), priority: Number(f.priority || 10),
-            rate_limit_per_min: Number(f.rate_limit_per_min || 6), max_pages: Number(f.max_pages || 20),
-            reply_timeout_secs: Number(f.reply_timeout_secs || 15), parser_version: f.parser_version,
-            bound_account: f.bound_account, note: f.note,
-          }),
-        });
-        toast(editing ? '渠道已保存' : '渠道已添加');
-      },
-    });
-  };
-
-  const addSource = button('添加渠道', async () => {
-    const done = await dialog(null);
-    if (done !== null) await afterMutation();
-  }, 'btn btn-sm btn-primary');
-
-  const editSource = (s) => button('编辑', async () => {
-    const done = await dialog(s);
-    if (done !== null) await afterMutation();
-  }, 'btn btn-sm');
-
-  const removeSource = (s) => button('删除', async () => {
-    const ok = await formDialog({
-      title: `删除渠道「${s.name}」？`,
-      description: '关联任务会保留，来源渠道置空。',
-      submitLabel: '删除', tone: 'danger',
-      onSubmit: async () => true,
-    });
-    if (!ok) return;
-    await api(`/api/admin/collection-sources/${s.id}`, { method: 'DELETE' });
-    toast('渠道已删除');
-    await afterMutation();
-  }, 'btn btn-sm btn-danger');
-
-  const toggleSource = (s) => switchEl({
-    checked: Boolean(s.enabled), label: '启用渠道',
-    onChange: async (v) => {
-      const saved = await saveSource(s, { enabled: v });
-      toast(saved ? (v ? '渠道已启用' : '渠道已停用') : '保存失败');
-    },
-  });
-
-  const toolbar = h('div', { class: 'toolbar list-toolbar' }, h('span', { class: 'grow' }), addSource, refreshButton());
-
-  const table = dataTable({
-    caption: '渠道配置',
-    rows: sources,
-    empty: '还没有配置搜索群组或第三方搜索 Bot 渠道。',
-    columns: [
-      {
-        label: '渠道',
-        render: (s) => h('div', { class: 'cell-main' }, h('b', { text: s.name }), s.note ? h('span', { text: s.note }) : null),
-      },
-      { label: '类型', render: (s) => LABELS.sourceKind[s.kind] || s.kind },
-      { label: '模式', render: (s) => LABELS.sourceMode[s.mode] || s.mode },
-      { label: '目标', render: (s) => h('span', { class: 'mono wrap-anywhere', text: s.target }) },
-      { label: '启用', render: toggleSource },
-      { label: '优先级', num: true, render: (s) => fmtNum(s.priority) },
-      { label: '限速', num: true, render: (s) => `${fmtNum(s.rate_limit_per_min)} / 分` },
-      { label: '最大页', num: true, render: (s) => fmtNum(s.max_pages) },
-      { label: '绑定账号', render: (s) => (s.bound_account ? h('span', { class: 'mono', text: s.bound_account }) : h('span', { class: 'muted', text: '自动' })) },
-      {
-        label: '最近活动',
-        render: (s) => h('div', { class: 'cell-main' },
-          h('span', { text: s.last_activity_at ? time(s.last_activity_at) : '—' }),
-          s.last_error ? h('span', { class: 'sub wrap-anywhere', text: s.last_error }) : null),
-      },
-      {
-        label: '操作',
-        render: (s) => h('div', { class: 'row-actions actions-nowrap' }, editSource(s), removeSource(s)),
-      },
-    ],
-  });
-
-  return { body: h('div', {}, toolbar, table), actions: [] };
-}
-
-async function renderCrawlAccounts() {
-  const accounts = await api('/api/crawler/accounts');
-  const roleDialog = (a) => formDialog({
-    title: `账号角色 · ${a.phone_masked || a.id}`,
-    description: '可选角色：resident 私密群采集 / similar 相似频道 / listener 搜索群监听 / executor 关键词执行后台 / executor_reserved 用户搜索预留',
-    fields: [{
-      name: 'roles', label: '角色（逗号分隔）', required: true,
-      value: (a.roles || []).join(','), maxlength: 160,
-    }],
-    submitLabel: '保存',
-    onSubmit: (v) => {
-      const roles = String(v.roles || '').split(/[,\s，]+/).map((s) => s.trim()).filter(Boolean);
-      return api(`/api/crawler/accounts/${encodeURIComponent(a.id)}/roles`, { method: 'POST', body: { roles } });
-    },
-  });
-  const editRoles = (a) => button('配置角色', async () => {
-    const done = await roleDialog(a);
-    if (done !== null) { toast('账号角色已保存'); await afterMutation(); }
-  }, 'btn btn-sm');
-  return {
-    actions: [refreshButton()],
-    body: dataTable({
-      caption: '采集账号', rows: accounts, empty: '还没有协议号。没有协议号也能通过 t.me/s/ 采集公开频道。',
-      columns: [
-        { label: '账号', render: (a) => [h('span', { class: 'mono', text: a.phone_masked }), h('span', { class: 'sub', text: a.proxy_url ? '已配置代理' : '直连' })] },
-        { label: '角色', render: (a) => (a.roles || []).length ? h('div', { class: 'revenue-chips' }, a.roles.map((r) => h('span', { class: 'chip', text: r }))) : h('span', { class: 'muted', text: '—' }) },
-        { label: '状态', render: (a) => [badge(LABELS.account, a.status), a.flood_wait_until ? h('span', { class: 'sub' }, '限流至 ', time(a.flood_wait_until)) : null, a.cooldown_until ? h('span', { class: 'sub' }, '冷却至 ', time(a.cooldown_until)) : null] },
-        { label: '已加群', num: true, render: (a) => `${fmtNum(a.joined_groups_count)} / 450` },
-        { label: '累计采集', num: true, render: (a) => fmtCompact(a.total_crawled) },
-        { label: '健康度', num: true, render: (a) => Number(a.health_score || 0).toFixed(0) },
-        { label: '操作', render: editRoles },
-      ],
-    }),
-  };
-}
-
-async function renderCrawlNodes() {
-  const data = await api('/api/admin/collector/nodes');
-  const nodes = Array.isArray(data.nodes) ? data.nodes : [];
-  return {
-    actions: [refreshButton()],
-    body: dataTable({
-      caption: '采集节点', rows: nodes, empty: '还没有采集节点上报心跳。',
-      columns: [
-        { label: '节点', render: (n) => h('span', { class: 'mono wrap-anywhere', text: n.node_id }) },
-        { label: '能力', render: (n) => (n.capabilities || []).length ? n.capabilities.map((c) => h('span', { class: 'chip', text: c })) : h('span', { class: 'muted', text: '未上报' }) },
-        { label: '最近心跳', render: (n) => n.last_heartbeat ? time(n.last_heartbeat) : h('span', { class: 'muted', text: '—' }) },
-        { label: '状态', render: (n) => n.last_heartbeat && Date.now() - new Date(n.last_heartbeat).getTime() < 5 * 60_000 ? h('span', { class: 'badge good', text: '在线' }) : h('span', { class: 'badge warn', text: '离线/超时' }) },
-      ],
-    }),
-  };
 }
 
 // ----------------------------------------------------------------------------

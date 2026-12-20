@@ -1,6 +1,6 @@
-# 收录管理流程（审核队列 / 算法权重）
+# 收录审核与评级流程
 
-> 实现对应迁移 `migrations/0022_submission_reviews.sql`。目标是让「拉机器人进群/频道 → 设为管理员 → 提交收录 → 自动采集 → 人工审核 → 进入榜单」成为一条可审计、可编排的链路。
+> 实现对应迁移 `migrations/0047_admission_review.sql`。唯一审核事实源为 `admission_reviews`；旧 `submission_reviews` / `submission_observation` / 观察期 / 平行采集表已按约定干净重置。
 
 ## 1. 前置条件
 
@@ -14,46 +14,85 @@
 
 | 入口 | 接口/命令 | 行为 |
 | --- | --- | --- |
-| Bot | `/submit`（群内无参数，或私聊 `@username` / `t.me/username`） | 校验机器人管理员 + 提交人管理员；写 `submission_reviews(status=pending)`；以 `owner_submit` 高优入采集队列 |
-| Miniapp | `POST /api/groups/apply-indexing` `{chat_id}` | 校验 `bot_is_admin` 与 owner；写审核队列并队列入采 |
+| Bot | `/submit`（群内无参数，或私聊 `@username` / `t.me/username`） | 校验机器人管理员 + 提交人管理员；写 `admission_reviews(flow_status=pending_review)`；以 `owner_submit` 高优入采集队列 |
+| Miniapp | `POST /api/webapp/growth/index` `{chat_id}` | 校验 `bot_is_admin` 与 owner；写 `admission_reviews(flow_status=pending_review)` 并队列入采 |
 
-同一 `chat_id` 只保留一条申请记录；已通过/审核中重复提交直接返回原状态，不重置。
+同一 `chat_id` 只保留一条记录；已通过/审核中重复提交直接返回原状态，不重置。
 
-## 3. 审核队列
+## 3. 审核流水线
 
-后台：`收录管理 → 审核队列`（`GET /api/admin/submission-reviews`）。
+`首屏 → 门禁 → 规则初筛 → 可选 AI 复核 → 人工审核（人工优先）→ 全量历史 → 入库`
 
-- 支持 `status=pending|approved|rejected|all`。
-- 通过时可人工矫正：
-  - `corrected_kind`: `channel | group | video`
-  - `corrected_score`: `0..1`
-  - `note`: 审核备注
-- 驳回必须填写原因。
-- 通过后写入 `peer_reviews`（`source=admin`），并把 peer 状态置为 `active`。
+- 提交后进入 **待审核**（`pending_review`）。
+- 规则初筛（`curation::rule_verdict`）不通过 → **未通过**（`rejected`）。
+- 规则通过且配置了 AI：
+  - AI 通过 → **已通过 + G（浅收录）**：建卡片 + 首屏样本索引（最多 20 条），不抓历史。
+  - AI 要求人工判断 → **待评级**（`pending_rating`）。
+- 未配置 AI 或 AI 不可用：规则通过也进入 **待审核**，不自动评级。
+- 人工审核在 **收录审核** 抽屉中完成：
+  - 人工通过 → **已通过 + F（全量收录）**，自动入队全量历史抓取。
+  - 人工驳回 → **已驳回**（`human_rejected`），驳回理由必填，可推送提交人。
+  - 人工结论优先于规则/AI；CSAM 红线不可被人工覆盖，仍按安全策略拒绝/下架。
+- 三天审核期是**人工处理窗口/SLA**，不是“观察三天自动通过”。
+- 审核结论同时写 `peer_reviews`（`verdict / reason_code / source / note`），`source = rules | ai | admin`；人工操作记入操作日志。
 
-接口：`POST /api/admin/submission-reviews/{id}/review`
+接口：`POST /api/admin/admission-reviews/{id}/review`
 
-## 4. 通过后的榜单副作用
+## 4. 状态、评级与自然位次
 
-审核通过时按 `ranking_weights`（`app_settings` 键 `ranking_weights`）计算评分，并写入 `ranking_entries`：
+### 4.1 状态列
 
-- 频道：`channel` +（有视频信号时）`video` + `newcomer`
-- 群组：`group` +（有视频信号时）`video` + `newcomer`
-- 人工矫正为 `video` 时：`video` +（达到新秀门槛）`newcomer`
+`待审核 / 待评级 / 已通过 / 未通过 / 已驳回 / 已下架`
 
-条目 `meta` 包含 `source=algorithm`、`submission_id`、`scope=peer/peer_video`、算法分与权重版本。人工条目不会被算法条目覆盖；排序仍保持 `pinned → sort → score`。
+- `pending_review` 待审核
+- `pending_rating` 待评级
+- `approved` 已通过
+- `rejected` 未通过（规则/AI 初筛拒绝）
+- `human_rejected` 已驳回（人工驳回）
+- `down` 已下架
 
-## 5. 算法权重
+### 4.2 评级列
 
-后台：`收录管理 → 算法权重`（`GET/POST /api/admin/algorithm-weights`）。
+只读显示 `D+ / E+ / F+ / G+`（未评级为空）；人工不选择评级。
+
+- **G（浅收录）**：AI 初筛通过；建卡片 + 首屏样本索引，可搜、可进榜，不触发全量历史抓取。
+- **F（全量收录）**：人工确认通过；触发全量历史抓取，进入新秀期。
+- **E**：F 满 30 天自动升级；具备智能推荐准入门槛。
+- **D**：预留；自然流量每页顶级位次扶持。
+- 内容只是索引，真正权重来自主体（频道/群组）综合档案；F 是第一个可计算整体档案的层级；内容排序后续基于主体档案混合维度，当前不单独设计内容评分算法。
+
+### 4.3 列表列与抽屉
+
+- 风控审核改名 **收录审核**；列表列：`渠道 / 来源 / 类型 / 人数 / 状态 / 评级 / 分类 / 标记 / 查看`。
+- 类型、分类为行内选择器；评级、标记只读；查看打开抽屉。
+- 抽屉为唯一人工通道：基本信息 / AI 初筛产出 / 人工审核 / 审核操作（收录/驳回 + 类型 + 驳回理由 + 应用）。AI 产出预填，人工可改并保存到 `human_result`；纯人工时为空表单。
+
+### 4.4 自然位次与广告扣减
+
+- 搜索与智能推荐每页自然位次（不含广告）暂定 10 个：`4D / 3E / 2F / 1G`，D 在顶部。
+- 广告占位按从低到高顺序扣减（`G → F → E → D`），**没有“始终至少保留 1 个 D”的保证**。
+- 若广告占满整页，第一页直接全部展示广告，不做自然位次计算；无广告页按 `4D / 3E / 2F / 1G`。
+- 配额配置化，不写死。
+
+## 5. 通过后的榜单副作用
+
+审核通过后由统一榜单重算（`recompute_rankings`）读取 `tg_peers` 当前状态/评级并生成四榜快照：
+
+- 频道：`channel` +（有视频信号时）`video` +（F 档且在窗口内）`newcomer`
+- 群组：`group` +（有视频信号时）`video` +（F 档且在窗口内）`newcomer`
+- 新秀榜只收 **F 档** 且在 30 天窗口内；F 满 30 天 → E，不再进新秀榜。
+
+## 6. 算法权重
+
+后台：`运维管理 → 规则中心 → 收录规则`（`GET/POST /api/admin/algorithm-weights`）。
 
 - 四榜权重都要求各分项和为 `1.00`（允许 ±0.05）。
 - 另含群组/频道/新秀准入门槛。
 - 配置保存到 `app_settings`，不写死在前端或 Rust 常量里；下一次审核/重算立即读取。
 
-## 6. 收录列表
+## 7. 收录列表
 
-后台：`收录管理 → 收录列表`（`GET /api/admin/collection-items?kind=...`）。
+后台：`运维管理 → 内容收录`（`GET /api/admin/collection-items?kind=...`）。
 
 - `kind=all|channel|group|video|photo|music|message|bot|file`
 - 频道/群组来自 `tg_peers`；其余来自 `indexed_documents`。

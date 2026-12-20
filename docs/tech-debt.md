@@ -52,7 +52,7 @@
 - **状态**：已解决（2026-12-17：新秀榜改由 `tg_peers.tier = E` 与 `tier_since` 起算 30 天，不再使用 `peer_first_indexed`）
 - **位置**：`StorageRepository::peer_first_indexed`（`MIN(indexed_documents.indexed_at)`）
 - **现状**：已通过审核但尚未产出文档的 peer 不进新秀榜；已有历史文档后被审核通过的 peer 以历史文档时间为准，不算新收录。
-- **处理方向**：如需把「人工审核通过时间」也计入首次收录，可在 `submission_reviews` 审核通过时补写 `peers.first_indexed_at` 或在 `load_first_indexed` 中合并 `reviewed_at`。
+- **处理方向**：如需把「人工审核通过时间」也计入首次收录，可在 `admission_reviews` 审核通过时补写 `peers.first_indexed_at` 或在 `load_first_indexed` 中合并 `reviewed_at`。
 
 ## TD-004 榜单「受益人」的收益归属映射未完整实现
 
@@ -75,7 +75,7 @@
   - `keyword_collect` 真实执行：executor 租约（支持渠道 `bound_account` 绑定）→ `resolve_username` → 发关键词 → 轮询机器人回复 → 解析 URL/WebView 按钮与文本 `t.me` 链接 → 解析回调按钮并通过 `messages.GetBotCallbackAnswer` 递归翻页到 `max_pages` → 去重落 G 档；超时/失败记录来源 `last_error` 并保留任务重试；FloodWait 回写账号状态。
   - `listener` 账号通过 `stream_updates` 监听已启用搜索群，仅提取非 bot 用户文本关键词入队 `group_listen`（60s 同词去重）。
   - 前台搜索（Bot `send_search` / MiniApp `explain_search` `record_search=true`）异步触发 `own_search` 高优先级任务（1000）；已有 queued 同词任务通过 `boost_collection_task` 提权，不抢占执行中任务；无渠道/无健康 executor 时自动不入队。
-  - `collection_switches`（`federation_search_enabled` 默认开、`harvest_enabled` 默认关）后台可切换；打开顺路采集后为 G 档线索自动创建 `link_collect` 子任务。
+  - 搜索时聚合与顺路采集已停用；第三方搜索只作采集适配器。
 - **剩余**：真实第三方机器人 UI/翻页按钮文案可能不同，需要真号联调后按 `parser_version` 细化解析；监听外部群时当前以群消息文本本身为关键词（必要时可加清洗规则）；运行中新增 `listener` 角色需重启会话才建立更新流。
 
 ## TD-010 G 档线索按来源关键词可检索的索引归因
@@ -99,7 +99,7 @@
 - **发现时间**：2026-12-17
 - **位置**：`crates/sousou-bot/src/group_modules.rs`、`group_settings`
 - **现状**：已执行：屏蔽词删消息、欢迎文本+按钮、简易按钮入群提示、搜索门禁/限速/长度/去重、搜索消息延迟删除（`bot_jobs`）。未执行：完整入群验证状态机（私聊深链/超时/离群重入/人工接管）、搜索验证码 6 题型、欢迎模板变量与自动清理、广告链接白名单/关键词拦截/转发媒体拦截/刷屏、定时群发、关键词回复、频道 `channel_post` 自动收录与权限核验、定时/置顶广告与增长执行。
-- **处理方向**：后续群管迭代直接复用 `bot_jobs` + `group_events` 租约/去重主干；`channel_post` 收录复用 `collection_tasks`（权限核验后入队），不新起平行机制。
+- **处理方向**：后续群管迭代直接复用 `bot_jobs` + `group_events` 租约/去重主干；`channel_post` 收录复用统一收录审核与 `CrawlTask`（权限核验后入队），不新起平行机制。
 
 
 ## TD-013 用户封禁仅后台记录，尚未接入拦截执行

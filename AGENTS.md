@@ -96,7 +96,7 @@
 - **P0 基线保护**：R-01 golden tests · R-02 `VERTICAL_PROFILE` 默认 video · R-03 分支 `refactor/generalize`
 - **P1 泛化契约（行为不变）**：R-10 `VerticalProfile` trait · R-11 `SearchRequest` 去 `video_filter` 改 `facets` · R-12 管线阶段化 · R-13 索引入口 · R-14 `0008_generalize.sql` · R-15 `categories/facets` · R-16 bot 快捷筛选配置化
 - **P2 极搜业务模型**：R-20 `keywords/keyword_targets` · R-21 关键词权重进排序 · R-22 后台关键词/菜单/群管页面 · R-23 群内运营模块 · R-24 统一 `resolve_peer()`（t.me 卡片 → Bot API getChat → MTProto）· R-25 `search_logs` 扩列
-- **P3 聚合与分布式采集**：R-30 `sousou-federation` · R-31 快照表 · R-32 cursor + section 搜索接口 · R-33 `tasks` 租约 + `collector_nodes` · R-34 `sousou-agent` · R-35 拆 `collector-control`
+- **P3 采集与分布式节点**：R-33 `tasks` 租约 + `collector_nodes` · R-34 `sousou-agent`；第三方搜索仅采集适配器，搜索时聚合已停用。
 - **P4 预留扩展缝**：R-40 outbox 事件 · R-41 `profile_version` · R-42 `resource_owner` + 能力权限 · R-43 指标/API 版本化 · R-44 `bot_instances.profile`
 
 ## 10. 协作规则
@@ -129,7 +129,7 @@
 
 - 单色 chrome；颜色只表达含义（状态、金额方向、评级）。不做渐变、重阴影。
 - 状态三色：**已收录绿 / 待审核黄 / 已下架红**。
-- 资源档位与广告档位分开：资源生命周期为 **G 最低 → F 已采集待认领 → E 已收录·新秀扶持期 → D 已收录·扶持期满**（D/E 搜索同权）；A/B/C 保留给广告档位（按时长租用）。旧 A–E 质量评级不再用于资源展示；颜色：D 灰蓝、E 蓝、F 琥珀、G 灰。
+- 资源档位与广告档位分开：资源生命周期为 **G 浅收录 → F 全量收录·新秀期 → E 新秀期满 → D 预留**；A/B/C 保留给广告档位（按时长租用）。旧 A–E 质量评级不再用于资源展示；颜色：D 灰蓝、E 蓝、F 琥珀、G 灰。
 - 内容过滤：🔞 与白点都放在 20×20 同盒子里，垂直对齐。
 - 导航图标用内联 SVG，不用 emoji；侧栏一级多子项默认折叠（一次只开一个），单页一级项直接跳转（如「控制中心」）。
 - 侧栏可收起为图标栏；折叠状态存 `localStorage` 的 `sousou.admin.nav.collapsed`，移动端不启用折叠。
@@ -189,16 +189,16 @@
   - 用户列表：`渠道 / 来源 / 频道/群组 / 状态 / 近期搜索 / 广告 / 推广金 / 群收益 / 累计收益 / 累计充值 / 当前余额 / 操作`。状态正常时操作 = 封禁，封禁时操作 = 解除；频道/群组数量可点击跳频道群组并按来源筛选。
   - 频道群组：`渠道 / 来源 / 类型（含资源） / 人数 / 状态 / 评级 / 分类 / 操作（下架）`。
   - 内容收录：`渠道 / 来源 / 类型（含资源） / 内容（含内容链接） / 状态 / 指标 / 分类 / 操作（下架）`。
-  - 风控审核（原审核风控 / `#submission-queue` 兼容）：`渠道 / 来源 / 类型（含资源） / 人数 / 状态 / TGCred / 质量 / 分类 / 操作 / 详情`。
+  - 收录审核（原风控审核 / `#submission-queue` 兼容）：`渠道 / 来源 / 类型 / 人数 / 状态 / 评级 / 分类 / 标记 / 查看`。
   - 处置风险（原举报处理 / `#reports`）：`渠道 / 来源 / 类型 / 内容 / 状态 / 原因 / 操作（下架 / 警告 / 忽略）`；同时承载用户举报与风险预警事件，除原因外展示口径一致。
 - 顶部工具栏统一：`选择器 → 输入框 → 搜索 → 刷新`；资源/审核/风险页选择器顺序固定为 `渠道 / 来源 / 类型 / 内容 / 状态 / 分类`（无该维度的页面省略）；用户列表为 `渠道 / 状态`；处置风险不含分类选择器。
-- 状态选项：用户列表 `全部状态/正常/封禁`；频道群组与风控审核 `全部状态/待采集/观察期/待审核/已收录/已驳回/已下架`；内容收录 `全部状态/观察期/待审核/已收录/已下架`；处置风险 `全部状态/待处理/已下架/已警告/已忽略`。
+- 状态选项：用户列表 `全部状态/正常/封禁`；频道群组与收录审核 `全部状态/待审核/待评级/已通过/未通过/已驳回/已下架`；内容收录 `全部状态/待审核/待评级/已通过/未通过/已驳回/已下架`；处置风险 `全部状态/待处理/已下架/已警告/已忽略`。
 - 分类全部平级：UI 不区分主题分类 / 风险分类，不分组、不加 kind 文案；风险分类与普通分类共用同一分类字典与筛选。
-- 列表表头统一居中；6 选择器页面（频道群组 / 内容收录 / 风控审核 / 处置风险）顶部选择器宽 88px（132 × 2/3）；列表内频道/群组类型只读标签，不再使用行内选择器，统一使用风控审核页的类型标签样式（宽度随内容约 60px；在纵向 `.cell-main` 中必须置于 `.row` 内或 `align-self: flex-start`，避免被 flex stretch 拉宽）。
-- 按钮语义：处置风险的下架红、警告黄、忽略绿；风控审核的收录绿、驳回红。红/黄/绿语义按钮统一为描边样式（透明底 + 语义色文字与边框，悬浮时才铺浅色底），不要实心填充。内容收录的指标列按四行展示（转发/表情/评论/浏览）。
+- 列表表头统一居中；6 选择器页面（频道群组 / 内容收录 / 收录审核 / 处置风险）顶部选择器宽 88px（132 × 2/3）；列表内频道/群组类型只读标签，不再使用行内选择器，统一使用风控审核页的类型标签样式（宽度随内容约 60px；在纵向 `.cell-main` 中必须置于 `.row` 内或 `align-self: flex-start`，避免被 flex stretch 拉宽）。
+- 按钮语义：处置风险的下架红、警告黄、忽略绿；收录审核的收录绿、驳回红。红/黄/绿语义按钮统一为描边样式（透明底 + 语义色文字与边框，悬浮时才铺浅色底），不要实心填充。内容收录的指标列按四行展示（转发/表情/评论/浏览）。
 - 规则中心顶部容器按钮统一：收录规则为「保存」，下架规则为「下架」，下架规则与命中规则的全量重审按钮统一为「重审」；下架规则顶部搜索输入框与命中规则页一样自适应占满可用空间。
-- 状态标签语义：`待审核`、`待处理`统一用黄色（`warn`），`观察期` / `观察中`用橙色（`orange`）；明暗主题下保持一致，不要误改 `待打款`、`待支付` 等其它状态的既定配色。
-- 审核详情抽屉：展示收录时快照（`submission_reviews.snapshot`，缺字段用当前值回填）与收录以来逐日指标 / 能力 / 管理员状态。
+- 状态标签语义：`待审核`、`待处理`统一用黄色（`warn`），`待评级` 用橙色（`orange`）；明暗主题下保持一致，不要误改 `待打款`、`待支付` 等其它状态的既定配色。
+- 审核详情抽屉：唯一人工通道，展示基本信息 / AI 初筛产出（可编辑为人工结论）/ 审核操作（收录/驳回 + 类型 + 驳回理由 + 应用）。
 - 数据：迁移 `0032` 增加 `source_bot_username`、`snapshot`、`user_bans`；迁移 `0033` 扩展 `content_reports`（`event_type=report|risk_warning`、`snapshot`、状态增加 `warned`）；风险事件统一入口 `create_moderation_event`；风险预警自动触发待接算法（TD-014）。
 - 频道群组页面不再保留历史设置 / 恢复 / 详情抽屉；用户封禁当前仅后台记录，搜索拦截待后续接入（TD-013）。
 
@@ -220,11 +220,15 @@
 - 不扩大范围：未明确要求不引入新依赖、不重写前端框架、不拆微服务、不改 video 基线、不弱化 SafetySentinel。
 - 参考项目 `../suoyin/` 只读；运行时文件统一放 `../scripts/runtime/<task>/`。
 - 用户偏好：页面干净、少说明文字；列表以观察+操作为导向；能行内解决就不弹窗；能配置就不硬编码。
+- 协作协议（2026-12-20 锁定）：需求理解、意图复述、点→类举一反三、影响面扫描、边界声明、卡点上报、收尾自检与纠正沉淀，统一遵循 docs/collaboration-protocol.md；该文档是用户沟通偏好与协作方式的权威来源，不能只靠用户重复解释或记住模板。
+- 搜索/采集演进边界（2026-12-20 锁定）：当前以关键词搜索为主链路先行落地；全局 QueryPlan、全局多路召回、统一候选池、成熟度/飞轮、离线教师蒸馏等长期方案仅存档于 `docs/search-evolution-vision.md`，未经重新评估与确认不得作为当前全局改造实施。
+- 第三方搜索采集边界（2026-12-20 锁定）：搜索群 / 第三方 Bot 只作为采集适配器，产出候选链接/用户名并进入 maotan 主流水线（首屏 → 门禁 → 审核 → 历史 → 入库）；不直接进入搜索结果页，当前不做搜索时聚合；不新建平行采集/入库捷径。
+- 收录审核与自然位次（2026-12-20 锁定）：风控审核改名收录审核；列表列 渠道/来源/类型/人数/状态/评级/分类/标记/查看（评级只读 D+/E+/F+/G+，原风险列改名标记）；AI 通过只给 G（浅收录），人工确认自动 F（全量收录），F 满 30 天 E，D 预留；搜索与智能推荐自然位次 4D/3E/2F/1G，广告按 G→F→E→D 从低到高扣减，广告占满整页时首页全广告、不做自然位次计算；详见 docs/submission-review-flow.md。
 
 ## 14. 四榜列表契约与技术债（2026-12-16 锁定）
 
 - 四榜（新秀/频道/群组/内容）后台列表契约见 `docs/ranking-board-contract.md`；技术债登记见 `docs/tech-debt.md`。原「视频榜单」在后台更名为「内容榜单」（内部路由 `ranking-video` 兼容）。四榜直接复用运维管理页面：新秀/频道/群组 = `renderCollection`（频道群组页，`/api/admin/peers/manage`），内容 = `renderCollectionDocs`（内容收录页，`/api/admin/collection-items`）。
-- 榜单限制：四榜只显示生命周期 `active`（已收录）的频道/群组/内容；新秀榜单额外只显示 `tier=E`；频道榜单固定 `kind=channel`、群组榜单固定 `kind=group`；状态筛选锁定「已收录」，频道/群组榜单类型筛选锁定对应类型；内容榜单不限制内容类型。四榜列与工具栏和对应运维页完全一致（新秀/频道/群组 = 渠道/来源/类型/人数/状态/评级/分类/操作；内容 = 渠道/来源/类型/内容/状态/指标/分类/操作），不提供添加按钮。
+- 榜单限制：四榜只显示生命周期 `active`（已收录）的频道/群组/内容；新秀榜单额外只显示 `tier=F`；频道榜单固定 `kind=channel`、群组榜单固定 `kind=group`；状态筛选锁定「已收录」，频道/群组榜单类型筛选锁定对应类型；内容榜单不限制内容类型。四榜列与工具栏和对应运维页完全一致（新秀/频道/群组 = 渠道/来源/类型/人数/状态/评级/分类/操作；内容 = 渠道/来源/类型/内容/状态/指标/分类/操作），不提供添加按钮。
 - 四榜顶部工具栏：新秀/频道/群组榜单只有 `渠道 / 来源 / 类型 / 分类` 选择器；内容榜单为 `渠道 / 来源 / 类型 / 内容 / 分类` 选择器；四榜均不再显示内容/收录（状态）多余选择器（数据固定已收录 active）；均为选择器 → 搜索输入框 → 搜索 → 刷新；不提供添加按钮。
 - 内容分类与命中规则列表不限制内部容器高度（`.table-wrap` 取消 `max-block-size` 限制、`overflow: visible`），随页面自然滚动。
 - 旧榜单列表的「收益功能」列已随页面复刻移除；审核风控能力与收益能力统一仍见 `docs/tech-debt.md` TD-001。
@@ -261,10 +265,10 @@
 - **第三方搜索结果 = 普通资源的生命周期变体（F 档 / 线索级），不是独立数据种类**：
   - 第三方搜索到的链接直接落到与已采集链接相同的两张表：`tg_peers` + `peer:<id>` 卡片，复用现有入库、索引、过滤、去重、搜索与后续采集升级逻辑。
   - **禁止**另建“关键词结果表”或把短期关键词快照作为结果复用的主路径。关键词只作为触发采集任务与来源归因，不是结果实体的主键；最多保留一条极小的“关键词采集任务进度”记录（来源、页码/cursor、状态、租约），不存结果副本。
-  - 字段语义：`tg_peers.status` 的 `pending` 仍是审核扣留、不可搜索；第三方未采集资源应**可被搜索**，优先级单独用一个 tier/collection 字段（如 F 档/未采集）表达，禁止把 `pending` 当 F 档或把 F 档混进审核状态。
+  - 字段语义：`tg_peers.status` 的 `pending` 仍是审核扣留、不可搜索；第三方候选必须先走主流水线与审核，不直接以未评级状态进入搜索结果。
   - 展示权重：F 档低于任意已采集资源；可被搜到，但已采集/自有结果永远排在 F 档之前（F 内部按来源顺序、匹配度、新鲜度）。F 档不参与榜单、质量评级、收录列表默认口径、审核与算法指标；采集成功后同一资源原地升档，自动转入正常权重。
   - 回收/清理：F 档必须有清理或降权策略（长期未被采集/不再被发现的线索不无限堆积），不得把 F 档当成正式收录数据做统计或审核。
-  - 开关语义：聚合搜索开关控制是否调用第三方引擎；顺路采集开关控制是否把第三方结果的链接送入采集队列。关闭聚合不新请求外部；关闭顺路采集不自动入采集队列。已落库 F 档资源的展示范围需在实现前明确（默认仍可搜、低优先级）。
+  - 开关语义：搜索时聚合与顺路采集已停用；第三方搜索只作采集适配器，产出候选进入主流水线。
 - **第三方查询通道**：只能用专用 **MTProto 用户账号**启用/私聊目标搜索 Bot，再转发关键词并解析回复；Bot API 不能 Bot 对 Bot 通信。每个目标 Bot 做来源适配器；每页返回即落资源，同一关键词递归翻完所有页；失败重试一次，再失败回退自有结果。账号池与采集驻留池隔离，限速/健康/熔断。
 - **用户体验与分页**：三端同一结果流；广告位占每页条数名额；广告+已采集结果满足整页时立即返回，不等待第三方；不满足时等待所需页；后续页随着 F 档资源落库自然补在后面，不修改已返回页面。所有“已收录/已采集”判断必须使用统一谓词（资源存在且已采集档），不能拿“peer 存在”当已收录。
 - **安全**：第三方链接进入同一索引前必须走同一 `SafetySentinel` / 黑名单 / 过滤入口；不得因为来自聚合源而绕开安全与内容过滤。
@@ -301,31 +305,31 @@
 - **采集路由**：公开频道/群优先 `t.me/s` web mirror（0 协议号）；相似频道/私密 invite/私密群内容走对应角色协议号；第三方关键词执行走 executor 池；用户搜索本身和 Bot 管理员提交不消耗协议号（仅当需要第三方补数据时才触发 executor；公开提交走 web mirror，私密提交仍需 resident）。
 - **账号角色维护**：`POST /api/crawler/accounts/{id}/roles`（admin token）更新内存池与数据库；后台「采集管理 → 采集账号」展示角色并可配置。`listener` 角色负责搜索群更新流（需在会话加载时具备该角色，运行中新增需重启）。
 
-### 16.4 采集编排契约（2026-12-17 锁定）
+### 16.4 采集编排契约（2026-12-20 收敛）
 
-- **一条主干 + 配置分支**：统一采集任务队列 `collection_tasks`（迁移 `0030_collection_orchestration.sql`）+ 渠道配置 `collection_sources`；禁止另建平行结果表/缓存表。
-- **任务类型**：`keyword_collect`（关键词 → 第三方搜索结果链接 → G 档资源）、`link_collect`（链接/资源补采集）、`submission_collect`（收录申请采集）；状态 `queued / processing / done / failed`，租约字段 `lease_owner / lease_until / attempts`，PostgreSQL 领取用 `FOR UPDATE SKIP LOCKED`。
-- **渠道配置**：`search_group`（mode: `listen` 被动监听 / `active` 主动搜索 / `listen_active` 两者）与 `third_party_bot`（mode: `active` / `fallback` 回退）。搜索群优先，第三方 Bot 只做回退；被动监听渠道不执行主动搜索。
-- **结果落盘**：关键词结果直接落统一资源 `tg_peers.tier = G` + `peer:<id>` 搜索卡片（`ingest_peer_clue`，不升级已有 F/E/D，不降级）；G 首次采集成功由 `ingest_peer` 升 F，认领/审核通过升 E，E 满 30 天毕业 D。来源归因写在任务 `payload`（`keyword / source_name / result_peer_ids`），采集列表反查展示，不另建表。
-- **调度 worker**：`ThreeChannelCrawler::spawn_collection_workers` 随 `CRAWLER_ENABLED=true` 启动；`COLLECTION_WORKER_CONCURRENCY` 可调。`keyword_collect` 真实执行走 `executor`/`executor_reserved` 租约：`resolve_username` 渠道目标 → 发关键词 → 轮询机器人回复 → 解析 URL/WebView 按钮与文本 t.me 链接 → 点击“下一页”类回调按钮（`messages.GetBotCallbackAnswer`）递归翻页到 `max_pages` → G 档入库。`payload.mock_results` 仍作为离线适配器用于测试；`send_start` 可先发 `/start` 再发关键词。
-- **搜索群监听**：`listener` 角色账号在加载会话时建立 `client.stream_updates`，只接收用户文本关键词（忽略 bot 消息、命令、链接、超长文本），按已启用的 `search_group`（`listen` / `listen_active`）匹配群聊并创建 `group_listen` 任务（60s 同词去重）。运行中新增 `listener` 角色需重启/重载会话才会建立更新流（日志会提示）。
-- **两个开关（`app_settings.collection_switches`）**：`federation_search_enabled` 默认 `true`；`harvest_enabled` 默认 `false`。后台「采集列表」工具栏可即时切换，`GET/POST /api/admin/collection-switches`。
-- **前台搜索触发聚合**：Bot `send_search` 与 MiniApp `/api/search/explain`（仅 `record_search=true`）异步调用 `trigger_own_search`，不阻塞搜索响应；仅当聚合开关开启、存在可主动搜索的启用渠道、且至少一个健康 executor 账号时入队 `own_search` 高优先级任务（priority 1000；已有 queued 同词任务会被 `boost_collection_task` 提权，执行中任务不抢占）。
-- **顺路采集**：`harvest_enabled=true` 时，`keyword_collect` 对本次新入库/仍是 G 档的线索去重后创建 `link_collect` 子任务（`trigger=harvest`、`parent_task_id` 指向父任务）；关闭时只落可搜索 G 档，不创建链接采集任务。
-- **后台「采集管理」导航**：采集列表（分类选择器 + 生命周期资源）/ 采集队列（采集中、待采集、完成、失败 + 添加任务 + 失败重试）/ 渠道配置 / 采集账号 / 采集节点。旧 `#crawler` 重定向到 `#crawl-list`；不再保留采集总览 KPI 与投喂表单。
-- **接口**：`GET/POST /api/admin/collection-sources`、`DELETE /api/admin/collection-sources/{id}`、`GET/POST /api/admin/collection-tasks`、`POST /api/admin/collection-tasks/{id}/retry`、`GET /api/admin/collection-list`；`immediate=true` 固定优先级 100 插队，普通入队默认 10。
+- **一条主干 + 配置分支**：不再保留 `collection_tasks` / `collection_sources` 平行采集层；第三方搜索只作为采集适配器，产出候选链接/用户名并进入 maotan 主流水线（首屏 → 门禁 → 审核 → 历史 → 入库），不直接进入搜索结果页。
+- **旧任务层已删除**：`keyword_collect` / `link_collect` / `submission_collect`、渠道配置、搜索群监听、后台采集队列页面均不再保留；候选链接/用户名统一进入 `CrawlTask` 主流水线。
+- **采集适配器**：搜索群 / 第三方 Bot 只负责产出候选链接或用户名；不直接落搜索卡片、不直接进搜索结果页。
+- **结果落盘**：采集到的候选必须走统一主流水线；`tg_peers.tier` 只由审核流程写入（G/F/E/D），空串=未评级；重采集不覆盖已有评级。
+- **调度 worker**：只保留 `ThreeChannelCrawler` 主流水线（web mirror / 相似频道 / 私密邀请 / 文章抽取）；不再启动平行采集 worker。
+- **搜索群监听**：已删除（`listener` 角色、更新流、`group_listen` 均不再保留）。
+- **聚合/顺路采集开关**：已删除（`collection_switches`、搜索时聚合、顺路采集均不再保留）。
+- **搜索时聚合已停用**：Bot / MiniApp 只走自有索引搜索；第三方搜索仅采集适配器，不参与搜索响应。
+- **顺路采集已停用**：候选采集由独立采集适配器统一进入主流水线，不在搜索热路径触发。
+- **后台导航**：任务管理仅保留「任务队列」（用户搜索任务台账）；旧采集队列/采集列表/渠道配置/采集账号/采集节点页面与接口已删除；旧 `#crawler` 重定向到 `#task-queue`。
+- **接口**：旧 `collection-*`、`federation/*`、`collection-switches` 接口已删除；采集入口只保留 `/api/admin/seeds` 与收录审核。
 
 ### 16.5 任务管理 / 用户搜索任务 / 群内搜索门禁契约（2026-12-17 锁定）
 
   - **导航**：`采集管理` 改名 `任务管理`，子导航固定为 `任务队列 / 采集队列 / 采集列表 / 渠道配置 / 采集账号 / 采集节点`；`收录管理` 改名 `运维管理`，子导航固定为 `用户列表 / 频道群组 / 内容收录 / 风控审核 / 处置风险 / 规则中心（收录规则 / 下架规则 / 命中规则）`（用户管理与内容治理不再独立成一级导航）。
-- **两张任务表语义分离**：`search_tasks` 是**用户搜索任务台账**（Bot 私聊 / 自有搜索群 / MiniApp / inline / deep link），每次新搜索写一条，翻页/筛选/回调只更新同一条并写统一 `traffic_events`（任务时间线是 `traffic_events` 的只读投影；原 `search_task_events` 表已由 0045 回填移除）；它不是 worker 抢租约的队列。`collection_tasks` 仍是后台**采集队列**，通过 `search_task_id` 关联由搜索派生的 `keyword_collect` 任务。
-- **任务字段**：`status = running | done | failed`；`aggregation_state = not_needed | disabled | queued | running | done | failed`；聚合搜索开关关闭时也必须记录任务（`aggregation_state=disabled`），不因开关关闭丢记录。记录首屏耗时（`latency_ms`）、结果数、消息 ID、交互次数、revision、过期时间（24h）。
+- **两张任务表语义分离**：`search_tasks` 是**用户搜索任务台账**（Bot 私聊 / 自有搜索群 / MiniApp / inline / deep link），每次新搜索写一条，翻页/筛选/回调只更新同一条并写统一 `traffic_events`（任务时间线是 `traffic_events` 的只读投影；原 `search_task_events` 表已由 0045 回填移除）；它不是 worker 抢租约的队列。旧 `collection_tasks` / `aggregation_state` / `collection_task_id` 已清理。
+- **任务字段**：`status = running | done | failed`；记录首屏耗时（`latency_ms`）、结果数、消息 ID、交互次数、revision、过期时间（24h）。不再保留 `aggregation_state`。
 - **点击口径**：结果/广告外链统一走 `/r/{token}`（私聊 `token_bound`、群聊/转发 `unknown`，不冒充真实点击者）；MiniApp 点击经 `POST /api/traffic/open`（`initData` 已验证用户，`exact`）；Bot callback 记录真实 `from.id`。旧 `POST /api/search/task-event` 已移除，全部写 `traffic_events`。
 - **唯一搜索回调引用**：`s:<search_task_id>:...` 直接按任务 ID 取 `SearchTask.keyword`（翻页/筛选不重复计搜索意图）；私聊校验点击者 `tg_user_id == 任务发起人`，自有搜索群允许同群成员点击（点击者写入事件 actor，任务发起人仍在 `search_tasks.tg_user_id`）。`query_token` 仅保留给广告关键词内部回调与旧消息迁移读取，不再用于搜索深链。
 - **群内搜索门禁**（`group_settings`）：`search_enabled`（默认 true）、`search_max_units`（默认 20；半角 1 / 全角 2）、`search_rate_per_user_min`（默认 30）、`search_rate_per_chat_min`（默认 20）、`admin_exempt`（默认 true）。执行顺序：群事件去重 → 群管模块（屏蔽词/欢迎/验证）→ 忽略 bot/匿名/转发/`via_bot`/编辑消息 → `search_enabled` 与 `trigger_mode` → 长度（管理员豁免；超限能删就删）→ 限速（管理员豁免）→ 创建 `search_tasks` → 搜索。关闭搜索不影响欢迎/验证/屏蔽词等群管模块。
 - **通用出站任务 `bot_jobs`**：群内搜索消息延迟删除等“稍后执行”动作统一入队（`lease_owner / lease_until / attempts / dedupe_key`，`FOR UPDATE SKIP LOCKED`），每个 Bot 端点一个调度循环；禁止再用进程内 `sleep` 做延迟清理。后续欢迎清理、验证提醒、定时消息复用同一张表。
 - **事件去重 `group_events`**：按 `(bot_username, chat_id, event_key)` 唯一，消息键为 `msg:<message_id>`，防止 Telegram 重投导致重复欢迎/验证/搜索。
-- **数据库迁移**：统一在 `0031_task_queue_and_group_jobs.sql`；`collection_tasks.search_task_id` 为增量列。
+- **数据库迁移**：统一在 `0031_task_queue_and_group_jobs.sql`；`0047_admission_review.sql` 收敛收录审核与评级。
 
 
 
@@ -353,7 +357,7 @@
 - **命令基线**（SOSO 采集版全集，2026-12-18 对齐）：私聊 `/start /help /hotkeys /rank /key /stickers /invite /submit /recharge /report /privacy /cancel`；群成员 `/s /so /msgrank /mygroup /verify /report`；群管理 `/config /reload /stats /warn /warns /unwarn /tag /untag /grouptools /poll /quiz /save /guide /guard /mute /unmute /ban /unban /kick /del /report`。未实现命令（`/key /stickers /privacy /msgrank /reload /stats /tag /untag /grouptools /poll /quiz /save /guide /guard`）已登记到 `commands.rs` + Planned 能力，由统一 `planned_page()` 响应（群管理员类命令非管理员静默）。`/help` 进入帮助树节点；命令解析统一走 `command_args()`（兼容 `/cmd@bot`）。
 - **模块边界**：`handlers.rs` 只做更新入口；回调分派在 `callbacks.rs`；页面渲染在 `pages.rs`；菜单树在 `menu.rs`；输入态在 `input.rs`（`PendingInput`，统一 10 分钟 TTL）；不允许在 handlers 里继续堆页面文案与键盘拼装。
 - **群管与命令（2026-12-18）**：`group_modules.rs` 执行违禁词/链接清理/转发清理/频道马甲清理/反刷屏/入群验证/欢迎消息；治理命令 `/warn /unwarn /warns /mute /unmute /ban /unban /kick /del` 与 `/s /so /mygroup /verify` 已上线，全部实时验权并写审计。`/config` 为 PageView 面板，与 MiniApp 群组配置共用 `group_settings` + `group_security:<chat>`。`PendingInput` 已覆盖充值/收录/举报三类输入态。
-- **聚合搜索首屏契约（2026-12-18）**：Bot 与 MiniApp 共用 `sousou_crawler::collection::{start_search_aggregation, wait_for_keyword_task, aggregation_wait_timeout}`（禁止在两端各写一套）。自有结果（`hits` + `top_ad`）已填满一页 → 立即返回，第三方任务后台继续补后续页；不足一页 → 等待该关键词采集任务（`AGGREGATION_WAIT_SECS` 默认 12s），`done` 后重跑一次搜索纳入 G 档线索，`failed`/超时只返回自有结果。关键词任务失败在 worker 自动重试一次（配置类错误除外），手动重试仍走 `/api/admin/collection-tasks/{id}/retry`。`search.aggregate` 状态为 Ready。
+- **搜索时聚合已停用（2026-12-20 锁定）**：Bot / MiniApp 只走自有索引搜索；第三方搜索只作采集适配器，产出候选链接/用户名并进入 maotan 主流水线，不直接进入搜索结果页。旧 `collection::*`、`federation_*`、`/api/federation/snapshot`、`collection-switches` 已删除。
 - **后台编排适配器 v3（2026-12-18）**：`GET /api/admin/orchestration-schema` 为唯一 schema（能力+arg_spec、`pages::BUILTIN_PAGES`、榜单、动作、特殊页、kinds、click_modes、品牌、`menu_button_text`、`input_field_placeholder`、`reply_keyboard`、`commands`）；`GET /api/admin/menu-preview` 支持 `node_id` / `capability+args` / `uid+name`；`POST /api/admin/bot-simulate` 以同一套 `PageView` + `SearchEngine` 处理模拟输入（`/start` `/help` `/cancel`、已注册命令、ReplyKeyboard 文本、关键词搜索），后台手机内可直接输入消息/命令并看到与线上 Bot 同源的返回。手机采用与 TG 客户端同构的输入栏：左侧 BotMenuButton（品牌模板）、附件、输入框（展开态占位 `🔍 输入关键词搜索...` / 收起态 `输入消息...`）、右侧按钮合并态 3 个（展开键盘/表情/麦克风）、展开态隐藏表情仅保留收起键盘/麦克风，下方 ReplyKeyboardMarkup 行（🏠 首页 / 🧭 发现 / 👤 我的，与 `handlers::REPLY_KEYBOARD` 同源）；客户端原生按钮（附件/表情/麦克风、资料页消息/静音/更多）只提示不伪造配置。右侧面板与手机同高（`min(760px, calc(100vh - 170px))`）、紧贴屏幕内滚动、无底部操作区与「可见性与状态」（启停/可见范围改由右键菜单切换）；按钮标题为单一 emoji+文案输入框；页面正文回显当前真实内容（内置正文未自定义时只读回显，编辑即覆盖，可「恢复内置」），变量 chip 与正文高亮同色且显示中文 `{品牌}/{英文}/{频道}/{备用}`；所有长说明收敛为 `?` 正圆帮助按钮（点击弹出、点别处/Esc 自动消失）；保存自动落 `menu_items` 并刷新同源预览。【v3.3 补充】模拟输入框键入 `/` 按 `commands` 的 private 可见命令弹出与 TG 同款补全列表（前缀过滤、↑↓/Tab/Enter/Esc、点击即发送，风格左对齐）；输入任意非空内容自动收起展开的 ReplyKeyboard（保留焦点与光标）；手机与右侧面板高度 `calc(100vh - 132px)`（页面不出现外层滚动）、手机列宽 450px、聊天区 `flex:0 0 auto` 内容 + 滚轮/触控滚动；右侧面板容器不内滚（`overflow:hidden`），顶部标题+触发方式同行、动作目标独占一行并使用可搜索下拉（`createSearchableSelect`，fixed 弹层可搜索筛选），页面正文/根欢迎语编辑器 `is-grow` 弹性填满剩余空间；管理页预览身份固定 `uid=88888888`（`name=用户88888888`），移除 UID 输入；左下角 BotMenuButton 可直接左键选中（`.is-selected`）、双击打开 `/feed`、右键编辑/恢复，右侧面板编辑其品牌模板 `brand_menu_button`（自动保存 `/api/admin/brand`）并展示只读点击目标，不再在根面板显示静态「左下角按钮」组件。【v3.4 补充】节点面板「按钮标题」「触发方式」等宽 1:1；动作目标的可搜索下拉将当前选中项说明（能力分组/Ready/Planned、内置页说明、榜单/动作/特殊页描述等）内嵌在选择器触发器的选项名后以浅色文本展示，下拉列表仍只显示名称，不再在下方堆 `.bot-target-meta` 信息卡（只保留可交互项：能力参数、URL 配置、前往配置链接）。Bot 资料页按对话页面板同一逻辑重写：右侧仅显示 Bot API 可编辑的三项（Bot 名称 `setMyName` / 简介 `setMyShortDescription` / 描述 `setMyDescription`），去掉「机器人资料」与「机器人名称」重复标题、只读徽章与底部说明行；简介/描述复用页面正文的变量高亮编辑器 + 变量色块 + 字符计数 + 恢复默认，保存改为与节点/菜单一致的 700ms 防抖自动保存（共用 `saveState`），不再单独提供保存按钮；手机资料页标签简化为「简介 / 描述」，不再显示技术方法与说明脚注。禁止在 admin.js 重新拼装 Telegram 键盘或复制后端枚举。
 - **SOSO 菜单对齐（2026-12-18 复核）**：根菜单为 SOSO 8 个入口（4 行 × 2 列）：`🔥热搜/🧭发现`、`🏆群频道榜/👤我的`、`🤝帮助/🎁赚钱`、`👥群组管理/📣频道管理`，最后一行独占 `🤖 克隆机器人`（迁移 `0046`）；不再拼接固定入口行（WebApp/拉我进群/内联搜索），常驻 BotMenuButton 统一由品牌组件 `brand_menu_button` 模板展开（默认 `{英文}发现`），由 `setChatMenuButton` 下发。群组/频道管理页由 `render_me_assets` 动态渲染资产按钮（`g:<chat>:view`）与 `➕ 添加新群组/新频道 ↗`。`申请提现` 走 `a:wallet.withdraw`（PendingInput::WithdrawRequest，`金额 地址`）。默认菜单种子与迁移 `0037_bot_menu_soso_alignment.sql`、`0046_clone_bot_home_menu.sql` 同步。
 - **Bot 克隆机器人页（2026-12-19 重做）**：`me_clone_bot` 文案以 `body_vars.rs` 模板为唯一来源（参考版：`➕ 克隆{品牌}机器人：` + 4 条说明 + `快捷创建👉 点击此处` + BotFather 手动步骤 + 头像提示）；`render_me_clone_bot` 仅输出模板自带的行内链接变量（`sub_bot::clone_bot_page_vars`：`https://t.me/newbot/<当前Bot>/bot`、`https://t.me/BotFather`、`?start=newbot`、`?start=setuserpic`、`https://t.me/<当前Bot>`），不再输出「开始克隆」按钮或独立 `clone_bot_prompt` 提示页（旧 `a:bot.clone:start` 仅回同一页）。私聊自动识别转发 BotFather Token 消息/纯 Token（`sub_bot::looks_like_bot_token_submission`）并走 `clone_bot_flow`，避免页面嵌套重复。系统级 BOT 初始化/添加时通过 Bot API 10.5 `setMySettings{can_manage_bots:true}` 自动开启 Bot Management Mode（`managed_bots::enable_management_mode`）；系统 BOT 使用 `managed_bots::ManagedBotPolling` 原始长轮询显式订阅 `managed_bot`（teloxide 0.17 尚无该 AllowedUpdate 变体），收到后 `getManagedBotToken` 取 Token 并自动走 `bind_bot_instance(UserClone)`（`handle_managed_bot_update` 与手动转发共用 `send_clone_success`）。

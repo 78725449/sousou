@@ -63,7 +63,6 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/webapp/invite-link", get(webapp_invite_link))
         .route("/api/search/like", post(webapp_like_result))
         .route("/api/dimensions", get(console::public_dimensions))
-        .route("/api/federation/snapshot", get(console::public_federation_snapshot))
         .route("/api/menu", get(console::public_menu))
         .route("/api/brand", get(console::public_brand))
         .route("/api/rankings", get(console::public_rankings))
@@ -760,7 +759,6 @@ async fn explain_search(
                 keyword: body.query.trim().to_string(),
                 filters,
                 status: "running".to_string(),
-                aggregation_state: "not_needed".to_string(),
                 ..Default::default()
             })
             .await
@@ -774,7 +772,6 @@ async fn explain_search(
         None
     };
 
-    let raw_query = body.query.trim().to_string();
     let req = SearchRequest {
         raw_query: body.query.clone(),
         category_filter: body.category.as_deref().and_then(DocKind::from_str_lossy),
@@ -801,53 +798,8 @@ async fn explain_search(
         identity_source: actor.identity_source.as_str().to_string(),
     };
 
-    // 与 Bot 共用的聚合搜索首屏策略（唯一实现见 sousou_crawler::collection）：
-    // 自有结果（含广告）填满一页立即返回；不足一页等待第三方任务（失败自动重试一次），
-    // 完成后重跑一次纳入 G 档线索；超时/失败只返回自有结果。
-    let mut search_result = st.engine.search(req.clone()).await;
-    if first_search {
-        if let Ok(resp) = &search_result {
-            let stid = task.as_ref().map(|t| t.id);
-            if let Some(ctid) = sousou_crawler::collection::start_search_aggregation(
-                st.engine.storage.as_ref(),
-                &raw_query,
-                stid,
-            )
-            .await
-            {
-                let filled = resp.hits.len()
-                    + resp.ranked_ads.len()
-                    + usize::from(resp.top_ad.is_some())
-                    >= req.page_size;
-                if !filled {
-                    let state = sousou_crawler::collection::wait_for_keyword_task(
-                        st.engine.storage.as_ref(),
-                        ctid,
-                        sousou_crawler::collection::aggregation_wait_timeout(),
-                    )
-                    .await;
-                    if state == "done" {
-                        if let Ok(fresh) = st.engine.search(req.clone()).await {
-                            search_result = Ok(fresh);
-                        }
-                    }
-                    let agg_state = match state {
-                        "done" => "done",
-                        "failed" => "failed",
-                        "timeout" => "queued",
-                        _ => "not_needed",
-                    };
-                    if let Some(id) = stid {
-                        let _ = st
-                            .engine
-                            .storage
-                            .link_search_task_collection(id, Some(ctid), agg_state)
-                            .await;
-                    }
-                }
-            }
-        }
-    }
+    // 第三方搜索只作为采集适配器，不直接进入搜索结果页（当前不做搜索时聚合）。
+    let search_result = st.engine.search(req.clone()).await;
 
     match search_result {
         Ok(resp) => {

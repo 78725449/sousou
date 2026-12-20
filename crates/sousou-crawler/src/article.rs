@@ -108,6 +108,7 @@ impl ArticleExtractor {
             media_fingerprint: 0,
             is_nsfw: false,
             has_vector: true,
+            tier: String::new(),
             views: 0,
             forwards: 0,
             replies: 0,

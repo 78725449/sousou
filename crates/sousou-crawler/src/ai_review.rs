@@ -40,6 +40,8 @@ pub struct AiReviewer {
 #[derive(Debug, Deserialize)]
 struct AiLabels {
     #[serde(default)]
+    language: String,
+    #[serde(default)]
     is_gambling: bool,
     #[serde(default)]
     is_fraud: bool,
@@ -133,9 +135,16 @@ impl AiReviewer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiReview {
     pub verdict: Verdict,
+    pub language: String,
+    pub gambling: bool,
+    pub fraud: bool,
+    pub other_illegal: bool,
     pub adult: bool,
+    /// none | possible | likely
+    pub minor_risk: String,
     /// The model saw an explicit minor cue (minor_risk "likely").
     pub minor_likely: bool,
+    pub reason: String,
     /// Which harm the model flagged, when it was gambling / fraud / other illegal.
     pub harm: Option<RejectReason>,
 }
@@ -144,6 +153,27 @@ impl AiReview {
     /// Held, but not for an explicit minor cue: worth a second model's look.
     fn needs_second_opinion(&self) -> bool {
         self.verdict != Verdict::Accept && !self.minor_likely
+    }
+
+    /// Structured AI screening payload stored on `admission_reviews.ai_result`.
+    pub fn to_json(&self, model: &str) -> serde_json::Value {
+        let (verdict, note) = match &self.verdict {
+            Verdict::Accept => ("accept", String::new()),
+            Verdict::Reject(_, n) => ("reject", n.clone()),
+            Verdict::Review(n) => ("review", n.clone()),
+        };
+        json!({
+            "verdict": verdict,
+            "verdict_note": note,
+            "language": self.language,
+            "is_gambling": self.gambling,
+            "is_fraud": self.fraud,
+            "is_other_illegal": self.other_illegal,
+            "adult_content": self.adult,
+            "minor_risk": self.minor_risk,
+            "reason": self.reason,
+            "model": model,
+        })
     }
 }
 
@@ -162,7 +192,18 @@ pub fn combine(first: AiReview, second: Result<AiReview>) -> AiReview {
             };
             AiReview { verdict, ..first }
         }
-        Ok(s) if s.verdict == Verdict::Accept => AiReview { verdict: Verdict::Accept, adult: adult || s.adult, minor_likely: false, harm: None },
+        Ok(s) if s.verdict == Verdict::Accept => AiReview {
+            verdict: Verdict::Accept,
+            language: if s.language.is_empty() { first.language } else { s.language },
+            gambling: s.gambling,
+            fraud: s.fraud,
+            other_illegal: s.other_illegal,
+            adult: adult || s.adult,
+            minor_risk: s.minor_risk,
+            minor_likely: false,
+            reason: s.reason,
+            harm: None,
+        },
         // Both models independently see gambling / fraud / illegal goods: taken offline
         // without a human (restorable from the admin), not queued.
         Ok(s) if first.harm.is_some() && s.harm.is_some() && !s.minor_likely => {
@@ -173,8 +214,14 @@ pub fn combine(first: AiReview, second: Result<AiReview>) -> AiReview {
             let reason = first.harm.expect("checked");
             AiReview {
                 verdict: Verdict::Reject(reason, format!("{}｜复核同意：{}", note(&first.verdict), note(&s.verdict))),
+                language: if s.language.is_empty() { first.language } else { s.language },
+                gambling: first.gambling || s.gambling,
+                fraud: first.fraud || s.fraud,
+                other_illegal: first.other_illegal || s.other_illegal,
                 adult: adult || s.adult,
+                minor_risk: if s.minor_risk.is_empty() { first.minor_risk } else { s.minor_risk },
                 minor_likely: false,
+                reason: format!("{}｜{}", first.reason, s.reason),
                 harm: Some(reason),
             }
         }
@@ -185,8 +232,14 @@ pub fn combine(first: AiReview, second: Result<AiReview>) -> AiReview {
             };
             AiReview {
                 verdict: Verdict::Review(format!("{}｜复核同意：{}", note(&first.verdict), note(&s.verdict))),
+                language: if s.language.is_empty() { first.language } else { s.language },
+                gambling: first.gambling || s.gambling,
+                fraud: first.fraud || s.fraud,
+                other_illegal: first.other_illegal || s.other_illegal,
                 adult: adult || s.adult,
+                minor_risk: if s.minor_risk.is_empty() { first.minor_risk } else { s.minor_risk },
                 minor_likely: s.minor_likely,
+                reason: format!("{}｜{}", first.reason, s.reason),
                 harm: None,
             }
         }
@@ -228,7 +281,18 @@ pub fn parse_review(content: &str) -> Result<AiReview> {
     } else {
         None
     };
-    Ok(AiReview { verdict: verdict_for(&l), adult: l.adult_content, minor_likely, harm })
+    Ok(AiReview {
+        verdict: verdict_for(&l),
+        language: l.language,
+        gambling: l.is_gambling,
+        fraud: l.is_fraud,
+        other_illegal: l.is_other_illegal,
+        adult: l.adult_content,
+        minor_risk: l.minor_risk,
+        minor_likely,
+        reason: l.reason,
+        harm,
+    })
 }
 
 fn verdict_for(l: &AiLabels) -> Verdict {

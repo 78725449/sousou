@@ -3,7 +3,6 @@ use grammers_client::Client;
 use grammers_mtsender::{InvocationError, SenderPool};
 use grammers_session::storages::MemorySession;
 use grammers_session::types::{DcOption, PeerId, PeerInfo, UpdatesState};
-use grammers_session::updates::UpdatesLike;
 use grammers_session::SessionData;
 use grammers_tl_types as tl;
 use parking_lot::RwLock;
@@ -22,14 +21,12 @@ struct PersistedSessionJson {
     #[serde(default)]
     updates_state: UpdatesState,
 }
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 pub const ROLE_RESIDENT: &str = "resident";
 pub const ROLE_SIMILAR: &str = "similar";
-pub const ROLE_LISTENER: &str = "listener";
 pub const ROLE_EXECUTOR: &str = "executor";
 pub const ROLE_EXECUTOR_RESERVED: &str = "executor_reserved";
 
@@ -38,7 +35,6 @@ pub const ROLE_EXECUTOR_RESERVED: &str = "executor_reserved";
 pub enum AccountRole {
     Resident,
     Similar,
-    Listener,
     Executor,
     ExecutorReserved,
 }
@@ -48,7 +44,6 @@ impl AccountRole {
         match self {
             Self::Resident => ROLE_RESIDENT,
             Self::Similar => ROLE_SIMILAR,
-            Self::Listener => ROLE_LISTENER,
             Self::Executor => ROLE_EXECUTOR,
             Self::ExecutorReserved => ROLE_EXECUTOR_RESERVED,
         }
@@ -58,7 +53,6 @@ impl AccountRole {
         match raw.trim().to_ascii_lowercase().as_str() {
             ROLE_RESIDENT => Some(Self::Resident),
             ROLE_SIMILAR => Some(Self::Similar),
-            ROLE_LISTENER => Some(Self::Listener),
             ROLE_EXECUTOR => Some(Self::Executor),
             ROLE_EXECUTOR_RESERVED => Some(Self::ExecutorReserved),
             _ => None,
@@ -145,10 +139,6 @@ pub struct MtprotoAccountPool {
     similar_daily_cap: u32,
     /// Channels whose recommendations were fetched recently (username -> when).
     similar_done: dashmap::DashMap<String, std::time::Instant>,
-    /// 尚未启动监听流的账号对应的更新接收端（角色随后被改为 listener 时再启动）。
-    listener_receivers: RwLock<HashMap<String, mpsc::Receiver<UpdatesLike>>>,
-    /// listener 监听任务开关：移出 listener 角色时置 false，任务保留但不再入队。
-    listener_flags: dashmap::DashMap<String, Arc<AtomicBool>>,
 }
 
 impl MtprotoAccountPool {
@@ -164,8 +154,6 @@ impl MtprotoAccountPool {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(200),
             similar_done: dashmap::DashMap::new(),
-            listener_receivers: RwLock::new(HashMap::new()),
-            listener_flags: dashmap::DashMap::new(),
         });
 
         if config.tg_api_id > 0 && !config.tg_sessions_json.trim().is_empty() {
@@ -228,7 +216,7 @@ impl MtprotoAccountPool {
 
         let sender_pool = SenderPool::new(mem_session, self.api_id);
         let client = Client::new(sender_pool.handle);
-        let updates_rx = sender_pool.updates;
+        let _updates_rx = sender_pool.updates;
         tokio::spawn(sender_pool.runner.run());
 
         let mut meta = self
@@ -256,7 +244,6 @@ impl MtprotoAccountPool {
         if meta.roles.is_empty() {
             meta.roles = default_crawler_roles();
         }
-        let is_listener = account_has_role(&meta, AccountRole::Listener);
         let _ = self.storage.upsert_crawler_account(&meta).await;
         self.slots
             .write()
@@ -268,10 +255,6 @@ impl MtprotoAccountPool {
                 last_similar_call: None,
                 active_lease: None,
             })));
-        if is_listener {
-            self.listener_receivers.write().insert(id.clone(), updates_rx);
-            self.ensure_listener_stream(&id);
-        }
         info!("Loaded MTProto crawler session '{}'", id);
         Ok(())
     }
@@ -284,7 +267,6 @@ impl MtprotoAccountPool {
         let (key, default) = match role {
             AccountRole::Executor => ("CRAWLER_EXECUTOR_COOLDOWN_SECS", 5),
             AccountRole::ExecutorReserved => ("CRAWLER_EXECUTOR_RESERVED_COOLDOWN_SECS", 2),
-            AccountRole::Listener => ("CRAWLER_LISTENER_COOLDOWN_SECS", 0),
             AccountRole::Resident => ("CRAWLER_RESIDENT_COOLDOWN_SECS", 0),
             AccountRole::Similar => ("CRAWLER_SIMILAR_COOLDOWN_SECS", 0),
         };
@@ -390,11 +372,6 @@ impl MtprotoAccountPool {
         }
     }
 
-    /// 搜索群监听账号（长期连接）：只分配给 listener 角色，不与执行/采集账号混用。
-    pub fn acquire_listener_lease(&self) -> Option<AccountLease> {
-        self.acquire_lease(&[AccountRole::Listener], false)
-    }
-
     /// 渠道绑定指定账号时使用：只从该账号获取 executor 租约，不借用其他账号。
     pub fn acquire_executor_lease_for(&self, account_id: &str, interactive: bool) -> Option<AccountLease> {
         let slots = self.slots.read();
@@ -476,87 +453,6 @@ impl MtprotoAccountPool {
         let _ = self.storage.upsert_crawler_account(&meta).await;
     }
 
-    /// 后台/管理端修改账号角色（写入内存账号并持久化）。
-    pub async fn set_account_roles(
-        &self,
-        account_id: &str,
-        raw_roles: &[String],
-    ) -> Option<CrawlerAccount> {
-        let roles = normalize_account_roles(raw_roles);
-        let slot_arc = {
-            let slots = self.slots.read();
-            let mut found = None;
-            for s in slots.iter() {
-                if s.read().meta.id == account_id {
-                    found = Some(s.clone());
-                    break;
-                }
-            }
-            found
-        }?;
-        let meta = {
-            let mut slot = slot_arc.write();
-            slot.meta.roles = roles;
-            slot.meta.clone()
-        };
-        let _ = self.storage.upsert_crawler_account(&meta).await;
-        let has_listener = account_has_role(&meta, AccountRole::Listener);
-        if let Some(flag) = self.listener_flags.get(&meta.id) {
-            flag.store(has_listener, Ordering::Relaxed);
-        }
-        if has_listener {
-            let has_receiver = self.listener_receivers.read().contains_key(&meta.id);
-            let running = self.listener_flags.contains_key(&meta.id);
-            if has_receiver || running {
-                self.ensure_listener_stream(&meta.id);
-            } else {
-                warn!(
-                    "Account {} granted listener role; restart the service to start its update stream",
-                    meta.id
-                );
-            }
-        }
-        Some(meta)
-    }
-
-    fn ensure_listener_stream(&self, account_id: &str) {
-        let slot_arc = {
-            let slots = self.slots.read();
-            let mut found = None;
-            for s in slots.iter() {
-                if s.read().meta.id == account_id {
-                    found = Some(s.clone());
-                    break;
-                }
-            }
-            found
-        };
-        let Some(slot_arc) = slot_arc else {
-            return;
-        };
-        let (client, is_listener) = {
-            let slot = slot_arc.read();
-            (slot.client.clone(), account_has_role(&slot.meta, AccountRole::Listener))
-        };
-        if !is_listener {
-            return;
-        }
-        let flag = self
-            .listener_flags
-            .entry(account_id.to_string())
-            .or_insert_with(|| Arc::new(AtomicBool::new(true)))
-            .clone();
-        flag.store(true, Ordering::Relaxed);
-        let Some(updates) = self.listener_receivers.write().remove(account_id) else {
-            return;
-        };
-        let storage = self.storage.clone();
-        let id = account_id.to_string();
-        tokio::spawn(async move {
-            run_listener_stream(client, updates, storage, id, flag).await;
-        });
-    }
-
     pub(crate) fn handle_invocation_error(&self, account_id: &str, err: &InvocationError) {
         let slots = self.slots.read();
         for slot_arc in slots.iter() {
@@ -590,6 +486,34 @@ impl MtprotoAccountPool {
 
     /// Channel 2: Invokes Telegram's native `channels.getChannelRecommendations` API
     /// to discover 10~50 topically similar channels without joining.
+
+    /// 后台/管理端修改账号角色（写入内存账号并持久化）。
+    pub async fn set_account_roles(
+        &self,
+        account_id: &str,
+        raw_roles: &[String],
+    ) -> Option<CrawlerAccount> {
+        let roles = normalize_account_roles(raw_roles);
+        let slot_arc = {
+            let slots = self.slots.read();
+            let mut found = None;
+            for s in slots.iter() {
+                if s.read().meta.id == account_id {
+                    found = Some(s.clone());
+                    break;
+                }
+            }
+            found
+        }?;
+        let meta = {
+            let mut slot = slot_arc.write();
+            slot.meta.roles = roles;
+            slot.meta.clone()
+        };
+        let _ = self.storage.upsert_crawler_account(&meta).await;
+        Some(meta)
+    }
+
     pub async fn fetch_similar_channel_usernames(&self, username: &str) -> Vec<String> {
         let key = username.to_ascii_lowercase();
         if self
@@ -781,148 +705,12 @@ mod pool_role_tests {
         assert!(account_has_role(&legacy, AccountRole::Resident));
         assert!(account_has_role(&legacy, AccountRole::Similar));
         assert!(!account_has_role(&legacy, AccountRole::Executor));
-        assert!(!account_has_role(&legacy, AccountRole::Listener));
     }
 
     #[test]
     fn explicit_roles_are_isolated() {
         let reserved = account(vec!["executor_reserved"]);
         assert!(account_has_role(&reserved, AccountRole::ExecutorReserved));
-        assert!(!account_has_role(&reserved, AccountRole::Listener));
         assert!(!account_has_role(&reserved, AccountRole::Resident));
-    }
-}
-
-
-fn looks_like_listener_keyword(text: &str) -> bool {
-    let t = text.trim();
-    if t.is_empty() || t.len() > 120 || t.starts_with('/') {
-        return false;
-    }
-    if t.starts_with("http://") || t.starts_with("https://") || t.contains("t.me/") {
-        return false;
-    }
-    t.chars().any(|c| c.is_alphanumeric())
-}
-
-async fn resolve_listener_sources(
-    client: &Client,
-    sources: &[CollectionSource],
-) -> HashMap<i64, CollectionSource> {
-    let mut map = HashMap::new();
-    for src in sources {
-        if !src.enabled || src.kind != "search_group" {
-            continue;
-        }
-        if !matches!(src.mode.as_str(), "listen" | "listen_active") {
-            continue;
-        }
-        let Some(crate::discovery::SnowballTarget::PublicUsername(uname)) =
-            crate::discovery::SnowballTarget::parse_single(&src.target)
-        else {
-            continue;
-        };
-        match client.resolve_username(&uname).await {
-            Ok(Some(peer)) => {
-                if let Some(bare) = peer.id().bare_id() {
-                    map.insert(bare, src.clone());
-                }
-            }
-            Ok(None) => {}
-            Err(e) => warn!("listener could not resolve search group @{uname}: {e}"),
-        }
-    }
-    map
-}
-
-async fn run_listener_stream(
-    client: Client,
-    updates: mpsc::Receiver<UpdatesLike>,
-    storage: Arc<dyn StorageRepository>,
-    account_id: String,
-    active: Arc<AtomicBool>,
-) {
-    // grammers requires dialog peers to be cached once so update gaps can be resolved by sequence.
-    let mut dialogs = client.iter_dialogs();
-    for _ in 0..100 {
-        match dialogs.next().await {
-            Ok(Some(_)) => {}
-            _ => break,
-        }
-    }
-    let mut stream = match client.stream_updates(updates, Default::default()).await {
-        Ok(stream) => stream,
-        Err(e) => {
-            warn!("listener {account_id} could not start update stream: {e}");
-            return;
-        }
-    };
-    let mut source_map: HashMap<i64, CollectionSource> = HashMap::new();
-    let mut last_refresh: Option<std::time::Instant> = None;
-    let mut recent: HashMap<String, std::time::Instant> = HashMap::new();
-    loop {
-        let update = match stream.next().await {
-            Ok(u) => u,
-            Err(e) => {
-                warn!("listener {account_id} update stream ended: {e}");
-                break;
-            }
-        };
-        if !active.load(Ordering::Relaxed) {
-            continue;
-        }
-        let grammers_client::update::Update::NewMessage(msg) = update else {
-            continue;
-        };
-        let text = msg.text().trim().to_string();
-        if msg.outgoing() || text.is_empty() || !looks_like_listener_keyword(&text) {
-            continue;
-        }
-        if let Some(grammers_client::peer::Peer::User(user)) = msg.sender() {
-            if user.is_bot() {
-                continue;
-            }
-        }
-        let Some(peer_bare) = msg.peer_id().bare_id() else {
-            continue;
-        };
-        let now = std::time::Instant::now();
-        let stale = last_refresh
-            .map(|t| now.duration_since(t) > std::time::Duration::from_secs(30))
-            .unwrap_or(true);
-        let miss_recent = source_map.get(&peer_bare).is_none()
-            && last_refresh
-                .map(|t| now.duration_since(t) > std::time::Duration::from_secs(10))
-                .unwrap_or(true);
-        if stale || miss_recent {
-            let sources = storage.list_collection_sources().await.unwrap_or_default();
-            source_map = resolve_listener_sources(&client, &sources).await;
-            last_refresh = Some(now);
-        }
-        let Some(source) = source_map.get(&peer_bare) else {
-            continue;
-        };
-        let keyword: String = text.chars().take(100).collect();
-        let key = keyword.to_lowercase();
-        recent.retain(|_, t| now.duration_since(*t) < std::time::Duration::from_secs(60));
-        if recent.contains_key(&key) {
-            continue;
-        }
-        recent.insert(key, now);
-        match crate::collection::enqueue_keyword_task_storage(
-            storage.as_ref(),
-            &keyword,
-            Some(source.id),
-            "group_listen",
-            source.priority.max(10),
-        )
-        .await
-        {
-            Ok(task) => info!(
-                "listener {account_id} captured keyword from {} -> task #{}",
-                source.name, task.id
-            ),
-            Err(e) => warn!("listener {account_id} could not enqueue keyword: {e}"),
-        }
     }
 }

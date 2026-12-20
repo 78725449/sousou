@@ -131,86 +131,21 @@ impl SearchEngine {
         let was_adult = existing.as_ref().is_some_and(|p| p.is_nsfw);
         peer.is_nsfw = peer.is_nsfw || was_adult || infer_nsfw_content(&card_text, &codes);
         peer.simhash = compute_simhash(&card_text);
-        // 生命周期档位：已收录资源（E/D）重采集不重置；关键词线索 G 首次采集成功升 F；
-        // 新采集的资源默认进入 E（新秀扶持期）。审核/认领流转显式写档。
+        // 评级由审核流程显式写入：重采集不重置已有评级；新入库资源保持空评级。
         let now = chrono::Utc::now();
         if let Some(ex) = &existing {
-            let ex_tier = ex.tier.trim().to_ascii_uppercase();
-            match ex_tier.as_str() {
-                "G" => {
-                    peer.tier = "F".to_string();
-                    peer.tier_since = Some(now);
-                }
-                "F" | "E" | "D" => {
-                    peer.tier = ex_tier;
-                    peer.tier_since = ex.tier_since;
-                }
-                _ => {
-                    peer.tier = "E".to_string();
-                    peer.tier_since = Some(now);
-                }
-            }
+            // 已有记录的评级以审核/人工写入为准，重采集不改变评级。
+            peer.tier = ex.tier.clone();
+            peer.tier_since = ex.tier_since;
         } else {
-            let tier = peer.tier.trim().to_ascii_uppercase();
-            if tier.is_empty() {
-                peer.tier = "E".to_string();
-                peer.tier_since = Some(now);
-            } else {
-                peer.tier = tier;
-                if peer.tier == "E" && peer.tier_since.is_none() {
-                    peer.tier_since = Some(now);
-                }
+            peer.tier = peer.tier.trim().to_ascii_uppercase();
+            if peer.tier.is_empty() {
+                peer.tier_since = None;
             }
         }
+        let _ = now;
         self.storage.upsert_peer(&peer).await?;
         self.index_peer_card(&peer, codes).await
-    }
-
-    /// 将第三方关键词搜索到的链接落为 G 档线索：只写 peer 卡片，不采集正文。
-    /// 已存在 G 档仅刷新线索；已进入 F/E/D 的资源不被线索覆盖或降级。
-    pub async fn ingest_peer_clue(&self, mut peer: TgPeer) -> Result<bool> {
-        if let Err(err) = SafetySentinel::check_text(&format!("{} {}", peer.title, peer.about)) {
-            warn!("Blocked unsafe peer clue {} ({}): {}", peer.id, peer.title, err);
-            let reason = format!("auto:csam {err}");
-            if self.storage.get_peer(peer.id).await.ok().flatten().is_some() {
-                let _ = self.takedown_peer(peer.id, &reason, true).await;
-            } else {
-                let _ = self.storage.add_blacklist_rule("peer_id", &peer.id.to_string(), &reason).await;
-            }
-            self.record_safety_review(peer.id, "reject", "csam", &err.to_string()).await;
-            return Err(err);
-        }
-
-        let card_text = format!("{} {}", peer.title, peer.about);
-        let codes = vertical::current().extract_entities(&card_text);
-        let existing = self.storage.get_peer(peer.id).await.ok().flatten();
-        if let Some(ex) = &existing {
-            let ex_tier = ex.tier.trim().to_ascii_uppercase();
-            if ex_tier != "G" {
-                // 线索只是“尚未采集”的入口，不能覆盖已采集/已收录资源。
-                return Ok(false);
-            }
-            peer.is_nsfw = peer.is_nsfw || ex.is_nsfw || infer_nsfw_content(&card_text, &codes);
-            peer.simhash = compute_simhash(&card_text);
-            peer.tier = "G".to_string();
-            peer.tier_since = ex.tier_since;
-            peer.status = ex.status.clone();
-            peer.member_count = peer.member_count.max(ex.member_count);
-            peer.tgcred_score = ex.tgcred_score;
-            peer.last_crawled_msg_id = ex.last_crawled_msg_id;
-            peer.last_message_at = ex.last_message_at;
-        } else {
-            peer.is_nsfw = peer.is_nsfw || infer_nsfw_content(&card_text, &codes);
-            peer.simhash = compute_simhash(&card_text);
-            peer.tier = "G".to_string();
-            peer.tier_since = Some(chrono::Utc::now());
-            if peer.status.trim().is_empty() {
-                peer.status = "active".to_string();
-            }
-        }
-        self.storage.upsert_peer(&peer).await?;
-        self.index_peer_card(&peer, codes).await?;
-        Ok(true)
     }
 
     async fn index_peer_card(&self, peer: &TgPeer, codes: Vec<String>) -> Result<()> {
@@ -246,6 +181,7 @@ impl SearchEngine {
             media_fingerprint: 0,
             is_nsfw: peer.is_nsfw,
             has_vector: true,
+            tier: peer.tier.clone(),
             views: peer.avg_views as i32,
             forwards: 0,
             replies: 0,

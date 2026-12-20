@@ -102,6 +102,7 @@ fn post(peer_id: i64, msg_id: i64, body: &str) -> IndexedDocument {
         media_fingerprint: 0,
         is_nsfw: true,
         has_vector: false,
+        tier: String::new(),
         views: 0,
         forwards: 0,
         replies: 0,
