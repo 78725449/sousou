@@ -4501,9 +4501,45 @@ pub async fn admin_list_admission_reviews(
             "captured_at": now,
         });
         let snapshot = merge_submission_snapshot(&review.snapshot, fallback_snapshot);
+        // 初筛依据：规则门禁（peer_reviews）+ 索引结果（入库 / 隐藏计数，按 gate_reason）。
+        let rule_review = st
+            .engine
+            .storage
+            .get_peer_review(review.chat_id)
+            .await
+            .ok()
+            .flatten();
+        let index_counts = {
+            let docs = st
+                .engine
+                .storage
+                .list_peer_top_documents(review.chat_id, 10_000)
+                .await
+                .unwrap_or_default();
+            let mut hidden = 0usize;
+            let mut by_reason: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+            for d in &docs {
+                if !d.is_indexed() {
+                    hidden += 1;
+                    let key = if d.gate_reason.is_empty() { "hidden".to_string() } else { d.gate_reason.clone() };
+                    *by_reason.entry(key).or_insert(0) += 1;
+                }
+            }
+            json!({
+                "total": docs.len(),
+                "indexed": docs.len().saturating_sub(hidden),
+                "hidden": hidden,
+                "by_reason": by_reason,
+            })
+        };
         let mut value = serde_json::to_value(&review).unwrap_or_else(|_| json!({}));
         if let Some(obj) = value.as_object_mut() {
             obj.insert("capabilities".into(), json!(submission_capabilities(settings)));
+            obj.insert("rule_review".into(), json!(rule_review));
+            obj.insert("index_counts".into(), index_counts);
+            obj.insert("about".into(), json!(peer.map(|p| p.about.clone()).unwrap_or_default()));
+            obj.insert("online_count".into(), json!(peer.map(|p| p.online_count).unwrap_or(0)));
+            obj.insert("avg_views".into(), json!(peer.map(|p| p.avg_views).unwrap_or(0.0)));
             obj.insert("live_bot_admin".into(), json!(live_bot_admin));
             obj.insert("wait_hours".into(), json!(wait_hours));
             obj.insert("grade".into(), json!(review.tier.clone()));

@@ -667,6 +667,28 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .workorder-decision.is-reject .seg button[aria-pressed="true"] { color: var(--bad-fg); }
 .drawer-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+/* 初筛依据：卡片化、平铺（不折叠），按时间序 抓取 → 规则 → 样本 → 索引 */
+.basis-stack { display: grid; gap: 10px; }
+.basis-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.basis-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.basis-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.basis-ico { font-size: 13px; }
+.basis-meta { font-size: 11.5px; color: var(--text-2); }
+.basis-body { padding: 10px 12px; }
+.stack-sm { display: grid; gap: 8px; }
+.basis-about { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.basis-note { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
+.basis-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.basis-fact { display: grid; gap: 1px; padding: 6px 8px; border-radius: 8px; background: var(--surface-2); min-width: 0; }
+.basis-fact .k { font-size: 11px; color: var(--text-2); }
+.basis-fact b { font-size: 13px; }
+.basis-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; font-size: 12.5px; }
+.basis-row .k { color: var(--text-2); font-size: 11.5px; }
+.sample-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.sample-item { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 2px 8px; padding: 6px 8px; border-radius: 8px; background: var(--surface-2); }
+.sample-no { font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; padding-top: 1px; }
+.sample-body { font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.sample-meta { grid-column: 2; font-size: 11px; color: var(--text-2); }
 .kv-cell { min-width: 0; display: grid; gap: 2px; }
 .kv-cell .k { font-size: 11.5px; color: var(--text-2); }
 .kv-cell .v { font-size: 13px; overflow-wrap: anywhere; }

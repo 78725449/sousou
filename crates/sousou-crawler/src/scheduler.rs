@@ -213,11 +213,27 @@ impl ThreeChannelCrawler {
                         .map(|d| d.body.clone())
                         .collect(),
                 };
+                // 初筛依据：首屏抓取的 8 条样本帖（规则与 AI 的输入），随审核记录落库供后台审查。
+                let sample_posts: Vec<serde_json::Value> = output
+                    .documents
+                    .iter()
+                    .rev()
+                    .filter(|d| !d.body.trim().is_empty())
+                    .take(curation::SAMPLE_MESSAGES)
+                    .map(|d| {
+                        serde_json::json!({
+                            "body": d.body.chars().take(200).collect::<String>(),
+                            "views": d.views,
+                            "published_at": d.published_at,
+                            "kind": d.doc_kind.as_str(),
+                        })
+                    })
+                    .collect();
                 let is_full = stage.eq_ignore_ascii_case("full");
                 let (verdict, source, ai_adult, ai_json) = self.curate(peer_id, &sample, false).await;
                 if let Verdict::Reject(reason, _) = &verdict {
                     self.apply_verdict(peer_id, existing.is_some(), &verdict, source).await?;
-                    self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, source, &ai_json, if is_full { "full" } else { "shallow" }).await;
+                    self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts).await;
                     return Ok(CrawlOutcome::Rejected(reason.code().into()));
                 }
                 // 只有 AI 初筛通过（G）或人工确认通过（F）才进入索引；规则通过但未接入 AI 时
@@ -270,7 +286,7 @@ impl ThreeChannelCrawler {
                     let _ = self.engine.storage.set_peer_tier(peer_id, tier, Some(chrono::Utc::now())).await;
                 }
                 self.apply_verdict(peer_id, true, &effective_verdict, source).await?;
-                let _admission = self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, source, &ai_json, if is_full { "full" } else { "shallow" }).await;
+                let _admission = self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts).await;
 
                 // Cross-promotion hubs mix casino / laundering ads into normal posts.
                 let docs: Vec<IndexedDocument> = output
@@ -409,6 +425,7 @@ impl ThreeChannelCrawler {
         source: &str,
         ai_json: &serde_json::Value,
         stage: &str,
+        sample_posts: &[serde_json::Value],
     ) -> AdmissionReview {
         let existing = self.engine.storage.get_admission_review_by_chat(peer_id).await.ok().flatten();
         let is_full = stage.eq_ignore_ascii_case("full");
@@ -445,10 +462,14 @@ impl ThreeChannelCrawler {
             "kind": if kind == AccountKind::Group { "group" } else { "channel" },
             "chat_title": peer.title,
             "chat_username": username,
+            "about": peer.about,
             "member_count": peer.member_count,
+            "online_count": peer.online_count,
+            "avg_views": peer.avg_views,
             "tgcred_score": peer.tgcred_score,
             "quality_score": peer.quality_score,
             "stage": if is_full { "full" } else { "shallow" },
+            "sample_posts": sample_posts,
             "captured_at": now,
         });
         let row = AdmissionReview {

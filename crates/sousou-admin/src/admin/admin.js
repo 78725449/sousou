@@ -3697,6 +3697,89 @@ async function renderSubmissionQueue(params) {
   const infoGrid = (pairs) => h('div', { class: 'kv-grid' }, pairs.map(([k, v]) =>
     h('div', { class: 'kv-cell' }, h('span', { class: 'k', text: k }), h('div', { class: 'v' }, v))));
 
+  // 初筛依据（按时间序：抓取 → 规则 → 样本 → 索引结果），平铺、卡片包装。
+  const REASON_LABEL = {
+    gambling: '网赌推广', fraud: '诈骗 / 洗钱', csam: '涉未成年', off_language: '非中文',
+    policy: '违规', too_small: '规模太小', spam_directory: '导航刷量号', duplicate: '重复',
+    pure_ad: '纯广告号', keyword_stuffing: '关键词堆砌', ai_gambling: '网赌（双模型）',
+    ai_fraud: '诈骗 / 灰产（双模型）', ai_illegal: '违法（双模型）', needs_human: '需人工判断',
+    csam_suspect: '疑似涉未成年',
+  };
+  const VERDICT_LABEL = { accept: '通过', reject: '拒绝', review: '需人工' };
+  const basisCard = (icon, title, badge, body) => h('section', { class: 'basis-card' },
+    h('header', { class: 'basis-head' },
+      h('span', { class: 'basis-title' }, h('span', { class: 'basis-ico', text: icon }), h('b', { text: title })),
+      badge || null),
+    h('div', { class: 'basis-body' }, body));
+
+  const basisSection = (r) => {
+    const snap = r.snapshot && typeof r.snapshot === 'object' ? r.snapshot : {};
+    const posts = Array.isArray(snap.sample_posts) ? snap.sample_posts : [];
+    const rule = r.rule_review && typeof r.rule_review === 'object' ? r.rule_review : null;
+    const idx = r.index_counts && typeof r.index_counts === 'object' ? r.index_counts : null;
+    const about = String(r.about || snap.about || '').trim();
+    const member = snap.member_count ?? r.member_count;
+    const online = r.online_count ?? snap.online_count ?? 0;
+    const avgViews = r.avg_views ?? snap.avg_views ?? 0;
+    const capturedAt = snap.captured_at || r.created_at;
+    const cards = [];
+
+    // ① 首屏抓取（t.me/s 镜像）
+    cards.push(basisCard('🌐', '首屏抓取', h('span', { class: 'basis-meta', text: capturedAt ? time(capturedAt) : '' }),
+      h('div', { class: 'stack-sm' },
+        about
+          ? h('p', { class: 'basis-about', text: about.length > 260 ? `${about.slice(0, 260)}…` : about })
+          : h('p', { class: 'muted', text: '暂无简介' }),
+        h('div', { class: 'basis-facts' },
+          h('div', { class: 'basis-fact' }, h('span', { class: 'k', text: '成员' }), h('b', { text: fmtCompact(member) })),
+          h('div', { class: 'basis-fact' }, h('span', { class: 'k', text: '在线' }), h('b', { text: online ? fmtCompact(online) : '—' })),
+          h('div', { class: 'basis-fact' }, h('span', { class: 'k', text: '平均浏览' }), h('b', { text: avgViews ? fmtCompact(avgViews) : '—' })),
+        ))));
+
+    // ② 规则门禁（peer_reviews）
+    if (rule) {
+      const v = String(rule.verdict || '');
+      const tone = v === 'accept' ? 'good' : v === 'reject' ? 'bad' : 'warn';
+      const reason = REASON_LABEL[rule.reason_code] || rule.reason_code || '';
+      cards.push(basisCard('⚖️', '规则门禁',
+        h('span', { class: `chip ${tone}`, text: VERDICT_LABEL[v] || v || '—' }),
+        h('div', { class: 'stack-sm' },
+          reason ? h('div', { class: 'basis-row' }, h('span', { class: 'k', text: '命中' }), h('b', { text: reason })) : null,
+          rule.note ? h('p', { class: 'basis-note', text: rule.note }) : null,
+          h('div', { class: 'basis-row' }, h('span', { class: 'k', text: '来源' }),
+            h('span', { text: { rules: '规则', ai: 'AI', admin: '人工' }[rule.source] || rule.source || '—' }),
+            h('span', { class: 'muted', text: rule.reviewed_at ? ` · ${time(rule.reviewed_at)}` : '' })))));
+    } else {
+      cards.push(basisCard('⚖️', '规则门禁', null, h('p', { class: 'muted', text: '暂无规则门禁记录（仅用户提交或尚未抓取）' })));
+    }
+
+    // ③ 首屏样本帖（规则 / AI 的输入，8 条）
+    cards.push(basisCard('🧾', '首屏样本帖', h('span', { class: 'basis-meta', text: posts.length ? `${posts.length} 条` : '' }),
+      posts.length
+        ? h('ol', { class: 'sample-list' }, posts.map((p, i) => h('li', { class: 'sample-item' },
+          h('span', { class: 'sample-no', text: String(i + 1) }),
+          h('span', { class: 'sample-body', text: p.body || '' }),
+          h('span', { class: 'sample-meta', text: `👁 ${fmtCompact(p.views || 0)}${p.published_at ? ` · ${time(p.published_at)}` : ''}` }))))
+        : h('p', { class: 'muted', text: '暂无样本帖（尚未抓取首屏）' })));
+
+    // ④ 索引结果（卡片 / 入库 / 隐藏）
+    if (idx) {
+      const byReason = idx.by_reason && typeof idx.by_reason === 'object' ? idx.by_reason : {};
+      const reasonChips = Object.entries(byReason).map(([k, n]) =>
+        h('span', { class: 'chip', text: `${REASON_LABEL[k] || k} ${n}` }));
+      cards.push(basisCard('🗂', '索引结果',
+        h('span', { class: `chip ${idx.hidden ? 'warn' : 'good'}`, text: idx.hidden ? `隐藏 ${idx.hidden}` : '已索引' }),
+        h('div', { class: 'stack-sm' },
+          h('div', { class: 'basis-facts' },
+            h('div', { class: 'basis-fact' }, h('span', { class: 'k', text: '入库' }), h('b', { text: fmtCompact(idx.total || 0) })),
+            h('div', { class: 'basis-fact' }, h('span', { class: 'k', text: '已索引' }), h('b', { text: fmtCompact(idx.indexed || 0) })),
+            h('div', { class: 'basis-fact' }, h('span', { class: 'k', text: '已隐藏' }), h('b', { text: fmtCompact(idx.hidden || 0) })),
+          ),
+          reasonChips.length ? h('div', { class: 'row' }, reasonChips) : null)));
+    }
+    return h('div', { class: 'basis-stack' }, cards);
+  };
+
   const openDetail = (r) => {
     const caps = Array.isArray(r.capabilities) ? r.capabilities : [];
     const human = r.human_result && typeof r.human_result === 'object' ? { ...r.human_result } : {};
@@ -3787,7 +3870,7 @@ async function renderSubmissionQueue(params) {
       toast(approve ? '已收录（F）' : '已驳回');
       await afterMutation();
     }, 'btn btn-primary');
-    // 抽屉：顶部元信息（待审核 4 项 / 已处理 8 项） → 工单（四个开关下方是 收录/驳回） → 底部悬浮应用。
+    // 抽屉按时间序：提交信息 → 初筛依据（抓取→规则→样本→索引） → 审核工单（含收录/驳回） → 底部应用。
     openDrawer(r.chat_title || r.chat_username || `#${r.id}`, h('div', { class: 'stack' },
       infoGrid([
         ['提交时间', time(r.created_at)],
@@ -3806,6 +3889,7 @@ async function renderSubmissionQueue(params) {
           ['审核时间', r.reviewed_at ? time(r.reviewed_at) : '—'],
         ]),
       ]),
+      basisSection(r),
       pending ? workOrderEditor(r, human, kindSelect, categorySelect, decisionWrap) : null,
     ), pending ? h('div', { class: 'drawer-actions' }, applyBtn) : null);
   };
