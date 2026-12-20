@@ -3787,15 +3787,24 @@ async function renderSubmissionQueue(params) {
       toast(approve ? '已收录（F）' : '已驳回');
       await afterMutation();
     }, 'btn btn-primary');
-    // 抽屉：顶部六项元信息 → 工单（四个开关下方是 收录/驳回 互斥按钮） → 底部悬浮应用。
+    // 抽屉：顶部元信息（待审核 4 项 / 已处理 8 项） → 工单（四个开关下方是 收录/驳回） → 底部悬浮应用。
     openDrawer(r.chat_title || r.chat_username || `#${r.id}`, h('div', { class: 'stack' },
       infoGrid([
         ['提交时间', time(r.created_at)],
         ['等待时长', `${(r.wait_hours || 0).toFixed(1)} 小时`],
         ['机器人管理员', r.live_bot_admin ? '✅' : '❌'],
-        ['机器人能力', caps.length ? h('span', { title: capTip, text: `${caps.filter((c) => c.on).length}/${caps.length}` }) : '—'],
-        ['审核备注', r.review_note || '—'],
-        ['审核时间', r.reviewed_at ? time(r.reviewed_at) : '—'],
+        ['机器人能力', caps.length
+          ? h('span', { class: 'row actions-nowrap' },
+            h('span', { text: `${caps.filter((c) => c.on).length}/${caps.length}` }),
+            helpTip(capTip))
+          : '—'],
+        // 待审核时不显示审核备注/审核时间（与下方可编辑备注重复，且必为空）；已处理时保留只读记录。
+        ...(pending ? [] : [
+          ['审核结论', lifecycleChip(r.lifecycle_status)],
+          ['评级', gradeCell(r)],
+          ['审核备注', r.review_note || '—'],
+          ['审核时间', r.reviewed_at ? time(r.reviewed_at) : '—'],
+        ]),
       ]),
       pending ? workOrderEditor(r, human, kindSelect, categorySelect, decisionWrap) : null,
     ), pending ? h('div', { class: 'drawer-actions' }, applyBtn) : null);
