@@ -208,6 +208,11 @@
 - 数据：迁移 `0032` 增加 `source_bot_username`、`snapshot`、`user_bans`；迁移 `0033` 扩展 `content_reports`（`event_type=report|risk_warning`、`snapshot`、状态增加 `warned`）；风险事件统一入口 `create_moderation_event`；风险预警自动触发待接算法（TD-014）。
 - 频道群组页面不再保留历史设置 / 恢复 / 详情抽屉；用户封禁当前仅后台记录，搜索拦截待后续接入（TD-013）。
 
+## 11.9 项目状态板
+
+- 当前阶段、本轮范围、未决决策、已知缺口与「下一步」统一记录在仓库根 `PROJECT_STATE.md`；新会话先读它，收尾时更新它。
+- 当前已确认待做（下次开发先做）：运维管理子导航把「收录审核」上移到「内容索引」上方、「频道群组」下方 → `用户列表 / 频道群组 / 收录审核 / 内容索引 / 处置风险 / 规则中心`。
+
 ## 12. 已知坑与恢复手册
 
 1. **前端资源是 `include_str!` 嵌入的**：改 `admin.js` / `admin.css` 后必须 `cargo build -p sousou-server` 并重启；浏览器还要 cache-bust（`?v=...`）或开新标签，否则会看到旧界面。
