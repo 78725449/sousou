@@ -16,6 +16,8 @@ pub struct SearchPipelineConfig {
     pub recall_max: usize,
     pub max_page_size: usize,
     pub source_timeout_ms: u64,
+    /// 自然结果 D/E/F/G 分层配额（D→G 顺序）；默认来自 `DEFAULT_TIER_QUOTAS`，可由 `app_settings` 覆盖。
+    pub tier_quotas: [usize; 4],
 }
 
 impl Default for SearchPipelineConfig {
@@ -26,6 +28,7 @@ impl Default for SearchPipelineConfig {
             recall_max: 400,
             max_page_size: 30,
             source_timeout_ms: 1500,
+            tier_quotas: DEFAULT_TIER_QUOTAS,
         }
     }
 }
@@ -56,9 +59,8 @@ pub struct PipelineMetrics {
 
 /// 自然结果层级配额：10 个自然位默认 4D/3E/2F/1G，其他页大小按比例分配；
 /// 广告从低到高扣减（G → F → E → D），占满整页时自然位为 0。
-fn tier_quotas(page_size: usize, ad_count: usize) -> [usize; 4] {
+fn tier_quotas(page_size: usize, ad_count: usize, base: [usize; 4]) -> [usize; 4] {
     let size = page_size.max(1);
-    let base = [4usize, 3, 2, 1]; // D,E,F,G
     let mut quotas = [0usize; 4];
     if size == 10 {
         quotas = base;
@@ -541,6 +543,7 @@ impl SlotPolicy {
         req: &SearchRequest,
         scored_hits: Vec<RankedHit>,
         tier_by_doc: &HashMap<String, u8>,
+        tier_quotas_base: [usize; 4],
         has_top_ad: bool,
     ) -> SlotOutcome {
         let w = weights;
@@ -616,7 +619,7 @@ impl SlotPolicy {
         let mut page_hits: Vec<RankedHit> = Vec::new();
         for p in 1..=page {
             let ad_n = if p == 1 { ad_count_for_page } else { 0 };
-            let q = tier_quotas(page_size, ad_n);
+            let q = tier_quotas(page_size, ad_n, tier_quotas_base);
             let mut current: Vec<RankedHit> = Vec::new();
             for i in 0..4 {
                 for _ in 0..q[i] {
@@ -955,6 +958,11 @@ impl HomeMixerPipeline {
         &self.config
     }
 
+    /// 启动时从 `app_settings` 载入统一配额（搜索与发现页共用），未配置时保持默认。
+    pub fn set_tier_quotas(&mut self, quotas: [usize; 4]) {
+        self.config.tier_quotas = quotas;
+    }
+
     pub async fn execute(&self, req: SearchRequest) -> Result<SearchResponse> {
         Ok(self.execute_with_metrics(req).await?.0)
     }
@@ -1023,6 +1031,7 @@ impl HomeMixerPipeline {
             &req,
             scored.scored_hits,
             &scored.tier_by_doc,
+            self.config.tier_quotas,
             top_ad.is_some(),
         )
         .await;
@@ -1117,6 +1126,17 @@ mod tests {
         assert!(codes.contains(&"SSNI888".to_string()));
         assert!(codes.contains(&"FC2-PPV-3192841".to_string()));
         assert!(codes.contains(&"FC23192841".to_string()));
+    }
+
+    #[test]
+    fn tier_quotas_follow_the_configured_base_and_ads_deduct_from_g_up() {
+        assert_eq!(tier_quotas(10, 0, [4, 3, 2, 1]), [4, 3, 2, 1]);
+        // 自定义配额不写死：整页按配置顺序取 D/E/F/G。
+        assert_eq!(tier_quotas(10, 0, [1, 2, 3, 4]), [1, 2, 3, 4]);
+        // 广告从低到高扣减：5 个广告先扣 G(4)，再扣 F(3) 的 1 个。
+        assert_eq!(tier_quotas(10, 5, [1, 2, 3, 4]), [1, 2, 2, 0]);
+        // 广告占满整页时自然位为 0（首页全广告不计算配额）。
+        assert_eq!(tier_quotas(10, 10, [4, 3, 2, 1]), [0, 0, 0, 0]);
     }
 
     #[test]

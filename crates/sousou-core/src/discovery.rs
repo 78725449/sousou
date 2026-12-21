@@ -96,6 +96,36 @@ pub struct RecommendationCandidate {
     pub peer_id: Option<i64>,
 }
 
+/// 自然结果 D/E/F/G 分层配额默认值（D→G 顺序）：每页 10 个自然位时 4D/3E/2F/1G。
+pub const DEFAULT_TIER_QUOTAS: [usize; 4] = [4, 3, 2, 1];
+/// `app_settings` 键：搜索与发现页共用的 D/E/F/G 配额（JSON 数组，如 `[4,3,2,1]`）。
+/// 缺失或非法时回退 `DEFAULT_TIER_QUOTAS`；后续系统设置页的变量编辑从这一处读写。
+pub const TIER_QUOTAS_SETTING_KEY: &str = "tier_quotas_defg";
+
+/// 解析 D/E/F/G 配额配置：必须是 4 个非负整数且总和大于 0。
+pub fn parse_tier_quotas(value: &serde_json::Value) -> Option<[usize; 4]> {
+    let arr = value.as_array()?;
+    if arr.len() != 4 {
+        return None;
+    }
+    let mut out = [0usize; 4];
+    for (i, v) in arr.iter().enumerate() {
+        out[i] = usize::try_from(v.as_u64()?).ok()?;
+    }
+    if out.iter().all(|q| *q == 0) {
+        return None;
+    }
+    Some(out)
+}
+
+/// 读取共享配置的 D/E/F/G 配额；缺省或非法时回退默认值。
+pub async fn load_tier_quotas(storage: &dyn crate::StorageRepository) -> [usize; 4] {
+    match storage.get_setting(TIER_QUOTAS_SETTING_KEY).await {
+        Ok(Some(value)) => parse_tier_quotas(&value).unwrap_or(DEFAULT_TIER_QUOTAS),
+        _ => DEFAULT_TIER_QUOTAS,
+    }
+}
+
 /// 发现页槽位配置：默认 4D/3E/2F/1G（10 个自然位），可配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoverySlotConfig {
@@ -108,7 +138,7 @@ impl Default for DiscoverySlotConfig {
     fn default() -> Self {
         Self {
             page_size: 10,
-            quotas: [4, 3, 2, 1],
+            quotas: DEFAULT_TIER_QUOTAS,
         }
     }
 }
@@ -509,6 +539,15 @@ mod tests {
         let plain = personalize_category_keywords(&keywords, &DiscoveryUserProfile::default());
         let order: Vec<&str> = plain.iter().map(|(k, _, _)| k.as_str()).collect();
         assert_eq!(order, vec!["AI", "影视", "量子计算"]);
+    }
+
+    #[test]
+    fn parse_tier_quotas_accepts_only_four_non_negative_ints_with_positive_sum() {
+        assert_eq!(parse_tier_quotas(&serde_json::json!([4, 3, 2, 1])), Some([4, 3, 2, 1]));
+        assert_eq!(parse_tier_quotas(&serde_json::json!([0, 0, 0, 0])), None);
+        assert_eq!(parse_tier_quotas(&serde_json::json!([4, 3, 2])), None);
+        assert_eq!(parse_tier_quotas(&serde_json::json!([4, 3, 2, -1])), None);
+        assert_eq!(parse_tier_quotas(&serde_json::json!("4,3,2,1")), None);
     }
 
     #[test]

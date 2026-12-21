@@ -4,8 +4,8 @@
 //! 模板 key = `daily_digest`（可在系统设置页编辑），去重键 = `digest:<uid>:<YYYY-MM-DD>`。
 
 use crate::discovery::{
-    load_discovery_profile, select_slots, DiscoveryFatiguePolicy, DiscoverySessionCursor,
-    DiscoverySlotConfig, DiscoverySurface, RecommendationCandidate,
+    load_discovery_profile, load_tier_quotas, select_slots, DiscoveryFatiguePolicy,
+    DiscoverySessionCursor, DiscoverySlotConfig, DiscoverySurface, RecommendationCandidate,
 };
 use crate::notify::enqueue_notify_job;
 use crate::traits::StorageRepository;
@@ -80,6 +80,8 @@ pub async fn build_daily_digest(
             }
         }
     }
+    let mut slot_cfg = DiscoverySlotConfig::bot_entity();
+    slot_cfg.quotas = load_tier_quotas(storage).await;
     let picked = select_slots(
         candidates,
         &profile,
@@ -88,7 +90,7 @@ pub async fn build_daily_digest(
             ..Default::default()
         },
         &DiscoveryFatiguePolicy::default(),
-        &DiscoverySlotConfig::bot_entity(),
+        &slot_cfg,
     );
     let recommended: Vec<String> = picked.into_iter().take(4).map(|c| c.title).collect();
 

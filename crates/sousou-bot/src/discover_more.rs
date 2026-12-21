@@ -156,12 +156,14 @@ pub async fn recommendations_round(
         .map(|(c, icon, _)| (c.stable_key.clone(), *icon))
         .collect();
 
+    let mut slot_cfg = DiscoverySlotConfig::bot_entity();
+    slot_cfg.quotas = sousou_core::load_tier_quotas(ctx.engine.storage.as_ref()).await;
     let picked_entities = select_slots(
         std::mem::take(&mut entity_cands),
         &profile,
         &cursor,
         &DiscoveryFatiguePolicy::default(),
-        &DiscoverySlotConfig::bot_entity(),
+        &slot_cfg,
     );
 
     let mut picked: Vec<RecommendationCandidate> = picked_entities;

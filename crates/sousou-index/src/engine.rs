@@ -97,12 +97,13 @@ impl SearchEngine {
         );
 
         let sources: Vec<Arc<dyn CandidateSource>> = vec![lexical.clone(), vector.clone()];
-        let pipeline = HomeMixerPipeline::new(
+        let mut pipeline = HomeMixerPipeline::new(
             storage.clone(),
             Some(embedder.clone()),
             sources,
             config.weights.clone(),
         );
+        pipeline.set_tier_quotas(sousou_core::load_tier_quotas(storage.as_ref()).await);
 
         let engine = Arc::new(Self {
             storage,
@@ -186,12 +187,13 @@ impl SearchEngine {
         let lexical = Arc::new(TantivyLexicalIndex::open_or_in_ram(None)?);
         let vector = Arc::new(HybridVectorStore::connect_or_fallback(None, "mem", 256).await);
         let sources: Vec<Arc<dyn CandidateSource>> = vec![lexical.clone(), vector.clone()];
-        let pipeline = HomeMixerPipeline::new(
+        let mut pipeline = HomeMixerPipeline::new(
             storage.clone(),
             Some(embedder.clone()),
             sources,
             weights.clone(),
         );
+        pipeline.set_tier_quotas(sousou_core::load_tier_quotas(storage.as_ref()).await);
         Ok(Arc::new(Self {
             storage,
             lexical,
