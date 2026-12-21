@@ -341,11 +341,11 @@ Node 0（当前）
 
 ## 10. 当前已知缺口（实施前必须修）
 
-- `last_crawled_msg_id` 仅一个最新游标，浅采后 full 阶段 `crawl_history` 不会继续翻历史；
-- `crawl_history` 对 `AccountKind::Group` 直接返回，群组无历史内容路径；
-- 人工通过立即写 F、通知并批量 `set_peer_documents_status(indexed)`，早于全量完成且可能覆盖单条 hidden；
+- ~~`last_crawled_msg_id` 仅一个最新游标~~（2026-12-21 阶段 1：`CrawlCheckpoint` 双游标 newest/oldest；旧字段保留作兜底）；
+- ~~群组无历史完成路径~~（2026-12-21 阶段 1：`CrawlCompletionPolicy::GroupProfile` 不抓全量历史，主体档案+活跃指标即 F）；
+- ~~人工通过立即写 F、通知并批量 `set_peer_documents_status(indexed)`~~（2026-12-21 阶段 1：人工通过只入队 full 采集，完成事件才写 F/通知；`admin_quick_peer` 主体开关已与单条状态分离，剩余驳回/下架路径待阶段 2 统一 VisibilityPolicy）；
 - `TantivyLexicalIndex` 已改批提交（2026-12-21），但仍检索 TopDocs 后再过滤 hidden（待改 fast field 预过滤）、快照读与 IndexCatalog/Split 未做；
-- `spawn_workers` 使用 `pop_crawl_task()`，未接入已有 `CollectorNode` 租约体系；
+- ~~`spawn_workers` 使用 `pop_crawl_task()`~~（2026-12-21 阶段 1：主 worker 注册 `CollectorNode`，统一 claim/renew/complete 租约；租约接口已移除单机 pop）；
 - `discover_more.rs` 忽略 uid，仅接热词；MiniApp `/api/discover/categories` 匿名且无个性化；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；
 - `docs/discover-more-slot-contract.md` 的 MiniApp 口径已过时。

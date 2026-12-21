@@ -82,23 +82,17 @@ pub async fn enqueue_notify(
     dedupe_key: &str,
     buttons: Option<serde_json::Value>,
 ) {
-    if uid <= 0 || bot_username.trim().is_empty() {
-        return;
-    }
-    let mut payload = serde_json::json!({ "template": template, "vars": vars });
-    if let Some(b) = buttons {
-        payload["buttons"] = b;
-    }
-    let job = BotJob {
-        bot_username: bot_username.trim().trim_start_matches('@').to_string(),
-        chat_id: uid,
-        job_kind: "notify".to_string(),
-        dedupe_key: Some(dedupe_key.to_string()),
-        payload,
-        run_at: Utc::now(),
-        ..Default::default()
-    };
-    if let Err(e) = storage.enqueue_bot_job(&job).await {
+    if let Err(e) = sousou_core::notify::enqueue_notify_job(
+        storage,
+        bot_username,
+        uid,
+        template,
+        vars,
+        dedupe_key,
+        buttons,
+    )
+    .await
+    {
         warn!("enqueue notify job failed: {e}");
     }
 }

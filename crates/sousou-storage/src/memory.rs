@@ -15,7 +15,8 @@ pub struct MemoryStorage {
     edges: RwLock<HashMap<(i64, i64, EdgeKind), f64>>,
     user_clicks: DashMap<i64, HashMap<DocKind, u64>>,
     user_queries: DashMap<i64, Vec<String>>,
-    crawl_queue: RwLock<Vec<(i64, CrawlTask, String)>>,
+    crawl_queue: RwLock<Vec<CrawlQueueRow>>,
+    crawl_checkpoints: DashMap<String, CrawlCheckpoint>,
     seen_targets: DashMap<String, bool>,
     accounts: DashMap<String, CrawlerAccount>,
     blacklist: RwLock<Vec<(i64, String, String, String)>>,
@@ -65,6 +66,20 @@ pub struct MemoryStorage {
     ad_orders: RwLock<Vec<AdOrder>>,
     ad_inventory_reminders: DashMap<(i64, String), DateTime<Utc>>,
     user_profiles: DashMap<i64, TgUserProfile>,
+}
+
+#[derive(Clone)]
+struct CrawlQueueRow {
+    id: i64,
+    task: CrawlTask,
+    state: String,
+    owner_node: Option<String>,
+    lease_until: Option<DateTime<Utc>>,
+    attempts: i32,
+}
+
+fn crawl_target_key(target: &str) -> String {
+    target.trim().to_ascii_lowercase()
 }
 
 #[derive(Clone)]
@@ -286,6 +301,7 @@ impl MemoryStorage {
             user_adult: DashMap::new(),
             user_queries: DashMap::new(),
             crawl_queue: RwLock::new(Vec::new()),
+            crawl_checkpoints: DashMap::new(),
             seen_targets: DashMap::new(),
             accounts: DashMap::new(),
             blacklist: RwLock::new(Vec::new()),
@@ -834,37 +850,70 @@ impl StorageRepository for MemoryStorage {
     }
 
     async fn enqueue_crawl_task(&self, task: CrawlTask) -> Result<bool> {
-        let key = task.target.trim().to_ascii_lowercase();
-        if self.seen_targets.insert(key, true).is_some() {
-            return Ok(false);
+        let key = crawl_target_key(&task.target);
+        let mut q = self.crawl_queue.write();
+        if let Some(row) = q.iter_mut().find(|r| crawl_target_key(&r.task.target) == key) {
+            // 排队中/处理中不重复入队；已结束（indexed/failed/rejected）的目标可重新入队，
+            // 例如人工通过后把浅采任务升级为 full 全量采集。
+            if row.state == "queued" || row.state == "processing" {
+                return Ok(false);
+            }
+            row.task = task;
+            row.state = "queued".to_string();
+            row.owner_node = None;
+            row.lease_until = None;
+            row.attempts = 0;
+            self.seen_targets.insert(key, true);
+            return Ok(true);
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut q = self.crawl_queue.write();
-        q.push((id, task, "queued".to_string()));
-        q.sort_by(|a, b| b.1.priority.cmp(&a.1.priority));
+        q.push(CrawlQueueRow {
+            id,
+            task,
+            state: "queued".to_string(),
+            owner_node: None,
+            lease_until: None,
+            attempts: 0,
+        });
+        q.sort_by(|a, b| b.task.priority.cmp(&a.task.priority).then(a.id.cmp(&b.id)));
+        self.seen_targets.insert(key, true);
         Ok(true)
     }
 
-    async fn pop_crawl_task(&self) -> Result<Option<CrawlTask>> {
-        let mut q = self.crawl_queue.write();
-        if let Some(item) = q.iter_mut().find(|x| x.2 == "queued") {
-            item.2 = "processing".to_string();
-            self.crawl_finished_at.insert(item.1.target.to_ascii_lowercase(), Utc::now());
-            return Ok(Some(item.1.clone()));
-        }
-        Ok(None)
+    async fn get_crawl_checkpoint(&self, subject_key: &str) -> Result<Option<CrawlCheckpoint>> {
+        Ok(self.crawl_checkpoints.get(subject_key).map(|c| c.clone()))
+    }
+
+    async fn upsert_crawl_checkpoint(&self, checkpoint: &CrawlCheckpoint) -> Result<()> {
+        let mut cp = checkpoint.clone();
+        cp.updated_at = Some(Utc::now());
+        self.crawl_checkpoints.insert(cp.subject_key.clone(), cp);
+        Ok(())
     }
 
     async fn finish_crawl_task(&self, task: &CrawlTask, state: &str, _reason: Option<&str>) -> Result<()> {
-        let key = task.target.trim().to_ascii_lowercase();
+        let key = crawl_target_key(&task.target);
         let mut q = self.crawl_queue.write();
-        match q.iter_mut().find(|x| x.1.target.trim().to_ascii_lowercase() == key) {
-            Some(item) => item.2 = state.to_string(),
+        match q.iter_mut().find(|x| crawl_target_key(&x.task.target) == key) {
+            Some(row) => {
+                row.task = task.clone();
+                row.state = state.to_string();
+                row.owner_node = None;
+                row.lease_until = None;
+            }
             None => {
-                self.seen_targets.insert(key.clone(), true);
-                q.push((self.next_id.fetch_add(1, Ordering::Relaxed), task.clone(), state.to_string()));
+                let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                q.push(CrawlQueueRow {
+                    id,
+                    task: task.clone(),
+                    state: state.to_string(),
+                    owner_node: None,
+                    lease_until: None,
+                    attempts: 0,
+                });
             }
         }
+        self.seen_targets.insert(key.clone(), true);
         self.crawl_finished_at.insert(key, Utc::now());
         Ok(())
     }
@@ -872,35 +921,40 @@ impl StorageRepository for MemoryStorage {
     async fn requeue_stale_crawls(&self, older_than_hours: i64, limit: usize) -> Result<usize> {
         let now = Utc::now();
         let cutoff = now - Duration::hours(older_than_hours.max(0));
-        let stuck = now - Duration::hours(1);
         let mut q = self.crawl_queue.write();
         let mut n = 0;
-        for item in q.iter_mut() {
-            if n >= limit || !item.1.target.starts_with('@') {
+        for row in q.iter_mut() {
+            if n >= limit || !row.task.target.starts_with('@') {
                 continue;
             }
             let at = self
                 .crawl_finished_at
-                .get(&item.1.target.to_ascii_lowercase())
+                .get(&crawl_target_key(&row.task.target))
                 .map(|t| *t)
                 .unwrap_or(now);
-            let due = match item.2.as_str() {
+            let due = match row.state.as_str() {
+                // 刷新抓取只向前增量；失败的 full 任务保持 full 重试。
                 "indexed" | "failed" => at < cutoff || (older_than_hours == 0 && at <= now),
-                "processing" => at < stuck,
+                "processing" => row.lease_until.is_some_and(|t| t < now) || at < now - Duration::hours(1),
                 _ => false,
             };
             if due {
-                item.2 = "queued".to_string();
+                if row.state == "indexed" {
+                    row.task.stage = "shallow".to_string();
+                }
+                row.state = "queued".to_string();
+                row.owner_node = None;
+                row.lease_until = None;
                 n += 1;
             }
         }
-        q.sort_by(|a, b| b.1.priority.cmp(&a.1.priority));
+        q.sort_by(|a, b| b.task.priority.cmp(&a.task.priority).then(a.id.cmp(&b.id)));
         Ok(n)
     }
 
     async fn list_submissions(&self, limit: usize) -> Result<Vec<(i64, CrawlTask, String)>> {
         let q = self.crawl_queue.read();
-        Ok(q.iter().take(limit).cloned().collect())
+        Ok(q.iter().take(limit).map(|r| (r.id, r.task.clone(), r.state.clone())).collect())
     }
 
     async fn list_crawler_accounts(&self) -> Result<Vec<CrawlerAccount>> {
@@ -2178,7 +2232,7 @@ impl StorageRepository for MemoryStorage {
             .crawl_queue
             .read()
             .iter()
-            .filter(|x| x.2 == "queued")
+            .filter(|x| x.state == "queued")
             .count();
         let healthy_accounts = self
             .accounts
@@ -3844,21 +3898,51 @@ impl StorageRepository for MemoryStorage {
         Ok(rows)
     }
 
-    async fn claim_crawl_task_for_node(&self, _node_id: &str, _lease_secs: i64) -> Result<Option<(i64, CrawlTask)>> {
+    async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(i64, CrawlTask)>> {
+        let now = Utc::now();
+        let lease_until = now + Duration::seconds(lease_secs.max(1));
         let mut q = self.crawl_queue.write();
-        if let Some(item) = q.iter_mut().find(|x| x.2 == "queued") {
-            item.2 = "processing".to_string();
-            return Ok(Some((item.0, item.1.clone())));
+        let idx = q.iter().position(|r| {
+            r.state == "queued"
+                || (r.state == "processing" && r.lease_until.is_some_and(|t| t < now))
+        });
+        if let Some(i) = idx {
+            let row = &mut q[i];
+            row.state = "processing".to_string();
+            row.owner_node = Some(node_id.to_string());
+            row.lease_until = Some(lease_until);
+            row.attempts += 1;
+            self.crawl_finished_at
+                .insert(crawl_target_key(&row.task.target), now);
+            return Ok(Some((row.id, row.task.clone())));
         }
         Ok(None)
     }
 
+    async fn renew_crawl_task_lease(&self, id: i64, node_id: &str, lease_secs: i64) -> Result<bool> {
+        let now = Utc::now();
+        let mut q = self.crawl_queue.write();
+        let Some(row) = q.iter_mut().find(|r| r.id == id) else {
+            return Ok(false);
+        };
+        if row.state != "processing" || row.owner_node.as_deref() != Some(node_id) {
+            return Ok(false);
+        }
+        if row.lease_until.is_some_and(|t| t < now) {
+            return Ok(false);
+        }
+        row.lease_until = Some(now + Duration::seconds(lease_secs.max(1)));
+        Ok(true)
+    }
+
     async fn complete_crawl_task_by_id(&self, id: i64, state: &str, _reason: Option<&str>) -> Result<bool> {
         let mut q = self.crawl_queue.write();
-        if let Some(item) = q.iter_mut().find(|x| x.0 == id) {
-            item.2 = state.to_string();
+        if let Some(row) = q.iter_mut().find(|r| r.id == id) {
+            row.state = state.to_string();
+            row.owner_node = None;
+            row.lease_until = None;
             self.crawl_finished_at
-                .insert(item.1.target.to_ascii_lowercase(), Utc::now());
+                .insert(crawl_target_key(&row.task.target), Utc::now());
             return Ok(true);
         }
         Ok(false)

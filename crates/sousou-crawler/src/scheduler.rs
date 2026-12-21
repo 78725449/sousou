@@ -3,7 +3,8 @@ use crate::article::ArticleExtractor;
 use crate::curation::{self, LanguageScope, PeerSample, Verdict};
 use crate::discovery::SnowballTarget;
 use crate::mtproto_pool::MtprotoAccountPool;
-use crate::web_mirror::{deterministic_peer_id, AccountKind, WebMirrorScraper};
+use crate::completion::CrawlCompletionPolicy;
+use crate::web_mirror::{deterministic_peer_id, AccountKind, WebMirrorCrawlOutput, WebMirrorScraper};
 use sousou_core::*;
 use sousou_index::SearchEngine;
 use std::sync::Arc;
@@ -27,6 +28,10 @@ fn is_explicit_source(source: &str) -> bool {
 /// Channels smaller than this are not worth a similar-channel lookup.
 const SIMILAR_MIN_MEMBERS: i32 = 300;
 
+fn crawl_checkpoint_key(username: &str) -> String {
+    format!("@{}", username.trim().trim_start_matches('@').to_ascii_lowercase())
+}
+
 enum CrawlOutcome {
     Indexed(usize),
     /// Permanently not indexable (bot, personal account, blacklisted, ...).
@@ -48,6 +53,10 @@ pub struct ThreeChannelCrawler {
     pub web_mirror: Arc<WebMirrorScraper>,
     pub articles: Arc<ArticleExtractor>,
     pub mtproto_pool: Arc<MtprotoAccountPool>,
+    /// 多节点采集节点身份（主 worker 也注册为 CollectorNode）。
+    node_id: String,
+    /// 系统通知发送 Bot（优先 env 主 Bot，否则运行期回退到最早启用的系统 DB BOT）。
+    notify_bot_username: Option<String>,
     enable_similar_fission: bool,
     join_private_invites: bool,
     dead_group_days: i64,
@@ -96,6 +105,12 @@ impl ThreeChannelCrawler {
             web_mirror: Arc::new(WebMirrorScraper::new(config.crawler_max_history_messages)),
             articles: Arc::new(ArticleExtractor::new()),
             mtproto_pool,
+            node_id: std::env::var("COLLECTOR_NODE_ID")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "node-0".to_string()),
+            notify_bot_username: config.bot_endpoints.first().map(|b| b.username.clone()),
             enable_similar_fission: config.crawler_enable_similar_channels,
             join_private_invites: config.crawler_join_private_invites,
             dead_group_days: config.crawler_dead_group_days,
@@ -123,17 +138,50 @@ impl ThreeChannelCrawler {
         self.crawl(&parsed.to_crawl_task("admin", 95, None)).await
     }
 
-    /// Runs a task and records its outcome in the crawl queue.
+    /// 直接执行（后台“立即抓取”/后台进程内调用）：按 target 记录结果。
     pub async fn crawl(&self, task: &CrawlTask) -> Result<usize> {
         let result = self.process(&task.target, &task.source, &task.stage).await;
-        let (state, reason) = match &result {
+        self.record_crawl_outcome(task, None, &result).await;
+        Self::into_crawl_result(result)
+    }
+
+    /// 通过统一租约接口领取的任务：完成/失败按任务 id 回写（多节点可接管）。
+    pub async fn crawl_claimed(&self, task_id: i64, task: &CrawlTask) -> Result<usize> {
+        let result = self.process(&task.target, &task.source, &task.stage).await;
+        self.record_crawl_outcome(task, Some(task_id), &result).await;
+        Self::into_crawl_result(result)
+    }
+
+    async fn record_crawl_outcome(
+        &self,
+        task: &CrawlTask,
+        task_id: Option<i64>,
+        result: &Result<CrawlOutcome>,
+    ) {
+        let (state, reason) = match result {
             Ok(CrawlOutcome::Indexed(_)) => ("indexed", None),
             Ok(CrawlOutcome::Rejected(why)) => ("rejected", Some(why.clone())),
             Err(e) => ("failed", Some(e.to_string())),
         };
-        if let Err(e) = self.engine.storage.finish_crawl_task(task, state, reason.as_deref()).await {
+        let write = match task_id {
+            Some(id) => self
+                .engine
+                .storage
+                .complete_crawl_task_by_id(id, state, reason.as_deref())
+                .await
+                .map(|_| ()),
+            None => self
+                .engine
+                .storage
+                .finish_crawl_task(task, state, reason.as_deref())
+                .await,
+        };
+        if let Err(e) = write {
             warn!("could not record crawl outcome for {}: {e}", task.target);
         }
+    }
+
+    fn into_crawl_result(result: Result<CrawlOutcome>) -> Result<usize> {
         match result {
             Ok(CrawlOutcome::Indexed(n)) => Ok(n),
             Ok(CrawlOutcome::Rejected(why)) => Err(SousouError::Crawler(format!("not indexable: {why}"))),
@@ -164,11 +212,21 @@ impl ThreeChannelCrawler {
                 {
                     return Ok(CrawlOutcome::Rejected("blacklisted".into()));
                 }
-                // 刷新抓取（shallow/默认）只向前覆盖到已索引的最新消息；
-                // full 阶段必须从头补历史，不能把“最新消息 ID”当历史停止点。
                 let is_full_stage = stage.eq_ignore_ascii_case("full");
+                let checkpoint_key = crawl_checkpoint_key(&uname);
+                let checkpoint = self
+                    .engine
+                    .storage
+                    .get_crawl_checkpoint(&checkpoint_key)
+                    .await
+                    .ok()
+                    .flatten();
+                // 刷新抓取（shallow/默认）只抓比 newest_cursor 更新的内容；
+                // full 阶段必须从头补历史，不能把“最新消息 ID”当历史停止点。
                 let stop_at = if is_full_stage {
                     0
+                } else if let Some(cursor) = checkpoint.as_ref().map(|c| c.newest_cursor).filter(|c| *c > 0) {
+                    cursor
                 } else {
                     existing.as_ref().map(|p| p.last_crawled_msg_id as i64).unwrap_or(0)
                 };
@@ -275,6 +333,18 @@ impl ThreeChannelCrawler {
                 } else {
                     output
                 };
+                // F 完成策略：频道需有界历史完整翻完；群组只需主体档案+活跃指标。
+                // 未完成不写 F、不通知，任务记为 failed，由刷新循环按 full 重试。
+                if is_full && !held {
+                    let policy = CrawlCompletionPolicy::for_kind(kind);
+                    if !policy.satisfied(&output) {
+                        return Err(SousouError::Crawler(format!(
+                            "full collection incomplete for @{uname}: {policy:?}"
+                        )));
+                    }
+                }
+                self.update_checkpoint(&checkpoint_key, &output, is_full).await;
+                let peer_title = output.peer.title.clone();
 
                 let mut peer = output.peer.clone();
                 peer.is_nsfw |= ai_adult;
@@ -303,7 +373,7 @@ impl ThreeChannelCrawler {
                     let _ = self.engine.storage.set_peer_tier(peer_id, tier, Some(chrono::Utc::now())).await;
                 }
                 self.apply_verdict(peer_id, true, &effective_verdict, source).await?;
-                let _admission = self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts, &rules_verdict).await;
+                let admission = self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts, &rules_verdict).await;
 
                 // 全量入库：赌场 / 诈骗等有害帖子不再在这里预丢弃，由统一门禁分类、
                 // 默认隐藏并打标，保留为后续聚类风控的数据面。
@@ -328,6 +398,10 @@ impl ThreeChannelCrawler {
                 } else {
                     0
                 };
+                // F 后置通知：只有全量/群档案完成事件发生后才通知提交人（人工通过不提前通知 F）。
+                if is_full && !held {
+                    self.notify_admission_approved(&admission, &peer_title).await;
+                }
                 if held || !is_full {
                     return Ok(CrawlOutcome::Indexed(count));
                 }
@@ -432,6 +506,65 @@ impl ThreeChannelCrawler {
         }
     }
 
+    async fn update_checkpoint(&self, key: &str, output: &WebMirrorCrawlOutput, is_full: bool) {
+        let existing = self.engine.storage.get_crawl_checkpoint(key).await.ok().flatten();
+        let prev_newest = existing.as_ref().map(|c| c.newest_cursor).unwrap_or(0);
+        let prev_oldest = existing.as_ref().map(|c| c.oldest_cursor).unwrap_or(0);
+        let newest_cursor = (output.peer.last_crawled_msg_id as i64).max(prev_newest);
+        let doc_oldest = output.documents.iter().filter_map(|d| d.message_id).min().unwrap_or(0);
+        let oldest_cursor = if is_full && doc_oldest > 0 {
+            if prev_oldest > 0 { prev_oldest.min(doc_oldest) } else { doc_oldest }
+        } else {
+            prev_oldest
+        };
+        let checkpoint = CrawlCheckpoint {
+            subject_key: key.to_string(),
+            newest_cursor,
+            oldest_cursor,
+            updated_at: Some(chrono::Utc::now()),
+        };
+        if let Err(e) = self.engine.storage.upsert_crawl_checkpoint(&checkpoint).await {
+            warn!("could not update crawl checkpoint for {key}: {e}");
+        }
+    }
+
+    /// F 完成后通知提交人（事件身份 `admission:{id}:approved` 幂等）。
+    async fn notify_admission_approved(&self, review: &AdmissionReview, title: &str) {
+        if review.submitted_by <= 0 {
+            return;
+        }
+        let Some(bot_username) = sousou_core::notify::system_notify_bot(
+            self.engine.storage.as_ref(),
+            self.notify_bot_username.as_deref(),
+        )
+        .await
+        else {
+            return;
+        };
+        let display = if title.trim().is_empty() {
+            review
+                .chat_username
+                .clone()
+                .unwrap_or_else(|| format!("#{}", review.chat_id))
+        } else {
+            title.to_string()
+        };
+        let vars = serde_json::json!({ "频道名": display, "评级": "F" });
+        if let Err(e) = sousou_core::notify::enqueue_notify_job(
+            self.engine.storage.as_ref(),
+            &bot_username,
+            review.submitted_by,
+            "admission_approved",
+            vars,
+            &format!("admission:{}:approved", review.id),
+            None,
+        )
+        .await
+        {
+            warn!("could not enqueue admission approved notify for {}: {e}", review.id);
+        }
+    }
+
     async fn record_admission_result(
         &self,
         peer_id: i64,
@@ -527,9 +660,13 @@ impl ThreeChannelCrawler {
             member_count: peer.member_count,
             bot_admin: existing.as_ref().map(|r| r.bot_admin).unwrap_or(false),
             flow_status: flow_status.to_string(),
-            tier,
+            tier: tier.clone(),
             tier_since: if matches!(flow_status, "approved") {
-                existing.as_ref().and_then(|r| r.tier_since).or(Some(now))
+                existing
+                    .as_ref()
+                    .filter(|r| r.tier.eq_ignore_ascii_case(&tier))
+                    .and_then(|r| r.tier_since)
+                    .or(Some(now))
             } else {
                 None
             },
@@ -799,30 +936,90 @@ impl ThreeChannelCrawler {
         Ok(summary)
     }
 
+    /// 租约续约：长采集期间按 lease/3 周期续约，任务完成后由调用方 abort。
+    fn spawn_lease_renew(self: &Arc<Self>, task_id: i64, lease_secs: i64) -> tokio::task::JoinHandle<()> {
+        let crawler = self.clone();
+        let every = (lease_secs / 3).max(5) as u64;
+        tokio::spawn(async move {
+            loop {
+                sleep(Duration::from_secs(every)).await;
+                match crawler
+                    .engine
+                    .storage
+                    .renew_crawl_task_lease(task_id, &crawler.node_id, lease_secs)
+                    .await
+                {
+                    Ok(true) => {}
+                    _ => break,
+                }
+            }
+        })
+    }
+
     pub fn spawn_workers(
         self: &Arc<Self>,
         concurrency: usize,
         mut shutdown: watch::Receiver<bool>,
     ) {
+        // 节点注册/心跳：主 worker 也是 CollectorNode；任务统一走租约接口领取。
+        let heartbeat = self.clone();
+        let mut hb_rx = shutdown.clone();
+        tokio::spawn(async move {
+            let caps = vec![
+                "crawler".to_string(),
+                "curator".to_string(),
+                "indexer".to_string(),
+                "scheduler".to_string(),
+            ];
+            let _ = heartbeat
+                .engine
+                .storage
+                .upsert_collector_node(&heartbeat.node_id, &caps)
+                .await;
+            loop {
+                tokio::select! {
+                    _ = hb_rx.changed() => break,
+                    _ = sleep(Duration::from_secs(30)) => {
+                        let _ = heartbeat
+                            .engine
+                            .storage
+                            .upsert_collector_node(&heartbeat.node_id, &caps)
+                            .await;
+                    }
+                }
+            }
+        });
+
+        let lease_secs = env_i32("CRAWLER_LEASE_SECS", 300).max(15) as i64;
         for worker_idx in 0..concurrency.max(1) {
             let crawler = self.clone();
             let mut rx = shutdown.clone();
             tokio::spawn(async move {
-                info!("Started 3-channel crawler worker #{worker_idx}");
+                info!("Started 3-channel crawler worker #{worker_idx} on node {}", crawler.node_id);
                 loop {
                     tokio::select! {
                         _ = rx.changed() => break,
                         _ = sleep(Duration::from_secs(2)) => {
-                            if let Ok(Some(task)) = crawler.engine.storage.pop_crawl_task().await {
-                                match crawler.crawl(&task).await {
-                                    Ok(n) => {
-                                        info!("Crawler worker #{worker_idx} indexed {n} items from {}", task.target);
-                                        sousou_core::heartbeat::ok("crawler", format!("{} ({n})", task.target));
-                                    }
-                                    Err(e) => {
-                                        warn!("Crawler worker #{worker_idx} skipped {}: {}", task.target, e);
-                                        sousou_core::heartbeat::err("crawler", format!("{}: {e}", task.target));
-                                    }
+                            let claimed = crawler
+                                .engine
+                                .storage
+                                .claim_crawl_task_for_node(&crawler.node_id, lease_secs)
+                                .await;
+                            let (task_id, task) = match claimed {
+                                Ok(Some(pair)) => pair,
+                                _ => continue,
+                            };
+                            let renew = crawler.spawn_lease_renew(task_id, lease_secs);
+                            let result = crawler.crawl_claimed(task_id, &task).await;
+                            renew.abort();
+                            match result {
+                                Ok(n) => {
+                                    info!("Crawler worker #{worker_idx} indexed {n} items from {}", task.target);
+                                    sousou_core::heartbeat::ok("crawler", format!("{} ({n})", task.target));
+                                }
+                                Err(e) => {
+                                    warn!("Crawler worker #{worker_idx} skipped {}: {}", task.target, e);
+                                    sousou_core::heartbeat::err("crawler", format!("{}: {e}", task.target));
                                 }
                             }
                         }

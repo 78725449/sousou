@@ -47,6 +47,7 @@ const TRAFFIC_UNIFIED_SQL: &str = include_str!("../../../migrations/0045_traffic
 const CLONE_BOT_HOME_MENU_SQL: &str = include_str!("../../../migrations/0046_clone_bot_home_menu.sql");
 const ADMISSION_REVIEW_SQL: &str = include_str!("../../../migrations/0047_admission_review.sql");
 const VISIBILITY_STATUS_SQL: &str = include_str!("../../../migrations/0048_visibility_status.sql");
+const CRAWL_CHECKPOINT_LEASE_SQL: &str = include_str!("../../../migrations/0049_crawl_checkpoint_lease.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -378,6 +379,7 @@ impl PostgresRedisStorage {
             ("0046_clone_bot_home_menu", CLONE_BOT_HOME_MENU_SQL),
             ("0047_admission_review", ADMISSION_REVIEW_SQL),
             ("0048_visibility_status", VISIBILITY_STATUS_SQL),
+            ("0049_crawl_checkpoint_lease", CRAWL_CHECKPOINT_LEASE_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -1178,59 +1180,84 @@ impl StorageRepository for PostgresRedisStorage {
     }
 
     async fn enqueue_crawl_task(&self, task: CrawlTask) -> Result<bool> {
+        // 排队中/处理中不重复入队；已结束（indexed/failed/rejected）的目标可重新入队，
+        // 例如人工通过后把浅采任务升级为 full 全量采集。
         let res = sqlx::query(
             r#"
-            INSERT INTO crawl_submissions (raw_target, source, submitted_by_tg_uid, priority, state)
-            VALUES ($1, $2, $3, $4, 'queued')
-            ON CONFLICT (raw_target) DO NOTHING
+            INSERT INTO crawl_submissions (raw_target, source, submitted_by_tg_uid, priority, state, stage)
+            VALUES ($1, $2, $3, $4, 'queued', $5)
+            ON CONFLICT (raw_target) DO UPDATE SET
+                source = EXCLUDED.source,
+                submitted_by_tg_uid = EXCLUDED.submitted_by_tg_uid,
+                priority = EXCLUDED.priority,
+                stage = EXCLUDED.stage,
+                state = 'queued',
+                reject_reason = NULL,
+                processed_at = NULL,
+                lease_until = NULL,
+                owner_node = NULL,
+                attempts = 0
+            WHERE crawl_submissions.state NOT IN ('queued', 'processing')
             "#,
         )
         .bind(&task.target)
         .bind(&task.source)
         .bind(task.submitted_by)
         .bind(task.priority)
+        .bind(&task.stage)
         .execute(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;
-
-        if res.rows_affected() > 0 {
-            let mut conn = self.redis.clone();
-            let payload = serde_json::to_string(&task).unwrap_or_default();
-            let _: std::result::Result<i64, _> =
-                conn.zadd("sousou:crawl_zset", payload, task.priority).await;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        Ok(res.rows_affected() > 0)
     }
 
-    async fn pop_crawl_task(&self) -> Result<Option<CrawlTask>> {
-        let mut conn = self.redis.clone();
-        let popped: Vec<(String, f64)> = conn
-            .zpopmax("sousou:crawl_zset", 1)
-            .await
-            .unwrap_or_default();
-        if let Some((payload, _)) = popped.into_iter().next() {
-            if let Ok(task) = serde_json::from_str::<CrawlTask>(&payload) {
-                let _ = sqlx::query(
-                    "UPDATE crawl_submissions SET state = 'processing', processed_at = NOW() WHERE raw_target = $1",
-                )
-                .bind(&task.target)
-                .execute(&self.pg)
-                .await;
-                return Ok(Some(task));
-            }
-        }
-        Ok(None)
+    async fn get_crawl_checkpoint(&self, subject_key: &str) -> Result<Option<CrawlCheckpoint>> {
+        let row = sqlx::query(
+            "SELECT subject_key, newest_cursor, oldest_cursor, updated_at FROM crawl_checkpoints WHERE subject_key = $1",
+        )
+        .bind(subject_key)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(|r| CrawlCheckpoint {
+            subject_key: r.get("subject_key"),
+            newest_cursor: r.get("newest_cursor"),
+            oldest_cursor: r.get("oldest_cursor"),
+            updated_at: r.get("updated_at"),
+        }))
+    }
+
+    async fn upsert_crawl_checkpoint(&self, checkpoint: &CrawlCheckpoint) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO crawl_checkpoints (subject_key, newest_cursor, oldest_cursor, updated_at) \
+             VALUES ($1, $2, $3, NOW()) \
+             ON CONFLICT (subject_key) DO UPDATE SET newest_cursor = EXCLUDED.newest_cursor, \
+                oldest_cursor = EXCLUDED.oldest_cursor, updated_at = NOW()",
+        )
+        .bind(&checkpoint.subject_key)
+        .bind(checkpoint.newest_cursor)
+        .bind(checkpoint.oldest_cursor)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(())
     }
 
     async fn finish_crawl_task(&self, task: &CrawlTask, state: &str, reason: Option<&str>) -> Result<()> {
         sqlx::query(
             r#"
-            INSERT INTO crawl_submissions (raw_target, source, submitted_by_tg_uid, priority, state, reject_reason, processed_at)
-            VALUES ($1, $2, $3, $4, $5, $6, NOW())
+            INSERT INTO crawl_submissions (raw_target, source, submitted_by_tg_uid, priority, state, reject_reason, processed_at, stage)
+            VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7)
             ON CONFLICT (raw_target) DO UPDATE SET
-                state = EXCLUDED.state, reject_reason = EXCLUDED.reject_reason, processed_at = NOW()
+                source = EXCLUDED.source,
+                submitted_by_tg_uid = EXCLUDED.submitted_by_tg_uid,
+                priority = EXCLUDED.priority,
+                state = EXCLUDED.state,
+                reject_reason = EXCLUDED.reject_reason,
+                processed_at = NOW(),
+                stage = EXCLUDED.stage,
+                lease_until = NULL,
+                owner_node = NULL
             "#,
         )
         .bind(&task.target)
@@ -1239,6 +1266,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(task.priority)
         .bind(state)
         .bind(reason.map(|r| r.chars().take(500).collect::<String>()))
+        .bind(&task.stage)
         .execute(&self.pg)
         .await
         .map_err(db_err)?;
@@ -1246,21 +1274,25 @@ impl StorageRepository for PostgresRedisStorage {
     }
 
     async fn requeue_stale_crawls(&self, older_than_hours: i64, limit: usize) -> Result<usize> {
-        // `processing` rows older than an hour belong to a worker that died mid-crawl.
         let rows = sqlx::query(
             r#"
-            UPDATE crawl_submissions SET state = 'queued', reject_reason = NULL
+            UPDATE crawl_submissions SET
+                state = 'queued',
+                reject_reason = NULL,
+                stage = CASE WHEN state = 'indexed' THEN 'shallow' ELSE stage END,
+                lease_until = NULL,
+                owner_node = NULL
             WHERE id IN (
                 SELECT id FROM crawl_submissions
                 WHERE raw_target LIKE '@%'
                   AND (
                     (state IN ('indexed', 'failed') AND processed_at < NOW() - make_interval(hours => $1::int))
-                    OR (state = 'processing' AND processed_at < NOW() - INTERVAL '1 hour')
+                    OR (state = 'processing' AND lease_until IS NOT NULL AND lease_until < NOW())
                   )
                 ORDER BY priority DESC, processed_at ASC
                 LIMIT $2
             )
-            RETURNING raw_target, source, priority, submitted_by_tg_uid
+            RETURNING id
             "#,
         )
         .bind(older_than_hours.clamp(0, 24 * 365) as i32)
@@ -1268,24 +1300,12 @@ impl StorageRepository for PostgresRedisStorage {
         .fetch_all(&self.pg)
         .await
         .map_err(db_err)?;
-        let mut conn = self.redis.clone();
-        for r in &rows {
-            let task = CrawlTask {
-                target: r.get("raw_target"),
-                source: r.get("source"),
-                priority: r.get("priority"),
-                submitted_by: r.get("submitted_by_tg_uid"),
-                stage: "shallow".to_string(),
-            };
-            let payload = serde_json::to_string(&task).unwrap_or_default();
-            let _: std::result::Result<i64, _> = conn.zadd("sousou:crawl_zset", payload, task.priority).await;
-        }
         Ok(rows.len())
     }
 
     async fn list_submissions(&self, limit: usize) -> Result<Vec<(i64, CrawlTask, String)>> {
         let rows = sqlx::query(
-            "SELECT id, raw_target, source, submitted_by_tg_uid, priority, state FROM crawl_submissions ORDER BY id DESC LIMIT $1",
+            "SELECT id, raw_target, source, submitted_by_tg_uid, priority, state, stage FROM crawl_submissions ORDER BY id DESC LIMIT $1",
         )
         .bind(limit as i64)
         .fetch_all(&self.pg)
@@ -1301,7 +1321,7 @@ impl StorageRepository for PostgresRedisStorage {
                         source: r.get("source"),
                         priority: r.get("priority"),
                         submitted_by: r.get("submitted_by_tg_uid"),
-                        stage: "shallow".to_string(),
+                        stage: r.get("stage"),
                     },
                     r.get("state"),
                 )
@@ -5209,10 +5229,10 @@ impl StorageRepository for PostgresRedisStorage {
                     OR (state = 'processing' AND lease_until IS NOT NULL AND lease_until < NOW()) \
                  ORDER BY priority DESC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED \
              ) \
-             RETURNING id, raw_target, source, priority, submitted_by_tg_uid",
+             RETURNING id, raw_target, source, priority, submitted_by_tg_uid, stage",
         )
         .bind(node_id)
-        .bind(lease_secs.max(5).to_string())
+        .bind(lease_secs.max(1).to_string())
         .fetch_optional(&self.pg)
         .await
         .map_err(db_err)?;
@@ -5225,15 +5245,31 @@ impl StorageRepository for PostgresRedisStorage {
                     source: r.get("source"),
                     priority: r.get("priority"),
                     submitted_by: r.get("submitted_by_tg_uid"),
-                    stage: "shallow".to_string(),
+                    stage: r.get("stage"),
                 },
             )
         }))
     }
 
+    async fn renew_crawl_task_lease(&self, id: i64, node_id: &str, lease_secs: i64) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE crawl_submissions SET lease_until = NOW() + ($3 || ' seconds')::interval \
+             WHERE id = $1 AND owner_node = $2 AND state = 'processing' \
+               AND (lease_until IS NULL OR lease_until >= NOW())",
+        )
+        .bind(id)
+        .bind(node_id)
+        .bind(lease_secs.max(1).to_string())
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn complete_crawl_task_by_id(&self, id: i64, state: &str, reason: Option<&str>) -> Result<bool> {
         let res = sqlx::query(
-            "UPDATE crawl_submissions SET state = $2, reject_reason = $3, processed_at = NOW(), lease_until = NULL WHERE id = $1",
+            "UPDATE crawl_submissions SET state = $2, reject_reason = $3, processed_at = NOW(), \
+             lease_until = NULL, owner_node = NULL WHERE id = $1",
         )
         .bind(id)
         .bind(state)

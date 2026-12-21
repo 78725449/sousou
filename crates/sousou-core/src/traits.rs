@@ -71,8 +71,9 @@ pub trait StorageRepository: Send + Sync {
 
     // --- Crawl Queue & Account Pool ---
     async fn enqueue_crawl_task(&self, task: CrawlTask) -> Result<bool>;
-    /// Takes the highest-priority queued task and marks it `processing`.
-    async fn pop_crawl_task(&self) -> Result<Option<CrawlTask>>;
+    /// 采集检查点（newest_cursor 增量刷新 / oldest_cursor 历史回填）。
+    async fn get_crawl_checkpoint(&self, subject_key: &str) -> Result<Option<CrawlCheckpoint>>;
+    async fn upsert_crawl_checkpoint(&self, checkpoint: &CrawlCheckpoint) -> Result<()>;
     /// Records how a crawl ended: `indexed`, `failed` (retried later) or `rejected`
     /// (not indexable, e.g. a bot; never retried). Creates the row for crawls that did
     /// not come through the queue (admin "crawl now").
@@ -440,6 +441,8 @@ pub trait StorageRepository: Send + Sync {
     async fn list_collector_nodes(&self, limit: usize) -> Result<Vec<CollectorNode>>;
     /// Agent claim: moves one queued (or lease-expired) crawl task to processing.
     async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(i64, CrawlTask)>>;
+    /// 续约本节点持有的任务租约；任务已不属于该节点（过期被接管/已完成）返回 false。
+    async fn renew_crawl_task_lease(&self, id: i64, node_id: &str, lease_secs: i64) -> Result<bool>;
     async fn complete_crawl_task_by_id(&self, id: i64, state: &str, reason: Option<&str>) -> Result<bool>;
 
     // --- 任务管理：用户搜索任务台账、交互事件、通用出站任务与群事件去重 ---

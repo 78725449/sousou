@@ -459,7 +459,12 @@ async fn discovery_links_are_recorded_without_harvesting_by_default() {
             .unwrap();
     assert_eq!(recorded, 0);
     assert_eq!(queued, 2);
-    let task = h.storage.pop_crawl_task().await.unwrap().expect("queued crawl task");
+    let (_, task) = h
+        .storage
+        .claim_crawl_task_for_node("test-node", 300)
+        .await
+        .unwrap()
+        .expect("queued crawl task");
     assert!(task.target.starts_with('@'));
     assert_eq!(task.source, "discovery");
 
@@ -817,8 +822,17 @@ async fn admission_review_http_roundtrip_uses_new_status_and_tier() {
     let (status, body) = h.admin("POST", &format!("/api/admin/admission-reviews/{id}/review"), Some(json!({ "approve": true, "corrected_kind": "group", "human_result": { "reason": "人工确认" } }))).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["review"]["flow_status"], "approved");
-    assert_eq!(body["review"]["tier"], "F");
+    assert_eq!(body["review"]["tier"], "", "F 只在全量/群档案采集完成后写入");
     assert_eq!(body["review"]["kind"], "group");
+    // 人工通过只代表进入 full 采集；任务按租约队列等待执行。
+    let (_, task) = h
+        .storage
+        .claim_crawl_task_for_node("test-node", 300)
+        .await
+        .unwrap()
+        .expect("full crawl task queued");
+    assert_eq!(task.target, "@admit_chan");
+    assert_eq!(task.stage, "full");
 }
 
 #[tokio::test]
@@ -1222,4 +1236,105 @@ async fn admin_index_switch_is_not_locked_for_gate_hidden_harmful_content() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(h.storage.get_document(doc_id).await.unwrap().unwrap().status, "hidden");
     assert!(search().await.hits.iter().all(|hit| hit.document.doc_id != doc_id), "disabled row is unsearchable");
+}
+
+#[tokio::test]
+async fn peer_index_switch_does_not_overwrite_single_document_status() {
+    let h = Harness::start().await;
+    let peer_id = -2002;
+    h.engine
+        .ingest_peer(TgPeer {
+            id: peer_id,
+            username: Some("visible_peer".into()),
+            invite_hash: None,
+            peer_type: "channel".into(),
+            title: "主体开关测试".into(),
+            about: "正常频道".into(),
+            member_count: 500,
+            online_count: 0,
+            avg_views: 10.0,
+            active_posters_ratio: 0.0,
+            tgcred_score: 0.3,
+            quality_score: 0.5,
+            impersonation_risk: false,
+            is_nsfw: false,
+            simhash: 0,
+            status: PEER_STATUS_INDEXED.into(),
+            tier: "G".into(),
+            tier_since: Some(chrono::Utc::now()),
+            resident_account_id: None,
+            last_crawled_msg_id: 0,
+            last_message_at: None,
+            updated_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    let mk = |doc_id: &str, msg: i64, body: &str| IndexedDocument {
+        doc_id: doc_id.into(),
+        doc_kind: DocKind::Post,
+        peer_id,
+        peer_username: Some("visible_peer".into()),
+        peer_title: "主体开关测试".into(),
+        message_id: Some(msg),
+        url: format!("https://t.me/visible_peer/{msg}"),
+        title: body.chars().take(20).collect(),
+        body: body.into(),
+        media_codes: vec![],
+        media_meta: MediaMeta::default(),
+        media_fingerprint: 0,
+        is_nsfw: false,
+        has_vector: false,
+        tier: "G".into(),
+        status: PEER_STATUS_INDEXED.into(),
+        gate_reason: String::new(),
+        views: 0,
+        forwards: 0,
+        replies: 0,
+        impressions: 0,
+        clicks: 0,
+        simhash: 0,
+        published_at: chrono::Utc::now(),
+        indexed_at: chrono::Utc::now(),
+    };
+    h.engine
+        .ingest_document(mk("msg:-2002:1", 1, "正常资源 每日更新 高清合集"))
+        .await
+        .unwrap();
+    h.engine
+        .ingest_document(mk("msg:-2002:2", 2, "澳门娱乐城 百家乐 真人视讯 首存送彩金 返水"))
+        .await
+        .unwrap();
+    assert_eq!(h.storage.get_document("msg:-2002:1").await.unwrap().unwrap().status, "indexed");
+    assert_eq!(h.storage.get_document("msg:-2002:2").await.unwrap().unwrap().status, "hidden");
+
+    // 隐藏主体：只关闭主体，不改写单条文档状态。
+    let (status, body) = h
+        .admin("POST", &format!("/api/admin/peers/{peer_id}/quick"), Some(json!({"status": "hidden"})))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(h.storage.get_peer(peer_id).await.unwrap().unwrap().status, "hidden");
+    assert_eq!(h.storage.get_document("msg:-2002:1").await.unwrap().unwrap().status, "indexed");
+    assert_eq!(h.storage.get_document("msg:-2002:2").await.unwrap().unwrap().status, "hidden");
+
+    // 重新索引主体：只恢复原本单条为 indexed 的文档，逐条隐藏保持隐藏。
+    let (status, body) = h
+        .admin("POST", &format!("/api/admin/peers/{peer_id}/quick"), Some(json!({"status": "indexed"})))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(h.storage.get_peer(peer_id).await.unwrap().unwrap().status, "indexed");
+    assert_eq!(h.storage.get_document("msg:-2002:1").await.unwrap().unwrap().status, "indexed");
+    assert_eq!(h.storage.get_document("msg:-2002:2").await.unwrap().unwrap().status, "hidden");
+
+    let hits = h
+        .engine
+        .search(SearchRequest { raw_query: "正常资源".into(), ..Default::default() })
+        .await
+        .unwrap();
+    assert!(hits.hits.iter().any(|hit| hit.document.doc_id == "msg:-2002:1"));
+    let hidden_hits = h
+        .engine
+        .search(SearchRequest { raw_query: "百家乐".into(), ..Default::default() })
+        .await
+        .unwrap();
+    assert!(hidden_hits.hits.iter().all(|hit| hit.document.doc_id != "msg:-2002:2"));
 }

@@ -988,6 +988,18 @@ fn default_crawl_stage() -> String {
     "shallow".to_string()
 }
 
+/// 采集检查点：`newest_cursor` 用于增量刷新（只抓更新的内容），
+/// `oldest_cursor` 记录历史回填已到达的最小 message id（用于断点续采与审计）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CrawlCheckpoint {
+    pub subject_key: String,
+    #[serde(default)]
+    pub newest_cursor: i64,
+    #[serde(default)]
+    pub oldest_cursor: i64,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerPreviewCard {
     pub peer: TgPeer,

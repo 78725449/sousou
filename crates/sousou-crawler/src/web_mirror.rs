@@ -45,6 +45,9 @@ pub struct WebMirrorCrawlOutput {
     pub documents: Vec<IndexedDocument>,
     pub forward_usernames: Vec<String>,
     pub snowball_targets: Vec<SnowballTarget>,
+    /// 历史翻页是否完整结束（到达起点/无更早消息，或达到 `max_messages` 上限）。
+    /// 抓取中途失败为 false，用于 F（全量收录）完成判定。
+    pub history_complete: bool,
 }
 
 /// Pause between history pages of one channel, so a deep crawl stays polite.
@@ -134,22 +137,31 @@ impl WebMirrorScraper {
     /// channel, or `stop_at_msg_id` (the newest message already indexed).
     pub async fn crawl_history(&self, username: &str, mut out: WebMirrorCrawlOutput, stop_at_msg_id: i64) -> WebMirrorCrawlOutput {
         let clean = username.trim().trim_start_matches('@').to_ascii_lowercase();
-        if out.kind != AccountKind::Channel || out.documents.is_empty() {
+        if out.kind != AccountKind::Channel {
+            return out;
+        }
+        if out.documents.is_empty() {
+            // 空频道没有历史可翻：视为有界历史采集完成。
+            out.history_complete = true;
             return out;
         }
 
         let mut seen: HashSet<String> = out.documents.iter().map(|d| d.doc_id.clone()).collect();
         let mut before = oldest_message_id(&out.documents);
+        let mut reached_start = false;
+        let mut failed = false;
         while can_page_history(out.documents.len(), self.max_messages, before, stop_at_msg_id) {
             tokio::time::sleep(PAGE_DELAY).await;
             let page = match self.fetch_page(&clean, Some(before)).await {
                 Ok(html) => html,
                 Err(e) => {
                     warn!("stopping history crawl of @{clean} early: {e}");
+                    failed = true;
                     break;
                 }
             };
             let Ok(page) = Self::parse_mirror_html(&clean, &page, self.max_messages) else {
+                failed = true;
                 break;
             };
             let fresh: Vec<IndexedDocument> = page
@@ -159,6 +171,7 @@ impl WebMirrorScraper {
                 .collect();
             let next_before = oldest_message_id(&fresh);
             if fresh.is_empty() || next_before >= before {
+                reached_start = true;
                 break;
             }
             before = next_before;
@@ -168,6 +181,10 @@ impl WebMirrorScraper {
         }
         out.documents.truncate(self.max_messages);
         finalize(&mut out);
+        let oldest = oldest_message_id(&out.documents);
+        out.history_complete = !failed
+            && (reached_start
+                || !can_page_history(out.documents.len(), self.max_messages, oldest, stop_at_msg_id));
         out
     }
 
@@ -391,6 +408,7 @@ impl WebMirrorScraper {
             documents,
             forward_usernames,
             snowball_targets,
+            history_complete: false,
         };
         finalize(&mut out);
         Ok(out)
@@ -453,6 +471,7 @@ impl WebMirrorScraper {
             documents: Vec::new(),
             forward_usernames: Vec::new(),
             snowball_targets,
+            history_complete: false,
         };
         finalize(&mut out);
         Ok(out)

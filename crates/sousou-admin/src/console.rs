@@ -985,19 +985,13 @@ async fn enqueue_notify(
     vars: serde_json::Value,
     dedupe_key: &str,
 ) {
-    // 发送 Bot：env 主 Bot 优先；没有 env 时回退到最早启用的系统级 DB BOT（owner 为空）。
-    let bot_username = if let Some(bot) = st.config.bot_endpoints.first() {
-        bot.username.clone()
-    } else {
-        let mut instances = st.engine.storage.list_bot_instances().await.unwrap_or_default();
-        instances.retain(|i| i.is_active && i.owner_tg_uid.is_none());
-        instances.sort_by_key(|i| i.created_at);
-        match instances.first() {
-            Some(i) => i.bot_username.clone(),
-            None => return,
-        }
+    let preferred = st.config.bot_endpoints.first().map(|b| b.username.as_str());
+    let Some(bot_username) =
+        sousou_core::notify::system_notify_bot(st.engine.storage.as_ref(), preferred).await
+    else {
+        return;
     };
-    sousou_bot::jobs::enqueue_notify(
+    let _ = sousou_core::notify::enqueue_notify_job(
         st.engine.storage.as_ref(),
         &bot_username,
         uid,
@@ -4151,9 +4145,8 @@ pub async fn admin_quick_peer(
             _ => return Err(ApiError::bad_request("status 只能是 indexed 或 hidden")),
         };
         st.engine.storage.set_peer_status(peer_id, status).await?;
-        // 主体索引开关联动其内容：隐藏主体 = 其全部内容一并隐藏；重新索引 = 恢复。
-        st.engine.storage.set_peer_documents_status(peer_id, status).await?;
-        // 联动全文/向量索引：隐藏 → 移除；恢复 → 按 DB 行重建（与入库同一实现）。
+        // 主体开关与单条开关分离：主体隐藏时不改写每条文档状态，只把它们移出检索面；
+        // 主体恢复时只重建原本仍为 indexed 的单条文档，逐条 hidden 保持隐藏。
         let doc_ids = st.engine.storage.list_peer_document_ids(peer_id).await.unwrap_or_default();
         if status == PEER_STATUS_HIDDEN {
             let _ = st.engine.lexical.remove_documents(&doc_ids);
@@ -4161,13 +4154,15 @@ pub async fn admin_quick_peer(
         } else {
             for id in &doc_ids {
                 if let Ok(Some(doc)) = st.engine.storage.get_document(id).await {
-                    let _ = st.engine.lexical.upsert_document(&doc);
+                    if doc.is_indexed() {
+                        let _ = st.engine.lexical.upsert_document(&doc);
+                    }
                 }
             }
             let mut to_embed = Vec::new();
             for id in &doc_ids {
                 if let Ok(Some(doc)) = st.engine.storage.get_document(id).await {
-                    if doc.has_vector {
+                    if doc.has_vector && doc.is_indexed() {
                         to_embed.push(doc);
                     }
                 }
@@ -4649,12 +4644,13 @@ pub async fn admin_review_admission(
         .filter(|k| *k == "channel" || *k == "group")
         .map(str::to_string);
     let flow = if body.approve { "approved" } else { "human_rejected" };
-    let tier = if body.approve { "F" } else { "" };
+    // 人工通过不直接给 F：保留现有评级（通常为空/G），由全量采集完成事件写 F。
+    let tier = if body.approve { review.tier.clone() } else { String::new() };
     let human = body.human_result.clone().unwrap_or_else(|| json!({}));
     let mut updated = st
         .engine
         .storage
-        .review_admission(id, flow, tier, body.note.trim(), 0, Some(&human))
+        .review_admission(id, flow, &tier, body.note.trim(), 0, Some(&human))
         .await?
         .ok_or_else(|| ApiError::not_found(format!("admission review #{id}")))?;
     if let Some(kind) = corrected_kind.clone() {
@@ -4676,21 +4672,18 @@ pub async fn admin_review_admission(
         })
         .await;
     if body.approve {
+        // 人工通过只代表进入全量/群档案采集：不立即写 F、不批量改写单条索引状态、不提前通知；
+        // F 由采集完成事件写入并通知提交人（见 scheduler::notify_admission_approved）。
         let mut crawl_username = updated.chat_username.clone();
         if let Some(mut peer) = st.engine.storage.get_peer(review.chat_id).await? {
-            peer.status = PEER_STATUS_INDEXED.to_string();
             if let Some(kind) = corrected_kind.as_deref() {
                 peer.peer_type = kind.to_string();
+                peer.updated_at = Utc::now();
+                let _ = st.engine.storage.upsert_peer(&peer).await;
             }
-            peer.tier = "F".to_string();
-            peer.tier_since = Some(Utc::now());
-            peer.updated_at = Utc::now();
             if crawl_username.is_none() {
                 crawl_username = peer.username.clone();
             }
-            let _ = st.engine.storage.upsert_peer(&peer).await;
-            // 通过即恢复该主体内容的索引状态。
-            let _ = st.engine.storage.set_peer_documents_status(peer.id, PEER_STATUS_INDEXED).await;
         }
         if let Some(uname) = crawl_username {
             let target = SnowballTarget::PublicUsername(
@@ -4708,32 +4701,21 @@ pub async fn admin_review_admission(
         let _ = st.engine.storage.upsert_peer(&peer).await;
         let _ = st.engine.storage.set_peer_documents_status(peer.id, PEER_STATUS_HIDDEN).await;
     }
-    // 通知提交人（审核结果回推；事件身份幂等）。
-    if review.submitted_by > 0 {
+    // 驳回通知立即回推提交人；通过通知延后到 F（全量/群档案）完成事件，由采集层发送。
+    if !body.approve && review.submitted_by > 0 {
         let title = if updated.chat_title.trim().is_empty() {
             updated.chat_username.clone().unwrap_or_else(|| format!("#{}", updated.chat_id))
         } else {
             updated.chat_title.clone()
         };
-        if body.approve {
-            enqueue_notify(
-                &st,
-                review.submitted_by,
-                "admission_approved",
-                json!({ "频道名": title, "评级": if updated.tier.is_empty() { "F" } else { updated.tier.as_str() } }),
-                &format!("admission:{id}:approved"),
-            )
-            .await;
-        } else {
-            enqueue_notify(
-                &st,
-                review.submitted_by,
-                "admission_rejected",
-                json!({ "频道名": title, "原因": body.note.trim() }),
-                &format!("admission:{id}:rejected"),
-            )
-            .await;
-        }
+        enqueue_notify(
+            &st,
+            review.submitted_by,
+            "admission_rejected",
+            json!({ "频道名": title, "原因": body.note.trim() }),
+            &format!("admission:{id}:rejected"),
+        )
+        .await;
     }
     audit(
         &st,

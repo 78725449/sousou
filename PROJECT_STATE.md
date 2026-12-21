@@ -19,6 +19,13 @@
 - **2026-12-21 里程碑契约落盘**：新增 `docs/architecture-target.md`（目标架构/领域模型/多节点约束/影响面地图/验收基线），同步 `AGENTS.md` 与 `docs/submission-review-flow.md`、`docs/discover-more-slot-contract.md`。
 - **阶段 1 首项**：`full` 采集阶段的 `stop_at` 改为 0（完整补历史），不再复用浅采写入的 `last_crawled_msg_id`；新增 `can_page_history` 单元测试。
 - **阶段 2 首项 · 索引批量化**（2026-12-21）：`TantivyLexicalIndex` 新增 `upsert_documents`（一批一次 commit + reader reload）；`ingest_documents` 把门禁通过文档合并批写、隐藏行合并批删（lexical + vector），单条入口语义不变；新增批量写入单测。
+- **阶段 1 · 分布式采集与完成策略（2026-12-21）**：
+  - `CrawlTask.stage` 持久化（迁移 0049）；`enqueue_crawl_task` 支持已结束目标按新 stage 重新入队（人工通过 → full），排队/处理中不重复；
+  - 主 worker 注册 `CollectorNode` 心跳，统一通过 `claim_crawl_task_for_node` / `renew_crawl_task_lease` / `complete_crawl_task_by_id` 租约领取与回写；移除单机 `pop_crawl_task`；
+  - `CrawlCheckpoint` 双游标（newest 增量刷新 / oldest 历史回填）落库（memory + PostgreSQL）；
+  - `CrawlCompletionPolicy`：频道 F 需 `history_complete`（有界历史翻完）；群组 F = 主体档案 + 活跃指标，不抓全量历史；不满足时任务 failed 并重试 full；
+  - F 后置：人工通过只入队 full 采集，不提前写 F/不改写单条索引/不通知；完成事件后写 F 并通知提交人（`admission:{id}:approved`）；
+  - 新增双节点租约接管 / 过期重领 / 阶段重入队 / 检查点测试（`crawl_lease.rs`）。
 
 - **内容全量入库 + 类型化标记适配器（2026-12-21）**：
   - `ValueGate` 不再丢弃任何内容行；`safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad / promotion / cross_posted_ad` 全部入库为 `hidden + gate_reason`。
@@ -49,9 +56,9 @@
 4. ~~内容软门禁改「入库+隐藏+标记」~~（已完成）
 5. ~~内容全量入库 + 类型化标记适配器~~（已完成）
 6. **待实施（按顺序）**：
-   - 阶段 0：契约冻结、影响面地图、验收基线；
-   - 阶段 1：NodeRuntime/CollectorNode 租约接入、CrawlCheckpoint 双游标、频道/群组 CompletionPolicy、F 后置写入/通知；
-   - 阶段 2：Visibility/Risk/IndexPolicy 分层、DocMapping + fast field、Tantivy 批提交/快照、IndexCatalog/Split 骨架；
+   - ~~阶段 0：契约冻结、影响面地图、验收基线~~（已完成）；
+   - ~~阶段 1：NodeRuntime/CollectorNode 租约接入、CrawlCheckpoint 双游标、频道/群组 CompletionPolicy、F 后置写入/通知~~（已完成 2026-12-21，待与阶段 2 一起跑完整回归）；
+   - 阶段 2（下一步）：Visibility/Risk/IndexPolicy 分层（主体开关不覆盖单条 hidden）、DocMapping + fast field + 查询前过滤、快照读、IndexCatalog/Split 骨架；
    - 阶段 3：SearchPipeline 组件化 + golden 回归；
    - 阶段 4：UserSignal/UserPreference/画像；
    - 阶段 5：DiscoveryEngine + Bot 实体推荐/换一批 + MiniApp 分类关键词 + 日报；
@@ -80,7 +87,7 @@
 - env 主 Bot 的 `bot_name` 为空（渠道昵称列回退 `@username`）。
 - 评分体系暂保持现状：`content_quality` / 四榜使用既有算法；主体多维交叉评分待后续设计（用户 2026-12-21 明确本轮不动）。
 - 子 Bot 渠道收益分成挂起（TD-015），后续再做。
-- 已知架构缺口（按 `docs/architecture-target.md` 实施）：`last_crawled_msg_id` 单游标导致 G→F 不翻历史；群组无历史抓取路径；F 在人工通过时提前写入并通知；`set_peer_documents_status` 会覆盖单条 hidden；Tantivy 已批提交，但仍检索后过滤（待 fast field 预过滤/快照读/IndexCatalog）；`spawn_workers` 未接入 `CollectorNode` 租约；`discover_more` 忽略 uid；MiniApp `/api/discover/categories` 匿名且未个性化；`hot_keyword_meta.category_id` 由首条结果决定。
+- 已知架构缺口（按 `docs/architecture-target.md` 实施）：阶段 1 已补（CrawlCheckpoint 双游标、群组 CompletionPolicy、F 后置写入/通知、主 worker CollectorNode 租约）；剩余：`admin_quick_peer` 主体开关已与单条状态分离（含测试），`admission` 驳回分支仍批量写 hidden（待阶段 2 统一 VisibilityPolicy）、Tantivy 检索后过滤（待 fast field 预过滤/快照读/IndexCatalog）、`discover_more` 忽略 uid；MiniApp `/api/discover/categories` 匿名且未个性化；`hot_keyword_meta.category_id` 由首条结果决定；`handle_message` 非群消息归档器、Bot 权限快照/频道增量未实现；克隆 BOT 后台管理未实现。
 
 ## 验证入口
 

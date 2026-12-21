@@ -9,6 +9,7 @@ pub mod content_boards;
 pub mod error;
 pub mod heartbeat;
 pub mod models;
+pub mod notify;
 pub mod traits;
 pub mod traffic;
 

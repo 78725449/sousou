@@ -22,9 +22,10 @@ fn task(target: &str) -> CrawlTask {
 
 /// Pops until `target` comes out (other tests may share the Postgres queue).
 async fn pop_until(store: &Store, target: &str) -> bool {
-    for _ in 0..500 {
-        match store.pop_crawl_task().await.unwrap() {
-            Some(t) if t.target == target => return true,
+    for attempt in 0..500 {
+        let node = format!("test-node-{attempt}");
+        match store.claim_crawl_task_for_node(&node, 300).await.unwrap() {
+            Some((_, t)) if t.target == target => return true,
             Some(_) => continue,
             None => return false,
         }
