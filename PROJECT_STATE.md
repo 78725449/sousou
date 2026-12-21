@@ -16,6 +16,7 @@
 
 ## 已完成（最近）
 
+- **Wave A 收尾（2026-12-22）**：`SearchRequest` 新增 `media_kinds` / `posted_from` / `posted_to` / `exclude_risk_bits` 四个过滤字段（serde 默认不改变旧调用）；lexical 检索用 DocMapping v3 的 `media_kind` / `posted_at` fast+indexed 字段做查询前预过滤，`FilterPolicy` 同口径约束向量候选（`exclude_risk_bits` 用标注风险位后过滤）；`RankedHit` 新增纯文本 `snippet`（命中词窗口 ≤90 字符），Bot 搜索结果与 MiniApp 结果卡优先展示；新增 lexical 过滤测试与 snippet 单测。
 - **Wave A 第一批（2026-12-22）**：落盘 `docs/pipeline-rollout-plan.md` 与 `docs/annotation-contract.md`；`sousou-core` 新增 `annotation` 契约（Annotation / AnnotationValue / SubjectType / Source / Status / Taxonomy v1 注册表 / Annotator trait / 来源优先级）；`sousou-algo` 新增规则标注器（Facts / Safety / VideoQuality / Relation + `annotate_peer`），`marks.rs` 改为 Badge 投影（不再自行判定）；迁移 `0051_annotations.sql` + Memory/PG 的 `upsert_annotations` / `list_annotations`；`SearchEngine::store_document` 入库同步写规则标注。待做（Wave A 后半）：关键 key 进 DocMapping 并被过滤/分面使用、审核抽屉读标注/人工修正、版本重打命令。
 - **2026-12-22 架构增补（P0 折入总纲）**：`docs/architecture-target.md` 新增 `1.2 精华借鉴方向（三项目机制级取舍 + 明确不抄）、`2.2 统一标注层（Annotation / Taxonomy / Annotator / SubjectProfiler；旧 `marks.rs` 读时推导退役为 Badge 投影；红线 > 人工 > 规则 > 模型）、`5 决策 12、`6 阶段 7 P0-0~P0-8 执行包、`7 影响面行、`10 缺口说明；P0-0 统一标注层为其余 P0 的共同前置，下一步先出 `docs/annotation-contract.md` 与实现。
 - **参考项目精髓审计（三遍迭代，2026-12-22）**：新增 `docs/reference-essence-audit-2026-12-22.md`，对本地 `suoyin/tantivy`、`suoyin/quickwit`、`suoyin/the-algorithm` 三仓库逐项审计（第 1 遍 70 项机制清单 → 第 2 遍逐条对照现状 → 第 3 遍 P0/P1/P2 杠杆排序 + 明确不抄清单 + 15 维防漏检查表）；作为待确认的架构输入，不改变 `architecture-target.md` 总纲；确认后折入总纲并同步状态标记。

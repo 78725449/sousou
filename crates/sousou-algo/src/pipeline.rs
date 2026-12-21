@@ -277,6 +277,37 @@ impl FilterPolicy {
                 }
             }
 
+            // 标注投影字段过滤（与 lexical 预过滤同一口径；向量候选同样受约束）。
+            if !req.media_kinds.is_empty() {
+                let media_kind = match doc.doc_kind {
+                    DocKind::Video => "video",
+                    DocKind::Photo => "photo",
+                    DocKind::Audio => "audio",
+                    DocKind::File => "file",
+                    DocKind::Sticker => "sticker",
+                    _ => "none",
+                };
+                if !req.media_kinds.iter().any(|k| k.trim().eq_ignore_ascii_case(media_kind)) {
+                    continue;
+                }
+            }
+            if let Some(from) = req.posted_from {
+                if doc.published_at.timestamp() < from {
+                    continue;
+                }
+            }
+            if let Some(to) = req.posted_to {
+                if doc.published_at.timestamp() > to {
+                    continue;
+                }
+            }
+            if req.exclude_risk_bits != 0 {
+                let bits = risk_bits_from_annotations(&crate::annotators::annotate_document(doc, false));
+                if bits & req.exclude_risk_bits != 0 {
+                    continue;
+                }
+            }
+
             // Safe-iOS bot protection: shield main bot from explicit NSFW items
             let adult_peer = features.peers.get(&doc.peer_id).is_some_and(|p| p.is_nsfw);
             if req.bot_profile == BotProfileMode::SafeIos && (doc.is_nsfw || adult_peer) {
@@ -300,6 +331,41 @@ impl FilterPolicy {
 pub struct ScoringOutcome {
     pub scored_hits: Vec<RankedHit>,
     pub tier_by_doc: HashMap<String, u8>,
+}
+
+/// 纯文本命中摘要：以命中词为窗口取一段（≤90 字符），不含 HTML；无命中词时取开头。
+fn result_snippet(body: &str, terms: &[String]) -> Option<String> {
+    let text = body.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let lower = text.to_lowercase();
+    let mut best: Option<usize> = None;
+    for term in terms {
+        let t = term.trim().to_lowercase();
+        if t.chars().count() < 2 {
+            continue;
+        }
+        if let Some(pos) = lower.find(&t) {
+            best = Some(best.map_or(pos, |b| b.min(pos)));
+        }
+    }
+    if chars.len() <= 90 {
+        return Some(text.to_string());
+    }
+    let center = best.map(|b| lower[..b].chars().count()).unwrap_or(0);
+    let start = center.saturating_sub(30).min(chars.len().saturating_sub(90));
+    let end = (start + 90).min(chars.len());
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    Some(out)
 }
 
 /// ScoringPolicy：相关性门禁 + 白盒 HeavyRanker（RRF / BM25 / 向量 / TGCred / 质量 /
@@ -496,6 +562,17 @@ impl ScoringPolicy {
                 None
             };
 
+            let snippet_terms: Vec<String> = {
+                let mut terms: Vec<String> = hydrated
+                    .normalized_text
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect();
+                terms.extend(hydrated.expanded_terms.iter().cloned());
+                terms.extend(hydrated.extracted_codes.iter().cloned());
+                terms
+            };
+            let snippet = result_snippet(&doc.body, &snippet_terms);
             scored_hits.push(RankedHit {
                 document: doc,
                 peer_tgcred,
@@ -504,6 +581,7 @@ impl ScoringPolicy {
                 is_short_preview_clip: vid_eval.is_short_preview,
                 folded_similar_count: 0,
                 score: final_score,
+                snippet,
                 breakdown,
             });
         }
@@ -1118,6 +1196,18 @@ mod tests {
     use crate::simhash::compute_simhash;
     use crate::tgcred::compute_tgcred_and_scam_risk;
     use crate::video_vertical::{compute_media_fingerprint, extract_media_codes, SafetySentinel};
+
+    #[test]
+    fn snippet_prefers_the_hit_window_and_is_plain_text() {
+        let short = result_snippet("alpha clip", &["alpha".into()]).unwrap();
+        assert_eq!(short, "alpha clip");
+        let long_body = format!("{}关键词 alpha 出现在这里{}", "前".repeat(80), "后".repeat(80));
+        let snippet = result_snippet(&long_body, &["alpha".into()]).unwrap();
+        assert!(snippet.contains("alpha"), "{snippet}");
+        assert!(snippet.chars().count() <= 92, "snippet window bounded: {}", snippet.chars().count());
+        assert!(snippet.starts_with('…') && snippet.ends_with('…'));
+        assert!(result_snippet("   ", &["alpha".into()]).is_none());
+    }
 
     #[test]
     fn test_media_code_bidirectional_extraction() {

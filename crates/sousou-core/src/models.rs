@@ -484,6 +484,17 @@ pub struct SearchRequest {
     /// 过滤未成年内容（结果页 🔞/🔄 过滤按钮）。
     #[serde(default)]
     pub minor_filter: bool,
+    /// 时间范围过滤（unix 秒，闭区间；None = 不限）；由索引 fast field `posted_at` 预过滤。
+    #[serde(default)]
+    pub posted_from: Option<i64>,
+    #[serde(default)]
+    pub posted_to: Option<i64>,
+    /// 媒体类型过滤（video/photo/audio/file/sticker/none）；空 = 不限。索引 `media_kind` 预过滤。
+    #[serde(default)]
+    pub media_kinds: Vec<String>,
+    /// 排除带任一风险位（`risk_bits`）的内容；0 = 不排除。
+    #[serde(default)]
+    pub exclude_risk_bits: u64,
     /// 是否计入 search_logs（热搜统计）；翻页 / 筛选 / feed 预置查询不重复记。
     #[serde(default = "default_search_log_on")]
     pub record_search_log: bool,
@@ -522,6 +533,10 @@ impl Default for SearchRequest {
             explain: false,
             branch_filter: None,
             minor_filter: false,
+            posted_from: None,
+            posted_to: None,
+            media_kinds: Vec::new(),
+            exclude_risk_bits: 0,
             record_search_log: true,
             search_task_id: None,
             entry_kind: String::new(),
@@ -652,6 +667,9 @@ pub struct RankedHit {
     pub is_short_preview_clip: bool,
     pub folded_similar_count: usize,
     pub score: f64,
+    /// 命中摘要（纯文本窗口，供结果卡展示；不含 HTML）。
+    #[serde(default)]
+    pub snippet: Option<String>,
     pub breakdown: Option<ScoreBreakdown>,
 }
 

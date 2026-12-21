@@ -350,10 +350,44 @@ impl CandidateSource for TantivyLexicalIndex {
             Term::from_field_text(self.f_is_indexed, "1"),
             IndexRecordOption::Basic,
         );
-        let root_query: Box<dyn Query> = Box::new(BooleanQuery::new(vec![
+        let mut must: Vec<(Occur, Box<dyn Query>)> = vec![
             (Occur::Must, root_query),
             (Occur::Must, Box::new(visibility_filter) as Box<dyn Query>),
-        ]));
+        ];
+        // 标注投影预过滤：media_kind / posted_at（fast+indexed，查询前剪枝）。
+        if !request.media_kinds.is_empty() {
+            let known = ["video", "photo", "audio", "file", "sticker", "none"];
+            let kinds: Vec<String> = request
+                .media_kinds
+                .iter()
+                .map(|k| k.trim().to_ascii_lowercase())
+                .filter(|k| known.contains(&k.as_str()))
+                .collect();
+            if kinds.is_empty() {
+                return Ok(Vec::new());
+            }
+            let should: Vec<(Occur, Box<dyn Query>)> = kinds
+                .iter()
+                .map(|k| {
+                    let t = Term::from_field_text(self.f_media_kind, k);
+                    (Occur::Should, Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>)
+                })
+                .collect();
+            must.push((Occur::Must, Box::new(BooleanQuery::new(should))));
+        }
+        if request.posted_from.is_some() || request.posted_to.is_some() {
+            let lower = match request.posted_from {
+                Some(v) => std::ops::Bound::Included(Term::from_field_u64(self.f_posted_at, v.max(0) as u64)),
+                None => std::ops::Bound::Unbounded,
+            };
+            let upper = match request.posted_to {
+                Some(v) => std::ops::Bound::Included(Term::from_field_u64(self.f_posted_at, v.max(0) as u64)),
+                None => std::ops::Bound::Unbounded,
+            };
+            let range: Box<dyn Query> = Box::new(tantivy::query::RangeQuery::new(lower, upper));
+            must.push((Occur::Must, range));
+        }
+        let root_query: Box<dyn Query> = Box::new(BooleanQuery::new(must));
 
         let top_docs = searcher
             .search(&root_query, &TopDocs::with_limit(limit).order_by_score())
@@ -463,6 +497,45 @@ mod tests {
             .search(&TermQuery::new(peer, IndexRecordOption::Basic), &TopDocs::with_limit(10).order_by_score())
             .unwrap();
         assert_eq!(hits.len(), 2, "source_peer_id filter matches both docs from the peer");
+    }
+
+    #[tokio::test]
+    async fn projected_media_kind_and_time_filters_narrow_recall() {
+        let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
+        let mut old_video = doc("msg:-1:1", "alpha clip");
+        old_video.doc_kind = DocKind::Video;
+        old_video.published_at = chrono::Utc::now() - chrono::Duration::days(10);
+        let mut new_photo = doc("msg:-1:2", "alpha photo");
+        new_photo.doc_kind = DocKind::Photo;
+        idx.upsert_documents(&[old_video, new_photo]).unwrap();
+        let hydrated = HydratedQuery {
+            raw_query: "alpha".into(),
+            normalized_text: "alpha".into(),
+            expanded_terms: vec![],
+            extracted_codes: vec![],
+            query_vector: None,
+            inferred_nsfw_intent: false,
+            user_category_affinity: Default::default(),
+            forced_peer_username: None,
+            adult_affinity: None,
+        };
+        let by_media = SearchRequest {
+            raw_query: "alpha".into(),
+            media_kinds: vec!["video".into()],
+            ..Default::default()
+        };
+        let hits = idx.retrieve(&hydrated, &by_media, 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].document.doc_id, "msg:-1:1");
+
+        let recent = SearchRequest {
+            raw_query: "alpha".into(),
+            posted_from: Some(chrono::Utc::now().timestamp() - 24 * 3600),
+            ..Default::default()
+        };
+        let hits = idx.retrieve(&hydrated, &recent, 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].document.doc_id, "msg:-1:2");
     }
 
     #[tokio::test]

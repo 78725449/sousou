@@ -104,4 +104,5 @@
 ## 9. 实现进度（2026-12-22）
 - 已落：Annotation 契约与 Taxonomy v1 注册表（sousou-core）、规则标注器（Facts/Safety/VideoQuality/Relation + annotate_peer）、marks.rs 改 Badge 投影、迁移 0051 annotations 表 + Memory/PG upsert/list、入库同步写标注；
 - 已落（Wave A 后半）：DocMapping v3 投影 5 个字段（posted_at / media_kind / has_media / risk_bits / source_peer_id，fast+indexed，lexical 测试验证 term 过滤可用）；后台 `GET/POST /api/admin/annotations`（人工修正；硬红线/不可人工改 key 拒绝）与 `POST /api/admin/annotations/reannotate`（幂等重打）；收录审核列表返回 annotations，抽屉显示来源/版本/置信度/证据并支持布尔标注一键人工切换；
-- 待做：把 5 个新字段接入面向用户的搜索筛选/分面与 Snippet；内容索引页按标注筛选/计数；主体聚合 SubjectProfiler。
+- Wave A 收尾（2026-12-22）：SearchRequest 新增 `media_kinds` / `posted_from` / `posted_to` / `exclude_risk_bits`；lexical 用 `media_kind`/`posted_at` 索引字段查询前预过滤，FilterPolicy 同口径约束向量候选；`RankedHit.snippet` 命中摘要接入 Bot/MiniApp 结果卡；
+- 仍待：分面计数（facet counts）与筛选 UI 控件；内容索引页按标注筛选/计数；主体聚合 SubjectProfiler；主题/语言等 model 标注器。

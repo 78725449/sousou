@@ -375,12 +375,20 @@ pub fn render_search_page(
                 let href = tracked
                     .and_then(|t| t.results.get(&d.doc_id).cloned())
                     .unwrap_or_else(|| d.url.clone());
+                let snippet = hit
+                    .snippet
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!("\n    <i>{}</i>", escape_html(s)))
+                    .unwrap_or_default();
                 html.push_str(&format!(
-                    "{}. <a href=\"{}\">{}</a>\n    {}\n",
+                    "{}. <a href=\"{}\">{}</a>\n    {}{}\n",
                     offset + idx + 1,
                     escape_html(&href),
                     escape_html(&title),
-                    meta_line(hit)
+                    meta_line(hit),
+                    snippet
                 ));
             }
         }

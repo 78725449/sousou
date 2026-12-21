@@ -407,7 +407,7 @@ function hitPost(hit) {
         d.peer_username ? h('span', { class: 'handle', text: `@${d.peer_username}` }) : null),
       open),
     h('div', { class: 'post-title', text: d.title || '' }),
-    d.body ? h('div', { class: 'post-body', text: d.body }) : null,
+    (hit.snippet || d.body) ? h('div', { class: 'post-body', text: hit.snippet || d.body }) : null,
     h('div', { class: 'actions' },
       likeButton(d),
       h('span', { class: 'act-btn', text: `🔁 ${Number(d.forwards) || 0}` }),
