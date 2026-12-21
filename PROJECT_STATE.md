@@ -47,6 +47,12 @@
   - MiniApp 新增 `GET/PUT /api/webapp/preferences`、`GET /api/webapp/behavior`，全部要求 `initData` 验签（无/伪造 401，不信任页面自报 uid）；
   - 新增 core 单测（偏好归一化、衰减与分层、信号投影/已看同源）、storage 往返测试、HTTP 鉴权与偏好往返测试。
 
+- **阶段 5 · 发现页推荐引擎（第一批，2026-12-21）**：
+  - 新增 `sousou-core::discovery`：`EntityTier` / `DiscoverySurface` / `RecommendationCandidate` / `DiscoverySlotConfig`（D4E3F2G1，可配置）/ `DiscoveryUserProfile`（合并显式偏好与行为推断）/ `DiscoverySessionCursor` / `DiscoveryFatiguePolicy`；`score_candidate` / `select_slots`（分层配额 + 动态补位）/ `next_cursor`（换一批只降权已看，不纯 hash 重抽）/ `personalize_category_keywords`（关键词个性化，不套 D/E/F/G）/ `load_discovery_profile`；
+  - Bot 发现页顶部推荐位重写为 DiscoveryEngine：Provider = 四榜快照实体（频道/群组/内容）+ 今日热搜关键词（仅补位）；换一批写入 `user_sessions`（round + seen_keys）做已看疲劳；
+  - MiniApp `/api/discover/categories`：仅当 `initData` 验签通过才按用户画像重排分类内关键词（返回 `personalized: true` 与每词 score）；匿名/伪造回退为按搜索次数降序；
+  - 新增 core 单测 4 项（D4E3F2G1 配额、缺层动态补位、换一批已看降权、关键词个性化）与 HTTP 测试（匿名/伪造/验签三态）。
+
 - **内容全量入库 + 类型化标记适配器（2026-12-21）**：
   - `ValueGate` 不再丢弃任何内容行；`safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad / promotion / cross_posted_ad` 全部入库为 `hidden + gate_reason`。
   - 采集调度不再预过滤网赌/诈骗帖；门禁统一分类并保留数据面；`SafetySentinel` 检测与主体级风险累计/转人工逻辑保留。
@@ -81,7 +87,7 @@
    - ~~阶段 2：Visibility/Risk/IndexPolicy 分层、DocMapping + fast field + 查询前过滤、IndexCatalog/Split 骨架~~（已完成 2026-12-21）；
    - ~~阶段 3：SearchPipeline 组件化 + golden 回归~~（已完成 2026-12-21，行为逐条锁定一致）；
    - ~~阶段 4：UserSignal 统一投影、UserPreference、UserBehaviorProfile、Session/Impression/已看基础、Bot/MiniApp 身份校验~~（已完成 2026-12-21）；
-   - 阶段 5（下一步）：DiscoveryEngine + Providers + Scoring + SlotPolicy + SessionCursor；Bot 实体推荐 + 换一批；MiniApp 分类关键词个性化；日报 Consumer 与通知层；后台 `系统BOT / 克隆BOT` 分页、用户列表 `频道/群组/bot` 三链接、每日增长抽屉；
+   - 阶段 5（进行中）：~~DiscoveryEngine + Providers + Scoring + SlotPolicy + SessionCursor；Bot 实体推荐 + 换一批；MiniApp 分类关键词个性化~~（已完成第一批）；剩余：日报 Consumer 与通知层；后台 `系统BOT / 克隆BOT` 分页、用户列表 `频道/群组/bot` 三链接、每日增长抽屉；
    - 阶段 5：DiscoveryEngine + Bot 实体推荐/换一批 + MiniApp 分类关键词 + 日报；
    - 阶段 6：反馈闭环 + 多节点验证。
 7. 其他挂起项：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。

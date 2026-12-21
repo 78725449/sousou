@@ -5958,6 +5958,7 @@ pub struct DiscoverCategoriesQuery {
 
 /// 发现页分类 = 已启用分类 + 实际命中该分类内容的搜索关键词（按时间窗搜索次数降序）。
 pub async fn public_discover_categories(
+    headers: HeaderMap,
     State(st): State<AdminState>,
     Query(q): Query<DiscoverCategoriesQuery>,
 ) -> ApiResult {
@@ -5969,19 +5970,31 @@ pub async fn public_discover_categories(
     let per_category = q.limit.unwrap_or(8).clamp(1, 12);
     let data = sousou_bot::queries::discover_categories(&st.engine, window, per_category).await;
     let total = data.total;
+    let session = crate::webapp_session(&headers, &st).await;
+    let profile: Option<sousou_core::DiscoveryUserProfile> = match &session {
+        Some(s) => Some(sousou_core::load_user_behavior_profile(st.engine.storage.as_ref(), s.uid, 30, 14.0).await.into()),
+        None => None,
+    };
     let categories_json: Vec<serde_json::Value> = data
         .categories
         .into_iter()
         .map(|c| {
+            let keywords_json: Vec<serde_json::Value> = match &profile {
+                Some(p) => sousou_core::personalize_category_keywords(&c.keywords, p)
+                    .into_iter()
+                    .map(|(k, n, score)| json!({ "keyword": k, "count": n, "personalized": true, "score": score }))
+                    .collect(),
+                None => c
+                    .keywords
+                    .into_iter()
+                    .map(|(k, n)| json!({ "keyword": k, "count": n }))
+                    .collect(),
+            };
             json!({
                 "emoji": c.emoji,
                 "name": c.name,
                 "total": c.total,
-                "keywords": c
-                    .keywords
-                    .into_iter()
-                    .map(|(k, n)| json!({ "keyword": k, "count": n }))
-                    .collect::<Vec<_>>(),
+                "keywords": keywords_json,
             })
         })
         .collect();
@@ -5995,6 +6008,7 @@ pub async fn public_discover_categories(
         "window": window.code(),
         "label": window.label(),
         "total": total,
+        "personalized": session.is_some(),
         "categories": categories_json,
         "new_hot": new_hot,
     })))

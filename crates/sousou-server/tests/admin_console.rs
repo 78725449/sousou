@@ -1461,3 +1461,61 @@ async fn webapp_preferences_require_init_data_and_roundtrip() {
     assert_eq!(body["preference"]["city"], "");
     assert_eq!(body["preference"]["digest_subscribed"], false);
 }
+
+#[tokio::test]
+async fn discover_categories_personalizes_only_with_verified_init_data() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let token = "123456:TEST-bot-token";
+    let mut config = AppConfig::from_env();
+    config.bot_endpoints = vec![BotEndpointConfig {
+        token: token.to_string(),
+        username: "sousou_test_bot".to_string(),
+        profile_mode: BotProfileMode::FullAccess,
+        companion_bot_username: None,
+    }];
+    config.database_url = None;
+    config.admin_api_token = TOKEN.into();
+    let storage = Arc::new(MemoryStorage::new());
+    let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
+    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let app = build_admin_router(AdminState { config, engine: engine.clone(), crawler, payment: None });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let base = format!("http://{addr}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    // 匿名：不个性化，只按搜索次数降序。
+    let client = reqwest::Client::new();
+    let resp = client.get(format!("{base}/api/discover/categories")).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+    assert_eq!(body["personalized"], false);
+
+    // 伪造 initData 与匿名等价：不信任页面自报身份。
+    let resp = client
+        .get(format!("{base}/api/discover/categories"))
+        .header("x-telegram-init-data", "auth_date=1&user=%7B%7D&hash=00")
+        .send()
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+    assert_eq!(body["personalized"], false);
+
+    // 验签通过：个性化开启。
+    let init = signed_init_data(token, 8802, "disc_user", now);
+    let resp = client
+        .get(format!("{base}/api/discover/categories"))
+        .header("x-telegram-init-data", &init)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+    assert_eq!(body["personalized"], true);
+}

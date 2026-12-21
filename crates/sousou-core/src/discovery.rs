@@ -1,0 +1,484 @@
+//! 发现页统一推荐引擎（DiscoveryEngine）：
+//! Providers（候选来源）→ Feature/Scoring → SlotPolicy（D4E3F2G1 + 动态补位）→ SessionCursor（换一批）。
+//!
+//! 第一版只接确定性规则，但结构是长期框架：
+//! - Bot 发现页顶部实体推荐 = 频道/群组/内容（来自四榜快照 + 分类热词回退）；
+//! - MiniApp 分类关键词个性化 = 分类热词按用户行为画像（分类亲和/关键词亲和/显式偏好）重排；
+//! - 换一批只刷新顶部实体区：用持久化 session（round + seen_keys）做已看/疲劳，不使用纯 hash 重抽。
+
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+/// 一个展示槽位/候选的分类标签（决定 D/E/F/G 分层权重）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityTier {
+    D,
+    E,
+    F,
+    G,
+    Unranked,
+}
+
+impl EntityTier {
+    pub fn from_tier_str(tier: &str) -> Self {
+        match tier.trim().to_ascii_uppercase().as_str() {
+            "D" => Self::D,
+            "E" => Self::E,
+            "F" => Self::F,
+            "G" => Self::G,
+            _ => Self::Unranked,
+        }
+    }
+
+    /// 槽位权重：D 最高（顶部），其次 E/F/G，未评级最低。
+    pub fn slot_weight(self) -> f64 {
+        match self {
+            Self::D => 1.0,
+            Self::E => 0.75,
+            Self::F => 0.5,
+            Self::G => 0.25,
+            Self::Unranked => 0.1,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::D => "D",
+            Self::E => "E",
+            Self::F => "F",
+            Self::G => "G",
+            Self::Unranked => "",
+        }
+    }
+}
+
+/// 展示面（产品面是配置，不是业务分支）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoverySurface {
+    /// Bot 发现页顶部实体推荐（频道/群组/内容）+ 换一批
+    BotDiscoveryEntity,
+    /// MiniApp 分类关键词（个性化关键词排名，不套 D/E/F/G）
+    MiniAppCategoryKeyword,
+    /// Bot 分类关键词（无个性化，沿用现有规则）
+    BotCategoryKeyword,
+}
+
+impl DiscoverySurface {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BotDiscoveryEntity => "bot_discovery_entity",
+            Self::MiniAppCategoryKeyword => "miniapp_category_keyword",
+            Self::BotCategoryKeyword => "bot_category_keyword",
+        }
+    }
+}
+
+/// 推荐候选（统一模型；不同 Provider 产出同一种候选）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecommendationCandidate {
+    pub stable_key: String,
+    pub source: String,
+    /// entity | keyword
+    pub kind: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub tier: Option<EntityTier>,
+    #[serde(default)]
+    pub base_score: f64,
+    /// 关联的分类（用于用户分类亲和加权 / 疲劳）
+    #[serde(default)]
+    pub category: Option<String>,
+    /// 关联主体（频道/群组）或文档
+    #[serde(default)]
+    pub peer_id: Option<i64>,
+}
+
+/// 发现页槽位配置：默认 4D/3E/2F/1G（10 个自然位），可配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoverySlotConfig {
+    pub page_size: usize,
+    /// D / E / F / G 每页配额；总和可以小于 page_size，差额由动态补位填满。
+    pub quotas: [usize; 4],
+}
+
+impl Default for DiscoverySlotConfig {
+    fn default() -> Self {
+        Self {
+            page_size: 10,
+            quotas: [4, 3, 2, 1],
+        }
+    }
+}
+
+impl DiscoverySlotConfig {
+    pub fn bot_entity() -> Self {
+        Self::default()
+    }
+}
+
+/// 用户画像（只读快照；显式偏好优先，行为推断衰减加权）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiscoveryUserProfile {
+    #[serde(default)]
+    pub explicit_domains: Vec<String>,
+    #[serde(default)]
+    pub explicit_content_types: Vec<String>,
+    #[serde(default)]
+    pub category_affinity: HashMap<String, f64>,
+    #[serde(default)]
+    pub keyword_affinity: Vec<(String, f64)>,
+    #[serde(default)]
+    pub adult_affinity: f64,
+}
+
+/// 会话游标（换一批：round + 已看 keys + 已见主体；持久化到 user_sessions）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiscoverySessionCursor {
+    pub surface: String,
+    pub round: usize,
+    #[serde(default)]
+    pub seen_keys: Vec<String>,
+    #[serde(default)]
+    pub seen_peers: Vec<i64>,
+}
+
+/// 疲劳/已看去重策略：已看过的实体在下一轮降权（不是永不出现），避免重复刷屏。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct DiscoveryFatiguePolicy {
+    /// 已看候选的分数乘数（<1 降权）
+    pub seen_penalty: f64,
+    /// 已看主体（peer）的分数乘数（<1 降权）
+    pub seen_peer_penalty: f64,
+}
+
+impl Default for DiscoveryFatiguePolicy {
+    fn default() -> Self {
+        Self {
+            seen_penalty: 0.35,
+            seen_peer_penalty: 0.6,
+        }
+    }
+}
+
+impl From<crate::user::UserBehaviorProfile> for DiscoveryUserProfile {
+    fn from(p: crate::user::UserBehaviorProfile) -> Self {
+        Self {
+            explicit_domains: Vec::new(),
+            explicit_content_types: Vec::new(),
+            category_affinity: p.category_affinity,
+            keyword_affinity: p.keyword_affinity,
+            adult_affinity: p.adult_affinity,
+        }
+    }
+}
+
+impl DiscoveryUserProfile {
+    /// 合并显式偏好（显式优先，行为推断衰减加权）与行为画像。
+    pub fn merge_explicit(mut self, pref: &crate::user::UserPreference) -> Self {
+        self.explicit_domains = pref.domains.clone();
+        self.explicit_content_types = pref.content_types.clone();
+        self
+    }
+}
+
+/// 发现页打分：基础分 + 画像个性化（分类亲和/显式领域/内容类型）+ 已看疲劳。
+pub fn score_candidate(
+    candidate: &RecommendationCandidate,
+    profile: &DiscoveryUserProfile,
+    cursor: &DiscoverySessionCursor,
+    fatigue: &DiscoveryFatiguePolicy,
+) -> f64 {
+    let mut score = candidate.base_score.max(0.0);
+    // 实体：评级分层权重；关键词：不套 D/E/F/G
+    if let Some(tier) = candidate.tier {
+        score += tier.slot_weight();
+    }
+    if let Some(cat) = &candidate.category {
+        let affinity = profile.category_affinity.get(cat).copied().unwrap_or(0.0);
+        score += affinity * 0.8;
+        if profile.explicit_domains.iter().any(|d| d.eq_ignore_ascii_case(cat)) {
+            score += 0.35;
+        }
+    }
+    if candidate.kind == "keyword" {
+        if let Some((_, kw_score)) = profile
+            .keyword_affinity
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&candidate.title))
+        {
+            score += kw_score * 0.6;
+        }
+    }
+    if profile.explicit_content_types.iter().any(|t| t.eq_ignore_ascii_case(&candidate.kind)) {
+        score += 0.15;
+    }
+    if cursor.seen_keys.iter().any(|k| k == &candidate.stable_key) {
+        score *= fatigue.seen_penalty;
+    }
+    if let Some(peer_id) = candidate.peer_id {
+        if cursor.seen_peers.contains(&peer_id) {
+            score *= fatigue.seen_peer_penalty;
+        }
+    }
+    score
+}
+
+/// 槽位策略：按 D/E/F/G 配额选满 page_size；某层不足时由其余层按分数动态补位。
+/// 输出保持「分层优先」顺序：D → E → F → G → 补位，同层内按分数降序。
+pub fn select_slots(
+    candidates: Vec<RecommendationCandidate>,
+    profile: &DiscoveryUserProfile,
+    cursor: &DiscoverySessionCursor,
+    fatigue: &DiscoveryFatiguePolicy,
+    config: &DiscoverySlotConfig,
+) -> Vec<RecommendationCandidate> {
+    let page_size = config.page_size.max(1);
+    let mut scored: Vec<(f64, RecommendationCandidate)> = candidates
+        .into_iter()
+        .map(|c| {
+            let s = score_candidate(&c, profile, cursor, fatigue);
+            (s, c)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.stable_key.cmp(&b.1.stable_key)));
+
+    // 去重（stable_key）
+    let mut deduped: Vec<(f64, RecommendationCandidate)> = Vec::new();
+    let mut seen = HashSet::new();
+    for (score, cand) in scored {
+        if seen.insert(cand.stable_key.clone()) {
+            deduped.push((score, cand));
+        }
+    }
+
+    let mut buckets: [Vec<(f64, RecommendationCandidate)>; 4] = Default::default();
+    let mut rest: Vec<(f64, RecommendationCandidate)> = Vec::new();
+    for (score, cand) in deduped {
+        match cand.tier {
+            Some(EntityTier::D) => buckets[0].push((score, cand)),
+            Some(EntityTier::E) => buckets[1].push((score, cand)),
+            Some(EntityTier::F) => buckets[2].push((score, cand)),
+            Some(EntityTier::G) => buckets[3].push((score, cand)),
+            _ => rest.push((score, cand)),
+        }
+    }
+    let mut out: Vec<RecommendationCandidate> = Vec::new();
+    for i in 0..4 {
+        for _ in 0..config.quotas[i] {
+            if out.len() >= page_size {
+                break;
+            }
+            if buckets[i].is_empty() {
+                break;
+            }
+            out.push(buckets[i].remove(0).1);
+        }
+    }
+    // 动态补位：剩余候选（各层余量 + 未评级）按分数补满
+    let mut leftovers: Vec<(f64, RecommendationCandidate)> = Vec::new();
+    for i in 0..4 {
+        leftovers.extend(buckets[i].drain(..));
+    }
+    leftovers.extend(rest);
+    leftovers.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.stable_key.cmp(&b.1.stable_key)));
+    for (_, cand) in leftovers {
+        if out.len() >= page_size {
+            break;
+        }
+        out.push(cand);
+    }
+    out
+}
+pub fn next_cursor(
+    surface: &str,
+    current: &DiscoverySessionCursor,
+    shown: &[RecommendationCandidate],
+) -> DiscoverySessionCursor {
+    let mut seen: Vec<String> = current.seen_keys.clone();
+    let mut seen_peers: Vec<i64> = current.seen_peers.clone();
+    for cand in shown {
+        if !seen.contains(&cand.stable_key) {
+            seen.push(cand.stable_key.clone());
+        }
+        if let Some(peer_id) = cand.peer_id {
+            if !seen_peers.contains(&peer_id) {
+                seen_peers.push(peer_id);
+            }
+        }
+    }
+    if seen.len() > 200 {
+        let drain = seen.len() - 200;
+        seen.drain(0..drain);
+    }
+    if seen_peers.len() > 200 {
+        let drain = seen_peers.len() - 200;
+        seen_peers.drain(0..drain);
+    }
+    DiscoverySessionCursor {
+        surface: surface.to_string(),
+        round: current.round.wrapping_add(1),
+        seen_keys: seen,
+        seen_peers,
+    }
+}
+
+pub fn personalize_category_keywords(
+    keywords: &[(String, i64)],
+    profile: &DiscoveryUserProfile,
+) -> Vec<(String, i64, f64)> {
+    let mut scored: Vec<(String, i64, f64)> = keywords
+        .iter()
+        .map(|(kw, count)| {
+            let mut score = (*count as f64).ln().max(0.0) + 1.0;
+            if let Some((_, affinity)) = profile
+                .keyword_affinity
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(kw))
+            {
+                score += affinity * 3.0;
+            }
+            if profile.explicit_content_types.iter().any(|t| t.eq_ignore_ascii_case(kw)) {
+                score += 0.2;
+            }
+            (kw.clone(), *count, score)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    scored
+}
+
+pub fn cursor_from_session(surface: &str, round: usize, seen_keys: &[String]) -> DiscoverySessionCursor {
+    DiscoverySessionCursor {
+        surface: surface.to_string(),
+        round,
+        seen_keys: seen_keys.to_vec(),
+        seen_peers: Vec::new(),
+    }
+}
+
+/// 读时聚合：行为画像（推断） + 显式偏好合并（显式优先）。
+pub async fn load_discovery_profile(
+    storage: &dyn crate::traits::StorageRepository,
+    tg_user_id: i64,
+) -> DiscoveryUserProfile {
+    let behavior = crate::user::load_user_behavior_profile(storage, tg_user_id, 30, 14.0).await;
+    let pref = storage
+        .get_user_preference(tg_user_id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| crate::user::UserPreference {
+            tg_user_id,
+            ..Default::default()
+        });
+    DiscoveryUserProfile::from(behavior).merge_explicit(&pref)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cand(key: &str, tier: EntityTier, base: f64, peer: Option<i64>) -> RecommendationCandidate {
+        RecommendationCandidate {
+            stable_key: key.to_string(),
+            source: "test".to_string(),
+            kind: "entity".to_string(),
+            title: key.to_string(),
+            subtitle: None,
+            tier: Some(tier),
+            base_score: base,
+            category: None,
+            peer_id: peer,
+        }
+    }
+
+    #[test]
+    fn slots_follow_d4e3f2g1_then_fill_from_leftovers() {
+        let mut candidates = Vec::new();
+        for i in 0..6 {
+            candidates.push(cand(&format!("d{i}"), EntityTier::D, 0.5, Some(-(i as i64) - 1)));
+        }
+        for i in 0..4 {
+            candidates.push(cand(&format!("e{i}"), EntityTier::E, 0.5, Some(-(i as i64) - 100)));
+        }
+        for i in 0..3 {
+            candidates.push(cand(&format!("f{i}"), EntityTier::F, 0.5, Some(-(i as i64) - 200)));
+        }
+        for i in 0..2 {
+            candidates.push(cand(&format!("g{i}"), EntityTier::G, 0.5, Some(-(i as i64) - 300)));
+        }
+        let profile = DiscoveryUserProfile::default();
+        let cursor = DiscoverySessionCursor::default();
+        let fatigue = DiscoveryFatiguePolicy::default();
+        let cfg = DiscoverySlotConfig::bot_entity();
+        let picked = select_slots(candidates, &profile, &cursor, &fatigue, &cfg);
+        assert_eq!(picked.len(), 10);
+        let keys: Vec<&str> = picked.iter().map(|c| c.stable_key.as_str()).collect();
+        assert_eq!(&keys[0..4], &["d0", "d1", "d2", "d3"]);
+        assert_eq!(&keys[4..7], &["e0", "e1", "e2"]);
+        assert_eq!(&keys[7..9], &["f0", "f1"]);
+        assert_eq!(&keys[9], &"g0");
+    }
+
+    #[test]
+    fn missing_tiers_are_backfilled_dynamically() {
+        let candidates = vec![
+            cand("d0", EntityTier::D, 0.9, Some(-1)),
+            cand("d1", EntityTier::D, 0.8, Some(-2)),
+            cand("f0", EntityTier::F, 0.7, Some(-3)),
+            cand("u0", EntityTier::Unranked, 0.95, Some(-4)),
+        ];
+        let profile = DiscoveryUserProfile::default();
+        let cursor = DiscoverySessionCursor::default();
+        let fatigue = DiscoveryFatiguePolicy::default();
+        let cfg = DiscoverySlotConfig { page_size: 4, quotas: [1, 1, 1, 1] };
+        let picked = select_slots(candidates, &profile, &cursor, &fatigue, &cfg);
+        assert_eq!(picked.len(), 4);
+        let keys: Vec<&str> = picked.iter().map(|c| c.stable_key.as_str()).collect();
+        assert_eq!(keys[0], "d0");
+        assert!(keys.contains(&"u0") && keys.contains(&"d1") && keys.contains(&"f0"));
+    }
+
+    #[test]
+    fn change_batch_penalizes_seen_entities_not_hash_reroll() {
+        let candidates = vec![
+            cand("a", EntityTier::D, 1.0, Some(-1)),
+            cand("b", EntityTier::D, 0.9, Some(-2)),
+            cand("c", EntityTier::D, 0.8, Some(-3)),
+            cand("d", EntityTier::D, 0.7, Some(-4)),
+        ];
+        let profile = DiscoveryUserProfile::default();
+        let fatigue = DiscoveryFatiguePolicy::default();
+        let cfg = DiscoverySlotConfig { page_size: 2, quotas: [2, 0, 0, 0] };
+        let first = select_slots(candidates.clone(), &profile, &DiscoverySessionCursor::default(), &fatigue, &cfg);
+        assert_eq!(first.iter().map(|c| c.stable_key.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
+        let next = next_cursor("bot_discovery_entity", &DiscoverySessionCursor::default(), &first);
+        assert_eq!(next.round, 1);
+        assert_eq!(next.seen_keys, vec!["a".to_string(), "b".to_string()]);
+        let second = select_slots(candidates, &profile, &next, &fatigue, &cfg);
+        let keys: Vec<&str> = second.iter().map(|c| c.stable_key.as_str()).collect();
+        assert_eq!(keys, vec!["c", "d"]);
+    }
+
+    #[test]
+    fn miniapp_category_keywords_follow_keyword_affinity_without_tiers() {
+        let profile = DiscoveryUserProfile {
+            keyword_affinity: vec![("量子计算".to_string(), 1.0)],
+            ..Default::default()
+        };
+        let keywords = vec![
+            ("AI".to_string(), 100),
+            ("量子计算".to_string(), 20),
+            ("影视".to_string(), 80),
+        ];
+        let ranked = personalize_category_keywords(&keywords, &profile);
+        assert_eq!(ranked[0].0, "量子计算");
+        assert!(ranked.iter().all(|(_, _, score)| *score > 0.0));
+        let plain = personalize_category_keywords(&keywords, &DiscoveryUserProfile::default());
+        let order: Vec<&str> = plain.iter().map(|(k, _, _)| k.as_str()).collect();
+        assert_eq!(order, vec!["AI", "影视", "量子计算"]);
+    }
+}

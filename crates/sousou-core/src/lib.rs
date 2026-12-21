@@ -1,4 +1,5 @@
 ﻿pub mod discover;
+pub mod discovery;
 pub mod ads;
 pub mod earning;
 pub mod hot;
@@ -20,6 +21,7 @@ pub use error::{Result, SousouError};
 pub use index_contract::*;
 pub use ads::*;
 pub use content_boards::*;
+pub use discovery::*;
 pub use keyword::*;
 pub use keyword_rank::*;
 pub use earning::*;

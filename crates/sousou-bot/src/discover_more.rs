@@ -1,16 +1,19 @@
 //! 「发现更多」顶部智能推荐位：统一项模型、候选池与轮次选择。
 //!
-//! 本模块只定义容器与已有能力接入点；画像来源权重、时间窗、条数等推荐策略仍待用户定稿。
-//! 当前 v0 基线只接入「今日热搜」单一明确来源，按轮次做稳定抽样，换一批只刷新顶部推荐位。
+//! 第一阶段接入 DiscoveryEngine：
+//! - Providers：榜单实体（频道/群组/内容，来自四榜快照）+ 今日热搜关键词（补位）；
+//! - Scoring/SlotPolicy：D4E3F2G1 分层 + 动态补位（未评级/关键词不占分层配额）；
+//! - SessionCursor：换一批用持久化 session（round + seen_keys）做已看疲劳，不使用纯 hash 重抽。
 
 use crate::handlers::BotRuntimeContext;
-use sousou_core::HotWindow;
-use std::collections::hash_map::DefaultHasher;
-use std::collections::HashSet;
-use std::hash::{Hash, Hasher};
+use sousou_core::{
+    cursor_from_session, next_cursor, select_slots, DiscoveryFatiguePolicy, DiscoverySessionCursor,
+    DiscoverySlotConfig, DiscoverySurface, EntityTier, HotWindow, RecommendationCandidate,
+};
+use std::collections::HashMap;
 
-/// 顶部推荐位每轮展示的候选数；策略未定前作为容器基线，不写进标准层。
-pub const DISCOVER_MORE_PAGE_SIZE: usize = 6;
+/// 顶部推荐位每轮展示的候选数。
+pub const DISCOVER_MORE_PAGE_SIZE: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiscoverAction {
@@ -28,9 +31,67 @@ pub struct DiscoverRecommendation {
     pub action: DiscoverAction,
 }
 
-/// 当前已登记的候选来源。后续接入用户关键词关联结果 / 已搜索结果时，只在此扩展 provider，
-/// 页面渲染与动作协议保持不变。
-async fn hot_keyword_candidates(ctx: &BotRuntimeContext) -> Vec<DiscoverRecommendation> {
+/// Provider：榜单实体（频道 / 群组 / 内容）候选。
+/// 快照结构：peer_snapshot_value = {peer_id, username, title, tier, score, kind}；
+/// video_snapshot_value = {doc_id, peer_id, title, score, ...}（无 tier，按未评级处理）。
+async fn entity_candidates(ctx: &BotRuntimeContext) -> Vec<(RecommendationCandidate, &'static str, String)> {
+    let mut out = Vec::new();
+    let defs = ctx.engine.storage.list_ranking_defs().await.unwrap_or_default();
+    for def in defs.into_iter().filter(|d| d.enabled) {
+        let Ok(Some(snap)) = ctx.engine.storage.get_ranking_snapshot(&def.key).await else {
+            continue;
+        };
+        let Some(items) = snap.items.as_array() else { continue };
+        let (source, icon): (&'static str, &'static str) = match def.key.as_str() {
+            "channel" => ("ranking_channel", "📚"),
+            "group" => ("ranking_group", "👥"),
+            "newcomer" => ("ranking_newcomer", "🌟"),
+            _ => ("ranking_content", "🎬"),
+        };
+        for (idx, item) in items.iter().take(30).enumerate() {
+            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if title.is_empty() {
+                continue;
+            }
+            let peer_id = item.get("peer_id").and_then(|v| v.as_i64());
+            let username = item.get("username").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let tier = item
+                .get("tier")
+                .and_then(|v| v.as_str())
+                .map(EntityTier::from_tier_str)
+                .unwrap_or(EntityTier::Unranked);
+            let score = item.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let stable = match peer_id {
+                Some(pid) => format!("entity:{}:{}", def.key, pid),
+                None => format!("entity:{}:{}", def.key, title.to_lowercase()),
+            };
+            // 榜单内顺序为主，分数做微调，保证同层按榜单顺序
+            let base_score = (30 - idx) as f64 * 0.05 + score * 0.0001;
+            let subtitle = format!(
+                "{} · {}",
+                def.title,
+                if tier.label().is_empty() { "-" } else { tier.label() }
+            );
+            let keyword = if !username.is_empty() { username.clone() } else { title.clone() };
+            let cand = RecommendationCandidate {
+                stable_key: stable,
+                source: source.to_string(),
+                kind: "entity".to_string(),
+                title: title.clone(),
+                subtitle: Some(subtitle),
+                tier: Some(tier),
+                base_score,
+                category: None,
+                peer_id,
+            };
+            out.push((cand, icon, keyword));
+        }
+    }
+    out
+}
+
+/// Provider：今日热搜关键词候选（补位；不套 D/E/F/G）。
+async fn hot_keyword_candidates(ctx: &BotRuntimeContext) -> Vec<(RecommendationCandidate, &'static str)> {
     let hot = crate::queries::hot_keywords(&ctx.engine, HotWindow::Today, 24)
         .await
         .keywords;
@@ -38,96 +99,140 @@ async fn hot_keyword_candidates(ctx: &BotRuntimeContext) -> Vec<DiscoverRecommen
         .map(|row| {
             let keyword = row.keyword.trim().to_string();
             let normalized = keyword.to_lowercase();
-            DiscoverRecommendation {
-                stable_key: format!("hot_keyword:{normalized}"),
-                source: "hot_keyword",
-                icon: "🔥",
+            let cand = RecommendationCandidate {
+                stable_key: format!("hot_keyword:{}", normalized),
+                source: "hot_keyword".to_string(),
+                kind: "keyword".to_string(),
                 title: keyword.clone(),
                 subtitle: Some(format!("今日热搜 · {} 次", row.count)),
-                action: DiscoverAction::SearchKeyword(keyword),
-            }
+                tier: None,
+                base_score: (row.count as f64).ln().max(0.0) * 0.2,
+                category: None,
+                peer_id: None,
+            };
+            (cand, "🔥")
         })
-        .filter(|item| !item.title.is_empty())
+        .filter(|(c, _)| !c.title.is_empty())
         .collect()
 }
 
-fn dedupe_candidates(items: &mut Vec<DiscoverRecommendation>) {
-    let mut seen = HashSet::new();
-    items.retain(|item| seen.insert(item.stable_key.clone()));
-}
-
-async fn collect_candidates(ctx: &BotRuntimeContext, _uid: i64) -> Vec<DiscoverRecommendation> {
-    let mut items = hot_keyword_candidates(ctx).await;
-    // 预留用户画像 provider 汇总点；当前 uid 不参与权重计算（算法未定）。
-    dedupe_candidates(&mut items);
-    items
-}
-
-fn round_rank(uid: i64, round: usize, stable_key: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    uid.hash(&mut h);
-    round.hash(&mut h);
-    stable_key.hash(&mut h);
-    h.finish()
-}
-
-/// 从候选池稳定抽取一轮：同一 (uid, round) 结果固定，换一批即 round + 1。
-pub fn select_round(
-    candidates: &[DiscoverRecommendation],
-    uid: i64,
-    round: usize,
-) -> Vec<DiscoverRecommendation> {
-    let mut ranked: Vec<&DiscoverRecommendation> = candidates.iter().collect();
-    ranked.sort_by(|a, b| {
-        round_rank(uid, round, &a.stable_key)
-            .cmp(&round_rank(uid, round, &b.stable_key))
-            .then_with(|| a.stable_key.cmp(&b.stable_key))
-    });
-    ranked
-        .into_iter()
-        .take(DISCOVER_MORE_PAGE_SIZE)
-        .cloned()
-        .collect()
-}
-
+/// 一轮推荐：实体按 D4E3F2G1 分层 + 动态补位；关键词只补位。
 pub async fn recommendations_round(
     ctx: &BotRuntimeContext,
     uid: i64,
     round: usize,
 ) -> Vec<DiscoverRecommendation> {
-    let candidates = collect_candidates(ctx, uid).await;
-    select_round(&candidates, uid, round)
+    let surface = DiscoverySurface::BotDiscoveryEntity.as_str();
+    let saved = ctx
+        .engine
+        .storage
+        .get_user_session(uid, surface)
+        .await
+        .ok()
+        .flatten();
+    let cursor = match &saved {
+        Some(s) => cursor_from_session(surface, round, &s.seen_keys),
+        None => DiscoverySessionCursor {
+            surface: surface.to_string(),
+            round,
+            ..Default::default()
+        },
+    };
+    let profile = sousou_core::load_discovery_profile(ctx.engine.storage.as_ref(), uid).await;
+
+    // 实体候选（带搜索词）
+    let entity_rows = entity_candidates(ctx).await;
+    let mut entity_cands: Vec<RecommendationCandidate> = entity_rows.iter().map(|(c, _, _)| c.clone()).collect();
+    let mut keyword_by_key: HashMap<String, String> = entity_rows
+        .iter()
+        .map(|(c, _, kw)| (c.stable_key.clone(), kw.clone()))
+        .collect();
+    let mut icon_by_key: HashMap<String, &'static str> = entity_rows
+        .iter()
+        .map(|(c, icon, _)| (c.stable_key.clone(), *icon))
+        .collect();
+
+    let picked_entities = select_slots(
+        std::mem::take(&mut entity_cands),
+        &profile,
+        &cursor,
+        &DiscoveryFatiguePolicy::default(),
+        &DiscoverySlotConfig::bot_entity(),
+    );
+
+    let mut picked: Vec<RecommendationCandidate> = picked_entities;
+    if picked.len() < DISCOVER_MORE_PAGE_SIZE {
+        let keywords = hot_keyword_candidates(ctx).await;
+        let mut kw: Vec<RecommendationCandidate> = keywords.iter().map(|(c, _)| c.clone()).collect();
+        kw.sort_by(|a, b| b.base_score.total_cmp(&a.base_score).then_with(|| a.stable_key.cmp(&b.stable_key)));
+        for c in kw {
+            if picked.len() >= DISCOVER_MORE_PAGE_SIZE {
+                break;
+            }
+            if !picked.iter().any(|p| p.stable_key == c.stable_key) {
+                picked.push(c);
+            }
+        }
+        for (c, icon) in keywords {
+            icon_by_key.entry(c.stable_key.clone()).or_insert(icon);
+        }
+    }
+    picked.truncate(DISCOVER_MORE_PAGE_SIZE);
+
+    // 写回会话：记录已看 keys/主体（换一批的轮次由回调传入 round）
+    let next = next_cursor(surface, &cursor, &picked);
+    let _ = ctx
+        .engine
+        .storage
+        .upsert_user_session(&sousou_core::UserSession {
+            tg_user_id: uid,
+            surface: surface.to_string(),
+            round,
+            seen_keys: next.seen_keys.clone(),
+            updated_at: None,
+        })
+        .await;
+
+    picked
+        .into_iter()
+        .map(|c| {
+            let icon = icon_by_key.get(&c.stable_key).copied().unwrap_or("✨");
+            let keyword = if c.kind == "entity" {
+                keyword_by_key.remove(&c.stable_key).unwrap_or_else(|| c.title.clone())
+            } else {
+                c.title.clone()
+            };
+            DiscoverRecommendation {
+                stable_key: c.stable_key.clone(),
+                source: if c.kind == "entity" { "ranking_entity" } else { "hot_keyword" },
+                icon,
+                title: c.title.clone(),
+                subtitle: c.subtitle.clone(),
+                action: DiscoverAction::SearchKeyword(keyword),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn item(key: &str) -> DiscoverRecommendation {
-        DiscoverRecommendation {
-            stable_key: key.to_string(),
-            source: "hot_keyword",
-            icon: "🔥",
-            title: key.to_string(),
-            subtitle: None,
-            action: DiscoverAction::SearchKeyword(key.to_string()),
-        }
-    }
-
     #[test]
-    fn select_round_dedupes_and_respects_page_size() {
-        let candidates: Vec<_> = (0..10).map(|i| item(&format!("k{i}"))).collect();
-        let round0 = select_round(&candidates, 42, 0);
-        assert_eq!(round0.len(), DISCOVER_MORE_PAGE_SIZE);
-        let mut keys: Vec<_> = round0.iter().map(|r| r.stable_key.as_str()).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        assert_eq!(keys.len(), DISCOVER_MORE_PAGE_SIZE);
-        let round1 = select_round(&candidates, 42, 1);
-        assert_eq!(round1.len(), DISCOVER_MORE_PAGE_SIZE);
-        assert_ne!(
-            round0.iter().map(|r| &r.stable_key).collect::<Vec<_>>(),
-            round1.iter().map(|r| &r.stable_key).collect::<Vec<_>>()
-        );
+    fn entity_and_keyword_candidates_share_one_model() {
+        let c = RecommendationCandidate {
+            stable_key: "entity:channel:-1".into(),
+            source: "ranking_channel".into(),
+            kind: "entity".into(),
+            title: "频道A".into(),
+            subtitle: None,
+            tier: Some(EntityTier::D),
+            base_score: 1.0,
+            category: None,
+            peer_id: Some(-1),
+        };
+        assert_eq!(c.kind, "entity");
+        assert_eq!(EntityTier::from_tier_str("d"), EntityTier::D);
+        assert_eq!(EntityTier::from_tier_str(""), EntityTier::Unranked);
     }
 }
