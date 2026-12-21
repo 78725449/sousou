@@ -18,6 +18,7 @@
 
 - **2026-12-21 里程碑契约落盘**：新增 `docs/architecture-target.md`（目标架构/领域模型/多节点约束/影响面地图/验收基线），同步 `AGENTS.md` 与 `docs/submission-review-flow.md`、`docs/discover-more-slot-contract.md`。
 - **阶段 1 首项**：`full` 采集阶段的 `stop_at` 改为 0（完整补历史），不再复用浅采写入的 `last_crawled_msg_id`；新增 `can_page_history` 单元测试。
+- **阶段 2 首项 · 索引批量化**（2026-12-21）：`TantivyLexicalIndex` 新增 `upsert_documents`（一批一次 commit + reader reload）；`ingest_documents` 把门禁通过文档合并批写、隐藏行合并批删（lexical + vector），单条入口语义不变；新增批量写入单测。
 
 - **内容全量入库 + 类型化标记适配器（2026-12-21）**：
   - `ValueGate` 不再丢弃任何内容行；`safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad / promotion / cross_posted_ad` 全部入库为 `hidden + gate_reason`。
@@ -79,7 +80,7 @@
 - env 主 Bot 的 `bot_name` 为空（渠道昵称列回退 `@username`）。
 - 评分体系暂保持现状：`content_quality` / 四榜使用既有算法；主体多维交叉评分待后续设计（用户 2026-12-21 明确本轮不动）。
 - 子 Bot 渠道收益分成挂起（TD-015），后续再做。
-- 已知架构缺口（按 `docs/architecture-target.md` 实施）：`last_crawled_msg_id` 单游标导致 G→F 不翻历史；群组无历史抓取路径；F 在人工通过时提前写入并通知；`set_peer_documents_status` 会覆盖单条 hidden；Tantivy 逐条 commit/reload 且检索后过滤；`spawn_workers` 未接入 `CollectorNode` 租约；`discover_more` 忽略 uid；MiniApp `/api/discover/categories` 匿名且未个性化；`hot_keyword_meta.category_id` 由首条结果决定。
+- 已知架构缺口（按 `docs/architecture-target.md` 实施）：`last_crawled_msg_id` 单游标导致 G→F 不翻历史；群组无历史抓取路径；F 在人工通过时提前写入并通知；`set_peer_documents_status` 会覆盖单条 hidden；Tantivy 已批提交，但仍检索后过滤（待 fast field 预过滤/快照读/IndexCatalog）；`spawn_workers` 未接入 `CollectorNode` 租约；`discover_more` 忽略 uid；MiniApp `/api/discover/categories` 匿名且未个性化；`hot_keyword_meta.category_id` 由首条结果决定。
 
 ## 验证入口
 

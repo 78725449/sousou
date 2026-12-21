@@ -147,33 +147,41 @@ impl TantivyLexicalIndex {
         })
     }
 
+    /// 单文档写入：内部委托批量实现，一次 commit。
     pub fn upsert_document(&self, doc: &IndexedDocument) -> Result<()> {
-        let payload = serde_json::to_string(doc)
-            .map_err(|e| SousouError::Index(format!("serialize doc failed: {e}")))?;
+        self.upsert_documents(std::slice::from_ref(doc))
+    }
 
-        let mut writer = self.writer.lock();
-        writer.delete_term(Term::from_field_text(self.f_doc_id, &doc.doc_id));
-
-        let mut tdoc = doc!(
-            self.f_doc_id => doc.doc_id.as_str(),
-            self.f_doc_kind => doc.doc_kind.as_str(),
-            self.f_title => doc.title.as_str(),
-            self.f_peer_title => doc.peer_title.as_str(),
-            self.f_body => doc.body.as_str(),
-            self.f_payload_json => payload,
-        );
-        for code in &doc.media_codes {
-            tdoc.add_text(self.f_media_codes, code.to_ascii_uppercase());
+    /// 批量写入：一批文档一次 commit + reader reload。
+    /// Tantivy 面向批量提交；逐条 commit 会制造大量小段并拖慢全量采集。
+    pub fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<()> {
+        if docs.is_empty() {
+            return Ok(());
         }
-
-        writer
-            .add_document(tdoc)
-            .map_err(|e| SousouError::Index(format!("tantivy add_document failed: {e}")))?;
+        let mut writer = self.writer.lock();
+        for doc in docs {
+            let payload = serde_json::to_string(doc)
+                .map_err(|e| SousouError::Index(format!("serialize doc failed: {e}")))?;
+            writer.delete_term(Term::from_field_text(self.f_doc_id, &doc.doc_id));
+            let mut tdoc = doc!(
+                self.f_doc_id => doc.doc_id.as_str(),
+                self.f_doc_kind => doc.doc_kind.as_str(),
+                self.f_title => doc.title.as_str(),
+                self.f_peer_title => doc.peer_title.as_str(),
+                self.f_body => doc.body.as_str(),
+                self.f_payload_json => payload,
+            );
+            for code in &doc.media_codes {
+                tdoc.add_text(self.f_media_codes, code.to_ascii_uppercase());
+            }
+            writer
+                .add_document(tdoc)
+                .map_err(|e| SousouError::Index(format!("tantivy add_document failed: {e}")))?;
+        }
         writer
             .commit()
             .map_err(|e| SousouError::Index(format!("tantivy commit failed: {e}")))?;
         drop(writer);
-
         let _ = self.reader.reload();
         Ok(())
     }
@@ -305,5 +313,59 @@ impl CandidateSource for TantivyLexicalIndex {
             }
         }
         Ok(out)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(id: &str, body: &str) -> IndexedDocument {
+        IndexedDocument {
+            doc_id: id.to_string(),
+            doc_kind: DocKind::Post,
+            peer_id: -1,
+            peer_username: Some("test_chan".into()),
+            peer_title: "Test Channel".into(),
+            message_id: None,
+            url: format!("https://t.me/test_chan/{id}"),
+            title: body.to_string(),
+            body: body.to_string(),
+            media_codes: vec![],
+            media_meta: MediaMeta::default(),
+            media_fingerprint: 0,
+            is_nsfw: false,
+            has_vector: false,
+            tier: String::new(),
+            status: PEER_STATUS_INDEXED.to_string(),
+            gate_reason: String::new(),
+            views: 0,
+            forwards: 0,
+            replies: 0,
+            impressions: 0,
+            clicks: 0,
+            simhash: 0,
+            published_at: chrono::Utc::now(),
+            indexed_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn batch_upsert_commits_once_and_all_documents_are_searchable() {
+        let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
+        idx.upsert_documents(&[doc("msg:-1:1", "alpha keyword"), doc("msg:-1:2", "beta keyword")])
+            .unwrap();
+        assert_eq!(idx.reader.searcher().num_docs(), 2);
+
+        let q = TermQuery::new(
+            Term::from_field_text(idx.f_doc_id, "msg:-1:2"),
+            IndexRecordOption::Basic,
+        );
+        let hits = idx.reader.searcher().search(&q, &tantivy::collector::Count).unwrap();
+        assert_eq!(hits, 1);
+
+        idx.remove_documents(&["msg:-1:1".to_string()]).unwrap();
+        assert_eq!(idx.reader.searcher().num_docs(), 1);
     }
 }

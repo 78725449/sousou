@@ -344,7 +344,7 @@ Node 0（当前）
 - `last_crawled_msg_id` 仅一个最新游标，浅采后 full 阶段 `crawl_history` 不会继续翻历史；
 - `crawl_history` 对 `AccountKind::Group` 直接返回，群组无历史内容路径；
 - 人工通过立即写 F、通知并批量 `set_peer_documents_status(indexed)`，早于全量完成且可能覆盖单条 hidden；
-- `TantivyLexicalIndex` 逐条 commit + reload，且检索后才过滤 hidden；
+- `TantivyLexicalIndex` 已改批提交（2026-12-21），但仍检索 TopDocs 后再过滤 hidden（待改 fast field 预过滤）、快照读与 IndexCatalog/Split 未做；
 - `spawn_workers` 使用 `pop_crawl_task()`，未接入已有 `CollectorNode` 租约体系；
 - `discover_more.rs` 忽略 uid，仅接热词；MiniApp `/api/discover/categories` 匿名且无个性化；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；

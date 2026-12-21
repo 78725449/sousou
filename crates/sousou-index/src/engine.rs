@@ -42,6 +42,15 @@ pub struct SweepOutcome {
     pub gated: usize,
 }
 
+/// Result of preparing a document for storage/indexing.
+/// Hidden rows are data-plane only; Lexical/Hybrid are ready for the lexical batch writer.
+enum StoredDocument {
+    /// Row is stored hidden; the caller removes any stale index entries in one batch.
+    Hidden(String),
+    Lexical(IndexedDocument),
+    Hybrid(IndexedDocument),
+}
+
 /// Unified Search & Ingestion Service coordinating Storage, Tantivy, Embedder, Qdrant,
 /// Twitter Home-Mixer Pipeline, and TGCred Graph Authority recalculation.
 pub struct SearchEngine {
@@ -200,8 +209,16 @@ impl SearchEngine {
     /// Passes a document through SafetySentinel + ValueGate, enriches fingerprints/codes,
     /// stores metadata, indexes into Tantivy, and selectively vectorizes into Qdrant.
     pub async fn ingest_document(&self, doc: IndexedDocument) -> Result<()> {
-        if let Some(doc) = self.store_document(doc).await? {
-            self.embed_and_upsert(&[doc]).await;
+        match self.store_document(doc).await? {
+            StoredDocument::Hidden(doc_id) => {
+                let _ = self.lexical.remove_documents(std::slice::from_ref(&doc_id));
+                let _ = self.vector.remove_documents(std::slice::from_ref(&doc_id)).await;
+            }
+            StoredDocument::Lexical(doc) => self.lexical.upsert_document(&doc)?,
+            StoredDocument::Hybrid(doc) => {
+                self.lexical.upsert_document(&doc)?;
+                self.embed_and_upsert(&[doc]).await;
+            }
         }
         Ok(())
     }
@@ -211,15 +228,36 @@ impl SearchEngine {
     /// were stored (including rows the gate marks hidden); only storage errors are skipped.
     pub async fn ingest_documents(&self, docs: Vec<IndexedDocument>) -> usize {
         let mut stored = 0usize;
+        let mut to_index = Vec::new();
         let mut to_embed = Vec::new();
+        let mut to_remove = Vec::new();
         for doc in docs {
             match self.store_document(doc).await {
-                Ok(Some(doc)) => {
+                Ok(StoredDocument::Hidden(doc_id)) => {
                     stored += 1;
-                    to_embed.push(doc);
+                    to_remove.push(doc_id);
                 }
-                Ok(None) => stored += 1,
+                Ok(StoredDocument::Lexical(doc)) => {
+                    stored += 1;
+                    to_index.push(doc);
+                }
+                Ok(StoredDocument::Hybrid(doc)) => {
+                    stored += 1;
+                    to_embed.push(doc.clone());
+                    to_index.push(doc);
+                }
                 Err(_) => {}
+            }
+        }
+        if let Err(e) = self.lexical.upsert_documents(&to_index) {
+            warn!("batch lexical upsert failed ({} docs): {e}", to_index.len());
+        }
+        if !to_remove.is_empty() {
+            if let Err(e) = self.lexical.remove_documents(&to_remove) {
+                warn!("batch lexical remove failed ({} docs): {e}", to_remove.len());
+            }
+            if let Err(e) = self.vector.remove_documents(&to_remove).await {
+                warn!("batch vector remove failed ({} docs): {e}", to_remove.len());
             }
         }
         for chunk in to_embed.chunks(32) {
@@ -247,10 +285,10 @@ impl SearchEngine {
         }
     }
 
-    /// Safety + value gate, enrichment, storage and lexical indexing. Returns the stored
-    /// document when it should also get a vector. The gate never discards a row: safety,
-    /// gambling/fraud and other gate hits are stored hidden with a reason for the data plane.
-    async fn store_document(&self, mut doc: IndexedDocument) -> Result<Option<IndexedDocument>> {
+    /// Safety + value gate, enrichment, and data-plane storage. Lexical/vector writes are
+    /// performed by the caller so a batch can commit the index once. The gate never discards
+    /// a row: safety, gambling/fraud and other gate hits are stored hidden with a reason.
+    async fn store_document(&self, mut doc: IndexedDocument) -> Result<StoredDocument> {
         let inspection = ValueGate::inspect_with_detail(&doc);
         if let Some(detail) = &inspection.safety_detail {
             // 内容行保留（数据面），但风险判定照常：主体级硬红线/累计阈值逻辑不变。
@@ -294,16 +332,18 @@ impl SearchEngine {
         if let Some(reason) = hidden_reason {
             doc.status = PEER_STATUS_HIDDEN.to_string();
             doc.gate_reason = reason.code().to_string();
-            // 已隐藏内容不进全文/向量索引（防止旧索引残留被搜到）。
-            let _ = self.lexical.remove_documents(&[doc.doc_id.clone()]);
-            let _ = self.vector.remove_documents(&[doc.doc_id.clone()]).await;
             self.storage.upsert_document(&doc).await?;
-            return Ok(None);
+            // 已隐藏内容不进全文/向量索引（防止旧索引残留被搜到）。
+            // 删除由调用方执行；批量入库时合并为一次 commit。
+            return Ok(StoredDocument::Hidden(doc.doc_id));
         }
 
         self.storage.upsert_document(&doc).await?;
-        self.lexical.upsert_document(&doc)?;
-        Ok((decision == GateDecision::FullHybridVector).then_some(doc))
+        if decision == GateDecision::FullHybridVector {
+            Ok(StoredDocument::Hybrid(doc))
+        } else {
+            Ok(StoredDocument::Lexical(doc))
+        }
     }
 
     /// A single message tripped the safety sentinel (the message itself is never indexed).
