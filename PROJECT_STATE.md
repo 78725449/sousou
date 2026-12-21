@@ -14,6 +14,10 @@
 
 ## 已完成（最近）
 
+- 审核抽屉「初筛依据」四张卡补实：`snapshot.rule_gate`（规则层结论 verdict/reason_code/note）+ `snapshot.sample_posts`（首屏 8 条样本帖）+ `snapshot.about`；
+  接口 `/api/admin/admission-reviews` 新增 `rule_gate`，`about` 优先取抓取快照；抽屉规则卡优先 `rule_gate`，旧记录回退 `peer_reviews`；
+  修复抽屉内时间渲染为 `[object HTMLTimeElement]` 的问题（`time()` 返回节点不能传给 `text:`）。
+
 - 通知层落地：`notify.rs` + `bot_jobs` 的 `notify` 分支 + 模板存 `app_settings.notify_templates`（系统设置页可编辑）；已接入审核结果 / 封禁解封 / 提现结果 / 子 Bot 资料漂移 / 关键词到期；索引过滤提前到候选源（已隐藏不占召回名额）。
 
 - `1852542` 全局可见性状态收敛（迁移 `0048`：`tg_peers.status` / `indexed_documents.status` = `indexed|hidden`；`admission_reviews.flow_status` 去 `down`；新增 `tg_users` 昵称缓存）。

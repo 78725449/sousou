@@ -822,6 +822,41 @@ async fn admission_review_http_roundtrip_uses_new_status_and_tier() {
 }
 
 #[tokio::test]
+async fn admission_review_exposes_rule_gate_and_sample_posts() {
+    let h = Harness::start().await;
+    h.storage
+        .upsert_admission_review(&AdmissionReview {
+            chat_id: -1009002,
+            chat_username: Some("gate_chan".into()),
+            chat_title: "规则门禁测试".into(),
+            kind: "channel".into(),
+            origin: "user_submit".into(),
+            submitted_by: 9002,
+            member_count: 1200,
+            bot_admin: true,
+            flow_status: "pending_review".into(),
+            snapshot: json!({
+                "about": "每日更新热门资源",
+                "sample_posts": [
+                    { "body": "样本帖 1", "views": 100 },
+                    { "body": "样本帖 2", "views": 50 }
+                ],
+                "rule_gate": { "verdict": "reject", "reason_code": "gambling", "note": "casino promotion" }
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (status, body) = h.admin("GET", "/api/admin/admission-reviews?status=pending_review", None).await;
+    assert_eq!(status, 200, "{body}");
+    let rows = body["reviews"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["chat_id"] == -1009002).expect("admission row");
+    assert_eq!(row["rule_gate"]["verdict"], "reject");
+    assert_eq!(row["rule_gate"]["reason_code"], "gambling");
+    assert_eq!(row["snapshot"]["sample_posts"].as_array().unwrap().len(), 2);
+    assert_eq!(row["about"], "每日更新热门资源");
+}
+#[tokio::test]
 async fn tier_lifecycle_f_graduates_to_e_after_window() {
     let h = Harness::start().await;
 

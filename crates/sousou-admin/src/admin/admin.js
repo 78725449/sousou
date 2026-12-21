@@ -3715,7 +3715,14 @@ async function renderSubmissionQueue(params) {
   const basisSection = (r) => {
     const snap = r.snapshot && typeof r.snapshot === 'object' ? r.snapshot : {};
     const posts = Array.isArray(snap.sample_posts) ? snap.sample_posts : [];
-    const rule = r.rule_review && typeof r.rule_review === 'object' ? r.rule_review : null;
+    // 初筛依据的规则门禁 = 确定性规则层结论（snapshot.rule_gate，抓取时写入）；
+    // 旧记录没有 rule_gate 时回退 peer_reviews（最新一次 curation 结论）。
+    const ruleGate = r.rule_gate && typeof r.rule_gate === 'object' ? r.rule_gate : null;
+    const rule = (ruleGate && Object.keys(ruleGate).length ? {
+      verdict: ruleGate.verdict, reason_code: ruleGate.reason_code, note: ruleGate.note,
+      source: 'rules', reviewed_at: null,
+    } : null)
+      || (r.rule_review && typeof r.rule_review === 'object' ? r.rule_review : null);
     const idx = r.index_counts && typeof r.index_counts === 'object' ? r.index_counts : null;
     const about = String(r.about || snap.about || '').trim();
     const member = snap.member_count ?? r.member_count;
@@ -3725,7 +3732,7 @@ async function renderSubmissionQueue(params) {
     const cards = [];
 
     // ① 首屏抓取（t.me/s 镜像）
-    cards.push(basisCard('🌐', '首屏抓取', h('span', { class: 'basis-meta', text: capturedAt ? time(capturedAt) : '' }),
+    cards.push(basisCard('🌐', '首屏抓取', h('span', { class: 'basis-meta' }, capturedAt ? time(capturedAt) : ''),
       h('div', { class: 'stack-sm' },
         about
           ? h('p', { class: 'basis-about', text: about.length > 260 ? `${about.slice(0, 260)}…` : about })
@@ -3748,7 +3755,7 @@ async function renderSubmissionQueue(params) {
           rule.note ? h('p', { class: 'basis-note', text: rule.note }) : null,
           h('div', { class: 'basis-row' }, h('span', { class: 'k', text: '来源' }),
             h('span', { text: { rules: '规则', ai: 'AI', admin: '人工' }[rule.source] || rule.source || '—' }),
-            h('span', { class: 'muted', text: rule.reviewed_at ? ` · ${time(rule.reviewed_at)}` : '' })))));
+            h('span', { class: 'muted' }, rule.reviewed_at ? [' · ', time(rule.reviewed_at)] : '')))));
     } else {
       cards.push(basisCard('⚖️', '规则门禁', null, h('p', { class: 'muted', text: '暂无规则门禁记录（仅用户提交或尚未抓取）' })));
     }
@@ -3759,7 +3766,7 @@ async function renderSubmissionQueue(params) {
         ? h('ol', { class: 'sample-list' }, posts.map((p, i) => h('li', { class: 'sample-item' },
           h('span', { class: 'sample-no', text: String(i + 1) }),
           h('span', { class: 'sample-body', text: p.body || '' }),
-          h('span', { class: 'sample-meta', text: `👁 ${fmtCompact(p.views || 0)}${p.published_at ? ` · ${time(p.published_at)}` : ''}` }))))
+          h('span', { class: 'sample-meta' }, `👁 ${fmtCompact(p.views || 0)}`, p.published_at ? [' · ', time(p.published_at)] : ''))))
         : h('p', { class: 'muted', text: '暂无样本帖（尚未抓取首屏）' })));
 
     // ④ 索引结果（卡片 / 入库 / 隐藏）

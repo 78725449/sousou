@@ -389,6 +389,58 @@ impl MemoryStorage {
                 _ => {}
             }
         }
+        // 初筛依据演示数据：首屏抓取（简介 / 样本帖）与规则门禁结论（snapshot.rule_gate），
+        // 让抽屉里的「首屏抓取 / 规则门禁 / 样本帖」三张卡有真实内容可看。
+        for r in rows.iter_mut() {
+            let (about, posts, rule): (&str, Vec<serde_json::Value>, Option<(&str, &str, &str)>) = match r.chat_id {
+                2002 => (
+                    "每日更新热门资源预览合集，进群看完整版",
+                    vec![
+                        serde_json::json!({ "body": "🔥🔥🔥 同学聚会变成多人淫趴，资源太敏感，频道不能发，自行加群搜索观看吧", "views": 1200, "published_at": now - chrono::Duration::hours(5) }),
+                        serde_json::json!({ "body": "今日更新 30 部，进群看完整版", "views": 880, "published_at": now - chrono::Duration::hours(9) }),
+                    ],
+                    Some(("reject", "gambling", "casino promotion (name/description score 6, 4/6 posts)")),
+                ),
+                1002 => (
+                    "Rust 高性能后端与搜索引擎技术交流群，欢迎讨论",
+                    vec![
+                        serde_json::json!({ "body": "求推荐 Rust 异步运行时，tokio 和 async-std 怎么选？", "views": 420, "published_at": now - chrono::Duration::hours(12) }),
+                        serde_json::json!({ "body": "分享一篇 Tantivy 分词器实现笔记", "views": 310, "published_at": now - chrono::Duration::hours(20) }),
+                    ],
+                    Some(("review", "needs_human", "规则通过，AI 需人工判断")),
+                ),
+                2003 => (
+                    "影视剪辑搬运合集，每日同步更新热门片段",
+                    vec![
+                        serde_json::json!({ "body": "【搬运】经典港片片段混剪，三分钟看完", "views": 2100, "published_at": now - chrono::Duration::hours(4) }),
+                        serde_json::json!({ "body": "今日热门剧集高能片段合集（持续更新）", "views": 1500, "published_at": now - chrono::Duration::hours(8) }),
+                    ],
+                    Some(("accept", "", "规则通过，未接入 AI，等待人工审核")),
+                ),
+                2001 => (
+                    "4K 蓝光原盘中字正片直出，每日更新",
+                    vec![
+                        serde_json::json!({ "body": "超清 1080P 原盘压制中字无删减全片，点击直接在线播放", "views": 54000, "published_at": now - chrono::Duration::hours(3) }),
+                    ],
+                    Some(("accept", "", "")),
+                ),
+                _ => ("", vec![], None),
+            };
+            if !about.is_empty() {
+                let mut snap = r.snapshot.as_object().cloned().unwrap_or_default();
+                snap.insert("about".into(), serde_json::json!(about));
+                snap.insert("sample_posts".into(), serde_json::json!(posts));
+                snap.insert("online_count".into(), serde_json::json!(0));
+                snap.insert("avg_views".into(), serde_json::json!(1200.0));
+                snap.insert("captured_at".into(), serde_json::json!(now));
+                if let Some((verdict, code, note)) = rule {
+                    snap.insert("rule_gate".into(), serde_json::json!({
+                        "verdict": verdict, "reason_code": code, "note": note,
+                    }));
+                }
+                r.snapshot = serde_json::Value::Object(snap);
+            }
+        }
         *self.admission_reviews.write() = rows;
         for (chat_id, title, kind, caps) in [
             (

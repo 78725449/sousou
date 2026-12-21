@@ -4501,7 +4501,11 @@ pub async fn admin_list_admission_reviews(
             "captured_at": now,
         });
         let snapshot = merge_submission_snapshot(&review.snapshot, fallback_snapshot);
-        // 初筛依据：规则门禁（peer_reviews）+ 索引结果（入库 / 隐藏计数，按 gate_reason）。
+        // 初筛依据：规则门禁（snapshot.rule_gate 优先；无则回退 peer_reviews）+ 索引结果。
+        let rule_gate = snapshot
+            .get("rule_gate")
+            .filter(|v| v.is_object())
+            .cloned();
         let rule_review = st
             .engine
             .storage
@@ -4536,8 +4540,19 @@ pub async fn admin_list_admission_reviews(
         if let Some(obj) = value.as_object_mut() {
             obj.insert("capabilities".into(), json!(submission_capabilities(settings)));
             obj.insert("rule_review".into(), json!(rule_review));
+            obj.insert("rule_gate".into(), json!(rule_gate));
             obj.insert("index_counts".into(), index_counts);
-            obj.insert("about".into(), json!(peer.map(|p| p.about.clone()).unwrap_or_default()));
+            // 初筛依据里的简介 = 抓取时看到的那份（snapshot.about）；
+            // 旧记录或用户提交尚未抓取时回退到实体表当前简介。
+            let about_text = snapshot
+                .get("about")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| peer.map(|p| p.about.trim().to_string()).filter(|s| !s.is_empty()))
+                .unwrap_or_default();
+            obj.insert("about".into(), json!(about_text));
             obj.insert("online_count".into(), json!(peer.map(|p| p.online_count).unwrap_or(0)));
             obj.insert("avg_views".into(), json!(peer.map(|p| p.avg_views).unwrap_or(0.0)));
             obj.insert("live_bot_admin".into(), json!(live_bot_admin));
