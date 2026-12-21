@@ -455,7 +455,8 @@ pub trait StorageRepository: Send + Sync {
     async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(i64, CrawlTask)>>;
     /// 续约本节点持有的任务租约；任务已不属于该节点（过期被接管/已完成）返回 false。
     async fn renew_crawl_task_lease(&self, id: i64, node_id: &str, lease_secs: i64) -> Result<bool>;
-    async fn complete_crawl_task_by_id(&self, id: i64, state: &str, reason: Option<&str>) -> Result<bool>;
+    /// 租约围栏回写：只有当前持有未过期租约的节点可完成任务；被接管/过期后返回 false。
+    async fn complete_crawl_task_leased(&self, id: i64, node_id: &str, state: &str, reason: Option<&str>) -> Result<bool>;
 
     // --- 任务管理：用户搜索任务台账、交互事件、通用出站任务与群事件去重 ---
     async fn create_search_task(&self, task: &SearchTask) -> Result<SearchTask>;

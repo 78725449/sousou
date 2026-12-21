@@ -59,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
         let (state, reason) = resolve_target(&http, &target).await;
         let _ = http
             .post(format!("{base}/api/agent/tasks/{id}/complete"))
-            .json(&serde_json::json!({ "state": state, "reason": reason }))
+            .json(&serde_json::json!({ "node_id": node_id, "state": state, "reason": reason }))
             .send()
             .await;
         tracing::info!(task_id = id, target = %target, state, "task finished");

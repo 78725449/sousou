@@ -60,6 +60,13 @@
   - 后台导航：`BOT管理` = 菜单编排 / 系统BOT / 克隆BOT；克隆BOT 页含每日增长抽屉（7 天）与启停操作；用户列表 `频道/群组/bot` 拆为三个落点（频道/群组 → 收录管理按来源过滤，bot → 克隆BOT 按来源过滤，0 置灰）；
   - 测试：digest 单测 2 项 + HTTP 日报订阅/幂等测试 + 克隆BOT 分页/每日增长端点测试；`node --check` 通过。
 
+- **阶段 6 · 反馈闭环与多节点验证（2026-12-21）**：
+  - 反馈闭环（统一 `traffic_events`，不建平行事件流）：Bot 发现页每轮展示的实体逐条写 `impression`（surface=`bot_discovery`、placed=`discovery_top`、带 stable_key/round）；实体推荐下方出现「👎 标题」反馈按钮（每个主体一个、2 个一行）→ 回调 `a:discover.feedback:<round>:<peer_id>` 写 `not_interested`（surface=`bot_discovery_feedback`）并立即按当前轮次重绘；MiniApp `POST /api/webapp/discovery/feedback` 仅接受 initData 验签用户；`load_discovery_profile` 读取近 30 天 `not_interested(peer)` 写入 `negative_peer_ids`，`select_slots` 过滤这些主体；
+  - 点击归因：搜索深链令牌 meta 记录 `placement`（发现页=`discovery_top`、分类页=`discover_category`），`/start` 命中令牌时写入 `bot_start` 事件的 `placement`，指标可区分发现页点击；
+  - 后台指标面板：`GET /api/admin/discovery/metrics?days=7|30`（曝光/点击/不感兴趣 + 不感兴趣主体 Top10）；后台「运维管理 → 发现页指标」页（7/30 天切换、KPI、Top10 表、刷新）；
+  - 多节点租约围栏：`complete_crawl_task_leased(id, node_id, state, reason)`（memory + PostgreSQL 同条件：`owner_node = node_id` 且处于 processing 且租约未过期）；主 worker 与 `sousou-agent` 完成协议都带 `node_id`，被接管的旧节点回写返回 409 并作废；`sousou-storage/tests/crawl_lease.rs` 与 `admin_console.rs` 覆盖双节点注册、租约独占、接管后旧节点被围栏、非持有者回写被拒；
+  - 仍未实现（转入下一阶段/技术债）：远程 indexer/searcher 独立节点与物理 IndexSplit / 远程 leaf fan-out（当前为 Node 0 单目录逻辑世代 + 本地 catalog）；MiniApp 发现页曝光/点击回写尚未接入 UI。
+
 - **内容全量入库 + 类型化标记适配器（2026-12-21）**：
   - `ValueGate` 不再丢弃任何内容行；`safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad / promotion / cross_posted_ad` 全部入库为 `hidden + gate_reason`。
   - 采集调度不再预过滤网赌/诈骗帖；门禁统一分类并保留数据面；`SafetySentinel` 检测与主体级风险累计/转人工逻辑保留。
@@ -95,9 +102,8 @@
    - ~~阶段 3：SearchPipeline 组件化 + golden 回归~~（已完成 2026-12-21，行为逐条锁定一致）；
    - ~~阶段 4：UserSignal 统一投影、UserPreference、UserBehaviorProfile、Session/Impression/已看基础、Bot/MiniApp 身份校验~~（已完成 2026-12-21）；
    - ~~阶段 5：DiscoveryEngine + Bot 实体推荐 + 换一批 + MiniApp 分类关键词个性化 + 日报 Consumer + 后台系统BOT/克隆BOT 分页与每日增长抽屉~~（已完成 2026-12-21）；
-   - 阶段 6（下一步）：曝光/点击/不感兴趣回写、探索/评测/指标面板、真实第二节点接管 crawler/indexer/searcher、后续再评估更强推荐表示/模型；
-   - 阶段 5：DiscoveryEngine + Bot 实体推荐/换一批 + MiniApp 分类关键词 + 日报；
-   - 阶段 6：反馈闭环 + 多节点验证。
+   - ~~阶段 6：曝光/点击/不感兴趣回写、发现页指标面板、采集租约围栏与双节点接管验证~~（部分完成 2026-12-21：反馈闭环 / 指标面板 / 采集多节点围栏已完成；远程 indexer/searcher 与物理 split fan-out 未做）；
+   - 下一批候选（需用户拍板）：远程 indexer/searcher 与 leaf fan-out、风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
 7. 其他挂起项：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
 
 1. ~~导航顺序调整~~（已完成：`用户列表 / 频道群组 / 收录审核 / 内容索引 / 处置风险 / 规则中心`）。
@@ -122,7 +128,7 @@
 - env 主 Bot 的 `bot_name` 为空（渠道昵称列回退 `@username`）。
 - 评分体系暂保持现状：`content_quality` / 四榜使用既有算法；主体多维交叉评分待后续设计（用户 2026-12-21 明确本轮不动）。
 - 子 Bot 渠道收益分成挂起（TD-015），后续再做。
-- 已知架构缺口（按 `docs/architecture-target.md` 实施）：阶段 1 已补（CrawlCheckpoint 双游标、群组 CompletionPolicy、F 后置写入/通知、主 worker CollectorNode 租约）；阶段 2 已补（Visibility/IndexPolicy 契约、主体开关不覆盖单条 `set_peer_visibility`、DocMapping v2 + `is_indexed` fast field 查询前过滤、`LocalIndexCatalog/IndexSplit/IndexSnapshot` 逻辑世代骨架）。剩余：IndexSplit 仍为单目录逻辑世代（物理分片/多 leaf fan-out 未做）、`discover_more` 忽略 uid；MiniApp `/api/discover/categories` 匿名且未个性化；`hot_keyword_meta.category_id` 由首条结果决定；`handle_message` 非群消息归档器、Bot 权限快照/频道增量未实现；克隆 BOT 后台管理未实现。
+- 已知架构缺口（按 `docs/architecture-target.md` 实施）：阶段 1~4 已补（双游标/CompletionPolicy/F 后置、Visibility/IndexPolicy、批索引+fast field+逻辑 split、Pipeline 组件化+golden、用户画像/会话）；阶段 5 已补（DiscoveryEngine/Bot 实体推荐+换一批/MiniApp 分类关键词个性化/日报/克隆 BOT 后台）；阶段 6 已补（曝光/点击/不感兴趣回写、发现页指标面板、采集租约围栏与双节点 HTTP 测试）。剩余：IndexSplit 仍为单目录逻辑世代（物理分片/远程 catalog/多 leaf fan-out 未做）；远程 indexer/searcher 独立节点未实现；`hot_keyword_meta.category_id` 由首条结果决定；`handle_message` 非群消息归档器、Bot 权限快照/频道增量未实现；MiniApp 发现页曝光/点击 UI 回写未接入。
 
 ## 验证入口
 

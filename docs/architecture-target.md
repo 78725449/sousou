@@ -346,8 +346,9 @@ Node 0（当前）
 - ~~人工通过立即写 F、通知并批量 `set_peer_documents_status(indexed)`~~（2026-12-21 阶段 1：人工通过只入队 full 采集，完成事件才写 F/通知；阶段 2：`SearchEngine::set_peer_visibility` 统一主体开关/驳回的检索面联动，不改写单条 status，`set_peer_documents_status` 已删除）；
 - ~~`TantivyLexicalIndex` 逐条 commit 且检索后过滤~~（2026-12-21 阶段 2：已批提交；DocMapping v2 驱动 schema，`is_indexed` fast field 查询前过滤 hidden；`IndexSnapshot` 只读快照信息；`LocalIndexCatalog` 以 `catalog.json` 记录 split 世代；剩余：物理分片/多 leaf fan-out 与远程 catalog）；
 - ~~`spawn_workers` 使用 `pop_crawl_task()`~~（2026-12-21 阶段 1：主 worker 注册 `CollectorNode`，统一 claim/renew/complete 租约；租约接口已移除单机 pop）；
-- `discover_more.rs` 忽略 uid，仅接热词；MiniApp `/api/discover/categories` 匿名且无个性化；
+- ~~`discover_more.rs` 忽略 uid，仅接热词；MiniApp `/api/discover/categories` 匿名且无个性化~~（2026-12-21 阶段 5：Bot 顶部推荐走 DiscoveryEngine（榜单实体 + 热词补位）并按 uid 读画像；MiniApp 分类仅验签后个性化；阶段 6 补曝光/点击/不感兴趣回写与反馈过滤）；
+- ~~`docs/discover-more-slot-contract.md` 的 MiniApp 口径已过时~~（已按里程碑口径更新，并补阶段 6 反馈按钮/曝光回写）；
+- ~~克隆 BOT 没有独立子导航 / 用户列表三链接 / 每日增长抽屉~~（2026-12-21 阶段 5 已完成）；
+- **多节点未闭环**：远程 indexer/searcher 独立节点、物理 IndexSplit 分片、远程 catalog 与多 leaf fan-out 尚未实现（当前 Node 0 单目录逻辑世代；采集侧已有节点心跳、租约独占、过期接管与租约围栏回写）；MiniApp 发现页曝光/点击 UI 回写未接入；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；
-- `docs/discover-more-slot-contract.md` 的 MiniApp 口径已过时。
-- `handle_message` 不是群消息归档器；独立 `channel_post` / 群增量采集分支未实现；Bot 权限只有布尔值，没有权限快照；
-- 克隆 BOT 还没有独立 `克隆BOT` 子导航、用户列表三链接、每日增长接口与抽屉；Bot 实例尚未全部进入运维来源渠道选项。
+- `handle_message` 不是群消息归档器；独立 `channel_post` / 群增量采集分支未实现；Bot 权限只有布尔值，没有权限快照。

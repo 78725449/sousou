@@ -167,7 +167,7 @@ impl ThreeChannelCrawler {
             Some(id) => self
                 .engine
                 .storage
-                .complete_crawl_task_by_id(id, state, reason.as_deref())
+                .complete_crawl_task_leased(id, &self.node_id, state, reason.as_deref())
                 .await
                 .map(|_| ()),
             None => self

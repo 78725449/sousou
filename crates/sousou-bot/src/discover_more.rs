@@ -7,8 +7,10 @@
 
 use crate::handlers::BotRuntimeContext;
 use sousou_core::{
-    cursor_from_session, next_cursor, select_slots, DiscoveryFatiguePolicy, DiscoverySessionCursor,
-    DiscoverySlotConfig, DiscoverySurface, EntityTier, HotWindow, RecommendationCandidate,
+    cursor_from_session, next_cursor, select_slots, ActorContext, AttributionLevel, ChatKind,
+    DiscoveryFatiguePolicy, DiscoverySessionCursor, DiscoverySlotConfig, DiscoverySurface,
+    EntityTier, EntryKind, HotWindow, IdentitySource, RecommendationCandidate, TrafficEvent,
+    TrafficRef, TRAFFIC_EVENT_IMPRESSION,
 };
 use std::collections::HashMap;
 
@@ -29,6 +31,8 @@ pub struct DiscoverRecommendation {
     pub title: String,
     pub subtitle: Option<String>,
     pub action: DiscoverAction,
+    /// 实体推荐对应的主体 ID；仅实体项有值（用于曝光/「不感兴趣」反馈回写）。
+    pub peer_id: Option<i64>,
 }
 
 /// Provider：榜单实体（频道 / 群组 / 内容）候选。
@@ -179,6 +183,37 @@ pub async fn recommendations_round(
     }
     picked.truncate(DISCOVER_MORE_PAGE_SIZE);
 
+    // 曝光回写：本轮实际展示的实体逐条记 impression（统一 traffic_events，预览/无真实用户不写）。
+    if !ctx.preview && uid > 0 {
+        let actor = ActorContext::new(
+            Some(uid),
+            IdentitySource::BotApi,
+            ctx.bot_id,
+            ctx.endpoint.username.clone(),
+            None,
+            ChatKind::Private,
+            EntryKind::BotPrivate,
+            String::new(),
+        );
+        let mut rank = 0i32;
+        let mut events = Vec::new();
+        for c in picked.iter().filter(|c| c.kind == "entity") {
+            let Some(peer_id) = c.peer_id else { continue };
+            rank += 1;
+            let mut event =
+                TrafficEvent::new(TRAFFIC_EVENT_IMPRESSION, &actor, &TrafficRef::default())
+                    .with_attribution(AttributionLevel::Direct)
+                    .with_surface("bot_discovery")
+                    .with_target("peer", peer_id.to_string(), "")
+                    .with_placed("discovery_top", Some(rank));
+            event.meta = serde_json::json!({ "stable_key": c.stable_key, "round": round });
+            events.push(event);
+        }
+        if !events.is_empty() {
+            let _ = ctx.engine.storage.record_traffic_events(&events).await;
+        }
+    }
+
     // 写回会话：记录已看 keys/主体（换一批的轮次由回调传入 round）
     let next = next_cursor(surface, &cursor, &picked);
     let _ = ctx
@@ -209,6 +244,7 @@ pub async fn recommendations_round(
                 title: c.title.clone(),
                 subtitle: c.subtitle.clone(),
                 action: DiscoverAction::SearchKeyword(keyword),
+                peer_id: if c.kind == "entity" { c.peer_id } else { None },
             }
         })
         .collect()

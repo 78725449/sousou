@@ -5509,12 +5509,15 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn complete_crawl_task_by_id(&self, id: i64, state: &str, reason: Option<&str>) -> Result<bool> {
+    async fn complete_crawl_task_leased(&self, id: i64, node_id: &str, state: &str, reason: Option<&str>) -> Result<bool> {
         let res = sqlx::query(
-            "UPDATE crawl_submissions SET state = $2, reject_reason = $3, processed_at = NOW(), \
-             lease_until = NULL, owner_node = NULL WHERE id = $1",
+            "UPDATE crawl_submissions SET state = $3, reject_reason = $4, processed_at = NOW(), \
+             lease_until = NULL, owner_node = NULL \
+             WHERE id = $1 AND owner_node = $2 AND state = 'processing' \
+               AND (lease_until IS NULL OR lease_until >= NOW())",
         )
         .bind(id)
+        .bind(node_id)
         .bind(state)
         .bind(reason)
         .execute(&self.pg)

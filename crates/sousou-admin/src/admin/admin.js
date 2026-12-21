@@ -2708,6 +2708,7 @@ const SECTIONS = [
   { id: 'collection-items', group: '运维管理', label: '内容索引', title: '内容索引', desc: '视频、图片、音乐、消息与文件；状态=已索引/已隐藏，开关控制是否可搜。', render: renderCollectionItems },
   { id: 'submission-queue', group: '运维管理', label: '收录审核', title: '收录审核', desc: '频道/群组收录审核：AI 初筛通过为 G，人工确认通过为 F。', render: renderSubmissionQueue },
   { id: 'rule-center', group: '运维管理', label: '规则中心', title: '规则中心', desc: '统一管理收录规则、下架规则与命中规则。', render: renderRuleCenter },
+  { id: 'discovery-metrics', group: '运维管理', label: '发现页指标', title: '发现页指标', desc: '发现页曝光、点击与「不感兴趣」反馈闭环；按主体查看被过滤的推荐。', render: renderDiscoveryMetrics },
   { id: 'algorithm-weights', group: '运维管理', hidden: true, label: '收录规则', title: '收录规则', desc: '配置四榜评分权重、准入门槛与收录评级规则。', render: renderAdmissionRules },
   { id: 'user-list', group: '运维管理', label: '用户列表', title: '用户列表', desc: '渠道、来源、频道群组、状态、余额与近期搜索；点击当前余额列可排序。', render: renderUserList },
   { id: 'reports', group: '运维管理', label: '处置风险', countKey: 'open_reports', title: '处置风险', desc: '统一处置用户举报与风险预警事件；支持下架、警告与忽略。', render: renderReports },
@@ -2788,7 +2789,7 @@ const NAV_GROUPS = [
   { id: 'control', label: '控制中心', icon: 'control', direct: true, sections: ['overview'] },
   { id: 'hot', label: '热搜管理', icon: 'hot', sections: ['hot-keywords', 'hot-categories'] },
   { id: 'rankings', label: '榜单管理', icon: 'rankings', sections: ['ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video'] },
-  { id: 'collection', label: '运维管理', icon: 'collection', sections: ['user-list', 'collection', 'submission-queue', 'collection-items', 'reports', 'rule-center'] },
+  { id: 'collection', label: '运维管理', icon: 'collection', sections: ['user-list', 'collection', 'submission-queue', 'collection-items', 'reports', 'rule-center', 'discovery-metrics'] },
   { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ad-slots', 'ads-list'] },
   { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'earning-rules', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
   { id: 'crawler', label: '任务管理', icon: 'crawler', sections: ['task-queue'] },
@@ -4703,6 +4704,33 @@ async function renderSubBots(params = new URLSearchParams()) {
   }
   body.append(toolbar, table);
   return { body, actions: [] };
+}
+
+async function renderDiscoveryMetrics(params = new URLSearchParams()) {
+  const days = Number(params.get('days')) === 30 ? 30 : 7;
+  const data = await api(`/api/admin/discovery/metrics?days=${days}`);
+  const top = Array.isArray(data.top_not_interested) ? data.top_not_interested : [];
+  const go = (patch) => {
+    location.hash = hashFor('discovery-metrics', { days, ...patch });
+  };
+  const kpis = kpiRow([
+    { label: `曝光（近 ${days} 天）`, value: fmtNum(data.impressions || 0), hint: '发现页推荐与分类页曝光（统一 traffic_events）' },
+    { label: '点击', value: fmtNum(data.clicks || 0), hint: '推荐深链点击 / 打开内容 / 点赞' },
+    { label: '不感兴趣', value: fmtNum(data.not_interested || 0), hint: '反馈闭环：已从该用户发现页过滤' },
+  ]);
+  const table = dataTable({
+    caption: '不感兴趣 · 主体 Top 10',
+    rows: top.map(([peerId, count]) => ({ peer_id: peerId, count })),
+    empty: `近 ${days} 天还没有「不感兴趣」反馈。`,
+    columns: [
+      { label: '主体', render: (r) => h('span', { class: 'mono', text: String(r.peer_id) }) },
+      { label: '不感兴趣次数', num: true, render: (r) => fmtNum(r.count) },
+    ],
+  });
+  const toolbar = h('div', { class: 'toolbar' },
+    segmented([['7', '近 7 天'], ['30', '近 30 天']], String(days), (v) => go({ days: Number(v) }), '统计窗口'),
+    refreshButton());
+  return { body: h('div', {}, toolbar, kpis, table), actions: [] };
 }
 
 async function renderClonedBots(params = new URLSearchParams()) {

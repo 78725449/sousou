@@ -1127,11 +1127,18 @@ async fn handle_message(
                         },
                     );
                     let trace = TrafficRef::from_token(&token);
+                    let placement = token
+                        .meta
+                        .get("placement")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
                     let event = TrafficEvent::new(TRAFFIC_EVENT_BOT_START, &start_actor, &trace)
                         .with_attribution(AttributionLevel::Exact)
                         .with_surface("deep_link")
                         .with_target(&token.target_kind, token.target_ref.clone(), token.target_url.clone())
-                        .with_meta(serde_json::json!({ "purpose": token.purpose }));
+                        .with_placed(&placement, None)
+                        .with_meta(serde_json::json!({ "purpose": token.purpose, "placement": placement }));
                     let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
 
                     match token.purpose_enum() {
@@ -2582,7 +2589,7 @@ async fn handle_inline_query(
         }
     }
     let start_param = match builder
-        .search_deep_link(&actor, &TrafficRef::default(), query_str, EntryKind::InlineQuery)
+        .search_deep_link(&actor, &TrafficRef::default(), query_str, EntryKind::InlineQuery, "")
         .await
         .ok()
         .flatten()
@@ -4424,6 +4431,47 @@ mod hot_page_tests {
             .unwrap()
             .iter()
             .any(|b| b.text == "🔙 返回"));
+    }
+
+    #[tokio::test]
+    async fn discover_page_exposes_feedback_and_records_entity_impressions() {
+        let ctx = test_ctx().await;
+        ctx.engine
+            .storage
+            .save_ranking_snapshot(
+                "channel",
+                &serde_json::json!([
+                    {"peer_id": -1001, "title": "测试频道", "username": "testchan", "tier": "d", "score": 9.0}
+                ]),
+            )
+            .await
+            .unwrap();
+        let (text, kb) = tg(render_discover_categories(&ctx, 42, 0).await);
+        assert!(text.contains("测试频道"), "{text}");
+        let feedback = kb.inline_keyboard.iter().flatten().any(|b| {
+            matches!(
+                &b.kind,
+                teloxide::types::InlineKeyboardButtonKind::CallbackData(d)
+                    if d == "a:discover.feedback:0:-1001"
+            )
+        });
+        assert!(feedback, "entity recommendation must expose a feedback button");
+        // 曝光回写：本次展示的实体逐条写入统一 traffic_events。
+        let events = ctx
+            .engine
+            .storage
+            .list_user_traffic_events(42, None, 50)
+            .await
+            .unwrap();
+        assert!(
+            events.iter().any(|e| {
+                e.event_type == TRAFFIC_EVENT_IMPRESSION
+                    && e.surface == "bot_discovery"
+                    && e.target_kind == "peer"
+                    && e.target_ref == "-1001"
+            }),
+            "entity impression event missing: {events:?}"
+        );
     }
 
     #[tokio::test]

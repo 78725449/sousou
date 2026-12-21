@@ -73,7 +73,14 @@ async fn two_nodes_claim_with_lease_expiry_takeover_and_stage_roundtrip() {
             !store.renew_crawl_task_lease(id, "node-a", 30).await.unwrap(),
             "[{name}] old owner lost the lease"
         );
-        assert!(store.complete_crawl_task_by_id(id, "indexed", None).await.unwrap(), "[{name}] complete");
+        assert!(
+            !store.complete_crawl_task_leased(id, "node-a", "indexed", None).await.unwrap(),
+            "[{name}] old owner is fenced out after takeover"
+        );
+        assert!(
+            store.complete_crawl_task_leased(id, "node-b", "indexed", None).await.unwrap(),
+            "[{name}] current lease owner completes"
+        );
 
         // 已结束的目标可重新入队（人工通过后 shallow -> full 的升级路径），排队中不重复。
         let upgrade = task(&target, "full", "human_approved");
@@ -95,14 +102,14 @@ async fn refresh_requeue_resets_indexed_to_shallow_but_retries_failed_full_as_fu
         let (id, _) = claim_until(&store, "node-rq", &indexed, 60)
             .await
             .unwrap_or_else(|| panic!("[{name}] claim indexed"));
-        store.complete_crawl_task_by_id(id, "indexed", None).await.unwrap();
+        store.complete_crawl_task_leased(id, "node-rq", "indexed", None).await.unwrap();
 
         let failed = format!("@rq_failed_{}", nonce());
         assert!(store.enqueue_crawl_task(task(&failed, "full", "human_approved")).await.unwrap(), "[{name}]");
         let (id_f, _) = claim_until(&store, "node-rq", &failed, 60)
             .await
             .unwrap_or_else(|| panic!("[{name}] claim failed"));
-        store.complete_crawl_task_by_id(id_f, "failed", Some("full collection incomplete")).await.unwrap();
+        store.complete_crawl_task_leased(id_f, "node-rq", "failed", Some("full collection incomplete")).await.unwrap();
 
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(store.requeue_stale_crawls(0, 100_000).await.unwrap() >= 2, "[{name}] requeue");

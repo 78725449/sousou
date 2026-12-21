@@ -108,7 +108,7 @@ pub(crate) async fn discover_hot_categories(
 /// 顶部智能推荐位：统一项模型 → HTML 行内可点击链接（复用 /start q_<token> 搜索）。
 /// 搜索深链：唯一通过 TrafficLinkBuilder 签发 search_intent token（未绑定用户，点开 /start 后取真实身份）。
 /// 预览模式不写库，仅给一个不可解析的占位；失败时不回退到旧 `q_` 格式。
-async fn search_intent_link(ctx: &BotRuntimeContext, keyword: &str) -> Option<String> {
+async fn search_intent_link(ctx: &BotRuntimeContext, keyword: &str, placement: &str) -> Option<String> {
     let keyword = keyword.trim();
     if keyword.is_empty() {
         return None;
@@ -132,7 +132,7 @@ async fn search_intent_link(ctx: &BotRuntimeContext, keyword: &str) -> Option<St
     );
     let builder = crate::render_frame::live_link_builder(ctx);
     builder
-        .search_deep_link(&actor, &TrafficRef::default(), keyword, EntryKind::DeepLink)
+        .search_deep_link(&actor, &TrafficRef::default(), keyword, EntryKind::DeepLink, placement)
         .await
         .ok()
         .flatten()
@@ -142,15 +142,18 @@ async fn render_discover_recommendations(
     ctx: &BotRuntimeContext,
     uid: i64,
     round: usize,
-) -> String {
+) -> (String, Vec<crate::discover_more::DiscoverRecommendation>) {
     let items = crate::discover_more::recommendations_round(ctx, uid, round).await;
     if items.is_empty() {
-        return "✨ <b>为你推荐</b>\n暂无推荐，发送关键词开始探索。".to_string();
+        return (
+            "✨ <b>为你推荐</b>\n暂无推荐，发送关键词开始探索。".to_string(),
+            items,
+        );
     }
     let mut lines = vec!["✨ <b>为你推荐</b>".to_string()];
     for (idx, item) in items.iter().enumerate() {
         let crate::discover_more::DiscoverAction::SearchKeyword(keyword) = &item.action;
-        let Some(url) = search_intent_link(ctx, keyword).await else {
+        let Some(url) = search_intent_link(ctx, keyword, "discovery_top").await else {
             continue;
         };
         let mut line = format!(
@@ -165,7 +168,17 @@ async fn render_discover_recommendations(
         }
         lines.push(line);
     }
-    lines.join("\n")
+    (lines.join("\n"), items)
+}
+
+/// 反馈按钮用的短标题：最多保留 `max_chars` 个字符，超出用省略号。
+fn short_label(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
+        text.to_string()
+    } else {
+        format!("{}…", chars[..max_chars].iter().collect::<String>())
+    }
 }
 
 /// 🧭 发现更多（Bot 菜单「发现」页）：顶部智能推荐位 + 中部内容分类网格 + Bot 专属换一批。
@@ -181,13 +194,32 @@ pub(crate) async fn render_discover_categories(
     } else {
         String::new()
     };
-    let recommendation = render_discover_recommendations(ctx, uid, round).await;
+    let (recommendation, items) = render_discover_recommendations(ctx, uid, round).await;
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     // 「换一批」固定在分类按钮之前，作为键盘第一行；只刷新顶部推荐位。
     rows.push(vec![ButtonSpec::callback(
         "🔄 换一批",
         format!("a:discover.categories:r:{}", round.wrapping_add(1)),
     )]);
+    // 推荐反馈：对实体推荐表达「不感兴趣」（写统一 traffic_events，之后发现页不再推荐该主体）。
+    let mut seen_peers: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut feedback_row: Vec<ButtonSpec> = Vec::new();
+    for item in &items {
+        let Some(peer_id) = item.peer_id else { continue };
+        if !seen_peers.insert(peer_id) {
+            continue;
+        }
+        feedback_row.push(ButtonSpec::callback(
+            format!("👎 {}", short_label(&item.title, 10)),
+            format!("a:discover.feedback:{round}:{peer_id}"),
+        ));
+        if feedback_row.len() == 2 {
+            rows.push(std::mem::take(&mut feedback_row));
+        }
+    }
+    if !feedback_row.is_empty() {
+        rows.push(feedback_row);
+    }
     let mut row: Vec<ButtonSpec> = Vec::new();
     for (idx, c) in categories.iter().enumerate() {
         row.push(ButtonSpec::callback(
@@ -251,7 +283,7 @@ pub(crate) async fn render_discover_keywords(
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     let mut row: Vec<ButtonSpec> = Vec::new();
     for kw in words {
-        if let Some(url) = search_intent_link(ctx, &kw).await {
+        if let Some(url) = search_intent_link(ctx, &kw, "discover_category").await {
             row.push(ButtonSpec::url(kw, url));
             if row.len() == 3 {
                 rows.push(std::mem::take(&mut row));
@@ -2101,7 +2133,7 @@ pub(crate) async fn render_help_search(ctx: &BotRuntimeContext) -> PageView {
     let bot = html_escape(&ctx.endpoint.username);
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     let example = "电影";
-    if let Some(url) = search_intent_link(ctx, example).await {
+    if let Some(url) = search_intent_link(ctx, example, "").await {
         rows.push(vec![ButtonSpec::url(format!("🔍 搜「{}」", example), url)]);
     }
     tpl_view(ctx, "help_search", &[("机器人用户名", bot)], rows).with_capability("help.home")
@@ -2351,7 +2383,7 @@ pub(crate) async fn render_hot_page(
     );
     let mut kw_row: Vec<ButtonSpec> = Vec::new();
     for (i, r) in hot.iter().enumerate() {
-        if let Some(url) = search_intent_link(ctx, &r.keyword).await {
+        if let Some(url) = search_intent_link(ctx, &r.keyword, "").await {
             kw_row.push(ButtonSpec::url(
                 format!("{}. {}", i + 1, truncate_chars(&r.keyword, 22)),
                 url,

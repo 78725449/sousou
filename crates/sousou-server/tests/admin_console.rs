@@ -596,19 +596,21 @@ async fn menu_rankings_and_agent_roundtrip() {
         .expect("ranking def present");
     assert!(target["snapshot"]["items"].is_array());
 
-    // 4) Agent heartbeat / lease claim / complete.
-    let (status, body) = h
-        .call(
-            "POST",
-            "/api/agent/heartbeat",
-            Some(json!({"node_id":"node-1","capabilities":["tme"]})),
-            None,
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
+    // 4) Agent 双节点：心跳注册 / 租约独占 / 非持有者回写被围栏拒绝 / 持有者完成。
+    for node in ["node-1", "node-2"] {
+        let (status, body) = h
+            .call(
+                "POST",
+                "/api/agent/heartbeat",
+                Some(json!({"node_id": node, "capabilities": ["tme"]})),
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
     let (status, body) = h.admin("GET", "/api/admin/collector/nodes", None).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(body["nodes"].as_array().unwrap().len(), 2);
 
     h.storage
         .enqueue_crawl_task(CrawlTask {
@@ -626,7 +628,13 @@ async fn menu_rankings_and_agent_roundtrip() {
     assert_eq!(status, 200, "{body}");
     let tid = body["task"]["id"].as_i64().unwrap();
     assert_eq!(body["task"]["target"], "@agent_target");
-    let (status, body) = h
+    // 租约在线期间另一节点领不到同一任务。
+    let (_, body) = h
+        .call("POST", "/api/agent/tasks/claim", Some(json!({"node_id":"node-2"})), None)
+        .await;
+    assert!(body["task"].is_null(), "{body}");
+    // 缺少 node_id 或非租约持有者回写都会被拒绝。
+    let (status, _) = h
         .call(
             "POST",
             &format!("/api/agent/tasks/{tid}/complete"),
@@ -634,10 +642,28 @@ async fn menu_rankings_and_agent_roundtrip() {
             None,
         )
         .await;
+    assert_eq!(status, 400);
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/agent/tasks/{tid}/complete"),
+            Some(json!({"node_id":"node-2","state":"indexed"})),
+            None,
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/agent/tasks/{tid}/complete"),
+            Some(json!({"node_id":"node-1","state":"indexed"})),
+            None,
+        )
+        .await;
     assert_eq!(status, 200, "{body}");
-    // Nothing left to claim.
+    // 任务完成后其他节点无可领取任务。
     let (_, body) = h
-        .call("POST", "/api/agent/tasks/claim", Some(json!({"node_id":"node-1"})), None)
+        .call("POST", "/api/agent/tasks/claim", Some(json!({"node_id":"node-2"})), None)
         .await;
     assert!(body["task"].is_null());
 }
@@ -1675,4 +1701,84 @@ async fn daily_digest_goes_through_notify_jobs_and_respects_subscription() {
         .await
         .unwrap();
     assert!(jobs_after.is_empty(), "same day digest is idempotent");
+}
+
+#[tokio::test]
+async fn discovery_feedback_requires_init_data_and_feeds_metrics() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let token = "123456:TEST-bot-token";
+    let mut config = AppConfig::from_env();
+    config.bot_endpoints = vec![BotEndpointConfig {
+        token: token.to_string(),
+        username: "sousou_test_bot".to_string(),
+        profile_mode: BotProfileMode::FullAccess,
+        companion_bot_username: None,
+    }];
+    config.database_url = None;
+    config.admin_api_token = TOKEN.into();
+    let storage = Arc::new(MemoryStorage::new());
+    let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
+    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let app = build_admin_router(AdminState { config, engine: engine.clone(), crawler, payment: None });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let base = format!("http://{addr}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let client = reqwest::Client::new();
+
+    // 无 initData：401，不写入任何反馈。
+    let resp = client
+        .post(format!("{base}/api/webapp/discovery/feedback"))
+        .json(&json!({"peer_id": -51, "action": "not_interested"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 401);
+
+    let init = signed_init_data(token, 8803, "fb_user", now);
+    let resp = client
+        .post(format!("{base}/api/webapp/discovery/feedback"))
+        .header("x-telegram-init-data", &init)
+        .json(&json!({"peer_id": -51, "action": "not_interested"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+
+    // 反馈落入统一 traffic_events，并进入管理端发现页指标。
+    let events = storage
+        .list_user_traffic_events(8803, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event_type, TRAFFIC_EVENT_NOT_INTERESTED);
+    assert_eq!(events[0].target_ref, "-51");
+
+    let (status, body) = h_admin_get(&base, "/api/admin/discovery/metrics?days=7").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["not_interested"], 1);
+    assert_eq!(body["top_not_interested"][0][0], "-51");
+
+    // 画像读取后，该主体被排除在发现页候选之外。
+    let profile = sousou_core::load_discovery_profile(storage.as_ref(), 8803).await;
+    assert_eq!(profile.negative_peer_ids, vec![-51]);
+}
+
+async fn h_admin_get(base: &str, path: &str) -> (u16, Value) {
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("{base}{path}"))
+        .header("x-admin-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
 }

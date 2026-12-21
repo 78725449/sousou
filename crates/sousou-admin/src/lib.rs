@@ -75,6 +75,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
             get(console::webapp_get_preferences).put(console::webapp_put_preferences),
         )
         .route("/api/webapp/behavior", get(console::webapp_behavior))
+        .route("/api/webapp/discovery/feedback", post(webapp_discovery_feedback))
         .route("/api/webapp/tasks", get(console::webapp_tasks))
         .route("/api/webapp/bots", get(console::webapp_list_bots))
         .route("/api/webapp/bots/{username}/name", post(console::webapp_rename_bot))
@@ -588,6 +589,52 @@ async fn webapp_like_result(
         .with_target("doc", body.doc_id.clone(), "");
     let _ = st.engine.storage.record_traffic_events(&[event]).await;
     (StatusCode::OK, Json(json!({ "liked": true })))
+}
+
+#[derive(Deserialize)]
+struct WebappDiscoveryFeedbackReq {
+    peer_id: i64,
+    #[serde(default)]
+    action: Option<String>,
+}
+
+/// 发现页「不感兴趣」反馈回写：仅验签通过的 MiniApp 用户可写；走统一事件流，不建并行反馈表。
+async fn webapp_discovery_feedback(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Json(body): Json<WebappDiscoveryFeedbackReq>,
+) -> impl IntoResponse {
+    let Some(session) = webapp_session(&headers, &st).await else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "missing or invalid Telegram initData" })));
+    };
+    let action = body.action.as_deref().unwrap_or("not_interested").trim();
+    if action != "not_interested" {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "unsupported action" })));
+    }
+    if body.peer_id == 0 {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "peer_id is required" })));
+    }
+    let bot = session
+        .bot_username
+        .clone()
+        .or_else(|| default_bot_username(&st.config))
+        .unwrap_or_else(|| "unknown".to_string());
+    let event = TrafficEvent {
+        event_type: TRAFFIC_EVENT_NOT_INTERESTED.to_string(),
+        occurred_at: Some(chrono::Utc::now()),
+        received_at: Some(chrono::Utc::now()),
+        tg_user_id: Some(session.uid),
+        identity_source: IdentitySource::TelegramInitData.as_str().to_string(),
+        entry_kind: EntryKind::MiniApp.as_str().to_string(),
+        surface: "bot_discovery_feedback".to_string(),
+        bot_username: bot,
+        target_kind: "peer".to_string(),
+        target_ref: body.peer_id.to_string(),
+        attribution_level: AttributionLevel::Exact.as_str().to_string(),
+        ..TrafficEvent::default()
+    };
+    let _ = st.engine.storage.record_traffic_events(&[event]).await;
+    (StatusCode::OK, Json(json!({ "ok": true, "peer_id": body.peer_id, "action": action })))
 }
 
 /// 统一 traffic token 跳转：记录点击后 302 到签发时保存的服务端目标（不接受客户端 URL）。

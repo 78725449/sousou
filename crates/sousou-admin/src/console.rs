@@ -90,6 +90,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
             get(admin_bot_instance_growth),
         )
         .route("/api/admin/cloned-bots", get(admin_list_cloned_bots))
+        .route("/api/admin/discovery/metrics", get(admin_discovery_metrics))
         .route("/api/admin/capabilities", get(admin_list_capabilities))
         .route("/api/admin/orchestration-schema", get(admin_orchestration_schema))
         .route("/api/admin/bot-simulate", post(admin_bot_simulate))
@@ -4910,6 +4911,9 @@ pub async fn agent_claim_task(
 
 #[derive(Deserialize)]
 pub struct AgentCompleteReq {
+    /// 领取任务的节点 ID（租约围栏：不是当前租约持有者会被拒绝）。
+    #[serde(default)]
+    pub node_id: String,
     pub state: String,
     #[serde(default)]
     pub reason: Option<String>,
@@ -4921,6 +4925,10 @@ pub async fn agent_complete_task(
     Path(id): Path<i64>,
     Json(body): Json<AgentCompleteReq>,
 ) -> ApiResult {
+    let node_id = body.node_id.trim();
+    if node_id.is_empty() {
+        return Err(ApiError::bad_request("node_id is required"));
+    }
     let state = body.state.trim();
     if state.is_empty() {
         return Err(ApiError::bad_request("state is required"));
@@ -4928,12 +4936,14 @@ pub async fn agent_complete_task(
     let ok = st
         .engine
         .storage
-        .complete_crawl_task_by_id(id, state, body.reason.as_deref())
+        .complete_crawl_task_leased(id, node_id, state, body.reason.as_deref())
         .await?;
     if !ok {
-        return Err(ApiError::not_found(format!("crawl task {id}")));
+        return Err(ApiError::conflict(format!(
+            "crawl task {id} is not held by node {node_id} (lease lost or task finished)"
+        )));
     }
-    Ok(Json(json!({ "ok": true, "id": id, "state": state })))
+    Ok(Json(json!({ "id": id, "node_id": node_id, "state": state })))
 }
 
 // ----------------------------------------------------------------------------
@@ -6521,6 +6531,66 @@ fn bot_active_count(map: &HashMap<String, i64>, username: &str) -> i64 {
     map.get(&username.trim().trim_start_matches('@').to_ascii_lowercase())
         .copied()
         .unwrap_or(0)
+}
+
+/// 发现页反馈闭环指标：近 N 天曝光 / 点击 / 不感兴趣 计数 + 不感兴趣 Top 主体（来自统一 traffic_events）。
+async fn admin_discovery_metrics(
+    State(st): State<AdminState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    let days = q
+        .get("days")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(7)
+        .clamp(1, 90);
+    let since = Utc::now() - chrono::Duration::days(days);
+    let events = st
+        .engine
+        .storage
+        .list_traffic_events_since(since, 100_000)
+        .await
+        .unwrap_or_default();
+    let surfaces = [
+        "bot_discovery",
+        "bot_discovery_feedback",
+        "miniapp_category",
+        "miniapp_discovery",
+    ];
+    let mut impressions = 0i64;
+    let mut clicks = 0i64;
+    let mut not_interested = 0i64;
+    let mut negative_by_peer: HashMap<String, i64> = HashMap::new();
+    for event in &events {
+        // 发现页推荐深链点击：/start 命中 search_intent 令牌时写 bot_start + placement=discovery_top。
+        if event.event_type == TRAFFIC_EVENT_BOT_START && event.placement == "discovery_top" {
+            clicks += 1;
+            continue;
+        }
+        if !surfaces.iter().any(|s| event.surface.starts_with(s)) {
+            continue;
+        }
+        match event.event_type.as_str() {
+            "impression" => impressions += 1,
+            "click" | "content_open" | "like" => clicks += 1,
+            TRAFFIC_EVENT_NOT_INTERESTED => {
+                not_interested += 1;
+                if event.target_kind == "peer" {
+                    *negative_by_peer.entry(event.target_ref.clone()).or_insert(0) += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut top_negative: Vec<(String, i64)> = negative_by_peer.into_iter().collect();
+    top_negative.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    top_negative.truncate(10);
+    Ok(Json(json!({
+        "days": days,
+        "impressions": impressions,
+        "clicks": clicks,
+        "not_interested": not_interested,
+        "top_not_interested": top_negative,
+    })))
 }
 
 /// 克隆 BOT 列表（用户克隆 BOT 专属分页）：来源 = owner 用户（含昵称/@username），

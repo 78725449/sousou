@@ -132,6 +132,9 @@ pub struct DiscoveryUserProfile {
     pub keyword_affinity: Vec<(String, f64)>,
     #[serde(default)]
     pub adult_affinity: f64,
+    /// 用户明确表达「不感兴趣」的主体/候选（反馈闭环，只用于发现页过滤，不参与搜索排序）。
+    #[serde(default)]
+    pub negative_peer_ids: Vec<i64>,
 }
 
 /// 会话游标（换一批：round + 已看 keys + 已见主体；持久化到 user_sessions）。
@@ -171,6 +174,7 @@ impl From<crate::user::UserBehaviorProfile> for DiscoveryUserProfile {
             category_affinity: p.category_affinity,
             keyword_affinity: p.keyword_affinity,
             adult_affinity: p.adult_affinity,
+            negative_peer_ids: Vec::new(),
         }
     }
 }
@@ -254,9 +258,13 @@ pub fn select_slots(
         }
     }
 
+    let blocked: HashSet<i64> = profile.negative_peer_ids.iter().copied().collect();
     let mut buckets: [Vec<(f64, RecommendationCandidate)>; 4] = Default::default();
     let mut rest: Vec<(f64, RecommendationCandidate)> = Vec::new();
     for (score, cand) in deduped {
+        if cand.peer_id.is_some_and(|p| blocked.contains(&p)) {
+            continue;
+        }
         match cand.tier {
             Some(EntityTier::D) => buckets[0].push((score, cand)),
             Some(EntityTier::E) => buckets[1].push((score, cand)),
@@ -374,7 +382,28 @@ pub async fn load_discovery_profile(
             tg_user_id,
             ..Default::default()
         });
-    DiscoveryUserProfile::from(behavior).merge_explicit(&pref)
+    let mut profile = DiscoveryUserProfile::from(behavior).merge_explicit(&pref);
+    // 反馈闭环：读取用户近 30 天「不感兴趣」事件，按主体过滤发现页候选。
+    let since = chrono::Utc::now() - chrono::Duration::days(30);
+    let events = storage
+        .list_user_traffic_events(tg_user_id, Some(since), 500)
+        .await
+        .unwrap_or_default();
+    let mut negative_peer_ids: Vec<i64> = Vec::new();
+    for event in events {
+        if event.event_type != crate::traffic::TRAFFIC_EVENT_NOT_INTERESTED {
+            continue;
+        }
+        if event.target_kind == "peer" {
+            if let Ok(peer_id) = event.target_ref.trim().parse::<i64>() {
+                if !negative_peer_ids.contains(&peer_id) {
+                    negative_peer_ids.push(peer_id);
+                }
+            }
+        }
+    }
+    profile.negative_peer_ids = negative_peer_ids;
+    profile
 }
 
 #[cfg(test)]
@@ -480,5 +509,22 @@ mod tests {
         let plain = personalize_category_keywords(&keywords, &DiscoveryUserProfile::default());
         let order: Vec<&str> = plain.iter().map(|(k, _, _)| k.as_str()).collect();
         assert_eq!(order, vec!["AI", "影视", "量子计算"]);
+    }
+
+    #[test]
+    fn not_interested_peers_are_excluded_from_slots() {
+        let candidates = vec![
+            cand("blocked", EntityTier::D, 2.0, Some(-9)),
+            cand("keep", EntityTier::D, 1.0, Some(-10)),
+        ];
+        let profile = DiscoveryUserProfile {
+            negative_peer_ids: vec![-9],
+            ..Default::default()
+        };
+        let cursor = DiscoverySessionCursor::default();
+        let cfg = DiscoverySlotConfig { page_size: 5, quotas: [4, 3, 2, 1] };
+        let picked = select_slots(candidates, &profile, &cursor, &DiscoveryFatiguePolicy::default(), &cfg);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].stable_key, "keep");
     }
 }

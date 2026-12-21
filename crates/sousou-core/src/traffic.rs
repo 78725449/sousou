@@ -214,6 +214,8 @@ pub const TRAFFIC_EVENT_LEFT: &str = "left";
 pub const TRAFFIC_EVENT_CONTENT_OPEN: &str = "content_open";
 pub const TRAFFIC_EVENT_LIKE: &str = "like";
 pub const TRAFFIC_EVENT_BOT_ADDED: &str = "bot_added";
+/// 用户对推荐结果表达「不感兴趣」（发现页反馈闭环；不进入搜索排序的直接特征）。
+pub const TRAFFIC_EVENT_NOT_INTERESTED: &str = "not_interested";
 
 /// 适配器边界构造的用户上下文。Telegram 无关，供 Bot / MiniApp / 后台预览共用。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -733,6 +735,7 @@ impl<'a> TrafficLinkBuilder<'a> {
         trace: &TrafficRef,
         keyword: &str,
         entry_kind: EntryKind,
+        placement: &str,
     ) -> Result<Option<String>> {
         if !self.is_live() || self.bot_username.trim().is_empty() {
             return Ok(None);
@@ -750,7 +753,7 @@ impl<'a> TrafficLinkBuilder<'a> {
                 keyword,
                 keyword,
                 entry_kind,
-                json!({ "keyword": keyword }),
+                json!({ "keyword": keyword, "placement": placement }),
             )
             .await?;
         Ok(self.telegram_start_link(&token.token))
@@ -868,7 +871,7 @@ impl<'a> TrafficLinkBuilder<'a> {
                     if let Some(qid) = payload.strip_prefix("q_") {
                         if let Ok(Some(keyword)) = self.storage.get_query_token(qid).await {
                             if let Some(link) = self
-                                .search_deep_link(actor, trace, &keyword, entry_kind)
+                                .search_deep_link(actor, trace, &keyword, entry_kind, "")
                                 .await?
                             {
                                 return Ok(link);

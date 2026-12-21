@@ -4071,17 +4071,25 @@ impl StorageRepository for MemoryStorage {
         Ok(true)
     }
 
-    async fn complete_crawl_task_by_id(&self, id: i64, state: &str, _reason: Option<&str>) -> Result<bool> {
+    async fn complete_crawl_task_leased(&self, id: i64, node_id: &str, state: &str, _reason: Option<&str>) -> Result<bool> {
+        let now = Utc::now();
         let mut q = self.crawl_queue.write();
-        if let Some(row) = q.iter_mut().find(|r| r.id == id) {
-            row.state = state.to_string();
-            row.owner_node = None;
-            row.lease_until = None;
-            self.crawl_finished_at
-                .insert(crawl_target_key(&row.task.target), Utc::now());
-            return Ok(true);
+        let Some(row) = q.iter_mut().find(|r| r.id == id) else {
+            return Ok(false);
+        };
+        // 租约围栏：只有当前持有未过期租约的节点可回写结果；过期/被接管的旧节点结果作废。
+        if row.state != "processing" || row.owner_node.as_deref() != Some(node_id) {
+            return Ok(false);
         }
-        Ok(false)
+        if row.lease_until.is_some_and(|t| t < now) {
+            return Ok(false);
+        }
+        row.state = state.to_string();
+        row.owner_node = None;
+        row.lease_until = None;
+        self.crawl_finished_at
+            .insert(crawl_target_key(&row.task.target), now);
+        Ok(true)
     }
 
     async fn list_menu_items(&self) -> Result<Vec<MenuItem>> {
