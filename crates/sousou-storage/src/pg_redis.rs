@@ -4286,16 +4286,6 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn set_peer_documents_status(&self, peer_id: i64, status: &str) -> Result<usize> {
-        let res = sqlx::query("UPDATE indexed_documents SET status = $2 WHERE peer_id = $1")
-            .bind(peer_id)
-            .bind(status)
-            .execute(&self.pg)
-            .await
-            .map_err(db_err)?;
-        Ok(res.rows_affected() as usize)
-    }
-
     async fn hidden_document_ids(&self, doc_ids: &[String]) -> Result<std::collections::HashSet<String>> {
         if doc_ids.is_empty() {
             return Ok(Default::default());

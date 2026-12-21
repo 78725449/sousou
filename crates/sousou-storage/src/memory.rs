@@ -3121,17 +3121,6 @@ impl StorageRepository for MemoryStorage {
         Ok(true)
     }
 
-    async fn set_peer_documents_status(&self, peer_id: i64, status: &str) -> Result<usize> {
-        let mut n = 0usize;
-        for mut d in self.docs.iter_mut() {
-            if d.peer_id == peer_id {
-                d.status = status.to_string();
-                n += 1;
-            }
-        }
-        Ok(n)
-    }
-
     async fn hidden_document_ids(&self, doc_ids: &[String]) -> Result<std::collections::HashSet<String>> {
         let mut out = std::collections::HashSet::new();
         for id in doc_ids {

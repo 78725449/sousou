@@ -27,6 +27,14 @@
   - F 后置：人工通过只入队 full 采集，不提前写 F/不改写单条索引/不通知；完成事件后写 F 并通知提交人（`admission:{id}:approved`）；
   - 新增双节点租约接管 / 过期重领 / 阶段重入队 / 检查点测试（`crawl_lease.rs`）。
 
+- **阶段 2 · 可见性/索引策略与索引内核（2026-12-21）**：
+  - `Visibility` / `IndexPolicy` 领域契约落在 `sousou-core::index_contract`（可见性、风险、索引策略分层，不混用）；`store_document` 与后台单条开关按 `IndexPolicy` 决定 lexical/vector 写入；
+  - 主体可见性统一走 `SearchEngine::set_peer_visibility`（索引开关与驳回共用）：不改写单条 status，隐藏只移出检索面，恢复只重建单条 indexed；删除 `set_peer_documents_status` 平行实现；
+  - `DocMapping` v2 驱动词法 schema 契约 + `is_indexed` 字符串 fast field，Tantivy 查询前过滤 hidden（不再占用 TopK 名额）；
+  - `LocalIndexCatalog` / `IndexSplit` / `IndexSnapshot` 本地 adapter：每次 commit 发布世代 split 并持久化 `catalog.json`；
+  - schema 版本不匹配时启动自动把旧索引目录改名备份并从 DB 重建词法索引（派生数据，不动 DB）；
+  - 新增 schema 契约、fast field 预过滤、catalog 世代持久化测试。
+
 - **内容全量入库 + 类型化标记适配器（2026-12-21）**：
   - `ValueGate` 不再丢弃任何内容行；`safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad / promotion / cross_posted_ad` 全部入库为 `hidden + gate_reason`。
   - 采集调度不再预过滤网赌/诈骗帖；门禁统一分类并保留数据面；`SafetySentinel` 检测与主体级风险累计/转人工逻辑保留。
@@ -58,8 +66,8 @@
 6. **待实施（按顺序）**：
    - ~~阶段 0：契约冻结、影响面地图、验收基线~~（已完成）；
    - ~~阶段 1：NodeRuntime/CollectorNode 租约接入、CrawlCheckpoint 双游标、频道/群组 CompletionPolicy、F 后置写入/通知~~（已完成 2026-12-21，待与阶段 2 一起跑完整回归）；
-   - 阶段 2（下一步）：Visibility/Risk/IndexPolicy 分层（主体开关不覆盖单条 hidden）、DocMapping + fast field + 查询前过滤、快照读、IndexCatalog/Split 骨架；
-   - 阶段 3：SearchPipeline 组件化 + golden 回归；
+   - ~~阶段 2：Visibility/Risk/IndexPolicy 分层、DocMapping + fast field + 查询前过滤、IndexCatalog/Split 骨架~~（已完成 2026-12-21）；
+   - 阶段 3（下一步）：SearchPipeline 组件化（`SearchPipelineConfig` / CandidateProvider / FeatureProvider / FilterPolicy / ScoringPolicy / SlotPolicy / SideEffect）+ golden 回归；
    - 阶段 4：UserSignal/UserPreference/画像；
    - 阶段 5：DiscoveryEngine + Bot 实体推荐/换一批 + MiniApp 分类关键词 + 日报；
    - 阶段 6：反馈闭环 + 多节点验证。
@@ -87,7 +95,7 @@
 - env 主 Bot 的 `bot_name` 为空（渠道昵称列回退 `@username`）。
 - 评分体系暂保持现状：`content_quality` / 四榜使用既有算法；主体多维交叉评分待后续设计（用户 2026-12-21 明确本轮不动）。
 - 子 Bot 渠道收益分成挂起（TD-015），后续再做。
-- 已知架构缺口（按 `docs/architecture-target.md` 实施）：阶段 1 已补（CrawlCheckpoint 双游标、群组 CompletionPolicy、F 后置写入/通知、主 worker CollectorNode 租约）；剩余：`admin_quick_peer` 主体开关已与单条状态分离（含测试），`admission` 驳回分支仍批量写 hidden（待阶段 2 统一 VisibilityPolicy）、Tantivy 检索后过滤（待 fast field 预过滤/快照读/IndexCatalog）、`discover_more` 忽略 uid；MiniApp `/api/discover/categories` 匿名且未个性化；`hot_keyword_meta.category_id` 由首条结果决定；`handle_message` 非群消息归档器、Bot 权限快照/频道增量未实现；克隆 BOT 后台管理未实现。
+- 已知架构缺口（按 `docs/architecture-target.md` 实施）：阶段 1 已补（CrawlCheckpoint 双游标、群组 CompletionPolicy、F 后置写入/通知、主 worker CollectorNode 租约）；阶段 2 已补（Visibility/IndexPolicy 契约、主体开关不覆盖单条 `set_peer_visibility`、DocMapping v2 + `is_indexed` fast field 查询前过滤、`LocalIndexCatalog/IndexSplit/IndexSnapshot` 逻辑世代骨架）。剩余：IndexSplit 仍为单目录逻辑世代（物理分片/多 leaf fan-out 未做）、`discover_more` 忽略 uid；MiniApp `/api/discover/categories` 匿名且未个性化；`hot_keyword_meta.category_id` 由首条结果决定；`handle_message` 非群消息归档器、Bot 权限快照/频道增量未实现；克隆 BOT 后台管理未实现。
 
 ## 验证入口
 

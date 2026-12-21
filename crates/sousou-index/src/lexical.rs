@@ -1,3 +1,4 @@
+use crate::catalog::LocalIndexCatalog;
 use async_trait::async_trait;
 use parking_lot::Mutex;
 use sousou_algo::{normalize_cjk, GLOBAL_JIEBA};
@@ -11,7 +12,7 @@ use tantivy::schema::{
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use tantivy::{doc, Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
 
-const TOKENIZER_NAME: &str = "sousou_jieba";
+const TOKENIZER_NAME: &str = LEXICAL_TOKENIZER;
 
 /// Custom Tantivy Tokenizer combining Traditional->Simplified normalization,
 /// Jieba search-mode segmentation, and alphanumeric code preservation.
@@ -79,8 +80,10 @@ pub struct TantivyLexicalIndex {
     index: Index,
     reader: IndexReader,
     writer: Mutex<IndexWriter>,
+    catalog: LocalIndexCatalog,
     f_doc_id: Field,
     f_doc_kind: Field,
+    f_is_indexed: Field,
     f_title: Field,
     f_peer_title: Field,
     f_body: Field,
@@ -99,6 +102,7 @@ impl TantivyLexicalIndex {
 
         let f_doc_id = schema_builder.add_text_field("doc_id", STRING | STORED);
         let f_doc_kind = schema_builder.add_text_field("doc_kind", STRING | FAST);
+        let f_is_indexed = schema_builder.add_text_field("is_indexed", STRING | FAST);
         let f_title = schema_builder.add_text_field("title", text_opts.clone());
         let f_peer_title = schema_builder.add_text_field("peer_title", text_opts.clone());
         let f_body = schema_builder.add_text_field("body", text_opts);
@@ -133,12 +137,16 @@ impl TantivyLexicalIndex {
             .try_into()
             .map_err(|e| SousouError::Index(format!("create tantivy reader failed: {e}")))?;
 
+        let catalog = LocalIndexCatalog::open(LEXICAL_INDEX_NAME, LEXICAL_MAPPING_VERSION, dir_path);
+
         Ok(Self {
             index,
             reader,
             writer: Mutex::new(writer),
+            catalog,
             f_doc_id,
             f_doc_kind,
+            f_is_indexed,
             f_title,
             f_peer_title,
             f_body,
@@ -166,6 +174,7 @@ impl TantivyLexicalIndex {
             let mut tdoc = doc!(
                 self.f_doc_id => doc.doc_id.as_str(),
                 self.f_doc_kind => doc.doc_kind.as_str(),
+                self.f_is_indexed => if doc.is_indexed() { "1" } else { "0" },
                 self.f_title => doc.title.as_str(),
                 self.f_peer_title => doc.peer_title.as_str(),
                 self.f_body => doc.body.as_str(),
@@ -183,6 +192,7 @@ impl TantivyLexicalIndex {
             .map_err(|e| SousouError::Index(format!("tantivy commit failed: {e}")))?;
         drop(writer);
         let _ = self.reader.reload();
+        self.catalog.record_commit(self.reader.searcher().num_docs());
         Ok(())
     }
 
@@ -200,7 +210,25 @@ impl TantivyLexicalIndex {
             .map_err(|e| SousouError::Index(format!("tantivy commit failed: {e}")))?;
         drop(writer);
         let _ = self.reader.reload();
+        self.catalog.record_commit(self.reader.searcher().num_docs());
         Ok(())
+    }
+
+    /// 当前索引目录快照（split 世代 / DocMapping 版本）。
+    pub fn catalog_snapshot(&self) -> IndexCatalog {
+        self.catalog.snapshot()
+    }
+
+    /// 当前不可变索引快照信息；每次查询用 `reader.searcher()` 固定一个一致视图。
+    pub fn index_snapshot(&self) -> IndexSnapshot {
+        let cat = self.catalog.snapshot();
+        let searcher = self.reader.searcher();
+        IndexSnapshot {
+            index_name: cat.index_name,
+            doc_mapping_version: cat.doc_mapping_version,
+            generation: cat.active_split.as_ref().map(|s| s.generation).unwrap_or(0),
+            doc_count: searcher.num_docs(),
+        }
     }
 }
 
@@ -285,6 +313,16 @@ impl CandidateSource for TantivyLexicalIndex {
             Box::new(text_bool)
         };
 
+        // 查询前可见性过滤（fast field）：hidden 文档不占 TopK 名额，也不依赖 TopK 后过滤。
+        let visibility_filter = TermQuery::new(
+            Term::from_field_text(self.f_is_indexed, "1"),
+            IndexRecordOption::Basic,
+        );
+        let root_query: Box<dyn Query> = Box::new(BooleanQuery::new(vec![
+            (Occur::Must, root_query),
+            (Occur::Must, Box::new(visibility_filter) as Box<dyn Query>),
+        ]));
+
         let top_docs = searcher
             .search(&root_query, &TopDocs::with_limit(limit).order_by_score())
             .map_err(|e| SousouError::Index(format!("tantivy search failed: {e}")))?;
@@ -349,6 +387,70 @@ mod tests {
             published_at: chrono::Utc::now(),
             indexed_at: chrono::Utc::now(),
         }
+    }
+
+    #[test]
+    fn tantivy_schema_matches_doc_mapping_contract() {
+        let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
+        let mapping = DocMapping::lexical_v2();
+        let schema = idx.index.schema();
+        for spec in &mapping.fields {
+            let field = schema.get_field(&spec.name).unwrap_or_else(|_| panic!("missing field {}", spec.name));
+            let entry = schema.get_field_entry(field);
+            assert_eq!(entry.is_stored(), spec.stored, "stored mismatch for {}", spec.name);
+            assert_eq!(entry.is_indexed(), spec.indexed, "indexed mismatch for {}", spec.name);
+            assert_eq!(entry.is_fast(), spec.fast, "fast mismatch for {}", spec.name);
+        }
+    }
+
+    #[tokio::test]
+    async fn hidden_documents_are_prefiltered_before_the_top_k_limit() {
+        let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
+        let mut visible = doc("msg:-1:1", "alpha keyword");
+        visible.status = PEER_STATUS_INDEXED.to_string();
+        let mut hidden = doc("msg:-1:2", "alpha alpha alpha alpha keyword");
+        hidden.status = PEER_STATUS_HIDDEN.to_string();
+        idx.upsert_documents(&[visible, hidden]).unwrap();
+        assert_eq!(idx.catalog_snapshot().active_split.as_ref().unwrap().generation, 1);
+        let query = HydratedQuery {
+            raw_query: "alpha".into(),
+            normalized_text: "alpha".into(),
+            ..Default::default()
+        };
+        let request = SearchRequest { raw_query: "alpha".into(), ..Default::default() };
+        let hits = idx.retrieve(&query, &request, 1).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].document.doc_id, "msg:-1:1");
+    }
+
+    #[test]
+    fn local_catalog_persists_commit_generations_and_history() {
+        let dir = std::env::temp_dir().join(format!(
+            "sousou_catalog_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.to_string_lossy().to_string();
+        {
+            let idx = TantivyLexicalIndex::open_or_in_ram(Some(&path)).unwrap();
+            idx.upsert_documents(&[doc("msg:-1:1", "alpha")]).unwrap();
+            let cat = idx.catalog_snapshot();
+            assert_eq!(cat.doc_mapping_version, LEXICAL_MAPPING_VERSION);
+            assert_eq!(cat.active_split.as_ref().unwrap().generation, 1);
+            assert_eq!(cat.active_split.as_ref().unwrap().doc_count, 1);
+        }
+        {
+            let idx = TantivyLexicalIndex::open_or_in_ram(Some(&path)).unwrap();
+            assert_eq!(idx.catalog_snapshot().active_split.as_ref().unwrap().generation, 1);
+            idx.upsert_documents(&[doc("msg:-1:2", "beta")]).unwrap();
+            let cat = idx.catalog_snapshot();
+            assert_eq!(cat.active_split.as_ref().unwrap().generation, 2);
+            assert_eq!(cat.history.len(), 1);
+            assert_eq!(cat.active_split.as_ref().unwrap().doc_count, 2);
+            assert_eq!(idx.index_snapshot().doc_count, 2);
+        }
+        assert!(dir.join("catalog.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

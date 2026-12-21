@@ -343,8 +343,8 @@ Node 0（当前）
 
 - ~~`last_crawled_msg_id` 仅一个最新游标~~（2026-12-21 阶段 1：`CrawlCheckpoint` 双游标 newest/oldest；旧字段保留作兜底）；
 - ~~群组无历史完成路径~~（2026-12-21 阶段 1：`CrawlCompletionPolicy::GroupProfile` 不抓全量历史，主体档案+活跃指标即 F）；
-- ~~人工通过立即写 F、通知并批量 `set_peer_documents_status(indexed)`~~（2026-12-21 阶段 1：人工通过只入队 full 采集，完成事件才写 F/通知；`admin_quick_peer` 主体开关已与单条状态分离，剩余驳回/下架路径待阶段 2 统一 VisibilityPolicy）；
-- `TantivyLexicalIndex` 已改批提交（2026-12-21），但仍检索 TopDocs 后再过滤 hidden（待改 fast field 预过滤）、快照读与 IndexCatalog/Split 未做；
+- ~~人工通过立即写 F、通知并批量 `set_peer_documents_status(indexed)`~~（2026-12-21 阶段 1：人工通过只入队 full 采集，完成事件才写 F/通知；阶段 2：`SearchEngine::set_peer_visibility` 统一主体开关/驳回的检索面联动，不改写单条 status，`set_peer_documents_status` 已删除）；
+- ~~`TantivyLexicalIndex` 逐条 commit 且检索后过滤~~（2026-12-21 阶段 2：已批提交；DocMapping v2 驱动 schema，`is_indexed` fast field 查询前过滤 hidden；`IndexSnapshot` 只读快照信息；`LocalIndexCatalog` 以 `catalog.json` 记录 split 世代；剩余：物理分片/多 leaf fan-out 与远程 catalog）；
 - ~~`spawn_workers` 使用 `pop_crawl_task()`~~（2026-12-21 阶段 1：主 worker 注册 `CollectorNode`，统一 claim/renew/complete 租约；租约接口已移除单机 pop）；
 - `discover_more.rs` 忽略 uid，仅接热词；MiniApp `/api/discover/categories` 匿名且无个性化；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；

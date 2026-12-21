@@ -4144,33 +4144,8 @@ pub async fn admin_quick_peer(
             "pending" | "dead" | "blacklisted" | "hidden" => PEER_STATUS_HIDDEN,
             _ => return Err(ApiError::bad_request("status 只能是 indexed 或 hidden")),
         };
-        st.engine.storage.set_peer_status(peer_id, status).await?;
-        // 主体开关与单条开关分离：主体隐藏时不改写每条文档状态，只把它们移出检索面；
-        // 主体恢复时只重建原本仍为 indexed 的单条文档，逐条 hidden 保持隐藏。
-        let doc_ids = st.engine.storage.list_peer_document_ids(peer_id).await.unwrap_or_default();
-        if status == PEER_STATUS_HIDDEN {
-            let _ = st.engine.lexical.remove_documents(&doc_ids);
-            let _ = st.engine.vector.remove_documents(&doc_ids).await;
-        } else {
-            for id in &doc_ids {
-                if let Ok(Some(doc)) = st.engine.storage.get_document(id).await {
-                    if doc.is_indexed() {
-                        let _ = st.engine.lexical.upsert_document(&doc);
-                    }
-                }
-            }
-            let mut to_embed = Vec::new();
-            for id in &doc_ids {
-                if let Ok(Some(doc)) = st.engine.storage.get_document(id).await {
-                    if doc.has_vector && doc.is_indexed() {
-                        to_embed.push(doc);
-                    }
-                }
-            }
-            if !to_embed.is_empty() {
-                st.engine.embed_and_upsert_public(&to_embed).await;
-            }
-        }
+        // 主体索引开关与单条索引开关分离：只切换主体曝光与检索面，不改写单条 status。
+        st.engine.set_peer_visibility(peer_id, status).await?;
         changed.push(format!("status={status}"));
     }
     if let Some(doc_id) = body.get("doc_id").and_then(Value::as_str) {
@@ -4191,8 +4166,11 @@ pub async fn admin_quick_peer(
             }
             PEER_STATUS_INDEXED => {
                 if let Some(doc) = st.engine.storage.get_document(doc_id).await? {
-                    let _ = st.engine.lexical.upsert_document(&doc);
-                    if doc.has_vector {
+                    let policy = IndexPolicy::for_document(&doc);
+                    if policy.lexical {
+                        let _ = st.engine.lexical.upsert_document(&doc);
+                    }
+                    if policy.vector {
                         let _ = st.engine.embed_and_upsert_public(&[doc]).await;
                     }
                 }
@@ -4699,7 +4677,7 @@ pub async fn admin_review_admission(
         peer.tier_since = None;
         peer.updated_at = Utc::now();
         let _ = st.engine.storage.upsert_peer(&peer).await;
-        let _ = st.engine.storage.set_peer_documents_status(peer.id, PEER_STATUS_HIDDEN).await;
+        let _ = st.engine.set_peer_visibility(peer.id, PEER_STATUS_HIDDEN).await;
     }
     // 驳回通知立即回推提交人；通过通知延后到 F（全量/群档案）完成事件，由采集层发送。
     if !body.approve && review.submitted_by > 0 {

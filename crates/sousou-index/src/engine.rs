@@ -51,6 +51,17 @@ enum StoredDocument {
     Hybrid(IndexedDocument),
 }
 
+/// 词法索引是派生数据：schema 版本不匹配时把旧目录改名备份，重建空目录后由 DB 回填。
+fn relocate_incompatible_index_dir(dir: &str) -> std::io::Result<()> {
+    let path = std::path::Path::new(dir);
+    if path.exists() {
+        let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S");
+        let backup = format!("{dir}.incompatible-{stamp}");
+        std::fs::rename(path, backup)?;
+    }
+    std::fs::create_dir_all(path)
+}
+
 /// Unified Search & Ingestion Service coordinating Storage, Tantivy, Embedder, Qdrant,
 /// Twitter Home-Mixer Pipeline, and TGCred Graph Authority recalculation.
 pub struct SearchEngine {
@@ -65,9 +76,17 @@ pub struct SearchEngine {
 impl SearchEngine {
     pub async fn initialize(config: &AppConfig, storage: Arc<dyn StorageRepository>) -> Result<Arc<Self>> {
         let embedder = MultiBackendEmbedder::from_config(config);
-        let lexical = Arc::new(TantivyLexicalIndex::open_or_in_ram(Some(
-            &config.tantivy_index_dir,
-        ))?);
+        let dir = &config.tantivy_index_dir;
+        let (lexical, rebuilt) = match TantivyLexicalIndex::open_or_in_ram(Some(dir)) {
+            Ok(index) => (Arc::new(index), false),
+            Err(e) => {
+                warn!("Lexical index at {dir} cannot be opened ({e}); rebuilding derived index from storage");
+                relocate_incompatible_index_dir(dir).map_err(|io| {
+                    SousouError::Index(format!("relocate incompatible index dir {dir}: {io}"))
+                })?;
+                (Arc::new(TantivyLexicalIndex::open_or_in_ram(Some(dir))?), true)
+            }
+        };
         let vector = Arc::new(
             HybridVectorStore::connect_or_fallback(
                 config.qdrant_url.as_deref(),
@@ -85,14 +104,80 @@ impl SearchEngine {
             config.weights.clone(),
         );
 
-        Ok(Arc::new(Self {
+        let engine = Arc::new(Self {
             storage,
             lexical,
             vector,
             embedder,
             pipeline,
             weights: config.weights.clone(),
-        }))
+        });
+        if rebuilt {
+            match engine.rebuild_lexical_from_storage().await {
+                Ok(n) => info!("Rebuilt lexical index from storage: {n} indexed documents"),
+                Err(e) => warn!("Rebuilding lexical index after schema upgrade failed: {e}"),
+            }
+        }
+        Ok(engine)
+    }
+
+    /// 按 DB 行重建词法索引（schema 升级 / 索引损坏恢复）；只重建单条 status=indexed 的文档。
+    pub async fn rebuild_lexical_from_storage(&self) -> Result<usize> {
+        let mut total = 0usize;
+        let mut offset = 0usize;
+        const PAGE: usize = 1000;
+        loop {
+            let batch = self.storage.list_documents_admin(&[], PAGE, offset).await?;
+            if batch.is_empty() {
+                break;
+            }
+            let n = batch.len();
+            let to_index: Vec<IndexedDocument> =
+                batch.into_iter().filter(|d| IndexPolicy::for_document(d).lexical).collect();
+            if !to_index.is_empty() {
+                self.lexical.upsert_documents(&to_index)?;
+                total += to_index.len();
+            }
+            if n < PAGE {
+                break;
+            }
+            offset += n;
+        }
+        Ok(total)
+    }
+
+    /// 主体索引开关：只切换主体曝光与检索面，不改写任何单条内容的 status。
+    /// 隐藏主体 → 文档移出检索面（DB 行保留）；恢复主体 → 只重建单条仍为 indexed 的文档。
+    pub async fn set_peer_visibility(&self, peer_id: i64, status: &str) -> Result<usize> {
+        let hidden = Visibility::from_status(status) == Visibility::Hidden;
+        self.storage
+            .set_peer_status(peer_id, if hidden { PEER_STATUS_HIDDEN } else { PEER_STATUS_INDEXED })
+            .await?;
+        let doc_ids = self.storage.list_peer_document_ids(peer_id).await.unwrap_or_default();
+        if hidden {
+            let _ = self.lexical.remove_documents(&doc_ids);
+            let _ = self.vector.remove_documents(&doc_ids).await;
+            return Ok(doc_ids.len());
+        }
+        let mut restored = 0usize;
+        let mut to_embed = Vec::new();
+        for id in &doc_ids {
+            if let Ok(Some(doc)) = self.storage.get_document(id).await {
+                let policy = IndexPolicy::for_document(&doc);
+                if policy.lexical {
+                    if self.lexical.upsert_document(&doc).is_ok() {
+                        restored += 1;
+                    }
+                    if policy.vector {
+                        to_embed.push(doc);
+                    }
+                }
+            }
+        }
+        if !to_embed.is_empty() {
+            self.embed_and_upsert_public(&to_embed).await;
+        }
+        Ok(restored)
     }
 
     pub async fn new_in_memory(storage: Arc<dyn StorageRepository>) -> Result<Arc<Self>> {
@@ -339,10 +424,13 @@ impl SearchEngine {
         }
 
         self.storage.upsert_document(&doc).await?;
-        if decision == GateDecision::FullHybridVector {
+        let policy = IndexPolicy::for_document(&doc);
+        if policy.lexical && policy.vector {
             Ok(StoredDocument::Hybrid(doc))
-        } else {
+        } else if policy.lexical {
             Ok(StoredDocument::Lexical(doc))
+        } else {
+            Ok(StoredDocument::Hidden(doc.doc_id))
         }
     }
 

@@ -1,0 +1,88 @@
+use chrono::Utc;
+use parking_lot::Mutex;
+use sousou_core::*;
+use std::path::PathBuf;
+
+/// 本地单节点 IndexCatalog adapter：把 Tantivy 的每次 commit 登记为不可变 split 世代。
+///
+/// 第一节点只有一个本地索引目录；catalog.json 与索引同目录，便于备份/重建。
+/// 未来多节点/对象存储只需替换本 adapter（uri/leaf 路由），不改变 `IndexSplit` 契约。
+pub struct LocalIndexCatalog {
+    index_name: String,
+    doc_mapping_version: u32,
+    uri: String,
+    catalog_path: Option<PathBuf>,
+    state: Mutex<IndexCatalog>,
+}
+
+impl LocalIndexCatalog {
+    pub fn open(index_name: &str, doc_mapping_version: u32, dir_path: Option<&str>) -> Self {
+        let (uri, catalog_path) = match dir_path {
+            Some(dir) => (dir.to_string(), Some(PathBuf::from(dir).join("catalog.json"))),
+            None => (format!("ram://{index_name}"), None),
+        };
+        let existing = catalog_path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str::<IndexCatalog>(&s).ok())
+            .filter(|c| c.index_name == index_name && c.doc_mapping_version == doc_mapping_version);
+        let state = existing.unwrap_or_else(|| IndexCatalog {
+            index_name: index_name.to_string(),
+            doc_mapping_version,
+            active_split: None,
+            history: Vec::new(),
+            updated_at: Utc::now(),
+        });
+        Self {
+            index_name: index_name.to_string(),
+            doc_mapping_version,
+            uri,
+            catalog_path,
+            state: Mutex::new(state),
+        }
+    }
+
+    /// 一次 commit 完成 → 发布一个新世代 split，旧 active 进入 history（保留最近 20 个）。
+    pub fn record_commit(&self, doc_count: u64) -> IndexCatalog {
+        let mut cat = self.state.lock();
+        let generation = cat.active_split.as_ref().map(|s| s.generation).unwrap_or(0) + 1;
+        let split = IndexSplit {
+            split_id: format!("{}:{:08}", self.index_name, generation),
+            index_name: self.index_name.clone(),
+            doc_mapping_version: self.doc_mapping_version,
+            uri: self.uri.clone(),
+            state: "published".to_string(),
+            generation,
+            doc_count,
+            created_at: Utc::now(),
+        };
+        if let Some(mut prev) = cat.active_split.take() {
+            prev.state = "retired".to_string();
+            cat.history.push(prev);
+            if cat.history.len() > 20 {
+                let drain = cat.history.len() - 20;
+                cat.history.drain(0..drain);
+            }
+        }
+        cat.active_split = Some(split);
+        cat.updated_at = Utc::now();
+        let snapshot = cat.clone();
+        drop(cat);
+        self.persist(&snapshot);
+        snapshot
+    }
+
+    pub fn snapshot(&self) -> IndexCatalog {
+        self.state.lock().clone()
+    }
+
+    fn persist(&self, cat: &IndexCatalog) {
+        let Some(path) = &self.catalog_path else { return };
+        let tmp = path.with_extension("json.tmp");
+        if let Ok(json) = serde_json::to_string_pretty(cat) {
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, path);
+            }
+        }
+    }
+}

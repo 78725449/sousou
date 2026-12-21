@@ -1,4 +1,4 @@
-pub mod discover;
+﻿pub mod discover;
 pub mod ads;
 pub mod earning;
 pub mod hot;
@@ -8,6 +8,7 @@ pub mod config;
 pub mod content_boards;
 pub mod error;
 pub mod heartbeat;
+pub mod index_contract;
 pub mod models;
 pub mod notify;
 pub mod traits;
@@ -15,6 +16,7 @@ pub mod traffic;
 
 pub use config::{AppConfig, BotEndpointConfig, EmbeddingMode, RankingWeights, SharedWeights};
 pub use error::{Result, SousouError};
+pub use index_contract::*;
 pub use ads::*;
 pub use content_boards::*;
 pub use keyword::*;
@@ -32,3 +34,4 @@ pub fn ensure_tls_provider() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
+

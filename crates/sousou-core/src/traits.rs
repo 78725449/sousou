@@ -340,7 +340,6 @@ pub trait StorageRepository: Send + Sync {
     /// 内容可见性开关（indexed / hidden）。
     async fn set_document_status(&self, doc_id: &str, status: &str) -> Result<bool>;
     /// 某主体下所有内容的可见性（随主体索引开关联动）。
-    async fn set_peer_documents_status(&self, peer_id: i64, status: &str) -> Result<usize>;
     /// 候选文档中处于隐藏状态的 doc_id 集合（搜索时过滤用）。
     async fn hidden_document_ids(&self, doc_ids: &[String]) -> Result<std::collections::HashSet<String>>;
     /// 读取用户展示资料缓存（昵称 / @username）。
