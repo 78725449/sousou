@@ -101,3 +101,7 @@
 3. ≥5 个 key 进入 DocMapping 并被检索过滤/分面使用（Wave A 后半）；
 4. 审核抽屉显示来源/证据并可人工修正（Wave A 后半）；
 5. 版本重打一条命令可跑通并有测试（Wave A 后半）。
+## 9. 实现进度（2026-12-22）
+- 已落：Annotation 契约与 Taxonomy v1 注册表（sousou-core）、规则标注器（Facts/Safety/VideoQuality/Relation + annotate_peer）、marks.rs 改 Badge 投影、迁移 0051 annotations 表 + Memory/PG upsert/list、入库同步写标注；
+- 已落（Wave A 后半）：DocMapping v3 投影 5 个字段（posted_at / media_kind / has_media / risk_bits / source_peer_id，fast+indexed，lexical 测试验证 term 过滤可用）；后台 `GET/POST /api/admin/annotations`（人工修正；硬红线/不可人工改 key 拒绝）与 `POST /api/admin/annotations/reannotate`（幂等重打）；收录审核列表返回 annotations，抽屉显示来源/版本/置信度/证据并支持布尔标注一键人工切换；
+- 待做：把 5 个新字段接入面向用户的搜索筛选/分面与 Snippet；内容索引页按标注筛选/计数；主体聚合 SubjectProfiler。

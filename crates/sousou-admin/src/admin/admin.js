@@ -3806,6 +3806,44 @@ async function renderSubmissionQueue(params) {
           ),
           reasonChips.length ? h('div', { class: 'row' }, reasonChips) : null)));
     }
+    // ⑤ 统一标注（Annotation Layer：来源 + 版本 + 置信度 + 证据；可人工改的布尔标注点击即翻转）
+    const anns = Array.isArray(r.annotations) ? r.annotations : [];
+    if (anns.length) {
+      const HUMAN_BOOL_KEYS = new Set([
+        'adult', 'gambling', 'fraud', 'keyword_stuffing', 'low_quality', 'ad', 'illegal',
+        'impersonation', 'lure', 'duplicate', 'off_language', 'too_small', 'spam_directory',
+        'pure_ad', 'needs_human',
+      ]);
+      const fmtVal = (v) => (Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v));
+      const fmtEv = (ev) => (ev && typeof ev === 'object'
+        ? Object.entries(ev).map(([k, v]) => `${k}=${typeof v === 'object' && v !== null ? JSON.stringify(v) : v}`).join(' · ')
+        : '');
+      const annRow = (a) => {
+        const editable = HUMAN_BOOL_KEYS.has(a.key) && typeof a.value === 'boolean';
+        const meta = `${a.source || 'rule'}${a.source_version ? '@' + a.source_version : ''} · 置信 ${a.confidence != null ? Number(a.confidence).toFixed(2) : '—'}${fmtEv(a.evidence) ? ' · ' + fmtEv(a.evidence) : ''}`;
+        const valueNode = editable
+          ? h('button', {
+              type: 'button', class: 'chip is-click', title: '点击切换（人工修正，source=human）',
+              onclick: async () => {
+                try {
+                  const resp = await api('/api/admin/annotations', {
+                    method: 'POST',
+                    body: { subject_type: 'peer', subject_id: String(r.chat_id), key: a.key, value: !a.value },
+                  });
+                  r.annotations = Array.isArray(resp.annotations) ? resp.annotations : r.annotations;
+                  toast(`已人工更新标注 ${a.key}`);
+                  openDetail(r);
+                } catch (err) {
+                  toast(`保存失败：${errorMessage(err)}`);
+                }
+              },
+            }, `${a.key} = ${fmtVal(a.value)}`)
+          : h('span', { class: `chip${a.value === true ? ' warn' : ''}`, text: `${a.key} = ${fmtVal(a.value)}` });
+        return h('div', { class: 'basis-row' }, valueNode, h('span', { class: 'muted', text: ` ${meta}` }));
+      };
+      cards.push(basisCard('🏷', '统一标注（Annotation）', h('span', { class: 'basis-meta', text: `${anns.length} 条 active` }),
+        h('div', { class: 'stack-sm' }, anns.map(annRow))));
+    }
     return h('div', { class: 'basis-stack' }, cards);
   };
 

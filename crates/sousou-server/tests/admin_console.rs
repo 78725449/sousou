@@ -1770,6 +1770,67 @@ async fn discovery_feedback_requires_init_data_and_feeds_metrics() {
     assert_eq!(profile.negative_peer_ids, vec![-51]);
 }
 
+#[tokio::test]
+async fn annotations_reannotate_human_override_and_taxonomy_guard() {
+    let h = Harness::start().await;
+    // 版本重打：扫描已入库内容 → 按当前规则版本写标注（幂等）
+    let (status, body) = h
+        .admin("POST", "/api/admin/annotations/reannotate", Some(json!({"limit": 50})))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["scanned"].as_u64().unwrap_or(0) >= 1, "{body}");
+    let doc_id = body["sample_doc_id"].as_str().expect("sample doc id").to_string();
+
+    let (status, body) = h
+        .admin(
+            "GET",
+            &format!("/api/admin/annotations?subject_type=content&subject_id={doc_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let anns = body["annotations"].as_array().unwrap();
+    assert!(
+        anns.iter().any(|a| a["key"] == "doc_kind" && a["source"] == "rule"),
+        "rule annotations should be listed: {body}"
+    );
+
+    // 人工修正：source=human 覆盖同 key（旧 rule active 置 superseded）
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/annotations",
+            Some(json!({"subject_type":"content","subject_id":doc_id,"key":"adult","value":true})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let adult = body["annotations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["key"] == "adult")
+        .expect("adult annotation present");
+    assert_eq!(adult["source"], "human", "{body}");
+    assert_eq!(adult["value"], true, "{body}");
+
+    // 硬红线 & 不可人工改 key 一律拒绝
+    let (status, _) = h
+        .admin(
+            "POST",
+            "/api/admin/annotations",
+            Some(json!({"subject_type":"content","subject_id":doc_id,"key":"safety_redline","value":true})),
+        )
+        .await;
+    assert_eq!(status, 400, "hard redline annotations must not be human-edited");
+    let (status, _) = h
+        .admin(
+            "POST",
+            "/api/admin/annotations",
+            Some(json!({"subject_type":"content","subject_id":doc_id,"key":"doc_kind","value":"video"})),
+        )
+        .await;
+    assert_eq!(status, 400, "non human-editable tags must be rejected");
+}
 async fn h_admin_get(base: &str, path: &str) -> (u16, Value) {
     let client = reqwest::Client::new();
     let resp = client

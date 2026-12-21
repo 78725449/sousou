@@ -1,11 +1,11 @@
-﻿use crate::models::IndexedDocument;
+use crate::models::IndexedDocument;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// 词法索引名（本地 adapter 与未来 catalog/多节点共用的稳定身份）。
 pub const LEXICAL_INDEX_NAME: &str = "sousou_lexical";
 /// 当前词法索引 DocMapping 版本；schema 变化必须递增并触发派生索引重建。
-pub const LEXICAL_MAPPING_VERSION: u32 = 2;
+pub const LEXICAL_MAPPING_VERSION: u32 = 3;
 /// 中文/番号搜索分词器名。
 pub const LEXICAL_TOKENIZER: &str = "sousou_jieba";
 
@@ -82,7 +82,7 @@ pub struct DocMapping {
 impl DocMapping {
     /// v2：在 v1（doc_id/doc_kind/title/peer_title/body/media_codes/payload_json）上新增
     /// `is_indexed` 字符串 fast field，用于查询前可见性过滤（hidden 不占 TopK 名额）。
-    pub fn lexical_v2() -> Self {
+    pub fn lexical_v3() -> Self {
         let field = |name: &str, ty: &str, stored: bool, indexed: bool, fast: bool| DocFieldCapability {
             name: name.to_string(),
             field_type: ty.to_string(),
@@ -96,7 +96,12 @@ impl DocMapping {
             fields: vec![
                 field("doc_id", "string", true, true, false),
                 field("doc_kind", "string", false, true, true),
-                field("is_indexed", "string", false, true, true),
+field("is_indexed", "string", false, true, true),
+                field("posted_at", "u64", false, true, true),
+                field("media_kind", "string", false, true, true),
+                field("has_media", "string", false, true, true),
+                field("risk_bits", "u64", false, true, true),
+                field("source_peer_id", "i64", false, true, true),
                 field("title", "text", false, true, false),
                 field("peer_title", "text", false, true, false),
                 field("body", "text", false, true, false),

@@ -112,6 +112,8 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/peers/{id}/quick", post(admin_quick_peer))
         .route("/api/admin/admission-reviews", get(admin_list_admission_reviews))
         .route("/api/admin/admission-reviews/{id}/review", post(admin_review_admission))
+        .route("/api/admin/annotations", get(admin_list_annotations).post(admin_upsert_annotation))
+        .route("/api/admin/annotations/reannotate", post(admin_reannotate_annotations))
         .route("/api/admin/algorithm-weights", get(admin_get_algorithm_weights).post(admin_set_algorithm_weights))
         .route("/api/admin/search-tasks", get(admin_list_search_tasks))
         .route("/api/admin/search-tasks/{id}/events", get(admin_search_task_events))
@@ -4519,6 +4521,13 @@ pub async fn admin_list_admission_reviews(
         if let Some(obj) = value.as_object_mut() {
             obj.insert("capabilities".into(), json!(submission_capabilities(settings)));
             obj.insert("rule_review".into(), json!(rule_review));
+            let annotations = st
+                .engine
+                .storage
+                .list_annotations("peer", &review.chat_id.to_string())
+                .await
+                .unwrap_or_default();
+            obj.insert("annotations".into(), json!(annotations));
             obj.insert("rule_gate".into(), json!(rule_gate));
             obj.insert("index_counts".into(), index_counts);
             // 初筛依据里的简介 = 抓取时看到的那份（snapshot.about）；
@@ -7950,3 +7959,139 @@ pub async fn admin_search_task_events(
 
 
 
+
+// ---------------------------------------------------------------------------
+// 统一标注层（Annotation Layer，P0-0）：查询 / 人工修正 / 版本重打
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct AdminAnnotationReq {
+    pub subject_type: String,
+    pub subject_id: String,
+    pub key: String,
+    pub value: Value,
+    #[serde(default)]
+    pub evidence: Option<Value>,
+}
+
+/// GET /api/admin/annotations?subject_type=peer&subject_id=-100123：某主体当前 active 标注。
+pub async fn admin_list_annotations(
+    State(st): State<AdminState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    let subject_type = q.get("subject_type").map(String::as_str).unwrap_or("").trim();
+    let subject_id = q.get("subject_id").map(String::as_str).unwrap_or("").trim();
+    if subject_type.is_empty() || subject_id.is_empty() {
+        return Err(ApiError::bad_request("subject_type and subject_id are required"));
+    }
+    let annotations = st.engine.storage.list_annotations(subject_type, subject_id).await?;
+    Ok(Json(json!({
+        "subject_type": subject_type,
+        "subject_id": subject_id,
+        "annotations": annotations,
+    })))
+}
+
+/// POST /api/admin/annotations：人工新增/覆盖标注（source=human；不可人工改或硬红线 key 拒绝）。
+pub async fn admin_upsert_annotation(
+    State(st): State<AdminState>,
+    Json(body): Json<AdminAnnotationReq>,
+) -> ApiResult {
+    let Some(subject_type) = sousou_core::SubjectType::from_str(&body.subject_type) else {
+        return Err(ApiError::bad_request("subject_type must be content|peer"));
+    };
+    let subject_id = body.subject_id.trim();
+    if subject_id.is_empty() {
+        return Err(ApiError::bad_request("subject_id is required"));
+    }
+    let key = body.key.trim();
+    let Some(spec) = sousou_core::taxonomy_key(key) else {
+        return Err(ApiError::bad_request(format!("unknown annotation key: {key}")));
+    };
+    if spec.hard_redline {
+        return Err(ApiError::bad_request(format!(
+            "annotation {key} is a hard redline and cannot be edited"
+        )));
+    }
+    if !spec.human_editable || !spec.allowed_sources.contains(&sousou_core::AnnotationSource::Human) {
+        return Err(ApiError::bad_request(format!("annotation {key} is not human-editable")));
+    }
+    let value: sousou_core::AnnotationValue = serde_json::from_value(body.value)
+        .map_err(|_| ApiError::bad_request("value must be bool, number, string or string[]"))?;
+    let kind_ok = matches!(
+        (spec.value_kind, &value),
+        ("bool", sousou_core::AnnotationValue::Bool(_))
+            | ("number", sousou_core::AnnotationValue::Number(_))
+            | ("text", sousou_core::AnnotationValue::Text(_))
+            | ("tags", sousou_core::AnnotationValue::Tags(_))
+    );
+    if !kind_ok {
+        return Err(ApiError::bad_request(format!("annotation {key} expects {}", spec.value_kind)));
+    }
+    let ann = sousou_core::Annotation::new(
+        subject_type,
+        subject_id,
+        key,
+        value,
+        sousou_core::AnnotationSource::Human,
+    )
+    .with_version("admin_console")
+    .with_evidence(body.evidence.unwrap_or_else(|| json!({ "rule": "admin_console" })));
+    let written = st.engine.storage.upsert_annotations(&[ann]).await?;
+    audit(
+        &st,
+        "annotation.upsert",
+        "annotations",
+        json!({ "subject_type": subject_type.as_str(), "subject_id": subject_id, "key": key, "written": written }),
+    )
+    .await;
+    let annotations = st.engine.storage.list_annotations(subject_type.as_str(), subject_id).await?;
+    Ok(Json(json!({ "ok": true, "written": written, "annotations": annotations })))
+}
+
+#[derive(Deserialize, Default)]
+pub struct AdminReannotateReq {
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub doc_id: Option<String>,
+}
+
+/// POST /api/admin/annotations/reannotate：按当前规则版本重打内容标注（幂等，未变化不写）。
+pub async fn admin_reannotate_annotations(
+    State(st): State<AdminState>,
+    Json(body): Json<AdminReannotateReq>,
+) -> ApiResult {
+    let mut scanned = 0usize;
+    let mut written = 0usize;
+    let mut sample_doc_id: Option<String> = body.doc_id.clone();
+    if let Some(doc_id) = body.doc_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(doc) = st.engine.storage.get_document(doc_id).await? {
+            scanned = 1;
+            let anns = sousou_algo::annotate_document(&doc, false);
+            written += st.engine.storage.upsert_annotations(&anns).await?;
+        }
+    } else {
+        let limit = body.limit.unwrap_or(500).clamp(1, 5000);
+        let docs = st.engine.storage.list_documents_admin(&[], limit, 0).await?;
+        for doc in &docs {
+            scanned += 1;
+            let anns = sousou_algo::annotate_document(doc, false);
+            written += st.engine.storage.upsert_annotations(&anns).await?;
+        }
+        sample_doc_id = docs.first().map(|d| d.doc_id.clone());
+    }
+    audit(
+        &st,
+        "annotation.reannotate",
+        "annotations",
+        json!({ "scanned": scanned, "written": written, "doc_id": sample_doc_id }),
+    )
+    .await;
+    Ok(Json(json!({
+        "ok": true,
+        "scanned": scanned,
+        "written": written,
+        "sample_doc_id": sample_doc_id,
+    })))
+}

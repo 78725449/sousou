@@ -455,6 +455,40 @@ pub trait Annotator: Send + Sync {
     fn annotate(&self, ctx: &AnnotationContext<'_>) -> Vec<Annotation>;
 }
 
+/// 索引投影用风险位（DocMapping `risk_bits` u64 位图），只收 bool 类安全/质量 key。
+pub const RISK_BIT_ADULT: u64 = 1 << 0;
+pub const RISK_BIT_GAMBLING: u64 = 1 << 1;
+pub const RISK_BIT_FRAUD: u64 = 1 << 2;
+pub const RISK_BIT_KEYWORD_STUFFING: u64 = 1 << 3;
+pub const RISK_BIT_LOW_QUALITY: u64 = 1 << 4;
+pub const RISK_BIT_AD: u64 = 1 << 5;
+pub const RISK_BIT_ILLEGAL: u64 = 1 << 6;
+pub const RISK_BIT_SAFETY_REDLINE: u64 = 1 << 7;
+pub const RISK_BIT_CSAM_SUSPECT: u64 = 1 << 8;
+
+pub fn annotation_risk_bit(key: &str) -> u64 {
+    match key {
+        "adult" => RISK_BIT_ADULT,
+        "gambling" => RISK_BIT_GAMBLING,
+        "fraud" => RISK_BIT_FRAUD,
+        "keyword_stuffing" => RISK_BIT_KEYWORD_STUFFING,
+        "low_quality" => RISK_BIT_LOW_QUALITY,
+        "ad" => RISK_BIT_AD,
+        "illegal" => RISK_BIT_ILLEGAL,
+        "safety_redline" => RISK_BIT_SAFETY_REDLINE,
+        "csam_suspect" => RISK_BIT_CSAM_SUSPECT,
+        _ => 0,
+    }
+}
+
+/// 从标注集合归并 `risk_bits`。
+pub fn risk_bits_from_annotations(annotations: &[Annotation]) -> u64 {
+    annotations
+        .iter()
+        .filter(|a| a.value.is_truthy())
+        .fold(0u64, |acc, a| acc | annotation_risk_bit(&a.key))
+}
+
 /// 同 key 竞争中，候选来源是否应覆盖现有来源（红线 key 不走此函数）。
 pub fn outranks(candidate: AnnotationSource, existing: AnnotationSource) -> bool {
     candidate.priority() > existing.priority()
@@ -481,6 +515,12 @@ mod tests {
                 );
             }
         }
+        let bits = risk_bits_from_annotations(&[
+            Annotation::content("d", "adult", true),
+            Annotation::content("d", "gambling", false),
+            Annotation::content("d", "csam_suspect", true),
+        ]);
+        assert_eq!(bits, RISK_BIT_ADULT | RISK_BIT_CSAM_SUSPECT);
         assert!(taxonomy_key("safety_redline").unwrap().hard_redline);
         assert!(taxonomy_key("csam_suspect").unwrap().hard_redline);
         assert!(!taxonomy_key("gambling").unwrap().hard_redline);

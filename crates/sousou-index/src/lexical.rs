@@ -7,7 +7,7 @@ use std::path::Path;
 use tantivy::collector::TopDocs;
 use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, TermQuery};
 use tantivy::schema::{
-    Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value, FAST, STORED, STRING,
+    Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions, Value, FAST, STORED, STRING,
 };
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use tantivy::{doc, Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
@@ -84,6 +84,11 @@ pub struct TantivyLexicalIndex {
     f_doc_id: Field,
     f_doc_kind: Field,
     f_is_indexed: Field,
+    f_posted_at: Field,
+    f_media_kind: Field,
+    f_has_media: Field,
+    f_risk_bits: Field,
+    f_source_peer_id: Field,
     f_title: Field,
     f_peer_title: Field,
     f_body: Field,
@@ -103,6 +108,12 @@ impl TantivyLexicalIndex {
         let f_doc_id = schema_builder.add_text_field("doc_id", STRING | STORED);
         let f_doc_kind = schema_builder.add_text_field("doc_kind", STRING | FAST);
         let f_is_indexed = schema_builder.add_text_field("is_indexed", STRING | FAST);
+        let numeric_fast = NumericOptions::default().set_indexed().set_fast();
+        let f_posted_at = schema_builder.add_u64_field("posted_at", numeric_fast.clone());
+        let f_media_kind = schema_builder.add_text_field("media_kind", STRING | FAST);
+        let f_has_media = schema_builder.add_text_field("has_media", STRING | FAST);
+        let f_risk_bits = schema_builder.add_u64_field("risk_bits", numeric_fast.clone());
+        let f_source_peer_id = schema_builder.add_i64_field("source_peer_id", numeric_fast);
         let f_title = schema_builder.add_text_field("title", text_opts.clone());
         let f_peer_title = schema_builder.add_text_field("peer_title", text_opts.clone());
         let f_body = schema_builder.add_text_field("body", text_opts);
@@ -147,6 +158,11 @@ impl TantivyLexicalIndex {
             f_doc_id,
             f_doc_kind,
             f_is_indexed,
+            f_posted_at,
+            f_media_kind,
+            f_has_media,
+            f_risk_bits,
+            f_source_peer_id,
             f_title,
             f_peer_title,
             f_body,
@@ -180,6 +196,22 @@ impl TantivyLexicalIndex {
                 self.f_body => doc.body.as_str(),
                 self.f_payload_json => payload,
             );
+            let annotations = sousou_algo::annotate_document(doc, false);
+            let risk_bits = sousou_core::risk_bits_from_annotations(&annotations);
+            let media_kind = match doc.doc_kind {
+                DocKind::Video => "video",
+                DocKind::Photo => "photo",
+                DocKind::Audio => "audio",
+                DocKind::File => "file",
+                DocKind::Sticker => "sticker",
+                _ => "none",
+            };
+            let has_media = if matches!(doc.doc_kind, DocKind::Video | DocKind::Photo | DocKind::Audio | DocKind::File | DocKind::Sticker) { "1" } else { "0" };
+            tdoc.add_u64(self.f_posted_at, doc.published_at.timestamp().max(0) as u64);
+            tdoc.add_text(self.f_media_kind, media_kind);
+            tdoc.add_text(self.f_has_media, has_media);
+            tdoc.add_u64(self.f_risk_bits, risk_bits);
+            tdoc.add_i64(self.f_source_peer_id, doc.peer_id);
             for code in &doc.media_codes {
                 tdoc.add_text(self.f_media_codes, code.to_ascii_uppercase());
             }
@@ -392,7 +424,7 @@ mod tests {
     #[test]
     fn tantivy_schema_matches_doc_mapping_contract() {
         let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
-        let mapping = DocMapping::lexical_v2();
+        let mapping = DocMapping::lexical_v3();
         let schema = idx.index.schema();
         for spec in &mapping.fields {
             let field = schema.get_field(&spec.name).unwrap_or_else(|_| panic!("missing field {}", spec.name));
@@ -401,6 +433,36 @@ mod tests {
             assert_eq!(entry.is_indexed(), spec.indexed, "indexed mismatch for {}", spec.name);
             assert_eq!(entry.is_fast(), spec.fast, "fast mismatch for {}", spec.name);
         }
+    }
+
+    #[test]
+    fn projected_annotation_fields_are_indexed_for_filtering() {
+        let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
+        let mut video = doc("msg:-1:1", "alpha clip");
+        video.doc_kind = DocKind::Video;
+        video.is_nsfw = true;
+        let mut photo = doc("msg:-1:2", "alpha photo");
+        photo.doc_kind = DocKind::Photo;
+        idx.upsert_documents(&[video, photo]).unwrap();
+        let searcher = idx.reader.searcher();
+
+        let video_term = Term::from_field_text(idx.f_media_kind, "video");
+        let hits = searcher
+            .search(&TermQuery::new(video_term, IndexRecordOption::Basic), &TopDocs::with_limit(10).order_by_score())
+            .unwrap();
+        assert_eq!(hits.len(), 1, "media_kind term filter keeps only the video");
+
+        let adult = Term::from_field_u64(idx.f_risk_bits, sousou_core::RISK_BIT_ADULT);
+        let hits = searcher
+            .search(&TermQuery::new(adult, IndexRecordOption::Basic), &TopDocs::with_limit(10).order_by_score())
+            .unwrap();
+        assert_eq!(hits.len(), 1, "risk_bits term filter matches the adult doc");
+
+        let peer = Term::from_field_i64(idx.f_source_peer_id, -1);
+        let hits = searcher
+            .search(&TermQuery::new(peer, IndexRecordOption::Basic), &TopDocs::with_limit(10).order_by_score())
+            .unwrap();
+        assert_eq!(hits.len(), 2, "source_peer_id filter matches both docs from the peer");
     }
 
     #[tokio::test]
