@@ -11,7 +11,10 @@ pub mod vertical;
 pub mod video_vertical;
 
 pub use ads::AdAuctionEngine;
-pub use pipeline::HomeMixerPipeline;
+pub use pipeline::{
+    CandidateProvider, FeatureProvider, FilterPolicy, HomeMixerPipeline, PipelineMetrics,
+    ScoringPolicy, SearchPipelineConfig, SideEffectSink, SlotPolicy,
+};
 pub use query::{normalize_cjk, QueryHydrator};
 pub use simhash::{compute_simhash, hamming_distance, GLOBAL_JIEBA};
 pub use quality::{content_quality, is_keyword_stuffed, QualityTier};

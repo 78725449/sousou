@@ -8,10 +8,54 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Twitter `Home-Mixer` inspired 7-stage asynchronous retrieval & ranking pipeline:
-/// 1. QueryHydrator -> 2. CandidateSources (Tantivy + Qdrant) -> 3. FeatureHydrator
-/// -> 4. VisibilityFilter -> 5. HeavyRanker (White-box) -> 6. DiversitySelector -> 7. SideEffects
-/// Natural result tier quotas for a page: base 4D/3E/2F/1G for 10 slots, scaled for other page sizes.
+/// 搜索管线配置：召回窗口与超时等可调参数（产品面共享，不写死在调用方）。
+#[derive(Debug, Clone)]
+pub struct SearchPipelineConfig {
+    pub recall_multiplier: usize,
+    pub recall_min: usize,
+    pub recall_max: usize,
+    pub max_page_size: usize,
+    pub source_timeout_ms: u64,
+}
+
+impl Default for SearchPipelineConfig {
+    fn default() -> Self {
+        Self {
+            recall_multiplier: 8,
+            recall_min: 80,
+            recall_max: 400,
+            max_page_size: 30,
+            source_timeout_ms: 1500,
+        }
+    }
+}
+
+impl SearchPipelineConfig {
+    pub fn recall_limit(&self, page: usize, page_size: usize) -> usize {
+        (page * page_size * self.recall_multiplier).clamp(self.recall_min, self.recall_max)
+    }
+}
+
+/// 管线阶段指标（本地日志/诊断使用；不改动 SearchResponse 对外契约）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PipelineMetrics {
+    pub candidates: usize,
+    pub visible: usize,
+    pub selected: usize,
+    pub hits: usize,
+    pub safe_ios_filtered: usize,
+    pub source_count: usize,
+    pub hydrate_us: u64,
+    pub candidates_us: u64,
+    pub features_us: u64,
+    pub filter_us: u64,
+    pub score_us: u64,
+    pub slot_us: u64,
+    pub effects_us: u64,
+}
+
+/// 自然结果层级配额：10 个自然位默认 4D/3E/2F/1G，其他页大小按比例分配；
+/// 广告从低到高扣减（G → F → E → D），占满整页时自然位为 0。
 fn tier_quotas(page_size: usize, ad_count: usize) -> [usize; 4] {
     let size = page_size.max(1);
     let base = [4usize, 3, 2, 1]; // D,E,F,G
@@ -36,61 +80,62 @@ fn tier_quotas(page_size: usize, ad_count: usize) -> [usize; 4] {
             k += 1;
         }
     }
-    // Ads take slots from the lowest tier first: G → F → E → D.
     let mut ads = ad_count.min(size);
     for i in (0..4).rev() {
         let take = ads.min(quotas[i]);
         quotas[i] -= take;
         ads -= take;
-        if ads == 0 { break; }
+        if ads == 0 {
+            break;
+        }
     }
     quotas
 }
 
-pub struct HomeMixerPipeline {
-    hydrator: QueryHydrator,
+/// CandidateProvider：并行召回多路候选源（Tantivy + Qdrant 等）并按 doc_id 合并。
+/// 单路失败/超时 fail-open（只记日志、不阻断其他路）。
+pub struct CandidateProvider {
     sources: Vec<Arc<dyn CandidateSource>>,
-    storage: Arc<dyn StorageRepository>,
-    ads: AdAuctionEngine,
-    weights: SharedWeights,
+    timeout: std::time::Duration,
 }
 
-impl HomeMixerPipeline {
-    pub fn new(
-        storage: Arc<dyn StorageRepository>,
-        embedder: Option<Arc<dyn Embedder>>,
-        sources: Vec<Arc<dyn CandidateSource>>,
-        weights: SharedWeights,
-    ) -> Self {
-        let hydrator = QueryHydrator::new(storage.clone(), embedder);
-        let ads = AdAuctionEngine::new(storage.clone());
+impl CandidateProvider {
+    pub fn new(sources: Vec<Arc<dyn CandidateSource>>, timeout_ms: u64) -> Self {
         Self {
-            hydrator,
             sources,
-            storage,
-            ads,
-            weights,
+            timeout: std::time::Duration::from_millis(timeout_ms.max(1)),
         }
     }
 
-    pub async fn execute(&self, req: SearchRequest) -> Result<SearchResponse> {
-        let started = Instant::now();
-        let page = req.page.max(1);
-        let page_size = req.page_size.clamp(1, 30);
-
-        // Stage 1: Query Hydration (CJK normalization, MediaCode extraction, synonym expansion, vector)
-        let hydrated = self.hydrator.hydrate(&req).await?;
-
-        // Stage 2: Parallel Multi-Source Candidate Retrieval (Earlybird Tantivy + TwHIN Qdrant)
-        let recall_limit = (page * page_size * 8).clamp(80, 400);
-        let futs = self
-            .sources
-            .iter()
-            .map(|src| src.retrieve(&hydrated, &req, recall_limit));
-        let source_batches = join_all(futs).await;
-
+    pub async fn gather(
+        &self,
+        hydrated: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> (HashMap<String, RecalledCandidate>, usize) {
+        let futs = self.sources.iter().map(|src| {
+            let src = src.clone();
+            let timeout = self.timeout;
+            async move {
+                let name = src.source_name();
+                match tokio::time::timeout(timeout, src.retrieve(hydrated, request, limit)).await {
+                    Ok(Ok(batch)) => Some((name, batch)),
+                    Ok(Err(e)) => {
+                        tracing::warn!(target: "search_pipeline", source = name, error = %e, "candidate source failed (fail-open)");
+                        None
+                    }
+                    Err(_) => {
+                        tracing::warn!(target: "search_pipeline", source = name, timeout_ms = timeout.as_millis() as u64, "candidate source timed out (fail-open)");
+                        None
+                    }
+                }
+            }
+        });
+        let batches = join_all(futs).await;
         let mut merged: HashMap<String, RecalledCandidate> = HashMap::new();
-        for batch in source_batches.into_iter().flatten() {
+        let mut ok_sources = 0usize;
+        for (_, batch) in batches.into_iter().flatten() {
+            ok_sources += 1;
             for cand in batch {
                 merged
                     .entry(cand.document.doc_id.clone())
@@ -107,49 +152,80 @@ impl HomeMixerPipeline {
                     .or_insert(cand);
             }
         }
+        (merged, ok_sources)
+    }
+}
 
-        // Stage 3: Feature Hydration (Peer TGCred, subscriber count, scam impersonation flag)
+/// FeatureBundle：候选与主体特征水合结果（主体档案、黑名单、单条隐藏集合）。
+#[derive(Default)]
+pub struct FeatureBundle {
+    pub peers: HashMap<i64, TgPeer>,
+    pub blacklisted: HashSet<i64>,
+    pub hidden_docs: HashSet<String>,
+}
+
+/// FeatureProvider：成批读取主体与可见性特征；读失败 fail-open 为空特征。
+pub struct FeatureProvider;
+
+impl FeatureProvider {
+    pub async fn hydrate(
+        storage: &dyn StorageRepository,
+        merged: &HashMap<String, RecalledCandidate>,
+    ) -> FeatureBundle {
         let peer_ids: Vec<i64> = merged
             .values()
             .map(|c| c.document.peer_id)
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        let peers_map = self.storage.get_peers_batch(&peer_ids).await?;
-        // One blacklist lookup for all candidate peers, not one per candidate.
+        let peers = storage.get_peers_batch(&peer_ids).await.unwrap_or_default();
         let mut peer_keys: Vec<(i64, Option<String>)> = Vec::new();
-        let mut seen_peers = std::collections::HashSet::new();
+        let mut seen_peers = HashSet::new();
         for cand in merged.values() {
             if seen_peers.insert(cand.document.peer_id) {
                 peer_keys.push((cand.document.peer_id, cand.document.peer_username.clone()));
             }
         }
-        let blacklisted = self.storage.blacklisted_peers(&peer_keys).await.unwrap_or_default();
-        // 内容级可见性（索引开关关闭 = 已隐藏）：候选来自索引 payload，可能滞后，统一查库判定。
+        let blacklisted = storage.blacklisted_peers(&peer_keys).await.unwrap_or_default();
         let candidate_doc_ids: Vec<String> = merged.keys().cloned().collect();
-        let hidden_docs = self
-            .storage
+        let hidden_docs = storage
             .hidden_document_ids(&candidate_doc_ids)
             .await
             .unwrap_or_default();
+        FeatureBundle {
+            peers,
+            blacklisted,
+            hidden_docs,
+        }
+    }
+}
 
-        // Stage 4: Visibility & Vertical Sub-Filter (Blacklist + Safe-iOS + Video [>15m / 4K / Sub])
+/// FilterPolicy：可见性、安全模式、分类/分支/类型与垂类过滤。
+pub struct FilterPolicy;
+
+impl FilterPolicy {
+    pub fn filter(
+        req: &SearchRequest,
+        hydrated: &HydratedQuery,
+        features: &FeatureBundle,
+        merged: HashMap<String, RecalledCandidate>,
+    ) -> (Vec<RecalledCandidate>, usize) {
         let mut visible_candidates = Vec::with_capacity(merged.len());
         let mut safe_ios_filtered_count = 0usize;
 
         for (_, cand) in merged {
             let doc = &cand.document;
-            if hidden_docs.contains(&doc.doc_id) {
+            if features.hidden_docs.contains(&doc.doc_id) {
                 continue;
             }
-            if let Some(peer) = peers_map.get(&doc.peer_id) {
+            if let Some(peer) = features.peers.get(&doc.peer_id) {
                 // Only `active` peers are searchable: blacklisted (taken down), pending
                 // (held by curation for review) and dead (retired) peers stay hidden.
                 if !peer.is_indexed() {
                     continue;
                 }
             }
-            if blacklisted.contains(&doc.peer_id) {
+            if features.blacklisted.contains(&doc.peer_id) {
                 continue;
             }
 
@@ -184,7 +260,7 @@ impl HomeMixerPipeline {
                 }
             }
 
-            // 🔞/🔄 过滤 toggle: hide documents that carry minor-age signals.
+            // 过滤开关: hide documents that carry minor-age signals.
             if req.minor_filter {
                 let text = format!("{} {}", doc.title, doc.body);
                 let compact: String = text
@@ -200,7 +276,7 @@ impl HomeMixerPipeline {
             }
 
             // Safe-iOS bot protection: shield main bot from explicit NSFW items
-            let adult_peer = peers_map.get(&doc.peer_id).is_some_and(|p| p.is_nsfw);
+            let adult_peer = features.peers.get(&doc.peer_id).is_some_and(|p| p.is_nsfw);
             if req.bot_profile == BotProfileMode::SafeIos && (doc.is_nsfw || adult_peer) {
                 safe_ios_filtered_count += 1;
                 continue;
@@ -215,21 +291,36 @@ impl HomeMixerPipeline {
 
             visible_candidates.push(cand);
         }
+        (visible_candidates, safe_ios_filtered_count)
+    }
+}
 
-        // Stage 5: Light RRF + White-box Heavy Ranker
+pub struct ScoringOutcome {
+    pub scored_hits: Vec<RankedHit>,
+    pub tier_by_doc: HashMap<String, u8>,
+}
+
+/// ScoringPolicy：相关性门禁 + 白盒 HeavyRanker（RRF / BM25 / 向量 / TGCred / 质量 /
+/// 互动 / 新鲜度 / 贝叶斯 CTR / 亲和 / 关键词目标 / 惩罚）+ 分层排序。
+pub struct ScoringPolicy;
+
+impl ScoringPolicy {
+    pub async fn rank(
+        storage: &dyn StorageRepository,
+        weights: &RankingWeights,
+        req: &SearchRequest,
+        hydrated: &HydratedQuery,
+        features: &FeatureBundle,
+        mut visible_candidates: Vec<RecalledCandidate>,
+    ) -> ScoringOutcome {
         let max_bm25 = visible_candidates
             .iter()
             .map(|c| c.lexical_score)
             .fold(0.0f64, f64::max)
             .max(1e-6);
+        let w = weights;
 
-        let w = self.weights.read().clone();
-
-        // Relevance gate: quality signals (TGCred, engagement, freshness...) only order
-        // results that actually match. A candidate must match the query lexically with
-        // reasonable strength, hit a media code exactly, or be a strong semantic neighbour;
-        // weak partial matches and noise from the vector recall are dropped rather than
-        // padded into the page.
+        // Relevance gate: quality signals only order results that actually match.
         let code_hit = |doc: &IndexedDocument| {
             !hydrated.extracted_codes.is_empty()
                 && hydrated
@@ -244,10 +335,10 @@ impl HomeMixerPipeline {
         });
 
         // R-21: exact-keyword targets (paid placement + manual sort) boost matching peers.
-        let keyword_targets: HashMap<i64, (bool, i32)> = match self.storage.find_keyword(req.raw_query.trim()).await {
+        let keyword_targets: HashMap<i64, (bool, i32)> = match storage.find_keyword(req.raw_query.trim()).await {
             Ok(Some(kw)) => {
-                let _ = self.storage.bump_keyword_search(&kw.title).await;
-                self.storage
+                let _ = storage.bump_keyword_search(&kw.title).await;
+                storage
                     .list_keyword_targets(&kw.title)
                     .await
                     .unwrap_or_default()
@@ -264,8 +355,7 @@ impl HomeMixerPipeline {
 
         for cand in visible_candidates {
             let doc = cand.document;
-            let peer = peers_map.get(&doc.peer_id);
-            // G/F 未收录档位仍然可被搜到，但永远排在已收录（D/E，同权）之后。
+            let peer = features.peers.get(&doc.peer_id);
             tier_by_doc.insert(doc.doc_id.clone(), peer.map(|p| p.search_tier_rank()).unwrap_or(0));
             let peer_tgcred = peer.map(|p| p.tgcred_score).unwrap_or(0.18);
             let peer_members = peer.map(|p| p.member_count).unwrap_or(0);
@@ -323,7 +413,6 @@ impl HomeMixerPipeline {
             let quality_component = peer.map(|p| p.quality_score).unwrap_or(0.4).clamp(0.0, 1.0) * w.quality_weight;
 
             // Personal taste: adult results shift with what this user has shown they want.
-            // Adult content is never a penalty by itself, and an adult search wants it.
             let adult_result = doc.is_nsfw || peer.is_some_and(|p| p.is_nsfw);
             let interest_component = if adult_result {
                 let taste = (hydrated.adult_affinity.unwrap_or(0.5) - 0.5) * 2.0 * w.adult_interest_weight;
@@ -423,7 +512,38 @@ impl HomeMixerPipeline {
             tb.cmp(&ta).then_with(|| b.score.total_cmp(&a.score))
         });
 
-        // Stage 6: DiversitySelector (Text SimHash folding + MediaContentHash folding + per-peer cap)
+        ScoringOutcome {
+            scored_hits,
+            tier_by_doc,
+        }
+    }
+}
+
+pub struct SlotOutcome {
+    pub page_hits: Vec<RankedHit>,
+    pub has_next_page: bool,
+    pub total_candidates: usize,
+    pub ad_count_for_page: usize,
+    pub keyword_rank_ad_count: usize,
+}
+
+/// SlotPolicy：DiversitySelector（SimHash / 视频指纹折叠 + 同主体每页上限）
+/// + 广告位扣减 + D/E/F/G 分层配额 + 分页。
+pub struct SlotPolicy;
+
+impl SlotPolicy {
+    pub async fn select(
+        storage: &dyn StorageRepository,
+        weights: &RankingWeights,
+        page: usize,
+        page_size: usize,
+        hydrated: &HydratedQuery,
+        req: &SearchRequest,
+        scored_hits: Vec<RankedHit>,
+        tier_by_doc: &HashMap<String, u8>,
+        has_top_ad: bool,
+    ) -> SlotOutcome {
+        let w = weights;
         let mut selected: Vec<RankedHit> = Vec::new();
         let mut peer_page_counts: HashMap<i64, usize> = HashMap::new();
 
@@ -447,7 +567,6 @@ impl HomeMixerPipeline {
             // 6b. Per-peer diversity cap within each page bucket
             if hydrated.forced_peer_username.is_none() {
                 let page_bucket = selected.len() / page_size;
-                // Key by (page_bucket, peer_id) conceptually; reset map per page boundary
                 let key = (page_bucket as i64) * 1_000_000_000_000 + hit.document.peer_id.abs();
                 let count = peer_page_counts.entry(key).or_insert(0);
                 if *count >= w.max_per_peer_per_page {
@@ -460,17 +579,10 @@ impl HomeMixerPipeline {
         }
 
         let keyword_norm = normalize_keyword(&req.raw_query);
-        let (top_ad, button_sponsor) = if page == 1 {
-            self.ads.select_ads(&hydrated, req.bot_profile).await
-        } else {
-            (None, None)
-        };
-        // 关键词排名首屏广告数量：用于首页自然位次扣减（广告占满整页时自然位次为 0）。
         let mut keyword_rank_ad_count = 0usize;
         if page == 1 && !keyword_norm.is_empty() {
             let now = Utc::now();
-            let candidates = self
-                .storage
+            let candidates = storage
                 .list_active_keyword_rank_candidates(&keyword_norm, now, 200)
                 .await
                 .unwrap_or_default();
@@ -483,13 +595,12 @@ impl HomeMixerPipeline {
                 .count();
         }
         let ad_count_for_page = if page == 1 {
-            usize::from(top_ad.is_some()) + keyword_rank_ad_count
+            usize::from(has_top_ad) + keyword_rank_ad_count
         } else {
             0
         };
 
         let total_candidates = selected.len();
-        // 每页自然位次配额：默认 4D/3E/2F/1G；广告按 G→F→E→D 从低到高扣减，占满整页则全广告。
         let mut buckets: [std::collections::VecDeque<RankedHit>; 4] = Default::default();
         let mut unranked: std::collections::VecDeque<RankedHit> = std::collections::VecDeque::new();
         for hit in selected {
@@ -530,7 +641,9 @@ impl HomeMixerPipeline {
                         filled = true;
                     }
                 }
-                if !filled { break; }
+                if !filled {
+                    break;
+                }
             }
             if p == page {
                 page_hits = current;
@@ -538,7 +651,36 @@ impl HomeMixerPipeline {
         }
         let has_next_page = buckets.iter().any(|b| !b.is_empty()) || !unranked.is_empty();
 
-        // Stage 7: SideEffects (Keyword Rank Ads, Impressions, Search Log)
+        SlotOutcome {
+            page_hits,
+            has_next_page,
+            total_candidates,
+            ad_count_for_page,
+            keyword_rank_ad_count,
+        }
+    }
+}
+
+pub struct SideEffectOutcome {
+    pub ranked_ads: Vec<RankedAdSlot>,
+}
+
+/// SideEffectSink：搜索后的异步副作用（热词关键词分类、曝光计数、统一流量事件、
+/// 关键词排名广告曝光、搜索日志）。所有写入错误吞掉，不阻断首屏返回。
+pub struct SideEffectSink;
+
+impl SideEffectSink {
+    pub async fn emit(
+        storage: &dyn StorageRepository,
+        req: &SearchRequest,
+        page: usize,
+        page_hits: &[RankedHit],
+        top_ad: Option<&SponsoredSlot>,
+        button_sponsor: Option<&SponsoredSlot>,
+        total_candidates: usize,
+        latency_ms: u64,
+    ) -> SideEffectOutcome {
+        let keyword_norm = normalize_keyword(&req.raw_query);
 
         // 用户搜索后：以命中的首条内容所属分类决定该关键词的内容分类（hot_keyword_meta.category_id）。
         if req.record_search_log && page == 1 {
@@ -546,22 +688,20 @@ impl HomeMixerPipeline {
             if !keyword.is_empty() {
                 if let Some(hit) = page_hits.first() {
                     let peer_id = hit.document.peer_id;
-                    let mut category_id = self
-                        .storage
+                    let mut category_id = storage
                         .peer_hot_categories(&[peer_id])
                         .await
                         .ok()
                         .and_then(|mut map| map.remove(&peer_id).flatten());
                     if category_id.is_none() && hit.document.is_nsfw {
-                        if let Ok(cats) = self.storage.list_hot_categories().await {
+                        if let Ok(cats) = storage.list_hot_categories().await {
                             category_id = cats
                                 .into_iter()
                                 .find(|c| c.name == "成人内容")
                                 .map(|c| c.id);
                         }
                     }
-                    let existing = self
-                        .storage
+                    let existing = storage
                         .list_hot_keyword_meta(5000)
                         .await
                         .unwrap_or_default();
@@ -573,11 +713,10 @@ impl HomeMixerPipeline {
                         if current.category_id != category_id {
                             let mut meta = current.clone();
                             meta.category_id = category_id;
-                            let _ = self.storage.upsert_hot_keyword_meta(&meta).await;
+                            let _ = storage.upsert_hot_keyword_meta(&meta).await;
                         }
                     } else if let Some(cat_id) = category_id {
-                        let _ = self
-                            .storage
+                        let _ = storage
                             .upsert_hot_keyword_meta(&HotKeywordMeta {
                                 keyword: keyword.to_string(),
                                 category_id: Some(cat_id),
@@ -591,7 +730,7 @@ impl HomeMixerPipeline {
         }
 
         let shown_ids: Vec<String> = page_hits.iter().map(|h| h.document.doc_id.clone()).collect();
-        let _ = self.storage.record_impressions(&shown_ids).await;
+        let _ = storage.record_impressions(&shown_ids).await;
 
         let event_entry_kind = if req.entry_kind.trim().is_empty() {
             EntryKind::Legacy.as_str().to_string()
@@ -613,9 +752,8 @@ impl HomeMixerPipeline {
             AttributionLevel::Unknown.as_str().to_string()
         };
         let mut events: Vec<TrafficEvent> = Vec::new();
-        // 自然结果曝光也进入统一事件流；同一 search_task 重跑聚合时由 dedupe_key 幂等。
         if page == 1 {
-            for hit in &page_hits {
+            for hit in page_hits {
                 let doc = &hit.document;
                 let mut event = TrafficEvent {
                     event_type: TRAFFIC_EVENT_IMPRESSION.to_string(),
@@ -644,13 +782,10 @@ impl HomeMixerPipeline {
             }
         }
 
-        // 关键词排名首屏：只维护一套关键词广告候选匹配；精确匹配自然优先于包含匹配，
-        // 同匹配组内按购买名次升序输出（渲染层紧凑编号，实现空缺递补）。
         let mut ranked_ads: Vec<RankedAdSlot> = Vec::new();
         if page == 1 && !keyword_norm.is_empty() {
             let now = Utc::now();
-            let candidates = self
-                .storage
+            let candidates = storage
                 .list_active_keyword_rank_candidates(&keyword_norm, now, 200)
                 .await
                 .unwrap_or_default();
@@ -705,8 +840,7 @@ impl HomeMixerPipeline {
             }
         }
 
-        // 其他搜索广告（顶部轮播/底部按钮）同样进入统一事件主干。
-        for (placement, ad) in [("search_top", top_ad.as_ref()), ("button_sponsor", button_sponsor.as_ref())] {
+        for (placement, ad) in [("search_top", top_ad), ("button_sponsor", button_sponsor)] {
             let Some(ad) = ad else { continue };
             let mut event = TrafficEvent {
                 event_type: TRAFFIC_EVENT_IMPRESSION.to_string(),
@@ -727,7 +861,6 @@ impl HomeMixerPipeline {
                 target_url: ad.target_url.clone(),
                 placement: placement.to_string(),
                 query_norm: keyword_norm.clone(),
-                // 通用竞价广告不归属关键词排名特征统计；保留 query_norm/placement 供整体分析。
                 matched_keyword_norm: String::new(),
                 attribution_level: event_attribution.clone(),
                 ..TrafficEvent::default()
@@ -739,26 +872,20 @@ impl HomeMixerPipeline {
         }
 
         if !events.is_empty() {
-            let _ = self.storage.record_traffic_events(&events).await;
+            let _ = storage.record_traffic_events(&events).await;
         }
 
-        let latency_ms = started.elapsed().as_millis() as u64;
-        let cat_label = req
-            .category_filter
-            .map(|c| c.as_str())
-            .unwrap_or("all");
+        let cat_label = req.category_filter.map(|c| c.as_str()).unwrap_or("all");
         let branch_label = req.branch().unwrap_or("all");
         let bot_profile_label = if req.bot_profile == BotProfileMode::SafeIos {
             "safe_ios"
         } else {
             "full_access"
         };
-        // 渠道归因写真实 Bot 用户名（此前误写 profile mode，TD-015）。
         let telemetry_bot = req.bot_username.trim();
         let telemetry_bot = if telemetry_bot.is_empty() { "unknown" } else { telemetry_bot };
         if req.record_search_log {
-            let _ = self
-                .storage
+            let _ = storage
                 .record_search_log_ext(
                     req.tg_user_id,
                     req.source_group_id,
@@ -767,11 +894,7 @@ impl HomeMixerPipeline {
                     cat_label,
                     total_candidates,
                     latency_ms,
-                    if req.source_group_id.is_some() {
-                        "group"
-                    } else {
-                        "private"
-                    },
+                    if req.source_group_id.is_some() { "group" } else { "private" },
                     branch_label,
                     bot_profile_label,
                     "own",
@@ -781,21 +904,201 @@ impl HomeMixerPipeline {
                 .await;
         }
 
-        Ok(SearchResponse {
-            query: req.raw_query,
-            normalized_query: hydrated.normalized_text,
-            extracted_codes: hydrated.extracted_codes,
-            total_candidates,
+        SideEffectOutcome { ranked_ads }
+    }
+}
+
+/// Twitter `Home-Mixer` inspired search pipeline（7 阶段）：
+/// QueryHydrator → CandidateProvider（多路并行召回）→ FeatureProvider（特征水合）
+/// → FilterPolicy（可见性/安全/垂类过滤）→ ScoringPolicy（白盒排序）
+/// → SlotPolicy（多样性/分层配额/分页）→ SideEffectSink（副作用）。
+pub struct HomeMixerPipeline {
+    hydrator: QueryHydrator,
+    candidates: CandidateProvider,
+    storage: Arc<dyn StorageRepository>,
+    ads: AdAuctionEngine,
+    weights: SharedWeights,
+    config: SearchPipelineConfig,
+}
+
+impl HomeMixerPipeline {
+    pub fn new(
+        storage: Arc<dyn StorageRepository>,
+        embedder: Option<Arc<dyn Embedder>>,
+        sources: Vec<Arc<dyn CandidateSource>>,
+        weights: SharedWeights,
+    ) -> Self {
+        Self::with_config(storage, embedder, sources, weights, SearchPipelineConfig::default())
+    }
+
+    pub fn with_config(
+        storage: Arc<dyn StorageRepository>,
+        embedder: Option<Arc<dyn Embedder>>,
+        sources: Vec<Arc<dyn CandidateSource>>,
+        weights: SharedWeights,
+        config: SearchPipelineConfig,
+    ) -> Self {
+        let hydrator = QueryHydrator::new(storage.clone(), embedder);
+        let ads = AdAuctionEngine::new(storage.clone());
+        let candidates = CandidateProvider::new(sources, config.source_timeout_ms);
+        Self {
+            hydrator,
+            candidates,
+            storage,
+            ads,
+            weights,
+            config,
+        }
+    }
+
+    pub fn config(&self) -> &SearchPipelineConfig {
+        &self.config
+    }
+
+    pub async fn execute(&self, req: SearchRequest) -> Result<SearchResponse> {
+        Ok(self.execute_with_metrics(req).await?.0)
+    }
+
+    /// 与 `execute` 同路径，同时返回阶段指标（诊断/测试/后续观测面板使用）。
+    pub async fn execute_with_metrics(
+        &self,
+        req: SearchRequest,
+    ) -> Result<(SearchResponse, PipelineMetrics)> {
+        let started = Instant::now();
+        let page = req.page.max(1);
+        let page_size = req.page_size.clamp(1, self.config.max_page_size);
+
+        // Stage 1: Query Hydration
+        let t0 = Instant::now();
+        let hydrated = self.hydrator.hydrate(&req).await?;
+        let hydrate_us = t0.elapsed().as_micros() as u64;
+
+        // Stage 2: Multi-source candidate retrieval (fail-open per source)
+        let recall_limit = self.config.recall_limit(page, page_size);
+        let t1 = Instant::now();
+        let (merged, source_count) = self.candidates.gather(&hydrated, &req, recall_limit).await;
+        let candidates_us = t1.elapsed().as_micros() as u64;
+        let candidate_count = merged.len();
+
+        // Stage 3: Feature hydration
+        let t2 = Instant::now();
+        let features = FeatureProvider::hydrate(self.storage.as_ref(), &merged).await;
+        let features_us = t2.elapsed().as_micros() as u64;
+
+        // Stage 4: Visibility & vertical filters
+        let t3 = Instant::now();
+        let (visible_candidates, safe_ios_filtered_count) =
+            FilterPolicy::filter(&req, &hydrated, &features, merged);
+        let visible_count = visible_candidates.len();
+        let filter_us = t3.elapsed().as_micros() as u64;
+
+        // Stage 5: White-box ranking
+        let w = self.weights.read().clone();
+        let t4 = Instant::now();
+        let scored = ScoringPolicy::rank(
+            self.storage.as_ref(),
+            &w,
+            &req,
+            &hydrated,
+            &features,
+            visible_candidates,
+        )
+        .await;
+        let score_us = t4.elapsed().as_micros() as u64;
+
+        let (top_ad, button_sponsor) = if page == 1 {
+            self.ads.select_ads(&hydrated, req.bot_profile).await
+        } else {
+            (None, None)
+        };
+
+        // Stage 6: Diversity / quota / paging
+        let t5 = Instant::now();
+        let slot = SlotPolicy::select(
+            self.storage.as_ref(),
+            &w,
             page,
             page_size,
-            has_next_page,
-            safe_ios_filtered_count,
-            latency_ms,
-            top_ad,
-            button_sponsor,
-            ranked_ads,
-            hits: page_hits,
-        })
+            &hydrated,
+            &req,
+            scored.scored_hits,
+            &scored.tier_by_doc,
+            top_ad.is_some(),
+        )
+        .await;
+        let slot_us = t5.elapsed().as_micros() as u64;
+
+        // Stage 7: Side effects (never block the response on write failures)
+        let t6 = Instant::now();
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let effects = SideEffectSink::emit(
+            self.storage.as_ref(),
+            &req,
+            page,
+            &slot.page_hits,
+            top_ad.as_ref(),
+            button_sponsor.as_ref(),
+            slot.total_candidates,
+            elapsed_ms,
+        )
+        .await;
+        let effects_us = t6.elapsed().as_micros() as u64;
+
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let metrics = PipelineMetrics {
+            candidates: candidate_count,
+            visible: visible_count,
+            selected: slot.total_candidates,
+            hits: slot.page_hits.len(),
+            safe_ios_filtered: safe_ios_filtered_count,
+            source_count,
+            hydrate_us,
+            candidates_us,
+            features_us,
+            filter_us,
+            score_us,
+            slot_us,
+            effects_us,
+        };
+        tracing::debug!(
+            target: "search_pipeline",
+            query = %req.raw_query,
+            page,
+            page_size,
+            candidates = metrics.candidates,
+            visible = metrics.visible,
+            selected = metrics.selected,
+            hits = metrics.hits,
+            safe_ios_filtered = metrics.safe_ios_filtered,
+            sources = metrics.source_count,
+            hydrate_us = metrics.hydrate_us,
+            candidates_us = metrics.candidates_us,
+            features_us = metrics.features_us,
+            filter_us = metrics.filter_us,
+            score_us = metrics.score_us,
+            slot_us = metrics.slot_us,
+            effects_us = metrics.effects_us,
+            "search pipeline finished"
+        );
+
+        Ok((
+            SearchResponse {
+                query: req.raw_query,
+                normalized_query: hydrated.normalized_text,
+                extracted_codes: hydrated.extracted_codes,
+                total_candidates: slot.total_candidates,
+                page,
+                page_size,
+                has_next_page: slot.has_next_page,
+                safe_ios_filtered_count,
+                latency_ms,
+                top_ad,
+                button_sponsor,
+                ranked_ads: effects.ranked_ads,
+                hits: slot.page_hits,
+            },
+            metrics,
+        ))
     }
 }
 
@@ -955,4 +1258,88 @@ mod tests {
         let s2 = compute_simhash("今日重磅更新全网首发独家4K蓝光无码高清中文字幕正片合集第一弹直出秒播欢迎订阅频道 @matrix_02");
         assert!(hamming_distance(s1, s2) <= 3);
     }
+
+    fn provider_test_doc(id: &str) -> IndexedDocument {
+        IndexedDocument {
+            doc_id: id.into(),
+            doc_kind: DocKind::Post,
+            peer_id: -1,
+            peer_username: None,
+            peer_title: String::new(),
+            message_id: None,
+            url: format!("https://t.me/test/{id}"),
+            title: "test".into(),
+            body: "test".into(),
+            media_codes: vec![],
+            media_meta: MediaMeta::default(),
+            media_fingerprint: 0,
+            is_nsfw: false,
+            has_vector: false,
+            tier: String::new(),
+            status: PEER_STATUS_INDEXED.into(),
+            gate_reason: String::new(),
+            views: 0,
+            forwards: 0,
+            replies: 0,
+            impressions: 0,
+            clicks: 0,
+            simhash: 0,
+            published_at: Utc::now(),
+            indexed_at: Utc::now(),
+        }
+    }
+
+    struct StaticSource {
+        name: &'static str,
+        doc_id: &'static str,
+        delay_ms: u64,
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl CandidateSource for StaticSource {
+        fn source_name(&self) -> &'static str {
+            self.name
+        }
+        async fn retrieve(
+            &self,
+            _query: &HydratedQuery,
+            _request: &SearchRequest,
+            _limit: usize,
+        ) -> Result<Vec<RecalledCandidate>> {
+            if self.delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms)).await;
+            }
+            if self.fail {
+                return Err(SousouError::Internal("candidate source failed".into()));
+            }
+            Ok(vec![RecalledCandidate {
+                document: provider_test_doc(self.doc_id),
+                lexical_rank: Some(1),
+                lexical_score: 1.0,
+                vector_rank: None,
+                vector_score: 0.0,
+            }])
+        }
+    }
+
+    #[tokio::test]
+    async fn candidate_provider_fails_open_on_error_and_timeout() {
+        let provider = CandidateProvider::new(
+            vec![
+                Arc::new(StaticSource { name: "ok", doc_id: "d1", delay_ms: 0, fail: false }),
+                Arc::new(StaticSource { name: "err", doc_id: "d2", delay_ms: 0, fail: true }),
+                Arc::new(StaticSource { name: "slow", doc_id: "d3", delay_ms: 300, fail: false }),
+            ],
+            20,
+        );
+        let hydrated = HydratedQuery::default();
+        let request = SearchRequest::default();
+        let (merged, ok_sources) = provider.gather(&hydrated, &request, 10).await;
+        assert_eq!(ok_sources, 1, "error + timeout sources fail open");
+        assert_eq!(merged.len(), 1);
+        assert!(merged.contains_key("d1"));
+        assert!(!merged.contains_key("d2") && !merged.contains_key("d3"));
+    }
+
 }

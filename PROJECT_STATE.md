@@ -35,6 +35,12 @@
   - schema 版本不匹配时启动自动把旧索引目录改名备份并从 DB 重建词法索引（派生数据，不动 DB）；
   - 新增 schema 契约、fast field 预过滤、catalog 世代持久化测试。
 
+- **阶段 3 · SearchPipeline 组件化与 golden 回归（2026-12-21）**：
+  - `HomeMixerPipeline` 拆分为 `SearchPipelineConfig` + `CandidateProvider`（多路并行召回、单路超时/错误 fail-open）+ `FeatureProvider`（批量特征水合、失败 fail-open）+ `FilterPolicy` + `ScoringPolicy` + `SlotPolicy` + `SideEffectSink`；
+  - `execute` 对外契约不变，新增 `execute_with_metrics`（阶段耗时/候选数/过滤数/命中数）与 `tracing` 管线指标事件；
+  - golden 回归：`pipeline_golden.rs` 锁定完整 / Safe-iOS 分页两种场景的命中顺序、分数、折叠计数、过滤计数与 breakdown；
+  - 新增 candidate fail-open 单测；`HomeMixerPipeline::new` 默认配置与旧行为完全一致。
+
 - **内容全量入库 + 类型化标记适配器（2026-12-21）**：
   - `ValueGate` 不再丢弃任何内容行；`safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad / promotion / cross_posted_ad` 全部入库为 `hidden + gate_reason`。
   - 采集调度不再预过滤网赌/诈骗帖；门禁统一分类并保留数据面；`SafetySentinel` 检测与主体级风险累计/转人工逻辑保留。
@@ -67,8 +73,8 @@
    - ~~阶段 0：契约冻结、影响面地图、验收基线~~（已完成）；
    - ~~阶段 1：NodeRuntime/CollectorNode 租约接入、CrawlCheckpoint 双游标、频道/群组 CompletionPolicy、F 后置写入/通知~~（已完成 2026-12-21，待与阶段 2 一起跑完整回归）；
    - ~~阶段 2：Visibility/Risk/IndexPolicy 分层、DocMapping + fast field + 查询前过滤、IndexCatalog/Split 骨架~~（已完成 2026-12-21）；
-   - 阶段 3（下一步）：SearchPipeline 组件化（`SearchPipelineConfig` / CandidateProvider / FeatureProvider / FilterPolicy / ScoringPolicy / SlotPolicy / SideEffect）+ golden 回归；
-   - 阶段 4：UserSignal/UserPreference/画像；
+   - ~~阶段 3：SearchPipeline 组件化 + golden 回归~~（已完成 2026-12-21，行为逐条锁定一致）；
+   - 阶段 4（下一步）：UserSignal 统一投影、UserPreference、UserBehaviorProfile、Session/Impression/已看基础、Bot/MiniApp 身份校验；
    - 阶段 5：DiscoveryEngine + Bot 实体推荐/换一批 + MiniApp 分类关键词 + 日报；
    - 阶段 6：反馈闭环 + 多节点验证。
 7. 其他挂起项：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
