@@ -212,7 +212,7 @@ pub struct RuleCheck {
     pub value: String,
     /// 触发阈值（人读）
     pub threshold: &'static str,
-    /// 是否命中（决定或参与了结论）
+    /// 是否命中（该门禁被触发）。硬性拒绝按顺序短路；转人工类线索最后才定论。
     pub hit: bool,
 }
 
@@ -266,12 +266,11 @@ pub fn rule_gate(sample: &PeerSample, scope: LanguageScope) -> RuleGate {
         checks.push(rule_check("csam_post", "涉未成年（帖子）", format!("命中：{why}"), "红线词即拒绝", true));
         return RuleGate { verdict: Verdict::Reject(RejectReason::Csam, why.clone()), checks };
     }
-    let csam_post_idx = checks.len();
     let csam_post_value = match &message_hit {
         Some(why) => format!("{hit_posts}/{posts} 帖命中：{why}"),
         None => "未命中".to_string(),
     };
-    checks.push(rule_check("csam_post", "涉未成年（帖子）", csam_post_value, "红线词即拒绝；未成年线索转人工", false));
+    checks.push(rule_check("csam_post", "涉未成年（帖子）", csam_post_value, "红线词即拒绝；未成年线索转人工", message_hit.is_some()));
 
     // Gambling / fraud is a property of the channel when its own name or description says
     // so (casino brands hide behind innocuous posts, so the title counts twice), or when at
@@ -421,7 +420,6 @@ pub fn rule_gate(sample: &PeerSample, scope: LanguageScope) -> RuleGate {
         }
     }
     if let Some(why) = message_hit {
-        checks[csam_post_idx].hit = true;
         return RuleGate { verdict: Verdict::Review(format!("消息命中：{why}")), checks };
     }
     let age_hit = std::iter::once(card.as_str())
