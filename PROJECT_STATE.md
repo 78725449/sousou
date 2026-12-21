@@ -14,7 +14,7 @@
 
 ## 已完成（最近）
 
-- 审核抽屉「初筛依据」四张卡补实：`snapshot.rule_gate`（规则层结论 verdict/reason_code/note）+ `snapshot.sample_posts`（首屏 8 条样本帖）+ `snapshot.about`；
+- 审核抽屉「初筛依据」四张卡补实：`snapshot.rule_gate`（规则层结论 verdict/reason_code/note）+ `snapshot.sample_posts`（首屏 8 条样本帖）+ `snapshot.about`；规则门禁卡另带 `checks` 逐项打分依据（实测值 / 阈值 / hit，由 `curation::rule_gate` 与结论同一次计算产出）
   接口 `/api/admin/admission-reviews` 新增 `rule_gate`，`about` 优先取抓取快照；抽屉规则卡优先 `rule_gate`，旧记录回退 `peer_reviews`；
   修复抽屉内时间渲染为 `[object HTMLTimeElement]` 的问题（`time()` 返回节点不能传给 `text:`）。
 

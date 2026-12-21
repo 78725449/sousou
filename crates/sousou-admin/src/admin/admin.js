@@ -3720,6 +3720,7 @@ async function renderSubmissionQueue(params) {
     const ruleGate = r.rule_gate && typeof r.rule_gate === 'object' ? r.rule_gate : null;
     const rule = (ruleGate && Object.keys(ruleGate).length ? {
       verdict: ruleGate.verdict, reason_code: ruleGate.reason_code, note: ruleGate.note,
+      checks: Array.isArray(ruleGate.checks) ? ruleGate.checks : [],
       source: 'rules', reviewed_at: null,
     } : null)
       || (r.rule_review && typeof r.rule_review === 'object' ? r.rule_review : null);
@@ -3743,16 +3744,21 @@ async function renderSubmissionQueue(params) {
           h('div', { class: 'basis-fact' }, h('span', { class: 'k', text: '平均浏览' }), h('b', { text: avgViews ? fmtCompact(avgViews) : '—' })),
         ))));
 
-    // ② 规则门禁（peer_reviews）
+    // ② 规则门禁（确定性规则层：结论 + 逐项打分依据）
     if (rule) {
       const v = String(rule.verdict || '');
       const tone = v === 'accept' ? 'good' : v === 'reject' ? 'bad' : 'warn';
       const reason = REASON_LABEL[rule.reason_code] || rule.reason_code || '';
+      const checks = Array.isArray(rule.checks) ? rule.checks : [];
       cards.push(basisCard('⚖️', '规则门禁',
         h('span', { class: `chip ${tone}`, text: VERDICT_LABEL[v] || v || '—' }),
         h('div', { class: 'stack-sm' },
           reason ? h('div', { class: 'basis-row' }, h('span', { class: 'k', text: '命中' }), h('b', { text: reason })) : null,
           rule.note ? h('p', { class: 'basis-note', text: rule.note }) : null,
+          checks.length ? h('div', { class: 'rule-checks' }, checks.map((c) => h('div', { class: `rule-check${c.hit ? ` is-hit ${tone}` : ''}` },
+            h('span', { class: 'rc-label', text: c.label || c.key || '' }),
+            h('b', { class: 'rc-value', text: c.value || '' }),
+            c.threshold ? h('span', { class: 'rc-threshold', text: `阈值 ${c.threshold}` }) : null))) : null,
           h('div', { class: 'basis-row' }, h('span', { class: 'k', text: '来源' }),
             h('span', { text: { rules: '规则', ai: 'AI', admin: '人工' }[rule.source] || rule.source || '—' }),
             h('span', { class: 'muted' }, rule.reviewed_at ? [' · ', time(rule.reviewed_at)] : '')))));

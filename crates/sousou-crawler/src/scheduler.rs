@@ -40,7 +40,7 @@ struct CurationOutcome {
     source: &'static str,
     ai_adult: bool,
     ai_json: serde_json::Value,
-    rule_gate: Verdict,
+    rule_gate: curation::RuleGate,
 }
 
 pub struct ThreeChannelCrawler {
@@ -437,7 +437,7 @@ impl ThreeChannelCrawler {
         ai_json: &serde_json::Value,
         stage: &str,
         sample_posts: &[serde_json::Value],
-        rule_gate: &Verdict,
+        rule_gate: &curation::RuleGate,
     ) -> AdmissionReview {
         let existing = self.engine.storage.get_admission_review_by_chat(peer_id).await.ok().flatten();
         let is_full = stage.eq_ignore_ascii_case("full");
@@ -470,7 +470,8 @@ impl ThreeChannelCrawler {
         };
         let now = chrono::Utc::now();
         // 规则层通过但尚未接入 AI / 未人工确认：在规则门禁卡里说明为什么停在待审核。
-        let rule_gate_note = match (rule_gate, flow_status) {
+        let rule_verdict = &rule_gate.verdict;
+        let rule_gate_note = match (rule_verdict, flow_status) {
             (Verdict::Accept, "pending_review") => "规则通过，未接入 AI，等待人工审核".to_string(),
             (Verdict::Accept, "pending_rating") => "规则通过，等待人工复核".to_string(),
             (Verdict::Accept, _) => String::new(),
@@ -491,18 +492,21 @@ impl ThreeChannelCrawler {
             "stage": if is_full { "full" } else { "shallow" },
             "sample_posts": sample_posts,
             "rule_gate": {
-                "verdict": match rule_gate {
+                "verdict": match rule_verdict {
                     Verdict::Accept => "accept",
                     Verdict::Reject(_, _) => "reject",
                     Verdict::Review(_) => "review",
                 },
-                "reason_code": match rule_gate {
+                // 判定结论的稳定原因码（与 peer_reviews.reason_code 同一套取值）。
+                "reason_code": match rule_verdict {
                     Verdict::Reject(r, _) => r.code(),
                     Verdict::Review(n) if n.contains("minor-coded") || n.contains("涉未成年") => "csam_suspect",
                     Verdict::Review(_) => "needs_human",
                     Verdict::Accept => "",
                 },
                 "note": rule_gate_note,
+                // 逐项打分依据：每条门禁的实测值 / 阈值 / 是否命中（与结论同一次计算产出）。
+                "checks": rule_gate.checks,
             },
             "captured_at": now,
         });
@@ -549,7 +553,8 @@ impl ThreeChannelCrawler {
     /// `fresh_ai` asks the model again even when it accepted this peer before (used after
     /// the review policy changes).
     async fn curate(&self, peer_id: i64, sample: &PeerSample, fresh_ai: bool) -> CurationOutcome {
-        let rules = curation::rule_verdict(sample, self.language_scope);
+        let gate = curation::rule_gate(sample, self.language_scope);
+        let rules = gate.verdict.clone();
         let prior = self.engine.storage.get_peer_review(peer_id).await.ok().flatten();
         if let Some(p) = &prior {
             if p.source == "admin" {
@@ -558,17 +563,17 @@ impl ThreeChannelCrawler {
                     _ if p.verdict == "accept" => (Verdict::Accept, "admin"),
                     _ => (Verdict::Reject(curation::RejectReason::Policy, format!("admin: {}", p.note)), "admin"),
                 };
-                return CurationOutcome { verdict, source, ai_adult: false, ai_json: serde_json::json!({}), rule_gate: rules };
+                return CurationOutcome { verdict, source, ai_adult: false, ai_json: serde_json::json!({}), rule_gate: gate };
             }
         }
         if rules != Verdict::Accept {
-            return CurationOutcome { verdict: rules.clone(), source: "rules", ai_adult: false, ai_json: serde_json::json!({}), rule_gate: rules };
+            return CurationOutcome { verdict: rules.clone(), source: "rules", ai_adult: false, ai_json: serde_json::json!({}), rule_gate: gate };
         }
         let Some(reviewer) = &self.reviewer else {
-            return CurationOutcome { verdict: Verdict::Accept, source: "rules", ai_adult: false, ai_json: serde_json::json!({}), rule_gate: rules };
+            return CurationOutcome { verdict: Verdict::Accept, source: "rules", ai_adult: false, ai_json: serde_json::json!({}), rule_gate: gate };
         };
         if !fresh_ai && prior.as_ref().is_some_and(|p| p.source == "ai" && p.verdict == "accept") {
-            return CurationOutcome { verdict: Verdict::Accept, source: "ai", ai_adult: false, ai_json: serde_json::json!({}), rule_gate: rules };
+            return CurationOutcome { verdict: Verdict::Accept, source: "ai", ai_adult: false, ai_json: serde_json::json!({}), rule_gate: gate };
         }
         // The rules above already weighed how much of the feed is casino / laundering ads
         // (and those posts are never indexed), so the model judges the channel's own
@@ -579,14 +584,14 @@ impl ThreeChannelCrawler {
             Ok(r) => {
                 sousou_core::heartbeat::ok("ai_review", Some(format!("@{}", sample.username)));
                 let ai_json = r.to_json(reviewer.model());
-                CurationOutcome { verdict: r.verdict, source: "ai", ai_adult: r.adult, ai_json, rule_gate: rules }
+                CurationOutcome { verdict: r.verdict, source: "ai", ai_adult: r.adult, ai_json, rule_gate: gate }
             }
             Err(e) => {
                 // A reviewer outage must not stall crawling: fall back to the rules, and
                 // record it as a rules decision so the AI gets another look next time.
                 warn!("AI review unavailable for @{}: {e}", sample.username);
                 sousou_core::heartbeat::err("ai_review", format!("@{}: {e}", sample.username));
-                CurationOutcome { verdict: Verdict::Accept, source: "rules", ai_adult: false, ai_json: serde_json::json!({"error": e.to_string()}), rule_gate: rules }
+                CurationOutcome { verdict: Verdict::Accept, source: "rules", ai_adult: false, ai_json: serde_json::json!({"error": e.to_string()}), rule_gate: gate }
             }
         }
     }

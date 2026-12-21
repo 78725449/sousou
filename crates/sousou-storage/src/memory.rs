@@ -391,15 +391,22 @@ impl MemoryStorage {
         }
         // 初筛依据演示数据：首屏抓取（简介 / 样本帖）与规则门禁结论（snapshot.rule_gate），
         // 让抽屉里的「首屏抓取 / 规则门禁 / 样本帖」三张卡有真实内容可看。
+        let chk = |key: &str, label: &str, value: &str, threshold: &str, hit: bool| {
+            serde_json::json!({ "key": key, "label": label, "value": value, "threshold": threshold, "hit": hit })
+        };
         for r in rows.iter_mut() {
-            let (about, posts, rule): (&str, Vec<serde_json::Value>, Option<(&str, &str, &str)>) = match r.chat_id {
+            let (about, posts, rule): (&str, Vec<serde_json::Value>, Option<(&str, &str, &str, Vec<serde_json::Value>)>) = match r.chat_id {
                 2002 => (
                     "每日更新热门资源预览合集，进群看完整版",
                     vec![
                         serde_json::json!({ "body": "🔥🔥🔥 同学聚会变成多人淫趴，资源太敏感，频道不能发，自行加群搜索观看吧", "views": 1200, "published_at": now - chrono::Duration::hours(5) }),
                         serde_json::json!({ "body": "今日更新 30 部，进群看完整版", "views": 880, "published_at": now - chrono::Duration::hours(9) }),
                     ],
-                    Some(("reject", "gambling", "casino promotion (name/description score 6, 4/6 posts)")),
+                    Some(("reject", "gambling", "casino promotion (name/description score 6, 4/6 posts)", vec![
+                        chk("csam_card", "涉未成年（名称/简介）", "未命中", "红线词即拒绝", false),
+                        chk("csam_post", "涉未成年（帖子）", "未命中", "红线词即拒绝；未成年线索转人工", false),
+                        chk("gambling", "网赌推广", "6 分 · 2/2 帖", "≥3 分 或 ≥半数帖", true),
+                    ])),
                 ),
                 1002 => (
                     "Rust 高性能后端与搜索引擎技术交流群，欢迎讨论",
@@ -407,7 +414,16 @@ impl MemoryStorage {
                         serde_json::json!({ "body": "求推荐 Rust 异步运行时，tokio 和 async-std 怎么选？", "views": 420, "published_at": now - chrono::Duration::hours(12) }),
                         serde_json::json!({ "body": "分享一篇 Tantivy 分词器实现笔记", "views": 310, "published_at": now - chrono::Duration::hours(20) }),
                     ],
-                    Some(("review", "needs_human", "规则通过，AI 需人工判断")),
+                    Some(("accept", "", "规则通过，等待人工复核", vec![
+                        chk("csam_card", "涉未成年（名称/简介）", "未命中", "红线词即拒绝", false),
+                        chk("csam_post", "涉未成年（帖子）", "未命中", "红线词即拒绝；未成年线索转人工", false),
+                        chk("gambling", "网赌推广", "0 分 · 0/2 帖", "≥3 分 或 ≥半数帖", false),
+                        chk("fraud", "诈骗 / 洗钱", "0 词 · 0/2 帖", "≥2 词 或 ≥半数帖", false),
+                        chk("gray_industry", "灰产名称", "未命中", "名称含灰产词", false),
+                        chk("name_block", "名称禁词", "未命中", "名称/简介命中禁词", false),
+                        chk("language", "中文占比", "100%", "≥30%", false),
+                        chk("age_review", "年龄模糊", "未命中", "年龄模糊词 + 性语境 → 转人工", false),
+                    ])),
                 ),
                 2003 => (
                     "影视剪辑搬运合集，每日同步更新热门片段",
@@ -415,14 +431,33 @@ impl MemoryStorage {
                         serde_json::json!({ "body": "【搬运】经典港片片段混剪，三分钟看完", "views": 2100, "published_at": now - chrono::Duration::hours(4) }),
                         serde_json::json!({ "body": "今日热门剧集高能片段合集（持续更新）", "views": 1500, "published_at": now - chrono::Duration::hours(8) }),
                     ],
-                    Some(("accept", "", "规则通过，未接入 AI，等待人工审核")),
+                    Some(("accept", "", "规则通过，未接入 AI，等待人工审核", vec![
+                        chk("csam_card", "涉未成年（名称/简介）", "未命中", "红线词即拒绝", false),
+                        chk("csam_post", "涉未成年（帖子）", "未命中", "红线词即拒绝；未成年线索转人工", false),
+                        chk("gambling", "网赌推广", "0 分 · 0/2 帖", "≥3 分 或 ≥半数帖", false),
+                        chk("fraud", "诈骗 / 洗钱", "0 词 · 0/2 帖", "≥2 词 或 ≥半数帖", false),
+                        chk("gray_industry", "灰产名称", "未命中", "名称含灰产词", false),
+                        chk("name_block", "名称禁词", "未命中", "名称/简介命中禁词", false),
+                        chk("pure_ad", "纯广告号", "未命中", "频道无帖且简介仅联系方式", false),
+                        chk("language", "中文占比", "100%", "≥30%", false),
+                        chk("age_review", "年龄模糊", "未命中", "年龄模糊词 + 性语境 → 转人工", false),
+                    ])),
                 ),
                 2001 => (
                     "4K 蓝光原盘中字正片直出，每日更新",
                     vec![
                         serde_json::json!({ "body": "超清 1080P 原盘压制中字无删减全片，点击直接在线播放", "views": 54000, "published_at": now - chrono::Duration::hours(3) }),
                     ],
-                    Some(("accept", "", "")),
+                    Some(("accept", "", "", vec![
+                        chk("csam_card", "涉未成年（名称/简介）", "未命中", "红线词即拒绝", false),
+                        chk("csam_post", "涉未成年（帖子）", "未命中", "红线词即拒绝；未成年线索转人工", false),
+                        chk("gambling", "网赌推广", "0 分 · 0/1 帖", "≥3 分 或 ≥半数帖", false),
+                        chk("fraud", "诈骗 / 洗钱", "0 词 · 0/1 帖", "≥2 词 或 ≥半数帖", false),
+                        chk("gray_industry", "灰产名称", "未命中", "名称含灰产词", false),
+                        chk("name_block", "名称禁词", "未命中", "名称/简介命中禁词", false),
+                        chk("language", "中文占比", "100%", "≥30%", false),
+                        chk("age_review", "年龄模糊", "未命中", "年龄模糊词 + 性语境 → 转人工", false),
+                    ])),
                 ),
                 _ => ("", vec![], None),
             };
@@ -433,9 +468,9 @@ impl MemoryStorage {
                 snap.insert("online_count".into(), serde_json::json!(0));
                 snap.insert("avg_views".into(), serde_json::json!(1200.0));
                 snap.insert("captured_at".into(), serde_json::json!(now));
-                if let Some((verdict, code, note)) = rule {
+                if let Some((verdict, code, note, checks)) = rule {
                     snap.insert("rule_gate".into(), serde_json::json!({
-                        "verdict": verdict, "reason_code": code, "note": note,
+                        "verdict": verdict, "reason_code": code, "note": note, "checks": checks,
                     }));
                 }
                 r.snapshot = serde_json::Value::Object(snap);

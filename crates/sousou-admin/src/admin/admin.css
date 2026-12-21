@@ -684,6 +684,16 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .basis-fact b { font-size: 13px; }
 .basis-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; font-size: 12.5px; }
 .basis-row .k { color: var(--text-2); font-size: 11.5px; }
+/* 规则门禁的打分依据：每条门禁一行（label · 实测值 · 阈值） */
+.rule-checks { display: grid; gap: 4px; margin-top: 2px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.rule-check { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+.rule-check .rc-label { color: var(--text-2); white-space: nowrap; }
+.rule-check .rc-value { font-weight: 600; overflow-wrap: anywhere; }
+.rule-check .rc-threshold { color: var(--text-2); font-size: 11px; white-space: nowrap; }
+.rule-check.is-hit { background: var(--bad-bg); }
+.rule-check.is-hit.bad .rc-label, .rule-check.is-hit.bad .rc-value { color: var(--bad-fg); }
+.rule-check.is-hit.warn { background: var(--warn-bg); }
+.rule-check.is-hit.warn .rc-label, .rule-check.is-hit.warn .rc-value { color: var(--warn-fg); }
 .sample-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
 .sample-item { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 2px 8px; padding: 6px 8px; border-radius: 8px; background: var(--surface-2); }
 .sample-no { font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; padding-top: 1px; }

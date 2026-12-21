@@ -841,7 +841,7 @@ async fn admission_review_exposes_rule_gate_and_sample_posts() {
                     { "body": "样本帖 1", "views": 100 },
                     { "body": "样本帖 2", "views": 50 }
                 ],
-                "rule_gate": { "verdict": "reject", "reason_code": "gambling", "note": "casino promotion" }
+                "rule_gate": { "verdict": "reject", "reason_code": "gambling", "note": "casino promotion", "checks": [ { "key": "gambling", "label": "网赌推广", "value": "6 分 · 2/2 帖", "threshold": "≥3 分 或 ≥半数帖", "hit": true } ] }
             }),
             ..Default::default()
         })
@@ -852,6 +852,8 @@ async fn admission_review_exposes_rule_gate_and_sample_posts() {
     let rows = body["reviews"].as_array().unwrap();
     let row = rows.iter().find(|r| r["chat_id"] == -1009002).expect("admission row");
     assert_eq!(row["rule_gate"]["verdict"], "reject");
+    assert_eq!(row["rule_gate"]["checks"][0]["key"], "gambling");
+    assert_eq!(row["rule_gate"]["checks"][0]["hit"], true);
     assert_eq!(row["rule_gate"]["reason_code"], "gambling");
     assert_eq!(row["snapshot"]["sample_posts"].as_array().unwrap().len(), 2);
     assert_eq!(row["about"], "每日更新热门资源");

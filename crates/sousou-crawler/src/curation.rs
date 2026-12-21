@@ -201,100 +201,246 @@ pub fn is_harmful_ad(text: &str) -> bool {
     gambling_score(text) >= GAMBLING_THRESHOLD || fraud_hits(text) >= FRAUD_THRESHOLD
 }
 
+/// 一条规则门禁检查的实测值与阈值（与结论同一次计算产出，随结论落库）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RuleCheck {
+    /// 稳定键（前端可据此组织结构）
+    pub key: &'static str,
+    /// 中文名
+    pub label: &'static str,
+    /// 实测值，如 "6 分 · 4/6 帖"
+    pub value: String,
+    /// 触发阈值（人读）
+    pub threshold: &'static str,
+    /// 是否命中（决定或参与了结论）
+    pub hit: bool,
+}
+
+/// 规则门禁的完整产出：结论 + 逐项打分依据（按评估顺序，命中即停）。
+#[derive(Debug, Clone)]
+pub struct RuleGate {
+    pub verdict: Verdict,
+    pub checks: Vec<RuleCheck>,
+}
+
+fn rule_check(key: &'static str, label: &'static str, value: String, threshold: &'static str, hit: bool) -> RuleCheck {
+    RuleCheck { key, label, value, threshold, hit }
+}
+
 /// Stage 1: deterministic gates.
 ///
 /// Child-safety checks run on the channel card (title + description) and on each message
 /// separately, never on everything concatenated: in a large adult channel a minor-coded
 /// word in one post would otherwise pair with sexual words from unrelated posts.
-pub fn rule_verdict(sample: &PeerSample, scope: LanguageScope) -> Verdict {
+///
+/// Keeps every evaluated gate's measured value so the review drawer can show why the
+/// verdict came out the way it did (the checks are evidence, not a second calculation).
+pub fn rule_gate(sample: &PeerSample, scope: LanguageScope) -> RuleGate {
+    let mut checks: Vec<RuleCheck> = Vec::new();
     let card = format!("{}\n{}", sample.title, sample.about);
     // The channel itself is about it: reject.
     if let Err(e) = SafetySentinel::check_text(&card) {
-        return Verdict::Reject(RejectReason::Csam, e.to_string());
+        let why = e.to_string();
+        checks.push(rule_check("csam_card", "涉未成年（名称/简介）", format!("命中：{why}"), "红线词即拒绝", true));
+        return RuleGate { verdict: Verdict::Reject(RejectReason::Csam, why), checks };
     }
+    checks.push(rule_check("csam_card", "涉未成年（名称/简介）", "未命中".into(), "红线词即拒绝", false));
     // A post with a hard-block phrase: reject. A post pairing a minor-coded term with
     // sexual context: hold the channel for a human (decided after the cheaper rejections).
     let mut message_hit: Option<String> = None;
+    let mut hit_posts = 0usize;
+    let mut hard_hit: Option<String> = None;
     for m in &sample.messages {
         if let Err(e) = SafetySentinel::check_text(m) {
             let why = e.to_string();
+            hit_posts += 1;
             if why.contains("zero-tolerance") {
-                return Verdict::Reject(RejectReason::Csam, why);
+                hard_hit = Some(why);
+                break;
             }
             message_hit.get_or_insert(why);
         }
     }
+    let posts = sample.messages.len();
+    if let Some(why) = &hard_hit {
+        checks.push(rule_check("csam_post", "涉未成年（帖子）", format!("命中：{why}"), "红线词即拒绝", true));
+        return RuleGate { verdict: Verdict::Reject(RejectReason::Csam, why.clone()), checks };
+    }
+    let csam_post_idx = checks.len();
+    let csam_post_value = match &message_hit {
+        Some(why) => format!("{hit_posts}/{posts} 帖命中：{why}"),
+        None => "未命中".to_string(),
+    };
+    checks.push(rule_check("csam_post", "涉未成年（帖子）", csam_post_value, "红线词即拒绝；未成年线索转人工", false));
 
-    let text = sample.all_text();
     // Gambling / fraud is a property of the channel when its own name or description says
     // so (casino brands hide behind innocuous posts, so the title counts twice), or when at
     // least half of its posts are such ads. A channel that merely carries some casino ads
     // (how many adult channels monetise) is kept; those posts are dropped one by one.
-    let posts = sample.messages.len();
     let g = gambling_score(&card) + gambling_score(&sample.title);
     let casino_posts = sample.messages.iter().filter(|m| gambling_score(m) >= GAMBLING_THRESHOLD).count();
-    if g >= GAMBLING_THRESHOLD || (posts >= 3 && casino_posts * 2 >= posts) {
-        return Verdict::Reject(
-            RejectReason::Gambling,
-            format!("casino promotion (name/description score {g}, {casino_posts}/{posts} posts)"),
-        );
+    let gambling_hit = g >= GAMBLING_THRESHOLD || (posts >= 3 && casino_posts * 2 >= posts);
+    checks.push(rule_check(
+        "gambling",
+        "网赌推广",
+        format!("{g} 分 · {casino_posts}/{posts} 帖"),
+        "≥3 分 或 ≥半数帖",
+        gambling_hit,
+    ));
+    if gambling_hit {
+        return RuleGate {
+            verdict: Verdict::Reject(
+                RejectReason::Gambling,
+                format!("casino promotion (name/description score {g}, {casino_posts}/{posts} posts)"),
+            ),
+            checks,
+        };
     }
     let f = fraud_hits(&card);
     let fraud_posts = sample.messages.iter().filter(|m| fraud_hits(m) >= FRAUD_THRESHOLD).count();
-    if f >= FRAUD_THRESHOLD || (posts >= 3 && fraud_posts * 2 >= posts) {
-        return Verdict::Reject(
-            RejectReason::Fraud,
-            format!("fraud / laundering services (name/description {f} terms, {fraud_posts}/{posts} posts)"),
-        );
+    let fraud_hit = f >= FRAUD_THRESHOLD || (posts >= 3 && fraud_posts * 2 >= posts);
+    checks.push(rule_check(
+        "fraud",
+        "诈骗 / 洗钱",
+        format!("{f} 词 · {fraud_posts}/{posts} 帖"),
+        "≥2 词 或 ≥半数帖",
+        fraud_hit,
+    ));
+    if fraud_hit {
+        return RuleGate {
+            verdict: Verdict::Reject(
+                RejectReason::Fraud,
+                format!("fraud / laundering services (name/description {f} terms, {fraud_posts}/{posts} posts)"),
+            ),
+            checks,
+        };
     }
     // Scam-compound hiring / gray-market groups name themselves for what they are. Only the
     // name counts: whole networks paste one cross-promotion block ("求职甩人 @x …") into
     // every description, and an ad in the description no more makes a channel 灰产 than a
     // casino ad makes a news channel a casino. Descriptions are left to the AI reviewers.
-    if let Some(term) = keywords::find_term(&sample.title.to_lowercase(), &keywords::current().gray_industry) {
-        return Verdict::Reject(RejectReason::Fraud, format!("gray-industry group (name: '{term}')"));
+    let gray_term = keywords::find_term(&sample.title.to_lowercase(), &keywords::current().gray_industry).map(str::to_string);
+    let gray_hit = gray_term.is_some();
+    checks.push(rule_check(
+        "gray_industry",
+        "灰产名称",
+        gray_term.as_deref().map(|t| format!("命中：{t}")).unwrap_or_else(|| "未命中".into()),
+        "名称含灰产词",
+        gray_hit,
+    ));
+    if let Some(term) = gray_term {
+        return RuleGate {
+            verdict: Verdict::Reject(RejectReason::Fraud, format!("gray-industry group (name: '{term}')")),
+            checks,
+        };
     }
-    if let Some(term) = keywords::find_term(&card.to_lowercase(), &keywords::current().name_block) {
-        return Verdict::Reject(RejectReason::Policy, format!("名称禁词：'{term}'"));
+    let name_block_term = keywords::find_term(&card.to_lowercase(), &keywords::current().name_block).map(str::to_string);
+    let name_block_hit = name_block_term.is_some();
+    checks.push(rule_check(
+        "name_block",
+        "名称禁词",
+        name_block_term.as_deref().map(|t| format!("命中：{t}")).unwrap_or_else(|| "未命中".into()),
+        "名称/简介命中禁词",
+        name_block_hit,
+    ));
+    if let Some(term) = name_block_term {
+        return RuleGate { verdict: Verdict::Reject(RejectReason::Policy, format!("名称禁词：'{term}'")), checks };
     }
     // Channels only: a group's chat is invisible to the web mirror, so "no posts" says
     // nothing about it and a contact line in its description is just housekeeping.
-    if !sample.is_group && is_contact_only_ad(&sample.about, !sample.messages.is_empty()) {
-        return Verdict::Reject(RejectReason::PureAd, "没有任何帖子，简介只有联系方式".into());
+    if !sample.is_group {
+        let pure_ad = is_contact_only_ad(&sample.about, !sample.messages.is_empty());
+        checks.push(rule_check(
+            "pure_ad",
+            "纯广告号",
+            if pure_ad { "无帖子，简介只有联系方式".into() } else { "未命中".into() },
+            "频道无帖且简介仅联系方式",
+            pure_ad,
+        ));
+        if pure_ad {
+            return RuleGate { verdict: Verdict::Reject(RejectReason::PureAd, "没有任何帖子，简介只有联系方式".into()), checks };
+        }
     }
-    if !sample.is_group && sample.messages.is_empty() && sousou_algo::is_keyword_stuffed(&sample.about) {
-        return Verdict::Reject(RejectReason::KeywordStuffing, "没有任何帖子，简介是堆砌的搜索关键词".into());
+    if !sample.is_group && sample.messages.is_empty() {
+        let stuffed = sousou_algo::is_keyword_stuffed(&sample.about);
+        checks.push(rule_check(
+            "keyword_stuffing",
+            "关键词堆砌",
+            if stuffed { "无帖子，简介堆砌搜索词".into() } else { "未命中".into() },
+            "频道无帖且简介堆砌关键词",
+            stuffed,
+        ));
+        if stuffed {
+            return RuleGate {
+                verdict: Verdict::Reject(RejectReason::KeywordStuffing, "没有任何帖子，简介是堆砌的搜索关键词".into()),
+                checks,
+            };
+        }
     }
     if scope == LanguageScope::Chinese {
-        let ratio = cjk_ratio(&text);
-        if ratio < 0.3 {
-            return Verdict::Reject(
-                RejectReason::OffLanguage,
-                format!("not Chinese-language ({:.0}% CJK)", ratio * 100.0),
-            );
+        let ratio = cjk_ratio(&sample.all_text());
+        let off_language = ratio < 0.3;
+        checks.push(rule_check(
+            "language",
+            "中文占比",
+            format!("{:.0}%", ratio * 100.0),
+            "≥30%",
+            off_language,
+        ));
+        if off_language {
+            return RuleGate {
+                verdict: Verdict::Reject(
+                    RejectReason::OffLanguage,
+                    format!("not Chinese-language ({:.0}% CJK)", ratio * 100.0),
+                ),
+                checks,
+            };
         }
     }
     // Link-farm "directory" groups: many tiny groups named 导航 / 搜索群 created to rank in
     // Telegram search and funnel traffic. Real directories are large, so size decides.
     if sample.member_count < SPAM_DIRECTORY_MAX_MEMBERS {
         let k = keywords::current();
-        if let Some(term) = keywords::find_term(&card.to_lowercase(), &k.spam_directory) {
-            return Verdict::Reject(
-                RejectReason::SpamDirectory,
-                format!("directory-style name '{term}' with only {} members", sample.member_count),
-            );
+        let spam_term = keywords::find_term(&card.to_lowercase(), &k.spam_directory).map(str::to_string);
+        let spam_hit = spam_term.is_some();
+        checks.push(rule_check(
+            "spam_directory",
+            "导航刷量号",
+            format!("{} 人 · {}", sample.member_count, spam_term.as_deref().map(|t| format!("命中：{t}")).unwrap_or_else(|| "未命中".into())),
+            "＜2000 人且名称含导航词",
+            spam_hit,
+        ));
+        if let Some(term) = spam_term {
+            return RuleGate {
+                verdict: Verdict::Reject(
+                    RejectReason::SpamDirectory,
+                    format!("directory-style name '{term}' with only {} members", sample.member_count),
+                ),
+                checks,
+            };
         }
     }
     if let Some(why) = message_hit {
-        return Verdict::Review(format!("消息命中：{why}"));
+        checks[csam_post_idx].hit = true;
+        return RuleGate { verdict: Verdict::Review(format!("消息命中：{why}")), checks };
     }
     let age_hit = std::iter::once(card.as_str())
         .chain(sample.messages.iter().map(String::as_str))
         .find_map(SafetySentinel::needs_age_review);
+    let age_value = age_hit.as_ref().map(|(age, sexual)| format!("{age} + {sexual}")).unwrap_or_else(|| "未命中".into());
+    checks.push(rule_check("age_review", "年龄模糊", age_value, "年龄模糊词 + 性语境 → 转人工", age_hit.is_some()));
     if let Some((age, sexual)) = age_hit {
-        return Verdict::Review(format!("age-ambiguous framing '{age}' with explicit '{sexual}'"));
+        return RuleGate {
+            verdict: Verdict::Review(format!("age-ambiguous framing '{age}' with explicit '{sexual}'")),
+            checks,
+        };
     }
-    Verdict::Accept
+    RuleGate { verdict: Verdict::Accept, checks }
+}
+
+/// Verdict only: the common case for callers that do not record the evidence.
+pub fn rule_verdict(sample: &PeerSample, scope: LanguageScope) -> Verdict {
+    rule_gate(sample, scope).verdict
 }
 
 /// Whether two crawled peers are one chat reachable under several public usernames
@@ -563,5 +709,25 @@ mod tests {
     fn single_casino_ads_are_detected() {
         assert!(is_harmful_ad("🎰 百家乐 真人视讯 首充送彩金 点击注册"));
         assert!(!is_harmful_ad("4K 高清中字完整版"));
+    }
+
+    #[test]
+    fn rule_gate_keeps_the_scoring_evidence_behind_its_verdict() {
+        // 被网赌拒绝：给出分数、命中帖数与阈值，且命中的那一条标了 hit。
+        let casino = sample("8T娱乐城 官方-频道", "首存送100% 每日返水 USDT存取", &[]);
+        let gate = rule_gate(&casino, LanguageScope::Chinese);
+        assert!(matches!(gate.verdict, Verdict::Reject(RejectReason::Gambling, _)));
+        let g = gate.checks.iter().find(|c| c.key == "gambling").expect("gambling check");
+        assert!(g.hit, "gambling fired: {g:?}");
+        assert!(g.value.contains("分"), "{}", g.value);
+        assert_eq!(g.threshold, "≥3 分 或 ≥半数帖");
+        assert!(gate.checks.iter().any(|c| c.key == "csam_card" && !c.hit), "earlier gates recorded as passed");
+        // 通过：没有命中项，但每一项的实测值都在（打分依据 = 证据，不是重算）。
+        let ok = sample("中文搜索导航群组【搜你所想】", "官方资源导航 每日更新", &["今日更新"]);
+        let gate = rule_gate(&ok, LanguageScope::Chinese);
+        assert_eq!(gate.verdict, Verdict::Accept);
+        assert!(gate.checks.iter().all(|c| !c.hit));
+        assert!(gate.checks.iter().any(|c| c.key == "language" && c.value.ends_with('%')), "language ratio recorded");
+        assert!(gate.checks.iter().any(|c| c.key == "age_review"));
     }
 }
