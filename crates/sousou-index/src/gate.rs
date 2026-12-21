@@ -1,9 +1,13 @@
-use sousou_algo::{keywords, SafetySentinel};
-use sousou_core::{DocKind, IndexedDocument, Result};
+use sousou_algo::{
+    is_keyword_stuffed,
+    keywords::{self, FRAUD_THRESHOLD, GAMBLING_THRESHOLD},
+    SafetySentinel,
+};
+use sousou_core::{DocKind, IndexedDocument, Result, SousouError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateDecision {
-    /// 软门禁未通过：**入库但隐藏**（不写全文/向量索引），带原因标记；可在内容索引页翻开关。
+    /// 入库但默认隐藏（不写全文/向量索引），带原因标记；后台索引开关可翻回。
     Hidden(GateReason),
     /// Index in Tantivy BM25 lexical engine only (saves ~90% vector compute & RAM).
     LexicalOnly,
@@ -11,9 +15,29 @@ pub enum GateDecision {
     FullHybridVector,
 }
 
-/// 软门禁隐藏原因（写入 `indexed_documents.gate_reason`，并映射到标记列）。
+impl GateDecision {
+    pub fn hidden_reason(self) -> Option<GateReason> {
+        match self {
+            GateDecision::Hidden(reason) => Some(reason),
+            _ => None,
+        }
+    }
+}
+
+/// 内容门禁结果（写入 `indexed_documents.gate_reason`，并映射到标记列）。
+/// 门禁只决定默认可见性与索引参与，不丢弃数据；全部内容都落库为数据面。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateReason {
+    /// SafetySentinel 零容忍硬红线（硬拦截词）
+    SafetyRedLine,
+    /// SafetySentinel 未成年线索 + 性语境（需人工复核）
+    MinorSexual,
+    /// 网赌推广
+    Gambling,
+    /// 诈骗 / 洗钱
+    Fraud,
+    /// 关键词堆砌 / SEO 诱饵
+    KeywordStuffing,
     /// 低质噪音：短闲聊 / 签到 / 111 等
     LowValueNoise,
     /// 引流广告：加群看片等 lure 文案
@@ -27,6 +51,11 @@ pub enum GateReason {
 impl GateReason {
     pub fn code(self) -> &'static str {
         match self {
+            GateReason::SafetyRedLine => "safety_redline",
+            GateReason::MinorSexual => "csam",
+            GateReason::Gambling => "gambling",
+            GateReason::Fraud => "fraud",
+            GateReason::KeywordStuffing => "keyword_stuffing",
             GateReason::LowValueNoise => "low_value_noise",
             GateReason::LureAd => "lure_ad",
             GateReason::Promotion => "promotion",
@@ -35,6 +64,11 @@ impl GateReason {
     }
     pub fn from_code(code: &str) -> Option<Self> {
         match code {
+            "safety_redline" => Some(GateReason::SafetyRedLine),
+            "csam" => Some(GateReason::MinorSexual),
+            "gambling" => Some(GateReason::Gambling),
+            "fraud" => Some(GateReason::Fraud),
+            "keyword_stuffing" => Some(GateReason::KeywordStuffing),
             "low_value_noise" => Some(GateReason::LowValueNoise),
             "lure_ad" => Some(GateReason::LureAd),
             "promotion" => Some(GateReason::Promotion),
@@ -42,63 +76,88 @@ impl GateReason {
             _ => None,
         }
     }
-    /// 标记列的 (key, emoji, label)
-    pub fn mark(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            GateReason::LowValueNoise => ("low_quality", "⚠️", "低质"),
-            GateReason::LureAd | GateReason::Promotion | GateReason::CrossPostedAd => {
-                ("ad", "📢", "违规广告")
-            }
-        }
+    /// 是否属于 SafetySentinel 安全命中（区别于普通软门禁）。
+    pub fn is_safety(self) -> bool {
+        matches!(self, GateReason::SafetyRedLine | GateReason::MinorSexual)
     }
 }
 
+/// 门禁完整结果：默认可见性决策 + SafetySentinel 命中时的可读依据。
+#[derive(Debug, Clone)]
+pub struct GateInspection {
+    pub decision: GateDecision,
+    pub safety_detail: Option<String>,
+}
+
 /// Enforces zero-tolerance safety red-lines and selective vectorization economics.
+/// 安全红线与有害内容只做分类与默认隐藏，不删行、不丢数据。
 pub struct ValueGate;
 
 impl ValueGate {
     pub fn inspect(doc: &IndexedDocument) -> Result<GateDecision> {
-        // 1. Hard safety red-line check (CSAM / severe abuse zero-tolerance)
-        SafetySentinel::check_text(&doc.title)?;
-        SafetySentinel::check_text(&doc.body)?;
+        Ok(Self::inspect_with_detail(doc).decision)
+    }
 
+    pub fn inspect_with_detail(doc: &IndexedDocument) -> GateInspection {
+        if let Some((reason, detail)) = safety_hit(doc) {
+            return GateInspection {
+                decision: GateDecision::Hidden(reason),
+                safety_detail: Some(detail),
+            };
+        }
+        GateInspection {
+            decision: Self::inspect_content(doc),
+            safety_detail: None,
+        }
+    }
+
+    fn inspect_content(doc: &IndexedDocument) -> GateDecision {
         let combined_chars = doc.title.trim().chars().count() + doc.body.trim().chars().count();
 
-        // 2. Always keep and vectorize Channel & Group directory cards
+        // 1. Always keep and vectorize Channel & Group directory cards.
         if matches!(doc.doc_kind, DocKind::Channel | DocKind::Group) {
-            return Ok(GateDecision::FullHybridVector);
+            return GateDecision::FullHybridVector;
         }
 
-        // 3. Filter pure group chatter / noise posts when there is no media or code
+        let text = format!("{} {}", doc.title, doc.body);
+
+        // 2. 有害内容只分类 + 默认隐藏，始终保留数据行供后续特征聚类与人工翻开关。
+        if keywords::gambling_score(&text) >= GAMBLING_THRESHOLD {
+            return GateDecision::Hidden(GateReason::Gambling);
+        }
+        if keywords::fraud_hits(&text) >= FRAUD_THRESHOLD {
+            return GateDecision::Hidden(GateReason::Fraud);
+        }
+        if is_keyword_stuffed(&doc.body) || is_keyword_stuffed(&text) {
+            return GateDecision::Hidden(GateReason::KeywordStuffing);
+        }
+
+        // 3. Group chatter / noise posts when there is no media or code.
         if doc.doc_kind == DocKind::Post
             && doc.media_codes.is_empty()
             && !doc.media_meta.has_direct_media
             && combined_chars < 8
         {
-            return Ok(GateDecision::Hidden(GateReason::LowValueNoise));
+            return GateDecision::Hidden(GateReason::LowValueNoise);
         }
 
-        // 4. Ads, not content: "join my group to watch" bait, posts marked as ads, and link
-        //    lists pointing at other chats.
-        if !matches!(doc.doc_kind, DocKind::Channel | DocKind::Group) {
-            let text = format!("{} {}", doc.title, doc.body);
-            if is_lure_ad(&text) {
-                return Ok(GateDecision::Hidden(GateReason::LureAd));
-            }
-            if is_promotion(&text, doc.peer_username.as_deref()) {
-                return Ok(GateDecision::Hidden(GateReason::Promotion));
-            }
+        // 4. Ads, not content: bait, sponsorship markers, link lists.
+        if is_lure_ad(&text) {
+            return GateDecision::Hidden(GateReason::LureAd);
+        }
+        if is_promotion(&text, doc.peer_username.as_deref()) {
+            return GateDecision::Hidden(GateReason::Promotion);
         }
 
         let trivial_phrases = ["签到", "早安", "晚安", "111", "666", "顶一下", "沙发"];
         if doc.doc_kind == DocKind::Post && combined_chars <= 12 {
             let trimmed = doc.body.trim();
             if trivial_phrases.iter().any(|p| trimmed == *p) {
-                return Ok(GateDecision::Hidden(GateReason::LowValueNoise));
+                return GateDecision::Hidden(GateReason::LowValueNoise);
             }
         }
 
-        // 5. Selective Vectorization: Videos, Files, Articles, coded media, or high-view long posts
+        // 5. Selective Vectorization: Videos, Files, Articles, coded media, or high-view long posts.
         let high_value = matches!(
             doc.doc_kind,
             DocKind::Video | DocKind::File | DocKind::Article
@@ -106,12 +165,31 @@ impl ValueGate {
             || (combined_chars >= 90 && doc.views >= 300);
 
         if high_value {
-            Ok(GateDecision::FullHybridVector)
+            GateDecision::FullHybridVector
         } else {
-            Ok(GateDecision::LexicalOnly)
+            GateDecision::LexicalOnly
         }
     }
 }
+
+/// SafetySentinel 命中 → 统一分类：硬拦截词优先，否则未成年 + 性语境。
+fn safety_hit(doc: &IndexedDocument) -> Option<(GateReason, String)> {
+    let mut minor: Option<String> = None;
+    for text in [doc.title.as_str(), doc.body.as_str()] {
+        if let Err(err) = SafetySentinel::check_text(text) {
+            let detail = match err {
+                SousouError::SafetyBlocked(reason) => reason,
+                other => other.to_string(),
+            };
+            if detail.contains("zero-tolerance") {
+                return Some((GateReason::SafetyRedLine, detail));
+            }
+            minor.get_or_insert(detail);
+        }
+    }
+    minor.map(|detail| (GateReason::MinorSexual, detail))
+}
+
 /// A short post whose point is getting people into another chat: lure wording (editable
 /// 引流广告词 list) plus a join link or 加群/进群/入群, and little text of its own.
 pub fn is_lure_ad(text: &str) -> bool {

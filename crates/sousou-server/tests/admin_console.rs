@@ -1166,3 +1166,60 @@ async fn keyword_rank_click_redirect_records_event_and_never_open_redirects() {
             && e.tg_user_id == Some(owner)
     }));
 }
+
+#[tokio::test]
+async fn admin_index_switch_is_not_locked_for_gate_hidden_harmful_content() {
+    let h = Harness::start().await;
+    let doc_id = "msg:2001:990001";
+    let doc = IndexedDocument {
+        doc_id: doc_id.into(),
+        doc_kind: DocKind::Post,
+        peer_id: 2001,
+        peer_username: Some("hd_cinema_archive".into()),
+        peer_title: "高清影视".into(),
+        message_id: Some(990001),
+        url: "https://t.me/hd_cinema_archive/990001".into(),
+        title: "内容样本".into(),
+        body: "澳门娱乐城 百家乐 真人视讯 首存送彩金 返水".into(),
+        media_codes: vec![],
+        media_meta: MediaMeta::default(),
+        media_fingerprint: 0,
+        is_nsfw: false,
+        has_vector: false,
+        tier: String::new(),
+        status: PEER_STATUS_INDEXED.into(),
+        gate_reason: String::new(),
+        views: 0,
+        forwards: 0,
+        replies: 0,
+        impressions: 0,
+        clicks: 0,
+        simhash: 0,
+        published_at: chrono::Utc::now(),
+        indexed_at: chrono::Utc::now(),
+    };
+    h.engine.ingest_document(doc).await.unwrap();
+    let stored = h.storage.get_document(doc_id).await.unwrap().expect("gate row kept");
+    assert_eq!((stored.status.as_str(), stored.gate_reason.as_str()), ("hidden", "gambling"));
+
+    // 后台是数据面：索引开关可人工打开（安全/有害内容也不锁死）。
+    let (status, body) = h
+        .admin("POST", "/api/admin/peers/2001/quick", Some(json!({"doc_id": doc_id, "doc_status": "indexed"})))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(h.storage.get_document(doc_id).await.unwrap().unwrap().status, "indexed");
+    let search = || async {
+        h.engine
+            .search(SearchRequest { raw_query: "百家乐".into(), bot_profile: BotProfileMode::FullAccess, ..Default::default() })
+            .await
+            .unwrap()
+    };
+    assert!(search().await.hits.iter().any(|hit| hit.document.doc_id == doc_id), "enabled row is searchable");
+
+    let (status, body) = h
+        .admin("POST", "/api/admin/peers/2001/quick", Some(json!({"doc_id": doc_id, "doc_status": "hidden"})))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(h.storage.get_document(doc_id).await.unwrap().unwrap().status, "hidden");
+    assert!(search().await.hits.iter().all(|hit| hit.document.doc_id != doc_id), "disabled row is unsearchable");
+}

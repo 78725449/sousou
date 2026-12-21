@@ -3704,6 +3704,8 @@ async function renderSubmissionQueue(params) {
     pure_ad: '纯广告号', keyword_stuffing: '关键词堆砌', ai_gambling: '网赌（双模型）',
     ai_fraud: '诈骗 / 灰产（双模型）', ai_illegal: '违法（双模型）', needs_human: '需人工判断',
     csam_suspect: '疑似涉未成年',
+    safety_redline: '安全红线', low_value_noise: '低质噪音', lure_ad: '引流广告',
+    promotion: '推广广告', cross_posted_ad: '跨频道复制广告', hidden: '已隐藏',
   };
   const VERDICT_LABEL = { accept: '通过', reject: '拒绝', review: '需人工' };
   const basisCard = (icon, title, badge, body) => h('section', { class: 'basis-card' },

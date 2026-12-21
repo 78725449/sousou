@@ -7,6 +7,6 @@ pub mod vector;
 
 pub use embedder::MultiBackendEmbedder;
 pub use engine::{SearchEngine, SweepOutcome};
-pub use gate::{GateDecision, GateReason, ValueGate};
+pub use gate::{GateDecision, GateInspection, GateReason, ValueGate};
 pub use lexical::TantivyLexicalIndex;
 pub use vector::HybridVectorStore;

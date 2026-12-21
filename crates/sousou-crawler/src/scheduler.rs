@@ -73,10 +73,10 @@ pub struct RereviewSummary {
     pub duplicates_merged: usize,
     /// Peers newly labelled adult (hidden from the iOS-safe bot).
     pub marked_adult: usize,
-    /// Stored posts removed by the safety sweep (their channels are held or taken down).
-    pub unsafe_posts_removed: usize,
-    /// Stored lure ads / noise posts removed by the sweep (their channels are untouched).
-    pub ad_posts_removed: usize,
+    /// Stored posts newly hidden by the safety sweep (their channels are held or taken down).
+    pub unsafe_posts_hidden: usize,
+    /// Stored posts hidden/reclassified by value rules (lure ads, noise, harmful content).
+    pub gated_posts: usize,
 }
 
 /// Outcome of looking for the same chat under other public usernames.
@@ -299,11 +299,11 @@ impl ThreeChannelCrawler {
                 self.apply_verdict(peer_id, true, &effective_verdict, source).await?;
                 let _admission = self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts, &rules_verdict).await;
 
-                // Cross-promotion hubs mix casino / laundering ads into normal posts.
+                // 全量入库：赌场 / 诈骗等有害帖子不再在这里预丢弃，由统一门禁分类、
+                // 默认隐藏并打标，保留为后续聚类风控的数据面。
                 let docs: Vec<IndexedDocument> = output
                     .documents
                     .into_iter()
-                    .filter(|doc| !curation::is_harmful_ad(&format!("{} {}", doc.title, doc.body)))
                     .map(|mut d| {
                         if let Some(tier) = approved_tier {
                             d.tier = tier.to_string();
@@ -692,7 +692,7 @@ impl ThreeChannelCrawler {
     pub async fn rereview_all(&self, fresh_ai: bool) -> Result<RereviewSummary> {
         let mut summary = RereviewSummary::default();
         match self.engine.sweep_cross_posted_ads().await {
-            Ok(n) => summary.ad_posts_removed += n,
+            Ok(n) => summary.gated_posts += n,
             Err(e) => warn!("cross-posted ad sweep failed: {e}"),
         }
         let mut retired = std::collections::HashSet::new();
@@ -721,9 +721,9 @@ impl ThreeChannelCrawler {
             // re-checked against the current rules.
             match self.engine.sweep_peer_documents(peer.id).await {
                 Ok(sweep) => {
-                    summary.ad_posts_removed += sweep.dropped;
-                    if sweep.unsafe_removed > 0 {
-                        summary.unsafe_posts_removed += sweep.unsafe_removed;
+                    summary.gated_posts += sweep.gated;
+                    if sweep.unsafe_hidden > 0 {
+                        summary.unsafe_posts_hidden += sweep.unsafe_hidden;
                         let now = self.engine.storage.get_peer(peer.id).await.ok().flatten().map(|p| p.status);
                         if now.as_deref() == Some(PEER_STATUS_HIDDEN) {
                             summary.held_for_review += 1;

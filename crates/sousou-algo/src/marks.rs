@@ -3,9 +3,11 @@
 //! 前端只渲染 `marks`，不再各自拼字符串。所有标记都来自真实数据：
 //! - 主体：is_nsfw / impersonation_risk / quality_score / peer_reviews.reason_code /
 //!   admission_reviews.ai_result / human_result
-//! - 内容：is_nsfw / 视频垂类质量评估（诱饵短片、短视频预览）/ simhash 跨频道重复
+//! - 内容：is_nsfw / gate_reason 门禁原因 / 通用文本风险（网赌、诈骗、关键词堆砌）/
+//!   simhash 跨频道重复 / 视频垂类质量评估（诱饵短片、短视频预览，仅 Video）
 
-use crate::quality::QualityTier;
+use crate::keywords::{self, FRAUD_THRESHOLD, GAMBLING_THRESHOLD};
+use crate::quality::{is_keyword_stuffed, QualityTier};
 use crate::video_vertical::evaluate_video_quality;
 use sousou_core::{AdmissionReview, DocKind, IndexedDocument, PeerReview, TgPeer};
 use serde_json::{json, Value};
@@ -91,32 +93,78 @@ pub fn peer_marks(
     out
 }
 
-/// 内容标记：成人 / 诱饵短片 / 短视频预览 / 跨频道重复 / 软门禁原因（低质 / 违规广告）。
+/// 内容标记：由统一适配器按 `DocKind` 分派；所有标记都来自真实数据/规则产出。
+/// - 通用：成人 / 跨频道重复 / 门禁原因 / 风险文本（网赌、诈骗、关键词堆砌）
+/// - 视频：诱饵短片、短视频预览（视频垂类适配器，仅 `DocKind::Video`）
+/// - 其他内容（消息/图片/音乐/文件/文章/贴纸）：通用风险文本 + 门禁原因
 /// `duplicate` 由调用方按 simhash 跨频道重复（>=3 个频道）判定后传入。
 pub fn document_marks(doc: &IndexedDocument, duplicate: bool) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     if doc.is_nsfw {
         push_unique(&mut out, "adult", "🔞", "成人");
     }
-    // 软门禁原因 → 标记（低质 / 违规广告）；内容索引页能看到为什么被隐藏。
-    match doc.gate_reason.as_str() {
-        "low_value_noise" => push_unique(&mut out, "low_quality", "⚠️", "低质"),
-        "lure_ad" | "promotion" | "cross_posted_ad" => {
-            push_unique(&mut out, "ad", "📢", "违规广告")
+    push_gate_marks(&mut out, &doc.gate_reason);
+
+    match doc.doc_kind {
+        DocKind::Channel | DocKind::Group | DocKind::Bot => {}
+        DocKind::Video => {
+            push_content_risk_marks(&mut out, doc);
+            push_video_marks(&mut out, doc);
         }
-        _ => {}
+        DocKind::Post
+        | DocKind::Article
+        | DocKind::Photo
+        | DocKind::Audio
+        | DocKind::File
+        | DocKind::Sticker => {
+            push_content_risk_marks(&mut out, doc);
+        }
     }
-    if doc.doc_kind == DocKind::Video || doc.doc_kind == DocKind::Post || doc.doc_kind == DocKind::Article {
-        let vq = evaluate_video_quality(doc.doc_kind, &doc.title, &doc.body, &doc.media_meta);
-        if vq.is_bait_clip {
-            push_unique(&mut out, "bait_clip", "🎣", "诱饵短片");
-        }
-        if vq.is_short_preview {
-            push_unique(&mut out, "short_preview", "⏱", "短视频预览");
-        }
-    }
+
     if duplicate {
         push_unique(&mut out, "duplicate", "♻️", "重复");
     }
     out
+}
+
+/// `indexed_documents.gate_reason` → 标记。后台内容索引/榜单渲染的唯一来源。
+fn push_gate_marks(out: &mut Vec<Value>, code: &str) {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "safety_redline" => push_unique(out, "safety_redline", "⛔", "安全红线"),
+        "csam" | "csam_suspect" => push_unique(out, "csam", "⛔", "涉未成年"),
+        "gambling" | "ai_gambling" => push_unique(out, "gambling", "🎰", "网赌"),
+        "fraud" | "ai_fraud" => push_unique(out, "fraud", "💸", "诈骗·洗钱"),
+        "keyword_stuffing" => push_unique(out, "keyword_stuffing", "🔑", "关键词堆砌"),
+        "low_value_noise" => push_unique(out, "low_quality", "⚠️", "低质"),
+        "lure_ad" | "promotion" | "cross_posted_ad" => {
+            push_unique(out, "ad", "📢", "违规广告")
+        }
+        "policy" | "ai_illegal" => push_unique(out, "illegal", "🚫", "违法"),
+        _ => {}
+    }
+}
+
+/// 非卡片内容的通用文本风险标记；与 `ValueGate` 共用同一套 `keywords` 评分阈值。
+fn push_content_risk_marks(out: &mut Vec<Value>, doc: &IndexedDocument) {
+    let text = format!("{} {}", doc.title, doc.body);
+    if keywords::gambling_score(&text) >= GAMBLING_THRESHOLD {
+        push_unique(out, "gambling", "🎰", "网赌");
+    }
+    if keywords::fraud_hits(&text) >= FRAUD_THRESHOLD {
+        push_unique(out, "fraud", "💸", "诈骗·洗钱");
+    }
+    if is_keyword_stuffed(&doc.body) || is_keyword_stuffed(&text) {
+        push_unique(out, "keyword_stuffing", "🔑", "关键词堆砌");
+    }
+}
+
+/// 视频垂类适配器：仅对视频内容执行旧垂类质量评估（诱饵短片 / 短视频预览）。
+fn push_video_marks(out: &mut Vec<Value>, doc: &IndexedDocument) {
+    let vq = evaluate_video_quality(doc.doc_kind, &doc.title, &doc.body, &doc.media_meta);
+    if vq.is_bait_clip {
+        push_unique(out, "bait_clip", "🎣", "诱饵短片");
+    }
+    if vq.is_short_preview {
+        push_unique(out, "short_preview", "⏱", "短视频预览");
+    }
 }

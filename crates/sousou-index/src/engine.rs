@@ -33,13 +33,13 @@ fn is_cross_post_candidate(doc: &IndexedDocument) -> bool {
         && !crate::gate::mentions_self(&text, doc.peer_username.as_deref())
 }
 
-/// What [`SearchEngine::sweep_peer_documents`] removed.
+/// What [`SearchEngine::sweep_peer_documents`] newly hid / reclassified.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SweepOutcome {
-    /// Posts that failed the safety rules (the peer is held or taken down).
-    pub unsafe_removed: usize,
-    /// Posts the gate now drops: lure ads, noise (the peer is untouched).
-    pub dropped: usize,
+    /// Safety posts newly hidden by this sweep (the peer is held or taken down for review).
+    pub unsafe_hidden: usize,
+    /// Posts hidden/gated by value rules: ads, noise, harmful content (the peer is untouched).
+    pub gated: usize,
 }
 
 /// Unified Search & Ingestion Service coordinating Storage, Tantivy, Embedder, Qdrant,
@@ -207,8 +207,8 @@ impl SearchEngine {
     }
 
     /// Ingests a crawl's worth of documents, embedding the ones that get vectors in
-    /// batches (one API round trip per 32 instead of one per post). Returns how many were
-    /// stored; a blocked or failing document is skipped, not fatal.
+    /// batches (one API round trip per 32 instead of one per post). Returns how many rows
+    /// were stored (including rows the gate marks hidden); only storage errors are skipped.
     pub async fn ingest_documents(&self, docs: Vec<IndexedDocument>) -> usize {
         let mut stored = 0usize;
         let mut to_embed = Vec::new();
@@ -248,20 +248,28 @@ impl SearchEngine {
     }
 
     /// Safety + value gate, enrichment, storage and lexical indexing. Returns the stored
-    /// document when it should also get a vector.
+    /// document when it should also get a vector. The gate never discards a row: safety,
+    /// gambling/fraud and other gate hits are stored hidden with a reason for the data plane.
     async fn store_document(&self, mut doc: IndexedDocument) -> Result<Option<IndexedDocument>> {
-        // 硬门禁：SafetySentinel 零容忍，命中即不入库（合规风险；peer 级另行拉黑）。
-        let decision = match ValueGate::inspect(&doc) {
-            Ok(d) => d,
-            Err(SousouError::SafetyBlocked(reason)) => {
-                warn!("SafetySentinel blocked doc {}: {}", doc.doc_id, reason);
-                if doc.peer_id != 0 {
-                    self.handle_blocked_document(doc.peer_id, &reason, 1).await;
-                }
-                return Err(SousouError::SafetyBlocked(reason));
+        let inspection = ValueGate::inspect_with_detail(&doc);
+        if let Some(detail) = &inspection.safety_detail {
+            // 内容行保留（数据面），但风险判定照常：主体级硬红线/累计阈值逻辑不变。
+            let already_handled = self
+                .storage
+                .get_document(&doc.doc_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|prior| {
+                    prior.status == PEER_STATUS_HIDDEN
+                        && GateReason::from_code(&prior.gate_reason).is_some_and(GateReason::is_safety)
+                });
+            warn!("SafetySentinel flagged doc {} (stored hidden): {}", doc.doc_id, detail);
+            if !already_handled && doc.peer_id != 0 {
+                self.handle_blocked_document(doc.peer_id, detail, 1).await;
             }
-            Err(e) => return Err(e),
-        };
+        }
+        let decision = inspection.decision;
 
         let full_text = format!("{} {}", doc.title, doc.body);
         if doc.media_codes.is_empty() {
@@ -275,12 +283,9 @@ impl SearchEngine {
             doc.media_fingerprint = vertical::current().fingerprint(doc.doc_kind, &doc.media_meta);
         }
 
-        // 软门禁（噪音 / 引流广告 / 推广 / 跨频道复制广告）：入库 + 隐藏 + 原因标记，
-        // 不写全文索引、不向量化；内容索引页可翻开关恢复。
-        let mut hidden_reason: Option<GateReason> = match decision {
-            GateDecision::Hidden(reason) => Some(reason),
-            _ => None,
-        };
+        // 门禁未通过（安全红线 / 网赌 / 诈骗 / 关键词堆砌 / 噪音 / 广告 / 跨频道复制广告）：
+        // 一律入库 + 默认隐藏 + 原因标记，不写全文索引、不向量化；后台索引开关可翻回。
+        let mut hidden_reason: Option<GateReason> = decision.hidden_reason();
         if hidden_reason.is_none() && self.is_cross_posted_ad(&doc).await {
             hidden_reason = Some(GateReason::CrossPostedAd);
         }
@@ -385,45 +390,56 @@ impl SearchEngine {
     }
 
     /// Re-checks every stored post of a peer against the current rules (they change: lists
-    /// are edited, new checks are added). Unsafe posts are removed and the peer is handled
-    /// exactly as for a fresh hit; posts the gate now drops (lure ads, noise) are removed
-    /// without touching the peer.
+    /// are edited, new checks are added). Every failing row is kept in the data plane and
+    /// set hidden with its gate reason; the peer is handled exactly as for a fresh hit.
     pub async fn sweep_peer_documents(&self, peer_id: i64) -> Result<SweepOutcome> {
         let docs = self.storage.list_peer_top_documents(peer_id, 100_000).await?;
-        let mut unsafe_ids = Vec::new();
-        let mut dropped_ids = Vec::new();
-        let mut first_reason = None;
+        let mut hidden_ids = Vec::new();
+        let mut unsafe_hidden = 0usize;
+        let mut gated = 0usize;
+        let mut hard_detail: Option<String> = None;
+        let mut soft_detail: Option<String> = None;
         for doc in &docs {
-            match ValueGate::inspect(doc) {
-                Err(SousouError::SafetyBlocked(reason)) => {
-                    warn!("Safety sweep removes doc {}: {}", doc.doc_id, reason);
-                    unsafe_ids.push(doc.doc_id.clone());
-                    first_reason.get_or_insert(reason);
+            let inspection = ValueGate::inspect_with_detail(doc);
+            if let Some(reason) = inspection.decision.hidden_reason() {
+                let already_safety_hidden = doc.status == PEER_STATUS_HIDDEN
+                    && GateReason::from_code(&doc.gate_reason).is_some_and(GateReason::is_safety);
+                let newly_safety_hidden = reason.is_safety() && !already_safety_hidden;
+                if newly_safety_hidden {
+                    unsafe_hidden += 1;
+                    if let Some(detail) = inspection.safety_detail.clone() {
+                        if detail.contains("zero-tolerance") {
+                            hard_detail.get_or_insert(detail);
+                        } else {
+                            soft_detail.get_or_insert(detail);
+                        }
+                    }
                 }
-                Ok(GateDecision::Hidden(reason)) => {
-                    // 软门禁：改为隐藏 + 原因（DB 行保留，可人工翻回）。
+                // 门禁统一改为隐藏 + 原因（DB 行保留，可人工翻回）。
+                if doc.status != PEER_STATUS_HIDDEN || doc.gate_reason != reason.code() {
                     let mut hidden = doc.clone();
                     hidden.status = PEER_STATUS_HIDDEN.to_string();
                     hidden.gate_reason = reason.code().to_string();
                     let _ = self.storage.upsert_document(&hidden).await;
-                    dropped_ids.push(doc.doc_id.clone());
+                    if !reason.is_safety() {
+                        gated += 1;
+                    }
                 }
-                _ => {}
+                hidden_ids.push(doc.doc_id.clone());
             }
         }
-        if !dropped_ids.is_empty() {
+        if !hidden_ids.is_empty() {
             // 仅从全文/向量索引移除（DB 行保留为 hidden）。
-            self.lexical.remove_documents(&dropped_ids)?;
-            let _ = self.vector.remove_documents(&dropped_ids).await;
+            self.lexical.remove_documents(&hidden_ids)?;
+            let _ = self.vector.remove_documents(&hidden_ids).await;
         }
-        if let Some(reason) = &first_reason {
-            self.takedown_documents(&unsafe_ids).await?;
-            self.handle_blocked_document(peer_id, reason, unsafe_ids.len() as u32).await;
+        if let Some(reason) = hard_detail.or(soft_detail) {
+            self.handle_blocked_document(peer_id, &reason, unsafe_hidden as u32).await;
         }
-        Ok(SweepOutcome { unsafe_removed: unsafe_ids.len(), dropped: dropped_ids.len() })
+        Ok(SweepOutcome { unsafe_hidden, gated })
     }
 
-    /// A post failed the safety rules (it has already been refused or removed). A
+    /// A post tripped the safety rules (the row itself stays hidden in the data plane). A
     /// hard-block term takes the whole channel down. Otherwise the post alone goes; the
     /// channel is hidden for a human only once it has had `HOLD_AFTER_POST_HITS` such posts
     /// (stray hits in a big channel are usually bad reposts, not the channel).
@@ -449,7 +465,7 @@ impl SearchEngine {
         }
         let total = self.add_safety_post_hits(peer_id, hits).await;
         if total < *HOLD_AFTER_POST_HITS {
-            info!("Removed 1 unsafe post of peer {peer_id} ({total} so far): {reason}");
+            info!("Hid 1 unsafe post of peer {peer_id} ({total} so far): {reason}");
             return;
         }
         if let Ok(Some(peer)) = self.storage.get_peer(peer_id).await {
@@ -460,7 +476,7 @@ impl SearchEngine {
         self.record_safety_review(peer_id, "review", "csam_suspect", &format!("消息命中（{total} 条）：{reason}")).await;
     }
 
-    /// Running count of a peer's posts removed by the safety rules, kept across restarts
+    /// Running count of a peer's posts hidden by the safety rules, kept across restarts
     /// (one small settings row; hits are rare).
     async fn add_safety_post_hits(&self, peer_id: i64, hits: u32) -> u32 {
         let mut map: std::collections::HashMap<String, u32> = self

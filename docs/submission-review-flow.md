@@ -77,6 +77,14 @@
 - 若广告占满整页，第一页直接全部展示广告，不做自然位次计算；无广告页按 `4D / 3E / 2F / 1G`。
 - 配额配置化，不写死。
 
+### 4.5 内容全量入库、索引开关与标记（2026-12-21）
+
+- 管理后台是**数据面**：所有进入入库流程的内容（含安全红线、涉未成年、网赌、诈骗、关键词堆砌、低质、广告）都写 `indexed_documents`，不丢弃、不物理删除；`ValueGate` 只决定默认可见性，未通过时默认 `hidden + gate_reason`，不写全文/向量索引。
+- `gate_reason` 取值：`safety_redline` / `csam` / `gambling` / `fraud` / `keyword_stuffing` / `low_value_noise` / `lure_ad` / `promotion` / `cross_posted_ad`。
+- **索引开关不锁死**：后台可将任意隐藏行切换为 `indexed` 并写入全文索引（`has_vector` 为真时重建向量），关闭只从索引移除、DB 行保留。
+- 标记由 `sousou_algo::document_marks` 按 `DocKind` 分派：通用风险文本标记覆盖所有内容类型；视频垂类标记（诱饵短片/短视频预览）仅对 `Video` 生效。
+- `SafetySentinel` 检测、主体级风险累计/转人工及主体名称/简介硬红线黑名单逻辑保留；评分体系（`content_quality`、四榜算法）本轮保持现状，后续再做主体多维交叉评分。
+
 ## 5. 通过后的榜单副作用
 
 审核通过后由统一榜单重算（`recompute_rankings`）读取 `tg_peers` 当前状态/评级并生成四榜快照：

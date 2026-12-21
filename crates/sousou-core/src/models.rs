@@ -394,7 +394,7 @@ pub struct IndexedDocument {
     /// 内容可见性：indexed 已索引 / hidden 已隐藏（与主体状态同口径）。
     #[serde(default = "default_doc_status")]
     pub status: String,
-    /// 软门禁隐藏原因（空串 = 通过门禁）；见 `GateReason::code()`。
+    /// 门禁隐藏原因（空串 = 通过门禁）；见 `GateReason::code()`。
     #[serde(default)]
     pub gate_reason: String,
     pub published_at: DateTime<Utc>,

@@ -306,6 +306,27 @@ pub fn count_terms(haystack: &str, terms: &[String]) -> usize {
     terms.iter().filter(|t| !t.is_empty() && haystack.contains(t.as_str())).count()
 }
 
+// 内容风险评分：门禁、内容标记和审核共用的唯一实现。词表仍由后台编辑。
+pub const GAMBLING_THRESHOLD: u32 = 3;
+pub const FRAUD_THRESHOLD: usize = 2;
+
+/// 赌场推广得分：强词 2 分、弱词 1 分；达到 `GAMBLING_THRESHOLD` 判为网赌。
+pub fn gambling_score(text: &str) -> u32 {
+    let k = current();
+    let lower = text.to_lowercase();
+    count_terms(&lower, &k.gambling_strong) as u32 * 2 + count_terms(&lower, &k.gambling_weak) as u32
+}
+
+/// 诈骗 / 洗钱词命中数；达到 `FRAUD_THRESHOLD` 判为诈骗。
+pub fn fraud_hits(text: &str) -> usize {
+    count_terms(&text.to_lowercase(), &current().fraud)
+}
+
+/// 一条内容是否本身就是网赌或诈骗广告（用于入库分类标记，不再据此丢弃数据）。
+pub fn is_harmful_ad(text: &str) -> bool {
+    gambling_score(text) >= GAMBLING_THRESHOLD || fraud_hits(text) >= FRAUD_THRESHOLD
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

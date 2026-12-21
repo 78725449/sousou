@@ -10,7 +10,6 @@
 
 use regex::Regex;
 use sousou_algo::{keywords, SafetySentinel};
-use sousou_core::PEER_STATUS_INDEXED;
 use std::sync::LazyLock;
 
 /// Phone numbers and messenger ids in a description: "电话微信 19870051683", "vx: abc_123".
@@ -148,12 +147,13 @@ impl LanguageScope {
     }
 }
 
-// Casino scoring: strong terms count 2, weak ones 1; GAMBLING_THRESHOLD or more is gambling.
-// Fraud: FRAUD_THRESHOLD distinct terms. Term lists are editable in the admin console.
-const GAMBLING_THRESHOLD: u32 = 3;
+// 内容风险评分统一由 `sousou_algo::keywords` 提供；这里保留 re-export 供审核后台与既有调用。
+pub use sousou_algo::keywords::{
+    fraud_hits, gambling_score, is_harmful_ad, FRAUD_THRESHOLD, GAMBLING_THRESHOLD,
+};
+
 /// Directory-style names are only treated as link farms below this size.
 pub const SPAM_DIRECTORY_MAX_MEMBERS: i32 = 2000;
-const FRAUD_THRESHOLD: usize = 2;
 
 /// Strips URLs and @handles so link-heavy Chinese posts are not mistaken for English.
 fn strip_links(text: &str) -> String {
@@ -183,22 +183,6 @@ pub fn cjk_ratio(text: &str) -> f64 {
         return 0.0;
     }
     cjk as f64 / (cjk + other) as f64
-}
-
-pub fn gambling_score(text: &str) -> u32 {
-    let k = keywords::current();
-    let lower = text.to_lowercase();
-    keywords::count_terms(&lower, &k.gambling_strong) as u32 * 2 + keywords::count_terms(&lower, &k.gambling_weak) as u32
-}
-
-pub fn fraud_hits(text: &str) -> usize {
-    keywords::count_terms(&text.to_lowercase(), &keywords::current().fraud)
-}
-
-/// True for a single message that is itself a casino or fraud ad (dropped even inside an
-/// otherwise acceptable channel, e.g. a cross-promotion hub).
-pub fn is_harmful_ad(text: &str) -> bool {
-    gambling_score(text) >= GAMBLING_THRESHOLD || fraud_hits(text) >= FRAUD_THRESHOLD
 }
 
 /// 一条规则门禁检查的实测值与阈值（与结论同一次计算产出，随结论落库）。
@@ -467,6 +451,7 @@ pub fn username_rank(p: &sousou_core::TgPeer) -> (bool, usize, usize, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sousou_core::PEER_STATUS_INDEXED;
 
     fn sample(title: &str, about: &str, msgs: &[&str]) -> PeerSample {
         PeerSample {
