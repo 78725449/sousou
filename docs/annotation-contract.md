@@ -1,0 +1,103 @@
+# 标注契约 v1（Annotation Contract）
+
+> 2026-12-22，Wave A / P0-0 第一份落盘契约。对应 `docs/architecture-target.md` 2.2 节与 `docs/pipeline-rollout-plan.md` Wave A。
+> 目标：把“读时推导的展示标记”升级为通用标注层；旧 `marks.rs` 只保留 Badge 投影。
+
+## 1. 四个概念分开
+
+| 概念 | 含义 | 存放 |
+|---|---|---|
+| `Annotation` 标注 | 带来源/证据/版本的标签或分数记录 | 标注表（唯一事实） |
+| `Representation` 表示 | 嵌入向量、簇 ID、指纹 | 向量库 / 标注（cluster_id） |
+| `Feature` 特征 | 供排序/策略读取的派生数值 | 特征水合（读时） |
+| `Badge` 徽章 | 界面展示（emoji+label） | 从标注投影，不落库 |
+
+## 2. Annotation 记录
+
+- `subject_type`：`content`（`doc_id`）或 `peer`（`peer_id`）
+- `key`：Taxonomy 中的键
+- `value`：`bool` / `number` / `text` / `tags`（字符串数组）
+- `confidence`：0~1（事实类 1.0）
+- `source`：`rule` | `model` | `human` | `import`
+- `source_version`：规则集/模型版本（重打依据）
+- `evidence`：规则 id、关键词片段、模型名、人工备注（JSON）
+- `status`：`active` | `superseded` | `retired`
+- `created_at` / `updated_at` / `expires_at`（仅评估类）
+
+**来源优先级**：安全红线（SafetySentinel，硬前置不可覆盖）> `human` > `rule` > `model` > `import`。同一 `(subject_type, subject_id, key)` 只允许一条 `active`；新值写入时旧 active 变 `superseded`，历史保留。
+
+## 3. Taxonomy v1（注册表，非写死枚举）
+
+每个 key 声明：facet、值类型、允许来源、索引策略（none / fast_field / facet / tag）、基数上限、是否可人工改、是否硬红线、主体聚合方式、TTL。
+
+### 3.1 v1 已启用 key（第一批）
+
+| key | facet | 类型 | 来源 | 索引策略 | 人工可改 | 硬红线 | 说明 |
+|---|---|---|---|---|---|---|---|
+| doc_kind | fact | text | rule | fast_field | 否 | 否 | 与 DocMapping 既有字段一致 |
+| media_kind | fact | text | rule | fast_field | 否 | 否 | video / photo / audio / file / sticker / none |
+| published_at | fact | number | rule | none（后续 fast） | 否 | 否 | unix 秒 |
+| has_media | fact | bool | rule | fast_field | 否 | 否 | 是否带媒体 |
+| media_codes | fact | tags | rule | none（高基数） | 是 | 否 | 番号/资源码 |
+| source_peer_id | fact | number | rule | none | 否 | 否 | 来源主体 |
+| adult | safety | bool | rule/model/human | fast_field | 是 | 否 | 成人/NSFW |
+| gambling | safety | bool | rule/model/human | fast_field | 是 | 否 | 网赌 |
+| fraud | safety | bool | rule/model/human | fast_field | 是 | 否 | 诈骗/洗钱 |
+| keyword_stuffing | safety | bool | rule/model/human | fast_field | 是 | 否 | 关键词堆砌 |
+| low_quality | safety | bool | rule/model/human | none | 是 | 否 | 低质/噪声 |
+| ad | safety | bool | rule/model/human | fast_field | 是 | 否 | 违规广告/引流 |
+| illegal | safety | bool | rule/model/human | fast_field | 是 | 否 | 违法（非红线类） |
+| safety_redline | safety | bool | rule | fast_field | 否 | 是 | 安全红线（硬前置） |
+| csam_suspect | safety | bool | rule/model | fast_field | 否（人工只能加重） | 是 | 涉未成年嫌疑 |
+| invalid | quality | bool | rule | none | 否 | 否 | 无效主体（质量分为 Invalid） |
+| off_language | quality | bool | rule/human | none | 是 | 否 | 非中文主体（审核原因） |
+| too_small | quality | bool | rule/human | none | 是 | 否 | 规模太小（审核原因） |
+| spam_directory | safety | bool | rule/human | none | 是 | 否 | 导航刷量（审核原因） |
+| pure_ad | safety | bool | rule/human | none | 是 | 否 | 纯广告号（审核原因） |
+| needs_human | editorial | bool | rule/human | none | 是 | 否 | 需人工判断（审核原因） |
+| lure | quality | bool | rule | none | 是 | 否 | 诱饵短片（视频） |
+| short_preview | quality | bool | rule | none | 否 | 否 | 短视频预览（视频） |
+| duplicate | relation | bool | rule | none | 是 | 否 | 跨频道重复（simhash 簇） |
+| content_cluster_id | relation | text | rule | none（高基数） | 否 | 否 | simhash 指纹（十六进制） |
+| impersonation | safety | bool | rule/model/human | none（主体） | 是 | 否 | 高仿（peer） |
+
+### 3.2 v1 已登记、待启用（planned）
+
+`topic_l1` / `topic_l2`（语义主题，rule/model；后续 fast/facet）、`entities`（tags，高基数）、`language`（fact，rule/model，fast）、`quality_tier`（quality）、`violence` / `spam` / `ad_solicitation`（safety）、`similar_peers` / `forward_of`（relation）、`editorial_category` / `rating_tier` / `review_reason` / `featured`（editorial，human）、`impression` / `click` / `not_interested` / `report` / `fatigue`（behavior 投影）。
+
+## 4. Annotator 适配器
+
+- 契约：`Annotator { id, version, keys(), annotate(ctx) -> Vec<Annotation> }`，纯函数、可批量；`ctx` 含内容（`IndexedDocument`）或主体 + 上下文（如 `duplicate`）。
+- 第一批规则标注器（全部 source=rule）：
+  - **Facts**：doc_kind / media_kind / published_at / has_media / media_codes / source_peer_id；
+  - **Safety**：读 `gate_reason`（safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad·promotion·cross_posted_ad / policy）+ 文本阈值（keywords::gambling_score / fraud_hits / is_keyword_stuffed）+ `is_nsfw`；
+  - **VideoQuality**：`video_vertical::evaluate_video_quality` → lure / short_preview（仅 Video）；
+  - **Relation**：`duplicate`（调用方传入跨频道重复判定）；`content_cluster_id` 由 simhash 生成（非 0 时）；
+  - **Peer**：is_nsfw → adult；impersonation_risk → impersonation；门禁/审核 reason → 对应 safety 标注。
+- 旧 `marks.rs`：改为 `BadgeProjector`，从 `annotate_document/annotate_peer` 的结果派生 emoji+label，不再自行判定。
+
+## 5. 存储（迁移 0051）
+
+`annotations` 表：`id`、`subject_type`、`subject_id`、`key`、`value`(jsonb)、`confidence`、`source`、`source_version`、`evidence`(jsonb)、`status`、`created_at`、`updated_at`、`expires_at`；唯一部分索引 `(subject_type, subject_id, key) WHERE status='active'`；按 `(subject_type, subject_id)` 与 `(key, status)` 建索引。内存实现同契约。
+
+存储接口（`StorageRepository`）：`upsert_annotations(&[Annotation])`（把旧 active 置 superseded 后插入新 active，返回写入数）、`list_annotations(subject_type, subject_id)`（仅 active，按 key 排序）。
+
+## 6. 管线时序
+
+1. **入库同步**（`SearchEngine::store_document`）：事实 + 红线 + 规则风险 → 写标注；决定 `gate_reason` 与是否隐藏。
+2. **入库后异步**（后续）：主题分类、AI 初筛、跨频道聚类、模型 → 追加 model 标注，不阻塞入库。
+3. **审核抽屉**：读标注 + 证据；人工修改写 source=human（红线除外）。
+4. **版本重打**：按 `source_version` 只重算受影响 key；旧值 superseded。
+5. **主体聚合**（`SubjectProfiler`，后续）：内容标注 → peer 画像。
+
+## 7. 消费方（五处）
+
+索引投影（fast field / facet / tag）· Visibility Policy（决策 + reason_codes）· 特征与排序/发现 · 审核与后台（证据/人工修正）· 统计与主体画像。
+
+## 8. 验收（P0-0）
+
+1. 标注表 + Taxonomy 注册表 + Annotation/Annotator 契约落 `sousou-core`；
+2. 现有 marks/ValueGate/video_vertical/keywords/simhash 全部由 Annotator 驱动，旧读时判定删除（marks 只做投影）；
+3. ≥5 个 key 进入 DocMapping 并被检索过滤/分面使用（Wave A 后半）；
+4. 审核抽屉显示来源/证据并可人工修正（Wave A 后半）；
+5. 版本重打一条命令可跑通并有测试（Wave A 后半）。

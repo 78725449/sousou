@@ -420,12 +420,14 @@ impl SearchEngine {
             doc.status = PEER_STATUS_HIDDEN.to_string();
             doc.gate_reason = reason.code().to_string();
             self.storage.upsert_document(&doc).await?;
+            self.persist_document_annotations(&doc).await;
             // 已隐藏内容不进全文/向量索引（防止旧索引残留被搜到）。
             // 删除由调用方执行；批量入库时合并为一次 commit。
             return Ok(StoredDocument::Hidden(doc.doc_id));
         }
 
         self.storage.upsert_document(&doc).await?;
+        self.persist_document_annotations(&doc).await;
         let policy = IndexPolicy::for_document(&doc);
         if policy.lexical && policy.vector {
             Ok(StoredDocument::Hybrid(doc))
@@ -443,6 +445,17 @@ impl SearchEngine {
     /// The same promotional text already sits in at least two *other* channels: a placed ad.
     /// It must point at another chat; the advertiser's own copy (it names itself) is kept,
     /// and plain reposts of news without a foreign link are left alone.
+    /// 标注层（P0-0）：入库同步阶段把规则标注写入 annotations 表（失败不阻塞入库主流程，只记日志）。
+    async fn persist_document_annotations(&self, doc: &IndexedDocument) {
+        let annotations = sousou_algo::annotate_document(doc, false);
+        if annotations.is_empty() {
+            return;
+        }
+        if let Err(e) = self.storage.upsert_annotations(&annotations).await {
+            warn!("persist annotations failed for {}: {e}", doc.doc_id);
+        }
+    }
+
     async fn is_cross_posted_ad(&self, doc: &IndexedDocument) -> bool {
         if !is_cross_post_candidate(doc) {
             return false;

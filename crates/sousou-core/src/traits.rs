@@ -627,6 +627,11 @@ pub trait StorageRepository: Send + Sync {
     /// 用户会话游标（换一批/分页去重；后续多节点共享）。
     async fn get_user_session(&self, tg_user_id: i64, surface: &str) -> Result<Option<UserSession>>;
     async fn upsert_user_session(&self, session: &UserSession) -> Result<UserSession>;
+    // --- 统一标注层（Annotation Layer，P0-0） ---
+    /// 写入标注：同 (subject_type, subject_id, key) 的旧 active 置 superseded 后插入新 active；返回新写入条数。
+    async fn upsert_annotations(&self, annotations: &[crate::annotation::Annotation]) -> Result<usize>;
+    /// 列出某主体当前 active 标注（按 key 升序）。
+    async fn list_annotations(&self, subject_type: &str, subject_id: &str) -> Result<Vec<crate::annotation::Annotation>>;
     /// 单个关键词在 `[from, to)` 内的实际搜索次数（关键词排名查价/广告曝光口径）。
     async fn keyword_search_count(
         &self,

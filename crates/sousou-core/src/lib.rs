@@ -1,4 +1,4 @@
-﻿pub mod discover;
+pub mod discover;
 pub mod discovery;
 pub mod ads;
 pub mod earning;
@@ -15,12 +15,14 @@ pub mod notify;
 pub mod digest;
 pub mod traits;
 pub mod traffic;
+pub mod annotation;
 pub mod user;
 
 pub use config::{AppConfig, BotEndpointConfig, EmbeddingMode, RankingWeights, SharedWeights};
 pub use error::{Result, SousouError};
 pub use index_contract::*;
 pub use ads::*;
+pub use annotation::*;
 pub use content_boards::*;
 pub use digest::*;
 pub use discovery::*;

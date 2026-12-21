@@ -68,6 +68,7 @@ pub struct MemoryStorage {
     user_profiles: DashMap<i64, TgUserProfile>,
     user_preferences: DashMap<i64, UserPreference>,
     user_sessions: RwLock<HashMap<(i64, String), UserSession>>,
+    annotations: RwLock<Vec<Annotation>>,
 }
 
 #[derive(Clone)]
@@ -352,6 +353,7 @@ impl MemoryStorage {
             user_profiles: DashMap::new(),
             user_preferences: DashMap::new(),
             user_sessions: RwLock::new(HashMap::new()),
+            annotations: RwLock::new(Vec::new()),
         };
         store.seed_demo_submissions();
         store
@@ -2286,6 +2288,67 @@ impl StorageRepository for MemoryStorage {
             .write()
             .insert((row.tg_user_id, row.surface.clone()), row.clone());
         Ok(row)
+    }
+
+    async fn upsert_annotations(&self, annotations: &[Annotation]) -> Result<usize> {
+        let now = Utc::now();
+        let mut rows = self.annotations.write();
+        let mut next_id = rows.iter().map(|r| r.id).max().unwrap_or(0);
+        let mut written = 0usize;
+        for item in annotations {
+            if item.key.trim().is_empty() || item.subject_id.trim().is_empty() {
+                continue;
+            }
+            let active_idx: Vec<usize> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    r.status == AnnotationStatus::Active
+                        && r.subject_type == item.subject_type
+                        && r.subject_id == item.subject_id
+                        && r.key == item.key
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if active_idx.iter().any(|i| {
+                let r = &rows[*i];
+                r.value == item.value
+                    && r.source == item.source
+                    && r.source_version == item.source_version
+                    && r.evidence == item.evidence
+            }) {
+                continue;
+            }
+            for i in active_idx {
+                rows[i].status = AnnotationStatus::Superseded;
+                rows[i].updated_at = Some(now);
+            }
+            next_id += 1;
+            let mut row = item.clone();
+            row.id = next_id;
+            row.status = AnnotationStatus::Active;
+            row.created_at = Some(now);
+            row.updated_at = Some(now);
+            rows.push(row);
+            written += 1;
+        }
+        Ok(written)
+    }
+
+    async fn list_annotations(&self, subject_type: &str, subject_id: &str) -> Result<Vec<Annotation>> {
+        let mut rows: Vec<Annotation> = self
+            .annotations
+            .read()
+            .iter()
+            .filter(|r| {
+                r.status == AnnotationStatus::Active
+                    && r.subject_type.as_str() == subject_type
+                    && r.subject_id == subject_id
+            })
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(rows)
     }
 
     async fn get_metrics(&self) -> Result<SystemMetrics> {

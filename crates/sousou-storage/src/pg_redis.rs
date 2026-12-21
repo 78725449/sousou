@@ -49,6 +49,7 @@ const ADMISSION_REVIEW_SQL: &str = include_str!("../../../migrations/0047_admiss
 const VISIBILITY_STATUS_SQL: &str = include_str!("../../../migrations/0048_visibility_status.sql");
 const CRAWL_CHECKPOINT_LEASE_SQL: &str = include_str!("../../../migrations/0049_crawl_checkpoint_lease.sql");
 const USER_PREFERENCES_SESSIONS_SQL: &str = include_str!("../../../migrations/0050_user_preferences_sessions.sql");
+const ANNOTATIONS_SQL: &str = include_str!("../../../migrations/0051_annotations.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -382,6 +383,7 @@ impl PostgresRedisStorage {
             ("0048_visibility_status", VISIBILITY_STATUS_SQL),
             ("0049_crawl_checkpoint_lease", CRAWL_CHECKPOINT_LEASE_SQL),
             ("0050_user_preferences_sessions", USER_PREFERENCES_SESSIONS_SQL),
+            ("0051_annotations", ANNOTATIONS_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -3569,6 +3571,97 @@ impl StorageRepository for PostgresRedisStorage {
             seen_keys: row.get("seen_keys"),
             updated_at: row.get("updated_at"),
         })
+    }
+
+    async fn upsert_annotations(&self, annotations: &[Annotation]) -> Result<usize> {
+        let mut written = 0usize;
+        for item in annotations {
+            if item.key.trim().is_empty() || item.subject_id.trim().is_empty() {
+                continue;
+            }
+            let value = serde_json::to_value(&item.value).unwrap_or(serde_json::Value::Null);
+            let existing = sqlx::query(
+                "SELECT id, value, source, source_version, evidence FROM annotations \
+                 WHERE subject_type = $1 AND subject_id = $2 AND key = $3 AND status = 'active'",
+            )
+            .bind(item.subject_type.as_str())
+            .bind(&item.subject_id)
+            .bind(&item.key)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+            if let Some(row) = existing {
+                let same = row.get::<serde_json::Value, _>("value") == value
+                    && row.get::<String, _>("source") == item.source.as_str()
+                    && row.get::<String, _>("source_version") == item.source_version
+                    && row.get::<serde_json::Value, _>("evidence") == item.evidence;
+                if same {
+                    continue;
+                }
+                let id: i64 = row.get("id");
+                sqlx::query("UPDATE annotations SET status = 'superseded', updated_at = NOW() WHERE id = $1")
+                    .bind(id)
+                    .execute(&self.pg)
+                    .await
+                    .map_err(db_err)?;
+            }
+            sqlx::query(
+                "INSERT INTO annotations \
+                 (subject_type, subject_id, key, value, confidence, source, source_version, evidence, status, created_at, updated_at, expires_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', NOW(), NOW(), $9)",
+            )
+            .bind(item.subject_type.as_str())
+            .bind(&item.subject_id)
+            .bind(&item.key)
+            .bind(&value)
+            .bind(item.confidence.clamp(0.0, 1.0))
+            .bind(item.source.as_str())
+            .bind(&item.source_version)
+            .bind(&item.evidence)
+            .bind(item.expires_at)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+            written += 1;
+        }
+        Ok(written)
+    }
+
+    async fn list_annotations(&self, subject_type: &str, subject_id: &str) -> Result<Vec<Annotation>> {
+        let rows = sqlx::query(
+            "SELECT * FROM annotations WHERE subject_type = $1 AND subject_id = $2 AND status = 'active' ORDER BY key ASC",
+        )
+        .bind(subject_type)
+        .bind(subject_id)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let raw_value: serde_json::Value = r.get("value");
+                let value = serde_json::from_value::<AnnotationValue>(raw_value)
+                    .unwrap_or_else(|_| AnnotationValue::Text(String::new()));
+                Annotation {
+                    id: r.get("id"),
+                    subject_type: SubjectType::from_str(&r.get::<String, _>("subject_type"))
+                        .unwrap_or(SubjectType::Content),
+                    subject_id: r.get("subject_id"),
+                    key: r.get("key"),
+                    value,
+                    confidence: r.get("confidence"),
+                    source: AnnotationSource::from_str(&r.get::<String, _>("source"))
+                        .unwrap_or(AnnotationSource::Rule),
+                    source_version: r.get("source_version"),
+                    evidence: r.get("evidence"),
+                    status: AnnotationStatus::from_str(&r.get::<String, _>("status"))
+                        .unwrap_or(AnnotationStatus::Active),
+                    created_at: Some(r.get("created_at")),
+                    updated_at: Some(r.get("updated_at")),
+                    expires_at: r.get("expires_at"),
+                }
+            })
+            .collect())
     }
 
     async fn get_metrics(&self) -> Result<SystemMetrics> {
