@@ -16,6 +16,7 @@
 
 ## 已完成（最近）
 
+- **参考项目精髓审计（三遍迭代，2026-12-22）**：新增 `docs/reference-essence-audit-2026-12-22.md`，对本地 `suoyin/tantivy`、`suoyin/quickwit`、`suoyin/the-algorithm` 三仓库逐项审计（第 1 遍 70 项机制清单 → 第 2 遍逐条对照现状 → 第 3 遍 P0/P1/P2 杠杆排序 + 明确不抄清单 + 15 维防漏检查表）；作为待确认的架构输入，不改变 `architecture-target.md` 总纲；确认后折入总纲并同步状态标记。
 - **文档真实性核对 + 配额小修（2026-12-21）**：逐项核对 `docs/architecture-target.md` 与代码，加入实现状态图例（✅ 已落地 / 🟡 部分或逻辑形态 / 📋 仅设计位 / ⚠️ 口径偏差），对参考机制对照表、端口适配器、领域对象、分层、多节点各节、阶段 0~6 与验收清单逐项标注真实现状；新增「文档中尚无代码对象的领域/端口」清单及可插拔度、展示/用例耦合、角色配置化、IndexSplit 元数据、副作用同步、测试缺口等条目；D/E/F/G 配额从写死 `[4,3,2,1]` 收敛为 `app_settings.tier_quotas_defg`（启动时载入搜索管线、发现页与日报，缺失/非法回退默认，含解析与广告扣减单测）；⚠️ 后台可视编辑入口待系统设置页统一收口。
 - **2026-12-21 里程碑契约落盘**：新增 `docs/architecture-target.md`（目标架构/领域模型/多节点约束/影响面地图/验收基线），同步 `AGENTS.md` 与 `docs/submission-review-flow.md`、`docs/discover-more-slot-contract.md`。
 - **阶段 1 首项**：`full` 采集阶段的 `stop_at` 改为 0（完整补历史），不再复用浅采写入的 `last_crawled_msg_id`；新增 `can_page_history` 单元测试。
