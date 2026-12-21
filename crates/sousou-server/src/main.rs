@@ -95,6 +95,38 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // 5.0 每日日报 Consumer：复用 bot_jobs / notify_templates，不新建通知层。
+    // 北京时间 09:00 之后，每天为 digest_subscribed=true 的用户入队一次（dedupe_key 幂等）。
+    {
+        let eng = engine.clone();
+        let mut rx = shutdown_rx.clone();
+        let bot_username = config.bot_endpoints.first().map(|b| b.username.clone());
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(600));
+            loop {
+                tokio::select! {
+                    _ = rx.changed() => break,
+                    _ = ticker.tick() => {
+                        let now = chrono::Utc::now();
+                        if !sousou_core::digest::digest_send_window_open(now) {
+                            continue;
+                        }
+                        let Some(bot) = bot_username.clone() else { continue };
+                        let (queued, total) = sousou_core::digest::enqueue_daily_digests_now(
+                            eng.storage.as_ref(),
+                            &bot,
+                            now,
+                        )
+                        .await;
+                        if queued > 0 {
+                            info!(queued, total, "Daily digests enqueued");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     // 5. Multi-Bot Matrix Frontend (`SafeIos` Main Bot + `FullAccess` Unrestricted Video Sub-Bots)
     let payment = sousou_payments::PaymentService::from_config(&config, engine.storage.clone());
     if let Some(service) = &payment {

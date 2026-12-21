@@ -8,6 +8,7 @@ use crate::earning::{
 use crate::models::*;
 use crate::user::{UserPreference, UserSession};
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
@@ -37,6 +38,17 @@ pub trait CandidateSource: Send + Sync {
         request: &SearchRequest,
         limit: usize,
     ) -> Result<Vec<RecalledCandidate>>;
+}
+
+/// 单个 BOT 渠道某一天的运营增长（克隆 BOT 抽屉「每日增长」数据源）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BotDailyGrowth {
+    /// YYYY-MM-DD（北京时间）。
+    pub day: String,
+    pub active_users: i64,
+    pub search_tasks: i64,
+    pub impressions: i64,
+    pub clicks: i64,
 }
 
 #[async_trait]
@@ -565,6 +577,18 @@ pub trait StorageRepository: Send + Sync {
     async fn bot_last_activity_times(&self) -> Result<HashMap<String, DateTime<Utc>>>;
     /// 记录 BOT 实际处理了一次更新（最后活跃时间，节流由调用方负责）。
     async fn touch_bot_instance_last_seen(&self, bot_username: &str) -> Result<bool>;
+    /// 各 BOT 近 days 天的每日增长（活跃用户 / 搜索任务 / 曝光 / 点击），用于克隆 BOT 抽屉。
+    async fn bot_daily_growth(
+        &self,
+        bot_username: &str,
+        days: i32,
+    ) -> Result<Vec<BotDailyGrowth>>;
+    /// 跨所有渠道的最近搜索任务（用于按 bot_username 归因的每日增长聚合）。
+    async fn list_recent_search_tasks(&self, limit: usize) -> Result<Vec<SearchTask>>;
+    /// 已订阅日报的用户（user_preferences.digest_subscribed = true）。
+    async fn list_digest_subscribers(&self) -> Result<Vec<i64>>;
+    /// 统一事件按时间读取（用于按 bot_username 归因的每日增长聚合）。
+    async fn list_traffic_events_since(&self, since: DateTime<Utc>, limit: usize) -> Result<Vec<TrafficEvent>>;
 
     // --- Settings, audit trail, analytics ---
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>>;

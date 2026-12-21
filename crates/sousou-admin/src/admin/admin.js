@@ -1686,11 +1686,23 @@ async function renderUserList(params) {
     {
       label: '频道/群组/bot',
       num: true,
-      render: (u) => h('a', {
-        href: hashFor('collection', { source: u.tg_user_id }),
-        title: '该用户的频道 / 群组 / 克隆 BOT 数',
-        text: `${fmtNum(u.channel_count || 0)}/${fmtNum(u.group_count || 0)}/${fmtNum(u.bot_count || 0)}`,
-      }),
+      render: (u) => {
+        const link = (kind, count) => {
+          const n = fmtNum(count || 0);
+          if (!count) return h('span', { class: 'muted', text: n });
+          return h('a', {
+            href: kind === 'bot'
+              ? hashFor('cloned-bots', { source: u.tg_user_id })
+              : hashFor('collection', { source: u.tg_user_id, kind }),
+            title: kind === 'channel' ? '该用户的频道（收录管理）' : kind === 'group' ? '该用户的群组（收录管理）' : '该用户克隆的 BOT',
+            text: n,
+          });
+        };
+        return h('span', { class: 'row' },
+          link('channel', u.channel_count), h('span', { class: 'muted', text: '/' }),
+          link('group', u.group_count), h('span', { class: 'muted', text: '/' }),
+          link('bot', u.bot_count));
+      },
     },
     {
       label: '状态',
@@ -2713,7 +2725,8 @@ const SECTIONS = [
   { id: 'system-settings', group: '系统管理', label: '系统设置', title: '系统设置', desc: '服务状态、索引指标与后台任务心跳；敏感配置由环境变量管理。', render: renderSystemSettings },
   { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
   { id: 'bots', group: 'BOT管理', label: '菜单编排', title: '菜单编排', desc: '仿手机预览的多级菜单树设计器：与线上 Bot 共用同一份 PageView 与实时预览。', render: renderBots },
-  { id: 'sub-bots', group: 'BOT管理', label: 'BOT列表', title: 'BOT列表', desc: '系统级多 BOT 与用户克隆 BOT；按受益人管理，名称须包含品牌关键词。', render: renderSubBots },
+  { id: 'sub-bots', group: 'BOT管理', label: '系统BOT', title: '系统BOT', desc: '系统级多 BOT（env 主 BOT + 后台添加的系统 BOT）；按受益人管理，名称须包含品牌关键词。', render: renderSubBots },
+  { id: 'cloned-bots', group: 'BOT管理', label: '克隆BOT', title: '克隆BOT', desc: '用户克隆 BOT：来源（owner 用户）/ 渠道 / 类型 / 近 7 天活跃用户 / 功能状态 / 每日增长抽屉。', render: renderClonedBots },
   { id: 'keywords', group: '运维管理', hidden: true, label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderHitRules },
   { id: 'ranking', group: '系统管理', label: '排序调试', title: '排序调试', desc: '调整排序权重，并用真实查询查看每条结果的得分构成。', render: renderRanking },
   { id: 'audit', group: '系统管理', label: '操作日志', title: '操作日志', desc: '资金、内容治理、收录审核和系统操作的记录。', render: renderAudit },
@@ -2779,7 +2792,7 @@ const NAV_GROUPS = [
   { id: 'marketing', label: '营销管理', icon: 'marketing', sections: ['ad-slots', 'ads-list'] },
   { id: 'finance', label: '财务管理', icon: 'finance', sections: ['finance-overview', 'earning-rules', 'payments', 'withdrawals', 'transactions', 'payment-channels'] },
   { id: 'crawler', label: '任务管理', icon: 'crawler', sections: ['task-queue'] },
-  { id: 'bots', label: 'BOT管理', icon: 'bots', sections: ['bots', 'sub-bots'] },
+  { id: 'bots', label: 'BOT管理', icon: 'bots', sections: ['bots', 'sub-bots', 'cloned-bots'] },
   { id: 'system', label: '系统管理', icon: 'system', sections: ['system-settings', 'permissions', 'ranking', 'audit'] },
 ];
 
@@ -4511,7 +4524,7 @@ async function renderSubBots(params = new URLSearchParams()) {
   const beneficiary = params.get('beneficiary') || 'all';
   const status = params.get('status') || 'all';
   const q = params.get('q') || '';
-  const qs = new URLSearchParams({ channel, beneficiary, status, q });
+  const qs = new URLSearchParams({ channel, beneficiary, status, q, tab: 'system' });
   const data = await api('/api/admin/bot-instances?' + qs.toString());
   const rows = Array.isArray(data.instances) ? data.instances : [];
   const channels = Array.isArray(data.channels) ? data.channels : [];
@@ -4687,6 +4700,115 @@ async function renderSubBots(params = new URLSearchParams()) {
   const body = h('div', {});
   if (data.token_encryption_configured === false) {
     body.append(h('div', { class: 'callout' }, '尚未配置 BOT_TOKEN_ENC_KEY：BOT Token 无法加密，添加会被拒绝。请在服务端环境变量中设置后重启。'));
+  }
+  body.append(toolbar, table);
+  return { body, actions: [] };
+}
+
+async function renderClonedBots(params = new URLSearchParams()) {
+  const source = params.get('source') || 'all';
+  const status = params.get('status') || 'all';
+  const q = params.get('q') || '';
+  const qs = new URLSearchParams({ source, status, q });
+  const data = await api('/api/admin/cloned-bots?' + qs.toString());
+  const rows = Array.isArray(data.instances) ? data.instances : [];
+  const activeDays = Number(data.active_user_window_days) || 7;
+  const go = (patch) => {
+    location.hash = hashFor('cloned-bots', { source, status, q: q || null, ...patch });
+  };
+
+  const sourceCell = (b) => {
+    const p = b.source_profile || {};
+    const uid = b.source_uid || b.owner_tg_uid || 0;
+    const nickname = (p.nickname || '').trim();
+    const username = (p.username || '').trim();
+    const top = nickname || (username ? `@${username}` : `用户 ${uid}`);
+    const bottom = username ? `@${username}` : String(uid);
+    return h('div', { class: 'cell-main' },
+      h('b', { text: top, title: `UID ${uid}` }),
+      h('span', { class: 'sub' },
+        username ? extLink(`https://t.me/${username}`, bottom) : bottom,
+        h('span', { class: 'muted', text: ` · UID ${uid}` })));
+  };
+
+  const featureChips = (b) => {
+    const chips = [];
+    chips.push(b.is_active ? h('span', { class: 'chip good', text: '启用' }) : h('span', { class: 'chip bad', text: '停用' }));
+    chips.push(b.profile_aligned ? h('span', { class: 'chip good', text: '资料对齐' }) : h('span', { class: 'chip bad', text: `资料漂移${(b.profile_drift || []).length ? '：' + b.profile_drift.join('/') : ''}` }));
+    chips.push(b.revenue_enabled ? h('span', { class: 'chip good', text: '收益正常' }) : h('span', { class: 'chip warn', text: '收益暂停' }));
+    chips.push(h('span', { class: 'chip', text: b.profile_mode || 'full_access' }));
+    return h('div', { class: 'row wrap' }, ...chips);
+  };
+
+  const growthBtn = (b) => button('每日增长', async () => {
+    const g = await api(`/api/admin/bot-instances/${encodeURIComponent(b.bot_username)}/growth?days=7`);
+    const daily = Array.isArray(g.daily) ? g.daily : [];
+    const rowsHtml = daily.map((d) => h('tr', {},
+      h('td', { text: d.day }),
+      h('td', { class: 'num', text: fmtNum(d.active_users || 0) }),
+      h('td', { class: 'num', text: fmtNum(d.search_tasks || 0) }),
+      h('td', { class: 'num', text: fmtNum(d.impressions || 0) }),
+      h('td', { class: 'num', text: fmtNum(d.clicks || 0) })));
+    const table = h('table', { class: 'table' },
+      h('thead', {}, h('tr', {},
+        h('th', { text: '日期' }), h('th', { text: '活跃用户' }), h('th', { text: '搜索任务' }),
+        h('th', { text: '曝光' }), h('th', { text: '点击' }))),
+      h('tbody', {}, ...rowsHtml));
+    openDrawer(`@${b.bot_username} · 每日增长`, h('div', {},
+      drawerSection('近 7 天（按渠道归因）', table),
+      drawerSection('当前状态', h('div', { class: 'row wrap' }, featureChips(b)))));
+  }, 'btn btn-sm');
+
+  const toggleBtn = (b) => button(b.is_active ? '停用' : '启用', async () => {
+    await api(`/api/admin/bot-instances/${encodeURIComponent(b.bot_username)}/active`, {
+      method: 'POST', body: { active: !b.is_active },
+    });
+    toast(b.is_active ? '已停用' : '已启用');
+    await afterMutation();
+  }, 'btn btn-sm');
+
+  const table = dataTable({
+    caption: '克隆BOT',
+    rows,
+    empty: (q || source !== 'all' || status !== 'all')
+      ? '没有符合筛选条件的克隆 BOT。'
+      : '还没有用户克隆 BOT。用户在系统 BOT 首页最后一行「克隆机器人」创建。',
+    columns: [
+      { label: '来源', render: sourceCell },
+      {
+        label: '渠道',
+        render: (b) => h('div', { class: 'cell-main' },
+          h('b', { text: b.bot_name || `@${b.bot_username}` }),
+          h('span', { class: 'sub' }, extLink(`https://t.me/${b.bot_username}`, `@${b.bot_username}`))),
+      },
+      { label: '类型', render: (b) => h('span', { class: 'chip', text: '克隆 BOT' }) },
+      {
+        label: '人数',
+        num: true,
+        render: (b) => h('span', {
+          title: `近 ${activeDays} 天在该渠道有搜索任务的去重用户数`,
+          text: fmtNum(b.active_users || 0),
+        }),
+      },
+      { label: '功能状态', render: featureChips },
+      { label: '操作', render: (b) => h('div', { class: 'row wrap' }, growthBtn(b), toggleBtn(b)) },
+    ],
+  });
+
+  const searchInput = h('input', {
+    type: 'search', value: q, placeholder: 'BOT 名称 / @用户名 / ID / 来源 UID',
+    'aria-label': '搜索克隆 BOT',
+  });
+  searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') go({ q: searchInput.value.trim() }); });
+  const statusOptions = [['all', '全部状态'], ['active', '启用'], ['inactive', '停用']];
+  const toolbar = h('div', { class: 'toolbar' },
+    filterSelect('status', status, statusOptions, '状态', (v) => go({ status: v })),
+    h('div', { class: 'searchbox grow' }, h('span', { class: 'ico', text: '🔍' }), searchInput),
+    button('搜索', () => go({ q: searchInput.value.trim() }), 'btn btn-sm btn-primary'),
+    refreshButton());
+  const body = h('div', {});
+  if (source !== 'all') {
+    body.append(h('div', { class: 'callout' }, `当前按来源 UID ${source} 过滤。`, ' ', h('a', { href: hashFor('cloned-bots', {}), text: '查看全部' })));
   }
   body.append(toolbar, table);
   return { body, actions: [] };

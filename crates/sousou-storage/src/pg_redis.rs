@@ -4992,6 +4992,107 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(result.rows_affected() > 0)
     }
 
+    async fn bot_daily_growth(&self, bot_username: &str, days: i32) -> Result<Vec<BotDailyGrowth>> {
+        let bot = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let days = days.clamp(1, 90);
+        let today = sousou_core::earning::beijing_day(Utc::now());
+        let mut out: Vec<BotDailyGrowth> = (0..days)
+            .rev()
+            .map(|i| BotDailyGrowth {
+                day: (today - chrono::Duration::days(i as i64)).format("%Y-%m-%d").to_string(),
+                ..Default::default()
+            })
+            .collect();
+        let index: HashMap<String, usize> = out
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (g.day.clone(), i))
+            .collect();
+        let task_rows = sqlx::query(
+            r#"
+            SELECT to_char((created_at AT TIME ZONE 'Asia/Shanghai')::date, 'YYYY-MM-DD') AS day,
+                   COUNT(*)::bigint AS tasks,
+                   COUNT(DISTINCT tg_user_id)::bigint AS users
+            FROM search_tasks
+            WHERE LOWER(bot_username) = $1
+              AND created_at >= NOW() - ($2::int * INTERVAL '1 day')
+            GROUP BY 1
+            "#,
+        )
+        .bind(&bot)
+        .bind(days)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        for r in task_rows {
+            let day: String = r.get("day");
+            if let Some(&i) = index.get(&day) {
+                out[i].search_tasks = r.get::<i64, _>("tasks");
+                out[i].active_users = r.get::<i64, _>("users");
+            }
+        }
+        let event_rows = sqlx::query(
+            r#"
+            SELECT to_char((COALESCE(occurred_at, received_at) AT TIME ZONE 'Asia/Shanghai')::date, 'YYYY-MM-DD') AS day,
+                   COUNT(*) FILTER (WHERE event_type = 'impression')::bigint AS impressions,
+                   COUNT(*) FILTER (WHERE event_type = 'click')::bigint AS clicks
+            FROM traffic_events
+            WHERE LOWER(bot_username) = $1
+              AND COALESCE(occurred_at, received_at) >= NOW() - ($2::int * INTERVAL '1 day')
+            GROUP BY 1
+            "#,
+        )
+        .bind(&bot)
+        .bind(days)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        for r in event_rows {
+            let day: String = r.get("day");
+            if let Some(&i) = index.get(&day) {
+                out[i].impressions = r.get::<i64, _>("impressions");
+                out[i].clicks = r.get::<i64, _>("clicks");
+            }
+        }
+        Ok(out)
+    }
+
+    async fn list_digest_subscribers(&self) -> Result<Vec<i64>> {
+        let rows: Vec<(i64,)> = sqlx::query_as(
+            "SELECT tg_user_id FROM user_preferences WHERE digest_subscribed = TRUE ORDER BY tg_user_id",
+        )
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    async fn list_recent_search_tasks(&self, limit: usize) -> Result<Vec<SearchTask>> {
+        let rows = sqlx::query("SELECT * FROM search_tasks ORDER BY id DESC LIMIT $1")
+            .bind(limit.clamp(1, 100_000) as i64)
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_search_task).collect())
+    }
+
+    async fn list_traffic_events_since(&self, since: DateTime<Utc>, limit: usize) -> Result<Vec<TrafficEvent>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT * FROM traffic_events
+            WHERE COALESCE(occurred_at, received_at) >= $1
+            ORDER BY id ASC
+            LIMIT $2
+            "#,
+        )
+        .bind(since)
+        .bind(limit.clamp(1, 100_000) as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_traffic_event).collect())
+    }
+
     async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
         sqlx::query(
             "INSERT INTO app_settings (key, value) VALUES ($1, $2) \

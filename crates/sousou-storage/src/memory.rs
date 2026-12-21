@@ -3580,6 +3580,87 @@ impl StorageRepository for MemoryStorage {
         Ok(out)
     }
 
+    async fn bot_daily_growth(&self, bot_username: &str, days: i32) -> Result<Vec<BotDailyGrowth>> {
+        let bot = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let days = days.clamp(1, 90);
+        let today = beijing_day(Utc::now());
+        let mut out: Vec<BotDailyGrowth> = (0..days)
+            .rev()
+            .map(|i| BotDailyGrowth {
+                day: (today - chrono::Duration::days(i as i64)).format("%Y-%m-%d").to_string(),
+                ..Default::default()
+            })
+            .collect();
+        let index: HashMap<String, usize> = out
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (g.day.clone(), i))
+            .collect();
+        let mut users_by_day: HashMap<String, HashSet<i64>> = HashMap::new();
+        for task in self.search_tasks.read().iter() {
+            if task.bot_username.trim().trim_start_matches('@').to_ascii_lowercase() != bot {
+                continue;
+            }
+            let Some(at) = task.created_at.or(task.updated_at) else { continue };
+            let day = beijing_day(at).format("%Y-%m-%d").to_string();
+            let Some(&i) = index.get(&day) else { continue };
+            out[i].search_tasks += 1;
+            if let Some(uid) = task.tg_user_id {
+                users_by_day.entry(day).or_default().insert(uid);
+            }
+        }
+        for (day, users) in users_by_day {
+            if let Some(&i) = index.get(&day) {
+                out[i].active_users = users.len() as i64;
+            }
+        }
+        for event in self.traffic_events.read().iter() {
+            if event.bot_username.trim().trim_start_matches('@').to_ascii_lowercase() != bot {
+                continue;
+            }
+            let Some(at) = event.occurred_at.or(event.received_at) else { continue };
+            let day = beijing_day(at).format("%Y-%m-%d").to_string();
+            let Some(&i) = index.get(&day) else { continue };
+            match event.event_type.as_str() {
+                "impression" => out[i].impressions += 1,
+                "click" => out[i].clicks += 1,
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    async fn list_digest_subscribers(&self) -> Result<Vec<i64>> {
+        let mut out: Vec<i64> = self
+            .user_preferences
+            .iter()
+            .filter(|p| p.value().digest_subscribed)
+            .map(|p| *p.key())
+            .collect();
+        out.sort_unstable();
+        Ok(out)
+    }
+
+    async fn list_recent_search_tasks(&self, limit: usize) -> Result<Vec<SearchTask>> {
+        let mut rows: Vec<SearchTask> = self.search_tasks.read().iter().cloned().collect();
+        rows.sort_by(|a, b| b.id.cmp(&a.id));
+        rows.truncate(limit.clamp(1, 100_000));
+        Ok(rows)
+    }
+
+    async fn list_traffic_events_since(&self, since: DateTime<Utc>, limit: usize) -> Result<Vec<TrafficEvent>> {
+        let mut rows: Vec<TrafficEvent> = self
+            .traffic_events
+            .read()
+            .iter()
+            .filter(|e| e.occurred_at.or(e.received_at).is_some_and(|t| t >= since))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        rows.truncate(limit.clamp(1, 100_000));
+        Ok(rows)
+    }
+
     async fn touch_bot_instance_last_seen(&self, bot_username: &str) -> Result<bool> {
         let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
         let mut rows = self.bot_instances.write();

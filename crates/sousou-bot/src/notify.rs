@@ -83,6 +83,13 @@ pub const TEMPLATES: &[NotifyTemplateSpec] = &[
         default: "🔔 <b>关键词排名广告位到期提醒</b>\n\n关键词：{关键词}\n名次：第{名次}名\n\n该名次已到期释放，可返回 <code>/key {关键词}</code> 查看最新名次与价格。",
         vars: &["关键词", "名次"],
     },
+    NotifyTemplateSpec {
+        key: "daily_digest",
+        label: "每日日报",
+        description: "订阅用户的每日发现日报（热词/新上榜/推荐），由 bot_jobs 每日推送",
+        default: "📰 <b>{品牌} · 每日日报</b>\n\n{日期}\n\n🔥 今日热词\n{热词}\n\n🆕 新上榜\n{新上榜}\n\n🧭 为你推荐\n{推荐}\n\n回复关键词即可搜索；在 MiniApp 偏好设置中可退订。",
+        vars: &["日期", "热词", "新上榜", "推荐"],
+    },
 ];
 
 pub fn spec(key: &str) -> Option<&'static NotifyTemplateSpec> {

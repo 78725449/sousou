@@ -1519,3 +1519,160 @@ async fn discover_categories_personalizes_only_with_verified_init_data() {
     let body: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
     assert_eq!(body["personalized"], true);
 }
+
+#[tokio::test]
+async fn cloned_bots_split_and_growth_endpoint() {
+    let h = Harness::start().await;
+    let now = chrono::Utc::now();
+    // 一个用户克隆 BOT（owner = 8801）+ 一个系统级 DB BOT（owner 为空）
+    for (username, owner, name) in [
+        ("clone_one_bot", Some(8801_i64), "克隆一号"),
+        ("system_two_bot", None, "系统二号"),
+    ] {
+        h.storage
+            .upsert_bot_instance(&BotInstance {
+                bot_username: username.into(),
+                bot_id: None,
+                owner_tg_uid: owner,
+                bot_name: name.into(),
+                token_cipher: "v1:abc".into(),
+                token_masked: "123456:***".into(),
+                profile_mode: BotProfileMode::FullAccess,
+                companion_bot_username: None,
+                is_active: true,
+                profile_aligned: true,
+                profile_drift: vec![],
+                revenue_enabled: true,
+                last_profile_check_at: None,
+                last_seen_at: None,
+                total_queries: 0,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+    }
+    h.storage
+        .create_search_task(&SearchTask {
+            query_token: "clone-growth-token".into(),
+            bot_username: "clone_one_bot".into(),
+            chat_id: 8801,
+            tg_user_id: Some(8801),
+            keyword: "量子计算".into(),
+            status: "done".into(),
+            created_at: Some(now),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    h.storage
+        .record_traffic_events(&[TrafficEvent {
+            event_type: TRAFFIC_EVENT_IMPRESSION.to_string(),
+            occurred_at: Some(now),
+            received_at: Some(now),
+            tg_user_id: Some(8801),
+            bot_username: "clone_one_bot".into(),
+            ..Default::default()
+        }])
+        .await
+        .unwrap();
+
+    // 系统 BOT 分页（tab=system）只含系统级；克隆 BOT 分页（tab=clone）只含用户克隆。
+    let (status, body) = h.admin("GET", "/api/admin/bot-instances?tab=system", None).await;
+    assert_eq!(status, 200, "{body}");
+    let sys: Vec<&Value> = body["instances"].as_array().unwrap().iter().filter(|r| r["kind"] == "system").collect();
+    assert!(sys.iter().all(|r| r["kind"] == "system"));
+    assert!(body["instances"].as_array().unwrap().iter().any(|r| r["bot_username"] == "system_two_bot"));
+
+    let (status, body) = h.admin("GET", "/api/admin/bot-instances?tab=clone", None).await;
+    assert_eq!(status, 200, "{body}");
+    let clones = body["instances"].as_array().unwrap();
+    assert!(clones.iter().all(|r| r["kind"] == "user"));
+    let mine = clones.iter().find(|r| r["bot_username"] == "clone_one_bot").expect("clone_one_bot listed");
+    assert_eq!(mine["kind"], "user");
+
+    // 克隆 BOT 专属分页：来源（owner）/渠道/类型/人数/功能状态
+    let (status, body) = h.admin("GET", "/api/admin/cloned-bots?source=8801", None).await;
+    assert_eq!(status, 200, "{body}");
+    let rows = body["instances"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["bot_username"], "clone_one_bot");
+    assert_eq!(row["source_uid"], 8801);
+    assert_eq!(row["active_users"], 1);
+    assert_eq!(row["is_active"], true);
+    assert_eq!(row["profile_aligned"], true);
+    assert_eq!(row["revenue_enabled"], true);
+    assert_eq!(row["profile_mode"], "full_access");
+
+    // 每日增长抽屉：7 天按渠道归因（搜索任务 1、曝光 1）
+    let (status, body) = h
+        .admin("GET", "/api/admin/bot-instances/clone_one_bot/growth?days=7", None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let daily = body["daily"].as_array().unwrap();
+    assert_eq!(daily.len(), 7);
+    let today = daily.last().unwrap();
+    assert_eq!(today["search_tasks"], 1);
+    assert_eq!(today["active_users"], 1);
+    assert_eq!(today["impressions"], 1);
+
+    // 未知 BOT 404
+    let (status, _) = h.admin("GET", "/api/admin/bot-instances/no_such_bot/growth", None).await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn daily_digest_goes_through_notify_jobs_and_respects_subscription() {
+    let h = Harness::start().await;
+    let now = chrono::Utc::now();
+    // 8801 订阅日报，8802 未订阅
+    h.storage
+        .upsert_user_preference(&UserPreference {
+            tg_user_id: 8801,
+            digest_subscribed: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    h.storage
+        .upsert_user_preference(&UserPreference {
+            tg_user_id: 8802,
+            digest_subscribed: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.storage.list_digest_subscribers().await.unwrap(), vec![8801]);
+
+    let (queued, total) =
+        sousou_core::digest::enqueue_daily_digests_now(h.storage.as_ref(), "sousou_test_bot", now).await;
+    assert_eq!((queued, total), (1, 1), "only subscribed users get a digest job");
+
+    // 投递走统一 bot_jobs(job_kind=notify, template=daily_digest)，同一天幂等
+    let jobs = h
+        .storage
+        .claim_due_bot_jobs("sousou_test_bot", "test-owner", 10, 60)
+        .await
+        .unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].job_kind, "notify");
+    assert_eq!(jobs[0].chat_id, 8801);
+    assert_eq!(jobs[0].payload["template"], "daily_digest");
+    for var in ["日期", "热词", "新上榜", "推荐"] {
+        assert!(jobs[0].payload["vars"].get(var).is_some(), "missing digest var {var}");
+    }
+    // 模板注册表里存在 daily_digest 且默认文案变量合法
+    let spec = sousou_bot::notify::spec("daily_digest").expect("daily_digest template registered");
+    sousou_bot::notify::validate(spec.key, spec.default).unwrap();
+
+    // 同一天再次触发：dedupe_key 幂等，不产生第二个任务（仍只有上面那一条）
+    let (_, _) =
+        sousou_core::digest::enqueue_daily_digests_now(h.storage.as_ref(), "sousou_test_bot", now).await;
+    let jobs_after = h
+        .storage
+        .claim_due_bot_jobs("sousou_test_bot", "test-owner-2", 10, 60)
+        .await
+        .unwrap();
+    assert!(jobs_after.is_empty(), "same day digest is idempotent");
+}

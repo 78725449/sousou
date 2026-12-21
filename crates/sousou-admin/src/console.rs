@@ -85,6 +85,11 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/bot-instances/{username}/name", post(admin_rename_bot_instance))
         .route("/api/admin/bot-instances/{username}/active", post(admin_set_bot_instance_active))
         .route("/api/admin/bot-instances/{username}/sync-profile", post(admin_sync_bot_instance_profile))
+        .route(
+            "/api/admin/bot-instances/{username}/growth",
+            get(admin_bot_instance_growth),
+        )
+        .route("/api/admin/cloned-bots", get(admin_list_cloned_bots))
         .route("/api/admin/capabilities", get(admin_list_capabilities))
         .route("/api/admin/orchestration-schema", get(admin_orchestration_schema))
         .route("/api/admin/bot-simulate", post(admin_bot_simulate))
@@ -6506,12 +6511,142 @@ pub struct BotInstancesQuery {
     pub beneficiary: Option<String>,
     pub status: Option<String>,
     pub q: Option<String>,
+    /// 分页：all | system | clone（系统 BOT / 克隆 BOT）。
+    pub tab: Option<String>,
+    /// 按来源（owner uid）过滤克隆 BOT。
+    pub source: Option<String>,
 }
 
 fn bot_active_count(map: &HashMap<String, i64>, username: &str) -> i64 {
     map.get(&username.trim().trim_start_matches('@').to_ascii_lowercase())
         .copied()
         .unwrap_or(0)
+}
+
+/// 克隆 BOT 列表（用户克隆 BOT 专属分页）：来源 = owner 用户（含昵称/@username），
+/// 渠道 = 克隆 Bot 自身，类型 = 克隆 BOT，人数 = 近 7 天活跃用户，功能状态 = 启用/资料对齐/收益能力/profile mode。
+async fn admin_list_cloned_bots(
+    State(st): State<AdminState>,
+    Query(query): Query<BotInstancesQuery>,
+) -> ApiResult {
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    let active = st
+        .engine
+        .storage
+        .bot_active_user_counts(7)
+        .await
+        .unwrap_or_default();
+    let last_tasks = st
+        .engine
+        .storage
+        .bot_last_activity_times()
+        .await
+        .unwrap_or_default();
+    let last_task_for = |uname: &str| {
+        last_tasks
+            .get(&uname.trim().trim_start_matches('@').to_ascii_lowercase())
+            .copied()
+    };
+    let instances = st.engine.storage.list_bot_instances().await?;
+    let owners: Vec<i64> = instances.iter().filter_map(|i| i.owner_tg_uid).collect();
+    let profiles = user_profiles_map(&st, &owners).await;
+
+    let source_filter = query.source.as_deref().and_then(|v| v.trim().parse::<i64>().ok());
+    let needle = query
+        .q
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+    let status_filter = query
+        .status
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty() && v != "all");
+
+    let mut rows: Vec<Value> = Vec::new();
+    for i in instances.iter().filter(|i| i.owner_tg_uid.is_some()) {
+        let owner = i.owner_tg_uid.unwrap_or(0);
+        if let Some(src) = source_filter {
+            if owner != src {
+                continue;
+            }
+        }
+        let last_active = match (i.last_seen_at, last_task_for(&i.bot_username)) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        let mut row = bot_instance_json(
+            i,
+            &brand,
+            bot_active_count(&active, &i.bot_username),
+            last_active,
+        );
+        let profile = profiles.get(&owner);
+        if let Some(obj) = row.as_object_mut() {
+            obj.insert("source_uid".to_string(), json!(owner));
+            obj.insert(
+                "source_profile".to_string(),
+                json!({
+                    "nickname": profile.map(|p| p.nickname.clone()).unwrap_or_default(),
+                    "username": profile.map(|p| p.username.clone()).unwrap_or_default(),
+                }),
+            );
+        }
+        if let Some(stf) = status_filter.as_deref() {
+            match stf {
+                "active" if !i.is_active => continue,
+                "inactive" | "paused" if i.is_active => continue,
+                _ => {}
+            }
+        }
+        if let Some(nd) = needle.as_deref() {
+            let hay = format!(
+                "{} {} {} {}",
+                i.bot_name,
+                i.bot_username,
+                i.bot_id.unwrap_or(0),
+                owner
+            )
+            .to_ascii_lowercase();
+            if !hay.contains(nd) {
+                continue;
+            }
+        }
+        rows.push(row);
+    }
+    let mut out = sub_bot_policy_json(&brand);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("instances".to_string(), Value::Array(rows));
+        obj.insert("active_user_window_days".to_string(), json!(7));
+    }
+    Ok(Json(out))
+}
+
+/// 克隆/系统 BOT 的每日增长（7/30 天：活跃用户、搜索任务、曝光、点击），供后台抽屉展示。
+async fn admin_bot_instance_growth(
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    let days = q
+        .get("days")
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(7)
+        .clamp(1, 30);
+    let cleaned = username.trim().trim_start_matches('@');
+    let growth = st.engine.storage.bot_daily_growth(cleaned, days).await?;
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    let known = st.config.bot_endpoints.iter().any(|b| b.username.eq_ignore_ascii_case(cleaned))
+        || st.engine.storage.get_bot_instance(cleaned).await.ok().flatten().is_some();
+    if !known {
+        return Err(ApiError::not_found(format!("bot @{cleaned}")));
+    }
+    Ok(Json(json!({
+        "bot_username": cleaned,
+        "days": days,
+        "brand": brand.name,
+        "daily": growth,
+    })))
 }
 
 async fn admin_list_bot_instances(
@@ -6611,9 +6746,28 @@ async fn admin_list_bot_instances(
         .map(|v| v.trim().to_ascii_lowercase())
         .filter(|v| !v.is_empty());
 
+    // 分页：系统 BOT（env + 系统级 DB）/ 克隆 BOT（用户级 DB）。
+    let tab = query
+        .tab
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| v == "system" || v == "clone")
+        .unwrap_or_else(|| "all".to_string());
+    let source_filter = query.source.as_deref().and_then(|v| v.trim().parse::<i64>().ok());
     let rows: Vec<Value> = all_rows
         .into_iter()
         .filter(|row| {
+            if tab == "system" && row.get("kind").and_then(Value::as_str) != Some("system") {
+                return false;
+            }
+            if tab == "clone" && row.get("kind").and_then(Value::as_str) != Some("user") {
+                return false;
+            }
+            if let Some(src) = source_filter {
+                if row.get("owner_tg_uid").and_then(Value::as_i64) != Some(src) {
+                    return false;
+                }
+            }
             if let Some(ch) = channel_filter.as_deref() {
                 let u = row
                     .get("bot_username")

@@ -53,6 +53,13 @@
   - MiniApp `/api/discover/categories`：仅当 `initData` 验签通过才按用户画像重排分类内关键词（返回 `personalized: true` 与每词 score）；匿名/伪造回退为按搜索次数降序；
   - 新增 core 单测 4 项（D4E3F2G1 配额、缺层动态补位、换一批已看降权、关键词个性化）与 HTTP 测试（匿名/伪造/验签三态）。
 
+- **阶段 5 · 日报 Consumer 与克隆 BOT 管理（第二批，2026-12-21）**：
+  - 日报：新增 `sousou-core::digest`（`DailyDigest` / `build_daily_digest` / `digest_notify_vars` / `enqueue_daily_digest` / `enqueue_daily_digests_now` / `digest_send_window_open`）；复用 `notify::TEMPLATES` 新增 `daily_digest` 模板 + `bot_jobs(job_kind=notify)` 投递，`dedupe_key=digest:<uid>:<YYYY-MM-DD>` 按天幂等；server 周期任务在北京时间 09:00 后为 `digest_subscribed=true` 用户入队；
+  - 存储新增 `BotDailyGrowth` / `bot_daily_growth`（按 bot_username 归因，北京时间按日聚合活跃用户/搜索任务/曝光/点击，memory + PostgreSQL）、`list_recent_search_tasks`、`list_traffic_events_since`、`list_digest_subscribers`；
+  - 后台 BOT 分页：`/api/admin/bot-instances?tab=system|clone&source=<uid>` 支持系统/克隆分页；新增 `/api/admin/cloned-bots`（来源 owner 含昵称/@username、渠道、类型、近 7 天活跃用户、功能状态）；新增 `/api/admin/bot-instances/{username}/growth?days=7|30` 每日增长；
+  - 后台导航：`BOT管理` = 菜单编排 / 系统BOT / 克隆BOT；克隆BOT 页含每日增长抽屉（7 天）与启停操作；用户列表 `频道/群组/bot` 拆为三个落点（频道/群组 → 收录管理按来源过滤，bot → 克隆BOT 按来源过滤，0 置灰）；
+  - 测试：digest 单测 2 项 + HTTP 日报订阅/幂等测试 + 克隆BOT 分页/每日增长端点测试；`node --check` 通过。
+
 - **内容全量入库 + 类型化标记适配器（2026-12-21）**：
   - `ValueGate` 不再丢弃任何内容行；`safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad / promotion / cross_posted_ad` 全部入库为 `hidden + gate_reason`。
   - 采集调度不再预过滤网赌/诈骗帖；门禁统一分类并保留数据面；`SafetySentinel` 检测与主体级风险累计/转人工逻辑保留。
@@ -87,7 +94,8 @@
    - ~~阶段 2：Visibility/Risk/IndexPolicy 分层、DocMapping + fast field + 查询前过滤、IndexCatalog/Split 骨架~~（已完成 2026-12-21）；
    - ~~阶段 3：SearchPipeline 组件化 + golden 回归~~（已完成 2026-12-21，行为逐条锁定一致）；
    - ~~阶段 4：UserSignal 统一投影、UserPreference、UserBehaviorProfile、Session/Impression/已看基础、Bot/MiniApp 身份校验~~（已完成 2026-12-21）；
-   - 阶段 5（进行中）：~~DiscoveryEngine + Providers + Scoring + SlotPolicy + SessionCursor；Bot 实体推荐 + 换一批；MiniApp 分类关键词个性化~~（已完成第一批）；剩余：日报 Consumer 与通知层；后台 `系统BOT / 克隆BOT` 分页、用户列表 `频道/群组/bot` 三链接、每日增长抽屉；
+   - ~~阶段 5：DiscoveryEngine + Bot 实体推荐 + 换一批 + MiniApp 分类关键词个性化 + 日报 Consumer + 后台系统BOT/克隆BOT 分页与每日增长抽屉~~（已完成 2026-12-21）；
+   - 阶段 6（下一步）：曝光/点击/不感兴趣回写、探索/评测/指标面板、真实第二节点接管 crawler/indexer/searcher、后续再评估更强推荐表示/模型；
    - 阶段 5：DiscoveryEngine + Bot 实体推荐/换一批 + MiniApp 分类关键词 + 日报；
    - 阶段 6：反馈闭环 + 多节点验证。
 7. 其他挂起项：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
