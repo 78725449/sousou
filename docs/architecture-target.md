@@ -27,9 +27,80 @@
 5. **全量入库，不锁索引开关**：有害/低质内容保留行并打标，默认 hidden；管理员可手动开关，不因主体审批批量覆盖单条状态。
 6. **安全不弱化**：`SafetySentinel`、涉未成年、违法红线、黑名单始终生效。
 7. **多节点从第一天成立**：节点、租约、心跳、检查点、分片目录、共享会话都是领域对象。
-8. **抄机制，不抄平台专属模型**：从 Tantivy / Quickwit 抄索引不变量与恢复机制；从 the-algorithm 抄产品编排、信号、反馈与游标机制；不照搬 follow graph、SimClusters/RealGraph、ML 特征权重或 Quickwit 集群部署。
+8. **抄机制与领域抽象，不照搬平台专属实现**：从 Tantivy / Quickwit 抄索引不变量、检查点、分片、剪枝、快照与多节点契约；从 the-algorithm 抄产品编排、候选源、特征、过滤、槽位、信号、反馈与游标；不照搬 follow graph、平台互动标签、145k 社区或重排模型权重。**多节点、分布式索引、对象存储、表示学习等即使本期不部署外部组件，也必须先进入领域模型、端口与配置位，不能未来补能力时重写核心。**
 9. **评分体系保持现状**：未单独立项前不改 `content_quality`、四榜公式和现有搜索主评分公式。
 10. **影响面先行**：每次契约冻结与验收基线必须列出受影响模块/表/接口/UI/测试/文档；未列入影响面视为漏项。
+
+## 1.1 参考项目的真正价值与采用清单
+
+> 参考的目的不是“抄功能”，而是把成熟项目解决固定问题的**领域模型、机制和接口**转成我们的长期内核。任何本期不启用的能力，都必须有领域对象/端口/配置位；不能因为暂时用不到就不设计。
+
+### Tantivy（索引内核）
+
+| 机制 | 我们的对应/目标 | 落地形态 |
+|---|---|---|
+| 不可变 segment、原子 commit、后台 merge | `IndexSplit` / `IndexCatalog`；批提交、版本化快照 | 第一阶段先本地 adapter，后续可换 Quickwit/对象存储 |
+| 删除用 alive bitset / tombstone | 逻辑隐藏/删除标记 + 后台压缩 | 数据面保行，检索面移除；可重建 |
+| Searcher 快照读 | `IndexSnapshot` / `SearchPlan` | 查询固定版本，不被并发写打断 |
+| DocStore / fast field / fieldnorm / postings | `DocMapping` 的 stored/indexed/fast 能力 | 把 visibility/kind/time/tier/category 等变为可剪枝字段 |
+| 词法评分、tokenizer、collector | 现有 Tantivy 词法主链路 + 可解释打分 | 保留并组件化，不重写 |
+| 多字段查询/布尔组合/排序 | `SearchPipeline` 的 Query/Candidate 层 | 查询构造与业务解耦 |
+
+### Quickwit（分布式索引与恢复）
+
+| 机制 | 我们的对应/目标 | 落地形态 |
+|---|---|---|
+| 不可变 split + hotcache/footer | `IndexSplit` / `IndexCatalog` | 本地磁盘先实现，URI 可切对象存储 |
+| Doc mapping 的 stored/indexed/fast/record | `DocMapping` / `IndexPolicy` | 统一字段能力声明，前后端只读契约 |
+| 时间/标签/分区剪枝 | `SearchPlan` 先剪枝再召回 | 支持未来的分区/多租户/多节点 |
+| Root/Leaf map-reduce 查询、无状态 searcher | `SearchCoordinator → LeafSearcher` | 第一节点本地 fan-out，第二节点接远程同接口 |
+| Source checkpoint / WAL / 重试 | `CrawlCheckpoint` / `TaskLease` / 任务队列 | 采集断点可恢复、幂等；不靠进程内存 |
+| Split 合并、缓存层级、保留策略 | `IndexLifecycle / Retention` 适配点 | 第一阶段只做必要实现，但保留接口 |
+| Ingest V2 文档校验/转换/指标 | `DocProcessor` / 归一化 / 门禁 / 指标 | 统一入库处理管道 |
+
+### the-algorithm（产品面编排与推荐）
+
+| 机制 | 我们的对应/目标 | 落地形态 |
+|---|---|---|
+| Product / Mixer / Recommendation Pipeline 分层 | `ProductSurface` + `PipelineConfig` | Search、BotDiscovery、CategoryKeyword、DailyDigest 共用组件 |
+| Candidate Sources（多路候选） | `CandidateProvider` | 个人搜索、个人分类、点击主体、热词、分类热词、相似主体 |
+| Feature Hydration | `FeatureProvider` / `FeatureMap` | 用户、查询、候选特征分层加载 |
+| Scoring Pipelines / Rescoring | `ScoringPolicy` + `Rescorer` 链 | 先白盒规则；未来模型只换 scorer |
+| Filter / Selector / Diversity / Debunch | `FilterPolicy` / `SlotPolicy` / `DiversityPolicy` | 已看、疲劳、来源/主体多样性、D4E3F2G1 |
+| Mixing / Ads / Fixed position | `Mixer` / `SlotPolicy` | 广告、实体推荐、关键词区分层编排 |
+| Pagination / Cursor / Served | `SessionCursor` / `Impression` | Bot 换一批、发现页、日报共用 |
+| UUA / USS 用户信号 | `UserSignal` / `UserBehaviorProfile` / `UserPreference` | 复用 `traffic_events` / `search_tasks`，不建第二事件流 |
+| Community / Representation（SimClusters 等） | `InterestCluster` / `RepresentationProvider` 抽象 | 数据足够时接；不现在硬搬图模型 |
+| Fail-open / Side Effects / Quality Factor | `fail_open` 配置 + 异步 `SideEffect` | 单路慢/错不阻断页面 |
+
+### 领域模型翻译（不照搬名字，照搬关系）
+
+```text
+Twitter Tweet/Post        → Content
+Twitter User              → User + UserPreference + UserBehaviorProfile
+Twitter Follow/Graph      → Relation + InterestCluster / 相似主体
+Twitter Timeline/Surface  → ProductSurface
+Twitter Candidate         → RecommendationCandidate
+Twitter Impression/Feedback → Impression / UserFeedback
+Quickwit Document/Field   → Content / DocField
+Quickwit Split/Metastore  → IndexSplit / IndexCatalog
+Quickwit Source/Checkpoint → CrawlSource / CrawlCheckpoint
+Tantivy Segment/Searcher  → IndexSplit 内部实现 / IndexSnapshot
+```
+
+### 端口与适配器（长期可替换）
+
+| 端口 | 第一节点实现 | 未来适配器 |
+|---|---|---|
+| `SourceAdapter` | WebMirror / MTProto / Bot update / 用户提交 | 第三方 Bot、搜索群、更多平台 |
+| `CrawlCompletionPolicy` | ChannelFull / GroupProfile | 运营商/来源特有完成策略 |
+| `IndexWriter` / `IndexReader` | 本地 Tantivy | 对象存储、Quickwit、远程 Indexer |
+| `SearchCoordinator` / `LeafSearcher` | 本地单节点 | 多节点 fan-out、远程 searcher |
+| `VectorIndex` | Qdrant / 内存 fallback | 其他向量库 |
+| `FeatureProvider` / `CandidateProvider` | 规则/已有行为事件 | 表示学习、社区聚类、图候选 |
+| `SurfaceRenderer` | Bot / MiniApp / 日报 / 后台 | 新展示面 |
+| `NotificationAdapter` | `notify.rs` + `bot_jobs` | 其他推送渠道 |
+| `BotCollector` | Bot API admin updates | 更多群管/事件源 |
 
 ## 2. 领域模型
 
@@ -62,7 +133,10 @@ ProductSurface（Search / BotDiscoveryEntity / CategoryKeyword / DailyDigest / A
   ├─ SessionCursor
   └─ Impression / Feedback
 
-Node / TaskLease / IndexCatalog / IndexSplit / SearchPlan
+CrawlSource / CrawlTask / TaskLease / RateLimitBudget
+IndexDocMapping / IndexCatalog / IndexSplit / SearchPlan / IndexSnapshot
+ProductPipelineConfig / CandidateProvider / FeatureProvider / FilterPolicy / ScoringPolicy / SlotPolicy / SideEffect
+BotInstance / CloneBotSurface / SubjectCollector
 ```
 
 关键不变量：
@@ -121,6 +195,28 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 - 每个候选源有超时和 fail-open；副作用异步，不阻塞首屏；
 - 双节点模拟测试必须覆盖：租约过期接管、并发 claim、并发写同一 doc、split 分发、查询 fan-out 合并、共享会话/已看。
 
+### 4.4 节点拓扑与共享状态
+
+```text
+Node 0（当前）
+  roles = ingress + crawler + curator + indexer + searcher + scheduler + notifier
+
+共享事实层
+  Postgres: subjects/content/crawl_tasks/leases/checkpoints/catalog/user/impressions
+  Redis: 锁/限速/短期缓存（可重建，不作为唯一事实）
+  对象存储/本地盘: IndexSplit 文件与元数据
+
+未来节点
+  Node 1 crawler      Node 2 indexer      Node 3 searcher
+  Node 4 ingress      Node 5 notifier
+```
+
+- 任意节点宕机：租约过期自动接管；任务幂等重放。
+- Bot Token 只允许一个 ingress 消费 `getUpdates`（或统一 webhook），避免多节点抢更新；更新写共享队列后再分发。
+- Search/SearchCoordinator 无状态；本地缓存可丢；split 由 catalog 定位。
+- 采集/索引/通知全部通过持久化队列和租约；不得用进程内 `DashMap`、本地文件作为唯一事实。
+- 多节点测试纳入每阶段验收，不等真实部署才验证。
+
 ## 5. 已锁定的业务决策
 
 1. **内容全量入库**：所有门禁原因（`safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad / promotion / cross_posted_ad`）入库 `hidden + gate_reason`，不物理删除；索引开关可人工打开/关闭。
@@ -156,6 +252,7 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 ### 阶段 0：契约冻结与基线
 
 - 固化本文与相关单点契约；
+- 完成参考机制映射、端口/适配器清单、留出未来扩展点（见 1.1）；
 - 按第 7 节影响面地图逐个确认受影响文件/表/接口/测试/文档；
 - 跑现有基线测试并记录结果。
 
@@ -230,11 +327,13 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 6. 数据迁移检查：旧数据可读、可回滚/可重建索引；
 7. 文档同步：`AGENTS.md`、`PROJECT_STATE.md`、受影响 docs 与 UI 契约；
 8. 影响面地图逐项勾选，未列出的模块若被改动必须补充原因。
+9. 扩展性验收：新增采集源只加 SourceAdapter，新增索引实现只加 IndexAdapter，新增展示面只加 SurfaceRenderer/PipelineConfig，新增候选/特征/过滤/排序/槽位只加组件；不得要求改核心业务代码。
+10. 多节点验收不是可选：租约接管、split catalog、远程 leaf fan-out、共享 session/impression 必须可模拟验证。
 
 ## 9. 非目标 / 不做
 
-- 不照搬 Twitter follow graph、SimClusters/RealGraph、145k 社区、重排 ML 模型与平台特征；
-- 不照搬 Quickwit 多节点集群部署；第一节点使用本地 adapter 实现同一套契约；
+- 不照搬 Twitter follow graph、SimClusters/RealGraph 的现成权重、145k 社区与重排模型；但保留 UserSignal / InterestCluster / RepresentationProvider / CandidateProvider 等抽象和可选适配器位；
+- 不把 Quickwit 的产品化集群运维外壳当作当前部署依赖；但**必须实现其多节点核心契约**（split、catalog、root/leaf、checkpoint、剪枝、快照），第一节点只是本地 adapter 部署；
 - 不把 D4E3F2G1 套到关键词；不把地区作为全局默认权重；
 - 不新建平行用户事件库/画像库/通知层/推荐引擎；
 - 不去掉 SafetySentinel、不做物理删除危险内容的捷径；

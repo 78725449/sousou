@@ -237,7 +237,7 @@
 
 - **多节点是第一天约束**：当前节点是 `Node 0`，可承担全部角色；任务必须可租约、接口可续传、检查点/索引分片/会话共享；不得把进程内存作为事实源。采集、索引、搜索、推荐都必须按可多节点扩展设计。
 - **领域模型 → Pipeline → Adapter**：先固定 Subject / Content / User / ProductSurface / IndexSplit / CrawlCheckpoint 等事实与不变量，再长候选源、过滤、排序、槽位与展示适配器；不为假想需求造平行实现。
-- **抄机制不抄平台模型**：借鉴 Tantivy / Quickwit 的不可变段、DocMapping(stored/indexed/fast)、批提交、快照、检查点、剪枝；借鉴 the-algorithm 的候选源、特征、打分、过滤、槽位、已看/疲劳、游标、用户信号；不照搬 follow graph、SimClusters/RealGraph、重 ML 模型或分布式集群运维。
+- **抄机制与领域抽象，不照搬平台专属实现**：借鉴 Tantivy / Quickwit 的不可变段、DocMapping(stored/indexed/fast)、批提交、快照、检查点、剪枝、split/catalog、root/leaf 多节点契约；借鉴 the-algorithm 的候选源、特征、打分、过滤、槽位、已看/疲劳、游标、用户信号、Product/Mixer Pipeline 抽象；不照搬 follow graph、SimClusters/RealGraph 现成权重、重 ML 模型；多节点/分布式索引/表示学习等能力即使本期不启用，也必须预留领域模型、端口与配置位。
 - **F 完成后置**：人工通过只代表进入全量/群组档案采集；频道 F 需有界历史完成，群组 F 需主体档案 + 近期活跃样本 + 活跃指标 + 分类/风险标记完成（不要求全量历史）；只有完成事件后才写 F 并通知，失败保留原状态并暴露原因。
 - **发现页口径**：Bot 顶部推荐区是频道/群组/内容结果，实体槽位用 D4E3F2G1 动态补位，换一批仅 Bot；MiniApp 不加顶部实体推荐区/换一批，只做分类 → 个性化关键词排名；关键词排序不套 D/E/F/G。
 - **用户画像分层**：`UserPreference`（显式：城市/领域/内容类型/语言/日报订阅）与 `UserBehaviorProfile`（由交通事件/search_tasks 推断、时间衰减）分开；显式优先；城市仅情境软信号；MiniApp 身份必须经 `webapp_session` 验签。
