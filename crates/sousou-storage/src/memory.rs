@@ -66,6 +66,8 @@ pub struct MemoryStorage {
     ad_orders: RwLock<Vec<AdOrder>>,
     ad_inventory_reminders: DashMap<(i64, String), DateTime<Utc>>,
     user_profiles: DashMap<i64, TgUserProfile>,
+    user_preferences: DashMap<i64, UserPreference>,
+    user_sessions: RwLock<HashMap<(i64, String), UserSession>>,
 }
 
 #[derive(Clone)]
@@ -348,6 +350,8 @@ impl MemoryStorage {
             ad_orders: RwLock::new(Vec::new()),
             ad_inventory_reminders: DashMap::new(),
             user_profiles: DashMap::new(),
+            user_preferences: DashMap::new(),
+            user_sessions: RwLock::new(HashMap::new()),
         };
         store.seed_demo_submissions();
         store
@@ -2220,6 +2224,68 @@ impl StorageRepository for MemoryStorage {
             .get(&tg_user_id)
             .map(|v| v.iter().take(limit).cloned().collect())
             .unwrap_or_default())
+    }
+
+    async fn list_user_traffic_events(
+        &self,
+        tg_user_id: i64,
+        since: Option<DateTime<Utc>>,
+        limit: usize,
+    ) -> Result<Vec<TrafficEvent>> {
+        let mut rows: Vec<TrafficEvent> = self
+            .traffic_events
+            .read()
+            .iter()
+            .filter(|e| e.tg_user_id == Some(tg_user_id))
+            .filter(|e| since.is_none_or(|s| e.occurred_at.or(e.received_at).is_some_and(|t| t >= s)))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.id.cmp(&a.id));
+        rows.truncate(limit.clamp(1, 5000));
+        Ok(rows)
+    }
+
+    async fn get_documents_batch(&self, doc_ids: &[String]) -> Result<HashMap<String, IndexedDocument>> {
+        let mut out = HashMap::new();
+        for id in doc_ids {
+            if let Some(doc) = self.docs.get(id) {
+                out.insert(id.clone(), doc.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    async fn get_user_preference(&self, tg_user_id: i64) -> Result<Option<UserPreference>> {
+        Ok(self.user_preferences.get(&tg_user_id).map(|p| p.clone()))
+    }
+
+    async fn upsert_user_preference(&self, pref: &UserPreference) -> Result<UserPreference> {
+        let mut row = normalize_user_preference(pref.clone());
+        row.updated_at = Some(Utc::now());
+        self.user_preferences.insert(row.tg_user_id, row.clone());
+        Ok(row)
+    }
+
+    async fn clear_user_preference(&self, tg_user_id: i64) -> Result<()> {
+        self.user_preferences.remove(&tg_user_id);
+        Ok(())
+    }
+
+    async fn get_user_session(&self, tg_user_id: i64, surface: &str) -> Result<Option<UserSession>> {
+        Ok(self
+            .user_sessions
+            .read()
+            .get(&(tg_user_id, surface.to_string()))
+            .cloned())
+    }
+
+    async fn upsert_user_session(&self, session: &UserSession) -> Result<UserSession> {
+        let mut row = session.clone();
+        row.updated_at = Some(Utc::now());
+        self.user_sessions
+            .write()
+            .insert((row.tg_user_id, row.surface.clone()), row.clone());
+        Ok(row)
     }
 
     async fn get_metrics(&self) -> Result<SystemMetrics> {

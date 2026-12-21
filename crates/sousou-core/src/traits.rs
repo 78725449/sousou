@@ -6,6 +6,7 @@ use crate::earning::{
     SearchRewardCandidate,
 };
 use crate::models::*;
+use crate::user::{UserPreference, UserSession};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
@@ -585,6 +586,22 @@ pub trait StorageRepository: Send + Sync {
         chat_type: &str,
     ) -> Result<()>;
     async fn get_user_recent_queries(&self, tg_user_id: i64, limit: usize) -> Result<Vec<String>>;
+    /// 用户维度统一事件投影（读 `traffic_events`，按用户与时间窗口过滤；不新建事件流）。
+    async fn list_user_traffic_events(
+        &self,
+        tg_user_id: i64,
+        since: Option<DateTime<Utc>>,
+        limit: usize,
+    ) -> Result<Vec<TrafficEvent>>;
+    /// 批量取文档元数据（用户画像/已看状态回填分类与主体用）。
+    async fn get_documents_batch(&self, doc_ids: &[String]) -> Result<HashMap<String, IndexedDocument>>;
+    /// 显式偏好（城市/领域/内容类型/语言/日报订阅）：可编辑、可清空。
+    async fn get_user_preference(&self, tg_user_id: i64) -> Result<Option<UserPreference>>;
+    async fn upsert_user_preference(&self, pref: &UserPreference) -> Result<UserPreference>;
+    async fn clear_user_preference(&self, tg_user_id: i64) -> Result<()>;
+    /// 用户会话游标（换一批/分页去重；后续多节点共享）。
+    async fn get_user_session(&self, tg_user_id: i64, surface: &str) -> Result<Option<UserSession>>;
+    async fn upsert_user_session(&self, session: &UserSession) -> Result<UserSession>;
     /// 单个关键词在 `[from, to)` 内的实际搜索次数（关键词排名查价/广告曝光口径）。
     async fn keyword_search_count(
         &self,

@@ -34,6 +34,7 @@ rustls.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+url.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true
 chrono.workspace = true

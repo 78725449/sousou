@@ -41,6 +41,12 @@
   - golden 回归：`pipeline_golden.rs` 锁定完整 / Safe-iOS 分页两种场景的命中顺序、分数、折叠计数、过滤计数与 breakdown；
   - 新增 candidate fail-open 单测；`HomeMixerPipeline::new` 默认配置与旧行为完全一致。
 
+- **阶段 4 · 用户信号与画像服务（2026-12-21）**：
+  - 新增 `sousou-core::user`：`UserPreference`（显式：城市/领域/内容类型/语言/日报订阅，归一化+可编辑+可清空）、`UserSignal`（统一投影）、`UserBehaviorProfile`（行为推断：分类/关键词/主体亲和 + 时间衰减 + adult_affinity，读时聚合）、`UserSession`（换一批轮次 + 已看 keys）、`UserSeenState`（已看文档/主体/关键词）；
+  - 行为推断只读 `search_tasks` + `traffic_events`（统一事件流），不新建平行事件库/画像库；显式偏好独立表 `user_preferences`、会话游标 `user_sessions`（迁移 0050，memory + PostgreSQL）；
+  - MiniApp 新增 `GET/PUT /api/webapp/preferences`、`GET /api/webapp/behavior`，全部要求 `initData` 验签（无/伪造 401，不信任页面自报 uid）；
+  - 新增 core 单测（偏好归一化、衰减与分层、信号投影/已看同源）、storage 往返测试、HTTP 鉴权与偏好往返测试。
+
 - **内容全量入库 + 类型化标记适配器（2026-12-21）**：
   - `ValueGate` 不再丢弃任何内容行；`safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad / promotion / cross_posted_ad` 全部入库为 `hidden + gate_reason`。
   - 采集调度不再预过滤网赌/诈骗帖；门禁统一分类并保留数据面；`SafetySentinel` 检测与主体级风险累计/转人工逻辑保留。
@@ -74,7 +80,8 @@
    - ~~阶段 1：NodeRuntime/CollectorNode 租约接入、CrawlCheckpoint 双游标、频道/群组 CompletionPolicy、F 后置写入/通知~~（已完成 2026-12-21，待与阶段 2 一起跑完整回归）；
    - ~~阶段 2：Visibility/Risk/IndexPolicy 分层、DocMapping + fast field + 查询前过滤、IndexCatalog/Split 骨架~~（已完成 2026-12-21）；
    - ~~阶段 3：SearchPipeline 组件化 + golden 回归~~（已完成 2026-12-21，行为逐条锁定一致）；
-   - 阶段 4（下一步）：UserSignal 统一投影、UserPreference、UserBehaviorProfile、Session/Impression/已看基础、Bot/MiniApp 身份校验；
+   - ~~阶段 4：UserSignal 统一投影、UserPreference、UserBehaviorProfile、Session/Impression/已看基础、Bot/MiniApp 身份校验~~（已完成 2026-12-21）；
+   - 阶段 5（下一步）：DiscoveryEngine + Providers + Scoring + SlotPolicy + SessionCursor；Bot 实体推荐 + 换一批；MiniApp 分类关键词个性化；日报 Consumer 与通知层；后台 `系统BOT / 克隆BOT` 分页、用户列表 `频道/群组/bot` 三链接、每日增长抽屉；
    - 阶段 5：DiscoveryEngine + Bot 实体推荐/换一批 + MiniApp 分类关键词 + 日报；
    - 阶段 6：反馈闭环 + 多节点验证。
 7. 其他挂起项：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。

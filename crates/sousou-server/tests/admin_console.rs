@@ -1338,3 +1338,126 @@ async fn peer_index_switch_does_not_overwrite_single_document_status() {
         .unwrap();
     assert!(hidden_hits.hits.iter().all(|hit| hit.document.doc_id != "msg:-2002:2"));
 }
+
+fn signed_init_data(token: &str, uid: i64, username: &str, auth_date: i64) -> String {
+    use sousou_admin::webapp_auth::hmac_sha256;
+    let user = json!({ "id": uid, "username": username, "first_name": "测试" }).to_string();
+    let mut fields = vec![
+        ("auth_date".to_string(), auth_date.to_string()),
+        ("query_id".to_string(), "AAHdF6IQAAAAAN0XohDhrOrc".to_string()),
+        ("user".to_string(), user.clone()),
+    ];
+    fields.sort_by(|a, b| a.0.cmp(&b.0));
+    let check_string = fields
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let secret = hmac_sha256(b"WebAppData", token.as_bytes());
+    let hash = hmac_sha256(&secret, check_string.as_bytes());
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "auth_date={}&query_id={}&user={}&hash={}",
+        auth_date,
+        "AAHdF6IQAAAAAN0XohDhrOrc",
+        url::form_urlencoded::byte_serialize(user.as_bytes()).collect::<String>(),
+        hex
+    )
+}
+
+async fn call_with_init_data(
+    base: &str,
+    method: &str,
+    path: &str,
+    init_data: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let client = reqwest::Client::new();
+    let url = format!("{base}{path}");
+    let mut req = match method {
+        "GET" => client.get(&url),
+        "PUT" => client.put(&url),
+        _ => unreachable!(),
+    };
+    req = req.header("x-telegram-init-data", init_data);
+    if let Some(b) = body {
+        req = req.json(&b);
+    }
+    let resp = req.send().await.unwrap();
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+}
+
+#[tokio::test]
+async fn webapp_preferences_require_init_data_and_roundtrip() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let token = "123456:TEST-bot-token";
+    let mut config = AppConfig::from_env();
+    config.bot_endpoints = vec![BotEndpointConfig {
+        token: token.to_string(),
+        username: "sousou_test_bot".to_string(),
+        profile_mode: BotProfileMode::FullAccess,
+        companion_bot_username: None,
+    }];
+    config.database_url = None;
+    config.admin_api_token = TOKEN.into();
+    let storage = Arc::new(MemoryStorage::new());
+    let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
+    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let app = build_admin_router(AdminState { config, engine: engine.clone(), crawler, payment: None });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let base = format!("http://{addr}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    // 无/伪造 initData 一律 401：偏好与画像接口不信任页面自报 uid。
+    let (status, _) = call_with_init_data(&base, "GET", "/api/webapp/preferences", "auth_date=1&user=%7B%7D&hash=00", None).await;
+    assert_eq!(status, 401);
+    let (status, _) = call_with_init_data(&base, "GET", "/api/webapp/behavior", "", None).await;
+    assert_eq!(status, 401);
+
+    let init = signed_init_data(token, 8801, "pref_user", now);
+    let (status, body) = call_with_init_data(&base, "GET", "/api/webapp/preferences", &init, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["preference"]["city"], "");
+
+    let (status, body) = call_with_init_data(
+        &base,
+        "PUT",
+        "/api/webapp/preferences",
+        &init,
+        Some(json!({
+            "city": " 杭州 ",
+            "domains": ["AI", "ai", "影视"],
+            "content_types": ["Video", "video"],
+            "languages": ["ZH", "en"],
+            "digest_subscribed": true
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["preference"]["city"], "杭州");
+    assert_eq!(body["preference"]["domains"], json!(["ai", "影视"]));
+    assert_eq!(body["preference"]["content_types"], json!(["video"]));
+    assert_eq!(body["preference"]["digest_subscribed"], true);
+
+    let (status, body) = call_with_init_data(&base, "GET", "/api/webapp/behavior", &init, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["preference"]["city"], "杭州");
+    assert_eq!(body["profile"]["tg_user_id"], 8801);
+    assert_eq!(body["profile"]["adult_affinity"], 0.5);
+
+    let (status, body) = call_with_init_data(&base, "PUT", "/api/webapp/preferences", &init, Some(json!({"clear": true}))).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["cleared"], true);
+    let (_, body) = call_with_init_data(&base, "GET", "/api/webapp/preferences", &init, None).await;
+    assert_eq!(body["preference"]["city"], "");
+    assert_eq!(body["preference"]["digest_subscribed"], false);
+}

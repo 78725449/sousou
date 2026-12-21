@@ -48,6 +48,7 @@ const CLONE_BOT_HOME_MENU_SQL: &str = include_str!("../../../migrations/0046_clo
 const ADMISSION_REVIEW_SQL: &str = include_str!("../../../migrations/0047_admission_review.sql");
 const VISIBILITY_STATUS_SQL: &str = include_str!("../../../migrations/0048_visibility_status.sql");
 const CRAWL_CHECKPOINT_LEASE_SQL: &str = include_str!("../../../migrations/0049_crawl_checkpoint_lease.sql");
+const USER_PREFERENCES_SESSIONS_SQL: &str = include_str!("../../../migrations/0050_user_preferences_sessions.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -380,6 +381,7 @@ impl PostgresRedisStorage {
             ("0047_admission_review", ADMISSION_REVIEW_SQL),
             ("0048_visibility_status", VISIBILITY_STATUS_SQL),
             ("0049_crawl_checkpoint_lease", CRAWL_CHECKPOINT_LEASE_SQL),
+            ("0050_user_preferences_sessions", USER_PREFERENCES_SESSIONS_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -3417,6 +3419,156 @@ impl StorageRepository for PostgresRedisStorage {
             }
         }
         Ok(out)
+    }
+
+    async fn list_user_traffic_events(
+        &self,
+        tg_user_id: i64,
+        since: Option<DateTime<Utc>>,
+        limit: usize,
+    ) -> Result<Vec<TrafficEvent>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT * FROM traffic_events
+            WHERE tg_user_id = $1
+              AND ($2::timestamptz IS NULL OR COALESCE(occurred_at, received_at) >= $2)
+            ORDER BY id DESC
+            LIMIT $3
+            "#,
+        )
+        .bind(tg_user_id)
+        .bind(since)
+        .bind(limit.clamp(1, 5000) as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(Self::row_to_traffic_event).collect())
+    }
+
+    async fn get_documents_batch(&self, doc_ids: &[String]) -> Result<HashMap<String, IndexedDocument>> {
+        if doc_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query("SELECT * FROM indexed_documents WHERE doc_id = ANY($1)")
+            .bind(doc_ids)
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let d = Self::row_to_doc(r);
+                (d.doc_id.clone(), d)
+            })
+            .collect())
+    }
+
+    async fn get_user_preference(&self, tg_user_id: i64) -> Result<Option<UserPreference>> {
+        let row = sqlx::query("SELECT * FROM user_preferences WHERE tg_user_id = $1")
+            .bind(tg_user_id)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.map(|r| UserPreference {
+            tg_user_id: r.get("tg_user_id"),
+            city: r.get("city"),
+            domains: r.get("domains"),
+            content_types: r.get("content_types"),
+            languages: r.get("languages"),
+            digest_subscribed: r.get("digest_subscribed"),
+            updated_at: r.get("updated_at"),
+        }))
+    }
+
+    async fn upsert_user_preference(&self, pref: &UserPreference) -> Result<UserPreference> {
+        let row = normalize_user_preference(pref.clone());
+        let saved = sqlx::query(
+            r#"
+            INSERT INTO user_preferences
+                (tg_user_id, city, domains, content_types, languages, digest_subscribed, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, NOW())
+            ON CONFLICT (tg_user_id) DO UPDATE SET
+                city = EXCLUDED.city,
+                domains = EXCLUDED.domains,
+                content_types = EXCLUDED.content_types,
+                languages = EXCLUDED.languages,
+                digest_subscribed = EXCLUDED.digest_subscribed,
+                updated_at = NOW()
+            RETURNING *
+            "#,
+        )
+        .bind(row.tg_user_id)
+        .bind(&row.city)
+        .bind(&row.domains)
+        .bind(&row.content_types)
+        .bind(&row.languages)
+        .bind(row.digest_subscribed)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(UserPreference {
+            tg_user_id: saved.get("tg_user_id"),
+            city: saved.get("city"),
+            domains: saved.get("domains"),
+            content_types: saved.get("content_types"),
+            languages: saved.get("languages"),
+            digest_subscribed: saved.get("digest_subscribed"),
+            updated_at: saved.get("updated_at"),
+        })
+    }
+
+    async fn clear_user_preference(&self, tg_user_id: i64) -> Result<()> {
+        sqlx::query("DELETE FROM user_preferences WHERE tg_user_id = $1")
+            .bind(tg_user_id)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn get_user_session(&self, tg_user_id: i64, surface: &str) -> Result<Option<UserSession>> {
+        let row = sqlx::query("SELECT * FROM user_sessions WHERE tg_user_id = $1 AND surface = $2")
+            .bind(tg_user_id)
+            .bind(surface)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.map(|r| UserSession {
+            tg_user_id: r.get("tg_user_id"),
+            surface: r.get("surface"),
+            round: r.get::<i32, _>("round").max(0) as usize,
+            seen_keys: r.get("seen_keys"),
+            updated_at: r.get("updated_at"),
+        }))
+    }
+
+    async fn upsert_user_session(&self, session: &UserSession) -> Result<UserSession> {
+        let round = session.round.min(i32::MAX as usize) as i32;
+        let row = sqlx::query(
+            r#"
+            INSERT INTO user_sessions (tg_user_id, surface, round, seen_keys, updated_at)
+            VALUES ($1, $2, $3, $4, NOW())
+            ON CONFLICT (tg_user_id, surface) DO UPDATE SET
+                round = EXCLUDED.round,
+                seen_keys = EXCLUDED.seen_keys,
+                updated_at = NOW()
+            RETURNING *
+            "#,
+        )
+        .bind(session.tg_user_id)
+        .bind(&session.surface)
+        .bind(round)
+        .bind(&session.seen_keys)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(UserSession {
+            tg_user_id: row.get("tg_user_id"),
+            surface: row.get("surface"),
+            round: row.get::<i32, _>("round").max(0) as usize,
+            seen_keys: row.get("seen_keys"),
+            updated_at: row.get("updated_at"),
+        })
     }
 
     async fn get_metrics(&self) -> Result<SystemMetrics> {

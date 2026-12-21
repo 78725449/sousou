@@ -70,6 +70,11 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/discover/categories", get(console::public_discover_categories))
         .route("/api/webapp/growth", get(console::webapp_growth))
         .route("/api/webapp/me", get(console::webapp_me))
+        .route(
+            "/api/webapp/preferences",
+            get(console::webapp_get_preferences).put(console::webapp_put_preferences),
+        )
+        .route("/api/webapp/behavior", get(console::webapp_behavior))
         .route("/api/webapp/tasks", get(console::webapp_tasks))
         .route("/api/webapp/bots", get(console::webapp_list_bots))
         .route("/api/webapp/bots/{username}/name", post(console::webapp_rename_bot))

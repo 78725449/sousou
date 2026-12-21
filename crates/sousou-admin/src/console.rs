@@ -7268,6 +7268,129 @@ pub async fn webapp_growth(
 }
 
 /// MiniApp「我的」页：账户总资产 + 订单 + 增长概要，一次返回。
+#[derive(Deserialize)]
+pub struct WebappPreferenceReq {
+    #[serde(default)]
+    pub city: Option<String>,
+    #[serde(default)]
+    pub domains: Option<Vec<String>>,
+    #[serde(default)]
+    pub content_types: Option<Vec<String>>,
+    #[serde(default)]
+    pub languages: Option<Vec<String>>,
+    #[serde(default)]
+    pub digest_subscribed: Option<bool>,
+    #[serde(default)]
+    pub clear: Option<bool>,
+}
+
+fn webapp_unauthorized() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "missing or invalid Telegram initData",
+    )
+}
+
+/// MiniApp（initData 验签通过）：读取显式偏好。
+pub async fn webapp_get_preferences(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(webapp_unauthorized());
+    };
+    let preference = st
+        .engine
+        .storage
+        .get_user_preference(session.uid)
+        .await?
+        .unwrap_or_else(|| UserPreference {
+            tg_user_id: session.uid,
+            ..Default::default()
+        });
+    Ok(Json(json!({ "preference": preference })))
+}
+
+/// MiniApp（initData 验签通过）：编辑/清空显式偏好（城市/领域/内容类型/语言/日报订阅）。
+pub async fn webapp_put_preferences(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Json(body): Json<WebappPreferenceReq>,
+) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(webapp_unauthorized());
+    };
+    let uid = session.uid;
+    if body.clear.unwrap_or(false) {
+        st.engine.storage.clear_user_preference(uid).await?;
+        return Ok(Json(json!({
+            "ok": true,
+            "cleared": true,
+            "preference": UserPreference { tg_user_id: uid, ..Default::default() },
+        })));
+    }
+    let mut pref = st
+        .engine
+        .storage
+        .get_user_preference(uid)
+        .await?
+        .unwrap_or_else(|| UserPreference {
+            tg_user_id: uid,
+            ..Default::default()
+        });
+    pref.tg_user_id = uid;
+    if let Some(city) = body.city {
+        pref.city = city;
+    }
+    if let Some(domains) = body.domains {
+        pref.domains = domains;
+    }
+    if let Some(content_types) = body.content_types {
+        pref.content_types = content_types;
+    }
+    if let Some(languages) = body.languages {
+        pref.languages = languages;
+    }
+    if let Some(subscribed) = body.digest_subscribed {
+        pref.digest_subscribed = subscribed;
+    }
+    pref.updated_at = None;
+    let saved = st
+        .engine
+        .storage
+        .upsert_user_preference(&normalize_user_preference(pref))
+        .await?;
+    Ok(Json(json!({ "ok": true, "preference": saved })))
+}
+
+/// MiniApp（initData 验签通过）：显式偏好 + 行为推断画像 + 已看基础（读时聚合）。
+pub async fn webapp_behavior(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(webapp_unauthorized());
+    };
+    let uid = session.uid;
+    let preference = st
+        .engine
+        .storage
+        .get_user_preference(uid)
+        .await?
+        .unwrap_or_else(|| UserPreference {
+            tg_user_id: uid,
+            ..Default::default()
+        });
+    let profile =
+        sousou_core::load_user_behavior_profile(st.engine.storage.as_ref(), uid, 30, 14.0).await;
+    let seen = sousou_core::load_user_seen_state(st.engine.storage.as_ref(), uid, 30).await;
+    Ok(Json(json!({
+        "preference": preference,
+        "profile": profile,
+        "seen": seen,
+    })))
+}
+
 pub async fn webapp_me(
     headers: HeaderMap,
     State(st): State<AdminState>,
