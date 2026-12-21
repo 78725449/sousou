@@ -242,6 +242,8 @@
 - **发现页口径**：Bot 顶部推荐区是频道/群组/内容结果，实体槽位用 D4E3F2G1 动态补位，换一批仅 Bot；MiniApp 不加顶部实体推荐区/换一批，只做分类 → 个性化关键词排名；关键词排序不套 D/E/F/G。
 - **用户画像分层**：`UserPreference`（显式：城市/领域/内容类型/语言/日报订阅）与 `UserBehaviorProfile`（由交通事件/search_tasks 推断、时间衰减）分开；显式优先；城市仅情境软信号；MiniApp 身份必须经 `webapp_session` 验签。
 - **日报走通知层**：复用 `notify.rs` + `bot_jobs` + `notify_templates`，作为 DiscoveryEngine 的 Consumer；不新建平行推送/推荐系统。
+- **Bot 管理员采集**：被收录频道/群组必须 Bot 管理员并保存权限快照；频道增量靠 `channel_post` + WebMirror/MTProto 对账，群组靠 Bot 增量/近期样本/活跃聚合，不追全量历史；Bot 降权/移除即停止增量采集；Bot API 不提供任意历史或成员枚举。
+- **克隆 BOT 后台**：`BOT管理` 下分 `系统BOT / 克隆BOT`；用户列表 `频道/群组/bot` 为三个独立落点；克隆 BOT 列 来源/渠道/类型/人数/功能状态/操作 + 每日增长抽屉；`bot_username` 统一作为渠道身份并进入运维来源渠道选项。
 - **影响面先行**：每次冻结契约或评审验收基线，必须按 `docs/architecture-target.md` 第 7 节列出代码/表/接口/UI/测试/文档影响面；未列项视为漏项。
 
 ## 12. 已知坑与恢复手册

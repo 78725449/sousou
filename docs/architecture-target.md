@@ -1,6 +1,7 @@
 # 目标架构与里程碑决策（2026-12-21 锁定）
 
-> 定位：这是项目长期架构与分阶段实施的目标契约。与旧文档、旧实现或旧注释冲突时，以本文及后续单点契约为准；实现层面坚持唯一实现，不保留平行兼容路径。
+> 定位：这是项目长期架构、业务目标与分阶段实施的**唯一总纲**。与旧文档、旧实现或旧注释冲突时，以本文及后续单点契约为准；实现层面坚持唯一实现，不保留平行兼容路径。
+> 版本：2026-12-21 统一定稿（合并此前两次分散表述，后续增补只改本文及单点契约）。
 
 ## 0. 总目标
 
@@ -35,9 +36,14 @@
 ```text
 Subject（频道 / 群组 / Bot）
   ├─ AdmissionReview / PeerReview / Rating
-  ├─ CrawlCheckpoint
+  ├─ CrawlCheckpoint / SubjectCollector
   ├─ Relation*（Forward / Link / Similar）
   └─ Content*
+
+SubjectCollector（Bot 管理员的增量采集状态）
+  ├─ bot_username / is_admin / admin_permissions
+  ├─ collector_state（active / admin_lost / permission_lost）
+  └─ last_verified_at
 
 Content（视频 / 图片 / 音乐 / 消息 / 文章 / 文件 / 贴纸）
   ├─ ContentTag / Risk / Quality
@@ -50,7 +56,7 @@ User
   ├─ UserFeedback（不感兴趣、屏蔽、退订）
   └─ DigestSubscription
 
-ProductSurface（Search / BotDiscoveryEntity / CategoryKeyword / DailyDigest）
+ProductSurface（Search / BotDiscoveryEntity / CategoryKeyword / DailyDigest / AdminCloneBots）
   ├─ RecommendationCandidate
   ├─ SlotPolicy
   ├─ SessionCursor
@@ -133,6 +139,18 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 8. **评分**：本轮不改四榜公式、内容质量公式和现有搜索主评分；后续如需改动单独立项并有回放/评测。
 9. **旧契约覆盖**：`docs/discover-more-slot-contract.md` 的“MiniApp 完全不动”旧口径以本文为准（MiniApp 仍不做实体推荐区/换一批，但分类关键词可以个性化）。
 
+10. **收录主体的 Bot 管理员前提与增量采集**：
+   - 被收录频道/群组必须 Bot 管理员；记录权限快照（`can_post_messages` / `can_edit_messages` / `can_delete_messages` / `can_restrict_members` / `can_promote_members` / `can_change_info` / `can_invite_users` / `can_pin_messages` / `can_manage_topics` / 等）；Bot 被降权/移除即 `collector_state=admin_lost` 并停止增量。
+   - 采集目标分六类：主体档案；内容（频道有界历史+新帖，群组近期样本+新消息）；活跃指标；关系；治理/审核；转化/运营。
+   - 频道增量：Bot `channel_post` / `edited_channel_post` + WebMirror/MTProto 历史/对账；群组增量：Bot 消息/编辑/反应 + `chat_member` / `chat_join_request` + 活跃聚合，不追全量历史。
+   - Bot API 不提供任意历史消息/搜索历史/完整成员枚举；频道浏览量/转发等指标按实际可得来源补；Bot Token 只能由单个 ingress 消费，更新写共享队列。
+   - 现有 `handle_message` 不是群消息归档器，需补 `channel_post` 与群消息采集路径。
+11. **克隆 BOT 后台管理**：
+   - `BOT管理` 收敛为 `菜单编排 / 系统BOT / 克隆BOT`；系统 BOT 与用户克隆 BOT 分页，避免同一克隆 BOT 两页重复操作。
+   - 用户列表 `频道/群组/bot` 拆为三个落点：频道 → `#collection?kind=channel&source=<uid>`，群组 → `kind=group`，Bot → `#cloned-bots?source=<uid>`；0 置灰。
+   - 克隆 BOT 页列：来源（owner 用户）/ 渠道（克隆 Bot 自身）/ 类型（克隆 BOT）/ 人数（近 7 天活跃用户）/ 功能状态（启用、资料对齐、收益能力、profile mode 等真实字段）/ 操作；抽屉显示 7/30 天每日增长数据（活跃用户、搜索、曝光/点击等，来自 `search_tasks` / `traffic_events` 按 `bot_username` 聚合）。
+   - 克隆 BOT 作为运维管理来源/渠道：`bot_username` 是唯一渠道身份；所有系统/克隆 Bot 都进入渠道选项；统一 `search_tasks.bot_username`、`admission_reviews.source_bot_username`、`search_logs` 渠道归因。
+
 ## 6. 实施顺序
 
 ### 阶段 0：契约冻结与基线
@@ -174,7 +192,8 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 - Bot 实体推荐 + 换一批；
 - MiniApp 分类关键词个性化；
 - 日报 Consumer 与通知层；
-- 用户兴趣补充入口。
+- 用户兴趣补充入口；
+- 后台 `系统BOT / 克隆BOT` 分页、用户列表 `频道/群组/bot` 三链接、每日增长抽屉。
 
 ### 阶段 6：反馈闭环与多节点验证
 
@@ -195,6 +214,8 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 | UserSignal/Preference | `sousou-core/src/{traffic,models,traits}.rs`、storage、admin/bot API、迁移 | 用户数据、隐私、身份 | 显式/推断分层；MiniApp initData；可编辑清空；不建平行事件流 |
 | DiscoveryEngine/Surfaces | `sousou-bot/src/{discover_more,pages,queries,handlers,callbacks}.rs`、`sousou-admin/src/{console.rs,feed.js,admin.js}`、`docs/discover-more-slot-contract.md` | 推荐、展示、回调、协议 | Bot 实体推荐+D4E3F2G1；MiniApp 仅关键词；换一批不重复；个性化可解释 |
 | Daily Digest | `sousou-bot/src/{notify,jobs}.rs`、`sousou-admin/src/console.rs`、通知模板、迁移 | 通知、订阅、调度 | 复用 bot_jobs/notify；频控/退订/模板；日报指标 |
+| Bot 管理员采集/增量 | `sousou-bot/src/{handlers,group_modules}.rs`、`sousou-crawler`、`group_settings`、`traffic_events`、`search_tasks` | 权限快照、更新处理、指标 | channel_post/群消息分支、权限降级停采、增量幂等、A/B 边界 |
+| 克隆 BOT 后台管理 | `sousou-admin/src/{admin.js,console.rs}`、`sousou-core/src/models.rs`、`sousou-storage`、`docs/sub-bot-contract.md` | 导航、列表列、抽屉、渠道归因 | 系统/克隆分页；x/x/x 三链接；每日增长；Bot 进入渠道选项 |
 | 规则/文档 | `AGENTS.md`、`PROJECT_STATE.md`、`docs/*`、测试脚本 | 规则、契约、验收 | 契约与代码一致；过期规则清理；影响面不遗漏 |
 
 ## 8. 验收基线与检查清单
@@ -229,3 +250,5 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 - `discover_more.rs` 忽略 uid，仅接热词；MiniApp `/api/discover/categories` 匿名且无个性化；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；
 - `docs/discover-more-slot-contract.md` 的 MiniApp 口径已过时。
+- `handle_message` 不是群消息归档器；独立 `channel_post` / 群增量采集分支未实现；Bot 权限只有布尔值，没有权限快照；
+- 克隆 BOT 还没有独立 `克隆BOT` 子导航、用户列表三链接、每日增长接口与抽屉；Bot 实例尚未全部进入运维来源渠道选项。
