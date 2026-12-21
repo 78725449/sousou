@@ -1831,6 +1831,24 @@ async fn annotations_reannotate_human_override_and_taxonomy_guard() {
         .await;
     assert_eq!(status, 400, "non human-editable tags must be rejected");
 }
+#[tokio::test]
+async fn backup_search_pipeline_is_degraded_lexical_only() {
+    let h = Harness::start().await;
+    let resp = h
+        .engine
+        .pipeline
+        .execute_backup(SearchRequest {
+            raw_query: "SSNI-888".into(),
+            page_size: 5,
+            ..Default::default()
+        })
+        .await
+        .expect("backup pipeline should return basic lexical results");
+    assert!(resp.degraded, "backup response must be marked degraded");
+    assert_eq!(resp.degraded_reason.as_deref(), Some("backup:lexical_only"));
+    assert!(!resp.hits.is_empty(), "seeded SSNI-888 docs should be found by the lexical backup path");
+    assert!(resp.top_ad.is_none() && resp.ranked_ads.is_empty(), "backup path skips ads");
+}
 async fn h_admin_get(base: &str, path: &str) -> (u16, Value) {
     let client = reqwest::Client::new();
     let resp = client

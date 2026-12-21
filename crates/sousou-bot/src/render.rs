@@ -627,6 +627,8 @@ mod tests {
             button_sponsor: None,
             ranked_ads: vec![],
             hits: vec![],
+            degraded: false,
+            degraded_reason: None,
         };
         let page = render_search_page(&resp(true), &req, "qid", None, None, PageContext::Private);
         let row = page.rows.iter().find(|r| r.iter().any(|b| b.text.contains("过滤"))).unwrap();

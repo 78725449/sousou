@@ -14,6 +14,7 @@ pub mod models;
 pub mod notify;
 pub mod digest;
 pub mod traits;
+pub mod resilience;
 pub mod traffic;
 pub mod annotation;
 pub mod user;
@@ -31,6 +32,7 @@ pub use keyword_rank::*;
 pub use earning::*;
 pub use models::*;
 pub use traits::*;
+pub use resilience::*;
 pub use traffic::*;
 pub use user::*;
 

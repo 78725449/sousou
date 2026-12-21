@@ -711,6 +711,12 @@ pub struct SearchResponse {
     #[serde(default)]
     pub ranked_ads: Vec<RankedAdSlot>,
     pub hits: Vec<RankedHit>,
+    /// 是否由备份检索管线返回（主链路失败后的降级结果）。
+    #[serde(default)]
+    pub degraded: bool,
+    /// 降级原因（失败类别或备份路径标识）。
+    #[serde(default)]
+    pub degraded_reason: Option<String>,
 }
 
 /// Group bot configuration (anti-flood auto-delete & privacy opt-in) + R-23 modules.

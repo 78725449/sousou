@@ -156,6 +156,20 @@ impl CandidateProvider {
         }
         (merged, ok_sources)
     }
+
+    /// 备份管线用：只保留词法候选源（source_name 含 "lexical"）。
+    pub fn lexical_only(&self) -> CandidateProvider {
+        let sources: Vec<Arc<dyn CandidateSource>> = self
+            .sources
+            .iter()
+            .filter(|s| s.source_name().to_ascii_lowercase().contains("lexical"))
+            .cloned()
+            .collect();
+        CandidateProvider {
+            sources,
+            timeout: self.timeout,
+        }
+    }
 }
 
 /// FeatureBundle：候选与主体特征水合结果（主体档案、黑名单、单条隐藏集合）。
@@ -1041,8 +1055,86 @@ impl HomeMixerPipeline {
         self.config.tier_quotas = quotas;
     }
 
+    /// 对外搜索入口：主链路失败且失败类别允许 fail-open 时，走备份词法管线（P0-4）。
     pub async fn execute(&self, req: SearchRequest) -> Result<SearchResponse> {
-        Ok(self.execute_with_metrics(req).await?.0)
+        match self.execute_with_metrics(req.clone()).await {
+            Ok((resp, _)) => Ok(resp),
+            Err(primary_err) => {
+                let kind = classify_search_error(&primary_err);
+                if !fail_open_policy(kind) {
+                    tracing::warn!(target: "search_pipeline", failure = kind.as_str(), error = %primary_err, "search failed (fail-loud)");
+                    return Err(primary_err);
+                }
+                tracing::warn!(target: "search_pipeline", failure = kind.as_str(), error = %primary_err, "primary search pipeline failed; falling back to backup lexical pipeline");
+                match self.execute_backup(req).await {
+                    Ok(resp) => Ok(resp),
+                    Err(backup_err) => {
+                        tracing::warn!(target: "search_pipeline", error = %backup_err, "backup search pipeline failed too");
+                        Err(primary_err)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 备份检索管线（P0-4）：不依赖存储画像/扩展/广告/副作用；词法召回 → 过滤 → 白盒排序 → 槽位。
+    pub async fn execute_backup(&self, req: SearchRequest) -> Result<SearchResponse> {
+        let started = Instant::now();
+        let page = req.page.max(1);
+        let page_size = req.page_size.clamp(1, self.config.max_page_size);
+        let normalized = crate::query::normalize_cjk(&req.raw_query);
+        let extracted_codes = crate::video_vertical::extract_media_codes(&normalized);
+        let hydrated = HydratedQuery {
+            raw_query: req.raw_query.clone(),
+            normalized_text: normalized,
+            expanded_terms: Vec::new(),
+            extracted_codes,
+            query_vector: None,
+            inferred_nsfw_intent: false,
+            user_category_affinity: HashMap::new(),
+            forced_peer_username: None,
+            adult_affinity: None,
+        };
+        let recall_limit = self.config.recall_limit(page, page_size);
+        let provider = self.candidates.lexical_only();
+        let (merged, source_count) = provider.gather(&hydrated, &req, recall_limit).await;
+        if source_count == 0 {
+            return Err(SousouError::Internal("backup pipeline: no lexical source available".into()));
+        }
+        let features = FeatureProvider::hydrate(self.storage.as_ref(), &merged).await;
+        let (visible, safe_ios_filtered_count) = FilterPolicy::filter(&req, &hydrated, &features, merged);
+        let w = self.weights.read().clone();
+        let scored = ScoringPolicy::rank(self.storage.as_ref(), &w, &req, &hydrated, &features, visible).await;
+        let slot = SlotPolicy::select(
+            self.storage.as_ref(),
+            &w,
+            page,
+            page_size,
+            &hydrated,
+            &req,
+            scored.scored_hits,
+            &scored.tier_by_doc,
+            self.config.tier_quotas,
+            false,
+        )
+        .await;
+        Ok(SearchResponse {
+            query: req.raw_query,
+            normalized_query: hydrated.normalized_text,
+            extracted_codes: hydrated.extracted_codes,
+            total_candidates: slot.total_candidates,
+            page,
+            page_size,
+            has_next_page: slot.has_next_page,
+            safe_ios_filtered_count,
+            latency_ms: started.elapsed().as_millis() as u64,
+            top_ad: None,
+            button_sponsor: None,
+            ranked_ads: Vec::new(),
+            hits: slot.page_hits,
+            degraded: true,
+            degraded_reason: Some("backup:lexical_only".to_string()),
+        })
     }
 
     /// 与 `execute` 同路径，同时返回阶段指标（诊断/测试/后续观测面板使用）。
@@ -1183,6 +1275,8 @@ impl HomeMixerPipeline {
                 button_sponsor,
                 ranked_ads: effects.ranked_ads,
                 hits: slot.page_hits,
+                degraded: false,
+                degraded_reason: None,
             },
             metrics,
         ))
