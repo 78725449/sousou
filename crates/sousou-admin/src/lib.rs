@@ -925,9 +925,6 @@ async fn explain_search(
                         &resp, &req, &actor, &trace, &builder,
                     )
                     .await;
-                    for (doc_id, tok) in tracked.result_tokens {
-                        tracked_map.insert(format!("doc:{doc_id}"), json!(tok));
-                    }
                     for (order_id, tok) in tracked.ranked_ad_tokens {
                         tracked_map.insert(format!("ad_order:{order_id}"), json!(tok));
                     }

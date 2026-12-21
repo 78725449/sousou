@@ -347,41 +347,6 @@ pub struct ScoringOutcome {
     pub tier_by_doc: HashMap<String, u8>,
 }
 
-/// 纯文本命中摘要：以命中词为窗口取一段（≤90 字符），不含 HTML；无命中词时取开头。
-fn result_snippet(body: &str, terms: &[String]) -> Option<String> {
-    let text = body.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let lower = text.to_lowercase();
-    let mut best: Option<usize> = None;
-    for term in terms {
-        let t = term.trim().to_lowercase();
-        if t.chars().count() < 2 {
-            continue;
-        }
-        if let Some(pos) = lower.find(&t) {
-            best = Some(best.map_or(pos, |b| b.min(pos)));
-        }
-    }
-    if chars.len() <= 90 {
-        return Some(text.to_string());
-    }
-    let center = best.map(|b| lower[..b].chars().count()).unwrap_or(0);
-    let start = center.saturating_sub(30).min(chars.len().saturating_sub(90));
-    let end = (start + 90).min(chars.len());
-    let mut out = String::new();
-    if start > 0 {
-        out.push('…');
-    }
-    out.extend(&chars[start..end]);
-    if end < chars.len() {
-        out.push('…');
-    }
-    Some(out)
-}
-
 /// ScoringPolicy：相关性门禁 + 白盒 HeavyRanker（RRF / BM25 / 向量 / TGCred / 质量 /
 /// 互动 / 新鲜度 / 贝叶斯 CTR / 亲和 / 关键词目标 / 惩罚）+ 分层排序。
 pub struct ScoringPolicy;
@@ -576,17 +541,6 @@ impl ScoringPolicy {
                 None
             };
 
-            let snippet_terms: Vec<String> = {
-                let mut terms: Vec<String> = hydrated
-                    .normalized_text
-                    .split_whitespace()
-                    .map(str::to_string)
-                    .collect();
-                terms.extend(hydrated.expanded_terms.iter().cloned());
-                terms.extend(hydrated.extracted_codes.iter().cloned());
-                terms
-            };
-            let snippet = result_snippet(&doc.body, &snippet_terms);
             scored_hits.push(RankedHit {
                 document: doc,
                 peer_tgcred,
@@ -595,7 +549,6 @@ impl ScoringPolicy {
                 is_short_preview_clip: vid_eval.is_short_preview,
                 folded_similar_count: 0,
                 score: final_score,
-                snippet,
                 breakdown,
             });
         }
@@ -1290,18 +1243,6 @@ mod tests {
     use crate::simhash::compute_simhash;
     use crate::tgcred::compute_tgcred_and_scam_risk;
     use crate::video_vertical::{compute_media_fingerprint, extract_media_codes, SafetySentinel};
-
-    #[test]
-    fn snippet_prefers_the_hit_window_and_is_plain_text() {
-        let short = result_snippet("alpha clip", &["alpha".into()]).unwrap();
-        assert_eq!(short, "alpha clip");
-        let long_body = format!("{}关键词 alpha 出现在这里{}", "前".repeat(80), "后".repeat(80));
-        let snippet = result_snippet(&long_body, &["alpha".into()]).unwrap();
-        assert!(snippet.contains("alpha"), "{snippet}");
-        assert!(snippet.chars().count() <= 92, "snippet window bounded: {}", snippet.chars().count());
-        assert!(snippet.starts_with('…') && snippet.ends_with('…'));
-        assert!(result_snippet("   ", &["alpha".into()]).is_none());
-    }
 
     #[test]
     fn test_media_code_bidirectional_extraction() {

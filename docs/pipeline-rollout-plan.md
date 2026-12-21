@@ -34,7 +34,7 @@
 ## 3. 四个波次（执行顺序）
 
 ### Wave A — 标注横切线（P0-0 + P0-7 最小集）｜当前开工
-- 范围：Annotation 契约 + Taxonomy v1 注册表 + 五类 Annotator（迁入 marks/ValueGate/keywords/simhash/video_vertical/AI 初筛/人工分类）+ 入库同步抽取 + 审核抽屉读标注与人工修正 + 内容索引标记改标注投影 + 5 个 key 进 DocMapping（posted_at/language/topic_l1/media_kind/risk_bits，连同已有 doc_kind/is_indexed）+ 最小查询（term filter、facet 计数、Snippet）。
+- 范围：Annotation 契约 + Taxonomy v1 注册表 + 五类 Annotator（迁入 marks/ValueGate/keywords/simhash/video_vertical/AI 初筛/人工分类）+ 入库同步抽取 + 审核抽屉读标注与人工修正 + 内容索引标记改标注投影 + 5 个 key 进 DocMapping（posted_at/language/topic_l1/media_kind/risk_bits，连同已有 doc_kind/is_indexed）+ 最小查询（term filter、facet 计数）；结果卡不做摘要/Snippet（只显示来源名与采集标题，均为 t.me 直链）。
 - 验收：同一内容在抽屉/内容索引/搜索卡同源一致；人工改一处三处同步；≥2 个搜索筛选项由索引字段驱动；旧 `marks.rs` 读时推导删除；版本重打可跑通。
 - 风险控制：第一批只启用 15~20 个 key；高基数不进索引；回填+对账。
 

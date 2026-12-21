@@ -2567,7 +2567,6 @@ async fn handle_inline_query(
     };
     let builder = crate::render_frame::live_link_builder(&ctx);
     let query_norm = normalize_keyword(query_str);
-    let mut tracked_urls: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut result_tokens: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for hit in &resp.hits {
         let d = &hit.document;
@@ -2584,11 +2583,6 @@ async fn handle_inline_query(
             )
             .await
         {
-            let url = match builder.public_origin() {
-                Some(origin) => format!("{origin}/r/{}", token.token),
-                None => d.url.clone(),
-            };
-            tracked_urls.insert(d.doc_id.clone(), url);
             result_tokens.insert(d.doc_id.clone(), token.token);
         }
     }
@@ -2621,10 +2615,7 @@ async fn handle_inline_query(
                 desc.push("⚠️ 疑似高仿".into());
             }
             let desc = desc.join(" · ");
-            let href = tracked_urls
-                .get(&d.doc_id)
-                .cloned()
-                .unwrap_or_else(|| d.url.clone());
+            let href = d.url.clone();
             let msg_html = format!(
                 "{} <a href=\"{}\">{}</a>\n<i>{}</i>",
                 d.doc_kind.icon(),

@@ -667,9 +667,6 @@ pub struct RankedHit {
     pub is_short_preview_clip: bool,
     pub folded_similar_count: usize,
     pub score: f64,
-    /// 命中摘要（纯文本窗口，供结果卡展示；不含 HTML）。
-    #[serde(default)]
-    pub snippet: Option<String>,
     pub breakdown: Option<ScoreBreakdown>,
 }
 

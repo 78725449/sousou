@@ -97,6 +97,27 @@ fn kind_label(kind: DocKind) -> (&'static str, &'static str) {
     }
 }
 
+/// 来源名（频道名/群组名）：有公开用户名时是可点链接（t.me 原生打开频道/群组），否则纯文本。
+fn source_link(hit: &RankedHit) -> String {
+    let d = &hit.document;
+    let name = if d.peer_title.trim().is_empty() {
+        d.peer_username.clone().unwrap_or_default()
+    } else {
+        d.peer_title.clone()
+    };
+    if name.trim().is_empty() {
+        return "未知来源".to_string();
+    }
+    match d.peer_username.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        Some(u) => format!(
+            "<a href=\"https://t.me/{}\">{}</a>",
+            escape_html(u.trim_start_matches('@')),
+            escape_html(&name)
+        ),
+        None => escape_html(&name),
+    }
+}
+
 /// The grey second line under each result: what it is, where it is from, how big.
 fn meta_line(hit: &RankedHit) -> String {
     let d = &hit.document;
@@ -127,10 +148,8 @@ fn meta_line(hit: &RankedHit) -> String {
             if d.media_meta.has_chinese_sub {
                 parts.push("中字".into());
             }
-            parts.push(truncate(&d.peer_title, 12));
         }
         _ => {
-            parts.push(truncate(&d.peer_title, 12));
             if d.views > 0 {
                 parts.push(format!("{}次浏览", format_count(d.views as i64)));
             }
@@ -158,11 +177,9 @@ pub struct SearchTrackedLinks {
     /// Bot 渲染用 URL（有 PUBLIC_BASE_URL 时为 `/r/{token}`，否则退回目标 URL）。
     pub ranked_ads: HashMap<i64, String>,
     pub campaigns: HashMap<i64, String>,
-    pub results: HashMap<String, String>,
     /// MiniApp 使用的令牌映射（不依赖 PUBLIC_BASE_URL，走 `/api/traffic/open` 精确归因）。
     pub ranked_ad_tokens: HashMap<i64, String>,
     pub campaign_tokens: HashMap<i64, String>,
-    pub result_tokens: HashMap<String, String>,
 }
 
 /// 为本次搜索结果页签发点击令牌；同一 search_task 下每条结果/广告各一枚，同任务重渲染可复用。
@@ -243,33 +260,6 @@ pub async fn build_search_tracked_links(
             match &origin {
                 Some(origin) => format!("{origin}/r/{}", token.token),
                 None => ad.target_url.clone(),
-            },
-        );
-    }
-    for hit in &resp.hits {
-        let d = &hit.document;
-        let trace = base_trace.clone();
-        let Ok(token) = builder
-            .mint_token(
-                actor,
-                &trace,
-                TrafficPurpose::ResultOpen,
-                "doc",
-                &d.doc_id,
-                &d.url,
-                actor.entry_kind,
-                serde_json::json!({ "query_norm": query_norm }),
-            )
-            .await
-        else {
-            continue;
-        };
-        out.result_tokens.insert(d.doc_id.clone(), token.token.clone());
-        out.results.insert(
-            d.doc_id.clone(),
-            match &origin {
-                Some(origin) => format!("{origin}/r/{}", token.token),
-                None => d.url.clone(),
             },
         );
     }
@@ -372,23 +362,15 @@ pub fn render_search_page(
             for (idx, hit) in resp.hits.iter().enumerate() {
                 let d = &hit.document;
                 let title = clean_title(&d.title, &d.peer_title, 34);
-                let href = tracked
-                    .and_then(|t| t.results.get(&d.doc_id).cloned())
-                    .unwrap_or_else(|| d.url.clone());
-                let snippet = hit
-                    .snippet
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| format!("\n    <i>{}</i>", escape_html(s)))
-                    .unwrap_or_default();
+                let href = d.url.clone();
+                let source = source_link(hit);
                 html.push_str(&format!(
-                    "{}. <a href=\"{}\">{}</a>\n    {}{}\n",
+                    "{}. <a href=\"{}\">{}</a>\n    {} · {}\n",
                     offset + idx + 1,
                     escape_html(&href),
                     escape_html(&title),
-                    meta_line(hit),
-                    snippet
+                    source,
+                    meta_line(hit)
                 ));
             }
         }
@@ -641,6 +623,69 @@ mod tests {
         let row = last.rows.iter().find(|r| r.iter().any(|b| b.text.contains("过滤"))).unwrap();
         let labels: Vec<&str> = row.iter().map(|b| b.text.as_str()).collect();
         assert_eq!(labels, vec!["🆕 最新", "🔞 过滤", "🏠 返回首页"], "{labels:?}");
+    }
+
+    #[test]
+    fn result_links_are_direct_tme_links_for_title_and_source() {
+        let req = SearchRequest { raw_query: "测试".into(), ..Default::default() };
+        let doc = IndexedDocument {
+            doc_id: "msg:-1:12".into(),
+            doc_kind: DocKind::Post,
+            peer_id: -1,
+            peer_username: Some("demo_chan".into()),
+            peer_title: "示例频道".into(),
+            message_id: Some(12),
+            url: "https://t.me/demo_chan/12".into(),
+            title: "示例标题".into(),
+            body: "正文不应该出现在结果卡里".into(),
+            media_codes: vec![],
+            media_meta: Default::default(),
+            media_fingerprint: 0,
+            is_nsfw: false,
+            has_vector: false,
+            tier: String::new(),
+            views: 3,
+            forwards: 0,
+            replies: 0,
+            impressions: 0,
+            clicks: 0,
+            simhash: 0,
+            status: PEER_STATUS_INDEXED.into(),
+            gate_reason: String::new(),
+            published_at: chrono::Utc::now(),
+            indexed_at: chrono::Utc::now(),
+        };
+        let resp = SearchResponse {
+            query: "测试".into(),
+            normalized_query: "测试".into(),
+            extracted_codes: vec![],
+            total_candidates: 1,
+            page: 1,
+            page_size: 10,
+            has_next_page: false,
+            safe_ios_filtered_count: 0,
+            latency_ms: 1,
+            top_ad: None,
+            button_sponsor: None,
+            ranked_ads: vec![],
+            hits: vec![RankedHit {
+                document: doc,
+                peer_tgcred: 0.2,
+                peer_member_count: 100,
+                impersonation_warning: false,
+                is_short_preview_clip: false,
+                folded_similar_count: 0,
+                score: 1.0,
+                breakdown: None,
+            }],
+            degraded: false,
+            degraded_reason: None,
+        };
+        let page = render_search_page(&resp, &req, "qid", None, None, PageContext::Private);
+        assert!(page.body.contains("<a href=\"https://t.me/demo_chan/12\">示例标题</a>"), "{}", page.body);
+        assert!(page.body.contains("<a href=\"https://t.me/demo_chan\">示例频道</a>"), "{}", page.body);
+        assert!(!page.body.contains("/r/"), "organic result links must not go through redirect: {}", page.body);
+        assert!(!page.body.contains("正文不应该出现"), "body text must not be rendered: {}", page.body);
     }
 
     #[test]

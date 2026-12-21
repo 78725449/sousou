@@ -247,11 +247,9 @@ async function openTrackedToken(token, fallbackUrl) {
   if (fallbackUrl) openLink(fallbackUrl);
 }
 
-function openResultLink(raw, docId) {
-  const key = `doc:${docId || ''}`;
-  const token = (state.search.tracked && state.search.tracked[key]) || '';
-  if (token && initData) { openTrackedToken(token, raw); return; }
-  openLink(raw);
+// 结果链接直连采集到的 t.me 链接（Telegram 原生跳到帖子/频道/群组），不做中转。
+function openResultLink(raw) {
+  if (raw) openLink(raw);
 }
 
 async function api(path, options = {}) {
@@ -318,13 +316,11 @@ function likeButton(d) {
     btn.setAttribute('aria-pressed', 'true');
     btn.textContent = `❤️ ${base + 1}`;
     try {
-      const token = (state.search.tracked && state.search.tracked[`doc:${d.doc_id || ''}`]) || '';
       await api('/api/search/like', {
         method: 'POST',
         body: JSON.stringify({
           doc_id: d.doc_id,
           doc_kind: d.doc_kind,
-          traffic_token: token,
           task_id: state.search.taskId || null,
         }),
       });
@@ -382,7 +378,7 @@ function videoHitCard(hit) {
     h('div', { class: 'v-badges' },
       h('span', { class: 'v-pill', text: '▶ 视频' }),
       dur ? h('span', { class: 'v-pill dur', text: `⏱ ${dur}` }) : null),
-    h('button', { type: 'button', class: 'v-title', onclick: () => openResultLink(d.url, d.doc_id) },
+    h('button', { type: 'button', class: 'v-title', onclick: () => openResultLink(d.url) },
       h('span', { text: d.title || d.peer_title || '未命名视频' }),
       h('span', { class: 'v-open', text: '↗' })),
     h('div', { class: 'v-foot' },
@@ -390,24 +386,32 @@ function videoHitCard(hit) {
       h('div', { class: 'v-acts' }, shareBtn, favBtn)));
 }
 
+// 来源名：显示频道名/群组名；有公开用户名时点击直连 t.me/<username>（原生打开频道/群组）。
+function sourceNameNode(d) {
+  const name = d.peer_title || (d.peer_username ? '@' + d.peer_username : '未知来源');
+  const uname = d.peer_username ? String(d.peer_username).replace(/^@/, '').trim() : '';
+  if (!uname) return h('span', { text: name });
+  const href = 'https://t.me/' + uname;
+  return h('a', { href, title: '打开来源频道/群组', onclick: (e) => { e.preventDefault(); openLink(href); }, text: name });
+}
+
 function hitPost(hit) {
   const d = hit.document || {};
   if (d.doc_kind === 'video') return videoHitCard(hit);
-  const open = h('button', { type: 'button', class: 'open-tg act-btn', text: '原帖 ↗', onclick: () => openResultLink(d.url, d.doc_id) });
+  const open = h('button', { type: 'button', class: 'open-tg act-btn', text: '原帖 ↗', onclick: () => openResultLink(d.url) });
   const kindLabel = KIND_LABELS[d.doc_kind] || d.doc_kind || '';
 
   return h('article', { class: 'post' },
     h('div', { class: 'post-head' },
       h('div', { class: 'author' },
-        h('span', { text: d.peer_title || d.peer_username || '未知来源' }),
+        sourceNameNode(d),
         kindLabel ? h('span', { class: 'kind-pill', text: kindLabel }) : null,
         Number(hit.peer_tgcred) > 0
           ? h('span', { class: 'verified', title: 'TGCred 权威度', text: `✔ ${Number(hit.peer_tgcred).toFixed(2)}` })
           : null,
         d.peer_username ? h('span', { class: 'handle', text: `@${d.peer_username}` }) : null),
       open),
-    h('div', { class: 'post-title', text: d.title || '' }),
-    (hit.snippet || d.body) ? h('div', { class: 'post-body', text: hit.snippet || d.body }) : null,
+    h('a', { class: 'post-title', href: d.url || '#', title: '点击跳转到来源', onclick: (e) => { e.preventDefault(); openResultLink(d.url); }, text: d.title || '' }),
     h('div', { class: 'actions' },
       likeButton(d),
       h('span', { class: 'act-btn', text: `🔁 ${Number(d.forwards) || 0}` }),
