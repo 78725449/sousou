@@ -9,11 +9,15 @@
 
 ## 当前目标
 
+- **长期架构**：见 `docs/architecture-target.md`。以领域模型为根、Pipeline 为执行编排、Adapter 为接入；从 Node 0 开始即按多节点可扩展设计（采集/索引/搜索/推荐/通知）。
 - 后台四页（频道群组 / 内容索引 / 收录审核 / 处置风险）与四榜共用同一套状态、标记、单元格契约。
-- 全局可见性状态只有两态：`已索引 / 已隐藏`。
-- 管理后台是数据面：全量内容入库留痕，供后续主体多维交叉评分与聚类风控；索引开关永远可人工控制，不锁死。
+- 全局可见性状态只有两态：`已索引 / 已隐藏`；但主体总开关与单条索引开关分离，主体开关不覆盖单条状态。
+- 管理后台是数据面：全量内容入库留痕；索引开关不锁死；四榜/质量评分本轮保持现状。
 
 ## 已完成（最近）
+
+- **2026-12-21 里程碑契约落盘**：新增 `docs/architecture-target.md`（目标架构/领域模型/多节点约束/影响面地图/验收基线），同步 `AGENTS.md` 与 `docs/submission-review-flow.md`、`docs/discover-more-slot-contract.md`。
+- **阶段 1 首项**：`full` 采集阶段的 `stop_at` 改为 0（完整补历史），不再复用浅采写入的 `last_crawled_msg_id`；新增 `can_page_history` 单元测试。
 
 - **内容全量入库 + 类型化标记适配器（2026-12-21）**：
   - `ValueGate` 不再丢弃任何内容行；`safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad / promotion / cross_posted_ad` 全部入库为 `hidden + gate_reason`。
@@ -37,6 +41,22 @@
 
 ## 下一步（已确认待做，按顺序）
 
+0. **2026-12-21 里程碑（已锁定）**：按 `docs/architecture-target.md` 实施；先做阶段 0 契约冻结与影响面/验收基线，再按阶段 1→6。
+1. ~~导航顺序调整~~（已完成）
+2. ~~审核结果回推提交人~~（已完成）
+3. ~~用户封禁接入拦截（TD-013）~~（已完成）
+4. ~~内容软门禁改「入库+隐藏+标记」~~（已完成）
+5. ~~内容全量入库 + 类型化标记适配器~~（已完成）
+6. **待实施（按顺序）**：
+   - 阶段 0：契约冻结、影响面地图、验收基线；
+   - 阶段 1：NodeRuntime/CollectorNode 租约接入、CrawlCheckpoint 双游标、频道/群组 CompletionPolicy、F 后置写入/通知；
+   - 阶段 2：Visibility/Risk/IndexPolicy 分层、DocMapping + fast field、Tantivy 批提交/快照、IndexCatalog/Split 骨架；
+   - 阶段 3：SearchPipeline 组件化 + golden 回归；
+   - 阶段 4：UserSignal/UserPreference/画像；
+   - 阶段 5：DiscoveryEngine + Bot 实体推荐/换一批 + MiniApp 分类关键词 + 日报；
+   - 阶段 6：反馈闭环 + 多节点验证。
+7. 其他挂起项：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
+
 1. ~~导航顺序调整~~（已完成：`用户列表 / 频道群组 / 收录审核 / 内容索引 / 处置风险 / 规则中心`）。
 2. ~~审核结果回推提交人~~（已完成：通知层）。
 3. ~~用户封禁接入拦截（TD-013）~~（已完成：Bot/MiniApp 入口统一闸门 + 通知）。
@@ -59,6 +79,7 @@
 - env 主 Bot 的 `bot_name` 为空（渠道昵称列回退 `@username`）。
 - 评分体系暂保持现状：`content_quality` / 四榜使用既有算法；主体多维交叉评分待后续设计（用户 2026-12-21 明确本轮不动）。
 - 子 Bot 渠道收益分成挂起（TD-015），后续再做。
+- 已知架构缺口（按 `docs/architecture-target.md` 实施）：`last_crawled_msg_id` 单游标导致 G→F 不翻历史；群组无历史抓取路径；F 在人工通过时提前写入并通知；`set_peer_documents_status` 会覆盖单条 hidden；Tantivy 逐条 commit/reload 且检索后过滤；`spawn_workers` 未接入 `CollectorNode` 租约；`discover_more` 忽略 uid；MiniApp `/api/discover/categories` 匿名且未个性化；`hot_keyword_meta.category_id` 由首条结果决定。
 
 ## 验证入口
 

@@ -164,8 +164,14 @@ impl ThreeChannelCrawler {
                 {
                     return Ok(CrawlOutcome::Rejected("blacklisted".into()));
                 }
-                // Refresh crawls only page back to the newest message already indexed.
-                let stop_at = existing.as_ref().map(|p| p.last_crawled_msg_id as i64).unwrap_or(0);
+                // 刷新抓取（shallow/默认）只向前覆盖到已索引的最新消息；
+                // full 阶段必须从头补历史，不能把“最新消息 ID”当历史停止点。
+                let is_full_stage = stage.eq_ignore_ascii_case("full");
+                let stop_at = if is_full_stage {
+                    0
+                } else {
+                    existing.as_ref().map(|p| p.last_crawled_msg_id as i64).unwrap_or(0)
+                };
 
                 // Channel 1: Stateless t.me/s/ web mirror scrape (0 account cost!). The first
                 // page decides; history is fetched only for chats that pass every gate.
@@ -239,7 +245,7 @@ impl ThreeChannelCrawler {
                         })
                     })
                     .collect();
-                let is_full = stage.eq_ignore_ascii_case("full");
+                let is_full = is_full_stage;
                 let CurationOutcome { verdict, source, ai_adult, ai_json, rule_gate: rules_verdict } =
                     self.curate(peer_id, &sample, false).await;
                 if let Verdict::Reject(reason, _) = &verdict {

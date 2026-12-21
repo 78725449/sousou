@@ -140,7 +140,7 @@ impl WebMirrorScraper {
 
         let mut seen: HashSet<String> = out.documents.iter().map(|d| d.doc_id.clone()).collect();
         let mut before = oldest_message_id(&out.documents);
-        while out.documents.len() < self.max_messages && before > stop_at_msg_id.max(1) {
+        while can_page_history(out.documents.len(), self.max_messages, before, stop_at_msg_id) {
             tokio::time::sleep(PAGE_DELAY).await;
             let page = match self.fetch_page(&clean, Some(before)).await {
                 Ok(html) => html,
@@ -499,6 +499,11 @@ fn oldest_message_id(docs: &[IndexedDocument]) -> i64 {
     docs.iter().filter_map(|d| d.message_id).min().unwrap_or(0)
 }
 
+/// 历史翻页条件：stop_at=0 表示完整补历史（full）；否则停止在已索引最新消息之前。
+fn can_page_history(current_len: usize, max_messages: usize, oldest: i64, stop_at_msg_id: i64) -> bool {
+    current_len < max_messages && oldest > stop_at_msg_id.max(1)
+}
+
 /// Recomputes aggregate peer fields over all collected pages and dedupes link lists.
 fn finalize(out: &mut WebMirrorCrawlOutput) {
     if !out.documents.is_empty() {
@@ -735,5 +740,14 @@ mod tests {
 
         let alias = WebMirrorScraper::parse_mirror_html("hub_alias", html, 50).unwrap();
         assert_eq!(alias.primary_username.as_deref(), Some("hub_chan"), "secondary username detected");
+    }
+
+    #[test]
+    fn full_history_stage_does_not_stop_at_the_newest_indexed_id() {
+        // 浅采之后刷新：首屏最旧 80 <= 已索引最新 100，不应继续向后翻。
+        assert!(!can_page_history(20, 300, 80, 100));
+        // 全量补历史：stop_at=0 必须继续翻页，直到达到上限或历史末尾。
+        assert!(can_page_history(20, 300, 80, 0));
+        assert!(!can_page_history(300, 300, 80, 0));
     }
 }
