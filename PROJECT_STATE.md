@@ -16,6 +16,7 @@
 
 ## 已完成（最近）
 
+- **2026-12-22 架构增补（P0 折入总纲）**：`docs/architecture-target.md` 新增 `1.2 精华借鉴方向（三项目机制级取舍 + 明确不抄）、`2.2 统一标注层（Annotation / Taxonomy / Annotator / SubjectProfiler；旧 `marks.rs` 读时推导退役为 Badge 投影；红线 > 人工 > 规则 > 模型）、`5 决策 12、`6 阶段 7 P0-0~P0-8 执行包、`7 影响面行、`10 缺口说明；P0-0 统一标注层为其余 P0 的共同前置，下一步先出 `docs/annotation-contract.md` 与实现。
 - **参考项目精髓审计（三遍迭代，2026-12-22）**：新增 `docs/reference-essence-audit-2026-12-22.md`，对本地 `suoyin/tantivy`、`suoyin/quickwit`、`suoyin/the-algorithm` 三仓库逐项审计（第 1 遍 70 项机制清单 → 第 2 遍逐条对照现状 → 第 3 遍 P0/P1/P2 杠杆排序 + 明确不抄清单 + 15 维防漏检查表）；作为待确认的架构输入，不改变 `architecture-target.md` 总纲；确认后折入总纲并同步状态标记。
 - **文档真实性核对 + 配额小修（2026-12-21）**：逐项核对 `docs/architecture-target.md` 与代码，加入实现状态图例（✅ 已落地 / 🟡 部分或逻辑形态 / 📋 仅设计位 / ⚠️ 口径偏差），对参考机制对照表、端口适配器、领域对象、分层、多节点各节、阶段 0~6 与验收清单逐项标注真实现状；新增「文档中尚无代码对象的领域/端口」清单及可插拔度、展示/用例耦合、角色配置化、IndexSplit 元数据、副作用同步、测试缺口等条目；D/E/F/G 配额从写死 `[4,3,2,1]` 收敛为 `app_settings.tier_quotas_defg`（启动时载入搜索管线、发现页与日报，缺失/非法回退默认，含解析与广告扣减单测）；⚠️ 后台可视编辑入口待系统设置页统一收口。
 - **2026-12-21 里程碑契约落盘**：新增 `docs/architecture-target.md`（目标架构/领域模型/多节点约束/影响面地图/验收基线），同步 `AGENTS.md` 与 `docs/submission-review-flow.md`、`docs/discover-more-slot-contract.md`。
@@ -105,7 +106,8 @@
    - ~~阶段 4：UserSignal 统一投影、UserPreference、UserBehaviorProfile、Session/Impression/已看基础、Bot/MiniApp 身份校验~~（已完成 2026-12-21）；
    - ~~阶段 5：DiscoveryEngine + Bot 实体推荐 + 换一批 + MiniApp 分类关键词个性化 + 日报 Consumer + 后台系统BOT/克隆BOT 分页与每日增长抽屉~~（已完成 2026-12-21）；
    - ~~阶段 6：曝光/点击/不感兴趣回写、发现页指标面板、采集租约围栏与双节点接管验证~~（部分完成 2026-12-21：反馈闭环 / 指标面板 / 采集多节点围栏已完成；远程 indexer/searcher 与物理 split fan-out 未做）；
-   - 下一批候选（需用户拍板）：远程 indexer/searcher 与 leaf fan-out、风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
+   - **阶段 7：P0 执行包（已折入总纲 `6，按顺序实施）**：P0-0 统一标注层（前置，先出《标注契约 v1》与实现）→ P0-1 SplitMetadata + Catalog → P0-2 查询快照/游标/删除宽限期 → P0-3 准入控制与成本模型 → P0-4 失败分类/FailOpenPolicy/备份管线 → P0-5 Visibility Policy Engine → P0-6 三层事件与疲劳/多样性/探索 → P0-7 索引字段与查询能力 → P0-8 采集→可搜可观测与原子发布；P1/P2 见 `docs/reference-essence-audit-2026-12-22.md`。
+   - 仍挂起（需用户拍板）：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
 7. 其他挂起项：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
 
 1. ~~导航顺序调整~~（已完成：`用户列表 / 频道群组 / 收录审核 / 内容索引 / 处置风险 / 规则中心`）。
