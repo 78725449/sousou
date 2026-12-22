@@ -246,7 +246,8 @@ impl TantivyLexicalIndex {
         writer
             .commit()
             .map_err(|e| SousouError::Index(format!("tantivy commit failed: {e}")))?;
-        drop(writer);
+        // 发布锁（P0-8）：commit → reader reload → catalog 发布在同一个 writer 锁内完成，
+        // 防止并发写插入到 publish 中间（本地单节点；多节点由共享 catalog / 发布锁扩展）。
         let _ = self.reader.reload();
         let time_range = if max_ts > 0 && min_ts <= max_ts {
             Some((min_ts, max_ts))
@@ -258,6 +259,7 @@ impl TantivyLexicalIndex {
             time_range,
             tags.into_iter().collect(),
         );
+        drop(writer);
         Ok(())
     }
 

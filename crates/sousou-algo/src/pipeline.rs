@@ -515,7 +515,9 @@ impl ScoringPolicy {
         scored_hits.sort_by(|a, b| {
             let ta = tier_by_doc.get(&a.document.doc_id).copied().unwrap_or(0);
             let tb = tier_by_doc.get(&b.document.doc_id).copied().unwrap_or(0);
-            tb.cmp(&ta).then_with(|| b.score.total_cmp(&a.score))
+            tb.cmp(&ta)
+                .then_with(|| b.score.total_cmp(&a.score))
+                .then_with(|| a.document.doc_id.cmp(&b.document.doc_id))
         });
 
         ScoringOutcome {

@@ -141,6 +141,7 @@
 
 ### 5.2 部分完成（已落实现，仍需后续收口）
 
+- **B04 / B07 局部**：排序增加确定性 `doc_id` tie-break；`TantivyLexicalIndex` 的 commit → reader reload → catalog 发布在同一 writer 锁内完成（本地发布锁）。**仍缺**：请求级快照钉住、版本化 cursor、删除宽限期、time-to-search 与阶段指标。
 - **B02**：已落 `LexicalIndex` / `VectorIndex` 端口（`sousou-index/src/ports.rs`），`TantivyLexicalIndex` / `HybridVectorStore` 实现端口，`SearchEngine` 字段改为依赖 trait 对象。**仍缺**：远端 indexer / searcher stub 契约测试。
 - **B01**：`IndexSplit` 已补 `time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid`；每次 commit 写入时间范围与 kind tags，并记录 `node_id`、`mapping_uid`、`delete_opstamp`；catalog 持久化失败不再静默。**仍缺**：catalog 落 Postgres 共享事实层、按元数据剪枝查询。
 - **B03**：已落 `SearchPlan`、`LeafSearcher`、`SearchCoordinator` 本地 fan-out、每 leaf 预算与快照世代（`CandidateSource::snapshot_generation`），`CandidateProvider` 为其兼容别名。**仍缺**：从共享 catalog 列候选 split 并剪枝、远程 leaf adapter、root 聚合多 leaf partial top-K。
