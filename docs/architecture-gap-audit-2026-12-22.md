@@ -146,6 +146,7 @@
 - **B03**：已落 `SearchPlan`、`LeafSearcher`、`SearchCoordinator` 本地 fan-out、每 leaf 预算与快照世代（`CandidateSource::snapshot_generation`），`CandidateProvider` 为其兼容别名。**仍缺**：从共享 catalog 列候选 split 并剪枝、远程 leaf adapter、root 聚合多 leaf partial top-K。
 - **B05**：已落 `QualityFactor`（默认 shadow、环境变量启用、延迟降级收窄召回宽度）、查询向量 single-flight 与嵌入并发信号量（`SEARCH_EMBED_CONCURRENCY`）。**仍缺**：统一 QueryCost 模型、完整资源分池与过载指标面板。
 - **B06**：`DocMapping v4` + `risk_tags`、既有媒体 kind / has_media / source_peer_id 查询消费。**仍缺**：category / tier / language fast field、facet / 聚合计数、phrase / exclude / range 业务化查询。
+- **C01**：已落 `VisibilityPolicy` / `VisibilityInput` / `VisibilityDecision`（Allow / Hide / Downrank / Label / AgeGate + reason_codes），`FilterPolicy` 已委托它处理 hidden / blacklisted / peer / SafeIos / minor 年龄信号；仍缺 Downrank / Label / AgeGate 与发现 / 详情全展示面接入。
 - **C04**：Bot 发现页 `recommendations_round` 现返回 `(items, degraded)`，榜单为空走热词补位并带 `rankings_unavailable_hot_fallback` / `discovery_unavailable` 标记（页面记录 warn，无用户界面变更）；仍缺独立指标与分类页回退。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
@@ -154,7 +155,6 @@
 
 - **B04**：请求级快照钉住、版本化游标（page→cursor 全端一次切换）、删除宽限期、确定性 tie-break 未做；当前仍为 page + recall 上限 400。
 - **B07**：time-to-search、阶段转化指标、原子发布 + 发布锁未做。
-- **C01**：Visibility Policy Engine 未建，可见性规则仍分散。
 - **C03**：MiniApp 发现页曝光 / 点击回写、日报曝光 / 点击回写未接。
 - **D01**：`SourceAdapter` / `CrawlSource` 采集来源适配器化、第三方搜索群 / Bot / 关键词采集未实现。
 - **D02**：`SubjectCollector`、Bot 管理员权限快照、`channel_post` / 群消息增量采集未实现（`bot_is_admin` 仍为布尔值）。

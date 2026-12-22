@@ -1,4 +1,4 @@
-use crate::models::IndexedDocument;
+use crate::models::{BotProfileMode, IndexedDocument, TgPeer};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -178,4 +178,73 @@ pub struct IndexSnapshot {
     pub doc_mapping_version: u32,
     pub generation: u64,
     pub doc_count: u64,
+}
+/// P0-5 可见性策略引擎：统一输出 Allow / Hide / Downrank / Label / AgeGate + 原因码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisibilityAction { Allow, Hide, Downrank, Label, AgeGate }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisibilityDecision { pub action: VisibilityAction, pub reason_codes: Vec<String> }
+
+pub struct VisibilityInput<'a> {
+    pub surface: &'a str,
+    pub doc: &'a IndexedDocument,
+    pub peer: Option<&'a TgPeer>,
+    pub hidden_doc: bool,
+    pub blacklisted: bool,
+    pub bot_profile: BotProfileMode,
+    pub minor_filter: bool,
+    pub minor_age_signal: bool,
+}
+
+pub struct VisibilityPolicy;
+impl VisibilityPolicy {
+    pub fn evaluate(input: &VisibilityInput<'_>) -> VisibilityDecision {
+        let mut reasons: Vec<String> = Vec::new();
+        if input.hidden_doc { reasons.push("hidden_doc".to_string()); }
+        if input.blacklisted { reasons.push("blacklisted".to_string()); }
+        if let Some(peer) = input.peer { if !peer.is_indexed() { reasons.push("peer_not_indexed".to_string()); } }
+        let adult = input.doc.is_nsfw || input.peer.is_some_and(|p| p.is_nsfw);
+        if input.bot_profile == BotProfileMode::SafeIos && adult { reasons.push("safe_ios_adult".to_string()); }
+        if input.minor_filter && input.minor_age_signal { reasons.push("minor_age".to_string()); }
+        if reasons.is_empty() {
+            VisibilityDecision { action: VisibilityAction::Allow, reason_codes: Vec::new() }
+        } else {
+            VisibilityDecision { action: VisibilityAction::Hide, reason_codes: reasons }
+        }
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+    use crate::models::DocKind;
+    use chrono::Utc;
+
+    fn doc(nsfw: bool) -> IndexedDocument {
+        IndexedDocument {
+            doc_id: "doc:1".into(), doc_kind: DocKind::Post, peer_id: -1, peer_username: None, peer_title: "p".into(),
+            message_id: None, url: "https://t.me/p/1".into(), title: "t".into(), body: "b".into(), media_codes: vec![],
+            media_meta: Default::default(), media_fingerprint: 0, is_nsfw: nsfw, has_vector: false, tier: String::new(),
+            views: 0, forwards: 0, replies: 0, impressions: 0, clicks: 0, simhash: 0, status: "indexed".into(),
+            gate_reason: String::new(), published_at: Utc::now(), indexed_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn visibility_policy_returns_reasons() {
+        let d = doc(false);
+        let base = VisibilityInput { surface: "search", doc: &d, peer: None, hidden_doc: false, blacklisted: false, bot_profile: BotProfileMode::FullAccess, minor_filter: false, minor_age_signal: false };
+        assert_eq!(VisibilityPolicy::evaluate(&base).action, VisibilityAction::Allow);
+        let hidden = VisibilityInput { hidden_doc: true, ..base };
+        let decision = VisibilityPolicy::evaluate(&hidden);
+        assert_eq!(decision.action, VisibilityAction::Hide);
+        assert!(decision.reason_codes.contains(&"hidden_doc".to_string()));
+        let adult = doc(true);
+        let safe = VisibilityInput { surface: "search", doc: &adult, peer: None, hidden_doc: false, blacklisted: false, bot_profile: BotProfileMode::SafeIos, minor_filter: false, minor_age_signal: false };
+        let decision = VisibilityPolicy::evaluate(&safe);
+        assert_eq!(decision.action, VisibilityAction::Hide);
+        assert!(decision.reason_codes.contains(&"safe_ios_adult".to_string()));
+    }
 }

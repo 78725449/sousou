@@ -234,23 +234,37 @@ impl FilterPolicy {
     ) -> (Vec<RecalledCandidate>, usize) {
         let mut visible_candidates = Vec::with_capacity(merged.len());
         let mut safe_ios_filtered_count = 0usize;
-
         for (_, cand) in merged {
             let doc = &cand.document;
-            if features.hidden_docs.contains(&doc.doc_id) {
-                continue;
-            }
-            if let Some(peer) = features.peers.get(&doc.peer_id) {
-                // Only `active` peers are searchable: blacklisted (taken down), pending
-                // (held by curation for review) and dead (retired) peers stay hidden.
-                if !peer.is_indexed() {
-                    continue;
+            let peer = features.peers.get(&doc.peer_id);
+            let minor_age_signal = if req.minor_filter {
+                let text = format!("{} {}", doc.title, doc.body);
+                let compact: String = text
+                    .to_lowercase()
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                crate::video_vertical::explicit_minor_age(&compact).is_some()
+                    || crate::video_vertical::SafetySentinel::needs_age_review(&text).is_some()
+            } else {
+                false
+            };
+            let decision = VisibilityPolicy::evaluate(&VisibilityInput {
+                surface: "search",
+                doc,
+                peer,
+                hidden_doc: features.hidden_docs.contains(&doc.doc_id),
+                blacklisted: features.blacklisted.contains(&doc.peer_id),
+                bot_profile: req.bot_profile,
+                minor_filter: req.minor_filter,
+                minor_age_signal,
+            });
+            if decision.action != VisibilityAction::Allow {
+                if decision.reason_codes.iter().any(|r| r == "safe_ios_adult") {
+                    safe_ios_filtered_count += 1;
                 }
-            }
-            if features.blacklisted.contains(&doc.peer_id) {
                 continue;
             }
-
             if let Some(forced_uname) = &hydrated.forced_peer_username {
                 let matches_uname = doc
                     .peer_username
@@ -261,56 +275,26 @@ impl FilterPolicy {
                     continue;
                 }
             }
-
             if let Some(cat) = req.category_filter {
                 if doc.doc_kind != cat {
                     continue;
                 }
             }
-
-            // Normalized result branches: channel / group / content
             if let Some(branch) = req.branch() {
                 if doc.doc_kind.branch() != branch {
                     continue;
                 }
             }
-
-            // Content sub-type facet: facets["kind"] = video|photo|audio|file|article|post|sticker|bot
             if let Some(kind) = req.kind_filter() {
                 if doc.doc_kind != kind {
                     continue;
                 }
             }
-
-            // 过滤开关: hide documents that carry minor-age signals.
-            if req.minor_filter {
-                let text = format!("{} {}", doc.title, doc.body);
-                let compact: String = text
-                    .to_lowercase()
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .collect();
-                if crate::video_vertical::explicit_minor_age(&compact).is_some()
-                    || crate::video_vertical::SafetySentinel::needs_age_review(&text).is_some()
-                {
-                    continue;
-                }
-            }
-
-            // Safe-iOS bot protection: shield main bot from explicit NSFW items
-            let adult_peer = features.peers.get(&doc.peer_id).is_some_and(|p| p.is_nsfw);
-            if req.bot_profile == BotProfileMode::SafeIos && (doc.is_nsfw || adult_peer) {
-                safe_ios_filtered_count += 1;
-                continue;
-            }
-
-            // Targeted vertical sub-filters (generic facets; legacy `video_filter` fallback)
             if let Some(code) = req.facet_code("video") {
                 if !crate::vertical::current().matches_filter(doc, code) {
                     continue;
                 }
             }
-
             visible_candidates.push(cand);
         }
         (visible_candidates, safe_ios_filtered_count)
