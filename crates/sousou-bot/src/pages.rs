@@ -143,9 +143,14 @@ async fn render_discover_recommendations(
     uid: i64,
     round: usize,
 ) -> (String, Vec<crate::discover_more::DiscoverRecommendation>) {
-    let (items, degraded) = crate::discover_more::recommendations_round(ctx, uid, round).await;
-    if let Some(reason) = degraded {
-        tracing::warn!(target: "discovery", reason, "discovery recommendations degraded");
+    let (items, report) = crate::discover_more::recommendations_round(ctx, uid, round).await;
+    if let Some(reason) = report.degradation.reason.as_deref() {
+        tracing::warn!(
+            target: "discovery",
+            surface = report.surface.as_str(),
+            reason,
+            "discovery recommendations degraded"
+        );
     }
     if items.is_empty() {
         return (

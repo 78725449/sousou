@@ -7,7 +7,7 @@
 ## 0. 结论
 
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
-- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B04、B07、D02、D03、D04 已收口；D01 的数据源适配器核心与第三方关键词采集已落地**（抓取执行通道未统一 fetch trait），其余完成状态以 §5 为准。
+- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B01、B03、B04、B07、C03、D02、D03、D04、E01、E02、E04 已收口；D01 的数据源适配器核心与第三方关键词采集已落地**（抓取执行通道未统一 fetch trait），其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
 - **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算仍待做；D01 余下仅抓取执行通道未统一 fetch trait（候选发现来源已适配器化）；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B04 快照/游标/删除宽限、B07 发布锁/原子 checkpoint/time-to-search、D01 数据源核心、D02 主体增量采集、D03 多节点共享限速/租约/角色拆分与 D04 入库 DocProcessor 模块化已按 §5.1 收口。
 
@@ -163,7 +163,7 @@
   - A07 重打：`reannotate` 只写需要变化的规则标注（跳过人工等更高优先级 / 同版本同内容），旧规则 key 置 `retired`，变更后刷新索引投影；新增 `retire_annotations_except`（Memory / PG）。
 - **B04 请求级快照 + 版本化游标 + 删除宽限期（2026-12-22 完成）**：
   - 契约：`SearchRequest.cursor` 取代 `page`；`SearchResponse` 输出 `page_number / total_pages / next_cursor / previous_cursor`，不再接受页码分页；`sousou-core::search_cursor` 定义 `SEARCH_CURSOR_VERSION = 1`、`SearchCursorRecord`（version / snapshot_id / snapshot_generation / sort_key / page_size / query_fingerprint）和 `c1-<16hex>` 不透明 token，解析时校验版本、TTL、查询/筛选/用户指纹和排序栅栏。
-  - 请求级快照：`PinnedSearchCoordinator` 把候选源钉成 `CandidateSnapshot`，本地 `TantivyLexicalSnapshot` 在同一 writer 锁下同时捕获固定 `Searcher` 与 catalog 世代；`SearchSnapshotStore` 物化完整页（默认 TTL 900 秒、最多 64 包、绝对 TTL、有界淘汰），翻页只读快照包，不再触碰索引/重算排序。候选窗口仍受 `SearchPipelineConfig.recall_max`（默认 400）这一资源预算约束，但不再按页码重算；QueryCost/更深窗口调优归 B03/B05。
+  - 请求级快照：`PinnedSearchCoordinator` 把候选源钉成 `CandidateSnapshot`，本地 `TantivyLexicalSnapshot` 在同一 writer 锁下同时捕获固定 `Searcher` 与 catalog 世代；`SearchSnapshotStore` 物化完整页（默认 TTL 900 秒、最多 64 包、绝对 TTL、有界淘汰），翻页只读快照包，不再触碰索引/重算排序。候选窗口仍受 `ProductPipelineConfig.recall_max`（默认 400）这一资源预算约束，但不再按页码重算；QueryCost/更深窗口调优归 B03/B05。
   - 删除宽限期：`IndexCatalog.pending_deletes` 持久化；`TantivyLexicalIndex::remove_documents` 立即把索引文档改写为 `is_indexed=0` 隐藏（新搜索立即不可见），物理删除延迟到宽限期后执行；默认 1200 秒，且 `index_delete_grace_secs()` 强制不小于游标 TTL + 60 秒，重启后仍保留隐藏与待清理标记。
   - 全端切换：Bot 搜索回调、Inline Query 的 `next_offset`、MiniApp `feed.js`、`/api/search/explain` 与后台模拟器统一改走游标，不留 page 双轨；游标过期/不匹配返回 `SousouError::InvalidCursor`（客户端错误、不 fail-open），MiniApp 自动回首页重搜，Bot 提示重新发送关键词。
   - 验证：`cursor_pagination::cursor_pagination_survives_concurrent_writes_and_deleted_docs_without_dup_or_miss`（并发写入 + 删除期间翻页不重不漏、可回退、新搜索见写/不见删、错查询/旧版本游标拒绝）；`search_snapshot`（TTL/淘汰/指纹/排序栅栏）；`lexical`（pinned snapshot 世代与隐藏/宽限/物理清理）；`pipeline_golden`（游标下一页/上一页）；`admin_console`（游标接口且无 page 字段）。
@@ -202,6 +202,11 @@
   - 重型批次（流量事件 + 热词分类投票）序列化为 `SearchSideEffectBatch`，复用 `bot_jobs` 持久化队列（保留消费端 `__sousou_side_effects__`、`job_kind=search_side_effect`、租约/重试），由 server 独立 worker 消费；失败保留 `last_error` 并最多重试 3 次。
   - `SystemMetrics.side_effect` 暴露 queued / processing / done / failed / retried / last_error；`/api/metrics` 与后台 overview 可直接观测。
   - 验证：`sousou-core` 分类单测；`sousou-algo` 慢 SideEffect 超时降级单测；`sousou-storage/tests/side_effect_queue.rs` 队列延迟执行/热词投票/失败重试与指标；集成搜索测试在异步队列 drain 后校验关键词流量；全仓测试通过。
+- **E01 ProductSurface / 共享 Pipeline 配置与阶段报告（2026-12-22 完成）**：
+  - 新增 `sousou-core::product_pipeline`：`ProductSurface`（Search / BotDiscoveryEntity / MiniAppCategoryKeyword / BotCategoryKeyword / DailyDigest / AdminCloneBots）、`ProductPipelineConfig`（统一页大小、配额、疲劳、召回窗口、超时、游标预算）、`ProductPipelineReport` / `PipelineDegradation` / `PipelineStageMetric`。
+  - `HomeMixerPipeline` 删除本地 `SearchPipelineConfig`，统一读取 `ProductPipelineConfig`，`PipelineMetrics.report` 输出 `Search` 的阶段报告；Bot 发现页 `recommendations_round`、日报 `build_daily_digest` 与分类关键词接口共用同一配置 / 报告 / 降级模型（分类 API 暴露 `surface` 与 `pipeline`）。
+  - `discovery` 删除 `DiscoverySurface` / `DiscoverySlotConfig` / `DiscoveryFatiguePolicy`，统一使用 `ProductSurface`；按真实变体保留具体策略类型，不为抽象而造 trait。
+  - 验证：`sousou-core` product_pipeline / discovery / digest 单测、`sousou-algo` 搜索管线与报告断言、`sousou-bot`、`sousou-server --test admin_console` 回归；全仓测试通过。
 - **C05 热词分类**：由首条结果决定改为本次展示结果的主体分类投票（同票取较小分类 ID），避免结果顺序变化导致分类漂移。
 - **E05 部分**：清理 `admin.js` 中无 Rust 实现的 `keyword_collect / search_group / third_party_bot / sourceMode` 等孤儿文案；本轮文档同步执行结果。
 
@@ -211,7 +216,7 @@
 - **B05**：已落 `QualityFactor`（默认 shadow、环境变量启用、延迟降级收窄召回宽度）、查询向量 single-flight 与嵌入并发信号量（`SEARCH_EMBED_CONCURRENCY`）。**仍缺**：统一 QueryCost 模型、完整资源分池与过载指标面板。
 - **B06**：`DocMapping v4` + `risk_tags`、既有媒体 kind / has_media / source_peer_id 查询消费。**仍缺**：category / tier / language fast field、facet / 聚合计数、phrase / exclude / range 业务化查询。
 - **C01**：已落 `VisibilityPolicy` / `VisibilityInput` / `VisibilityDecision`（Allow / Hide / Downrank / Label / AgeGate + reason_codes），`FilterPolicy` 已委托它处理 hidden / blacklisted / peer / SafeIos / minor 年龄信号；仍缺 Downrank / Label / AgeGate 与发现 / 详情全展示面接入。
-- **C04**：Bot 发现页 `recommendations_round` 现返回 `(items, degraded)`，榜单为空走热词补位并带 `rankings_unavailable_hot_fallback` / `discovery_unavailable` 标记（页面记录 warn，无用户界面变更）；仍缺独立指标与分类页回退。
+- **C04**：Bot 发现页 `recommendations_round` 现返回 `(items, ProductPipelineReport)`，榜单为空走热词补位并通过 `PipelineDegradation` 带 `rankings_unavailable_hot_fallback` / `discovery_unavailable` 原因（页面记录 warn，无用户界面变更）；E01 已统一降级契约，仍缺独立指标与分类页回退。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
 - **D01（余项）**：抓取执行通道（WebMirror / MTProto / 文章抽取 / Bot 增量）仍按目标类型留在调度器内，未统一成同一 fetch trait（输出语义不同）；候选发现、来源身份与第三方关键词/搜索群/Bot 执行已按 §5.1 收口。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
@@ -219,6 +224,6 @@
 ### 5.3 尚未执行（下一轮必须继续）
 
 - **D01 余项（不阻塞数据源接入）**：抓取执行通道统一 fetch 适配器（WebMirror / MTProto / 文章抽取 / Bot 增量）。
-- **E01、E03**：ProductSurface / 共享 Pipeline 配置、大文件分层拆分未做。
+- **E03**：大文件分层拆分未做。
 
-> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D02、D03、D04、E02、E04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。
+> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D02、D03、D04、E01、E02、E04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。

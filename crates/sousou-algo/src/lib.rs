@@ -13,9 +13,10 @@ pub mod vertical;
 pub mod video_vertical;
 
 pub use ads::AdAuctionEngine;
+pub use sousou_core::ProductPipelineConfig;
 pub use pipeline::{
     CandidateProvider, FeatureProvider, FilterPolicy, HomeMixerPipeline, LeafSearcher, PipelineMetrics, SearchCoordinator,
-    ScoringPolicy, SearchPipelineConfig, SideEffectSink, SlotPolicy,
+    ScoringPolicy, SideEffectSink, SlotPolicy,
 };
 pub use query::{normalize_cjk, QueryHydrator};
 pub use search_snapshot::{ResolvedSearchCursor, SearchSnapshotPack, SearchSnapshotStore};

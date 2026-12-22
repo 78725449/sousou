@@ -4,9 +4,10 @@
 //! 模板 key = `daily_digest`（可在系统设置页编辑），去重键 = `digest:<uid>:<YYYY-MM-DD>`。
 
 use crate::discovery::{
-    load_discovery_profile, load_tier_quotas, select_slots, DiscoveryFatiguePolicy,
-    DiscoverySessionCursor, DiscoverySlotConfig, DiscoverySurface, RecommendationCandidate,
+    load_discovery_profile, load_tier_quotas, select_slots, DiscoverySessionCursor,
+    RecommendationCandidate,
 };
+use crate::product_pipeline::{ProductPipelineConfig, ProductPipelineReport, ProductSurface};
 use crate::notify::{enqueue_notify_event_at, NotifyDecision, NotifyEvent};
 use crate::traits::StorageRepository;
 use crate::traffic::{
@@ -40,6 +41,8 @@ pub struct DailyDigest {
     pub recommended: Vec<String>,
     #[serde(default)]
     pub recommended_items: Vec<DigestRecommendation>,
+    #[serde(default)]
+    pub report: ProductPipelineReport,
 }
 
 /// 由各来源生成某个用户的日报内容（不发送）。
@@ -119,19 +122,24 @@ pub async fn build_daily_digest(
             }
         }
     }
-    let mut slot_cfg = DiscoverySlotConfig::bot_entity();
-    slot_cfg.quotas = load_tier_quotas(storage).await;
+    let candidate_count = candidates.len();
+    let slot_cfg = ProductPipelineConfig::daily_digest(load_tier_quotas(storage).await);
     let picked = select_slots(
         candidates,
         &profile,
         &DiscoverySessionCursor {
-            surface: DiscoverySurface::BotDiscoveryEntity.as_str().to_string(),
+            surface: ProductSurface::DailyDigest.as_str().to_string(),
             ..Default::default()
         },
-        &DiscoveryFatiguePolicy::default(),
         &slot_cfg,
     );
     let picked: Vec<RecommendationCandidate> = picked.into_iter().take(4).collect();
+    let report = ProductPipelineReport::healthy(ProductSurface::DailyDigest).with_stage(
+        "slot",
+        candidate_count,
+        picked.len(),
+        0,
+    );
     let recommended: Vec<String> = picked.iter().map(|c| c.title.clone()).collect();
     let recommended_items: Vec<DigestRecommendation> = picked
         .iter()
@@ -145,6 +153,7 @@ pub async fn build_daily_digest(
         new_ranked,
         recommended,
         recommended_items,
+        report,
     }
 }
 
@@ -455,6 +464,7 @@ mod tests {
             new_ranked: vec!["新频道".into()],
             recommended: vec![],
             recommended_items: vec![],
+            report: ProductPipelineReport::default(),
         };
         let vars = digest_notify_vars(&digest);
         assert_eq!(vars["日期"], "2026-12-21");

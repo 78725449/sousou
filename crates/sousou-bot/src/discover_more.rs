@@ -8,9 +8,9 @@
 use crate::handlers::BotRuntimeContext;
 use sousou_core::{
     cursor_from_session, next_cursor, select_slots, ActorContext, AttributionLevel, ChatKind,
-    DiscoveryFatiguePolicy, DiscoverySessionCursor, DiscoverySlotConfig, DiscoverySurface,
-    EntityTier, EntryKind, HotWindow, IdentitySource, RecommendationCandidate, TrafficEvent,
-    TrafficRef, TRAFFIC_EVENT_IMPRESSION,
+    DiscoverySessionCursor, EntityTier, EntryKind, HotWindow, IdentitySource,
+    PipelineDegradation, ProductPipelineConfig, ProductPipelineReport, ProductSurface,
+    RecommendationCandidate, TrafficEvent, TrafficRef, TRAFFIC_EVENT_IMPRESSION,
 };
 use std::collections::HashMap;
 
@@ -125,19 +125,21 @@ pub async fn recommendations_round(
     ctx: &BotRuntimeContext,
     uid: i64,
     round: usize,
-) -> (Vec<DiscoverRecommendation>, Option<String>) {
-    let surface = DiscoverySurface::BotDiscoveryEntity.as_str();
+) -> (Vec<DiscoverRecommendation>, ProductPipelineReport) {
+    let started = std::time::Instant::now();
+    let surface = ProductSurface::BotDiscoveryEntity;
+    let surface_key = surface.as_str();
     let saved = ctx
         .engine
         .storage
-        .get_user_session(uid, surface)
+        .get_user_session(uid, surface_key)
         .await
         .ok()
         .flatten();
     let cursor = match &saved {
         Some(s) => cursor_from_session(surface, round, &s.seen_keys),
         None => DiscoverySessionCursor {
-            surface: surface.to_string(),
+            surface: surface_key.to_string(),
             round,
             ..Default::default()
         },
@@ -146,6 +148,7 @@ pub async fn recommendations_round(
 
     // 实体候选（带搜索词）
     let entity_rows = entity_candidates(ctx).await;
+    let entity_count = entity_rows.len();
     let rankings_empty = entity_rows.is_empty();
     let mut entity_cands: Vec<RecommendationCandidate> = entity_rows.iter().map(|(c, _, _)| c.clone()).collect();
     let mut keyword_by_key: HashMap<String, String> = entity_rows
@@ -157,13 +160,13 @@ pub async fn recommendations_round(
         .map(|(c, icon, _)| (c.stable_key.clone(), *icon))
         .collect();
 
-    let mut slot_cfg = DiscoverySlotConfig::bot_entity();
-    slot_cfg.quotas = sousou_core::load_tier_quotas(ctx.engine.storage.as_ref()).await;
+    let slot_cfg = ProductPipelineConfig::bot_discovery(
+        sousou_core::load_tier_quotas(ctx.engine.storage.as_ref()).await,
+    );
     let picked_entities = select_slots(
         std::mem::take(&mut entity_cands),
         &profile,
         &cursor,
-        &DiscoveryFatiguePolicy::default(),
         &slot_cfg,
     );
 
@@ -224,22 +227,28 @@ pub async fn recommendations_round(
         .storage
         .upsert_user_session(&sousou_core::UserSession {
             tg_user_id: uid,
-            surface: surface.to_string(),
+            surface: surface_key.to_string(),
             round,
             seen_keys: next.seen_keys.clone(),
             updated_at: None,
         })
         .await;
 
-    let degraded = if rankings_empty {
-        Some(if picked.is_empty() {
-            "discovery_unavailable".to_string()
+    let degradation = if rankings_empty {
+        PipelineDegradation::degraded(if picked.is_empty() {
+            "discovery_unavailable"
         } else {
-            "rankings_unavailable_hot_fallback".to_string()
+            "rankings_unavailable_hot_fallback"
         })
     } else {
-        None
+        PipelineDegradation::healthy()
     };
+    let report = ProductPipelineReport::new(surface, degradation).with_stage(
+        "candidates",
+        entity_count,
+        picked.len(),
+        started.elapsed().as_micros() as u64,
+    );
     let items = picked
         .into_iter()
         .map(|c| {
@@ -260,7 +269,7 @@ pub async fn recommendations_round(
             }
         })
         .collect();
-    (items, degraded)
+    (items, report)
 }
 
 #[cfg(test)]

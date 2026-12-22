@@ -6,6 +6,7 @@
 //! - MiniApp 分类关键词个性化 = 分类热词按用户行为画像（分类亲和/关键词亲和/显式偏好）重排；
 //! - 换一批只刷新顶部实体区：用持久化 session（round + seen_keys）做已看/疲劳，不使用纯 hash 重抽。
 
+use crate::product_pipeline::{ProductPipelineConfig, ProductPipelineReport, ProductSurface};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -49,28 +50,6 @@ impl EntityTier {
             Self::F => "F",
             Self::G => "G",
             Self::Unranked => "",
-        }
-    }
-}
-
-/// 展示面（产品面是配置，不是业务分支）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiscoverySurface {
-    /// Bot 发现页顶部实体推荐（频道/群组/内容）+ 换一批
-    BotDiscoveryEntity,
-    /// MiniApp 分类关键词（个性化关键词排名，不套 D/E/F/G）
-    MiniAppCategoryKeyword,
-    /// Bot 分类关键词（无个性化，沿用现有规则）
-    BotCategoryKeyword,
-}
-
-impl DiscoverySurface {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::BotDiscoveryEntity => "bot_discovery_entity",
-            Self::MiniAppCategoryKeyword => "miniapp_category_keyword",
-            Self::BotCategoryKeyword => "bot_category_keyword",
         }
     }
 }
@@ -126,29 +105,6 @@ pub async fn load_tier_quotas(storage: &dyn crate::StorageRepository) -> [usize;
     }
 }
 
-/// 发现页槽位配置：默认 4D/3E/2F/1G（10 个自然位），可配置。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DiscoverySlotConfig {
-    pub page_size: usize,
-    /// D / E / F / G 每页配额；总和可以小于 page_size，差额由动态补位填满。
-    pub quotas: [usize; 4],
-}
-
-impl Default for DiscoverySlotConfig {
-    fn default() -> Self {
-        Self {
-            page_size: 10,
-            quotas: DEFAULT_TIER_QUOTAS,
-        }
-    }
-}
-
-impl DiscoverySlotConfig {
-    pub fn bot_entity() -> Self {
-        Self::default()
-    }
-}
-
 /// 用户画像（只读快照；显式偏好优先，行为推断衰减加权）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DiscoveryUserProfile {
@@ -178,24 +134,6 @@ pub struct DiscoverySessionCursor {
     pub seen_peers: Vec<i64>,
 }
 
-/// 疲劳/已看去重策略：已看过的实体在下一轮降权（不是永不出现），避免重复刷屏。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct DiscoveryFatiguePolicy {
-    /// 已看候选的分数乘数（<1 降权）
-    pub seen_penalty: f64,
-    /// 已看主体（peer）的分数乘数（<1 降权）
-    pub seen_peer_penalty: f64,
-}
-
-impl Default for DiscoveryFatiguePolicy {
-    fn default() -> Self {
-        Self {
-            seen_penalty: 0.35,
-            seen_peer_penalty: 0.6,
-        }
-    }
-}
-
 impl From<crate::user::UserBehaviorProfile> for DiscoveryUserProfile {
     fn from(p: crate::user::UserBehaviorProfile) -> Self {
         Self {
@@ -223,7 +161,7 @@ pub fn score_candidate(
     candidate: &RecommendationCandidate,
     profile: &DiscoveryUserProfile,
     cursor: &DiscoverySessionCursor,
-    fatigue: &DiscoveryFatiguePolicy,
+    config: &ProductPipelineConfig,
 ) -> f64 {
     let mut score = candidate.base_score.max(0.0);
     // 实体：评级分层权重；关键词：不套 D/E/F/G
@@ -250,11 +188,11 @@ pub fn score_candidate(
         score += 0.15;
     }
     if cursor.seen_keys.iter().any(|k| k == &candidate.stable_key) {
-        score *= fatigue.seen_penalty;
+        score *= config.seen_penalty;
     }
     if let Some(peer_id) = candidate.peer_id {
         if cursor.seen_peers.contains(&peer_id) {
-            score *= fatigue.seen_peer_penalty;
+            score *= config.seen_peer_penalty;
         }
     }
     score
@@ -266,14 +204,13 @@ pub fn select_slots(
     candidates: Vec<RecommendationCandidate>,
     profile: &DiscoveryUserProfile,
     cursor: &DiscoverySessionCursor,
-    fatigue: &DiscoveryFatiguePolicy,
-    config: &DiscoverySlotConfig,
+    config: &ProductPipelineConfig,
 ) -> Vec<RecommendationCandidate> {
     let page_size = config.page_size.max(1);
     let mut scored: Vec<(f64, RecommendationCandidate)> = candidates
         .into_iter()
         .map(|c| {
-            let s = score_candidate(&c, profile, cursor, fatigue);
+            let s = score_candidate(&c, profile, cursor, config);
             (s, c)
         })
         .collect();
@@ -305,7 +242,7 @@ pub fn select_slots(
     }
     let mut out: Vec<RecommendationCandidate> = Vec::new();
     for i in 0..4 {
-        for _ in 0..config.quotas[i] {
+        for _ in 0..config.tier_quotas[i] {
             if out.len() >= page_size {
                 break;
             }
@@ -331,7 +268,7 @@ pub fn select_slots(
     out
 }
 pub fn next_cursor(
-    surface: &str,
+    surface: ProductSurface,
     current: &DiscoverySessionCursor,
     shown: &[RecommendationCandidate],
 ) -> DiscoverySessionCursor {
@@ -356,7 +293,7 @@ pub fn next_cursor(
         seen_peers.drain(0..drain);
     }
     DiscoverySessionCursor {
-        surface: surface.to_string(),
+        surface: surface.as_str().to_string(),
         round: current.round.wrapping_add(1),
         seen_keys: seen,
         seen_peers,
@@ -366,7 +303,8 @@ pub fn next_cursor(
 pub fn personalize_category_keywords(
     keywords: &[(String, i64)],
     profile: &DiscoveryUserProfile,
-) -> Vec<(String, i64, f64)> {
+    config: &ProductPipelineConfig,
+) -> (Vec<(String, i64, f64)>, ProductPipelineReport) {
     let mut scored: Vec<(String, i64, f64)> = keywords
         .iter()
         .map(|(kw, count)| {
@@ -385,12 +323,22 @@ pub fn personalize_category_keywords(
         })
         .collect();
     scored.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-    scored
+    let report = ProductPipelineReport::healthy(config.surface).with_stage(
+        "rank_keywords",
+        keywords.len(),
+        scored.len(),
+        0,
+    );
+    (scored, report)
 }
 
-pub fn cursor_from_session(surface: &str, round: usize, seen_keys: &[String]) -> DiscoverySessionCursor {
+pub fn cursor_from_session(
+    surface: ProductSurface,
+    round: usize,
+    seen_keys: &[String],
+) -> DiscoverySessionCursor {
     DiscoverySessionCursor {
-        surface: surface.to_string(),
+        surface: surface.as_str().to_string(),
         round,
         seen_keys: seen_keys.to_vec(),
         seen_peers: Vec::new(),
@@ -471,9 +419,8 @@ mod tests {
         }
         let profile = DiscoveryUserProfile::default();
         let cursor = DiscoverySessionCursor::default();
-        let fatigue = DiscoveryFatiguePolicy::default();
-        let cfg = DiscoverySlotConfig::bot_entity();
-        let picked = select_slots(candidates, &profile, &cursor, &fatigue, &cfg);
+        let cfg = ProductPipelineConfig::bot_discovery(DEFAULT_TIER_QUOTAS);
+        let picked = select_slots(candidates, &profile, &cursor, &cfg);
         assert_eq!(picked.len(), 10);
         let keys: Vec<&str> = picked.iter().map(|c| c.stable_key.as_str()).collect();
         assert_eq!(&keys[0..4], &["d0", "d1", "d2", "d3"]);
@@ -492,9 +439,8 @@ mod tests {
         ];
         let profile = DiscoveryUserProfile::default();
         let cursor = DiscoverySessionCursor::default();
-        let fatigue = DiscoveryFatiguePolicy::default();
-        let cfg = DiscoverySlotConfig { page_size: 4, quotas: [1, 1, 1, 1] };
-        let picked = select_slots(candidates, &profile, &cursor, &fatigue, &cfg);
+        let cfg = ProductPipelineConfig::bot_discovery([1, 1, 1, 1]).with_page_size(4);
+        let picked = select_slots(candidates, &profile, &cursor, &cfg);
         assert_eq!(picked.len(), 4);
         let keys: Vec<&str> = picked.iter().map(|c| c.stable_key.as_str()).collect();
         assert_eq!(keys[0], "d0");
@@ -510,14 +456,13 @@ mod tests {
             cand("d", EntityTier::D, 0.7, Some(-4)),
         ];
         let profile = DiscoveryUserProfile::default();
-        let fatigue = DiscoveryFatiguePolicy::default();
-        let cfg = DiscoverySlotConfig { page_size: 2, quotas: [2, 0, 0, 0] };
-        let first = select_slots(candidates.clone(), &profile, &DiscoverySessionCursor::default(), &fatigue, &cfg);
+        let cfg = ProductPipelineConfig::bot_discovery([2, 0, 0, 0]).with_page_size(2);
+        let first = select_slots(candidates.clone(), &profile, &DiscoverySessionCursor::default(), &cfg);
         assert_eq!(first.iter().map(|c| c.stable_key.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
-        let next = next_cursor("bot_discovery_entity", &DiscoverySessionCursor::default(), &first);
+        let next = next_cursor(ProductSurface::BotDiscoveryEntity, &DiscoverySessionCursor::default(), &first);
         assert_eq!(next.round, 1);
         assert_eq!(next.seen_keys, vec!["a".to_string(), "b".to_string()]);
-        let second = select_slots(candidates, &profile, &next, &fatigue, &cfg);
+        let second = select_slots(candidates, &profile, &next, &cfg);
         let keys: Vec<&str> = second.iter().map(|c| c.stable_key.as_str()).collect();
         assert_eq!(keys, vec!["c", "d"]);
     }
@@ -533,10 +478,12 @@ mod tests {
             ("量子计算".to_string(), 20),
             ("影视".to_string(), 80),
         ];
-        let ranked = personalize_category_keywords(&keywords, &profile);
+        let cfg = ProductPipelineConfig::category_keyword(ProductSurface::MiniAppCategoryKeyword);
+        let (ranked, report) = personalize_category_keywords(&keywords, &profile, &cfg);
+        assert_eq!(report.surface, ProductSurface::MiniAppCategoryKeyword);
         assert_eq!(ranked[0].0, "量子计算");
         assert!(ranked.iter().all(|(_, _, score)| *score > 0.0));
-        let plain = personalize_category_keywords(&keywords, &DiscoveryUserProfile::default());
+        let (plain, _) = personalize_category_keywords(&keywords, &DiscoveryUserProfile::default(), &cfg);
         let order: Vec<&str> = plain.iter().map(|(k, _, _)| k.as_str()).collect();
         assert_eq!(order, vec!["AI", "影视", "量子计算"]);
     }
@@ -561,8 +508,8 @@ mod tests {
             ..Default::default()
         };
         let cursor = DiscoverySessionCursor::default();
-        let cfg = DiscoverySlotConfig { page_size: 5, quotas: [4, 3, 2, 1] };
-        let picked = select_slots(candidates, &profile, &cursor, &DiscoveryFatiguePolicy::default(), &cfg);
+        let cfg = ProductPipelineConfig::bot_discovery([4, 3, 2, 1]).with_page_size(5);
+        let picked = select_slots(candidates, &profile, &cursor, &cfg);
         assert_eq!(picked.len(), 1);
         assert_eq!(picked[0].stable_key, "keep");
     }

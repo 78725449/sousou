@@ -138,7 +138,7 @@
 ### 3.1 我们已经有的（✅）
 
 - Tantivy 批提交（`upsert_documents` 一次 commit + reload）、`is_indexed` fast field 查询前过滤、DocMapping v2 驱动 schema、schema 不匹配自动重建派生索引、`LocalIndexCatalog` 逻辑世代（🟡 形态，见下）。
-- SearchPipeline：`SearchPipelineConfig` + `CandidateProvider`（多源并行、单源超时 fail-open）+ `FeatureProvider` + `FilterPolicy` + `ScoringPolicy` + `SlotPolicy` + `SideEffectSink`，有阶段指标与 golden 回归；D/E/F/G 配额已配置化（`tier_quotas_defg`）。
+- SearchPipeline：`ProductPipelineConfig` + `CandidateProvider`（多源并行、单源超时 fail-open）+ `FeatureProvider` + `FilterPolicy` + `ScoringPolicy` + `SlotPolicy` + `SideEffectPort`，有阶段指标、统一 `ProductPipelineReport` 与 golden 回归；D/E/F/G 配额已配置化（`tier_quotas_defg`），搜索 / 发现页 / 日报 / 分类关键词共用同一配置与降级契约（E01）。
 - 采集：持久化队列 + 节点心跳 + 租约领取/续约/过期接管 + 租约围栏回写；`CrawlCheckpoint` 双游标；频道/群组不同完成策略；F 后置写入与通知；`sousou-agent` 独立低配节点。
 - 用户与反馈：`UserPreference`（显式）、`UserBehaviorProfile`（推断，时间衰减）、`UserSignal`、`UserSeenState`；统一 `traffic_events`；曝光 / 点击 / 不感兴趣回写 + 发现页反馈过滤 + 指标面板；MiniApp initData 验签；日报走 `bot_jobs` + 可编辑模板。
 - 风控底线：`SafetySentinel` 硬红线、软门禁全量入库 hidden+gate_reason、类型化标记、主体开关与单条索引开关分离。

@@ -6175,15 +6175,26 @@ pub async fn public_discover_categories(
         Some(s) => Some(sousou_core::load_user_behavior_profile(st.engine.storage.as_ref(), s.uid, 30, 14.0).await.into()),
         None => None,
     };
+    let surface = sousou_core::ProductSurface::MiniAppCategoryKeyword;
+    let config = sousou_core::ProductPipelineConfig::category_keyword(surface);
+    let mut ranked_input = 0usize;
+    let mut ranked_output = 0usize;
     let categories_json: Vec<serde_json::Value> = data
         .categories
         .into_iter()
         .map(|c| {
             let keywords_json: Vec<serde_json::Value> = match &profile {
-                Some(p) => sousou_core::personalize_category_keywords(&c.keywords, p)
-                    .into_iter()
-                    .map(|(k, n, score)| json!({ "keyword": k, "count": n, "personalized": true, "score": score }))
-                    .collect(),
+                Some(p) => {
+                    let input_len = c.keywords.len();
+                    let (ranked, _) =
+                        sousou_core::personalize_category_keywords(&c.keywords, p, &config);
+                    ranked_input += input_len;
+                    ranked_output += ranked.len();
+                    ranked
+                        .into_iter()
+                        .map(|(k, n, score)| json!({ "keyword": k, "count": n, "personalized": true, "score": score }))
+                        .collect()
+                }
                 None => c
                     .keywords
                     .into_iter()
@@ -6204,11 +6215,19 @@ pub async fn public_discover_categories(
         .take(per_category)
         .map(|(k, n)| json!({ "keyword": k, "count": n }))
         .collect();
+    let pipeline = sousou_core::ProductPipelineReport::healthy(surface).with_stage(
+        "rank_keywords",
+        ranked_input,
+        ranked_output,
+        0,
+    );
     Ok(Json(json!({
         "window": window.code(),
         "label": window.label(),
         "total": total,
         "personalized": session.is_some(),
+        "surface": surface.as_str(),
+        "pipeline": pipeline,
         "categories": categories_json,
         "new_hot": new_hot,
     })))

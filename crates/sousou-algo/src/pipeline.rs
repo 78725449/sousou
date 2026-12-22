@@ -10,59 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// 搜索管线配置：召回窗口与超时等可调参数（产品面共享，不写死在调用方）。
-#[derive(Debug, Clone)]
-pub struct SearchPipelineConfig {
-    pub recall_multiplier: usize,
-    pub recall_min: usize,
-    pub recall_max: usize,
-    pub max_page_size: usize,
-    pub source_timeout_ms: u64,
-    /// 自然结果 D/E/F/G 分层配额（D→G 顺序）；默认来自 `DEFAULT_TIER_QUOTAS`，可由 `app_settings` 覆盖。
-    pub tier_quotas: [usize; 4],
-    /// 搜索快照包与版本化游标的保留时间（必须小于索引删除宽限期）。
-    pub cursor_ttl: Duration,
-    /// 单节点内存中最多保留的快照包数量。
-    pub max_cursor_packs: usize,
-    /// 整个 SideEffect 端口的请求内超时；超时后响应继续，副作用由持久化队列补跑。
-    pub side_effect_timeout_ms: u64,
-}
-
-impl Default for SearchPipelineConfig {
-    fn default() -> Self {
-        Self {
-            recall_multiplier: 8,
-            recall_min: 80,
-            recall_max: 400,
-            max_page_size: 30,
-            source_timeout_ms: 1500,
-            tier_quotas: DEFAULT_TIER_QUOTAS,
-            cursor_ttl: sousou_core::search_cursor_ttl(),
-            max_cursor_packs: sousou_core::search_cursor_max_packs(),
-            side_effect_timeout_ms: std::env::var("SIDE_EFFECT_TIMEOUT_MS")
-                .ok()
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .filter(|ms| *ms > 0)
-                .unwrap_or(100),
-        }
-    }
-}
-
-impl SearchPipelineConfig {
-    pub fn recall_limit(&self, page: usize, page_size: usize) -> usize {
-        (page * page_size * self.recall_multiplier).clamp(self.recall_min, self.recall_max)
-    }
-
-    /// 一次搜索会话的候选池大小：按配置上限一次性召回并在快照内物化，
-    /// 后续翻页不再按页码重算召回窗口（没有 page 漂移）。
-    pub fn snapshot_recall_limit(&self, page_size: usize) -> usize {
-        let pages_at_cap = self.recall_max.div_ceil(page_size.max(1)).max(1);
-        self.recall_limit(pages_at_cap, page_size)
-    }
-}
-
 /// 管线阶段指标（本地日志/诊断使用；不改动 SearchResponse 对外契约）。
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct PipelineMetrics {
     pub candidates: usize,
     pub visible: usize,
@@ -81,6 +30,8 @@ pub struct PipelineMetrics {
     pub side_effect_sync_failures: usize,
     pub side_effect_deferred_queued: bool,
     pub side_effect_deferred_failures: usize,
+    /// E01：统一产品面阶段报告（surface / degradation / stages）。
+    pub report: ProductPipelineReport,
 }
 
 /// 自然结果层级配额：10 个自然位默认 4D/3E/2F/1G，其他页大小按比例分配；
@@ -1436,7 +1387,7 @@ pub struct HomeMixerPipeline {
     storage: Arc<dyn StorageRepository>,
     ads: AdAuctionEngine,
     weights: SharedWeights,
-    config: SearchPipelineConfig,
+    config: ProductPipelineConfig,
     quality: Arc<QualityFactor>,
     snapshots: SearchSnapshotStore,
     /// E02：副作用端口；默认 SideEffectSink，测试/部署可注入替代实现。
@@ -1459,7 +1410,7 @@ impl HomeMixerPipeline {
             embedder,
             sources,
             weights,
-            SearchPipelineConfig::default(),
+            ProductPipelineConfig::default(),
         )
     }
 
@@ -1468,12 +1419,12 @@ impl HomeMixerPipeline {
         embedder: Option<Arc<dyn Embedder>>,
         sources: Vec<Arc<dyn CandidateSource>>,
         weights: SharedWeights,
-        config: SearchPipelineConfig,
+        config: ProductPipelineConfig,
     ) -> Self {
         let hydrator = QueryHydrator::new(storage.clone(), embedder);
         let ads = AdAuctionEngine::new(storage.clone());
         let candidates = CandidateProvider::new(sources, config.source_timeout_ms);
-        let snapshots = SearchSnapshotStore::new(config.cursor_ttl, config.max_cursor_packs);
+        let snapshots = SearchSnapshotStore::new(config.cursor_ttl(), config.max_cursor_packs);
         Self {
             hydrator,
             candidates,
@@ -1489,7 +1440,7 @@ impl HomeMixerPipeline {
         }
     }
 
-    pub fn config(&self) -> &SearchPipelineConfig {
+    pub fn config(&self) -> &ProductPipelineConfig {
         &self.config
     }
 
@@ -1730,6 +1681,8 @@ impl HomeMixerPipeline {
             side_effect_sync_failures: effects.sync_failures,
             side_effect_deferred_queued: effects.deferred_queued,
             side_effect_deferred_failures: effects.deferred_failures,
+            report: ProductPipelineReport::healthy(ProductSurface::Search)
+                .with_stage("cursor", 0, response.hits.len(), effects_us),
             ..Default::default()
         };
         tracing::debug!(
@@ -2016,6 +1969,11 @@ impl HomeMixerPipeline {
             side_effect_sync_failures: effects.sync_failures,
             side_effect_deferred_queued: effects.deferred_queued,
             side_effect_deferred_failures: effects.deferred_failures,
+            report: ProductPipelineReport::healthy(ProductSurface::Search)
+                .with_stage("candidates", source_count, candidate_count, candidates_us)
+                .with_stage("filter", candidate_count, visible_count, filter_us)
+                .with_stage("slot", visible_count, slot.total_candidates, slot_us)
+                .with_stage("effects", slot.total_candidates, response.hits.len(), effects_us),
         };
         tracing::debug!(
             target: "search_pipeline",
@@ -2623,7 +2581,7 @@ mod tests {
         let storage: Arc<dyn StorageRepository> =
             Arc::new(sousou_storage::MemoryStorage::new());
         let weights = Arc::new(parking_lot::RwLock::new(RankingWeights::default()));
-        let config = SearchPipelineConfig {
+        let config = ProductPipelineConfig {
             side_effect_timeout_ms: 20,
             ..Default::default()
         };
@@ -2646,6 +2604,8 @@ mod tests {
             .await
             .unwrap();
         assert!(metrics.side_effect_timed_out);
+        assert_eq!(metrics.report.surface, ProductSurface::Search);
+        assert!(metrics.report.stages.iter().any(|s| s.stage == "slot"));
         assert!(
             started.elapsed() < Duration::from_millis(150),
             "side effect timeout must not block response: {:?}",
