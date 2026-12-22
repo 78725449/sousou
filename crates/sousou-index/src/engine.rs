@@ -1039,13 +1039,71 @@ impl SearchEngine {
     }
 
     /// Builds an in-Bot secondary aggregation preview card (channel bio + top posts + similar channels).
+    /// Compatibility entry: uses FullAccess; real bot callers use `build_peer_preview_for`.
     pub async fn build_peer_preview(&self, peer_id: i64) -> Result<PeerPreviewCard> {
+        self.build_peer_preview_for(peer_id, BotProfileMode::FullAccess).await
+    }
+
+    /// C01 detail surface: applies the same VisibilityPolicy as search and discovery.
+    pub async fn build_peer_preview_for(
+        &self,
+        peer_id: i64,
+        bot_profile: BotProfileMode,
+    ) -> Result<PeerPreviewCard> {
         let peer = self
             .storage
             .get_peer(peer_id)
             .await?
             .ok_or_else(|| SousouError::NotFound(format!("peer {peer_id} not found")))?;
-        let top_documents = self.storage.list_peer_top_documents(peer_id, 5).await?;
+        let blacklisted = self
+            .storage
+            .is_peer_blacklisted(peer_id, peer.username.as_deref())
+            .await
+            .unwrap_or(false);
+        let decision = VisibilityPolicy::evaluate_peer(
+            "detail",
+            &peer,
+            !peer.is_indexed(),
+            blacklisted,
+            bot_profile,
+        );
+        if matches!(
+            decision.action,
+            VisibilityAction::Hide | VisibilityAction::AgeGate
+        ) {
+            return Err(SousouError::NotFound(format!("peer {peer_id} not found")));
+        }
+
+        let mut top_documents = Vec::new();
+        for doc in self.storage.list_peer_top_documents(peer_id, 5).await? {
+            let text = format!("{} {}", doc.title, doc.body);
+            let compact: String = text
+                .to_lowercase()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let minor_age_signal =
+                sousou_algo::video_vertical::explicit_minor_age(&compact).is_some()
+                    || SafetySentinel::needs_age_review(&text).is_some();
+            let decision = VisibilityPolicy::evaluate(&VisibilityInput {
+                surface: "detail",
+                doc: &doc,
+                peer: Some(&peer),
+                hidden_doc: !Visibility::from_status(&doc.status).is_visible(),
+                blacklisted,
+                bot_profile,
+                minor_filter: false,
+                minor_age_signal,
+            });
+            if matches!(
+                decision.action,
+                VisibilityAction::Hide | VisibilityAction::AgeGate
+            ) {
+                continue;
+            }
+            top_documents.push(doc);
+        }
+
         let edges = self.storage.list_graph_edges().await?;
         let related_ids: Vec<i64> = edges
             .into_iter()
@@ -1058,11 +1116,30 @@ impl SearchEngine {
                     None
                 }
             })
-            .take(5)
+            .take(10)
             .collect();
         let similar_map = self.storage.get_peers_batch(&related_ids).await?;
         let mut similar_peers: Vec<TgPeer> = similar_map.into_values().collect();
+        let pairs: Vec<(i64, Option<String>)> = similar_peers
+            .iter()
+            .map(|p| (p.id, p.username.clone()))
+            .collect();
+        let blocked = self.storage.blacklisted_peers(&pairs).await.unwrap_or_default();
+        similar_peers.retain(|p| {
+            let decision = VisibilityPolicy::evaluate_peer(
+                "detail",
+                p,
+                !p.is_indexed(),
+                blocked.contains(&p.id),
+                bot_profile,
+            );
+            !matches!(
+                decision.action,
+                VisibilityAction::Hide | VisibilityAction::AgeGate
+            )
+        });
         similar_peers.sort_by(|a, b| b.tgcred_score.total_cmp(&a.tgcred_score));
+        similar_peers.truncate(5);
 
         Ok(PeerPreviewCard {
             peer,

@@ -522,18 +522,15 @@ impl FilterPolicy {
         for (_, cand) in merged {
             let doc = &cand.document;
             let peer = features.peers.get(&doc.peer_id);
-            let minor_age_signal = if req.minor_filter {
-                let text = format!("{} {}", doc.title, doc.body);
-                let compact: String = text
-                    .to_lowercase()
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .collect();
+            let age_text = format!("{} {}", doc.title, doc.body);
+            let compact: String = age_text
+                .to_lowercase()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let minor_age_signal =
                 crate::video_vertical::explicit_minor_age(&compact).is_some()
-                    || crate::video_vertical::SafetySentinel::needs_age_review(&text).is_some()
-            } else {
-                false
-            };
+                    || crate::video_vertical::SafetySentinel::needs_age_review(&age_text).is_some();
             let decision = VisibilityPolicy::evaluate(&VisibilityInput {
                 surface: "search",
                 doc,
@@ -544,7 +541,7 @@ impl FilterPolicy {
                 minor_filter: req.minor_filter,
                 minor_age_signal,
             });
-            if decision.action != VisibilityAction::Allow {
+            if matches!(decision.action, VisibilityAction::Hide | VisibilityAction::AgeGate) {
                 if decision.reason_codes.iter().any(|r| r == "safe_ios_adult") {
                     safe_ios_filtered_count += 1;
                 }

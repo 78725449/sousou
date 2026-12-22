@@ -7,9 +7,9 @@
 ## 0. 结论
 
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
-- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B01、B02、B03、B04、B05、B07、C03、D01、D02、D03、D04、E01、E02、E03、E04 已收口**，其余完成状态以 §5 为准。
+- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B01、B02、B03、B04、B05、B07、C01、C03、D01、D02、D03、D04、E01、E02、E03、E04 已收口**，其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
-- **架构性主要剩余缺口**：B06 fast field / 业务查询与 facet、C01/C02/C04 策略与反馈收口、真实远端 indexer/searcher 进程；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B01/B02/B03/B04/B05/B07、C03/C05、D01~D04、E01/E02/E03/E04/E05 已按 §5.1 收口。
+- **架构性主要剩余缺口**：B06 fast field / 业务查询与 facet、C02/C04 策略与反馈收口、真实远端 indexer/searcher 进程；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B01/B02/B03/B04/B05/B07、C01/C03/C05、D01~D04、E01/E02/E03/E04/E05 已按 §5.1 收口。
 
 ## 1. 已对齐项（核对后保留）
 
@@ -55,7 +55,7 @@
 
 | ID | 期望 | 现状与证据 | 影响 | 修复完成标准 |
 |---|---|---|---|---|
-| **GAP-C01** | P0-5：统一 Visibility Policy Engine：surface + 主体 / 内容标注 + gate_reason + viewer 关系 / 设置 + 风险 → Allow / Hide / Downrank / Label / AgeGate + reason_codes；SafetySentinel 硬前置 | 没有策略引擎类型；可见性规则散落在 `ValueGate`（`index/gate.rs`）、`FilterPolicy::filter`（`algo/pipeline.rs` 223-311）、`IndexPolicy::for_document`（`core/index_contract.rs`）、`SearchEngine::set_peer_visibility`（`index/engine.rs` 152-182）、`BotProfileMode::SafeIos` 分支、`minor_filter` 现算文本等 | 新策略要在多处加 if；reason_code 不统一；后台 / 搜索 / 发现页行为难对齐；安全规则易漏；无法做可解释的 Downrank / Label | 定义统一 `VisibilityPolicy`（输入 surface / subject / annotations / gate / viewer / profile，输出 action + reason_codes）；把现有可见性 / SafeIos / 未成年 / 黑名单 / 主体隐藏收口为策略适配器；SafetySentinel 保持硬前置不可覆盖；搜索 / 发现 / 详情共用同一入口；补决策矩阵测试 |
+| **GAP-C01** | P0-5：统一 Visibility Policy Engine：surface + 主体 / 内容标注 + gate_reason + viewer 关系 / 设置 + 风险 → Allow / Hide / Downrank / Label / AgeGate + reason_codes；SafetySentinel 硬前置 | 原审计：可见性规则散落在 ValueGate / FilterPolicy / IndexPolicy / SafeIos / minor_filter / IndexPolicy 多处，无统一 action 与 reason_codes。**2026-12-23 已收口**：`VisibilityPolicy` + `VisibilityFlags` 决策矩阵输出五类 action + reason_codes；搜索 FilterPolicy、发现实体候选与 Bot 详情卡（`build_peer_preview_for`）共用同一策略入口；安全门禁 / 隐藏 / 黑名单 / 主体隐藏 / SafeIos / minor_age / impersonation / adult 全部统一。 | 新策略要在多处加 if；reason_code 不统一；后台 / 搜索 / 发现页行为难对齐；安全规则易漏；无法做可解释的 Downrank / Label | 定义统一 `VisibilityPolicy`（输入 surface / subject / annotations / gate / viewer / profile，输出 action + reason_codes）；把现有可见性 / SafeIos / 未成年 / 黑名单 / 主体隐藏收口为策略适配器；SafetySentinel 保持硬前置不可覆盖；搜索 / 发现 / 详情共用同一入口；补决策矩阵测试 |
 | **GAP-C02** | P0-6：Served 独立于 Impression / Click；已看去重（布隆或等价）；疲劳、debunch、小比例探索、固定位选择器；扩展指标面板 | 事件常量没有 `served`；搜索 page 1 渲染时同时 `record_impressions` 累加 `doc.impressions` 并写 `impression` 事件（`pipeline.rs` 749-800），把“发出”当“曝光”；没有搜索侧用户级曝光去重；`UserSeenState` 只在后台详情用到（`console.rs` 7633）；发现页有 session 已看 / 疲劳，但没有 debunch / 探索 / 固定位 | 曝光 / 指标口径失真（只要被展示就算曝光）；容易形成同主体垄断；无法衡量真实消费；没有探索机制会让推荐越来越窄 | 新增 served 层事件并与 impression / click 分离；用户级去重（布隆或等价）与疲劳打分；debunch、小比例探索、固定位选择器；指标面板展示 served→impression→click 漏斗；双端共享同一事件流，不建平行事件库 |
 | **GAP-C03** | 所有推荐 / 发现展示面回写曝光 / 点击；日报有专属指标 | Bot 发现页有 impression 与不感兴趣回写；MiniApp `/api/discover/categories` 只返回数据，不记曝光 / 点击，`feed.js::renderDiscover` 只做展示与跳搜索；日报 `digest.rs` 只生成内容并入队 notify，无曝光 / 点击回写（总纲决策 7 的自述也承认） | MiniApp 个性化缺真实反馈；日报无法评估打开 / 点击效果；全站用户行为数据不完整 | MiniApp 分类 / 关键词展示与点击回写统一 traffic_events（经验签身份）；日报投递记录 served / 打开 / 点击（若 Telegram 能取得）；复用现有事件模型，不新建库；补 HTTP / UI 闭合测试 |
 | **GAP-C04** | P0-4：失败分类 + FailOpenPolicy + 备份管线；发现页回退热词 / 榜单 | 搜索主链 FailOpen + 词法备份已完成；发现页 `discover_more::recommendations_round` 在榜单读取失败时静默当作空实体，再用热词补位，没有 degraded 标记 / 原因 / 指标；若热词也失败则整页为空；`public_discover_categories` 无降级回退 | 发现页故障对用户表现为“没内容”，缺乏可观测性；无法区分正常无数据与降级 | 发现页显式失败分类与降级结果（榜单 → 热词 → 固定兜底），响应带 degraded / reason（不改用户布局）；补发现页降级测试与指标 |
@@ -221,6 +221,10 @@
   - `sousou-algo::ResourcePool` 提供独立嵌入池（`SEARCH_EMBED_CONCURRENCY`，默认 32）与远程 leaf 池（`SEARCH_REMOTE_LEAF_CONCURRENCY`，默认 16），记录 limit/in_flight/waiting/waits/max_wait；向量嵌入与远程 leaf 调用走各自池，不设全局搜索总闸。
   - `HomeMixerPipeline::runtime_metrics` → `SearchEngine::search_runtime_metrics` 接入 `/api/metrics` 与 `/api/admin/overview`；后台总览新增“搜索资源池”区，展示质量因子、两个资源池、过载观测与最近查询成本。
   - 验证：core QueryCost 与 QualityFactor 单测；algo ResourcePool 并发单测、pipeline 运行态指标测试、远程 leaf 池命中与 query-vector single-flight 回归；`admin_console` 32 项（含 search_runtime 断言）；全仓测试全绿；浏览器总览无脚本错误。
+- **C01 统一可见性策略（2026-12-23 完成）**：
+  - `sousou-core::VisibilityPolicy` 扩展 `VisibilityFlags` / `evaluate_flags` / `evaluate_peer`：统一输出 Allow / Hide / Downrank / Label / AgeGate 与 reason_codes；优先级为硬隐藏（hidden / blacklist / 主体未索引 / safety_gate / SafeIos 成人 / minor_filter 未成年）→ AgeGate（未成年年龄信号）→ Downrank（impersonation_risk）→ Label（adult_content）→ Allow。
+  - 搜索 `FilterPolicy` 消费新策略：Hide/AgeGate 过滤，Downrank/Label 保留；发现页实体候选按同一策略过滤 SafeIos 成人项；Bot 详情 `build_peer_preview_for(peer_id, profile)` 按同一策略拒绝不可见主体，并过滤顶部帖子与相似频道。
+  - 验证：core 决策矩阵单测覆盖五类 action 与原因码；index `detail_preview_uses_same_visibility_policy_as_search` 契约测试；algo/bot/index 相关回归全绿。
 - **E03 大文件分层拆解（2026-12-23 完成）**：
   - `sousou-admin/src/console.rs` 收敛为约 525 行的路由与共享 helper 入口，业务用例继续按 `console/*` 子模块拆分。
   - `sousou-bot/src/handlers.rs` 收敛为 91 行入口/导出层：主消息入口拆至 `handlers/message.rs`，运行时上下文/回复键盘拆至 `handlers/runtime.rs`，其余按 `ad_order` / `preview` / `membership` / `commands` / `flows` / `inline` / `orchestrator` 分模块；回归测试移至 `handlers/tests.rs`。
@@ -232,7 +236,6 @@
 ### 5.2 部分完成（已落实现，仍需后续收口）
 
 - **B06**：`DocMapping v4` + `risk_tags`、既有媒体 kind / has_media / source_peer_id 查询消费。**仍缺**：category / tier / language fast field、facet / 聚合计数、phrase / exclude / range 业务化查询。
-- **C01**：已落 `VisibilityPolicy` / `VisibilityInput` / `VisibilityDecision`（Allow / Hide / Downrank / Label / AgeGate + reason_codes），`FilterPolicy` 已委托它处理 hidden / blacklisted / peer / SafeIos / minor 年龄信号；仍缺 Downrank / Label / AgeGate 与发现 / 详情全展示面接入。
 - **C04**：Bot 发现页 `recommendations_round` 现返回 `(items, ProductPipelineReport)`，榜单为空走热词补位并通过 `PipelineDegradation` 带 `rankings_unavailable_hot_fallback` / `discovery_unavailable` 原因（页面记录 warn，无用户界面变更）；E01 已统一降级契约，仍缺独立指标与分类页回退。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
@@ -241,4 +244,4 @@
 
 - 暂无。E03 大文件分层拆解已于 2026-12-23 收口（见 §5.1）。
 
-> 对照结论：**R0 全部收口；B01、B02、B03、B04、B05、B07、C03、D01、D02、D03、D04、E01、E02、E03、E04 收口并通过全量测试**；B06、C01/C02/C04 仍为部分收口，R1/R3/R4 其余条目尚未全部满足原计划验收。下一轮按 §5.2 与总纲继续收口。
+> 对照结论：**R0 全部收口；B01、B02、B03、B04、B05、B07、C01、C03、D01、D02、D03、D04、E01、E02、E03、E04 收口并通过全量测试**；B06、C02/C04 仍为部分收口，R1/R3/R4 其余条目尚未全部满足原计划验收。下一轮按 §5.2 与总纲继续收口。

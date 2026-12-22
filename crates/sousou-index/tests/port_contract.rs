@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use parking_lot::Mutex;
 use sousou_core::{
-    DocKind, DocumentProjection, IndexedDocument, MediaMeta, PublishReceipt, RankingWeights,
+    BotProfileMode, DocKind, DocumentProjection, IndexedDocument, MediaMeta, PublishReceipt,
+    RankingWeights, StorageRepository, TgPeer,
 };
 use sousou_index::{LexicalIndex, MultiBackendEmbedder, SearchEngine, VectorIndex};
 use sousou_storage::MemoryStorage;
@@ -144,4 +145,55 @@ async fn remote_indexer_and_vector_stub_ports_receive_search_engine_writes() {
         .expect("takedown");
     assert_eq!(lexical.removes.lock().as_slice(), &["msg:-7:1"]);
     assert_eq!(vector.removes.lock().as_slice(), &["msg:-7:1"]);
+}
+
+fn sample_peer(id: i64, is_nsfw: bool) -> TgPeer {
+    let now = chrono::Utc::now();
+    TgPeer {
+        id,
+        username: Some(format!("preview_{}", id.unsigned_abs())),
+        invite_hash: None,
+        peer_type: "channel".into(),
+        title: "Visibility Preview".into(),
+        about: "preview fixture".into(),
+        member_count: 100,
+        online_count: 10,
+        avg_views: 50.0,
+        active_posters_ratio: 0.1,
+        tgcred_score: 0.5,
+        quality_score: 0.5,
+        impersonation_risk: false,
+        is_nsfw,
+        simhash: 0,
+        status: "indexed".into(),
+        tier: "F".into(),
+        tier_since: None,
+        resident_account_id: None,
+        last_crawled_msg_id: 1,
+        last_message_at: Some(now),
+        updated_at: now,
+    }
+}
+
+#[tokio::test]
+async fn detail_preview_uses_same_visibility_policy_as_search() {
+    let storage = Arc::new(MemoryStorage::new());
+    let engine = SearchEngine::new_in_memory(storage.clone())
+        .await
+        .expect("in-memory engine");
+    let adult = sample_peer(-501, true);
+    storage.upsert_peer(&adult).await.expect("seed peer");
+
+    assert!(
+        engine
+            .build_peer_preview_for(-501, BotProfileMode::SafeIos)
+            .await
+            .is_err(),
+        "SafeIos detail must hide adult subject"
+    );
+    let preview = engine
+        .build_peer_preview_for(-501, BotProfileMode::FullAccess)
+        .await
+        .expect("FullAccess detail allowed with label");
+    assert_eq!(preview.peer.id, -501);
 }

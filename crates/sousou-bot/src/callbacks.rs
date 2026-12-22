@@ -802,7 +802,7 @@ async fn handle_action(
             let peer = args.first().and_then(|s| s.parse::<i64>().ok());
             let back_qid = args.get(1).copied().unwrap_or_default();
             if let Some(peer_id) = peer {
-                if let Ok(card) = ctx.engine.build_peer_preview(peer_id).await {
+                if let Ok(card) = ctx.engine.build_peer_preview_for(peer_id, ctx.endpoint.profile_mode).await {
                     let actor = actor_from_callback(&q, &ctx);
                     let trace = trace_from_callback_data(q.data.as_deref());
                     let (html, kb) = page_parts_tracked(

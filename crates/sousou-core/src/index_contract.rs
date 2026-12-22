@@ -370,13 +370,42 @@ pub struct PublishReceipt {
     pub committed_at: DateTime<Utc>,
     pub node_id: String,
 }
-/// P0-5 可见性策略引擎：统一输出 Allow / Hide / Downrank / Label / AgeGate + 原因码。
+/// P0-5 unified visibility policy: Allow / Hide / Downrank / Label / AgeGate + reason codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VisibilityAction { Allow, Hide, Downrank, Label, AgeGate }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisibilityDecision { pub action: VisibilityAction, pub reason_codes: Vec<String> }
+
+#[derive(Debug, Clone, Copy)]
+pub struct VisibilityFlags {
+    pub hidden: bool,
+    pub blacklisted: bool,
+    pub subject_indexed: bool,
+    pub adult: bool,
+    pub impersonation_risk: bool,
+    pub minor_age_signal: bool,
+    pub minor_filter: bool,
+    pub safety_gate: bool,
+    pub bot_profile: BotProfileMode,
+}
+
+impl Default for VisibilityFlags {
+    fn default() -> Self {
+        Self {
+            hidden: false,
+            blacklisted: false,
+            subject_indexed: true,
+            adult: false,
+            impersonation_risk: false,
+            minor_age_signal: false,
+            minor_filter: false,
+            safety_gate: false,
+            bot_profile: BotProfileMode::FullAccess,
+        }
+    }
+}
 
 pub struct VisibilityInput<'a> {
     pub surface: &'a str,
@@ -391,19 +420,77 @@ pub struct VisibilityInput<'a> {
 
 pub struct VisibilityPolicy;
 impl VisibilityPolicy {
-    pub fn evaluate(input: &VisibilityInput<'_>) -> VisibilityDecision {
+    /// Pure decision matrix shared by search, discovery and detail surfaces.
+    pub fn evaluate_flags(surface: &str, flags: &VisibilityFlags) -> VisibilityDecision {
+        let _ = surface;
         let mut reasons: Vec<String> = Vec::new();
-        if input.hidden_doc { reasons.push("hidden_doc".to_string()); }
-        if input.blacklisted { reasons.push("blacklisted".to_string()); }
-        if let Some(peer) = input.peer { if !peer.is_indexed() { reasons.push("peer_not_indexed".to_string()); } }
-        let adult = input.doc.is_nsfw || input.peer.is_some_and(|p| p.is_nsfw);
-        if input.bot_profile == BotProfileMode::SafeIos && adult { reasons.push("safe_ios_adult".to_string()); }
-        if input.minor_filter && input.minor_age_signal { reasons.push("minor_age".to_string()); }
-        if reasons.is_empty() {
-            VisibilityDecision { action: VisibilityAction::Allow, reason_codes: Vec::new() }
-        } else {
-            VisibilityDecision { action: VisibilityAction::Hide, reason_codes: reasons }
+        let mut hide = false;
+        if flags.hidden { hide = true; reasons.push("hidden_doc".to_string()); }
+        if flags.blacklisted { hide = true; reasons.push("blacklisted".to_string()); }
+        if !flags.subject_indexed { hide = true; reasons.push("peer_not_indexed".to_string()); }
+        if flags.safety_gate { hide = true; reasons.push("safety_gate".to_string()); }
+        if flags.bot_profile == BotProfileMode::SafeIos && flags.adult {
+            hide = true;
+            reasons.push("safe_ios_adult".to_string());
         }
+        if flags.minor_age_signal {
+            if flags.minor_filter {
+                hide = true;
+                reasons.push("minor_age".to_string());
+            } else if !hide {
+                reasons.push("minor_age_review".to_string());
+                return VisibilityDecision { action: VisibilityAction::AgeGate, reason_codes: reasons };
+            }
+        }
+        if hide {
+            return VisibilityDecision { action: VisibilityAction::Hide, reason_codes: reasons };
+        }
+        if flags.impersonation_risk {
+            reasons.push("impersonation_risk".to_string());
+            return VisibilityDecision { action: VisibilityAction::Downrank, reason_codes: reasons };
+        }
+        if flags.adult {
+            reasons.push("adult_content".to_string());
+            return VisibilityDecision { action: VisibilityAction::Label, reason_codes: reasons };
+        }
+        VisibilityDecision { action: VisibilityAction::Allow, reason_codes: Vec::new() }
+    }
+
+    pub fn evaluate(input: &VisibilityInput<'_>) -> VisibilityDecision {
+        let gate = input.doc.gate_reason.trim().to_ascii_lowercase();
+        let safety_gate = gate.starts_with("safety_redline") || gate.starts_with("csam");
+        let adult = input.doc.is_nsfw || input.peer.is_some_and(|p| p.is_nsfw);
+        let flags = VisibilityFlags {
+            hidden: input.hidden_doc,
+            blacklisted: input.blacklisted,
+            subject_indexed: input.peer.map(|p| p.is_indexed()).unwrap_or(true),
+            adult,
+            impersonation_risk: input.peer.is_some_and(|p| p.impersonation_risk),
+            minor_age_signal: input.minor_age_signal,
+            minor_filter: input.minor_filter,
+            safety_gate,
+            bot_profile: input.bot_profile,
+        };
+        Self::evaluate_flags(input.surface, &flags)
+    }
+
+    pub fn evaluate_peer(
+        surface: &str,
+        peer: &TgPeer,
+        hidden: bool,
+        blacklisted: bool,
+        bot_profile: BotProfileMode,
+    ) -> VisibilityDecision {
+        let flags = VisibilityFlags {
+            hidden,
+            blacklisted,
+            subject_indexed: peer.is_indexed(),
+            adult: peer.is_nsfw,
+            impersonation_risk: peer.impersonation_risk,
+            bot_profile,
+            ..Default::default()
+        };
+        Self::evaluate_flags(surface, &flags)
     }
 }
 
@@ -561,5 +648,31 @@ mod visibility_tests {
         let decision = VisibilityPolicy::evaluate(&safe);
         assert_eq!(decision.action, VisibilityAction::Hide);
         assert!(decision.reason_codes.contains(&"safe_ios_adult".to_string()));
+
+        let full_adult = VisibilityInput { bot_profile: BotProfileMode::FullAccess, ..safe };
+        let decision = VisibilityPolicy::evaluate(&full_adult);
+        assert_eq!(decision.action, VisibilityAction::Label);
+        assert!(decision.reason_codes.contains(&"adult_content".to_string()));
+
+        let age_gate = VisibilityPolicy::evaluate_flags(
+            "search",
+            &VisibilityFlags { minor_age_signal: true, ..Default::default() },
+        );
+        assert_eq!(age_gate.action, VisibilityAction::AgeGate);
+        assert!(age_gate.reason_codes.contains(&"minor_age_review".to_string()));
+
+        let minor_filter = VisibilityPolicy::evaluate_flags(
+            "search",
+            &VisibilityFlags { minor_age_signal: true, minor_filter: true, ..Default::default() },
+        );
+        assert_eq!(minor_filter.action, VisibilityAction::Hide);
+        assert!(minor_filter.reason_codes.contains(&"minor_age".to_string()));
+
+        let downrank = VisibilityPolicy::evaluate_flags(
+            "search",
+            &VisibilityFlags { impersonation_risk: true, adult: true, ..Default::default() },
+        );
+        assert_eq!(downrank.action, VisibilityAction::Downrank);
+        assert!(downrank.reason_codes.contains(&"impersonation_risk".to_string()));
     }
 }

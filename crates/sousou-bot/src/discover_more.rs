@@ -11,6 +11,7 @@ use sousou_core::{
     DiscoverySessionCursor, EntityTier, EntryKind, HotWindow, IdentitySource,
     PipelineDegradation, ProductPipelineConfig, ProductPipelineReport, ProductSurface,
     RecommendationCandidate, TrafficEvent, TrafficRef, TRAFFIC_EVENT_IMPRESSION,
+    VisibilityAction, VisibilityFlags, VisibilityPolicy,
 };
 use std::collections::HashMap;
 
@@ -55,6 +56,21 @@ async fn entity_candidates(ctx: &BotRuntimeContext) -> Vec<(RecommendationCandid
         for (idx, item) in items.iter().take(30).enumerate() {
             let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
             if title.is_empty() {
+                continue;
+            }
+            let is_nsfw = item.get("is_nsfw").and_then(|v| v.as_bool()).unwrap_or(false);
+            let visibility = VisibilityPolicy::evaluate_flags(
+                "bot_discovery",
+                &VisibilityFlags {
+                    adult: is_nsfw,
+                    bot_profile: ctx.endpoint.profile_mode,
+                    ..Default::default()
+                },
+            );
+            if matches!(
+                visibility.action,
+                VisibilityAction::Hide | VisibilityAction::AgeGate
+            ) {
                 continue;
             }
             let peer_id = item.get("peer_id").and_then(|v| v.as_i64());
