@@ -755,6 +755,14 @@ pub struct GroupSettings {
     /// 机器人当前是否为该群/频道的管理员（由 my_chat_member 更新维护）。
     #[serde(default)]
     pub bot_is_admin: bool,
+    /// Bot 管理员权限快照（P0 增量采集；JSON 保存可得权限位）。
+    #[serde(default)]
+    pub bot_permissions: serde_json::Value,
+    /// 采集状态：inactive | active | admin_lost | permission_lost
+    #[serde(default)]
+    pub collector_state: String,
+    #[serde(default)]
+    pub collector_verified_at: Option<DateTime<Utc>>,
     /// 是否参与「拉新推送」（后台行内开关）。
     #[serde(default)]
     pub self_promo_enabled: bool,
@@ -789,6 +797,9 @@ impl Default for GroupSettings {
             menu_config: None,
             capabilities: serde_json::json!({}),
             bot_is_admin: false,
+            bot_permissions: serde_json::json!({}),
+            collector_state: "inactive".to_string(),
+            collector_verified_at: None,
             self_promo_enabled: false,
             created_at: None,
             updated_at: None,
@@ -1759,5 +1770,36 @@ mod hot_window_tests {
         assert_eq!(rows[0].trend.as_deref(), Some("new"));
         assert_eq!(rows[1].trend.as_deref(), Some("up"));
         assert_eq!(rows[2].trend.as_deref(), Some("hot"));
+    }
+}
+/// SubjectCollector（Bot 管理员增量采集状态）：从 GroupSettings 投影的领域对象。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SubjectCollector {
+    pub chat_id: i64,
+    pub bot_username: String,
+    pub is_admin: bool,
+    pub admin_permissions: serde_json::Value,
+    /// active | admin_lost | permission_lost | inactive
+    pub collector_state: String,
+    pub last_verified_at: Option<DateTime<Utc>>,
+}
+
+impl SubjectCollector {
+    pub fn from_settings(chat_id: i64, bot_username: &str, gs: &GroupSettings) -> Self {
+        Self {
+            chat_id,
+            bot_username: bot_username.to_string(),
+            is_admin: gs.bot_is_admin,
+            admin_permissions: gs.bot_permissions.clone(),
+            collector_state: if gs.collector_state.trim().is_empty() {
+                if gs.bot_is_admin { "active".to_string() } else { "inactive".to_string() }
+            } else {
+                gs.collector_state.clone()
+            },
+            last_verified_at: gs.collector_verified_at,
+        }
+    }
+    pub fn can_collect(&self) -> bool {
+        self.is_admin && self.collector_state == "active"
     }
 }

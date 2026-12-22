@@ -50,6 +50,7 @@ const VISIBILITY_STATUS_SQL: &str = include_str!("../../../migrations/0048_visib
 const CRAWL_CHECKPOINT_LEASE_SQL: &str = include_str!("../../../migrations/0049_crawl_checkpoint_lease.sql");
 const USER_PREFERENCES_SESSIONS_SQL: &str = include_str!("../../../migrations/0050_user_preferences_sessions.sql");
 const ANNOTATIONS_SQL: &str = include_str!("../../../migrations/0051_annotations.sql");
+const SUBJECT_COLLECTOR_SQL: &str = include_str!("../../../migrations/0052_subject_collector.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -384,6 +385,7 @@ impl PostgresRedisStorage {
             ("0049_crawl_checkpoint_lease", CRAWL_CHECKPOINT_LEASE_SQL),
             ("0050_user_preferences_sessions", USER_PREFERENCES_SESSIONS_SQL),
             ("0051_annotations", ANNOTATIONS_SQL),
+            ("0052_subject_collector", SUBJECT_COLLECTOR_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -1501,9 +1503,10 @@ impl StorageRepository for PostgresRedisStorage {
                 allow_public_index, safe_mode, search_enabled, search_max_units,
                 search_rate_per_user_min, search_rate_per_chat_min, admin_exempt,
                 welcome_config, captcha_enabled, shield_words,
-                timed_ads, menu_config, chat_type, bot_is_admin, self_promo_enabled, capabilities, updated_at
+                timed_ads, menu_config, chat_type, bot_is_admin, self_promo_enabled, capabilities,
+                bot_permissions, collector_state, collector_verified_at, updated_at
             )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,NOW())
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,NOW())
             ON CONFLICT (chat_id) DO UPDATE SET
                 chat_title = EXCLUDED.chat_title,
                 chat_username = EXCLUDED.chat_username,
@@ -1525,6 +1528,9 @@ impl StorageRepository for PostgresRedisStorage {
                 bot_is_admin = EXCLUDED.bot_is_admin,
                 self_promo_enabled = EXCLUDED.self_promo_enabled,
                 capabilities = EXCLUDED.capabilities,
+                bot_permissions = EXCLUDED.bot_permissions,
+                collector_state = EXCLUDED.collector_state,
+                collector_verified_at = EXCLUDED.collector_verified_at,
                 updated_at = NOW()
             "#,
         )
@@ -1550,6 +1556,9 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(s.bot_is_admin)
         .bind(s.self_promo_enabled)
         .bind(&s.capabilities)
+        .bind(&s.bot_permissions)
+        .bind(&s.collector_state)
+        .bind(s.collector_verified_at)
         .execute(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;
@@ -1584,6 +1593,9 @@ impl StorageRepository for PostgresRedisStorage {
             capabilities: r.try_get("capabilities").unwrap_or(serde_json::json!({})),
             chat_type: r.try_get::<String, _>("chat_type").unwrap_or_default(),
             bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
+            bot_permissions: r.try_get("bot_permissions").unwrap_or(serde_json::json!({})),
+            collector_state: r.try_get::<String, _>("collector_state").unwrap_or_else(|_| "inactive".to_string()),
+            collector_verified_at: r.try_get("collector_verified_at").ok(),
             self_promo_enabled: r.try_get::<bool, _>("self_promo_enabled").unwrap_or(false),
             created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),
             updated_at: r.try_get::<DateTime<Utc>, _>("updated_at").ok(),
@@ -1619,6 +1631,9 @@ impl StorageRepository for PostgresRedisStorage {
                 capabilities: r.try_get("capabilities").unwrap_or(serde_json::json!({})),
                 chat_type: r.try_get::<String, _>("chat_type").unwrap_or_default(),
                 bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
+            bot_permissions: r.try_get("bot_permissions").unwrap_or(serde_json::json!({})),
+            collector_state: r.try_get::<String, _>("collector_state").unwrap_or_else(|_| "inactive".to_string()),
+            collector_verified_at: r.try_get("collector_verified_at").ok(),
                 self_promo_enabled: r.try_get::<bool, _>("self_promo_enabled").unwrap_or(false),
                 created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),
                 updated_at: r.try_get::<DateTime<Utc>, _>("updated_at").ok(),
@@ -1658,6 +1673,9 @@ impl StorageRepository for PostgresRedisStorage {
                 menu_config: r.get("menu_config"),
                 capabilities: r.try_get("capabilities").unwrap_or(serde_json::json!({})),
                 bot_is_admin: r.try_get::<bool, _>("bot_is_admin").unwrap_or(false),
+            bot_permissions: r.try_get("bot_permissions").unwrap_or(serde_json::json!({})),
+            collector_state: r.try_get::<String, _>("collector_state").unwrap_or_else(|_| "inactive".to_string()),
+            collector_verified_at: r.try_get("collector_verified_at").ok(),
                 self_promo_enabled: r.try_get::<bool, _>("self_promo_enabled").unwrap_or(false),
                 created_at: r.try_get::<DateTime<Utc>, _>("created_at").ok(),
                 updated_at: r.try_get::<DateTime<Utc>, _>("updated_at").ok(),

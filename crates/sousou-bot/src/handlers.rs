@@ -2198,6 +2198,9 @@ async fn handle_my_chat_member(
         if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(chat.id.0).await {
             gs.trigger_mode = "off".to_string();
             gs.bot_is_admin = false;
+            gs.collector_state = "admin_lost".to_string();
+            gs.bot_permissions = serde_json::json!({"is_admin": false});
+            gs.collector_verified_at = Some(chrono::Utc::now());
             let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
         }
         info!("@{} was removed from group {}", ctx.endpoint.username, chat.id.0);
@@ -2235,8 +2238,13 @@ async fn handle_my_chat_member(
     }
     let adder_is_admin = is_chat_admin(&bot, chat.id, adder).await;
     let mut gs = ensure_group_settings(&bot, &ctx, chat, adder_is_admin.then_some(adder)).await;
-    if gs.bot_is_admin != bot_admin {
+    if gs.bot_is_admin != bot_admin
+        || gs.collector_state != if bot_admin { "active" } else { "admin_lost" }
+    {
         gs.bot_is_admin = bot_admin;
+        gs.collector_state = if bot_admin { "active" } else { "admin_lost" }.to_string();
+        gs.bot_permissions = serde_json::json!({"is_admin": bot_admin});
+        gs.collector_verified_at = Some(chrono::Utc::now());
         let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
     }
     if !joined {
