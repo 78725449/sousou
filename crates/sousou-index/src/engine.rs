@@ -486,6 +486,12 @@ impl SearchEngine {
     pub async fn sync_shared_catalog_now(&self) -> Result<()> {
         self.sync_shared_catalog(&sousou_core::collector_node_id()).await
     }
+    /// B11：执行索引留存 janitor（到期物理删除 + catalog 历史裁剪），并同步共享 catalog。
+    pub async fn run_index_janitor(&self, policy: &RetentionPolicy) -> Result<IndexJanitorReport> {
+        let report = self.lexical.run_janitor(policy).await?;
+        self.sync_shared_catalog_now().await?;
+        Ok(report)
+    }
     /// B01：把本地索引目录（active split 元数据）同步到共享 catalog 事实层。
     /// 共享写失败向上返回，由发布/删除调用方回滚或重试，不静默丢目录。
     async fn sync_shared_catalog(&self, owner_node: &str) -> Result<()> {

@@ -140,6 +140,16 @@ async fn writer_engine_routes_ingest_and_remove_through_real_http_indexer() {
         "remote indexer catalog must sync to the writer's shared catalog: {shared:?}"
     );
 
+    let report = writer
+        .run_index_janitor(&RetentionPolicy {
+            max_catalog_history: 2,
+        })
+        .await
+        .expect("remote janitor");
+    assert!(
+        report.executed_at.is_some(),
+        "remote janitor must report execution: {report:?}"
+    );
     writer
         .takedown_documents(&["msg:-9911:1".to_string()])
         .await

@@ -132,6 +132,9 @@ impl crate::ports::LexicalIndex for HttpRemoteLexicalIndex {
         Ok(())
     }
 
+    async fn run_janitor(&self, policy: &RetentionPolicy) -> Result<IndexJanitorReport> {
+        self.post("/api/index/lexical/janitor", policy).await
+    }
     async fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
         let reply: RemoteFacetReply = self
             .get(&format!("/api/index/lexical/facets?field={field}"))

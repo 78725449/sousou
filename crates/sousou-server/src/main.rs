@@ -170,6 +170,38 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // 5.0.2 B11 索引 janitor：物理删除宽限期到期回收 + catalog 历史裁剪。
+    if plan.scheduler {
+        let eng = engine.clone();
+        let mut rx = shutdown_rx.clone();
+        let interval = Duration::from_secs(config.index_janitor_interval_secs.max(10));
+        let policy = sousou_core::RetentionPolicy {
+            max_catalog_history: config.index_catalog_history_limit.max(1),
+        };
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            loop {
+                tokio::select! {
+                    _ = rx.changed() => break,
+                    _ = ticker.tick() => {
+                        match eng.run_index_janitor(&policy).await {
+                            Ok(report) if report.purged_deletes > 0 || report.pruned_history > 0 => {
+                                info!(
+                                    purged_deletes = report.purged_deletes,
+                                    pruned_history = report.pruned_history,
+                                    remaining_pending = report.remaining_pending_deletes,
+                                    remaining_history = report.remaining_history,
+                                    "Index janitor completed"
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!("Index janitor failed: {e}"),
+                        }
+                    }
+                }
+            }
+        });
+    }
     // 5. Multi-Bot Matrix Frontend (`SafeIos` Main Bot + `FullAccess` Unrestricted Video Sub-Bots)
     let payment = sousou_payments::PaymentService::from_config(&config, engine.storage.clone());
     if let Some(service) = &payment {

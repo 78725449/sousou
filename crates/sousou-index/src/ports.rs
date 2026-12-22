@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use sousou_core::{
-    CatalogPersistStats, DocumentProjection, IndexCatalog, IndexedDocument, PublishReceipt, Result,
+    CatalogPersistStats, DocumentProjection, IndexCatalog, IndexJanitorReport, IndexedDocument, PublishReceipt, Result, RetentionPolicy,
 };
 
 /// 词法索引写 / 删端口。本地实现 = TantivyLexicalIndex；B09 远端实现 = HttpRemoteLexicalIndex。
@@ -21,7 +21,10 @@ pub trait LexicalIndex: Send + Sync {
         docs: &[(&IndexedDocument, &DocumentProjection)],
     ) -> Result<Option<PublishReceipt>>;
     async fn remove_documents(&self, doc_ids: &[String]) -> Result<()>;
-    /// B06 facet aggregation on a fast field; remote adapters may proxy or return an empty list.
+    /// B11：执行索引 janitor（到期删除物理清理 + catalog 历史裁剪）；远程 adapter 可代理到 indexer。
+    async fn run_janitor(&self, _policy: &RetentionPolicy) -> Result<IndexJanitorReport> {
+        Ok(IndexJanitorReport::default())
+    }    /// B06 facet aggregation on a fast field; remote adapters may proxy or return an empty list.
     async fn facet_counts(&self, _field: &str) -> Result<Vec<(String, usize)>> {
         Ok(Vec::new())
     }

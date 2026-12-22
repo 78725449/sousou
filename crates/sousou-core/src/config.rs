@@ -224,6 +224,10 @@ pub struct AppConfig {
     pub remote_leaves: Vec<RemoteLeafPeer>,
     /// B08：远端 leaf 接口共享鉴权 token；未配置时回退 admin_api_token。
     pub leaf_api_token: String,
+    /// B11：后台索引 janitor 执行间隔（秒）。
+    pub index_janitor_interval_secs: u64,
+    /// B11：catalog 历史（retired split）保留上限。
+    pub index_catalog_history_limit: usize,
 }
 
 impl AppConfig {
@@ -326,6 +330,16 @@ impl AppConfig {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| admin_api_token.clone());
+        let index_janitor_interval_secs = env::var("INDEX_JANITOR_INTERVAL_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|v: &u64| *v >= 10)
+            .unwrap_or(300);
+        let index_catalog_history_limit = env::var("INDEX_CATALOG_HISTORY_LIMIT")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|v: &usize| *v >= 1)
+            .unwrap_or(crate::index_contract::DEFAULT_CATALOG_HISTORY_LIMIT);
         let seed_demo_data = env::var("SEED_DEMO_DATA")
             .ok()
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
@@ -475,6 +489,8 @@ impl AppConfig {
             remote_indexer_url,
             remote_leaves,
             leaf_api_token,
+            index_janitor_interval_secs,
+            index_catalog_history_limit,
         }
     }
 }

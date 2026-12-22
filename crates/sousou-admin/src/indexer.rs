@@ -149,3 +149,30 @@ pub async fn lexical_facets(
             .into_response(),
     }
 }
+
+pub async fn lexical_janitor(
+    State(st): State<crate::AdminState>,
+    headers: HeaderMap,
+    Json(policy): Json<RetentionPolicy>,
+) -> Response {
+    if let Some(resp) = authorize(&st, &headers) {
+        return resp;
+    }
+    match st.engine.lexical.run_janitor(&policy).await {
+        Ok(report) => {
+            if let Err(e) = st.engine.sync_shared_catalog_now().await {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("catalog sync failed after janitor: {e}") })),
+                )
+                    .into_response();
+            }
+            (StatusCode::OK, Json(report)).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}

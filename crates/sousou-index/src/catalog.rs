@@ -115,8 +115,9 @@ impl LocalIndexCatalog {
         if let Some(mut prev) = cat.active_split.take() {
             prev.state = "retired".to_string();
             cat.history.push(prev);
-            if cat.history.len() > 20 {
-                let drain = cat.history.len() - 20;
+            let cap = sousou_core::DEFAULT_CATALOG_HISTORY_LIMIT;
+            if cat.history.len() > cap {
+                let drain = cat.history.len() - cap;
                 cat.history.drain(0..drain);
             }
         }
@@ -174,6 +175,20 @@ impl LocalIndexCatalog {
         snapshot
     }
 
+    /// B11：按留存策略裁剪 catalog 历史（只保留最近 max_history 个 retired split）。
+    pub fn prune_history(&self, max_history: usize) -> usize {
+        let mut cat = self.state.lock();
+        if cat.history.len() <= max_history {
+            return 0;
+        }
+        let drop_count = cat.history.len() - max_history;
+        cat.history.drain(0..drop_count);
+        cat.updated_at = Utc::now();
+        let snapshot = cat.clone();
+        drop(cat);
+        self.persist(&snapshot);
+        drop_count
+    }
     pub fn snapshot(&self) -> IndexCatalog {
         self.state.lock().clone()
     }
@@ -288,6 +303,26 @@ mod tests {
         assert_eq!(cat.persist_failures(), 1);
         assert!(cat.last_persist_error().is_none());
         assert!(dir.join("catalog.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn prune_history_keeps_newest_and_persists() {
+        let dir = temp_dir("prune");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_string_lossy().to_string();
+        let cat = LocalIndexCatalog::open(LEXICAL_INDEX_NAME, LEXICAL_MAPPING_VERSION, Some(&path));
+        for i in 0..5u64 {
+            cat.record_commit_with(i, None, Vec::new());
+        }
+        assert_eq!(cat.snapshot().history.len(), 4);
+        assert_eq!(cat.prune_history(2), 2);
+        assert_eq!(cat.snapshot().history.len(), 2);
+        let reopened = LocalIndexCatalog::open(LEXICAL_INDEX_NAME, LEXICAL_MAPPING_VERSION, Some(&path));
+        assert_eq!(
+            reopened.snapshot().history.len(),
+            2,
+            "prune must persist catalog.json"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

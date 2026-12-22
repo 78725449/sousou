@@ -430,6 +430,19 @@ impl TantivyLexicalIndex {
         Ok(delete_ids.len())
     }
 
+    /// B11：janitor 入口——清理宽限期到期的物理删除，并按留存策略裁剪 catalog 历史。
+    pub fn run_janitor(&self, policy: &sousou_core::RetentionPolicy) -> Result<IndexJanitorReport> {
+        let purged_deletes = self.purge_expired_deletions()?;
+        let pruned_history = self.catalog.prune_history(policy.max_catalog_history);
+        let cat = self.catalog.snapshot();
+        Ok(IndexJanitorReport {
+            purged_deletes,
+            pruned_history,
+            remaining_pending_deletes: cat.pending_deletes.len(),
+            remaining_history: cat.history.len(),
+            executed_at: Some(chrono::Utc::now()),
+        })
+    }
     /// 立即隐藏、延迟物理删除（删除宽限期 > 游标 TTL）。
     /// 旧游标读取自己请求时钉住的快照包，因此不受这次隐藏/删除影响；新搜索立即看不到。
     pub fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {
@@ -1036,6 +1049,26 @@ mod tests {
         assert_eq!(live_hits.len(), 2);
     }
 
+    #[test]
+    fn janitor_purges_expired_deletes_and_prunes_history() {
+        let idx = TantivyLexicalIndex::open_with_grace(None, std::time::Duration::ZERO).unwrap();
+        for i in 0..5 {
+            let mut d = doc("msg:-7:1", "janitor alpha");
+            d.tier = "F".into();
+            d.title = format!("janitor alpha {i}");
+            idx.upsert_documents(&[d]).unwrap();
+        }
+        idx.remove_documents(&["msg:-7:1".to_string()]).unwrap();
+        let report = idx
+            .run_janitor(&sousou_core::RetentionPolicy {
+                max_catalog_history: 2,
+            })
+            .unwrap();
+        assert!(report.purged_deletes >= 1, "{report:?}");
+        assert!(report.pruned_history >= 1, "{report:?}");
+        assert!(idx.catalog_snapshot().pending_deletes.is_empty());
+        assert!(idx.catalog_snapshot().history.len() <= 2);
+    }
     #[tokio::test]
     async fn fast_fields_phrase_exclude_range_and_facets_work() {
         let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
@@ -1123,7 +1156,9 @@ impl crate::ports::LexicalIndex for TantivyLexicalIndex {
     async fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {
         TantivyLexicalIndex::remove_documents(self, doc_ids)
     }
-    async fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
+    async fn run_janitor(&self, policy: &sousou_core::RetentionPolicy) -> Result<IndexJanitorReport> {
+        TantivyLexicalIndex::run_janitor(self, policy)
+    }    async fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
         TantivyLexicalIndex::facet_counts(self, field)
     }
 

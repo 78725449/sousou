@@ -279,4 +279,10 @@
   - 内部 leaf / indexer 路由统一挂载 32 MiB body limit，避免批量远程索引请求被 axum 默认 2 MiB 限制截断。
   - 验证：`cargo test -p sousou-server --test multi_node_topology --test remote_leaf --test remote_indexer` 全通过；全仓测试通过。
 
-> 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；B08/B09 已落真实远端 searcher leaf 与 lexical indexer 写路径（见 §5.4）。剩余架构演进项为物理 IndexSplit 分片，D03 原始 Update 共享队列按评估暂缓。
+- **B11 索引生命周期 / Retention Janitor（2026-12-23 完成）**：
+  - 契约：`RetentionPolicy` / `IndexJanitorReport`；`LexicalIndex::run_janitor` 统一本地与远端 indexer 的清理入口。
+  - 本地：`TantivyLexicalIndex` 执行 `purge_expired_deletions()` + `LocalIndexCatalog::prune_history(max)`；`SearchEngine::run_index_janitor` 执行后同步共享 catalog。
+  - 远端：`HttpRemoteLexicalIndex` 调用 `/api/index/lexical/janitor`，indexer 执行并回写共享 catalog；scheduler 定期 worker 用 `INDEX_JANITOR_INTERVAL_SECS`（默认 300）与 `INDEX_CATALOG_HISTORY_LIMIT`（默认 20）配置。
+  - 验证：catalog `prune_history_keeps_newest_and_persists`、Tantivy `janitor_purges_expired_deletes_and_prunes_history`、remote indexer janitor 端到端测试；全仓测试通过。契约见 `docs/index-lifecycle.md`。
+
+> 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；B08/B09/B10/B11 已落真实远端 searcher leaf、lexical indexer 写路径、多节点闭环与索引 janitor（见 §5.4）。剩余架构演进项为物理 IndexSplit 分片，D03 原始 Update 共享队列按评估暂缓。

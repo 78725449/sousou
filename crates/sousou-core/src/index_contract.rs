@@ -204,6 +204,33 @@ pub struct PendingIndexDelete {
     pub purge_after: DateTime<Utc>,
 }
 
+/// B11：本地/远端共用的 catalog 历史默认保留数量。
+pub const DEFAULT_CATALOG_HISTORY_LIMIT: usize = 20;
+
+/// B11：索引留存策略（由 janitor 周期执行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetentionPolicy {
+    /// 每个节点最多保留的历史（已 retired）split 数量；active split 不计入。
+    pub max_catalog_history: usize,
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_catalog_history: DEFAULT_CATALOG_HISTORY_LIMIT,
+        }
+    }
+}
+
+/// B11：一次索引 janitor 执行报告（物理删除回收 + catalog 历史裁剪）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexJanitorReport {
+    pub purged_deletes: usize,
+    pub pruned_history: usize,
+    pub remaining_pending_deletes: usize,
+    pub remaining_history: usize,
+    pub executed_at: Option<DateTime<Utc>>,
+}
 /// 索引目录：记录当前 active split 与历史 split（用于重建、回滚、删除宽限期与多节点路由）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexCatalog {
