@@ -32,6 +32,10 @@ pub trait Embedder: Send + Sync {
 #[async_trait]
 pub trait CandidateSource: Send + Sync {
     fn source_name(&self) -> &'static str;
+    /// 当前可检索快照的世代（供 SearchPlan 记录；非索引源返回 None）。
+    fn snapshot_generation(&self) -> Option<u64> {
+        None
+    }
     async fn retrieve(
         &self,
         query: &HydratedQuery,
@@ -632,6 +636,31 @@ pub trait StorageRepository: Send + Sync {
     async fn upsert_annotations(&self, annotations: &[crate::annotation::Annotation]) -> Result<usize>;
     /// 列出某主体当前 active 标注（按 key 升序）。
     async fn list_annotations(&self, subject_type: &str, subject_id: &str) -> Result<Vec<crate::annotation::Annotation>>;
+    /// 版本重打后：把某来源（默认规则）不再产出的旧 active 标注置 retired（保留历史）。
+    async fn retire_annotations_except(
+        &self,
+        _subject_type: &str,
+        _subject_id: &str,
+        _source: crate::annotation::AnnotationSource,
+        _keep_keys: &[String],
+    ) -> Result<usize> {
+        Ok(0)
+    }
+    /// 批量列出多个主体的 active 标注（列表 / 徽章投影用；返回非空主体）。
+    async fn list_annotations_for_subjects(
+        &self,
+        subject_type: &str,
+        subject_ids: &[String],
+    ) -> Result<HashMap<String, Vec<crate::annotation::Annotation>>> {
+        let mut out = HashMap::new();
+        for id in subject_ids {
+            let anns = self.list_annotations(subject_type, id).await?;
+            if !anns.is_empty() {
+                out.insert(id.clone(), anns);
+            }
+        }
+        Ok(out)
+    }
     /// 单个关键词在 `[from, to)` 内的实际搜索次数（关键词排名查价/广告曝光口径）。
     async fn keyword_search_count(
         &self,

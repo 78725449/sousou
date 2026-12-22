@@ -47,8 +47,10 @@ pub struct SweepOutcome {
 enum StoredDocument {
     /// Row is stored hidden; the caller removes any stale index entries in one batch.
     Hidden(String),
-    Lexical(IndexedDocument),
-    Hybrid(IndexedDocument),
+    /// Lexical-only document; `projection` is the single-rule-computed annotation projection.
+    Lexical { doc: IndexedDocument, projection: sousou_core::DocumentProjection },
+    /// Lexical + vector document; `projection` is the single-rule-computed annotation projection.
+    Hybrid { doc: IndexedDocument, projection: sousou_core::DocumentProjection },
 }
 
 /// 词法索引是派生数据：schema 版本不匹配时把旧目录改名备份，重建空目录后由 DB 回填。
@@ -66,8 +68,10 @@ fn relocate_incompatible_index_dir(dir: &str) -> std::io::Result<()> {
 /// Twitter Home-Mixer Pipeline, and TGCred Graph Authority recalculation.
 pub struct SearchEngine {
     pub storage: Arc<dyn StorageRepository>,
-    pub lexical: Arc<TantivyLexicalIndex>,
-    pub vector: Arc<HybridVectorStore>,
+    /// 词法索引端口（本地 adapter = Tantivy；未来可换远程 indexer / searcher）。
+    pub lexical: Arc<dyn crate::ports::LexicalIndex>,
+    /// 向量索引端口（本地 adapter = Qdrant + fallback）。
+    pub vector: Arc<dyn crate::ports::VectorIndex>,
     pub embedder: Arc<MultiBackendEmbedder>,
     pub pipeline: HomeMixerPipeline,
     pub weights: SharedWeights,
@@ -97,6 +101,8 @@ impl SearchEngine {
         );
 
         let sources: Vec<Arc<dyn CandidateSource>> = vec![lexical.clone(), vector.clone()];
+        let lexical_port: Arc<dyn crate::ports::LexicalIndex> = lexical.clone();
+        let vector_port: Arc<dyn crate::ports::VectorIndex> = vector.clone();
         let mut pipeline = HomeMixerPipeline::new(
             storage.clone(),
             Some(embedder.clone()),
@@ -107,8 +113,8 @@ impl SearchEngine {
 
         let engine = Arc::new(Self {
             storage,
-            lexical,
-            vector,
+            lexical: lexical_port,
+            vector: vector_port,
             embedder,
             pipeline,
             weights: config.weights.clone(),
@@ -187,6 +193,8 @@ impl SearchEngine {
         let lexical = Arc::new(TantivyLexicalIndex::open_or_in_ram(None)?);
         let vector = Arc::new(HybridVectorStore::connect_or_fallback(None, "mem", 256).await);
         let sources: Vec<Arc<dyn CandidateSource>> = vec![lexical.clone(), vector.clone()];
+        let lexical_port: Arc<dyn crate::ports::LexicalIndex> = lexical.clone();
+        let vector_port: Arc<dyn crate::ports::VectorIndex> = vector.clone();
         let mut pipeline = HomeMixerPipeline::new(
             storage.clone(),
             Some(embedder.clone()),
@@ -196,8 +204,8 @@ impl SearchEngine {
         pipeline.set_tier_quotas(sousou_core::load_tier_quotas(storage.as_ref()).await);
         Ok(Arc::new(Self {
             storage,
-            lexical,
-            vector,
+            lexical: lexical_port,
+            vector: vector_port,
             embedder,
             pipeline,
             weights,
@@ -301,9 +309,11 @@ impl SearchEngine {
                 let _ = self.lexical.remove_documents(std::slice::from_ref(&doc_id));
                 let _ = self.vector.remove_documents(std::slice::from_ref(&doc_id)).await;
             }
-            StoredDocument::Lexical(doc) => self.lexical.upsert_document(&doc)?,
-            StoredDocument::Hybrid(doc) => {
-                self.lexical.upsert_document(&doc)?;
+            StoredDocument::Lexical { doc, projection } => {
+                self.lexical.upsert_document_projected(&doc, &projection)?;
+            }
+            StoredDocument::Hybrid { doc, projection } => {
+                self.lexical.upsert_document_projected(&doc, &projection)?;
                 self.embed_and_upsert(&[doc]).await;
             }
         }
@@ -315,7 +325,7 @@ impl SearchEngine {
     /// were stored (including rows the gate marks hidden); only storage errors are skipped.
     pub async fn ingest_documents(&self, docs: Vec<IndexedDocument>) -> usize {
         let mut stored = 0usize;
-        let mut to_index = Vec::new();
+        let mut to_index: Vec<(IndexedDocument, sousou_core::DocumentProjection)> = Vec::new();
         let mut to_embed = Vec::new();
         let mut to_remove = Vec::new();
         for doc in docs {
@@ -324,19 +334,21 @@ impl SearchEngine {
                     stored += 1;
                     to_remove.push(doc_id);
                 }
-                Ok(StoredDocument::Lexical(doc)) => {
+                Ok(StoredDocument::Lexical { doc, projection }) => {
                     stored += 1;
-                    to_index.push(doc);
+                    to_index.push((doc, projection));
                 }
-                Ok(StoredDocument::Hybrid(doc)) => {
+                Ok(StoredDocument::Hybrid { doc, projection }) => {
                     stored += 1;
                     to_embed.push(doc.clone());
-                    to_index.push(doc);
+                    to_index.push((doc, projection));
                 }
                 Err(_) => {}
             }
         }
-        if let Err(e) = self.lexical.upsert_documents(&to_index) {
+        let projected: Vec<(&IndexedDocument, &sousou_core::DocumentProjection)> =
+            to_index.iter().map(|(doc, projection)| (doc, projection)).collect();
+        if let Err(e) = self.lexical.upsert_documents_projected(&projected) {
             warn!("batch lexical upsert failed ({} docs): {e}", to_index.len());
         }
         if !to_remove.is_empty() {
@@ -419,23 +431,59 @@ impl SearchEngine {
         if let Some(reason) = hidden_reason {
             doc.status = PEER_STATUS_HIDDEN.to_string();
             doc.gate_reason = reason.code().to_string();
+        }
+        // 规则标注只计算一次：同一结果既写标注表，也作为索引 risk_bits 投影供后续读取。
+        let duplicate = if doc.simhash != 0 {
+            self.storage
+                .list_documents_by_simhash(doc.simhash)
+                .await
+                .map(|copies| {
+                    copies
+                        .iter()
+                        .any(|other| other.doc_id != doc.doc_id && other.peer_id != doc.peer_id)
+                })
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        let annotations = sousou_algo::annotate_document(&doc, duplicate);
+        let projection = sousou_core::DocumentProjection::from_annotations(&annotations);
+        if !annotations.is_empty() {
+            if let Err(e) = self.storage.upsert_annotations(&annotations).await {
+                warn!("persist annotations failed for {}: {e}", doc.doc_id);
+            }
+        }
+
+        if hidden_reason.is_some() {
             self.storage.upsert_document(&doc).await?;
-            self.persist_document_annotations(&doc).await;
             // 已隐藏内容不进全文/向量索引（防止旧索引残留被搜到）。
             // 删除由调用方执行；批量入库时合并为一次 commit。
             return Ok(StoredDocument::Hidden(doc.doc_id));
         }
 
         self.storage.upsert_document(&doc).await?;
-        self.persist_document_annotations(&doc).await;
         let policy = IndexPolicy::for_document(&doc);
         if policy.lexical && policy.vector {
-            Ok(StoredDocument::Hybrid(doc))
+            Ok(StoredDocument::Hybrid { doc, projection })
         } else if policy.lexical {
-            Ok(StoredDocument::Lexical(doc))
+            Ok(StoredDocument::Lexical { doc, projection })
         } else {
             Ok(StoredDocument::Hidden(doc.doc_id))
         }
+    }
+
+    /// 人工修改 / 重打标注后刷新单文档索引投影（risk_bits 以 annotations 表的 active 标注为准）。
+    pub async fn refresh_document_projection(&self, doc_id: &str) -> Result<()> {
+        let Some(doc) = self.storage.get_document(doc_id).await? else {
+            return Ok(());
+        };
+        if !IndexPolicy::for_document(&doc).lexical {
+            return Ok(());
+        }
+        let annotations = self.storage.list_annotations("content", doc_id).await?;
+        let projection = sousou_core::DocumentProjection::from_annotations(&annotations);
+        self.lexical.upsert_document_projected(&doc, &projection)?;
+        Ok(())
     }
 
     /// A single message tripped the safety sentinel (the message itself is never indexed).
@@ -445,16 +493,6 @@ impl SearchEngine {
     /// The same promotional text already sits in at least two *other* channels: a placed ad.
     /// It must point at another chat; the advertiser's own copy (it names itself) is kept,
     /// and plain reposts of news without a foreign link are left alone.
-    /// 标注层（P0-0）：入库同步阶段把规则标注写入 annotations 表（失败不阻塞入库主流程，只记日志）。
-    async fn persist_document_annotations(&self, doc: &IndexedDocument) {
-        let annotations = sousou_algo::annotate_document(doc, false);
-        if annotations.is_empty() {
-            return;
-        }
-        if let Err(e) = self.storage.upsert_annotations(&annotations).await {
-            warn!("persist annotations failed for {}: {e}", doc.doc_id);
-        }
-    }
 
     async fn is_cross_posted_ad(&self, doc: &IndexedDocument) -> bool {
         if !is_cross_post_candidate(doc) {

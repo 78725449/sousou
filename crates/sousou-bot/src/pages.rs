@@ -143,7 +143,10 @@ async fn render_discover_recommendations(
     uid: i64,
     round: usize,
 ) -> (String, Vec<crate::discover_more::DiscoverRecommendation>) {
-    let items = crate::discover_more::recommendations_round(ctx, uid, round).await;
+    let (items, degraded) = crate::discover_more::recommendations_round(ctx, uid, round).await;
+    if let Some(reason) = degraded {
+        tracing::warn!(target: "discovery", reason, "discovery recommendations degraded");
+    }
     if items.is_empty() {
         return (
             "✨ <b>为你推荐</b>\n暂无推荐，发送关键词开始探索。".to_string(),

@@ -684,7 +684,15 @@ impl ThreeChannelCrawler {
             human_result: existing.as_ref().map(|r| r.human_result.clone()).unwrap_or_default(),
             snapshot,
         };
-        self.engine.storage.upsert_admission_review(&row).await.unwrap_or(row)
+        let saved = self.engine.storage.upsert_admission_review(&row).await.unwrap_or(row);
+        // 审核结论（AI / 人工 / 规则）进入统一标注层；徽章 / 策略统一读 active 标注。
+        let anns = sousou_algo::annotate_peer(Some(peer), None, Some(&saved));
+        if !anns.is_empty() {
+            if let Err(e) = self.engine.storage.upsert_annotations(&anns).await {
+                tracing::warn!("persist peer annotations failed for {}: {e}", saved.chat_id);
+            }
+        }
+        saved
     }
 
     /// Runs the curation gates for a peer. An earlier admin decision stands (the CSAM

@@ -2299,7 +2299,7 @@ impl StorageRepository for MemoryStorage {
             if item.key.trim().is_empty() || item.subject_id.trim().is_empty() {
                 continue;
             }
-            let active_idx: Vec<usize> = rows
+            let active: Vec<(usize, Annotation)> = rows
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| {
@@ -2308,20 +2308,24 @@ impl StorageRepository for MemoryStorage {
                         && r.subject_id == item.subject_id
                         && r.key == item.key
                 })
-                .map(|(i, _)| i)
+                .map(|(i, r)| (i, r.clone()))
                 .collect();
-            if active_idx.iter().any(|i| {
-                let r = &rows[*i];
+            if active.iter().any(|(_, r)| {
                 r.value == item.value
                     && r.source == item.source
                     && r.source_version == item.source_version
                     && r.evidence == item.evidence
+                    && (r.confidence - item.confidence).abs() < f64::EPSILON
             }) {
                 continue;
             }
-            for i in active_idx {
-                rows[i].status = AnnotationStatus::Superseded;
-                rows[i].updated_at = Some(now);
+            // 来源优先级守卫：低优先级不得覆盖高优先级 active；硬红线按 can_supersede 保护。
+            if !active.is_empty() && !active.iter().all(|(_, r)| can_supersede(item, r)) {
+                continue;
+            }
+            for (i, _) in &active {
+                rows[*i].status = AnnotationStatus::Superseded;
+                rows[*i].updated_at = Some(now);
             }
             next_id += 1;
             let mut row = item.clone();
@@ -2349,6 +2353,32 @@ impl StorageRepository for MemoryStorage {
             .collect();
         rows.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(rows)
+    }
+
+    async fn retire_annotations_except(
+        &self,
+        subject_type: &str,
+        subject_id: &str,
+        source: AnnotationSource,
+        keep_keys: &[String],
+    ) -> Result<usize> {
+        let now = Utc::now();
+        let keep: HashSet<&str> = keep_keys.iter().map(String::as_str).collect();
+        let mut rows = self.annotations.write();
+        let mut retired = 0usize;
+        for row in rows.iter_mut() {
+            if row.status == AnnotationStatus::Active
+                && row.subject_type.as_str() == subject_type
+                && row.subject_id == subject_id
+                && row.source == source
+                && !keep.contains(row.key.as_str())
+            {
+                row.status = AnnotationStatus::Retired;
+                row.updated_at = Some(now);
+                retired += 1;
+            }
+        }
+        Ok(retired)
     }
 
     async fn get_metrics(&self) -> Result<SystemMetrics> {

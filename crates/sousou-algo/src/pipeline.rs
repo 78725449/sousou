@@ -94,83 +94,89 @@ fn tier_quotas(page_size: usize, ad_count: usize, base: [usize; 4]) -> [usize; 4
     quotas
 }
 
-/// CandidateProvider：并行召回多路候选源（Tantivy + Qdrant 等）并按 doc_id 合并。
-/// 单路失败/超时 fail-open（只记日志、不阻断其他路）。
-pub struct CandidateProvider {
-    sources: Vec<Arc<dyn CandidateSource>>,
+/// P0-2 LeafSearcher：本地叶子检索器（Node 0 直接包 CandidateSource；远程 searcher 未来只换 adapter）。
+#[derive(Clone)]
+pub struct LeafSearcher {
+    pub name: &'static str,
+    pub source: Arc<dyn CandidateSource>,
+}
+
+/// P0-2 SearchCoordinator：生成 SearchPlan（候选 leaf、每 leaf 预算、快照世代）并对本地 leaf fan-out 合并。
+pub struct SearchCoordinator {
+    leaves: Vec<LeafSearcher>,
     timeout: std::time::Duration,
 }
 
-impl CandidateProvider {
+impl SearchCoordinator {
     pub fn new(sources: Vec<Arc<dyn CandidateSource>>, timeout_ms: u64) -> Self {
-        Self {
-            sources,
-            timeout: std::time::Duration::from_millis(timeout_ms.max(1)),
+        let leaves = sources
+            .into_iter()
+            .map(|source| LeafSearcher { name: source.source_name(), source })
+            .collect();
+        Self { leaves, timeout: std::time::Duration::from_millis(timeout_ms.max(1)) }
+    }
+    pub fn leaves(&self) -> &[LeafSearcher] { &self.leaves }
+    pub fn build_plan(&self, limit: usize) -> SearchPlan {
+        let snapshot_generation = self.leaves.iter()
+            .filter_map(|leaf| leaf.source.snapshot_generation())
+            .max()
+            .unwrap_or(0);
+        SearchPlan {
+            plan_id: format!("{}:g{}:l{}", LEXICAL_INDEX_NAME, snapshot_generation, self.leaves.len()),
+            index_name: LEXICAL_INDEX_NAME.to_string(),
+            snapshot_generation,
+            candidate_leaves: self.leaves.iter().map(|l| l.name.to_string()).collect(),
+            per_leaf_limit: limit.max(1),
+            created_at: Utc::now(),
         }
     }
-
-    pub async fn gather(
-        &self,
-        hydrated: &HydratedQuery,
-        request: &SearchRequest,
-        limit: usize,
-    ) -> (HashMap<String, RecalledCandidate>, usize) {
-        let futs = self.sources.iter().map(|src| {
-            let src = src.clone();
-            let timeout = self.timeout;
-            async move {
-                let name = src.source_name();
-                match tokio::time::timeout(timeout, src.retrieve(hydrated, request, limit)).await {
-                    Ok(Ok(batch)) => Some((name, batch)),
-                    Ok(Err(e)) => {
-                        tracing::warn!(target: "search_pipeline", source = name, error = %e, "candidate source failed (fail-open)");
-                        None
-                    }
-                    Err(_) => {
-                        tracing::warn!(target: "search_pipeline", source = name, timeout_ms = timeout.as_millis() as u64, "candidate source timed out (fail-open)");
-                        None
+    pub async fn gather(&self, hydrated: &HydratedQuery, request: &SearchRequest, limit: usize) -> (HashMap<String, RecalledCandidate>, usize) {
+        let plan = self.build_plan(limit);
+        self.gather_with_plan(hydrated, request, &plan).await
+    }
+    pub async fn gather_with_plan(&self, hydrated: &HydratedQuery, request: &SearchRequest, plan: &SearchPlan) -> (HashMap<String, RecalledCandidate>, usize) {
+        let futs = self.leaves.iter()
+            .filter(|leaf| plan.candidate_leaves.iter().any(|name| name == leaf.name))
+            .map(|leaf| {
+                let src = leaf.source.clone();
+                let timeout = self.timeout;
+                let limit = plan.per_leaf_limit;
+                async move {
+                    let name = src.source_name();
+                    match tokio::time::timeout(timeout, src.retrieve(hydrated, request, limit)).await {
+                        Ok(Ok(batch)) => Some((name, batch)),
+                        Ok(Err(e)) => { tracing::warn!(target: "search_pipeline", source = name, error = %e, "candidate source failed (fail-open)"); None }
+                        Err(_) => { tracing::warn!(target: "search_pipeline", source = name, timeout_ms = timeout.as_millis() as u64, "candidate source timed out (fail-open)"); None }
                     }
                 }
-            }
-        });
+            });
         let batches = join_all(futs).await;
         let mut merged: HashMap<String, RecalledCandidate> = HashMap::new();
         let mut ok_sources = 0usize;
         for (_, batch) in batches.into_iter().flatten() {
             ok_sources += 1;
             for cand in batch {
-                merged
-                    .entry(cand.document.doc_id.clone())
+                merged.entry(cand.document.doc_id.clone())
                     .and_modify(|existing| {
-                        if cand.lexical_rank.is_some() {
-                            existing.lexical_rank = cand.lexical_rank;
-                            existing.lexical_score = existing.lexical_score.max(cand.lexical_score);
-                        }
-                        if cand.vector_rank.is_some() {
-                            existing.vector_rank = cand.vector_rank;
-                            existing.vector_score = existing.vector_score.max(cand.vector_score);
-                        }
+                        if cand.lexical_rank.is_some() { existing.lexical_rank = cand.lexical_rank; existing.lexical_score = existing.lexical_score.max(cand.lexical_score); }
+                        if cand.vector_rank.is_some() { existing.vector_rank = cand.vector_rank; existing.vector_score = existing.vector_score.max(cand.vector_score); }
                     })
                     .or_insert(cand);
             }
         }
         (merged, ok_sources)
     }
-
-    /// 备份管线用：只保留词法候选源（source_name 含 "lexical"）。
-    pub fn lexical_only(&self) -> CandidateProvider {
-        let sources: Vec<Arc<dyn CandidateSource>> = self
-            .sources
-            .iter()
-            .filter(|s| s.source_name().to_ascii_lowercase().contains("lexical"))
-            .cloned()
+    pub fn lexical_only(&self) -> SearchCoordinator {
+        let sources: Vec<Arc<dyn CandidateSource>> = self.leaves.iter()
+            .filter(|leaf| leaf.name.to_ascii_lowercase().contains("lexical"))
+            .map(|leaf| leaf.source.clone())
             .collect();
-        CandidateProvider {
-            sources,
-            timeout: self.timeout,
-        }
+        SearchCoordinator::new(sources, self.timeout.as_millis() as u64)
     }
 }
+
+/// 兼容旧命名：搜索管线内部持有 SearchCoordinator。
+pub type CandidateProvider = SearchCoordinator;
 
 /// FeatureBundle：候选与主体特征水合结果（主体档案、黑名单、单条隐藏集合）。
 #[derive(Default)]
@@ -699,49 +705,61 @@ impl SideEffectSink {
     ) -> SideEffectOutcome {
         let keyword_norm = normalize_keyword(&req.raw_query);
 
-        // 用户搜索后：以命中的首条内容所属分类决定该关键词的内容分类（hot_keyword_meta.category_id）。
+        // 用户搜索后：该关键词的分类由本次展示结果的多个主体投票决定（不再由首条结果单独决定）。
         if req.record_search_log && page == 1 {
             let keyword = req.raw_query.trim();
-            if !keyword.is_empty() {
-                if let Some(hit) = page_hits.first() {
-                    let peer_id = hit.document.peer_id;
-                    let mut category_id = storage
-                        .peer_hot_categories(&[peer_id])
-                        .await
-                        .ok()
-                        .and_then(|mut map| map.remove(&peer_id).flatten());
-                    if category_id.is_none() && hit.document.is_nsfw {
-                        if let Ok(cats) = storage.list_hot_categories().await {
-                            category_id = cats
-                                .into_iter()
-                                .find(|c| c.name == "成人内容")
-                                .map(|c| c.id);
-                        }
+            if !keyword.is_empty() && !page_hits.is_empty() {
+                let peer_ids: Vec<i64> = page_hits
+                    .iter()
+                    .map(|h| h.document.peer_id)
+                    .filter(|id| *id != 0)
+                    .collect();
+                let cat_by_peer = storage
+                    .peer_hot_categories(&peer_ids)
+                    .await
+                    .unwrap_or_default();
+                let adult_cat_id = storage
+                    .list_hot_categories()
+                    .await
+                    .ok()
+                    .and_then(|cats| cats.into_iter().find(|c| c.name == "成人内容").map(|c| c.id));
+                let mut votes: HashMap<i64, usize> = HashMap::new();
+                for hit in page_hits {
+                    let category = cat_by_peer
+                        .get(&hit.document.peer_id)
+                        .and_then(|v| *v)
+                        .or_else(|| if hit.document.is_nsfw { adult_cat_id } else { None });
+                    if let Some(id) = category {
+                        *votes.entry(id).or_insert(0) += 1;
                     }
-                    let existing = storage
-                        .list_hot_keyword_meta(5000)
-                        .await
-                        .unwrap_or_default();
-                    let lower = normalize_keyword(keyword);
-                    if let Some(current) = existing
-                        .iter()
-                        .find(|m| normalize_keyword(&m.keyword) == lower)
-                    {
-                        if current.category_id != category_id {
-                            let mut meta = current.clone();
-                            meta.category_id = category_id;
-                            let _ = storage.upsert_hot_keyword_meta(&meta).await;
-                        }
-                    } else if let Some(cat_id) = category_id {
-                        let _ = storage
-                            .upsert_hot_keyword_meta(&HotKeywordMeta {
-                                keyword: keyword.to_string(),
-                                category_id: Some(cat_id),
-                                enabled: true,
-                                sort: 0,
-                            })
-                            .await;
+                }
+                let category_id = votes
+                    .iter()
+                    .max_by_key(|(id, count)| (**count, std::cmp::Reverse(**id)))
+                    .map(|(id, _)| *id);
+                let existing = storage
+                    .list_hot_keyword_meta(5000)
+                    .await
+                    .unwrap_or_default();
+                let lower = normalize_keyword(keyword);
+                if let Some(current) = existing
+                    .iter()
+                    .find(|m| normalize_keyword(&m.keyword) == lower)
+                {
+                    if current.category_id != category_id {
+                        let mut meta = current.clone();
+                        meta.category_id = category_id;
+                        let _ = storage.upsert_hot_keyword_meta(&meta).await;
                     }
+                } else if let Some(cat_id) = category_id {
+                    let _ = storage
+                        .upsert_hot_keyword_meta(&HotKeywordMeta {
+                            keyword: keyword.to_string(),
+                            category_id: Some(cat_id),
+                            enabled: true,
+                            sort: 0,
+                        })
+                        .await;
                 }
             }
         }
@@ -769,6 +787,37 @@ impl SideEffectSink {
             AttributionLevel::Unknown.as_str().to_string()
         };
         let mut events: Vec<TrafficEvent> = Vec::new();
+        // Served 层（P0-6）：每次实际发出的结果先记 served（与 impression / click 分离；按任务或用户+日去重）。
+        let today = Utc::now().date_naive();
+        for hit in page_hits {
+            let doc = &hit.document;
+            let mut event = TrafficEvent {
+                event_type: TRAFFIC_EVENT_SERVED.to_string(),
+                occurred_at: Some(Utc::now()),
+                received_at: Some(Utc::now()),
+                tg_user_id: req.tg_user_id,
+                identity_source: event_identity.clone(),
+                traffic_token: req.traffic_token.clone(),
+                search_task_id: req.search_task_id,
+                entry_kind: event_entry_kind.clone(),
+                surface: "search_results".to_string(),
+                bot_username: event_bot.to_string(),
+                source_chat_id: req.source_group_id,
+                source_group_id: req.source_group_id,
+                target_kind: "doc".to_string(),
+                target_ref: doc.doc_id.clone(),
+                target_url: doc.url.clone(),
+                query_norm: keyword_norm.clone(),
+                attribution_level: event_attribution.clone(),
+                ..TrafficEvent::default()
+            };
+            if let Some(task_id) = req.search_task_id {
+                event = event.with_dedupe(format!("served:doc:{task_id}:{}:{}", doc.doc_id, page));
+            } else if let Some(uid) = req.tg_user_id {
+                event = event.with_dedupe(format!("served:uid:{uid}:{}:{today}", doc.doc_id));
+            }
+            events.push(event);
+        }
         if page == 1 {
             for hit in page_hits {
                 let doc = &hit.document;
@@ -936,6 +985,7 @@ pub struct HomeMixerPipeline {
     ads: AdAuctionEngine,
     weights: SharedWeights,
     config: SearchPipelineConfig,
+    quality: Arc<QualityFactor>,
 }
 
 impl HomeMixerPipeline {
@@ -965,6 +1015,7 @@ impl HomeMixerPipeline {
             ads,
             weights,
             config,
+            quality: Arc::new(QualityFactor::from_env()),
         }
     }
 
@@ -979,9 +1030,14 @@ impl HomeMixerPipeline {
 
     /// 对外搜索入口：主链路失败且失败类别允许 fail-open 时，走备份词法管线（P0-4）。
     pub async fn execute(&self, req: SearchRequest) -> Result<SearchResponse> {
+        let started = Instant::now();
         match self.execute_with_metrics(req.clone()).await {
-            Ok((resp, _)) => Ok(resp),
+            Ok((resp, _)) => {
+                self.quality.observe(started.elapsed().as_millis() as u64, resp.degraded);
+                Ok(resp)
+            }
             Err(primary_err) => {
+                self.quality.observe(started.elapsed().as_millis() as u64, true);
                 let kind = classify_search_error(&primary_err);
                 if !fail_open_policy(kind) {
                     tracing::warn!(target: "search_pipeline", failure = kind.as_str(), error = %primary_err, "search failed (fail-loud)");
@@ -1015,9 +1071,10 @@ impl HomeMixerPipeline {
             inferred_nsfw_intent: false,
             user_category_affinity: HashMap::new(),
             forced_peer_username: None,
+            forced_peer_id: None,
             adult_affinity: None,
         };
-        let recall_limit = self.config.recall_limit(page, page_size);
+        let recall_limit = ((self.config.recall_limit(page, page_size) as f64) * self.quality.multiplier()).round().max(1.0) as usize;
         let provider = self.candidates.lexical_only();
         let (merged, source_count) = provider.gather(&hydrated, &req, recall_limit).await;
         if source_count == 0 {
@@ -1074,7 +1131,7 @@ impl HomeMixerPipeline {
         let hydrate_us = t0.elapsed().as_micros() as u64;
 
         // Stage 2: Multi-source candidate retrieval (fail-open per source)
-        let recall_limit = self.config.recall_limit(page, page_size);
+        let recall_limit = ((self.config.recall_limit(page, page_size) as f64) * self.quality.multiplier()).round().max(1.0) as usize;
         let t1 = Instant::now();
         let (merged, source_count) = self.candidates.gather(&hydrated, &req, recall_limit).await;
         let candidates_us = t1.elapsed().as_micros() as u64;

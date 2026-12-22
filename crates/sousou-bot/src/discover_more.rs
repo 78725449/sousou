@@ -125,7 +125,7 @@ pub async fn recommendations_round(
     ctx: &BotRuntimeContext,
     uid: i64,
     round: usize,
-) -> Vec<DiscoverRecommendation> {
+) -> (Vec<DiscoverRecommendation>, Option<String>) {
     let surface = DiscoverySurface::BotDiscoveryEntity.as_str();
     let saved = ctx
         .engine
@@ -146,6 +146,7 @@ pub async fn recommendations_round(
 
     // 实体候选（带搜索词）
     let entity_rows = entity_candidates(ctx).await;
+    let rankings_empty = entity_rows.is_empty();
     let mut entity_cands: Vec<RecommendationCandidate> = entity_rows.iter().map(|(c, _, _)| c.clone()).collect();
     let mut keyword_by_key: HashMap<String, String> = entity_rows
         .iter()
@@ -230,7 +231,16 @@ pub async fn recommendations_round(
         })
         .await;
 
-    picked
+    let degraded = if rankings_empty {
+        Some(if picked.is_empty() {
+            "discovery_unavailable".to_string()
+        } else {
+            "rankings_unavailable_hot_fallback".to_string()
+        })
+    } else {
+        None
+    };
+    let items = picked
         .into_iter()
         .map(|c| {
             let icon = icon_by_key.get(&c.stable_key).copied().unwrap_or("✨");
@@ -249,7 +259,8 @@ pub async fn recommendations_round(
                 peer_id: if c.kind == "entity" { c.peer_id } else { None },
             }
         })
-        .collect()
+        .collect();
+    (items, degraded)
 }
 
 #[cfg(test)]

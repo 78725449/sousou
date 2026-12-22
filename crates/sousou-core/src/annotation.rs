@@ -10,6 +10,7 @@ use crate::models::IndexedDocument;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 /// 标注主体类型：内容（doc_id）或主体（peer_id）。
@@ -481,17 +482,104 @@ pub fn annotation_risk_bit(key: &str) -> u64 {
     }
 }
 
-/// 从标注集合归并 `risk_bits`。
+/// 从标注集合归并 `risk_bits`（只收 active 且为真的标注）。
 pub fn risk_bits_from_annotations(annotations: &[Annotation]) -> u64 {
     annotations
         .iter()
-        .filter(|a| a.value.is_truthy())
+        .filter(|a| a.is_active() && a.value.is_truthy())
         .fold(0u64, |acc, a| acc | annotation_risk_bit(&a.key))
 }
 
-/// 同 key 竞争中，候选来源是否应覆盖现有来源（红线 key 不走此函数）。
+/// 风险标签（供 Tantivy `risk_tags` fast field 做查询前过滤）。
+pub fn risk_tags_from_annotations(annotations: &[Annotation]) -> Vec<String> {
+    let mut tags: BTreeSet<String> = BTreeSet::new();
+    for ann in annotations {
+        if ann.is_active() && ann.value.is_truthy() && annotation_risk_bit(&ann.key) != 0 {
+            tags.insert(ann.key.clone());
+        }
+    }
+    tags.into_iter().collect()
+}
+
+/// 索引投影（标注 -> 索引 fast field）：由同一份 Annotation 结果计算一次。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentProjection {
+    pub risk_bits: u64,
+    pub risk_tags: Vec<String>,
+}
+
+impl DocumentProjection {
+    pub fn from_annotations(annotations: &[Annotation]) -> Self {
+        Self {
+            risk_bits: risk_bits_from_annotations(annotations),
+            risk_tags: risk_tags_from_annotations(annotations),
+        }
+    }
+}
+
+/// 同 key 竞争中，候选来源是否严格高于现有来源。
 pub fn outranks(candidate: AnnotationSource, existing: AnnotationSource) -> bool {
     candidate.priority() > existing.priority()
+}
+
+/// 主体画像快照：由内容 / 主体标注聚合出的计数与风险位（P0-0 `SubjectProfiler` 契约）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubjectProfile {
+    pub peer_id: i64,
+    /// 每个标注 key 的命中次数（仅统计 active 且 truthy 的值）。
+    pub counts: BTreeMap<String, usize>,
+    pub risk_bits: u64,
+}
+
+/// 主体聚合器：把内容标注按 key 汇总成主体画像（不改变评分公式）。
+pub struct SubjectProfiler;
+
+impl SubjectProfiler {
+    pub fn summarize(peer_id: i64, annotations: &[Annotation]) -> SubjectProfile {
+        let mut counts = BTreeMap::new();
+        for ann in annotations {
+            if !ann.is_active() || !ann.value.is_truthy() {
+                continue;
+            }
+            *counts.entry(ann.key.clone()).or_insert(0) += 1;
+        }
+        let risk_bits = risk_bits_from_annotations(annotations);
+        SubjectProfile {
+            peer_id,
+            counts,
+            risk_bits,
+        }
+    }
+}
+
+/// 同 key 写入守卫：候选标注是否允许替换现有 active 标注。
+///
+/// 规则：
+/// - 一般 key：来源优先级 人工 > 规则 > 模型 > 导入；同级允许更新（例如规则升版、人工再次修改），低优先级不得覆盖高优先级；
+/// - 硬红线 key：只允许 Taxonomy 声明的 allowed_sources 写入，人工不得覆盖；低优先级不得把已有的真值改成假。
+pub fn can_supersede(candidate: &Annotation, existing: &Annotation) -> bool {
+    if existing.key != candidate.key {
+        return false;
+    }
+    if existing.is_redline() {
+        let Some(spec) = taxonomy_key(&candidate.key) else {
+            return false;
+        };
+        if !spec.allowed_sources.contains(&candidate.source) {
+            return false;
+        }
+        if candidate.source.priority() < existing.source.priority() {
+            return false;
+        }
+        if existing.value.is_truthy()
+            && !candidate.value.is_truthy()
+            && candidate.source.priority() == existing.source.priority()
+        {
+            return false;
+        }
+        return true;
+    }
+    candidate.source.priority() >= existing.source.priority()
 }
 
 #[cfg(test)]
@@ -552,6 +640,41 @@ mod tests {
         assert!(outranks(AnnotationSource::Model, AnnotationSource::Import));
         assert!(!outranks(AnnotationSource::Rule, AnnotationSource::Human));
         assert!(!outranks(AnnotationSource::Rule, AnnotationSource::Rule));
+    }
+
+    #[test]
+    fn subject_profiler_aggregates_truthy_active_annotations() {
+        let mut a = Annotation::content("d1", "gambling", true);
+        a.status = AnnotationStatus::Active;
+        let mut b = Annotation::content("d2", "gambling", true);
+        b.status = AnnotationStatus::Active;
+        let mut c = Annotation::content("d3", "adult", false);
+        c.status = AnnotationStatus::Active;
+        let profile = SubjectProfiler::summarize(-1001, &[a, b, c]);
+        assert_eq!(profile.peer_id, -1001);
+        assert_eq!(profile.counts.get("gambling"), Some(&2));
+        assert!(profile.counts.get("adult").is_none());
+        assert_eq!(profile.risk_bits, RISK_BIT_GAMBLING);
+        let proj = DocumentProjection::from_annotations(&[Annotation::content("d1", "gambling", true), Annotation::content("d1", "adult", true)]);
+        assert_eq!(proj.risk_tags, vec!["adult".to_string(), "gambling".to_string()]);
+    }
+
+    #[test]
+    fn priority_guard_blocks_lower_sources_and_protects_redlines() {
+        let human = Annotation::new(SubjectType::Content, "d1", "adult", false, AnnotationSource::Human);
+        let rule = Annotation::new(SubjectType::Content, "d1", "adult", true, AnnotationSource::Rule);
+        let model = Annotation::new(SubjectType::Content, "d1", "adult", true, AnnotationSource::Model);
+        assert!(!can_supersede(&rule, &human));
+        assert!(!can_supersede(&model, &human));
+        assert!(can_supersede(&human, &rule));
+        assert!(can_supersede(&rule, &model));
+        assert!(can_supersede(&rule, &rule));
+        let red_human = Annotation::new(SubjectType::Content, "d1", "safety_redline", false, AnnotationSource::Human);
+        let red_rule = Annotation::new(SubjectType::Content, "d1", "safety_redline", true, AnnotationSource::Rule);
+        assert!(!can_supersede(&red_human, &red_rule));
+        let red_model = Annotation::new(SubjectType::Content, "d1", "csam_suspect", false, AnnotationSource::Model);
+        let red_rule2 = Annotation::new(SubjectType::Content, "d1", "csam_suspect", true, AnnotationSource::Rule);
+        assert!(!can_supersede(&red_model, &red_rule2));
     }
 
     #[test]

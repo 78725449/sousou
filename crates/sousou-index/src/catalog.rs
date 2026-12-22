@@ -44,8 +44,23 @@ impl LocalIndexCatalog {
 
     /// 一次 commit 完成 → 发布一个新世代 split，旧 active 进入 history（保留最近 20 个）。
     pub fn record_commit(&self, doc_count: u64) -> IndexCatalog {
+        self.record_commit_with(doc_count, None, Vec::new())
+    }
+
+    /// 带 SplitMetadata 的发布（P0-1）：time_range / tags 供查询前剪枝；node_id / mapping_uid 供多节点路由。
+    pub fn record_commit_with(
+        &self,
+        doc_count: u64,
+        time_range: Option<(u64, u64)>,
+        tags: Vec<String>,
+    ) -> IndexCatalog {
         let mut cat = self.state.lock();
         let generation = cat.active_split.as_ref().map(|s| s.generation).unwrap_or(0) + 1;
+        let node_id = std::env::var("COLLECTOR_NODE_ID")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .or_else(|| Some("node-0".to_string()));
         let split = IndexSplit {
             split_id: format!("{}:{:08}", self.index_name, generation),
             index_name: self.index_name.clone(),
@@ -55,6 +70,14 @@ impl LocalIndexCatalog {
             generation,
             doc_count,
             created_at: Utc::now(),
+            time_range,
+            tags,
+            maturity: "published".to_string(),
+            source_id: None,
+            node_id,
+            delete_opstamp: Some(generation),
+            num_merge_ops: 0,
+            doc_mapping_uid: format!("{}:v{}", self.index_name, self.doc_mapping_version),
         };
         if let Some(mut prev) = cat.active_split.take() {
             prev.state = "retired".to_string();
@@ -79,10 +102,13 @@ impl LocalIndexCatalog {
     fn persist(&self, cat: &IndexCatalog) {
         let Some(path) = &self.catalog_path else { return };
         let tmp = path.with_extension("json.tmp");
-        if let Ok(json) = serde_json::to_string_pretty(cat) {
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, path);
-            }
+        match serde_json::to_string_pretty(cat)
+            .map_err(|e| e.to_string())
+            .and_then(|json| std::fs::write(&tmp, json).map_err(|e| e.to_string()))
+            .and_then(|_| std::fs::rename(&tmp, path).map_err(|e| e.to_string()))
+        {
+            Ok(()) => {}
+            Err(e) => eprintln!("index catalog persist failed at {}: {e}", path.display()),
         }
     }
 }

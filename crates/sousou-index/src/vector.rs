@@ -269,3 +269,12 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
     dot as f64
 }
+#[async_trait::async_trait]
+impl crate::ports::VectorIndex for HybridVectorStore {
+    async fn upsert_vector(&self, doc: &IndexedDocument, vector: &[f32]) -> Result<()> {
+        HybridVectorStore::upsert_vector(self, doc, vector).await
+    }
+    async fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {
+        HybridVectorStore::remove_documents(self, doc_ids).await
+    }
+}

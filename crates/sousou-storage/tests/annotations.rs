@@ -19,6 +19,28 @@ async fn annotations_upsert_supersedes_and_lists_active_sorted() {
     let adult = active.iter().find(|x| x.key == "adult").unwrap();
     assert_eq!(adult.source, AnnotationSource::Human);
     assert_eq!(adult.value, AnnotationValue::Bool(false));
+    // 规则重打（低优先级）不得覆盖人工 active
+    let rule_again = Annotation::content("doc:1", "adult", true).with_version("rules-v2");
+    assert_eq!(storage.upsert_annotations(&[rule_again]).await.unwrap(), 0);
+    let active = storage.list_annotations("content", "doc:1").await.unwrap();
+    let adult = active.iter().find(|x| x.key == "adult").unwrap();
+    assert_eq!(adult.source, AnnotationSource::Human);
+    assert_eq!(adult.value, AnnotationValue::Bool(false));
+    // 硬红线不可被人工覆盖
+    let red = Annotation::content("doc:1", "safety_redline", true).with_version("rules-v1");
+    assert_eq!(storage.upsert_annotations(&[red]).await.unwrap(), 1);
+    let human_red = Annotation::new(
+        SubjectType::Content,
+        "doc:1",
+        "safety_redline",
+        false,
+        AnnotationSource::Human,
+    );
+    assert_eq!(storage.upsert_annotations(&[human_red]).await.unwrap(), 0);
+    let active = storage.list_annotations("content", "doc:1").await.unwrap();
+    let red = active.iter().find(|x| x.key == "safety_redline").unwrap();
+    assert_eq!(red.source, AnnotationSource::Rule);
+    assert_eq!(red.value, AnnotationValue::Bool(true));
     assert!(storage.list_annotations("content", "doc:2").await.unwrap().is_empty());
     let peer = Annotation::peer(-1001, "impersonation", true);
     assert_eq!(storage.upsert_annotations(&[peer]).await.unwrap(), 1);

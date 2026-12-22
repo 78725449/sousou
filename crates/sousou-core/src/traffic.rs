@@ -204,6 +204,7 @@ impl AttributionLevel {
     }
 }
 
+pub const TRAFFIC_EVENT_SERVED: &str = "served";
 pub const TRAFFIC_EVENT_IMPRESSION: &str = "impression";
 pub const TRAFFIC_EVENT_CLICK: &str = "click";
 pub const TRAFFIC_EVENT_BOT_START: &str = "bot_start";

@@ -3574,34 +3574,68 @@ impl StorageRepository for PostgresRedisStorage {
     }
 
     async fn upsert_annotations(&self, annotations: &[Annotation]) -> Result<usize> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
         let mut written = 0usize;
         for item in annotations {
             if item.key.trim().is_empty() || item.subject_id.trim().is_empty() {
                 continue;
             }
             let value = serde_json::to_value(&item.value).unwrap_or(serde_json::Value::Null);
-            let existing = sqlx::query(
-                "SELECT id, value, source, source_version, evidence FROM annotations \
-                 WHERE subject_type = $1 AND subject_id = $2 AND key = $3 AND status = 'active'",
+            let existing_rows = sqlx::query(
+                "SELECT id, value, confidence, source, source_version, evidence FROM annotations \
+                 WHERE subject_type = $1 AND subject_id = $2 AND key = $3 AND status = 'active' FOR UPDATE",
             )
             .bind(item.subject_type.as_str())
             .bind(&item.subject_id)
             .bind(&item.key)
-            .fetch_optional(&self.pg)
+            .fetch_all(&mut *tx)
             .await
             .map_err(db_err)?;
-            if let Some(row) = existing {
-                let same = row.get::<serde_json::Value, _>("value") == value
-                    && row.get::<String, _>("source") == item.source.as_str()
-                    && row.get::<String, _>("source_version") == item.source_version
-                    && row.get::<serde_json::Value, _>("evidence") == item.evidence;
-                if same {
-                    continue;
-                }
-                let id: i64 = row.get("id");
+            let existing: Vec<(i64, Annotation)> = existing_rows
+                .into_iter()
+                .map(|row| {
+                    let id: i64 = row.get("id");
+                    let raw_value: serde_json::Value = row.get("value");
+                    let value = serde_json::from_value::<AnnotationValue>(raw_value)
+                        .unwrap_or_else(|_| AnnotationValue::Text(String::new()));
+                    (
+                        id,
+                        Annotation {
+                            id,
+                            subject_type: item.subject_type,
+                            subject_id: item.subject_id.clone(),
+                            key: item.key.clone(),
+                            value,
+                            confidence: row.get("confidence"),
+                            source: AnnotationSource::from_str(&row.get::<String, _>("source"))
+                                .unwrap_or(AnnotationSource::Rule),
+                            source_version: row.get("source_version"),
+                            evidence: row.get("evidence"),
+                            status: AnnotationStatus::Active,
+                            created_at: None,
+                            updated_at: None,
+                            expires_at: None,
+                        },
+                    )
+                })
+                .collect();
+            if existing.iter().any(|(_, r)| {
+                r.value == item.value
+                    && r.source == item.source
+                    && r.source_version == item.source_version
+                    && r.evidence == item.evidence
+                    && (r.confidence - item.confidence).abs() < f64::EPSILON
+            }) {
+                continue;
+            }
+            // 来源优先级守卫：低优先级不得覆盖高优先级 active；硬红线按 can_supersede 保护。
+            if !existing.is_empty() && !existing.iter().all(|(_, r)| can_supersede(item, r)) {
+                continue;
+            }
+            for (id, _) in &existing {
                 sqlx::query("UPDATE annotations SET status = 'superseded', updated_at = NOW() WHERE id = $1")
                     .bind(id)
-                    .execute(&self.pg)
+                    .execute(&mut *tx)
                     .await
                     .map_err(db_err)?;
             }
@@ -3619,12 +3653,35 @@ impl StorageRepository for PostgresRedisStorage {
             .bind(&item.source_version)
             .bind(&item.evidence)
             .bind(item.expires_at)
-            .execute(&self.pg)
+            .execute(&mut *tx)
             .await
             .map_err(db_err)?;
             written += 1;
         }
+        tx.commit().await.map_err(db_err)?;
         Ok(written)
+    }
+
+    async fn retire_annotations_except(
+        &self,
+        subject_type: &str,
+        subject_id: &str,
+        source: AnnotationSource,
+        keep_keys: &[String],
+    ) -> Result<usize> {
+        let result = sqlx::query(
+            "UPDATE annotations SET status = 'retired', updated_at = NOW() \
+             WHERE subject_type = $1 AND subject_id = $2 AND source = $3 AND status = 'active' \
+             AND NOT (key = ANY($4))",
+        )
+        .bind(subject_type)
+        .bind(subject_id)
+        .bind(source.as_str())
+        .bind(keep_keys)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(result.rows_affected() as usize)
     }
 
     async fn list_annotations(&self, subject_type: &str, subject_id: &str) -> Result<Vec<Annotation>> {

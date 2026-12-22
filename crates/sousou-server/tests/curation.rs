@@ -494,7 +494,8 @@ async fn harmful_content_is_stored_hidden_with_marks_and_never_dropped() {
             let d = s.get_document(&id).await.unwrap().expect("row kept");
             assert_eq!(d.status, "hidden");
             assert_eq!(d.gate_reason, reason);
-            let marks: Vec<String> = sousou_algo::document_marks(&d, false)
+            let anns = s.list_annotations("content", &d.doc_id).await.unwrap_or_default();
+            let marks: Vec<String> = sousou_algo::badges_from_annotations(&anns)
                 .iter()
                 .filter_map(|m| m.get("key").and_then(|v| v.as_str()).map(str::to_string))
                 .collect();

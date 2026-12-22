@@ -2,6 +2,14 @@
 //!
 //! 只做“产出标注”；界面徽章由 `marks.rs` 的 BadgeProjector 从这里派生。
 //! 入库同步阶段执行；模型/AI/主题标注器后续作为同接口适配器接入。
+//!
+//! 契约要点（2026-12-22 偏差收口）：
+//! - 只产判断 / 结论类标注，事实字段（doc_kind / published_at / has_media / media_codes /
+//!   source_peer_id）不写标注表，保留在文档与索引里；
+//! - 五类内容适配器（Video / Photo / Audio / Post·Article·Message / File·Sticker）按 `doc_kind`
+//!   分派，统一经 `AnnotatorRegistry` 注册；
+//! - 主体审核结论来源必须可区分：规则 = Rule，AI = Model，人工 = Human；
+//!   同一批输出中高优先级（人工 > 规则 > 模型）覆盖低优先级。
 
 use crate::keywords::{self, FRAUD_THRESHOLD, GAMBLING_THRESHOLD};
 use crate::quality::{is_keyword_stuffed, QualityTier};
@@ -19,7 +27,13 @@ fn has_key(out: &[Annotation], key: &str) -> bool {
     out.iter().any(|a| a.key == key)
 }
 
-fn push_doc(out: &mut Vec<Annotation>, doc_id: &str, key: &str, value: impl Into<sousou_core::AnnotationValue>, evidence: Value) {
+fn push_doc(
+    out: &mut Vec<Annotation>,
+    doc_id: &str,
+    key: &str,
+    value: impl Into<sousou_core::AnnotationValue>,
+    evidence: Value,
+) {
     if has_key(out, key) {
         return;
     }
@@ -30,74 +44,36 @@ fn push_doc(out: &mut Vec<Annotation>, doc_id: &str, key: &str, value: impl Into
     );
 }
 
-fn media_kind_of(kind: DocKind) -> &'static str {
-    match kind {
-        DocKind::Video => "video",
-        DocKind::Photo => "photo",
-        DocKind::Audio => "audio",
-        DocKind::File => "file",
-        DocKind::Sticker => "sticker",
-        _ => "none",
+fn upsert_annotation(out: &mut Vec<Annotation>, ann: Annotation) {
+    if let Some(pos) = out.iter().position(|a| a.key == ann.key) {
+        if ann.source.priority() > out[pos].source.priority()
+            || (ann.source == out[pos].source && ann.value != out[pos].value)
+        {
+            out[pos] = ann;
+        }
+    } else {
+        out.push(ann);
     }
 }
 
-fn has_media_kind(kind: DocKind) -> bool {
-    matches!(kind, DocKind::Video | DocKind::Photo | DocKind::Audio | DocKind::File | DocKind::Sticker)
-}
-
-/// 事实层：内容类型、媒体类型、发布时间、是否带媒体、媒体码、来源主体。
-pub struct FactAnnotator;
-
-impl Annotator for FactAnnotator {
-    fn id(&self) -> &'static str {
-        "facts"
-    }
-    fn version(&self) -> &'static str {
-        DOC_RULES_VERSION
-    }
-    fn keys(&self) -> &'static [&'static str] {
-        &["doc_kind", "media_kind", "published_at", "has_media", "media_codes", "source_peer_id"]
-    }
-
-    fn annotate(&self, ctx: &AnnotationContext<'_>) -> Vec<Annotation> {
-        let doc = ctx.doc;
-        let mut out = Vec::new();
-        push_doc(&mut out, &doc.doc_id, "doc_kind", doc.doc_kind.as_str(), json!({"rule": "doc.doc_kind"}));
-        push_doc(&mut out, &doc.doc_id, "media_kind", media_kind_of(doc.doc_kind), json!({"rule": "doc.doc_kind"}));
-        push_doc(
-            &mut out,
-            &doc.doc_id,
-            "published_at",
-            doc.published_at.timestamp() as f64,
-            json!({"rule": "doc.published_at"}),
-        );
-        push_doc(
-            &mut out,
-            &doc.doc_id,
-            "has_media",
-            has_media_kind(doc.doc_kind),
-            json!({"rule": "doc.doc_kind"}),
-        );
-        if !doc.media_codes.is_empty() {
-            push_doc(
-                &mut out,
-                &doc.doc_id,
-                "media_codes",
-                doc.media_codes.clone(),
-                json!({"rule": "doc.media_codes"}),
-            );
-        }
-        if doc.peer_id != 0 {
-            push_doc(
-                &mut out,
-                &doc.doc_id,
-                "source_peer_id",
-                doc.peer_id as f64,
-                json!({"rule": "doc.peer_id"}),
-            );
-        }
-        out
-    }
+fn push_peer(
+    out: &mut Vec<Annotation>,
+    subject_id: &str,
+    key: &str,
+    value: bool,
+    source: AnnotationSource,
+    evidence: Value,
+) {
+    let ann = Annotation::new(
+        SubjectType::Peer,
+        subject_id.to_string(),
+        key,
+        value,
+        source,
+    )
+    .with_version(PEER_RULES_VERSION)
+    .with_evidence(evidence);
+    upsert_annotation(out, ann);
 }
 
 /// 安全风险：门禁原因 + 文本阈值 + 成人标记（与 ValueGate / keywords 同一套阈值）。
@@ -216,6 +192,146 @@ impl Annotator for VideoQualityAnnotator {
     }
 }
 
+/// 图片适配器：仅处理 Photo；缺尺寸与文件大小等可用元数据时视为低质（不重复事实字段）。
+pub struct PhotoAnnotator;
+
+impl Annotator for PhotoAnnotator {
+    fn id(&self) -> &'static str {
+        "photo"
+    }
+    fn version(&self) -> &'static str {
+        DOC_RULES_VERSION
+    }
+    fn keys(&self) -> &'static [&'static str] {
+        &["low_quality"]
+    }
+    fn annotate(&self, ctx: &AnnotationContext<'_>) -> Vec<Annotation> {
+        let doc = ctx.doc;
+        if doc.doc_kind != DocKind::Photo {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let has_dims = doc.media_meta.width.unwrap_or(0) > 0 && doc.media_meta.height.unwrap_or(0) > 0;
+        let has_size = doc.media_meta.file_size_bytes.unwrap_or(0) > 0;
+        if !has_dims && !has_size {
+            push_doc(
+                &mut out,
+                &doc.doc_id,
+                "low_quality",
+                true,
+                json!({"rule": "photo.missing_media_meta"}),
+            );
+        }
+        out
+    }
+}
+
+/// 音频适配器：仅处理 Audio；缺时长与文件大小等可用元数据时视为低质。
+pub struct AudioAnnotator;
+
+impl Annotator for AudioAnnotator {
+    fn id(&self) -> &'static str {
+        "audio"
+    }
+    fn version(&self) -> &'static str {
+        DOC_RULES_VERSION
+    }
+    fn keys(&self) -> &'static [&'static str] {
+        &["low_quality"]
+    }
+    fn annotate(&self, ctx: &AnnotationContext<'_>) -> Vec<Annotation> {
+        let doc = ctx.doc;
+        if doc.doc_kind != DocKind::Audio {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let has_duration = doc.media_meta.duration_secs.unwrap_or(0) > 0;
+        let has_size = doc.media_meta.file_size_bytes.unwrap_or(0) > 0;
+        if !has_duration && !has_size {
+            push_doc(
+                &mut out,
+                &doc.doc_id,
+                "low_quality",
+                true,
+                json!({"rule": "audio.missing_media_meta"}),
+            );
+        }
+        out
+    }
+}
+
+/// 消息 / 文章 / 文本帖适配器：正文与标题都为空（或单字符噪声）时判低质。
+pub struct PostAnnotator;
+
+impl Annotator for PostAnnotator {
+    fn id(&self) -> &'static str {
+        "post"
+    }
+    fn version(&self) -> &'static str {
+        DOC_RULES_VERSION
+    }
+    fn keys(&self) -> &'static [&'static str] {
+        &["low_quality"]
+    }
+    fn annotate(&self, ctx: &AnnotationContext<'_>) -> Vec<Annotation> {
+        let doc = ctx.doc;
+        if !matches!(doc.doc_kind, DocKind::Post | DocKind::Article) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let text = format!("{} {}", doc.title.trim(), doc.body.trim());
+        if text.trim().chars().count() < 2 {
+            push_doc(
+                &mut out,
+                &doc.doc_id,
+                "low_quality",
+                true,
+                json!({"rule": "post.empty_text"}),
+            );
+        }
+        out
+    }
+}
+
+/// 文件 / 贴纸适配器：既无文件名也无标题 / 正文时判低质。
+pub struct FileAnnotator;
+
+impl Annotator for FileAnnotator {
+    fn id(&self) -> &'static str {
+        "file"
+    }
+    fn version(&self) -> &'static str {
+        DOC_RULES_VERSION
+    }
+    fn keys(&self) -> &'static [&'static str] {
+        &["low_quality"]
+    }
+    fn annotate(&self, ctx: &AnnotationContext<'_>) -> Vec<Annotation> {
+        let doc = ctx.doc;
+        if !matches!(doc.doc_kind, DocKind::File | DocKind::Sticker) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let has_name = doc
+            .media_meta
+            .file_name
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let has_text = !doc.title.trim().is_empty() || !doc.body.trim().is_empty();
+        if !has_name && !has_text {
+            push_doc(
+                &mut out,
+                &doc.doc_id,
+                "low_quality",
+                true,
+                json!({"rule": "file.missing_name_and_text"}),
+            );
+        }
+        out
+    }
+}
+
 /// 关系结构：跨频道重复（调用方传入）+ 内容簇 ID（simhash 指纹）。
 pub struct RelationAnnotator;
 
@@ -255,20 +371,43 @@ impl Annotator for RelationAnnotator {
     }
 }
 
+/// 内容标注器注册表：编译期静态适配器列表（按 doc_kind 分派由各适配器自行守卫）。
+pub struct AnnotatorRegistry {
+    annotators: Vec<&'static dyn Annotator>,
+}
+
+impl AnnotatorRegistry {
+    pub fn default_registry() -> Self {
+        Self {
+            annotators: vec![
+                &SafetyAnnotator,
+                &VideoQualityAnnotator,
+                &PhotoAnnotator,
+                &AudioAnnotator,
+                &PostAnnotator,
+                &FileAnnotator,
+                &RelationAnnotator,
+            ],
+        }
+    }
+
+    pub fn annotate(&self, ctx: &AnnotationContext<'_>) -> Vec<Annotation> {
+        let mut out = Vec::new();
+        for annotator in &self.annotators {
+            out.extend(annotator.annotate(ctx));
+        }
+        out
+    }
+
+    pub fn annotators(&self) -> &[&'static dyn Annotator] {
+        &self.annotators
+    }
+}
+
 /// 对单条内容运行全部已注册规则标注器（顺序即徽章投影顺序）。
 pub fn annotate_document(doc: &IndexedDocument, duplicate: bool) -> Vec<Annotation> {
     let ctx = AnnotationContext { doc, duplicate };
-    let annotators: [&dyn Annotator; 4] = [
-        &FactAnnotator,
-        &SafetyAnnotator,
-        &VideoQualityAnnotator,
-        &RelationAnnotator,
-    ];
-    let mut out = Vec::new();
-    for annotator in annotators {
-        out.extend(annotator.annotate(&ctx));
-    }
-    out
+    AnnotatorRegistry::default_registry().annotate(&ctx)
 }
 
 fn peer_reason_key(code: &str) -> Option<&'static str> {
@@ -288,37 +427,60 @@ fn peer_reason_key(code: &str) -> Option<&'static str> {
     }
 }
 
-fn push_peer(out: &mut Vec<Annotation>, subject_id: &str, key: &str, evidence: Value) {
-    if has_key(out, key) {
-        return;
+fn review_source(source: &str) -> AnnotationSource {
+    let s = source.trim().to_ascii_lowercase();
+    if s.contains("admin") || s.contains("human") || s.contains("manual") {
+        AnnotationSource::Human
+    } else if s.contains("ai") || s.contains("model") || s.contains("llm") {
+        AnnotationSource::Model
+    } else {
+        AnnotationSource::Rule
     }
-    out.push(
-        Annotation::new(SubjectType::Peer, subject_id.to_string(), key, true, AnnotationSource::Rule)
-            .with_version(PEER_RULES_VERSION)
-            .with_evidence(evidence),
-    );
 }
 
-fn push_ai_flags(out: &mut Vec<Annotation>, subject_id: &str, result: &Value, rule: &str) {
-    let flag = |k: &str| result.get(k).and_then(Value::as_bool).unwrap_or(false);
-    if flag("is_gambling") {
-        push_peer(out, subject_id, "gambling", json!({"rule": rule, "flag": "is_gambling"}));
-    }
-    if flag("is_fraud") {
-        push_peer(out, subject_id, "fraud", json!({"rule": rule, "flag": "is_fraud"}));
-    }
-    if flag("is_other_illegal") {
-        push_peer(out, subject_id, "illegal", json!({"rule": rule, "flag": "is_other_illegal"}));
-    }
-    if result
-        .get("minor_risk")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.eq_ignore_ascii_case("likely"))
+fn push_ai_flags(
+    out: &mut Vec<Annotation>,
+    subject_id: &str,
+    result: &Value,
+    rule: &str,
+    source: AnnotationSource,
+) {
+    let bool_flag = |k: &str| result.get(k).and_then(Value::as_bool);
+    let mut push_bool = |key: &str, flag: &str, if_true_only: bool| {
+        if let Some(v) = bool_flag(flag) {
+            if v || !if_true_only {
+                push_peer(
+                    out,
+                    subject_id,
+                    key,
+                    v,
+                    source,
+                    json!({"rule": rule, "flag": flag}),
+                );
+            }
+        }
+    };
+    // 规则/模型只写命中的真值；人工结论显式写 true/false，用于覆盖 AI 结论。
+    let only_true = source != AnnotationSource::Human;
+    push_bool("gambling", "is_gambling", only_true);
+    push_bool("fraud", "is_fraud", only_true);
+    push_bool("illegal", "is_other_illegal", only_true);
+    push_bool("adult", "adult_content", only_true);
+    // 涉未成年为硬红线，只接受规则 / 模型来源；人工不得改写。
+    if source != AnnotationSource::Human
+        && result
+            .get("minor_risk")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("likely"))
     {
-        push_peer(out, subject_id, "csam_suspect", json!({"rule": rule, "flag": "minor_risk", "value": "likely"}));
-    }
-    if flag("adult_content") {
-        push_peer(out, subject_id, "adult", json!({"rule": rule, "flag": "adult_content"}));
+        push_peer(
+            out,
+            subject_id,
+            "csam_suspect",
+            true,
+            source,
+            json!({"rule": rule, "flag": "minor_risk", "value": "likely"}),
+        );
     }
 }
 
@@ -338,17 +500,38 @@ pub fn annotate_peer(
     let mut out: Vec<Annotation> = Vec::new();
     if let Some(p) = peer {
         if p.is_nsfw {
-            push_peer(&mut out, &subject_id, "adult", json!({"rule": "peer.is_nsfw"}));
+            push_peer(&mut out, &subject_id, "adult", true, AnnotationSource::Rule, json!({"rule": "peer.is_nsfw"}));
         }
         if p.impersonation_risk {
-            push_peer(&mut out, &subject_id, "impersonation", json!({"rule": "peer.impersonation_risk"}));
+            push_peer(
+                &mut out,
+                &subject_id,
+                "impersonation",
+                true,
+                AnnotationSource::Rule,
+                json!({"rule": "peer.impersonation_risk"}),
+            );
         }
         match QualityTier::of(p.quality_score) {
             QualityTier::Invalid => {
-                push_peer(&mut out, &subject_id, "invalid", json!({"rule": "peer.quality_score", "tier": "invalid"}));
+                push_peer(
+                    &mut out,
+                    &subject_id,
+                    "invalid",
+                    true,
+                    AnnotationSource::Rule,
+                    json!({"rule": "peer.quality_score", "tier": "invalid"}),
+                );
             }
             QualityTier::Low => {
-                push_peer(&mut out, &subject_id, "low_quality", json!({"rule": "peer.quality_score", "tier": "low"}));
+                push_peer(
+                    &mut out,
+                    &subject_id,
+                    "low_quality",
+                    true,
+                    AnnotationSource::Rule,
+                    json!({"rule": "peer.quality_score", "tier": "low"}),
+                );
             }
             _ => {}
         }
@@ -360,13 +543,15 @@ pub fn annotate_peer(
                 &mut out,
                 &subject_id,
                 key,
+                true,
+                review_source(&r.source),
                 json!({"rule": "peer_review.reason_code", "reason_code": r.reason_code.trim(), "source": r.source}),
             );
         }
     }
     if let Some(a) = admission {
-        push_ai_flags(&mut out, &subject_id, &a.ai_result, "admission.ai_result");
-        push_ai_flags(&mut out, &subject_id, &a.human_result, "admission.human_result");
+        push_ai_flags(&mut out, &subject_id, &a.ai_result, "admission.ai_result", AnnotationSource::Model);
+        push_ai_flags(&mut out, &subject_id, &a.human_result, "admission.human_result", AnnotationSource::Human);
     }
     out
 }
@@ -408,16 +593,18 @@ mod tests {
     }
 
     #[test]
-    fn document_annotations_cover_facts_safety_and_relation() {
+    fn document_annotations_cover_judgments_not_facts() {
         let mut doc = sample_doc(DocKind::Video, "普通资源分享");
         doc.gate_reason = "gambling".into();
         doc.is_nsfw = true;
         let anns = annotate_document(&doc, true);
         let keys: Vec<&str> = anns.iter().map(|a| a.key.as_str()).collect();
-        for expected in ["doc_kind", "media_kind", "published_at", "media_codes", "adult", "gambling", "duplicate", "content_cluster_id"] {
+        for expected in ["adult", "gambling", "duplicate", "content_cluster_id"] {
             assert!(keys.contains(&expected), "missing {expected}: {keys:?}");
         }
-        assert_eq!(anns.iter().find(|a| a.key == "media_kind").unwrap().value.as_str(), Some("video"));
+        for fact in ["doc_kind", "media_kind", "published_at", "has_media", "media_codes", "source_peer_id"] {
+            assert!(!keys.contains(&fact), "facts must not be persisted as annotations: {fact}");
+        }
         assert!(anns.iter().all(|a| a.source == AnnotationSource::Rule && a.source_version == DOC_RULES_VERSION));
         assert!(anns.iter().all(|a| !a.evidence.as_object().map(|o| o.is_empty()).unwrap_or(true)));
     }
@@ -427,11 +614,33 @@ mod tests {
         let photo = sample_doc(DocKind::Photo, "好看的图片");
         let anns = annotate_document(&photo, false);
         assert!(anns.iter().all(|a| a.key != "lure" && a.key != "short_preview"));
-        assert_eq!(anns.iter().find(|a| a.key == "has_media").unwrap().value, sousou_core::AnnotationValue::Bool(true));
     }
 
     #[test]
-    fn peer_annotations_map_review_and_ai_flags() {
+    fn content_kind_adapters_run_for_their_own_kind() {
+        let mut photo = sample_doc(DocKind::Photo, "");
+        photo.title = String::new();
+        let anns = annotate_document(&photo, false);
+        assert!(anns.iter().any(|a| a.key == "low_quality" && a.evidence["rule"] == "photo.missing_media_meta"));
+
+        let mut audio = sample_doc(DocKind::Audio, "");
+        audio.title = String::new();
+        let anns = annotate_document(&audio, false);
+        assert!(anns.iter().any(|a| a.key == "low_quality" && a.evidence["rule"] == "audio.missing_media_meta"));
+
+        let mut post = sample_doc(DocKind::Post, "");
+        post.title = String::new();
+        let anns = annotate_document(&post, false);
+        assert!(anns.iter().any(|a| a.key == "low_quality" && a.evidence["rule"] == "post.empty_text"));
+
+        let mut file = sample_doc(DocKind::File, "");
+        file.title = String::new();
+        let anns = annotate_document(&file, false);
+        assert!(anns.iter().any(|a| a.key == "low_quality" && a.evidence["rule"] == "file.missing_name_and_text"));
+    }
+
+    #[test]
+    fn peer_annotations_map_review_and_ai_flags_with_sources() {
         let review = PeerReview {
             peer_id: -1001,
             verdict: "reject".into(),
@@ -441,7 +650,36 @@ mod tests {
             reviewed_at: Utc::now(),
         };
         let anns = annotate_peer(None, Some(&review), None);
-        assert!(anns.iter().any(|a| a.key == "gambling" && a.subject_type == SubjectType::Peer));
+        let g = anns.iter().find(|a| a.key == "gambling").expect("gambling annotation");
+        assert_eq!(g.source, AnnotationSource::Human, "admin review is human source");
         assert!(anns.iter().all(|a| a.subject_id == "-1001"));
+    }
+
+    #[test]
+    fn human_result_overrides_ai_and_sources_are_distinct() {
+        let mut admission = AdmissionReview {
+            id: 1,
+            chat_id: -1002,
+            kind: "channel".into(),
+            origin: "user_submit".into(),
+            submitted_by: 1,
+            flow_status: "pending_review".into(),
+            bot_admin: true,
+            ai_result: json!({"is_gambling": true, "adult_content": true}),
+            human_result: json!({"is_gambling": false, "adult_content": true}),
+            ..Default::default()
+        };
+        let anns = annotate_peer(None, None, Some(&admission));
+        let gambling = anns.iter().find(|a| a.key == "gambling").expect("gambling");
+        assert_eq!(gambling.source, AnnotationSource::Human);
+        assert!(!gambling.value.is_truthy(), "human false must override AI true");
+        let adult = anns.iter().find(|a| a.key == "adult").expect("adult");
+        assert_eq!(adult.source, AnnotationSource::Human);
+        assert!(adult.value.is_truthy());
+        // AI 的其它命中（人类未填）保留 model 来源。
+        admission.human_result = json!({});
+        let anns = annotate_peer(None, None, Some(&admission));
+        let adult = anns.iter().find(|a| a.key == "adult").expect("adult");
+        assert_eq!(adult.source, AnnotationSource::Model);
     }
 }

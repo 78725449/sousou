@@ -61,6 +61,71 @@ pub fn fail_open_policy(kind: SearchFailureKind) -> bool {
     )
 }
 
+/// P0-3 QualityFactor：按可调宽度自适应降载（延迟 / 降级升高 → 收窄召回，恢复后回升）。
+/// 默认只观测不改变宽度（`SEARCH_QUALITY_FACTOR_ENABLED=1` 才启用）；不是全局搜索总闸。
+#[derive(Debug)]
+pub struct QualityFactor {
+    enabled: bool,
+    target_latency_ms: u64,
+    ewma_latency_ms: std::sync::atomic::AtomicU64,
+    factor_bps: std::sync::atomic::AtomicU32,
+}
+
+impl QualityFactor {
+    pub fn from_env() -> Self {
+        let enabled = std::env::var("SEARCH_QUALITY_FACTOR_ENABLED")
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            .unwrap_or(false);
+        let target_latency_ms = std::env::var("SEARCH_QUALITY_TARGET_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(800);
+        Self::new(enabled, target_latency_ms)
+    }
+
+    pub fn new(enabled: bool, target_latency_ms: u64) -> Self {
+        Self {
+            enabled,
+            target_latency_ms: target_latency_ms.max(1),
+            ewma_latency_ms: std::sync::atomic::AtomicU64::new(0),
+            factor_bps: std::sync::atomic::AtomicU32::new(10_000),
+        }
+    }
+
+    pub fn observe(&self, latency_ms: u64, degraded: bool) {
+        use std::sync::atomic::Ordering;
+        let prev = self.ewma_latency_ms.load(Ordering::Relaxed);
+        let next = if prev == 0 {
+            latency_ms
+        } else {
+            (prev.saturating_mul(9).saturating_add(latency_ms)) / 10
+        };
+        self.ewma_latency_ms.store(next, Ordering::Relaxed);
+        if !self.enabled {
+            return;
+        }
+        let target = self.target_latency_ms;
+        let bps = if degraded || next > target.saturating_mul(2) {
+            5_000
+        } else if next > target {
+            7_500
+        } else {
+            10_000
+        };
+        self.factor_bps.store(bps, Ordering::Relaxed);
+    }
+
+    /// 召回宽度倍率（0.5 ~ 1.0）。
+    pub fn multiplier(&self) -> f64 {
+        self.factor_bps.load(std::sync::atomic::Ordering::Relaxed) as f64 / 10_000.0
+    }
+
+    pub fn observed_latency_ms(&self) -> u64 {
+        self.ewma_latency_ms.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,6 +146,24 @@ mod tests {
         ] {
             assert!(fail_open_policy(kind), "{kind:?} should fail open");
         }
+    }
+
+    #[test]
+    fn quality_factor_is_shadow_only_by_default_and_narrows_when_enabled() {
+        let shadow = QualityFactor::new(false, 800);
+        shadow.observe(5_000, true);
+        assert_eq!(shadow.multiplier(), 1.0);
+        assert_eq!(shadow.observed_latency_ms(), 5_000);
+
+        let enabled = QualityFactor::new(true, 800);
+        enabled.observe(1_000, false);
+        assert!((enabled.multiplier() - 0.75).abs() < f64::EPSILON);
+        enabled.observe(2_000, true);
+        assert!((enabled.multiplier() - 0.5).abs() < f64::EPSILON);
+        for _ in 0..80 {
+            enabled.observe(100, false);
+        }
+        assert!((enabled.multiplier() - 1.0).abs() < f64::EPSILON);
     }
 
     #[test]

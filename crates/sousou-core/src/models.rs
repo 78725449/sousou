@@ -611,6 +611,9 @@ pub struct HydratedQuery {
     pub inferred_nsfw_intent: bool,
     pub user_category_affinity: HashMap<DocKind, f64>,
     pub forced_peer_username: Option<String>,
+    /// `chat:@username` 解析出的主体 ID（供索引 source_peer_id fast field 剪枝）。
+    #[serde(default)]
+    pub forced_peer_id: Option<i64>,
     /// How much this user goes for adult content, learned from their searches and clicks:
     /// 0..1 (`None`: unknown user, treated as 0.5). Adult results rank up or down with it;
     /// being adult never lowers a result otherwise.

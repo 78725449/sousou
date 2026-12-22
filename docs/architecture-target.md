@@ -199,7 +199,7 @@ BotInstance / CloneBotSurface / SubjectCollector
 | CandidateProvider / FeatureProvider / FilterPolicy / ScoringPolicy / SlotPolicy / SideEffect | 🟡 | 搜索侧已有同名具体结构体（非可插拔 trait）；发现页未接统一管线；SideEffect 同步执行 |
 | BotInstance | ✅ | `models.rs` / `bot_instances` / 后台系统BOT、克隆BOT 分页与增长 |
 | CloneBotSurface | 📋 | 克隆 BOT 由后台与子 Bot 模块实现，无独立领域类型 |
-| Annotation / TaxonomyKey / Annotator / SubjectProfiler | 🟡（P0-0 首批已落地，缺口见 GAP-A01~A07） | Annotation / Taxonomy / Annotator 契约与规则适配器已落 core+algo+0051；`SubjectProfiler` 未建；五类适配器 / 审核结论写入 / 人工优先 / 投影消费未收口；`marks.rs` 仍读时重算，待退役 |
+| Annotation / TaxonomyKey / Annotator / SubjectProfiler | ✅（R0 收口 2026-12-22，见 `docs/architecture-gap-audit-2026-12-22.md` §5.1） | Annotation / Taxonomy / Annotator / SubjectProfiler 已落 core+algo；五类内容适配器 + AnnotatorRegistry；审核结论入表并按 Rule/Model/Human 分源；存储层人工优先守卫；Badge 只读 active 标注；DocMapping v4 `risk_tags` 投影消费；版本化重打 |
 
 ### 2.2 统一标注层（Annotation Layer，P0-0，2026-12-22 锁定）
 

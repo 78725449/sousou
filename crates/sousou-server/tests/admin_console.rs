@@ -1791,7 +1791,7 @@ async fn annotations_reannotate_human_override_and_taxonomy_guard() {
     assert_eq!(status, 200, "{body}");
     let anns = body["annotations"].as_array().unwrap();
     assert!(
-        anns.iter().any(|a| a["key"] == "doc_kind" && a["source"] == "rule"),
+        anns.iter().any(|a| a["key"] == "content_cluster_id" && a["source"] == "rule"),
         "rule annotations should be listed: {body}"
     );
 
@@ -1811,6 +1811,32 @@ async fn annotations_reannotate_human_override_and_taxonomy_guard() {
         .find(|a| a["key"] == "adult")
         .expect("adult annotation present");
     assert_eq!(adult["source"], "human", "{body}");
+    assert_eq!(adult["value"], true, "{body}");
+
+    // 版本重打不得覆盖人工 active（来源优先级守卫）
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/annotations/reannotate",
+            Some(json!({"doc_id": doc_id})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = h
+        .admin(
+            "GET",
+            &format!("/api/admin/annotations?subject_type=content&subject_id={doc_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let adult = body["annotations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["key"] == "adult")
+        .expect("adult annotation present after reannotate");
+    assert_eq!(adult["source"], "human", "reannotate must not override human: {body}");
     assert_eq!(adult["value"], true, "{body}");
 
     // 硬红线 & 不可人工改 key 一律拒绝

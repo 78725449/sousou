@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// 词法索引名（本地 adapter 与未来 catalog/多节点共用的稳定身份）。
 pub const LEXICAL_INDEX_NAME: &str = "sousou_lexical";
 /// 当前词法索引 DocMapping 版本；schema 变化必须递增并触发派生索引重建。
-pub const LEXICAL_MAPPING_VERSION: u32 = 3;
+pub const LEXICAL_MAPPING_VERSION: u32 = 4;
 /// 中文/番号搜索分词器名。
 pub const LEXICAL_TOKENIZER: &str = "sousou_jieba";
 
@@ -82,7 +82,7 @@ pub struct DocMapping {
 impl DocMapping {
     /// v2：在 v1（doc_id/doc_kind/title/peer_title/body/media_codes/payload_json）上新增
     /// `is_indexed` 字符串 fast field，用于查询前可见性过滤（hidden 不占 TopK 名额）。
-    pub fn lexical_v3() -> Self {
+    pub fn lexical_v4() -> Self {
         let field = |name: &str, ty: &str, stored: bool, indexed: bool, fast: bool| DocFieldCapability {
             name: name.to_string(),
             field_type: ty.to_string(),
@@ -101,6 +101,7 @@ field("is_indexed", "string", false, true, true),
                 field("media_kind", "string", false, true, true),
                 field("has_media", "string", false, true, true),
                 field("risk_bits", "u64", false, true, true),
+                field("risk_tags", "string", false, true, true),
                 field("source_peer_id", "i64", false, true, true),
                 field("title", "text", false, true, false),
                 field("peer_title", "text", false, true, false),
@@ -129,6 +130,23 @@ pub struct IndexSplit {
     pub generation: u64,
     pub doc_count: u64,
     pub created_at: DateTime<Utc>,
+    // --- P0-1 SplitMetadata：剪枝 / 合并 / 多节点路由所需元数据（serde default 兼容旧 catalog） ---
+    #[serde(default)]
+    pub time_range: Option<(u64, u64)>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub maturity: String,
+    #[serde(default)]
+    pub source_id: Option<i64>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub delete_opstamp: Option<u64>,
+    #[serde(default)]
+    pub num_merge_ops: u32,
+    #[serde(default)]
+    pub doc_mapping_uid: String,
 }
 
 /// 索引目录：记录当前 active split 与历史 split（用于重建、回滚与多节点路由）。
@@ -139,6 +157,18 @@ pub struct IndexCatalog {
     pub active_split: Option<IndexSplit>,
     pub history: Vec<IndexSplit>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// 查询计划（P0-2）：协调器按 catalog / 快照生成的本次查询叶子与预算。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchPlan {
+    pub plan_id: String,
+    pub index_name: String,
+    /// 查询钉住的索引快照世代（0 = 未知/非索引源）。
+    pub snapshot_generation: u64,
+    pub candidate_leaves: Vec<String>,
+    pub per_leaf_limit: usize,
+    pub created_at: DateTime<Utc>,
 }
 
 /// 查询使用的不可变索引快照（对应 Tantivy Searcher 视图）。

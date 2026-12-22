@@ -1,8 +1,8 @@
 use crate::video_vertical::{infer_nsfw_content, SafetySentinel};
 use sousou_core::{Embedder, HydratedQuery, Result, SearchRequest, StorageRepository};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a search waits for its query vector. A slow or unreachable embedding API then
 /// costs one search its semantic half (it runs lexical-only) instead of stalling it.
@@ -11,25 +11,68 @@ const QUERY_VECTOR_TIMEOUT: Duration = Duration::from_millis(1500);
 const QUERY_VECTOR_CACHE_MAX: usize = 20_000;
 static QUERY_VECTORS: LazyLock<parking_lot::Mutex<HashMap<String, Arc<Vec<f32>>>>> =
     LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+/// Single-flight：同一个归一化查询向量只允许一个后台嵌入任务在飞。
+static QUERY_VECTORS_INFLIGHT: LazyLock<parking_lot::Mutex<HashSet<String>>> =
+    LazyLock::new(|| parking_lot::Mutex::new(HashSet::new()));
+/// 外部嵌入资源池（P0-3）：按可配置并发上限分池，不设全局搜索总闸。
+static QUERY_EMBED_SEM: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| {
+    let permits = std::env::var("SEARCH_EMBED_CONCURRENCY")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(32);
+    tokio::sync::Semaphore::new(permits)
+});
 
 /// The query's vector: from cache, or from the embedder within `QUERY_VECTOR_TIMEOUT`.
 /// A call that runs past the limit keeps going in the background and fills the cache, so
-/// the next search for the same words gets its semantic half.
+/// the next search for the same words gets its semantic half;同一查询并发只发起一次嵌入。
 pub async fn cached_query_vector(emb: Arc<dyn Embedder>, text: &str) -> Option<Vec<f32>> {
     if let Some(v) = QUERY_VECTORS.lock().get(text) {
         return Some(v.as_ref().clone());
     }
     let key = text.to_string();
-    let task = tokio::spawn(async move {
-        let v = emb.embed_query(&key).await.ok()?;
-        let mut cache = QUERY_VECTORS.lock();
-        if cache.len() >= QUERY_VECTOR_CACHE_MAX {
-            cache.clear();
+    let spawn = {
+        let mut inflight = QUERY_VECTORS_INFLIGHT.lock();
+        if inflight.insert(key.clone()) {
+            true
+        } else {
+            false
         }
-        cache.insert(key, Arc::new(v.clone()));
-        Some(v)
-    });
-    tokio::time::timeout(QUERY_VECTOR_TIMEOUT, task).await.ok()?.ok()?
+    };
+    if spawn {
+        let bg_key = key.clone();
+        tokio::spawn(async move {
+            let _permit = QUERY_EMBED_SEM.acquire().await.ok();
+            let result = emb.embed_query(&bg_key).await.ok();
+            if let Some(v) = result {
+                let mut cache = QUERY_VECTORS.lock();
+                if cache.len() >= QUERY_VECTOR_CACHE_MAX {
+                    cache.clear();
+                }
+                cache.insert(bg_key.clone(), Arc::new(v));
+            }
+            QUERY_VECTORS_INFLIGHT.lock().remove(&bg_key);
+        });
+    }
+    let deadline = Instant::now() + QUERY_VECTOR_TIMEOUT;
+    loop {
+        if let Some(v) = QUERY_VECTORS.lock().get(&key) {
+            return Some(v.as_ref().clone());
+        }
+        let still_inflight = QUERY_VECTORS_INFLIGHT.lock().contains(&key);
+        if !still_inflight {
+            // Re-check cache after seeing inflight cleared (avoid missing the insert).
+            if let Some(v) = QUERY_VECTORS.lock().get(&key) {
+                return Some(v.as_ref().clone());
+            }
+            return None;
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// High-frequency Traditional -> Simplified Chinese character normalization table
@@ -88,6 +131,16 @@ impl QueryHydrator {
         }
         working = kept_parts.join(" ");
 
+        let forced_peer_id = match &forced_peer_username {
+            Some(u) => self
+                .storage
+                .find_peer_by_username(u)
+                .await
+                .ok()
+                .flatten()
+                .map(|p| p.id),
+            None => None,
+        };
         let extracted_codes = crate::vertical::current().extract_entities(&working);
         let normalized_text = normalize_cjk(&working);
         let expanded_terms = crate::vertical::current().synonyms(&normalized_text);
@@ -123,6 +176,7 @@ impl QueryHydrator {
             inferred_nsfw_intent,
             user_category_affinity,
             forced_peer_username,
+            forced_peer_id,
             adult_affinity,
         })
     }

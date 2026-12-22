@@ -123,3 +123,43 @@
 ## 4. 设计位保留（不列入当前修复）
 
 按“只对存在真实变体的环节抽接口、单一实现保持简单”的共识，下列对象保留为设计位，不因本审计提前造抽象：`NotificationAdapter` 多通道适配、`SurfaceRenderer` 全展示面抽象、`CloneBotSurface` 独立类型、`InterestCluster` / `RepresentationProvider`（无数据与模型前不接）、对象存储 / Quickwit 索引后端、远程 indexer / searcher 物理部署。它们对应的领域位与接口方向已在总纲保留；真正接入时走已定的 adapter 扩展点。
+
+## 5. 执行结果（2026-12-22 本轮）
+
+### 5.1 已完成（代码 + 全量测试通过）
+
+- **R0 标注层收口（GAP-A01~A07）**：
+  - A01 来源优先级守卫：`sousou-core::annotation::can_supersede` + Memory / PG `upsert_annotations` 双侧守卫（低优先级 / 人工硬红线不可覆盖）；补充存储与 HTTP 重打测试；
+  - A02 AI / 人工结论入标注：`annotate_peer` 区分 `Rule / Model / Human`，人工显式 false 可覆盖 AI true；采集 `record_admission_result` 与后台 `admin_review_admission` 均写入 peer annotations；
+  - A03 单一事实源：删除 `marks.rs` 读时规则重算，列表 / 审核抽屉批量读取 active 标注投影 Badge（`list_annotations_for_subjects` 批量接口）；
+  - A04 减负：事实字段不再进入标注表（删除 FactAnnotator 写入）；入库 `store_document` 只算一次 `annotate_document` 并同时写标注与索引投影（`DocumentProjection`），`lexical.upsert_documents_projected` 不再重算；PG 写入包进单事务，Memory 批量校验；
+  - A05 投影消费：`DocMapping` v4 新增 `risk_tags`（由 active 标注派生），既有媒体 kind 筛选走 `media_kind` + `has_media`，`chat:@username` 走 `source_peer_id`，`minor_filter` 走 `risk_tags` 预过滤；人工改标注后 `refresh_document_projection` 刷新索引投影；
+  - A06 适配器：`AnnotatorRegistry` + Photo / Audio / Post / File 专属规则适配器（连同 Video / Safety / Relation）；新增 `SubjectProfiler` / `SubjectProfile` 主体聚合契约；入库 duplicate 由跨频道 simhash 真实计算传入；
+  - A07 重打：`reannotate` 只写需要变化的规则标注（跳过人工等更高优先级 / 同版本同内容），旧规则 key 置 `retired`，变更后刷新索引投影；新增 `retire_annotations_except`（Memory / PG）。
+- **C05 热词分类**：由首条结果决定改为本次展示结果的主体分类投票（同票取较小分类 ID），避免结果顺序变化导致分类漂移。
+- **E05 部分**：清理 `admin.js` 中无 Rust 实现的 `keyword_collect / search_group / third_party_bot / sourceMode` 等孤儿文案；本轮文档同步执行结果。
+
+### 5.2 部分完成（已落实现，仍需后续收口）
+
+- **B02**：已落 `LexicalIndex` / `VectorIndex` 端口（`sousou-index/src/ports.rs`），`TantivyLexicalIndex` / `HybridVectorStore` 实现端口，`SearchEngine` 字段改为依赖 trait 对象。**仍缺**：远端 indexer / searcher stub 契约测试。
+- **B01**：`IndexSplit` 已补 `time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid`；每次 commit 写入时间范围与 kind tags，并记录 `node_id`、`mapping_uid`、`delete_opstamp`；catalog 持久化失败不再静默。**仍缺**：catalog 落 Postgres 共享事实层、按元数据剪枝查询。
+- **B03**：已落 `SearchPlan`、`LeafSearcher`、`SearchCoordinator` 本地 fan-out、每 leaf 预算与快照世代（`CandidateSource::snapshot_generation`），`CandidateProvider` 为其兼容别名。**仍缺**：从共享 catalog 列候选 split 并剪枝、远程 leaf adapter、root 聚合多 leaf partial top-K。
+- **B05**：已落 `QualityFactor`（默认 shadow、环境变量启用、延迟降级收窄召回宽度）、查询向量 single-flight 与嵌入并发信号量（`SEARCH_EMBED_CONCURRENCY`）。**仍缺**：统一 QueryCost 模型、完整资源分池与过载指标面板。
+- **B06**：`DocMapping v4` + `risk_tags`、既有媒体 kind / has_media / source_peer_id 查询消费。**仍缺**：category / tier / language fast field、facet / 聚合计数、phrase / exclude / range 业务化查询。
+- **C04**：Bot 发现页 `recommendations_round` 现返回 `(items, degraded)`，榜单为空走热词补位并带 `rankings_unavailable_hot_fallback` / `discovery_unavailable` 标记（页面记录 warn，无用户界面变更）；仍缺独立指标与分类页回退。
+- **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
+- **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
+
+### 5.3 尚未执行（下一轮必须继续）
+
+- **B04**：请求级快照钉住、版本化游标（page→cursor 全端一次切换）、删除宽限期、确定性 tie-break 未做；当前仍为 page + recall 上限 400。
+- **B07**：time-to-search、阶段转化指标、原子发布 + 发布锁未做。
+- **C01**：Visibility Policy Engine 未建，可见性规则仍分散。
+- **C03**：MiniApp 发现页曝光 / 点击回写、日报曝光 / 点击回写未接。
+- **D01**：`SourceAdapter` / `CrawlSource` 采集来源适配器化、第三方搜索群 / Bot / 关键词采集未实现。
+- **D02**：`SubjectCollector`、Bot 管理员权限快照、`channel_post` / 群消息增量采集未实现（`bot_is_admin` 仍为布尔值）。
+- **D03**：共享 `RateLimitBudget`、独立 `TaskLease` 类型、节点角色配置化、共享更新队列未做。
+- **D04**：`DocProcessor` 入库模块化未抽离（本轮只做到标注单次计算 + 投影）。
+- **E01~E04**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分、通知资格链未做。
+
+> 对照结论：**R0 全部收口并通过全量测试**；R1/R3/R4 完成的是可独立验证的基础件，但并未全部满足原计划的验收条目；R2 采集与主体线路尚未开工。下一轮直接以 §5.3 为待办继续。

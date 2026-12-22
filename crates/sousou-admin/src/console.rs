@@ -3360,22 +3360,20 @@ pub async fn admin_collection_items(
     let mut rows: Vec<(chrono::DateTime<Utc>, Value)> = Vec::new();
     let mut channels_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut sources_set: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
-    // 跨频道重复（同一 simhash 出现在 >=3 个频道）用于内容标记。
-    let cross_posted: std::collections::HashSet<u64> = st
-        .engine
-        .storage
-        .cross_posted_simhashes(3)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-    let doc_kinds = doc_kinds_for_collection(&kind);
+        let doc_kinds = doc_kinds_for_collection(&kind);
     if !doc_kinds.is_empty() {
         let docs = st
             .engine
             .storage
             .list_documents_admin(&doc_kinds, 2000, 0)
             .await?;
+        let doc_ids: Vec<String> = docs.iter().map(|d| d.doc_id.clone()).collect();
+        let doc_annotations = st
+            .engine
+            .storage
+            .list_annotations_for_subjects("content", &doc_ids)
+            .await
+            .unwrap_or_default();
         let peer_ids: Vec<i64> = docs.iter().map(|d| d.peer_id).collect();
         let peers = st
             .engine
@@ -3545,7 +3543,9 @@ pub async fn admin_collection_items(
                     "replies": d.replies,
                     "reactions": null,
                     "is_nsfw": d.is_nsfw,
-                    "marks": sousou_algo::document_marks(&d, cross_posted.contains(&d.simhash)),
+                    "marks": sousou_algo::badges_from_annotations(
+                        doc_annotations.get(&d.doc_id).map(Vec::as_slice).unwrap_or(&[])
+                    ),
                     "source_id": d.peer_id,
                     "source_kind": resource_kind.clone(),
                     "source_title": resource_title.clone(),
@@ -3756,15 +3756,13 @@ pub async fn admin_list_peers(
         };
 
     let channel_names = channel_names_map(&st).await;
-    let peer_reviews: std::collections::HashMap<i64, PeerReview> = {
-        let mut map = std::collections::HashMap::new();
-        for view in peers.iter() {
-            if let Some(r) = view.review.clone() {
-                map.insert(view.peer.id, r);
-            }
-        }
-        map
-    };
+        let peer_subject_ids: Vec<String> = peers.iter().map(|view| view.peer.id.to_string()).collect();
+    let peer_annotations = st
+        .engine
+        .storage
+        .list_annotations_for_subjects("peer", &peer_subject_ids)
+        .await
+        .unwrap_or_default();
     let mut rows: Vec<Value> = Vec::new();
     let mut channels_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut sources_set: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
@@ -3896,7 +3894,9 @@ pub async fn admin_list_peers(
                 "emoji": "🔞",
             }));
         }
-        let marks = sousou_algo::peer_marks(Some(&p), peer_reviews.get(&p.id), review);
+        let marks = sousou_algo::badges_from_annotations(
+            peer_annotations.get(&p.id.to_string()).map(Vec::as_slice).unwrap_or(&[])
+        );
         let settings_json = match gs {
             Some(g) => json!({
                 "managed": true,
@@ -4527,6 +4527,7 @@ pub async fn admin_list_admission_reviews(
                 .list_annotations("peer", &review.chat_id.to_string())
                 .await
                 .unwrap_or_default();
+            let marks = sousou_algo::badges_from_annotations(&annotations);
             obj.insert("annotations".into(), json!(annotations));
             obj.insert("rule_gate".into(), json!(rule_gate));
             obj.insert("index_counts".into(), index_counts);
@@ -4569,14 +4570,7 @@ pub async fn admin_list_admission_reviews(
             obj.insert("snapshot".into(), snapshot);
             obj.insert("lifecycle_status".into(), json!(lifecycle));
             obj.insert("impersonation_risk".into(), json!(peer.map(|p| p.impersonation_risk).unwrap_or(false)));
-            obj.insert(
-                "marks".into(),
-                json!(sousou_algo::peer_marks(
-                    peer,
-                    st.engine.storage.get_peer_review(review.chat_id).await.ok().flatten().as_ref(),
-                    Some(&review),
-                )),
-            );
+            obj.insert("marks".into(), json!(marks));
         }
         out.push(value);
     }
@@ -4652,18 +4646,21 @@ pub async fn admin_review_admission(
             updated = st.engine.storage.upsert_admission_review(&updated).await?;
         }
     }
-    let _ = st
-        .engine
-        .storage
-        .record_peer_review(&PeerReview {
-            peer_id: review.chat_id,
-            verdict: if body.approve { "accept" } else { "reject" }.to_string(),
-            reason_code: "admin".to_string(),
-            source: "admin".to_string(),
-            note: body.note.trim().to_string(),
-            reviewed_at: Utc::now(),
-        })
-        .await;
+    let peer_review = PeerReview {
+        peer_id: review.chat_id,
+        verdict: if body.approve { "accept" } else { "reject" }.to_string(),
+        reason_code: "admin".to_string(),
+        source: "admin".to_string(),
+        note: body.note.trim().to_string(),
+        reviewed_at: Utc::now(),
+    };
+    let _ = st.engine.storage.record_peer_review(&peer_review).await;
+    // 审核结论（AI + 人工）写入统一标注层；徽章 / 策略统一读 active 标注。
+    let peer_opt = st.engine.storage.get_peer(review.chat_id).await.ok().flatten();
+    let anns = sousou_algo::annotate_peer(peer_opt.as_ref(), Some(&peer_review), Some(&updated));
+    if !anns.is_empty() {
+        let _ = st.engine.storage.upsert_annotations(&anns).await;
+    }
     if body.approve {
         // 人工通过只代表进入全量/群档案采集：不立即写 F、不批量改写单条索引状态、不提前通知；
         // F 由采集完成事件写入并通知提交人（见 scheduler::notify_admission_approved）。
@@ -8038,6 +8035,11 @@ pub async fn admin_upsert_annotation(
     .with_version("admin_console")
     .with_evidence(body.evidence.unwrap_or_else(|| json!({ "rule": "admin_console" })));
     let written = st.engine.storage.upsert_annotations(&[ann]).await?;
+    if subject_type == sousou_core::SubjectType::Content {
+        if let Err(e) = st.engine.refresh_document_projection(subject_id).await {
+            tracing::warn!("refresh document projection failed for {subject_id}: {e}");
+        }
+    }
     audit(
         &st,
         "annotation.upsert",
@@ -8058,26 +8060,77 @@ pub struct AdminReannotateReq {
 }
 
 /// POST /api/admin/annotations/reannotate：按当前规则版本重打内容标注（幂等，未变化不写）。
+async fn reannotate_one_document(
+    st: &AdminState,
+    doc: &sousou_core::IndexedDocument,
+) -> std::result::Result<(usize, usize), ApiError> {
+    let existing = st
+        .engine
+        .storage
+        .list_annotations("content", &doc.doc_id)
+        .await?;
+    let generated = sousou_algo::annotate_document(doc, false);
+    let keep: Vec<String> = generated.iter().map(|a| a.key.clone()).collect();
+    // 只写需要变化的规则标注：人工等更高优先级 active 不覆盖；同来源同版本同内容跳过。
+    let fresh: Vec<sousou_core::Annotation> = generated
+        .into_iter()
+        .filter(|a| {
+            !existing.iter().any(|e| {
+                e.key == a.key
+                    && (e.source.priority() > a.source.priority()
+                        || (e.source == a.source
+                            && e.source_version == a.source_version
+                            && e.value == a.value
+                            && e.evidence == a.evidence))
+            })
+        })
+        .collect();
+    let written = if fresh.is_empty() {
+        0
+    } else {
+        st.engine.storage.upsert_annotations(&fresh).await?
+    };
+    let retired = st
+        .engine
+        .storage
+        .retire_annotations_except(
+            "content",
+            &doc.doc_id,
+            sousou_core::AnnotationSource::Rule,
+            &keep,
+        )
+        .await?;
+    if written > 0 || retired > 0 {
+        if let Err(e) = st.engine.refresh_document_projection(&doc.doc_id).await {
+            tracing::warn!("refresh projection failed after reannotate {}: {e}", doc.doc_id);
+        }
+    }
+    Ok((written, retired))
+}
+
 pub async fn admin_reannotate_annotations(
     State(st): State<AdminState>,
     Json(body): Json<AdminReannotateReq>,
 ) -> ApiResult {
     let mut scanned = 0usize;
     let mut written = 0usize;
+    let mut retired = 0usize;
     let mut sample_doc_id: Option<String> = body.doc_id.clone();
     if let Some(doc_id) = body.doc_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(doc) = st.engine.storage.get_document(doc_id).await? {
             scanned = 1;
-            let anns = sousou_algo::annotate_document(&doc, false);
-            written += st.engine.storage.upsert_annotations(&anns).await?;
+            let (w, r) = reannotate_one_document(&st, &doc).await?;
+            written += w;
+            retired += r;
         }
     } else {
         let limit = body.limit.unwrap_or(500).clamp(1, 5000);
         let docs = st.engine.storage.list_documents_admin(&[], limit, 0).await?;
         for doc in &docs {
             scanned += 1;
-            let anns = sousou_algo::annotate_document(doc, false);
-            written += st.engine.storage.upsert_annotations(&anns).await?;
+            let (w, r) = reannotate_one_document(&st, doc).await?;
+            written += w;
+            retired += r;
         }
         sample_doc_id = docs.first().map(|d| d.doc_id.clone());
     }
@@ -8085,13 +8138,14 @@ pub async fn admin_reannotate_annotations(
         &st,
         "annotation.reannotate",
         "annotations",
-        json!({ "scanned": scanned, "written": written, "doc_id": sample_doc_id }),
+        json!({ "scanned": scanned, "written": written, "retired": retired, "doc_id": sample_doc_id }),
     )
     .await;
     Ok(Json(json!({
         "ok": true,
         "scanned": scanned,
         "written": written,
+        "retired": retired,
         "sample_doc_id": sample_doc_id,
     })))
 }

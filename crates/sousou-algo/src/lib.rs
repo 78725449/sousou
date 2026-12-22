@@ -13,14 +13,14 @@ pub mod video_vertical;
 
 pub use ads::AdAuctionEngine;
 pub use pipeline::{
-    CandidateProvider, FeatureProvider, FilterPolicy, HomeMixerPipeline, PipelineMetrics,
+    CandidateProvider, FeatureProvider, FilterPolicy, HomeMixerPipeline, LeafSearcher, PipelineMetrics, SearchCoordinator,
     ScoringPolicy, SearchPipelineConfig, SideEffectSink, SlotPolicy,
 };
 pub use query::{normalize_cjk, QueryHydrator};
 pub use simhash::{compute_simhash, hamming_distance, GLOBAL_JIEBA};
 pub use quality::{content_quality, is_keyword_stuffed, QualityTier};
-pub use annotators::{annotate_document, annotate_peer, FactAnnotator, RelationAnnotator, SafetyAnnotator, VideoQualityAnnotator};
-pub use marks::{badges_from_annotations, document_marks, peer_marks};
+pub use annotators::{annotate_document, annotate_peer, AnnotatorRegistry, AudioAnnotator, FileAnnotator, PhotoAnnotator, PostAnnotator, RelationAnnotator, SafetyAnnotator, VideoQualityAnnotator};
+pub use marks::badges_from_annotations;
 pub use tgcred::{compute_tgcred_and_scam_risk, PeerScoreOutput};
 pub use vertical::{current as current_vertical_profile, GenericProfile, VerticalProfile, VideoProfile};
 pub use video_vertical::{
