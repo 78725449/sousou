@@ -652,6 +652,28 @@ impl MemoryStorage {
 
 
 impl MemoryStorage {
+    /// 测试/回放支持：写入一条指定时间的搜索日志，不改变生产检索日志的时间来源。
+    #[doc(hidden)]
+    pub fn record_search_log_at(
+        &self,
+        tg_user_id: Option<i64>,
+        bot_username: &str,
+        query: &str,
+        result_count: usize,
+        latency_ms: u64,
+        at: DateTime<Utc>,
+    ) {
+        self.push_memory_search_log_at(
+            tg_user_id,
+            bot_username,
+            query,
+            result_count,
+            latency_ms,
+            None,
+            at,
+        );
+    }
+
     fn push_memory_search_log(
         &self,
         tg_user_id: Option<i64>,
@@ -660,6 +682,27 @@ impl MemoryStorage {
         result_count: usize,
         latency_ms: u64,
         search_task_id: Option<i64>,
+    ) {
+        self.push_memory_search_log_at(
+            tg_user_id,
+            bot_username,
+            query,
+            result_count,
+            latency_ms,
+            search_task_id,
+            Utc::now(),
+        );
+    }
+
+    fn push_memory_search_log_at(
+        &self,
+        tg_user_id: Option<i64>,
+        bot_username: &str,
+        query: &str,
+        result_count: usize,
+        latency_ms: u64,
+        search_task_id: Option<i64>,
+        at: DateTime<Utc>,
     ) {
         let mut logs = self.search_logs.write();
         if let Some(task_id) = search_task_id {
@@ -672,7 +715,7 @@ impl MemoryStorage {
             logs.drain(..MEM_SEARCH_LOG_CAP / 10);
         }
         logs.push(MemSearchLog {
-            at: Utc::now(),
+            at,
             tg_user_id,
             bot_username: bot_username.to_string(),
             query: query.to_string(),

@@ -1809,20 +1809,17 @@ async fn cloned_bots_split_and_growth_endpoint() {
 #[tokio::test]
 async fn daily_digest_goes_through_notify_jobs_and_respects_subscription() {
     let h = Harness::start().await;
-    // 种子数据：一个热词 + 两条榜单推荐，供日报生成可点击按钮。
-    h.storage
-        .record_search_log(
-            Some(8801),
-            None,
-            "sousou_test_bot",
-            "rust 日报热词",
-            "all",
-            1,
-            10,
-            "private",
-        )
-        .await
-        .unwrap();
+    // 固定在 2026-12-22 10:00 北京时间：避开 23:00–09:00 静默窗，测试不随运行时钟漂移。
+    let now = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 22, 2, 0, 0).unwrap();
+    // 种子数据：一个热词（落在日报 24h 窗口内）+ 两条榜单推荐，供日报生成可点击按钮。
+    h.storage.record_search_log_at(
+        Some(8801),
+        "sousou_test_bot",
+        "rust 日报热词",
+        1,
+        10,
+        now - chrono::Duration::hours(1),
+    );
     h.storage
         .save_ranking_snapshot(
             "channel",
@@ -1847,7 +1844,6 @@ async fn daily_digest_goes_through_notify_jobs_and_respects_subscription() {
         )
         .await
         .unwrap();
-    let now = chrono::Utc::now();
     // 8801 订阅日报，8802 未订阅
     h.storage
         .upsert_user_preference(&UserPreference {

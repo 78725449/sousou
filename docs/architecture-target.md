@@ -273,7 +273,7 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 
 | 层 | 状态 | 实情 |
 |---|---|---|
-| 展示适配器 | 🟡 | Bot / MiniApp / 日报 / 后台都可用；未抽统一 `SurfaceRenderer`；`sousou-admin/src/console.rs` ≈5717 行（已拆 `console/discovery.rs`、`console/rankings.rs`、`console/bots.rs`）、`admin.js` ≈7250 行、`sousou-bot/src/handlers.rs` ≈4870 行（已拆 `handlers/ad_order.rs`），其余用例与 DTO 仍待继续分层 |
+| 展示适配器 | 🟡 | Bot / MiniApp / 日报 / 后台都可用；未抽统一 `SurfaceRenderer`；`sousou-admin/src/console.rs` ≈5323 行（已拆 `console/discovery.rs`、`rankings.rs`、`bots.rs`、`agents.rs`、`menu.rs`）、`admin.js` ≈7250 行、`sousou-bot/src/handlers.rs` ≈4870 行（已拆 `handlers/ad_order.rs`），其余用例与 DTO 仍待继续分层 |
 | 产品用例 | 🟡 | Search / Discovery / DailyDigest 在 `sousou-index` / `sousou-core` 有对应用例函数；未统一成产品用例层，部分仍直接在 HTTP/Bot 入口编排 |
 | Pipeline 内核 | 🟡 | 搜索：`HomeMixerPipeline` 七阶段组件化 + golden；发现页：`sousou-core::discovery` 函数集（打分/槽位/游标），未共用同一 `PipelineConfig` |
 | 领域契约 | ✅ | `sousou-core`：Subject/Content/Visibility/IndexPolicy/User*/Discovery*/Traffic |
@@ -505,7 +505,7 @@ Node 0（当前）
 - 频道帖 / 群消息 / 编辑消息的增量采集统一由 `sousou-bot::collector` 接管（只归档，不改变群内搜索与群管行为）；reaction 等活跃聚合事件尚未接入。
 - **文档中尚无代码对象的领域/端口（📋）**：`SurfaceRenderer`、`NotificationAdapter`、`IndexLifecycle`、`Retention`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`。引用这些名字时须标明是设计位。
 - **可插拔度不足**：`HomeMixerPipeline` 的阶段是具体结构体（非 trait），新增过滤/打分/槽位策略仍需改 `sousou-algo`；发现页 Provider 是函数；新增采集源需改 `sousou-crawler` 的分流逻辑；新增展示面需改对应适配器代码。
-- **展示/用例层耦合**：`console.rs`（≈5717 行，已拆 discovery/rankings/bots）、`admin.js`（≈7250 行）、`handlers.rs`（≈4870 行，已拆 ad_order）仍把其余页面/用例与返回数据组装混在一起，E03 继续按用例与视图拆分。
+- **展示/用例层耦合**：`console.rs`（≈5323 行，已拆 discovery/rankings/bots/agents/menu）、`admin.js`（≈7250 行）、`handlers.rs`（≈4870 行，已拆 ad_order）仍把其余页面/用例与返回数据组装混在一起，E03 继续按用例与视图拆分。
 - **角色配置化未做**：Node 角色与 worker 启动写死在 `scheduler.rs` / server 启动逻辑。
 - ~~**IndexSplit 元数据不足**~~（B01 已收口：time_range / tags / node_id / mapping_uid / delete_opstamp 已写入，本地 catalog + 共享 catalog 双适配器、按元数据剪枝与持久化失败可观测已落；`source_id` 预留未写）。
 - ~~**搜索管线副作用同步执行**~~（E02 已收口：`SideEffectPort` + Sync/Deferred 分类 + `bot_jobs` 持久化队列 worker + 超时降级 + `SystemMetrics.side_effect` 可观测）。
