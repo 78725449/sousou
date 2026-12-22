@@ -1005,6 +1005,18 @@ async function loadDiscover() {
   renderDiscover();
 }
 
+const _discoveryTracked = new Set();
+function trackDiscovery(event, kind, ref, meta) {
+  if (!initData || !ref) return;
+  const key = `${event}:${kind}:${ref}`;
+  if (event !== 'click' && _discoveryTracked.has(key)) return;
+  _discoveryTracked.add(key);
+  api('/api/webapp/discovery/events', {
+    method: 'POST',
+    body: JSON.stringify({ event, target_kind: kind, target_ref: ref, meta: meta || null }),
+  }).catch(() => {});
+}
+
 function renderDiscover() {
   const view = document.getElementById('view');
   const d = state.discover || { rankings: [], dims: {}, menu: {} };
@@ -1071,11 +1083,12 @@ function renderDiscover() {
   });
 
   const kwList = h('div', { class: 'disc-kw-list' });
+  trackDiscovery('served', 'category', selCat.name, { keywords: (selCat.keywords || []).slice(0, 8) });
   (selCat.keywords || []).forEach((kw, i) => {
     kwList.append(h('button', {
       type: 'button',
       class: 'disc-kw-row',
-      onclick: () => runSearch(kw),
+      onclick: () => { trackDiscovery('click', 'keyword', kw, { category: selCat.name }); runSearch(kw); },
     },
       h('span', { class: `rank-badge${i < 3 ? ' top' : ''}`, text: String(i + 1) }),
       h('span', { class: 'disc-kw-text', text: kw }),

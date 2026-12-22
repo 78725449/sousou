@@ -76,6 +76,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         )
         .route("/api/webapp/behavior", get(console::webapp_behavior))
         .route("/api/webapp/discovery/feedback", post(webapp_discovery_feedback))
+        .route("/api/webapp/discovery/events", post(webapp_discovery_event))
         .route("/api/webapp/tasks", get(console::webapp_tasks))
         .route("/api/webapp/bots", get(console::webapp_list_bots))
         .route("/api/webapp/bots/{username}/name", post(console::webapp_rename_bot))
@@ -635,6 +636,63 @@ async fn webapp_discovery_feedback(
     };
     let _ = st.engine.storage.record_traffic_events(&[event]).await;
     (StatusCode::OK, Json(json!({ "ok": true, "peer_id": body.peer_id, "action": action })))
+}
+
+#[derive(Deserialize)]
+struct WebappDiscoveryEventReq {
+    event: String,
+    #[serde(default)]
+    target_kind: Option<String>,
+    target_ref: String,
+    #[serde(default)]
+    meta: Option<serde_json::Value>,
+}
+
+/// MiniApp 发现页曝光 / 点击回写（仅验签用户；统一并入 traffic_events，不建平行事件库）。
+async fn webapp_discovery_event(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Json(body): Json<WebappDiscoveryEventReq>,
+) -> impl IntoResponse {
+    let Some(session) = webapp_session(&headers, &st).await else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "missing or invalid Telegram initData" })));
+    };
+    let event_type = match body.event.trim() {
+        "served" => TRAFFIC_EVENT_SERVED,
+        "impression" => TRAFFIC_EVENT_IMPRESSION,
+        "click" => TRAFFIC_EVENT_CLICK,
+        _ => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "unsupported event" }))),
+    };
+    let target_ref = body.target_ref.trim().to_string();
+    if target_ref.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "target_ref is required" })));
+    }
+    let bot = session
+        .bot_username
+        .clone()
+        .or_else(|| default_bot_username(&st.config))
+        .unwrap_or_else(|| "unknown".to_string());
+    let mut event = TrafficEvent {
+        event_type: event_type.to_string(),
+        occurred_at: Some(chrono::Utc::now()),
+        received_at: Some(chrono::Utc::now()),
+        tg_user_id: Some(session.uid),
+        identity_source: IdentitySource::TelegramInitData.as_str().to_string(),
+        entry_kind: EntryKind::MiniApp.as_str().to_string(),
+        surface: "miniapp_discovery".to_string(),
+        bot_username: bot,
+        target_kind: body.target_kind.unwrap_or_else(|| "keyword".to_string()),
+        target_ref: target_ref.clone(),
+        attribution_level: AttributionLevel::Exact.as_str().to_string(),
+        meta: body.meta.unwrap_or_else(|| json!({})),
+        ..TrafficEvent::default()
+    };
+    if event_type != TRAFFIC_EVENT_CLICK {
+        let day = chrono::Utc::now().date_naive();
+        event = event.with_dedupe(format!("miniapp:{}:{}:{}:{day}", event_type, session.uid, target_ref));
+    }
+    let _ = st.engine.storage.record_traffic_events(&[event]).await;
+    (StatusCode::OK, Json(json!({ "ok": true, "event": event_type })))
 }
 
 /// 统一 traffic token 跳转：记录点击后 302 到签发时保存的服务端目标（不接受客户端 URL）。
