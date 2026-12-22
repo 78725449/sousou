@@ -32,6 +32,7 @@ impl LocalIndexCatalog {
             active_split: None,
             history: Vec::new(),
             updated_at: Utc::now(),
+            pending_deletes: Vec::new(),
         });
         Self {
             index_name: index_name.to_string(),
@@ -54,7 +55,21 @@ impl LocalIndexCatalog {
         time_range: Option<(u64, u64)>,
         tags: Vec<String>,
     ) -> IndexCatalog {
+        self.record_commit_with_pending(doc_count, time_range, tags, None)
+    }
+
+    /// 带待删除集合覆盖的发布：物理清理宽限期到期的文档时，在同一次发布中更新 pending 列表。
+    pub fn record_commit_with_pending(
+        &self,
+        doc_count: u64,
+        time_range: Option<(u64, u64)>,
+        tags: Vec<String>,
+        pending_deletes: Option<Vec<PendingIndexDelete>>,
+    ) -> IndexCatalog {
         let mut cat = self.state.lock();
+        if let Some(pending) = pending_deletes {
+            cat.pending_deletes = pending;
+        }
         let generation = cat.active_split.as_ref().map(|s| s.generation).unwrap_or(0) + 1;
         let node_id = std::env::var("COLLECTOR_NODE_ID")
             .ok()
@@ -88,6 +103,52 @@ impl LocalIndexCatalog {
             }
         }
         cat.active_split = Some(split);
+        cat.updated_at = Utc::now();
+        let snapshot = cat.clone();
+        drop(cat);
+        self.persist(&snapshot);
+        snapshot
+    }
+
+    /// 记录宽限期内的隐藏删除（按 doc_id 去重并保留最早隐藏时间）。
+    pub fn queue_deletes(&self, deletes: Vec<PendingIndexDelete>) -> IndexCatalog {
+        if deletes.is_empty() {
+            return self.snapshot();
+        }
+        let mut cat = self.state.lock();
+        for delete in deletes {
+            if let Some(existing) = cat
+                .pending_deletes
+                .iter_mut()
+                .find(|p| p.doc_id == delete.doc_id)
+            {
+                *existing = delete;
+            } else {
+                cat.pending_deletes.push(delete);
+            }
+        }
+        cat.updated_at = Utc::now();
+        let snapshot = cat.clone();
+        drop(cat);
+        self.persist(&snapshot);
+        snapshot
+    }
+
+    pub fn clear_pending_deletes(&self, doc_ids: &[String]) -> IndexCatalog {
+        if doc_ids.is_empty() {
+            return self.snapshot();
+        }
+        let mut cat = self.state.lock();
+        let removed = cat
+            .pending_deletes
+            .iter()
+            .filter(|p| doc_ids.iter().any(|id| id == &p.doc_id))
+            .count();
+        if removed == 0 {
+            return cat.clone();
+        }
+        cat.pending_deletes
+            .retain(|p| !doc_ids.iter().any(|id| id == &p.doc_id));
         cat.updated_at = Utc::now();
         let snapshot = cat.clone();
         drop(cat);

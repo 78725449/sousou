@@ -266,40 +266,31 @@ pub async fn build_search_tracked_links(
     out
 }
 
-/// 搜索页回调 `s:<qid>:<cat>:<vsub>:<sort>:<page>:<kind>:<minor>` 的唯一解析器
-/// （真实 Bot 分页/筛选与后台编排搜索回调预览共用）。
+/// 搜索页回调 `s:<qid>:<cat>:<vsub>:<sort>:<cursor>:<kind>:<minor>` 的唯一解析器
+/// （真实 Bot 翻页/筛选与后台编排搜索回调预览共用）。`cursor` 为空表示从第一页开始。
 pub(crate) struct SearchCallbackData<'a> {
     pub qid: &'a str,
     pub cat: &'a str,
     pub vsub: &'a str,
     pub sort: &'a str,
-    pub page: usize,
+    pub cursor: Option<&'a str>,
     pub kind: &'a str,
     pub minor: bool,
 }
 
 pub(crate) fn parse_search_callback(data: &str) -> Option<SearchCallbackData<'_>> {
-    // 同时兼容旧 `s|qid|...` 已发出消息。
-    let (rest, sep) = if let Some(r) = data.strip_prefix("s:") {
-        (r, ':')
-    } else if let Some(r) = data.strip_prefix("s|") {
-        (r, '|')
-    } else {
-        return None;
-    };
+    let rest = data.strip_prefix("s:").or_else(|| data.strip_prefix("s|"))?;
+    let sep = if data.starts_with("s:") { ':' } else { '|' };
     let mut it = rest.split(sep);
     let qid = it.next().unwrap_or("");
     let cat = it.next().unwrap_or("all");
     let vsub = it.next().unwrap_or("all");
     let sort = it.next().unwrap_or("rel");
-    let page = it
-        .next()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(1)
-        .max(1);
+    let cursor = it.next().unwrap_or("").trim();
+    let cursor = if cursor.is_empty() { None } else { Some(cursor) };
     let kind = it.next().unwrap_or("all");
     let minor = it.next().map(|s| s == "1").unwrap_or(false);
-    Some(SearchCallbackData { qid, cat, vsub, sort, page, kind, minor })
+    Some(SearchCallbackData { qid, cat, vsub, sort, cursor, kind, minor })
 }
 
 /// Renders one search result page (Telegram HTML) and its inline keyboard.
@@ -313,7 +304,7 @@ pub fn render_search_page(
 ) -> PageView {
     let mut html = String::with_capacity(2048);
     let query = escape_html(&truncate(resp.query.trim(), 30));
-    let pages = resp.total_candidates.div_ceil(resp.page_size.max(1)).max(1);
+    let pages = resp.total_pages.max(1);
 
     if resp.hits.is_empty() && resp.ranked_ads.is_empty() {
         html.push_str(&format!("🔎 <b>{query}</b>\n\n没有找到相关结果。\n"));
@@ -323,8 +314,8 @@ pub fn render_search_page(
         }
     } else {
         html.push_str(&format!("🔎 <b>{query}</b> · 共 {} 个结果", resp.total_candidates));
-        if resp.page > 1 {
-            html.push_str(&format!(" · 第 {}/{pages} 页", resp.page));
+        if resp.page_number > 1 {
+            html.push_str(&format!(" · 第 {}/{pages} 页", resp.page_number));
         }
         html.push('\n');
 
@@ -358,7 +349,7 @@ pub fn render_search_page(
         if resp.hits.is_empty() {
             html.push_str("暂无自然结果。\n");
         } else {
-            let offset = (resp.page - 1) * resp.page_size;
+            let offset = (resp.page_number.saturating_sub(1)) * resp.page_size;
             for (idx, hit) in resp.hits.iter().enumerate() {
                 let d = &hit.document;
                 let title = clean_title(&d.title, &d.peer_title, 34);
@@ -393,8 +384,12 @@ pub fn render_search_page(
     let vsub_code = req.video_filter.code();
     let mark = |on: bool, label: &str| if on { format!("✓{label}") } else { label.to_string() };
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
-    let cb = |kind: &str, vsub: &str, sort: &str, page: usize, minor: &str| {
-        format!("s:{qid}:all:{vsub}:{sort}:{page}:{kind}:{minor}")
+    // 新查询/切换分类/排序/过滤一律从第一页开始（空游标）；翻页只携带服务端签发的游标。
+    let cb = |kind: &str, vsub: &str, sort: &str, minor: &str| {
+        format!("s:{qid}:all:{vsub}:{sort}::{kind}:{minor}")
+    };
+    let cb_cursor = |kind: &str, vsub: &str, sort: &str, cursor: &str, minor: &str| {
+        format!("s:{qid}:all:{vsub}:{sort}:{cursor}:{kind}:{minor}")
     };
 
     const CATEGORY_BUTTONS: &[(&str, &str)] = &[
@@ -417,7 +412,7 @@ pub fn render_search_page(
                     let next = if on { "all" } else { *code };
                     ButtonSpec::callback(
                         mark(on, emoji),
-                        cb(next, "all", sort_code, 1, minor_code),
+                        cb(next, "all", sort_code, minor_code),
                     )
                 })
                 .collect(),
@@ -436,7 +431,7 @@ pub fn render_search_page(
                         let next = if on { "all" } else { *vc };
                         ButtonSpec::callback(
                             mark(on, label),
-                            cb("video", next, sort_code, 1, minor_code),
+                            cb("video", next, sort_code, minor_code),
                         )
                     })
                     .collect(),
@@ -454,7 +449,7 @@ pub fn render_search_page(
         };
         controls.push(ButtonSpec::callback(
             sort_label,
-            cb(kind_code, vsub_code, next_sort, 1, minor_code),
+            cb(kind_code, vsub_code, next_sort, minor_code),
         ));
         // 过滤 (minor content) toggle: 🔞 off -> on, 🔄 on -> off.
         let (next_minor, minor_label) = if req.minor_filter {
@@ -464,18 +459,18 @@ pub fn render_search_page(
         };
         controls.push(ButtonSpec::callback(
             minor_label,
-            cb(kind_code, vsub_code, sort_code, 1, next_minor),
+            cb(kind_code, vsub_code, sort_code, next_minor),
         ));
-        if resp.page > 1 {
+        if let Some(previous) = resp.previous_cursor.as_deref() {
             controls.push(ButtonSpec::callback(
                 "‹ 上一页",
-                cb(kind_code, vsub_code, sort_code, resp.page - 1, minor_code),
+                cb_cursor(kind_code, vsub_code, sort_code, previous, minor_code),
             ));
         }
-        if resp.has_next_page {
+        if let Some(next) = resp.next_cursor.as_deref() {
             controls.push(ButtonSpec::callback(
                 "下一页",
-                cb(kind_code, vsub_code, sort_code, resp.page + 1, minor_code),
+                cb_cursor(kind_code, vsub_code, sort_code, next, minor_code),
             ));
         }
         controls.push(ButtonSpec::callback("🏠 返回首页", "a:nav.start"));
@@ -575,21 +570,24 @@ mod tests {
     }
 
     #[test]
-    fn parses_search_callback_state_with_defaults() {
-        let parsed = parse_search_callback("s:qid1:all:photo:new:3:photo:1").unwrap();
+    fn parses_search_callback_state_with_cursor_and_empty_first_page() {
+        let parsed = parse_search_callback("s:qid1:all:photo:new:c1-0123456789abcdef:photo:1").unwrap();
         assert_eq!(parsed.qid, "qid1");
         assert_eq!(parsed.cat, "all");
         assert_eq!(parsed.vsub, "photo");
         assert_eq!(parsed.sort, "new");
-        assert_eq!(parsed.page, 3);
+        assert_eq!(parsed.cursor, Some("c1-0123456789abcdef"));
         assert_eq!(parsed.kind, "photo");
         assert!(parsed.minor);
+        let first = parse_search_callback("s:qid1:all:all:rel::all:0").unwrap();
+        assert_eq!(first.cursor, None, "empty cursor starts a fresh search");
         let legacy = parse_search_callback("s|qid2|channel").unwrap();
         assert_eq!(legacy.qid, "qid2");
         assert_eq!(legacy.cat, "channel");
-        assert_eq!(legacy.page, 1);
+        assert_eq!(legacy.cursor, None);
         assert!(!legacy.minor);
         assert!(parse_search_callback("a:ranking.board:newcomer").is_none());
+        assert!("s:1234567890:all:all:rel:c1-0123456789abcdef:channel:0".len() <= 64);
     }
 
     #[test]
@@ -600,9 +598,12 @@ mod tests {
             normalized_query: "测试".into(),
             extracted_codes: vec![],
             total_candidates: 25,
-            page: 1,
+            page_number: 1,
+            total_pages: 3,
             page_size: 10,
             has_next_page: has_next,
+            next_cursor: has_next.then(|| "c1-0123456789abcdef".to_string()),
+            previous_cursor: None,
             safe_ios_filtered_count: 0,
             latency_ms: 0,
             top_ad: None,
@@ -617,7 +618,7 @@ mod tests {
         let labels: Vec<&str> = row.iter().map(|b| b.text.as_str()).collect();
         assert_eq!(labels, vec!["🆕 最新", "🔞 过滤", "下一页", "🏠 返回首页"], "{labels:?}");
         assert_eq!(row.last().unwrap().target, "a:nav.start");
-        assert_eq!(row[2].target, "s:qid:all:all:rel:2:all:0");
+        assert_eq!(row[2].target, "s:qid:all:all:rel:c1-0123456789abcdef:all:0");
 
         let last = render_search_page(&resp(false), &req, "qid", None, None, PageContext::Private);
         let row = last.rows.iter().find(|r| r.iter().any(|b| b.text.contains("过滤"))).unwrap();
@@ -660,9 +661,12 @@ mod tests {
             normalized_query: "测试".into(),
             extracted_codes: vec![],
             total_candidates: 1,
-            page: 1,
+            page_number: 1,
+            total_pages: 1,
             page_size: 10,
             has_next_page: false,
+            next_cursor: None,
+            previous_cursor: None,
             safe_ios_filtered_count: 0,
             latency_ms: 1,
             top_ad: None,

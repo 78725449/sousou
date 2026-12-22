@@ -4210,6 +4210,7 @@ dependencies = [
  "sousou-core",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -4245,10 +4246,12 @@ dependencies = [
  "async-trait",
  "chrono",
  "dotenvy",
+ "hex",
  "parking_lot",
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "url",
  "uuid",

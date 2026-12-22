@@ -167,6 +167,7 @@ impl ApiError {
 impl From<SousouError> for ApiError {
     fn from(e: SousouError) -> Self {
         match e {
+            SousouError::InvalidCursor(m) => Self::bad_request(m),
             SousouError::NotFound(m) => Self::not_found(m),
             SousouError::InsufficientBalance { required, available } => Self {
                 status: StatusCode::CONFLICT,

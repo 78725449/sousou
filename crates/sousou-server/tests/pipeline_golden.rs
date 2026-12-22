@@ -1,4 +1,4 @@
-﻿use chrono::{TimeZone, Utc};
+use chrono::{TimeZone, Utc};
 use sousou_core::*;
 use sousou_index::SearchEngine;
 use sousou_storage::MemoryStorage;
@@ -97,8 +97,10 @@ async fn golden_search_pipeline_full_access_snapshot() {
         .await
         .unwrap();
     assert_eq!(resp.total_candidates, 4);
-    assert_eq!((resp.page, resp.page_size), (1, 4));
+    assert_eq!((resp.page_number, resp.page_size), (1, 4));
     assert!(!resp.has_next_page);
+    assert_eq!(resp.total_pages, 1);
+    assert!(resp.next_cursor.is_none());
     assert_eq!(resp.safe_ios_filtered_count, 0);
     let ids: Vec<&str> = resp.hits.iter().map(|h| h.document.doc_id.as_str()).collect();
     assert_eq!(ids, vec!["msg:-3101:2", "msg:-3101:1", "msg:-3102:1", "msg:-3103:1"]);
@@ -127,12 +129,65 @@ async fn golden_search_pipeline_safe_ios_and_next_page() {
         })
         .await
         .unwrap();
-    assert_eq!(resp.safe_ios_filtered_count, 1, "Safe-iOS hides the adult peer");
+    assert_eq!(
+        resp.safe_ios_filtered_count, 1,
+        "Safe-iOS hides the adult peer"
+    );
     assert_eq!(resp.total_candidates, 3);
     assert!(resp.has_next_page);
-    let ids: Vec<&str> = resp.hits.iter().map(|h| h.document.doc_id.as_str()).collect();
-    assert_eq!(ids, vec!["msg:-3101:2", "msg:-3101:1"]);
+    assert_eq!(resp.total_pages, 2);
+    assert_eq!(resp.page_number, 1);
+    assert!(resp.previous_cursor.is_none());
+    let page1_ids: Vec<String> = resp
+        .hits
+        .iter()
+        .map(|h| h.document.doc_id.clone())
+        .collect();
+    assert_eq!(page1_ids, vec!["msg:-3101:2", "msg:-3101:1"]);
     let rounded = |v: f64| (v * 1_000_000.0).round() / 1_000_000.0;
     let scores: Vec<f64> = resp.hits.iter().map(|h| rounded(h.score)).collect();
     assert_eq!(scores, vec![0.924894, 0.920115]);
+
+    let cursor = resp.next_cursor.clone().expect("next cursor");
+    assert!(cursor.starts_with("c1-"));
+    let page2 = engine
+        .search(SearchRequest {
+            raw_query: "量子计算".into(),
+            bot_profile: BotProfileMode::SafeIos,
+            page_size: 2,
+            record_search_log: false,
+            cursor: Some(cursor),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page2.page_number, 2);
+    assert_eq!(page2.total_pages, 2);
+    assert!(!page2.has_next_page);
+    assert!(page2.next_cursor.is_none());
+    assert!(page2.previous_cursor.is_some());
+    assert_eq!(page2.safe_ios_filtered_count, 1);
+    assert_eq!(page2.hits.len(), 1);
+    assert_eq!(page2.hits[0].document.doc_id, "msg:-3102:1");
+    assert!(page2.hits[0].score > 0.0);
+
+    // 上一页游标回到同一个快照的首页，结果顺序完全一致。
+    let back = engine
+        .search(SearchRequest {
+            raw_query: "量子计算".into(),
+            bot_profile: BotProfileMode::SafeIos,
+            page_size: 2,
+            record_search_log: false,
+            cursor: page2.previous_cursor.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(back.page_number, 1);
+    let back_ids: Vec<String> = back
+        .hits
+        .iter()
+        .map(|h| h.document.doc_id.clone())
+        .collect();
+    assert_eq!(back_ids, page1_ids);
 }

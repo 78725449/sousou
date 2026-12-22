@@ -149,7 +149,16 @@ pub struct IndexSplit {
     pub doc_mapping_uid: String,
 }
 
-/// 索引目录：记录当前 active split 与历史 split（用于重建、回滚与多节点路由）。
+/// 删除宽限期内的待物理清理文档。隐藏立即生效（索引文档改写为 is_indexed=0），
+/// 物理删除直到 `purge_after` 之后才执行，确保宽限期严格大于搜索游标 TTL。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingIndexDelete {
+    pub doc_id: String,
+    pub hidden_at: DateTime<Utc>,
+    pub purge_after: DateTime<Utc>,
+}
+
+/// 索引目录：记录当前 active split 与历史 split（用于重建、回滚、删除宽限期与多节点路由）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexCatalog {
     pub index_name: String,
@@ -157,6 +166,9 @@ pub struct IndexCatalog {
     pub active_split: Option<IndexSplit>,
     pub history: Vec<IndexSplit>,
     pub updated_at: DateTime<Utc>,
+    /// 已隐藏但仍在宽限期内的文档（持久化在 catalog.json，重启后继续生效）。
+    #[serde(default)]
+    pub pending_deletes: Vec<PendingIndexDelete>,
 }
 
 /// 查询计划（P0-2）：协调器按 catalog / 快照生成的本次查询叶子与预算。

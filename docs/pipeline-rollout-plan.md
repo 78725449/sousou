@@ -6,7 +6,7 @@
 
 | # | 业务线 | 实际路径 | 现状断点 |
 |---|---|---|---|
-| L1 | 用户搜索（Bot 私聊/群内/Inline + MiniApp） | 入口身份/封禁 → 建 `search_tasks` → `SearchEngine::search`（QueryHydrator→Candidate→Feature→Filter→Score→Slot→SideEffect）→ 广告（top_ad / button_sponsor / ranked_ads）→ 归因 token → 渲染 → 点击/曝光事件 + 热词 | 页码重算无钉住快照；无准入/成本/QualityFactor；无失败分类与兜底管线；标注未进索引；无分面计数；查询仅基础布尔词法 |
+| L1 | 用户搜索（Bot 私聊/群内/Inline + MiniApp） | 入口身份/封禁 → 建 `search_tasks` → `SearchEngine::search`（QueryHydrator→Candidate→Feature→Filter→Score→Slot→SideEffect）→ 广告（top_ad / button_sponsor / ranked_ads）→ 归因 token → 渲染 → 点击/曝光事件 + 热词 | ✅ 请求级快照 + 版本化游标 + 删除宽限（B04，page 双轨已移除）；✅ 失败分类 + FailOpenPolicy + 备份管线；✅ 标注投影进索引。仍缺：QueryCost/资源分池与 QualityFactor 生产启用、更深候选窗口调优、分面计数；查询仍为基础布尔词法（phrase/exclude/range 待 B06） |
 | L2 | 收录审核（频道/群组） | 提交 → `admission_reviews` → 首屏探测 + rule_gate + 可选 AI 初筛 → 人工抽屉（通过/驳回）→ full 入队 → F 完成后通知 | 审核结论未落统一标注；人工修正不回写标注；规则/AI/人工无合并优先级契约 |
 | L3 | 采集入库（主动/被动） | `crawl_submissions` 队列（shallow/full）→ 租约/续约/围栏 → WebMirror/MPTProto → 别名/规模闸门 → 规则/AI → 批写 Tantivy/向量 → `CrawlCheckpoint` 双游标 → 完成策略 → F → 通知 | 发布与 checkpoint 非原子、无发布锁；无 time-to-search；无 split 元数据；限速仅进程内 |
 | L4 | 内容索引与可见性 | 全量 `indexed_documents` + 单条/主体开关 + 读时 `document_marks/peer_marks` | 标记不落库不入索引；可见性判断散落各处、无统一原因码 |
@@ -23,7 +23,7 @@
 |---|---|---|
 | P0-0 统一标注层 | L3 入库同步 + L2 抽屉 + L4 内容索引 + L1 过滤/分面 + L5 聚合 + L6 解释 | 审核抽屉看到同一套标注与证据；内容索引标记由标注派生；搜索可按标注筛；主体画像有原料 |
 | P0-7 索引字段与查询能力 | L1 搜索、L4 内容索引 | 分面计数、时间范围、短语/排除、卡片高亮摘要 |
-| P0-2 快照 + 游标 + 删除宽限期 | L1 翻页、L6 换一批/浏览 | 并发写入时翻页不重不漏；为多节点分页打底 |
+| P0-2 快照 + 游标 + 删除宽限期 | L1 翻页、L6 换一批/浏览 | 🟡 Node 0 本地已落（B04）：并发写入/删除期间翻页不重不漏；删除宽限期 > 游标 TTL；共享存储/远程 leaf 留 B03 |
 | P0-3 准入控制 + 成本模型 | L1 搜索、L6 发现 | 高并发下内存有界、慢查询先限、P95 可控 |
 | P0-4 失败分类 + FailOpen + 备份管线 | L1 搜索、L6 发现 | 主排失败回退基础关键词；发现回退热词/榜单 |
 | P0-5 Visibility Policy Engine | L4/L1/L6/L2/举报 | 统一原因码；安全红线硬前置；散落 if 收口 |
@@ -38,7 +38,7 @@
 - 验收：同一内容在抽屉/内容索引/搜索卡同源一致；人工改一处三处同步；≥2 个搜索筛选项由索引字段驱动；旧 `marks.rs` 读时推导删除；版本重打可跑通。
 - 风险控制：第一批只启用 15~20 个 key；高基数不进索引；回填+对账。
 
-### Wave B — 搜索稳态（P0-1 前置 + P0-2 + P0-3 + P0-4）
+### Wave B — 搜索稳态（P0-1 前置 + P0-2 + P0-3 + P0-4）｜🟡 P0-2 本地（B04）与 P0-4 主链已落；P0-1 共享 Catalog、P0-3 资源预算与 B07 待做
 - 范围：P0-1 SplitMetadata/Catalog 前置；SearchPlan / SearchCoordinator / LeafSearcher 本地 fan-out；查询级快照 + 版本化游标（page→cursor，Bot/MiniApp 一次性改，不留双轨）+ 删除宽限期；按资源分池预算 + 简化 QueryCost + QualityFactor（先 shadow 观测再启用阈值）+ 查询向量 single-flight；失败分类 + FailOpenPolicy + 备份管线（搜索主链已落，发现页显式降级待补）。
 - 验收：并发写入翻页无重漏；注入失败仍有结果；压测内存有界、P95 与错误分类可看。
 

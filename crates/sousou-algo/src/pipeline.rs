@@ -1,12 +1,14 @@
 use crate::ads::AdAuctionEngine;
 use crate::query::QueryHydrator;
+use crate::search_snapshot::{SearchSnapshotPack, SearchSnapshotStore};
+use async_trait::async_trait;
 use crate::simhash::hamming_distance;
 use chrono::Utc;
 use futures::future::join_all;
 use sousou_core::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// 搜索管线配置：召回窗口与超时等可调参数（产品面共享，不写死在调用方）。
 #[derive(Debug, Clone)]
@@ -18,6 +20,10 @@ pub struct SearchPipelineConfig {
     pub source_timeout_ms: u64,
     /// 自然结果 D/E/F/G 分层配额（D→G 顺序）；默认来自 `DEFAULT_TIER_QUOTAS`，可由 `app_settings` 覆盖。
     pub tier_quotas: [usize; 4],
+    /// 搜索快照包与版本化游标的保留时间（必须小于索引删除宽限期）。
+    pub cursor_ttl: Duration,
+    /// 单节点内存中最多保留的快照包数量。
+    pub max_cursor_packs: usize,
 }
 
 impl Default for SearchPipelineConfig {
@@ -29,6 +35,8 @@ impl Default for SearchPipelineConfig {
             max_page_size: 30,
             source_timeout_ms: 1500,
             tier_quotas: DEFAULT_TIER_QUOTAS,
+            cursor_ttl: sousou_core::search_cursor_ttl(),
+            max_cursor_packs: sousou_core::search_cursor_max_packs(),
         }
     }
 }
@@ -36,6 +44,13 @@ impl Default for SearchPipelineConfig {
 impl SearchPipelineConfig {
     pub fn recall_limit(&self, page: usize, page_size: usize) -> usize {
         (page * page_size * self.recall_multiplier).clamp(self.recall_min, self.recall_max)
+    }
+
+    /// 一次搜索会话的候选池大小：按配置上限一次性召回并在快照内物化，
+    /// 后续翻页不再按页码重算召回窗口（没有 page 漂移）。
+    pub fn snapshot_recall_limit(&self, page_size: usize) -> usize {
+        let pages_at_cap = self.recall_max.div_ceil(page_size.max(1)).max(1);
+        self.recall_limit(pages_at_cap, page_size)
     }
 }
 
@@ -94,6 +109,126 @@ fn tier_quotas(page_size: usize, ad_count: usize, base: [usize; 4]) -> [usize; 4
     quotas
 }
 
+/// 无原生快照能力的候选源（当前向量 adapter）用实时包装器接入统一快照契约；
+/// 整次查询的稳定分页由上层快照包兜底。
+struct LiveCandidateSnapshot {
+    source: Arc<dyn CandidateSource>,
+}
+
+#[async_trait]
+impl CandidateSnapshot for LiveCandidateSnapshot {
+    fn source_name(&self) -> &'static str {
+        self.source.source_name()
+    }
+
+    fn snapshot_generation(&self) -> Option<u64> {
+        self.source.snapshot_generation()
+    }
+
+    async fn retrieve(
+        &self,
+        query: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> Result<Vec<RecalledCandidate>> {
+        self.source.retrieve(query, request, limit).await
+    }
+}
+
+/// 一次查询钉住的 leaf 集合（本地 Tantivy Searcher 或未来远程 leaf 的快照句柄）。
+#[derive(Clone)]
+pub struct PinnedLeafSearcher {
+    pub name: &'static str,
+    pub source: Arc<dyn CandidateSnapshot>,
+}
+
+/// 已钉住快照的协调器。`build_plan` 与召回都读取同一批 pinned leaf。
+#[derive(Clone)]
+pub struct PinnedSearchCoordinator {
+    leaves: Vec<PinnedLeafSearcher>,
+    timeout: Duration,
+    snapshot_generation: u64,
+}
+
+impl PinnedSearchCoordinator {
+    pub fn leaves(&self) -> &[PinnedLeafSearcher] {
+        &self.leaves
+    }
+
+    pub fn snapshot_generation(&self) -> u64 {
+        self.snapshot_generation
+    }
+
+    pub fn build_plan(&self, limit: usize) -> SearchPlan {
+        SearchPlan {
+            plan_id: format!(
+                "{}:g{}:l{}",
+                LEXICAL_INDEX_NAME,
+                self.snapshot_generation,
+                self.leaves.len()
+            ),
+            index_name: LEXICAL_INDEX_NAME.to_string(),
+            snapshot_generation: self.snapshot_generation,
+            candidate_leaves: self.leaves.iter().map(|l| l.name.to_string()).collect(),
+            per_leaf_limit: limit.max(1),
+            created_at: Utc::now(),
+        }
+    }
+
+    pub async fn gather_with_plan(
+        &self,
+        hydrated: &HydratedQuery,
+        request: &SearchRequest,
+        plan: &SearchPlan,
+    ) -> (HashMap<String, RecalledCandidate>, usize) {
+        let futs = self
+            .leaves
+            .iter()
+            .filter(|leaf| plan.candidate_leaves.iter().any(|name| name == leaf.name))
+            .map(|leaf| {
+                let src = leaf.source.clone();
+                let timeout = self.timeout;
+                let limit = plan.per_leaf_limit;
+                async move {
+                    let name = src.source_name();
+                    match tokio::time::timeout(timeout, src.retrieve(hydrated, request, limit)).await {
+                        Ok(Ok(batch)) => Some((name, batch)),
+                        Ok(Err(e)) => {
+                            tracing::warn!(target: "search_pipeline", source = name, error = %e, "candidate source failed (fail-open)");
+                            None
+                        }
+                        Err(_) => {
+                            tracing::warn!(target: "search_pipeline", source = name, timeout_ms = timeout.as_millis() as u64, "candidate source timed out (fail-open)");
+                            None
+                        }
+                    }
+                }
+            });
+        let batches = join_all(futs).await;
+        let mut merged: HashMap<String, RecalledCandidate> = HashMap::new();
+        let mut ok_sources = 0usize;
+        for (_, batch) in batches.into_iter().flatten() {
+            ok_sources += 1;
+            for cand in batch {
+                merged
+                    .entry(cand.document.doc_id.clone())
+                    .and_modify(|existing| {
+                        if cand.lexical_rank.is_some() {
+                            existing.lexical_rank = cand.lexical_rank;
+                            existing.lexical_score = existing.lexical_score.max(cand.lexical_score);
+                        }
+                        if cand.vector_rank.is_some() {
+                            existing.vector_rank = cand.vector_rank;
+                            existing.vector_score = existing.vector_score.max(cand.vector_score);
+                        }
+                    })
+                    .or_insert(cand);
+            }
+        }
+        (merged, ok_sources)
+    }
+}
+
 /// P0-2 LeafSearcher：本地叶子检索器（Node 0 直接包 CandidateSource；远程 searcher 未来只换 adapter）。
 #[derive(Clone)]
 pub struct LeafSearcher {
@@ -111,70 +246,83 @@ impl SearchCoordinator {
     pub fn new(sources: Vec<Arc<dyn CandidateSource>>, timeout_ms: u64) -> Self {
         let leaves = sources
             .into_iter()
-            .map(|source| LeafSearcher { name: source.source_name(), source })
+            .map(|source| LeafSearcher {
+                name: source.source_name(),
+                source,
+            })
             .collect();
-        Self { leaves, timeout: std::time::Duration::from_millis(timeout_ms.max(1)) }
+        Self {
+            leaves,
+            timeout: std::time::Duration::from_millis(timeout_ms.max(1)),
+        }
     }
-    pub fn leaves(&self) -> &[LeafSearcher] { &self.leaves }
-    pub fn build_plan(&self, limit: usize) -> SearchPlan {
-        let snapshot_generation = self.leaves.iter()
+    pub fn leaves(&self) -> &[LeafSearcher] {
+        &self.leaves
+    }
+
+    /// 钉住全部候选源当前快照。Tantivy adapter 返回固定 Searcher；其它源包一层实时适配器。
+    pub fn pin(&self) -> PinnedSearchCoordinator {
+        let leaves: Vec<PinnedLeafSearcher> = self
+            .leaves
+            .iter()
+            .map(|leaf| {
+                let snapshot = leaf.source.pin_snapshot().unwrap_or_else(|| {
+                    Arc::new(LiveCandidateSnapshot {
+                        source: leaf.source.clone(),
+                    })
+                });
+                PinnedLeafSearcher {
+                    name: leaf.name,
+                    source: snapshot,
+                }
+            })
+            .collect();
+        let snapshot_generation = leaves
+            .iter()
             .filter_map(|leaf| leaf.source.snapshot_generation())
             .max()
             .unwrap_or(0);
-        SearchPlan {
-            plan_id: format!("{}:g{}:l{}", LEXICAL_INDEX_NAME, snapshot_generation, self.leaves.len()),
-            index_name: LEXICAL_INDEX_NAME.to_string(),
+        PinnedSearchCoordinator {
+            leaves,
+            timeout: self.timeout,
             snapshot_generation,
-            candidate_leaves: self.leaves.iter().map(|l| l.name.to_string()).collect(),
-            per_leaf_limit: limit.max(1),
-            created_at: Utc::now(),
         }
     }
-    pub async fn gather(&self, hydrated: &HydratedQuery, request: &SearchRequest, limit: usize) -> (HashMap<String, RecalledCandidate>, usize) {
-        let plan = self.build_plan(limit);
-        self.gather_with_plan(hydrated, request, &plan).await
+
+    pub fn build_plan(&self, limit: usize) -> SearchPlan {
+        self.pin().build_plan(limit)
     }
-    pub async fn gather_with_plan(&self, hydrated: &HydratedQuery, request: &SearchRequest, plan: &SearchPlan) -> (HashMap<String, RecalledCandidate>, usize) {
-        let futs = self.leaves.iter()
-            .filter(|leaf| plan.candidate_leaves.iter().any(|name| name == leaf.name))
-            .map(|leaf| {
-                let src = leaf.source.clone();
-                let timeout = self.timeout;
-                let limit = plan.per_leaf_limit;
-                async move {
-                    let name = src.source_name();
-                    match tokio::time::timeout(timeout, src.retrieve(hydrated, request, limit)).await {
-                        Ok(Ok(batch)) => Some((name, batch)),
-                        Ok(Err(e)) => { tracing::warn!(target: "search_pipeline", source = name, error = %e, "candidate source failed (fail-open)"); None }
-                        Err(_) => { tracing::warn!(target: "search_pipeline", source = name, timeout_ms = timeout.as_millis() as u64, "candidate source timed out (fail-open)"); None }
-                    }
-                }
-            });
-        let batches = join_all(futs).await;
-        let mut merged: HashMap<String, RecalledCandidate> = HashMap::new();
-        let mut ok_sources = 0usize;
-        for (_, batch) in batches.into_iter().flatten() {
-            ok_sources += 1;
-            for cand in batch {
-                merged.entry(cand.document.doc_id.clone())
-                    .and_modify(|existing| {
-                        if cand.lexical_rank.is_some() { existing.lexical_rank = cand.lexical_rank; existing.lexical_score = existing.lexical_score.max(cand.lexical_score); }
-                        if cand.vector_rank.is_some() { existing.vector_rank = cand.vector_rank; existing.vector_score = existing.vector_score.max(cand.vector_score); }
-                    })
-                    .or_insert(cand);
-            }
-        }
-        (merged, ok_sources)
+
+    pub async fn gather(
+        &self,
+        hydrated: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> (HashMap<String, RecalledCandidate>, usize) {
+        let pinned = self.pin();
+        let plan = pinned.build_plan(limit);
+        pinned.gather_with_plan(hydrated, request, &plan).await
     }
+
+    pub async fn gather_with_plan(
+        &self,
+        hydrated: &HydratedQuery,
+        request: &SearchRequest,
+        plan: &SearchPlan,
+    ) -> (HashMap<String, RecalledCandidate>, usize) {
+        self.pin().gather_with_plan(hydrated, request, plan).await
+    }
+
     pub fn lexical_only(&self) -> SearchCoordinator {
-        let sources: Vec<Arc<dyn CandidateSource>> = self.leaves.iter()
+        let sources: Vec<Arc<dyn CandidateSource>> = self
+            .leaves
+            .iter()
             .filter(|leaf| leaf.name.to_ascii_lowercase().contains("lexical"))
             .map(|leaf| leaf.source.clone())
             .collect();
         SearchCoordinator::new(sources, self.timeout.as_millis() as u64)
     }
 }
-
 /// 兼容旧命名：搜索管线内部持有 SearchCoordinator。
 pub type CandidateProvider = SearchCoordinator;
 
@@ -527,23 +675,22 @@ impl ScoringPolicy {
     }
 }
 
-pub struct SlotOutcome {
-    pub page_hits: Vec<RankedHit>,
-    pub has_next_page: bool,
+pub struct SlotPlan {
+    /// 所有自然结果页（首页可能因广告少于 page_size；末页可不满）。
+    pub pages: Vec<Vec<RankedHit>>,
     pub total_candidates: usize,
     pub ad_count_for_page: usize,
     pub keyword_rank_ad_count: usize,
 }
 
 /// SlotPolicy：DiversitySelector（SimHash / 视频指纹折叠 + 同主体每页上限）
-/// + 广告位扣减 + D/E/F/G 分层配额 + 分页。
+/// + 广告位扣减 + D/E/F/G 分层配额。一次性物化完整分页快照，之后翻页只读快照。
 pub struct SlotPolicy;
 
 impl SlotPolicy {
-    pub async fn select(
+    pub async fn materialize(
         storage: &dyn StorageRepository,
         weights: &RankingWeights,
-        page: usize,
         page_size: usize,
         hydrated: &HydratedQuery,
         req: &SearchRequest,
@@ -551,8 +698,9 @@ impl SlotPolicy {
         tier_by_doc: &HashMap<String, u8>,
         tier_quotas_base: [usize; 4],
         has_top_ad: bool,
-    ) -> SlotOutcome {
+    ) -> SlotPlan {
         let w = weights;
+        let page_size = page_size.max(1);
         let mut selected: Vec<RankedHit> = Vec::new();
         let mut peer_page_counts: HashMap<i64, usize> = HashMap::new();
 
@@ -589,7 +737,7 @@ impl SlotPolicy {
 
         let keyword_norm = normalize_keyword(&req.raw_query);
         let mut keyword_rank_ad_count = 0usize;
-        if page == 1 && !keyword_norm.is_empty() {
+        if !keyword_norm.is_empty() {
             let now = Utc::now();
             let candidates = storage
                 .list_active_keyword_rank_candidates(&keyword_norm, now, 200)
@@ -603,11 +751,7 @@ impl SlotPolicy {
                 .filter(|o| o.rank_position.is_some() && !o.target_url.trim().is_empty())
                 .count();
         }
-        let ad_count_for_page = if page == 1 {
-            usize::from(has_top_ad) + keyword_rank_ad_count
-        } else {
-            0
-        };
+        let ad_count_for_page = usize::from(has_top_ad) + keyword_rank_ad_count;
 
         let total_candidates = selected.len();
         let mut buckets: [std::collections::VecDeque<RankedHit>; 4] = Default::default();
@@ -622,9 +766,11 @@ impl SlotPolicy {
                 _ => unranked.push_back(hit),
             }
         }
-        let mut page_hits: Vec<RankedHit> = Vec::new();
-        for p in 1..=page {
-            let ad_n = if p == 1 { ad_count_for_page } else { 0 };
+
+        let mut pages: Vec<Vec<RankedHit>> = Vec::new();
+        let mut page_no = 1usize;
+        loop {
+            let ad_n = if page_no == 1 { ad_count_for_page } else { 0 };
             let q = tier_quotas(page_size, ad_n, tier_quotas_base);
             let mut current: Vec<RankedHit> = Vec::new();
             for i in 0..4 {
@@ -654,22 +800,28 @@ impl SlotPolicy {
                     break;
                 }
             }
-            if p == page {
-                page_hits = current;
+            let has_more = buckets.iter().any(|b| !b.is_empty()) || !unranked.is_empty();
+            if current.is_empty() && !has_more {
+                break;
+            }
+            pages.push(current);
+            if !has_more {
+                break;
+            }
+            page_no += 1;
+            if page_no > 10_000 {
+                break;
             }
         }
-        let has_next_page = buckets.iter().any(|b| !b.is_empty()) || !unranked.is_empty();
 
-        SlotOutcome {
-            page_hits,
-            has_next_page,
+        SlotPlan {
+            pages,
             total_candidates,
             ad_count_for_page,
             keyword_rank_ad_count,
         }
     }
 }
-
 pub struct SideEffectOutcome {
     pub ranked_ads: Vec<RankedAdSlot>,
 }
@@ -686,6 +838,33 @@ impl SideEffectSink {
         page_hits: &[RankedHit],
         top_ad: Option<&SponsoredSlot>,
         button_sponsor: Option<&SponsoredSlot>,
+        total_candidates: usize,
+        latency_ms: u64,
+    ) -> SideEffectOutcome {
+        Self::emit_with_ranked_ads(
+            storage,
+            req,
+            page,
+            page_hits,
+            top_ad,
+            button_sponsor,
+            None,
+            total_candidates,
+            latency_ms,
+        )
+        .await
+    }
+
+    /// 游标翻页使用首页快照里固化的关键词排名广告，不再现查广告表，保持快照一致。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn emit_with_ranked_ads(
+        storage: &dyn StorageRepository,
+        req: &SearchRequest,
+        page: usize,
+        page_hits: &[RankedHit],
+        top_ad: Option<&SponsoredSlot>,
+        button_sponsor: Option<&SponsoredSlot>,
+        precomputed_ranked_ads: Option<&[RankedAdSlot]>,
         total_candidates: usize,
         latency_ms: u64,
     ) -> SideEffectOutcome {
@@ -835,63 +1014,104 @@ impl SideEffectSink {
         }
 
         let mut ranked_ads: Vec<RankedAdSlot> = Vec::new();
-        if page == 1 && !keyword_norm.is_empty() {
-            let now = Utc::now();
-            let candidates = storage
-                .list_active_keyword_rank_candidates(&keyword_norm, now, 200)
-                .await
-                .unwrap_or_default();
-            let best_keyword = candidates.first().map(|o| normalize_keyword(&o.keyword));
-            let orders: Vec<AdOrder> = candidates
-                .into_iter()
-                .filter(|o| Some(normalize_keyword(&o.keyword)) == best_keyword)
-                .take(AD_KEYWORD_RANK_COUNT as usize)
-                .collect();
-            for order in orders {
-                let Some(rank) = order.rank_position else { continue };
-                if order.target_url.trim().is_empty() {
-                    continue;
+        if page == 1 {
+            if let Some(precomputed) = precomputed_ranked_ads {
+                for ad in precomputed {
+                    let matched_keyword = if ad.keyword_norm.is_empty() {
+                        keyword_norm.clone()
+                    } else {
+                        ad.keyword_norm.clone()
+                    };
+                    let mut event = TrafficEvent {
+                        event_type: TRAFFIC_EVENT_IMPRESSION.to_string(),
+                        occurred_at: Some(Utc::now()),
+                        received_at: Some(Utc::now()),
+                        tg_user_id: req.tg_user_id,
+                        identity_source: event_identity.clone(),
+                        traffic_token: req.traffic_token.clone(),
+                        search_task_id: req.search_task_id,
+                        order_id: Some(ad.order_id),
+                        entry_kind: event_entry_kind.clone(),
+                        surface: "search".to_string(),
+                        bot_username: event_bot.to_string(),
+                        source_chat_id: req.source_group_id,
+                        source_group_id: req.source_group_id,
+                        target_kind: "ad_order".to_string(),
+                        target_ref: ad.order_id.to_string(),
+                        target_url: ad.target_url.clone(),
+                        placement: AD_KIND_KEYWORD_RANK.to_string(),
+                        rank_position: Some(ad.rank),
+                        query_norm: keyword_norm.clone(),
+                        matched_keyword_norm: matched_keyword.clone(),
+                        attribution_level: event_attribution.clone(),
+                        ..TrafficEvent::default()
+                    };
+                    if let Some(task_id) = req.search_task_id {
+                        event = event
+                            .with_dedupe(format!("imp:ad:{task_id}:{}:{}", ad.order_id, ad.rank));
+                    }
+                    events.push(event);
+                    ranked_ads.push(ad.clone());
                 }
-                let matched_keyword = normalize_keyword(&order.keyword);
-                let mut event = TrafficEvent {
-                    event_type: TRAFFIC_EVENT_IMPRESSION.to_string(),
-                    occurred_at: Some(Utc::now()),
-                    received_at: Some(Utc::now()),
-                    tg_user_id: req.tg_user_id,
-                    identity_source: event_identity.clone(),
-                    traffic_token: req.traffic_token.clone(),
-                    search_task_id: req.search_task_id,
-                    order_id: Some(order.id),
-                    entry_kind: event_entry_kind.clone(),
-                    surface: "search".to_string(),
-                    bot_username: event_bot.to_string(),
-                    source_chat_id: req.source_group_id,
-                    source_group_id: req.source_group_id,
-                    target_kind: "ad_order".to_string(),
-                    target_ref: order.id.to_string(),
-                    target_url: order.target_url.clone(),
-                    placement: AD_KIND_KEYWORD_RANK.to_string(),
-                    rank_position: Some(rank),
-                    query_norm: keyword_norm.clone(),
-                    matched_keyword_norm: matched_keyword.clone(),
-                    attribution_level: event_attribution.clone(),
-                    ..TrafficEvent::default()
-                };
-                if let Some(task_id) = req.search_task_id {
-                    event = event.with_dedupe(format!("imp:ad:{task_id}:{}:{rank}", order.id));
+            } else if !keyword_norm.is_empty() {
+                let now = Utc::now();
+                let candidates = storage
+                    .list_active_keyword_rank_candidates(&keyword_norm, now, 200)
+                    .await
+                    .unwrap_or_default();
+                let best_keyword = candidates.first().map(|o| normalize_keyword(&o.keyword));
+                let orders: Vec<AdOrder> = candidates
+                    .into_iter()
+                    .filter(|o| Some(normalize_keyword(&o.keyword)) == best_keyword)
+                    .take(AD_KEYWORD_RANK_COUNT as usize)
+                    .collect();
+                for order in orders {
+                    let Some(rank) = order.rank_position else {
+                        continue;
+                    };
+                    if order.target_url.trim().is_empty() {
+                        continue;
+                    }
+                    let matched_keyword = normalize_keyword(&order.keyword);
+                    let mut event = TrafficEvent {
+                        event_type: TRAFFIC_EVENT_IMPRESSION.to_string(),
+                        occurred_at: Some(Utc::now()),
+                        received_at: Some(Utc::now()),
+                        tg_user_id: req.tg_user_id,
+                        identity_source: event_identity.clone(),
+                        traffic_token: req.traffic_token.clone(),
+                        search_task_id: req.search_task_id,
+                        order_id: Some(order.id),
+                        entry_kind: event_entry_kind.clone(),
+                        surface: "search".to_string(),
+                        bot_username: event_bot.to_string(),
+                        source_chat_id: req.source_group_id,
+                        source_group_id: req.source_group_id,
+                        target_kind: "ad_order".to_string(),
+                        target_ref: order.id.to_string(),
+                        target_url: order.target_url.clone(),
+                        placement: AD_KIND_KEYWORD_RANK.to_string(),
+                        rank_position: Some(rank),
+                        query_norm: keyword_norm.clone(),
+                        matched_keyword_norm: matched_keyword.clone(),
+                        attribution_level: event_attribution.clone(),
+                        ..TrafficEvent::default()
+                    };
+                    if let Some(task_id) = req.search_task_id {
+                        event = event.with_dedupe(format!("imp:ad:{task_id}:{}:{rank}", order.id));
+                    }
+                    events.push(event);
+                    ranked_ads.push(RankedAdSlot {
+                        order_id: order.id,
+                        rank,
+                        title: order.title.clone(),
+                        target_url: order.target_url.clone(),
+                        advertiser: format!("UID:{}", order.owner_tg_uid),
+                        keyword_norm: matched_keyword.clone(),
+                    });
                 }
-                events.push(event);
-                ranked_ads.push(RankedAdSlot {
-                    order_id: order.id,
-                    rank,
-                    title: order.title.clone(),
-                    target_url: order.target_url.clone(),
-                    advertiser: format!("UID:{}", order.owner_tg_uid),
-                    keyword_norm: matched_keyword.clone(),
-                });
             }
         }
-
         for (placement, ad) in [("search_top", top_ad), ("button_sponsor", button_sponsor)] {
             let Some(ad) = ad else { continue };
             let mut event = TrafficEvent {
@@ -972,6 +1192,7 @@ pub struct HomeMixerPipeline {
     weights: SharedWeights,
     config: SearchPipelineConfig,
     quality: Arc<QualityFactor>,
+    snapshots: SearchSnapshotStore,
 }
 
 impl HomeMixerPipeline {
@@ -981,7 +1202,13 @@ impl HomeMixerPipeline {
         sources: Vec<Arc<dyn CandidateSource>>,
         weights: SharedWeights,
     ) -> Self {
-        Self::with_config(storage, embedder, sources, weights, SearchPipelineConfig::default())
+        Self::with_config(
+            storage,
+            embedder,
+            sources,
+            weights,
+            SearchPipelineConfig::default(),
+        )
     }
 
     pub fn with_config(
@@ -994,6 +1221,7 @@ impl HomeMixerPipeline {
         let hydrator = QueryHydrator::new(storage.clone(), embedder);
         let ads = AdAuctionEngine::new(storage.clone());
         let candidates = CandidateProvider::new(sources, config.source_timeout_ms);
+        let snapshots = SearchSnapshotStore::new(config.cursor_ttl, config.max_cursor_packs);
         Self {
             hydrator,
             candidates,
@@ -1002,6 +1230,7 @@ impl HomeMixerPipeline {
             weights,
             config,
             quality: Arc::new(QualityFactor::from_env()),
+            snapshots,
         }
     }
 
@@ -1014,16 +1243,157 @@ impl HomeMixerPipeline {
         self.config.tier_quotas = quotas;
     }
 
+    fn page_size_for(&self, req: &SearchRequest) -> usize {
+        req.page_size.clamp(1, self.config.max_page_size)
+    }
+
+    fn response_from_pack(
+        &self,
+        pack: &SearchSnapshotPack,
+        page_number: usize,
+        hits: Vec<RankedHit>,
+        ranked_ads: Vec<RankedAdSlot>,
+        top_ad: Option<SponsoredSlot>,
+        button_sponsor: Option<SponsoredSlot>,
+        next_cursor: Option<String>,
+        previous_cursor: Option<String>,
+        latency_ms: u64,
+    ) -> SearchResponse {
+        SearchResponse {
+            query: pack.query.clone(),
+            normalized_query: pack.normalized_query.clone(),
+            extracted_codes: pack.extracted_codes.clone(),
+            total_candidates: pack.total_candidates,
+            page_number,
+            total_pages: pack.total_pages(),
+            page_size: pack.page_size,
+            has_next_page: next_cursor.is_some(),
+            next_cursor,
+            previous_cursor,
+            safe_ios_filtered_count: pack.safe_ios_filtered_count,
+            latency_ms,
+            top_ad,
+            button_sponsor,
+            ranked_ads,
+            hits,
+            degraded: pack.degraded,
+            degraded_reason: pack.degraded_reason.clone(),
+        }
+    }
+
+    fn store_pack_and_issue_next(&self, pack: Arc<SearchSnapshotPack>) -> Option<String> {
+        if pack.total_pages() <= 1 {
+            return None;
+        }
+        self.snapshots.put_pack(pack.clone());
+        self.snapshots.issue_page(&pack.snapshot_id, 2)
+    }
+
+    /// 游标翻页：只解析并读取首页钉住的快照包，不再重跑召回/排序/槽位。
+    async fn execute_cursor_page(
+        &self,
+        req: SearchRequest,
+        started: Instant,
+        page_size: usize,
+    ) -> Result<(SearchResponse, PipelineMetrics)> {
+        let token = req.cursor.as_deref().unwrap_or_default();
+        let fingerprint = cursor_query_fingerprint(&req, page_size);
+        let resolved = self.snapshots.resolve(token, &fingerprint)?;
+        let pack = resolved.pack;
+        let page_number = resolved.record.page_number;
+        let hits = pack.page_hits(page_number).to_vec();
+        let is_first = page_number == 1;
+        let top_ad = if is_first { pack.top_ad.clone() } else { None };
+        let button_sponsor = if is_first {
+            pack.button_sponsor.clone()
+        } else {
+            None
+        };
+        let precomputed_ads = if is_first {
+            Some(pack.ranked_ads.as_slice())
+        } else {
+            None
+        };
+
+        let t_effects = Instant::now();
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let effects = SideEffectSink::emit_with_ranked_ads(
+            self.storage.as_ref(),
+            &req,
+            page_number,
+            &hits,
+            top_ad.as_ref(),
+            button_sponsor.as_ref(),
+            precomputed_ads,
+            pack.total_candidates,
+            elapsed_ms,
+        )
+        .await;
+        let effects_us = t_effects.elapsed().as_micros() as u64;
+
+        let next_cursor = if page_number < pack.total_pages() {
+            self.snapshots
+                .issue_page(&pack.snapshot_id, page_number + 1)
+        } else {
+            None
+        };
+        let previous_cursor = if page_number > 1 {
+            self.snapshots
+                .issue_page(&pack.snapshot_id, page_number - 1)
+        } else {
+            None
+        };
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let response = self.response_from_pack(
+            &pack,
+            page_number,
+            hits,
+            if is_first {
+                effects.ranked_ads
+            } else {
+                Vec::new()
+            },
+            top_ad,
+            button_sponsor,
+            next_cursor,
+            previous_cursor,
+            latency_ms,
+        );
+        let metrics = PipelineMetrics {
+            candidates: 0,
+            visible: 0,
+            selected: pack.total_candidates,
+            hits: response.hits.len(),
+            safe_ios_filtered: pack.safe_ios_filtered_count,
+            source_count: 0,
+            effects_us,
+            ..Default::default()
+        };
+        tracing::debug!(
+            target: "search_pipeline",
+            query = %pack.query,
+            page = page_number,
+            page_size,
+            snapshot_generation = pack.snapshot_generation,
+            hits = response.hits.len(),
+            effects_us,
+            "search cursor page served from pinned snapshot"
+        );
+        Ok((response, metrics))
+    }
+
     /// 对外搜索入口：主链路失败且失败类别允许 fail-open 时，走备份词法管线（P0-4）。
     pub async fn execute(&self, req: SearchRequest) -> Result<SearchResponse> {
         let started = Instant::now();
         match self.execute_with_metrics(req.clone()).await {
             Ok((resp, _)) => {
-                self.quality.observe(started.elapsed().as_millis() as u64, resp.degraded);
+                self.quality
+                    .observe(started.elapsed().as_millis() as u64, resp.degraded);
                 Ok(resp)
             }
             Err(primary_err) => {
-                self.quality.observe(started.elapsed().as_millis() as u64, true);
+                self.quality
+                    .observe(started.elapsed().as_millis() as u64, true);
                 let kind = classify_search_error(&primary_err);
                 if !fail_open_policy(kind) {
                     tracing::warn!(target: "search_pipeline", failure = kind.as_str(), error = %primary_err, "search failed (fail-loud)");
@@ -1042,10 +1412,15 @@ impl HomeMixerPipeline {
     }
 
     /// 备份检索管线（P0-4）：不依赖存储画像/扩展/广告/副作用；词法召回 → 过滤 → 白盒排序 → 槽位。
+    /// 同样生成请求级快照包与游标，降级结果也能稳定翻页。
     pub async fn execute_backup(&self, req: SearchRequest) -> Result<SearchResponse> {
+        if req.cursor.is_some() {
+            return Err(SousouError::InvalidCursor(
+                "backup pipeline only serves fresh searches; continue with the pinned snapshot cursor".into(),
+            ));
+        }
         let started = Instant::now();
-        let page = req.page.max(1);
-        let page_size = req.page_size.clamp(1, self.config.max_page_size);
+        let page_size = self.page_size_for(&req);
         let normalized = crate::query::normalize_cjk(&req.raw_query);
         let extracted_codes = crate::video_vertical::extract_media_codes(&normalized);
         let hydrated = HydratedQuery {
@@ -1060,20 +1435,40 @@ impl HomeMixerPipeline {
             forced_peer_id: None,
             adult_affinity: None,
         };
-        let recall_limit = ((self.config.recall_limit(page, page_size) as f64) * self.quality.multiplier()).round().max(1.0) as usize;
+        let recall_limit = ((self.config.snapshot_recall_limit(page_size) as f64)
+            * self.quality.multiplier())
+        .round()
+        .max(1.0) as usize;
         let provider = self.candidates.lexical_only();
-        let (merged, source_count) = provider.gather(&hydrated, &req, recall_limit).await;
+        let pinned = provider.pin();
+        if pinned.leaves().is_empty() {
+            return Err(SousouError::Internal(
+                "backup pipeline: no lexical source available".into(),
+            ));
+        }
+        let plan = pinned.build_plan(recall_limit);
+        let (merged, source_count) = pinned.gather_with_plan(&hydrated, &req, &plan).await;
         if source_count == 0 {
-            return Err(SousouError::Internal("backup pipeline: no lexical source available".into()));
+            return Err(SousouError::Internal(
+                "backup pipeline: no lexical source available".into(),
+            ));
         }
         let features = FeatureProvider::hydrate(self.storage.as_ref(), &merged).await;
-        let (visible, safe_ios_filtered_count) = FilterPolicy::filter(&req, &hydrated, &features, merged);
+        let (visible, safe_ios_filtered_count) =
+            FilterPolicy::filter(&req, &hydrated, &features, merged);
         let w = self.weights.read().clone();
-        let scored = ScoringPolicy::rank(self.storage.as_ref(), &w, &req, &hydrated, &features, visible).await;
-        let slot = SlotPolicy::select(
+        let scored = ScoringPolicy::rank(
             self.storage.as_ref(),
             &w,
-            page,
+            &req,
+            &hydrated,
+            &features,
+            visible,
+        )
+        .await;
+        let slot = SlotPolicy::materialize(
+            self.storage.as_ref(),
+            &w,
             page_size,
             &hydrated,
             &req,
@@ -1083,23 +1478,37 @@ impl HomeMixerPipeline {
             false,
         )
         .await;
-        Ok(SearchResponse {
-            query: req.raw_query,
-            normalized_query: hydrated.normalized_text,
-            extracted_codes: hydrated.extracted_codes,
-            total_candidates: slot.total_candidates,
-            page,
+
+        let pack = Arc::new(SearchSnapshotPack {
+            snapshot_id: format!("snap-{}", uuid::Uuid::new_v4().simple()),
+            snapshot_generation: plan.snapshot_generation,
+            query_fingerprint: cursor_query_fingerprint(&req, page_size),
+            query: req.raw_query.clone(),
+            normalized_query: hydrated.normalized_text.clone(),
+            extracted_codes: hydrated.extracted_codes.clone(),
             page_size,
-            has_next_page: slot.has_next_page,
-            safe_ios_filtered_count,
-            latency_ms: started.elapsed().as_millis() as u64,
+            total_candidates: slot.total_candidates,
+            pages: slot.pages,
             top_ad: None,
             button_sponsor: None,
             ranked_ads: Vec::new(),
-            hits: slot.page_hits,
+            safe_ios_filtered_count,
             degraded: true,
             degraded_reason: Some("backup:lexical_only".to_string()),
-        })
+        });
+        let next_cursor = self.store_pack_and_issue_next(pack.clone());
+        let hits = pack.page_hits(1).to_vec();
+        Ok(self.response_from_pack(
+            &pack,
+            1,
+            hits,
+            Vec::new(),
+            None,
+            None,
+            next_cursor,
+            None,
+            started.elapsed().as_millis() as u64,
+        ))
     }
 
     /// 与 `execute` 同路径，同时返回阶段指标（诊断/测试/后续观测面板使用）。
@@ -1108,18 +1517,25 @@ impl HomeMixerPipeline {
         req: SearchRequest,
     ) -> Result<(SearchResponse, PipelineMetrics)> {
         let started = Instant::now();
-        let page = req.page.max(1);
-        let page_size = req.page_size.clamp(1, self.config.max_page_size);
+        let page_size = self.page_size_for(&req);
+        if req.cursor.is_some() {
+            return self.execute_cursor_page(req, started, page_size).await;
+        }
 
         // Stage 1: Query Hydration
         let t0 = Instant::now();
         let hydrated = self.hydrator.hydrate(&req).await?;
         let hydrate_us = t0.elapsed().as_micros() as u64;
 
-        // Stage 2: Multi-source candidate retrieval (fail-open per source)
-        let recall_limit = ((self.config.recall_limit(page, page_size) as f64) * self.quality.multiplier()).round().max(1.0) as usize;
+        // Stage 2: Request-scoped pinned snapshot + multi-source retrieval (fail-open per source)
+        let pinned = self.candidates.pin();
+        let recall_limit = ((self.config.snapshot_recall_limit(page_size) as f64)
+            * self.quality.multiplier())
+        .round()
+        .max(1.0) as usize;
+        let plan = pinned.build_plan(recall_limit);
         let t1 = Instant::now();
-        let (merged, source_count) = self.candidates.gather(&hydrated, &req, recall_limit).await;
+        let (merged, source_count) = pinned.gather_with_plan(&hydrated, &req, &plan).await;
         let candidates_us = t1.elapsed().as_micros() as u64;
         let candidate_count = merged.len();
 
@@ -1149,18 +1565,13 @@ impl HomeMixerPipeline {
         .await;
         let score_us = t4.elapsed().as_micros() as u64;
 
-        let (top_ad, button_sponsor) = if page == 1 {
-            self.ads.select_ads(&hydrated, req.bot_profile).await
-        } else {
-            (None, None)
-        };
+        let (top_ad, button_sponsor) = self.ads.select_ads(&hydrated, req.bot_profile).await;
 
-        // Stage 6: Diversity / quota / paging
+        // Stage 6: Diversity / quota / complete snapshot pagination
         let t5 = Instant::now();
-        let slot = SlotPolicy::select(
+        let slot = SlotPolicy::materialize(
             self.storage.as_ref(),
             &w,
-            page,
             page_size,
             &hydrated,
             &req,
@@ -1171,15 +1582,16 @@ impl HomeMixerPipeline {
         )
         .await;
         let slot_us = t5.elapsed().as_micros() as u64;
+        let first_page_hits = slot.pages.first().cloned().unwrap_or_default();
 
-        // Stage 7: Side effects (never block the response on write failures)
+        // Stage 7: Side effects for the first page (never block response on write failures)
         let t6 = Instant::now();
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let effects = SideEffectSink::emit(
             self.storage.as_ref(),
             &req,
-            page,
-            &slot.page_hits,
+            1,
+            &first_page_hits,
             top_ad.as_ref(),
             button_sponsor.as_ref(),
             slot.total_candidates,
@@ -1188,12 +1600,42 @@ impl HomeMixerPipeline {
         .await;
         let effects_us = t6.elapsed().as_micros() as u64;
 
+        let pack = Arc::new(SearchSnapshotPack {
+            snapshot_id: format!("snap-{}", uuid::Uuid::new_v4().simple()),
+            snapshot_generation: plan.snapshot_generation,
+            query_fingerprint: cursor_query_fingerprint(&req, page_size),
+            query: req.raw_query.clone(),
+            normalized_query: hydrated.normalized_text.clone(),
+            extracted_codes: hydrated.extracted_codes.clone(),
+            page_size,
+            total_candidates: slot.total_candidates,
+            pages: slot.pages,
+            top_ad: top_ad.clone(),
+            button_sponsor: button_sponsor.clone(),
+            ranked_ads: effects.ranked_ads.clone(),
+            safe_ios_filtered_count,
+            degraded: false,
+            degraded_reason: None,
+        });
+        let next_cursor = self.store_pack_and_issue_next(pack.clone());
         let latency_ms = started.elapsed().as_millis() as u64;
+        let response = self.response_from_pack(
+            &pack,
+            1,
+            first_page_hits,
+            effects.ranked_ads,
+            top_ad,
+            button_sponsor,
+            next_cursor,
+            None,
+            latency_ms,
+        );
+
         let metrics = PipelineMetrics {
             candidates: candidate_count,
             visible: visible_count,
             selected: slot.total_candidates,
-            hits: slot.page_hits.len(),
+            hits: response.hits.len(),
             safe_ios_filtered: safe_ios_filtered_count,
             source_count,
             hydrate_us,
@@ -1207,8 +1649,9 @@ impl HomeMixerPipeline {
         tracing::debug!(
             target: "search_pipeline",
             query = %req.raw_query,
-            page,
+            page = 1usize,
             page_size,
+            snapshot_generation = plan.snapshot_generation,
             candidates = metrics.candidates,
             visible = metrics.visible,
             selected = metrics.selected,
@@ -1225,30 +1668,9 @@ impl HomeMixerPipeline {
             "search pipeline finished"
         );
 
-        Ok((
-            SearchResponse {
-                query: req.raw_query,
-                normalized_query: hydrated.normalized_text,
-                extracted_codes: hydrated.extracted_codes,
-                total_candidates: slot.total_candidates,
-                page,
-                page_size,
-                has_next_page: slot.has_next_page,
-                safe_ios_filtered_count,
-                latency_ms,
-                top_ad,
-                button_sponsor,
-                ranked_ads: effects.ranked_ads,
-                hits: slot.page_hits,
-                degraded: false,
-                degraded_reason: None,
-            },
-            metrics,
-        ))
+        Ok((response, metrics))
     }
 }
-
-
 #[cfg(test)]
 mod tests {
     use super::*;

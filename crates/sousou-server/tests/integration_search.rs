@@ -472,7 +472,6 @@ async fn keyword_rank_active_order_is_delivered_on_exact_search_with_idempotent_
 
     let req = SearchRequest {
         raw_query: keyword.into(),
-        page: 1,
         page_size: 8,
         tg_user_id: Some(owner),
         bot_profile: BotProfileMode::FullAccess,
@@ -551,7 +550,6 @@ async fn keyword_rank_exact_wins_and_combo_keyword_backfills_as_related_impressi
 
     let combo_req = SearchRequest {
         raw_query: combo_query.clone(),
-        page: 1,
         page_size: 8,
         tg_user_id: Some(owner),
         bot_profile: BotProfileMode::FullAccess,
@@ -602,7 +600,6 @@ async fn keyword_rank_exact_wins_and_combo_keyword_backfills_as_related_impressi
 
     let exact_req = SearchRequest {
         raw_query: combo_query,
-        page: 1,
         page_size: 8,
         tg_user_id: Some(owner),
         bot_profile: BotProfileMode::FullAccess,

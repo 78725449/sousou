@@ -20,6 +20,9 @@ pub enum SousouError {
     #[error("insufficient balance: required {required} cents, available {available} cents")]
     InsufficientBalance { required: i64, available: i64 },
 
+    #[error("invalid search cursor: {0}")]
+    InvalidCursor(String),
+
     #[error("not found: {0}")]
     NotFound(String),
 

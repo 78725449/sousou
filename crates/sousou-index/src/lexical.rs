@@ -5,6 +5,8 @@ use sousou_algo::{normalize_cjk, GLOBAL_JIEBA};
 use sousou_core::*;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 use tantivy::collector::TopDocs;
 use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, TermQuery};
 use tantivy::schema::{
@@ -76,12 +78,8 @@ impl Tokenizer for SousouJiebaTokenizer {
     }
 }
 
-/// Twitter `Earlybird` equivalent: real-time inverted index powered by Tantivy + custom Chinese/Code tokenizer.
-pub struct TantivyLexicalIndex {
-    index: Index,
-    reader: IndexReader,
-    writer: Mutex<IndexWriter>,
-    catalog: LocalIndexCatalog,
+#[derive(Clone)]
+struct LexicalFields {
     f_doc_id: Field,
     f_doc_kind: Field,
     f_is_indexed: Field,
@@ -98,8 +96,32 @@ pub struct TantivyLexicalIndex {
     f_payload_json: Field,
 }
 
+/// 被钉住的 Tantivy 查询快照：Searcher + 字段句柄 + 捕获时的 catalog 世代。
+/// 在本次查询的召回/排序期间，并发 commit/reload 不会改变它看到的数据。
+struct TantivyLexicalSnapshot {
+    index: Index,
+    searcher: tantivy::Searcher,
+    generation: u64,
+    fields: LexicalFields,
+}
+
+/// Twitter `Earlybird` equivalent: real-time inverted index powered by Tantivy + custom Chinese/Code tokenizer.
+pub struct TantivyLexicalIndex {
+    index: Index,
+    reader: IndexReader,
+    writer: Mutex<IndexWriter>,
+    catalog: LocalIndexCatalog,
+    fields: LexicalFields,
+    /// 隐藏立即生效；物理删除延迟到宽限期之后（必须大于游标 TTL）。
+    delete_grace: Duration,
+}
+
 impl TantivyLexicalIndex {
     pub fn open_or_in_ram(dir_path: Option<&str>) -> Result<Self> {
+        Self::open_with_grace(dir_path, sousou_core::index_delete_grace())
+    }
+
+    fn open_with_grace(dir_path: Option<&str>, delete_grace: Duration) -> Result<Self> {
         let mut schema_builder = Schema::builder();
 
         let text_indexing = TextFieldIndexing::default()
@@ -153,11 +175,7 @@ impl TantivyLexicalIndex {
 
         let catalog = LocalIndexCatalog::open(LEXICAL_INDEX_NAME, LEXICAL_MAPPING_VERSION, dir_path);
 
-        Ok(Self {
-            index,
-            reader,
-            writer: Mutex::new(writer),
-            catalog,
+        let fields = LexicalFields {
             f_doc_id,
             f_doc_kind,
             f_is_indexed,
@@ -172,6 +190,14 @@ impl TantivyLexicalIndex {
             f_body,
             f_media_codes,
             f_payload_json,
+        };
+        Ok(Self {
+            index,
+            reader,
+            writer: Mutex::new(writer),
+            catalog,
+            fields,
+            delete_grace,
         })
     }
 
@@ -189,6 +215,60 @@ impl TantivyLexicalIndex {
         self.upsert_documents_projected(&[(doc, projection)])
     }
 
+    fn write_document_to_writer(
+        &self,
+        writer: &mut IndexWriter,
+        doc: &IndexedDocument,
+        projection: &sousou_core::DocumentProjection,
+    ) -> Result<()> {
+        let payload = serde_json::to_string(doc)
+            .map_err(|e| SousouError::Index(format!("serialize doc failed: {e}")))?;
+        writer.delete_term(Term::from_field_text(self.fields.f_doc_id, &doc.doc_id));
+        let mut tdoc = doc!(
+            self.fields.f_doc_id => doc.doc_id.as_str(),
+            self.fields.f_doc_kind => doc.doc_kind.as_str(),
+            self.fields.f_is_indexed => if doc.is_indexed() { "1" } else { "0" },
+            self.fields.f_title => doc.title.as_str(),
+            self.fields.f_peer_title => doc.peer_title.as_str(),
+            self.fields.f_body => doc.body.as_str(),
+            self.fields.f_payload_json => payload,
+        );
+        let media_kind = match doc.doc_kind {
+            DocKind::Video => "video",
+            DocKind::Photo => "photo",
+            DocKind::Audio => "audio",
+            DocKind::File => "file",
+            DocKind::Sticker => "sticker",
+            _ => "none",
+        };
+        let has_media = if matches!(
+            doc.doc_kind,
+            DocKind::Video | DocKind::Photo | DocKind::Audio | DocKind::File | DocKind::Sticker
+        ) {
+            "1"
+        } else {
+            "0"
+        };
+        tdoc.add_u64(
+            self.fields.f_posted_at,
+            doc.published_at.timestamp().max(0) as u64,
+        );
+        tdoc.add_text(self.fields.f_media_kind, media_kind);
+        tdoc.add_text(self.fields.f_has_media, has_media);
+        tdoc.add_u64(self.fields.f_risk_bits, projection.risk_bits);
+        for tag in &projection.risk_tags {
+            tdoc.add_text(self.fields.f_risk_tags, tag.as_str());
+        }
+        tdoc.add_i64(self.fields.f_source_peer_id, doc.peer_id);
+        for code in &doc.media_codes {
+            tdoc.add_text(self.fields.f_media_codes, code.to_ascii_uppercase());
+        }
+        writer
+            .add_document(tdoc)
+            .map(|_| ())
+            .map_err(|e| SousouError::Index(format!("tantivy add_document failed: {e}")))
+    }
+
     /// 批量写入（规则标注已由调用方统一计算，risk_bits / risk_tags 直接投影）：一次 commit + reader reload。
     /// Tantivy 面向批量提交；逐条 commit 会制造大量小段并拖慢全量采集。
     pub fn upsert_documents_projected(
@@ -198,50 +278,19 @@ impl TantivyLexicalIndex {
         if docs.is_empty() {
             return Ok(());
         }
+        let _ = self.purge_expired_deletions();
         let mut writer = self.writer.lock();
         let mut min_ts = u64::MAX;
         let mut max_ts = 0u64;
         let mut tags: BTreeSet<String> = BTreeSet::new();
+        let mut doc_ids: Vec<String> = Vec::with_capacity(docs.len());
         for (doc, projection) in docs {
             let ts = doc.published_at.timestamp().max(0) as u64;
             min_ts = min_ts.min(ts);
             max_ts = max_ts.max(ts);
             tags.insert(doc.doc_kind.as_str().to_string());
-            let payload = serde_json::to_string(doc)
-                .map_err(|e| SousouError::Index(format!("serialize doc failed: {e}")))?;
-            writer.delete_term(Term::from_field_text(self.f_doc_id, &doc.doc_id));
-            let mut tdoc = doc!(
-                self.f_doc_id => doc.doc_id.as_str(),
-                self.f_doc_kind => doc.doc_kind.as_str(),
-                self.f_is_indexed => if doc.is_indexed() { "1" } else { "0" },
-                self.f_title => doc.title.as_str(),
-                self.f_peer_title => doc.peer_title.as_str(),
-                self.f_body => doc.body.as_str(),
-                self.f_payload_json => payload,
-            );
-            let media_kind = match doc.doc_kind {
-                DocKind::Video => "video",
-                DocKind::Photo => "photo",
-                DocKind::Audio => "audio",
-                DocKind::File => "file",
-                DocKind::Sticker => "sticker",
-                _ => "none",
-            };
-            let has_media = if matches!(doc.doc_kind, DocKind::Video | DocKind::Photo | DocKind::Audio | DocKind::File | DocKind::Sticker) { "1" } else { "0" };
-            tdoc.add_u64(self.f_posted_at, doc.published_at.timestamp().max(0) as u64);
-            tdoc.add_text(self.f_media_kind, media_kind);
-            tdoc.add_text(self.f_has_media, has_media);
-            tdoc.add_u64(self.f_risk_bits, projection.risk_bits);
-            for tag in &projection.risk_tags {
-                tdoc.add_text(self.f_risk_tags, tag.as_str());
-            }
-            tdoc.add_i64(self.f_source_peer_id, doc.peer_id);
-            for code in &doc.media_codes {
-                tdoc.add_text(self.f_media_codes, code.to_ascii_uppercase());
-            }
-            writer
-                .add_document(tdoc)
-                .map_err(|e| SousouError::Index(format!("tantivy add_document failed: {e}")))?;
+            doc_ids.push(doc.doc_id.clone());
+            self.write_document_to_writer(&mut writer, doc, projection)?;
         }
         writer
             .commit()
@@ -254,13 +303,198 @@ impl TantivyLexicalIndex {
         } else {
             None
         };
-        self.catalog.record_commit_with(
+        // 同一文档被重新写入（例如索引开关重新打开）时，取消它的待物理删除标记。
+        let pending: Vec<PendingIndexDelete> = self
+            .catalog
+            .snapshot()
+            .pending_deletes
+            .into_iter()
+            .filter(|p| !doc_ids.iter().any(|id| id == &p.doc_id))
+            .collect();
+        self.catalog.record_commit_with_pending(
             self.reader.searcher().num_docs(),
             time_range,
             tags.into_iter().collect(),
+            Some(pending),
         );
         drop(writer);
         Ok(())
+    }
+
+    fn load_doc_from_searcher(
+        &self,
+        searcher: &tantivy::Searcher,
+        doc_id: &str,
+    ) -> Option<IndexedDocument> {
+        let term = Term::from_field_text(self.fields.f_doc_id, doc_id);
+        let query = TermQuery::new(term, IndexRecordOption::Basic);
+        let top = searcher
+            .search(&query, &TopDocs::with_limit(1).order_by_score())
+            .ok()?;
+        let (_, addr) = top.first()?;
+        let retrieved = searcher.doc::<TantivyDocument>(*addr).ok()?;
+        let json = retrieved
+            .get_first(self.fields.f_payload_json)
+            .and_then(|v| v.as_str())?;
+        serde_json::from_str::<IndexedDocument>(json).ok()
+    }
+
+    /// 宽限期到期后的物理删除。隐藏已在 `remove_documents` 时立即生效，
+    /// 这里只回收不再被任何游标依赖的索引项；可重复调用（幂等）。
+    pub fn purge_expired_deletions(&self) -> Result<usize> {
+        let now = chrono::Utc::now();
+        let due_ids: Vec<String> = self
+            .catalog
+            .snapshot()
+            .pending_deletes
+            .into_iter()
+            .filter(|p| p.purge_after <= now)
+            .map(|p| p.doc_id)
+            .collect();
+        if due_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut writer = self.writer.lock();
+        let all_pending = self.catalog.snapshot().pending_deletes;
+        let searcher = self.reader.searcher();
+        let mut delete_ids: Vec<String> = Vec::new();
+        for id in &due_ids {
+            // 防御性校验：如果同 ID 已被重新索引为可见文档，只清 pending，不误删新文档。
+            let visible = self
+                .load_doc_from_searcher(&searcher, id)
+                .is_some_and(|doc| doc.is_indexed());
+            if !visible {
+                delete_ids.push(id.clone());
+            }
+        }
+        let remaining: Vec<PendingIndexDelete> = all_pending
+            .into_iter()
+            .filter(|p| !due_ids.iter().any(|id| id == &p.doc_id))
+            .collect();
+        if delete_ids.is_empty() {
+            self.catalog.record_commit_with_pending(
+                self.reader.searcher().num_docs(),
+                None,
+                Vec::new(),
+                Some(remaining),
+            );
+            drop(writer);
+            return Ok(0);
+        }
+        for id in &delete_ids {
+            writer.delete_term(Term::from_field_text(self.fields.f_doc_id, id));
+        }
+        writer
+            .commit()
+            .map_err(|e| SousouError::Index(format!("tantivy purge commit failed: {e}")))?;
+        let _ = self.reader.reload();
+        self.catalog.record_commit_with_pending(
+            self.reader.searcher().num_docs(),
+            None,
+            Vec::new(),
+            Some(remaining),
+        );
+        drop(writer);
+        Ok(delete_ids.len())
+    }
+
+    /// 立即隐藏、延迟物理删除（删除宽限期 > 游标 TTL）。
+    /// 旧游标读取自己请求时钉住的快照包，因此不受这次隐藏/删除影响；新搜索立即看不到。
+    pub fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {
+        if doc_ids.is_empty() {
+            return Ok(());
+        }
+        let _ = self.purge_expired_deletions();
+        let mut writer = self.writer.lock();
+        let now = chrono::Utc::now();
+        let grace = chrono::Duration::from_std(self.delete_grace)
+            .unwrap_or_else(|_| chrono::Duration::seconds(DEFAULT_INDEX_DELETE_GRACE_SECS as i64));
+        let purge_after = now + grace;
+        let searcher = self.reader.searcher();
+        let mut changed = false;
+        let mut new_pending: Vec<PendingIndexDelete> = Vec::new();
+        for id in doc_ids {
+            let Some(mut doc) = self.load_doc_from_searcher(&searcher, id) else {
+                continue;
+            };
+            if doc.is_indexed() {
+                doc.status = PEER_STATUS_HIDDEN.to_string();
+                self.write_document_to_writer(
+                    &mut writer,
+                    &doc,
+                    &sousou_core::DocumentProjection::default(),
+                )?;
+                changed = true;
+            }
+            new_pending.push(PendingIndexDelete {
+                doc_id: id.clone(),
+                hidden_at: now,
+                purge_after,
+            });
+        }
+        if !changed && new_pending.is_empty() {
+            drop(writer);
+            return Ok(());
+        }
+        let existing = self.catalog.snapshot().pending_deletes;
+        let mut pending = existing;
+        for delete in new_pending {
+            if let Some(slot) = pending.iter_mut().find(|p| p.doc_id == delete.doc_id) {
+                if delete.purge_after > slot.purge_after {
+                    slot.purge_after = delete.purge_after;
+                }
+            } else {
+                pending.push(delete);
+            }
+        }
+        if changed {
+            writer
+                .commit()
+                .map_err(|e| SousouError::Index(format!("tantivy hide commit failed: {e}")))?;
+            let _ = self.reader.reload();
+            self.catalog.record_commit_with_pending(
+                self.reader.searcher().num_docs(),
+                None,
+                Vec::new(),
+                Some(pending),
+            );
+        } else {
+            self.catalog.queue_deletes(pending);
+        }
+        drop(writer);
+        Ok(())
+    }
+
+    /// 在当前 writer 锁保护下钉住 searcher 与 catalog 世代，供一次查询稳定读取。
+    pub fn pin_current_snapshot(&self) -> Arc<dyn CandidateSnapshot> {
+        let _ = self.purge_expired_deletions();
+        let _guard = self.writer.lock();
+        let cat = self.catalog.snapshot();
+        let generation = cat.active_split.as_ref().map(|s| s.generation).unwrap_or(0);
+        let searcher = self.reader.searcher();
+        Arc::new(TantivyLexicalSnapshot {
+            index: self.index.clone(),
+            searcher,
+            generation,
+            fields: self.fields.clone(),
+        })
+    }
+
+    /// 当前索引目录快照（split 世代 / DocMapping 版本）。
+    pub fn catalog_snapshot(&self) -> IndexCatalog {
+        self.catalog.snapshot()
+    }
+
+    /// 当前不可变索引快照信息；每次查询用 `reader.searcher()` 固定一个一致视图。
+    pub fn index_snapshot(&self) -> IndexSnapshot {
+        let cat = self.catalog.snapshot();
+        let searcher = self.reader.searcher();
+        IndexSnapshot {
+            index_name: cat.index_name,
+            doc_mapping_version: cat.doc_mapping_version,
+            generation: cat.active_split.as_ref().map(|s| s.generation).unwrap_or(0),
+            doc_count: searcher.num_docs(),
+        }
     }
 
     /// 批量写入：供重建 / 测试等未单独计算标注的调用方（内部只算一次标注）。
@@ -282,41 +516,6 @@ impl TantivyLexicalIndex {
             .collect();
         self.upsert_documents_projected(&projected)
     }
-
-    /// Removes documents from the inverted index (takedown / moderation).
-    pub fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {
-        if doc_ids.is_empty() {
-            return Ok(());
-        }
-        let mut writer = self.writer.lock();
-        for id in doc_ids {
-            writer.delete_term(Term::from_field_text(self.f_doc_id, id));
-        }
-        writer
-            .commit()
-            .map_err(|e| SousouError::Index(format!("tantivy commit failed: {e}")))?;
-        drop(writer);
-        let _ = self.reader.reload();
-        self.catalog.record_commit(self.reader.searcher().num_docs());
-        Ok(())
-    }
-
-    /// 当前索引目录快照（split 世代 / DocMapping 版本）。
-    pub fn catalog_snapshot(&self) -> IndexCatalog {
-        self.catalog.snapshot()
-    }
-
-    /// 当前不可变索引快照信息；每次查询用 `reader.searcher()` 固定一个一致视图。
-    pub fn index_snapshot(&self) -> IndexSnapshot {
-        let cat = self.catalog.snapshot();
-        let searcher = self.reader.searcher();
-        IndexSnapshot {
-            index_name: cat.index_name,
-            doc_mapping_version: cat.doc_mapping_version,
-            generation: cat.active_split.as_ref().map(|s| s.generation).unwrap_or(0),
-            doc_count: searcher.num_docs(),
-        }
-    }
 }
 
 #[async_trait]
@@ -326,10 +525,11 @@ impl CandidateSource for TantivyLexicalIndex {
     }
 
     fn snapshot_generation(&self) -> Option<u64> {
-        self.catalog
-            .snapshot()
-            .active_split
-            .map(|s| s.generation)
+        self.catalog.snapshot().active_split.map(|s| s.generation)
+    }
+
+    fn pin_snapshot(&self) -> Option<Arc<dyn CandidateSnapshot>> {
+        Some(self.pin_current_snapshot())
     }
 
     async fn retrieve(
@@ -339,163 +539,202 @@ impl CandidateSource for TantivyLexicalIndex {
         limit: usize,
     ) -> Result<Vec<RecalledCandidate>> {
         let searcher = self.reader.searcher();
+        retrieve_with_searcher(&self.index, &searcher, &self.fields, query, request, limit).await
+    }
+}
 
-        let mut parser =
-            QueryParser::for_index(&self.index, vec![self.f_title, self.f_peer_title, self.f_body]);
-        parser.set_field_boost(self.f_title, 3.0);
-        parser.set_field_boost(self.f_peer_title, 1.8);
-        parser.set_field_boost(self.f_body, 1.0);
+#[async_trait]
+impl CandidateSnapshot for TantivyLexicalSnapshot {
+    fn source_name(&self) -> &'static str {
+        "tantivy_earlybird_lexical"
+    }
 
-        let mut full_q_str = query.normalized_text.clone();
-        for syn in &query.expanded_terms {
-            full_q_str.push(' ');
-            full_q_str.push_str(syn);
+    fn snapshot_generation(&self) -> Option<u64> {
+        Some(self.generation)
+    }
+
+    async fn retrieve(
+        &self,
+        query: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> Result<Vec<RecalledCandidate>> {
+        retrieve_with_searcher(
+            &self.index,
+            &self.searcher,
+            &self.fields,
+            query,
+            request,
+            limit,
+        )
+        .await
+    }
+}
+
+async fn retrieve_with_searcher(
+    index: &Index,
+    searcher: &tantivy::Searcher,
+    fields: &LexicalFields,
+    query: &HydratedQuery,
+    request: &SearchRequest,
+    limit: usize,
+) -> Result<Vec<RecalledCandidate>> {
+    let mut parser = QueryParser::for_index(
+        index,
+        vec![fields.f_title, fields.f_peer_title, fields.f_body],
+    );
+    parser.set_field_boost(fields.f_title, 3.0);
+    parser.set_field_boost(fields.f_peer_title, 1.8);
+    parser.set_field_boost(fields.f_body, 1.0);
+
+    let mut full_q_str = query.normalized_text.clone();
+    for syn in &query.expanded_terms {
+        full_q_str.push(' ');
+        full_q_str.push_str(syn);
+    }
+
+    let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+    if !full_q_str.trim().is_empty() {
+        if let Ok(parsed_q) = parser.parse_query(&full_q_str) {
+            clauses.push((Occur::Should, parsed_q));
         }
+    }
 
-        let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
-        if !full_q_str.trim().is_empty() {
-            if let Ok(parsed_q) = parser.parse_query(&full_q_str) {
-                clauses.push((Occur::Should, parsed_q));
-            }
-        }
+    // High-boost exact media code term clauses (e.g. SSNI-888 / FC2-PPV-3192841)
+    for code in &query.extracted_codes {
+        let term = Term::from_field_text(fields.f_media_codes, &code.to_ascii_uppercase());
+        let tq = TermQuery::new(term, IndexRecordOption::Basic);
+        clauses.push((
+            Occur::Should,
+            Box::new(tantivy::query::BoostQuery::new(Box::new(tq), 6.0)),
+        ));
+    }
 
-        // High-boost exact media code term clauses (e.g. SSNI-888 / FC2-PPV-3192841)
-        for code in &query.extracted_codes {
-            let term = Term::from_field_text(self.f_media_codes, &code.to_ascii_uppercase());
-            let tq = TermQuery::new(term, IndexRecordOption::Basic);
-            clauses.push((
-                Occur::Should,
-                Box::new(tantivy::query::BoostQuery::new(Box::new(tq), 6.0)),
-            ));
-        }
+    if clauses.is_empty() {
+        return Ok(Vec::new());
+    }
 
-        if clauses.is_empty() {
-            return Ok(Vec::new());
-        }
+    let text_bool = BooleanQuery::new(clauses);
+    let mut must: Vec<(Occur, Box<dyn Query>)> =
+        vec![(Occur::Must, Box::new(text_bool) as Box<dyn Query>)];
 
-        let text_bool = BooleanQuery::new(clauses);
-        let mut must: Vec<(Occur, Box<dyn Query>)> =
-            vec![(Occur::Must, Box::new(text_bool) as Box<dyn Query>)];
-
-        // 既有 kind 筛选：媒体子类型走 media_kind + has_media fast field；其余走 doc_kind。
-        if let Some(kind) = request.kind_filter() {
-            if matches!(
-                kind,
-                DocKind::Video | DocKind::Photo | DocKind::Audio | DocKind::File | DocKind::Sticker
-            ) {
-                must.push((
-                    Occur::Must,
-                    Box::new(TermQuery::new(
-                        Term::from_field_text(self.f_media_kind, kind.as_str()),
-                        IndexRecordOption::Basic,
-                    )),
-                ));
-                must.push((
-                    Occur::Must,
-                    Box::new(TermQuery::new(
-                        Term::from_field_text(self.f_has_media, "1"),
-                        IndexRecordOption::Basic,
-                    )),
-                ));
-            } else {
-                must.push((
-                    Occur::Must,
-                    Box::new(TermQuery::new(
-                        Term::from_field_text(self.f_doc_kind, kind.as_str()),
-                        IndexRecordOption::Basic,
-                    )),
-                ));
-            }
-        } else if let Some(kinds) = request.branch().and_then(DocKind::kinds_for_branch) {
-            let kind_should: Vec<(Occur, Box<dyn Query>)> = kinds
-                .iter()
-                .map(|k| {
-                    let t = Term::from_field_text(self.f_doc_kind, k.as_str());
-                    (
-                        Occur::Should,
-                        Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>,
-                    )
-                })
-                .collect();
-            must.push((
-                Occur::Must,
-                Box::new(BooleanQuery::new(kind_should)) as Box<dyn Query>,
-            ));
-        } else if let Some(cat) = request.category_filter {
-            let cat_term = Term::from_field_text(self.f_doc_kind, cat.as_str());
-            must.push((
-                Occur::Must,
-                Box::new(TermQuery::new(cat_term, IndexRecordOption::Basic)),
-            ));
-        }
-
-        // 既有 `chat:@username` 过滤：先用 source_peer_id fast field 剪枝。
-        if let Some(peer_id) = query.forced_peer_id {
+    // 既有 kind 筛选：媒体子类型走 media_kind + has_media fast field；其余走 doc_kind。
+    if let Some(kind) = request.kind_filter() {
+        if matches!(
+            kind,
+            DocKind::Video | DocKind::Photo | DocKind::Audio | DocKind::File | DocKind::Sticker
+        ) {
             must.push((
                 Occur::Must,
                 Box::new(TermQuery::new(
-                    Term::from_field_i64(self.f_source_peer_id, peer_id),
+                    Term::from_field_text(fields.f_media_kind, kind.as_str()),
+                    IndexRecordOption::Basic,
+                )),
+            ));
+            must.push((
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(fields.f_has_media, "1"),
+                    IndexRecordOption::Basic,
+                )),
+            ));
+        } else {
+            must.push((
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(fields.f_doc_kind, kind.as_str()),
                     IndexRecordOption::Basic,
                 )),
             ));
         }
+    } else if let Some(kinds) = request.branch().and_then(DocKind::kinds_for_branch) {
+        let kind_should: Vec<(Occur, Box<dyn Query>)> = kinds
+            .iter()
+            .map(|k| {
+                let t = Term::from_field_text(fields.f_doc_kind, k.as_str());
+                (
+                    Occur::Should,
+                    Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>,
+                )
+            })
+            .collect();
+        must.push((
+            Occur::Must,
+            Box::new(BooleanQuery::new(kind_should)) as Box<dyn Query>,
+        ));
+    } else if let Some(cat) = request.category_filter {
+        let cat_term = Term::from_field_text(fields.f_doc_kind, cat.as_str());
+        must.push((
+            Occur::Must,
+            Box::new(TermQuery::new(cat_term, IndexRecordOption::Basic)),
+        ));
+    }
 
-        // 查询前可见性过滤（fast field）：hidden 文档不占 TopK 名额，也不依赖 TopK 后过滤。
+    // 既有 `chat:@username` 过滤：先用 source_peer_id fast field 剪枝。
+    if let Some(peer_id) = query.forced_peer_id {
         must.push((
             Occur::Must,
             Box::new(TermQuery::new(
-                Term::from_field_text(self.f_is_indexed, "1"),
+                Term::from_field_i64(fields.f_source_peer_id, peer_id),
                 IndexRecordOption::Basic,
             )),
         ));
+    }
 
-        // 未成年过滤：先用 active 标注投影的 risk_tags 在查询前过滤，再保留后续策略层复核。
-        // （SafeIos 的 adult 过滤仍在 FilterPolicy 内计数，保持既有统计口径不变。）
-        if request.minor_filter {
-            for tag in ["csam_suspect", "safety_redline"] {
-                must.push((
-                    Occur::MustNot,
-                    Box::new(TermQuery::new(
-                        Term::from_field_text(self.f_risk_tags, tag),
-                        IndexRecordOption::Basic,
-                    )),
-                ));
-            }
+    // 查询前可见性过滤（fast field）：hidden 文档不占 TopK 名额，也不依赖 TopK 后过滤。
+    must.push((
+        Occur::Must,
+        Box::new(TermQuery::new(
+            Term::from_field_text(fields.f_is_indexed, "1"),
+            IndexRecordOption::Basic,
+        )),
+    ));
+
+    // 未成年过滤：先用 active 标注投影的 risk_tags 在查询前过滤，再保留后续策略层复核。
+    // （SafeIos 的 adult 过滤仍在 FilterPolicy 内计数，保持既有统计口径不变。）
+    if request.minor_filter {
+        for tag in ["csam_suspect", "safety_redline"] {
+            must.push((
+                Occur::MustNot,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(fields.f_risk_tags, tag),
+                    IndexRecordOption::Basic,
+                )),
+            ));
         }
+    }
 
-        let root_query: Box<dyn Query> = Box::new(BooleanQuery::new(must));
+    let root_query: Box<dyn Query> = Box::new(BooleanQuery::new(must));
 
-        let top_docs = searcher
-            .search(&root_query, &TopDocs::with_limit(limit).order_by_score())
-            .map_err(|e| SousouError::Index(format!("tantivy search failed: {e}")))?;
+    let top_docs = searcher
+        .search(&root_query, &TopDocs::with_limit(limit).order_by_score())
+        .map_err(|e| SousouError::Index(format!("tantivy search failed: {e}")))?;
 
-        let mut out = Vec::with_capacity(top_docs.len());
-        for (rank_idx, (score, doc_addr)) in top_docs.into_iter().enumerate() {
-            if let Ok(retrieved) = searcher.doc::<TantivyDocument>(doc_addr) {
-                if let Some(json_str) = retrieved
-                    .get_first(self.f_payload_json)
-                    .and_then(|v| v.as_str())
-                {
-                    if let Ok(doc) = serde_json::from_str::<IndexedDocument>(json_str) {
-                        // 索引开关关闭（已隐藏）的内容不占召回名额：payload 里带着状态，直接跳过。
-                        if !doc.is_indexed() {
-                            continue;
-                        }
-                        out.push(RecalledCandidate {
-                            document: doc,
-                            lexical_rank: Some(rank_idx + 1),
-                            lexical_score: score as f64,
-                            vector_rank: None,
-                            vector_score: 0.0,
-                        });
+    let mut out = Vec::with_capacity(top_docs.len());
+    for (rank_idx, (score, doc_addr)) in top_docs.into_iter().enumerate() {
+        if let Ok(retrieved) = searcher.doc::<TantivyDocument>(doc_addr) {
+            if let Some(json_str) = retrieved
+                .get_first(fields.f_payload_json)
+                .and_then(|v| v.as_str())
+            {
+                if let Ok(doc) = serde_json::from_str::<IndexedDocument>(json_str) {
+                    // 索引开关关闭（已隐藏）的内容不占召回名额：payload 里带着状态，直接跳过。
+                    if !doc.is_indexed() {
+                        continue;
                     }
+                    out.push(RecalledCandidate {
+                        document: doc,
+                        lexical_rank: Some(rank_idx + 1),
+                        lexical_score: score as f64,
+                        vector_rank: None,
+                        vector_score: 0.0,
+                    });
                 }
             }
         }
-        Ok(out)
     }
+    Ok(out)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -556,23 +795,23 @@ mod tests {
         idx.upsert_documents(&[video, photo]).unwrap();
         let searcher = idx.reader.searcher();
 
-        let video_term = Term::from_field_text(idx.f_media_kind, "video");
+        let video_term = Term::from_field_text(idx.fields.f_media_kind, "video");
         let hits = searcher
             .search(&TermQuery::new(video_term, IndexRecordOption::Basic), &TopDocs::with_limit(10).order_by_score())
             .unwrap();
         assert_eq!(hits.len(), 1, "media_kind term filter keeps only the video");
 
-        let adult = Term::from_field_u64(idx.f_risk_bits, sousou_core::RISK_BIT_ADULT);
+        let adult = Term::from_field_u64(idx.fields.f_risk_bits, sousou_core::RISK_BIT_ADULT);
         let hits = searcher
             .search(&TermQuery::new(adult, IndexRecordOption::Basic), &TopDocs::with_limit(10).order_by_score())
             .unwrap();
         assert_eq!(hits.len(), 1, "risk_bits term filter matches the adult doc");
         // risk_tags（由 active 标注投影）也可直接做 term 过滤。
-        let adult_tag = Term::from_field_text(idx.f_risk_tags, "adult");
+        let adult_tag = Term::from_field_text(idx.fields.f_risk_tags, "adult");
         let tag_hits = idx.reader.searcher().search(&TermQuery::new(adult_tag, IndexRecordOption::Basic), &TopDocs::with_limit(10).order_by_score()).unwrap();
         assert_eq!(tag_hits.len(), 1, "risk_tags term filter matches the adult doc");
 
-        let peer = Term::from_field_i64(idx.f_source_peer_id, -1);
+        let peer = Term::from_field_i64(idx.fields.f_source_peer_id, -1);
         let hits = searcher
             .search(&TermQuery::new(peer, IndexRecordOption::Basic), &TopDocs::with_limit(10).order_by_score())
             .unwrap();
@@ -630,21 +869,73 @@ mod tests {
     }
 
     #[test]
-    fn batch_upsert_commits_once_and_all_documents_are_searchable() {
-        let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
-        idx.upsert_documents(&[doc("msg:-1:1", "alpha keyword"), doc("msg:-1:2", "beta keyword")])
-            .unwrap();
+    fn batch_upsert_commits_once_and_removed_documents_are_hidden_then_purged() {
+        let idx = TantivyLexicalIndex::open_with_grace(None, std::time::Duration::ZERO).unwrap();
+        idx.upsert_documents(&[
+            doc("msg:-1:1", "alpha keyword"),
+            doc("msg:-1:2", "beta keyword"),
+        ])
+        .unwrap();
         assert_eq!(idx.reader.searcher().num_docs(), 2);
 
         let q = TermQuery::new(
-            Term::from_field_text(idx.f_doc_id, "msg:-1:2"),
+            Term::from_field_text(idx.fields.f_doc_id, "msg:-1:2"),
             IndexRecordOption::Basic,
         );
-        let hits = idx.reader.searcher().search(&q, &tantivy::collector::Count).unwrap();
+        let hits = idx
+            .reader
+            .searcher()
+            .search(&q, &tantivy::collector::Count)
+            .unwrap();
         assert_eq!(hits, 1);
 
         idx.remove_documents(&["msg:-1:1".to_string()]).unwrap();
+        // Soft hide is immediate; physical delete waits for the grace period.
+        let hidden = idx
+            .load_doc_from_searcher(&idx.reader.searcher(), "msg:-1:1")
+            .expect("hidden row remains in index during grace");
+        assert!(
+            !hidden.is_indexed(),
+            "removed doc must be invisible to new searches"
+        );
+        assert_eq!(idx.reader.searcher().num_docs(), 2);
+        assert_eq!(idx.catalog_snapshot().pending_deletes.len(), 1);
+        assert_eq!(idx.purge_expired_deletions().unwrap(), 1);
         assert_eq!(idx.reader.searcher().num_docs(), 1);
+        assert!(idx.catalog_snapshot().pending_deletes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pinned_snapshot_keeps_old_generation_while_new_commits_land() {
+        let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
+        idx.upsert_documents(&[doc("msg:-1:1", "snapshotpin old")])
+            .unwrap();
+        let pinned = idx.pin_current_snapshot();
+        assert_eq!(pinned.snapshot_generation(), Some(1));
+        idx.upsert_documents(&[doc("msg:-1:2", "snapshotpin new")])
+            .unwrap();
+        assert_eq!(
+            idx.catalog_snapshot()
+                .active_split
+                .as_ref()
+                .unwrap()
+                .generation,
+            2
+        );
+        let query = HydratedQuery {
+            raw_query: "snapshotpin".into(),
+            normalized_text: "snapshotpin".into(),
+            ..Default::default()
+        };
+        let request = SearchRequest {
+            raw_query: "snapshotpin".into(),
+            ..Default::default()
+        };
+        let old_hits = pinned.retrieve(&query, &request, 10).await.unwrap();
+        assert_eq!(old_hits.len(), 1);
+        assert_eq!(old_hits[0].document.doc_id, "msg:-1:1");
+        let live_hits = idx.retrieve(&query, &request, 10).await.unwrap();
+        assert_eq!(live_hits.len(), 2);
     }
 }
 impl crate::ports::LexicalIndex for TantivyLexicalIndex {

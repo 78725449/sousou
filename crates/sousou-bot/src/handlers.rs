@@ -1982,7 +1982,7 @@ async fn send_search(
         branch_filter: None,
         minor_filter: false,
         sort_mode: SortMode::Relevance,
-        page: 1,
+        cursor: None,
         page_size: 8,
         tg_user_id: uid,
         source_group_id: group.map(|(gid, _, _)| gid),
@@ -2628,8 +2628,12 @@ async fn handle_inline_query(
         return Ok(());
     }
 
-    // `offset` is the page Telegram asks for when the user scrolls (next_offset below).
-    let page: usize = q.offset.parse().unwrap_or(1).max(1);
+    // Telegram inline 的 `offset` 直接携带我们签发的版本化游标（首页为空字符串）。
+    let cursor = if q.offset.trim().is_empty() {
+        None
+    } else {
+        Some(q.offset.clone())
+    };
     let actor = ActorContext::new(
         Some(q.from.id.0 as i64),
         IdentitySource::TelegramInlineQuery,
@@ -2642,7 +2646,7 @@ async fn handle_inline_query(
     );
     let req = SearchRequest {
         raw_query: query_str.to_string(),
-        page,
+        cursor,
         page_size: 20,
         tg_user_id: Some(q.from.id.0 as i64),
         bot_profile: ctx.endpoint.profile_mode,
@@ -2747,8 +2751,8 @@ async fn handle_inline_query(
             text: format!("在机器人里看「{}」的全部结果", truncate_chars(query_str, 12)),
             kind: InlineQueryResultsButtonKind::StartParameter(start_param),
         });
-    if resp.has_next_page {
-        answer = answer.next_offset((page + 1).to_string());
+    if let Some(next) = resp.next_cursor.as_deref() {
+        answer = answer.next_offset(next.to_string());
     }
     answer.await?;
     Ok(())
@@ -4117,7 +4121,7 @@ fn preview_search_request(
     cat: &str,
     vsub: &str,
     sort: &str,
-    page: usize,
+    cursor: Option<String>,
     kind: &str,
     minor: bool,
 ) -> SearchRequest {
@@ -4153,7 +4157,7 @@ fn preview_search_request(
         facets,
         minor_filter: minor,
         sort_mode: SortMode::from_code(sort),
-        page: page.max(1),
+        cursor,
         page_size: 8,
         tg_user_id: if uid > 0 { Some(uid) } else { None },
         source_group_id: None,
@@ -4251,7 +4255,7 @@ pub async fn simulate_bot_message(
     }
 
     // 关键词搜索：与 Bot 私聊搜索同一 SearchEngine + render_search_page。
-    let req = preview_search_request(&ctx, uid, input, "all", "all", "rel", 1, "all", false);
+    let req = preview_search_request(&ctx, uid, input, "all", "all", "rel", None, "all", false);
     let page = render_preview_search(&ctx, &req, &query_token(input)).await;
     Some(preview_page_view(&page, &ctx.brand))
 }
@@ -4280,7 +4284,7 @@ pub async fn simulate_bot_search_callback(
         parsed.cat,
         parsed.vsub,
         parsed.sort,
-        parsed.page,
+        parsed.cursor.map(str::to_string),
         parsed.kind,
         parsed.minor,
     );
@@ -4672,7 +4676,7 @@ mod hot_page_tests {
             None,
             0,
             "Web3 链上阿尔法",
-            "s:previewqid:all:all:new:1:all:1",
+            "s:previewqid:all:all:new::all:1",
         )
         .await
         .expect("preview search callback");

@@ -469,7 +469,9 @@ pub struct SearchRequest {
     #[serde(default)]
     pub facets: BTreeMap<String, String>,
     pub sort_mode: SortMode,
-    pub page: usize,
+    /// 版本化翻页游标；缺省为首次搜索，旧 `page` 请求字段已退役。
+    #[serde(default)]
+    pub cursor: Option<String>,
     pub page_size: usize,
     pub tg_user_id: Option<i64>,
     pub source_group_id: Option<i64>,
@@ -513,7 +515,7 @@ impl Default for SearchRequest {
             video_filter: VideoSubFilter::All,
             facets: BTreeMap::new(),
             sort_mode: SortMode::Relevance,
-            page: 1,
+            cursor: None,
             page_size: 10,
             tg_user_id: None,
             source_group_id: None,
@@ -685,9 +687,17 @@ pub struct SearchResponse {
     pub normalized_query: String,
     pub extracted_codes: Vec<String>,
     pub total_candidates: usize,
-    pub page: usize,
+    /// 1-based 展示页码（只读展示信息，不作为请求参数）。
+    pub page_number: usize,
+    pub total_pages: usize,
     pub page_size: usize,
     pub has_next_page: bool,
+    /// 下一页版本化游标；`None` 表示没有下一页。
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+    /// 上一页版本化游标；首页为 `None`。
+    #[serde(default)]
+    pub previous_cursor: Option<String>,
     pub safe_ios_filtered_count: usize,
     pub latency_ms: u64,
     pub top_ad: Option<SponsoredSlot>,

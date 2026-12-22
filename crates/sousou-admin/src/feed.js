@@ -80,7 +80,7 @@ const KIND_LABELS = {
 };
 
 function freshSearch() {
-  return { chip: 'all', sort: 'rel', minor: false, videoFilter: 'all', contentKind: '', page: 1, data: null, record: true, filtersOpen: false, taskId: null, tracked: {} };
+  return { chip: 'all', sort: 'rel', minor: false, videoFilter: 'all', contentKind: '', cursor: null, data: null, record: true, filtersOpen: false, taskId: null, tracked: {} };
 }
 
 function loadFlag(key) {
@@ -781,12 +781,12 @@ function buildSearchPayload() {
     query: state.query,
     bot_profile: 'full_access',
     sort: s.sort,
-    page: s.page,
     page_size: 12,
     minor_filter: !!s.minor,
     record_search: !!s.record,
   };
   if (s.taskId) payload.task_id = s.taskId;
+  if (s.cursor) payload.cursor = s.cursor;
   if (s.chip === 'channel') payload.branch = 'channel';
   else if (s.chip === 'group') payload.branch = 'group';
   else if (s.chip === 'content') {
@@ -800,17 +800,25 @@ function buildSearchPayload() {
 
 async function fetchSearch() {
   const view = document.getElementById('view');
+  const s = state.search;
   const seq = ++state.reqSeq;
   try {
     const data = await api('/api/search/explain', { method: 'POST', body: JSON.stringify(buildSearchPayload()) });
     if (seq !== state.reqSeq) return;
-    state.search.data = data;
-    state.search.record = false;
-    state.search.tracked = data.tracked || {};
-    if (data.task_id) state.search.taskId = data.task_id;
+    s.data = data;
+    s.record = false;
+    s.tracked = data.tracked || {};
+    if (data.task_id) s.taskId = data.task_id;
     renderSearchResults(data);
   } catch {
     if (seq !== state.reqSeq) return;
+    // 游标过期或快照被淘汰：无感回到第一页重新发起一次新搜索。
+    if (s.cursor) {
+      s.cursor = null;
+      s.data = null;
+      fetchSearch();
+      return;
+    }
     view.replaceChildren(errorNode('搜索失败，请稍后重试'));
   }
 }
@@ -818,7 +826,7 @@ async function fetchSearch() {
 function rerunSearch(mutator) {
   const s = state.search;
   mutator(s);
-  s.page = 1;
+  s.cursor = null;
   s.data = null;
   s.record = false;
   state.reqSeq++;
@@ -925,18 +933,20 @@ function renderSearchResults(data) {
     nodes.push(...hits.map(hitPost));
   }
 
-  const page = Number(data.page) || 1;
-  const hasNext = !!data.has_next_page;
-  if (page > 1 || hasNext) {
+  const page = Number(data.page_number) || 1;
+  const totalPages = Math.max(1, Number(data.total_pages) || 1);
+  const hasPrev = !!data.previous_cursor;
+  const hasNext = !!data.next_cursor;
+  if (page > 1 || hasPrev || hasNext) {
     nodes.push(h('div', { class: 'pager' },
       h('button', {
         type: 'button',
         class: 'pager-btn',
-        disabled: page <= 1,
+        disabled: !hasPrev,
         text: '‹ 上一页',
         onclick: () => {
-          if (s.page <= 1) return;
-          s.page -= 1;
+          if (!data.previous_cursor) return;
+          s.cursor = data.previous_cursor;
           s.data = null;
           s.record = false;
           state.reqSeq++;
@@ -944,15 +954,15 @@ function renderSearchResults(data) {
           fetchSearch().then(() => window.scrollTo({ top: 0 }));
         },
       }),
-      h('span', { class: 'pager-info', text: `第 ${page} 页` }),
+      h('span', { class: 'pager-info', text: `第 ${page} / ${totalPages} 页` }),
       h('button', {
         type: 'button',
         class: 'pager-btn',
         disabled: !hasNext,
         text: '下一页 ›',
         onclick: () => {
-          if (!hasNext) return;
-          s.page += 1;
+          if (!data.next_cursor) return;
+          s.cursor = data.next_cursor;
           s.data = null;
           s.record = false;
           state.reqSeq++;

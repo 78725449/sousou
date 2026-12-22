@@ -7,9 +7,9 @@
 ## 0. 结论
 
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
-- **当前偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。
+- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）与 B04 已收口**，其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
-- **架构性最大缺口**：索引 / 搜索仍是 Node 0 直连本地 Tantivy（无 `SearchPlan` / 分片元数据 / 快照 / 游标 / 预算）；采集来源仍按 `source` 字符串硬编码（无 `SourceAdapter` / 第三方搜索适配器）；Bot 管理员增量采集与 `SubjectCollector` 仍完全缺失。
+- **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算与 B07 发布可观测仍待做；采集来源仍按 `source` 字符串硬编码（无第三方搜索适配器）；`SubjectCollector` 的群消息增量与 F 后自动监听仍待收尾。B04 的 Node 0 本地快照/游标/删除宽限已按 §5.1 收口。
 
 ## 1. 已对齐项（核对后保留）
 
@@ -136,12 +136,18 @@
   - A05 投影消费：`DocMapping` v4 新增 `risk_tags`（由 active 标注派生），既有媒体 kind 筛选走 `media_kind` + `has_media`，`chat:@username` 走 `source_peer_id`，`minor_filter` 走 `risk_tags` 预过滤；人工改标注后 `refresh_document_projection` 刷新索引投影；
   - A06 适配器：`AnnotatorRegistry` + Photo / Audio / Post / File 专属规则适配器（连同 Video / Safety / Relation）；新增 `SubjectProfiler` / `SubjectProfile` 主体聚合契约；入库 duplicate 由跨频道 simhash 真实计算传入；
   - A07 重打：`reannotate` 只写需要变化的规则标注（跳过人工等更高优先级 / 同版本同内容），旧规则 key 置 `retired`，变更后刷新索引投影；新增 `retire_annotations_except`（Memory / PG）。
+- **B04 请求级快照 + 版本化游标 + 删除宽限期（2026-12-22 完成）**：
+  - 契约：`SearchRequest.cursor` 取代 `page`；`SearchResponse` 输出 `page_number / total_pages / next_cursor / previous_cursor`，不再接受页码分页；`sousou-core::search_cursor` 定义 `SEARCH_CURSOR_VERSION = 1`、`SearchCursorRecord`（version / snapshot_id / snapshot_generation / sort_key / page_size / query_fingerprint）和 `c1-<16hex>` 不透明 token，解析时校验版本、TTL、查询/筛选/用户指纹和排序栅栏。
+  - 请求级快照：`PinnedSearchCoordinator` 把候选源钉成 `CandidateSnapshot`，本地 `TantivyLexicalSnapshot` 在同一 writer 锁下同时捕获固定 `Searcher` 与 catalog 世代；`SearchSnapshotStore` 物化完整页（默认 TTL 900 秒、最多 64 包、绝对 TTL、有界淘汰），翻页只读快照包，不再触碰索引/重算排序。候选窗口仍受 `SearchPipelineConfig.recall_max`（默认 400）这一资源预算约束，但不再按页码重算；QueryCost/更深窗口调优归 B03/B05。
+  - 删除宽限期：`IndexCatalog.pending_deletes` 持久化；`TantivyLexicalIndex::remove_documents` 立即把索引文档改写为 `is_indexed=0` 隐藏（新搜索立即不可见），物理删除延迟到宽限期后执行；默认 1200 秒，且 `index_delete_grace_secs()` 强制不小于游标 TTL + 60 秒，重启后仍保留隐藏与待清理标记。
+  - 全端切换：Bot 搜索回调、Inline Query 的 `next_offset`、MiniApp `feed.js`、`/api/search/explain` 与后台模拟器统一改走游标，不留 page 双轨；游标过期/不匹配返回 `SousouError::InvalidCursor`（客户端错误、不 fail-open），MiniApp 自动回首页重搜，Bot 提示重新发送关键词。
+  - 验证：`cursor_pagination::cursor_pagination_survives_concurrent_writes_and_deleted_docs_without_dup_or_miss`（并发写入 + 删除期间翻页不重不漏、可回退、新搜索见写/不见删、错查询/旧版本游标拒绝）；`search_snapshot`（TTL/淘汰/指纹/排序栅栏）；`lexical`（pinned snapshot 世代与隐藏/宽限/物理清理）；`pipeline_golden`（游标下一页/上一页）；`admin_console`（游标接口且无 page 字段）。
 - **C05 热词分类**：由首条结果决定改为本次展示结果的主体分类投票（同票取较小分类 ID），避免结果顺序变化导致分类漂移。
 - **E05 部分**：清理 `admin.js` 中无 Rust 实现的 `keyword_collect / search_group / third_party_bot / sourceMode` 等孤儿文案；本轮文档同步执行结果。
 
 ### 5.2 部分完成（已落实现，仍需后续收口）
 
-- **B04 / B07 局部**：排序增加确定性 `doc_id` tie-break；`TantivyLexicalIndex` 的 commit → reader reload → catalog 发布在同一 writer 锁内完成（本地发布锁）。**仍缺**：请求级快照钉住、版本化 cursor、删除宽限期、time-to-search 与阶段指标。
+- **B07 局部**：排序保留确定性 `doc_id` tie-break；`TantivyLexicalIndex` 的 commit → reader reload → catalog 发布在同一 writer 锁内完成（本地发布锁）。**仍缺**：time-to-search、阶段转化指标、发布与 checkpoint 原子化。
 - **B02**：已落 `LexicalIndex` / `VectorIndex` 端口（`sousou-index/src/ports.rs`），`TantivyLexicalIndex` / `HybridVectorStore` 实现端口，`SearchEngine` 字段改为依赖 trait 对象。**仍缺**：远端 indexer / searcher stub 契约测试。
 - **B01**：`IndexSplit` 已补 `time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid`；每次 commit 写入时间范围与 kind tags，并记录 `node_id`、`mapping_uid`、`delete_opstamp`；catalog 持久化失败不再静默。**仍缺**：catalog 落 Postgres 共享事实层、按元数据剪枝查询。
 - **B03**：已落 `SearchPlan`、`LeafSearcher`、`SearchCoordinator` 本地 fan-out、每 leaf 预算与快照世代（`CandidateSource::snapshot_generation`），`CandidateProvider` 为其兼容别名。**仍缺**：从共享 catalog 列候选 split 并剪枝、远程 leaf adapter、root 聚合多 leaf partial top-K。
@@ -158,7 +164,6 @@
 
 ### 5.3 尚未执行（下一轮必须继续）
 
-- **B04**：请求级快照钉住、版本化游标（page→cursor 全端一次切换）、删除宽限期、确定性 tie-break 未做；当前仍为 page + recall 上限 400。
 - **B07**：time-to-search、阶段转化指标、原子发布 + 发布锁未做。
 - **C03 收尾**：日报曝光 / 点击回写未接。
 - **D01**：`SourceAdapter` / `CrawlSource` 采集来源适配器化、第三方搜索群 / Bot / 关键词采集未实现。
@@ -167,4 +172,4 @@
 - **D04**：`DocProcessor` 入库模块化未抽离（本轮只做到标注单次计算 + 投影）。
 - **E01~E04**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分、通知资格链未做。
 
-> 对照结论：**R0 全部收口并通过全量测试**；R1/R3/R4 完成的是可独立验证的基础件，但并未全部满足原计划的验收条目；R2 采集与主体线路尚未开工。下一轮直接以 §5.3 为待办继续。
+> 对照结论：**R0 全部收口、B04 快照/游标/删除宽限期收口并通过全量测试**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收；R2 采集与主体线路仍在进行。下一轮直接以 §5.3 为待办继续。

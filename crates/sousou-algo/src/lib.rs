@@ -3,6 +3,7 @@ pub mod annotators;
 pub mod keywords;
 pub mod marks;
 pub mod pipeline;
+pub mod search_snapshot;
 pub mod query;
 pub mod simhash;
 pub mod quality;
@@ -17,6 +18,7 @@ pub use pipeline::{
     ScoringPolicy, SearchPipelineConfig, SideEffectSink, SlotPolicy,
 };
 pub use query::{normalize_cjk, QueryHydrator};
+pub use search_snapshot::{ResolvedSearchCursor, SearchSnapshotPack, SearchSnapshotStore};
 pub use simhash::{compute_simhash, hamming_distance, GLOBAL_JIEBA};
 pub use quality::{content_quality, is_keyword_stuffed, QualityTier};
 pub use annotators::{annotate_document, annotate_peer, AnnotatorRegistry, AudioAnnotator, FileAnnotator, PhotoAnnotator, PostAnnotator, RelationAnnotator, SafetyAnnotator, VideoQualityAnnotator};

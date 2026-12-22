@@ -817,8 +817,9 @@ pub struct ExplainReq {
     pub branch: Option<String>,
     /// 排序方式：rel（综合，默认）| new（最新）| hot（最热）。
     pub sort: Option<String>,
+    /// 服务端签发的版本化翻页游标；首页不传。
     #[serde(default)]
-    pub page: Option<usize>,
+    pub cursor: Option<String>,
     #[serde(default)]
     pub page_size: Option<usize>,
     /// 是否过滤未成年内容（结果页开关）。
@@ -876,7 +877,7 @@ async fn explain_search(
         "branch": body.branch.clone(),
         "sort": body.sort.clone(),
         "minor_filter": body.minor_filter,
-        "page": body.page,
+        "cursor": body.cursor,
         "page_size": body.page_size,
     });
 
@@ -923,7 +924,7 @@ async fn explain_search(
         branch_filter: body.branch,
         minor_filter: body.minor_filter,
         sort_mode: SortMode::from_code(body.sort.as_deref().unwrap_or("rel")),
-        page: body.page.unwrap_or(1).max(1),
+        cursor: body.cursor,
         page_size: body.page_size.unwrap_or(15).clamp(1, 50),
         record_search_log: body.record_search.unwrap_or(true),
         tg_user_id: uid,

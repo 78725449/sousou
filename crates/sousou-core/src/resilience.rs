@@ -41,7 +41,7 @@ pub fn classify_search_error(err: &SousouError) -> SearchFailureKind {
         SousouError::SafetyBlocked(_) => SearchFailureKind::SafetyBlocked,
         SousouError::Config(_) => SearchFailureKind::Config,
         SousouError::Storage(_) => SearchFailureKind::SourceUnavailable,
-        SousouError::NotFound(_) | SousouError::InsufficientBalance { .. } => {
+        SousouError::InvalidCursor(_) | SousouError::NotFound(_) | SousouError::InsufficientBalance { .. } => {
             SearchFailureKind::ClientInvalidQuery
         }
         SousouError::Index(msg) if msg.to_ascii_lowercase().contains("timeout") => {
@@ -187,6 +187,10 @@ mod tests {
         );
         assert_eq!(
             classify_search_error(&SousouError::NotFound("x".into())),
+            SearchFailureKind::ClientInvalidQuery
+        );
+        assert_eq!(
+            classify_search_error(&SousouError::InvalidCursor("expired".into())),
             SearchFailureKind::ClientInvalidQuery
         );
     }

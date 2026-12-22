@@ -717,7 +717,7 @@ async fn hot_keywords_count_recent_searches() {
 }
 
 #[tokio::test]
-async fn explain_search_accepts_sort_page_and_minor_filter() {
+async fn explain_search_returns_versioned_cursor_and_retires_page_parameter() {
     let h = Harness::start().await;
     let (status, body) = h
         .call(
@@ -726,7 +726,6 @@ async fn explain_search_accepts_sort_page_and_minor_filter() {
             Some(json!({
                 "query": "高清",
                 "sort": "new",
-                "page": 1,
                 "page_size": 5,
                 "minor_filter": true
             })),
@@ -734,8 +733,35 @@ async fn explain_search_accepts_sort_page_and_minor_filter() {
         )
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["page"], 1);
+    assert_eq!(body["page_number"], 1);
     assert_eq!(body["page_size"], 5);
+    assert!(
+        body.get("page").is_none(),
+        "page request/response field is retired: {body}"
+    );
+    if let Some(cursor) = body["next_cursor"].as_str() {
+        assert!(
+            cursor.starts_with("c1-"),
+            "cursor must be versioned: {cursor}"
+        );
+        let (status, second) = h
+            .call(
+                "POST",
+                "/api/search/explain",
+                Some(json!({
+                    "query": "高清",
+                    "sort": "new",
+                    "page_size": 5,
+                    "minor_filter": true,
+                    "record_search": false,
+                    "cursor": cursor
+                })),
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "{second}");
+        assert_eq!(second["page_number"], 2);
+    }
 }
 
 #[tokio::test]

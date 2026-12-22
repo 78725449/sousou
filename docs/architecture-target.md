@@ -46,8 +46,8 @@
 | 机制 | 我们的对应/目标 | 落地形态 | 现状（2026-12-21） |
 |---|---|---|---|
 | 不可变 segment、原子 commit、后台 merge | `IndexSplit` / `IndexCatalog`；批提交、版本化快照 | 第一阶段先本地 adapter，后续可换 Quickwit/对象存储 | 🟡 批提交 + reader reload ✅；`IndexSplit` 只是本地单目录逻辑世代（`catalog.json`），无物理分片与后台 merge 生命周期 |
-| 删除用 alive bitset / tombstone | 逻辑隐藏/删除标记 + 后台压缩 | 数据面保行，检索面移除；可重建 | ✅ 等价实现：DB 全量保行 + `is_indexed` fast field 查询前过滤 + 隐藏行批删词法/向量；索引可重建，无独立 tombstone/压缩 |
-| Searcher 快照读 | `IndexSnapshot` / `SearchPlan` | 查询固定版本，不被并发写打断 | 🟡 `IndexSnapshot` 信息结构已有；`SearchPlan` 📋 未建；每次查询取 reload 后的当前 searcher，没有按查询固定版本 |
+| 删除用 alive bitset / tombstone | 逻辑隐藏/删除标记 + 宽限期物理清理 + 后台压缩 | 数据面保行，检索面立即隐藏；宽限期 > 游标 TTL；可重建 | ✅ 本地实现：DB 全量保行 + `is_indexed` fast field 查询前过滤；`IndexCatalog.pending_deletes` 记录隐藏时间与 `purge_after`，宽限期后物理清理（默认 1200s > 游标 TTL 900s）；索引可重建，无独立后台压缩 |
+| Searcher 快照读 | `IndexSnapshot` / `SearchPlan` / `SearchSnapshotPack` | 查询固定版本，不被并发写打断；游标翻页只读快照包 | ✅ 本地查询级快照：`PinnedSearchCoordinator` + `TantivyLexicalSnapshot` 在 writer 锁内捕获固定 Searcher 与 catalog 世代；`SearchSnapshotPack` + 版本化游标供 Bot/MiniApp/Inline/API 翻页；远程 leaf 快照句柄与共享 Catalog 仍归 B03/P0-1 |
 | DocStore / fast field / fieldnorm / postings | `DocMapping` 的 stored/indexed/fast 能力 | 把 visibility/kind/time/tier/category 等变为可剪枝字段 | 🟡 `DocMapping` v2 驱动 schema，`doc_kind`/`is_indexed` 已是 fast field；时间/tier/分类尚未进入快速字段与剪枝 |
 | 词法评分、tokenizer、collector | 现有 Tantivy 词法主链路 + 可解释打分 | 保留并组件化，不重写 | ✅ 现有词法主链路保留并接入管线与 golden 回归 |
 | 多字段查询/布尔组合/排序 | `SearchPipeline` 的 Query/Candidate 层 | 查询构造与业务解耦 | ✅ 现有查询构造/排序已在 QueryHydrator 与搜索/候选层内 |
@@ -432,11 +432,11 @@ Node 0（当前）
 
 ### 阶段 7：P0 执行包（2026-12-22 锁定，🟡 进行中）
 
-> 来源：`docs/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。现状：仅 P0-0 首批与 P0-4 搜索主链落地；逐项偏差、证据与修复顺序见 `docs/architecture-gap-audit-2026-12-22.md`。
+> 来源：`docs/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。现状：P0-0 已收口；P0-2 的 Node 0 本地快照/版本化游标/删除宽限期（B04）已收口，P0-4 搜索主链已落；逐项偏差、证据与修复顺序见 `docs/architecture-gap-audit-2026-12-22.md`。
 
 - **P0-0 统一标注层**（见 §2.2）：Annotation 契约 + Taxonomy 注册表 + 五类 Annotator + SubjectProfiler；旧 marks 读时推导退役；验收见 §2.2。
 - **P0-1 SplitMetadata 补全 + Catalog 共享事实层**：补 time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid；catalog 落 Postgres；查询能列出候选 split 并证明剪枝。
-- **P0-2 SearchPlan / Root / Leaf 本地 fan-out + 快照 + 游标 + 删除宽限期**：`SearchCoordinator` 读 catalog 生成 `SearchPlan`（候选 split、剪枝、每 leaf 预算、快照标识）→ `LeafSearcher` 本地 adapter（Node 0 本地 fan-out，远程 searcher 只换 adapter）→ root 合并 partial top-K / 聚合；每请求钉住快照/世代；版本化游标（sort key + 快照标识 + 版本）；GC 宽限期 > 游标 TTL；确定性 tie-break；并发写入期间翻页不重不漏。
+- **P0-2 SearchPlan / Root / Leaf 本地 fan-out + 快照 + 游标 + 删除宽限期**：`SearchCoordinator` 读 catalog 生成 `SearchPlan`（候选 split、剪枝、每 leaf 预算、快照标识）→ `LeafSearcher` 本地 adapter（Node 0 本地 fan-out，远程 searcher 只换 adapter）→ root 合并 partial top-K / 聚合；每请求钉住快照/世代；版本化游标（sort key + 快照标识 + 版本）；GC 宽限期 > 游标 TTL；确定性 tie-break；并发写入期间翻页不重不漏。**当前进度（2026-12-22）**：B04 已落（`PinnedSearchCoordinator`/`TantivyLexicalSnapshot`/`SearchSnapshotStore`/版本化 cursor/Bot·MiniApp·Inline·API 全切/`pending_deletes` 删除宽限期 + 并发写与宽限测试）；仍缺共享 catalog 剪枝、远程 leaf adapter 与 root 多 leaf partial top-K 合并（B03/B01）。
 - **P0-3 资源预算与 QualityFactor**：按资源分池预算（向量嵌入等外部调用、未来远程 leaf；不是给所有搜索一个总闸）；简化 QueryCost；QualityFactor 按可调宽度自适应降载（延迟/失败升高 → 收窄召回宽度、缩短或跳过可选路，恢复后回升；先观测再启用阈值）；过载指标可看。
 - **P0-4 失败分类 + FailOpenPolicy + 备份管线**：Client/Server/Timeout/Safety/Config 分类；每类明确降级或报警；搜索主排失败回退基础关键词；发现页回退热词/榜单。
 - **P0-5 Visibility Policy Engine**：surface + 主体/内容标注 + gate_reason + viewer 关系/设置 + 风险 → Allow/Hide/Downrank/Label/AgeGate + reason_codes；散落判断收口；SafetySentinel 硬前置。

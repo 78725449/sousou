@@ -1074,11 +1074,10 @@ async fn handle_search(
     let cat_str = parsed.as_ref().map(|p| p.cat).unwrap_or_else(|| get(1, "all"));
     let vsub_str = parsed.as_ref().map(|p| p.vsub).unwrap_or_else(|| get(2, "all"));
     let sort_str = parsed.as_ref().map(|p| p.sort).unwrap_or_else(|| get(3, "rel"));
-    let page_num = parsed
+    let cursor_str = parsed
         .as_ref()
-        .map(|p| p.page)
-        .unwrap_or_else(|| get(4, "1").parse::<usize>().unwrap_or(1).max(1));
-    let page_str = page_num.to_string();
+        .and_then(|p| p.cursor)
+        .unwrap_or_else(|| get(4, ""));
     let kind_str = parsed.as_ref().map(|p| p.kind).unwrap_or_else(|| get(5, "all"));
     let minor_filter = parsed.as_ref().map(|p| p.minor).unwrap_or_else(|| get(6, "0") == "1");
     let caller = q.from.id.0 as i64;
@@ -1127,7 +1126,7 @@ async fn handle_search(
             "cat": cat_str,
             "vsub": vsub_str,
             "sort": sort_str,
-            "page": page_str,
+            "cursor": cursor_str,
             "kind": kind_str,
             "minor_filter": minor_filter,
         });
@@ -1138,7 +1137,6 @@ async fn handle_search(
             .with_meta(payload);
         let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
     }
-    let _ = bot.answer_callback_query(q.id.clone()).await;
     let (branch_filter, kind_from_legacy) = match cat_str {
         "" | "all" => (None, None),
         "video" => (Some("content".to_string()), Some("video")),
@@ -1182,7 +1180,7 @@ async fn handle_search(
         facets,
         minor_filter,
         sort_mode: SortMode::from_code(sort_str),
-        page: page_num.max(1),
+        cursor: if cursor_str.is_empty() { None } else { Some(cursor_str.to_string()) },
         page_size: 8,
         tg_user_id: Some(caller),
         source_group_id: search_task
@@ -1198,25 +1196,34 @@ async fn handle_search(
         traffic_token: search_task.as_ref().and_then(|t| t.traffic_token.clone()),
         identity_source: IdentitySource::TelegramCallback.as_str().to_string(),
     };
-    if let Ok(resp) = ctx.engine.search(req.clone()).await {
-        let builder = crate::render_frame::live_link_builder(&ctx);
-        let tracked = build_search_tracked_links(&resp, &req, &actor, &trace, &builder).await;
-        let page = render_search_page(
-            &resp,
-            &req,
-            qid,
-            ctx.endpoint.companion_bot_username.as_deref(),
-            Some(&tracked),
-            if in_group { PageContext::Group } else { PageContext::Private },
-        );
-        let (html, kb) = page_parts_tracked(&ctx, &actor, actor.entry_kind, &trace, page).await;
-        if let Some(message) = q.regular_message() {
-            let _ = bot
-                .edit_message_text(message.chat.id, message.id, html)
-                .parse_mode(ParseMode::Html)
-                .disable_link_preview(true)
-                .reply_markup(kb)
-                .await;
+    match ctx.engine.search(req.clone()).await {
+        Ok(resp) => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let builder = crate::render_frame::live_link_builder(&ctx);
+            let tracked = build_search_tracked_links(&resp, &req, &actor, &trace, &builder).await;
+            let page = render_search_page(
+                &resp,
+                &req,
+                qid,
+                ctx.endpoint.companion_bot_username.as_deref(),
+                Some(&tracked),
+                if in_group { PageContext::Group } else { PageContext::Private },
+            );
+            let (html, kb) = page_parts_tracked(&ctx, &actor, actor.entry_kind, &trace, page).await;
+            if let Some(message) = q.regular_message() {
+                let _ = bot
+                    .edit_message_text(message.chat.id, message.id, html)
+                    .parse_mode(ParseMode::Html)
+                    .disable_link_preview(true)
+                    .reply_markup(kb)
+                    .await;
+            }
+        }
+        Err(SousouError::InvalidCursor(_)) => {
+            alert(&bot, &q, "搜索结果已过期，请重新发送关键词。").await;
+        }
+        Err(_) => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
         }
     }
     Ok(())

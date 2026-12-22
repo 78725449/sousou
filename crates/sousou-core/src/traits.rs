@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Raw candidate recalled by Tantivy (lexical) or Qdrant (semantic vector).
 #[derive(Debug, Clone)]
@@ -29,11 +30,32 @@ pub trait Embedder: Send + Sync {
     async fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
 }
 
+/// 一个被钉住的候选快照。Tantivy adapter 在打开快照后持有固定 Searcher；
+/// 远程 leaf adapter 只需把同一个快照标识传给远端，不在调用方重写检索逻辑。
+#[async_trait]
+pub trait CandidateSnapshot: Send + Sync {
+    fn source_name(&self) -> &'static str;
+    fn snapshot_generation(&self) -> Option<u64> {
+        None
+    }
+    async fn retrieve(
+        &self,
+        query: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> Result<Vec<RecalledCandidate>>;
+}
+
 #[async_trait]
 pub trait CandidateSource: Send + Sync {
     fn source_name(&self) -> &'static str;
     /// 当前可检索快照的世代（供 SearchPlan 记录；非索引源返回 None）。
     fn snapshot_generation(&self) -> Option<u64> {
+        None
+    }
+    /// 钉住当前快照。返回 `None` 的源（如当前向量 adapter）由协调器用实时包装器兼容，
+    /// 整次查询的稳定分页仍由上层快照包保证。
+    fn pin_snapshot(&self) -> Option<Arc<dyn CandidateSnapshot>> {
         None
     }
     async fn retrieve(

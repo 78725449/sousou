@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 sousou-core.workspace = true
 tokio.workspace = true
 futures.workspace = true
@@ -16,6 +17,7 @@ regex.workspace = true
 sha2.workspace = true
 tracing.workspace = true
 parking_lot.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
