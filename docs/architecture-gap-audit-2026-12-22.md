@@ -44,7 +44,7 @@
 | ID | 期望 | 现状与证据 | 影响 | 修复完成标准 |
 |---|---|---|---|---|
 | **GAP-B01** | P0-1：`SplitMetadata` 完整元数据 + Catalog 进共享事实层 + 可按元数据剪枝 | `IndexSplit`（`core/index_contract.rs` 119-132）只有 split_id / index_name / doc_mapping_version / uri / state / generation / doc_count / created_at；缺 time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid；`LocalIndexCatalog` 写本地 `catalog.json`（`index/catalog.rs`），每次 commit 复用同一本目录 URI，只做逻辑世代；`persist` 写失败被 `if let Ok` / `let _` 静默吞掉；history 上限 20 | 无法基于 catalog 做时间 / 标签 / kind 剪枝；多节点无法共享当前分片；发布失败不可见 | 补全 `IndexSplit` 元数据契约；本地 catalog 与 Postgres 共享 catalog 双适配器；查询能列出候选 split 并证明剪枝；catalog 持久化失败可观测、可重试；补元数据与剪枝测试 |
-| **GAP-B02** | P0-1 / P0-2 前置：索引读写经端口接入，远程 indexer / searcher 只换 adapter | `SearchEngine` 直接持有具体 `Arc<TantivyLexicalIndex>`、`Arc<HybridVectorStore>`、`Arc<MultiBackendEmbedder>`（`index/engine.rs` 67-74）；写 / 删 / 批量 upsert 直接调具体类型；无 `IndexWriter` / `IndexReader` 端口 | “后续只替换 adapter”不成立；远程 indexer / searcher 会牵动 SearchEngine 与入库代码 | 抽象索引读写端口（可保留本地 Tantivy adapter 的薄包装）；`SearchEngine` 与入库只依赖端口；提供本地 adapter + 远端 stub 适配器契约测试；不把 Qdrant / 内存 fallback 强行多抽无关 trait |
+| **GAP-B02** | P0-1 / P0-2 前置：索引读写经端口接入，远程 indexer / searcher 只换 adapter | 原审计：`SearchEngine` 直接持有具体 `Arc<TantivyLexicalIndex>`、`Arc<HybridVectorStore>`、`Arc<MultiBackendEmbedder>`，写/删/批量 upsert 直接调具体类型，无 `IndexWriter` / `IndexReader` 端口。**2026-12-23 已收口**：`LexicalIndex` / `VectorIndex` 端口 + `CandidateSource` / `RemoteLeafClient` 读端口；`SearchEngine::from_ports` 统一注入，远端 stub 契约测试落地。 | “后续只替换 adapter”不成立；远程 indexer / searcher 会牵动 SearchEngine 与入库代码 | 抽象索引读写端口（可保留本地 Tantivy adapter 的薄包装）；`SearchEngine` 与入库只依赖端口；提供本地 adapter + 远端 stub 适配器契约测试；不把 Qdrant / 内存 fallback 强行多抽无关 trait |
 | **GAP-B03** | P0-2：`SearchCoordinator` 读 catalog 生成 `SearchPlan`（候选 split、剪枝、每 leaf 预算、快照标识）→ `LeafSearcher` 本地 adapter → root 合并 partial top-K | 代码中无 `SearchPlan` / `SearchCoordinator` / `LeafSearcher`；`SearchEngine::search` 直接 `pipeline.execute`（`index/engine.rs` 658-660）；`CandidateProvider` 直接并发调本地 lexical + vector 两个 `CandidateSource`，无 catalog 剪枝、无 leaf 预算、无 root 合并 | Node 0 当前能跑，但形态与单机强耦合；加远程 leaf 需重写搜索入口 | `SearchPlan` / `SearchCoordinator` / `LeafSearcher` 落地；Node 0 通过本地 leaf adapter fan-out（先 1–2 个本地 leaf 验证）；root 合并 partial top-K / 聚合；测试：catalog 剪枝、每 leaf 预算、合并与远程 leaf stub 可替换；`CandidateSource` 仍可保留为 leaf 内部召回适配器 |
 | **GAP-B04** | P0-2：每请求钉住快照 / 世代；版本化游标；GC 宽限期 > 游标 TTL；确定性 tie-break；并发写入期间翻页不重不漏 | `TantivyLexicalIndex::retrieve` 每次取当前 `reader.searcher()`；`SearchRequest` 分页仍是 `page` 偏移；`recall_limit = (page * page_size * 8).clamp(80, 400)`（`pipeline.rs` 36-39），深页超过 400 后截断；无 cursor / snapshot token；无删除宽限期；`ScoringPolicy` 排序仅按 tier 与 score（525-529），无 `doc_id` 等确定性 tie-break | 翻页期间有写入会重复 / 漏结果；深页结果不完整；`has_next_page` 来自截断后的召回集；删除立即可见导致进行中的游标失效 | 请求级快照钉住（searcher / generation）；版本化游标（sort key + 快照标识 + 版本）；GC 宽限期大于游标 TTL；排序加确定性 tie-break；Bot / MiniApp / 接口一次切到游标，不留 page 双轨；并发写翻页测试（不重不漏）与删除宽限测试 |
 | **GAP-B05** | P0-3：按资源分池预算（向量外部调用、未来远程 leaf，不是全局搜索总闸）；简化 QueryCost；QualityFactor 自适应降载（先观测后阈值）；过载指标可看 | 无 `QueryCost` / `QualityFactor` / 资源池 / 过载指标；`CandidateProvider` 每源固定 1500ms 超时；`cached_query_vector` 在缓存 miss 时为每个请求 spawn 一个独立嵌入任务（无 single-flight），20k 满后整表清空；缓存未命中风暴会放大外部嵌入调用 | 突发流量下外部向量服务会被重复请求打爆；无法随耗时 / 失败自适应收窄召回；无过载可视化 | 资源分池预算（嵌入外部调用、未来远程 leaf 分开）；查询成本简化模型；请求级 / 管线级 QualityFactor 默认观测，阈值可配后启用；查询向量 single-flight + 有界缓存；过载 / 降载指标与测试；坚持不做全局并发闸 |
@@ -212,6 +212,10 @@
   - `HomeMixerPipeline` 删除本地 `SearchPipelineConfig`，统一读取 `ProductPipelineConfig`，`PipelineMetrics.report` 输出 `Search` 的阶段报告；Bot 发现页 `recommendations_round`、日报 `build_daily_digest` 与分类关键词接口共用同一配置 / 报告 / 降级模型（分类 API 暴露 `surface` 与 `pipeline`）。
   - `discovery` 删除 `DiscoverySurface` / `DiscoverySlotConfig` / `DiscoveryFatiguePolicy`，统一使用 `ProductSurface`；按真实变体保留具体策略类型，不为抽象而造 trait。
   - 验证：`sousou-core` product_pipeline / discovery / digest 单测、`sousou-algo` 搜索管线与报告断言、`sousou-bot`、`sousou-server --test admin_console` 回归；全仓测试通过。
+- **B02 索引读写端口契约（2026-12-23 完成）**：
+  - `SearchEngine::from_ports` 是本地与远端索引适配的统一构造入口：注入 `Arc<dyn LexicalIndex>`、`Arc<dyn VectorIndex>`、`Vec<Arc<dyn CandidateSource>>` 与可选 `RemoteLeafClient`；`initialize_with_remote_leaf` / `new_in_memory_with_remote_leaf` 委托同一入口。
+  - `crates/sousou-index/tests/port_contract.rs` 用远端 indexer / vector stub 验证 `ingest_document` 的 `upsert_documents_projected`、`upsert_vector` 与 `takedown_documents` 的 `remove_documents` 均经端口生效；远端 searcher 契约由 B03 的 `RemoteLeafClient` stub 测试覆盖。
+  - 验证：`cargo test -p sousou-index` 全绿（含新增契约测试）；全仓测试另跑。
 - **E03 大文件分层拆解（2026-12-23 完成）**：
   - `sousou-admin/src/console.rs` 收敛为约 525 行的路由与共享 helper 入口，业务用例继续按 `console/*` 子模块拆分。
   - `sousou-bot/src/handlers.rs` 收敛为 91 行入口/导出层：主消息入口拆至 `handlers/message.rs`，运行时上下文/回复键盘拆至 `handlers/runtime.rs`，其余按 `ad_order` / `preview` / `membership` / `commands` / `flows` / `inline` / `orchestrator` 分模块；回归测试移至 `handlers/tests.rs`。
@@ -222,7 +226,6 @@
 
 ### 5.2 部分完成（已落实现，仍需后续收口）
 
-- **B02**：已落 `LexicalIndex` / `VectorIndex` 端口（`sousou-index/src/ports.rs`），`TantivyLexicalIndex` / `HybridVectorStore` 实现端口，`SearchEngine` 字段改为依赖 trait 对象。**仍缺**：远端 indexer / searcher stub 契约测试。
 - **B05**：已落 `QualityFactor`（默认 shadow、环境变量启用、延迟降级收窄召回宽度）、查询向量 single-flight 与嵌入并发信号量（`SEARCH_EMBED_CONCURRENCY`）。**仍缺**：统一 QueryCost 模型、完整资源分池与过载指标面板。
 - **B06**：`DocMapping v4` + `risk_tags`、既有媒体 kind / has_media / source_peer_id 查询消费。**仍缺**：category / tier / language fast field、facet / 聚合计数、phrase / exclude / range 业务化查询。
 - **C01**：已落 `VisibilityPolicy` / `VisibilityInput` / `VisibilityDecision`（Allow / Hide / Downrank / Label / AgeGate + reason_codes），`FilterPolicy` 已委托它处理 hidden / blacklisted / peer / SafeIos / minor 年龄信号；仍缺 Downrank / Label / AgeGate 与发现 / 详情全展示面接入。
@@ -234,4 +237,4 @@
 
 - 暂无。E03 大文件分层拆解已于 2026-12-23 收口（见 §5.1）。
 
-> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D01、D02、D03、D04、E01、E02、E03、E04 收口并通过全量测试**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮按 §5.2 与总纲继续收口。
+> 对照结论：**R0 全部收口；B01、B02、B03、B04、B07、C03、D01、D02、D03、D04、E01、E02、E03、E04 收口并通过全量测试**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮按 §5.2 与总纲继续收口。

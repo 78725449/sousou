@@ -26,3 +26,6 @@ tracing.workspace = true
 [features]
 default = []
 local_onnx = ["dep:fastembed"]
+
+[dev-dependencies]
+sousou-storage.workspace = true

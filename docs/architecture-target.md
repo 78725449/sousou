@@ -96,14 +96,14 @@ Tantivy Segment/Searcher  → IndexSplit 内部实现 / IndexSnapshot
 
 ### 端口与适配器（长期可替换）
 
-| 端口 | 第一节点实现 | 未来适配器 | 现状（2026-12-21） |
+| 端口 | 第一节点实现 | 未来适配器 | 现状（2026-12-23） |
 |---|---|---|---|
 | `SourceAdapter` | 候选来源：雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot / 文本导入 | 更多平台与来源 | ✅ 核心：`CrawlSource` + `SourceAdapter` / `SourceRegistry`，第三方执行与候选池/队列已接 |
 | `FetchAdapter` | WebMirror / MTProto 邀请 / 文章抽取 / Bot 增量 | 更多取数执行通道 | ✅ `sousou-crawler::fetch_adapter`：`FetchChannel` + `FetchInput` / `FetchOutput` + `FetchAdapter` / `FetchRegistry`；调度器已改为注册表路由，Bot 增量共用同一契约 |
 | `CrawlCompletionPolicy` | ChannelFull / GroupProfile | 运营商/来源特有完成策略 | ✅ `sousou-crawler::completion`：频道有界历史 / 群组档案+活跃样本；F 后置写入并通知 |
-| `IndexWriter` / `IndexReader` | 本地 Tantivy | 对象存储、Quickwit、远程 Indexer | 🟡 本地 Tantivy 具体类型（`TantivyLexicalIndex` / `SearchEngine`），未抽 trait 端口；对象存储 / 远程 Indexer 📋 |
-| `SearchCoordinator` / `LeafSearcher` | 本地单节点 | 多节点 fan-out、远程 searcher | 📋 未实现；当前 `SearchEngine` 直接查本地索引 |
-| `VectorIndex` | Qdrant / 内存 fallback | 其他向量库 | 🟡 `HybridVectorStore`（Qdrant HTTP + 内存 hash fallback）+ `Embedder` trait；无独立 `VectorIndex` trait |
+| `IndexWriter` / `IndexReader` | 本地 Tantivy / Qdrant | 对象存储、Quickwit、远程 Indexer | ✅ B02：写端口 `LexicalIndex` / `VectorIndex`（`TantivyLexicalIndex` / `HybridVectorStore` 实现），读端口 `CandidateSource` / `CandidateSnapshot` + `RemoteLeafClient`；`SearchEngine::from_ports` 可注入远端 stub；真实远端 indexer 进程 📋 |
+| `SearchCoordinator` / `LeafSearcher` | 本地单节点 | 多节点 fan-out、远程 searcher | ✅ B03：`SearchPlan` + `SearchCoordinator` + `LeafSearcher` 本地 fan-out，`RemoteLeafClient` 可替换；真实远端 searcher 进程 📋 |
+| `VectorIndex` | Qdrant / 内存 fallback | 其他向量库 | ✅ `VectorIndex` 端口（`HybridVectorStore` 实现）+ `Embedder` trait；B02 远端 stub 契约测试已覆盖 |
 | `FeatureProvider` / `CandidateProvider` | 规则/已有行为事件 | 表示学习、社区聚类、图候选 | 🟡 搜索侧已组件化（具体结构体 + `CandidateSource` trait）；发现页是函数；表示学习/图候选 📋 |
 | `SurfaceRenderer` | Bot / MiniApp / 日报 / 后台 | 新展示面 | 📋 未抽端口：Bot（`pages.rs`/`callbacks.rs`）、MiniApp（`feed.js`）、后台（`admin.js`）各自渲染 |
 | `NotificationAdapter` | `notify.rs` + `bot_jobs` | 其他推送渠道 | 🟡 `notify.rs` + `bot_jobs(kind=notify)` + 可编辑 `notify_templates` 已运行；单一实现，未抽 trait |
@@ -298,8 +298,8 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 
 - ✅ 每次 commit 发布逻辑世代 `IndexSplit` 并写入 `IndexCatalog`（带 `time_range / tags / node_id / mapping_uid` 等元数据）；共享 catalog 已落；`source_id` 预留未写；
 - ✅ `SearchPlan` / catalog 剪枝 / 每 leaf 预算 / 本地+远程 leaf 分发与 root 合并已落（远程为端口+stub 契约；真实远程 searcher 进程与物理分片仍 📋）；
-- ✅ 第一节点本地仓库 + 本地 Tantivy adapter；⚠️「后续只替换 adapter」目前不成立：写入与查询直接面向 `TantivyLexicalIndex` / `SearchEngine`，未抽 `IndexWriter` / `IndexReader` 端口；
-- ✅ 批量 `upsert_documents` 一次 commit + `reader.reload()`；`is_indexed` fast field 查询前过滤；无逐条 commit；🟡 没有查询级固定快照（每次查询取当前 searcher）。
+- ✅ 第一节点本地仓库 + 本地 Tantivy / Qdrant adapter；B02 已收口：`SearchEngine::from_ports` 注入 `LexicalIndex` / `VectorIndex` / `CandidateSource` / `RemoteLeafClient`，远端 stub 写入与远程 leaf 契约测试通过；真实远端 indexer/searcher 进程仍 📋；
+- ✅ 批量 `upsert_documents` 一次 commit + `reader.reload()`；`is_indexed` fast field 查询前过滤；无逐条 commit；请求级固定快照 + 版本化游标 + 删除宽限期已落（B04）；
 
 ### 4.3 服务与副作用
 

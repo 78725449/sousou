@@ -96,6 +96,37 @@ impl SearchEngine {
         Self::initialize_with_remote_leaf(config, storage, None).await
     }
 
+    /// B02: construct SearchEngine through index ports. Local initialization and remote
+    /// indexer / searcher adapters share this entry; `sources` are local candidate sources,
+    /// while remote leaves can be injected through `remote_leaf`.
+    pub async fn from_ports(
+        storage: Arc<dyn StorageRepository>,
+        embedder: Arc<MultiBackendEmbedder>,
+        lexical: Arc<dyn crate::ports::LexicalIndex>,
+        vector: Arc<dyn crate::ports::VectorIndex>,
+        sources: Vec<Arc<dyn CandidateSource>>,
+        weights: SharedWeights,
+        remote_leaf: Option<Arc<dyn RemoteLeafClient>>,
+    ) -> Result<Arc<Self>> {
+        let mut pipeline = HomeMixerPipeline::new(
+            storage.clone(),
+            Some(embedder.clone()),
+            sources,
+            weights.clone(),
+        );
+        pipeline.set_remote_leaf(remote_leaf);
+        pipeline.set_tier_quotas(sousou_core::load_tier_quotas(storage.as_ref()).await);
+        Ok(Arc::new(Self {
+            storage,
+            lexical,
+            vector,
+            processor: Arc::new(RuleDocProcessor),
+            embedder,
+            pipeline,
+            weights,
+        }))
+    }
+
     /// B03：启动时注入远程 leaf 适配器（Node 0 传 None；多节点 root 传实现 `RemoteLeafClient` 的 adapter）。
     pub async fn initialize_with_remote_leaf(
         config: &AppConfig,
@@ -126,24 +157,16 @@ impl SearchEngine {
         let sources: Vec<Arc<dyn CandidateSource>> = vec![lexical.clone(), vector.clone()];
         let lexical_port: Arc<dyn crate::ports::LexicalIndex> = lexical.clone();
         let vector_port: Arc<dyn crate::ports::VectorIndex> = vector.clone();
-        let mut pipeline = HomeMixerPipeline::new(
-            storage.clone(),
-            Some(embedder.clone()),
+        let engine = Self::from_ports(
+            storage,
+            embedder,
+            lexical_port,
+            vector_port,
             sources,
             config.weights.clone(),
-        );
-        pipeline.set_remote_leaf(remote_leaf);
-        pipeline.set_tier_quotas(sousou_core::load_tier_quotas(storage.as_ref()).await);
-
-        let engine = Arc::new(Self {
-            storage,
-            lexical: lexical_port,
-            vector: vector_port,
-            processor: Arc::new(RuleDocProcessor),
-            embedder,
-            pipeline,
-            weights: config.weights.clone(),
-        });
+            remote_leaf,
+        )
+        .await?;
         if rebuilt {
             match engine.rebuild_lexical_from_storage().await {
                 Ok(n) => info!("Rebuilt lexical index from storage: {n} indexed documents"),
@@ -247,23 +270,16 @@ impl SearchEngine {
         let sources: Vec<Arc<dyn CandidateSource>> = vec![lexical.clone(), vector.clone()];
         let lexical_port: Arc<dyn crate::ports::LexicalIndex> = lexical.clone();
         let vector_port: Arc<dyn crate::ports::VectorIndex> = vector.clone();
-        let mut pipeline = HomeMixerPipeline::new(
-            storage.clone(),
-            Some(embedder.clone()),
-            sources,
-            weights.clone(),
-        );
-        pipeline.set_remote_leaf(remote_leaf);
-        pipeline.set_tier_quotas(sousou_core::load_tier_quotas(storage.as_ref()).await);
-        Ok(Arc::new(Self {
+        Self::from_ports(
             storage,
-            lexical: lexical_port,
-            vector: vector_port,
-            processor: Arc::new(RuleDocProcessor),
             embedder,
-            pipeline,
+            lexical_port,
+            vector_port,
+            sources,
             weights,
-        }))
+            remote_leaf,
+        )
+        .await
     }
 
     /// Ingests a Telegram channel/group peer and automatically indexes its searchable Peer Card.

@@ -1,0 +1,147 @@
+use async_trait::async_trait;
+use parking_lot::Mutex;
+use sousou_core::{
+    DocKind, DocumentProjection, IndexedDocument, MediaMeta, PublishReceipt, RankingWeights,
+};
+use sousou_index::{LexicalIndex, MultiBackendEmbedder, SearchEngine, VectorIndex};
+use sousou_storage::MemoryStorage;
+use std::sync::Arc;
+
+#[derive(Default)]
+struct StubLexical {
+    upserts: Mutex<Vec<String>>,
+    removes: Mutex<Vec<String>>,
+}
+
+impl LexicalIndex for StubLexical {
+    fn upsert_document(
+        &self,
+        doc: &IndexedDocument,
+    ) -> sousou_core::Result<Option<PublishReceipt>> {
+        self.upserts.lock().push(doc.doc_id.clone());
+        Ok(None)
+    }
+
+    fn upsert_documents(
+        &self,
+        docs: &[IndexedDocument],
+    ) -> sousou_core::Result<Option<PublishReceipt>> {
+        self.upserts
+            .lock()
+            .extend(docs.iter().map(|doc| doc.doc_id.clone()));
+        Ok(None)
+    }
+
+    fn upsert_document_projected(
+        &self,
+        doc: &IndexedDocument,
+        _projection: &DocumentProjection,
+    ) -> sousou_core::Result<Option<PublishReceipt>> {
+        self.upserts.lock().push(doc.doc_id.clone());
+        Ok(None)
+    }
+
+    fn upsert_documents_projected(
+        &self,
+        docs: &[(&IndexedDocument, &DocumentProjection)],
+    ) -> sousou_core::Result<Option<PublishReceipt>> {
+        self.upserts
+            .lock()
+            .extend(docs.iter().map(|(doc, _)| doc.doc_id.clone()));
+        Ok(None)
+    }
+
+    fn remove_documents(&self, doc_ids: &[String]) -> sousou_core::Result<()> {
+        self.removes.lock().extend(doc_ids.iter().cloned());
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct StubVector {
+    upserts: Mutex<Vec<(String, usize)>>,
+    removes: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl VectorIndex for StubVector {
+    async fn upsert_vector(
+        &self,
+        doc: &IndexedDocument,
+        vector: &[f32],
+    ) -> sousou_core::Result<()> {
+        self.upserts
+            .lock()
+            .push((doc.doc_id.clone(), vector.len()));
+        Ok(())
+    }
+
+    async fn remove_documents(&self, doc_ids: &[String]) -> sousou_core::Result<()> {
+        self.removes.lock().extend(doc_ids.iter().cloned());
+        Ok(())
+    }
+}
+
+fn sample_doc() -> IndexedDocument {
+    let now = chrono::Utc::now();
+    IndexedDocument {
+        doc_id: "msg:-7:1".into(),
+        doc_kind: DocKind::Channel,
+        peer_id: -7,
+        peer_username: Some("demo".into()),
+        peer_title: "Demo".into(),
+        message_id: Some(1),
+        url: "https://t.me/demo/1".into(),
+        title: "Rust Search Community".into(),
+        body: "A clean community for Rust search engine enthusiasts.".into(),
+        status: "indexed".into(),
+        media_codes: Vec::new(),
+        media_meta: MediaMeta::default(),
+        media_fingerprint: 0,
+        is_nsfw: false,
+        has_vector: false,
+        tier: String::new(),
+        gate_reason: String::new(),
+        views: 0,
+        forwards: 0,
+        replies: 0,
+        impressions: 0,
+        clicks: 0,
+        simhash: 0,
+        published_at: now,
+        indexed_at: now,
+    }
+}
+
+#[tokio::test]
+async fn remote_indexer_and_vector_stub_ports_receive_search_engine_writes() {
+    let storage = Arc::new(MemoryStorage::new());
+    let lexical = Arc::new(StubLexical::default());
+    let vector = Arc::new(StubVector::default());
+    let embedder = MultiBackendEmbedder::new_feature_hash(256);
+    let weights = Arc::new(parking_lot::RwLock::new(RankingWeights::default()));
+    let engine = SearchEngine::from_ports(
+        storage,
+        embedder,
+        lexical.clone(),
+        vector.clone(),
+        Vec::new(),
+        weights,
+        None,
+    )
+    .await
+    .expect("build engine from remote-shaped ports");
+
+    engine.ingest_document(sample_doc()).await.expect("ingest");
+    assert_eq!(lexical.upserts.lock().as_slice(), &["msg:-7:1"]);
+    assert_eq!(vector.upserts.lock().len(), 1);
+    assert_eq!(vector.upserts.lock()[0].0, "msg:-7:1");
+    assert_eq!(vector.upserts.lock()[0].1, 256);
+
+    engine
+        .takedown_documents(&["msg:-7:1".to_string()])
+        .await
+        .expect("takedown");
+    assert_eq!(lexical.removes.lock().as_slice(), &["msg:-7:1"]);
+    assert_eq!(vector.removes.lock().as_slice(), &["msg:-7:1"]);
+}
