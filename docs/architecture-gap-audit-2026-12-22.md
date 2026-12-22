@@ -223,7 +223,7 @@
 - **C01**：已落 `VisibilityPolicy` / `VisibilityInput` / `VisibilityDecision`（Allow / Hide / Downrank / Label / AgeGate + reason_codes），`FilterPolicy` 已委托它处理 hidden / blacklisted / peer / SafeIos / minor 年龄信号；仍缺 Downrank / Label / AgeGate 与发现 / 详情全展示面接入。
 - **C04**：Bot 发现页 `recommendations_round` 现返回 `(items, ProductPipelineReport)`，榜单为空走热词补位并通过 `PipelineDegradation` 带 `rankings_unavailable_hot_fallback` / `discovery_unavailable` 原因（页面记录 warn，无用户界面变更）；E01 已统一降级契约，仍缺独立指标与分类页回退。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
-- **E03（进行中）：大文件分层拆解第一批**：`sousou-admin::console::discovery` 拆出发现页/采集来源/反馈指标（336 行），`sousou-bot::handlers::ad_order` 拆出广告下单与创意编辑会话（640 行）；`console.rs` 约 7674 行、`handlers.rs` 约 4868 行。仍待继续：`console.rs` / `handlers.rs` 其余用例纵切、`admin.js` 按视图拆。验证：`sousou-bot` 90 项、`sousou-server --test admin_console` 32 项定向回归通过。
+- **E03（进行中）：大文件分层拆解**：第一批拆出 `sousou-admin::console::discovery`（发现页/采集来源/反馈指标，336 行）与 `sousou-bot::handlers::ad_order`（广告下单与创意编辑会话，640 行）；第二批拆出 `sousou-admin::console::rankings`（榜单条目、算法权重、四榜重算，1187 行）。`console.rs` 降至约 6510 行、`handlers.rs` 约 4868 行；仍待继续：`console.rs` / `handlers.rs` 其余用例纵切、`admin.js` 按视图拆。验证：`sousou-bot` 90 项、`sousou-server --test admin_console` 32 项、全仓测试通过。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
 
 ### 5.3 尚未执行（下一轮必须继续）
