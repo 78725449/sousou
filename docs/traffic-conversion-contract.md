@@ -3,6 +3,7 @@
 > 状态：**硬契约已确认（§1–§9）；唯一实现已落地（2026-12-19：0045 + `traffic_tokens` / `traffic_events` + `ActorContext` + `TrafficLinkBuilder`）**。后续接入榜单/广告/增长/互推板块时以本文件为设计基线。
 > 证据截图：`../scripts/runtime/2026-12-19-keyword-traffic/hutui-start-conversion.png`（用户提供的互推跳转后机器人页面）。
 > 原则：转化必须由真实可观测事件推导；不把点击当加入、不把加入当留存、不对无法观测的行为虚报归因。
+> **2026-12-22 修订**：自然搜索结果改为星索式直链（来源名 → 频道/群组 t.me 链接；清洗截断后的标题 → 采集到的内容 t.me 链接），不经 `/r/{token}` 中转、不写自然结果点击事件；“任何渲染外链都有 token”的表述对自然结果不适用（明确 untracked 豁免）。广告点击仍走 `/r/{token}`；Inline 的 `chosen_inline_result` token 保留。
 
 ## 1. 互推消息实测链路（截图观察）
 

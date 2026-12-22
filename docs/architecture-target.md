@@ -117,6 +117,10 @@ Tantivy Segment/Searcher  → IndexSplit 内部实现 / IndexSnapshot
 2. 产出的是**可复用契约或资产**（元数据、标注、事件、快照、游标），能被多处消费；
 3. 第一节点就能落地，且与多节点长期形态**同构**（换的是 adapter 与规模，不是重写核心）。
 
+**共识（2026-12-22）：抄的是每一步的解决方案，不是架构名词。** 任何借鉴点必须能落到主流程的某一个环节（收录 → 初筛 → 全采 → 入库 → 标注 → 索引 → 搜索 → 展示 → 反馈），并回答“这一步因此变好了什么”。参考项目的做法与我们原有做法**平级**，作为同一模块基类下的适配器接入；不复制它们的整壳，不为没有真实变体的环节造抽象。
+
+**流水线框架（长期架构）**：主体流程固定不变；每一步是一个模块（基类契约 + 适配器 + 注册表），每步产出的领域对象是下一步的输入。只对存在真实变体的环节抽接口（采集来源、内容标注、完成策略、展示面、索引实现、搜索候选源）；只有一个实现的环节保持简单函数/结构体。
+
 | 参考项目 | 真正要抄的精华（机制级） | 明确不抄 | 落在哪里 |
 |---|---|---|---|
 | Tantivy | 字段能力声明（stored/indexed/fast + positions + tokenizer）、查询家族（phrase/exclude/range/boost/explain）、Collector 与聚合中间结果、Snippet、prepare_commit + rollback、Searcher 钉住快照；**用现成 crate 能力** | 底层 FST/WAND/bitpack 自研；重复造索引内核 | P0-2、P0-7；DocMapping / 索引投影 |
@@ -198,6 +202,8 @@ BotInstance / CloneBotSurface / SubjectCollector
 
 ### 2.2 统一标注层（Annotation Layer，P0-0，2026-12-22 锁定）
 
+> 领域前提（2026-12-22 锁定）：**唯一主体是频道/群组（档案袋），内容是主体下的档案资料，不存在“外来的内容对象”。** 入口探测分流：频道/群组链接走收录初筛（浅提取 → 规则门禁 → AI 通过给 G → 人工通过 → 全采 → 完成给 F）；内容链接找到所属主体、归档其下、打标分类，是否建索引完全由规则门禁决定；已收录主体由 Bot 自动获取的最新内容走同一条内容标注 / 入库 / 索引链路。两条路径最终汇入同一套内容索引。
+>
 > 决策：**旧 `marks.rs` 的“读时推导展示标记”设计退役**，升级为通用标注层。现有抽取算法（ValueGate / keywords / simhash / media_fingerprint / video_vertical / AI 初筛 / 人工分类与评级）保留并成为第一批 Annotator 适配器；`marks.rs` 最终只做 **Badge 投影**（从标注派生供展示），不再自行推导。
 
 **四样东西分开（不得混用）**：
@@ -357,9 +363,17 @@ Node 0（当前）
    - 标注 ≠ 徽章：`marks.rs` 只做 Badge 投影；旧的读时推导标签设计退役，不留兼容；
    - 来源优先级：安全红线（SafetySentinel 硬前置）> 人工 > 规则 > 模型；非硬红线允许人工修正，红线不可覆盖；
    - Facet 分层：事实 / 语义主题 / 质量价值 / 安全风险 / 关系结构 / 行为反馈 / 运营人工；框架要宽、第一批 key 要精；低基数才进索引，高基数落表；
-   - 版本化重打：规则/模型升级只重算对应 source_version 的 key。
+   - 版本化重打：规则/模型升级只重算对应 source_version 的 key；
+   - 标注表只存“判断/结论类”标注（安全、质量、主题、关系、人工结论）；事实字段（doc_kind / published_at / has_media / media_codes / source_peer_id 等）留在文档与索引里，不重复写表；写入批量化，入库与索引共用一次规则计算；
+   - 标注环节 = 基类 + 适配器：`Annotator` 是基类，规则 / 模型 / AI / 人工 / 第三方都是适配器，原有规则与学到的做法平级；适配器只产标注，不决定是否建索引、不决定展示（由规则门禁与索引/展示策略统一消费）。
 
-> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中「Bot 管理员前提、权限快照、`channel_post`/群增量采集、共享更新队列」尚未实现（现有 `my_chat_member` 只维护管理员布尔值）；第 7 条日报的曝光/点击专属回写尚未单独接入（统一事件流已具备）；第 12 条为 📋 待实施（阶段 7 P0-0）。
+13. **结果展示与点击（2026-12-22 锁定，星索式直链）**：
+   - 每条搜索结果 = 来源名（频道名/群组名，可点 → `https://t.me/<username>`，原生打开频道/群组）+ 清洗截断后的标题（可点 → 采集到的内容链接 `https://t.me/<username>/<message_id>`，原生跳到该帖）；
+   - 不显示正文，不做摘要 / Snippet，不做 rich_body 与内嵌超链重建；结果链接不经 `/r/<token>` 或 `/api/traffic/open` 中转；
+   - 广告点击仍走 `/r/<token>` 追踪；Inline Query 的 `chosen_inline_result` token 保留；自然结果的点击监控暂缺（后续再设计，不为此加中转）。
+14. **用户面只走既有交互契约**：Bot 结果消息 = 关键词搜索 + 原有分类按钮（频道/群组/视频/图片/音乐/消息/文件/机器人）用同关键词按类型重查 + 原有最新/过滤/下一页/返回；MiniApp = 输入框搜词 + 既有类型/分类切换（`facets.kind` / `branch` / `category`）。不新增筛选界面、不加与既有契约平行的过滤字段；后端增强只能让既有按钮/切换的结果更准更快，做到用户无感。
+
+> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中「Bot 管理员前提、权限快照、`channel_post`/群增量采集、共享更新队列」尚未实现（现有 `my_chat_member` 只维护管理员布尔值）；第 7 条日报的曝光/点击专属回写尚未单独接入（统一事件流已具备）；第 12 条 P0-0 首批已实施，仍待：标注层减负、人工优先守卫、AI/人工 source 修正、人工改标注后刷新索引投影；第 13、14 条已实施。
 
 ## 6. 实施顺序
 
@@ -421,15 +435,15 @@ Node 0（当前）
 
 - **P0-0 统一标注层**（见 §2.2）：Annotation 契约 + Taxonomy 注册表 + 五类 Annotator + SubjectProfiler；旧 marks 读时推导退役；验收见 §2.2。
 - **P0-1 SplitMetadata 补全 + Catalog 共享事实层**：补 time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid；catalog 落 Postgres；查询能列出候选 split 并证明剪枝。
-- **P0-2 查询级快照 + 版本化游标 + 删除宽限期**：每请求钉住 Searcher/世代；游标带 sort key + 快照标识 + 版本；GC 宽限期 > 游标 TTL；确定性 tie-break；并发写入期间翻页不重不漏。
-- **P0-3 准入控制与成本模型**：请求级许可、并发上限、内存预算（悲观预留→按需增长→释放）、按成本/最短剩余时间调度；简化 QueryCost；过载指标可看。
+- **P0-2 SearchPlan / Root / Leaf 本地 fan-out + 快照 + 游标 + 删除宽限期**：`SearchCoordinator` 读 catalog 生成 `SearchPlan`（候选 split、剪枝、每 leaf 预算、快照标识）→ `LeafSearcher` 本地 adapter（Node 0 本地 fan-out，远程 searcher 只换 adapter）→ root 合并 partial top-K / 聚合；每请求钉住快照/世代；版本化游标（sort key + 快照标识 + 版本）；GC 宽限期 > 游标 TTL；确定性 tie-break；并发写入期间翻页不重不漏。
+- **P0-3 资源预算与 QualityFactor**：按资源分池预算（向量嵌入等外部调用、未来远程 leaf；不是给所有搜索一个总闸）；简化 QueryCost；QualityFactor 按可调宽度自适应降载（延迟/失败升高 → 收窄召回宽度、缩短或跳过可选路，恢复后回升；先观测再启用阈值）；过载指标可看。
 - **P0-4 失败分类 + FailOpenPolicy + 备份管线**：Client/Server/Timeout/Safety/Config 分类；每类明确降级或报警；搜索主排失败回退基础关键词；发现页回退热词/榜单。
 - **P0-5 Visibility Policy Engine**：surface + 主体/内容标注 + gate_reason + viewer 关系/设置 + 风险 → Allow/Hide/Downrank/Label/AgeGate + reason_codes；散落判断收口；SafetySentinel 硬前置。
 - **P0-6 三层事件与疲劳/多样性/探索**：Served 独立于 Impression/Click；已看去重（布隆或等价）；疲劳打分；debunch；小比例随机探索；固定位选择器；指标面板扩展。
-- **P0-7 索引字段与查询能力升级**：posted_at / peer_id / category / tier / language / risk 等 fast field；phrase（positions）/ exclude / range / boost；Snippet 高亮；facet / 聚合计数；与 P0-0 的索引投影共用同一 key 注册表。
+- **P0-7 索引字段与查询能力升级**：posted_at / peer_id / category / tier / language / risk 等 fast field（本批已入索引，待接到既有筛选/分面）；phrase（positions）/ exclude / range / boost；facet / 聚合计数；与 P0-0 的索引投影共用同一 key 注册表。结果卡不做摘要 / Snippet。
 - **P0-8 采集→可搜可观测与原子发布**：arrival→searchable 的 time-to-search；阶段转化计数；split 发布与 checkpoint 原子更新 + 发布锁；管理面板可见。
 
-> 阶段 7 之后（P1，详见审计文档）：SearchPlan + Root/Leaf fan-out 与远程 searcher、merge/compaction/janitor/retention、管线配置化 + FeatureMap + Gate/Params/AB、Blender + 轻排重排、采集调度优化、通知资格链、关系图特征。
+> 阶段 7 之后（P1，详见审计文档）：远程 searcher adapter、merge/compaction/janitor/retention、管线配置化 + FeatureMap + Gate/Params/AB、Blender + 轻排重排、采集调度优化、通知资格链、关系图特征。
 
 ## 7. 影响面地图（契约冻结和验收基线必须同步）
 

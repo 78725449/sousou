@@ -6,7 +6,7 @@
 
 | # | 业务线 | 实际路径 | 现状断点 |
 |---|---|---|---|
-| L1 | 用户搜索（Bot 私聊/群内/Inline + MiniApp） | 入口身份/封禁 → 建 `search_tasks` → `SearchEngine::search`（QueryHydrator→Candidate→Feature→Filter→Score→Slot→SideEffect）→ 广告（top_ad / button_sponsor / ranked_ads）→ 归因 token → 渲染 → 点击/曝光事件 + 热词 | 页码重算无钉住快照；无准入/成本/QualityFactor；无失败分类与兜底管线；标注未进索引；无 Snippet/分面计数；查询仅基础布尔词法 |
+| L1 | 用户搜索（Bot 私聊/群内/Inline + MiniApp） | 入口身份/封禁 → 建 `search_tasks` → `SearchEngine::search`（QueryHydrator→Candidate→Feature→Filter→Score→Slot→SideEffect）→ 广告（top_ad / button_sponsor / ranked_ads）→ 归因 token → 渲染 → 点击/曝光事件 + 热词 | 页码重算无钉住快照；无准入/成本/QualityFactor；无失败分类与兜底管线；标注未进索引；无分面计数；查询仅基础布尔词法 |
 | L2 | 收录审核（频道/群组） | 提交 → `admission_reviews` → 首屏探测 + rule_gate + 可选 AI 初筛 → 人工抽屉（通过/驳回）→ full 入队 → F 完成后通知 | 审核结论未落统一标注；人工修正不回写标注；规则/AI/人工无合并优先级契约 |
 | L3 | 采集入库（主动/被动） | `crawl_submissions` 队列（shallow/full）→ 租约/续约/围栏 → WebMirror/MPTProto → 别名/规模闸门 → 规则/AI → 批写 Tantivy/向量 → `CrawlCheckpoint` 双游标 → 完成策略 → F → 通知 | 发布与 checkpoint 非原子、无发布锁；无 time-to-search；无 split 元数据；限速仅进程内 |
 | L4 | 内容索引与可见性 | 全量 `indexed_documents` + 单条/主体开关 + 读时 `document_marks/peer_marks` | 标记不落库不入索引；可见性判断散落各处、无统一原因码 |
@@ -53,7 +53,7 @@
 
 ## 4. 落地后的目标态流水线（主干）
 
-- 搜索：入口（身份/封禁）→ 准入许可 + 成本估算 → 规范化 → 快照/游标解析 → 多源候选 → 特征（含标注投影）→ Visibility 决策 → 过滤/打分/槽位（配额 + Blender）→ 广告 → 结果投影（Snippet/chip）→ served + search_task；失败走备份管线。
+- 搜索：入口（身份/封禁）→ 准入许可 + 成本估算 → 规范化 → 快照/游标解析 → 多源候选 → 特征（含标注投影）→ Visibility 决策 → 过滤/打分/槽位（配额 + Blender）→ 广告 → 结果投影（来源名 + 清洗截断标题，均直链 t.me）→ served + search_task；失败走备份管线。
 - 审核→采集→索引：提交 → 首屏探测 → 规则 + AI（model 标注）→ 抽屉（读标注/证据，人工改 human 标注，通过/驳回）→ full 入队 → 采集（同步事实/红线标注 → 软门禁 → 批索引 → split 发布 + checkpoint 原子）→ 完成策略 → F → 通知 → time-to-search。
 - 内容索引：全量文档 + 标注投影（Badge/筛选/统计）+ 单条开关 + 主体开关。
 - 发现：候选（榜单实体 + 主题/热词 + 相似）→ 画像 + 负反馈 → Visibility + 已看/疲劳 → 槽位（D/E/F/G + debunch + 探索 + 固定位）→ served → 展示 → 反馈下一轮。

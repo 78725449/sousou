@@ -2,6 +2,7 @@
 
 > 2026-12-22，Wave A / P0-0 第一份落盘契约。对应 `docs/architecture-target.md` 2.2 节与 `docs/pipeline-rollout-plan.md` Wave A。
 > 目标：把“读时推导的展示标记”升级为通用标注层；旧 `marks.rs` 只保留 Badge 投影。
+> **领域前提（2026-12-22 锁定）**：唯一主体是频道/群组（档案袋），内容是主体下的档案资料，不存在“外来的内容对象”。频道/群组链接走收录初筛（AI 通过给 G → 人工通过 → 全采 → 完成给 F）；内容链接找到所属主体、归档其下、打标分类，是否建索引完全由规则门禁决定；已收录主体的最新内容走同一条链路。两条路径最终汇入同一套内容索引。
 
 ## 1. 四个概念分开
 
@@ -104,5 +105,5 @@
 ## 9. 实现进度（2026-12-22）
 - 已落：Annotation 契约与 Taxonomy v1 注册表（sousou-core）、规则标注器（Facts/Safety/VideoQuality/Relation + annotate_peer）、marks.rs 改 Badge 投影、迁移 0051 annotations 表 + Memory/PG upsert/list、入库同步写标注；
 - 已落（Wave A 后半）：DocMapping v3 投影 5 个字段（posted_at / media_kind / has_media / risk_bits / source_peer_id，fast+indexed，lexical 测试验证 term 过滤可用）；后台 `GET/POST /api/admin/annotations`（人工修正；硬红线/不可人工改 key 拒绝）与 `POST /api/admin/annotations/reannotate`（幂等重打）；收录审核列表返回 annotations，抽屉显示来源/版本/置信度/证据并支持布尔标注一键人工切换；
-- Wave A 收尾（2026-12-22）：SearchRequest 新增 `media_kinds` / `posted_from` / `posted_to` / `exclude_risk_bits`；lexical 用 `media_kind`/`posted_at` 索引字段查询前预过滤，FilterPolicy 同口径约束向量候选；结果卡不做摘要/Snippet：只显示采集标题（直链到内容）与来源名（直链到频道/群组），见 PROJECT_STATE 2026-12-22 结果展示与链接回归；
-- 仍待：分面计数（facet counts）与筛选 UI 控件；内容索引页按标注筛选/计数；主体聚合 SubjectProfiler；主题/语言等 model 标注器。
+- 2026-12-22 收口：4 个平行过滤字段（`media_kinds` / `posted_from` / `posted_to` / `exclude_risk_bits`）已撤掉；用户面一律沿用既有契约（Bot 分类按钮 / MiniApp 类型切换）；结果卡不做摘要/Snippet（只显示采集标题，直链到内容）与来源名（直链到频道/群组）；
+- 仍待：标注层减负（只存判断类；事实字段留在文档与索引；批量写；入库与索引共用一次规则计算）、人工优先守卫、AI/人工 source 修正、人工改标注后刷新索引投影、分面计数（接既有类型筛选，不加新界面）；内容索引页按标注筛选/计数；主体聚合 SubjectProfiler；主题/语言等 model 标注器；每类内容（视频/图片/音频/消息文章/文件贴纸）的 Annotator 适配器补齐。
