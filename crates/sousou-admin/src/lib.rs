@@ -812,6 +812,7 @@ async fn get_metrics(State(st): State<AdminState>) -> impl IntoResponse {
             let mut body = serde_json::to_value(&m).unwrap_or_else(|_| json!({}));
             body["index_catalog"] = json!(st.engine.catalog_persist_stats());
             body["search_runtime"] = json!(st.engine.search_runtime_metrics());
+            body["discovery_runtime"] = json!(sousou_core::discovery_runtime_metrics());
             (StatusCode::OK, Json(body))
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),

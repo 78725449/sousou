@@ -6,9 +6,12 @@
 //! - MiniApp 分类关键词个性化 = 分类热词按用户行为画像（分类亲和/关键词亲和/显式偏好）重排；
 //! - 换一批只刷新顶部实体区：用持久化 session（round + seen_keys）做已看/疲劳，不使用纯 hash 重抽。
 
-use crate::product_pipeline::{ProductPipelineConfig, ProductPipelineReport, ProductSurface};
+use crate::product_pipeline::{
+    PipelineDegradation, ProductPipelineConfig, ProductPipelineReport, ProductSurface,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 /// 一个展示槽位/候选的分类标签（决定 D/E/F/G 分层权重）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -382,6 +385,51 @@ pub async fn load_discovery_profile(
     }
     profile.negative_peer_ids = negative_peer_ids;
     profile
+}
+
+/// C04: process-local discovery degradation counters for operational visibility.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryRuntimeMetrics {
+    pub rounds_total: u64,
+    pub degraded_rounds: u64,
+    pub rankings_failures: u64,
+    pub hot_keyword_failures: u64,
+    pub fixed_fallbacks: u64,
+    pub last_surface: Option<String>,
+    pub last_reason: Option<String>,
+}
+
+static DISCOVERY_RUNTIME: LazyLock<parking_lot::Mutex<DiscoveryRuntimeMetrics>> =
+    LazyLock::new(|| parking_lot::Mutex::new(DiscoveryRuntimeMetrics::default()));
+
+/// Record one discovery surface execution and its fallback shape.
+pub fn record_discovery_observation(
+    surface: &str,
+    degradation: &PipelineDegradation,
+    rankings_failed: bool,
+    hot_keyword_failed: bool,
+    fixed_fallback: bool,
+) {
+    let mut m = DISCOVERY_RUNTIME.lock();
+    m.rounds_total = m.rounds_total.saturating_add(1);
+    if degradation.degraded {
+        m.degraded_rounds = m.degraded_rounds.saturating_add(1);
+    }
+    if rankings_failed {
+        m.rankings_failures = m.rankings_failures.saturating_add(1);
+    }
+    if hot_keyword_failed {
+        m.hot_keyword_failures = m.hot_keyword_failures.saturating_add(1);
+    }
+    if fixed_fallback {
+        m.fixed_fallbacks = m.fixed_fallbacks.saturating_add(1);
+    }
+    m.last_surface = Some(surface.to_string());
+    m.last_reason = degradation.reason.clone();
+}
+
+pub fn discovery_runtime_metrics() -> DiscoveryRuntimeMetrics {
+    DISCOVERY_RUNTIME.lock().clone()
 }
 
 #[cfg(test)]

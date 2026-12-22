@@ -229,6 +229,7 @@ pub async fn public_discover_categories(
         .unwrap_or(HotWindow::DEFAULT);
     let per_category = q.limit.unwrap_or(8).clamp(1, 12);
     let data = sousou_bot::queries::discover_categories(&st.engine, window, per_category).await;
+    let degradation = data.degradation.clone();
     let total = data.total;
     let session = crate::webapp_session(&headers, &st).await;
     let profile: Option<sousou_core::DiscoveryUserProfile> = match &session {
@@ -275,7 +276,7 @@ pub async fn public_discover_categories(
         .take(per_category)
         .map(|(k, n)| json!({ "keyword": k, "count": n }))
         .collect();
-    let pipeline = sousou_core::ProductPipelineReport::healthy(surface).with_stage(
+    let pipeline = sousou_core::ProductPipelineReport::new(surface, degradation.clone()).with_stage(
         "rank_keywords",
         ranked_input,
         ranked_output,
@@ -287,6 +288,8 @@ pub async fn public_discover_categories(
         "total": total,
         "personalized": session.is_some(),
         "surface": surface.as_str(),
+        "degraded": degradation.degraded,
+        "reason": degradation.reason,
         "pipeline": pipeline,
         "categories": categories_json,
         "new_hot": new_hot,
@@ -350,5 +353,6 @@ pub(super) async fn admin_discovery_metrics(
         "clicks": clicks,
         "not_interested": not_interested,
         "top_not_interested": top_negative,
+        "runtime": sousou_core::discovery_runtime_metrics(),
     })))
 }

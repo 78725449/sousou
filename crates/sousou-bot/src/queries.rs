@@ -22,6 +22,7 @@ pub struct HotKeywordsData {
     pub window: HotWindow,
     pub total: usize,
     pub keywords: Vec<HotKeywordRow>,
+    pub degradation: PipelineDegradation,
 }
 
 /// 热搜时间窗：自然热度 + 后台人工顺序 + 上期趋势 + 未成年词安全过滤 + 成人标记。
@@ -29,15 +30,31 @@ pub struct HotKeywordsData {
 pub async fn hot_keywords(engine: &SearchEngine, window: HotWindow, limit: usize) -> HotKeywordsData {
     let now = Utc::now();
     let (from, to) = window.range(now);
-    // 多取一些用于 total 计数与趋势对比。
     let fetch = limit.max(300);
-    let rows = engine.storage.hot_keywords(from, to, fetch).await.unwrap_or_default();
-    // 自然热度 + 后台人工顺序；停用词不进入公开热搜。
-    let meta = engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
+    let mut failed = false;
+    let rows = match engine.storage.hot_keywords(from, to, fetch).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            failed = true;
+            Vec::new()
+        }
+    };
+    let meta = match engine.storage.list_hot_keyword_meta(5000).await {
+        Ok(meta) => meta,
+        Err(_) => {
+            failed = true;
+            Vec::new()
+        }
+    };
     let rows = sousou_core::hot::merge_hot_keywords(rows, &meta, false);
     let (pfrom, pto) = window.previous_range(now);
-    let previous = engine.storage.hot_keywords(pfrom, pto, fetch).await.unwrap_or_default();
-    // 永不把涉及未成年的词放进热搜；其余照常统计，成人标记交给展示层筛选。
+    let previous = match engine.storage.hot_keywords(pfrom, pto, fetch).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            failed = true;
+            Vec::new()
+        }
+    };
     let sanitized: Vec<(String, i64)> = rows
         .into_iter()
         .filter(|(kw, _)| {
@@ -55,7 +72,13 @@ pub async fn hot_keywords(engine: &SearchEngine, window: HotWindow, limit: usize
         row.adult = sousou_algo::video_vertical::infer_nsfw_content(&row.keyword, &[]);
     }
     keywords.truncate(limit);
-    HotKeywordsData { window, total, keywords }
+    let degradation = if failed {
+        PipelineDegradation::degraded("hot_keywords_unavailable")
+    } else {
+        PipelineDegradation::healthy()
+    };
+    record_discovery_observation("hot_keywords", &degradation, false, failed, false);
+    HotKeywordsData { window, total, keywords, degradation }
 }
 
 pub struct DiscoverData {
@@ -63,6 +86,7 @@ pub struct DiscoverData {
     pub total: usize,
     pub categories: Vec<CategoryCluster>,
     pub unmatched: Vec<(String, i64)>,
+    pub degradation: PipelineDegradation,
 }
 
 /// 发现页分类命中关键词：分类来自 `hot_categories`，关键词分类归属来自搜索命中内容
@@ -75,7 +99,17 @@ pub async fn discover_categories(
 ) -> DiscoverData {
     let now = Utc::now();
     let (from, to) = window.range(now);
-    let rows = engine.storage.hot_keywords(from, to, 500).await.unwrap_or_default();
+    let mut hot_failed = false;
+    let mut categories_failed = false;
+    let mut meta_failed = false;
+
+    let rows = match engine.storage.hot_keywords(from, to, 500).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            hot_failed = true;
+            Vec::new()
+        }
+    };
     let sanitized: Vec<(String, i64)> = rows
         .into_iter()
         .filter(|(kw, _)| {
@@ -88,18 +122,34 @@ pub async fn discover_categories(
         })
         .collect();
     let total = sanitized.len();
-    // 分类完全由后台维护：删空就是没有分类，不回退到内置列表。
-    let stored = engine.storage.list_hot_categories().await.unwrap_or_default();
+    // Categories are admin-managed; only a storage failure falls back to built-in names.
+    let stored = match engine.storage.list_hot_categories().await {
+        Ok(rows) => rows,
+        Err(_) => {
+            categories_failed = true;
+            Vec::new()
+        }
+    };
     let mut category_specs: Vec<sousou_core::discover::CategorySpec> = Vec::new();
     let mut id_to_index: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
-    for c in stored.iter().filter(|c| c.enabled) {
-        id_to_index.insert(c.id, category_specs.len());
-        category_specs.push(sousou_core::discover::CategorySpec {
-            emoji: c.emoji.clone(),
-            name: c.name.clone(),
-        });
+    if categories_failed {
+        category_specs = sousou_core::discover::builtin_category_specs();
+    } else {
+        for c in stored.iter().filter(|c| c.enabled) {
+            id_to_index.insert(c.id, category_specs.len());
+            category_specs.push(sousou_core::discover::CategorySpec {
+                emoji: c.emoji.clone(),
+                name: c.name.clone(),
+            });
+        }
     }
-    let meta = engine.storage.list_hot_keyword_meta(5000).await.unwrap_or_default();
+    let meta = match engine.storage.list_hot_keyword_meta(5000).await {
+        Ok(meta) => meta,
+        Err(_) => {
+            meta_failed = true;
+            Vec::new()
+        }
+    };
     let rules: Vec<sousou_core::discover::CategoryRule> = meta
         .iter()
         .map(|m| sousou_core::discover::CategoryRule {
@@ -114,7 +164,32 @@ pub async fn discover_categories(
         &rules,
         per_category,
     );
-    DiscoverData { window, total, categories, unmatched }
+    let reason = if hot_failed && categories_failed {
+        Some("discovery_data_unavailable_builtin_categories")
+    } else if categories_failed {
+        Some("categories_unavailable_builtin_fallback")
+    } else if hot_failed {
+        Some("hot_keywords_unavailable")
+    } else if meta_failed {
+        Some("hot_keyword_meta_unavailable")
+    } else {
+        None
+    };
+    let degradation = PipelineDegradation::from_reason(reason.map(str::to_string));
+    record_discovery_observation(
+        "miniapp_category_keyword",
+        &degradation,
+        false,
+        hot_failed,
+        categories_failed,
+    );
+    DiscoverData {
+        window,
+        total,
+        categories,
+        unmatched,
+        degradation,
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -321,6 +321,7 @@ async fn overview(State(st): State<AdminState>) -> ApiResult {
     Ok(Json(json!({
         "metrics": metrics,
         "search_runtime": st.engine.search_runtime_metrics(),
+        "discovery_runtime": sousou_core::discovery_runtime_metrics(),
         "index_catalog": st.engine.catalog_persist_stats(),
         "finance": finance,
         "jobs": sousou_core::heartbeat::snapshot(),

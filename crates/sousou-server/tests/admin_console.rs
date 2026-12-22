@@ -140,6 +140,10 @@ async fn overview_exposes_ingest_stage_and_publish_metrics() {
         public["search_runtime"]["remote_leaf_pool"].is_object(),
         "B05 search runtime metrics missing from public metrics: {public}"
     );
+    assert!(
+        public["discovery_runtime"].is_object(),
+        "C04 discovery runtime metrics missing from public metrics: {public}"
+    );
 }
 
 #[tokio::test]
@@ -1688,6 +1692,8 @@ async fn discover_categories_personalizes_only_with_verified_init_data() {
     assert_eq!(resp.status().as_u16(), 200);
     let body: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
     assert_eq!(body["personalized"], false);
+    assert_eq!(body["degraded"], false);
+    assert_eq!(body["pipeline"]["degradation"]["degraded"], false);
 
     // 伪造 initData 与匿名等价：不信任页面自报身份。
     let resp = client

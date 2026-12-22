@@ -39,12 +39,23 @@ pub struct DiscoverRecommendation {
 /// Provider：榜单实体（频道 / 群组 / 内容）候选。
 /// 快照结构：peer_snapshot_value = {peer_id, username, title, tier, score, kind}；
 /// video_snapshot_value = {doc_id, peer_id, title, score, ...}（无 tier，按未评级处理）。
-async fn entity_candidates(ctx: &BotRuntimeContext) -> Vec<(RecommendationCandidate, &'static str, String)> {
+async fn entity_candidates(
+    ctx: &BotRuntimeContext,
+) -> (Vec<(RecommendationCandidate, &'static str, String)>, bool) {
     let mut out = Vec::new();
-    let defs = ctx.engine.storage.list_ranking_defs().await.unwrap_or_default();
+    let defs = match ctx.engine.storage.list_ranking_defs().await {
+        Ok(defs) => defs,
+        Err(_) => return (out, true),
+    };
+    let mut failed = false;
     for def in defs.into_iter().filter(|d| d.enabled) {
-        let Ok(Some(snap)) = ctx.engine.storage.get_ranking_snapshot(&def.key).await else {
-            continue;
+        let snap = match ctx.engine.storage.get_ranking_snapshot(&def.key).await {
+            Ok(Some(snap)) => snap,
+            Ok(None) => continue,
+            Err(_) => {
+                failed = true;
+                continue;
+            }
         };
         let Some(items) = snap.items.as_array() else { continue };
         let (source, icon): (&'static str, &'static str) = match def.key.as_str() {
@@ -107,15 +118,16 @@ async fn entity_candidates(ctx: &BotRuntimeContext) -> Vec<(RecommendationCandid
             out.push((cand, icon, keyword));
         }
     }
-    out
+    (out, failed)
 }
 
 /// Provider：今日热搜关键词候选（补位；不套 D/E/F/G）。
-async fn hot_keyword_candidates(ctx: &BotRuntimeContext) -> Vec<(RecommendationCandidate, &'static str)> {
-    let hot = crate::queries::hot_keywords(&ctx.engine, HotWindow::Today, 24)
-        .await
-        .keywords;
-    hot.into_iter()
+async fn hot_keyword_candidates(
+    ctx: &BotRuntimeContext,
+) -> (Vec<(RecommendationCandidate, &'static str)>, bool) {
+    let data = crate::queries::hot_keywords(&ctx.engine, HotWindow::Today, 24).await;
+    let failed = data.degradation.degraded;
+    let out: Vec<(RecommendationCandidate, &'static str)> = data.keywords.into_iter()
         .map(|row| {
             let keyword = row.keyword.trim().to_string();
             let normalized = keyword.to_lowercase();
@@ -133,10 +145,64 @@ async fn hot_keyword_candidates(ctx: &BotRuntimeContext) -> Vec<(RecommendationC
             (cand, "🔥")
         })
         .filter(|(c, _)| !c.title.is_empty())
-        .collect()
+        .collect();
+    (out, failed)
 }
 
 /// 一轮推荐：实体按 D4E3F2G1 分层 + 动态补位；关键词只补位。
+const DISCOVERY_FIXED_FALLBACKS: &[(&str, &str)] = &[
+    ("热门", "✨"),
+    ("最新", "🆕"),
+    ("推荐", "⭐"),
+];
+
+fn fixed_fallback_candidates() -> Vec<(RecommendationCandidate, &'static str)> {
+    DISCOVERY_FIXED_FALLBACKS
+        .iter()
+        .map(|(keyword, icon)| {
+            let normalized = keyword.to_lowercase();
+            (
+                RecommendationCandidate {
+                    stable_key: format!("fixed_fallback:{}", normalized),
+                    source: "fixed_fallback".to_string(),
+                    kind: "keyword".to_string(),
+                    title: (*keyword).to_string(),
+                    subtitle: Some("固定兜底".to_string()),
+                    tier: None,
+                    base_score: 0.0,
+                    category: None,
+                    peer_id: None,
+                },
+                *icon,
+            )
+        })
+        .collect()
+}
+
+fn discovery_degradation(
+    rankings_failed: bool,
+    rankings_empty: bool,
+    used_keywords: bool,
+    hot_failed: bool,
+    fixed_fallback: bool,
+) -> PipelineDegradation {
+    if fixed_fallback {
+        PipelineDegradation::degraded("discovery_unavailable")
+    } else if rankings_failed || rankings_empty {
+        if used_keywords {
+            PipelineDegradation::degraded("rankings_unavailable_hot_fallback")
+        } else if rankings_failed {
+            PipelineDegradation::degraded("rankings_unavailable")
+        } else {
+            PipelineDegradation::healthy()
+        }
+    } else if hot_failed && used_keywords {
+        PipelineDegradation::degraded("hot_keywords_unavailable")
+    } else {
+        PipelineDegradation::healthy()
+    }
+}
+
 pub async fn recommendations_round(
     ctx: &BotRuntimeContext,
     uid: i64,
@@ -163,7 +229,7 @@ pub async fn recommendations_round(
     let profile = sousou_core::load_discovery_profile(ctx.engine.storage.as_ref(), uid).await;
 
     // 实体候选（带搜索词）
-    let entity_rows = entity_candidates(ctx).await;
+    let (entity_rows, rankings_failed) = entity_candidates(ctx).await;
     let entity_count = entity_rows.len();
     let rankings_empty = entity_rows.is_empty();
     let mut entity_cands: Vec<RecommendationCandidate> = entity_rows.iter().map(|(c, _, _)| c.clone()).collect();
@@ -187,8 +253,12 @@ pub async fn recommendations_round(
     );
 
     let mut picked: Vec<RecommendationCandidate> = picked_entities;
+    let mut used_keywords = false;
+    let mut hot_failed = false;
     if picked.len() < DISCOVER_MORE_PAGE_SIZE {
-        let keywords = hot_keyword_candidates(ctx).await;
+        let (keywords, failed) = hot_keyword_candidates(ctx).await;
+        hot_failed = failed;
+        used_keywords = !keywords.is_empty();
         let mut kw: Vec<RecommendationCandidate> = keywords.iter().map(|(c, _)| c.clone()).collect();
         kw.sort_by(|a, b| b.base_score.total_cmp(&a.base_score).then_with(|| a.stable_key.cmp(&b.stable_key)));
         for c in kw {
@@ -202,6 +272,14 @@ pub async fn recommendations_round(
         for (c, icon) in keywords {
             icon_by_key.entry(c.stable_key.clone()).or_insert(icon);
         }
+    }
+    let mut fixed_fallback = false;
+    if picked.is_empty() {
+        for (cand, icon) in fixed_fallback_candidates() {
+            icon_by_key.insert(cand.stable_key.clone(), icon);
+            picked.push(cand);
+        }
+        fixed_fallback = true;
     }
     picked.truncate(DISCOVER_MORE_PAGE_SIZE);
 
@@ -250,15 +328,20 @@ pub async fn recommendations_round(
         })
         .await;
 
-    let degradation = if rankings_empty {
-        PipelineDegradation::degraded(if picked.is_empty() {
-            "discovery_unavailable"
-        } else {
-            "rankings_unavailable_hot_fallback"
-        })
-    } else {
-        PipelineDegradation::healthy()
-    };
+    let degradation = discovery_degradation(
+        rankings_failed,
+        rankings_empty,
+        used_keywords,
+        hot_failed,
+        fixed_fallback,
+    );
+    sousou_core::record_discovery_observation(
+        surface.as_str(),
+        &degradation,
+        rankings_failed,
+        hot_failed,
+        fixed_fallback,
+    );
     let report = ProductPipelineReport::new(surface, degradation).with_stage(
         "candidates",
         entity_count,
@@ -276,7 +359,13 @@ pub async fn recommendations_round(
             };
             DiscoverRecommendation {
                 stable_key: c.stable_key.clone(),
-                source: if c.kind == "entity" { "ranking_entity" } else { "hot_keyword" },
+                source: if c.kind == "entity" {
+                    "ranking_entity"
+                } else if c.source == "fixed_fallback" {
+                    "fixed_fallback"
+                } else {
+                    "hot_keyword"
+                },
                 icon,
                 title: c.title.clone(),
                 subtitle: c.subtitle.clone(),
@@ -308,5 +397,35 @@ mod tests {
         assert_eq!(c.kind, "entity");
         assert_eq!(EntityTier::from_tier_str("d"), EntityTier::D);
         assert_eq!(EntityTier::from_tier_str(""), EntityTier::Unranked);
+    }
+    #[test]
+    fn fixed_fallback_candidates_are_always_available() {
+        let items = fixed_fallback_candidates();
+        assert!(!items.is_empty());
+        let keys: std::collections::HashSet<&str> =
+            items.iter().map(|(c, _)| c.stable_key.as_str()).collect();
+        assert_eq!(keys.len(), items.len());
+        assert!(items.iter().all(|(c, _)| c.source == "fixed_fallback"));
+    }
+
+    #[test]
+    fn discovery_degradation_chain_is_explicit() {
+        let rankings = discovery_degradation(true, true, true, false, false);
+        assert!(rankings.degraded);
+        assert_eq!(
+            rankings.reason.as_deref(),
+            Some("rankings_unavailable_hot_fallback")
+        );
+
+        let hot = discovery_degradation(false, false, true, true, false);
+        assert!(hot.degraded);
+        assert_eq!(hot.reason.as_deref(), Some("hot_keywords_unavailable"));
+
+        let fixed = discovery_degradation(true, true, false, true, true);
+        assert!(fixed.degraded);
+        assert_eq!(fixed.reason.as_deref(), Some("discovery_unavailable"));
+
+        let healthy = discovery_degradation(false, false, false, false, false);
+        assert!(!healthy.degraded);
     }
 }
