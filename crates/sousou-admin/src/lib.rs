@@ -1,7 +1,7 @@
 use axum::{
     extract::{Path, Query as UrlQuery, State},
     http::{header, HeaderMap, StatusCode},
-    response::{Html, IntoResponse},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -52,6 +52,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/", get(serve_dashboard))
         .route("/admin/admin.css", get(serve_dashboard_css))
         .route("/admin/admin.js", get(serve_dashboard_js))
+        .route("/admin/js/{*path}", get(serve_dashboard_module))
         .route("/feed", get(serve_feed_app))
         .route("/feed.js", get(serve_feed_js))
         .route("/api/health", get(health_check))
@@ -413,6 +414,41 @@ async fn serve_dashboard_js() -> impl IntoResponse {
         ],
         DASHBOARD_JS,
     )
+}
+
+/// ????????? ES Module?????????????????????????
+fn dashboard_module(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "core.js" => include_str!("admin/js/core.js"),
+        "navigation.js" => include_str!("admin/js/navigation.js"),
+        "shell.js" => include_str!("admin/js/shell.js"),
+        "views/dashboard.js" => include_str!("admin/js/views/dashboard.js"),
+        "views/ads.js" => include_str!("admin/js/views/ads.js"),
+        "views/finance.js" => include_str!("admin/js/views/finance.js"),
+        "views/users.js" => include_str!("admin/js/views/users.js"),
+        "views/collection.js" => include_str!("admin/js/views/collection.js"),
+        "views/rules.js" => include_str!("admin/js/views/rules.js"),
+        "views/ranking.js" => include_str!("admin/js/views/ranking.js"),
+        "views/system.js" => include_str!("admin/js/views/system.js"),
+        "views/bot_menu.js" => include_str!("admin/js/views/bot_menu.js"),
+        "views/bots.js" => include_str!("admin/js/views/bots.js"),
+        _ => return None,
+    })
+}
+
+async fn serve_dashboard_module(Path(path): Path<String>) -> Response {
+    let Some(source) = dashboard_module(&path) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        source,
+    )
+        .into_response()
 }
 
 async fn serve_feed_app() -> impl IntoResponse {

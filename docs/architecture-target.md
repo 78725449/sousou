@@ -269,11 +269,11 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 - 角色是配置，不是代码分支；节点加入/退出只影响任务分配和查询路由。
 - 所有持久化事实在 Postgres/Redis/对象存储；节点本地只做缓存和索引分片。
 
-**各层现状（2026-12-21）**：
+**各层现状（2026-12-23）**：
 
 | 层 | 状态 | 实情 |
 |---|---|---|
-| 展示适配器 | 🟡 | Bot / MiniApp / 日报 / 后台都可用；未抽统一 `SurfaceRenderer`；`sousou-admin/src/console.rs` ≈487 行（已按用例拆出多个 console 子模块）、`admin.js` ≈7250 行、`sousou-bot/src/handlers.rs` ≈2383 行（已拆 `ad_order` / `preview` / `membership` / `commands` / `flows` / `inline` / `orchestrator`），其余用例与 DTO 仍待继续分层 |
+| 展示适配器 | 🟡 | Bot / MiniApp / 日报 / 后台都可用；未抽统一 `SurfaceRenderer`；E03 已收口：`console.rs` 约 525 行入口 + `console/*`，`handlers.rs` 91 行入口 + `handlers/*`，`admin.js` 4 行入口 + `admin/js/core.js`、`navigation.js`、`shell.js`、`views/*.js`（10 个视图）；业务页面/用例已按视图与用例分模块 |
 | 产品用例 | 🟡 | Search / Discovery / DailyDigest 在 `sousou-index` / `sousou-core` 有对应用例函数；未统一成产品用例层，部分仍直接在 HTTP/Bot 入口编排 |
 | Pipeline 内核 | 🟡 | 搜索：`HomeMixerPipeline` 七阶段组件化 + golden；发现页：`sousou-core::discovery` 函数集（打分/槽位/游标），未共用同一 `PipelineConfig` |
 | 领域契约 | ✅ | `sousou-core`：Subject/Content/Visibility/IndexPolicy/User*/Discovery*/Traffic |
@@ -469,7 +469,7 @@ Node 0（当前）
 每次契约冻结/阶段收尾至少：
 
 1. `cargo check --workspace`、`cargo test --workspace` 全绿；
-2. `node --check crates/sousou-admin/src/admin/admin.js`；
+2. `node --check` 检查后台入口与全部 `admin/js/**/*.js`（ESM 模块用 `node --experimental-default-type=module --check`）；
 3. `cargo build -p sousou-server`，必要时重启并检查 `/api/health`；
 4. 搜索 golden/回归对比（重构 Pipeline/索引时必须逐条一致，除非有意变更）；
 5. 双节点模拟：租约接管、幂等、并发写、fan-out 合并（现状 🟡：租约接管/独占/围栏/入队去重已有测试；并发写同一 doc、fan-out 合并、split 分发未覆盖）；
@@ -505,7 +505,7 @@ Node 0（当前）
 - 频道帖 / 群消息 / 编辑消息的增量采集统一由 `sousou-bot::collector` 接管（只归档，不改变群内搜索与群管行为）；reaction 等活跃聚合事件尚未接入。
 - **文档中尚无代码对象的领域/端口（📋）**：`SurfaceRenderer`、`NotificationAdapter`、`IndexLifecycle`、`Retention`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`。引用这些名字时须标明是设计位。
 - **可插拔度不足**：`HomeMixerPipeline` 的阶段是具体结构体（非 trait），新增过滤/打分/槽位策略仍需改 `sousou-algo`；发现页 Provider 是函数；新增采集源需改 `sousou-crawler` 的分流逻辑；新增展示面需改对应适配器代码。
-- **展示/用例层耦合**：`console.rs`（≈487 行，已按用例拆出多个 console 子模块）、`admin.js`（≈7250 行）、`handlers.rs`（≈2383 行，已拆 ad_order/preview/membership/commands/flows/inline/orchestrator）仍把其余页面/用例与返回数据组装混在一起，E03 继续按用例与视图拆分。
+- ~~**展示/用例层耦合**~~（E03 已收口，2026-12-23）：`console.rs` 约 525 行入口 + `console/*`、`handlers.rs` 91 行入口 + `handlers/*`、`admin.js` 4 行入口 + `admin/js/views/*.js` 已按用例与视图拆开；后续新增页面/用例按同一约定落模块，不再回写大文件。
 - **角色配置化未做**：Node 角色与 worker 启动写死在 `scheduler.rs` / server 启动逻辑。
 - ~~**IndexSplit 元数据不足**~~（B01 已收口：time_range / tags / node_id / mapping_uid / delete_opstamp 已写入，本地 catalog + 共享 catalog 双适配器、按元数据剪枝与持久化失败可观测已落；`source_id` 预留未写）。
 - ~~**搜索管线副作用同步执行**~~（E02 已收口：`SideEffectPort` + Sync/Deferred 分类 + `bot_jobs` 持久化队列 worker + 超时降级 + `SystemMetrics.side_effect` 可观测）。

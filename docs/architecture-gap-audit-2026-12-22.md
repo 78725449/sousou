@@ -76,7 +76,7 @@
 |---|---|---|---|---|
 | **GAP-E01** | 搜索 / 发现 / 日报 / 分类关键词共用推荐与排序框架（`ProductSurface` / `PipelineConfig`）；确有真实变体的组件才抽接口 | 搜索是 `HomeMixerPipeline` 7 阶段，但 `FeatureProvider` / `FilterPolicy` / `ScoringPolicy` / `SlotPolicy` / `SideEffectSink` 是具体结构体 + 关联函数，不是可替换组件；发现页是 `core/discovery.rs` 函数集 + `bot/discover_more.rs` provider 函数，未共用同一配置；无 `ProductSurface`（只有 `DiscoverySurface` 枚举）；`CandidateSource` 已抽 trait 是好例子 | 新增过滤 / 打分 / 槽位策略仍要改 `sousou-algo` 内核；发现页与搜索两套配置 / 指标 / 降级语义，后续一致性成本高 | 先收口成共享的 Pipeline 配置与阶段输出模型（允许先具体类型）；只对已有真实变体（候选源、标注器、完成策略、展示面、索引实现）建 trait；`ProductSurface` / 统一指标 / 降级契约落地；不为了抽象而抽象 |
 | **GAP-E02** | SideEffect 同步 / 异步分清；重副作用不阻塞响应 | `SideEffectSink::emit` 在 `execute_with_metrics` 请求内 await（`pipeline.rs` 1132-1146），写入失败被吞掉；无异步队列 / 重试（当前写入轻，形态未达标） | 未来增加曝光明细、记忆、异步索引编译等副作用时直接拖慢首屏；失败不可观测 | 定义 SideEffect 端口与同步 / 异步分类；轻量写入可同步，重写入入队（复用持久化队列），失败可观测 / 重试；补超时与降级测试 |
-| **GAP-E03** | 第 3 节分层：展示适配器 / 产品用例 / Pipeline 内核 / 领域契约 / 索引存储 / 采集适配器清晰分离 | `admin/console.rs` 7736 行、`admin/admin.js` 7234 行、`bot/handlers.rs` 5294 行，HTTP 路由 / 数据组装 / 用例编排 / 展示耦合；`console.rs` 单文件 86 条路由 | 修改一处页面 / 接口易影响其他功能；新人 / 代理难定位；审查成本高 | 随功能收口按用例拆模块（不单独为拆而拆）：HTTP handler → 用例层 → 仓储 / 索引；前端页面按视图拆；先拆当前正在修改的模块，保持每步可回归 |
+| **GAP-E03** | 第 3 节分层：展示适配器 / 产品用例 / Pipeline 内核 / 领域契约 / 索引存储 / 采集适配器清晰分离 | 原审计：`admin/console.rs` 7736 行、`admin/admin.js` 7234 行、`bot/handlers.rs` 5294 行，HTTP 路由 / 数据组装 / 用例编排 / 展示耦合；`console.rs` 单文件 86 条路由。**2026-12-23 已收口**：`console.rs` 525 行入口 + `console/*`，`handlers.rs` 91 行入口 + `handlers/*`，`admin.js` 4 行入口 + `admin/js/{core,navigation,shell}.js` 与 `admin/js/views/*.js`。 | 修改一处页面 / 接口易影响其他功能；新人 / 代理难定位；审查成本高 | 随功能收口按用例拆模块（不单独为拆而拆）：HTTP handler → 用例层 → 仓储 / 索引；前端页面按视图拆；先拆当前正在修改的模块，保持每步可回归 |
 | **GAP-E04** | 通知层统一且可解释：模板可编辑、频控、退订、通知资格链 | 基础层已统一（`notify.rs` + `bot_jobs` + `notify_templates`）；但无“谁该收到、何时不该收到”的资格链 / 频控决策，调用方分散 `enqueue_notify` / `enqueue_notify_job`；`NotificationAdapter` 未抽 trait（当前单一实现，按共识可暂不抽） | 通知增长后容易重复打扰、错过关键通知或无法统一审计；多通道扩展时要改调用点 | 建通知资格链（事件 → 用户偏好 / 去重 / 频控 → 模板渲染 → bot_jobs），调用方只发事件；模板与变量注册表复用现有；保留单一实现，不提前造多通道 trait；补频控 / 退订 / 去重测试 |
 | **GAP-E05** | 总纲状态标记与代码一致；`PROJECT_STATE` / 契约 / 代码不出现过期描述；UI 文案无孤儿项 | `docs/architecture-target.md` 仍把 Annotation 与 P0-0~P0-8 整体标 📋（见 §2.1 / §6 阶段 7 / §10 开头），实际 Wave A 首批与 P0-4 搜索侧已落地；`admin.js` 保留 `keyword_collect` / `search_group` / `third_party_bot` 等无 Rust 实现的文案映射；本审计已同步总纲的这一部分状态 | 读文档的人（含代理）会把已落地项当未做、把设计位当现状；偏离“文档反馈最真实现状” | 审计与代码同步时更新总纲标记（本次执行）；每次交付收尾必须核对状态标记 / 旧路径 / 孤儿文案；以本审计文档作为当前缺口单一事实源 |
 
@@ -212,6 +212,11 @@
   - `HomeMixerPipeline` 删除本地 `SearchPipelineConfig`，统一读取 `ProductPipelineConfig`，`PipelineMetrics.report` 输出 `Search` 的阶段报告；Bot 发现页 `recommendations_round`、日报 `build_daily_digest` 与分类关键词接口共用同一配置 / 报告 / 降级模型（分类 API 暴露 `surface` 与 `pipeline`）。
   - `discovery` 删除 `DiscoverySurface` / `DiscoverySlotConfig` / `DiscoveryFatiguePolicy`，统一使用 `ProductSurface`；按真实变体保留具体策略类型，不为抽象而造 trait。
   - 验证：`sousou-core` product_pipeline / discovery / digest 单测、`sousou-algo` 搜索管线与报告断言、`sousou-bot`、`sousou-server --test admin_console` 回归；全仓测试通过。
+- **E03 大文件分层拆解（2026-12-23 完成）**：
+  - `sousou-admin/src/console.rs` 收敛为约 525 行的路由与共享 helper 入口，业务用例继续按 `console/*` 子模块拆分。
+  - `sousou-bot/src/handlers.rs` 收敛为 91 行入口/导出层：主消息入口拆至 `handlers/message.rs`，运行时上下文/回复键盘拆至 `handlers/runtime.rs`，其余按 `ad_order` / `preview` / `membership` / `commands` / `flows` / `inline` / `orchestrator` 分模块；回归测试移至 `handlers/tests.rs`。
+  - `sousou-admin/src/admin/admin.js` 收敛为 4 行入口，拆为 `admin/js/core.js`、`navigation.js`、`shell.js` 与 `admin/js/views/*.js`（dashboard / ads / finance / users / collection / rules / ranking / system / bot_menu / bots）；新增编译期白名单路由 `/admin/js/{*path}`，保持 CSP、Trusted Types、原路由与交互契约不变。
+  - 验证：`cargo test --workspace` 全绿；全部前端 JS 通过 `node --check` 与 ESM link；Playwright + Edge 逐页加载 34 个后台 section、overview/collection 刷新及收录审核抽屉，无脚本错误（支付未启用时 `/api/payments/providers` 的 503 为预期业务状态）；`/api/health` ok。
 - **C05 热词分类**：由首条结果决定改为本次展示结果的主体分类投票（同票取较小分类 ID），避免结果顺序变化导致分类漂移。
 - **E05 部分**：清理 `admin.js` 中无 Rust 实现的 `keyword_collect / search_group / third_party_bot / sourceMode` 等孤儿文案；本轮文档同步执行结果。
 
@@ -223,11 +228,10 @@
 - **C01**：已落 `VisibilityPolicy` / `VisibilityInput` / `VisibilityDecision`（Allow / Hide / Downrank / Label / AgeGate + reason_codes），`FilterPolicy` 已委托它处理 hidden / blacklisted / peer / SafeIos / minor 年龄信号；仍缺 Downrank / Label / AgeGate 与发现 / 详情全展示面接入。
 - **C04**：Bot 发现页 `recommendations_round` 现返回 `(items, ProductPipelineReport)`，榜单为空走热词补位并通过 `PipelineDegradation` 带 `rankings_unavailable_hot_fallback` / `discovery_unavailable` 原因（页面记录 warn，无用户界面变更）；E01 已统一降级契约，仍缺独立指标与分类页回退。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
-- **E03（进行中）：大文件分层拆解**：`sousou-admin::console` 主体拆分完成（`console.rs` 约 487 行）；`sousou-bot::handlers` 已拆出 ad_order、preview、membership、commands、flows、inline、orchestrator，`handlers.rs` 约 2383 行；仍待继续 `handlers.rs` 核心消息/测试块与 `admin.js` 按视图拆。验证：`admin_console` 32 项、全仓测试通过。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
 
 ### 5.3 尚未执行（下一轮必须继续）
 
-- **E03（剩余）**：`console.rs` / `handlers.rs` 继续按用例纵切，`admin.js` 按视图拆；已拆 `console/discovery.rs` 与 `handlers/ad_order.rs`。
+- 暂无。E03 大文件分层拆解已于 2026-12-23 收口（见 §5.1）。
 
-> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D01、D02、D03、D04、E01、E02、E04 收口并通过全量测试**；E03 大文件分层拆解已完成第一批（`console/discovery`、`handlers/ad_order`），余项见 §5.3；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。
+> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D01、D02、D03、D04、E01、E02、E03、E04 收口并通过全量测试**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮按 §5.2 与总纲继续收口。
