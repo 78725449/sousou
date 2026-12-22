@@ -189,6 +189,13 @@
   - `build_daily_digest` 额外保留推荐主体的 username / peer_id / 类型 / 人数元数据；`build_digest_buttons` 通过 `TrafficLinkBuilder` 为热词生成搜索深链、为推荐主体生成日报承接卡深链（`t.me/<bot>?start=<token>`），按钮随 notify job 的 `buttons` 渲染为 Telegram 内联键盘。
   - `/start` 处理日报令牌时记录 `bot_start`（打开）与 `digest_click_event` 生成的精确 `click`（surface=`daily_digest`、target=热词/推荐主体、placement=`digest_hot`/`digest_recommended`）；热词复用既有搜索分支，推荐主体复用 `render_interpush_landing` 承接卡并带直接入口。新增 `TrafficPurpose::DailyDigest`，仍共用 `traffic_tokens` / `traffic_events` 单一事件模型。
   - 验证：`sousou-core` `digest_click_event` 单测；`admin_console::daily_digest_goes_through_notify_jobs_and_respects_subscription` 断言日报按钮、令牌 surface/purpose、served 事件与同日幂等；全仓测试通过。
+- **E04 通知资格链（2026-12-22 完成）**：
+  - 新增 `sousou-core::notify` 统一资格链：`NotifyEvent` → 用户偏好 / 去重 / 频控 / 静默 → `bot_jobs`；调用方只提交事件（模板 key、变量、事件身份、可选按钮），不再直接写 notify job。
+  - 策略注册表 `NOTIFY_POLICIES`：`daily_digest` 为 Digest（必须订阅、遵守 `notifications_enabled` 总开关、每日 1 条、最小间隔 20h、23:00–09:00 北京时间静默延后）；其余现有通知为 Transactional（关键通知不受退订/频控/静默影响，只做事件身份去重）。新增营销类策略位 `NotifyPolicy::marketing()`，模板与策略必须显式登记（bot 模板测试校验）。
+  - `UserPreference` 新增 `notifications_enabled`（默认 true，迁移 `0057_notification_preferences.sql`，Memory/PG 双实现，MiniApp 偏好接口可读写）；`digest_subscribed` 仍为日报专项订阅。
+  - `StorageRepository` 新增 `bot_job_exists_by_dedupe_key` 与 `count_bot_jobs_since`（Memory/PG）；去重预检 + 唯一约束兜底，频控按模板统计当日/最小间隔；静默命中时写入未来 `run_at` 延后投递。模板渲染仍复用唯一发送 worker 的现有可编辑模板，不新建通知通道。
+  - 调用方收口：admin 封禁/提现/审核、crawler 收录通过、bot 漂移/停采、日报全部改走 `enqueue_notify_event`；删除直接 `enqueue_notify_job` 入口。
+  - 验证：`sousou-core` 策略/静默单测；`sousou-storage/tests/notification_chain.rs` 退订、去重、频控、静默延后、关键通知直达；`admin_console` 偏好接口 `notifications_enabled` 往返；全仓测试通过。
 - **C05 热词分类**：由首条结果决定改为本次展示结果的主体分类投票（同票取较小分类 ID），避免结果顺序变化导致分类漂移。
 - **E05 部分**：清理 `admin.js` 中无 Rust 实现的 `keyword_collect / search_group / third_party_bot / sourceMode` 等孤儿文案；本轮文档同步执行结果。
 
@@ -206,6 +213,6 @@
 ### 5.3 尚未执行（下一轮必须继续）
 
 - **D01 余项（不阻塞数据源接入）**：抓取执行通道统一 fetch 适配器（WebMirror / MTProto / 文章抽取 / Bot 增量）。
-- **E01~E04**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分、通知资格链未做。
+- **E01~E03**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分未做。
 
-> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D02、D03、D04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。
+> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D02、D03、D04、E04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。

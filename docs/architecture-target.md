@@ -374,7 +374,7 @@ Node 0（当前）
    - 广告点击仍走 `/r/<token>` 追踪；Inline Query 的 `chosen_inline_result` token 保留；自然结果的点击监控暂缺（后续再设计，不为此加中转）。
 14. **用户面只走既有交互契约**：Bot 结果消息 = 关键词搜索 + 原有分类按钮（频道/群组/视频/图片/音乐/消息/文件/机器人）用同关键词按类型重查 + 原有最新/过滤/下一页/返回；MiniApp = 输入框搜词 + 既有类型/分类切换（`facets.kind` / `branch` / `category`）。不新增筛选界面、不加与既有契约平行的过滤字段；后端增强只能让既有按钮/切换的结果更准更快，做到用户无感。
 
-> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中 Bot 管理员前提、权限快照、`channel_post`/`edited_channel_post`/群消息与编辑增量、F 后自动激活监听、失权停采与通知已实现；共享原始 Update 队列已评估（见 `docs/bot-update-queue-evaluation.md`，当前单 ingress + 独立 notifier）；第 7 条日报已接入入队 served + /start 打开/点击回写（热词搜索深链、推荐主体承接卡深链，统一 traffic_tokens/traffic_events）；频控/静默等通知资格链仍归 E04；第 12 条 P0-0 仅首批落地，剩余缺口见 `docs/architecture-gap-audit-2026-12-22.md` GAP-A01~A07；第 13、14 条已实施。
+> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中 Bot 管理员前提、权限快照、`channel_post`/`edited_channel_post`/群消息与编辑增量、F 后自动激活监听、失权停采与通知已实现；共享原始 Update 队列已评估（见 `docs/bot-update-queue-evaluation.md`，当前单 ingress + 独立 notifier）；第 7 条日报已接入入队 served + /start 打开/点击回写（热词搜索深链、推荐主体承接卡深链，统一 traffic_tokens/traffic_events）；E04 通知资格链已落（退订 / 去重 / 频控 / 静默时段，关键通知直达）；第 12 条 P0-0 仅首批落地，剩余缺口见 `docs/architecture-gap-audit-2026-12-22.md` GAP-A01~A07；第 13、14 条已实施。
 
 ## 6. 实施顺序
 
@@ -444,7 +444,7 @@ Node 0（当前）
 - **P0-7 索引字段与查询能力升级**：posted_at / peer_id / category / tier / language / risk 等 fast field（本批已入索引，待接到既有筛选/分面）；phrase（positions）/ exclude / range / boost；facet / 聚合计数；与 P0-0 的索引投影共用同一 key 注册表。结果卡不做摘要 / Snippet。
 - **P0-8 采集→可搜可观测与原子发布**：arrival→searchable 的 time-to-search；阶段转化计数；split 发布与 checkpoint 原子更新 + 发布锁；管理面板可见。**当前进度（2026-12-22）**：B07 已落（`PublishLock` 跨节点租约 + `0053_publish_lock.sql`；`publish_documents_with_checkpoint` 发布口；`finalize_publish` 同事务写 checkpoint + 发布日志 + `IngestMetrics`；后台总览展示平均/P95 time-to-search、阶段计数与发布状态；并发/幂等/失败重试测试通过）。仍缺：物理 IndexSplit、跨节点对象存储发布和自动 stale-preparing 回收（共享 catalog 已由 B01 落地）。
 
-> 阶段 7 之后（P1，详见审计文档）：远程 searcher adapter、merge/compaction/janitor/retention、管线配置化 + FeatureMap + Gate/Params/AB、Blender + 轻排重排、采集调度优化、通知资格链、关系图特征。
+> 阶段 7 之后（P1，详见审计文档）：远程 searcher adapter、merge/compaction/janitor/retention、管线配置化 + FeatureMap + Gate/Params/AB、Blender + 轻排重排、采集调度优化、关系图特征（通知资格链已由 E04 落地）。
 
 ## 7. 影响面地图（契约冻结和验收基线必须同步）
 
@@ -499,7 +499,7 @@ Node 0（当前）
 - ~~`discover_more.rs` 忽略 uid，仅接热词；MiniApp `/api/discover/categories` 匿名且无个性化~~（2026-12-21 阶段 5：Bot 顶部推荐走 DiscoveryEngine（榜单实体 + 热词补位）并按 uid 读画像；MiniApp 分类仅验签后个性化；阶段 6 补曝光/点击/不感兴趣回写与反馈过滤）；
 - ~~`docs/discover-more-slot-contract.md` 的 MiniApp 口径已过时~~（已按里程碑口径更新，并补阶段 6 反馈按钮/曝光回写）；
 - ~~克隆 BOT 没有独立子导航 / 用户列表三链接 / 每日增长抽屉~~（2026-12-21 阶段 5 已完成）；
-- **多节点未闭环**：真实远程 indexer/searcher 独立节点、物理 IndexSplit 分片尚未部署；共享 catalog、SearchPlan 剪枝、`RemoteLeafClient` 端口、root partial top-K 合并与 Node 0 本地 fan-out 已落并可通过 Memory/PG 与 stub 验证（采集侧已有节点心跳、租约独占、过期接管与租约围栏回写）；MiniApp 发现页曝光/点击已接统一事件流；日报 served/打开/点击已接；通知频控/静默与资格链仍待 E04；
+- **多节点未闭环**：真实远程 indexer/searcher 独立节点、物理 IndexSplit 分片尚未部署；共享 catalog、SearchPlan 剪枝、`RemoteLeafClient` 端口、root partial top-K 合并与 Node 0 本地 fan-out 已落并可通过 Memory/PG 与 stub 验证（采集侧已有节点心跳、租约独占、过期接管与租约围栏回写）；MiniApp 发现页曝光/点击已接统一事件流；日报 served/打开/点击已接；通知资格链（退订 / 去重 / 频控 / 静默）已由 E04 落地；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；
 - 频道帖 / 群消息 / 编辑消息的增量采集统一由 `sousou-bot::collector` 接管（只归档，不改变群内搜索与群管行为）；reaction 等活跃聚合事件尚未接入。
 - **文档中尚无代码对象的领域/端口（📋）**：`ProductSurface`、`SurfaceRenderer`、`NotificationAdapter`、`IndexLifecycle`、`Retention`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`。引用这些名字时须标明是设计位。

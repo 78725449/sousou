@@ -1601,6 +1601,7 @@ async fn webapp_preferences_require_init_data_and_roundtrip() {
     let (status, body) = call_with_init_data(&base, "GET", "/api/webapp/preferences", &init, None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["preference"]["city"], "");
+    assert_eq!(body["preference"]["notifications_enabled"], true);
 
     let (status, body) = call_with_init_data(
         &base,
@@ -1612,7 +1613,8 @@ async fn webapp_preferences_require_init_data_and_roundtrip() {
             "domains": ["AI", "ai", "影视"],
             "content_types": ["Video", "video"],
             "languages": ["ZH", "en"],
-            "digest_subscribed": true
+            "digest_subscribed": true,
+            "notifications_enabled": false
         })),
     )
     .await;
@@ -1621,10 +1623,12 @@ async fn webapp_preferences_require_init_data_and_roundtrip() {
     assert_eq!(body["preference"]["domains"], json!(["ai", "影视"]));
     assert_eq!(body["preference"]["content_types"], json!(["video"]));
     assert_eq!(body["preference"]["digest_subscribed"], true);
+    assert_eq!(body["preference"]["notifications_enabled"], false);
 
     let (status, body) = call_with_init_data(&base, "GET", "/api/webapp/behavior", &init, None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["preference"]["city"], "杭州");
+    assert_eq!(body["preference"]["notifications_enabled"], false);
     assert_eq!(body["profile"]["tg_user_id"], 8801);
     assert_eq!(body["profile"]["adult_affinity"], 0.5);
 
@@ -1634,6 +1638,7 @@ async fn webapp_preferences_require_init_data_and_roundtrip() {
     let (_, body) = call_with_init_data(&base, "GET", "/api/webapp/preferences", &init, None).await;
     assert_eq!(body["preference"]["city"], "");
     assert_eq!(body["preference"]["digest_subscribed"], false);
+    assert_eq!(body["preference"]["notifications_enabled"], true);
 }
 
 #[tokio::test]
@@ -1837,7 +1842,7 @@ async fn daily_digest_goes_through_notify_jobs_and_respects_subscription() {
         )
         .await
         .unwrap();
-    let now = chrono::Utc::now() + chrono::Duration::seconds(5);
+    let now = chrono::Utc::now();
     // 8801 订阅日报，8802 未订阅
     h.storage
         .upsert_user_preference(&UserPreference {

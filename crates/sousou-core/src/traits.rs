@@ -601,6 +601,16 @@ pub trait StorageRepository: Send + Sync {
     async fn count_recent_search_tasks_by_chat(&self, chat_id: i64, window_secs: i64) -> Result<i64>;
 
     async fn enqueue_bot_job(&self, job: &BotJob) -> Result<BotJob>;
+    /// 通知资格链去重预检：同一事件身份是否已入队（最终仍由唯一约束兜底）。
+    async fn bot_job_exists_by_dedupe_key(&self, dedupe_key: &str) -> Result<bool>;
+    /// 通知频控：某用户自 `since` 起入队的 notify 任务数（可按模板过滤）。
+    async fn count_bot_jobs_since(
+        &self,
+        chat_id: i64,
+        job_kind: &str,
+        template: Option<&str>,
+        since: DateTime<Utc>,
+    ) -> Result<usize>;
     async fn claim_due_bot_jobs(
         &self,
         bot_username: &str,

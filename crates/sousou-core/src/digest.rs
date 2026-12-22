@@ -7,7 +7,7 @@ use crate::discovery::{
     load_discovery_profile, load_tier_quotas, select_slots, DiscoveryFatiguePolicy,
     DiscoverySessionCursor, DiscoverySlotConfig, DiscoverySurface, RecommendationCandidate,
 };
-use crate::notify::enqueue_notify_job;
+use crate::notify::{enqueue_notify_event_at, NotifyDecision, NotifyEvent};
 use crate::traits::StorageRepository;
 use crate::traffic::{
     ActorContext, AttributionLevel, ChatKind, EntryKind, IdentitySource, TrafficEvent,
@@ -346,18 +346,15 @@ async fn enqueue_daily_digest_for(
     uid: i64,
     now: DateTime<Utc>,
 ) -> bool {
-    let pref = storage.get_user_preference(uid).await.ok().flatten();
-    let subscribed = pref.map(|p| p.digest_subscribed).unwrap_or(false);
-    if !subscribed {
-        return false;
-    }
     let digest = build_daily_digest(storage, uid, now).await;
     let vars = digest_notify_vars(&digest);
     let buttons = build_digest_buttons(storage, bot_username, bot_id, uid, &digest).await;
     let dedupe = format!("digest:{uid}:{}", digest.day);
-    let queued = enqueue_notify_job(storage, bot_username, uid, "daily_digest", vars, &dedupe, buttons)
-        .await
-        .is_ok();
+    let event = NotifyEvent::new("daily_digest", vars, dedupe).with_buttons(buttons);
+    let queued = matches!(
+        enqueue_notify_event_at(storage, bot_username, uid, &event, now).await,
+        Ok(NotifyDecision::Queued { .. })
+    );
     if queued {
         // 日报 served 层：入队即记一次投递意图（按用户+日去重）；点击回写需要 Telegram 侧能力，后续再补。
         let now_utc = chrono::Utc::now();

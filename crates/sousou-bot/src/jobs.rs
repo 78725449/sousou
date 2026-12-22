@@ -82,18 +82,12 @@ pub async fn enqueue_notify(
     dedupe_key: &str,
     buttons: Option<serde_json::Value>,
 ) {
-    if let Err(e) = sousou_core::notify::enqueue_notify_job(
-        storage,
-        bot_username,
-        uid,
-        template,
-        vars,
-        dedupe_key,
-        buttons,
-    )
-    .await
+    let event = sousou_core::notify::NotifyEvent::new(template, vars, dedupe_key)
+        .with_buttons(buttons);
+    if let Err(e) =
+        sousou_core::notify::enqueue_notify_event(storage, bot_username, uid, &event).await
     {
-        warn!("enqueue notify job failed: {e}");
+        warn!("enqueue notify event failed: {e}");
     }
 }
 

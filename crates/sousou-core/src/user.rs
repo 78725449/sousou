@@ -14,8 +14,12 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-/// 显式偏好：城市 / 领域 / 内容类型 / 语言 / 日报订阅。与行为推断分开存储、合并使用。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+fn default_notifications_enabled() -> bool {
+    true
+}
+
+/// 显式偏好：城市 / 领域 / 内容类型 / 语言 / 日报订阅 / 非关键通知开关。与行为推断分开存储、合并使用。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserPreference {
     pub tg_user_id: i64,
     #[serde(default)]
@@ -28,7 +32,25 @@ pub struct UserPreference {
     pub languages: Vec<String>,
     #[serde(default)]
     pub digest_subscribed: bool,
+    /// 非关键通知（日报 / 营销 / 推荐）总开关；账号与交易类关键通知不受它影响。
+    #[serde(default = "default_notifications_enabled")]
+    pub notifications_enabled: bool,
     pub updated_at: Option<DateTime<Utc>>,
+}
+
+impl Default for UserPreference {
+    fn default() -> Self {
+        Self {
+            tg_user_id: 0,
+            city: String::new(),
+            domains: Vec::new(),
+            content_types: Vec::new(),
+            languages: Vec::new(),
+            digest_subscribed: false,
+            notifications_enabled: true,
+            updated_at: None,
+        }
+    }
 }
 
 /// 归一化显式偏好：去空白、去重、领域/类型/语言统一小写。
@@ -506,6 +528,7 @@ mod tests {
             content_types: vec!["Video".into(), " video ".into(), "Photo".into()],
             languages: vec!["ZH".into(), "zh".into(), "en".into()],
             digest_subscribed: true,
+            notifications_enabled: true,
             updated_at: None,
         });
         assert_eq!(pref.city, "上海");
@@ -513,6 +536,7 @@ mod tests {
         assert_eq!(pref.content_types, vec!["video", "photo"]);
         assert_eq!(pref.languages, vec!["zh", "en"]);
         assert!(pref.digest_subscribed);
+        assert!(pref.notifications_enabled);
     }
 
     #[test]

@@ -49,6 +49,7 @@ const ADMISSION_REVIEW_SQL: &str = include_str!("../../../migrations/0047_admiss
 const VISIBILITY_STATUS_SQL: &str = include_str!("../../../migrations/0048_visibility_status.sql");
 const CRAWL_CHECKPOINT_LEASE_SQL: &str = include_str!("../../../migrations/0049_crawl_checkpoint_lease.sql");
 const USER_PREFERENCES_SESSIONS_SQL: &str = include_str!("../../../migrations/0050_user_preferences_sessions.sql");
+const NOTIFICATION_PREFERENCES_SQL: &str = include_str!("../../../migrations/0057_notification_preferences.sql");
 const ANNOTATIONS_SQL: &str = include_str!("../../../migrations/0051_annotations.sql");
 const SUBJECT_COLLECTOR_SQL: &str = include_str!("../../../migrations/0052_subject_collector.sql");
 const PUBLISH_LOCK_SQL: &str = include_str!("../../../migrations/0053_publish_lock.sql");
@@ -443,6 +444,7 @@ impl PostgresRedisStorage {
             ("0054_discovery_adapter", DISCOVERY_ADAPTER_SQL),
             ("0055_rate_limit_budget", RATE_LIMIT_BUDGET_SQL),
             ("0056_shared_index_catalog", SHARED_INDEX_CATALOG_SQL),
+            ("0057_notification_preferences", NOTIFICATION_PREFERENCES_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -3785,6 +3787,7 @@ impl StorageRepository for PostgresRedisStorage {
             content_types: r.get("content_types"),
             languages: r.get("languages"),
             digest_subscribed: r.get("digest_subscribed"),
+            notifications_enabled: r.get("notifications_enabled"),
             updated_at: r.get("updated_at"),
         }))
     }
@@ -3794,14 +3797,15 @@ impl StorageRepository for PostgresRedisStorage {
         let saved = sqlx::query(
             r#"
             INSERT INTO user_preferences
-                (tg_user_id, city, domains, content_types, languages, digest_subscribed, updated_at)
-            VALUES ($1, $2, $3, $4, $5, $6, NOW())
+                (tg_user_id, city, domains, content_types, languages, digest_subscribed, notifications_enabled, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
             ON CONFLICT (tg_user_id) DO UPDATE SET
                 city = EXCLUDED.city,
                 domains = EXCLUDED.domains,
                 content_types = EXCLUDED.content_types,
                 languages = EXCLUDED.languages,
                 digest_subscribed = EXCLUDED.digest_subscribed,
+                notifications_enabled = EXCLUDED.notifications_enabled,
                 updated_at = NOW()
             RETURNING *
             "#,
@@ -3812,6 +3816,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(&row.content_types)
         .bind(&row.languages)
         .bind(row.digest_subscribed)
+        .bind(row.notifications_enabled)
         .fetch_one(&self.pg)
         .await
         .map_err(db_err)?;
@@ -3822,6 +3827,7 @@ impl StorageRepository for PostgresRedisStorage {
             content_types: saved.get("content_types"),
             languages: saved.get("languages"),
             digest_subscribed: saved.get("digest_subscribed"),
+            notifications_enabled: saved.get("notifications_enabled"),
             updated_at: saved.get("updated_at"),
         })
     }
@@ -6469,6 +6475,43 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(db_err)?;
         Ok(Self::row_to_bot_job(&row))
+    }
+
+    async fn bot_job_exists_by_dedupe_key(&self, dedupe_key: &str) -> Result<bool> {
+        let key = dedupe_key.trim();
+        if key.is_empty() {
+            return Ok(false);
+        }
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM bot_jobs WHERE dedupe_key = $1 LIMIT 1)",
+        )
+        .bind(key)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(exists)
+    }
+
+    async fn count_bot_jobs_since(
+        &self,
+        chat_id: i64,
+        job_kind: &str,
+        template: Option<&str>,
+        since: DateTime<Utc>,
+    ) -> Result<usize> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM bot_jobs \
+             WHERE chat_id = $1 AND job_kind = $2 AND created_at >= $3 \
+               AND ($4::text IS NULL OR payload->>'template' = $4)",
+        )
+        .bind(chat_id)
+        .bind(job_kind)
+        .bind(since)
+        .bind(template)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(count.max(0) as usize)
     }
 
     async fn claim_due_bot_jobs(

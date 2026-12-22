@@ -672,14 +672,16 @@ impl ThreeChannelCrawler {
             title.to_string()
         };
         let vars = serde_json::json!({ "频道名": display, "评级": "F" });
-        if let Err(e) = sousou_core::notify::enqueue_notify_job(
+        let event = sousou_core::notify::NotifyEvent::new(
+            "admission_approved",
+            vars,
+            format!("admission:{}:approved", review.id),
+        );
+        if let Err(e) = sousou_core::notify::enqueue_notify_event(
             self.engine.storage.as_ref(),
             &bot_username,
             review.submitted_by,
-            "admission_approved",
-            vars,
-            &format!("admission:{}:approved", review.id),
-            None,
+            &event,
         )
         .await
         {

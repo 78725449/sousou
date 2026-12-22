@@ -1016,14 +1016,12 @@ async fn enqueue_notify(
     else {
         return;
     };
-    let _ = sousou_core::notify::enqueue_notify_job(
+    let event = sousou_core::notify::NotifyEvent::new(template, vars, dedupe_key);
+    let _ = sousou_core::notify::enqueue_notify_event(
         st.engine.storage.as_ref(),
         &bot_username,
         uid,
-        template,
-        vars,
-        dedupe_key,
-        None,
+        &event,
     )
     .await;
 }
@@ -7706,6 +7704,8 @@ pub struct WebappPreferenceReq {
     #[serde(default)]
     pub digest_subscribed: Option<bool>,
     #[serde(default)]
+    pub notifications_enabled: Option<bool>,
+    #[serde(default)]
     pub clear: Option<bool>,
 }
 
@@ -7778,6 +7778,9 @@ pub async fn webapp_put_preferences(
     }
     if let Some(subscribed) = body.digest_subscribed {
         pref.digest_subscribed = subscribed;
+    }
+    if let Some(enabled) = body.notifications_enabled {
+        pref.notifications_enabled = enabled;
     }
     pref.updated_at = None;
     let saved = st

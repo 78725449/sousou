@@ -15,6 +15,7 @@ async fn preferences_sessions_and_read_time_profile_roundtrip() {
             content_types: vec!["Video".into(), "video".into()],
             languages: vec!["ZH".into(), "en".into()],
             digest_subscribed: true,
+            notifications_enabled: true,
             updated_at: None,
         })
         .await
@@ -24,6 +25,7 @@ async fn preferences_sessions_and_read_time_profile_roundtrip() {
     assert_eq!(saved.content_types, vec!["video"]);
     assert_eq!(saved.languages, vec!["zh", "en"]);
     assert!(saved.digest_subscribed);
+    assert!(saved.notifications_enabled);
     let got = storage.get_user_preference(7001).await.unwrap().expect("preference saved");
     assert_eq!(got.city, "上海");
     storage.clear_user_preference(7001).await.unwrap();

@@ -4767,6 +4767,40 @@ impl StorageRepository for MemoryStorage {
         Ok(row)
     }
 
+    async fn bot_job_exists_by_dedupe_key(&self, dedupe_key: &str) -> Result<bool> {
+        let key = dedupe_key.trim();
+        if key.is_empty() {
+            return Ok(false);
+        }
+        Ok(self
+            .bot_jobs
+            .read()
+            .iter()
+            .any(|j| j.dedupe_key.as_deref() == Some(key)))
+    }
+
+    async fn count_bot_jobs_since(
+        &self,
+        chat_id: i64,
+        job_kind: &str,
+        template: Option<&str>,
+        since: DateTime<Utc>,
+    ) -> Result<usize> {
+        Ok(self
+            .bot_jobs
+            .read()
+            .iter()
+            .filter(|j| {
+                j.chat_id == chat_id
+                    && j.job_kind == job_kind
+                    && j.created_at.is_some_and(|t| t >= since)
+                    && template.map_or(true, |tpl| {
+                        j.payload.get("template").and_then(|v| v.as_str()) == Some(tpl)
+                    })
+            })
+            .count())
+    }
+
     async fn claim_due_bot_jobs(
         &self,
         bot_username: &str,

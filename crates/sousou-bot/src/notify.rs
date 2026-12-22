@@ -202,6 +202,11 @@ mod tests {
         for t in TEMPLATES {
             assert!(seen.insert(t.key), "duplicate notify template key {}", t.key);
             validate(t.key, t.default).unwrap_or_else(|e| panic!("{}: {e}", t.key));
+            assert!(
+                sousou_core::notify::has_explicit_policy(t.key),
+                "notify template {} must register a policy in core::notify::NOTIFY_POLICIES",
+                t.key
+            );
         }
     }
 
