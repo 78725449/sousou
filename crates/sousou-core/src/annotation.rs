@@ -384,10 +384,12 @@ fn build_taxonomy() -> Vec<TaxonomyKey> {
         // ---- 事实层 ----
         key!("doc_kind", Fact, "text", SRC_RULE, Idx::FastField, None, false, false, "count", None, true, "内容类型（与 DocMapping 既有字段一致）"),
         key!("media_kind", Fact, "text", SRC_RULE, Idx::FastField, None, false, false, "count", None, true, "媒体类型：video/photo/audio/file/sticker/none"),
-        key!("published_at", Fact, "number", SRC_RULE, Idx::None, None, false, false, "none", None, true, "发布时间 unix 秒"),
+        key!("published_at", Fact, "number", SRC_RULE, Idx::FastField, None, false, false, "none", None, true, "发布时间 unix 秒"),
         key!("has_media", Fact, "bool", SRC_RULE, Idx::FastField, None, false, false, "any", None, true, "是否带媒体"),
         key!("media_codes", Fact, "tags", SRC_RULE_HUMAN, Idx::None, Some(8), true, false, "topk", None, true, "番号/资源码（高基数，不入索引）"),
-        key!("source_peer_id", Fact, "number", SRC_RULE, Idx::None, None, false, false, "none", None, true, "来源主体 ID"),
+        key!("source_peer_id", Fact, "number", SRC_RULE, Idx::FastField, None, false, false, "none", None, true, "来源主体 ID"),
+        key!("category", Fact, "text", SRC_RULE, Idx::FastField, None, false, false, "count", None, true, "Document branch: channel/group/bot/content"),
+        key!("tier", Editorial, "text", SRC_RULE_MODEL_HUMAN, Idx::FastField, None, true, false, "count", None, true, "Content tier D/E/F/G/none"),
         // ---- 安全风险 ----
         key!("adult", Safety, "bool", SRC_RULE_MODEL_HUMAN, Idx::FastField, None, true, false, "any", None, true, "成人/NSFW"),
         key!("gambling", Safety, "bool", SRC_SAFETY, Idx::FastField, None, true, false, "any", None, true, "网赌"),
@@ -415,7 +417,7 @@ fn build_taxonomy() -> Vec<TaxonomyKey> {
         key!("topic_l1", Semantic, "text", SRC_RULE_MODEL_HUMAN, Idx::FastField, Some(64), true, false, "topk", None, false, "一级主题分类（待主题标注器）"),
         key!("topic_l2", Semantic, "tags", SRC_RULE_MODEL_HUMAN, Idx::Facet, Some(64), true, false, "topk", None, false, "二级主题标签（待主题标注器）"),
         key!("entities", Semantic, "tags", SRC_RULE_MODEL, Idx::None, None, true, false, "topk", None, false, "实体列表（高基数）"),
-        key!("language", Fact, "text", SRC_RULE_MODEL_HUMAN, Idx::FastField, Some(64), true, false, "count", None, false, "语言（待语言标注器）"),
+        key!("language", Fact, "text", SRC_RULE_MODEL_HUMAN, Idx::FastField, Some(64), true, false, "count", None, true, "语言（规则检测标记，支持 zh/ru/en/unknown）"),
         key!("quality_tier", Quality, "text", SRC_RULE_MODEL_HUMAN, Idx::None, None, true, false, "count", None, false, "内容质量等级（待质量标注器）"),
         key!("violence", Safety, "bool", SRC_RULE_MODEL_HUMAN, Idx::FastField, None, true, false, "any", None, false, "暴力（待标注器）"),
         key!("spam", Safety, "bool", SRC_RULE_MODEL_HUMAN, Idx::FastField, None, true, false, "any", None, false, "垃圾/自动化（待标注器）"),

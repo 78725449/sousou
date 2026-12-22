@@ -7,9 +7,9 @@
 ## 0. 结论
 
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
-- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B01、B02、B03、B04、B05、B07、C01、C02、C03、C04、D01、D02、D03、D04、E01、E02、E03、E04 已收口**，其余完成状态以 §5 为准。
+- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B01、B02、B03、B04、B05、B06、B07、C01、C02、C03、C04、D01、D02、D03、D04、E01、E02、E03、E04 已收口**，其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
-- **架构性主要剩余缺口**：B06 fast field / 业务查询与 facet、真实远端 indexer/searcher 进程；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B01/B02/B03/B04/B05/B07、C01/C02/C03/C04/C05、D01~D04、E01~E05 已按 §5.1 收口。
+- **架构性主要剩余缺口**：真实远端 indexer/searcher 进程与物理 IndexSplit 分片；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B01~B07、C01~C05、D01~D04、E01~E05 与 R0 已按 §5.1 收口。
 
 ## 1. 已对齐项（核对后保留）
 
@@ -48,7 +48,7 @@
 | **GAP-B03** | P0-2：`SearchCoordinator` 读 catalog 生成 `SearchPlan`（候选 split、剪枝、每 leaf 预算、快照标识）→ `LeafSearcher` 本地 adapter → root 合并 partial top-K | 代码中无 `SearchPlan` / `SearchCoordinator` / `LeafSearcher`；`SearchEngine::search` 直接 `pipeline.execute`（`index/engine.rs` 658-660）；`CandidateProvider` 直接并发调本地 lexical + vector 两个 `CandidateSource`，无 catalog 剪枝、无 leaf 预算、无 root 合并 | Node 0 当前能跑，但形态与单机强耦合；加远程 leaf 需重写搜索入口 | `SearchPlan` / `SearchCoordinator` / `LeafSearcher` 落地；Node 0 通过本地 leaf adapter fan-out（先 1–2 个本地 leaf 验证）；root 合并 partial top-K / 聚合；测试：catalog 剪枝、每 leaf 预算、合并与远程 leaf stub 可替换；`CandidateSource` 仍可保留为 leaf 内部召回适配器 |
 | **GAP-B04** | P0-2：每请求钉住快照 / 世代；版本化游标；GC 宽限期 > 游标 TTL；确定性 tie-break；并发写入期间翻页不重不漏 | `TantivyLexicalIndex::retrieve` 每次取当前 `reader.searcher()`；`SearchRequest` 分页仍是 `page` 偏移；`recall_limit = (page * page_size * 8).clamp(80, 400)`（`pipeline.rs` 36-39），深页超过 400 后截断；无 cursor / snapshot token；无删除宽限期；`ScoringPolicy` 排序仅按 tier 与 score（525-529），无 `doc_id` 等确定性 tie-break | 翻页期间有写入会重复 / 漏结果；深页结果不完整；`has_next_page` 来自截断后的召回集；删除立即可见导致进行中的游标失效 | 请求级快照钉住（searcher / generation）；版本化游标（sort key + 快照标识 + 版本）；GC 宽限期大于游标 TTL；排序加确定性 tie-break；Bot / MiniApp / 接口一次切到游标，不留 page 双轨；并发写翻页测试（不重不漏）与删除宽限测试 |
 | **GAP-B05** | P0-3：按资源分池预算（向量外部调用、未来远程 leaf，不是全局搜索总闸）；简化 QueryCost；QualityFactor 自适应降载（先观测后阈值）；过载指标可看 | 原审计：无 QueryCost / QualityFactor / 资源池 / 过载指标；`cached_query_vector` 无 single-flight、20k 满后整表清空。**2026-12-23 已收口**：QueryCost 简化模型、QualityFactor（默认 shadow + 观测/降级/过载计数）、查询向量 single-flight 与有界缓存、独立嵌入/远程 leaf `ResourcePool`（等待/在飞/最大等待指标）、`/api/metrics` 与后台总览可观测；不设全局搜索总闸。 | 突发流量下外部向量服务会被重复请求打爆；无法随耗时 / 失败自适应收窄召回；无过载可视化 | 资源分池预算（嵌入外部调用、未来远程 leaf 分开）；查询成本简化模型；请求级 / 管线级 QualityFactor 默认观测，阈值可配后启用；查询向量 single-flight + 有界缓存；过载 / 降载指标与测试；坚持不做全局并发闸 |
-| **GAP-B06** | P0-7：索引字段与查询能力服务既有筛选 / 分面 / 策略：posted_at / peer_id / category / tier / language / risk 等；phrase / exclude / range / boost / facet 聚合；与 Taxonomy 共用 key 注册表 | DocMapping v3 只有上述 5 个新 fast field 且未被生产查询消费；缺 category / tier / language；无 facet / 聚合计数；查询仍只有 QueryParser 字段 boost + 媒体码 boost，业务化 phrase / exclude / range 未接入；Taxonomy 的 index_policy 并未驱动 schema | 无法用现有接口做高效分面 / 剪枝；后续策略引擎缺少字段；搜索相关性只能靠现有 BM25 + 白盒分 | 补齐 fast field 并统一由 Taxonomy / DocMapping 注册表生成；既有 kind / category / branch 过滤与分面计数走索引；phrase / exclude / range 等仅作内部查询能力，不新增用户筛选 UI；结果卡仍不做 Snippet / 摘要 |
+| **GAP-B06** | P0-7：索引字段与查询能力服务既有筛选 / 分面 / 策略：posted_at / peer_id / category / tier / language / risk 等；phrase / exclude / range / boost / facet 聚合；与 Taxonomy 共用 key 注册表 | 原审计：DocMapping v3 只有上述 5 个新 fast field 且未被生产查询消费；缺 category / tier / language；无 facet / 聚合计数；查询仍只有 QueryParser 字段 boost + 媒体码 boost，业务化 phrase / exclude / range 未接入；Taxonomy 的 index_policy 并未驱动 schema。**2026-12-23 已收口**：DocMapping v5 增加 category / tier / language 强制 fast field，published_at / source_peer_id 纳入 taxonomy fast-field 注册；`indexed_taxonomy_keys()` 暴露启用中的 Taxonomy fast/facet key 清单并由契约测试校验与 DocMapping 对齐；写入投影 category/tier/language；Tantivy 支持 phrase / exclude / range 与本地 fast-field facet 聚合；`GET /api/admin/index/facets` 暴露白名单聚合。 | 无法用现有接口做高效分面 / 剪枝；后续策略引擎缺少字段；搜索相关性只能靠现有 BM25 + 白盒分 | 补齐 fast field 并统一由 Taxonomy / DocMapping 注册表生成；既有 kind / category / branch 过滤与分面计数走索引；phrase / exclude / range 等仅作内部查询能力，不新增用户筛选 UI；结果卡仍不做 Snippet / 摘要 |
 | **GAP-B07** | P0-8：arrival → searchable 的 time-to-search、阶段转化指标；split 发布与 checkpoint 原子更新 + 发布锁；管理面板可见 | 无 time-to-search / 阶段计数；入库是 DB upsert → 索引 commit / 删除 → `catalog.record_commit` 顺序独立执行，catalog 更新在 commit 后且持久化错误被忽略；无发布锁、无原子 checkpoint（`index/lexical.rs` 181-228、`index/catalog.rs`、`index/engine.rs` 298-354） | 无法知道采集到可搜耗时与卡点；中途崩溃可能 DB / 索引 / catalog 不一致；无并发发布保护 | arrival / indexed / searchable 阶段打点与转化指标；发布锁 + catalog / checkpoint 原子发布（失败回滚 / 重试）；管理面板可看 time-to-search 与发布状态；并发发布测试 |
 
 ### 2.3 C 组：策略、失败与反馈（P0-4 / P0-5 / P0-6）——R3
@@ -163,7 +163,7 @@
   - A02 AI / 人工结论入标注：`annotate_peer` 区分 `Rule / Model / Human`，人工显式 false 可覆盖 AI true；采集 `record_admission_result` 与后台 `admin_review_admission` 均写入 peer annotations；
   - A03 单一事实源：删除 `marks.rs` 读时规则重算，列表 / 审核抽屉批量读取 active 标注投影 Badge（`list_annotations_for_subjects` 批量接口）；
   - A04 减负：事实字段不再进入标注表（删除 FactAnnotator 写入）；入库 `store_document` 只算一次 `annotate_document` 并同时写标注与索引投影（`DocumentProjection`），`lexical.upsert_documents_projected` 不再重算；PG 写入包进单事务，Memory 批量校验；
-  - A05 投影消费：`DocMapping` v4 新增 `risk_tags`（由 active 标注派生），既有媒体 kind 筛选走 `media_kind` + `has_media`，`chat:@username` 走 `source_peer_id`，`minor_filter` 走 `risk_tags` 预过滤；人工改标注后 `refresh_document_projection` 刷新索引投影；
+  - A05 投影消费：`DocMapping` v4 新增 `risk_tags`（由 active 标注派生；v5 再补齐 category/tier/language 与时间范围），既有媒体 kind 筛选走 `media_kind` + `has_media`，`chat:@username` 走 `source_peer_id`，`minor_filter` 走 `risk_tags` 预过滤；人工改标注后 `refresh_document_projection` 刷新索引投影；
   - A06 适配器：`AnnotatorRegistry` + Photo / Audio / Post / File 专属规则适配器（连同 Video / Safety / Relation）；新增 `SubjectProfiler` / `SubjectProfile` 主体聚合契约；入库 duplicate 由跨频道 simhash 真实计算传入；
   - A07 重打：`reannotate` 只写需要变化的规则标注（跳过人工等更高优先级 / 同版本同内容），旧规则 key 置 `retired`，变更后刷新索引投影；新增 `retire_annotations_except`（Memory / PG）。
 - **B04 请求级快照 + 版本化游标 + 删除宽限期（2026-12-22 完成）**：
@@ -221,6 +221,11 @@
   - `sousou-algo::ResourcePool` 提供独立嵌入池（`SEARCH_EMBED_CONCURRENCY`，默认 32）与远程 leaf 池（`SEARCH_REMOTE_LEAF_CONCURRENCY`，默认 16），记录 limit/in_flight/waiting/waits/max_wait；向量嵌入与远程 leaf 调用走各自池，不设全局搜索总闸。
   - `HomeMixerPipeline::runtime_metrics` → `SearchEngine::search_runtime_metrics` 接入 `/api/metrics` 与 `/api/admin/overview`；后台总览新增“搜索资源池”区，展示质量因子、两个资源池、过载观测与最近查询成本。
   - 验证：core QueryCost 与 QualityFactor 单测；algo ResourcePool 并发单测、pipeline 运行态指标测试、远程 leaf 池命中与 query-vector single-flight 回归；`admin_console` 32 项（含 search_runtime 断言）；全仓测试全绿；浏览器总览无脚本错误。
+- **B06 fast field / 业务查询与 facet（2026-12-23 完成）**：
+  - `DocMapping` 升级 v5：新增 `category` / `tier` / `language` 强制 fast field，`published_at` / `source_peer_id` 纳入 taxonomy fast-field 注册；`indexed_taxonomy_keys()` 暴露启用中的 Taxonomy `FastField/Facet` key 清单，契约测试校验其进入 `DocMapping`。
+  - 写入投影：`category` 由 `doc_kind.branch()` 生成（channel/group/bot/content），`tier` 规范为大写 D/E/F/G/none，`language` 使用固定规则检测 zh/ru/en/unknown；`SearchRequest` 新增 `facet_value` 与 `time_range_filter`，内部调用方可用 `facets.category/tier/language/after/before`。
+  - 查询与聚合：`TantivyLexicalIndex` 支持 phrase / exclude / range 查询与本地 fast-field facet 计数；`LexicalIndex` 端口新增可选 `facet_counts`（默认空列表，兼容远端 writer），`SearchEngine::facet_counts` 与 `GET /api/admin/index/facets?field=...` 暴露白名单字段聚合。
+  - 验证：core `DocMapping v5` / taxonomy 注册 / 语言检测单测；index `fast_fields_phrase_exclude_range_and_facets_work`；`admin_console` facet 接口鉴权、白名单与计数断言；全仓测试通过。
 - **C01 统一可见性策略（2026-12-23 完成）**：
   - `sousou-core::VisibilityPolicy` 扩展 `VisibilityFlags` / `evaluate_flags` / `evaluate_peer`：统一输出 Allow / Hide / Downrank / Label / AgeGate 与 reason_codes；优先级为硬隐藏（hidden / blacklist / 主体未索引 / safety_gate / SafeIos 成人 / minor_filter 未成年）→ AgeGate（未成年年龄信号）→ Downrank（impersonation_risk）→ Label（adult_content）→ Allow。
   - 搜索 `FilterPolicy` 消费新策略：Hide/AgeGate 过滤，Downrank/Label 保留；发现页实体候选按同一策略过滤 SafeIos 成人项；Bot 详情 `build_peer_preview_for(peer_id, profile)` 按同一策略拒绝不可见主体，并过滤顶部帖子与相似频道。
@@ -246,11 +251,10 @@
 
 ### 5.2 部分完成（已落实现，仍需后续收口）
 
-- **B06**：`DocMapping v4` + `risk_tags`、既有媒体 kind / has_media / source_peer_id 查询消费。**仍缺**：category / tier / language fast field、facet / 聚合计数、phrase / exclude / range 业务化查询。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
 
 ### 5.3 尚未执行（下一轮必须继续）
 
 - 暂无。E03 大文件分层拆解已于 2026-12-23 收口（见 §5.1）。
 
-> 对照结论：**R0 全部收口；B01、B02、B03、B04、B05、B07、C01、C02、C03、C04、D01、D02、D03、D04、E01、E02、E03、E04 收口并通过全量测试**；仅 B06（fast field / 业务查询与 facet）仍为部分收口，R1/R3/R4 其余条目尚未全部满足原计划验收。下一轮按 §5.2 与总纲继续收口。
+> 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；剩余架构演进项为真实远端 indexer/searcher 进程与物理 IndexSplit 分片，D03 原始 Update 共享队列按评估暂缓。

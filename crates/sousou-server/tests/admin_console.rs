@@ -2128,6 +2128,26 @@ async fn backup_search_pipeline_is_degraded_lexical_only() {
     assert!(!resp.hits.is_empty(), "seeded SSNI-888 docs should be found by the lexical backup path");
     assert!(resp.top_ad.is_none() && resp.ranked_ads.is_empty(), "backup path skips ads");
 }
+#[tokio::test]
+async fn index_facets_endpoint_returns_fast_field_counts() {
+    let h = Harness::start().await;
+    let (status, body) = h.admin("GET", "/api/admin/index/facets?field=tier", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["field"], "tier");
+    let counts = body["counts"].as_array().expect("facets response must contain counts");
+    assert!(!counts.is_empty(), "seeded docs should expose tier fast-field counts: {body}");
+    assert!(counts.iter().any(|row| row[0] == "F" && row[1].as_u64().unwrap_or(0) > 0), "{body}");
+
+    let (status, body) = h.admin("GET", "/api/admin/index/facets?field=category", None).await;
+    assert_eq!(status, 200, "{body}");
+    let categories = body["counts"].as_array().expect("category facet counts");
+    assert!(categories.iter().any(|row| row[0] == "content"), "{body}");
+
+    let (status, _) = h.admin("GET", "/api/admin/index/facets?field=title", None).await;
+    assert_eq!(status, 400, "unsupported facet field must be rejected");
+    let (status, _) = h.call("GET", "/api/admin/index/facets?field=tier", None, None).await;
+    assert_eq!(status, 401, "facet endpoint requires admin token");
+}
 async fn h_admin_get(base: &str, path: &str) -> (u16, Value) {
     let client = reqwest::Client::new();
     let resp = client

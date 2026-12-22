@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// 词法索引名（本地 adapter 与未来 catalog/多节点共用的稳定身份）。
 pub const LEXICAL_INDEX_NAME: &str = "sousou_lexical";
 /// 当前词法索引 DocMapping 版本；schema 变化必须递增并触发派生索引重建。
-pub const LEXICAL_MAPPING_VERSION: u32 = 4;
+pub const LEXICAL_MAPPING_VERSION: u32 = 5;
 /// 中文/番号搜索分词器名。
 pub const LEXICAL_TOKENIZER: &str = "sousou_jieba";
 
@@ -80,9 +80,10 @@ pub struct DocMapping {
 }
 
 impl DocMapping {
-    /// v2：在 v1（doc_id/doc_kind/title/peer_title/body/media_codes/payload_json）上新增
-    /// `is_indexed` 字符串 fast field，用于查询前可见性过滤（hidden 不占 TopK 名额）。
-    pub fn lexical_v4() -> Self {
+    /// v5：在 v1 文本字段与 v2 `is_indexed` 的基础上，补齐 B06 的 fast field：
+    /// `doc_kind` / `posted_at` / `category` / `tier` / `language` / `media_kind` /
+    /// `has_media` / `risk_bits` / `risk_tags` / `source_peer_id`，供过滤、分面与剪枝。
+    pub fn lexical_v5() -> Self {
         let field = |name: &str, ty: &str, stored: bool, indexed: bool, fast: bool| DocFieldCapability {
             name: name.to_string(),
             field_type: ty.to_string(),
@@ -96,8 +97,11 @@ impl DocMapping {
             fields: vec![
                 field("doc_id", "string", true, true, false),
                 field("doc_kind", "string", false, true, true),
-field("is_indexed", "string", false, true, true),
+                field("is_indexed", "string", false, true, true),
                 field("posted_at", "u64", false, true, true),
+                field("category", "string", false, true, true),
+                field("tier", "string", false, true, true),
+                field("language", "string", false, true, true),
                 field("media_kind", "string", false, true, true),
                 field("has_media", "string", false, true, true),
                 field("risk_bits", "u64", false, true, true),
@@ -115,6 +119,48 @@ field("is_indexed", "string", false, true, true),
     pub fn field(&self, name: &str) -> Option<&DocFieldCapability> {
         self.fields.iter().find(|f| f.name == name)
     }
+}
+
+/// Lightweight document language detector used for index-time fast-field projection.
+pub fn detect_document_language(text: &str) -> &'static str {
+    let mut cjk = 0usize;
+    let mut cyrillic = 0usize;
+    let mut latin = 0usize;
+    for ch in text.chars() {
+        if ('\u{4e00}'..='\u{9fff}').contains(&ch) {
+            cjk += 1;
+        } else if ('\u{0400}'..='\u{04ff}').contains(&ch) {
+            cyrillic += 1;
+        } else if ch.is_ascii_alphabetic() {
+            latin += 1;
+        }
+    }
+    let best = cjk.max(cyrillic).max(latin);
+    if best == 0 {
+        "unknown"
+    } else if cjk == best {
+        "zh"
+    } else if cyrillic == best {
+        "ru"
+    } else {
+        "en"
+    }
+}
+
+/// Enabled Taxonomy keys that require a fast-field or facet projection.
+pub fn indexed_taxonomy_keys() -> Vec<&'static str> {
+    crate::annotation::taxonomy_v1()
+        .iter()
+        .filter(|k| {
+            k.enabled
+                && matches!(
+                    k.index_policy,
+                    crate::annotation::AnnotationIndexPolicy::FastField
+                        | crate::annotation::AnnotationIndexPolicy::Facet
+                )
+        })
+        .map(|k| k.key)
+        .collect()
 }
 
 /// 不可变索引分片（IndexCatalog 的条目）。第一节点本地 adapter 用单目录/世代记录表示，
@@ -674,5 +720,28 @@ mod visibility_tests {
         );
         assert_eq!(downrank.action, VisibilityAction::Downrank);
         assert!(downrank.reason_codes.contains(&"impersonation_risk".to_string()));
+    }
+    #[test]
+    fn doc_mapping_v5_uses_taxonomy_fast_field_registry() {
+        let mapping = DocMapping::lexical_v5();
+        for name in ["category", "tier", "language"] {
+            let field = mapping.field(name).expect("mapped fast field");
+            assert!(field.fast, "{name} must be fast");
+        }
+        let keys = indexed_taxonomy_keys();
+        for key in [
+            "doc_kind",
+            "category",
+            "tier",
+            "language",
+            "published_at",
+            "source_peer_id",
+        ] {
+            assert!(keys.contains(&key), "taxonomy key {key} must be indexed");
+        }
+        assert_eq!(detect_document_language("\u{4e2d}\u{6587}\u{6d4b}\u{8bd5}"), "zh");
+        assert_eq!(detect_document_language("hello world"), "en");
+        assert_eq!(detect_document_language("Привет мир"), "ru");
+        assert_eq!(detect_document_language("中文测试你好 hello"), "zh");
     }
 }

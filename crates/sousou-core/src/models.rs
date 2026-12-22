@@ -563,6 +563,24 @@ impl SearchRequest {
             .filter(|b| !b.is_empty() && *b != "all")
     }
 
+    pub fn facet_value(&self, key: &str) -> Option<&str> {
+        self.facets
+            .get(key)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("all"))
+    }
+
+    /// Optional posted_at range expressed through generic facets: after/before (unix seconds).
+    pub fn time_range_filter(&self) -> (Option<u64>, Option<u64>) {
+        let parse = |key: &str| {
+            self.facets
+                .get(key)
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        };
+        (parse("after"), parse("before"))
+    }
+
     /// Content sub-type facet: `facets["kind"]` = video | photo | audio | file | article | post | sticker.
     pub fn kind_filter(&self) -> Option<DocKind> {
         self.facets.get("kind").and_then(|c| DocKind::from_str_lossy(c))

@@ -163,6 +163,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/keywords/{id}/reset", post(reset_keywords))
         .route("/api/admin/blacklist/{id}", delete(remove_blacklist_rule))
         .route("/api/admin/analytics", get(analytics))
+        .route("/api/admin/index/facets", get(index_facets))
         .route("/api/admin/audit", get(audit_log))
         .route("/api/admin/dimensions", get(list_dimensions))
         .route("/api/admin/categories", post(upsert_category))
@@ -459,6 +460,30 @@ async fn analytics(State(st): State<AdminState>, Query(p): Query<AnalyticsParams
         "click_rate": if impression > 0 { click as f64 / impression as f64 } else { 0.0 },
     });
     Ok(Json(body))
+}
+
+async fn index_facets(
+    State(st): State<AdminState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
+    let field = q.get("field").map(String::as_str).unwrap_or("category");
+    let allowed = [
+        "doc_kind",
+        "media_kind",
+        "category",
+        "tier",
+        "language",
+        "risk_tags",
+        "has_media",
+    ];
+    if !allowed.contains(&field) {
+        return Err(ApiError::bad_request(format!(
+            "unsupported facet field; expected one of {}",
+            allowed.join(", ")
+        )));
+    }
+    let counts = st.engine.facet_counts(field)?;
+    Ok(Json(json!({ "field": field, "counts": counts })))
 }
 
 async fn audit_log(State(st): State<AdminState>, Query(p): Query<ListParams>) -> ApiResult {

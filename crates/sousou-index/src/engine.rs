@@ -416,6 +416,11 @@ impl SearchEngine {
         self.lexical.catalog_persist_stats()
     }
 
+    /// B06: facet counts over a local fast field.
+    pub fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
+        self.lexical.facet_counts(field)
+    }
+
     /// B05: process-local search overload / resource-pool metrics.
     pub fn search_runtime_metrics(&self) -> SearchRuntimeMetrics {
         self.pipeline.runtime_metrics()

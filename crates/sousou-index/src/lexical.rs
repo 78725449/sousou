@@ -3,12 +3,13 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 use sousou_algo::{normalize_cjk, GLOBAL_JIEBA};
 use sousou_core::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::ops::Bound;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tantivy::collector::TopDocs;
-use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, TermQuery};
+use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, RangeQuery, TermQuery};
 use tantivy::schema::{
     Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions, Value, FAST, STORED, STRING,
 };
@@ -84,6 +85,9 @@ struct LexicalFields {
     f_doc_kind: Field,
     f_is_indexed: Field,
     f_posted_at: Field,
+    f_category: Field,
+    f_tier: Field,
+    f_language: Field,
     f_media_kind: Field,
     f_has_media: Field,
     f_risk_bits: Field,
@@ -134,6 +138,9 @@ impl TantivyLexicalIndex {
         let f_is_indexed = schema_builder.add_text_field("is_indexed", STRING | FAST);
         let numeric_fast = NumericOptions::default().set_indexed().set_fast();
         let f_posted_at = schema_builder.add_u64_field("posted_at", numeric_fast.clone());
+        let f_category = schema_builder.add_text_field("category", STRING | FAST);
+        let f_tier = schema_builder.add_text_field("tier", STRING | FAST);
+        let f_language = schema_builder.add_text_field("language", STRING | FAST);
         let f_media_kind = schema_builder.add_text_field("media_kind", STRING | FAST);
         let f_has_media = schema_builder.add_text_field("has_media", STRING | FAST);
         let f_risk_bits = schema_builder.add_u64_field("risk_bits", numeric_fast.clone());
@@ -180,6 +187,9 @@ impl TantivyLexicalIndex {
             f_doc_kind,
             f_is_indexed,
             f_posted_at,
+            f_category,
+            f_tier,
+            f_language,
             f_media_kind,
             f_has_media,
             f_risk_bits,
@@ -253,6 +263,16 @@ impl TantivyLexicalIndex {
             self.fields.f_posted_at,
             doc.published_at.timestamp().max(0) as u64,
         );
+        let category = doc.doc_kind.branch();
+        let tier = if doc.tier.trim().is_empty() {
+            "none".to_string()
+        } else {
+            doc.tier.trim().to_ascii_uppercase()
+        };
+        let language = detect_document_language(&format!("{} {}", doc.title, doc.body));
+        tdoc.add_text(self.fields.f_category, category);
+        tdoc.add_text(self.fields.f_tier, tier.as_str());
+        tdoc.add_text(self.fields.f_language, language);
         tdoc.add_text(self.fields.f_media_kind, media_kind);
         tdoc.add_text(self.fields.f_has_media, has_media);
         tdoc.add_u64(self.fields.f_risk_bits, projection.risk_bits);
@@ -492,6 +512,39 @@ impl TantivyLexicalIndex {
         })
     }
 
+    /// B06：按本地 fast field 聚合 facet 计数；只统计未删除文档，按数量降序、值字典序返回。
+    pub fn facet_counts(&self, field_name: &str) -> Result<Vec<(String, usize)>> {
+        let searcher = self.reader.searcher();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for segment in searcher.segment_readers() {
+            let Some(column) = segment
+                .fast_fields()
+                .str(field_name)
+                .map_err(|e| SousouError::Index(format!("facet field {field_name}: {e}")))?
+            else {
+                continue;
+            };
+            let alive = segment.alive_bitset();
+            for doc_id in 0..segment.max_doc() {
+                if alive.is_some_and(|bits| !bits.is_alive(doc_id)) {
+                    continue;
+                }
+                for ord in column.term_ords(doc_id) {
+                    let mut value = String::new();
+                    if column
+                        .ord_to_str(ord, &mut value)
+                        .map_err(|e| SousouError::Index(format!("facet decode failed: {e}")))?
+                    {
+                        *counts.entry(value).or_default() += 1;
+                    }
+                }
+            }
+        }
+        let mut pairs: Vec<(String, usize)> = counts.into_iter().collect();
+        pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(pairs)
+    }
+
     /// 当前索引目录快照（split 世代 / DocMapping 版本）。
     pub fn catalog_snapshot(&self) -> IndexCatalog {
         self.catalog.snapshot()
@@ -659,20 +712,13 @@ async fn retrieve_with_searcher(
                 )),
             ));
         }
-    } else if let Some(kinds) = request.branch().and_then(DocKind::kinds_for_branch) {
-        let kind_should: Vec<(Occur, Box<dyn Query>)> = kinds
-            .iter()
-            .map(|k| {
-                let t = Term::from_field_text(fields.f_doc_kind, k.as_str());
-                (
-                    Occur::Should,
-                    Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>,
-                )
-            })
-            .collect();
+    } else if let Some(branch) = request.branch() {
         must.push((
             Occur::Must,
-            Box::new(BooleanQuery::new(kind_should)) as Box<dyn Query>,
+            Box::new(TermQuery::new(
+                Term::from_field_text(fields.f_category, branch),
+                IndexRecordOption::Basic,
+            )),
         ));
     } else if let Some(cat) = request.category_filter {
         let cat_term = Term::from_field_text(fields.f_doc_kind, cat.as_str());
@@ -694,6 +740,46 @@ async fn retrieve_with_searcher(
     }
 
     // 查询前可见性过滤（fast field）：hidden 文档不占 TopK 名额，也不依赖 TopK 后过滤。
+    if let Some(category) = request.facet_value("category") {
+        must.push((
+            Occur::Must,
+            Box::new(TermQuery::new(
+                Term::from_field_text(fields.f_category, category),
+                IndexRecordOption::Basic,
+            )),
+        ));
+    }
+    if let Some(tier) = request.facet_value("tier") {
+        let tier = tier.to_ascii_uppercase();
+        must.push((
+            Occur::Must,
+            Box::new(TermQuery::new(
+                Term::from_field_text(fields.f_tier, &tier),
+                IndexRecordOption::Basic,
+            )),
+        ));
+    }
+    if let Some(language) = request.facet_value("language") {
+        let language = language.to_ascii_lowercase();
+        must.push((
+            Occur::Must,
+            Box::new(TermQuery::new(
+                Term::from_field_text(fields.f_language, &language),
+                IndexRecordOption::Basic,
+            )),
+        ));
+    }
+    let (after, before) = request.time_range_filter();
+    if after.is_some() || before.is_some() {
+        let lower = after
+            .map(|ts| Bound::Included(Term::from_field_u64(fields.f_posted_at, ts)))
+            .unwrap_or(Bound::Unbounded);
+        let upper = before
+            .map(|ts| Bound::Included(Term::from_field_u64(fields.f_posted_at, ts)))
+            .unwrap_or(Bound::Unbounded);
+        must.push((Occur::Must, Box::new(RangeQuery::new(lower, upper))));
+    }
+
     must.push((
         Occur::Must,
         Box::new(TermQuery::new(
@@ -785,7 +871,7 @@ mod tests {
     #[test]
     fn tantivy_schema_matches_doc_mapping_contract() {
         let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
-        let mapping = DocMapping::lexical_v4();
+        let mapping = DocMapping::lexical_v5();
         let schema = idx.index.schema();
         for spec in &mapping.fields {
             let field = schema.get_field(&spec.name).unwrap_or_else(|_| panic!("missing field {}", spec.name));
@@ -949,6 +1035,69 @@ mod tests {
         let live_hits = idx.retrieve(&query, &request, 10).await.unwrap();
         assert_eq!(live_hits.len(), 2);
     }
+
+    #[tokio::test]
+    async fn fast_fields_phrase_exclude_range_and_facets_work() {
+        let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
+        let mut a = doc("msg:-1:1", "alpha beta gamma");
+        a.doc_kind = DocKind::Video;
+        a.tier = "F".into();
+        a.published_at = chrono::DateTime::from_timestamp(1_000, 0).unwrap();
+        let mut b = doc("msg:-1:2", "alpha delta");
+        b.doc_kind = DocKind::Channel;
+        b.tier = "G".into();
+        b.published_at = chrono::DateTime::from_timestamp(2_000, 0).unwrap();
+        let mut c = doc("msg:-1:3", "alpha beta gamma");
+        c.doc_kind = DocKind::Video;
+        c.tier = "F".into();
+        c.published_at = chrono::DateTime::from_timestamp(3_000, 0).unwrap();
+        let d = doc("msg:-1:4", "\u{4e2d}\u{6587} \u{6d4b}\u{8bd5}");
+        idx.upsert_documents(&[a, b, c, d]).unwrap();
+
+        let phrase = HydratedQuery {
+            raw_query: "\"alpha beta\"".into(),
+            normalized_text: "\"alpha beta\"".into(),
+            ..Default::default()
+        };
+        let hits = idx.retrieve(&phrase, &SearchRequest::default(), 10).await.unwrap();
+        assert_eq!(hits.len(), 2, "phrase matches only adjacent alpha beta docs");
+
+        let excluded = HydratedQuery {
+            raw_query: "alpha -delta".into(),
+            normalized_text: "alpha -delta".into(),
+            ..Default::default()
+        };
+        let hits = idx.retrieve(&excluded, &SearchRequest::default(), 10).await.unwrap();
+        assert_eq!(hits.len(), 2, "exclude removes delta doc");
+        assert!(hits.iter().all(|h| h.document.doc_id != "msg:-1:2"));
+
+        let alpha = HydratedQuery {
+            raw_query: "alpha".into(),
+            normalized_text: "alpha".into(),
+            ..Default::default()
+        };
+        let mut req = SearchRequest::default();
+        req.facets.insert("tier".into(), "F".into());
+        let hits = idx.retrieve(&alpha, &req, 10).await.unwrap();
+        assert_eq!(hits.len(), 2, "tier facet filters at fast-field level");
+
+        let mut range_req = SearchRequest::default();
+        range_req.facets.insert("after".into(), "2000".into());
+        range_req.facets.insert("before".into(), "3000".into());
+        let hits = idx.retrieve(&alpha, &range_req, 10).await.unwrap();
+        assert_eq!(hits.len(), 2, "posted_at range filters inclusive bounds");
+        assert!(hits.iter().all(|h| h.document.published_at.timestamp() >= 2_000));
+
+        let tiers = idx.facet_counts("tier").unwrap();
+        assert!(tiers.iter().any(|(k, n)| k == "F" && *n == 2));
+        assert!(tiers.iter().any(|(k, n)| k == "G" && *n == 1));
+        let languages = idx.facet_counts("language").unwrap();
+        assert!(languages.iter().any(|(k, n)| k == "en" && *n == 3));
+        assert!(languages.iter().any(|(k, n)| k == "zh" && *n == 1));
+        let categories = idx.facet_counts("category").unwrap();
+        assert!(categories.iter().any(|(k, n)| k == "content" && *n == 3));
+        assert!(categories.iter().any(|(k, n)| k == "channel" && *n == 1));
+    }
 }
 impl crate::ports::LexicalIndex for TantivyLexicalIndex {
     fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>> {
@@ -966,6 +1115,10 @@ impl crate::ports::LexicalIndex for TantivyLexicalIndex {
     fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {
         TantivyLexicalIndex::remove_documents(self, doc_ids)
     }
+    fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
+        TantivyLexicalIndex::facet_counts(self, field)
+    }
+
     fn catalog_snapshot(&self) -> Option<IndexCatalog> {
         Some(self.catalog.snapshot())
     }

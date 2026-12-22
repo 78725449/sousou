@@ -17,6 +17,10 @@ pub trait LexicalIndex: Send + Sync {
         docs: &[(&IndexedDocument, &DocumentProjection)],
     ) -> Result<Option<PublishReceipt>>;
     fn remove_documents(&self, doc_ids: &[String]) -> Result<()>;
+    /// B06 facet aggregation on a fast field; remote writers may return an empty list.
+    fn facet_counts(&self, _field: &str) -> Result<Vec<(String, usize)>> {
+        Ok(Vec::new())
+    }
     /// 当前本地索引目录快照（B01：由 SearchEngine 同步到共享 catalog）；远程 adapter 可返回 None。
     fn catalog_snapshot(&self) -> Option<IndexCatalog> {
         None
