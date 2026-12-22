@@ -142,6 +142,8 @@ pub enum TrafficPurpose {
     CloneBot,
     MenuLink,
     ExternalLink,
+    /// 每日日报内的推荐主体/内容入口（/start 记录日报点击并展示承接卡）。
+    DailyDigest,
 }
 
 impl TrafficPurpose {
@@ -157,6 +159,7 @@ impl TrafficPurpose {
             Self::CloneBot => "clone_bot",
             Self::MenuLink => "menu_link",
             Self::ExternalLink => "external_link",
+            Self::DailyDigest => "daily_digest",
         }
     }
 
@@ -172,6 +175,7 @@ impl TrafficPurpose {
             "clone_bot" => Some(Self::CloneBot),
             "menu_link" => Some(Self::MenuLink),
             "external_link" => Some(Self::ExternalLink),
+            "daily_digest" => Some(Self::DailyDigest),
             _ => None,
         }
     }

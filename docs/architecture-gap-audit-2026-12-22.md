@@ -184,6 +184,11 @@
   - 新增 `RemoteLeafRequest` / `RemoteLeafClient` 端口；`PinnedSearchCoordinator::gather_catalog_with_plan` 并行路由本地 lexical split（已钉住快照）与远程 split（未配置/失败/超时 fail-open），root 按 doc_id 合并 lexical/vector partial top-K；主链附带本地向量辅助源，备份链只走词法。
   - `HomeMixerPipeline` 每次搜索优先读取共享 catalog 生成可剪枝计划；catalog 为空或读取失败回退本地 leaf 计划，Node 0 与既有测试保持可用。
   - 验证：pipeline 单测（元数据剪枝、每 leaf 预算、远程 stub 调用与合并、远程失败 fail-open）；publish_pipeline 端到端发布后搜索走共享 catalog 计划；全仓测试通过。
+- **C03 日报曝光 / 点击回写收尾（2026-12-22 完成）**：
+  - 日报入队仍复用统一 `bot_jobs(kind=notify)` 与 `notify_templates`；入队时记录 `served`（surface=`daily_digest`，按用户+日去重）。
+  - `build_daily_digest` 额外保留推荐主体的 username / peer_id / 类型 / 人数元数据；`build_digest_buttons` 通过 `TrafficLinkBuilder` 为热词生成搜索深链、为推荐主体生成日报承接卡深链（`t.me/<bot>?start=<token>`），按钮随 notify job 的 `buttons` 渲染为 Telegram 内联键盘。
+  - `/start` 处理日报令牌时记录 `bot_start`（打开）与 `digest_click_event` 生成的精确 `click`（surface=`daily_digest`、target=热词/推荐主体、placement=`digest_hot`/`digest_recommended`）；热词复用既有搜索分支，推荐主体复用 `render_interpush_landing` 承接卡并带直接入口。新增 `TrafficPurpose::DailyDigest`，仍共用 `traffic_tokens` / `traffic_events` 单一事件模型。
+  - 验证：`sousou-core` `digest_click_event` 单测；`admin_console::daily_digest_goes_through_notify_jobs_and_respects_subscription` 断言日报按钮、令牌 surface/purpose、served 事件与同日幂等；全仓测试通过。
 - **C05 热词分类**：由首条结果决定改为本次展示结果的主体分类投票（同票取较小分类 ID），避免结果顺序变化导致分类漂移。
 - **E05 部分**：清理 `admin.js` 中无 Rust 实现的 `keyword_collect / search_group / third_party_bot / sourceMode` 等孤儿文案；本轮文档同步执行结果。
 
@@ -194,15 +199,13 @@
 - **B06**：`DocMapping v4` + `risk_tags`、既有媒体 kind / has_media / source_peer_id 查询消费。**仍缺**：category / tier / language fast field、facet / 聚合计数、phrase / exclude / range 业务化查询。
 - **C01**：已落 `VisibilityPolicy` / `VisibilityInput` / `VisibilityDecision`（Allow / Hide / Downrank / Label / AgeGate + reason_codes），`FilterPolicy` 已委托它处理 hidden / blacklisted / peer / SafeIos / minor 年龄信号；仍缺 Downrank / Label / AgeGate 与发现 / 详情全展示面接入。
 - **C04**：Bot 发现页 `recommendations_round` 现返回 `(items, degraded)`，榜单为空走热词补位并带 `rankings_unavailable_hot_fallback` / `discovery_unavailable` 标记（页面记录 warn，无用户界面变更）；仍缺独立指标与分类页回退。
-- **C03**：MiniApp 发现页已接 `POST /api/webapp/discovery/events`（验签用户；served / impression / click 统一写 traffic_events 并按用户+日去重），`feed.js` 在切换分类时回写 served、点击关键词时回写 click；日报入队时也已记 served（按用户+日去重），点击回写仍待 Telegram 侧能力。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
 - **D01（余项）**：抓取执行通道（WebMirror / MTProto / 文章抽取 / Bot 增量）仍按目标类型留在调度器内，未统一成同一 fetch trait（输出语义不同）；候选发现、来源身份与第三方关键词/搜索群/Bot 执行已按 §5.1 收口。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
 
 ### 5.3 尚未执行（下一轮必须继续）
 
-- **C03 收尾**：日报曝光 / 点击回写未接。
 - **D01 余项（不阻塞数据源接入）**：抓取执行通道统一 fetch 适配器（WebMirror / MTProto / 文章抽取 / Bot 增量）。
 - **E01~E04**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分、通知资格链未做。
 
-> 对照结论：**R0 全部收口；B01、B03、B04、B07、D02、D03、D04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。
+> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D02、D03、D04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。

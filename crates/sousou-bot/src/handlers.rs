@@ -1213,6 +1213,16 @@ async fn handle_message(
                         .with_meta(serde_json::json!({ "purpose": token.purpose, "placement": placement }));
                     let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
 
+                    // 日报按钮：/start 同时记一次日报 click（真实用户 + 精确目标），与入队时的 served 形成漏斗。
+                    if let Some(click) = sousou_core::digest::digest_click_event(
+                        &token,
+                        &start_actor,
+                        &trace,
+                        &placement,
+                    ) {
+                        let _ = ctx.engine.storage.record_traffic_events(&[click]).await;
+                    }
+
                     match token.purpose_enum() {
                         Some(TrafficPurpose::SearchIntent) => {
                             let keyword = if !token.target_ref.trim().is_empty() {
@@ -1241,12 +1251,15 @@ async fn handle_message(
                                 return Ok(());
                             }
                         }
-                        Some(TrafficPurpose::Interpush) | Some(TrafficPurpose::GroupJoin) => {
+                        Some(TrafficPurpose::Interpush)
+                        | Some(TrafficPurpose::GroupJoin)
+                        | Some(TrafficPurpose::DailyDigest) => {
+                            let is_digest = token.purpose_enum() == Some(TrafficPurpose::DailyDigest);
                             let page = render_interpush_landing(&token);
                             let (text, kb) = crate::render_frame::page_parts_tracked(
                                 &ctx,
                                 &start_actor,
-                                EntryKind::Interpush,
+                                if is_digest { EntryKind::DeepLink } else { EntryKind::Interpush },
                                 &trace,
                                 page,
                             )
@@ -1263,8 +1276,12 @@ async fn handle_message(
                                 &trace,
                             )
                             .with_attribution(AttributionLevel::Exact)
-                            .with_surface("interpush_landing")
-                            .with_target("interpush", token.target_ref.clone(), token.target_url.clone());
+                            .with_surface(if is_digest { "daily_digest_landing" } else { "interpush_landing" })
+                            .with_target(
+                                if is_digest { token.target_kind.as_str() } else { "interpush" },
+                                token.target_ref.clone(),
+                                token.target_url.clone(),
+                            );
                             let _ = ctx.engine.storage.record_traffic_events(&[impression]).await;
                             return Ok(());
                         }

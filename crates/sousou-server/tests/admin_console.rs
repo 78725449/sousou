@@ -1799,7 +1799,45 @@ async fn cloned_bots_split_and_growth_endpoint() {
 #[tokio::test]
 async fn daily_digest_goes_through_notify_jobs_and_respects_subscription() {
     let h = Harness::start().await;
-    let now = chrono::Utc::now();
+    // 种子数据：一个热词 + 两条榜单推荐，供日报生成可点击按钮。
+    h.storage
+        .record_search_log(
+            Some(8801),
+            None,
+            "sousou_test_bot",
+            "rust 日报热词",
+            "all",
+            1,
+            10,
+            "private",
+        )
+        .await
+        .unwrap();
+    h.storage
+        .save_ranking_snapshot(
+            "channel",
+            &json!([
+                {
+                    "title": "Rust 日报频道",
+                    "username": "rust_daily_chan",
+                    "peer_id": -9901,
+                    "peer_type": "channel",
+                    "member_count": 1234,
+                    "tier": "E"
+                },
+                {
+                    "title": "Rust 日报群",
+                    "username": "rust_daily_group",
+                    "peer_id": -9902,
+                    "peer_type": "group",
+                    "member_count": 567,
+                    "tier": "F"
+                }
+            ]),
+        )
+        .await
+        .unwrap();
+    let now = chrono::Utc::now() + chrono::Duration::seconds(5);
     // 8801 订阅日报，8802 未订阅
     h.storage
         .upsert_user_preference(&UserPreference {
@@ -1836,6 +1874,48 @@ async fn daily_digest_goes_through_notify_jobs_and_respects_subscription() {
     for var in ["日期", "热词", "新上榜", "推荐"] {
         assert!(jobs[0].payload["vars"].get(var).is_some(), "missing digest var {var}");
     }
+    let buttons = jobs[0].payload["buttons"]
+        .as_array()
+        .expect("daily digest must carry tracked inline buttons");
+    assert!(buttons.len() >= 2, "hot keyword + recommended entity buttons: {buttons:?}");
+    let mut purposes = std::collections::HashSet::new();
+    for row in buttons {
+        for cell in row.as_array().into_iter().flatten() {
+            let pair = cell.as_array().expect("button cell is [label, url]");
+            let label = pair[0].as_str().unwrap();
+            let url = pair[1].as_str().unwrap();
+            assert!(!label.trim().is_empty());
+            assert!(
+                url.starts_with("https://t.me/sousou_test_bot?start=t"),
+                "digest button must be a tracked bot deep link: {url}"
+            );
+            let token = url.split("start=").nth(1).unwrap();
+            let row_token = h
+                .storage
+                .get_traffic_token(token)
+                .await
+                .unwrap()
+                .expect("digest button token persisted");
+            assert_eq!(
+                row_token.meta.get("surface").and_then(|v| v.as_str()),
+                Some("daily_digest")
+            );
+            purposes.insert(row_token.purpose.clone());
+        }
+    }
+    assert!(purposes.contains("search_intent"), "hot keyword token purpose: {purposes:?}");
+    assert!(purposes.contains("daily_digest"), "recommended entity token purpose: {purposes:?}");
+
+    // 入队即记 served，且按用户+日幂等；后续点击由 /start 写 click。
+    let events = h.storage.list_user_traffic_events(8801, None, 20).await.unwrap();
+    assert!(
+        events.iter().any(|e| {
+            e.event_type == TRAFFIC_EVENT_SERVED
+                && e.surface == "daily_digest"
+                && e.target_ref == sousou_core::digest::digest_day_label(now)
+        }),
+        "daily digest served event missing: {events:?}"
+    );
     // 模板注册表里存在 daily_digest 且默认文案变量合法
     let spec = sousou_bot::notify::spec("daily_digest").expect("daily_digest template registered");
     sousou_bot::notify::validate(spec.key, spec.default).unwrap();
