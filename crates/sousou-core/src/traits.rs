@@ -6,7 +6,8 @@ use crate::earning::{
     SearchRewardCandidate,
 };
 use crate::models::*;
-use crate::index_contract::{IndexCatalog, IndexSplit};
+use crate::annotation::DocumentProjection;
+use crate::index_contract::{IndexCatalog, IndexSplit, PublishReceipt};
 use crate::user::{UserPreference, UserSession};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -79,6 +80,33 @@ pub struct RemoteLeafCall {
     pub limit: usize,
 }
 
+/// B09: HTTP remote indexer 写入请求体（`POST /api/index/lexical/upsert`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteIndexerUpsertRequest {
+    pub docs: Vec<IndexedDocument>,
+    #[serde(default)]
+    pub projections: Vec<DocumentProjection>,
+    #[serde(default)]
+    pub projected: bool,
+}
+
+/// B09: HTTP remote indexer 删除请求体（`POST /api/index/lexical/remove`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteIndexerRemoveRequest {
+    pub doc_ids: Vec<String>,
+}
+
+/// B09: HTTP remote indexer 写入回执。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteIndexerReply {
+    pub receipt: Option<PublishReceipt>,
+}
+/// B09: HTTP remote indexer facet 聚合响应。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteFacetReply {
+    pub field: String,
+    pub counts: Vec<(String, usize)>,
+}
 /// B08: HTTP remote leaf 响应体。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteLeafReply {

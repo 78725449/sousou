@@ -16,6 +16,7 @@ use tower_http::cors::CorsLayer;
 use tracing::info;
 
 pub mod console;
+pub mod indexer;
 pub mod leaf;
 pub mod webapp_auth;
 
@@ -62,7 +63,10 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/weights", get(get_weights).put(update_weights))
         .route("/api/search/explain", post(explain_search))
         .route("/api/index/leaf/retrieve", post(leaf::leaf_retrieve))
-        .route("/api/traffic/open", post(open_traffic_token_webapp))
+.route("/api/index/lexical/upsert", post(indexer::lexical_upsert))
+.route("/api/index/lexical/remove", post(indexer::lexical_remove))
+.route("/api/index/lexical/catalog", get(indexer::lexical_catalog))
+.route("/api/index/lexical/facets", get(indexer::lexical_facets))        .route("/api/traffic/open", post(open_traffic_token_webapp))
         .route("/api/webapp/invite-link", get(webapp_invite_link))
         .route("/api/search/like", post(webapp_like_result))
         .route("/api/dimensions", get(console::public_dimensions))
@@ -334,6 +338,25 @@ fn check_admin_token(headers: &HeaderMap, expected: &str) -> std::result::Result
     }
 }
 
+/// B06/B09：允许由内部分面接口聚合的 fast field 白名单。
+pub(crate) const INDEX_FACET_FIELDS: &[&str] = &[
+    "doc_kind",
+    "media_kind",
+    "category",
+    "tier",
+    "language",
+    "risk_tags",
+    "has_media",
+];
+
+/// B08/B09：内部节点接口（leaf / indexer）共用的 token 校验。
+pub(crate) fn leaf_token_ok(headers: &HeaderMap, expected: &str) -> bool {
+    let provided = headers
+        .get("x-leaf-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    token_matches(provided, expected)
+}
 /// Constant-time secret comparison. An empty `expected` disables the check (local dev only).
 pub(crate) fn token_matches(provided: &str, expected: &str) -> bool {
     if expected.is_empty() {
@@ -812,7 +835,7 @@ async fn get_metrics(State(st): State<AdminState>) -> impl IntoResponse {
     match st.engine.storage.get_metrics().await {
         Ok(m) => {
             let mut body = serde_json::to_value(&m).unwrap_or_else(|_| json!({}));
-            body["index_catalog"] = json!(st.engine.catalog_persist_stats());
+            body["index_catalog"] = json!(st.engine.catalog_persist_stats().await);
             body["search_runtime"] = json!(st.engine.search_runtime_metrics());
             body["discovery_runtime"] = json!(sousou_core::discovery_runtime_metrics());
             (StatusCode::OK, Json(body))

@@ -105,6 +105,40 @@ impl SearchEngine {
                 config.leaf_api_token.clone(),
             )))
         };
+        if let Some(url) = config
+            .remote_indexer_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            info!(url, "Remote lexical indexer write path enabled (SOUSOU_REMOTE_INDEXER_URL)");
+            let embedder = MultiBackendEmbedder::from_config(config);
+            let vector = Arc::new(
+                HybridVectorStore::connect_or_fallback(
+                    config.qdrant_url.as_deref(),
+                    &config.qdrant_collection,
+                    embedder.dimension(),
+                )
+                .await,
+            );
+            let lexical: Arc<dyn crate::ports::LexicalIndex> =
+                Arc::new(crate::remote_indexer::HttpRemoteLexicalIndex::new(
+                    url,
+                    config.leaf_api_token.clone(),
+                ));
+            let vector_port: Arc<dyn crate::ports::VectorIndex> = vector.clone();
+            let sources: Vec<Arc<dyn CandidateSource>> = vec![vector.clone()];
+            return Self::from_ports(
+                storage,
+                embedder,
+                lexical,
+                vector_port,
+                sources,
+                config.weights.clone(),
+                remote_leaf,
+            )
+            .await;
+        }
         Self::initialize_with_remote_leaf(config, storage, remote_leaf).await
     }
 
@@ -209,7 +243,7 @@ impl SearchEngine {
             let to_index: Vec<IndexedDocument> =
                 batch.into_iter().filter(|d| IndexPolicy::for_document(d).lexical).collect();
             if !to_index.is_empty() {
-                self.lexical.upsert_documents(&to_index)?;
+                self.lexical.upsert_documents(&to_index).await?;
                 total += to_index.len();
             }
             if n < PAGE {
@@ -230,7 +264,7 @@ impl SearchEngine {
             .await?;
         let doc_ids = self.storage.list_peer_document_ids(peer_id).await.unwrap_or_default();
         if hidden {
-            let _ = self.lexical.remove_documents(&doc_ids);
+            let _ = self.lexical.remove_documents(&doc_ids).await;
             let _ = self.vector.remove_documents(&doc_ids).await;
             if let Err(e) = self
                 .sync_shared_catalog(&sousou_core::collector_node_id())
@@ -246,7 +280,7 @@ impl SearchEngine {
             if let Ok(Some(doc)) = self.storage.get_document(id).await {
                 let policy = IndexPolicy::for_document(&doc);
                 if policy.lexical {
-                    if self.lexical.upsert_document(&doc).is_ok() {
+                    if self.lexical.upsert_document(&doc).await.is_ok() {
                         restored += 1;
                     }
                     if policy.vector {
@@ -424,13 +458,13 @@ impl SearchEngine {
     }
 
     /// B01：本地 catalog 持久化健康度（失败次数 / 最近错误）；运维指标可读。
-    pub fn catalog_persist_stats(&self) -> Option<CatalogPersistStats> {
-        self.lexical.catalog_persist_stats()
+    pub async fn catalog_persist_stats(&self) -> Option<CatalogPersistStats> {
+        self.lexical.catalog_persist_stats().await
     }
 
     /// B06: facet counts over a local fast field.
-    pub fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
-        self.lexical.facet_counts(field)
+    pub async fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
+        self.lexical.facet_counts(field).await
     }
 
     /// B08：作为远端 leaf 被 root 调用时，只读本地词法快照并返回候选。
@@ -448,10 +482,14 @@ impl SearchEngine {
         self.pipeline.runtime_metrics()
     }
 
+    /// B08/B09：供远端 leaf / indexer 调用方在写入后立即把本地 catalog 发布到共享事实层。
+    pub async fn sync_shared_catalog_now(&self) -> Result<()> {
+        self.sync_shared_catalog(&sousou_core::collector_node_id()).await
+    }
     /// B01：把本地索引目录（active split 元数据）同步到共享 catalog 事实层。
     /// 共享写失败向上返回，由发布/删除调用方回滚或重试，不静默丢目录。
     async fn sync_shared_catalog(&self, owner_node: &str) -> Result<()> {
-        let Some(catalog) = self.lexical.catalog_snapshot() else {
+        let Some(catalog) = self.lexical.catalog_snapshot().await else {
             return Ok(());
         };
         // 共享目录的 node_id 必须与 split 元数据里的 node_id 一致（本地 catalog 以本节点身份记录）。
@@ -549,7 +587,7 @@ impl SearchEngine {
         let receipt = match if projected.is_empty() {
             Ok(None)
         } else {
-            self.lexical.upsert_documents_projected(&projected)
+            self.lexical.upsert_documents_projected(&projected).await
         } {
             Ok(receipt) => receipt,
             Err(e) => {
@@ -565,7 +603,7 @@ impl SearchEngine {
             }
         };
         if !prepared.to_remove.is_empty() {
-            if let Err(e) = self.lexical.remove_documents(&prepared.to_remove) {
+            if let Err(e) = self.lexical.remove_documents(&prepared.to_remove).await {
                 let _ = self
                     .storage
                     .fail_publish(&publish_id, &e.to_string())
@@ -747,7 +785,7 @@ impl SearchEngine {
         }
         let annotations = self.storage.list_annotations("content", doc_id).await?;
         let projection = sousou_core::DocumentProjection::from_annotations(&annotations);
-        self.lexical.upsert_document_projected(&doc, &projection)?;
+        self.lexical.upsert_document_projected(&doc, &projection).await?;
         self.sync_shared_catalog(&sousou_core::collector_node_id()).await?;
         Ok(())
     }
@@ -781,7 +819,7 @@ impl SearchEngine {
                 let _ = self.storage.upsert_document(&d).await;
             }
         }
-        let _ = self.lexical.remove_documents(&doomed);
+        let _ = self.lexical.remove_documents(&doomed).await;
         let _ = self.vector.remove_documents(&doomed).await;
         info!("Hid {} cross-posted ad copies", doomed.len());
         Ok(doomed.len())
@@ -865,7 +903,7 @@ impl SearchEngine {
         }
         if !hidden_ids.is_empty() {
             // 仅从全文/向量索引移除（DB 行保留为 hidden）。
-            self.lexical.remove_documents(&hidden_ids)?;
+            self.lexical.remove_documents(&hidden_ids).await?;
             let _ = self.vector.remove_documents(&hidden_ids).await;
         }
         if let Some(reason) = hard_detail.or(soft_detail) {
@@ -986,7 +1024,7 @@ impl SearchEngine {
             return Ok(0);
         }
         let removed = self.storage.delete_documents(doc_ids).await?;
-        self.lexical.remove_documents(doc_ids)?;
+        self.lexical.remove_documents(doc_ids).await?;
         self.sync_shared_catalog(&sousou_core::collector_node_id()).await?;
         // Recall serves documents straight from index payloads without re-reading storage,
         // so a leftover vector would resurface the content: fail loudly so the admin retries

@@ -85,6 +85,7 @@ async fn root_search_fans_out_to_real_http_remote_leaf() {
     let mut catalog = leaf_engine
         .lexical
         .catalog_snapshot()
+        .await
         .expect("leaf lexical catalog");
     let active = catalog.active_split.as_mut().expect("leaf active split");
     active.node_id = Some("leaf-node".into());

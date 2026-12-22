@@ -1,32 +1,36 @@
 //! 索引读写端口（P0-1/P0-2 前置）：SearchEngine 只依赖端口，远程 indexer / searcher 换 adapter。
 
 use async_trait::async_trait;
-use sousou_core::{CatalogPersistStats, DocumentProjection, IndexCatalog, IndexedDocument, PublishReceipt, Result};
+use sousou_core::{
+    CatalogPersistStats, DocumentProjection, IndexCatalog, IndexedDocument, PublishReceipt, Result,
+};
 
-/// 词法索引写 / 删端口。本地实现 = TantivyLexicalIndex。
+/// 词法索引写 / 删端口。本地实现 = TantivyLexicalIndex；B09 远端实现 = HttpRemoteLexicalIndex。
+/// 端口异步化：网络 indexer 不得阻塞 search/ingest 运行时线程。
+#[async_trait]
 pub trait LexicalIndex: Send + Sync {
-    fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>>;
-    fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<Option<PublishReceipt>>;
-    fn upsert_document_projected(
+    async fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>>;
+    async fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<Option<PublishReceipt>>;
+    async fn upsert_document_projected(
         &self,
         doc: &IndexedDocument,
         projection: &DocumentProjection,
     ) -> Result<Option<PublishReceipt>>;
-    fn upsert_documents_projected(
+    async fn upsert_documents_projected(
         &self,
         docs: &[(&IndexedDocument, &DocumentProjection)],
     ) -> Result<Option<PublishReceipt>>;
-    fn remove_documents(&self, doc_ids: &[String]) -> Result<()>;
-    /// B06 facet aggregation on a fast field; remote writers may return an empty list.
-    fn facet_counts(&self, _field: &str) -> Result<Vec<(String, usize)>> {
+    async fn remove_documents(&self, doc_ids: &[String]) -> Result<()>;
+    /// B06 facet aggregation on a fast field; remote adapters may proxy or return an empty list.
+    async fn facet_counts(&self, _field: &str) -> Result<Vec<(String, usize)>> {
         Ok(Vec::new())
     }
-    /// 当前本地索引目录快照（B01：由 SearchEngine 同步到共享 catalog）；远程 adapter 可返回 None。
-    fn catalog_snapshot(&self) -> Option<IndexCatalog> {
+    /// 当前本地索引目录快照（B01：由 SearchEngine 同步到共享 catalog）；远程 adapter 可返回远端目录。
+    async fn catalog_snapshot(&self) -> Option<IndexCatalog> {
         None
     }
     /// 本地 catalog 持久化失败次数与最近错误（B01 可观测）；远程 adapter 可返回 None。
-    fn catalog_persist_stats(&self) -> Option<CatalogPersistStats> {
+    async fn catalog_persist_stats(&self) -> Option<CatalogPersistStats> {
         None
     }
 }

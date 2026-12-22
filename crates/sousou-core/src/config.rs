@@ -218,6 +218,8 @@ pub struct AppConfig {
     /// How many units of EPUSDT_CURRENCY equal one USDT (usd -> 1.0, cny -> 7.2).
     pub epusdt_fiat_per_usd: f64,
     pub weights: SharedWeights,
+    /// B09：远端 lexical indexer 写入口（`SOUSOU_REMOTE_INDEXER_URL`；空 = 本地 Tantivy）。
+    pub remote_indexer_url: Option<String>,
     /// B08：多节点搜索的远端 leaf 路由表（空 = 只查本地 leaf）。
     pub remote_leaves: Vec<RemoteLeafPeer>,
     /// B08：远端 leaf 接口共享鉴权 token；未配置时回退 admin_api_token。
@@ -310,6 +312,10 @@ impl AppConfig {
             .collect();
 
         let database_url = env::var("DATABASE_URL").ok().filter(|s| !s.is_empty());
+        let remote_indexer_url = env::var("SOUSOU_REMOTE_INDEXER_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
         let remote_leaves = parse_remote_leaf_peers(
             &env::var("SOUSOU_REMOTE_LEAVES").unwrap_or_default(),
         );
@@ -466,6 +472,7 @@ impl AppConfig {
                 .filter(|v: &f64| *v > 0.0)
                 .unwrap_or(1.0),
             weights: Arc::new(RwLock::new(weights)),
+            remote_indexer_url,
             remote_leaves,
             leaf_api_token,
         }

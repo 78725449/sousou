@@ -9,7 +9,7 @@
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
 - **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B01、B02、B03、B04、B05、B06、B07、C01、C02、C03、C04、D01、D02、D03、D04、E01、E02、E03、E04 已收口**，其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
-- **架构性主要剩余缺口**：真实远端 indexer 写入与物理 IndexSplit 分片；B08 已把真实远端 searcher HTTP leaf 接上（见 §5.4）；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B01~B07、C01~C05、D01~D04、E01~E05 与 R0 已按 §5.1 收口。
+- **架构性主要剩余缺口**：物理 IndexSplit 分片；B08 已把真实远端 searcher HTTP leaf 接上，B09 已把真实远端 lexical indexer HTTP 写路径接上（见 §5.4）；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B01~B07、C01~C05、D01~D04、E01~E05 与 R0 已按 §5.1 收口。
 
 ## 1. 已对齐项（核对后保留）
 
@@ -267,4 +267,11 @@
   - 接线：`SearchEngine::initialize` 在配置了远端 leaf 时自动注入客户端；root 仍负责特征水合、过滤、评分、槽位、分页与副作用。
   - 验证：`crates/sousou-server/tests/remote_leaf.rs` 真实 HTTP leaf 端到端、token 401、generation 409；core 配置解析单测；全仓测试通过。契约见 `docs/remote-leaf.md`。
 
-> 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；B08 已落真实远端 searcher HTTP leaf（见 §5.4）。剩余架构演进项为真实远端 indexer 写入、物理 IndexSplit 分片，D03 原始 Update 共享队列按评估暂缓。
+- **B09 真实远端 Lexical Indexer HTTP 写路径（2026-12-23 完成）**：
+  - `LexicalIndex` 端口异步化（`#[async_trait]`），避免网络 indexer 阻塞异步运行时；`TantivyLexicalIndex` 保持本地同步实现并由 trait 层 async 包装。
+  - `HttpRemoteLexicalIndex` 走 `/api/index/lexical/{upsert,remove,catalog,facets}`；支持 docs-only / projected 批量写、删除、目录读取、facet 代理；连接/非 2xx 上抛错误，写入由发布链路 fail-closed。
+  - 后台 `indexer.rs` 使用内部节点 token 鉴权，写入/删除后调用 `SearchEngine::sync_shared_catalog_now()`，共享 catalog 与本地 Tantivy 保持一致。
+  - `SOUSOU_REMOTE_INDEXER_URL` 配置后 `SearchEngine::initialize` 自动以 `HttpRemoteLexicalIndex` 作为 lexical port；`AppConfig` 增加 `remote_indexer_url`。
+  - 验证：`crates/sousou-server/tests/remote_indexer.rs` 真实 HTTP 写入、catalog 同步、删除与 token 401；核心配置与 B02 端口契约随异步化通过；全仓测试通过。契约见 `docs/remote-indexer.md`。
+
+> 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；B08/B09 已落真实远端 searcher leaf 与 lexical indexer 写路径（见 §5.4）。剩余架构演进项为物理 IndexSplit 分片，D03 原始 Update 共享队列按评估暂缓。

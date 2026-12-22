@@ -1099,31 +1099,39 @@ mod tests {
         assert!(categories.iter().any(|(k, n)| k == "channel" && *n == 1));
     }
 }
+#[async_trait]
 impl crate::ports::LexicalIndex for TantivyLexicalIndex {
-    fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>> {
+    async fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>> {
         TantivyLexicalIndex::upsert_document(self, doc)
     }
-    fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<Option<PublishReceipt>> {
+    async fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<Option<PublishReceipt>> {
         TantivyLexicalIndex::upsert_documents(self, docs)
     }
-    fn upsert_document_projected(&self, doc: &IndexedDocument, projection: &sousou_core::DocumentProjection) -> Result<Option<PublishReceipt>> {
+    async fn upsert_document_projected(
+        &self,
+        doc: &IndexedDocument,
+        projection: &sousou_core::DocumentProjection,
+    ) -> Result<Option<PublishReceipt>> {
         TantivyLexicalIndex::upsert_document_projected(self, doc, projection)
     }
-    fn upsert_documents_projected(&self, docs: &[(&IndexedDocument, &sousou_core::DocumentProjection)]) -> Result<Option<PublishReceipt>> {
+    async fn upsert_documents_projected(
+        &self,
+        docs: &[(&IndexedDocument, &sousou_core::DocumentProjection)],
+    ) -> Result<Option<PublishReceipt>> {
         TantivyLexicalIndex::upsert_documents_projected(self, docs)
     }
-    fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {
+    async fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {
         TantivyLexicalIndex::remove_documents(self, doc_ids)
     }
-    fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
+    async fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
         TantivyLexicalIndex::facet_counts(self, field)
     }
 
-    fn catalog_snapshot(&self) -> Option<IndexCatalog> {
+    async fn catalog_snapshot(&self) -> Option<IndexCatalog> {
         Some(self.catalog.snapshot())
     }
 
-    fn catalog_persist_stats(&self) -> Option<CatalogPersistStats> {
+    async fn catalog_persist_stats(&self) -> Option<CatalogPersistStats> {
         Some(CatalogPersistStats {
             failures: self.catalog.persist_failures(),
             last_error: self.catalog.last_persist_error(),

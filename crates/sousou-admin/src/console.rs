@@ -323,7 +323,7 @@ async fn overview(State(st): State<AdminState>) -> ApiResult {
         "metrics": metrics,
         "search_runtime": st.engine.search_runtime_metrics(),
         "discovery_runtime": sousou_core::discovery_runtime_metrics(),
-        "index_catalog": st.engine.catalog_persist_stats(),
+        "index_catalog": st.engine.catalog_persist_stats().await,
         "finance": finance,
         "jobs": sousou_core::heartbeat::snapshot(),
         "bots": st.config.bot_endpoints.iter().map(|b| json!({
@@ -467,22 +467,13 @@ async fn index_facets(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult {
     let field = q.get("field").map(String::as_str).unwrap_or("category");
-    let allowed = [
-        "doc_kind",
-        "media_kind",
-        "category",
-        "tier",
-        "language",
-        "risk_tags",
-        "has_media",
-    ];
-    if !allowed.contains(&field) {
+    if !crate::INDEX_FACET_FIELDS.contains(&field) {
         return Err(ApiError::bad_request(format!(
             "unsupported facet field; expected one of {}",
-            allowed.join(", ")
+            crate::INDEX_FACET_FIELDS.join(", ")
         )));
     }
-    let counts = st.engine.facet_counts(field)?;
+    let counts = st.engine.facet_counts(field).await?;
     Ok(Json(json!({ "field": field, "counts": counts })))
 }
 

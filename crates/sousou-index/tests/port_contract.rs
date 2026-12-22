@@ -14,8 +14,9 @@ struct StubLexical {
     removes: Mutex<Vec<String>>,
 }
 
+#[async_trait]
 impl LexicalIndex for StubLexical {
-    fn upsert_document(
+    async fn upsert_document(
         &self,
         doc: &IndexedDocument,
     ) -> sousou_core::Result<Option<PublishReceipt>> {
@@ -23,7 +24,7 @@ impl LexicalIndex for StubLexical {
         Ok(None)
     }
 
-    fn upsert_documents(
+    async fn upsert_documents(
         &self,
         docs: &[IndexedDocument],
     ) -> sousou_core::Result<Option<PublishReceipt>> {
@@ -33,7 +34,7 @@ impl LexicalIndex for StubLexical {
         Ok(None)
     }
 
-    fn upsert_document_projected(
+    async fn upsert_document_projected(
         &self,
         doc: &IndexedDocument,
         _projection: &DocumentProjection,
@@ -42,7 +43,7 @@ impl LexicalIndex for StubLexical {
         Ok(None)
     }
 
-    fn upsert_documents_projected(
+    async fn upsert_documents_projected(
         &self,
         docs: &[(&IndexedDocument, &DocumentProjection)],
     ) -> sousou_core::Result<Option<PublishReceipt>> {
@@ -52,7 +53,7 @@ impl LexicalIndex for StubLexical {
         Ok(None)
     }
 
-    fn remove_documents(&self, doc_ids: &[String]) -> sousou_core::Result<()> {
+    async fn remove_documents(&self, doc_ids: &[String]) -> sousou_core::Result<()> {
         self.removes.lock().extend(doc_ids.iter().cloned());
         Ok(())
     }

@@ -17,11 +17,7 @@ pub async fn leaf_retrieve(
     headers: HeaderMap,
     Json(call): Json<RemoteLeafCall>,
 ) -> Response {
-    let provided = headers
-        .get("x-leaf-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    if !crate::token_matches(provided, &st.config.leaf_api_token) {
+    if !crate::leaf_token_ok(&headers, &st.config.leaf_api_token) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "invalid or missing x-leaf-token" })),
@@ -43,7 +39,7 @@ pub async fn leaf_retrieve(
             .into_response();
     }
 
-    let catalog = st.engine.lexical.catalog_snapshot();
+    let catalog = st.engine.lexical.catalog_snapshot().await;
     if let Some(active) = catalog.as_ref().and_then(|c| c.active_split.as_ref()) {
         if active.generation < call.leaf.generation {
             return (

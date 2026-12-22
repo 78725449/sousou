@@ -569,14 +569,14 @@ pub(super) async fn admin_quick_peer(
         match status {
             PEER_STATUS_HIDDEN => {
                 let ids = vec![doc_id.to_string()];
-                let _ = st.engine.lexical.remove_documents(&ids);
+                let _ = st.engine.lexical.remove_documents(&ids).await;
                 let _ = st.engine.vector.remove_documents(&ids).await;
             }
             PEER_STATUS_INDEXED => {
                 if let Some(doc) = st.engine.storage.get_document(doc_id).await? {
                     let policy = IndexPolicy::for_document(&doc);
                     if policy.lexical {
-                        let _ = st.engine.lexical.upsert_document(&doc);
+                        let _ = st.engine.lexical.upsert_document(&doc).await;
                     }
                     if policy.vector {
                         let _ = st.engine.embed_and_upsert_public(&[doc]).await;
