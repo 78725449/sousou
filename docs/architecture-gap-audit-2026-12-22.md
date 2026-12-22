@@ -151,6 +151,7 @@
 - **C03**：MiniApp 发现页已接 `POST /api/webapp/discovery/events`（验签用户；served / impression / click 统一写 traffic_events 并按用户+日去重），`feed.js` 在切换分类时回写 served、点击关键词时回写 click；日报入队时也已记 served（按用户+日去重），点击回写仍待 Telegram 侧能力。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
 - **D03**：已支持 `SOUSOU_NODE_ROLES`（`crawler / scheduler / ingress`，未设置时默认全部角色，兼容 Node 0）；仍缺共享 `RateLimitBudget`、独立 `TaskLease` 类型、共享更新队列。
+- **D01**：已落 `SourceAdapter` / `SourceRegistry` 基类与 `TextLinkSource`（从第三方 Bot 回复 / 搜索群文本提取公开链接，带单测）；现有 scheduler 尚未全部迁入注册表，第三方搜索群 / Bot 自动执行适配器未接。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
 
 ### 5.3 尚未执行（下一轮必须继续）

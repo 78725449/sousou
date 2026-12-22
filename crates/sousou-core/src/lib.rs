@@ -15,6 +15,7 @@ pub mod notify;
 pub mod digest;
 pub mod traits;
 pub mod resilience;
+pub mod source;
 pub mod traffic;
 pub mod annotation;
 pub mod user;
@@ -33,6 +34,7 @@ pub use earning::*;
 pub use models::*;
 pub use traits::*;
 pub use resilience::*;
+pub use source::*;
 pub use traffic::*;
 pub use user::*;
 
