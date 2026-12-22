@@ -151,7 +151,7 @@
 - **C03**：MiniApp 发现页已接 `POST /api/webapp/discovery/events`（验签用户；served / impression / click 统一写 traffic_events 并按用户+日去重），`feed.js` 在切换分类时回写 served、点击关键词时回写 click；日报入队时也已记 served（按用户+日去重），点击回写仍待 Telegram 侧能力。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
 - **D03**：已支持 `SOUSOU_NODE_ROLES`（`crawler / scheduler / ingress`，未设置时默认全部角色，兼容 Node 0）；仍缺共享 `RateLimitBudget`、独立 `TaskLease` 类型、共享更新队列。
-- **D02**：已落 `SubjectCollector` 领域对象；`GroupSettings` 增 `bot_permissions` 权限快照 / `collector_state`（active / admin_lost / inactive）/ `collector_verified_at`（迁移 0052，Memory+PG）；`my_chat_member` 在加入 / 升降权 / 移除时更新状态。**仍缺**：`channel_post` / 群消息增量采集与 F 后自动监听。
+- **D02**：已落 `SubjectCollector` 领域对象；`GroupSettings` 增 `bot_permissions` 权限快照 / `collector_state`（active / admin_lost / inactive）/ `collector_verified_at`（迁移 0052，Memory+PG）；`my_chat_member` 在加入 / 升降权 / 移除时更新状态。已监听 `channel_post` / `edited_channel_post` 并经 `ingest_document` 走同一入库/标注/索引链路（仅 Bot 管理员频道）。**仍缺**：群消息归档增量与 F 后自动启动监听。
 - **D01**：已落 `SourceAdapter` / `SourceRegistry` 基类与 `TextLinkSource`（从第三方 Bot 回复 / 搜索群文本提取公开链接，带单测）；现有 scheduler 尚未全部迁入注册表，第三方搜索群 / Bot 自动执行适配器未接。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
 
@@ -161,7 +161,7 @@
 - **B07**：time-to-search、阶段转化指标、原子发布 + 发布锁未做。
 - **C03 收尾**：日报曝光 / 点击回写未接。
 - **D01**：`SourceAdapter` / `CrawlSource` 采集来源适配器化、第三方搜索群 / Bot / 关键词采集未实现。
-- **D02 收尾**：`channel_post` / 群消息增量采集与 F 后自动监听未实现。
+- **D02 收尾**：群消息归档增量与 F 后自动启动监听未实现（频道帖增量已落）。
 - **D03 收尾**：共享 `RateLimitBudget`、独立 `TaskLease` 类型、共享更新队列未做（角色配置已落）。
 - **D04**：`DocProcessor` 入库模块化未抽离（本轮只做到标注单次计算 + 投影）。
 - **E01~E04**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分、通知资格链未做。

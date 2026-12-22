@@ -239,6 +239,8 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
 
     let handler = dptree::entry()
         .branch(Update::filter_message().endpoint(handle_message))
+        .branch(Update::filter_channel_post().endpoint(handle_channel_post))
+        .branch(Update::filter_edited_channel_post().endpoint(handle_channel_post))
         .branch(Update::filter_callback_query().endpoint(crate::callbacks::handle_callback))
         .branch(Update::filter_inline_query().endpoint(handle_inline_query))
         .branch(Update::filter_chosen_inline_result().endpoint(handle_chosen_inline_result))
@@ -2171,6 +2173,92 @@ async fn ensure_group_settings(
         let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
     }
     gs
+}
+
+/// 将 Bot 管理员收到的频道新帖 / 编辑帖转为统一内容文档（走同一入库 / 标注 / 索引管线）。
+fn channel_post_to_document(msg: &Message, username: &str, peer_title: &str) -> IndexedDocument {
+    let chat_id = msg.chat.id.0;
+    let msg_id = msg.id.0 as i64;
+    let text = msg.text().or_else(|| msg.caption()).unwrap_or("").trim().to_string();
+    let first_line = text.lines().next().unwrap_or("").trim();
+    let title = if first_line.is_empty() {
+        format!("{} · {}", peer_title, msg_id)
+    } else {
+        first_line.chars().take(120).collect()
+    };
+    let doc_kind = if msg.video().is_some() {
+        DocKind::Video
+    } else if msg.photo().is_some() {
+        DocKind::Photo
+    } else if msg.audio().is_some() {
+        DocKind::Audio
+    } else if msg.sticker().is_some() {
+        DocKind::Sticker
+    } else if msg.document().is_some() {
+        DocKind::File
+    } else {
+        DocKind::Post
+    };
+    IndexedDocument {
+        doc_id: format!("msg:{chat_id}:{msg_id}"),
+        doc_kind,
+        peer_id: chat_id,
+        peer_username: Some(username.to_string()),
+        peer_title: peer_title.to_string(),
+        message_id: Some(msg_id),
+        url: format!("https://t.me/{username}/{msg_id}"),
+        title,
+        body: text,
+        media_codes: Vec::new(),
+        media_meta: MediaMeta::default(),
+        media_fingerprint: 0,
+        is_nsfw: false,
+        has_vector: false,
+        tier: String::new(),
+        views: 0,
+        forwards: 0,
+        replies: 0,
+        impressions: 0,
+        clicks: 0,
+        simhash: 0,
+        status: PEER_STATUS_INDEXED.to_string(),
+        gate_reason: String::new(),
+        published_at: msg.date,
+        indexed_at: Utc::now(),
+    }
+}
+
+/// Bot 管理员增量采集：监听已收录频道的新帖与编辑帖（同一 doc_id upsert，天然幂等）。
+async fn handle_channel_post(
+    _bot: TgBot,
+    msg: Message,
+    ctx: BotRuntimeContext,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let ctx = live_ctx(ctx);
+    if !msg.chat.is_channel() {
+        return Ok(());
+    }
+    let chat_id = msg.chat.id.0;
+    let Some(gs) = ctx.engine.storage.get_group_settings(chat_id).await.ok().flatten() else {
+        return Ok(());
+    };
+    if !gs.bot_is_admin {
+        return Ok(());
+    }
+    let Some(username) = msg
+        .chat
+        .username()
+        .map(|u| u.trim().trim_start_matches('@').to_string())
+        .filter(|u| !u.is_empty())
+    else {
+        return Ok(());
+    };
+    let peer_title = msg.chat.title().unwrap_or(&username).to_string();
+    let doc = channel_post_to_document(&msg, &username, &peer_title);
+    if let Err(e) = ctx.engine.ingest_document(doc).await {
+        tracing::warn!("channel post ingest failed for {chat_id}/{}: {e}", msg.id.0);
+    }
+    Ok(())
 }
 
 /// Fires when the bot itself is added to or removed from a chat.
