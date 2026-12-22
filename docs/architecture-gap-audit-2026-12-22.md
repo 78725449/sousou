@@ -7,9 +7,9 @@
 ## 0. 结论
 
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
-- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B01、B03、B04、B07、C03、D02、D03、D04、E01、E02、E04 已收口；D01 的数据源适配器核心与第三方关键词采集已落地**（抓取执行通道未统一 fetch trait），其余完成状态以 §5 为准。
+- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B01、B03、B04、B07、C03、D01、D02、D03、D04、E01、E02、E04 已收口**，其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
-- **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算仍待做；D01 余下仅抓取执行通道未统一 fetch trait（候选发现来源已适配器化）；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B04 快照/游标/删除宽限、B07 发布锁/原子 checkpoint/time-to-search、D01 数据源核心、D02 主体增量采集、D03 多节点共享限速/租约/角色拆分与 D04 入库 DocProcessor 模块化已按 §5.1 收口。
+- **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算仍待做；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B04 快照/游标/删除宽限、B07 发布锁/原子 checkpoint/time-to-search、D01 数据源与抓取通道、D02 主体增量采集、D03 多节点共享限速/租约/角色拆分与 D04 入库 DocProcessor 模块化已按 §5.1 收口。
 
 ## 1. 已对齐项（核对后保留）
 
@@ -148,6 +148,11 @@
   - 统一候选池与入队：雪球 / 相似频道候选由调度器标 `queued` 后直接入采集队列（保持原有滚雪球即时性）；关键词 / 搜索群 / Bot 候选写 `discovery_links`，按配置 `auto_harvest` 与 `harvest_limit` 转 `CrawlTask`，保留来源、关键词、provider 与候选 id。关键词种子 = `seed_keywords` + 近 7 天热搜词 + 关键词库启用词；冷却避免重复外呼，全部适配器失败不记冷却。
   - 配置与运行：`app_settings.discovery_sources`（默认 `enabled=false`，无配置不产生外呼）；后台 API `GET/POST /api/admin/discovery/sources`、`POST /api/admin/discovery/run`（可指定单个关键词）；`spawn_workers` 内 30 秒检查一次周期。默认关闭，本轮不改用户面 UI/交互。
   - 验证：`sousou-core` CrawlSource/TextLinkSource 单测；`sousou-crawler` source_adapters（雪球、回复解析、HTML 解析、本地 HTTP mock 搜索）+ discovery_sources（配置校验、候选→任务来源/元数据、冷却、配置回读）；`sousou-server` admin discovery API 校验；`cargo test --workspace` 全绿。
+- **D01 抓取执行通道适配器统一（2026-12-22 完成）**：
+  - 新增 `sousou-crawler::fetch_adapter`：`FetchChannel`（WebMirror / MtprotoInvite / Article / BotIncremental）、`FetchInput` / `FetchOutput`、`FetchAdapter` 端口与 `FetchRegistry` 编译期注册表；统一输出语义为 Subject / Peer / Document，不强行抹平差异。
+  - `WebMirrorFetchAdapter` 承接公开频道首屏与历史两阶段；`MtprotoInviteFetchAdapter` 承接私密邀请加入；`ArticleFetchAdapter` 承接 Telegraph 文章抽取；调度器只解析目标、决定阶段与调用注册表，不再直接调用这三个具体抓取实现。
+  - `sousou-bot::collector::BotIncrementalFetchAdapter` 实现同一 `FetchAdapter`，Bot 增量消息先经过统一抓取契约再进入 `ingest_document`。
+  - 验证：`sousou-crawler` 46 项（含通道编码、注册表路由、输出形状校验、缺失通道、适配器不匹配请求与历史缺少 seed）、`sousou-bot` 90 项（含 Bot 增量契约）；全仓测试通过。
 - **D02 主体增量采集收口（2026-12-22 完成）**：
   - 主体身份统一：`sousou-core::peer_identity` 成为 `deterministic_peer_id` 单一实现（Web 镜像 / MTProto / Bot 共用），文档 `doc_id = msg:{peer_id}:{msg_id}`、`peer_id`、`AdmissionReview.chat_id` 一律用规范主体 ID；Telegram 真实 chat_id 只留在 `GroupSettings`；后台审核 / 内容 / 榜单与 Bot 群设置改为按公开用户名 join（`find_group_settings_by_username`）。
   - `SubjectCollector` 状态机：`inactive / active / admin_lost / permission_lost`；`my_chat_member` 写入管理员权限快照（`can_*`）、加入/升权/降权/移出分别落状态；只有 Bot 管理员 + 主体已全量收录（F/E/D）且未失权才可采集（G 不启动增量）；F 完成时调度器自动把监听置 `active`；失权立即停采并经统一通知层 `collector_stopped` 模板通知群主/频道主。
@@ -218,12 +223,10 @@
 - **C01**：已落 `VisibilityPolicy` / `VisibilityInput` / `VisibilityDecision`（Allow / Hide / Downrank / Label / AgeGate + reason_codes），`FilterPolicy` 已委托它处理 hidden / blacklisted / peer / SafeIos / minor 年龄信号；仍缺 Downrank / Label / AgeGate 与发现 / 详情全展示面接入。
 - **C04**：Bot 发现页 `recommendations_round` 现返回 `(items, ProductPipelineReport)`，榜单为空走热词补位并通过 `PipelineDegradation` 带 `rankings_unavailable_hot_fallback` / `discovery_unavailable` 原因（页面记录 warn，无用户界面变更）；E01 已统一降级契约，仍缺独立指标与分类页回退。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
-- **D01（余项）**：抓取执行通道（WebMirror / MTProto / 文章抽取 / Bot 增量）仍按目标类型留在调度器内，未统一成同一 fetch trait（输出语义不同）；候选发现、来源身份与第三方关键词/搜索群/Bot 执行已按 §5.1 收口。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
 
 ### 5.3 尚未执行（下一轮必须继续）
 
-- **D01 余项（不阻塞数据源接入）**：抓取执行通道统一 fetch 适配器（WebMirror / MTProto / 文章抽取 / Bot 增量）。
 - **E03**：大文件分层拆分未做。
 
-> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D02、D03、D04、E01、E02、E04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。
+> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D01、D02、D03、D04、E01、E02、E04 收口并通过全量测试**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。

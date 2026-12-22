@@ -15,6 +15,30 @@ use sousou_core::{
 use teloxide::types::{ChatMember, ChatMemberKind, Message};
 
 use crate::handlers::BotRuntimeContext;
+use sousou_crawler::{FetchAdapter, FetchChannel, FetchInput, FetchOutput};
+
+/// Bot 增量采集适配器：实现与 WebMirror / MTProto / 文章相同的抓取端口。
+/// 这里只把已组装好的增量文档交回统一抓取契约，不重复入库逻辑。
+pub struct BotIncrementalFetchAdapter;
+
+#[async_trait::async_trait]
+impl FetchAdapter for BotIncrementalFetchAdapter {
+    fn channel(&self) -> FetchChannel {
+        FetchChannel::BotIncremental
+    }
+
+    async fn fetch(&self, input: FetchInput) -> sousou_core::Result<FetchOutput> {
+        match input {
+            FetchInput::BotIncremental { document } => Ok(FetchOutput::Document {
+                channel: FetchChannel::BotIncremental,
+                document,
+            }),
+            _ => Err(sousou_core::SousouError::Config(
+                "Bot 增量适配器收到不匹配的抓取请求".into(),
+            )),
+        }
+    }
+}
 
 /// 一次增量采集所需的上下文（设置 + 主体 + 投影后的 SubjectCollector）。
 pub struct ActiveSubject {
@@ -204,10 +228,32 @@ pub async fn archive_incoming_message(ctx: &BotRuntimeContext, msg: &Message) ->
     let Some(subject) = active_subject(ctx, msg.chat.id.0).await else {
         return false;
     };
-    let Some(doc) = message_to_document(&subject, msg) else {
+    let Some(document) = message_to_document(&subject, msg) else {
         return false;
     };
-    match ctx.engine.ingest_document(doc).await {
+    let document = match BotIncrementalFetchAdapter
+        .fetch(FetchInput::bot_incremental(document))
+        .await
+    {
+        Ok(FetchOutput::Document { document, .. }) => document,
+        Ok(_) => {
+            tracing::warn!(
+                "collector fetch returned non-document for chat {} msg {}",
+                msg.chat.id.0,
+                msg.id.0
+            );
+            return false;
+        }
+        Err(e) => {
+            tracing::warn!(
+                "collector fetch failed for chat {} msg {}: {e}",
+                msg.chat.id.0,
+                msg.id.0
+            );
+            return false;
+        }
+    };
+    match ctx.engine.ingest_document(document).await {
         Ok(()) => true,
         Err(e) => {
             tracing::warn!(
@@ -378,6 +424,31 @@ mod tests {
         assert!(text_is_group_search_trigger(&gs, &prefixes, "普通聊天"));
         gs.search_enabled = false;
         assert!(!text_is_group_search_trigger(&gs, &prefixes, "普通聊天"));
+    }
+
+    #[tokio::test]
+    async fn bot_incremental_fetch_adapter_uses_unified_document_contract() {
+        let doc = build_message_document(
+            1,
+            "sample",
+            "Sample",
+            "F",
+            42,
+            chrono::Utc::now(),
+            DocKind::Post,
+            "hello",
+        );
+        let output = BotIncrementalFetchAdapter
+            .fetch(FetchInput::bot_incremental(doc))
+            .await
+            .unwrap();
+        match output {
+            FetchOutput::Document { channel, document } => {
+                assert_eq!(channel, FetchChannel::BotIncremental);
+                assert_eq!(document.doc_id, "msg:1:42");
+            }
+            _ => panic!("expected document output"),
+        }
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 # 目标架构与里程碑决策（2026-12-21 锁定，2026-12-22 增补）
 
 > 定位：这是项目长期架构、业务目标与分阶段实施的**唯一总纲**。与旧文档、旧实现或旧注释冲突时，以本文及后续单点契约为准；实现层面坚持唯一实现，不保留平行兼容路径。
-> 版本：2026-12-21 统一定稿；2026-12-22 增补「1.2 精华借鉴方向」「2.2 统一标注层」「6 阶段 7（P0 执行包）」，并落地 E01 统一 `ProductSurface` / `ProductPipelineConfig` / `ProductPipelineReport`；来源审计见 `docs/reference-essence-audit-2026-12-22.md`。 2026-12-22 架构偏差排查见 `docs/architecture-gap-audit-2026-12-22.md`（28 项 GAP，修复顺序 R0–R5）。
+> 版本：2026-12-21 统一定稿；2026-12-22 增补「1.2 精华借鉴方向」「2.2 统一标注层」「6 阶段 7（P0 执行包）」，并落地 E01 统一 `ProductSurface` / `ProductPipelineConfig` / `ProductPipelineReport`、D01 抓取执行通道统一为 `FetchAdapter` / `FetchRegistry`；来源审计见 `docs/reference-essence-audit-2026-12-22.md`。 2026-12-22 架构偏差排查见 `docs/architecture-gap-audit-2026-12-22.md`（28 项 GAP，修复顺序 R0–R5）。
 >
 > **实现状态图例（2026-12-21 逐项核对代码后标注）**：✅ 已落地并有测试 ｜ 🟡 部分落地 / 逻辑形态（能跑，但不是最终多节点或可插拔形态）｜ 📋 仅设计位（代码中尚无对应实现）｜ ⚠️ 口径偏差（实现与本文目标不一致，待收口）
 > 状态以当前仓库 `main` 为准；每完成或调整一项，必须同步改标记，避免把设计稿当成现状。
@@ -98,7 +98,8 @@ Tantivy Segment/Searcher  → IndexSplit 内部实现 / IndexSnapshot
 
 | 端口 | 第一节点实现 | 未来适配器 | 现状（2026-12-21） |
 |---|---|---|---|
-| `SourceAdapter` | 候选来源：雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot / 文本导入 | 更多平台与来源 | ✅ 核心：`CrawlSource` + `SourceAdapter` / `SourceRegistry`，第三方执行与候选池/队列已接；WebMirror / MTProto / 文章 / Bot 增量仍是抓取执行通道（未统一 fetch trait） |
+| `SourceAdapter` | 候选来源：雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot / 文本导入 | 更多平台与来源 | ✅ 核心：`CrawlSource` + `SourceAdapter` / `SourceRegistry`，第三方执行与候选池/队列已接 |
+| `FetchAdapter` | WebMirror / MTProto 邀请 / 文章抽取 / Bot 增量 | 更多取数执行通道 | ✅ `sousou-crawler::fetch_adapter`：`FetchChannel` + `FetchInput` / `FetchOutput` + `FetchAdapter` / `FetchRegistry`；调度器已改为注册表路由，Bot 增量共用同一契约 |
 | `CrawlCompletionPolicy` | ChannelFull / GroupProfile | 运营商/来源特有完成策略 | ✅ `sousou-crawler::completion`：频道有界历史 / 群组档案+活跃样本；F 后置写入并通知 |
 | `IndexWriter` / `IndexReader` | 本地 Tantivy | 对象存储、Quickwit、远程 Indexer | 🟡 本地 Tantivy 具体类型（`TantivyLexicalIndex` / `SearchEngine`），未抽 trait 端口；对象存储 / 远程 Indexer 📋 |
 | `SearchCoordinator` / `LeafSearcher` | 本地单节点 | 多节点 fan-out、远程 searcher | 📋 未实现；当前 `SearchEngine` 直接查本地索引 |

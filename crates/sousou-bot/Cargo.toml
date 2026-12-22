@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 sousou-core.workspace = true
 sousou-algo.workspace = true
 sousou-index.workspace = true

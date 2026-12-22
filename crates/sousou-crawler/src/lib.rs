@@ -5,6 +5,7 @@ pub mod curation;
 pub mod discovery;
 pub mod discovery_queue;
 pub mod discovery_sources;
+pub mod fetch_adapter;
 pub mod mtproto_pool;
 pub mod resolver;
 pub mod scheduler;
@@ -14,6 +15,10 @@ pub mod web_mirror;
 pub use article::ArticleExtractor;
 pub use completion::CrawlCompletionPolicy;
 pub use discovery::{extract_seed_usernames, extract_snowball_targets, SnowballTarget};
+pub use fetch_adapter::{
+    crawler_registry as fetch_registry, FetchAdapter, FetchChannel, FetchInput, FetchOutput,
+    FetchRegistry, SubjectFetchMode,
+};
 pub use discovery_sources::{
     builtin_registry, load_config as load_discovery_sources_config,
     run_discovery_cycle, save_config as save_discovery_sources_config, DiscoveryCycleSummary,

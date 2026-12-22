@@ -3,6 +3,7 @@ use chrono::Utc;
 use crate::article::ArticleExtractor;
 use crate::curation::{self, LanguageScope, PeerSample, Verdict};
 use crate::discovery::SnowballTarget;
+use crate::fetch_adapter::{crawler_registry, FetchInput, FetchRegistry};
 use crate::mtproto_pool::MtprotoAccountPool;
 use crate::completion::CrawlCompletionPolicy;
 use crate::source_adapters::SnowballSource;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::watch;
 use tokio::time::{sleep, Duration};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 /// Orchestrates the 3-Channel Anti-Ban Crawler:
 /// - Public `@username` -> Channel 1 (`t.me/s/` zero-account web mirror) + Channel 2 (`getChannelRecommendations` fission)
@@ -51,11 +52,11 @@ struct CurationOutcome {
 
 pub struct ThreeChannelCrawler {
     pub engine: Arc<SearchEngine>,
-    pub web_mirror: Arc<WebMirrorScraper>,
-    pub articles: Arc<ArticleExtractor>,
     pub mtproto_pool: Arc<MtprotoAccountPool>,
     /// D01 来源适配器注册表（雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot）。
     pub sources: Arc<SourceRegistry>,
+    /// D01 抓取通道注册表（WebMirror / MTProto 邀请 / 文章抽取 / Bot 增量）。
+    pub fetch: Arc<FetchRegistry>,
     /// 上一轮自动关键词采集时间（unix 秒；0 = 尚未运行）。
     last_discovery_cycle_at: AtomicU64,
     /// 多节点采集节点身份（主 worker 也注册为 CollectorNode）。
@@ -106,12 +107,18 @@ impl ThreeChannelCrawler {
     pub async fn new(config: &AppConfig, engine: Arc<SearchEngine>) -> Arc<Self> {
         let mtproto_pool = MtprotoAccountPool::initialize(config, engine.storage.clone()).await;
         let sources = Arc::new(crate::discovery_sources::builtin_registry(mtproto_pool.clone()));
+        let web_mirror = Arc::new(WebMirrorScraper::new(config.crawler_max_history_messages));
+        let articles = Arc::new(ArticleExtractor::new());
+        let fetch = Arc::new(crawler_registry(
+            web_mirror.clone(),
+            mtproto_pool.clone(),
+            articles.clone(),
+        ));
         Arc::new(Self {
             engine,
-            web_mirror: Arc::new(WebMirrorScraper::new(config.crawler_max_history_messages)),
-            articles: Arc::new(ArticleExtractor::new()),
             mtproto_pool,
             sources,
+            fetch,
             last_discovery_cycle_at: AtomicU64::new(0),
             node_id: std::env::var("COLLECTOR_NODE_ID")
                 .ok()
@@ -276,7 +283,10 @@ impl ThreeChannelCrawler {
 
                 // Channel 1: Stateless t.me/s/ web mirror scrape (0 account cost!). The first
                 // page decides; history is fetched only for chats that pass every gate.
-                let output = self.web_mirror.crawl_first_page(&uname).await?;
+                let output = self
+                    .fetch
+                    .fetch_subject(FetchInput::public_first_page(uname.clone()))
+                    .await?;
                 if !output.kind.is_indexable() {
                     // Bots and personal accounts are dead ends, not searchable content.
                     if existing.is_some() {
@@ -372,7 +382,13 @@ impl ThreeChannelCrawler {
                 };
                 // 浅收录（G）只抓首屏；人工确认后的全量收录（F）才抓历史。
                 let output = if is_full && !held {
-                    self.web_mirror.crawl_history(&uname, output, stop_at).await
+                    self.fetch
+                        .fetch_subject(FetchInput::public_history(
+                            uname.clone(),
+                            output,
+                            stop_at,
+                        ))
+                        .await?
                 } else {
                     output
                 };
@@ -601,16 +617,18 @@ impl ThreeChannelCrawler {
                     return Ok(CrawlOutcome::Rejected("needs_mtproto_account".into()));
                 }
                 // Channel 3: Gated <450 resident private group pool
-                if let Some((_acc_id, peer)) = self.mtproto_pool.try_join_private_invite(&hash).await? {
-                    self.engine.ingest_peer(peer).await?;
-                    Ok(CrawlOutcome::Indexed(1))
-                } else {
-                    debug!("Skipped +{} join (no resident MTProto slot free)", hash);
-                    Err(SousouError::Crawler("no resident MTProto slot free".into()))
-                }
+                let peer = self
+                    .fetch
+                    .fetch_peer(FetchInput::private_invite(hash.clone()))
+                    .await?;
+                self.engine.ingest_peer(peer).await?;
+                Ok(CrawlOutcome::Indexed(1))
             }
             SnowballTarget::TelegraphUrl(url) => {
-                let doc = self.articles.fetch_article(&url, 0, "Telegraph 专栏").await?;
+                let doc = self
+                    .fetch
+                    .fetch_document(FetchInput::article(url, 0, "Telegraph 专栏"))
+                    .await?;
                 self.engine.ingest_document(doc).await?;
                 Ok(CrawlOutcome::Indexed(1))
             }
