@@ -7,9 +7,9 @@
 ## 0. 结论
 
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
-- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B04、B07、D02、D03 已收口；D01 的数据源适配器核心与第三方关键词采集已落地**（抓取执行通道未统一 fetch trait），其余完成状态以 §5 为准。
+- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B04、B07、D02、D03、D04 已收口；D01 的数据源适配器核心与第三方关键词采集已落地**（抓取执行通道未统一 fetch trait），其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
-- **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算仍待做；D01 余下仅抓取执行通道未统一 fetch trait（候选发现来源已适配器化）；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B04 快照/游标/删除宽限、B07 发布锁/原子 checkpoint/time-to-search、D01 数据源核心、D02 主体增量采集与 D03 多节点共享限速/租约/角色拆分已按 §5.1 收口。
+- **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算仍待做；D01 余下仅抓取执行通道未统一 fetch trait（候选发现来源已适配器化）；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B04 快照/游标/删除宽限、B07 发布锁/原子 checkpoint/time-to-search、D01 数据源核心、D02 主体增量采集、D03 多节点共享限速/租约/角色拆分与 D04 入库 DocProcessor 模块化已按 §5.1 收口。
 
 ## 1. 已对齐项（核对后保留）
 
@@ -128,6 +128,11 @@
 
 ### 5.1 已完成（代码 + 全量测试通过）
 
+- **D04 入库 DocProcessor 模块化（2026-12-22 完成）**：
+  - 新增 `sousou-index/src/doc_processor.rs`：`DocProcessor` 端口（`process(doc, storage) -> Result<ProcessedDocument>`）+ 默认 `RuleDocProcessor` 实现；`ProcessedDocument` 输出「补全事实字段的文档 / 规则标注 / `DocumentProjection` / `ProcessDecision`（Hidden{reason} / LexicalOnly / Hybrid）/ 阶段统计 / 安全依据」，处理器不直接写文档表 / 标注表 / 索引。
+  - `SearchEngine` 持有 `processor: Arc<dyn DocProcessor>`；`store_document` 只负责编排：调用处理器 → 主体级安全升级（`handle_blocked_document`）→ 标注与文档落表 → 按决策交给批量提交/删除；原内联的 ValueGate / NSFW / 实体 / simhash / 媒体指纹 / 跨频道广告 / 标注投影 / IndexPolicy 计算移入处理器，规则标注仍只计算一次；跨频道候选判定与 `sweep_cross_posted_ads` 共用同一实现。
+  - 阶段指标：新增 `DocProcessMetrics`（docs_processed / docs_annotated / annotations_produced / docs_duplicate / safety_flagged / hidden_gate / hidden_safety / hidden_cross_posted / lexical_docs / hybrid_docs / process_ms_sum / process_ms_max），随 `PublishRunSummary.processor` 在 `IngestMetrics::record_finalize` 同事务累加；`/api/metrics` 与 `/api/admin/overview.metrics.ingest.processor` 可见。
+  - 验证：`doc_processor` 单测（跨频道广告候选与决策结构）；现有 curation / golden / 发布测试回归通过；`admin_console` 断言 overview 的 processor 指标与隐藏/正常文档计数；`cargo test --workspace` 全绿。
 - **D03 多节点共享限速 / 任务租约 / 角色拆分（2026-12-22 完成）**：
   - 类型化任务租约：`sousou-core::TaskLease`（task_id / owner_node / lease_until / attempts）；`claim_crawl_task_for_node` 返回 `(TaskLease, CrawlTask)`，`renew_crawl_task_lease` / `complete_crawl_task_leased` 接收 `&TaskLease`；调度器、Agent HTTP API（返回租约字段、完成时构造持有者租约）与 Memory/PG 存储统一改用该类型，旧 `i64` 参数双轨已删。
   - 共享 `RateLimitBudget`：新增领域结构（key / owner / lease_until / status / cooldown_until / flood_wait_until / window_day / window_count / last_used_at）与迁移 `0055_rate_limit_budget.sql`；Memory/PG 实现 `list_rate_limit_budgets / try_claim_rate_limit_budget（原子租约，过期接管）/ update_rate_limit_budget_usage / release_rate_limit_budget（owner 围栏释放）/ update_rate_limit_budget_limits（写入 flood wait / 冷却）`。
@@ -190,7 +195,6 @@
 
 - **C03 收尾**：日报曝光 / 点击回写未接。
 - **D01 余项（不阻塞数据源接入）**：抓取执行通道统一 fetch 适配器（WebMirror / MTProto / 文章抽取 / Bot 增量）。
-- **D04**：`DocProcessor` 入库模块化未抽离（本轮只做到标注单次计算 + 投影）。
 - **E01~E04**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分、通知资格链未做。
 
-> 对照结论：**R0 全部收口、B04、B07、D02、D03 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。
+> 对照结论：**R0 全部收口、B04、B07、D02、D03、D04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。

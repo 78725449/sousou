@@ -105,6 +105,11 @@ async fn overview_exposes_ingest_stage_and_publish_metrics() {
         "seeded ingest should produce arrival metrics: {ingest}"
     );
     assert!(ingest["docs_searchable"].as_u64().unwrap_or(0) > 0);
+    assert!(
+        ingest["processor"]["docs_processed"].as_u64().unwrap_or(0) > 0,
+        "D04 DocProcessor stage metrics missing: {ingest}"
+    );
+    assert!(ingest["processor"]["annotations_produced"].as_u64().unwrap_or(0) > 0);
     assert!(ingest["recent_time_to_search_ms"].is_array());
     assert!(ingest["recent_publishes"].is_array());
     assert!(metrics.get("active_publish_lock").is_some());
@@ -1460,6 +1465,13 @@ async fn peer_index_switch_does_not_overwrite_single_document_status() {
         .unwrap();
     assert_eq!(h.storage.get_document("msg:-2002:1").await.unwrap().unwrap().status, "indexed");
     assert_eq!(h.storage.get_document("msg:-2002:2").await.unwrap().unwrap().status, "hidden");
+    // D04：DocProcessor 阶段指标记录事实抽取 / 门禁 / 标注 / 索引决策。
+    let pm = h.storage.get_metrics().await.unwrap().ingest.processor;
+    assert!(pm.docs_processed >= 2, "{pm:?}");
+    assert!(pm.annotations_produced > 0, "{pm:?}");
+    assert!(pm.hidden_gate >= 1, "{pm:?}");
+    assert!(pm.lexical_docs + pm.hybrid_docs >= 1, "{pm:?}");
+    assert!(pm.process_ms_max <= pm.process_ms_sum, "{pm:?}");
 
     // 隐藏主体：只关闭主体，不改写单条文档状态。
     let (status, body) = h

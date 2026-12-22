@@ -1166,6 +1166,59 @@ pub struct PublishRunSummary {
     pub time_to_search_max_ms: Option<u64>,
     #[serde(default)]
     pub error: Option<String>,
+    /// D04 入库处理阶段（DocProcessor）事实计数。
+    #[serde(default)]
+    pub processor: DocProcessMetrics,
+}
+
+/// D04 入库处理阶段指标：事实抽取 / 门禁 / 标注 / 索引决策的计数（按发布提交累加）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DocProcessMetrics {
+    #[serde(default)]
+    pub docs_processed: u64,
+    #[serde(default)]
+    pub docs_annotated: u64,
+    #[serde(default)]
+    pub annotations_produced: u64,
+    #[serde(default)]
+    pub docs_duplicate: u64,
+    #[serde(default)]
+    pub safety_flagged: u64,
+    #[serde(default)]
+    pub hidden_gate: u64,
+    #[serde(default)]
+    pub hidden_safety: u64,
+    #[serde(default)]
+    pub hidden_cross_posted: u64,
+    #[serde(default)]
+    pub lexical_docs: u64,
+    #[serde(default)]
+    pub hybrid_docs: u64,
+    #[serde(default)]
+    pub process_ms_sum: u64,
+    #[serde(default)]
+    pub process_ms_max: u64,
+}
+
+impl DocProcessMetrics {
+    pub fn accumulate(&mut self, other: &Self) {
+        self.docs_processed = self.docs_processed.saturating_add(other.docs_processed);
+        self.docs_annotated = self.docs_annotated.saturating_add(other.docs_annotated);
+        self.annotations_produced = self
+            .annotations_produced
+            .saturating_add(other.annotations_produced);
+        self.docs_duplicate = self.docs_duplicate.saturating_add(other.docs_duplicate);
+        self.safety_flagged = self.safety_flagged.saturating_add(other.safety_flagged);
+        self.hidden_gate = self.hidden_gate.saturating_add(other.hidden_gate);
+        self.hidden_safety = self.hidden_safety.saturating_add(other.hidden_safety);
+        self.hidden_cross_posted = self
+            .hidden_cross_posted
+            .saturating_add(other.hidden_cross_posted);
+        self.lexical_docs = self.lexical_docs.saturating_add(other.lexical_docs);
+        self.hybrid_docs = self.hybrid_docs.saturating_add(other.hybrid_docs);
+        self.process_ms_sum = self.process_ms_sum.saturating_add(other.process_ms_sum);
+        self.process_ms_max = self.process_ms_max.max(other.process_ms_max);
+    }
 }
 
 /// 采集→入库→可搜的阶段聚合指标。字段不是总量估算，而是每次发布提交时累加的事实计数。
@@ -1211,6 +1264,9 @@ pub struct IngestMetrics {
     /// 最近发布记录（最多 20 条，足够面板定位最近一次失败/生成世代）。
     #[serde(default)]
     pub recent_publishes: Vec<PublishRunSummary>,
+    /// D04 入库处理阶段（DocProcessor）累计指标。
+    #[serde(default)]
+    pub processor: DocProcessMetrics,
 }
 
 impl IngestMetrics {
@@ -1287,6 +1343,7 @@ impl IngestMetrics {
         self.docs_hidden = self.docs_hidden.saturating_add(run.hidden_docs as u64);
         self.docs_searchable = self.docs_searchable.saturating_add(run.searchable_docs as u64);
         self.docs_failed = self.docs_failed.saturating_add(run.failed_docs as u64);
+        self.processor.accumulate(&run.processor);
         if run.generation > 0 {
             self.last_generation = run.generation;
         }

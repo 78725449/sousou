@@ -1,5 +1,9 @@
+use crate::doc_processor::{
+    is_cross_post_candidate, DocProcessStats, DocProcessor, ProcessDecision, RuleDocProcessor,
+    CROSS_POST_MIN_PEERS,
+};
 use crate::embedder::MultiBackendEmbedder;
-use crate::gate::{GateDecision, GateReason, ValueGate};
+use crate::gate::{GateReason, ValueGate};
 use crate::lexical::TantivyLexicalIndex;
 use crate::vector::HybridVectorStore;
 use sousou_algo::{
@@ -16,22 +20,6 @@ static HOLD_AFTER_POST_HITS: std::sync::LazyLock<u32> = std::sync::LazyLock::new
     std::env::var("SAFETY_HOLD_AFTER_POST_HITS").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n >= 1).unwrap_or(10)
 });
 const SAFETY_HITS_KEY: &str = "safety_post_hits";
-
-/// Distinct channels carrying one promotional text before it counts as a placed ad.
-const CROSS_POST_MIN_PEERS: usize = 3;
-
-/// A post that could be a placed ad if copied around: a real fingerprint, some text, a
-/// link or handle to another chat, and not the advertiser's own copy.
-fn is_cross_post_candidate(doc: &IndexedDocument) -> bool {
-    if doc.simhash == 0 || matches!(doc.doc_kind, DocKind::Channel | DocKind::Group) {
-        return false;
-    }
-    let text = format!("{} {}", doc.title, doc.body);
-    let lower = text.to_lowercase();
-    lower.chars().filter(|c| c.is_alphanumeric()).count() >= 20
-        && crate::gate::external_targets(&lower, doc.peer_username.as_deref()) >= 1
-        && !crate::gate::mentions_self(&text, doc.peer_username.as_deref())
-}
 
 /// What [`SearchEngine::sweep_peer_documents`] newly hid / reclassified.
 #[derive(Debug, Default, Clone, Copy)]
@@ -73,6 +61,8 @@ struct PreparedDocuments {
     to_index: Vec<(IndexedDocument, sousou_core::DocumentProjection)>,
     to_remove: Vec<String>,
     to_embed: Vec<IndexedDocument>,
+    /// D04 入库处理阶段事实计数（写入 PublishRunSummary → IngestMetrics）。
+    processor: DocProcessMetrics,
 }
 
 /// 词法索引是派生数据：schema 版本不匹配时把旧目录改名备份，重建空目录后由 DB 回填。
@@ -94,6 +84,8 @@ pub struct SearchEngine {
     pub lexical: Arc<dyn crate::ports::LexicalIndex>,
     /// 向量索引端口（本地 adapter = Qdrant + fallback）。
     pub vector: Arc<dyn crate::ports::VectorIndex>,
+    /// 入库文档处理器（D04 独立阶段：事实抽取 / 门禁 / 标注 / 索引决策）。
+    pub processor: Arc<dyn DocProcessor>,
     pub embedder: Arc<MultiBackendEmbedder>,
     pub pipeline: HomeMixerPipeline,
     pub weights: SharedWeights,
@@ -137,6 +129,7 @@ impl SearchEngine {
             storage,
             lexical: lexical_port,
             vector: vector_port,
+            processor: Arc::new(RuleDocProcessor),
             embedder,
             pipeline,
             weights: config.weights.clone(),
@@ -228,6 +221,7 @@ impl SearchEngine {
             storage,
             lexical: lexical_port,
             vector: vector_port,
+            processor: Arc::new(RuleDocProcessor),
             embedder,
             pipeline,
             weights,
@@ -332,22 +326,26 @@ impl SearchEngine {
             to_index: Vec::new(),
             to_remove: Vec::new(),
             to_embed: Vec::new(),
+            processor: DocProcessMetrics::default(),
         };
         for doc in docs {
             match self.store_document(doc).await {
-                Ok(StoredDocument::Hidden(doc_id)) => {
+                Ok((StoredDocument::Hidden(doc_id), stats)) => {
                     prepared.stored += 1;
                     prepared.hidden += 1;
                     prepared.to_remove.push(doc_id);
+                    stats.merge_into(&mut prepared.processor);
                 }
-                Ok(StoredDocument::Lexical { doc, projection }) => {
+                Ok((StoredDocument::Lexical { doc, projection }, stats)) => {
                     prepared.stored += 1;
                     prepared.to_index.push((doc, projection));
+                    stats.merge_into(&mut prepared.processor);
                 }
-                Ok(StoredDocument::Hybrid { doc, projection }) => {
+                Ok((StoredDocument::Hybrid { doc, projection }, stats)) => {
                     prepared.stored += 1;
                     prepared.to_embed.push(doc.clone());
                     prepared.to_index.push((doc, projection));
+                    stats.merge_into(&mut prepared.processor);
                 }
                 Err(e) => {
                     prepared.failed += 1;
@@ -413,6 +411,7 @@ impl SearchEngine {
             finished_at: None,
             time_to_search_max_ms: None,
             error: None,
+            processor: prepared.processor.clone(),
         };
         if let Err(e) = self.storage.begin_publish(&run).await {
             let _ = self
@@ -567,92 +566,45 @@ impl SearchEngine {
         }
     }
 
-    /// Safety + value gate, enrichment, and data-plane storage. Lexical/vector writes are
-    /// performed by the caller so a batch can commit the index once. The gate never discards
-    /// a row: safety, gambling/fraud and other gate hits are stored hidden with a reason.
-    async fn store_document(&self, mut doc: IndexedDocument) -> Result<StoredDocument> {
-        let inspection = ValueGate::inspect_with_detail(&doc);
-        if let Some(detail) = &inspection.safety_detail {
-            // 内容行保留（数据面），但风险判定照常：主体级硬红线/累计阈值逻辑不变。
-            let already_handled = self
-                .storage
-                .get_document(&doc.doc_id)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|prior| {
-                    prior.status == PEER_STATUS_HIDDEN
-                        && GateReason::from_code(&prior.gate_reason).is_some_and(GateReason::is_safety)
-                });
-            warn!("SafetySentinel flagged doc {} (stored hidden): {}", doc.doc_id, detail);
-            if !already_handled && doc.peer_id != 0 {
-                self.handle_blocked_document(doc.peer_id, detail, 1).await;
+    /// D04：入库处理交给独立 `DocProcessor`（事实抽取 / 门禁 / 标注 / 索引决策）。
+    /// 本方法只负责编排：主体级安全升级、标注与文档落表、把结果交给索引提交。
+    async fn store_document(
+        &self,
+        doc: IndexedDocument,
+    ) -> Result<(StoredDocument, DocProcessStats)> {
+        let processed = self.processor.process(doc, self.storage.as_ref()).await?;
+        let doc = processed.document.clone();
+        if processed.stats.safety_flagged {
+            if let Some(detail) = &processed.safety_detail {
+                // 内容行保留（数据面），但风险判定照常：主体级硬红线/累计阈值逻辑不变。
+                warn!(
+                    "SafetySentinel flagged doc {} (stored hidden): {}",
+                    doc.doc_id, detail
+                );
+                if processed.stats.safety_needs_peer_action && doc.peer_id != 0 {
+                    self.handle_blocked_document(doc.peer_id, detail, 1).await;
+                }
             }
         }
-        let decision = inspection.decision;
-
-        let full_text = format!("{} {}", doc.title, doc.body);
-        if doc.media_codes.is_empty() {
-            doc.media_codes = vertical::current().extract_entities(&full_text);
-        }
-        doc.is_nsfw = doc.is_nsfw || infer_nsfw_content(&full_text, &doc.media_codes);
-        if doc.simhash == 0 {
-            doc.simhash = compute_simhash(&full_text);
-        }
-        if doc.media_fingerprint == 0 {
-            doc.media_fingerprint = vertical::current().fingerprint(doc.doc_kind, &doc.media_meta);
-        }
-
-        // 门禁未通过（安全红线 / 网赌 / 诈骗 / 关键词堆砌 / 噪音 / 广告 / 跨频道复制广告）：
-        // 一律入库 + 默认隐藏 + 原因标记，不写全文索引、不向量化；后台索引开关可翻回。
-        let mut hidden_reason: Option<GateReason> = decision.hidden_reason();
-        if hidden_reason.is_none() && self.is_cross_posted_ad(&doc).await {
-            hidden_reason = Some(GateReason::CrossPostedAd);
-        }
-        doc.has_vector = decision == GateDecision::FullHybridVector && hidden_reason.is_none();
-
-        if let Some(reason) = hidden_reason {
-            doc.status = PEER_STATUS_HIDDEN.to_string();
-            doc.gate_reason = reason.code().to_string();
-        }
-        // 规则标注只计算一次：同一结果既写标注表，也作为索引 risk_bits 投影供后续读取。
-        let duplicate = if doc.simhash != 0 {
-            self.storage
-                .list_documents_by_simhash(doc.simhash)
-                .await
-                .map(|copies| {
-                    copies
-                        .iter()
-                        .any(|other| other.doc_id != doc.doc_id && other.peer_id != doc.peer_id)
-                })
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        let annotations = sousou_algo::annotate_document(&doc, duplicate);
-        let projection = sousou_core::DocumentProjection::from_annotations(&annotations);
-        if !annotations.is_empty() {
-            if let Err(e) = self.storage.upsert_annotations(&annotations).await {
+        // 标注与文档落表由编排层执行（DocProcessor 不直接写库）。
+        if !processed.annotations.is_empty() {
+            if let Err(e) = self.storage.upsert_annotations(&processed.annotations).await {
                 warn!("persist annotations failed for {}: {e}", doc.doc_id);
             }
         }
-
-        if hidden_reason.is_some() {
-            self.storage.upsert_document(&doc).await?;
-            // 已隐藏内容不进全文/向量索引（防止旧索引残留被搜到）。
-            // 删除由调用方执行；批量入库时合并为一次 commit。
-            return Ok(StoredDocument::Hidden(doc.doc_id));
-        }
-
         self.storage.upsert_document(&doc).await?;
-        let policy = IndexPolicy::for_document(&doc);
-        if policy.lexical && policy.vector {
-            Ok(StoredDocument::Hybrid { doc, projection })
-        } else if policy.lexical {
-            Ok(StoredDocument::Lexical { doc, projection })
-        } else {
-            Ok(StoredDocument::Hidden(doc.doc_id))
-        }
+        let stored = match processed.decision {
+            ProcessDecision::Hidden { .. } => StoredDocument::Hidden(doc.doc_id),
+            ProcessDecision::LexicalOnly => StoredDocument::Lexical {
+                doc,
+                projection: processed.projection,
+            },
+            ProcessDecision::Hybrid => StoredDocument::Hybrid {
+                doc,
+                projection: processed.projection,
+            },
+        };
+        Ok((stored, processed.stats))
     }
 
     /// 人工修改 / 重打标注后刷新单文档索引投影（risk_bits 以 annotations 表的 active 标注为准）。
@@ -676,18 +628,6 @@ impl SearchEngine {
     /// The same promotional text already sits in at least two *other* channels: a placed ad.
     /// It must point at another chat; the advertiser's own copy (it names itself) is kept,
     /// and plain reposts of news without a foreign link are left alone.
-
-    async fn is_cross_posted_ad(&self, doc: &IndexedDocument) -> bool {
-        if !is_cross_post_candidate(doc) {
-            return false;
-        }
-        let Ok(copies) = self.storage.list_documents_by_simhash(doc.simhash).await else {
-            return false;
-        };
-        let others: std::collections::HashSet<i64> =
-            copies.iter().map(|d| d.peer_id).filter(|p| *p != doc.peer_id).collect();
-        others.len() >= CROSS_POST_MIN_PEERS - 1
-    }
 
     /// 跨频道复制广告（同一文本出现在 >=3 个频道）统一转为隐藏 + 原因标记（行保留）。
     /// 返回本次转为隐藏的条数。
