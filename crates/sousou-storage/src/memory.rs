@@ -73,6 +73,7 @@ pub struct MemoryStorage {
     user_preferences: DashMap<i64, UserPreference>,
     user_sessions: RwLock<HashMap<(i64, String), UserSession>>,
     annotations: RwLock<Vec<Annotation>>,
+    shared_index_catalogs: RwLock<HashMap<(String, String), IndexCatalog>>,
 }
 
 #[derive(Clone)]
@@ -362,6 +363,7 @@ impl MemoryStorage {
             user_preferences: DashMap::new(),
             user_sessions: RwLock::new(HashMap::new()),
             annotations: RwLock::new(Vec::new()),
+            shared_index_catalogs: RwLock::new(HashMap::new()),
         };
         store.seed_demo_submissions();
         store
@@ -3736,6 +3738,45 @@ impl StorageRepository for MemoryStorage {
                     hot_category_id, review }
             })
             .collect())
+    }
+
+    async fn upsert_shared_index_catalog(&self, node_id: &str, catalog: &IndexCatalog) -> Result<()> {
+        self.shared_index_catalogs
+            .write()
+            .insert((node_id.to_string(), catalog.index_name.clone()), catalog.clone());
+        Ok(())
+    }
+
+    async fn list_shared_index_splits(&self, index_name: &str) -> Result<Vec<IndexSplit>> {
+        let mut out: Vec<IndexSplit> = Vec::new();
+        for ((_, name), catalog) in self.shared_index_catalogs.read().iter() {
+            if name != index_name {
+                continue;
+            }
+            if let Some(split) = &catalog.active_split {
+                if split.state.eq_ignore_ascii_case("published")
+                    && !out
+                        .iter()
+                        .any(|s| s.split_id == split.split_id && s.node_id == split.node_id)
+                {
+                    out.push(split.clone());
+                }
+            }
+        }
+        out.sort_by(|a, b| a.node_id.cmp(&b.node_id).then(a.split_id.cmp(&b.split_id)));
+        Ok(out)
+    }
+
+    async fn get_shared_index_catalog(
+        &self,
+        node_id: &str,
+        index_name: &str,
+    ) -> Result<Option<IndexCatalog>> {
+        Ok(self
+            .shared_index_catalogs
+            .read()
+            .get(&(node_id.to_string(), index_name.to_string()))
+            .cloned())
     }
 
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>> {

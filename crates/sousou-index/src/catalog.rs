@@ -2,6 +2,7 @@ use chrono::Utc;
 use parking_lot::Mutex;
 use sousou_core::*;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 本地单节点 IndexCatalog adapter：把 Tantivy 的每次 commit 登记为不可变 split 世代。
 ///
@@ -13,6 +14,9 @@ pub struct LocalIndexCatalog {
     uri: String,
     catalog_path: Option<PathBuf>,
     state: Mutex<IndexCatalog>,
+    /// 本地 catalog.json 持久化失败次数 / 最近错误（B01 可观测；下一次变更会重试写）。
+    persist_failures: AtomicU64,
+    last_persist_error: Mutex<Option<String>>,
 }
 
 impl LocalIndexCatalog {
@@ -40,6 +44,8 @@ impl LocalIndexCatalog {
             uri,
             catalog_path,
             state: Mutex::new(state),
+            persist_failures: AtomicU64::new(0),
+            last_persist_error: Mutex::new(None),
         }
     }
 
@@ -71,11 +77,23 @@ impl LocalIndexCatalog {
             cat.pending_deletes = pending;
         }
         let generation = cat.active_split.as_ref().map(|s| s.generation).unwrap_or(0) + 1;
-        let node_id = std::env::var("COLLECTOR_NODE_ID")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .or_else(|| Some("node-0".to_string()));
+        let node_id = Some(sousou_core::collector_node_id());
+        // SplitMetadata 是「当前单目录索引」的累计摘要：标签取并集、时间取包络。
+        // 删除是软隐藏/延迟物理清理，保留保守超集只会少剪、不会漏召回。
+        let mut merged_tags: std::collections::BTreeSet<String> = cat
+            .active_split
+            .as_ref()
+            .map(|s| s.tags.iter().cloned().collect())
+            .unwrap_or_default();
+        merged_tags.extend(tags.into_iter());
+        let merged_time = match (cat.active_split.as_ref().and_then(|s| s.time_range), time_range) {
+            (Some((a_from, a_to)), Some((b_from, b_to))) => {
+                Some((a_from.min(b_from), a_to.max(b_to)))
+            }
+            (Some(existing), None) => Some(existing),
+            (None, Some(batch)) => Some(batch),
+            (None, None) => None,
+        };
         let split = IndexSplit {
             split_id: format!("{}:{:08}", self.index_name, generation),
             index_name: self.index_name.clone(),
@@ -85,8 +103,8 @@ impl LocalIndexCatalog {
             generation,
             doc_count,
             created_at: Utc::now(),
-            time_range,
-            tags,
+            time_range: merged_time,
+            tags: merged_tags.into_iter().collect(),
             maturity: "published".to_string(),
             source_id: None,
             node_id,
@@ -160,6 +178,15 @@ impl LocalIndexCatalog {
         self.state.lock().clone()
     }
 
+    /// 本地 catalog.json 写失败次数（共享 catalog 仍在内存/远端更新；下次变更重试写本地）。
+    pub fn persist_failures(&self) -> u64 {
+        self.persist_failures.load(Ordering::Relaxed)
+    }
+
+    pub fn last_persist_error(&self) -> Option<String> {
+        self.last_persist_error.lock().clone()
+    }
+
     fn persist(&self, cat: &IndexCatalog) {
         let Some(path) = &self.catalog_path else { return };
         let tmp = path.with_extension("json.tmp");
@@ -168,8 +195,99 @@ impl LocalIndexCatalog {
             .and_then(|json| std::fs::write(&tmp, json).map_err(|e| e.to_string()))
             .and_then(|_| std::fs::rename(&tmp, path).map_err(|e| e.to_string()))
         {
-            Ok(()) => {}
-            Err(e) => eprintln!("index catalog persist failed at {}: {e}", path.display()),
+            Ok(()) => {
+                *self.last_persist_error.lock() = None;
+            }
+            Err(e) => {
+                let msg = format!("index catalog persist failed at {}: {e}", path.display());
+                tracing::error!("{msg}");
+                self.persist_failures.fetch_add(1, Ordering::Relaxed);
+                *self.last_persist_error.lock() = Some(msg);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "sousou_catalog_{tag}_{}_{nonce}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn commit_metadata_accumulates_as_conservative_split_summary() {
+        let dir = temp_dir("meta");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cat = LocalIndexCatalog::open(
+            LEXICAL_INDEX_NAME,
+            LEXICAL_MAPPING_VERSION,
+            Some(&dir.to_string_lossy()),
+        );
+        let first = cat.record_commit_with(1, Some((10, 20)), vec!["post".into()]);
+        let active = first.active_split.as_ref().unwrap();
+        assert_eq!(active.generation, 1);
+        assert_eq!(active.time_range, Some((10, 20)));
+        assert_eq!(active.tags, vec!["post".to_string()]);
+        assert_eq!(active.node_id, Some(sousou_core::collector_node_id()));
+        assert_eq!(
+            active.doc_mapping_uid,
+            format!("{LEXICAL_INDEX_NAME}:v{LEXICAL_MAPPING_VERSION}")
+        );
+        assert_eq!(active.delete_opstamp, Some(1));
+
+        let second = cat.record_commit_with(2, Some((30, 40)), vec!["video".into()]);
+        let active = second.active_split.as_ref().unwrap();
+        assert_eq!(active.generation, 2);
+        assert_eq!(active.time_range, Some((10, 40)), "envelope keeps old rows recallable");
+        assert_eq!(
+            active.tags,
+            vec!["post".to_string(), "video".to_string()],
+            "tags are unioned so pruning never drops old docs"
+        );
+        assert_eq!(second.history.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persist_failures_are_observable_and_next_commit_retries() {
+        let dir = temp_dir("persist");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_string_lossy().to_string();
+        let cat = LocalIndexCatalog::open(
+            LEXICAL_INDEX_NAME,
+            LEXICAL_MAPPING_VERSION,
+            Some(&path),
+        );
+        cat.record_commit_with(1, Some((10, 20)), vec!["post".into()]);
+        assert_eq!(cat.persist_failures(), 0);
+        assert!(cat.last_persist_error().is_none());
+
+        // 把目标目录替换成同名文件，模拟磁盘/权限故障；内存 catalog 仍推进，错误必须可见。
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"not a directory").unwrap();
+        let failed = cat.record_commit_with(2, Some((30, 40)), vec!["video".into()]);
+        assert_eq!(failed.active_split.as_ref().unwrap().generation, 2);
+        assert_eq!(cat.persist_failures(), 1);
+        assert!(cat.last_persist_error().is_some());
+
+        // 故障恢复后下一次变更自动重试写成功，并清空最近错误（失败计数保留）。
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let recovered = cat.record_commit_with(3, None, Vec::new());
+        assert_eq!(recovered.active_split.as_ref().unwrap().generation, 3);
+        assert_eq!(cat.persist_failures(), 1);
+        assert!(cat.last_persist_error().is_none());
+        assert!(dir.join("catalog.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -95,6 +95,18 @@ async fn publish_with_checkpoint_records_stage_metrics_and_generation() {
     );
     assert!(metrics.active_publish_lock.is_none(), "lock released after publish");
 
+    let shared = storage
+        .list_shared_index_splits(LEXICAL_INDEX_NAME)
+        .await
+        .unwrap();
+    let active = shared
+        .iter()
+        .find(|s| s.generation == outcome.generation)
+        .expect("published split must be visible in shared catalog");
+    assert!(active.tags.iter().any(|t| t == "post"));
+    assert!(active.time_range.is_some(), "split metadata must carry time range");
+    assert!(active.node_id.is_some(), "split metadata must carry owner node");
+
     let resp = engine
         .search(SearchRequest {
             raw_query: "publishmetric".into(),
@@ -111,6 +123,54 @@ async fn publish_with_checkpoint_records_stage_metrics_and_generation() {
         !ids.iter().any(|id| id.contains("-8103")),
         "gate-hidden document must not enter search: {ids:?}"
     );
+
+    // 隐藏 / 恢复同步共享 catalog（新世代），搜索立即跟随检索面变化。
+    let generation_before_hide = active.generation;
+    engine
+        .set_peer_visibility(-8101, PEER_STATUS_HIDDEN)
+        .await
+        .unwrap();
+    let after_hide = storage
+        .list_shared_index_splits(LEXICAL_INDEX_NAME)
+        .await
+        .unwrap();
+    assert!(
+        after_hide
+            .iter()
+            .any(|s| s.generation > generation_before_hide),
+        "hide must publish a new shared catalog generation"
+    );
+    let resp_hidden = engine
+        .search(SearchRequest {
+            raw_query: "publishmetric".into(),
+            page_size: 10,
+            record_search_log: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!resp_hidden
+        .hits
+        .iter()
+        .any(|h| h.document.doc_id == "msg:-8101:1"));
+
+    engine
+        .set_peer_visibility(-8101, PEER_STATUS_INDEXED)
+        .await
+        .unwrap();
+    let resp_restored = engine
+        .search(SearchRequest {
+            raw_query: "publishmetric".into(),
+            page_size: 10,
+            record_search_log: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(resp_restored
+        .hits
+        .iter()
+        .any(|h| h.document.doc_id == "msg:-8101:1"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

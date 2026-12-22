@@ -6,6 +6,7 @@ use crate::earning::{
     SearchRewardCandidate,
 };
 use crate::models::*;
+use crate::index_contract::{IndexCatalog, IndexSplit};
 use crate::user::{UserPreference, UserSession};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,29 @@ pub trait CandidateSnapshot: Send + Sync {
     }
     async fn retrieve(
         &self,
+        query: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> Result<Vec<RecalledCandidate>>;
+}
+
+/// 远程 leaf 检索请求（P0-2 / B03）：root 按共享 catalog 的 split 元数据路由到远端 searcher。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteLeafRequest {
+    pub split_id: String,
+    pub index_name: String,
+    pub node_id: String,
+    pub uri: String,
+    pub generation: u64,
+    pub snapshot_generation: u64,
+}
+
+/// 远程 leaf adapter 端口：本地/远程只换实现，root 合并逻辑不变。
+#[async_trait]
+pub trait RemoteLeafClient: Send + Sync {
+    async fn retrieve(
+        &self,
+        leaf: &RemoteLeafRequest,
         query: &HydratedQuery,
         request: &SearchRequest,
         limit: usize,
@@ -675,6 +699,14 @@ pub trait StorageRepository: Send + Sync {
     async fn list_digest_subscribers(&self) -> Result<Vec<i64>>;
     /// 统一事件按时间读取（用于按 bot_username 归因的每日增长聚合）。
     async fn list_traffic_events_since(&self, since: DateTime<Utc>, limit: usize) -> Result<Vec<TrafficEvent>>;
+
+    // --- Shared index catalog (B01 / P0-1) ---
+    /// 写入某节点的索引目录快照（按 node_id + index_name 幂等，多节点共享事实层）。
+    async fn upsert_shared_index_catalog(&self, node_id: &str, catalog: &IndexCatalog) -> Result<()>;
+    /// 聚合列出某索引所有节点的 published splits（供 SearchPlan 剪枝与 leaf 路由）。
+    async fn list_shared_index_splits(&self, index_name: &str) -> Result<Vec<IndexSplit>>;
+    /// 读取某节点的共享目录快照（测试 / 审计）。
+    async fn get_shared_index_catalog(&self, node_id: &str, index_name: &str) -> Result<Option<IndexCatalog>>;
 
     // --- Settings, audit trail, analytics ---
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>>;

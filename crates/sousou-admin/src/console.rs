@@ -217,6 +217,7 @@ async fn overview(State(st): State<AdminState>) -> ApiResult {
     let finance = st.engine.storage.finance_summary().await?;
     Ok(Json(json!({
         "metrics": metrics,
+        "index_catalog": st.engine.catalog_persist_stats(),
         "finance": finance,
         "jobs": sousou_core::heartbeat::snapshot(),
         "bots": st.config.bot_endpoints.iter().map(|b| json!({

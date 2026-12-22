@@ -114,11 +114,19 @@ async fn overview_exposes_ingest_stage_and_publish_metrics() {
     assert!(ingest["recent_publishes"].is_array());
     assert!(metrics.get("active_publish_lock").is_some());
     assert!(metrics.get("crawl_indexed").is_some());
+    assert!(
+        body["index_catalog"]["failures"].is_u64(),
+        "B01 local catalog persist health missing: {body}"
+    );
 
     // 同一公开指标视图可在 /api/metrics 读取（运维脚本不依赖管理令牌）。
     let (status, public) = h.call("GET", "/api/metrics", None, None).await;
     assert_eq!(status, 200, "{public}");
     assert!(public["ingest"]["docs_searchable"].as_u64().unwrap_or(0) > 0);
+    assert!(
+        public["index_catalog"]["failures"].is_u64(),
+        "B01 local catalog persist health missing from public metrics: {public}"
+    );
 }
 
 #[tokio::test]

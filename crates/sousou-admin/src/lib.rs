@@ -772,7 +772,11 @@ async fn health_check() -> impl IntoResponse {
 
 async fn get_metrics(State(st): State<AdminState>) -> impl IntoResponse {
     match st.engine.storage.get_metrics().await {
-        Ok(m) => (StatusCode::OK, Json(json!(m))),
+        Ok(m) => {
+            let mut body = serde_json::to_value(&m).unwrap_or_else(|_| json!({}));
+            body["index_catalog"] = json!(st.engine.catalog_persist_stats());
+            (StatusCode::OK, Json(body))
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
 }

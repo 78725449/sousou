@@ -23,6 +23,15 @@ pub const KNOWN_NODE_ROLES: &[&str] = &[
     "notifier",
 ];
 
+/// 本进程采集/索引节点身份（多节点共享 catalog / lease 的稳定 key）。
+pub fn collector_node_id() -> String {
+    std::env::var("COLLECTOR_NODE_ID")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "node-0".to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeRoleSet {
     #[serde(default)]

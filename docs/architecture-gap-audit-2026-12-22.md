@@ -174,14 +174,22 @@
   - time-to-search 与阶段转化：以文档 `indexed_at`（到达时刻）到词法提交时刻计算每批样本，持久化 sum/count/max 与最近 512 样本；统计 `batches / docs_received / docs_stored / docs_hidden / docs_searchable / docs_failed / failed_batches / pending_batches / last_generation / last_publish_* / recent_publishes`。管理后台总览新增“采集与发布”区，展示平均/P95 time-to-search、阶段计数、采集任务终态、最近发布记录与发布锁状态。
   - 验证：`sousou-storage/tests/publish.rs`（锁并发阻挡/释放/过期接管/fence、begin 不写 checkpoint、finalize 原子写 checkpoint+指标、幂等重放、失败不推进 checkpoint、重试成功）；`publish_pipeline.rs`（到达→可搜样本 ≥1s、隐藏内容入库计数、世代返回、并发两批发布得到不同 catalog 世代并最终都可搜）；`admin_console.rs`（overview 与 /api/metrics 暴露 ingest 指标）；全仓测试通过。
 
+- **B01 共享 Catalog + SplitMetadata 剪枝（2026-12-22 完成）**：
+  - `IndexSplit` 已补全 `time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid`；`LocalIndexCatalog` 每次 commit 写入时间包络与 kind 标签并集，缺失元数据保守保留；本地 `catalog.json` 写失败计数与最近错误进入 `CatalogPersistStats`，下一次变更自动重试，`/api/metrics.index_catalog` 与后台 overview 可读。
+  - 新增迁移 `0056_shared_index_catalog.sql` 与 `StorageRepository` 共享 catalog 三方法（Memory / PostgreSQL 双适配器）；`SearchEngine` 在启动、发布、删除、隐藏/恢复、重投影、重建后同步 active split；共享列表按 `(node_id, split_id)` 聚合 published splits，避免不同节点相同逻辑 split_id 互相覆盖。
+  - `SplitPruneFilter` / `IndexSplit::matches_prune` / `select_splits` 从既有 `category_filter` / `facets.kind` / `branch_filter` 推导标签剪枝，并支持时间、来源、节点、DocMapping 版本；缺失元数据不剪。
+  - 验证：`sousou-core` 剪枝与计划预算单测；`sousou-storage/tests/shared_index_catalog.rs` 双节点聚合；`sousou-index` catalog 元数据累计与持久化故障恢复单测；`publish_pipeline.rs` 发布/隐藏/恢复同步共享 catalog；`admin_console.rs` 指标断言。
+- **B03 SearchPlan + Catalog 路由 + 远程 Leaf（2026-12-22 完成）**：
+  - `SearchPlan::from_catalog` 生成候选 split、每 leaf 预算 `ceil(total/n)`、被剪计数与快照世代；`candidate_leaves` 使用 `node_id/split_id` 路由键，保证多节点唯一。
+  - 新增 `RemoteLeafRequest` / `RemoteLeafClient` 端口；`PinnedSearchCoordinator::gather_catalog_with_plan` 并行路由本地 lexical split（已钉住快照）与远程 split（未配置/失败/超时 fail-open），root 按 doc_id 合并 lexical/vector partial top-K；主链附带本地向量辅助源，备份链只走词法。
+  - `HomeMixerPipeline` 每次搜索优先读取共享 catalog 生成可剪枝计划；catalog 为空或读取失败回退本地 leaf 计划，Node 0 与既有测试保持可用。
+  - 验证：pipeline 单测（元数据剪枝、每 leaf 预算、远程 stub 调用与合并、远程失败 fail-open）；publish_pipeline 端到端发布后搜索走共享 catalog 计划；全仓测试通过。
 - **C05 热词分类**：由首条结果决定改为本次展示结果的主体分类投票（同票取较小分类 ID），避免结果顺序变化导致分类漂移。
 - **E05 部分**：清理 `admin.js` 中无 Rust 实现的 `keyword_collect / search_group / third_party_bot / sourceMode` 等孤儿文案；本轮文档同步执行结果。
 
 ### 5.2 部分完成（已落实现，仍需后续收口）
 
 - **B02**：已落 `LexicalIndex` / `VectorIndex` 端口（`sousou-index/src/ports.rs`），`TantivyLexicalIndex` / `HybridVectorStore` 实现端口，`SearchEngine` 字段改为依赖 trait 对象。**仍缺**：远端 indexer / searcher stub 契约测试。
-- **B01**：`IndexSplit` 已补 `time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid`；每次 commit 写入时间范围与 kind tags，并记录 `node_id`、`mapping_uid`、`delete_opstamp`；catalog 持久化失败不再静默。**仍缺**：catalog 落 Postgres 共享事实层、按元数据剪枝查询。
-- **B03**：已落 `SearchPlan`、`LeafSearcher`、`SearchCoordinator` 本地 fan-out、每 leaf 预算与快照世代（`CandidateSource::snapshot_generation`），`CandidateProvider` 为其兼容别名。**仍缺**：从共享 catalog 列候选 split 并剪枝、远程 leaf adapter、root 聚合多 leaf partial top-K。
 - **B05**：已落 `QualityFactor`（默认 shadow、环境变量启用、延迟降级收窄召回宽度）、查询向量 single-flight 与嵌入并发信号量（`SEARCH_EMBED_CONCURRENCY`）。**仍缺**：统一 QueryCost 模型、完整资源分池与过载指标面板。
 - **B06**：`DocMapping v4` + `risk_tags`、既有媒体 kind / has_media / source_peer_id 查询消费。**仍缺**：category / tier / language fast field、facet / 聚合计数、phrase / exclude / range 业务化查询。
 - **C01**：已落 `VisibilityPolicy` / `VisibilityInput` / `VisibilityDecision`（Allow / Hide / Downrank / Label / AgeGate + reason_codes），`FilterPolicy` 已委托它处理 hidden / blacklisted / peer / SafeIos / minor 年龄信号；仍缺 Downrank / Label / AgeGate 与发现 / 详情全展示面接入。
@@ -197,4 +205,4 @@
 - **D01 余项（不阻塞数据源接入）**：抓取执行通道统一 fetch 适配器（WebMirror / MTProto / 文章抽取 / Bot 增量）。
 - **E01~E04**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分、通知资格链未做。
 
-> 对照结论：**R0 全部收口、B04、B07、D02、D03、D04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。
+> 对照结论：**R0 全部收口；B01、B03、B04、B07、D02、D03、D04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。

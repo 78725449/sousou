@@ -1,4 +1,4 @@
-use crate::models::{BotProfileMode, IndexedDocument, TgPeer};
+use crate::models::{BotProfileMode, DocKind, IndexedDocument, SearchRequest, TgPeer};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -119,7 +119,7 @@ field("is_indexed", "string", false, true, true),
 
 /// 不可变索引分片（IndexCatalog 的条目）。第一节点本地 adapter 用单目录/世代记录表示，
 /// 后续可替换为对象存储/远程 split（uri 可指向存储位置，不改变调用方契约）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexSplit {
     pub split_id: String,
     pub index_name: String,
@@ -171,6 +171,128 @@ pub struct IndexCatalog {
     pub pending_deletes: Vec<PendingIndexDelete>,
 }
 
+/// 本地 catalog 持久化健康度（B01）：失败次数与最近错误；下一次变更自动重试写。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogPersistStats {
+    pub failures: u64,
+    pub last_error: Option<String>,
+}
+
+/// 查询前按 SplitMetadata 剪枝的条件（P0-1/P0-2）。
+/// 语义是「无法证明不匹配就不剪」：缺失元数据的旧 split 保留，避免漏召回。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitPruneFilter {
+    /// 与 split.time_range 求交集；split 未记录时间范围时不剪。
+    #[serde(default)]
+    pub time_from: Option<u64>,
+    #[serde(default)]
+    pub time_to: Option<u64>,
+    /// 必须全部包含的标签（doc_kind 等）；split.tags 为空（旧数据）时不剪。
+    #[serde(default)]
+    pub required_tags: Vec<String>,
+    #[serde(default)]
+    pub source_id: Option<i64>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub doc_mapping_version: Option<u32>,
+}
+
+impl SplitPruneFilter {
+    /// 从既有 SearchRequest 推导剪枝条件（不新增用户筛选字段）。
+    pub fn from_search_request(req: &SearchRequest) -> Self {
+        let mut required_tags = Vec::new();
+        if let Some(kind) = req.category_filter.or_else(|| req.kind_filter()) {
+            required_tags.push(kind.as_str().to_string());
+        } else if let Some(branch) = req.branch_filter.as_deref() {
+            match branch.trim().to_ascii_lowercase().as_str() {
+                "channel" => required_tags.push(DocKind::Channel.as_str().to_string()),
+                "group" => required_tags.push(DocKind::Group.as_str().to_string()),
+                "bot" => required_tags.push(DocKind::Bot.as_str().to_string()),
+                "video" => required_tags.push(DocKind::Video.as_str().to_string()),
+                "sticker" => required_tags.push(DocKind::Sticker.as_str().to_string()),
+                // content 覆盖多种 doc_kind，不按单一 tag 剪枝。
+                _ => {}
+            }
+        }
+        Self {
+            time_from: None,
+            time_to: None,
+            required_tags,
+            source_id: None,
+            node_id: None,
+            doc_mapping_version: Some(LEXICAL_MAPPING_VERSION),
+        }
+    }
+}
+
+impl IndexSplit {
+    /// leaf 路由键：同一 split_id 在不同节点也可能重复，路由必须同时带 node_id。
+    pub fn leaf_id(&self) -> String {
+        match self.node_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(node) => format!("{node}/{}", self.split_id),
+            None => self.split_id.clone(),
+        }
+    }
+
+    /// split 是否可能满足剪枝条件。仅 published split 可被检索。
+    pub fn matches_prune(&self, filter: &SplitPruneFilter) -> bool {
+        if !self.state.eq_ignore_ascii_case("published") {
+            return false;
+        }
+        if let Some(version) = filter.doc_mapping_version {
+            if self.doc_mapping_version != version {
+                return false;
+            }
+        }
+        if let Some((from, to)) = self.time_range {
+            if let Some(q_from) = filter.time_from {
+                if to < q_from {
+                    return false;
+                }
+            }
+            if let Some(q_to) = filter.time_to {
+                if from > q_to {
+                    return false;
+                }
+            }
+        }
+        if !filter.required_tags.is_empty() && !self.tags.is_empty() {
+            let present: Vec<String> = self.tags.iter().map(|t| t.to_ascii_lowercase()).collect();
+            if !filter
+                .required_tags
+                .iter()
+                .all(|t| present.iter().any(|p| p == &t.to_ascii_lowercase()))
+            {
+                return false;
+            }
+        }
+        if let (Some(want), Some(have)) = (filter.source_id, self.source_id) {
+            if want != have {
+                return false;
+            }
+        }
+        if let (Some(want), Some(have)) = (filter.node_id.as_deref(), self.node_id.as_deref()) {
+            if !want.eq_ignore_ascii_case(have) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// 从候选 splits 中选出可能命中的 published splits，并返回剪掉的数量。
+pub fn select_splits(splits: &[IndexSplit], filter: &SplitPruneFilter) -> (Vec<IndexSplit>, usize) {
+    let total = splits.len();
+    let kept: Vec<IndexSplit> = splits
+        .iter()
+        .filter(|s| s.matches_prune(filter))
+        .cloned()
+        .collect();
+    let pruned = total.saturating_sub(kept.len());
+    (kept, pruned)
+}
+
 /// 查询计划（P0-2）：协调器按 catalog / 快照生成的本次查询叶子与预算。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchPlan {
@@ -181,6 +303,52 @@ pub struct SearchPlan {
     pub candidate_leaves: Vec<String>,
     pub per_leaf_limit: usize,
     pub created_at: DateTime<Utc>,
+    /// 按共享 catalog 剪枝后命中的 splits（空 = 走旧的本地 leaf 计划，不做 catalog 路由）。
+    #[serde(default)]
+    pub candidate_splits: Vec<IndexSplit>,
+    /// 被元数据剪枝掉的 split 数量（可观测）。
+    #[serde(default)]
+    pub pruned_splits: usize,
+}
+
+impl SearchPlan {
+    /// 从共享 catalog splits + 剪枝条件生成查询计划：
+    /// 每 leaf 预算 = ceil(总召回预算 / 命中 split 数)；全部被剪掉时预算仍保留但无候选 leaf。
+    pub fn from_catalog(
+        index_name: &str,
+        splits: &[IndexSplit],
+        filter: &SplitPruneFilter,
+        total_limit: usize,
+        local_snapshot_generation: u64,
+    ) -> Self {
+        let (matched, pruned) = select_splits(splits, filter);
+        let n = matched.len();
+        let total_limit = total_limit.max(1);
+        let per_leaf_limit = if n == 0 {
+            total_limit
+        } else {
+            total_limit.div_ceil(n).max(1)
+        };
+        let snapshot_generation = matched
+            .iter()
+            .map(|s| s.generation)
+            .max()
+            .unwrap_or(local_snapshot_generation);
+        let candidate_leaves = matched.iter().map(|s| s.leaf_id()).collect();
+        SearchPlan {
+            plan_id: format!(
+                "{}:g{}:s{}:p{}",
+                index_name, snapshot_generation, n, pruned
+            ),
+            index_name: index_name.to_string(),
+            snapshot_generation,
+            candidate_leaves,
+            per_leaf_limit,
+            created_at: Utc::now(),
+            candidate_splits: matched,
+            pruned_splits: pruned,
+        }
+    }
 }
 
 /// 查询使用的不可变索引快照（对应 Tantivy Searcher 视图）。
@@ -236,6 +404,130 @@ impl VisibilityPolicy {
         } else {
             VisibilityDecision { action: VisibilityAction::Hide, reason_codes: reasons }
         }
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+    use crate::models::{DocKind, SearchRequest};
+
+    fn split(
+        id: &str,
+        node: &str,
+        generation: u64,
+        state: &str,
+        tags: &[&str],
+        time_range: Option<(u64, u64)>,
+        version: u32,
+    ) -> IndexSplit {
+        IndexSplit {
+            split_id: id.into(),
+            index_name: LEXICAL_INDEX_NAME.into(),
+            doc_mapping_version: version,
+            uri: format!("ram://{node}/{id}"),
+            state: state.into(),
+            generation,
+            doc_count: 1,
+            created_at: Utc::now(),
+            time_range,
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+            maturity: "published".into(),
+            source_id: None,
+            node_id: Some(node.into()),
+            delete_opstamp: Some(generation),
+            num_merge_ops: 0,
+            doc_mapping_uid: format!("sousou_lexical:v{version}"),
+        }
+    }
+
+    #[test]
+    fn split_pruning_is_conservative_and_plan_budgets_per_leaf() {
+        let splits = vec![
+            split("a", "node-0", 1, "published", &["post"], Some((10, 40)), 4),
+            split("b", "node-1", 3, "published", &["post"], Some((30, 50)), 4),
+            split("c", "node-2", 2, "published", &["channel"], Some((30, 50)), 4),
+            split("d", "node-3", 9, "retired", &["post"], Some((30, 50)), 4),
+            split("e", "node-4", 4, "published", &["post"], Some((30, 50)), 3),
+        ];
+        let filter = SplitPruneFilter {
+            time_from: Some(25),
+            time_to: Some(35),
+            required_tags: vec!["post".into()],
+            source_id: None,
+            node_id: None,
+            doc_mapping_version: Some(4),
+        };
+        let (kept, pruned) = select_splits(&splits, &filter);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(pruned, 3);
+        assert!(kept.iter().all(|s| s.state == "published"));
+
+        let plan = SearchPlan::from_catalog(LEXICAL_INDEX_NAME, &splits, &filter, 11, 7);
+        assert_eq!(plan.candidate_splits.len(), 2);
+        assert_eq!(plan.pruned_splits, 3);
+        assert_eq!(plan.per_leaf_limit, 6, "ceil(11 / 2)");
+        assert_eq!(plan.snapshot_generation, 3);
+        assert_eq!(
+            plan.candidate_leaves,
+            vec!["node-0/a".to_string(), "node-1/b".to_string()]
+        );
+
+        // 缺元数据的老 split 保守保留。
+        let legacy = split("legacy", "node-9", 1, "published", &[], None, 4);
+        assert!(legacy.matches_prune(&filter));
+
+        // 全部被剪时没有候选 leaf，预算保持总预算。
+        let none = SearchPlan::from_catalog(
+            LEXICAL_INDEX_NAME,
+            &splits,
+            &SplitPruneFilter {
+                required_tags: vec!["audio".into()],
+                doc_mapping_version: Some(4),
+                ..Default::default()
+            },
+            10,
+            7,
+        );
+        assert!(none.candidate_splits.is_empty());
+        assert!(none.candidate_leaves.is_empty());
+        assert_eq!(none.pruned_splits, 5);
+        assert_eq!(none.per_leaf_limit, 10);
+        assert_eq!(none.snapshot_generation, 7);
+    }
+
+    #[test]
+    fn split_prune_filter_uses_existing_request_fields_only() {
+        let mut req = SearchRequest::default();
+        req.category_filter = Some(DocKind::Video);
+        let f = SplitPruneFilter::from_search_request(&req);
+        assert_eq!(f.required_tags, vec!["video".to_string()]);
+        assert_eq!(f.doc_mapping_version, Some(LEXICAL_MAPPING_VERSION));
+
+        req.category_filter = None;
+        req.facets.insert("kind".into(), "audio".into());
+        assert_eq!(
+            SplitPruneFilter::from_search_request(&req).required_tags,
+            vec!["audio".to_string()]
+        );
+
+        req.facets.clear();
+        req.branch_filter = Some("group".into());
+        assert_eq!(
+            SplitPruneFilter::from_search_request(&req).required_tags,
+            vec!["group".to_string()]
+        );
+
+        req.branch_filter = Some("bot".into());
+        assert_eq!(
+            SplitPruneFilter::from_search_request(&req).required_tags,
+            vec!["bot".to_string()]
+        );
+
+        req.branch_filter = Some("content".into());
+        assert!(SplitPruneFilter::from_search_request(&req)
+            .required_tags
+            .is_empty());
     }
 }
 

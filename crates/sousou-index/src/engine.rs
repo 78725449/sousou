@@ -93,6 +93,15 @@ pub struct SearchEngine {
 
 impl SearchEngine {
     pub async fn initialize(config: &AppConfig, storage: Arc<dyn StorageRepository>) -> Result<Arc<Self>> {
+        Self::initialize_with_remote_leaf(config, storage, None).await
+    }
+
+    /// B03：启动时注入远程 leaf 适配器（Node 0 传 None；多节点 root 传实现 `RemoteLeafClient` 的 adapter）。
+    pub async fn initialize_with_remote_leaf(
+        config: &AppConfig,
+        storage: Arc<dyn StorageRepository>,
+        remote_leaf: Option<Arc<dyn RemoteLeafClient>>,
+    ) -> Result<Arc<Self>> {
         let embedder = MultiBackendEmbedder::from_config(config);
         let dir = &config.tantivy_index_dir;
         let (lexical, rebuilt) = match TantivyLexicalIndex::open_or_in_ram(Some(dir)) {
@@ -123,6 +132,7 @@ impl SearchEngine {
             sources,
             config.weights.clone(),
         );
+        pipeline.set_remote_leaf(remote_leaf);
         pipeline.set_tier_quotas(sousou_core::load_tier_quotas(storage.as_ref()).await);
 
         let engine = Arc::new(Self {
@@ -139,6 +149,13 @@ impl SearchEngine {
                 Ok(n) => info!("Rebuilt lexical index from storage: {n} indexed documents"),
                 Err(e) => warn!("Rebuilding lexical index after schema upgrade failed: {e}"),
             }
+        }
+        // B01：启动即把本地 catalog 发布到共享事实层（已有索引也可见；失败不阻塞启动，下一次发布重试）。
+        if let Err(e) = engine
+            .sync_shared_catalog(&sousou_core::collector_node_id())
+            .await
+        {
+            warn!("Initial shared index catalog sync failed: {e}");
         }
         Ok(engine)
     }
@@ -165,6 +182,7 @@ impl SearchEngine {
             }
             offset += n;
         }
+        self.sync_shared_catalog(&sousou_core::collector_node_id()).await?;
         Ok(total)
     }
 
@@ -179,6 +197,12 @@ impl SearchEngine {
         if hidden {
             let _ = self.lexical.remove_documents(&doc_ids);
             let _ = self.vector.remove_documents(&doc_ids).await;
+            if let Err(e) = self
+                .sync_shared_catalog(&sousou_core::collector_node_id())
+                .await
+            {
+                warn!("Shared catalog sync after hiding peer {peer_id} failed: {e}");
+            }
             return Ok(doc_ids.len());
         }
         let mut restored = 0usize;
@@ -199,10 +223,23 @@ impl SearchEngine {
         if !to_embed.is_empty() {
             self.embed_and_upsert_public(&to_embed).await;
         }
+        if let Err(e) = self
+            .sync_shared_catalog(&sousou_core::collector_node_id())
+            .await
+        {
+            warn!("Shared catalog sync after restoring peer {peer_id} failed: {e}");
+        }
         Ok(restored)
     }
 
     pub async fn new_in_memory(storage: Arc<dyn StorageRepository>) -> Result<Arc<Self>> {
+        Self::new_in_memory_with_remote_leaf(storage, None).await
+    }
+
+    pub async fn new_in_memory_with_remote_leaf(
+        storage: Arc<dyn StorageRepository>,
+        remote_leaf: Option<Arc<dyn RemoteLeafClient>>,
+    ) -> Result<Arc<Self>> {
         let weights = Arc::new(parking_lot::RwLock::new(RankingWeights::default()));
         let embedder = MultiBackendEmbedder::new_feature_hash(256);
         let lexical = Arc::new(TantivyLexicalIndex::open_or_in_ram(None)?);
@@ -216,6 +253,7 @@ impl SearchEngine {
             sources,
             weights.clone(),
         );
+        pipeline.set_remote_leaf(remote_leaf);
         pipeline.set_tier_quotas(sousou_core::load_tier_quotas(storage.as_ref()).await);
         Ok(Arc::new(Self {
             storage,
@@ -357,6 +395,38 @@ impl SearchEngine {
         prepared
     }
 
+    /// B01：本地 catalog 持久化健康度（失败次数 / 最近错误）；运维指标可读。
+    pub fn catalog_persist_stats(&self) -> Option<CatalogPersistStats> {
+        self.lexical.catalog_persist_stats()
+    }
+
+    /// B01：把本地索引目录（active split 元数据）同步到共享 catalog 事实层。
+    /// 共享写失败向上返回，由发布/删除调用方回滚或重试，不静默丢目录。
+    async fn sync_shared_catalog(&self, owner_node: &str) -> Result<()> {
+        let Some(catalog) = self.lexical.catalog_snapshot() else {
+            return Ok(());
+        };
+        // 共享目录的 node_id 必须与 split 元数据里的 node_id 一致（本地 catalog 以本节点身份记录）。
+        let node = catalog
+            .active_split
+            .as_ref()
+            .and_then(|s| s.node_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let owner = owner_node.trim();
+                if owner.is_empty() {
+                    sousou_core::collector_node_id()
+                } else {
+                    owner.to_string()
+                }
+            });
+        self.storage
+            .upsert_shared_index_catalog(&node, &catalog)
+            .await
+    }
+
     async fn acquire_publish_lock_wait(&self, owner_node: &str) -> Result<PublishLock> {
         let node = owner_node.trim();
         let node = if node.is_empty() { "node-0" } else { node };
@@ -458,6 +528,18 @@ impl SearchEngine {
                     .await;
                 return Err(e);
             }
+        }
+        // B01：词法提交成功后、checkpoint/指标原子提交前，把新 split 写进共享 catalog。
+        if let Err(e) = self.sync_shared_catalog(owner_node).await {
+            let _ = self
+                .storage
+                .fail_publish(&publish_id, &e.to_string())
+                .await;
+            let _ = self
+                .storage
+                .release_publish_lock(PUBLISH_LOCK_KEY_LEXICAL, &lock.owner)
+                .await;
+            return Err(e);
         }
         let finished_at = receipt
             .as_ref()
@@ -618,6 +700,7 @@ impl SearchEngine {
         let annotations = self.storage.list_annotations("content", doc_id).await?;
         let projection = sousou_core::DocumentProjection::from_annotations(&annotations);
         self.lexical.upsert_document_projected(&doc, &projection)?;
+        self.sync_shared_catalog(&sousou_core::collector_node_id()).await?;
         Ok(())
     }
 
@@ -856,6 +939,7 @@ impl SearchEngine {
         }
         let removed = self.storage.delete_documents(doc_ids).await?;
         self.lexical.remove_documents(doc_ids)?;
+        self.sync_shared_catalog(&sousou_core::collector_node_id()).await?;
         // Recall serves documents straight from index payloads without re-reading storage,
         // so a leftover vector would resurface the content: fail loudly so the admin retries
         // (every step above is idempotent).

@@ -966,4 +966,14 @@ impl crate::ports::LexicalIndex for TantivyLexicalIndex {
     fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {
         TantivyLexicalIndex::remove_documents(self, doc_ids)
     }
+    fn catalog_snapshot(&self) -> Option<IndexCatalog> {
+        Some(self.catalog.snapshot())
+    }
+
+    fn catalog_persist_stats(&self) -> Option<CatalogPersistStats> {
+        Some(CatalogPersistStats {
+            failures: self.catalog.persist_failures(),
+            last_error: self.catalog.last_persist_error(),
+        })
+    }
 }

@@ -54,6 +54,7 @@ const SUBJECT_COLLECTOR_SQL: &str = include_str!("../../../migrations/0052_subje
 const PUBLISH_LOCK_SQL: &str = include_str!("../../../migrations/0053_publish_lock.sql");
 const DISCOVERY_ADAPTER_SQL: &str = include_str!("../../../migrations/0054_discovery_adapter.sql");
 const RATE_LIMIT_BUDGET_SQL: &str = include_str!("../../../migrations/0055_rate_limit_budget.sql");
+const SHARED_INDEX_CATALOG_SQL: &str = include_str!("../../../migrations/0056_shared_index_catalog.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -441,6 +442,7 @@ impl PostgresRedisStorage {
             ("0053_publish_lock", PUBLISH_LOCK_SQL),
             ("0054_discovery_adapter", DISCOVERY_ADAPTER_SQL),
             ("0055_rate_limit_budget", RATE_LIMIT_BUDGET_SQL),
+            ("0056_shared_index_catalog", SHARED_INDEX_CATALOG_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -5277,6 +5279,70 @@ impl StorageRepository for PostgresRedisStorage {
     // ------------------------------------------------------------------
     // Settings, audit, analytics
     // ------------------------------------------------------------------
+
+    async fn upsert_shared_index_catalog(&self, node_id: &str, catalog: &IndexCatalog) -> Result<()> {
+        let value = serde_json::to_value(catalog)
+            .map_err(|e| SousouError::Storage(format!("serialize index catalog failed: {e}")))?;
+        sqlx::query(
+            "INSERT INTO shared_index_catalogs (node_id, index_name, catalog, updated_at) \
+             VALUES ($1, $2, $3, NOW()) \
+             ON CONFLICT (node_id, index_name) DO UPDATE SET \
+                 catalog = EXCLUDED.catalog, updated_at = NOW()",
+        )
+        .bind(node_id)
+        .bind(&catalog.index_name)
+        .bind(value)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn list_shared_index_splits(&self, index_name: &str) -> Result<Vec<IndexSplit>> {
+        let rows = sqlx::query(
+            "SELECT catalog FROM shared_index_catalogs WHERE index_name = $1 ORDER BY node_id",
+        )
+        .bind(index_name)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        let mut out: Vec<IndexSplit> = Vec::new();
+        for row in rows {
+            let value: serde_json::Value = row.get("catalog");
+            let Ok(catalog) = serde_json::from_value::<IndexCatalog>(value) else {
+                continue;
+            };
+            if let Some(split) = catalog.active_split {
+                if split.state.eq_ignore_ascii_case("published")
+                    && !out
+                        .iter()
+                        .any(|s| s.split_id == split.split_id && s.node_id == split.node_id)
+                {
+                    out.push(split);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn get_shared_index_catalog(
+        &self,
+        node_id: &str,
+        index_name: &str,
+    ) -> Result<Option<IndexCatalog>> {
+        let row = sqlx::query(
+            "SELECT catalog FROM shared_index_catalogs WHERE node_id = $1 AND index_name = $2",
+        )
+        .bind(node_id)
+        .bind(index_name)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.and_then(|r| {
+            let value: serde_json::Value = r.get("catalog");
+            serde_json::from_value::<IndexCatalog>(value).ok()
+        }))
+    }
 
     async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
         let row = sqlx::query("SELECT value FROM app_settings WHERE key = $1")

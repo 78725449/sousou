@@ -1,7 +1,7 @@
 //! 索引读写端口（P0-1/P0-2 前置）：SearchEngine 只依赖端口，远程 indexer / searcher 换 adapter。
 
 use async_trait::async_trait;
-use sousou_core::{DocumentProjection, IndexedDocument, PublishReceipt, Result};
+use sousou_core::{CatalogPersistStats, DocumentProjection, IndexCatalog, IndexedDocument, PublishReceipt, Result};
 
 /// 词法索引写 / 删端口。本地实现 = TantivyLexicalIndex。
 pub trait LexicalIndex: Send + Sync {
@@ -17,6 +17,14 @@ pub trait LexicalIndex: Send + Sync {
         docs: &[(&IndexedDocument, &DocumentProjection)],
     ) -> Result<Option<PublishReceipt>>;
     fn remove_documents(&self, doc_ids: &[String]) -> Result<()>;
+    /// 当前本地索引目录快照（B01：由 SearchEngine 同步到共享 catalog）；远程 adapter 可返回 None。
+    fn catalog_snapshot(&self) -> Option<IndexCatalog> {
+        None
+    }
+    /// 本地 catalog 持久化失败次数与最近错误（B01 可观测）；远程 adapter 可返回 None。
+    fn catalog_persist_stats(&self) -> Option<CatalogPersistStats> {
+        None
+    }
 }
 
 /// 向量索引写 / 删端口。本地实现 = HybridVectorStore（Qdrant + fallback）。

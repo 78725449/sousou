@@ -4,7 +4,7 @@ use crate::search_snapshot::{SearchSnapshotPack, SearchSnapshotStore};
 use async_trait::async_trait;
 use crate::simhash::hamming_distance;
 use chrono::Utc;
-use futures::future::join_all;
+use futures::future::{join_all, BoxFuture};
 use sousou_core::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -150,6 +150,24 @@ pub struct PinnedSearchCoordinator {
     snapshot_generation: u64,
 }
 
+fn merge_recalled_batch(merged: &mut HashMap<String, RecalledCandidate>, batch: Vec<RecalledCandidate>) {
+    for cand in batch {
+        merged
+            .entry(cand.document.doc_id.clone())
+            .and_modify(|existing| {
+                if cand.lexical_rank.is_some() {
+                    existing.lexical_rank = cand.lexical_rank;
+                    existing.lexical_score = existing.lexical_score.max(cand.lexical_score);
+                }
+                if cand.vector_rank.is_some() {
+                    existing.vector_rank = cand.vector_rank;
+                    existing.vector_score = existing.vector_score.max(cand.vector_score);
+                }
+            })
+            .or_insert(cand);
+    }
+}
+
 impl PinnedSearchCoordinator {
     pub fn leaves(&self) -> &[PinnedLeafSearcher] {
         &self.leaves
@@ -172,7 +190,25 @@ impl PinnedSearchCoordinator {
             candidate_leaves: self.leaves.iter().map(|l| l.name.to_string()).collect(),
             per_leaf_limit: limit.max(1),
             created_at: Utc::now(),
+            candidate_splits: Vec::new(),
+            pruned_splits: 0,
         }
+    }
+
+    /// B03：按共享 catalog 的 SplitMetadata 剪枝生成 SearchPlan（候选 split、每 leaf 预算、快照世代）。
+    pub fn build_catalog_plan(
+        &self,
+        splits: &[IndexSplit],
+        filter: &SplitPruneFilter,
+        limit: usize,
+    ) -> SearchPlan {
+        SearchPlan::from_catalog(
+            LEXICAL_INDEX_NAME,
+            splits,
+            filter,
+            limit,
+            self.snapshot_generation,
+        )
     }
 
     pub async fn gather_with_plan(
@@ -209,21 +245,145 @@ impl PinnedSearchCoordinator {
         let mut ok_sources = 0usize;
         for (_, batch) in batches.into_iter().flatten() {
             ok_sources += 1;
-            for cand in batch {
-                merged
-                    .entry(cand.document.doc_id.clone())
-                    .and_modify(|existing| {
-                        if cand.lexical_rank.is_some() {
-                            existing.lexical_rank = cand.lexical_rank;
-                            existing.lexical_score = existing.lexical_score.max(cand.lexical_score);
+            merge_recalled_batch(&mut merged, batch);
+        }
+        (merged, ok_sources)
+    }
+
+    /// B03：按 SearchPlan 路由本地 lexical split 与远程 leaf，root 合并 partial top-K。
+    /// 本地 split 走已钉住的本地 lexical 快照；远程 split 走 RemoteLeafClient（未配置/失败/超时 fail-open）。
+    /// 主链可附带本地非 catalog 召回源（当前为向量）；备份链只走词法。
+    pub async fn gather_catalog_with_plan(
+        &self,
+        hydrated: &HydratedQuery,
+        request: &SearchRequest,
+        plan: &SearchPlan,
+        local_node_id: &str,
+        remote: Option<&dyn RemoteLeafClient>,
+        include_auxiliary: bool,
+    ) -> (HashMap<String, RecalledCandidate>, usize) {
+        let local_lexical = self
+            .leaves
+            .iter()
+            .find(|leaf| leaf.name.to_ascii_lowercase().contains("lexical"));
+        let mut tasks: Vec<BoxFuture<'_, Option<(&'static str, Vec<RecalledCandidate>)>>> =
+            Vec::new();
+
+        for split in &plan.candidate_splits {
+            let is_local = split
+                .node_id
+                .as_deref()
+                .map(|node| node.eq_ignore_ascii_case(local_node_id))
+                .unwrap_or(true);
+            if is_local {
+                let Some(leaf) = local_lexical else {
+                    tracing::warn!(target: "search_pipeline", split_id = %split.split_id, "local lexical leaf unavailable; split skipped");
+                    continue;
+                };
+                let src = leaf.source.clone();
+                let timeout = self.timeout;
+                let limit = plan.per_leaf_limit;
+                let split_generation = split.generation;
+                let split_id = split.split_id.clone();
+                tasks.push(Box::pin(async move {
+                    let name = src.source_name();
+                    if let Some(actual) = src.snapshot_generation() {
+                        if actual != split_generation {
+                            tracing::warn!(
+                                target: "search_pipeline",
+                                split_id = %split_id,
+                                expected_generation = split_generation,
+                                actual_generation = actual,
+                                "local split generation mismatch; serving pinned local snapshot"
+                            );
                         }
-                        if cand.vector_rank.is_some() {
-                            existing.vector_rank = cand.vector_rank;
-                            existing.vector_score = existing.vector_score.max(cand.vector_score);
+                    }
+                    match tokio::time::timeout(timeout, src.retrieve(hydrated, request, limit)).await {
+                        Ok(Ok(batch)) => Some((name, batch)),
+                        Ok(Err(e)) => {
+                            tracing::warn!(target: "search_pipeline", source = name, split_id = %split_id, error = %e, "local leaf failed (fail-open)");
+                            None
                         }
-                    })
-                    .or_insert(cand);
+                        Err(_) => {
+                            tracing::warn!(target: "search_pipeline", source = name, split_id = %split_id, timeout_ms = timeout.as_millis() as u64, "local leaf timed out (fail-open)");
+                            None
+                        }
+                    }
+                }));
+            } else if let Some(client) = remote {
+                let leaf_request = RemoteLeafRequest {
+                    split_id: split.split_id.clone(),
+                    index_name: split.index_name.clone(),
+                    node_id: split.node_id.clone().unwrap_or_default(),
+                    uri: split.uri.clone(),
+                    generation: split.generation,
+                    snapshot_generation: plan.snapshot_generation,
+                };
+                let timeout = self.timeout;
+                let limit = plan.per_leaf_limit;
+                tasks.push(Box::pin(async move {
+                    let name = "remote_leaf";
+                    let node_id = leaf_request.node_id.clone();
+                    let split_id = leaf_request.split_id.clone();
+                    match tokio::time::timeout(
+                        timeout,
+                        client.retrieve(&leaf_request, hydrated, request, limit),
+                    )
+                    .await
+                    {
+                        Ok(Ok(batch)) => Some((name, batch)),
+                        Ok(Err(e)) => {
+                            tracing::warn!(target: "search_pipeline", source = name, node_id = %node_id, split_id = %split_id, error = %e, "remote leaf failed (fail-open)");
+                            None
+                        }
+                        Err(_) => {
+                            tracing::warn!(target: "search_pipeline", source = name, node_id = %node_id, split_id = %split_id, timeout_ms = timeout.as_millis() as u64, "remote leaf timed out (fail-open)");
+                            None
+                        }
+                    }
+                }));
+            } else {
+                tracing::warn!(
+                    target: "search_pipeline",
+                    split_id = %split.split_id,
+                    node_id = ?split.node_id,
+                    "remote leaf skipped: no RemoteLeafClient configured (fail-open)"
+                );
             }
+        }
+
+        if include_auxiliary {
+            for leaf in self
+                .leaves
+                .iter()
+                .filter(|leaf| !leaf.name.to_ascii_lowercase().contains("lexical"))
+            {
+                let src = leaf.source.clone();
+                let timeout = self.timeout;
+                let limit = plan.per_leaf_limit;
+                tasks.push(Box::pin(async move {
+                    let name = src.source_name();
+                    match tokio::time::timeout(timeout, src.retrieve(hydrated, request, limit)).await {
+                        Ok(Ok(batch)) => Some((name, batch)),
+                        Ok(Err(e)) => {
+                            tracing::warn!(target: "search_pipeline", source = name, error = %e, "auxiliary source failed (fail-open)");
+                            None
+                        }
+                        Err(_) => {
+                            tracing::warn!(target: "search_pipeline", source = name, timeout_ms = timeout.as_millis() as u64, "auxiliary source timed out (fail-open)");
+                            None
+                        }
+                    }
+                }));
+            }
+        }
+
+        let batches = join_all(tasks).await;
+        let mut merged: HashMap<String, RecalledCandidate> = HashMap::new();
+        let mut ok_sources = 0usize;
+        for (_, batch) in batches.into_iter().flatten() {
+            ok_sources += 1;
+            merge_recalled_batch(&mut merged, batch);
         }
         (merged, ok_sources)
     }
@@ -1193,6 +1353,10 @@ pub struct HomeMixerPipeline {
     config: SearchPipelineConfig,
     quality: Arc<QualityFactor>,
     snapshots: SearchSnapshotStore,
+    /// B03：远程 leaf 适配器（Node 0 为 None；多节点/测试可注入）。
+    remote_leaf: Option<Arc<dyn RemoteLeafClient>>,
+    /// 本节点身份；用于区分共享 catalog 里的本地 split 与远程 split。
+    local_node_id: String,
 }
 
 impl HomeMixerPipeline {
@@ -1231,11 +1395,64 @@ impl HomeMixerPipeline {
             config,
             quality: Arc::new(QualityFactor::from_env()),
             snapshots,
+            remote_leaf: None,
+            local_node_id: sousou_core::collector_node_id(),
         }
     }
 
     pub fn config(&self) -> &SearchPipelineConfig {
         &self.config
+    }
+
+    /// B03：注入远程 leaf 适配器；不注入时远程 split fail-open，本地 split 照常服务。
+    pub fn with_remote_leaf(mut self, client: Arc<dyn RemoteLeafClient>) -> Self {
+        self.remote_leaf = Some(client);
+        self
+    }
+
+    pub fn set_remote_leaf(&mut self, client: Option<Arc<dyn RemoteLeafClient>>) {
+        self.remote_leaf = client;
+    }
+
+    /// B03：优先读取共享 catalog 生成可剪枝的 SearchPlan；catalog 为空或读取失败时回退本地 leaf 计划。
+    async fn gather_candidates(
+        &self,
+        pinned: &PinnedSearchCoordinator,
+        hydrated: &HydratedQuery,
+        req: &SearchRequest,
+        recall_limit: usize,
+        include_auxiliary: bool,
+    ) -> (SearchPlan, HashMap<String, RecalledCandidate>, usize) {
+        let splits = match self.storage.list_shared_index_splits(LEXICAL_INDEX_NAME).await {
+            Ok(splits) => splits,
+            Err(e) => {
+                tracing::warn!(
+                    target: "search_pipeline",
+                    error = %e,
+                    "shared index catalog read failed; falling back to local SearchPlan"
+                );
+                Vec::new()
+            }
+        };
+        if !splits.is_empty() {
+            let filter = SplitPruneFilter::from_search_request(req);
+            let plan = pinned.build_catalog_plan(&splits, &filter, recall_limit);
+            let (merged, source_count) = pinned
+                .gather_catalog_with_plan(
+                    hydrated,
+                    req,
+                    &plan,
+                    &self.local_node_id,
+                    self.remote_leaf.as_deref(),
+                    include_auxiliary,
+                )
+                .await;
+            (plan, merged, source_count)
+        } else {
+            let plan = pinned.build_plan(recall_limit);
+            let (merged, source_count) = pinned.gather_with_plan(hydrated, req, &plan).await;
+            (plan, merged, source_count)
+        }
     }
 
     /// 启动时从 `app_settings` 载入统一配额（搜索与发现页共用），未配置时保持默认。
@@ -1446,9 +1663,10 @@ impl HomeMixerPipeline {
                 "backup pipeline: no lexical source available".into(),
             ));
         }
-        let plan = pinned.build_plan(recall_limit);
-        let (merged, source_count) = pinned.gather_with_plan(&hydrated, &req, &plan).await;
-        if source_count == 0 {
+        let (plan, merged, source_count) = self
+            .gather_candidates(&pinned, &hydrated, &req, recall_limit, false)
+            .await;
+        if source_count == 0 && plan.pruned_splits == 0 {
             return Err(SousouError::Internal(
                 "backup pipeline: no lexical source available".into(),
             ));
@@ -1533,9 +1751,10 @@ impl HomeMixerPipeline {
             * self.quality.multiplier())
         .round()
         .max(1.0) as usize;
-        let plan = pinned.build_plan(recall_limit);
         let t1 = Instant::now();
-        let (merged, source_count) = pinned.gather_with_plan(&hydrated, &req, &plan).await;
+        let (plan, merged, source_count) = self
+            .gather_candidates(&pinned, &hydrated, &req, recall_limit, true)
+            .await;
         let candidates_us = t1.elapsed().as_micros() as u64;
         let candidate_count = merged.len();
 
@@ -1900,6 +2119,310 @@ mod tests {
                 vector_score: 0.0,
             }])
         }
+    }
+
+    fn test_split(
+        split_id: &str,
+        node: &str,
+        generation: u64,
+        state: &str,
+        tags: &[&str],
+        time_range: Option<(u64, u64)>,
+    ) -> IndexSplit {
+        IndexSplit {
+            split_id: split_id.into(),
+            index_name: LEXICAL_INDEX_NAME.into(),
+            doc_mapping_version: LEXICAL_MAPPING_VERSION,
+            uri: format!("ram://{node}/{split_id}"),
+            state: state.into(),
+            generation,
+            doc_count: 1,
+            created_at: Utc::now(),
+            time_range,
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+            maturity: "published".into(),
+            source_id: None,
+            node_id: Some(node.into()),
+            delete_opstamp: Some(generation),
+            num_merge_ops: 0,
+            doc_mapping_uid: format!("sousou_lexical:v{LEXICAL_MAPPING_VERSION}"),
+        }
+    }
+
+    struct RemoteStub {
+        doc_id: &'static str,
+        fail: bool,
+        calls: std::sync::Mutex<Vec<(String, String, u64, u64, usize)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl RemoteLeafClient for RemoteStub {
+        async fn retrieve(
+            &self,
+            leaf: &RemoteLeafRequest,
+            _query: &HydratedQuery,
+            _request: &SearchRequest,
+            limit: usize,
+        ) -> Result<Vec<RecalledCandidate>> {
+            self.calls.lock().unwrap().push((
+                leaf.split_id.clone(),
+                leaf.node_id.clone(),
+                leaf.generation,
+                leaf.snapshot_generation,
+                limit,
+            ));
+            if self.fail {
+                return Err(SousouError::Internal("remote leaf failed".into()));
+            }
+            Ok(vec![RecalledCandidate {
+                document: provider_test_doc(self.doc_id),
+                lexical_rank: Some(1),
+                lexical_score: 2.0,
+                vector_rank: None,
+                vector_score: 0.0,
+            }])
+        }
+    }
+
+    #[test]
+    fn catalog_plan_prunes_metadata_and_splits_budget_across_leaves() {
+        let splits = vec![
+            test_split(
+                "sousou_lexical:00000003",
+                "node-0",
+                3,
+                "published",
+                &["post"],
+                Some((10, 40)),
+            ),
+            test_split(
+                "sousou_lexical:00000005",
+                "node-1",
+                5,
+                "published",
+                &["post"],
+                Some((30, 50)),
+            ),
+            test_split(
+                "sousou_lexical:00000004",
+                "node-2",
+                4,
+                "published",
+                &["channel"],
+                Some((30, 50)),
+            ),
+            test_split(
+                "sousou_lexical:00000009",
+                "node-3",
+                9,
+                "retired",
+                &["post"],
+                Some((30, 50)),
+            ),
+        ];
+        let filter = SplitPruneFilter {
+            time_from: Some(25),
+            time_to: Some(35),
+            required_tags: vec!["post".into()],
+            source_id: None,
+            node_id: None,
+            doc_mapping_version: Some(LEXICAL_MAPPING_VERSION),
+        };
+        let provider = CandidateProvider::new(Vec::new(), 100);
+        let pinned = provider.pin();
+        let plan = pinned.build_catalog_plan(&splits, &filter, 11);
+        assert_eq!(plan.candidate_splits.len(), 2, "only matching published splits survive");
+        assert_eq!(plan.pruned_splits, 2);
+        assert_eq!(plan.per_leaf_limit, 6, "ceil(11 / 2) budget per leaf");
+        assert_eq!(plan.snapshot_generation, 5);
+        assert!(plan
+            .candidate_leaves
+            .contains(&"node-0/sousou_lexical:00000003".to_string()));
+        assert!(plan
+            .candidate_leaves
+            .contains(&"node-1/sousou_lexical:00000005".to_string()));
+
+        let all_pruned = pinned.build_catalog_plan(
+            &splits,
+            &SplitPruneFilter {
+                required_tags: vec!["audio".into()],
+                doc_mapping_version: Some(LEXICAL_MAPPING_VERSION),
+                ..Default::default()
+            },
+            10,
+        );
+        assert!(all_pruned.candidate_splits.is_empty());
+        assert!(all_pruned.candidate_leaves.is_empty());
+        assert_eq!(all_pruned.pruned_splits, 4);
+        assert_eq!(all_pruned.per_leaf_limit, 10);
+
+        // 缺失元数据的老 split 必须保守保留，不能误剪造成漏召回。
+        let legacy = test_split(
+            "legacy",
+            "node-9",
+            1,
+            "published",
+            &[],
+            None,
+        );
+        assert!(legacy.matches_prune(&filter));
+    }
+
+    #[test]
+    fn split_prune_filter_reads_existing_search_facets_only() {
+        let mut req = SearchRequest::default();
+        req.category_filter = Some(DocKind::Video);
+        let f = SplitPruneFilter::from_search_request(&req);
+        assert_eq!(f.required_tags, vec!["video".to_string()]);
+        assert_eq!(f.doc_mapping_version, Some(LEXICAL_MAPPING_VERSION));
+
+        req.category_filter = None;
+        req.facets.insert("kind".into(), "audio".into());
+        let f = SplitPruneFilter::from_search_request(&req);
+        assert_eq!(f.required_tags, vec!["audio".to_string()]);
+
+        req.facets.clear();
+        req.branch_filter = Some("bot".into());
+        let f = SplitPruneFilter::from_search_request(&req);
+        assert_eq!(f.required_tags, vec!["bot".to_string()]);
+
+        req.branch_filter = Some("content".into());
+        let f = SplitPruneFilter::from_search_request(&req);
+        assert!(f.required_tags.is_empty(), "content covers multiple doc kinds");
+    }
+
+    #[tokio::test]
+    async fn remote_leaf_stub_merges_partial_top_k_with_local_leaf_and_auxiliary() {
+        let provider = CandidateProvider::new(
+            vec![
+                Arc::new(StaticSource {
+                    name: "tantivy_earlybird_lexical",
+                    doc_id: "d1",
+                    delay_ms: 0,
+                    fail: false,
+                }),
+                Arc::new(StaticSource {
+                    name: "qdrant_twhin_semantic",
+                    doc_id: "d3",
+                    delay_ms: 0,
+                    fail: false,
+                }),
+            ],
+            1000,
+        );
+        let pinned = provider.pin();
+        let splits = vec![
+            test_split(
+                "sousou_lexical:00000001",
+                "node-0",
+                1,
+                "published",
+                &["post"],
+                Some((1, 2)),
+            ),
+            test_split(
+                "sousou_lexical:00000002",
+                "node-1",
+                2,
+                "published",
+                &["post"],
+                Some((1, 2)),
+            ),
+        ];
+        let plan = pinned.build_catalog_plan(
+            &splits,
+            &SplitPruneFilter {
+                required_tags: vec!["post".into()],
+                doc_mapping_version: Some(LEXICAL_MAPPING_VERSION),
+                ..Default::default()
+            },
+            10,
+        );
+        assert_eq!(plan.per_leaf_limit, 5);
+        let stub = RemoteStub {
+            doc_id: "d2",
+            fail: false,
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let hydrated = HydratedQuery::default();
+        let request = SearchRequest::default();
+        let (merged, ok_sources) = pinned
+            .gather_catalog_with_plan(&hydrated, &request, &plan, "node-0", Some(&stub), true)
+            .await;
+        assert_eq!(ok_sources, 3, "local lexical + remote leaf + local auxiliary");
+        assert!(merged.contains_key("d1"));
+        assert!(merged.contains_key("d2"));
+        assert!(merged.contains_key("d3"));
+        let calls = stub.calls.lock().unwrap();
+        assert_eq!(
+            calls.as_slice(),
+            &[(
+                "sousou_lexical:00000002".to_string(),
+                "node-1".to_string(),
+                2,
+                2,
+                5
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_leaf_failure_is_fail_open() {
+        let provider = CandidateProvider::new(
+            vec![Arc::new(StaticSource {
+                name: "tantivy_earlybird_lexical",
+                doc_id: "d1",
+                delay_ms: 0,
+                fail: false,
+            })],
+            1000,
+        );
+        let pinned = provider.pin();
+        let splits = vec![
+            test_split(
+                "sousou_lexical:00000001",
+                "node-0",
+                1,
+                "published",
+                &["post"],
+                Some((1, 2)),
+            ),
+            test_split(
+                "sousou_lexical:00000002",
+                "node-1",
+                2,
+                "published",
+                &["post"],
+                Some((1, 2)),
+            ),
+        ];
+        let plan = pinned.build_catalog_plan(
+            &splits,
+            &SplitPruneFilter {
+                required_tags: vec!["post".into()],
+                doc_mapping_version: Some(LEXICAL_MAPPING_VERSION),
+                ..Default::default()
+            },
+            10,
+        );
+        let stub = RemoteStub {
+            doc_id: "d2",
+            fail: true,
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let (merged, ok_sources) = pinned
+            .gather_catalog_with_plan(
+                &HydratedQuery::default(),
+                &SearchRequest::default(),
+                &plan,
+                "node-0",
+                Some(&stub),
+                false,
+            )
+            .await;
+        assert_eq!(ok_sources, 1, "remote failure must not drop local leaf");
+        assert!(merged.contains_key("d1"));
+        assert!(!merged.contains_key("d2"));
     }
 
     #[tokio::test]
