@@ -83,6 +83,11 @@ pub struct ProductPipelineConfig {
     /// 已看候选/主体疲劳降权。
     pub seen_penalty: f64,
     pub seen_peer_penalty: f64,
+    /// C02: deterministic small-ratio exploration uplift for unseen candidates.
+    #[serde(default = "default_exploration_ratio")]
+    pub exploration_ratio: f64,
+    #[serde(default = "default_exploration_boost")]
+    pub exploration_boost: f64,
     /// 搜索候选窗口参数。
     pub recall_multiplier: usize,
     pub recall_min: usize,
@@ -95,6 +100,9 @@ pub struct ProductPipelineConfig {
     pub max_cursor_packs: usize,
 }
 
+fn default_exploration_ratio() -> f64 { 0.10 }
+fn default_exploration_boost() -> f64 { 0.03 }
+
 impl ProductPipelineConfig {
     /// 所有产品面的共同默认；再按 surface 覆写少量差异。
     pub fn for_surface(surface: ProductSurface, tier_quotas: [usize; 4]) -> Self {
@@ -105,6 +113,8 @@ impl ProductPipelineConfig {
             tier_quotas,
             seen_penalty: 0.35,
             seen_peer_penalty: 0.6,
+            exploration_ratio: default_exploration_ratio(),
+            exploration_boost: default_exploration_boost(),
             recall_multiplier: 8,
             recall_min: 80,
             recall_max: 400,

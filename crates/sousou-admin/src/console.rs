@@ -416,12 +416,49 @@ struct AnalyticsParams {
 }
 
 async fn analytics(State(st): State<AdminState>, Query(p): Query<AnalyticsParams>) -> ApiResult {
+    let days = p.days.unwrap_or(7);
     let report = st
         .engine
         .storage
-        .query_analytics(p.days.unwrap_or(7), clamp_limit(p.top, 30, 200))
+        .query_analytics(days, clamp_limit(p.top, 30, 200))
         .await?;
-    Ok(Json(json!(report)))
+    let since = Utc::now() - chrono::Duration::days(days.max(1) as i64);
+    let events = st
+        .engine
+        .storage
+        .list_traffic_events_since(since, 100_000)
+        .await
+        .unwrap_or_default();
+    let mut served = 0u64;
+    let mut impression = 0u64;
+    let mut click = 0u64;
+    for event in events {
+        let search_surface = event.surface == "search_results"
+            || event.surface.starts_with("search");
+        let miniapp_click = matches!(
+            event.surface.as_str(),
+            "miniapp_open" | "miniapp_webapp_button" | "miniapp_like"
+        );
+        match event.event_type.as_str() {
+            TRAFFIC_EVENT_SERVED if search_surface => served += 1,
+            TRAFFIC_EVENT_IMPRESSION if search_surface => impression += 1,
+            TRAFFIC_EVENT_CLICK | TRAFFIC_EVENT_CONTENT_OPEN | TRAFFIC_EVENT_LIKE
+                if search_surface || miniapp_click =>
+            {
+                click += 1
+            }
+            _ => {}
+        }
+    }
+    let mut body = serde_json::to_value(report).unwrap_or_else(|_| json!({}));
+    body["funnel"] = json!({
+        "served": served,
+        "impression": impression,
+        "click": click,
+        "impression_rate": if served > 0 { impression as f64 / served as f64 } else { 0.0 },
+        "click_rate": if impression > 0 { click as f64 / impression as f64 } else { 0.0 },
+    });
+    Ok(Json(body))
 }
 
 async fn audit_log(State(st): State<AdminState>, Query(p): Query<ListParams>) -> ApiResult {

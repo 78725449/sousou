@@ -52,6 +52,13 @@ export async function renderOverview(params = new URLSearchParams()) {
       tile('平均耗时', `${Math.round(an.avg_latency_ms)} ms`),
       tile('零结果率', `${(an.zero_result_rate * 100).toFixed(1)}%`, '越低越好')));
 
+  const funnel = an.funnel || {};
+  const funnelSummary = h('div', {},
+    h('h2', { class: 'group-title', text: '搜索漏斗' }),
+    h('div', { class: 'tiles' },
+      tile('结果下发 served', fmtCompact(funnel.served || 0), '每次实际发出的结果页'),
+      tile('已曝光 impression', fmtCompact(funnel.impression || 0), `曝光/下发 ${(Number(funnel.impression_rate || 0) * 100).toFixed(1)}%`),
+      tile('结果点击', fmtCompact(funnel.click || 0), `点击/曝光 ${(Number(funnel.click_rate || 0) * 100).toFixed(1)}%`)));
   const analyticsDetails = h('div', {},
     h('div', { class: 'cols section-gap' },
       panel(`近 ${days} 天搜索量`, h('div', { class: 'chart-box' }, searchChart(an.daily, days)), { actions: [rangeTabs] }),
@@ -84,6 +91,7 @@ export async function renderOverview(params = new URLSearchParams()) {
       todoTile('待处理风险', f.open_reports, hashFor('reports', { status: 'open' })),
       todoTile('待审频道', f.pending_peer_reviews || 0, hashFor('submission-queue', { status: 'all' }))),
     analyticsSummary,
+    funnelSummary,
     h('h2', { class: 'group-title', text: '资金' }),
     h('div', { class: 'tiles' },
       tile('推广金余额', money(f.total_ad_balance_cents), '广告主尚未消耗的预付款'),

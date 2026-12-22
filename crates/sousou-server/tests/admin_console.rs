@@ -126,6 +126,11 @@ async fn overview_exposes_ingest_stage_and_publish_metrics() {
         body["search_runtime"]["embedding_pool"].is_object(),
         "B05 search runtime metrics missing: {body}"
     );
+    let (status, analytics) = h.admin("GET", "/api/admin/analytics?days=7", None).await;
+    assert_eq!(status, 200, "{analytics}");
+    assert!(analytics["funnel"]["served"].is_u64(), "C02 funnel missing: {analytics}");
+    assert!(analytics["funnel"]["impression"].is_u64());
+    assert!(analytics["funnel"]["click"].is_u64());
 
     // 同一公开指标视图可在 /api/metrics 读取（运维脚本不依赖管理令牌）。
     let (status, public) = h.call("GET", "/api/metrics", None, None).await;

@@ -103,12 +103,12 @@ async fn golden_search_pipeline_full_access_snapshot() {
     assert!(resp.next_cursor.is_none());
     assert_eq!(resp.safe_ios_filtered_count, 0);
     let ids: Vec<&str> = resp.hits.iter().map(|h| h.document.doc_id.as_str()).collect();
-    assert_eq!(ids, vec!["msg:-3101:2", "msg:-3101:1", "msg:-3102:1", "msg:-3103:1"]);
+    assert_eq!(ids, vec!["msg:-3101:2", "msg:-3102:1", "msg:-3101:1", "msg:-3103:1"]);
     let folded: Vec<usize> = resp.hits.iter().map(|h| h.folded_similar_count).collect();
-    assert_eq!(folded, vec![0, 1, 0, 0], "同文转载折叠进主结果");
+    assert_eq!(folded, vec![0, 0, 1, 0], "同文转载折叠进主结果");
     let rounded = |v: f64| (v * 1_000_000.0).round() / 1_000_000.0;
     let scores: Vec<f64> = resp.hits.iter().map(|h| rounded(h.score)).collect();
-    assert_eq!(scores, vec![0.903814, 0.900093, 0.840274, 0.774148]);
+    assert_eq!(scores, vec![0.903814, 0.840274, 0.900093, 0.774148]);
     let b = resp.hits[0].breakdown.as_ref().expect("explain breakdown");
     assert_eq!(rounded(b.rrf_base), 0.241935);
     assert_eq!(rounded(b.bm25_component), 0.278920);

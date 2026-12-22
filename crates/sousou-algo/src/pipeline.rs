@@ -469,6 +469,8 @@ pub struct FeatureBundle {
     pub peers: HashMap<i64, TgPeer>,
     pub blacklisted: HashSet<i64>,
     pub hidden_docs: HashSet<String>,
+    pub seen_doc_ids: HashSet<String>,
+    pub seen_peer_ids: HashSet<i64>,
 }
 
 /// FeatureProvider：成批读取主体与可见性特征；读失败 fail-open 为空特征。
@@ -478,6 +480,7 @@ impl FeatureProvider {
     pub async fn hydrate(
         storage: &dyn StorageRepository,
         merged: &HashMap<String, RecalledCandidate>,
+        tg_user_id: Option<i64>,
     ) -> FeatureBundle {
         let peer_ids: Vec<i64> = merged
             .values()
@@ -499,10 +502,16 @@ impl FeatureProvider {
             .hidden_document_ids(&candidate_doc_ids)
             .await
             .unwrap_or_default();
+        let seen = match tg_user_id {
+            Some(uid) => sousou_core::load_user_seen_state(storage, uid, 30).await,
+            None => sousou_core::UserSeenState::default(),
+        };
         FeatureBundle {
             peers,
             blacklisted,
             hidden_docs,
+            seen_doc_ids: seen.seen_doc_ids.into_iter().collect(),
+            seen_peer_ids: seen.seen_peer_ids.into_iter().collect(),
         }
     }
 }
@@ -600,6 +609,7 @@ impl ScoringPolicy {
         hydrated: &HydratedQuery,
         features: &FeatureBundle,
         mut visible_candidates: Vec<RecalledCandidate>,
+        config: &ProductPipelineConfig,
     ) -> ScoringOutcome {
         let max_bm25 = visible_candidates
             .iter()
@@ -732,7 +742,21 @@ impl ScoringPolicy {
                 0.0
             };
 
-            let relevance_score = (rrf_base
+            let seen_doc = features.seen_doc_ids.contains(&doc.doc_id);
+            let seen_peer = features.seen_peer_ids.contains(&doc.peer_id);
+            let seen_factor = if seen_doc {
+                config.seen_penalty
+            } else if seen_peer {
+                config.seen_peer_penalty
+            } else {
+                1.0
+            };
+            let explore = req.tg_user_id.is_some()
+                && !seen_doc
+                && !seen_peer
+                && exploration_unit(req.tg_user_id.unwrap_or(0), &doc.doc_id)
+                    < config.exploration_ratio;
+            let relevance_score = ((rrf_base
                 + media_code_exact_boost
                 + bm25_component
                 + vector_component
@@ -747,7 +771,9 @@ impl ScoringPolicy {
                 + keyword_boost
                 - impersonation_penalty
                 - bait_clip_penalty)
-                .max(0.001);
+                .max(0.001)
+                * seen_factor)
+                + if explore { config.exploration_boost } else { 0.0 };
 
             let final_score = match req.sort_mode {
                 SortMode::Relevance => relevance_score,
@@ -807,6 +833,32 @@ impl ScoringPolicy {
             tier_by_doc,
         }
     }
+}
+
+fn exploration_unit(uid: i64, doc_id: &str) -> f64 {
+    let mut h = (uid as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ 0x517cc1b727220a95;
+    for byte in doc_id.as_bytes() {
+        h ^= *byte as u64;
+        h = h.wrapping_mul(0x100000001b3).rotate_left(7);
+    }
+    (h % 10_000) as f64 / 10_000.0
+}
+
+fn debunch_page(page: &mut Vec<RankedHit>) {
+    if page.len() < 3 {
+        return;
+    }
+    let mut remaining = std::mem::take(page);
+    let mut arranged: Vec<RankedHit> = Vec::with_capacity(remaining.len());
+    while !remaining.is_empty() {
+        let avoid = arranged.last().map(|hit| hit.document.peer_id);
+        let pos = remaining
+            .iter()
+            .position(|hit| Some(hit.document.peer_id) != avoid)
+            .unwrap_or(0);
+        arranged.push(remaining.remove(pos));
+    }
+    *page = arranged;
 }
 
 pub struct SlotPlan {
@@ -938,6 +990,7 @@ impl SlotPolicy {
             if current.is_empty() && !has_more {
                 break;
             }
+            debunch_page(&mut current);
             pages.push(current);
             if !has_more {
                 break;
@@ -1051,7 +1104,7 @@ impl SideEffectSink {
 
         let shown_ids: Vec<String> = page_hits.iter().map(|h| h.document.doc_id.clone()).collect();
         let mut outcome = SideEffectOutcome::default();
-        if !shown_ids.is_empty() {
+        if page == 1 && !shown_ids.is_empty() {
             let timeout = side_effect_sync_timeout();
             match tokio::time::timeout(timeout, storage.record_impressions(&shown_ids)).await {
                 Ok(Ok(())) => {}
@@ -1146,6 +1199,8 @@ impl SideEffectSink {
                 };
                 if let Some(task_id) = req.search_task_id {
                     event = event.with_dedupe(format!("imp:doc:{task_id}:{}", doc.doc_id));
+                } else if let Some(uid) = req.tg_user_id {
+                    event = event.with_dedupe(format!("imp:uid:{uid}:{}:{today}", doc.doc_id));
                 }
                 events.push(event);
             }
@@ -1820,7 +1875,7 @@ impl HomeMixerPipeline {
                 "backup pipeline: no lexical source available".into(),
             ));
         }
-        let features = FeatureProvider::hydrate(self.storage.as_ref(), &merged).await;
+        let features = FeatureProvider::hydrate(self.storage.as_ref(), &merged, req.tg_user_id).await;
         let (visible, safe_ios_filtered_count) =
             FilterPolicy::filter(&req, &hydrated, &features, merged);
         let w = self.weights.read().clone();
@@ -1831,6 +1886,7 @@ impl HomeMixerPipeline {
             &hydrated,
             &features,
             visible,
+            &self.config,
         )
         .await;
         let slot = SlotPolicy::materialize(
@@ -1916,7 +1972,7 @@ impl HomeMixerPipeline {
 
         // Stage 3: Feature hydration
         let t2 = Instant::now();
-        let features = FeatureProvider::hydrate(self.storage.as_ref(), &merged).await;
+        let features = FeatureProvider::hydrate(self.storage.as_ref(), &merged, req.tg_user_id).await;
         let features_us = t2.elapsed().as_micros() as u64;
 
         // Stage 4: Visibility & vertical filters
@@ -1936,6 +1992,7 @@ impl HomeMixerPipeline {
             &hydrated,
             &features,
             visible_candidates,
+            &self.config,
         )
         .await;
         let score_us = t4.elapsed().as_micros() as u64;
@@ -2703,5 +2760,98 @@ mod tests {
         assert_eq!(cost.page_size, 10);
         assert!(cost.estimated_units > 0);
         assert!(cost.effective_recall <= cost.base_recall);
+    }
+    #[test]
+    fn debunch_spreads_adjacent_same_peer_hits_inside_a_page() {
+        let mk = |id: &str| RankedHit {
+            document: provider_test_doc(id),
+            peer_tgcred: 0.5,
+            peer_member_count: 100,
+            impersonation_warning: false,
+            is_short_preview_clip: false,
+            folded_similar_count: 0,
+            score: 1.0,
+            breakdown: None,
+        };
+        let mut page = vec![mk("a"), mk("b"), mk("c"), mk("d"), mk("e")];
+        for (i, item) in page.iter_mut().enumerate() {
+            item.document.peer_id = [1, 1, 2, 2, 3][i];
+        }
+        debunch_page(&mut page);
+        for pair in page.windows(2) {
+            assert_ne!(
+                pair[0].document.peer_id, pair[1].document.peer_id,
+                "same-peer results must not stay adjacent after debunch"
+            );
+        }
+    }
+
+    #[test]
+    fn exploration_unit_is_deterministic_and_bounded() {
+        let a = exploration_unit(42, "doc-a");
+        assert_eq!(a, exploration_unit(42, "doc-a"));
+        assert!((0.0..1.0).contains(&a));
+        assert_ne!(a, exploration_unit(43, "doc-a"));
+    }
+
+    #[tokio::test]
+    async fn scoring_applies_seen_fatigue_penalty() {
+        let storage: Arc<dyn StorageRepository> =
+            Arc::new(sousou_storage::MemoryStorage::new());
+        let weights = RankingWeights::default();
+        let config = ProductPipelineConfig {
+            exploration_ratio: 0.0,
+            ..Default::default()
+        };
+        let hydrated = HydratedQuery {
+            raw_query: "seen".into(),
+            normalized_text: "seen".into(),
+            ..Default::default()
+        };
+        let req = SearchRequest {
+            raw_query: "seen".into(),
+            tg_user_id: Some(42),
+            record_search_log: false,
+            ..Default::default()
+        };
+        let candidate = |id: &str| RecalledCandidate {
+            document: provider_test_doc(id),
+            lexical_rank: Some(0),
+            lexical_score: 1.0,
+            vector_rank: None,
+            vector_score: 0.0,
+        };
+        let mut features = FeatureBundle {
+            peers: HashMap::new(),
+            blacklisted: HashSet::new(),
+            hidden_docs: HashSet::new(),
+            seen_doc_ids: HashSet::new(),
+            seen_peer_ids: HashSet::new(),
+        };
+        features.seen_doc_ids.insert("seen-doc".into());
+        let scored = ScoringPolicy::rank(
+            storage.as_ref(),
+            &weights,
+            &req,
+            &hydrated,
+            &features,
+            vec![candidate("seen-doc"), candidate("fresh-doc")],
+            &config,
+        )
+        .await;
+        let score = |id: &str| {
+            scored
+                .scored_hits
+                .iter()
+                .find(|h| h.document.doc_id == id)
+                .map(|h| h.score)
+                .unwrap()
+        };
+        assert!(
+            score("seen-doc") < score("fresh-doc"),
+            "seen content should be demoted: seen={} fresh={}",
+            score("seen-doc"),
+            score("fresh-doc")
+        );
     }
 }
