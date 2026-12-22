@@ -9,34 +9,19 @@ use tokio::time::{sleep, Duration};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use std::collections::HashSet;
-
-fn node_roles() -> Option<HashSet<String>> {
-    std::env::var("SOUSOU_NODE_ROLES").ok().and_then(|v| {
-        let set: HashSet<String> = v
-            .split(',')
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if set.is_empty() { None } else { Some(set) }
-    })
-}
-
-fn role_enabled(roles: &Option<HashSet<String>>, role: &str) -> bool {
-    match roles {
-        None => true,
-        Some(set) => set.contains("all") || set.contains("node-0") || set.contains(role),
-    }
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // reqwest uses rustls without a built-in provider; install ring once for every client.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let config = AppConfig::from_env();
-    let roles = node_roles();
-    info!(roles = ?roles, "Node roles (SOUSOU_NODE_ROLES; unset = all roles)");
+    let roles = sousou_core::NodeRoleSet::from_env();
+    let plan = roles.start_plan();
+    info!(
+        roles = ?roles.describe(),
+        plan = ?plan,
+        "Node roles (SOUSOU_NODE_ROLES; unset = all roles)"
+    );
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -82,15 +67,22 @@ async fn main() -> anyhow::Result<()> {
     let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    if config.crawler_enabled && role_enabled(&roles, "crawler") {
+    if config.crawler_enabled && plan.crawler_workers {
         crawler.spawn_workers(config.crawler_concurrency, shutdown_rx.clone());
-        } else {
-        info!("Crawler paused (CRAWLER_ENABLED=false): nothing is fetched, queued tasks wait");
-        sousou_core::heartbeat::ok("crawler", "已暂停（CRAWLER_ENABLED=false）".to_string());
+    } else {
+        info!(
+            crawler_enabled = config.crawler_enabled,
+            crawler_role = plan.crawler_workers,
+            "Crawler paused on this node"
+        );
+        sousou_core::heartbeat::ok(
+            "crawler",
+            "已暂停（开关关闭或本节点无采集角色）".to_string(),
+        );
     }
 
     // 4. Periodic TGCred PageRank & Impersonation Scam Detector Cron Job
-    if role_enabled(&roles, "scheduler") {
+    if plan.scheduler {
         let eng = engine.clone();
         let mut rx = shutdown_rx.clone();
         let interval_secs = config.tgcred_recompute_interval_secs.max(60);
@@ -119,7 +111,7 @@ async fn main() -> anyhow::Result<()> {
 
     // 5.0 每日日报 Consumer：复用 bot_jobs / notify_templates，不新建通知层。
     // 北京时间 09:00 之后，每天为 digest_subscribed=true 的用户入队一次（dedupe_key 幂等）。
-    if role_enabled(&roles, "scheduler") {
+    if plan.scheduler {
         let eng = engine.clone();
         let mut rx = shutdown_rx.clone();
         let bot_username = config.bot_endpoints.first().map(|b| b.username.clone());
@@ -155,7 +147,7 @@ async fn main() -> anyhow::Result<()> {
         service.spawn_maintenance(shutdown_rx.clone());
     }
     // 5.1 统一收益引擎周期结算：按北京时间自然日聚合搜索收益 + 邀请奖励（幂等）。
-    if role_enabled(&roles, "scheduler") {
+    if plan.scheduler {
         let eng = engine.clone();
         let mut rx = shutdown_rx.clone();
         tokio::spawn(async move {
@@ -196,8 +188,8 @@ async fn main() -> anyhow::Result<()> {
         });
     }
     let bot_orchestrator = MultiBotOrchestrator::new(config.clone(), engine.clone(), payment.clone());
-    if role_enabled(&roles, "ingress") {
-        bot_orchestrator.spawn_all(shutdown_rx);
+    if plan.bot_runtime {
+        bot_orchestrator.spawn_all(shutdown_rx, &roles);
     }
 
     // 6. Axum Web Admin API & White-Box Explain Console
@@ -208,7 +200,7 @@ async fn main() -> anyhow::Result<()> {
         payment,
     };
 
-    {
+    if plan.scheduler {
         let observer = admin_state.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(600));
@@ -227,8 +219,17 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    let admin_server = async move {
+        if plan.http_server {
+            run_admin_server(admin_state).await?;
+        } else {
+            info!("HTTP/search server disabled on this node (searcher role not enabled)");
+            std::future::pending::<()>().await;
+        }
+        Ok::<(), anyhow::Error>(())
+    };
     tokio::select! {
-        res = run_admin_server(admin_state) => {
+        res = admin_server => {
             res?;
         }
         _ = tokio::signal::ctrl_c() => {

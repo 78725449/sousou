@@ -140,6 +140,36 @@ pub trait StorageRepository: Send + Sync {
     async fn list_submissions(&self, limit: usize) -> Result<Vec<(i64, CrawlTask, String)>>;
     async fn list_crawler_accounts(&self) -> Result<Vec<CrawlerAccount>>;
     async fn upsert_crawler_account(&self, account: &CrawlerAccount) -> Result<()>;
+    /// 跨节点共享限速预算（D03）。
+    async fn list_rate_limit_budgets(&self) -> Result<Vec<RateLimitBudget>>;
+    /// 原子领取一个预算租约：仅当租约空闲（无 owner 或 lease_until <= now）才成功。
+    async fn try_claim_rate_limit_budget(
+        &self,
+        key: &str,
+        owner: &str,
+        lease_until: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RateLimitBudget>>;
+    /// 持有者更新日计数 / 最近使用时间（仅当 owner 匹配）。
+    async fn update_rate_limit_budget_usage(
+        &self,
+        budget: &RateLimitBudget,
+        expected_owner: &str,
+    ) -> Result<bool>;
+    /// 持有者释放租约并写入最终冷却/状态/计数（仅当 owner 匹配；原子清空 owner/lease_until）。
+    async fn release_rate_limit_budget(
+        &self,
+        budget: &RateLimitBudget,
+        expected_owner: &str,
+    ) -> Result<bool>;
+    /// 写入共享冷却/状态（flood wait / 主动冷却 / 封禁），不改租约持有者。
+    async fn update_rate_limit_budget_limits(
+        &self,
+        key: &str,
+        status: &str,
+        cooldown_until: Option<DateTime<Utc>>,
+        flood_wait_until: Option<DateTime<Utc>>,
+    ) -> Result<()>;
     async fn find_stale_resident_peers(&self, inactive_days: i64) -> Result<Vec<TgPeer>>;
 
     // --- Blacklist & Safety ---
@@ -507,11 +537,11 @@ pub trait StorageRepository: Send + Sync {
     async fn upsert_collector_node(&self, node_id: &str, capabilities: &[String]) -> Result<CollectorNode>;
     async fn list_collector_nodes(&self, limit: usize) -> Result<Vec<CollectorNode>>;
     /// Agent claim: moves one queued (or lease-expired) crawl task to processing.
-    async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(i64, CrawlTask)>>;
+    async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(TaskLease, CrawlTask)>>;
     /// 续约本节点持有的任务租约；任务已不属于该节点（过期被接管/已完成）返回 false。
-    async fn renew_crawl_task_lease(&self, id: i64, node_id: &str, lease_secs: i64) -> Result<bool>;
+    async fn renew_crawl_task_lease(&self, lease: &TaskLease, lease_secs: i64) -> Result<bool>;
     /// 租约围栏回写：只有当前持有未过期租约的节点可完成任务；被接管/过期后返回 false。
-    async fn complete_crawl_task_leased(&self, id: i64, node_id: &str, state: &str, reason: Option<&str>) -> Result<bool>;
+    async fn complete_crawl_task_leased(&self, lease: &TaskLease, state: &str, reason: Option<&str>) -> Result<bool>;
 
     // --- 任务管理：用户搜索任务台账、交互事件、通用出站任务与群事件去重 ---
     async fn create_search_task(&self, task: &SearchTask) -> Result<SearchTask>;

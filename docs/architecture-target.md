@@ -60,7 +60,7 @@
 | Doc mapping 的 stored/indexed/fast/record | `DocMapping` / `IndexPolicy` | 统一字段能力声明，前后端只读契约 | ✅ `DocMapping` + `IndexPolicy` 统一声明并驱动实际写入 |
 | 时间/标签/分区剪枝 | `SearchPlan` 先剪枝再召回 | 支持未来的分区/多租户/多节点 | 🟡 只有 `is_indexed` 查询前过滤；`SearchPlan` 📋，无按时间/标签/kind/source 的 catalog 剪枝 |
 | Root/Leaf map-reduce 查询、无状态 searcher | `SearchCoordinator → LeafSearcher` | 第一节点本地 fan-out，第二节点接远程同接口 | 📋 两者均不存在；`SearchEngine` 直接查本地索引 |
-| Source checkpoint / WAL / 重试 | `CrawlCheckpoint` / `TaskLease` / 任务队列 | 采集断点可恢复、幂等；不靠进程内存 | ✅ 队列 + 租约领取/续约/过期接管/租约围栏回写 + `CrawlCheckpoint` 双游标；🟡 租约是任务行字段而非独立 `TaskLease` 类型，无 WAL，无共享 `RateLimitBudget`（账号池冷却在进程内） |
+| Source checkpoint / WAL / 重试 | `CrawlCheckpoint` / `TaskLease` / 任务队列 | 采集断点可恢复、幂等；不靠进程内存 | ✅ 队列 + 类型化 `TaskLease` 领取/续约/过期接管/租约围栏回写 + `CrawlCheckpoint` 双游标 + 共享 `RateLimitBudget`（账号租约/冷却/flood wait/日计数/采集周期互斥）；🟡 无 WAL |
 | Split 合并、缓存层级、保留策略 | `IndexLifecycle / Retention` 适配点 | 第一阶段只做必要实现，但保留接口 | 📋 未建；仅 `LocalIndexCatalog` 保留最近 20 个历史世代 |
 | Ingest V2 文档校验/转换/指标 | `DocProcessor` / 归一化 / 门禁 / 指标 | 统一入库处理管道 | 🟡 归一化/门禁/类型化标记/全量入库已落地；阶段指标与发布日志已落（B07）；仍未抽 `DocProcessor` 端口 |
 
@@ -193,7 +193,7 @@ BotInstance / CloneBotSurface / SubjectCollector
 | ProductSurface / ProductPipelineConfig | 🟡 | `DiscoverySurface` 枚举 + 搜索 `SearchPipelineConfig`；无统一 `ProductSurface` 配置 |
 | RecommendationCandidate / SlotPolicy / SessionCursor / Impression / Feedback | 🟡 | 发现页已有对应函数/结构；Impression/Feedback 复用 `traffic_events`，无独立类型 |
 | CrawlSource / CrawlTask / CrawlCheckpoint | 🟡 | `CrawlTask` + `CrawlCheckpoint` ✅；`CrawlSource` 只是 `CrawlTask.source` 字符串，无来源类型/端口 |
-| TaskLease / RateLimitBudget | 🟡 / 📋 | 租约是 `crawl_submissions` 行字段（`owner_node` / `lease_until` / `attempts`），无独立 `TaskLease` 类型；无 `RateLimitBudget`（账号池冷却在进程内 `mtproto_pool`） |
+| TaskLease / RateLimitBudget | ✅ | `TaskLease`（task_id / owner_node / lease_until / attempts）贯穿调度器、存储与 Agent API；`RateLimitBudget`（迁移 0055 + Memory/PG）共享账号租约、冷却、flood wait、日计数与关键词采集周期互斥；`MtprotoAccountPool` 领取前合并共享状态并原子占用账号 |
 | IndexDocMapping / IndexCatalog / IndexSplit / IndexSnapshot | ✅ / 🟡 | 本地单目录逻辑世代；split 无时间/kind/source 元数据，catalog 为本地 `catalog.json` |
 | SearchPlan | 📋 | 未建 |
 | CandidateProvider / FeatureProvider / FilterPolicy / ScoringPolicy / SlotPolicy / SideEffect | 🟡 | 搜索侧已有同名具体结构体（非可插拔 trait）；发现页未接统一管线；SideEffect 同步执行 |
@@ -279,7 +279,7 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 | 索引与存储适配器 | 🟡 | 本地 Tantivy + Postgres/Memory 存储 + Embedder trait；无对象存储 / 远程 Indexer；索引 catalog 是本地文件 |
 | 采集适配器 | 🟢 | 候选发现：`CrawlSource` + `SourceAdapter` 注册表（文本导入 / 雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot）已接，配置默认关闭；抓取执行（WebMirror / MTProto / 文章 / Bot 增量）保留调度器通道 |
 
-- 「第一节点运行全部角色」：✅ 可运行；⚠️「角色是配置」未实现——节点角色与 worker 启动写死在 `scheduler.rs` / server 启动逻辑里。
+- 「第一节点运行全部角色」：✅ 可运行；✅「角色是配置」：`NodeRoleSet` / `NodeStartPlan`（`SOUSOU_NODE_ROLES`，默认全角色）按 ingress / crawler / curator / indexer / searcher / scheduler / notifier 决定启动单元；当前 curator/indexer 共用采集 worker、ingress/notifier 可在同一 Bot 运行时内分别开关。
 - ⚠️「所有持久化事实在 Postgres/Redis/对象存储」：任务、会话、事件、偏好、画像都在存储层（Postgres 或测试内存实现）；**索引 catalog 例外——本地 `catalog.json`**，是尚未共享的唯一事实。
 
 ## 4. 分布式与多节点
@@ -289,7 +289,7 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 - ✅ `CrawlTask` / `CrawlCheckpoint` 已落地；`CrawlSource` 类型化（`CrawlTask.source` / `DiscoveryLink.source`）+ `CrawlMeta` 来源元数据；抓取通道仍按目标类型分发；
 - ✅ 任务持久化队列：`claim → lease → 续约（心跳）→ complete/retry`，完成回写带租约围栏；
 - ✅ 主 worker 也注册 `node_id`，统一租约领取；`pop_crawl_task()` 已移除；
-- 🟡 `mtproto_pool` 有 flood_wait/cooldown 与账号选择，但状态在进程内，未共享、无 `RateLimitBudget`；
+- ✅ `mtproto_pool` 账号租约、flood_wait/cooldown、similar 间距/日配额与 resident 计数经共享 `RateLimitBudget` + `crawler_accounts` 跨节点协调；节点崩溃租约到期可接管；
 - ✅ 按目标去重入队、结束后可按新 stage 重新入队；租约过期自动接管；被接管旧节点回写被拒（409）；
 - ✅ `CrawlCheckpoint` 分开 `newest_cursor`（刷新）与 `oldest_cursor`（补历史）；群组 F 不追全量历史。
 
@@ -324,7 +324,7 @@ Node 0（当前）
 ```
 
 - 🟡 采集侧：租约过期自动接管 + 围栏回写已有测试；索引/搜索侧暂无多节点可接管对象。
-- ✅ 现状单进程消费 Bot 更新（不存在抢更新）；📋 共享更新队列分发未实现。
+- ✅ 现状单 ingress 消费 Bot 更新（不抢 offset）；`notifier` 可独立为 `bot_jobs` 共享消费者；共享原始 Update 队列已评估（`docs/bot-update-queue-evaluation.md`：单 Token 单消费者约束下暂不造表，记录触发条件与前置）。
 - ✅ Search 无状态、本地缓存可丢；📋 `SearchCoordinator` 未实现；⚠️ split 定位依赖本地 `catalog.json`，不是共享事实层。
 - ⚠️ 采集 ✅（持久化队列 + 租约）；通知 ✅（`bot_jobs` 持久化队列）；**索引写入是同步内联**，不走队列/租约，待远程 indexer 阶段补。
 - ⚠️ 阶段 6 起采集侧多节点测试已纳入；此前阶段未纳入，索引/搜索侧因未实现尚无多节点测试。
@@ -374,7 +374,7 @@ Node 0（当前）
    - 广告点击仍走 `/r/<token>` 追踪；Inline Query 的 `chosen_inline_result` token 保留；自然结果的点击监控暂缺（后续再设计，不为此加中转）。
 14. **用户面只走既有交互契约**：Bot 结果消息 = 关键词搜索 + 原有分类按钮（频道/群组/视频/图片/音乐/消息/文件/机器人）用同关键词按类型重查 + 原有最新/过滤/下一页/返回；MiniApp = 输入框搜词 + 既有类型/分类切换（`facets.kind` / `branch` / `category`）。不新增筛选界面、不加与既有契约平行的过滤字段；后端增强只能让既有按钮/切换的结果更准更快，做到用户无感。
 
-> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中 Bot 管理员前提、权限快照、`channel_post`/`edited_channel_post`/群消息与编辑增量、F 后自动激活监听、失权停采与通知已实现（共享更新队列仍待 D03）；第 7 条日报的曝光/点击专属回写尚未单独接入（统一事件流已具备）；第 12 条 P0-0 仅首批落地，剩余缺口见 `docs/architecture-gap-audit-2026-12-22.md` GAP-A01~A07；第 13、14 条已实施。
+> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中 Bot 管理员前提、权限快照、`channel_post`/`edited_channel_post`/群消息与编辑增量、F 后自动激活监听、失权停采与通知已实现；共享原始 Update 队列已评估（见 `docs/bot-update-queue-evaluation.md`，当前单 ingress + 独立 notifier）；第 7 条日报的曝光/点击专属回写尚未单独接入（统一事件流已具备）；第 12 条 P0-0 仅首批落地，剩余缺口见 `docs/architecture-gap-audit-2026-12-22.md` GAP-A01~A07；第 13、14 条已实施。
 
 ## 6. 实施顺序
 
@@ -502,7 +502,7 @@ Node 0（当前）
 - **多节点未闭环**：远程 indexer/searcher 独立节点、物理 IndexSplit 分片、远程 catalog 与多 leaf fan-out 尚未实现（当前 Node 0 单目录逻辑世代；采集侧已有节点心跳、租约独占、过期接管与租约围栏回写）；MiniApp 发现页曝光/点击 UI 回写未接入；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；
 - 频道帖 / 群消息 / 编辑消息的增量采集统一由 `sousou-bot::collector` 接管（只归档，不改变群内搜索与群管行为）；reaction 等活跃聚合事件尚未接入。
-- **文档中尚无代码对象的领域/端口（📋）**：`RateLimitBudget`、`ProductSurface`、`SurfaceRenderer`、`NotificationAdapter`、`DocProcessor`、`IndexLifecycle`、`Retention`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`TaskLease` 目前是 `crawl_submissions` 行字段（`owner_node`/`lease_until`/`attempts`），不是独立类型。引用这些名字时须标明是设计位。
+- **文档中尚无代码对象的领域/端口（📋）**：`ProductSurface`、`SurfaceRenderer`、`NotificationAdapter`、`DocProcessor`、`IndexLifecycle`、`Retention`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`。引用这些名字时须标明是设计位。
 - **可插拔度不足**：`HomeMixerPipeline` 的阶段是具体结构体（非 trait），新增过滤/打分/槽位策略仍需改 `sousou-algo`；发现页 Provider 是函数；新增采集源需改 `sousou-crawler` 的分流逻辑；新增展示面需改对应适配器代码。
 - **展示/用例层耦合**：`console.rs`（≈7600 行）、`admin.js`（≈7200 行）、`handlers.rs`（≈5300 行）把展示、用例编排与返回数据组装混在一起，未按第 3 节分层。
 - **角色配置化未做**：Node 角色与 worker 启动写死在 `scheduler.rs` / server 启动逻辑。

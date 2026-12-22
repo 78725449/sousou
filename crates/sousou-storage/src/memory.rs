@@ -22,6 +22,7 @@ pub struct MemoryStorage {
     ingest_metrics: parking_lot::Mutex<IngestMetrics>,
     seen_targets: DashMap<String, bool>,
     accounts: DashMap<String, CrawlerAccount>,
+    rate_limit_budgets: RwLock<HashMap<String, RateLimitBudget>>,
     blacklist: RwLock<Vec<(i64, String, String, String)>>,
     groups: DashMap<i64, GroupSettings>,
     ads: DashMap<i64, AdCampaign>,
@@ -313,6 +314,7 @@ impl MemoryStorage {
             ingest_metrics: parking_lot::Mutex::new(IngestMetrics::default()),
             seen_targets: DashMap::new(),
             accounts: DashMap::new(),
+            rate_limit_budgets: RwLock::new(HashMap::new()),
             blacklist: RwLock::new(Vec::new()),
             groups: DashMap::new(),
             ads: DashMap::new(),
@@ -1051,6 +1053,105 @@ impl StorageRepository for MemoryStorage {
 
     async fn upsert_crawler_account(&self, account: &CrawlerAccount) -> Result<()> {
         self.accounts.insert(account.id.clone(), account.clone());
+        Ok(())
+    }
+
+    async fn list_rate_limit_budgets(&self) -> Result<Vec<RateLimitBudget>> {
+        Ok(self.rate_limit_budgets.read().values().cloned().collect())
+    }
+
+    async fn try_claim_rate_limit_budget(
+        &self,
+        key: &str,
+        owner: &str,
+        lease_until: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RateLimitBudget>> {
+        let mut map = self.rate_limit_budgets.write();
+        let entry = map.entry(key.to_string()).or_insert_with(|| RateLimitBudget {
+            key: key.to_string(),
+            status: "healthy".to_string(),
+            ..Default::default()
+        });
+        if entry.status.eq_ignore_ascii_case("flood_wait")
+            && entry.flood_wait_until.is_none_or(|until| until <= now)
+        {
+            entry.status = "healthy".to_string();
+            entry.flood_wait_until = None;
+        }
+        if entry.in_flood_wait(now)
+            || entry.status.eq_ignore_ascii_case("banned")
+            || entry.status.eq_ignore_ascii_case("disabled")
+            || !entry.lease_free(now)
+        {
+            return Ok(None);
+        }
+        entry.owner = Some(owner.to_string());
+        entry.lease_until = Some(lease_until);
+        entry.updated_at = Some(now);
+        Ok(Some(entry.clone()))
+    }
+
+    async fn update_rate_limit_budget_usage(
+        &self,
+        budget: &RateLimitBudget,
+        expected_owner: &str,
+    ) -> Result<bool> {
+        let mut map = self.rate_limit_budgets.write();
+        let Some(row) = map.get_mut(&budget.key) else {
+            return Ok(false);
+        };
+        if row.owner.as_deref() != Some(expected_owner) {
+            return Ok(false);
+        }
+        row.window_day = budget.window_day;
+        row.window_count = budget.window_count;
+        row.last_used_at = budget.last_used_at;
+        row.updated_at = Some(Utc::now());
+        Ok(true)
+    }
+
+    async fn release_rate_limit_budget(
+        &self,
+        budget: &RateLimitBudget,
+        expected_owner: &str,
+    ) -> Result<bool> {
+        let mut map = self.rate_limit_budgets.write();
+        let Some(row) = map.get_mut(&budget.key) else {
+            return Ok(false);
+        };
+        if row.owner.as_deref() != Some(expected_owner) {
+            return Ok(false);
+        }
+        row.owner = None;
+        row.lease_until = None;
+        row.status = budget.status.clone();
+        row.cooldown_until = budget.cooldown_until;
+        row.flood_wait_until = budget.flood_wait_until;
+        row.window_day = budget.window_day;
+        row.window_count = budget.window_count;
+        row.last_used_at = budget.last_used_at;
+        row.updated_at = Some(Utc::now());
+        Ok(true)
+    }
+
+    async fn update_rate_limit_budget_limits(
+        &self,
+        key: &str,
+        status: &str,
+        cooldown_until: Option<DateTime<Utc>>,
+        flood_wait_until: Option<DateTime<Utc>>,
+    ) -> Result<()> {
+        let mut map = self.rate_limit_budgets.write();
+        let entry = map.entry(key.to_string()).or_insert_with(|| RateLimitBudget {
+            key: key.to_string(),
+            status: "healthy".to_string(),
+            ..Default::default()
+        });
+        entry.status = status.to_string();
+        entry.cooldown_until = cooldown_until;
+        entry.flood_wait_until = flood_wait_until;
+        entry.updated_at = Some(Utc::now());
         Ok(())
     }
 
@@ -4222,7 +4323,7 @@ impl StorageRepository for MemoryStorage {
         Ok(rows)
     }
 
-    async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(i64, CrawlTask)>> {
+    async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(TaskLease, CrawlTask)>> {
         let now = Utc::now();
         let lease_until = now + Duration::seconds(lease_secs.max(1));
         let mut q = self.crawl_queue.write();
@@ -4238,18 +4339,24 @@ impl StorageRepository for MemoryStorage {
             row.attempts += 1;
             self.crawl_finished_at
                 .insert(crawl_target_key(&row.task.target), now);
-            return Ok(Some((row.id, row.task.clone())));
+            let lease = TaskLease {
+                task_id: row.id,
+                owner_node: node_id.to_string(),
+                lease_until: Some(lease_until),
+                attempts: row.attempts as u32,
+            };
+            return Ok(Some((lease, row.task.clone())));
         }
         Ok(None)
     }
 
-    async fn renew_crawl_task_lease(&self, id: i64, node_id: &str, lease_secs: i64) -> Result<bool> {
+    async fn renew_crawl_task_lease(&self, lease: &TaskLease, lease_secs: i64) -> Result<bool> {
         let now = Utc::now();
         let mut q = self.crawl_queue.write();
-        let Some(row) = q.iter_mut().find(|r| r.id == id) else {
+        let Some(row) = q.iter_mut().find(|r| r.id == lease.task_id) else {
             return Ok(false);
         };
-        if row.state != "processing" || row.owner_node.as_deref() != Some(node_id) {
+        if row.state != "processing" || row.owner_node.as_deref() != Some(lease.owner_node.as_str()) {
             return Ok(false);
         }
         if row.lease_until.is_some_and(|t| t < now) {
@@ -4259,14 +4366,14 @@ impl StorageRepository for MemoryStorage {
         Ok(true)
     }
 
-    async fn complete_crawl_task_leased(&self, id: i64, node_id: &str, state: &str, _reason: Option<&str>) -> Result<bool> {
+    async fn complete_crawl_task_leased(&self, lease: &TaskLease, state: &str, _reason: Option<&str>) -> Result<bool> {
         let now = Utc::now();
         let mut q = self.crawl_queue.write();
-        let Some(row) = q.iter_mut().find(|r| r.id == id) else {
+        let Some(row) = q.iter_mut().find(|r| r.id == lease.task_id) else {
             return Ok(false);
         };
         // 租约围栏：只有当前持有未过期租约的节点可回写结果；过期/被接管的旧节点结果作废。
-        if row.state != "processing" || row.owner_node.as_deref() != Some(node_id) {
+        if row.state != "processing" || row.owner_node.as_deref() != Some(lease.owner_node.as_str()) {
             return Ok(false);
         }
         if row.lease_until.is_some_and(|t| t < now) {

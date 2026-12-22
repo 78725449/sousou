@@ -304,8 +304,8 @@ impl SourceAdapter for MtprotoKeywordSource {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            Some(account_id) => self.pool.acquire_executor_lease_for(account_id, false),
-            None => self.pool.acquire_executor_lease(false),
+            Some(account_id) => self.pool.acquire_executor_lease_for(account_id, false).await,
+            None => self.pool.acquire_executor_lease(false).await,
         }
         .ok_or_else(|| {
             SousouError::Crawler(
@@ -325,15 +325,15 @@ impl SourceAdapter for MtprotoKeywordSource {
             options.send_start.unwrap_or(expect_bot),
         )
         .await;
+        if let Err(err) = &remote {
+            if let Some(invocation) = &err.invocation {
+                self.pool.handle_invocation_error(&account_id, invocation);
+            }
+        }
         self.pool.release_lease(lease, remote.is_ok()).await;
         let search = match remote {
             Ok(search) => search,
-            Err(err) => {
-                if let Some(invocation) = &err.invocation {
-                    self.pool.handle_invocation_error(&account_id, invocation);
-                }
-                return Err(SousouError::Crawler(err.msg));
-            }
+            Err(err) => return Err(SousouError::Crawler(err.msg)),
         };
         let provider = request
             .provider

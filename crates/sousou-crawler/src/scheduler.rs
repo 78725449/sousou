@@ -26,6 +26,9 @@ fn env_i32(key: &str, default: i32) -> i32 {
 /// Channels smaller than this are not worth a similar-channel lookup.
 const SIMILAR_MIN_MEMBERS: i32 = 300;
 
+/// 共享 RateLimitBudget 键：多节点同一时刻只有一个节点抢占一轮关键词采集。
+const DISCOVERY_CYCLE_BUDGET_KEY: &str = "discovery:keyword_cycle";
+
 fn crawl_checkpoint_key(username: &str) -> String {
     format!("@{}", username.trim().trim_start_matches('@').to_ascii_lowercase())
 }
@@ -185,17 +188,17 @@ impl ThreeChannelCrawler {
         Self::into_crawl_result(result)
     }
 
-    /// 通过统一租约接口领取的任务：完成/失败按任务 id 回写（多节点可接管）。
-    pub async fn crawl_claimed(&self, task_id: i64, task: &CrawlTask) -> Result<usize> {
+    /// 通过统一任务租约领取的任务：完成/失败按 TaskLease 围栏回写（多节点可接管）。
+    pub async fn crawl_claimed(&self, lease: &TaskLease, task: &CrawlTask) -> Result<usize> {
         let result = self.process(&task.target, &task.source, &task.stage).await;
-        self.record_crawl_outcome(task, Some(task_id), &result).await;
+        self.record_crawl_outcome(task, Some(lease), &result).await;
         Self::into_crawl_result(result)
     }
 
     async fn record_crawl_outcome(
         &self,
         task: &CrawlTask,
-        task_id: Option<i64>,
+        lease: Option<&TaskLease>,
         result: &Result<CrawlOutcome>,
     ) {
         let (state, reason) = match result {
@@ -203,11 +206,11 @@ impl ThreeChannelCrawler {
             Ok(CrawlOutcome::Rejected(why)) => ("rejected", Some(why.clone())),
             Err(e) => ("failed", Some(e.to_string())),
         };
-        let write = match task_id {
-            Some(id) => self
+        let write = match lease {
+            Some(lease) => self
                 .engine
                 .storage
-                .complete_crawl_task_leased(id, &self.node_id, state, reason.as_deref())
+                .complete_crawl_task_leased(lease, state, reason.as_deref())
                 .await
                 .map(|_| ()),
             None => self
@@ -1064,7 +1067,7 @@ impl ThreeChannelCrawler {
     }
 
     /// 租约续约：长采集期间按 lease/3 周期续约，任务完成后由调用方 abort。
-    fn spawn_lease_renew(self: &Arc<Self>, task_id: i64, lease_secs: i64) -> tokio::task::JoinHandle<()> {
+    fn spawn_lease_renew(self: &Arc<Self>, lease: TaskLease, lease_secs: i64) -> tokio::task::JoinHandle<()> {
         let crawler = self.clone();
         let every = (lease_secs / 3).max(5) as u64;
         tokio::spawn(async move {
@@ -1073,7 +1076,7 @@ impl ThreeChannelCrawler {
                 match crawler
                     .engine
                     .storage
-                    .renew_crawl_task_lease(task_id, &crawler.node_id, lease_secs)
+                    .renew_crawl_task_lease(&lease, lease_secs)
                     .await
                 {
                     Ok(true) => {}
@@ -1132,12 +1135,12 @@ impl ThreeChannelCrawler {
                                 .storage
                                 .claim_crawl_task_for_node(&crawler.node_id, lease_secs)
                                 .await;
-                            let (task_id, task) = match claimed {
+                            let (lease, task) = match claimed {
                                 Ok(Some(pair)) => pair,
                                 _ => continue,
                             };
-                            let renew = crawler.spawn_lease_renew(task_id, lease_secs);
-                            let result = crawler.crawl_claimed(task_id, &task).await;
+                            let renew = crawler.spawn_lease_renew(lease.clone(), lease_secs);
+                            let result = crawler.crawl_claimed(&lease, &task).await;
                             renew.abort();
                             match result {
                                 Ok(n) => {
@@ -1193,9 +1196,27 @@ impl ThreeChannelCrawler {
                         if !config.enabled || config.sources.iter().all(|s| !s.enabled) {
                             continue;
                         }
-                        let now = Utc::now().timestamp().max(0) as u64;
+                        let now_dt = Utc::now();
+                        let now = now_dt.timestamp().max(0) as u64;
                         let last = discovery.last_discovery_cycle_at.load(Ordering::Relaxed);
                         if last != 0 && now.saturating_sub(last) < config.interval_secs {
+                            continue;
+                        }
+                        // 跨节点共享预算：同一时刻只有一个节点抢占这一轮关键词采集，
+                        // 租约长度 = 配置周期；节点崩溃后到期由其他节点接管。
+                        let lease_until = now_dt
+                            + chrono::Duration::seconds(config.interval_secs.max(60) as i64);
+                        let claimed = discovery
+                            .engine
+                            .storage
+                            .try_claim_rate_limit_budget(
+                                DISCOVERY_CYCLE_BUDGET_KEY,
+                                &discovery.node_id,
+                                lease_until,
+                                now_dt,
+                            )
+                            .await;
+                        if !matches!(claimed, Ok(Some(_))) {
                             continue;
                         }
                         discovery.last_discovery_cycle_at.store(now, Ordering::Relaxed);

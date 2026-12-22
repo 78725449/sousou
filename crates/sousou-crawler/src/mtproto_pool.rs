@@ -1,4 +1,4 @@
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use grammers_client::Client;
 use grammers_mtsender::{InvocationError, SenderPool};
 use grammers_session::storages::MemorySession;
@@ -108,7 +108,7 @@ pub struct ActiveMtprotoSlot {
     /// UTC day the daily counters below belong to; they reset when the day changes.
     counters_day: chrono::NaiveDate,
     similar_calls_today: u32,
-    last_similar_call: Option<std::time::Instant>,
+    last_similar_at: Option<DateTime<Utc>>,
     active_lease: Option<ActiveLease>,
 }
 
@@ -137,8 +137,17 @@ pub struct MtprotoAccountPool {
     rr_cursor: AtomicUsize,
     storage: Arc<dyn StorageRepository>,
     similar_daily_cap: u32,
+    /// 节点身份：共享 RateLimitBudget 的租约持有者标识。
+    node_id: String,
+    /// 跨节点账号租约有效期（秒）；节点崩溃后其他节点到期可接管。
+    account_lease_secs: i64,
     /// Channels whose recommendations were fetched recently (username -> when).
     similar_done: dashmap::DashMap<String, std::time::Instant>,
+}
+
+/// 协议号共享预算键（与账号 id 一一对应）。
+pub fn account_budget_key(account_id: &str) -> String {
+    format!("mtproto:account:{account_id}")
 }
 
 impl MtprotoAccountPool {
@@ -153,6 +162,16 @@ impl MtprotoAccountPool {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(200),
+            node_id: std::env::var("COLLECTOR_NODE_ID")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "node-0".to_string()),
+            account_lease_secs: std::env::var("MTPROTO_ACCOUNT_LEASE_SECS")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(180)
+                .max(15),
             similar_done: dashmap::DashMap::new(),
         });
 
@@ -252,7 +271,7 @@ impl MtprotoAccountPool {
                 client: client.clone(),
                 counters_day: Utc::now().date_naive(),
                 similar_calls_today: 0,
-                last_similar_call: None,
+                last_similar_at: None,
                 active_lease: None,
             })));
         info!("Loaded MTProto crawler session '{}'", id);
@@ -277,154 +296,201 @@ impl MtprotoAccountPool {
             .max(0)
     }
 
-    /// 统一租约获取：按 `roles` 顺序优先匹配；同一账号同一时间最多一个租约。
-    /// - 必须 healthy 且不在 flood_wait；`flood_wait` 是平台硬限制，交互任务也不能越过。
-    /// - `interactive=true` 可越过主动冷却 `cooldown_until`（用户搜索预留账号/空闲账号优先）；
-    ///   `interactive=false` 的后台任务必须等主动冷却结束。
-    /// - Similar 仍保留 20s 调用间距与每日上限；Resident 仍保留私人群数量/每日入群次数上限。
-    pub fn acquire_lease(&self, roles: &[AccountRole], interactive: bool) -> Option<AccountLease> {
-        let slots = self.slots.read();
-        if slots.is_empty() || roles.is_empty() {
+    /// 统一租约获取：按 `roles` 顺序优先匹配；同一账号跨节点同一时间最多一个租约。
+    /// 共享 RateLimitBudget 负责跨节点互斥、cooldown / flood wait 与 same-role 日配额计数；
+    /// `interactive=true` 可越过主动冷却（但不可越过 flood_wait / banned / 已被其他节点持有）。
+    async fn acquire_lease_filtered(
+        &self,
+        roles: &[AccountRole],
+        interactive: bool,
+        only_account: Option<&str>,
+    ) -> Option<AccountLease> {
+        let slot_arcs: Vec<Arc<RwLock<ActiveMtprotoSlot>>> =
+            self.slots.read().iter().cloned().collect();
+        if slot_arcs.is_empty() || roles.is_empty() {
             return None;
         }
         let now = Utc::now();
-        let len = slots.len();
+        let today = now.date_naive();
+        // 共享事实快照：其他节点写入的冷却/flood/计数必须以存储为准，不能只信本进程内存。
+        let accounts: HashMap<String, CrawlerAccount> = self
+            .storage
+            .list_crawler_accounts()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| (a.id.clone(), a))
+            .collect();
+        let budgets: HashMap<String, RateLimitBudget> = self
+            .storage
+            .list_rate_limit_budgets()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|b| (b.key.clone(), b))
+            .collect();
+        for slot_arc in &slot_arcs {
+            let mut slot = slot_arc.write();
+            let id = slot.meta.id.clone();
+            slot.roll_day();
+            if let Some(fresh) = accounts.get(&id) {
+                slot.meta.status = fresh.status.clone();
+                slot.meta.flood_wait_until = fresh.flood_wait_until;
+                slot.meta.cooldown_until = fresh.cooldown_until;
+                slot.meta.joined_groups_count = fresh.joined_groups_count;
+                slot.meta.daily_joins = fresh.daily_joins;
+                slot.meta.total_crawled = fresh.total_crawled;
+                slot.meta.roles = fresh.roles.clone();
+            }
+            if let Some(budget) = budgets.get(&account_budget_key(&id)) {
+                if !budget.status.is_empty() {
+                    slot.meta.status = budget.status.clone();
+                }
+                slot.meta.cooldown_until = budget.cooldown_until;
+                slot.meta.flood_wait_until = budget.flood_wait_until;
+                slot.similar_calls_today = if budget.window_day == Some(today) {
+                    budget.window_count.max(0) as u32
+                } else {
+                    0
+                };
+                slot.last_similar_at = budget.last_used_at;
+            }
+        }
+        let len = slot_arcs.len();
         let start = self.rr_cursor.fetch_add(1, Ordering::Relaxed);
         for role in roles {
             for offset in 0..len {
-                let slot_arc = &slots[(start + offset) % len];
+                let slot_arc = &slot_arcs[(start + offset) % len];
+                let Some((account_id, client)) = ({
+                    let mut slot = slot_arc.write();
+                    slot.roll_day();
+                    let id = slot.meta.id.clone();
+                    if only_account.is_some_and(|only| id != only) {
+                        None
+                    } else if slot.active_lease.is_some() {
+                        None
+                    } else {
+                        if slot.meta.status == "flood_wait"
+                            && slot.meta.flood_wait_until.is_none_or(|u| now >= u)
+                        {
+                            slot.meta.status = "healthy".to_string();
+                            slot.meta.flood_wait_until = None;
+                        }
+                        if slot.meta.status != "healthy" {
+                            None
+                        } else if slot.meta.flood_wait_until.is_some_and(|u| now < u) {
+                            None
+                        } else if !interactive
+                            && slot.meta.cooldown_until.is_some_and(|u| u > now)
+                        {
+                            None
+                        } else if !account_has_role(&slot.meta, *role) {
+                            None
+                        } else {
+                            let role_ok = match role {
+                                AccountRole::Similar => {
+                                    let spaced = slot
+                                        .last_similar_at
+                                        .map(|t| {
+                                            (now - t).num_seconds()
+                                                >= SIMILAR_CALL_SPACING.as_secs() as i64
+                                        })
+                                        .unwrap_or(true);
+                                    spaced && slot.similar_calls_today < self.similar_daily_cap
+                                }
+                                AccountRole::Resident => {
+                                    slot.meta.joined_groups_count < self.private_group_limit
+                                        && slot.meta.daily_joins < 15
+                                }
+                                _ => true,
+                            };
+                            role_ok.then(|| (id.clone(), slot.client.clone()))
+                        }
+                    }
+                }) else {
+                    continue;
+                };
+                let key = account_budget_key(&account_id);
+                let lease_until = now + Duration::seconds(self.account_lease_secs.max(15));
+                let Some(mut budget) = self
+                    .storage
+                    .try_claim_rate_limit_budget(&key, &self.node_id, lease_until, now)
+                    .await
+                    .ok()
+                    .flatten()
+                else {
+                    continue;
+                };
+                if *role == AccountRole::Similar {
+                    let next = if budget.window_day == Some(today) {
+                        budget.window_count.max(0)
+                    } else {
+                        0
+                    } + 1;
+                    budget.window_day = Some(today);
+                    budget.window_count = next;
+                    budget.last_used_at = Some(now);
+                    let _ = self
+                        .storage
+                        .update_rate_limit_budget_usage(&budget, &self.node_id)
+                        .await;
+                }
                 let mut slot = slot_arc.write();
                 slot.roll_day();
-                if slot.active_lease.is_some() {
-                    continue;
+                if *role == AccountRole::Similar {
+                    slot.similar_calls_today = budget.window_count.max(0) as u32;
+                    slot.last_similar_at = Some(now);
+                } else if *role == AccountRole::Resident {
+                    slot.meta.joined_groups_count += 1;
+                    slot.meta.daily_joins += 1;
                 }
-                if slot.meta.status == "flood_wait"
-                    && slot.meta.flood_wait_until.map(|u| now >= u).unwrap_or(true)
-                {
-                    slot.meta.status = "healthy".to_string();
-                    slot.meta.flood_wait_until = None;
-                }
-                if slot.meta.status != "healthy" {
-                    continue;
-                }
-                if slot.meta.flood_wait_until.map(|u| now < u).unwrap_or(false) {
-                    continue;
-                }
-                if !interactive
-                    && slot
-                        .meta
-                        .cooldown_until
-                        .map(|u| u > now)
-                        .unwrap_or(false)
-                {
-                    continue;
-                }
-                if !account_has_role(&slot.meta, *role) {
-                    continue;
-                }
-                match role {
-                    AccountRole::Similar => {
-                        let spaced = slot
-                            .last_similar_call
-                            .map(|t| t.elapsed() >= SIMILAR_CALL_SPACING)
-                            .unwrap_or(true);
-                        if !spaced || slot.similar_calls_today >= self.similar_daily_cap {
-                            continue;
-                        }
-                        slot.similar_calls_today += 1;
-                        slot.last_similar_call = Some(std::time::Instant::now());
-                    }
-                    AccountRole::Resident => {
-                        if slot.meta.joined_groups_count >= self.private_group_limit
-                            || slot.meta.daily_joins >= 15
-                        {
-                            continue;
-                        }
-                        slot.meta.joined_groups_count += 1;
-                        slot.meta.daily_joins += 1;
-                    }
-                    _ => {}
-                }
-                // 交互任务可以借用 executor 角色；后台任务只能使用显式 executor 账号，
-                // executor_reserved 账号仅作为交互搜索的预留池。
                 slot.active_lease = Some(ActiveLease {
                     role: *role,
                     interactive,
                 });
                 return Some(AccountLease {
-                    account_id: slot.meta.id.clone(),
+                    account_id,
                     role: *role,
                     interactive,
-                    client: slot.client.clone(),
+                    client,
                 });
             }
         }
         None
     }
 
+    /// 统一租约获取（共享 RateLimitBudget 版本）。
+    pub async fn acquire_lease(&self, roles: &[AccountRole], interactive: bool) -> Option<AccountLease> {
+        self.acquire_lease_filtered(roles, interactive, None).await
+    }
+
     /// 用户搜索关键词（交互）优先用 executor_reserved 空闲账号，其次任意空闲 executor；
     /// 后台关键词回填只能用普通 executor，不能抢预留账号。
-    pub fn acquire_executor_lease(&self, interactive: bool) -> Option<AccountLease> {
+    pub async fn acquire_executor_lease(&self, interactive: bool) -> Option<AccountLease> {
         if interactive {
             self.acquire_lease(&[AccountRole::ExecutorReserved, AccountRole::Executor], true)
+                .await
         } else {
-            self.acquire_lease(&[AccountRole::Executor], false)
+            self.acquire_lease(&[AccountRole::Executor], false).await
         }
     }
 
     /// 渠道绑定指定账号时使用：只从该账号获取 executor 租约，不借用其他账号。
-    pub fn acquire_executor_lease_for(&self, account_id: &str, interactive: bool) -> Option<AccountLease> {
-        let slots = self.slots.read();
-        let now = Utc::now();
-        for slot_arc in slots.iter() {
-            if slot_arc.read().meta.id != account_id {
-                continue;
-            }
-            let mut slot = slot_arc.write();
-            slot.roll_day();
-            if slot.active_lease.is_some() {
-                return None;
-            }
-            if slot.meta.status == "flood_wait"
-                && slot.meta.flood_wait_until.map(|u| now >= u).unwrap_or(true)
-            {
-                slot.meta.status = "healthy".to_string();
-                slot.meta.flood_wait_until = None;
-            }
-            if slot.meta.status != "healthy" {
-                return None;
-            }
-            if slot.meta.flood_wait_until.map(|u| now < u).unwrap_or(false) {
-                return None;
-            }
-            if !interactive
-                && slot
-                    .meta
-                    .cooldown_until
-                    .map(|u| u > now)
-                    .unwrap_or(false)
-            {
-                return None;
-            }
-            let role = if interactive && account_has_role(&slot.meta, AccountRole::ExecutorReserved) {
-                AccountRole::ExecutorReserved
-            } else if account_has_role(&slot.meta, AccountRole::Executor) {
-                AccountRole::Executor
-            } else {
-                return None;
-            };
-            slot.active_lease = Some(ActiveLease { role, interactive });
-            return Some(AccountLease {
-                account_id: slot.meta.id.clone(),
-                role,
-                interactive,
-                client: slot.client.clone(),
-            });
-        }
-        None
+    pub async fn acquire_executor_lease_for(
+        &self,
+        account_id: &str,
+        interactive: bool,
+    ) -> Option<AccountLease> {
+        let roles: &[AccountRole] = if interactive {
+            &[AccountRole::ExecutorReserved, AccountRole::Executor]
+        } else {
+            &[AccountRole::Executor]
+        };
+        self.acquire_lease_filtered(roles, interactive, Some(account_id))
+            .await
     }
 
-    /// 释放租约：清除占用、记录成功计数并按角色写入主动冷却。
+    /// 释放租约：清除占用、记录成功计数并按角色写入主动冷却（共享 RateLimitBudget 同步释放）。
     pub async fn release_lease(&self, lease: AccountLease, success: bool) {
         let slot_arc = {
             let slots = self.slots.read();
@@ -436,7 +502,8 @@ impl MtprotoAccountPool {
         let Some(slot_arc) = slot_arc else {
             return;
         };
-        let meta = {
+        let now = Utc::now();
+        let (meta, window_day, window_count, last_used_at) = {
             let mut slot = slot_arc.write();
             slot.active_lease = None;
             if success {
@@ -444,12 +511,34 @@ impl MtprotoAccountPool {
             }
             let secs = Self::cooldown_secs_for(lease.role);
             slot.meta.cooldown_until = if secs > 0 {
-                Some(Utc::now() + Duration::seconds(secs))
+                Some(now + Duration::seconds(secs))
             } else {
                 None
             };
-            slot.meta.clone()
+            let window_day = (slot.similar_calls_today > 0).then_some(slot.counters_day);
+            (
+                slot.meta.clone(),
+                window_day,
+                slot.similar_calls_today as i32,
+                slot.last_similar_at,
+            )
         };
+        let budget = RateLimitBudget {
+            key: account_budget_key(&lease.account_id),
+            owner: None,
+            lease_until: None,
+            status: meta.status.clone(),
+            cooldown_until: meta.cooldown_until,
+            flood_wait_until: meta.flood_wait_until,
+            window_day,
+            window_count,
+            last_used_at,
+            updated_at: Some(now),
+        };
+        let _ = self
+            .storage
+            .release_rate_limit_budget(&budget, &self.node_id)
+            .await;
         let _ = self.storage.upsert_crawler_account(&meta).await;
     }
 
@@ -475,9 +564,21 @@ impl MtprotoAccountPool {
                     }
                 }
                 let meta_clone = s.meta.clone();
+                let budget_key = account_budget_key(account_id);
+                let budget_status = s.meta.status.clone();
+                let budget_cooldown = s.meta.cooldown_until;
+                let budget_flood = s.meta.flood_wait_until;
                 let store = self.storage.clone();
                 tokio::spawn(async move {
                     let _ = store.upsert_crawler_account(&meta_clone).await;
+                    let _ = store
+                        .update_rate_limit_budget_limits(
+                            &budget_key,
+                            &budget_status,
+                            budget_cooldown,
+                            budget_flood,
+                        )
+                        .await;
                 });
                 break;
             }
@@ -524,7 +625,7 @@ impl MtprotoAccountPool {
         {
             return Vec::new();
         }
-        let Some(lease) = self.acquire_lease(&[AccountRole::Similar], false) else {
+        let Some(lease) = self.acquire_lease(&[AccountRole::Similar], false).await else {
             return Vec::new();
         };
         self.similar_done.insert(key, std::time::Instant::now());
@@ -569,7 +670,7 @@ impl MtprotoAccountPool {
     }
     /// Channel 3: Joins a private `+invite` group only when an account has free `<450` quota.
     pub async fn try_join_private_invite(&self, invite_hash: &str) -> Result<Option<(String, TgPeer)>> {
-        let Some(lease) = self.acquire_lease(&[AccountRole::Resident], false) else {
+        let Some(lease) = self.acquire_lease(&[AccountRole::Resident], false).await else {
             return Ok(None);
         };
         let acc_id = lease.account_id.clone();

@@ -160,6 +160,9 @@ struct BotLaunchSpec {
     owner_tg_uid: Option<i64>,
     /// 环境变量配置的主 BOT 用户名（克隆回跳与系统 BOT 冲突校验共用）。
     env_bot_usernames: Vec<String>,
+    /// D03：角色拆分——ingress 负责收更新/处理消息；notifier 负责出站 job worker。
+    enable_ingress: bool,
+    enable_jobs: bool,
 }
 
 /// 主 Bot（env 配置）与用户子 Bot（DB 实例）共用的唯一启动器：
@@ -180,8 +183,18 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
         bind_webapp_menu,
         owner_tg_uid,
         env_bot_usernames,
+        enable_ingress,
+        enable_jobs,
     } = spec;
     let uname = endpoint.username.clone();
+    if !enable_ingress {
+        // 通知/出站节点：不轮询更新、不改资料，只消费共享 bot_jobs 队列。
+        if enable_jobs {
+            info!("Launching notifier-only Bot @{uname} (shared bot_jobs worker; no update polling)");
+            crate::jobs::spawn_worker(bot, engine, uname, shutdown);
+        }
+        return;
+    }
     info!("Launching Telegram Bot @{} (mode={:?})", uname, endpoint.profile_mode);
     let bot_id = if bot_id > 0 {
         bot_id
@@ -233,9 +246,11 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
         }
     }
 
-    // 通用出站任务调度器（延迟删除等），与 Bot 消息处理解耦。
-    let job_rx = shutdown.clone();
-    crate::jobs::spawn_worker(bot.clone(), engine.clone(), uname.clone(), job_rx);
+    // 通用出站任务调度器（延迟删除 / 通知等）：notifier 角色开启时启动。
+    if enable_jobs {
+        let job_rx = shutdown.clone();
+        crate::jobs::spawn_worker(bot.clone(), engine.clone(), uname.clone(), job_rx);
+    }
 
     let handler = dptree::entry()
         .branch(Update::filter_message().endpoint(handle_message))
@@ -298,7 +313,13 @@ impl MultiBotOrchestrator {
         Self { config, engine, payment }
     }
 
-    pub fn spawn_all(&self, shutdown: watch::Receiver<bool>) {
+    pub fn spawn_all(&self, shutdown: watch::Receiver<bool>, roles: &sousou_core::NodeRoleSet) {
+        let enable_ingress = roles.enabled("ingress");
+        let enable_jobs = roles.enabled("notifier");
+        if !enable_ingress && !enable_jobs {
+            info!("Bot runtime disabled on this node (ingress/notifier roles not enabled)");
+            return;
+        }
         if self.config.bot_endpoints.is_empty() {
             info!("No TELOXIDE_TOKEN / BOT_MATRIX_CONFIG configured; Telegram main Bots idle (sub-Bots still supervised)");
         }
@@ -321,8 +342,20 @@ impl MultiBotOrchestrator {
             let env_usernames = env_usernames.clone();
 
             tokio::spawn(async move {
-                let brand = crate::brand::load(&engine).await;
-                let bot_profile = crate::profile::load(&engine, &brand).await.resolved(&brand);
+                let brand = if enable_ingress {
+                    crate::brand::load(&engine).await
+                } else {
+                    crate::brand::Brand::default()
+                };
+                let bot_profile = if enable_ingress {
+                    crate::profile::load(&engine, &brand).await.resolved(&brand)
+                } else {
+                    crate::profile::ResolvedBotProfile {
+                        name: String::new(),
+                        short_description: String::new(),
+                        description: String::new(),
+                    }
+                };
                 launch_bot_runtime(BotLaunchSpec {
                     bot,
                     endpoint: ep,
@@ -338,15 +371,22 @@ impl MultiBotOrchestrator {
                     bind_webapp_menu: true,
                     owner_tg_uid: None,
                     env_bot_usernames: env_usernames,
+                    enable_ingress,
+                    enable_jobs,
                 })
                 .await;
             });
         }
 
-        self.spawn_sub_bot_supervisor(shutdown);
+        self.spawn_sub_bot_supervisor(shutdown, enable_ingress, enable_jobs);
     }
 
-    fn spawn_sub_bot_supervisor(&self, mut shutdown: watch::Receiver<bool>) {
+    fn spawn_sub_bot_supervisor(
+        &self,
+        mut shutdown: watch::Receiver<bool>,
+        enable_ingress: bool,
+        enable_jobs: bool,
+    ) {
         let engine = self.engine.clone();
         let payment = self.payment.clone();
         let group_prefixes = self.config.group_search_prefixes.clone();
@@ -379,10 +419,14 @@ impl MultiBotOrchestrator {
                             &public_base_url,
                             withdraw_min_cents,
                             &env_usernames,
+                            enable_ingress,
+                            enable_jobs,
                         ).await;
                     }
                     _ = sweep_ticker.tick() => {
-                        sweep_sub_bot_profiles(&handles, &engine).await;
+                        if enable_ingress {
+                            sweep_sub_bot_profiles(&handles, &engine).await;
+                        }
                     }
                 }
             }
@@ -402,6 +446,8 @@ async fn sync_sub_bot_instances(
     public_base_url: &Option<String>,
     withdraw_min_cents: i64,
     env_usernames: &[String],
+    enable_ingress: bool,
+    enable_jobs: bool,
 ) {
     let instances = match engine.storage.list_bot_instances().await {
         Ok(rows) => rows,
@@ -483,6 +529,8 @@ async fn sync_sub_bot_instances(
             bind_webapp_menu: false,
             owner_tg_uid: inst.owner_tg_uid,
             env_bot_usernames: env_usernames.to_vec(),
+            enable_ingress,
+            enable_jobs,
         }));
         info!("Started sub-bot @{key} (owner={:?})", inst.owner_tg_uid);
     }

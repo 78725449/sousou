@@ -1029,6 +1029,75 @@ fn default_crawl_stage() -> String {
     "shallow".to_string()
 }
 
+/// 一条已领取采集任务的租约（跨节点共享）：任务 id + 持有节点 + 到期时间 + 领取次数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskLease {
+    pub task_id: i64,
+    pub owner_node: String,
+    #[serde(default)]
+    pub lease_until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub attempts: u32,
+}
+
+impl TaskLease {
+    /// 仅用于回写/API 场景：只有任务 id + 持有节点参与围栏判断。
+    pub fn owned(task_id: i64, owner_node: impl Into<String>) -> Self {
+        Self {
+            task_id,
+            owner_node: owner_node.into(),
+            lease_until: None,
+            attempts: 0,
+        }
+    }
+    pub fn is_active(&self, now: DateTime<Utc>) -> bool {
+        self.lease_until.is_some_and(|t| t > now)
+    }
+}
+
+/// 跨节点共享的限速 / 冷却预算（D03）：
+/// 账号独占租约、主动冷却、Telegram flood wait、按日配额计数都放这一种结构，
+/// Postgres / Redis（生产）或 MemoryStorage（测试）共享；节点不各自维护独立计数器。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct RateLimitBudget {
+    pub key: String,
+    /// 当前租约持有者（节点 id）
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub lease_until: Option<DateTime<Utc>>,
+    /// healthy | flood_wait | banned | disabled
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub cooldown_until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub flood_wait_until: Option<DateTime<Utc>>,
+    /// 日计数窗口（如 similar 每日调用次数）
+    #[serde(default)]
+    pub window_day: Option<NaiveDate>,
+    #[serde(default)]
+    pub window_count: i32,
+    /// 最近一次成功使用时间（similar 调用间距等）
+    #[serde(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+impl RateLimitBudget {
+    pub fn lease_free(&self, now: DateTime<Utc>) -> bool {
+        self.lease_until.is_none_or(|until| until <= now)
+    }
+    pub fn in_flood_wait(&self, now: DateTime<Utc>) -> bool {
+        self.status.eq_ignore_ascii_case("flood_wait")
+            && self.flood_wait_until.is_none_or(|until| until > now)
+    }
+    pub fn in_cooldown(&self, now: DateTime<Utc>) -> bool {
+        self.cooldown_until.is_some_and(|until| until > now)
+    }
+}
+
 /// 采集检查点：`newest_cursor` 用于增量刷新（只抓更新的内容），
 /// `oldest_cursor` 记录历史回填已到达的最小 message id（用于断点续采与审计）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

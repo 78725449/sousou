@@ -53,6 +53,7 @@ const ANNOTATIONS_SQL: &str = include_str!("../../../migrations/0051_annotations
 const SUBJECT_COLLECTOR_SQL: &str = include_str!("../../../migrations/0052_subject_collector.sql");
 const PUBLISH_LOCK_SQL: &str = include_str!("../../../migrations/0053_publish_lock.sql");
 const DISCOVERY_ADAPTER_SQL: &str = include_str!("../../../migrations/0054_discovery_adapter.sql");
+const RATE_LIMIT_BUDGET_SQL: &str = include_str!("../../../migrations/0055_rate_limit_budget.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -237,6 +238,21 @@ fn row_to_discovery_link(r: &sqlx::postgres::PgRow) -> DiscoveryLink {
 
 fn row_to_crawl_meta(value: serde_json::Value) -> CrawlMeta {
     serde_json::from_value(value).unwrap_or_default()
+}
+
+fn row_to_rate_limit_budget(r: &sqlx::postgres::PgRow) -> RateLimitBudget {
+    RateLimitBudget {
+        key: r.get("key"),
+        owner: r.try_get("owner").ok().flatten(),
+        lease_until: r.try_get("lease_until").ok().flatten(),
+        status: r.try_get("status").unwrap_or_else(|_| "healthy".to_string()),
+        cooldown_until: r.try_get("cooldown_until").ok().flatten(),
+        flood_wait_until: r.try_get("flood_wait_until").ok().flatten(),
+        window_day: r.try_get("window_day").ok().flatten(),
+        window_count: r.try_get::<i32, _>("window_count").unwrap_or(0),
+        last_used_at: r.try_get("last_used_at").ok().flatten(),
+        updated_at: r.try_get("updated_at").ok().flatten(),
+    }
 }
 
 
@@ -424,6 +440,7 @@ impl PostgresRedisStorage {
             ("0052_subject_collector", SUBJECT_COLLECTOR_SQL),
             ("0053_publish_lock", PUBLISH_LOCK_SQL),
             ("0054_discovery_adapter", DISCOVERY_ADAPTER_SQL),
+            ("0055_rate_limit_budget", RATE_LIMIT_BUDGET_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -1544,6 +1561,127 @@ impl StorageRepository for PostgresRedisStorage {
         .execute(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn list_rate_limit_budgets(&self) -> Result<Vec<RateLimitBudget>> {
+        let rows = sqlx::query("SELECT * FROM rate_limit_budgets ORDER BY key")
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_rate_limit_budget).collect())
+    }
+
+    async fn try_claim_rate_limit_budget(
+        &self,
+        key: &str,
+        owner: &str,
+        lease_until: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RateLimitBudget>> {
+        let row = sqlx::query(
+            r#"
+            INSERT INTO rate_limit_budgets (key, owner, lease_until, status, updated_at)
+            VALUES ($1, $2, $3, 'healthy', $4)
+            ON CONFLICT (key) DO UPDATE SET
+                status = CASE
+                    WHEN rate_limit_budgets.status = 'flood_wait'
+                         AND (rate_limit_budgets.flood_wait_until IS NULL OR rate_limit_budgets.flood_wait_until <= $4)
+                    THEN 'healthy' ELSE rate_limit_budgets.status END,
+                flood_wait_until = CASE
+                    WHEN rate_limit_budgets.status = 'flood_wait'
+                         AND (rate_limit_budgets.flood_wait_until IS NULL OR rate_limit_budgets.flood_wait_until <= $4)
+                    THEN NULL ELSE rate_limit_budgets.flood_wait_until END,
+                owner = $2,
+                lease_until = $3,
+                updated_at = $4
+            WHERE (rate_limit_budgets.lease_until IS NULL OR rate_limit_budgets.lease_until <= $4)
+              AND (
+                  rate_limit_budgets.status NOT IN ('flood_wait', 'banned', 'disabled')
+                  OR (rate_limit_budgets.status = 'flood_wait'
+                      AND (rate_limit_budgets.flood_wait_until IS NULL OR rate_limit_budgets.flood_wait_until <= $4))
+              )
+            RETURNING *
+            "#,
+        )
+        .bind(key)
+        .bind(owner)
+        .bind(lease_until)
+        .bind(now)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.as_ref().map(row_to_rate_limit_budget))
+    }
+
+    async fn update_rate_limit_budget_usage(
+        &self,
+        budget: &RateLimitBudget,
+        expected_owner: &str,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE rate_limit_budgets \
+             SET window_day = $3, window_count = $4, last_used_at = $5, updated_at = NOW() \
+             WHERE key = $1 AND owner = $2",
+        )
+        .bind(&budget.key)
+        .bind(expected_owner)
+        .bind(budget.window_day)
+        .bind(budget.window_count)
+        .bind(budget.last_used_at)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn release_rate_limit_budget(
+        &self,
+        budget: &RateLimitBudget,
+        expected_owner: &str,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE rate_limit_budgets \
+             SET owner = NULL, lease_until = NULL, status = $3, cooldown_until = $4, \
+                 flood_wait_until = $5, window_day = $6, window_count = $7, last_used_at = $8, \
+                 updated_at = NOW() \
+             WHERE key = $1 AND owner = $2",
+        )
+        .bind(&budget.key)
+        .bind(expected_owner)
+        .bind(&budget.status)
+        .bind(budget.cooldown_until)
+        .bind(budget.flood_wait_until)
+        .bind(budget.window_day)
+        .bind(budget.window_count)
+        .bind(budget.last_used_at)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn update_rate_limit_budget_limits(
+        &self,
+        key: &str,
+        status: &str,
+        cooldown_until: Option<DateTime<Utc>>,
+        flood_wait_until: Option<DateTime<Utc>>,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO rate_limit_budgets (key, status, cooldown_until, flood_wait_until) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (key) DO UPDATE SET \
+                 status = EXCLUDED.status, cooldown_until = EXCLUDED.cooldown_until, \
+                 flood_wait_until = EXCLUDED.flood_wait_until, updated_at = NOW()",
+        )
+        .bind(key)
+        .bind(status)
+        .bind(cooldown_until)
+        .bind(flood_wait_until)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
         Ok(())
     }
 
@@ -5805,7 +5943,7 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(rows.iter().map(row_to_collector_node).collect())
     }
 
-    async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(i64, CrawlTask)>> {
+    async fn claim_crawl_task_for_node(&self, node_id: &str, lease_secs: i64) -> Result<Option<(TaskLease, CrawlTask)>> {
         let row = sqlx::query(
             "UPDATE crawl_submissions \
              SET state = 'processing', owner_node = $1, \
@@ -5817,7 +5955,7 @@ impl StorageRepository for PostgresRedisStorage {
                     OR (state = 'processing' AND lease_until IS NOT NULL AND lease_until < NOW()) \
                  ORDER BY priority DESC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED \
              ) \
-             RETURNING id, raw_target, source, priority, submitted_by_tg_uid, stage, meta",
+             RETURNING id, raw_target, source, priority, submitted_by_tg_uid, stage, meta, lease_until, attempts",
         )
         .bind(node_id)
         .bind(lease_secs.max(1).to_string())
@@ -5826,8 +5964,14 @@ impl StorageRepository for PostgresRedisStorage {
         .map_err(db_err)?;
         Ok(row.map(|r| {
             let id: i64 = r.get("id");
+            let lease = TaskLease {
+                task_id: id,
+                owner_node: node_id.to_string(),
+                lease_until: r.try_get("lease_until").ok().flatten(),
+                attempts: r.try_get::<i32, _>("attempts").unwrap_or(0).max(0) as u32,
+            };
             (
-                id,
+                lease,
                 CrawlTask {
                     target: r.get("raw_target"),
                     source: CrawlSource::from_code(&r.get::<String, _>("source")),
@@ -5840,14 +5984,14 @@ impl StorageRepository for PostgresRedisStorage {
         }))
     }
 
-    async fn renew_crawl_task_lease(&self, id: i64, node_id: &str, lease_secs: i64) -> Result<bool> {
+    async fn renew_crawl_task_lease(&self, lease: &TaskLease, lease_secs: i64) -> Result<bool> {
         let res = sqlx::query(
             "UPDATE crawl_submissions SET lease_until = NOW() + ($3 || ' seconds')::interval \
              WHERE id = $1 AND owner_node = $2 AND state = 'processing' \
                AND (lease_until IS NULL OR lease_until >= NOW())",
         )
-        .bind(id)
-        .bind(node_id)
+        .bind(lease.task_id)
+        .bind(&lease.owner_node)
         .bind(lease_secs.max(1).to_string())
         .execute(&self.pg)
         .await
@@ -5855,15 +5999,15 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn complete_crawl_task_leased(&self, id: i64, node_id: &str, state: &str, reason: Option<&str>) -> Result<bool> {
+    async fn complete_crawl_task_leased(&self, lease: &TaskLease, state: &str, reason: Option<&str>) -> Result<bool> {
         let res = sqlx::query(
             "UPDATE crawl_submissions SET state = $3, reject_reason = $4, processed_at = NOW(), \
              lease_until = NULL, owner_node = NULL \
              WHERE id = $1 AND owner_node = $2 AND state = 'processing' \
                AND (lease_until IS NULL OR lease_until >= NOW())",
         )
-        .bind(id)
-        .bind(node_id)
+        .bind(lease.task_id)
+        .bind(&lease.owner_node)
         .bind(state)
         .bind(reason)
         .execute(&self.pg)

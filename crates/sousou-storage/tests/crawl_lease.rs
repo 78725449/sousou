@@ -31,10 +31,10 @@ fn task(target: &str, stage: &str, source: &str) -> CrawlTask {
     }
 }
 
-async fn claim_until(store: &Store, node: &str, target: &str, lease_secs: i64) -> Option<(i64, CrawlTask)> {
+async fn claim_until(store: &Store, node: &str, target: &str, lease_secs: i64) -> Option<(TaskLease, CrawlTask)> {
     for _ in 0..300 {
         match store.claim_crawl_task_for_node(node, lease_secs).await.unwrap() {
-            Some((id, t)) if t.target == target => return Some((id, t)),
+            Some((lease, t)) if t.target == target => return Some((lease, t)),
             Some(_) => continue,
             None => return None,
         }
@@ -49,37 +49,41 @@ async fn two_nodes_claim_with_lease_expiry_takeover_and_stage_roundtrip() {
         let queued = task(&target, "full", "human_approved");
         assert!(store.enqueue_crawl_task(queued).await.unwrap(), "[{name}] enqueue");
 
-        let (id, got) = claim_until(&store, "node-a", &target, 1)
+        let (lease_a, got) = claim_until(&store, "node-a", &target, 1)
             .await
             .unwrap_or_else(|| panic!("[{name}] node-a claim"));
         assert_eq!(got.target, target, "[{name}]");
         assert_eq!(got.stage, "full", "[{name}] stage persisted and returned by lease claim");
+        assert_eq!(lease_a.owner_node, "node-a", "[{name}]");
+        assert_eq!(lease_a.attempts, 1, "[{name}]");
 
         // 活跃租约期内，另一个节点领不到同一任务。
         assert!(
             claim_until(&store, "node-b", &target, 60).await.is_none(),
             "[{name}] live lease must block a second node"
         );
-        assert!(store.renew_crawl_task_lease(id, "node-a", 1).await.unwrap(), "[{name}] owner renews");
-        assert!(!store.renew_crawl_task_lease(id, "node-b", 30).await.unwrap(), "[{name}] non-owner cannot renew");
+        assert!(store.renew_crawl_task_lease(&lease_a, 1).await.unwrap(), "[{name}] owner renews");
+        let wrong_owner = TaskLease::owned(lease_a.task_id, "node-b");
+        assert!(!store.renew_crawl_task_lease(&wrong_owner, 30).await.unwrap(), "[{name}] non-owner cannot renew");
 
         // 模拟租约过期：另一个节点接管同一任务行，旧节点不能再续约。
         tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
-        let (id2, got2) = claim_until(&store, "node-b", &target, 30)
+        let (lease_b, got2) = claim_until(&store, "node-b", &target, 30)
             .await
             .unwrap_or_else(|| panic!("[{name}] node-b takeover"));
-        assert_eq!(id2, id, "[{name}] takeover claims the same task");
+        assert_eq!(lease_b.task_id, lease_a.task_id, "[{name}] takeover claims the same task");
+        assert_eq!(lease_b.owner_node, "node-b", "[{name}]");
         assert_eq!(got2.stage, "full", "[{name}]");
         assert!(
-            !store.renew_crawl_task_lease(id, "node-a", 30).await.unwrap(),
+            !store.renew_crawl_task_lease(&lease_a, 30).await.unwrap(),
             "[{name}] old owner lost the lease"
         );
         assert!(
-            !store.complete_crawl_task_leased(id, "node-a", "indexed", None).await.unwrap(),
+            !store.complete_crawl_task_leased(&lease_a, "indexed", None).await.unwrap(),
             "[{name}] old owner is fenced out after takeover"
         );
         assert!(
-            store.complete_crawl_task_leased(id, "node-b", "indexed", None).await.unwrap(),
+            store.complete_crawl_task_leased(&lease_b, "indexed", None).await.unwrap(),
             "[{name}] current lease owner completes"
         );
 
@@ -100,17 +104,17 @@ async fn refresh_requeue_resets_indexed_to_shallow_but_retries_failed_full_as_fu
     for (name, store) in backends().await {
         let indexed = format!("@rq_indexed_{}", nonce());
         assert!(store.enqueue_crawl_task(task(&indexed, "full", "human_approved")).await.unwrap(), "[{name}]");
-        let (id, _) = claim_until(&store, "node-rq", &indexed, 60)
+        let (lease, _) = claim_until(&store, "node-rq", &indexed, 60)
             .await
             .unwrap_or_else(|| panic!("[{name}] claim indexed"));
-        store.complete_crawl_task_leased(id, "node-rq", "indexed", None).await.unwrap();
+        store.complete_crawl_task_leased(&lease, "indexed", None).await.unwrap();
 
         let failed = format!("@rq_failed_{}", nonce());
         assert!(store.enqueue_crawl_task(task(&failed, "full", "human_approved")).await.unwrap(), "[{name}]");
-        let (id_f, _) = claim_until(&store, "node-rq", &failed, 60)
+        let (lease_f, _) = claim_until(&store, "node-rq", &failed, 60)
             .await
             .unwrap_or_else(|| panic!("[{name}] claim failed"));
-        store.complete_crawl_task_leased(id_f, "node-rq", "failed", Some("full collection incomplete")).await.unwrap();
+        store.complete_crawl_task_leased(&lease_f, "failed", Some("full collection incomplete")).await.unwrap();
 
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(store.requeue_stale_crawls(0, 100_000).await.unwrap() >= 2, "[{name}] requeue");

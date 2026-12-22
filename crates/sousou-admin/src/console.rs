@@ -5080,8 +5080,15 @@ pub async fn agent_claim_task(
     }
     let lease_secs = body.lease_secs.unwrap_or(300).clamp(30, 3600);
     match st.engine.storage.claim_crawl_task_for_node(node_id, lease_secs).await? {
-        Some((id, task)) => Ok(Json(json!({
-            "task": { "id": id, "target": task.target, "source": task.source, "priority": task.priority }
+        Some((lease, task)) => Ok(Json(json!({
+            "task": {
+                "id": lease.task_id,
+                "target": task.target,
+                "source": task.source,
+                "priority": task.priority,
+                "attempts": lease.attempts,
+                "lease_until": lease.lease_until,
+            }
         }))),
         None => Ok(Json(json!({ "task": null }))),
     }
@@ -5111,10 +5118,11 @@ pub async fn agent_complete_task(
     if state.is_empty() {
         return Err(ApiError::bad_request("state is required"));
     }
+    let lease = TaskLease::owned(id, node_id);
     let ok = st
         .engine
         .storage
-        .complete_crawl_task_leased(id, node_id, state, body.reason.as_deref())
+        .complete_crawl_task_leased(&lease, state, body.reason.as_deref())
         .await?;
     if !ok {
         return Err(ApiError::conflict(format!(
