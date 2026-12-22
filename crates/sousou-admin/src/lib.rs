@@ -16,6 +16,7 @@ use tower_http::cors::CorsLayer;
 use tracing::info;
 
 pub mod console;
+pub mod leaf;
 pub mod webapp_auth;
 
 const DASHBOARD_HTML: &str = include_str!("admin/index.html");
@@ -60,6 +61,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/r/{token}", get(traffic_redirect))
         .route("/api/weights", get(get_weights).put(update_weights))
         .route("/api/search/explain", post(explain_search))
+        .route("/api/index/leaf/retrieve", post(leaf::leaf_retrieve))
         .route("/api/traffic/open", post(open_traffic_token_webapp))
         .route("/api/webapp/invite-link", get(webapp_invite_link))
         .route("/api/search/like", post(webapp_like_result))

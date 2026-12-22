@@ -1638,6 +1638,26 @@ impl HomeMixerPipeline {
         }
     }
 
+    /// B08：被 root 作为远程 leaf 调用时只查本地词法快照；复用 lexical_only 协调器与既有候选契约。
+    pub async fn retrieve_local_lexical(
+        &self,
+        hydrated: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> Result<Vec<RecalledCandidate>> {
+        let coordinator = self.candidates.lexical_only();
+        let pinned = coordinator.pin();
+        let plan = pinned.build_plan(limit);
+        let (merged, _) = pinned.gather_with_plan(hydrated, request, &plan).await;
+        let mut hits: Vec<RecalledCandidate> = merged.into_values().collect();
+        hits.sort_by(|a, b| {
+            a.lexical_rank
+                .cmp(&b.lexical_rank)
+                .then_with(|| a.document.doc_id.cmp(&b.document.doc_id))
+        });
+        Ok(hits)
+    }
+
     /// 启动时从 `app_settings` 载入统一配额（搜索与发现页共用），未配置时保持默认。
     pub fn set_tier_quotas(&mut self, quotas: [usize; 4]) {
         self.config.tier_quotas = quotas;

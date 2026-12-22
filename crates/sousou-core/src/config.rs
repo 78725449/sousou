@@ -109,6 +109,38 @@ pub struct BotEndpointConfig {
     pub companion_bot_username: Option<String>,
 }
 
+/// B08：多节点搜索时 root 路由到的远端 leaf 节点（`node_id=base_url`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteLeafPeer {
+    pub node_id: String,
+    pub base_url: String,
+}
+
+/// 解析 `SOUSOU_REMOTE_LEAVES`：逗号分隔的 `node_id=http://host:port`。
+/// 无效条目、缺省协议或重复 node_id 会被忽略；不因配置错误阻塞启动。
+pub fn parse_remote_leaf_peers(raw: &str) -> Vec<RemoteLeafPeer> {
+    let mut peers: Vec<RemoteLeafPeer> = Vec::new();
+    for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((node_id, base_url)) = entry.split_once('=') else {
+            continue;
+        };
+        let node_id = node_id.trim();
+        let base_url = base_url.trim().trim_end_matches('/');
+        if node_id.is_empty()
+            || base_url.is_empty()
+            || !(base_url.starts_with("http://") || base_url.starts_with("https://"))
+            || peers.iter().any(|p| p.node_id.eq_ignore_ascii_case(node_id))
+        {
+            continue;
+        }
+        peers.push(RemoteLeafPeer {
+            node_id: node_id.to_string(),
+            base_url: base_url.to_string(),
+        });
+    }
+    peers
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     /// 垂类策略：video（默认，保护影视基线）| generic（通用）。P0/R-02 先落配置，P1 再接入 VerticalProfile。
@@ -186,6 +218,10 @@ pub struct AppConfig {
     /// How many units of EPUSDT_CURRENCY equal one USDT (usd -> 1.0, cny -> 7.2).
     pub epusdt_fiat_per_usd: f64,
     pub weights: SharedWeights,
+    /// B08：多节点搜索的远端 leaf 路由表（空 = 只查本地 leaf）。
+    pub remote_leaves: Vec<RemoteLeafPeer>,
+    /// B08：远端 leaf 接口共享鉴权 token；未配置时回退 admin_api_token。
+    pub leaf_api_token: String,
 }
 
 impl AppConfig {
@@ -274,6 +310,16 @@ impl AppConfig {
             .collect();
 
         let database_url = env::var("DATABASE_URL").ok().filter(|s| !s.is_empty());
+        let remote_leaves = parse_remote_leaf_peers(
+            &env::var("SOUSOU_REMOTE_LEAVES").unwrap_or_default(),
+        );
+        let admin_api_token = env::var("ADMIN_API_TOKEN")
+            .unwrap_or_else(|_| "sousou-admin-dev-token".to_string());
+        let leaf_api_token = env::var("SOUSOU_LEAF_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| admin_api_token.clone());
         let seed_demo_data = env::var("SEED_DEMO_DATA")
             .ok()
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
@@ -366,8 +412,7 @@ impl AppConfig {
                 .map(|p| format!("0.0.0.0:{}", p.trim()))
                 .or_else(|| env::var("ADMIN_BIND_ADDR").ok())
                 .unwrap_or_else(|| "0.0.0.0:8088".to_string()),
-            admin_api_token: env::var("ADMIN_API_TOKEN")
-                .unwrap_or_else(|_| "sousou-admin-dev-token".to_string()),
+            admin_api_token,
             tgcred_recompute_interval_secs: env::var("TGCRED_RECOMPUTE_INTERVAL_SECS")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -421,6 +466,22 @@ impl AppConfig {
                 .filter(|v: &f64| *v > 0.0)
                 .unwrap_or(1.0),
             weights: Arc::new(RwLock::new(weights)),
+            remote_leaves,
+            leaf_api_token,
         }
+    }
+}
+
+#[cfg(test)]
+mod remote_leaf_config_tests {
+    use super::*;
+
+    #[test]
+    fn remote_leaf_peers_parse_dedup_and_reject_non_http() {
+        let peers = parse_remote_leaf_peers(" node-1=http://127.0.0.1:18089/ , bad, node-2=ftp://x, node-1=http://dup, node-3=https://leaf.example ");
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers[0].node_id, "node-1");
+        assert_eq!(peers[0].base_url, "http://127.0.0.1:18089");
+        assert_eq!(peers[1].base_url, "https://leaf.example");
     }
 }

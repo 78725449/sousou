@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Raw candidate recalled by Tantivy (lexical) or Qdrant (semantic vector).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecalledCandidate {
     pub document: IndexedDocument,
     pub lexical_rank: Option<usize>,
@@ -68,6 +68,23 @@ pub trait RemoteLeafClient: Send + Sync {
         request: &SearchRequest,
         limit: usize,
     ) -> Result<Vec<RecalledCandidate>>;
+}
+
+/// B08: HTTP remote leaf 请求体（`POST /api/index/leaf/retrieve`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteLeafCall {
+    pub leaf: RemoteLeafRequest,
+    pub query: HydratedQuery,
+    pub request: SearchRequest,
+    pub limit: usize,
+}
+
+/// B08: HTTP remote leaf 响应体。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteLeafReply {
+    pub split_id: String,
+    pub generation: u64,
+    pub hits: Vec<RecalledCandidate>,
 }
 
 #[async_trait]

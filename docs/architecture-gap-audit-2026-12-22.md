@@ -9,7 +9,7 @@
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
 - **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B01、B02、B03、B04、B05、B06、B07、C01、C02、C03、C04、D01、D02、D03、D04、E01、E02、E03、E04 已收口**，其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
-- **架构性主要剩余缺口**：真实远端 indexer/searcher 进程与物理 IndexSplit 分片；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B01~B07、C01~C05、D01~D04、E01~E05 与 R0 已按 §5.1 收口。
+- **架构性主要剩余缺口**：真实远端 indexer 写入与物理 IndexSplit 分片；B08 已把真实远端 searcher HTTP leaf 接上（见 §5.4）；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B01~B07、C01~C05、D01~D04、E01~E05 与 R0 已按 §5.1 收口。
 
 ## 1. 已对齐项（核对后保留）
 
@@ -257,4 +257,14 @@
 
 - 暂无。E03 大文件分层拆解已于 2026-12-23 收口（见 §5.1）。
 
-> 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；剩余架构演进项为真实远端 indexer/searcher 进程与物理 IndexSplit 分片，D03 原始 Update 共享队列按评估暂缓。
+### 5.4 后续架构演进（不在原 28 项 GAP 内）
+
+- **B08 真实远端 Leaf HTTP 检索（2026-12-23 完成）**：
+  - 共享协议：`RemoteLeafCall` / `RemoteLeafReply` / `RemoteLeafPeer`（`sousou-core`）；`RecalledCandidate` 可序列化，供 HTTP 传输。
+  - 配置：`SOUSOU_REMOTE_LEAVES`（`node_id=base_url` 路由表）与 `SOUSOU_LEAF_TOKEN`（回退 `ADMIN_API_TOKEN`）；`AppConfig::remote_leaves` / `leaf_api_token`。
+  - 客户端：`HttpRemoteLeafClient` 按请求的 `node_id` 调用 `/api/index/leaf/retrieve`；未配置/非 2xx/解析失败返回错误，由搜索管线 fail-open。
+  - 服务端：`sousou-admin::leaf::leaf_retrieve` 鉴权后调用 `SearchEngine::retrieve_local_leaf`（只查本地词法快照）；校验 limit / index_name / generation 落后冲突（409）。
+  - 接线：`SearchEngine::initialize` 在配置了远端 leaf 时自动注入客户端；root 仍负责特征水合、过滤、评分、槽位、分页与副作用。
+  - 验证：`crates/sousou-server/tests/remote_leaf.rs` 真实 HTTP leaf 端到端、token 401、generation 409；core 配置解析单测；全仓测试通过。契约见 `docs/remote-leaf.md`。
+
+> 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；B08 已落真实远端 searcher HTTP leaf（见 §5.4）。剩余架构演进项为真实远端 indexer 写入、物理 IndexSplit 分片，D03 原始 Update 共享队列按评估暂缓。

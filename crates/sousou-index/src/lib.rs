@@ -5,6 +5,7 @@ pub mod engine;
 pub mod gate;
 pub mod lexical;
 pub mod ports;
+pub mod remote_leaf;
 pub mod seed;
 pub mod vector;
 
@@ -15,4 +16,5 @@ pub use engine::{SearchEngine, SweepOutcome};
 pub use gate::{GateDecision, GateInspection, GateReason, ValueGate};
 pub use lexical::TantivyLexicalIndex;
 pub use ports::{LexicalIndex, VectorIndex};
+pub use remote_leaf::HttpRemoteLeafClient;
 pub use vector::HybridVectorStore;

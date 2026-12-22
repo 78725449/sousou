@@ -93,7 +93,19 @@ pub struct SearchEngine {
 
 impl SearchEngine {
     pub async fn initialize(config: &AppConfig, storage: Arc<dyn StorageRepository>) -> Result<Arc<Self>> {
-        Self::initialize_with_remote_leaf(config, storage, None).await
+        let remote_leaf: Option<Arc<dyn RemoteLeafClient>> = if config.remote_leaves.is_empty() {
+            None
+        } else {
+            info!(
+                peers = config.remote_leaves.len(),
+                "Remote leaf routing enabled (SOUSOU_REMOTE_LEAVES)"
+            );
+            Some(Arc::new(crate::remote_leaf::HttpRemoteLeafClient::new(
+                &config.remote_leaves,
+                config.leaf_api_token.clone(),
+            )))
+        };
+        Self::initialize_with_remote_leaf(config, storage, remote_leaf).await
     }
 
     /// B02: construct SearchEngine through index ports. Local initialization and remote
@@ -419,6 +431,16 @@ impl SearchEngine {
     /// B06: facet counts over a local fast field.
     pub fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
         self.lexical.facet_counts(field)
+    }
+
+    /// B08：作为远端 leaf 被 root 调用时，只读本地词法快照并返回候选。
+    pub async fn retrieve_local_leaf(
+        &self,
+        query: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> Result<Vec<RecalledCandidate>> {
+        self.pipeline.retrieve_local_lexical(query, request, limit).await
     }
 
     /// B05: process-local search overload / resource-pool metrics.

@@ -28,7 +28,7 @@ pub mod user;
 
 pub use collector::*;
 pub use peer_identity::*;
-pub use config::{AppConfig, BotEndpointConfig, EmbeddingMode, RankingWeights, SharedWeights};
+pub use config::{AppConfig, BotEndpointConfig, EmbeddingMode, RankingWeights, RemoteLeafPeer, SharedWeights, parse_remote_leaf_peers};
 pub use error::{Result, SousouError};
 pub use index_contract::*;
 pub use ads::*;
