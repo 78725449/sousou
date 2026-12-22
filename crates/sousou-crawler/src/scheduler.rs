@@ -419,8 +419,17 @@ impl ThreeChannelCrawler {
                     0
                 };
                 // F 后置通知：只有全量/群档案完成事件发生后才通知提交人（人工通过不提前通知 F）。
+                // F 完成同时激活 Bot 管理员的增量监听（仅当 Bot 当前是管理员）。
                 if is_full && !held {
                     self.notify_admission_approved(&admission, &peer_title).await;
+                    if sousou_core::collector::activate_subject_collection(
+                        self.engine.storage.as_ref(),
+                        &uname,
+                    )
+                    .await
+                    {
+                        tracing::info!("collector activated for @{uname} after full collection");
+                    }
                 }
                 if held || !is_full {
                     return Ok(CrawlOutcome::Indexed(count));

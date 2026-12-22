@@ -7,9 +7,9 @@
 ## 0. 结论
 
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
-- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B04 与 B07 已收口**，其余完成状态以 §5 为准。
+- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B04、B07 与 D02 已收口**，其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
-- **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算仍待做；采集来源仍按 `source` 字符串硬编码（无第三方搜索适配器）；`SubjectCollector` 的群消息增量与 F 后自动监听仍待收尾。B04 快照/游标/删除宽限与 B07 发布锁/原子 checkpoint/time-to-search 已按 §5.1 收口。
+- **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算仍待做；采集来源仍按 `source` 字符串硬编码（无第三方搜索适配器）；共享更新队列 / RateLimitBudget 仍待 D03。B04 快照/游标/删除宽限、B07 发布锁/原子 checkpoint/time-to-search 与 D02 主体增量采集已按 §5.1 收口。
 
 ## 1. 已对齐项（核对后保留）
 
@@ -128,6 +128,11 @@
 
 ### 5.1 已完成（代码 + 全量测试通过）
 
+- **D02 主体增量采集收口（2026-12-22 完成）**：
+  - 主体身份统一：`sousou-core::peer_identity` 成为 `deterministic_peer_id` 单一实现（Web 镜像 / MTProto / Bot 共用），文档 `doc_id = msg:{peer_id}:{msg_id}`、`peer_id`、`AdmissionReview.chat_id` 一律用规范主体 ID；Telegram 真实 chat_id 只留在 `GroupSettings`；后台审核 / 内容 / 榜单与 Bot 群设置改为按公开用户名 join（`find_group_settings_by_username`）。
+  - `SubjectCollector` 状态机：`inactive / active / admin_lost / permission_lost`；`my_chat_member` 写入管理员权限快照（`can_*`）、加入/升权/降权/移出分别落状态；只有 Bot 管理员 + 主体已全量收录（F/E/D）且未失权才可采集（G 不启动增量）；F 完成时调度器自动把监听置 `active`；失权立即停采并经统一通知层 `collector_stopped` 模板通知群主/频道主。
+  - 增量入口：`sousou-bot::collector` 统一把 `channel_post` / `edited_channel_post` / 群消息 / 编辑群消息转为同一 `IndexedDocument` 走 `ingest_document`（同 doc_id upsert 幂等，不新建内容对象）；群内搜索触发词（/s 与 prefix/all 触发）不进入内容库；不改变群内搜索、封禁、验证、欢迎等既有行为。
+  - 验证：`sousou-core` collector 纯函数测试（门禁矩阵 / 成员状态迁移）、`sousou-bot` collector 测试（规范 ID / 标题、群搜索触发不归档、同消息幂等 upsert）、`sousou-storage/tests/collector.rs`（F 后仅管理员激活、用户名 join）；`cargo test --workspace` 全绿。
 - **R0 标注层收口（GAP-A01~A07）**：
   - A01 来源优先级守卫：`sousou-core::annotation::can_supersede` + Memory / PG `upsert_annotations` 双侧守卫（低优先级 / 人工硬红线不可覆盖）；补充存储与 HTTP 重打测试；
   - A02 AI / 人工结论入标注：`annotate_peer` 区分 `Rule / Model / Human`，人工显式 false 可覆盖 AI true；采集 `record_admission_result` 与后台 `admin_review_admission` 均写入 peer annotations；
@@ -164,7 +169,6 @@
 - **C03**：MiniApp 发现页已接 `POST /api/webapp/discovery/events`（验签用户；served / impression / click 统一写 traffic_events 并按用户+日去重），`feed.js` 在切换分类时回写 served、点击关键词时回写 click；日报入队时也已记 served（按用户+日去重），点击回写仍待 Telegram 侧能力。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
 - **D03**：已支持 `SOUSOU_NODE_ROLES`（`crawler / scheduler / ingress`，未设置时默认全部角色，兼容 Node 0）；仍缺共享 `RateLimitBudget`、独立 `TaskLease` 类型、共享更新队列。
-- **D02**：已落 `SubjectCollector` 领域对象；`GroupSettings` 增 `bot_permissions` 权限快照 / `collector_state`（active / admin_lost / inactive）/ `collector_verified_at`（迁移 0052，Memory+PG）；`my_chat_member` 在加入 / 升降权 / 移除时更新状态。已监听 `channel_post` / `edited_channel_post` 并经 `ingest_document` 走同一入库/标注/索引链路（仅 Bot 管理员频道）。**仍缺**：群消息归档增量与 F 后自动启动监听。
 - **D01**：已落 `SourceAdapter` / `SourceRegistry` 基类与 `TextLinkSource`（从第三方 Bot 回复 / 搜索群文本提取公开链接，带单测）；现有 scheduler 尚未全部迁入注册表，第三方搜索群 / Bot 自动执行适配器未接。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
 
@@ -172,7 +176,6 @@
 
 - **C03 收尾**：日报曝光 / 点击回写未接。
 - **D01**：`SourceAdapter` / `CrawlSource` 采集来源适配器化、第三方搜索群 / Bot / 关键词采集未实现。
-- **D02 收尾**：群消息归档增量与 F 后自动启动监听未实现（频道帖增量已落）。
 - **D03 收尾**：共享 `RateLimitBudget`、独立 `TaskLease` 类型、共享更新队列未做（角色配置已落）。
 - **D04**：`DocProcessor` 入库模块化未抽离（本轮只做到标注单次计算 + 投影）。
 - **E01~E04**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分、通知资格链未做。

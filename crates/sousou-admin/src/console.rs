@@ -794,9 +794,17 @@ async fn admin_list_users(
         .into_iter()
         .map(|r| (r.chat_id, r))
         .collect();
-    let settings_by_chat: std::collections::HashMap<i64, GroupSettings> = all_settings
+    // 主体 join key 是公开用户名（peer.username ↔ group_settings.chat_username），
+    // 不是 Telegram 会话 ID（group_settings.chat_id）。
+    let settings_by_username: std::collections::HashMap<String, GroupSettings> = all_settings
         .into_iter()
-        .map(|g| (g.chat_id, g))
+        .filter_map(|g| {
+                let key = g
+                    .chat_username
+                    .as_deref()
+                    .map(|u| u.trim().trim_start_matches('@').to_ascii_lowercase())?;
+                Some((key, g))
+            })
         .collect();
     for view in all_peers {
         let peer_id = view.peer.id;
@@ -805,8 +813,13 @@ async fn admin_list_users(
             .map(|r| r.submitted_by)
             .filter(|uid| *uid > 0)
             .or_else(|| {
-                settings_by_chat
-                    .get(&peer_id)
+                view.peer
+                    .username
+                    .as_deref()
+                    .and_then(|u| {
+                        settings_by_username
+                            .get(&u.trim().trim_start_matches('@').to_ascii_lowercase())
+                    })
                     .map(|g| g.owner_tg_uid)
                     .filter(|uid| *uid > 0)
             });
@@ -1397,8 +1410,16 @@ async fn list_reports(
         .list_group_settings()
         .await
         .unwrap_or_default();
-    let settings_by_chat: std::collections::HashMap<i64, GroupSettings> =
-        settings.into_iter().map(|g| (g.chat_id, g)).collect();
+    let settings_by_username: std::collections::HashMap<String, GroupSettings> = settings
+        .into_iter()
+        .filter_map(|g| {
+                let key = g
+                    .chat_username
+                    .as_deref()
+                    .map(|u| u.trim().trim_start_matches('@').to_ascii_lowercase())?;
+                Some((key, g))
+            })
+        .collect();
 
     let mut doc_cache: std::collections::HashMap<String, Option<IndexedDocument>> =
         std::collections::HashMap::new();
@@ -1477,7 +1498,14 @@ async fn list_reports(
             .map(|v| v.peer.id)
             .or_else(|| doc.as_ref().map(|d| d.peer_id));
         let review = peer_id.and_then(|id| reviews_by_chat.get(&id));
-        let gs = peer_id.and_then(|id| settings_by_chat.get(&id));
+        let gs = peer_view
+            .as_ref()
+            .and_then(|v| v.peer.username.as_deref())
+            .or_else(|| doc.as_ref().and_then(|d| d.peer_username.as_deref()))
+            .and_then(|u| {
+                settings_by_username
+                    .get(&u.trim().trim_start_matches('@').to_ascii_lowercase())
+            });
         let channel = review
             .map(|r| {
                 r.source_bot_username
@@ -2761,7 +2789,7 @@ pub async fn admin_list_ranking_entries(
     for r in resolved {
         let ResolvedEntry { entry: e, doc, peer } = r;
         let settings = match &peer {
-            Some(p) => st.engine.storage.get_group_settings(p.id).await.ok().flatten(),
+            Some(p) => group_settings_for_peer(st.engine.storage.as_ref(), p.id).await,
             None => None,
         };
         let channel = peer
@@ -3396,14 +3424,20 @@ pub async fn admin_collection_items(
             .unwrap_or_default();
         let reviews_by_chat: std::collections::HashMap<i64, AdmissionReview> =
             reviews.into_iter().map(|r| (r.chat_id, r)).collect();
-        let settings_by_chat: std::collections::HashMap<i64, GroupSettings> = st
+        let settings_by_username: std::collections::HashMap<String, GroupSettings> = st
             .engine
             .storage
             .list_group_settings()
             .await
             .unwrap_or_default()
             .into_iter()
-            .map(|g| (g.chat_id, g))
+            .filter_map(|g| {
+                let key = g
+                    .chat_username
+                    .as_deref()
+                    .map(|u| u.trim().trim_start_matches('@').to_ascii_lowercase())?;
+                Some((key, g))
+            })
             .collect();
         for d in docs {
             if let Some(target) = resource_peer_id {
@@ -3427,8 +3461,12 @@ pub async fn admin_collection_items(
                 .map(|r| r.submitted_by)
                 .filter(|uid| *uid > 0)
                 .or_else(|| {
-                    settings_by_chat
-                        .get(&d.peer_id)
+                    peer.and_then(|p| p.username.as_deref())
+                        .or(d.peer_username.as_deref())
+                        .and_then(|u| {
+                            settings_by_username
+                                .get(&u.trim().trim_start_matches('@').to_ascii_lowercase())
+                        })
                         .map(|g| g.owner_tg_uid)
                         .filter(|uid| *uid > 0)
                 });
@@ -4007,7 +4045,7 @@ pub async fn admin_update_peer_settings(
     Path(chat_id): Path<i64>,
     Json(body): Json<PeerSettingsReq>,
 ) -> ApiResult {
-    let Some(mut gs) = st.engine.storage.get_group_settings(chat_id).await? else {
+    let Some(mut gs) = group_settings_for_peer(st.engine.storage.as_ref(), chat_id).await else {
         return Err(ApiError::bad_request(
             "该频道/群组尚未由机器人接管，无法修改设置",
         ));
@@ -4088,7 +4126,7 @@ pub async fn admin_update_peer_settings(
 }
 
 pub async fn admin_claim_peer(State(st): State<AdminState>, Path(chat_id): Path<i64>) -> ApiResult {
-    if st.engine.storage.get_group_settings(chat_id).await?.is_some() {
+    if group_settings_for_peer(st.engine.storage.as_ref(), chat_id).await.is_some() {
         return Err(ApiError::bad_request("该频道/群组已被接管"));
     }
     let Some(peer) = st.engine.storage.get_peer(chat_id).await? else {
@@ -4217,7 +4255,7 @@ pub async fn admin_quick_peer(
         changed.push(format!("hot_category={category:?}"));
     }
     if let Some(promo) = body.get("self_promo").and_then(Value::as_bool) {
-        let gs = st.engine.storage.get_group_settings(peer_id).await?;
+        let gs = group_settings_for_peer(st.engine.storage.as_ref(), peer_id).await;
         let mut gs = match gs {
             Some(g) => g,
             None => {
@@ -4269,6 +4307,27 @@ pub async fn admin_quick_peer(
     Ok(Json(json!({ "ok": true, "changes": changed })))
 }
 
+
+/// 以主体（TgPeer.id）解析对应的 Bot 群设置：公开用户名是规范 join key，
+/// 找不到时再退回按会话 ID 直查（兼容尚无用户名的历史行）。
+async fn group_settings_for_peer(
+    storage: &dyn sousou_core::StorageRepository,
+    peer_id: i64,
+) -> Option<GroupSettings> {
+    if let Some(peer) = storage.get_peer(peer_id).await.ok().flatten() {
+        if let Some(uname) = peer.username.as_deref() {
+            if let Some(gs) = storage
+                .find_group_settings_by_username(uname)
+                .await
+                .ok()
+                .flatten()
+            {
+                return Some(gs);
+            }
+        }
+    }
+    storage.get_group_settings(peer_id).await.ok().flatten()
+}
 
 fn submission_capabilities(gs: Option<&GroupSettings>) -> Vec<Value> {
     let flag = |key: &str, label: &str, on: bool| json!({ "key": key, "label": label, "on": on });
@@ -4375,14 +4434,20 @@ pub async fn admin_list_admission_reviews(
     let peer_categories = st.engine.storage.peer_hot_categories(&ids_all).await.unwrap_or_default();
     let hot_categories = st.engine.storage.list_hot_categories().await.unwrap_or_default();
     let category_map: HashMap<i64, &HotCategory> = hot_categories.iter().map(|c| (c.id, c)).collect();
-    let settings_map: HashMap<i64, GroupSettings> = st
+    let settings_by_username: HashMap<String, GroupSettings> = st
         .engine
         .storage
         .list_group_settings()
         .await
         .unwrap_or_default()
         .into_iter()
-        .map(|g| (g.chat_id, g))
+        .filter_map(|g| {
+                let key = g
+                    .chat_username
+                    .as_deref()
+                    .map(|u| u.trim().trim_start_matches('@').to_ascii_lowercase())?;
+                Some((key, g))
+            })
         .collect();
 
     let channel_names = channel_names_map(&st).await;
@@ -4460,7 +4525,13 @@ pub async fn admin_list_admission_reviews(
     let mut out: Vec<Value> = Vec::with_capacity(rows.len());
     for (review, lifecycle) in rows {
         let peer = peers.get(&review.chat_id);
-        let settings = settings_map.get(&review.chat_id);
+        let settings = review
+            .chat_username
+            .as_deref()
+            .or_else(|| peer.and_then(|p| p.username.as_deref()))
+            .and_then(|u| {
+                settings_by_username.get(&u.trim().trim_start_matches('@').to_ascii_lowercase())
+            });
         let live_bot_admin = settings.map(|g| g.bot_is_admin).unwrap_or(review.bot_admin);
         let wait_hours = review
             .created_at
@@ -4625,7 +4696,12 @@ pub async fn admin_review_admission(
         if !review.bot_admin {
             return Err(ApiError::bad_request("机器人不是群组/频道管理员，不能通过收录"));
         }
-        if let Some(gs) = st.engine.storage.get_group_settings(review.chat_id).await? {
+        if let Some(gs) = st
+            .engine
+            .storage
+            .find_group_settings_by_username(review.chat_username.as_deref().unwrap_or(""))
+            .await?
+        {
             if !gs.bot_is_admin {
                 return Err(ApiError::bad_request("机器人已被取消管理员，不能通过收录"));
             }
@@ -4787,10 +4863,12 @@ pub async fn apply_group_indexing(
     } else {
         "group"
     };
+    // 审核记录以主体规范 ID 为主键（与 TgPeer.id / 文档 peer_id / 采集侧一致）。
+    let canonical_peer_id = sousou_core::peer_identity::peer_id_for_username(username);
     if let Some(existing) = st
         .engine
         .storage
-        .get_admission_review_by_chat(gs.chat_id)
+        .get_admission_review_by_chat(canonical_peer_id)
         .await?
     {
         if existing.flow_status == "approved" || !existing.tier.is_empty() {
@@ -4813,7 +4891,7 @@ pub async fn apply_group_indexing(
         .storage
         .upsert_admission_review(&AdmissionReview {
             id: 0,
-            chat_id: gs.chat_id,
+            chat_id: canonical_peer_id,
             chat_username: Some(username.trim_start_matches('@').to_string()),
             chat_title: gs.chat_title.clone(),
             kind: kind.to_string(),

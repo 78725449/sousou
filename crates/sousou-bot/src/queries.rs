@@ -243,12 +243,16 @@ pub async fn owner_growth(engine: &SearchEngine, uid: i64) -> OwnerGrowthData {
             "assist": gnum("assist"),
             "share_search": gnum("share_search"),
         });
-        let submission = engine
-            .storage
-            .get_admission_review_by_chat(gs.chat_id)
-            .await
-            .ok()
-            .flatten();
+        // 审核记录主键是主体规范 ID（TgPeer.id），不是 Telegram 会话 ID。
+        let submission = match peer.as_ref().map(|p| p.id) {
+            Some(peer_id) => engine
+                .storage
+                .get_admission_review_by_chat(peer_id)
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
         let submission_status = submission.as_ref().map(|s| s.flow_status.clone()).unwrap_or_default();
         let mut optimizable = 0i64;
         if gs.welcome_config.is_none() {

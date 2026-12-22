@@ -35,6 +35,13 @@ pub const TEMPLATES: &[NotifyTemplateSpec] = &[
         vars: &["频道名", "评级"],
     },
     NotifyTemplateSpec {
+        key: "collector_stopped",
+        label: "增量采集已停止",
+        description: "Bot 被移出或被取消管理员后通知群主/频道主，提示增量采集已停止",
+        default: "⚠️ <b>增量采集已停止</b>\n\n{频道名}\n原因：{原因}\n请将机器人重新设为管理员以恢复增量采集。",
+        vars: &["频道名", "原因"],
+    },
+    NotifyTemplateSpec {
         key: "admission_rejected",
         label: "收录驳回",
         description: "频道/群组收录审核驳回后通知提交人（带原因）",

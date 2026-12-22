@@ -353,6 +353,12 @@ impl TgPeer {
         matches!(self.tier.trim().to_ascii_uppercase().as_str(), "D" | "E" | "F" | "G")
     }
 
+    /// 全量收录（F 及 F 后生命周期 E/D）且当前对外可见：Bot 管理员增量监听的前提。
+    pub fn is_full_collected(&self) -> bool {
+        self.is_indexed()
+            && matches!(self.tier.trim().to_ascii_uppercase().as_str(), "D" | "E" | "F")
+    }
+
     /// 搜索层级：D=4 > E=3 > F=2 > G=1 > 未评级=0。
     pub fn search_tier_rank(&self) -> u8 {
         match self.tier.trim().to_ascii_uppercase().as_str() {
@@ -2022,12 +2028,17 @@ pub struct SubjectCollector {
     pub bot_username: String,
     pub is_admin: bool,
     pub admin_permissions: serde_json::Value,
-    /// active | admin_lost | permission_lost | inactive
+    /// inactive | active | admin_lost | permission_lost
     pub collector_state: String,
     pub last_verified_at: Option<DateTime<Utc>>,
 }
 
 impl SubjectCollector {
+    pub const INACTIVE: &'static str = "inactive";
+    pub const ACTIVE: &'static str = "active";
+    pub const ADMIN_LOST: &'static str = "admin_lost";
+    pub const PERMISSION_LOST: &'static str = "permission_lost";
+
     pub fn from_settings(chat_id: i64, bot_username: &str, gs: &GroupSettings) -> Self {
         Self {
             chat_id,
@@ -2035,14 +2046,22 @@ impl SubjectCollector {
             is_admin: gs.bot_is_admin,
             admin_permissions: gs.bot_permissions.clone(),
             collector_state: if gs.collector_state.trim().is_empty() {
-                if gs.bot_is_admin { "active".to_string() } else { "inactive".to_string() }
+                Self::INACTIVE.to_string()
             } else {
-                gs.collector_state.clone()
+                gs.collector_state.trim().to_string()
             },
             last_verified_at: gs.collector_verified_at,
         }
     }
     pub fn can_collect(&self) -> bool {
-        self.is_admin && self.collector_state == "active"
+        self.is_admin && self.collector_state == Self::ACTIVE
+    }
+    /// 是否允许主体增量采集：Bot 是管理员 + 主体已全量收录（F/E/D）+ 未标记失权。
+    /// `inactive` 表示“尚未到 F 或等待激活”，一旦主体已是 F 即可采集（由采集管线回写 active）。
+    pub fn can_collect_subject(&self, peer: &TgPeer) -> bool {
+        self.is_admin
+            && peer.is_full_collected()
+            && self.collector_state != Self::ADMIN_LOST
+            && self.collector_state != Self::PERMISSION_LOST
     }
 }

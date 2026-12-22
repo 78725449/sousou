@@ -239,6 +239,7 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
 
     let handler = dptree::entry()
         .branch(Update::filter_message().endpoint(handle_message))
+        .branch(Update::filter_edited_message().endpoint(handle_edited_message))
         .branch(Update::filter_channel_post().endpoint(handle_channel_post))
         .branch(Update::filter_edited_channel_post().endpoint(handle_channel_post))
         .branch(Update::filter_callback_query().endpoint(crate::callbacks::handle_callback))
@@ -805,6 +806,12 @@ async fn handle_message(
         }
     }
 
+    // 主体增量采集：Bot 管理员所在且已全量收录（F/E/D）的群，成员消息（含仅媒体）走同一入库管线。
+    // 只归档，不影响群内搜索、封禁、验证与欢迎等原有行为。
+    if is_group {
+        let _ = crate::collector::archive_incoming_message(&ctx, &msg).await;
+    }
+
     let Some(raw_text) = msg.text() else {
         return Ok(());
     };
@@ -1052,29 +1059,44 @@ async fn handle_message(
                     .unwrap_or(true);
                 if allowed {
                     let members = bot.get_chat_member_count(msg.chat.id).await.unwrap_or(0);
-                    let peer = TgPeer {
-                        id: msg.chat.id.0,
-                        username: Some(uname.to_string()),
-                        invite_hash: None,
-                        peer_type: "group".to_string(),
-                        title: msg.chat.title().unwrap_or(uname).to_string(),
-                        about: String::new(),
-                        member_count: members.min(i32::MAX as u32) as i32,
-                        online_count: 0,
-                        avg_views: 0.0,
-                        active_posters_ratio: 0.1,
-                        tgcred_score: 0.25,
-                        impersonation_risk: false,
-                        is_nsfw: false,
-                        simhash: 0,
-                        status: PEER_STATUS_INDEXED.to_string(),
-                        tier: "E".to_string(),
-                        tier_since: Some(chrono::Utc::now()),
-                        quality_score: 0.5,
-                        resident_account_id: None,
-                        last_crawled_msg_id: msg.id.0,
-                        last_message_at: Some(Utc::now()),
-                        updated_at: Utc::now(),
+                    // 主体规范 ID：与 Web 镜像 / MTProto 抓取同一派生规则，不按 Telegram 会话 ID 另建一条。
+                    let peer_id = sousou_core::peer_identity::peer_id_for_username(uname);
+                    let existing = ctx.engine.storage.get_peer(peer_id).await.ok().flatten();
+                    let peer = if let Some(mut peer) = existing {
+                        // 同一主体已由采集侧建立：只刷新活跃字段，不覆盖已有评级/状态。
+                        peer.member_count = members.min(i32::MAX as u32) as i32;
+                        if let Some(title) = msg.chat.title() {
+                            peer.title = title.to_string();
+                        }
+                        peer.last_message_at = Some(Utc::now());
+                        peer.updated_at = Utc::now();
+                        peer
+                    } else {
+                        TgPeer {
+                            id: peer_id,
+                            username: Some(uname.to_ascii_lowercase()),
+                            invite_hash: None,
+                            peer_type: "group".to_string(),
+                            title: msg.chat.title().unwrap_or(uname).to_string(),
+                            about: String::new(),
+                            member_count: members.min(i32::MAX as u32) as i32,
+                            online_count: 0,
+                            avg_views: 0.0,
+                            active_posters_ratio: 0.1,
+                            tgcred_score: 0.25,
+                            impersonation_risk: false,
+                            is_nsfw: false,
+                            simhash: 0,
+                            status: PEER_STATUS_INDEXED.to_string(),
+                            // 未走初筛/收录流程：不预置评级（评级由收录管线决定）。
+                            tier: String::new(),
+                            tier_since: None,
+                            quality_score: 0.5,
+                            resident_account_id: None,
+                            last_crawled_msg_id: msg.id.0,
+                            last_message_at: Some(Utc::now()),
+                            updated_at: Utc::now(),
+                        }
                     };
                     let _ = ctx.engine.ingest_peer(peer).await;
                 }
@@ -2175,60 +2197,7 @@ async fn ensure_group_settings(
     gs
 }
 
-/// 将 Bot 管理员收到的频道新帖 / 编辑帖转为统一内容文档（走同一入库 / 标注 / 索引管线）。
-fn channel_post_to_document(msg: &Message, username: &str, peer_title: &str) -> IndexedDocument {
-    let chat_id = msg.chat.id.0;
-    let msg_id = msg.id.0 as i64;
-    let text = msg.text().or_else(|| msg.caption()).unwrap_or("").trim().to_string();
-    let first_line = text.lines().next().unwrap_or("").trim();
-    let title = if first_line.is_empty() {
-        format!("{} · {}", peer_title, msg_id)
-    } else {
-        first_line.chars().take(120).collect()
-    };
-    let doc_kind = if msg.video().is_some() {
-        DocKind::Video
-    } else if msg.photo().is_some() {
-        DocKind::Photo
-    } else if msg.audio().is_some() {
-        DocKind::Audio
-    } else if msg.sticker().is_some() {
-        DocKind::Sticker
-    } else if msg.document().is_some() {
-        DocKind::File
-    } else {
-        DocKind::Post
-    };
-    IndexedDocument {
-        doc_id: format!("msg:{chat_id}:{msg_id}"),
-        doc_kind,
-        peer_id: chat_id,
-        peer_username: Some(username.to_string()),
-        peer_title: peer_title.to_string(),
-        message_id: Some(msg_id),
-        url: format!("https://t.me/{username}/{msg_id}"),
-        title,
-        body: text,
-        media_codes: Vec::new(),
-        media_meta: MediaMeta::default(),
-        media_fingerprint: 0,
-        is_nsfw: false,
-        has_vector: false,
-        tier: String::new(),
-        views: 0,
-        forwards: 0,
-        replies: 0,
-        impressions: 0,
-        clicks: 0,
-        simhash: 0,
-        status: PEER_STATUS_INDEXED.to_string(),
-        gate_reason: String::new(),
-        published_at: msg.date,
-        indexed_at: Utc::now(),
-    }
-}
-
-/// Bot 管理员增量采集：监听已收录频道的新帖与编辑帖（同一 doc_id upsert，天然幂等）。
+/// Bot 管理员增量采集：频道新帖 / 编辑帖统一走 collector 适配层（同一 doc_id upsert，天然幂等）。
 async fn handle_channel_post(
     _bot: TgBot,
     msg: Message,
@@ -2238,27 +2207,45 @@ async fn handle_channel_post(
     if !msg.chat.is_channel() {
         return Ok(());
     }
-    let chat_id = msg.chat.id.0;
-    let Some(gs) = ctx.engine.storage.get_group_settings(chat_id).await.ok().flatten() else {
-        return Ok(());
-    };
-    if !gs.bot_is_admin {
-        return Ok(());
-    }
-    let Some(username) = msg
-        .chat
-        .username()
-        .map(|u| u.trim().trim_start_matches('@').to_string())
-        .filter(|u| !u.is_empty())
-    else {
-        return Ok(());
-    };
-    let peer_title = msg.chat.title().unwrap_or(&username).to_string();
-    let doc = channel_post_to_document(&msg, &username, &peer_title);
-    if let Err(e) = ctx.engine.ingest_document(doc).await {
-        tracing::warn!("channel post ingest failed for {chat_id}/{}: {e}", msg.id.0);
+    let _ = crate::collector::archive_incoming_message(&ctx, &msg).await;
+    Ok(())
+}
+
+/// 群消息编辑：只做增量归档（同 doc_id upsert），不触发搜索 / 命令逻辑。
+async fn handle_edited_message(
+    _bot: TgBot,
+    msg: Message,
+    ctx: BotRuntimeContext,
+) -> std::result::Result<(), teloxide::RequestError> {
+    let ctx = live_ctx(ctx);
+    if msg.chat.is_group() || msg.chat.is_supergroup() {
+        let _ = crate::collector::archive_incoming_message(&ctx, &msg).await;
     }
     Ok(())
+}
+
+/// 增量监听停止通知（统一通知层：bot_jobs + notify_templates）。
+async fn notify_collector_stopped(ctx: &BotRuntimeContext, gs: &GroupSettings, reason: &str) {
+    if gs.owner_tg_uid <= 0 {
+        return;
+    }
+    let title = if gs.chat_title.trim().is_empty() {
+        gs.chat_username
+            .clone()
+            .unwrap_or_else(|| format!("#{}", gs.chat_id))
+    } else {
+        gs.chat_title.clone()
+    };
+    crate::jobs::enqueue_notify(
+        ctx.engine.storage.as_ref(),
+        &ctx.endpoint.username,
+        gs.owner_tg_uid,
+        "collector_stopped",
+        serde_json::json!({ "频道名": title, "原因": reason }),
+        &format!("collector_stopped:{}:{}", gs.chat_id, Utc::now().timestamp()),
+        None,
+    )
+    .await;
 }
 
 /// Fires when the bot itself is added to or removed from a chat.
@@ -2279,17 +2266,30 @@ async fn handle_my_chat_member(
     }
     let joined = upd.new_chat_member.is_present() && !upd.old_chat_member.is_present();
     let left = !upd.new_chat_member.is_present() && upd.old_chat_member.is_present();
-    // Telegram also sends my_chat_member when the bot is promoted/demoted; keep this
-    // flag in sync so the Mini App can enforce the "bot must be an admin" precondition.
+    // Telegram also sends my_chat_member when the bot is promoted/demoted; keep admin state,
+    // permission snapshot and SubjectCollector state in sync.
     let bot_admin = upd.new_chat_member.is_present() && upd.new_chat_member.is_privileged();
+    let perms = crate::collector::permission_snapshot(&upd.new_chat_member);
+    let verified_at = Some(chrono::Utc::now());
     if left {
         if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(chat.id.0).await {
+            let was_admin = gs.bot_is_admin;
             gs.trigger_mode = "off".to_string();
             gs.bot_is_admin = false;
-            gs.collector_state = "admin_lost".to_string();
-            gs.bot_permissions = serde_json::json!({"is_admin": false});
-            gs.collector_verified_at = Some(chrono::Utc::now());
+            gs.collector_state = sousou_core::collector::collector_state_after_membership(
+                &gs.collector_state,
+                was_admin,
+                true,
+                false,
+                false,
+            )
+            .to_string();
+            gs.bot_permissions = perms;
+            gs.collector_verified_at = verified_at;
             let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+            if was_admin {
+                notify_collector_stopped(&ctx, &gs, "机器人已被移出群组/频道").await;
+            }
         }
         info!("@{} was removed from group {}", ctx.endpoint.username, chat.id.0);
         return Ok(());
@@ -2326,14 +2326,40 @@ async fn handle_my_chat_member(
     }
     let adder_is_admin = is_chat_admin(&bot, chat.id, adder).await;
     let mut gs = ensure_group_settings(&bot, &ctx, chat, adder_is_admin.then_some(adder)).await;
+    let was_admin = gs.bot_is_admin;
+    let full_collected = match gs.chat_username.as_deref() {
+        Some(uname) if !uname.trim().is_empty() => ctx
+            .engine
+            .storage
+            .find_peer_by_username(uname)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.is_full_collected()),
+        _ => false,
+    };
+    let new_state = sousou_core::collector::collector_state_after_membership(
+        &gs.collector_state,
+        was_admin,
+        false,
+        bot_admin,
+        full_collected,
+    )
+    .to_string();
+    let perms_changed = gs.bot_permissions != perms;
     if gs.bot_is_admin != bot_admin
-        || gs.collector_state != if bot_admin { "active" } else { "admin_lost" }
+        || gs.collector_state != new_state
+        || perms_changed
+        || gs.collector_verified_at.is_none()
     {
         gs.bot_is_admin = bot_admin;
-        gs.collector_state = if bot_admin { "active" } else { "admin_lost" }.to_string();
-        gs.bot_permissions = serde_json::json!({"is_admin": bot_admin});
-        gs.collector_verified_at = Some(chrono::Utc::now());
+        gs.collector_state = new_state;
+        gs.bot_permissions = perms;
+        gs.collector_verified_at = verified_at;
         let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+    }
+    if was_admin && !bot_admin {
+        notify_collector_stopped(&ctx, &gs, "机器人被取消管理员权限").await;
     }
     if !joined {
         return Ok(());
@@ -3175,9 +3201,26 @@ async fn submit_target_flow(
             .await
             .map(|n| n as i32)
             .unwrap_or(0);
+        // 审核记录以主体规范 ID 为主键（与 TgPeer.id / 文档 peer_id / 采集侧一致），
+        // Telegram 真实会话 ID 只留在 GroupSettings 里供 Bot API 调用。
+        let peer_id = sousou_core::peer_identity::peer_id_for_username(username);
+        let full_collected = ctx
+            .engine
+            .storage
+            .find_peer_by_username(username)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.is_full_collected());
         if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(chat_id.0).await {
             if !gs.bot_is_admin {
                 gs.bot_is_admin = true;
+                gs.collector_state = if full_collected {
+                    SubjectCollector::ACTIVE.to_string()
+                } else {
+                    SubjectCollector::INACTIVE.to_string()
+                };
+                gs.collector_verified_at = Some(Utc::now());
                 let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
             }
         }
@@ -3185,7 +3228,7 @@ async fn submit_target_flow(
         let existing = ctx
             .engine
             .storage
-            .get_admission_review_by_chat(chat_id.0)
+            .get_admission_review_by_chat(peer_id)
             .await
             .ok()
             .flatten();
@@ -3209,7 +3252,7 @@ async fn submit_target_flow(
             .storage
             .upsert_admission_review(&AdmissionReview {
                 id: 0,
-                chat_id: chat_id.0,
+                chat_id: peer_id,
                 chat_username: Some(username.to_string()),
                 chat_title: chat_title.clone(),
                 kind: if is_channel { "channel" } else { "group" }.to_string(),

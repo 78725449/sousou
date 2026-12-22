@@ -5,7 +5,9 @@ pub mod earning;
 pub mod hot;
 pub mod keyword;
 pub mod keyword_rank;
+pub mod collector;
 pub mod config;
+pub mod peer_identity;
 pub mod content_boards;
 pub mod error;
 pub mod heartbeat;
@@ -21,6 +23,8 @@ pub mod traffic;
 pub mod annotation;
 pub mod user;
 
+pub use collector::*;
+pub use peer_identity::*;
 pub use config::{AppConfig, BotEndpointConfig, EmbeddingMode, RankingWeights, SharedWeights};
 pub use error::{Result, SousouError};
 pub use index_contract::*;

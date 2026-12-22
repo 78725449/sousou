@@ -2,7 +2,6 @@ use crate::discovery::{extract_snowball_targets, SnowballTarget};
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use scraper::{ElementRef, Html, Selector};
-use sha2::{Digest, Sha256};
 use sousou_core::*;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -543,13 +542,8 @@ fn finalize(out: &mut WebMirrorCrawlOutput) {
     out.forward_usernames.retain(|u| seen_fwd.insert(u.clone()));
 }
 
-pub fn deterministic_peer_id(key: &str) -> i64 {
-    let mut h = Sha256::new();
-    h.update(key.to_ascii_lowercase().as_bytes());
-    let d = h.finalize();
-    let raw = i64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]);
-    -(raw.abs() % 9_000_000_000_000 + 1_000_000_000)
-}
+// 主体规范 ID 的单一实现位于 sousou-core::peer_identity；这里保留原路径导出供采集侧与既有调用使用。
+pub use sousou_core::peer_identity::deterministic_peer_id;
 
 fn first_line_summary(body: &str, fallback: &str) -> String {
     let line = body.lines().next().unwrap_or("").trim();

@@ -163,6 +163,18 @@ pub trait StorageRepository: Send + Sync {
     async fn get_group_settings(&self, chat_id: i64) -> Result<Option<GroupSettings>>;
     /// Every group/channel the bot has taken over (admin console list).
     async fn list_group_settings(&self) -> Result<Vec<GroupSettings>>;
+    /// 按公开用户名查找 Bot 设置（主体 join key：peer.username ↔ group_settings.chat_username）。
+    async fn find_group_settings_by_username(&self, username: &str) -> Result<Option<GroupSettings>> {
+        let key = crate::peer_identity::normalize_public_username(username);
+        if key.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.list_group_settings().await?.into_iter().find(|g| {
+            g.chat_username
+                .as_deref()
+                .is_some_and(|u| crate::peer_identity::normalize_public_username(u) == key)
+        }))
+    }
     /// 某位用户的「我的群频道」：按其 owner_tg_uid 列出已绑定的群组/频道。
     async fn list_group_settings_by_owner(&self, owner_tg_uid: i64) -> Result<Vec<GroupSettings>>;
     // --- Commercial Ads & Unified Wallets ---

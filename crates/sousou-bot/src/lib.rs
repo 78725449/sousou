@@ -3,6 +3,7 @@ pub mod body_vars;
 pub mod brand;
 pub mod callbacks;
 pub mod capabilities;
+pub mod collector;
 pub mod commands;
 pub mod discover_more;
 pub mod group_modules;

@@ -106,7 +106,7 @@ Tantivy Segment/Searcher  → IndexSplit 内部实现 / IndexSnapshot
 | `FeatureProvider` / `CandidateProvider` | 规则/已有行为事件 | 表示学习、社区聚类、图候选 | 🟡 搜索侧已组件化（具体结构体 + `CandidateSource` trait）；发现页是函数；表示学习/图候选 📋 |
 | `SurfaceRenderer` | Bot / MiniApp / 日报 / 后台 | 新展示面 | 📋 未抽端口：Bot（`pages.rs`/`callbacks.rs`）、MiniApp（`feed.js`）、后台（`admin.js`）各自渲染 |
 | `NotificationAdapter` | `notify.rs` + `bot_jobs` | 其他推送渠道 | 🟡 `notify.rs` + `bot_jobs(kind=notify)` + 可编辑 `notify_templates` 已运行；单一实现，未抽 trait |
-| `BotCollector` | Bot API admin updates | 更多群管/事件源 | 📋 未实现：Bot 管理员只有布尔值，无权限快照、无 `channel_post`/群增量采集 |
+| `BotCollector` | Bot API admin updates | 更多群管/事件源 | ✅ `sousou-bot::collector`：权限快照 + `channel_post`/编辑/群消息增量；reaction 等更多事件源后续扩展 |
 
 ### 1.2 精华借鉴方向（2026-12-22 三遍审计后锁定）
 
@@ -185,7 +185,7 @@ BotInstance / CloneBotSurface / SubjectCollector
 | 文档对象 | 状态 | 说明 |
 |---|---|---|
 | Subject / Content / Rating / AdmissionReview / Visibility / IndexPolicy | ✅ | `models.rs` / `index_contract.rs` / 收录审核与四榜已在运行 |
-| SubjectCollector（Bot 管理员增量采集） | 📋 | 无该类型；`TgPeer` 只有 `is_admin` 布尔值，无权限快照/采集状态机 |
+| SubjectCollector（Bot 管理员增量采集） | ✅ | `sousou-core::models::SubjectCollector` + `sousou-core::collector` 状态机；F/E/D 后仅管理员采集；频道/群消息增量、F 后激活、失权停采与通知已落 |
 | Relation\* / InterestCluster | 📋 | 未建 |
 | UserPreference / UserBehaviorProfile / UserSignal / UserSeenState | ✅ | `sousou-core::user` + 迁移 0050 |
 | UserFeedback | 🟡 | 只有「不感兴趣」走 `traffic_events`（`not_interested`）；屏蔽/退订未独立建模（退订=偏好字段） |
@@ -374,7 +374,7 @@ Node 0（当前）
    - 广告点击仍走 `/r/<token>` 追踪；Inline Query 的 `chosen_inline_result` token 保留；自然结果的点击监控暂缺（后续再设计，不为此加中转）。
 14. **用户面只走既有交互契约**：Bot 结果消息 = 关键词搜索 + 原有分类按钮（频道/群组/视频/图片/音乐/消息/文件/机器人）用同关键词按类型重查 + 原有最新/过滤/下一页/返回；MiniApp = 输入框搜词 + 既有类型/分类切换（`facets.kind` / `branch` / `category`）。不新增筛选界面、不加与既有契约平行的过滤字段；后端增强只能让既有按钮/切换的结果更准更快，做到用户无感。
 
-> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中「Bot 管理员前提、权限快照、`channel_post`/群增量采集、共享更新队列」尚未实现（现有 `my_chat_member` 只维护管理员布尔值）；第 7 条日报的曝光/点击专属回写尚未单独接入（统一事件流已具备）；第 12 条 P0-0 仅首批落地，剩余缺口见 `docs/architecture-gap-audit-2026-12-22.md` GAP-A01~A07；第 13、14 条已实施。
+> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中 Bot 管理员前提、权限快照、`channel_post`/`edited_channel_post`/群消息与编辑增量、F 后自动激活监听、失权停采与通知已实现（共享更新队列仍待 D03）；第 7 条日报的曝光/点击专属回写尚未单独接入（统一事件流已具备）；第 12 条 P0-0 仅首批落地，剩余缺口见 `docs/architecture-gap-audit-2026-12-22.md` GAP-A01~A07；第 13、14 条已实施。
 
 ## 6. 实施顺序
 
@@ -501,8 +501,8 @@ Node 0（当前）
 - ~~克隆 BOT 没有独立子导航 / 用户列表三链接 / 每日增长抽屉~~（2026-12-21 阶段 5 已完成）；
 - **多节点未闭环**：远程 indexer/searcher 独立节点、物理 IndexSplit 分片、远程 catalog 与多 leaf fan-out 尚未实现（当前 Node 0 单目录逻辑世代；采集侧已有节点心跳、租约独占、过期接管与租约围栏回写）；MiniApp 发现页曝光/点击 UI 回写未接入；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；
-- `handle_message` 不是群消息归档器；独立 `channel_post` / 群增量采集分支未实现；Bot 权限只有布尔值，没有权限快照。
-- **文档中尚无代码对象的领域/端口（📋）**：`CrawlSource`、`RateLimitBudget`、`SearchPlan`、`SearchCoordinator`、`LeafSearcher`、`SubjectCollector`、`ProductSurface`、`SurfaceRenderer`、`NotificationAdapter`、`DocProcessor`、`IndexLifecycle`、`Retention`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`TaskLease` 目前是 `crawl_submissions` 行字段（`owner_node`/`lease_until`/`attempts`），不是独立类型。引用这些名字时须标明是设计位。
+- 频道帖 / 群消息 / 编辑消息的增量采集统一由 `sousou-bot::collector` 接管（只归档，不改变群内搜索与群管行为）；reaction 等活跃聚合事件尚未接入。
+- **文档中尚无代码对象的领域/端口（📋）**：`CrawlSource`、`RateLimitBudget`、`SearchPlan`、`SearchCoordinator`、`LeafSearcher`、`ProductSurface`、`SurfaceRenderer`、`NotificationAdapter`、`DocProcessor`、`IndexLifecycle`、`Retention`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`TaskLease` 目前是 `crawl_submissions` 行字段（`owner_node`/`lease_until`/`attempts`），不是独立类型。引用这些名字时须标明是设计位。
 - **可插拔度不足**：`HomeMixerPipeline` 的阶段是具体结构体（非 trait），新增过滤/打分/槽位策略仍需改 `sousou-algo`；发现页 Provider 是函数；新增采集源需改 `sousou-crawler` 的分流逻辑；新增展示面需改对应适配器代码。
 - **展示/用例层耦合**：`console.rs`（≈7600 行）、`admin.js`（≈7200 行）、`handlers.rs`（≈5300 行）把展示、用例编排与返回数据组装混在一起，未按第 3 节分层。
 - **角色配置化未做**：Node 角色与 worker 启动写死在 `scheduler.rs` / server 启动逻辑。
