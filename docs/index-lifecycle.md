@@ -49,7 +49,7 @@ worker 仅在有回收/裁剪时输出 info 日志；失败 warn 且不阻塞服
 
 - 物理删除仍受 `is_indexed` 立即隐藏与 `purge_after` 宽限期保护；janitor 不会在宽限期内删除游标仍可能依赖的项。
 - catalog 提交路径自身仍保留最近 20 个历史世代作为安全上限；janitor 可进一步按策略裁剪到更小值。
-- Tantivy 内部 segment merge 由其 merge policy 负责；本批不改变 merge policy，也不实现跨 split 物理 compaction（仍属物理 IndexSplit 演进项）。
+- Tantivy 内部 segment merge 由其 merge policy 负责；B12 已落物理 sharded split，但本批不改变 merge policy，也不实现跨 split 物理 compaction；对象存储仍后续。
 
 ## 验证
 

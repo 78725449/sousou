@@ -3837,7 +3837,11 @@ impl StorageRepository for MemoryStorage {
             if name != index_name {
                 continue;
             }
-            if let Some(split) = &catalog.active_split {
+            for split in catalog
+                .active_splits
+                .iter()
+                .chain(catalog.active_split.iter())
+            {
                 if split.state.eq_ignore_ascii_case("published")
                     && !out
                         .iter()

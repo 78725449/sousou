@@ -9,7 +9,7 @@
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
 - **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B01、B02、B03、B04、B05、B06、B07、C01、C02、C03、C04、D01、D02、D03、D04、E01、E02、E03、E04 已收口**，其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
-- **架构性主要剩余缺口**：物理 IndexSplit 分片；B08 已把真实远端 searcher HTTP leaf 接上，B09 已把真实远端 lexical indexer HTTP 写路径接上（见 §5.4）；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。B01~B07、C01~C05、D01~D04、E01~E05 与 R0 已按 §5.1 收口。
+- **原 28 项 GAP 与后续多节点演进已收口**：B08 接上真实远端 searcher HTTP leaf，B09 接上真实远端 lexical indexer 写路径，B10 完成 writer→indexer→root 双 leaf 闭环，B11 落索引 janitor，B12 落可配置物理 sharded `IndexSplit`（见 §5.4）；D03 的原始 Update 共享队列已评估并暂缓（见 `docs/bot-update-queue-evaluation.md`）。剩余仅为 P1/P2 可选演进项（见总纲 §10）。
 
 ## 1. 已对齐项（核对后保留）
 
@@ -285,4 +285,10 @@
   - 远端：`HttpRemoteLexicalIndex` 调用 `/api/index/lexical/janitor`，indexer 执行并回写共享 catalog；scheduler 定期 worker 用 `INDEX_JANITOR_INTERVAL_SECS`（默认 300）与 `INDEX_CATALOG_HISTORY_LIMIT`（默认 20）配置。
   - 验证：catalog `prune_history_keeps_newest_and_persists`、Tantivy `janitor_purges_expired_deletes_and_prunes_history`、remote indexer janitor 端到端测试；全仓测试通过。契约见 `docs/index-lifecycle.md`。
 
-> 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；B08/B09/B10/B11 已落真实远端 searcher leaf、lexical indexer 写路径、多节点闭环与索引 janitor（见 §5.4）。剩余架构演进项为物理 IndexSplit 分片，D03 原始 Update 共享队列按评估暂缓。
+- **B12 物理 IndexSplit / 分片词法索引（2026-12-23 完成）**：
+  - `IndexSplit.shard_id` + `IndexCatalog.active_splits`；`ShardedLexicalIndex` 每 shard 独立 Tantivy 目录/catalog/split；`SOUSOU_LEXICAL_SHARDS` 默认 1（兼容单目录），1..=64。
+  - 共享 catalog Memory/PG 展开 `active_splits`；`CandidateSource` / `CandidateSnapshot` 新增 `retrieve_split`，本地 SearchPlan 与远端 leaf 按 `split_id` 路由物理 shard；整源召回跨 shard 合并。
+  - `ShardedLexicalIndex` 异步 `LexicalIndex` 实现 FNV-1a 分片写入、跨 shard 删除、catalog/facet/janitor 汇总；默认 1 分片行为不变。
+  - 验证：`crates/sousou-index/tests/sharded_split.rs` 2 shard 发布、共享 catalog、split 级路由、跨 shard 删除、`SearchEngine::initialize` 配置接线；全仓测试通过。契约见 `docs/physical-splits.md`。
+
+> 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；B08~B12 已落真实远端 searcher leaf、lexical indexer 写路径、多节点闭环、索引 janitor 与物理 sharded IndexSplit（见 §5.4）；D03 原始 Update 共享队列按评估暂缓；P1/P2 见总纲 §10。

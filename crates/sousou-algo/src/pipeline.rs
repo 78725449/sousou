@@ -277,7 +277,7 @@ impl PinnedSearchCoordinator {
                             );
                         }
                     }
-                    match tokio::time::timeout(timeout, src.retrieve(hydrated, request, limit)).await {
+                    match tokio::time::timeout(timeout, src.retrieve_split(&split_id, hydrated, request, limit)).await {
                         Ok(Ok(batch)) => Some((name, batch)),
                         Ok(Err(e)) => {
                             tracing::warn!(target: "search_pipeline", source = name, split_id = %split_id, error = %e, "local leaf failed (fail-open)");
@@ -1638,17 +1638,35 @@ impl HomeMixerPipeline {
         }
     }
 
-    /// B08：被 root 作为远程 leaf 调用时只查本地词法快照；复用 lexical_only 协调器与既有候选契约。
-    pub async fn retrieve_local_lexical(
+    /// B08/B12：被 root 作为远程 leaf 调用时只查本地词法快照；支持按 split_id 路由到物理 shard。
+    pub async fn retrieve_local_lexical_for_split(
         &self,
+        split_id: Option<&str>,
         hydrated: &HydratedQuery,
         request: &SearchRequest,
         limit: usize,
     ) -> Result<Vec<RecalledCandidate>> {
         let coordinator = self.candidates.lexical_only();
         let pinned = coordinator.pin();
-        let plan = pinned.build_plan(limit);
-        let (merged, _) = pinned.gather_with_plan(hydrated, request, &plan).await;
+        let mut merged: HashMap<String, RecalledCandidate> = HashMap::new();
+        for leaf in pinned.leaves() {
+            let batch = match split_id {
+                Some(id) => leaf.source.retrieve_split(id, hydrated, request, limit).await,
+                None => leaf.source.retrieve(hydrated, request, limit).await,
+            };
+            if let Ok(batch) = batch {
+                for cand in batch {
+                    merged
+                        .entry(cand.document.doc_id.clone())
+                        .and_modify(|existing| {
+                            if cand.lexical_score > existing.lexical_score {
+                                *existing = cand.clone();
+                            }
+                        })
+                        .or_insert(cand);
+                }
+            }
+        }
         let mut hits: Vec<RecalledCandidate> = merged.into_values().collect();
         hits.sort_by(|a, b| {
             a.lexical_rank
@@ -1656,6 +1674,17 @@ impl HomeMixerPipeline {
                 .then_with(|| a.document.doc_id.cmp(&b.document.doc_id))
         });
         Ok(hits)
+    }
+
+    /// B08：不限定 split 的本地词法召回（兼容既有调用方）。
+    pub async fn retrieve_local_lexical(
+        &self,
+        hydrated: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> Result<Vec<RecalledCandidate>> {
+        self.retrieve_local_lexical_for_split(None, hydrated, request, limit)
+            .await
     }
 
     /// 启动时从 `app_settings` 载入统一配额（搜索与发现页共用），未配置时保持默认。
@@ -2391,6 +2420,7 @@ mod tests {
             maturity: "published".into(),
             source_id: None,
             node_id: Some(node.into()),
+            shard_id: None,
             delete_opstamp: Some(generation),
             num_merge_ops: 0,
             doc_mapping_uid: format!("sousou_lexical:v{LEXICAL_MAPPING_VERSION}"),

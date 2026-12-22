@@ -187,6 +187,9 @@ pub struct IndexSplit {
     pub source_id: Option<i64>,
     #[serde(default)]
     pub node_id: Option<String>,
+    /// B12：物理 shard 名（如 shard-0）；空 = 兼容旧的单目录 split。
+    #[serde(default)]
+    pub shard_id: Option<String>,
     #[serde(default)]
     pub delete_opstamp: Option<u64>,
     #[serde(default)]
@@ -237,6 +240,9 @@ pub struct IndexCatalog {
     pub index_name: String,
     pub doc_mapping_version: u32,
     pub active_split: Option<IndexSplit>,
+    /// B12：一个节点可发布多个物理 shard split；旧单 split catalog 保持 active_split 兼容。
+    #[serde(default)]
+    pub active_splits: Vec<IndexSplit>,
     pub history: Vec<IndexSplit>,
     pub updated_at: DateTime<Utc>,
     /// 已隐藏但仍在宽限期内的文档（持久化在 catalog.json，重启后继续生效）。
@@ -595,6 +601,7 @@ mod split_tests {
             maturity: "published".into(),
             source_id: None,
             node_id: Some(node.into()),
+            shard_id: None,
             delete_opstamp: Some(generation),
             num_merge_ops: 0,
             doc_mapping_uid: format!("sousou_lexical:v{version}"),

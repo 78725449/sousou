@@ -17,10 +17,22 @@ pub struct LocalIndexCatalog {
     /// 本地 catalog.json 持久化失败次数 / 最近错误（B01 可观测；下一次变更会重试写）。
     persist_failures: AtomicU64,
     last_persist_error: Mutex<Option<String>>,
+    /// B12：物理 shard 名；None = 单目录兼容模式。
+    shard_id: Option<String>,
 }
 
 impl LocalIndexCatalog {
     pub fn open(index_name: &str, doc_mapping_version: u32, dir_path: Option<&str>) -> Self {
+        Self::open_for_shard(index_name, doc_mapping_version, dir_path, None)
+    }
+
+    /// B12：打开物理 shard 的独立 catalog（split_id 带 shard 前缀，避免同节点世代冲突）。
+    pub fn open_for_shard(
+        index_name: &str,
+        doc_mapping_version: u32,
+        dir_path: Option<&str>,
+        shard_id: Option<&str>,
+    ) -> Self {
         let (uri, catalog_path) = match dir_path {
             Some(dir) => (dir.to_string(), Some(PathBuf::from(dir).join("catalog.json"))),
             None => (format!("ram://{index_name}"), None),
@@ -34,6 +46,7 @@ impl LocalIndexCatalog {
             index_name: index_name.to_string(),
             doc_mapping_version,
             active_split: None,
+            active_splits: Vec::new(),
             history: Vec::new(),
             updated_at: Utc::now(),
             pending_deletes: Vec::new(),
@@ -46,6 +59,7 @@ impl LocalIndexCatalog {
             state: Mutex::new(state),
             persist_failures: AtomicU64::new(0),
             last_persist_error: Mutex::new(None),
+            shard_id: shard_id.map(str::to_string),
         }
     }
 
@@ -95,7 +109,10 @@ impl LocalIndexCatalog {
             (None, None) => None,
         };
         let split = IndexSplit {
-            split_id: format!("{}:{:08}", self.index_name, generation),
+            split_id: match &self.shard_id {
+                Some(shard) => format!("{}:{}:{:08}", self.index_name, shard, generation),
+                None => format!("{}:{:08}", self.index_name, generation),
+            },
             index_name: self.index_name.clone(),
             doc_mapping_version: self.doc_mapping_version,
             uri: self.uri.clone(),
@@ -108,6 +125,7 @@ impl LocalIndexCatalog {
             maturity: "published".to_string(),
             source_id: None,
             node_id,
+            shard_id: self.shard_id.clone(),
             delete_opstamp: Some(generation),
             num_merge_ops: 0,
             doc_mapping_uid: format!("{}:v{}", self.index_name, self.doc_mapping_version),

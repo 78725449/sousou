@@ -8,7 +8,7 @@
 |---|---|---|---|
 | L1 | 用户搜索（Bot 私聊/群内/Inline + MiniApp） | 入口身份/封禁 → 建 `search_tasks` → `SearchEngine::search`（QueryHydrator→Candidate→Feature→Filter→Score→Slot→SideEffect）→ 广告（top_ad / button_sponsor / ranked_ads）→ 归因 token → 渲染 → 点击/曝光事件 + 热词 | ✅ 请求级快照 + 版本化游标 + 删除宽限（B04，page 双轨已移除）；✅ 失败分类 + FailOpenPolicy + 备份管线；✅ 标注投影进索引；✅ E01 ProductSurface / ProductPipelineConfig 共享配置与阶段报告；✅ E02 SideEffectPort（Sync 超时 / Deferred 持久化队列）。仍缺：QueryCost/资源分池与 QualityFactor 生产启用、更深候选窗口调优、分面计数；查询仍为基础布尔词法（phrase/exclude/range 待 B06） |
 | L2 | 收录审核（频道/群组） | 提交 → `admission_reviews` → 首屏探测 + rule_gate + 可选 AI 初筛 → 人工抽屉（通过/驳回）→ full 入队 → F 完成后通知 | 审核结论未落统一标注；人工修正不回写标注；规则/AI/人工无合并优先级契约 |
-| L3 | 采集入库（主动/被动） | `crawl_submissions` 队列（shallow/full）→ 租约/续约/围栏 → FetchRegistry（WebMirror / MTProto / 文章 / Bot 增量）→ 别名/规模闸门 → 规则/AI → 发布口（入库 → 发布锁 → Tantivy commit/catalog 世代 → checkpoint+指标事务）→ 向量补齐 → 完成策略 → F → 通知 | ✅ B07：跨节点发布租约、checkpoint 与发布日志/指标原子事务、time-to-search、阶段转化与管理总览已落；✅ D01 抓取执行通道统一 FetchAdapter / FetchRegistry（WebMirror / MTProto 邀请 / 文章 / Bot 增量）；失败不推进 checkpoint，重试幂等。共享 catalog（B01）与限速共享（D03）已落；仍缺：物理 split/真实远程节点、自动 stale-preparing 回收 |
+| L3 | 采集入库（主动/被动） | `crawl_submissions` 队列（shallow/full）→ 租约/续约/围栏 → FetchRegistry（WebMirror / MTProto / 文章 / Bot 增量）→ 别名/规模闸门 → 规则/AI → 发布口（入库 → 发布锁 → Tantivy commit/catalog 世代 → checkpoint+指标事务）→ 向量补齐 → 完成策略 → F → 通知 | ✅ B07：跨节点发布租约、checkpoint 与发布日志/指标原子事务、time-to-search、阶段转化与管理总览已落；✅ D01 抓取执行通道统一 FetchAdapter / FetchRegistry（WebMirror / MTProto 邀请 / 文章 / Bot 增量）；失败不推进 checkpoint，重试幂等。共享 catalog（B01）与限速共享（D03）已落；B08/B09/B12 已落真实 remote leaf/indexer 与物理 sharded split；仍缺对象存储、自动 stale-preparing 回收 |
 | L4 | 内容索引与可见性 | 全量 `indexed_documents` + 单条/主体开关 + 读时 `document_marks/peer_marks` | 标记不落库不入索引；可见性判断散落各处、无统一原因码 |
 | L5 | 四榜 | 600s `recompute_rankings`：peers + 统计 + 权重 → 四榜快照 → 展示 + 发现候选 | 评分公式本轮不动；缺主体画像（标注聚合）输入 |
 | L6 | 发现页 | `recommendations_round`（榜单实体 + 热词补位）→ 共享 `ProductPipelineConfig` + `select_slots`（D4E3F2G1 + 画像 + 负反馈 + 已看）→ `ProductPipelineReport` → 换一批/不感兴趣；MiniApp 分类词个性化共用同一配置/报告 | E01 已统一配置/阶段报告/降级契约；仍只有 impression/click/not_interested，无 served 层；无疲劳/debunch/探索/固定位；无主题标注 |
@@ -29,7 +29,7 @@
 | P0-5 Visibility Policy Engine | L4/L1/L6/L2/举报 | 统一原因码；安全红线硬前置；散落 if 收口 |
 | P0-6 served/impression/click + 疲劳/多样性/探索 | L1、L6、L7 | 连刷不扎堆；负反馈影响下一轮；服务→看见→点击漏斗 |
 | P0-1 SplitMetadata + 共享 Catalog | L3 发布、L4 索引 | 时间/标签剪枝与多节点地基；先只写不改变搜索行为 |
-| P0-8 time-to-search + 原子发布 + 发布锁 | L3、后台指标 | 🟡 Node 0 已落（B07）：采集到可搜耗时/阶段计数可查，发布锁 + checkpoint 事务 + 失败重试；物理分片发布与跨节点对象存储留 B01/B03 |
+| P0-8 time-to-search + 原子发布 + 发布锁 | L3、后台指标 | 🟡 Node 0 已落（B07）：采集到可搜耗时/阶段计数可查，发布锁 + checkpoint 事务 + 失败重试；B12 已落物理分片发布；跨节点对象存储仍后续 |
 
 ## 3. 四个波次（执行顺序）
 
@@ -46,7 +46,7 @@
 - 范围：Visibility Policy Engine（surface × 标注 × gate_reason × viewer → Action + reason_codes；SafetySentinel 硬前置；先 shadow 对账再切主）；served / impression / click 三层；已看去重、疲劳、debunch、小比例随机探索、固定位；发现页指标漏斗。
 - 验收：搜索/发现/内容索引同一原因码；发现页连刷不扎堆；负反馈改变下一轮；漏斗可见。
 
-### Wave D — 索引发布可观测（P0-8），随后 P1｜🟡 B07 本地收口；物理 IndexSplit / 共享 Catalog 与后续 P1 继续
+### Wave D — 索引发布可观测（P0-8），随后 P1｜🟡 B07 本地收口；物理 IndexSplit（B12）与共享 Catalog 已落；后续 P1 继续
 - 范围：发布与 checkpoint 原子化 + 发布锁；arrival→searchable time-to-search 与阶段转化指标；管理面板可见（SplitMetadata / 共享 Catalog / 剪枝属于 Wave B 的 P0-1 前置）。
 - 验收：DB 可列出并剪枝 split（对比无漏结果）；发布失败可重试不丢不重；面板显示各阶段耗时。
 - 随后 P1：远程 searcher adapter、merge/compaction/janitor/retention、管线配置化 + FeatureMap + Gate/AB、Blender + 轻排重排、采集调度优化、关系图特征（通知资格链已由 E04 落地）。

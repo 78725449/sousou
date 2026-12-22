@@ -7,6 +7,7 @@ pub mod lexical;
 pub mod ports;
 pub mod remote_indexer;
 pub mod remote_leaf;
+pub mod sharded;
 pub mod seed;
 pub mod vector;
 
@@ -19,4 +20,5 @@ pub use lexical::TantivyLexicalIndex;
 pub use ports::{LexicalIndex, VectorIndex};
 pub use remote_indexer::HttpRemoteLexicalIndex;
 pub use remote_leaf::HttpRemoteLeafClient;
+pub use sharded::ShardedLexicalIndex;
 pub use vector::HybridVectorStore;

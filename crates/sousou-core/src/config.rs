@@ -150,6 +150,8 @@ pub struct AppConfig {
     pub qdrant_url: Option<String>,
     pub qdrant_collection: String,
     pub tantivy_index_dir: String,
+    /// B12：每个节点使用的物理 Tantivy shard 数（默认 1 = 单目录兼容）。
+    pub lexical_shards: usize,
     pub bot_endpoints: Vec<BotEndpointConfig>,
     pub group_search_prefixes: Vec<String>,
     pub tg_api_id: i32,
@@ -360,6 +362,11 @@ impl AppConfig {
                 .unwrap_or_else(|_| "sousou_docs".to_string()),
             tantivy_index_dir: env::var("TANTIVY_INDEX_DIR")
                 .unwrap_or_else(|_| "./data/tantivy_index".to_string()),
+            lexical_shards: env::var("SOUSOU_LEXICAL_SHARDS")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .map(|v| v.clamp(1, 64))
+                .unwrap_or(1),
             bot_endpoints,
             group_search_prefixes: prefixes,
             tg_api_id: env::var("TG_API_ID")

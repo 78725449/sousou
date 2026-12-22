@@ -181,15 +181,43 @@ impl SearchEngine {
     ) -> Result<Arc<Self>> {
         let embedder = MultiBackendEmbedder::from_config(config);
         let dir = &config.tantivy_index_dir;
-        let (lexical, rebuilt) = match TantivyLexicalIndex::open_or_in_ram(Some(dir)) {
-            Ok(index) => (Arc::new(index), false),
-            Err(e) => {
-                warn!("Lexical index at {dir} cannot be opened ({e}); rebuilding derived index from storage");
-                relocate_incompatible_index_dir(dir).map_err(|io| {
-                    SousouError::Index(format!("relocate incompatible index dir {dir}: {io}"))
-                })?;
-                (Arc::new(TantivyLexicalIndex::open_or_in_ram(Some(dir))?), true)
-            }
+        let shard_count = config.lexical_shards.max(1);
+        let (local_source, lexical_port, rebuilt): (
+            Arc<dyn CandidateSource>,
+            Arc<dyn crate::ports::LexicalIndex>,
+            bool,
+        ) = if shard_count > 1 {
+            info!(shards = shard_count, "Sharded lexical index enabled (SOUSOU_LEXICAL_SHARDS)");
+            let (sharded, rebuilt) = match crate::sharded::ShardedLexicalIndex::open(Some(dir), shard_count) {
+                Ok(index) => (Arc::new(index), false),
+                Err(e) => {
+                    warn!("Sharded lexical index at {dir} cannot be opened ({e}); rebuilding derived index from storage");
+                    relocate_incompatible_index_dir(dir).map_err(|io| {
+                        SousouError::Index(format!("relocate incompatible index dir {dir}: {io}"))
+                    })?;
+                    (
+                        Arc::new(crate::sharded::ShardedLexicalIndex::open(Some(dir), shard_count)?),
+                        true,
+                    )
+                }
+            };
+            let source: Arc<dyn CandidateSource> = sharded.clone();
+            let port: Arc<dyn crate::ports::LexicalIndex> = sharded;
+            (source, port, rebuilt)
+        } else {
+            let (lexical, rebuilt) = match TantivyLexicalIndex::open_or_in_ram(Some(dir)) {
+                Ok(index) => (Arc::new(index), false),
+                Err(e) => {
+                    warn!("Lexical index at {dir} cannot be opened ({e}); rebuilding derived index from storage");
+                    relocate_incompatible_index_dir(dir).map_err(|io| {
+                        SousouError::Index(format!("relocate incompatible index dir {dir}: {io}"))
+                    })?;
+                    (Arc::new(TantivyLexicalIndex::open_or_in_ram(Some(dir))?), true)
+                }
+            };
+            let source: Arc<dyn CandidateSource> = lexical.clone();
+            let port: Arc<dyn crate::ports::LexicalIndex> = lexical;
+            (source, port, rebuilt)
         };
         let vector = Arc::new(
             HybridVectorStore::connect_or_fallback(
@@ -200,8 +228,7 @@ impl SearchEngine {
             .await,
         );
 
-        let sources: Vec<Arc<dyn CandidateSource>> = vec![lexical.clone(), vector.clone()];
-        let lexical_port: Arc<dyn crate::ports::LexicalIndex> = lexical.clone();
+        let sources: Vec<Arc<dyn CandidateSource>> = vec![local_source, vector.clone()];
         let vector_port: Arc<dyn crate::ports::VectorIndex> = vector.clone();
         let engine = Self::from_ports(
             storage,
@@ -475,6 +502,19 @@ impl SearchEngine {
         limit: usize,
     ) -> Result<Vec<RecalledCandidate>> {
         self.pipeline.retrieve_local_lexical(query, request, limit).await
+    }
+
+    /// B12：按 catalog 的 split_id 路由本地物理 shard 召回。
+    pub async fn retrieve_local_leaf_for_split(
+        &self,
+        split_id: &str,
+        query: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> Result<Vec<RecalledCandidate>> {
+        self.pipeline
+            .retrieve_local_lexical_for_split(Some(split_id), query, request, limit)
+            .await
     }
 
     /// B05: process-local search overload / resource-pool metrics.

@@ -125,7 +125,16 @@ impl TantivyLexicalIndex {
         Self::open_with_grace(dir_path, sousou_core::index_delete_grace())
     }
 
+    /// B12：打开单个物理 shard 目录（shard_id 写入 catalog split_id / IndexSplit.shard_id）。
+    pub fn open_or_in_ram_for_shard(dir_path: Option<&str>, shard_id: Option<&str>) -> Result<Self> {
+        Self::open_with_grace_for_shard(dir_path, sousou_core::index_delete_grace(), shard_id)
+    }
+
     fn open_with_grace(dir_path: Option<&str>, delete_grace: Duration) -> Result<Self> {
+        Self::open_with_grace_for_shard(dir_path, delete_grace, None)
+    }
+
+    fn open_with_grace_for_shard(dir_path: Option<&str>, delete_grace: Duration, shard_id: Option<&str>) -> Result<Self> {
         let mut schema_builder = Schema::builder();
 
         let text_indexing = TextFieldIndexing::default()
@@ -180,7 +189,7 @@ impl TantivyLexicalIndex {
             .try_into()
             .map_err(|e| SousouError::Index(format!("create tantivy reader failed: {e}")))?;
 
-        let catalog = LocalIndexCatalog::open(LEXICAL_INDEX_NAME, LEXICAL_MAPPING_VERSION, dir_path);
+        let catalog = LocalIndexCatalog::open_for_shard(LEXICAL_INDEX_NAME, LEXICAL_MAPPING_VERSION, dir_path, shard_id);
 
         let fields = LexicalFields {
             f_doc_id,

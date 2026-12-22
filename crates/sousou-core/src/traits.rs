@@ -46,6 +46,17 @@ pub trait CandidateSnapshot: Send + Sync {
         request: &SearchRequest,
         limit: usize,
     ) -> Result<Vec<RecalledCandidate>>;
+
+    /// B12：本地物理 shard 的 split 级召回；非分片实现默认退化为整源召回。
+    async fn retrieve_split(
+        &self,
+        _split_id: &str,
+        query: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> Result<Vec<RecalledCandidate>> {
+        self.retrieve(query, request, limit).await
+    }
 }
 
 /// 远程 leaf 检索请求（P0-2 / B03）：root 按共享 catalog 的 split 元数据路由到远端 searcher。
@@ -133,6 +144,17 @@ pub trait CandidateSource: Send + Sync {
         request: &SearchRequest,
         limit: usize,
     ) -> Result<Vec<RecalledCandidate>>;
+
+    /// B12：按 catalog 中的物理 split 召回；默认整源召回，分片源按 split_id 路由。
+    async fn retrieve_split(
+        &self,
+        _split_id: &str,
+        query: &HydratedQuery,
+        request: &SearchRequest,
+        limit: usize,
+    ) -> Result<Vec<RecalledCandidate>> {
+        self.retrieve(query, request, limit).await
+    }
 }
 
 /// 单个 BOT 渠道某一天的运营增长（克隆 BOT 抽屉「每日增长」数据源）。

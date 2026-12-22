@@ -21,7 +21,7 @@
 
 当前部署是 `Node 0`：一个节点承担全部角色；但节点身份、任务租约、检查点、索引分片目录、会话和信号都以多节点为前提设计。后续增加节点只是角色拆分和扩容，不重写业务链路。
 
-> 现状（2026-12-23）：✅ Node 0 全角色可运行；🟡 采集侧已有独立低配节点 `sousou-agent`（心跳/领取/完成）；✅ B08 已落真实远端 leaf HTTP 检索（`SOUSOU_REMOTE_LEAVES` + `/api/index/leaf/retrieve` + `HttpRemoteLeafClient`），root 可按共享 catalog 路由远端 searcher；✅ B09 已落真实远端 lexical indexer HTTP 写路径（`SOUSOU_REMOTE_INDEXER_URL` + `/api/index/lexical/*` + `HttpRemoteLexicalIndex`，`LexicalIndex` 端口已异步化）；📋 物理 IndexSplit 分片仍待做。
+> 现状（2026-12-23）：✅ Node 0 全角色可运行；🟡 采集侧已有独立低配节点 `sousou-agent`（心跳/领取/完成）；✅ B08 已落真实远端 leaf HTTP 检索（`SOUSOU_REMOTE_LEAVES` + `/api/index/leaf/retrieve` + `HttpRemoteLeafClient`），root 可按共享 catalog 路由远端 searcher；✅ B09 已落真实远端 lexical indexer HTTP 写路径（`SOUSOU_REMOTE_INDEXER_URL` + `/api/index/lexical/*` + `HttpRemoteLexicalIndex`，`LexicalIndex` 端口已异步化）；✅ B12 已落可配置物理 sharded lexical（`SOUSOU_LEXICAL_SHARDS`，默认 1；独立 shard 目录/IndexSplit，共享 catalog active_splits 与 split_id 路由）。
 
 ## 1. 长期原则
 
@@ -45,10 +45,10 @@
 
 | 机制 | 我们的对应/目标 | 落地形态 | 现状（2026-12-23 核对） |
 |---|---|---|---|
-| 不可变 segment、原子 commit、后台 merge | `IndexSplit` / `IndexCatalog`；批提交、版本化快照 | 第一阶段先本地 adapter，后续可换 Quickwit/对象存储 | 🟡 批提交 + reader reload + SplitMetadata/共享 catalog ✅；仍是本地单目录逻辑世代（`catalog.json`），无物理分片与后台 merge 生命周期 |
+| 不可变 segment、原子 commit、后台 merge | `IndexSplit` / `IndexCatalog`；批提交、版本化快照 | 第一阶段先本地 adapter，后续可换 Quickwit/对象存储 | ✅ 批提交 + reader reload + SplitMetadata/共享 catalog；B12 支持每节点 N 个独立 Tantivy shard 目录与独立 IndexSplit（`SOUSOU_LEXICAL_SHARDS`，默认 1 兼容单目录）；Tantivy 内置 merge policy 负责段合并，独立跨 split compaction 生命周期仍 📋 |
 | 删除用 alive bitset / tombstone | 逻辑隐藏/删除标记 + 宽限期物理清理 + 后台压缩 | 数据面保行，检索面立即隐藏；宽限期 > 游标 TTL；可重建 | ✅ 本地实现：DB 全量保行 + `is_indexed` fast field 查询前过滤；`IndexCatalog.pending_deletes` 记录隐藏时间与 `purge_after`，宽限期后物理清理（默认 1200s > 游标 TTL 900s）；索引可重建，无独立后台压缩 |
 | Searcher 快照读 | `IndexSnapshot` / `SearchPlan` / `SearchSnapshotPack` | 查询固定版本，不被并发写打断；游标翻页只读快照包 | ✅ 本地查询级快照：`PinnedSearchCoordinator` + `TantivyLexicalSnapshot` 在 writer 锁内捕获固定 Searcher 与 catalog 世代；`SearchSnapshotPack` + 版本化游标供 Bot/MiniApp/Inline/API 翻页；B03 已接共享 catalog 剪枝与 `RemoteLeafClient` 路由（Node 0 本地 leaf + 远程 stub 契约），真实远程 searcher 进程尚未部署 |
-| DocStore / fast field / fieldnorm / postings | `DocMapping` 的 stored/indexed/fast 能力 | 把 visibility/kind/time/tier/category 等变为可剪枝字段 | ✅ `DocMapping` v5 驱动 schema：`is_indexed` / `doc_kind` / `posted_at` / `category` / `tier` / `language` / `media_kind` / `has_media` / `risk_bits` / `source_peer_id` 均为 fast field；phrase/exclude/range 与本地 fast-field facet 聚合已落；物理分片与后台 merge 生命周期仍为后续 |
+| DocStore / fast field / fieldnorm / postings | `DocMapping` 的 stored/indexed/fast 能力 | 把 visibility/kind/time/tier/category 等变为可剪枝字段 | ✅ `DocMapping` v5 驱动 schema：`is_indexed` / `doc_kind` / `posted_at` / `category` / `tier` / `language` / `media_kind` / `has_media` / `risk_bits` / `source_peer_id` 均为 fast field；phrase/exclude/range 与本地 fast-field facet 聚合已落；B12 物理 sharded split 已落；独立后台 merge/compaction 生命周期仍为后续 |
 | 词法评分、tokenizer、collector | 现有 Tantivy 词法主链路 + 可解释打分 | 保留并组件化，不重写 | ✅ 现有词法主链路保留并接入管线与 golden 回归 |
 | 多字段查询/布尔组合/排序 | `SearchPipeline` 的 Query/Candidate 层 | 查询构造与业务解耦 | ✅ 现有查询构造/排序已在 QueryHydrator 与搜索/候选层内 |
 
@@ -56,10 +56,10 @@
 
 | 机制 | 我们的对应/目标 | 落地形态 | 现状（2026-12-23 核对） |
 |---|---|---|---|
-| 不可变 split + hotcache/footer | `IndexSplit` / `IndexCatalog` | 本地磁盘先实现，URI 可切对象存储 | 🟡 本地逻辑 split + 共享 catalog（Memory/Postgres，`0056`）已有；URI 仍为本地目录，未做物理 split 文件/对象存储 |
+| 不可变 split + hotcache/footer | `IndexSplit` / `IndexCatalog` | 本地磁盘先实现，URI 可切对象存储 | 🟡 本地物理 shard 目录 + 独立 IndexSplit + 共享 catalog（B12，Memory/Postgres，`0056`）已有；URI 仍为本地目录，对象存储未做 |
 | Doc mapping 的 stored/indexed/fast/record | `DocMapping` / `IndexPolicy` | 统一字段能力声明，前后端只读契约 | ✅ `DocMapping` + `IndexPolicy` 统一声明并驱动实际写入 |
 | 时间/标签/分区剪枝 | `SearchPlan` 先剪枝再召回 | 支持未来的分区/多租户/多节点 | ✅ B01/B03：`SplitMetadata`（time_range / tags / node_id / mapping_version）剪枝 + `SearchPlan` 每 leaf 预算；缺失元数据保守保留；`is_indexed` 查询前过滤继续保留 |
-| Root/Leaf map-reduce 查询、无状态 searcher | `SearchCoordinator → LeafSearcher` | 第一节点本地 fan-out，第二节点接远程同接口 | 🟡 B03/B08：`SearchPlan` / 本地 fan-out + `RemoteLeafClient` 端口 + root partial top-K 合并已落；B08 已提供 `/api/index/leaf/retrieve` + `HttpRemoteLeafClient`，root 按 `SOUSOU_REMOTE_LEAVES` 路由真实远端 searcher；物理 IndexSplit 与远端 indexer 写入仍 📋 |
+| Root/Leaf map-reduce 查询、无状态 searcher | `SearchCoordinator → LeafSearcher` | 第一节点本地 fan-out，第二节点接远程同接口 | 🟡 B03/B08：`SearchPlan` / 本地 fan-out + `RemoteLeafClient` 端口 + root partial top-K 合并已落；B08 已提供 `/api/index/leaf/retrieve` + `HttpRemoteLeafClient`，root 按 `SOUSOU_REMOTE_LEAVES` 路由真实远端 searcher；B09 已落远端 lexical indexer 写路径；B12 已落可配置物理 sharded split；对象存储/真实外部进程部署仍 📋 |
 | Source checkpoint / WAL / 重试 | `CrawlCheckpoint` / `TaskLease` / 任务队列 | 采集断点可恢复、幂等；不靠进程内存 | ✅ 队列 + 类型化 `TaskLease` 领取/续约/过期接管/租约围栏回写 + `CrawlCheckpoint` 双游标 + 共享 `RateLimitBudget`（账号租约/冷却/flood wait/日计数/采集周期互斥）；🟡 无 WAL |
 | Split 合并、缓存层级、保留策略 | `IndexLifecycle / Retention` 适配点 | 第一阶段只做必要实现，但保留接口 | 🟡 B11：`RetentionPolicy` + `LexicalIndex::run_janitor` + scheduler janitor 已落（到期物理删除回收 + catalog 历史裁剪）；Tantivy 内置 segment merge 策略负责段合并，独立跨 split compaction/对象存储保留策略仍 📋 |
 | Ingest V2 文档校验/转换/指标 | `DocProcessor` / 归一化 / 门禁 / 指标 | 统一入库处理管道 | ✅ `sousou-index::doc_processor`：`DocProcessor` 端口 + `RuleDocProcessor`，一次计算输出事实 / 标注 / 投影 / 索引决策 / 阶段统计；`SearchEngine` 只做编排与落表/索引调用；`IngestMetrics.processor` 暴露阶段指标 |
@@ -277,11 +277,11 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 | 产品用例 | 🟡 | Search / Discovery / DailyDigest 在 `sousou-index` / `sousou-core` 有对应用例函数；未统一成产品用例层，部分仍直接在 HTTP/Bot 入口编排 |
 | Pipeline 内核 | 🟡 | 搜索：`HomeMixerPipeline` 七阶段组件化 + golden；发现页：`sousou-core::discovery` 函数集（打分/槽位/游标），未共用同一 `PipelineConfig` |
 | 领域契约 | ✅ | `sousou-core`：Subject/Content/Visibility/IndexPolicy/User*/Discovery*/Traffic |
-| 索引与存储适配器 | 🟡 | 本地 Tantivy + Postgres/Memory 存储 + Embedder trait + B08/B09 HTTP remote leaf/indexer 适配器；无对象存储；共享 catalog 已落，本地 `catalog.json` 仍为本地持久化 |
+| 索引与存储适配器 | 🟡 | 本地 Tantivy + Postgres/Memory 存储 + Embedder trait + B08/B09 HTTP remote leaf/indexer 适配器；含 B12 本地物理 sharded split；无对象存储；共享 catalog 已落，本地 `catalog.json` 仍为本地持久化 |
 | 采集适配器 | 🟢 | 候选发现：`CrawlSource` + `SourceAdapter` 注册表（文本导入 / 雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot）已接，配置默认关闭；抓取执行（WebMirror / MTProto / 文章 / Bot 增量）保留调度器通道 |
 
 - 「第一节点运行全部角色」：✅ 可运行；✅「角色是配置」：`NodeRoleSet` / `NodeStartPlan`（`SOUSOU_NODE_ROLES`，默认全角色）按 ingress / crawler / curator / indexer / searcher / scheduler / notifier 决定启动单元；当前 curator/indexer 共用采集 worker、ingress/notifier 可在同一 Bot 运行时内分别开关。
-- ✅「所有持久化事实在 Postgres/Redis/对象存储」：任务、会话、事件、偏好、画像都在存储层（Postgres 或测试内存实现）；索引 catalog 已有本地 `catalog.json` + 共享事实层（Memory/Postgres）双写（B01），物理 split 文件仍为本地目录（B11 物理 IndexSplit 待做）。
+- ✅「所有持久化事实在 Postgres/Redis/对象存储」：任务、会话、事件、偏好、画像都在存储层（Postgres 或测试内存实现）；索引 catalog 已有本地 `catalog.json` + 共享事实层（Memory/Postgres）双写（B01），B12 已落本地物理 shard 目录/多 active split；对象存储未做。
 
 ## 4. 分布式与多节点
 
@@ -297,8 +297,8 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 ### 4.2 索引
 
 - ✅ 每次 commit 发布逻辑世代 `IndexSplit` 并写入 `IndexCatalog`（带 `time_range / tags / node_id / mapping_uid` 等元数据）；共享 catalog 已落；`source_id` 预留未写；
-- ✅ `SearchPlan` / catalog 剪枝 / 每 leaf 预算 / 本地+远程 leaf 分发与 root 合并已落（B03 端口/stub；B08 已落真实 HTTP 远端 leaf 服务与客户端，端到端测试通过；物理分片仍 📋）；
-- ✅ 第一节点本地仓库 + 本地 Tantivy / Qdrant adapter；B02 已收口：`SearchEngine::from_ports` 注入 `LexicalIndex` / `VectorIndex` / `CandidateSource` / `RemoteLeafClient`，远端 stub 写入与远程 leaf 契约测试通过；B08 已落真实远程 searcher HTTP leaf；B09 已落真实远端 lexical indexer HTTP 写路径；物理 IndexSplit 仍 📋；
+- ✅ `SearchPlan` / catalog 剪枝 / 每 leaf 预算 / 本地+远程 leaf 分发与 root 合并已落（B03 端口/stub；B08 已落真实 HTTP 远端 leaf 服务与客户端，端到端测试通过；B12 已落可配置物理 sharded split）；
+- ✅ 第一节点本地仓库 + 本地 Tantivy / Qdrant adapter；B02 已收口：`SearchEngine::from_ports` 注入 `LexicalIndex` / `VectorIndex` / `CandidateSource` / `RemoteLeafClient`，远端 stub 写入与远程 leaf 契约测试通过；B08 已落真实远程 searcher HTTP leaf；B09 已落真实远端 lexical indexer HTTP 写路径；B12 已落可配置物理 sharded split；
 - ✅ 批量 `upsert_documents` 一次 commit + `reader.reload()`；`is_indexed` fast field 查询前过滤；无逐条 commit；请求级固定快照 + 版本化游标 + 删除宽限期已落（B04）；
 
 ### 4.3 服务与副作用
@@ -306,7 +306,7 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 - ✅ 业务状态都在存储层；进程内 `PendingInputs` / `group_card_seen` 只是可丢缓存；🟡 Bot 更新仍是单进程消费，未做共享队列分发。
 - 🟡 Session Store / Impression Store（`user_sessions` / `traffic_events`）在 DB，可共享；Candidate / Feature 仍是进程内实现。
 - ✅ 每个候选源有超时和 fail-open；E02 `SideEffectPort`：轻量同步带超时，重型副作用入 `bot_jobs` 持久化队列由独立 worker 执行/重试，失败可观测且不阻塞首屏。
-- 双节点模拟测试现状：✅ 租约过期接管、租约独占、非持有者回写被拒、入队去重；✅ B08 真实 HTTP leaf 分发与 root 合并（`remote_leaf.rs`）；✅ B09 真实 HTTP remote indexer 写入/删除/catalog 同步（`remote_indexer.rs`）；✅ B10 两 HTTP leaf + writer 跨节点读写闭环与并发重复写入幂等（`multi_node_topology.rs`）；📋 物理 IndexSplit、双节点并发共享 session/已看 未覆盖。
+- 双节点模拟测试现状：✅ 租约过期接管、租约独占、非持有者回写被拒、入队去重；✅ B08 真实 HTTP leaf 分发与 root 合并（`remote_leaf.rs`）；✅ B09 真实 HTTP remote indexer 写入/删除/catalog 同步（`remote_indexer.rs`）；✅ B10 两 HTTP leaf + writer 跨节点读写闭环与并发重复写入幂等（`multi_node_topology.rs`）；✅ B12 物理 sharded split 发布/共享 catalog/split 路由（`sharded_split.rs`）；📋 双节点并发共享 session/已看 未覆盖。
 
 ### 4.4 节点拓扑与共享状态
 
@@ -424,7 +424,7 @@ Node 0（当前）
 - 用户兴趣补充入口；
 - 后台 `系统BOT / 克隆BOT` 分页、用户列表 `频道/群组/bot` 三链接、每日增长抽屉。
 
-### 阶段 6：反馈闭环与多节点验证 — 🟡 部分完成（反馈闭环 / 指标面板 / 采集租约围栏与双节点 HTTP 测试 / 共享 catalog + 真实 HTTP remote leaf 检索 + 真实 HTTP remote indexer 写路径 ✅；物理 IndexSplit、更强表示/模型 📋）
+### 阶段 6：反馈闭环与多节点验证 — 🟡 部分完成（反馈闭环 / 指标面板 / 采集租约围栏与双节点 HTTP 测试 / 共享 catalog + 真实 HTTP remote leaf 检索 + 真实 HTTP remote indexer 写路径 + 物理 sharded split ✅；更强表示/模型 📋）
 
 - 曝光/点击/不感兴趣回写；
 - 探索/评测/指标面板；
@@ -433,17 +433,17 @@ Node 0（当前）
 
 ### 阶段 7：P0 执行包（2026-12-22 锁定，🟡 进行中）
 
-> 来源：`docs/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。现状：P0-0 已收口；P0-2 的 Node 0 本地快照/版本化游标/删除宽限期（B04）已收口；P0-4 搜索主链已落；P0-7 的 fast field / phrase / exclude / range / facet 聚合（B06）已收口；P0-8 的发布锁/原子 checkpoint/time-to-search（B07）已落；B08/B09 已落真实远端 searcher leaf 与 lexical indexer 写路径；逐项偏差、证据与修复顺序见 `docs/architecture-gap-audit-2026-12-22.md`。
+> 来源：`docs/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。现状：P0-0 已收口；P0-2 的 Node 0 本地快照/版本化游标/删除宽限期（B04）已收口；P0-4 搜索主链已落；P0-7 的 fast field / phrase / exclude / range / facet 聚合（B06）已收口；P0-8 的发布锁/原子 checkpoint/time-to-search（B07）已落；B08/B09/B12 已落真实远端 searcher leaf、lexical indexer 写路径与物理 sharded split；逐项偏差、证据与修复顺序见 `docs/architecture-gap-audit-2026-12-22.md`。
 
 - **P0-0 统一标注层**（见 §2.2）：Annotation 契约 + Taxonomy 注册表 + 五类 Annotator + SubjectProfiler；旧 marks 读时推导退役；验收见 §2.2。
 - **P0-1 SplitMetadata 补全 + Catalog 共享事实层**：补 time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid；catalog 落 Postgres；查询能列出候选 split 并证明剪枝。
-- **P0-2 SearchPlan / Root / Leaf 本地 fan-out + 快照 + 游标 + 删除宽限期**：`SearchCoordinator` 读 catalog 生成 `SearchPlan`（候选 split、剪枝、每 leaf 预算、快照标识）→ `LeafSearcher` 本地 adapter（Node 0 本地 fan-out，远程 searcher 只换 adapter）→ root 合并 partial top-K / 聚合；每请求钉住快照/世代；版本化游标（sort key + 快照标识 + 版本）；GC 宽限期 > 游标 TTL；确定性 tie-break；并发写入期间翻页不重不漏。**当前进度（2026-12-22）**：B04 已落（`PinnedSearchCoordinator`/`TantivyLexicalSnapshot`/`SearchSnapshotStore`/版本化 cursor/Bot·MiniApp·Inline·API 全切/`pending_deletes` 删除宽限期 + 并发写与宽限测试）；B01/B03 已落（共享 catalog 剪枝、每 leaf 预算、`RemoteLeafClient` 端口、root partial top-K 合并、失败 fail-open）；B08 已落真实 HTTP remote searcher leaf（`SOUSOU_REMOTE_LEAVES` + `/api/index/leaf/retrieve` + `HttpRemoteLeafClient`，端到端测试通过）；B09 已落真实远端 lexical indexer HTTP 写路径（`SOUSOU_REMOTE_INDEXER_URL` + `/api/index/lexical/*` + `HttpRemoteLexicalIndex`，端到端测试通过）；仍缺物理 IndexSplit 分片。
+- **P0-2 SearchPlan / Root / Leaf 本地 fan-out + 快照 + 游标 + 删除宽限期**：`SearchCoordinator` 读 catalog 生成 `SearchPlan`（候选 split、剪枝、每 leaf 预算、快照标识）→ `LeafSearcher` 本地 adapter（Node 0 本地 fan-out，远程 searcher 只换 adapter）→ root 合并 partial top-K / 聚合；每请求钉住快照/世代；版本化游标（sort key + 快照标识 + 版本）；GC 宽限期 > 游标 TTL；确定性 tie-break；并发写入期间翻页不重不漏。**当前进度（2026-12-22）**：B04 已落（`PinnedSearchCoordinator`/`TantivyLexicalSnapshot`/`SearchSnapshotStore`/版本化 cursor/Bot·MiniApp·Inline·API 全切/`pending_deletes` 删除宽限期 + 并发写与宽限测试）；B01/B03 已落（共享 catalog 剪枝、每 leaf 预算、`RemoteLeafClient` 端口、root partial top-K 合并、失败 fail-open）；B08 已落真实 HTTP remote searcher leaf（`SOUSOU_REMOTE_LEAVES` + `/api/index/leaf/retrieve` + `HttpRemoteLeafClient`，端到端测试通过）；B09 已落真实远端 lexical indexer HTTP 写路径（`SOUSOU_REMOTE_INDEXER_URL` + `/api/index/lexical/*` + `HttpRemoteLexicalIndex`，端到端测试通过）；B12 已落可配置物理 sharded split（`SOUSOU_LEXICAL_SHARDS`，每 shard 独立目录/IndexSplit，shared catalog active_splits + split_id 路由）。
 - **P0-3 资源预算与 QualityFactor**：按资源分池预算（向量嵌入等外部调用、未来远程 leaf；不是给所有搜索一个总闸）；简化 QueryCost；QualityFactor 按可调宽度自适应降载（延迟/失败升高 → 收窄召回宽度、缩短或跳过可选路，恢复后回升；先观测再启用阈值）；过载指标可看。 **当前进度（2026-12-23）**：B05 已落——`QueryCost`、QualityFactor（默认 shadow + 观测/降级/过载计数）、独立嵌入/远程 leaf `ResourcePool`（配置与等待/在飞/最大等待指标）、`/api/metrics` 与后台总览“搜索资源池”区；查询向量 single-flight + 有界缓存沿用；不做全局搜索总闸。
 - **P0-4 失败分类 + FailOpenPolicy + 备份管线**：Client/Server/Timeout/Safety/Config 分类；每类明确降级或报警；搜索主排失败回退基础关键词；发现页回退热词/榜单。 **当前进度（2026-12-23）**：C04 已落——搜索主备链、Bot 发现榜单→热词→固定兜底、MiniApp 分类接口（degraded/reason + 内置分类兜底）及 `DiscoveryRuntimeMetrics` 均可观测。
 - **P0-5 Visibility Policy Engine**：surface + 主体/内容标注 + gate_reason + viewer 关系/设置 + 风险 → Allow/Hide/Downrank/Label/AgeGate + reason_codes；散落判断收口；SafetySentinel 硬前置。 **当前进度（2026-12-23）**：C01 已落——`VisibilityPolicy` + `VisibilityFlags` 输出五类 action / reason_codes，搜索、发现实体候选与 Bot 详情共用；SafetySentinel 仍为硬前置。
 - **P0-6 三层事件与疲劳/多样性/探索**：Served 独立于 Impression/Click；已看去重（布隆或等价）；疲劳打分；debunch；小比例随机探索；固定位选择器；指标面板扩展。 **当前进度（2026-12-23）**：C02 已落——served 独立层、page-1 impression 去重与曝光计数修正、搜索已看去重/疲劳、确定性小比例探索、页内同主体 debunch、固定 D/E/F/G 槽位与漏斗指标面板。
 - **P0-7 索引字段与查询能力升级**：posted_at / peer_id / category / tier / language / risk 等 fast field；phrase（positions）/ exclude / range / boost；facet / 聚合计数；与 P0-0 的索引投影共用同一 key 注册表。结果卡不做摘要 / Snippet。 **当前进度（2026-12-23）**：B06 已落——`DocMapping` v5 将 category / tier / language 纳入强制 fast field，published_at / source_peer_id 纳入 taxonomy fast-field 注册；写入投影 category / tier / language；`SearchRequest` 支持 after/before 与 category/tier/language facet；Tantivy 支持 phrase/exclude/range 与本地 fast-field facet 聚合；后台白名单接口 `/api/admin/index/facets` 可查；结果卡仍不显示摘要 / Snippet。
-- **P0-8 采集→可搜可观测与原子发布**：arrival→searchable 的 time-to-search；阶段转化计数；split 发布与 checkpoint 原子更新 + 发布锁；管理面板可见。**当前进度（2026-12-22）**：B07 已落（`PublishLock` 跨节点租约 + `0053_publish_lock.sql`；`publish_documents_with_checkpoint` 发布口；`finalize_publish` 同事务写 checkpoint + 发布日志 + `IngestMetrics`；后台总览展示平均/P95 time-to-search、阶段计数与发布状态；并发/幂等/失败重试测试通过）。仍缺：物理 IndexSplit、跨节点对象存储发布和自动 stale-preparing 回收（共享 catalog 已由 B01 落地）。
+- **P0-8 采集→可搜可观测与原子发布**：arrival→searchable 的 time-to-search；阶段转化计数；split 发布与 checkpoint 原子更新 + 发布锁；管理面板可见。**当前进度（2026-12-22）**：B07 已落（`PublishLock` 跨节点租约 + `0053_publish_lock.sql`；`publish_documents_with_checkpoint` 发布口；`finalize_publish` 同事务写 checkpoint + 发布日志 + `IngestMetrics`；后台总览展示平均/P95 time-to-search、阶段计数与发布状态；并发/幂等/失败重试测试通过）。B12 已落物理 sharded split；仍缺：跨节点对象存储发布和自动 stale-preparing 回收（共享 catalog 已由 B01 落地）。
 
 > 阶段 7 之后（P1，详见审计文档）：远程 searcher adapter、merge/compaction/janitor/retention、管线配置化 + FeatureMap + Gate/Params/AB、Blender + 轻排重排、采集调度优化、关系图特征（通知资格链已由 E04 落地）。
 
@@ -472,12 +472,12 @@ Node 0（当前）
 2. `node --check` 检查后台入口与全部 `admin/js/**/*.js`（ESM 模块用 `node --experimental-default-type=module --check`）；
 3. `cargo build -p sousou-server`，必要时重启并检查 `/api/health`；
 4. 搜索 golden/回归对比（重构 Pipeline/索引时必须逐条一致，除非有意变更）；
-5. 双节点模拟：租约接管、幂等、并发写、fan-out 合并（现状 🟡：租约接管/独占/围栏/入队去重、B08/B09 HTTP remote leaf/indexer、B10 双叶闭环与重复写入已有测试；物理 IndexSplit 与共享 session/已看并发未覆盖）；
+5. 双节点模拟：租约接管、幂等、并发写、fan-out 合并（现状 🟡：租约接管/独占/围栏/入队去重、B08/B09 HTTP remote leaf/indexer、B10 双叶闭环与重复写入、B12 物理 sharded split 已有测试；共享 session/已看并发未覆盖）；
 6. 数据迁移检查：旧数据可读、可回滚/可重建索引；
 7. 文档同步：`AGENTS.md`、`PROJECT_STATE.md`、受影响 docs 与 UI 契约；
 8. 影响面地图逐项勾选，未列出的模块若被改动必须补充原因。
 9. 扩展性验收：新增采集源只加 SourceAdapter，新增索引实现只加 IndexAdapter，新增展示面只加 SurfaceRenderer/PipelineConfig，新增候选/特征/过滤/排序/槽位只加组件；不得要求改核心业务代码（现状 ⚠️ 仅「新增候选源」可通过 `CandidateSource` trait 达成；其余仍需改核心或入口文件，见第 10 节）。
-10. 多节点验收不是可选：租约接管、split catalog、远程 leaf fan-out、共享 session/impression 必须可模拟验证（现状 🟡：采集租约侧、共享 catalog、B08/B09/B10 真实 HTTP 节点闭环已可模拟验证；独立进程外部部署、物理 IndexSplit 与共享 session/impression 并发仍待补）。
+10. 多节点验收不是可选：租约接管、split catalog、远程 leaf fan-out、共享 session/impression 必须可模拟验证（现状 🟡：采集租约侧、共享 catalog、B08/B09/B10 真实 HTTP 节点闭环已可模拟验证；独立进程外部部署与共享 session/impression 并发仍待补）。
 
 ## 9. 非目标 / 不做
 
@@ -490,17 +490,17 @@ Node 0（当前）
 
 ## 10. 当前实现缺口（2026-12-23 更新）
 
-> 原 28 项架构 GAP 已全部收口；B08/B09/B10 已落真实 HTTP remote leaf/indexer 与多节点闭环，B11 已落索引 janitor（保留策略/历史裁剪）。当前剩余项见下方列表与 `docs/architecture-gap-audit-2026-12-22.md` §5.4；设计位对象在实现前不得当作现状引用。
+> 原 28 项架构 GAP 已全部收口；B08/B09/B10 已落真实 HTTP remote leaf/indexer 与多节点闭环，B11 已落索引 janitor（保留策略/历史裁剪），B12 已落可配置物理 sharded split。当前剩余项见下方列表与 `docs/architecture-gap-audit-2026-12-22.md` §5.4；设计位对象在实现前不得当作现状引用。
 
 - ~~`last_crawled_msg_id` 仅一个最新游标~~（2026-12-21 阶段 1：`CrawlCheckpoint` 双游标 newest/oldest；旧字段保留作兜底）；
 - ~~群组无历史完成路径~~（2026-12-21 阶段 1：`CrawlCompletionPolicy::GroupProfile` 不抓全量历史，主体档案+活跃指标即 F）；
 - ~~人工通过立即写 F、通知并批量 `set_peer_documents_status(indexed)`~~（2026-12-21 阶段 1：人工通过只入队 full 采集，完成事件才写 F/通知；阶段 2：`SearchEngine::set_peer_visibility` 统一主体开关/驳回的检索面联动，不改写单条 status，`set_peer_documents_status` 已删除）；
-- ~~`TantivyLexicalIndex` 逐条 commit 且检索后过滤~~（2026-12-21 阶段 2：已批提交；DocMapping v5 驱动 schema，`is_indexed` fast field 查询前过滤 hidden；`IndexSnapshot` 只读快照信息；`LocalIndexCatalog` 以 `catalog.json` 记录 split 世代；剩余：物理分片/真实远程节点；共享 catalog、SearchPlan 与远程 leaf 端口/契约测试已落）；
+- ~~`TantivyLexicalIndex` 逐条 commit 且检索后过滤~~（2026-12-21 阶段 2：已批提交；DocMapping v5 驱动 schema，`is_indexed` fast field 查询前过滤 hidden；`IndexSnapshot` 只读快照信息；`LocalIndexCatalog` 以 `catalog.json` 记录 split 世代；后续 B08/B09/B12 已补真实远程 leaf/indexer 与物理分片；对象存储仍后续）；
 - ~~`spawn_workers` 使用 `pop_crawl_task()`~~（2026-12-21 阶段 1：主 worker 注册 `CollectorNode`，统一 claim/renew/complete 租约；租约接口已移除单机 pop）；
 - ~~`discover_more.rs` 忽略 uid，仅接热词；MiniApp `/api/discover/categories` 匿名且无个性化~~（2026-12-21 阶段 5：Bot 顶部推荐走 DiscoveryEngine（榜单实体 + 热词补位）并按 uid 读画像；MiniApp 分类仅验签后个性化；阶段 6 补曝光/点击/不感兴趣回写与反馈过滤）；
 - ~~`docs/discover-more-slot-contract.md` 的 MiniApp 口径已过时~~（已按里程碑口径更新，并补阶段 6 反馈按钮/曝光回写）；
 - ~~克隆 BOT 没有独立子导航 / 用户列表三链接 / 每日增长抽屉~~（2026-12-21 阶段 5 已完成）；
-- **多节点仍差两块**：B08 已落真实 HTTP 远端 searcher leaf（`SOUSOU_REMOTE_LEAVES` + `/api/index/leaf/retrieve` + `HttpRemoteLeafClient`，端到端测试通过）；B09 已落真实远端 lexical indexer 写路径（`SOUSOU_REMOTE_INDEXER_URL` + `/api/index/lexical/*` + `HttpRemoteLexicalIndex`，端到端测试通过）；物理 IndexSplit 分片仍待做。共享 catalog、SearchPlan 剪枝、root partial top-K 合并与 Node 0 本地 fan-out 已落并可通过 Memory/PG 与 stub 验证（采集侧已有节点心跳、租约独占、过期接管与租约围栏回写）；MiniApp 发现页曝光/点击已接统一事件流；日报 served/打开/点击已接；通知资格链（退订 / 去重 / 频控 / 静默）已由 E04 落地；
+- **多节点进展**：B08 已落真实 HTTP 远端 searcher leaf；B09 已落真实远端 lexical indexer 写路径；B12 已落可配置物理 sharded split（`SOUSOU_LEXICAL_SHARDS`，每 shard 独立目录/IndexSplit）；仍待对象存储/外部独立进程部署。共享 catalog、SearchPlan 剪枝、root partial top-K 合并与 Node 0 本地 fan-out 已落并可通过 Memory/PG 与 stub 验证（采集侧已有节点心跳、租约独占、过期接管与租约围栏回写）；MiniApp 发现页曝光/点击已接统一事件流；日报 served/打开/点击已接；通知资格链（退订 / 去重 / 频控 / 静默）已由 E04 落地；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；
 - 频道帖 / 群消息 / 编辑消息的增量采集统一由 `sousou-bot::collector` 接管（只归档，不改变群内搜索与群管行为）；reaction 等活跃聚合事件尚未接入。
 - **文档中尚无代码对象的领域/端口（📋）**：`SurfaceRenderer`、`NotificationAdapter`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`RetentionPolicy` / `IndexJanitorReport` / `run_janitor` 已由 B11 落地。
@@ -509,5 +509,5 @@ Node 0（当前）
 - **角色配置化已落（D03）**：`NodeRoleSet` / `NodeStartPlan` 按 `SOUSOU_NODE_ROLES` 启停阶段；独立 indexer 可经 `SOUSOU_REMOTE_INDEXER_URL` 接入（B09），notifier 独立进程拆分仍后续。
 - ~~**IndexSplit 元数据不足**~~（B01 已收口：time_range / tags / node_id / mapping_uid / delete_opstamp 已写入，本地 catalog + 共享 catalog 双适配器、按元数据剪枝与持久化失败可观测已落；`source_id` 预留未写）。
 - ~~**搜索管线副作用同步执行**~~（E02 已收口：`SideEffectPort` + Sync/Deferred 分类 + `bot_jobs` 持久化队列 worker + 超时降级 + `SystemMetrics.side_effect` 可观测）。
-- **测试缺口**：B10 已覆盖 writer→remote indexer→root 双 HTTP leaf 闭环与并发重复写入幂等；📋 物理 IndexSplit、双节点并发共享 session/已看并发仍缺；split catalog 聚合、剪枝预算、remote leaf（B08）与 remote indexer（B09）鉴权/写入测试与 stub fail-open 已有测试。
+- **测试缺口**：B10 已覆盖 writer→remote indexer→root 双 HTTP leaf 闭环与并发重复写入幂等；B12 已覆盖物理 sharded split 发布/路由（`sharded_split.rs`）；📋 双节点并发共享 session/已看并发仍缺；split catalog 聚合、剪枝预算、remote leaf（B08）与 remote indexer（B09）鉴权/写入测试与 stub fail-open 已有测试。
 - **小修已收口（2026-12-21）**：D/E/F/G 配额已从写死 `[4,3,2,1]` 收敛为 `app_settings.tier_quotas_defg`（JSON `[D,E,F,G]`，启动时载入搜索管线、发现页与日报，非法/缺失回退默认）；⚠️ 后台可视编辑入口尚未提供（待系统设置页统一收口）。

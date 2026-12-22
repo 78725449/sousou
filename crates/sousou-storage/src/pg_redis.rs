@@ -5356,13 +5356,17 @@ impl StorageRepository for PostgresRedisStorage {
             let Ok(catalog) = serde_json::from_value::<IndexCatalog>(value) else {
                 continue;
             };
-            if let Some(split) = catalog.active_split {
+            for split in catalog
+                .active_splits
+                .iter()
+                .chain(catalog.active_split.iter())
+            {
                 if split.state.eq_ignore_ascii_case("published")
                     && !out
                         .iter()
                         .any(|s| s.split_id == split.split_id && s.node_id == split.node_id)
                 {
-                    out.push(split);
+                    out.push(split.clone());
                 }
             }
         }
