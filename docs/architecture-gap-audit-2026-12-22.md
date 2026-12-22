@@ -196,6 +196,12 @@
   - `StorageRepository` 新增 `bot_job_exists_by_dedupe_key` 与 `count_bot_jobs_since`（Memory/PG）；去重预检 + 唯一约束兜底，频控按模板统计当日/最小间隔；静默命中时写入未来 `run_at` 延后投递。模板渲染仍复用唯一发送 worker 的现有可编辑模板，不新建通知通道。
   - 调用方收口：admin 封禁/提现/审核、crawler 收录通过、bot 漂移/停采、日报全部改走 `enqueue_notify_event`；删除直接 `enqueue_notify_job` 入口。
   - 验证：`sousou-core` 策略/静默单测；`sousou-storage/tests/notification_chain.rs` 退订、去重、频控、静默延后、关键通知直达；`admin_console` 偏好接口 `notifications_enabled` 往返；全仓测试通过。
+- **E02 SideEffect 同步 / 异步分层（2026-12-22 完成）**：
+  - 新增 `sousou-core::side_effect`：`SideEffectKind` 明确分类——`RecordImpressions` / `SearchLog` 为 Sync（请求内带超时），`TrafficEvents` / `HotKeywordCategory` 为 Deferred（写入持久化队列）；`SideEffectPort` 成为搜索管线依赖的唯一副作用端口。
+  - `HomeMixerPipeline` 默认注入 `SideEffectSink`，可替换；请求级 `side_effect_timeout_ms`（默认 100ms）超时后直接返回响应并记 `PipelineMetrics.side_effect_timed_out`；同步写入另有 50ms 超时与失败计数，不让副作用拖住首屏。
+  - 重型批次（流量事件 + 热词分类投票）序列化为 `SearchSideEffectBatch`，复用 `bot_jobs` 持久化队列（保留消费端 `__sousou_side_effects__`、`job_kind=search_side_effect`、租约/重试），由 server 独立 worker 消费；失败保留 `last_error` 并最多重试 3 次。
+  - `SystemMetrics.side_effect` 暴露 queued / processing / done / failed / retried / last_error；`/api/metrics` 与后台 overview 可直接观测。
+  - 验证：`sousou-core` 分类单测；`sousou-algo` 慢 SideEffect 超时降级单测；`sousou-storage/tests/side_effect_queue.rs` 队列延迟执行/热词投票/失败重试与指标；集成搜索测试在异步队列 drain 后校验关键词流量；全仓测试通过。
 - **C05 热词分类**：由首条结果决定改为本次展示结果的主体分类投票（同票取较小分类 ID），避免结果顺序变化导致分类漂移。
 - **E05 部分**：清理 `admin.js` 中无 Rust 实现的 `keyword_collect / search_group / third_party_bot / sourceMode` 等孤儿文案；本轮文档同步执行结果。
 
@@ -213,6 +219,6 @@
 ### 5.3 尚未执行（下一轮必须继续）
 
 - **D01 余项（不阻塞数据源接入）**：抓取执行通道统一 fetch 适配器（WebMirror / MTProto / 文章抽取 / Bot 增量）。
-- **E01~E03**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分未做。
+- **E01、E03**：ProductSurface / 共享 Pipeline 配置、大文件分层拆分未做。
 
-> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D02、D03、D04、E04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。
+> 对照结论：**R0 全部收口；B01、B03、B04、B07、C03、D02、D03、D04、E02、E04 收口并通过全量测试；D01 数据源适配器核心收口（抓取通道统一抽象为余项）**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收。下一轮直接以 §5.3 为待办继续。

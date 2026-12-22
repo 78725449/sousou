@@ -141,6 +141,35 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // 5.0.1 E02 搜索副作用持久化队列 worker：独立消费 `bot_jobs` 的保留队列，失败自动重试。
+    if plan.scheduler || plan.http_server {
+        let eng = engine.clone();
+        let mut rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    _ = rx.changed() => break,
+                    _ = ticker.tick() => {
+                        match sousou_core::side_effect::process_due_side_effect_jobs(
+                            eng.storage.as_ref(),
+                            "side-effect-worker",
+                            32,
+                        )
+                        .await
+                        {
+                            Ok(o) if o.processed > 0 || o.retried > 0 || o.failed > 0 => {
+                                info!(processed = o.processed, retried = o.retried, failed = o.failed, "Search side effects drained");
+                            }
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!("Search side effect worker failed: {e}"),
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     // 5. Multi-Bot Matrix Frontend (`SafeIos` Main Bot + `FullAccess` Unrestricted Video Sub-Bots)
     let payment = sousou_payments::PaymentService::from_config(&config, engine.storage.clone());
     if let Some(service) = &payment {

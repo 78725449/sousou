@@ -77,7 +77,7 @@
 | Pagination / Cursor / Served | `SessionCursor` / `Impression` | Bot 换一批、发现页、日报共用 | ✅ `DiscoverySessionCursor` + `user_sessions`（换一批已看）、曝光/点击/反馈写 `traffic_events`；搜索分页仍用既有 `query_tokens`；无统一 `Impression` 类型 |
 | UUA / USS 用户信号 | `UserSignal` / `UserBehaviorProfile` / `UserPreference` | 复用 `traffic_events` / `search_tasks`，不建第二事件流 | ✅ `sousou-core::user`：显式偏好 / 推断画像（时间衰减）/ 信号投影 / 已看状态，统一读两处事实源 |
 | Community / Representation（SimClusters 等） | `InterestCluster` / `RepresentationProvider` 抽象 | 数据足够时接；不现在硬搬图模型 | 📋 未建（本期不接模型，但连领域位也还没有） |
-| Fail-open / Side Effects / Quality Factor | `fail_open` 配置 + 异步 `SideEffect` | 单路慢/错不阻断页面 | 🟡 搜索候选源超时 fail-open + `PipelineMetrics` ✅；`SideEffectSink` 是请求内同步收尾，不是异步队列 |
+| Fail-open / Side Effects / Quality Factor | `fail_open` 配置 + 异步 `SideEffect` | 单路慢/错不阻断页面 | ✅ 搜索候选源超时 fail-open；E02 `SideEffectPort` 已分 Sync（曝光计数/搜索日志，带超时）与 Deferred（流量事件/热词分类投票，复用 `bot_jobs` 持久化队列 + worker 重试 + `SystemMetrics.side_effect`） |
 
 ### 领域模型翻译（不照搬名字，照搬关系）
 
@@ -196,7 +196,7 @@ BotInstance / CloneBotSurface / SubjectCollector
 | TaskLease / RateLimitBudget | ✅ | `TaskLease`（task_id / owner_node / lease_until / attempts）贯穿调度器、存储与 Agent API；`RateLimitBudget`（迁移 0055 + Memory/PG）共享账号租约、冷却、flood wait、日计数与关键词采集周期互斥；`MtprotoAccountPool` 领取前合并共享状态并原子占用账号 |
 | IndexDocMapping / IndexCatalog / IndexSplit / IndexSnapshot | ✅ / 🟡 | 本地单目录逻辑世代 + 共享 catalog（`0056`）；split 含 time_range / tags / node_id / mapping_uid；`source_id` 预留未写 |
 | SearchPlan | ✅ | B03：catalog 剪枝、每 leaf 预算、远程 leaf 端口、root 合并；真实远程节点未部署 |
-| CandidateProvider / FeatureProvider / FilterPolicy / ScoringPolicy / SlotPolicy / SideEffect | 🟡 | 搜索侧已有同名具体结构体（非可插拔 trait）；发现页未接统一管线；SideEffect 同步执行 |
+| CandidateProvider / FeatureProvider / FilterPolicy / ScoringPolicy / SlotPolicy / SideEffect | 🟡 | 搜索侧已有同名具体结构体（非可插拔 trait）；发现页未接统一管线；E02 `SideEffectPort` 已可替换，重副作用延迟队列 |
 | BotInstance | ✅ | `models.rs` / `bot_instances` / 后台系统BOT、克隆BOT 分页与增长 |
 | CloneBotSurface | 📋 | 克隆 BOT 由后台与子 Bot 模块实现，无独立领域类型 |
 | Annotation / TaxonomyKey / Annotator / SubjectProfiler | ✅（R0 收口 2026-12-22，见 `docs/architecture-gap-audit-2026-12-22.md` §5.1） | Annotation / Taxonomy / Annotator / SubjectProfiler 已落 core+algo；五类内容适配器 + AnnotatorRegistry；审核结论入表并按 Rule/Model/Human 分源；存储层人工优先守卫；Badge 只读 active 标注；DocMapping v4 `risk_tags` 投影消费；版本化重打 |
@@ -304,7 +304,7 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 
 - ✅ 业务状态都在存储层；进程内 `PendingInputs` / `group_card_seen` 只是可丢缓存；🟡 Bot 更新仍是单进程消费，未做共享队列分发。
 - 🟡 Session Store / Impression Store（`user_sessions` / `traffic_events`）在 DB，可共享；Candidate / Feature 仍是进程内实现。
-- 🟡 每个候选源有超时和 fail-open（含单测）✅；副作用目前请求内同步收尾（`SideEffectSink`），不是异步队列。
+- ✅ 每个候选源有超时和 fail-open；E02 `SideEffectPort`：轻量同步带超时，重型副作用入 `bot_jobs` 持久化队列由独立 worker 执行/重试，失败可观测且不阻塞首屏。
 - 双节点模拟测试现状：✅ 租约过期接管、租约独占、非持有者回写被拒、入队去重；📋 并发写同一 doc、split 分发、查询 fan-out 合并、双节点并发共享 session/已看 未覆盖。
 
 ### 4.4 节点拓扑与共享状态
@@ -507,6 +507,6 @@ Node 0（当前）
 - **展示/用例层耦合**：`console.rs`（≈7600 行）、`admin.js`（≈7200 行）、`handlers.rs`（≈5300 行）把展示、用例编排与返回数据组装混在一起，未按第 3 节分层。
 - **角色配置化未做**：Node 角色与 worker 启动写死在 `scheduler.rs` / server 启动逻辑。
 - ~~**IndexSplit 元数据不足**~~（B01 已收口：time_range / tags / node_id / mapping_uid / delete_opstamp 已写入，本地 catalog + 共享 catalog 双适配器、按元数据剪枝与持久化失败可观测已落；`source_id` 预留未写）。
-- **搜索管线副作用同步执行**：`SideEffectSink` 仍在请求内收尾，不是异步队列（当前调用耗时低，但形态未达标）。
+- ~~**搜索管线副作用同步执行**~~（E02 已收口：`SideEffectPort` + Sync/Deferred 分类 + `bot_jobs` 持久化队列 worker + 超时降级 + `SystemMetrics.side_effect` 可观测）。
 - **测试缺口**：双节点并发写同一 doc、真实远程节点分发、共享 session/已看并发仍缺；split catalog 聚合、剪枝预算、远程 leaf stub 合并与 fail-open 已有测试。
 - **小修已收口（2026-12-21）**：D/E/F/G 配额已从写死 `[4,3,2,1]` 收敛为 `app_settings.tier_quotas_defg`（JSON `[D,E,F,G]`，启动时载入搜索管线、发现页与日报，非法/缺失回退默认）；⚠️ 后台可视编辑入口尚未提供（待系统设置页统一收口）。

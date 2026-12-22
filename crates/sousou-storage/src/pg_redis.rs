@@ -4091,6 +4091,36 @@ impl StorageRepository for PostgresRedisStorage {
             .and_then(|v| serde_json::from_value::<IngestMetrics>(v).ok())
             .unwrap_or_default();
         let active_publish_lock = self.get_publish_lock(PUBLISH_LOCK_KEY_LEXICAL).await.ok().flatten();
+        let se_rows = sqlx::query(
+            "SELECT state, COUNT(*)::bigint AS n, \
+                    COALESCE(SUM(CASE WHEN attempts > 1 THEN 1 ELSE 0 END), 0)::bigint AS retried \
+             FROM bot_jobs WHERE job_kind = $1 GROUP BY state",
+        )
+        .bind(SIDE_EFFECT_JOB_KIND)
+        .fetch_all(&self.pg)
+        .await
+        .unwrap_or_default();
+        let se_count = |state: &str| -> usize {
+            se_rows
+                .iter()
+                .find(|r| r.try_get::<String, _>("state").ok().as_deref() == Some(state))
+                .and_then(|r| r.try_get::<i64, _>("n").ok())
+                .unwrap_or(0)
+                .max(0) as usize
+        };
+        let se_retried = se_rows
+            .iter()
+            .filter_map(|r| r.try_get::<i64, _>("retried").ok())
+            .sum::<i64>()
+            .max(0) as usize;
+        let se_last_error: String = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT last_error FROM bot_jobs \
+             WHERE job_kind = $1 AND last_error <> '' ORDER BY updated_at DESC LIMIT 1), '')",
+        )
+        .bind(SIDE_EFFECT_JOB_KIND)
+        .fetch_one(&self.pg)
+        .await
+        .unwrap_or_default();
         Ok(SystemMetrics {
             total_peers: peers as usize,
             total_documents: docs as usize,
@@ -4104,6 +4134,14 @@ impl StorageRepository for PostgresRedisStorage {
             crawl_failed: count_state("failed"),
             active_publish_lock,
             ingest,
+            side_effect: SideEffectMetrics {
+                queued: se_count("queued"),
+                processing: se_count("processing"),
+                done: se_count("done"),
+                failed: se_count("failed"),
+                retried: se_retried,
+                last_error: se_last_error,
+            },
         })
     }
 

@@ -2592,6 +2592,39 @@ impl StorageRepository for MemoryStorage {
         };
         let ingest = self.ingest_metrics.lock().clone();
         let active_publish_lock = self.get_publish_lock(PUBLISH_LOCK_KEY_LEXICAL).await?;
+        let (mut se_queued, mut se_processing, mut se_done, mut se_failed, mut se_retried) =
+            (0usize, 0usize, 0usize, 0usize, 0usize);
+        let mut se_latest: Option<DateTime<Utc>> = None;
+        let mut se_last_error = String::new();
+        for job in self
+            .bot_jobs
+            .read()
+            .iter()
+            .filter(|j| j.job_kind == SIDE_EFFECT_JOB_KIND)
+        {
+            match job.state.as_str() {
+                "queued" => se_queued += 1,
+                "processing" => se_processing += 1,
+                "done" => se_done += 1,
+                "failed" => se_failed += 1,
+                _ => {}
+            }
+            if job.attempts > 1 {
+                se_retried += 1;
+            }
+            if !job.last_error.trim().is_empty() {
+                let at = job
+                    .updated_at
+                    .as_ref()
+                    .or(job.created_at.as_ref())
+                    .cloned()
+                    .unwrap_or_else(Utc::now);
+                if se_latest.as_ref().map_or(true, |prev| at >= *prev) {
+                    se_latest = Some(at);
+                    se_last_error = job.last_error.clone();
+                }
+            }
+        }
         Ok(SystemMetrics {
             total_peers: self.peers.len(),
             total_documents: self.docs.len(),
@@ -2605,6 +2638,14 @@ impl StorageRepository for MemoryStorage {
             crawl_failed,
             active_publish_lock,
             ingest,
+            side_effect: SideEffectMetrics {
+                queued: se_queued,
+                processing: se_processing,
+                done: se_done,
+                failed: se_failed,
+                retried: se_retried,
+                last_error: se_last_error,
+            },
         })
     }
 

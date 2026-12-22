@@ -115,6 +115,10 @@ async fn overview_exposes_ingest_stage_and_publish_metrics() {
     assert!(metrics.get("active_publish_lock").is_some());
     assert!(metrics.get("crawl_indexed").is_some());
     assert!(
+        metrics.get("side_effect").is_some(),
+        "E02 side effect queue metrics missing: {body}"
+    );
+    assert!(
         body["index_catalog"]["failures"].is_u64(),
         "B01 local catalog persist health missing: {body}"
     );
@@ -123,6 +127,7 @@ async fn overview_exposes_ingest_stage_and_publish_metrics() {
     let (status, public) = h.call("GET", "/api/metrics", None, None).await;
     assert_eq!(status, 200, "{public}");
     assert!(public["ingest"]["docs_searchable"].as_u64().unwrap_or(0) > 0);
+    assert!(public["side_effect"].is_object(), "public side_effect metrics missing: {public}");
     assert!(
         public["index_catalog"]["failures"].is_u64(),
         "B01 local catalog persist health missing from public metrics: {public}"

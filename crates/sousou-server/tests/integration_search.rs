@@ -2,6 +2,12 @@ use sousou_core::*;
 use sousou_index::{seed::seed_demo_ecosystem, SearchEngine};
 use sousou_storage::MemoryStorage;
 use std::sync::Arc;
+async fn drain_side_effects(storage: &MemoryStorage) {
+    let _ = sousou_core::side_effect::process_due_side_effect_jobs(storage, "test-side-effects", 64)
+        .await
+        .unwrap();
+}
+
 async fn h_storage_tier(storage: &MemoryStorage, peer_id: i64) -> String {
     storage.get_peer(peer_id).await.unwrap().unwrap().tier
 }
@@ -487,6 +493,7 @@ async fn keyword_rank_active_order_is_delivered_on_exact_search_with_idempotent_
     // 聚合搜索重跑同一任务：搜索日志与曝光均只记一次。
     let second = engine.search(req).await.unwrap();
     assert_eq!(second.ranked_ads.len(), 1);
+    drain_side_effects(&storage).await;
 
     let snapshot = storage
         .keyword_traffic_snapshot(keyword, AD_KEYWORD_RANK_COUNT, Utc::now() + Duration::days(1))
@@ -560,6 +567,7 @@ async fn keyword_rank_exact_wins_and_combo_keyword_backfills_as_related_impressi
     let combo_resp = engine.search(combo_req).await.unwrap();
     assert_eq!(combo_resp.ranked_ads.len(), 1, "base keyword should backfill");
     assert_eq!(combo_resp.ranked_ads[0].order_id, base_active.id);
+    drain_side_effects(&storage).await;
 
     let combo_snapshot = storage
         .keyword_traffic_snapshot(
@@ -613,6 +621,7 @@ async fn keyword_rank_exact_wins_and_combo_keyword_backfills_as_related_impressi
         exact_resp.ranked_ads[0].order_id, exact_active.id,
         "the query's own ad takes priority over combo fallback"
     );
+    drain_side_effects(&storage).await;
 
     let combo_snapshot = storage
         .keyword_traffic_snapshot(

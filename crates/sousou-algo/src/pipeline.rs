@@ -24,6 +24,8 @@ pub struct SearchPipelineConfig {
     pub cursor_ttl: Duration,
     /// 单节点内存中最多保留的快照包数量。
     pub max_cursor_packs: usize,
+    /// 整个 SideEffect 端口的请求内超时；超时后响应继续，副作用由持久化队列补跑。
+    pub side_effect_timeout_ms: u64,
 }
 
 impl Default for SearchPipelineConfig {
@@ -37,6 +39,11 @@ impl Default for SearchPipelineConfig {
             tier_quotas: DEFAULT_TIER_QUOTAS,
             cursor_ttl: sousou_core::search_cursor_ttl(),
             max_cursor_packs: sousou_core::search_cursor_max_packs(),
+            side_effect_timeout_ms: std::env::var("SIDE_EFFECT_TIMEOUT_MS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|ms| *ms > 0)
+                .unwrap_or(100),
         }
     }
 }
@@ -70,6 +77,10 @@ pub struct PipelineMetrics {
     pub score_us: u64,
     pub slot_us: u64,
     pub effects_us: u64,
+    pub side_effect_timed_out: bool,
+    pub side_effect_sync_failures: usize,
+    pub side_effect_deferred_queued: bool,
+    pub side_effect_deferred_failures: usize,
 }
 
 /// 自然结果层级配额：10 个自然位默认 4D/3E/2F/1G，其他页大小按比例分配；
@@ -982,13 +993,33 @@ impl SlotPolicy {
         }
     }
 }
-pub struct SideEffectOutcome {
-    pub ranked_ads: Vec<RankedAdSlot>,
+fn side_effect_sync_timeout() -> Duration {
+    let ms = std::env::var("SIDE_EFFECT_SYNC_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .unwrap_or(50);
+    Duration::from_millis(ms)
 }
 
-/// SideEffectSink：搜索后的异步副作用（热词关键词分类、曝光计数、统一流量事件、
-/// 关键词排名广告曝光、搜索日志）。所有写入错误吞掉，不阻断首屏返回。
+fn side_effect_enqueue_timeout() -> Duration {
+    let ms = std::env::var("SIDE_EFFECT_ENQUEUE_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .unwrap_or(50);
+    Duration::from_millis(ms)
+}
+
+/// SideEffectSink 默认实现：响应关键的关键词广告解析 + 轻量曝光计数同步（带超时）；
+/// 重型流量事件 / 搜索日志 / 热词分类投票写入共享持久化队列，由独立 worker 延后执行。
 pub struct SideEffectSink;
+
+impl Default for SideEffectSink {
+    fn default() -> Self {
+        Self
+    }
+}
 
 impl SideEffectSink {
     pub async fn emit(
@@ -1030,67 +1061,51 @@ impl SideEffectSink {
     ) -> SideEffectOutcome {
         let keyword_norm = normalize_keyword(&req.raw_query);
 
-        // 用户搜索后：该关键词的分类由本次展示结果的多个主体投票决定（不再由首条结果单独决定）。
-        if req.record_search_log && page == 1 {
-            let keyword = req.raw_query.trim();
-            if !keyword.is_empty() && !page_hits.is_empty() {
-                let peer_ids: Vec<i64> = page_hits
-                    .iter()
-                    .map(|h| h.document.peer_id)
-                    .filter(|id| *id != 0)
-                    .collect();
-                let cat_by_peer = storage
-                    .peer_hot_categories(&peer_ids)
-                    .await
-                    .unwrap_or_default();
-                let adult_cat_id = storage
-                    .list_hot_categories()
-                    .await
-                    .ok()
-                    .and_then(|cats| cats.into_iter().find(|c| c.name == "成人内容").map(|c| c.id));
-                let mut votes: HashMap<i64, usize> = HashMap::new();
-                for hit in page_hits {
-                    let category = cat_by_peer
-                        .get(&hit.document.peer_id)
-                        .and_then(|v| *v)
-                        .or_else(|| if hit.document.is_nsfw { adult_cat_id } else { None });
-                    if let Some(id) = category {
-                        *votes.entry(id).or_insert(0) += 1;
-                    }
+        let hot_keyword = if req.record_search_log
+            && page == 1
+            && !req.raw_query.trim().is_empty()
+            && !page_hits.is_empty()
+        {
+            let peer_ids: Vec<i64> = page_hits
+                .iter()
+                .map(|h| h.document.peer_id)
+                .filter(|id| *id != 0)
+                .collect();
+            let nsfw_peer_ids: Vec<i64> = page_hits
+                .iter()
+                .filter(|h| h.document.is_nsfw)
+                .map(|h| h.document.peer_id)
+                .filter(|id| *id != 0)
+                .collect();
+            Some(HotKeywordVote {
+                keyword: req.raw_query.trim().to_string(),
+                peer_ids,
+                nsfw_peer_ids,
+            })
+        } else {
+            None
+        };
+
+        let shown_ids: Vec<String> = page_hits.iter().map(|h| h.document.doc_id.clone()).collect();
+        let mut outcome = SideEffectOutcome::default();
+        if !shown_ids.is_empty() {
+            let timeout = side_effect_sync_timeout();
+            match tokio::time::timeout(timeout, storage.record_impressions(&shown_ids)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!(target: "search_pipeline", error = %e, "record_impressions failed (response continues)");
+                    outcome.sync_failures += 1;
                 }
-                let category_id = votes
-                    .iter()
-                    .max_by_key(|(id, count)| (**count, std::cmp::Reverse(**id)))
-                    .map(|(id, _)| *id);
-                let existing = storage
-                    .list_hot_keyword_meta(5000)
-                    .await
-                    .unwrap_or_default();
-                let lower = normalize_keyword(keyword);
-                if let Some(current) = existing
-                    .iter()
-                    .find(|m| normalize_keyword(&m.keyword) == lower)
-                {
-                    if current.category_id != category_id {
-                        let mut meta = current.clone();
-                        meta.category_id = category_id;
-                        let _ = storage.upsert_hot_keyword_meta(&meta).await;
-                    }
-                } else if let Some(cat_id) = category_id {
-                    let _ = storage
-                        .upsert_hot_keyword_meta(&HotKeywordMeta {
-                            keyword: keyword.to_string(),
-                            category_id: Some(cat_id),
-                            enabled: true,
-                            sort: 0,
-                        })
-                        .await;
+                Err(_) => {
+                    tracing::warn!(
+                        target: "search_pipeline",
+                        timeout_ms = timeout.as_millis() as u64,
+                        "record_impressions timed out (response continues)"
+                    );
+                    outcome.sync_failures += 1;
                 }
             }
         }
-
-        let shown_ids: Vec<String> = page_hits.iter().map(|h| h.document.doc_id.clone()).collect();
-        let _ = storage.record_impressions(&shown_ids).await;
 
         let event_entry_kind = if req.entry_kind.trim().is_empty() {
             EntryKind::Legacy.as_str().to_string()
@@ -1303,40 +1318,111 @@ impl SideEffectSink {
             events.push(event);
         }
 
-        if !events.is_empty() {
-            let _ = storage.record_traffic_events(&events).await;
-        }
-
-        let cat_label = req.category_filter.map(|c| c.as_str()).unwrap_or("all");
-        let branch_label = req.branch().unwrap_or("all");
-        let bot_profile_label = if req.bot_profile == BotProfileMode::SafeIos {
-            "safe_ios"
-        } else {
-            "full_access"
-        };
-        let telemetry_bot = req.bot_username.trim();
-        let telemetry_bot = if telemetry_bot.is_empty() { "unknown" } else { telemetry_bot };
         if req.record_search_log {
-            let _ = storage
-                .record_search_log_ext(
-                    req.tg_user_id,
-                    req.source_group_id,
-                    telemetry_bot,
-                    &req.raw_query,
-                    cat_label,
-                    total_candidates,
-                    latency_ms,
-                    if req.source_group_id.is_some() { "group" } else { "private" },
-                    branch_label,
-                    bot_profile_label,
-                    "own",
-                    "own",
-                    req.search_task_id,
-                )
-                .await;
+            let cat_label = req.category_filter.map(|c| c.as_str()).unwrap_or("all");
+            let branch_label = req.branch().unwrap_or("all");
+            let bot_profile_label = if req.bot_profile == BotProfileMode::SafeIos {
+                "safe_ios"
+            } else {
+                "full_access"
+            };
+            let telemetry_bot = req.bot_username.trim();
+            let telemetry_bot = if telemetry_bot.is_empty() {
+                "unknown"
+            } else {
+                telemetry_bot
+            };
+            let timeout = side_effect_sync_timeout();
+            let write = storage.record_search_log_ext(
+                req.tg_user_id,
+                req.source_group_id,
+                telemetry_bot,
+                &req.raw_query,
+                cat_label,
+                total_candidates,
+                latency_ms,
+                if req.source_group_id.is_some() {
+                    "group"
+                } else {
+                    "private"
+                },
+                branch_label,
+                bot_profile_label,
+                "own",
+                "own",
+                req.search_task_id,
+            );
+            match tokio::time::timeout(timeout, write).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!(target: "search_pipeline", error = %e, "record_search_log failed (response continues)");
+                    outcome.sync_failures += 1;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        target: "search_pipeline",
+                        timeout_ms = timeout.as_millis() as u64,
+                        "record_search_log timed out (response continues)"
+                    );
+                    outcome.sync_failures += 1;
+                }
+            }
         }
 
-        SideEffectOutcome { ranked_ads }
+        let batch = SearchSideEffectBatch {
+            hot_keyword,
+            events,
+        };
+        if !batch.is_empty() {
+            let timeout = side_effect_enqueue_timeout();
+            match tokio::time::timeout(timeout, enqueue_side_effect_batch(storage, &batch)).await {
+                Ok(Ok(_)) => outcome.deferred_queued = true,
+                Ok(Err(e)) => {
+                    tracing::warn!(target: "search_pipeline", error = %e, "enqueue side effect batch failed (response continues)");
+                    outcome.deferred_failures += 1;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        target: "search_pipeline",
+                        timeout_ms = timeout.as_millis() as u64,
+                        "enqueue side effect batch timed out (response continues)"
+                    );
+                    outcome.deferred_failures += 1;
+                }
+            }
+        }
+        outcome.ranked_ads = ranked_ads;
+        outcome
+    }
+}
+
+#[async_trait]
+impl SideEffectPort for SideEffectSink {
+    #[allow(clippy::too_many_arguments)]
+    async fn emit(
+        &self,
+        storage: &dyn StorageRepository,
+        req: &SearchRequest,
+        page: usize,
+        page_hits: &[RankedHit],
+        top_ad: Option<&SponsoredSlot>,
+        button_sponsor: Option<&SponsoredSlot>,
+        precomputed_ranked_ads: Option<&[RankedAdSlot]>,
+        total_candidates: usize,
+        latency_ms: u64,
+    ) -> SideEffectOutcome {
+        Self::emit_with_ranked_ads(
+            storage,
+            req,
+            page,
+            page_hits,
+            top_ad,
+            button_sponsor,
+            precomputed_ranked_ads,
+            total_candidates,
+            latency_ms,
+        )
+        .await
     }
 }
 
@@ -1353,6 +1439,8 @@ pub struct HomeMixerPipeline {
     config: SearchPipelineConfig,
     quality: Arc<QualityFactor>,
     snapshots: SearchSnapshotStore,
+    /// E02：副作用端口；默认 SideEffectSink，测试/部署可注入替代实现。
+    side_effects: Arc<dyn SideEffectPort>,
     /// B03：远程 leaf 适配器（Node 0 为 None；多节点/测试可注入）。
     remote_leaf: Option<Arc<dyn RemoteLeafClient>>,
     /// 本节点身份；用于区分共享 catalog 里的本地 split 与远程 split。
@@ -1395,6 +1483,7 @@ impl HomeMixerPipeline {
             config,
             quality: Arc::new(QualityFactor::from_env()),
             snapshots,
+            side_effects: Arc::new(SideEffectSink),
             remote_leaf: None,
             local_node_id: sousou_core::collector_node_id(),
         }
@@ -1412,6 +1501,58 @@ impl HomeMixerPipeline {
 
     pub fn set_remote_leaf(&mut self, client: Option<Arc<dyn RemoteLeafClient>>) {
         self.remote_leaf = client;
+    }
+
+    /// E02：注入副作用端口（默认 `SideEffectSink`；测试可替换为慢/失败实现验证超时降级）。
+    pub fn with_side_effects(mut self, side_effects: Arc<dyn SideEffectPort>) -> Self {
+        self.side_effects = side_effects;
+        self
+    }
+
+    pub fn set_side_effects(&mut self, side_effects: Arc<dyn SideEffectPort>) {
+        self.side_effects = side_effects;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_side_effects(
+        &self,
+        storage: &dyn StorageRepository,
+        req: &SearchRequest,
+        page: usize,
+        page_hits: &[RankedHit],
+        top_ad: Option<&SponsoredSlot>,
+        button_sponsor: Option<&SponsoredSlot>,
+        precomputed_ranked_ads: Option<&[RankedAdSlot]>,
+        total_candidates: usize,
+        latency_ms: u64,
+    ) -> (SideEffectOutcome, bool) {
+        let timeout = Duration::from_millis(self.config.side_effect_timeout_ms.max(1));
+        match tokio::time::timeout(
+            timeout,
+            self.side_effects.emit(
+                storage,
+                req,
+                page,
+                page_hits,
+                top_ad,
+                button_sponsor,
+                precomputed_ranked_ads,
+                total_candidates,
+                latency_ms,
+            ),
+        )
+        .await
+        {
+            Ok(outcome) => (outcome, false),
+            Err(_) => {
+                tracing::warn!(
+                    target: "search_pipeline",
+                    timeout_ms = timeout.as_millis() as u64,
+                    "side effects timed out; serving response without side effects"
+                );
+                (SideEffectOutcome::default(), true)
+            }
+        }
     }
 
     /// B03：优先读取共享 catalog 生成可剪枝的 SearchPlan；catalog 为空或读取失败时回退本地 leaf 计划。
@@ -1534,18 +1675,19 @@ impl HomeMixerPipeline {
 
         let t_effects = Instant::now();
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        let effects = SideEffectSink::emit_with_ranked_ads(
-            self.storage.as_ref(),
-            &req,
-            page_number,
-            &hits,
-            top_ad.as_ref(),
-            button_sponsor.as_ref(),
-            precomputed_ads,
-            pack.total_candidates,
-            elapsed_ms,
-        )
-        .await;
+        let (effects, side_effect_timed_out) = self
+            .run_side_effects(
+                self.storage.as_ref(),
+                &req,
+                page_number,
+                &hits,
+                top_ad.as_ref(),
+                button_sponsor.as_ref(),
+                precomputed_ads,
+                pack.total_candidates,
+                elapsed_ms,
+            )
+            .await;
         let effects_us = t_effects.elapsed().as_micros() as u64;
 
         let next_cursor = if page_number < pack.total_pages() {
@@ -1584,6 +1726,10 @@ impl HomeMixerPipeline {
             safe_ios_filtered: pack.safe_ios_filtered_count,
             source_count: 0,
             effects_us,
+            side_effect_timed_out,
+            side_effect_sync_failures: effects.sync_failures,
+            side_effect_deferred_queued: effects.deferred_queued,
+            side_effect_deferred_failures: effects.deferred_failures,
             ..Default::default()
         };
         tracing::debug!(
@@ -1806,17 +1952,19 @@ impl HomeMixerPipeline {
         // Stage 7: Side effects for the first page (never block response on write failures)
         let t6 = Instant::now();
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        let effects = SideEffectSink::emit(
-            self.storage.as_ref(),
-            &req,
-            1,
-            &first_page_hits,
-            top_ad.as_ref(),
-            button_sponsor.as_ref(),
-            slot.total_candidates,
-            elapsed_ms,
-        )
-        .await;
+        let (effects, side_effect_timed_out) = self
+            .run_side_effects(
+                self.storage.as_ref(),
+                &req,
+                1,
+                &first_page_hits,
+                top_ad.as_ref(),
+                button_sponsor.as_ref(),
+                None,
+                slot.total_candidates,
+                elapsed_ms,
+            )
+            .await;
         let effects_us = t6.elapsed().as_micros() as u64;
 
         let pack = Arc::new(SearchSnapshotPack {
@@ -1864,6 +2012,10 @@ impl HomeMixerPipeline {
             score_us,
             slot_us,
             effects_us,
+            side_effect_timed_out,
+            side_effect_sync_failures: effects.sync_failures,
+            side_effect_deferred_queued: effects.deferred_queued,
+            side_effect_deferred_failures: effects.deferred_failures,
         };
         tracing::debug!(
             target: "search_pipeline",
@@ -2442,6 +2594,64 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert!(merged.contains_key("d1"));
         assert!(!merged.contains_key("d2") && !merged.contains_key("d3"));
+    }
+
+    struct SlowSideEffect;
+
+    #[async_trait::async_trait]
+    impl SideEffectPort for SlowSideEffect {
+        #[allow(clippy::too_many_arguments)]
+        async fn emit(
+            &self,
+            _storage: &dyn StorageRepository,
+            _req: &SearchRequest,
+            _page: usize,
+            _page_hits: &[RankedHit],
+            _top_ad: Option<&SponsoredSlot>,
+            _button_sponsor: Option<&SponsoredSlot>,
+            _precomputed_ranked_ads: Option<&[RankedAdSlot]>,
+            _total_candidates: usize,
+            _latency_ms: u64,
+        ) -> SideEffectOutcome {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            SideEffectOutcome::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn side_effect_timeout_does_not_block_search_response() {
+        let storage: Arc<dyn StorageRepository> =
+            Arc::new(sousou_storage::MemoryStorage::new());
+        let weights = Arc::new(parking_lot::RwLock::new(RankingWeights::default()));
+        let config = SearchPipelineConfig {
+            side_effect_timeout_ms: 20,
+            ..Default::default()
+        };
+        let pipeline = HomeMixerPipeline::with_config(
+            storage,
+            None,
+            Vec::new(),
+            weights,
+            config,
+        )
+        .with_side_effects(Arc::new(SlowSideEffect));
+        let started = Instant::now();
+        let (resp, metrics) = pipeline
+            .execute_with_metrics(SearchRequest {
+                raw_query: "timeout".into(),
+                page_size: 10,
+                record_search_log: false,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(metrics.side_effect_timed_out);
+        assert!(
+            started.elapsed() < Duration::from_millis(150),
+            "side effect timeout must not block response: {:?}",
+            started.elapsed()
+        );
+        assert!(resp.hits.is_empty());
     }
 
 }

@@ -6,7 +6,7 @@
 
 | # | 业务线 | 实际路径 | 现状断点 |
 |---|---|---|---|
-| L1 | 用户搜索（Bot 私聊/群内/Inline + MiniApp） | 入口身份/封禁 → 建 `search_tasks` → `SearchEngine::search`（QueryHydrator→Candidate→Feature→Filter→Score→Slot→SideEffect）→ 广告（top_ad / button_sponsor / ranked_ads）→ 归因 token → 渲染 → 点击/曝光事件 + 热词 | ✅ 请求级快照 + 版本化游标 + 删除宽限（B04，page 双轨已移除）；✅ 失败分类 + FailOpenPolicy + 备份管线；✅ 标注投影进索引。仍缺：QueryCost/资源分池与 QualityFactor 生产启用、更深候选窗口调优、分面计数；查询仍为基础布尔词法（phrase/exclude/range 待 B06） |
+| L1 | 用户搜索（Bot 私聊/群内/Inline + MiniApp） | 入口身份/封禁 → 建 `search_tasks` → `SearchEngine::search`（QueryHydrator→Candidate→Feature→Filter→Score→Slot→SideEffect）→ 广告（top_ad / button_sponsor / ranked_ads）→ 归因 token → 渲染 → 点击/曝光事件 + 热词 | ✅ 请求级快照 + 版本化游标 + 删除宽限（B04，page 双轨已移除）；✅ 失败分类 + FailOpenPolicy + 备份管线；✅ 标注投影进索引；✅ E02 SideEffectPort（Sync 超时 / Deferred 持久化队列）。仍缺：QueryCost/资源分池与 QualityFactor 生产启用、更深候选窗口调优、分面计数；查询仍为基础布尔词法（phrase/exclude/range 待 B06） |
 | L2 | 收录审核（频道/群组） | 提交 → `admission_reviews` → 首屏探测 + rule_gate + 可选 AI 初筛 → 人工抽屉（通过/驳回）→ full 入队 → F 完成后通知 | 审核结论未落统一标注；人工修正不回写标注；规则/AI/人工无合并优先级契约 |
 | L3 | 采集入库（主动/被动） | `crawl_submissions` 队列（shallow/full）→ 租约/续约/围栏 → WebMirror/MPTProto → 别名/规模闸门 → 规则/AI → 发布口（入库 → 发布锁 → Tantivy commit/catalog 世代 → checkpoint+指标事务）→ 向量补齐 → 完成策略 → F → 通知 | ✅ B07：跨节点发布租约、checkpoint 与发布日志/指标原子事务、time-to-search、阶段转化与管理总览已落；失败不推进 checkpoint，重试幂等。共享 catalog（B01）与限速共享（D03）已落；仍缺：物理 split/真实远程节点、自动 stale-preparing 回收 |
 | L4 | 内容索引与可见性 | 全量 `indexed_documents` + 单条/主体开关 + 读时 `document_marks/peer_marks` | 标记不落库不入索引；可见性判断散落各处、无统一原因码 |

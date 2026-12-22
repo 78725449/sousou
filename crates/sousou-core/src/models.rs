@@ -1394,6 +1394,17 @@ impl IngestMetrics {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SideEffectMetrics {
+    pub queued: usize,
+    pub processing: usize,
+    pub done: usize,
+    pub failed: usize,
+    /// 已发生重试的作业数（attempts > 1）。
+    pub retried: usize,
+    pub last_error: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SystemMetrics {
     pub total_peers: usize,
@@ -1416,6 +1427,9 @@ pub struct SystemMetrics {
     /// 到达 → 入库 → 可搜的阶段转化与 time-to-search 聚合。
     #[serde(default)]
     pub ingest: IngestMetrics,
+    /// 搜索副作用持久化队列状态（E02：重副作用延后执行、失败可观测）。
+    #[serde(default)]
+    pub side_effect: SideEffectMetrics,
 }
 
 // ============================================================================
