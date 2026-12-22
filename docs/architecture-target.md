@@ -306,7 +306,7 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 - ✅ 业务状态都在存储层；进程内 `PendingInputs` / `group_card_seen` 只是可丢缓存；🟡 Bot 更新仍是单进程消费，未做共享队列分发。
 - 🟡 Session Store / Impression Store（`user_sessions` / `traffic_events`）在 DB，可共享；Candidate / Feature 仍是进程内实现。
 - ✅ 每个候选源有超时和 fail-open；E02 `SideEffectPort`：轻量同步带超时，重型副作用入 `bot_jobs` 持久化队列由独立 worker 执行/重试，失败可观测且不阻塞首屏。
-- 双节点模拟测试现状：✅ 租约过期接管、租约独占、非持有者回写被拒、入队去重；✅ B08 真实 HTTP leaf 分发与 root 合并（`remote_leaf.rs`）；✅ B09 真实 HTTP remote indexer 写入/删除/catalog 同步（`remote_indexer.rs`）；📋 并发写同一 doc、物理 IndexSplit、双节点并发共享 session/已看 未覆盖。
+- 双节点模拟测试现状：✅ 租约过期接管、租约独占、非持有者回写被拒、入队去重；✅ B08 真实 HTTP leaf 分发与 root 合并（`remote_leaf.rs`）；✅ B09 真实 HTTP remote indexer 写入/删除/catalog 同步（`remote_indexer.rs`）；✅ B10 两 HTTP leaf + writer 跨节点读写闭环与并发重复写入幂等（`multi_node_topology.rs`）；📋 物理 IndexSplit、双节点并发共享 session/已看 未覆盖。
 
 ### 4.4 节点拓扑与共享状态
 
@@ -509,5 +509,5 @@ Node 0（当前）
 - **角色配置化已落（D03）**：`NodeRoleSet` / `NodeStartPlan` 按 `SOUSOU_NODE_ROLES` 启停阶段；独立 indexer 可经 `SOUSOU_REMOTE_INDEXER_URL` 接入（B09），notifier 独立进程拆分仍后续。
 - ~~**IndexSplit 元数据不足**~~（B01 已收口：time_range / tags / node_id / mapping_uid / delete_opstamp 已写入，本地 catalog + 共享 catalog 双适配器、按元数据剪枝与持久化失败可观测已落；`source_id` 预留未写）。
 - ~~**搜索管线副作用同步执行**~~（E02 已收口：`SideEffectPort` + Sync/Deferred 分类 + `bot_jobs` 持久化队列 worker + 超时降级 + `SystemMetrics.side_effect` 可观测）。
-- **测试缺口**：双节点并发写同一 doc、物理 IndexSplit、共享 session/已看并发仍缺；split catalog 聚合、剪枝预算、真实 HTTP remote leaf（B08）与 remote indexer（B09）端到端分发/鉴权/写入测试与 stub fail-open 已有测试。
+- **测试缺口**：B10 已覆盖 writer→remote indexer→root 双 HTTP leaf 闭环与并发重复写入幂等；📋 物理 IndexSplit、双节点并发共享 session/已看并发仍缺；split catalog 聚合、剪枝预算、remote leaf（B08）与 remote indexer（B09）鉴权/写入测试与 stub fail-open 已有测试。
 - **小修已收口（2026-12-21）**：D/E/F/G 配额已从写死 `[4,3,2,1]` 收敛为 `app_settings.tier_quotas_defg`（JSON `[D,E,F,G]`，启动时载入搜索管线、发现页与日报，非法/缺失回退默认）；⚠️ 后台可视编辑入口尚未提供（待系统设置页统一收口）。

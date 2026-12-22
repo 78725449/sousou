@@ -274,4 +274,9 @@
   - `SOUSOU_REMOTE_INDEXER_URL` 配置后 `SearchEngine::initialize` 自动以 `HttpRemoteLexicalIndex` 作为 lexical port；`AppConfig` 增加 `remote_indexer_url`。
   - 验证：`crates/sousou-server/tests/remote_indexer.rs` 真实 HTTP 写入、catalog 同步、删除与 token 401；核心配置与 B02 端口契约随异步化通过；全仓测试通过。契约见 `docs/remote-indexer.md`。
 
+- **B10 多节点闭环验证（2026-12-23 完成）**：
+  - 新增 `crates/sousou-server/tests/multi_node_topology.rs`：两个真实 HTTP leaf 节点（node-a / node-b）、writer 经远端 indexer 写入、root 经 `SOUSOU_REMOTE_LEAVES` fan-out 两叶合并；覆盖同一 doc 并发重复写入幂等与跨 leaf 去重。
+  - 内部 leaf / indexer 路由统一挂载 32 MiB body limit，避免批量远程索引请求被 axum 默认 2 MiB 限制截断。
+  - 验证：`cargo test -p sousou-server --test multi_node_topology --test remote_leaf --test remote_indexer` 全通过；全仓测试通过。
+
 > 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；B08/B09 已落真实远端 searcher leaf 与 lexical indexer 写路径（见 §5.4）。剩余架构演进项为物理 IndexSplit 分片，D03 原始 Update 共享队列按评估暂缓。

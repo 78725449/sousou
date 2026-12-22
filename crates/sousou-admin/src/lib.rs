@@ -62,11 +62,8 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/r/{token}", get(traffic_redirect))
         .route("/api/weights", get(get_weights).put(update_weights))
         .route("/api/search/explain", post(explain_search))
-        .route("/api/index/leaf/retrieve", post(leaf::leaf_retrieve))
-.route("/api/index/lexical/upsert", post(indexer::lexical_upsert))
-.route("/api/index/lexical/remove", post(indexer::lexical_remove))
-.route("/api/index/lexical/catalog", get(indexer::lexical_catalog))
-.route("/api/index/lexical/facets", get(indexer::lexical_facets))        .route("/api/traffic/open", post(open_traffic_token_webapp))
+        .merge(internal_index_routes())
+        .route("/api/traffic/open", post(open_traffic_token_webapp))
         .route("/api/webapp/invite-link", get(webapp_invite_link))
         .route("/api/search/like", post(webapp_like_result))
         .route("/api/dimensions", get(console::public_dimensions))
@@ -307,6 +304,15 @@ async fn epusdt_notify(State(st): State<AdminState>, body: axum::body::Bytes) ->
     }
 }
 
+fn internal_index_routes() -> Router<AdminState> {
+    Router::new()
+        .route("/api/index/leaf/retrieve", post(leaf::leaf_retrieve))
+        .route("/api/index/lexical/upsert", post(indexer::lexical_upsert))
+        .route("/api/index/lexical/remove", post(indexer::lexical_remove))
+        .route("/api/index/lexical/catalog", get(indexer::lexical_catalog))
+        .route("/api/index/lexical/facets", get(indexer::lexical_facets))
+        .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
+}
 pub async fn run_admin_server(state: AdminState) -> Result<()> {
     let bind_addr = state.config.admin_bind_addr.clone();
     let app = build_admin_router(state);

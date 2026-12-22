@@ -17,7 +17,7 @@
 | `SOUSOU_LEAF_TOKEN` | 内部节点接口共享 token；indexer 写接口同样使用 `x-leaf-token`，未配置回退 `ADMIN_API_TOKEN`。 |
 | `COLLECTOR_NODE_ID` | indexer 的节点身份，用于共享 catalog 的 owner 键。 |
 
-`SearchEngine::initialize` 在配置了 `SOUSOU_REMOTE_INDEXER_URL` 时自动使用 `HttpRemoteLexicalIndex` 作为 `LexicalIndex` port；本地向量/远程 leaf 配置仍可同时生效。
+`SearchEngine::initialize` 在配置了 `SOUSOU_REMOTE_INDEXER_URL` 时自动使用 `HttpRemoteLexicalIndex` 作为 `LexicalIndex` port；本地向量/远程 leaf 配置仍可同时生效。indexer 节点必须启用 `searcher` 角色才会启动 HTTP 服务；内部 leaf/indexer 路由共享 32 MiB body limit（支持批量写入）。
 
 ## 接口
 
