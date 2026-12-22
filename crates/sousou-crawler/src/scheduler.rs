@@ -1,13 +1,16 @@
 use crate::ai_review::AiReviewer;
+use chrono::Utc;
 use crate::article::ArticleExtractor;
 use crate::curation::{self, LanguageScope, PeerSample, Verdict};
 use crate::discovery::SnowballTarget;
 use crate::mtproto_pool::MtprotoAccountPool;
 use crate::completion::CrawlCompletionPolicy;
+use crate::source_adapters::SnowballSource;
 use crate::web_mirror::{deterministic_peer_id, AccountKind, WebMirrorCrawlOutput, WebMirrorScraper};
 use sousou_core::*;
 use sousou_index::SearchEngine;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::watch;
 use tokio::time::{sleep, Duration};
 use tracing::{debug, info, warn};
@@ -18,11 +21,6 @@ use tracing::{debug, info, warn};
 /// - `telegra.ph` -> ArticleExtractor
 fn env_i32(key: &str, default: i32) -> i32 {
     std::env::var(key).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
-}
-
-/// Sources that mean a person asked for this target (not automatic discovery).
-fn is_explicit_source(source: &str) -> bool {
-    matches!(source, "admin" | "user_submit" | "owner_submit" | "human_approved")
 }
 
 /// Channels smaller than this are not worth a similar-channel lookup.
@@ -53,6 +51,10 @@ pub struct ThreeChannelCrawler {
     pub web_mirror: Arc<WebMirrorScraper>,
     pub articles: Arc<ArticleExtractor>,
     pub mtproto_pool: Arc<MtprotoAccountPool>,
+    /// D01 来源适配器注册表（雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot）。
+    pub sources: Arc<SourceRegistry>,
+    /// 上一轮自动关键词采集时间（unix 秒；0 = 尚未运行）。
+    last_discovery_cycle_at: AtomicU64,
     /// 多节点采集节点身份（主 worker 也注册为 CollectorNode）。
     node_id: String,
     /// 系统通知发送 Bot（优先 env 主 Bot，否则运行期回退到最早启用的系统 DB BOT）。
@@ -100,11 +102,14 @@ enum Twins {
 impl ThreeChannelCrawler {
     pub async fn new(config: &AppConfig, engine: Arc<SearchEngine>) -> Arc<Self> {
         let mtproto_pool = MtprotoAccountPool::initialize(config, engine.storage.clone()).await;
+        let sources = Arc::new(crate::discovery_sources::builtin_registry(mtproto_pool.clone()));
         Arc::new(Self {
             engine,
             web_mirror: Arc::new(WebMirrorScraper::new(config.crawler_max_history_messages)),
             articles: Arc::new(ArticleExtractor::new()),
             mtproto_pool,
+            sources,
+            last_discovery_cycle_at: AtomicU64::new(0),
             node_id: std::env::var("COLLECTOR_NODE_ID")
                 .ok()
                 .map(|v| v.trim().to_string())
@@ -125,6 +130,41 @@ impl ThreeChannelCrawler {
                 Arc::new(r)
             }),
         })
+    }
+
+    /// D01 数据源配置（app_settings.discovery_sources）。
+    pub async fn discovery_sources_config(&self) -> crate::discovery_sources::DiscoverySourcesConfig {
+        crate::discovery_sources::load_config(self.engine.storage.as_ref()).await
+    }
+
+    /// 保存数据源配置：先校验适配器注册 / 周期 / 目标，再落库。
+    pub async fn save_discovery_sources_config(
+        &self,
+        config: &crate::discovery_sources::DiscoverySourcesConfig,
+    ) -> Result<()> {
+        crate::discovery_sources::validate_config(&self.sources, config)?;
+        crate::discovery_sources::save_config(self.engine.storage.as_ref(), config).await
+    }
+
+    /// 立即跑一轮关键词采集（可用于后台“立即执行”或单关键词验证）。
+    pub async fn run_discovery_now(
+        &self,
+        override_keyword: Option<&str>,
+    ) -> Result<crate::discovery_sources::DiscoveryCycleSummary> {
+        let config = self.discovery_sources_config().await;
+        if !config.enabled && override_keyword.is_none() {
+            return Err(SousouError::Config("数据源未启用".into()));
+        }
+        let summary = crate::discovery_sources::run_discovery_cycle(
+            self.engine.storage.as_ref(),
+            &self.sources,
+            &config,
+            override_keyword,
+        )
+        .await?;
+        self.last_discovery_cycle_at
+            .store(Utc::now().timestamp().max(0) as u64, Ordering::Relaxed);
+        Ok(summary)
     }
 
     /// Crawls one target right away (admin "crawl now") with the same bookkeeping as
@@ -189,8 +229,8 @@ impl ThreeChannelCrawler {
         }
     }
 
-    async fn process(&self, raw_target: &str, source: &str, stage: &str) -> Result<CrawlOutcome> {
-        let explicit = is_explicit_source(source);
+    async fn process(&self, raw_target: &str, source: &CrawlSource, stage: &str) -> Result<CrawlOutcome> {
+        let explicit = source.is_explicit();
         let Some(parsed) = SnowballTarget::parse_single(raw_target) else {
             return Err(SousouError::Crawler(format!(
                 "invalid Telegram/Telegraph target: {raw_target}"
@@ -304,19 +344,19 @@ impl ThreeChannelCrawler {
                     })
                     .collect();
                 let is_full = is_full_stage;
-                let CurationOutcome { verdict, source, ai_adult, ai_json, rule_gate: rules_verdict } =
+                let CurationOutcome { verdict, source: review_source, ai_adult, ai_json, rule_gate: rules_verdict } =
                     self.curate(peer_id, &sample, false).await;
                 if let Verdict::Reject(reason, _) = &verdict {
-                    self.apply_verdict(peer_id, existing.is_some(), &verdict, source).await?;
-                    self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts, &rules_verdict).await;
+                    self.apply_verdict(peer_id, existing.is_some(), &verdict, review_source).await?;
+                    self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, review_source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts, &rules_verdict).await;
                     return Ok(CrawlOutcome::Rejected(reason.code().into()));
                 }
                 // 只有 AI 初筛通过（G）或人工确认通过（F）才进入索引；规则通过但未接入 AI 时
                 // 保持待审核，不自动评级；AI/规则要求人工判断时保持待评级。
                 let approved_tier: Option<&str> = match &verdict {
                     Verdict::Accept if is_full => Some("F"),
-                    Verdict::Accept if source == "ai" => Some("G"),
-                    Verdict::Accept if source == "admin" || source == "human_approved" => {
+                    Verdict::Accept if review_source == "ai" => Some("G"),
+                    Verdict::Accept if review_source == "admin" || review_source == "human_approved" => {
                         Some(if is_full { "F" } else { "G" })
                     }
                     _ => None,
@@ -372,8 +412,8 @@ impl ThreeChannelCrawler {
                 if let Some(tier) = approved_tier {
                     let _ = self.engine.storage.set_peer_tier(peer_id, tier, Some(chrono::Utc::now())).await;
                 }
-                self.apply_verdict(peer_id, true, &effective_verdict, source).await?;
-                let admission = self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts, &rules_verdict).await;
+                self.apply_verdict(peer_id, true, &effective_verdict, review_source).await?;
+                let admission = self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, review_source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts, &rules_verdict).await;
 
                 // 全量入库：赌场 / 诈骗等有害帖子不再在这里预丢弃，由统一门禁分类、
                 // 默认隐藏并打标，保留为后续聚类风控的数据面。
@@ -434,7 +474,7 @@ impl ThreeChannelCrawler {
                 if held || !is_full {
                     return Ok(CrawlOutcome::Indexed(count));
                 }
-                if source != "admin" && member_count < self.min_members_expand {
+                if review_source != "admin" && member_count < self.min_members_expand {
                     return Ok(CrawlOutcome::Indexed(count));
                 }
 
@@ -451,6 +491,22 @@ impl ThreeChannelCrawler {
                             weight: 1.0,
                         })
                         .await;
+                }
+
+                // D01：雪球候选统一进候选池（source=snowball_message，provider=上游 @username）。
+                // 这些候选由调度器立即转采集队列，因此直接标 queued，不等待人工 harvest。
+                let snowball_links = SnowballSource::links_from_targets(
+                    "",
+                    &format!("@{uname}"),
+                    &output.snowball_targets,
+                    "queued",
+                );
+                if !snowball_links.is_empty() {
+                    let _ = crate::discovery_queue::record_links(
+                        self.engine.storage.as_ref(),
+                        &snowball_links,
+                    )
+                    .await;
                 }
 
                 // Snowball: queue every channel / group / article this one links to.
@@ -476,7 +532,7 @@ impl ThreeChannelCrawler {
                     let _ = self
                         .engine
                         .storage
-                        .enqueue_crawl_task(sb.to_crawl_task("snowball_message", 40, None))
+                        .enqueue_crawl_task(sb.to_crawl_task_typed(CrawlSource::Snowball, 40, None))
                         .await;
                 }
 
@@ -488,24 +544,47 @@ impl ThreeChannelCrawler {
                     && self.enable_similar_fission
                     && self.mtproto_pool.active_count() > 0
                 {
-                    for sim_uname in self.mtproto_pool.fetch_similar_channel_usernames(&uname).await {
-                        let sim_id = deterministic_peer_id(&sim_uname);
-                        let _ = self
-                            .engine
-                            .storage
-                            .record_graph_edge(&GraphEdge {
-                                src_peer_id,
-                                dst_peer_id: sim_id,
-                                edge_kind: EdgeKind::Recommendation,
-                                weight: 0.8,
-                            })
-                            .await;
-                        let target = SnowballTarget::PublicUsername(sim_uname);
-                        let _ = self
-                            .engine
-                            .storage
-                            .enqueue_crawl_task(target.to_crawl_task("similar_channels", 55, None))
-                            .await;
+                    let request = DiscoveryRequest {
+                        query: uname.clone(),
+                        keyword: None,
+                        provider: Some(format!("@{uname}")),
+                        target: None,
+                        options: serde_json::Value::Null,
+                    };
+                    match self
+                        .sources
+                        .discover_one(&CrawlSource::SimilarChannels, &request)
+                        .await
+                    {
+                        Ok(links) => {
+                            for mut link in links {
+                                // 立即转采集队列：候选池标 queued，避免后续 harvest 再转一次。
+                                link.harvest_state = "queued".to_string();
+                                let _ = self.engine.storage.record_discovery_link(&link).await;
+                                let sim_id = deterministic_peer_id(&link.username);
+                                let _ = self
+                                    .engine
+                                    .storage
+                                    .record_graph_edge(&GraphEdge {
+                                        src_peer_id,
+                                        dst_peer_id: sim_id,
+                                        edge_kind: EdgeKind::Recommendation,
+                                        weight: 0.8,
+                                    })
+                                    .await;
+                                let target = SnowballTarget::PublicUsername(link.username);
+                                let _ = self
+                                    .engine
+                                    .storage
+                                    .enqueue_crawl_task(target.to_crawl_task_typed(
+                                        CrawlSource::SimilarChannels,
+                                        55,
+                                        None,
+                                    ))
+                                    .await;
+                            }
+                        }
+                        Err(e) => warn!("similar channel adapter failed for @{uname}: {e}"),
                     }
                 }
 
@@ -1096,6 +1175,40 @@ impl ThreeChannelCrawler {
                                 warn!("refresh requeue failed: {e}");
                                 sousou_core::heartbeat::err("refresh", e);
                             }
+                        }
+                    }
+                }
+            }
+        });
+
+        // D01 关键词采集循环：每 30 秒检查一次配置与周期；默认配置 enabled=false 时不产生外呼。
+        let discovery = self.clone();
+        let mut discovery_rx = shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = discovery_rx.changed() => break,
+                    _ = sleep(Duration::from_secs(30)) => {
+                        let config = discovery.discovery_sources_config().await;
+                        if !config.enabled || config.sources.iter().all(|s| !s.enabled) {
+                            continue;
+                        }
+                        let now = Utc::now().timestamp().max(0) as u64;
+                        let last = discovery.last_discovery_cycle_at.load(Ordering::Relaxed);
+                        if last != 0 && now.saturating_sub(last) < config.interval_secs {
+                            continue;
+                        }
+                        discovery.last_discovery_cycle_at.store(now, Ordering::Relaxed);
+                        match discovery.run_discovery_now(None).await {
+                            Ok(summary) => {
+                                if summary.discovered > 0 || summary.errors > 0 {
+                                    info!(
+                                        "Discovery cycle: keywords={} adapters={} discovered={} recorded={} queued={} errors={}",
+                                        summary.keywords, summary.adapters, summary.discovered, summary.recorded, summary.queued, summary.errors
+                                    );
+                                }
+                            }
+                            Err(e) => warn!("Discovery cycle failed: {e}"),
                         }
                     }
                 }

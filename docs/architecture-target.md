@@ -98,7 +98,7 @@ Tantivy Segment/Searcher  → IndexSplit 内部实现 / IndexSnapshot
 
 | 端口 | 第一节点实现 | 未来适配器 | 现状（2026-12-21） |
 |---|---|---|---|
-| `SourceAdapter` | WebMirror / MTProto / Bot update / 用户提交 | 第三方 Bot、搜索群、更多平台 | 🟡 各采集方式已在 `sousou-crawler` 内可用，但按 `source` 字符串分流、未抽统一 trait；第三方 Bot / 搜索群 / 相似频道 📋 |
+| `SourceAdapter` | 候选来源：雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot / 文本导入 | 更多平台与来源 | ✅ 核心：`CrawlSource` + `SourceAdapter` / `SourceRegistry`，第三方执行与候选池/队列已接；WebMirror / MTProto / 文章 / Bot 增量仍是抓取执行通道（未统一 fetch trait） |
 | `CrawlCompletionPolicy` | ChannelFull / GroupProfile | 运营商/来源特有完成策略 | ✅ `sousou-crawler::completion`：频道有界历史 / 群组档案+活跃样本；F 后置写入并通知 |
 | `IndexWriter` / `IndexReader` | 本地 Tantivy | 对象存储、Quickwit、远程 Indexer | 🟡 本地 Tantivy 具体类型（`TantivyLexicalIndex` / `SearchEngine`），未抽 trait 端口；对象存储 / 远程 Indexer 📋 |
 | `SearchCoordinator` / `LeafSearcher` | 本地单节点 | 多节点 fan-out、远程 searcher | 📋 未实现；当前 `SearchEngine` 直接查本地索引 |
@@ -277,7 +277,7 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 | Pipeline 内核 | 🟡 | 搜索：`HomeMixerPipeline` 七阶段组件化 + golden；发现页：`sousou-core::discovery` 函数集（打分/槽位/游标），未共用同一 `PipelineConfig` |
 | 领域契约 | ✅ | `sousou-core`：Subject/Content/Visibility/IndexPolicy/User*/Discovery*/Traffic |
 | 索引与存储适配器 | 🟡 | 本地 Tantivy + Postgres/Memory 存储 + Embedder trait；无对象存储 / 远程 Indexer；索引 catalog 是本地文件 |
-| 采集适配器 | 🟡 | WebMirror / MTProto / 用户提交可用；未抽 `SourceAdapter`；第三方搜索 / 相似频道未接 |
+| 采集适配器 | 🟢 | 候选发现：`CrawlSource` + `SourceAdapter` 注册表（文本导入 / 雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot）已接，配置默认关闭；抓取执行（WebMirror / MTProto / 文章 / Bot 增量）保留调度器通道 |
 
 - 「第一节点运行全部角色」：✅ 可运行；⚠️「角色是配置」未实现——节点角色与 worker 启动写死在 `scheduler.rs` / server 启动逻辑里。
 - ⚠️「所有持久化事实在 Postgres/Redis/对象存储」：任务、会话、事件、偏好、画像都在存储层（Postgres 或测试内存实现）；**索引 catalog 例外——本地 `catalog.json`**，是尚未共享的唯一事实。
@@ -286,7 +286,7 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 
 ### 4.1 采集
 
-- 🟡 `CrawlTask` / `CrawlCheckpoint` 已落地；`CrawlSource` 只是 `source` 字符串，未建类型/端口；
+- ✅ `CrawlTask` / `CrawlCheckpoint` 已落地；`CrawlSource` 类型化（`CrawlTask.source` / `DiscoveryLink.source`）+ `CrawlMeta` 来源元数据；抓取通道仍按目标类型分发；
 - ✅ 任务持久化队列：`claim → lease → 续约（心跳）→ complete/retry`，完成回写带租约围栏；
 - ✅ 主 worker 也注册 `node_id`，统一租约领取；`pop_crawl_task()` 已移除；
 - 🟡 `mtproto_pool` 有 flood_wait/cooldown 与账号选择，但状态在进程内，未共享、无 `RateLimitBudget`；
@@ -502,7 +502,7 @@ Node 0（当前）
 - **多节点未闭环**：远程 indexer/searcher 独立节点、物理 IndexSplit 分片、远程 catalog 与多 leaf fan-out 尚未实现（当前 Node 0 单目录逻辑世代；采集侧已有节点心跳、租约独占、过期接管与租约围栏回写）；MiniApp 发现页曝光/点击 UI 回写未接入；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；
 - 频道帖 / 群消息 / 编辑消息的增量采集统一由 `sousou-bot::collector` 接管（只归档，不改变群内搜索与群管行为）；reaction 等活跃聚合事件尚未接入。
-- **文档中尚无代码对象的领域/端口（📋）**：`CrawlSource`、`RateLimitBudget`、`SearchPlan`、`SearchCoordinator`、`LeafSearcher`、`ProductSurface`、`SurfaceRenderer`、`NotificationAdapter`、`DocProcessor`、`IndexLifecycle`、`Retention`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`TaskLease` 目前是 `crawl_submissions` 行字段（`owner_node`/`lease_until`/`attempts`），不是独立类型。引用这些名字时须标明是设计位。
+- **文档中尚无代码对象的领域/端口（📋）**：`RateLimitBudget`、`ProductSurface`、`SurfaceRenderer`、`NotificationAdapter`、`DocProcessor`、`IndexLifecycle`、`Retention`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`TaskLease` 目前是 `crawl_submissions` 行字段（`owner_node`/`lease_until`/`attempts`），不是独立类型。引用这些名字时须标明是设计位。
 - **可插拔度不足**：`HomeMixerPipeline` 的阶段是具体结构体（非 trait），新增过滤/打分/槽位策略仍需改 `sousou-algo`；发现页 Provider 是函数；新增采集源需改 `sousou-crawler` 的分流逻辑；新增展示面需改对应适配器代码。
 - **展示/用例层耦合**：`console.rs`（≈7600 行）、`admin.js`（≈7200 行）、`handlers.rs`（≈5300 行）把展示、用例编排与返回数据组装混在一起，未按第 3 节分层。
 - **角色配置化未做**：Node 角色与 worker 启动写死在 `scheduler.rs` / server 启动逻辑。

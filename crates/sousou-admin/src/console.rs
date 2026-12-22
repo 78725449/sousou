@@ -69,6 +69,8 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/keyword-targets", get(list_keyword_targets_admin).post(upsert_keyword_target_admin))
         .route("/api/admin/keyword-targets/{id}", delete(delete_keyword_target_admin))
         .route("/api/admin/discovery/links", get(list_discovery_links_admin).post(record_discovery_links_admin))
+        .route("/api/admin/discovery/sources", get(admin_get_discovery_sources).post(admin_set_discovery_sources))
+        .route("/api/admin/discovery/run", post(admin_run_discovery))
         .route("/api/admin/discovery/harvest", post(harvest_discovery_links_admin))
         .route("/api/admin/collector/nodes", get(list_collector_nodes_admin))
         .route("/api/admin/menu-items", get(list_menu_items_admin).post(upsert_menu_item_admin))
@@ -2562,6 +2564,8 @@ struct DiscoveryLinkReq {
     keyword: String,
     #[serde(default)]
     source: String,
+    #[serde(default)]
+    provider: String,
     username: String,
     #[serde(default)]
     title: String,
@@ -2590,11 +2594,12 @@ async fn record_discovery_links_admin(
         links.push(DiscoveryLink {
             id: 0,
             keyword,
-            source: if l.source.trim().is_empty() {
-                "manual".to_string()
+            source: CrawlSource::from_code(if l.source.trim().is_empty() {
+                "manual"
             } else {
-                l.source.trim().to_string()
-            },
+                l.source.trim()
+            }),
+            provider: l.provider.trim().to_string(),
             username,
             title: l.title,
             member_count: l.member_count,
@@ -2623,6 +2628,88 @@ async fn record_discovery_links_admin(
     )
     .await;
     Ok(Json(json!({ "recorded": recorded, "queued": queued, "harvest_enabled": harvest })))
+}
+
+fn discovery_sources_payload(st: &AdminState, config: &sousou_crawler::DiscoverySourcesConfig) -> Value {
+    let available: Vec<Value> = st
+        .crawler
+        .sources
+        .kinds()
+        .into_iter()
+        .map(|kind| {
+            let keyword_driven = st
+                .crawler
+                .sources
+                .get(&kind)
+                .map(|a| a.keyword_driven())
+                .unwrap_or(false);
+            json!({
+                "kind": kind.code(),
+                "label": kind.label(),
+                "keyword_driven": keyword_driven,
+            })
+        })
+        .collect();
+    json!({ "config": config, "available": available })
+}
+
+async fn admin_get_discovery_sources(State(st): State<AdminState>) -> ApiResult {
+    let config = st.crawler.discovery_sources_config().await;
+    Ok(Json(discovery_sources_payload(&st, &config)))
+}
+
+async fn admin_set_discovery_sources(
+    State(st): State<AdminState>,
+    Json(config): Json<sousou_crawler::DiscoverySourcesConfig>,
+) -> ApiResult {
+    sousou_crawler::discovery_sources::validate_config(&st.crawler.sources, &config)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    st.crawler
+        .save_discovery_sources_config(&config)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    audit(
+        &st,
+        "discovery.sources.update",
+        "discovery_sources",
+        json!({
+            "enabled": config.enabled,
+            "interval_secs": config.interval_secs,
+            "sources": config.sources.len(),
+        }),
+    )
+    .await;
+    Ok(Json(discovery_sources_payload(&st, &config)))
+}
+
+#[derive(Deserialize)]
+pub struct RunDiscoveryReq {
+    #[serde(default)]
+    keyword: Option<String>,
+}
+
+async fn admin_run_discovery(
+    State(st): State<AdminState>,
+    Json(body): Json<RunDiscoveryReq>,
+) -> ApiResult {
+    let keyword = body
+        .keyword
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty());
+    let summary = st
+        .crawler
+        .run_discovery_now(keyword)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    audit(
+        &st,
+        "discovery.run",
+        "discovery_sources",
+        json!({ "keyword": keyword, "summary": summary }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "summary": summary })))
 }
 
 async fn harvest_discovery_links_admin(State(st): State<AdminState>) -> ApiResult {

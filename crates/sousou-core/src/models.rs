@@ -1,3 +1,4 @@
+use crate::source::{CrawlMeta, CrawlSource};
 use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1012,12 +1013,16 @@ pub fn default_crawler_roles() -> Vec<String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CrawlTask {
     pub target: String,
-    pub source: String,
+    /// 来源身份（类型化；持久化列仍是 source TEXT，兼容历史来源字符串）。
+    pub source: CrawlSource,
     pub priority: i32,
     pub submitted_by: Option<i64>,
     /// shallow（首屏浅收录 G）| full（全量历史收录 F）
     #[serde(default = "default_crawl_stage")]
     pub stage: String,
+    /// 来源元数据：归因关键词 / 具体渠道 / 候选记录 id。
+    #[serde(default)]
+    pub meta: CrawlMeta,
 }
 
 fn default_crawl_stage() -> String {
@@ -1674,8 +1679,11 @@ pub struct KeywordTarget {
 pub struct DiscoveryLink {
     pub id: i64,
     pub keyword: String,
-    /// aggregate | submission | snowball | directory | manual
-    pub source: String,
+    /// 来源类型（keyword_collect / search_group / third_party_bot / snowball_message / similar_channels …）
+    pub source: CrawlSource,
+    /// 具体采集渠道标识（搜索 Bot / 搜索群 / 搜索引擎名 / 上游主体），展示与排障用
+    #[serde(default)]
+    pub provider: String,
     pub username: String,
     pub title: String,
     pub member_count: i32,
@@ -1684,6 +1692,60 @@ pub struct DiscoveryLink {
     /// pending | queued | harvested | skipped
     pub harvest_state: String,
     pub discovered_at: Option<DateTime<Utc>>,
+}
+
+impl DiscoveryLink {
+    /// 统一候选构造：所有适配器只产出这一种候选结构。
+    pub fn candidate(
+        keyword: impl Into<String>,
+        source: CrawlSource,
+        provider: impl Into<String>,
+        username: impl Into<String>,
+        title: impl Into<String>,
+        member_count: i32,
+        kind: impl Into<String>,
+    ) -> Self {
+        let username = username.into();
+        let kind = kind.into();
+        Self {
+            id: 0,
+            keyword: keyword.into(),
+            source,
+            provider: provider.into(),
+            username: username.trim().trim_start_matches('@').to_ascii_lowercase(),
+            title: title.into(),
+            member_count,
+            kind: if kind.trim().is_empty() { "channel".to_string() } else { kind },
+            harvest_state: "pending".to_string(),
+            discovered_at: None,
+        }
+    }
+
+    /// 候选转采集目标：公开用户名 → @username；私密邀请 → https://t.me/+hash。
+    pub fn crawl_target(&self) -> String {
+        let u = self.username.trim();
+        if let Some(hash) = u.strip_prefix('+') {
+            format!("https://t.me/+{hash}")
+        } else {
+            format!("@{}", u.trim_start_matches('@'))
+        }
+    }
+
+    /// 候选转统一采集任务（保留来源 + 关键词 / 渠道 / 候选 id 元数据）。
+    pub fn to_crawl_task(&self, priority: i32) -> CrawlTask {
+        CrawlTask {
+            target: self.crawl_target(),
+            source: self.source.clone(),
+            priority,
+            submitted_by: None,
+            stage: "shallow".to_string(),
+            meta: CrawlMeta {
+                keyword: (!self.keyword.trim().is_empty()).then(|| self.keyword.clone()),
+                provider: (!self.provider.trim().is_empty()).then(|| self.provider.clone()),
+                discovery_link_id: (self.id > 0).then_some(self.id),
+            },
+        }
+    }
 }
 
 

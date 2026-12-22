@@ -7,9 +7,9 @@
 ## 0. 结论
 
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
-- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B04、B07 与 D02 已收口**，其余完成状态以 §5 为准。
+- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B04、B07、D02 已收口；D01 的数据源适配器核心与第三方关键词采集已落地**（抓取执行通道未统一 fetch trait），其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
-- **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算仍待做；采集来源仍按 `source` 字符串硬编码（无第三方搜索适配器）；共享更新队列 / RateLimitBudget 仍待 D03。B04 快照/游标/删除宽限、B07 发布锁/原子 checkpoint/time-to-search 与 D02 主体增量采集已按 §5.1 收口。
+- **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算仍待做；共享更新队列 / RateLimitBudget 仍待 D03；D01 余下仅抓取执行通道未统一 fetch trait（候选发现来源已适配器化）。B04 快照/游标/删除宽限、B07 发布锁/原子 checkpoint/time-to-search、D02 主体增量采集与 D01 数据源核心已按 §5.1 收口。
 
 ## 1. 已对齐项（核对后保留）
 
@@ -128,6 +128,13 @@
 
 ### 5.1 已完成（代码 + 全量测试通过）
 
+- **D01 数据源适配器与第三方关键词采集核心（2026-12-22 完成）**：
+  - 来源身份类型化：`CrawlSource`（admin / user_submit / owner_submit / human_approved / keyword_collect / search_group / third_party_bot / similar_channels / snowball_message / alias / discovery / seed / import / manual / Other）成为 `CrawlTask.source` 与 `DiscoveryLink.source` 的类型；`CrawlTask.meta`（keyword / provider / discovery_link_id）随迁移 `0054_discovery_adapter.sql` 落 `crawl_submissions.meta`，`discovery_links.provider` 记录具体渠道（搜索 Bot / 搜索群 / 引擎名 / 上游主体）。调度器把“任务来源”和“审核结论来源”拆成两个变量，不再混用。
+  - 适配器注册表：`sousou-core::SourceAdapter`（`kind / keyword_driven / discover`）+ `SourceRegistry` + `DiscoveryRequest`；`sousou-crawler::discovery_sources::builtin_registry` 注册：`TextLinkSource`（文本/导入）、`SnowballSource`（雪球）、`SimilarChannelsSource`（MTProto 相似频道）、`KeywordSearchSource`（HTTP 关键词搜索引擎 URL 模板）、`MtprotoKeywordSource`（第三方搜索群 / 第三方搜索 Bot）。新增来源只需实现 trait 并注册，不改调度主流程。
+  - 第三方执行：MTProto executor 租约发关键词 → 轮询回复 → 解析正文 `t.me` / `@username`、URL/WebView 按钮与「下一页」callback（最多 `max_pages`）→ 释放租约并回写 flood/错误；纯解析逻辑已单测。HTTP 搜索引擎按 `{keyword}` 模板请求并提取公开用户名；不可用/无账号 fail-open 记错误、不写候选。
+  - 统一候选池与入队：雪球 / 相似频道候选由调度器标 `queued` 后直接入采集队列（保持原有滚雪球即时性）；关键词 / 搜索群 / Bot 候选写 `discovery_links`，按配置 `auto_harvest` 与 `harvest_limit` 转 `CrawlTask`，保留来源、关键词、provider 与候选 id。关键词种子 = `seed_keywords` + 近 7 天热搜词 + 关键词库启用词；冷却避免重复外呼，全部适配器失败不记冷却。
+  - 配置与运行：`app_settings.discovery_sources`（默认 `enabled=false`，无配置不产生外呼）；后台 API `GET/POST /api/admin/discovery/sources`、`POST /api/admin/discovery/run`（可指定单个关键词）；`spawn_workers` 内 30 秒检查一次周期。默认关闭，本轮不改用户面 UI/交互。
+  - 验证：`sousou-core` CrawlSource/TextLinkSource 单测；`sousou-crawler` source_adapters（雪球、回复解析、HTML 解析、本地 HTTP mock 搜索）+ discovery_sources（配置校验、候选→任务来源/元数据、冷却、配置回读）；`sousou-server` admin discovery API 校验；`cargo test --workspace` 全绿。
 - **D02 主体增量采集收口（2026-12-22 完成）**：
   - 主体身份统一：`sousou-core::peer_identity` 成为 `deterministic_peer_id` 单一实现（Web 镜像 / MTProto / Bot 共用），文档 `doc_id = msg:{peer_id}:{msg_id}`、`peer_id`、`AdmissionReview.chat_id` 一律用规范主体 ID；Telegram 真实 chat_id 只留在 `GroupSettings`；后台审核 / 内容 / 榜单与 Bot 群设置改为按公开用户名 join（`find_group_settings_by_username`）。
   - `SubjectCollector` 状态机：`inactive / active / admin_lost / permission_lost`；`my_chat_member` 写入管理员权限快照（`can_*`）、加入/升权/降权/移出分别落状态；只有 Bot 管理员 + 主体已全量收录（F/E/D）且未失权才可采集（G 不启动增量）；F 完成时调度器自动把监听置 `active`；失权立即停采并经统一通知层 `collector_stopped` 模板通知群主/频道主。
@@ -169,13 +176,13 @@
 - **C03**：MiniApp 发现页已接 `POST /api/webapp/discovery/events`（验签用户；served / impression / click 统一写 traffic_events 并按用户+日去重），`feed.js` 在切换分类时回写 served、点击关键词时回写 click；日报入队时也已记 served（按用户+日去重），点击回写仍待 Telegram 侧能力。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
 - **D03**：已支持 `SOUSOU_NODE_ROLES`（`crawler / scheduler / ingress`，未设置时默认全部角色，兼容 Node 0）；仍缺共享 `RateLimitBudget`、独立 `TaskLease` 类型、共享更新队列。
-- **D01**：已落 `SourceAdapter` / `SourceRegistry` 基类与 `TextLinkSource`（从第三方 Bot 回复 / 搜索群文本提取公开链接，带单测）；现有 scheduler 尚未全部迁入注册表，第三方搜索群 / Bot 自动执行适配器未接。
+- **D01（余项）**：抓取执行通道（WebMirror / MTProto / 文章抽取 / Bot 增量）仍按目标类型留在调度器内，未统一成同一 fetch trait（输出语义不同）；候选发现、来源身份与第三方关键词/搜索群/Bot 执行已按 §5.1 收口。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
 
 ### 5.3 尚未执行（下一轮必须继续）
 
 - **C03 收尾**：日报曝光 / 点击回写未接。
-- **D01**：`SourceAdapter` / `CrawlSource` 采集来源适配器化、第三方搜索群 / Bot / 关键词采集未实现。
+- **D01 余项（不阻塞数据源接入）**：抓取执行通道统一 fetch 适配器（WebMirror / MTProto / 文章抽取 / Bot 增量）。
 - **D03 收尾**：共享 `RateLimitBudget`、独立 `TaskLease` 类型、共享更新队列未做（角色配置已落）。
 - **D04**：`DocProcessor` 入库模块化未抽离（本轮只做到标注单次计算 + 投影）。
 - **E01~E04**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分、通知资格链未做。

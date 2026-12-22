@@ -490,7 +490,10 @@ async fn discovery_links_are_recorded_without_harvesting_by_default() {
         .unwrap()
         .expect("queued crawl task");
     assert!(task.target.starts_with('@'));
-    assert_eq!(task.source, "discovery");
+    // D01：候选转采集任务保留来源与元数据，不再统一改写成 "discovery"。
+    assert_eq!(task.source, "aggregate");
+    assert_eq!(task.meta.keyword.as_deref(), Some("ai"));
+    assert!(task.meta.discovery_link_id.is_some());
 
     // Once queued, a second harvest finds nothing pending.
     let (_, queued_again) =
@@ -498,6 +501,80 @@ async fn discovery_links_are_recorded_without_harvesting_by_default() {
             .await
             .unwrap();
     assert_eq!(queued_again, 0);
+}
+
+#[tokio::test]
+async fn discovery_sources_config_is_validated_and_exposed_to_admin() {
+    let h = Harness::start().await;
+
+    let (status, body) = h.admin("GET", "/api/admin/discovery/sources", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["config"]["enabled"], false);
+    let available = body["available"].as_array().expect("available adapters");
+    assert!(available
+        .iter()
+        .any(|v| v["kind"] == "keyword_collect" && v["keyword_driven"] == true));
+    assert!(available
+        .iter()
+        .any(|v| v["kind"] == "third_party_bot" && v["keyword_driven"] == true));
+    assert!(available
+        .iter()
+        .any(|v| v["kind"] == "snowball_message" && v["keyword_driven"] == false));
+
+    // 未知适配器 / 非法周期在保存前拒绝。
+    let (status, _) = h
+        .admin(
+            "POST",
+            "/api/admin/discovery/sources",
+            Some(json!({
+                "enabled": true,
+                "sources": [{"kind": "not_a_source", "target": "@x", "enabled": true}]
+            })),
+        )
+        .await;
+    assert_eq!(status, 400);
+    let (status, _) = h
+        .admin(
+            "POST",
+            "/api/admin/discovery/sources",
+            Some(json!({"enabled": true, "interval_secs": 5})),
+        )
+        .await;
+    assert_eq!(status, 400);
+
+    // 合法配置可保存并回读。
+    let cfg = json!({
+        "enabled": false,
+        "interval_secs": 600,
+        "seed_keywords": ["ai 工具"],
+        "sources": [{
+            "kind": "third_party_bot",
+            "provider": "demo_bot",
+            "target": "@demo_bot",
+            "enabled": true,
+            "options": {"max_pages": 1, "reply_timeout_secs": 10}
+        }]
+    });
+    let (status, body) = h
+        .admin("POST", "/api/admin/discovery/sources", Some(cfg))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["config"]["interval_secs"], 600);
+    assert_eq!(body["config"]["sources"][0]["kind"], "third_party_bot");
+    assert_eq!(body["config"]["sources"][0]["target"], "@demo_bot");
+
+    // 单关键词手动执行：没有健康 executor 时 fail-open（错误计数，不写候选）。
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/discovery/run",
+            Some(json!({"keyword": "ai 工具"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["summary"]["keywords"], 1);
+    assert_eq!(body["summary"]["recorded"], 0);
+    assert!(body["summary"]["errors"].as_u64().unwrap() >= 1);
 }
 
 #[tokio::test]
@@ -643,6 +720,7 @@ async fn menu_rankings_and_agent_roundtrip() {
             source: "test".into(),
             priority: 99,
             submitted_by: None,
+            meta: Default::default(),
         })
         .await
         .unwrap();

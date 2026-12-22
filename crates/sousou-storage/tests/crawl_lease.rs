@@ -27,6 +27,7 @@ fn task(target: &str, stage: &str, source: &str) -> CrawlTask {
         priority: 90,
         submitted_by: None,
         stage: stage.into(),
+        meta: Default::default(),
     }
 }
 

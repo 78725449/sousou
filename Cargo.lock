@@ -4261,6 +4261,7 @@ dependencies = [
 name = "sousou-crawler"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "dashmap",
  "grammers-client",
@@ -4281,6 +4282,7 @@ dependencies = [
  "sousou-storage",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]

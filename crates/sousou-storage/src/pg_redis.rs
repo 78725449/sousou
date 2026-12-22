@@ -52,6 +52,7 @@ const USER_PREFERENCES_SESSIONS_SQL: &str = include_str!("../../../migrations/00
 const ANNOTATIONS_SQL: &str = include_str!("../../../migrations/0051_annotations.sql");
 const SUBJECT_COLLECTOR_SQL: &str = include_str!("../../../migrations/0052_subject_collector.sql");
 const PUBLISH_LOCK_SQL: &str = include_str!("../../../migrations/0053_publish_lock.sql");
+const DISCOVERY_ADAPTER_SQL: &str = include_str!("../../../migrations/0054_discovery_adapter.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -223,7 +224,8 @@ fn row_to_discovery_link(r: &sqlx::postgres::PgRow) -> DiscoveryLink {
     DiscoveryLink {
         id: r.get("id"),
         keyword: r.get("keyword"),
-        source: r.get("source"),
+        source: CrawlSource::from_code(&r.get::<String, _>("source")),
+        provider: r.try_get("provider").unwrap_or_default(),
         username: r.get("username"),
         title: r.get("title"),
         member_count: r.get("member_count"),
@@ -231,6 +233,10 @@ fn row_to_discovery_link(r: &sqlx::postgres::PgRow) -> DiscoveryLink {
         harvest_state: r.get("harvest_state"),
         discovered_at: r.get("discovered_at"),
     }
+}
+
+fn row_to_crawl_meta(value: serde_json::Value) -> CrawlMeta {
+    serde_json::from_value(value).unwrap_or_default()
 }
 
 
@@ -417,6 +423,7 @@ impl PostgresRedisStorage {
             ("0051_annotations", ANNOTATIONS_SQL),
             ("0052_subject_collector", SUBJECT_COLLECTOR_SQL),
             ("0053_publish_lock", PUBLISH_LOCK_SQL),
+            ("0054_discovery_adapter", DISCOVERY_ADAPTER_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -1221,13 +1228,14 @@ impl StorageRepository for PostgresRedisStorage {
         // 例如人工通过后把浅采任务升级为 full 全量采集。
         let res = sqlx::query(
             r#"
-            INSERT INTO crawl_submissions (raw_target, source, submitted_by_tg_uid, priority, state, stage)
-            VALUES ($1, $2, $3, $4, 'queued', $5)
+            INSERT INTO crawl_submissions (raw_target, source, submitted_by_tg_uid, priority, state, stage, meta)
+            VALUES ($1, $2, $3, $4, 'queued', $5, $6)
             ON CONFLICT (raw_target) DO UPDATE SET
                 source = EXCLUDED.source,
                 submitted_by_tg_uid = EXCLUDED.submitted_by_tg_uid,
                 priority = EXCLUDED.priority,
                 stage = EXCLUDED.stage,
+                meta = EXCLUDED.meta,
                 state = 'queued',
                 reject_reason = NULL,
                 processed_at = NULL,
@@ -1238,10 +1246,11 @@ impl StorageRepository for PostgresRedisStorage {
             "#,
         )
         .bind(&task.target)
-        .bind(&task.source)
+        .bind(task.source.code())
         .bind(task.submitted_by)
         .bind(task.priority)
         .bind(&task.stage)
+        .bind(serde_json::to_value(&task.meta).unwrap_or_else(|_| serde_json::json!({})))
         .execute(&self.pg)
         .await
         .map_err(|e| SousouError::Storage(e.to_string()))?;
@@ -1389,8 +1398,8 @@ impl StorageRepository for PostgresRedisStorage {
     async fn finish_crawl_task(&self, task: &CrawlTask, state: &str, reason: Option<&str>) -> Result<()> {
         sqlx::query(
             r#"
-            INSERT INTO crawl_submissions (raw_target, source, submitted_by_tg_uid, priority, state, reject_reason, processed_at, stage)
-            VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7)
+            INSERT INTO crawl_submissions (raw_target, source, submitted_by_tg_uid, priority, state, reject_reason, processed_at, stage, meta)
+            VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7, $8)
             ON CONFLICT (raw_target) DO UPDATE SET
                 source = EXCLUDED.source,
                 submitted_by_tg_uid = EXCLUDED.submitted_by_tg_uid,
@@ -1399,17 +1408,19 @@ impl StorageRepository for PostgresRedisStorage {
                 reject_reason = EXCLUDED.reject_reason,
                 processed_at = NOW(),
                 stage = EXCLUDED.stage,
+                meta = EXCLUDED.meta,
                 lease_until = NULL,
                 owner_node = NULL
             "#,
         )
         .bind(&task.target)
-        .bind(&task.source)
+        .bind(task.source.code())
         .bind(task.submitted_by)
         .bind(task.priority)
         .bind(state)
         .bind(reason.map(|r| r.chars().take(500).collect::<String>()))
         .bind(&task.stage)
+        .bind(serde_json::to_value(&task.meta).unwrap_or_else(|_| serde_json::json!({})))
         .execute(&self.pg)
         .await
         .map_err(db_err)?;
@@ -1448,7 +1459,7 @@ impl StorageRepository for PostgresRedisStorage {
 
     async fn list_submissions(&self, limit: usize) -> Result<Vec<(i64, CrawlTask, String)>> {
         let rows = sqlx::query(
-            "SELECT id, raw_target, source, submitted_by_tg_uid, priority, state, stage FROM crawl_submissions ORDER BY id DESC LIMIT $1",
+            "SELECT id, raw_target, source, submitted_by_tg_uid, priority, state, stage, meta FROM crawl_submissions ORDER BY id DESC LIMIT $1",
         )
         .bind(limit as i64)
         .fetch_all(&self.pg)
@@ -1461,10 +1472,11 @@ impl StorageRepository for PostgresRedisStorage {
                     r.get("id"),
                     CrawlTask {
                         target: r.get("raw_target"),
-                        source: r.get("source"),
+                        source: CrawlSource::from_code(&r.get::<String, _>("source")),
                         priority: r.get("priority"),
                         submitted_by: r.get("submitted_by_tg_uid"),
                         stage: r.get("stage"),
+                        meta: row_to_crawl_meta(r.get("meta")),
                     },
                     r.get("state"),
                 )
@@ -5710,12 +5722,13 @@ impl StorageRepository for PostgresRedisStorage {
 
     async fn record_discovery_link(&self, link: &DiscoveryLink) -> Result<bool> {
         let inserted = sqlx::query(
-            "INSERT INTO discovery_links (keyword, source, username, title, member_count, kind) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
+            "INSERT INTO discovery_links (keyword, source, provider, username, title, member_count, kind) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
              ON CONFLICT (keyword, source, username) DO NOTHING",
         )
         .bind(&link.keyword)
-        .bind(&link.source)
+        .bind(link.source.code())
+        .bind(&link.provider)
         .bind(&link.username)
         .bind(&link.title)
         .bind(link.member_count)
@@ -5727,11 +5740,12 @@ impl StorageRepository for PostgresRedisStorage {
             return Ok(true);
         }
         sqlx::query(
-            "UPDATE discovery_links SET title = $4, member_count = $5, kind = $6, updated_at = NOW() \
-             WHERE keyword = $1 AND source = $2 AND username = $3",
+            "UPDATE discovery_links SET provider = $3, title = $5, member_count = $6, kind = $7, updated_at = NOW() \
+             WHERE keyword = $1 AND source = $2 AND username = $4",
         )
         .bind(&link.keyword)
-        .bind(&link.source)
+        .bind(link.source.code())
+        .bind(&link.provider)
         .bind(&link.username)
         .bind(&link.title)
         .bind(link.member_count)
@@ -5803,7 +5817,7 @@ impl StorageRepository for PostgresRedisStorage {
                     OR (state = 'processing' AND lease_until IS NOT NULL AND lease_until < NOW()) \
                  ORDER BY priority DESC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED \
              ) \
-             RETURNING id, raw_target, source, priority, submitted_by_tg_uid, stage",
+             RETURNING id, raw_target, source, priority, submitted_by_tg_uid, stage, meta",
         )
         .bind(node_id)
         .bind(lease_secs.max(1).to_string())
@@ -5816,10 +5830,11 @@ impl StorageRepository for PostgresRedisStorage {
                 id,
                 CrawlTask {
                     target: r.get("raw_target"),
-                    source: r.get("source"),
+                    source: CrawlSource::from_code(&r.get::<String, _>("source")),
                     priority: r.get("priority"),
                     submitted_by: r.get("submitted_by_tg_uid"),
                     stage: r.get("stage"),
+                    meta: row_to_crawl_meta(r.get("meta")),
                 },
             )
         }))

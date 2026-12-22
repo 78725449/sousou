@@ -4157,6 +4157,7 @@ impl StorageRepository for MemoryStorage {
             l.keyword == link.keyword && l.source == link.source && l.username.eq_ignore_ascii_case(&link.username)
         }) {
             existing.title = link.title.clone();
+            existing.provider = link.provider.clone();
             existing.member_count = link.member_count;
             existing.kind = link.kind.clone();
             existing.discovered_at = Some(Utc::now());

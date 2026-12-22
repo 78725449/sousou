@@ -1,5 +1,5 @@
 use regex::Regex;
-use sousou_core::CrawlTask;
+use sousou_core::{CrawlMeta, CrawlSource, CrawlTask};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -98,12 +98,23 @@ impl SnowballTarget {
     }
 
     pub fn to_crawl_task(&self, source: &str, priority: i32, submitted_by: Option<i64>) -> CrawlTask {
+        self.to_crawl_task_typed(CrawlSource::from_code(source), priority, submitted_by)
+    }
+
+    /// 类型化来源版本：新代码统一走这里，禁止再传裸字符串。
+    pub fn to_crawl_task_typed(
+        &self,
+        source: CrawlSource,
+        priority: i32,
+        submitted_by: Option<i64>,
+    ) -> CrawlTask {
         CrawlTask {
             target: self.canonical_string(),
-            source: source.to_string(),
+            source,
             priority,
             submitted_by,
             stage: "shallow".to_string(),
+            meta: CrawlMeta::default(),
         }
     }
 }
