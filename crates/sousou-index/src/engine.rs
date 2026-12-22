@@ -416,6 +416,11 @@ impl SearchEngine {
         self.lexical.catalog_persist_stats()
     }
 
+    /// B05: process-local search overload / resource-pool metrics.
+    pub fn search_runtime_metrics(&self) -> SearchRuntimeMetrics {
+        self.pipeline.runtime_metrics()
+    }
+
     /// B01：把本地索引目录（active split 元数据）同步到共享 catalog 事实层。
     /// 共享写失败向上返回，由发布/删除调用方回滚或重试，不静默丢目录。
     async fn sync_shared_catalog(&self, owner_node: &str) -> Result<()> {

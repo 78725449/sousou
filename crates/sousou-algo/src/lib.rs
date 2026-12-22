@@ -5,6 +5,7 @@ pub mod marks;
 pub mod pipeline;
 pub mod search_snapshot;
 pub mod query;
+pub mod resource_pool;
 pub mod simhash;
 pub mod quality;
 pub mod rankings;
@@ -30,3 +31,4 @@ pub use video_vertical::{
     compute_media_fingerprint, evaluate_video_quality, extract_media_codes, infer_nsfw_content,
     SafetySentinel, VideoQualityEval,
 };
+pub use resource_pool::ResourcePool;

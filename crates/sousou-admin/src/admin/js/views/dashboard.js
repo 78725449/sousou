@@ -21,6 +21,19 @@ export async function renderOverview(params = new URLSearchParams()) {
   const publishLockText = m.active_publish_lock
     ? `发布锁：${m.active_publish_lock.owner}` : '发布锁空闲';
 
+  const runtime = ov.search_runtime || {};
+  const embPool = runtime.embedding_pool || {};
+  const leafPool = runtime.remote_leaf_pool || {};
+  const lastCost = runtime.last_query_cost || null;
+  const qf = Number(runtime.quality_factor ?? 1);
+  const searchRuntime = h('div', {},
+    h('h2', { class: 'group-title', text: '搜索资源池' }),
+    h('div', { class: 'tiles' },
+      tile('质量因子', `${Math.round(qf * 100)}%`, runtime.quality_factor_enabled ? `自适应降载已启用 · 观测 ${runtime.quality_observed_latency_ms || 0} ms` : `仅观测 · 目标 ${runtime.quality_target_ms || 0} ms`),
+      tile('向量嵌入池', `${fmtNum(embPool.in_flight || 0)} / ${fmtNum(embPool.limit || 0)}`, `等待 ${fmtNum(embPool.waiting || 0)} · 最大等待 ${fmtNum(embPool.max_wait_ms || 0)} ms`),
+      tile('远程 Leaf 池', `${fmtNum(leafPool.in_flight || 0)} / ${fmtNum(leafPool.limit || 0)}`, `等待 ${fmtNum(leafPool.waiting || 0)} · 最大等待 ${fmtNum(leafPool.max_wait_ms || 0)} ms`),
+      tile('过载观测', fmtNum(runtime.overloaded_observations || 0), `降级查询 ${fmtNum(runtime.degraded_queries || 0)} · 降级观测 ${fmtNum(runtime.degraded_observations || 0)}`),
+      tile('最近查询成本', lastCost ? `${fmtNum(lastCost.estimated_units)} 单位` : '—', lastCost ? `召回 ${fmtNum(lastCost.effective_recall)} · 词 ${lastCost.query_terms} · 番号 ${lastCost.media_codes}${lastCost.vector_requested ? ' · 向量' : ''}` : '尚无查询')));
   const rangeTabs = h('nav', { class: 'tabs', 'aria-label': '搜索统计时间范围' },
     [[1, '近 1 天'], [7, '近 7 天'], [30, '近 30 天']].map(([d, label]) =>
       h('a', { href: hashFor('overview', { days: d }), 'aria-current': d === days ? 'true' : null, text: label })));
@@ -102,6 +115,7 @@ export async function renderOverview(params = new URLSearchParams()) {
         { label: '状态', render: (r) => (r.status === 'published' ? '已发布' : r.status === 'preparing' ? '发布中' : '失败') },
       ],
     }), { hint: '采集 → 入库 → 可搜最近几次发布；失败时先看这里再看采集队列。' })) : null,
+    searchRuntime,
     h('h2', { class: 'group-title', text: '后台任务' }),
     h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, (ov.jobs || {})[key], staleMin))),
     analyticsDetails,

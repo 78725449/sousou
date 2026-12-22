@@ -5,6 +5,7 @@
 //! - 超时 / 来源不可用 / 内部故障允许 fail-open，交由备份检索管线返回基础结果。
 
 use crate::error::SousouError;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SearchFailureKind {
@@ -63,12 +64,28 @@ pub fn fail_open_policy(kind: SearchFailureKind) -> bool {
 
 /// P0-3 QualityFactor：按可调宽度自适应降载（延迟 / 降级升高 → 收窄召回，恢复后回升）。
 /// 默认只观测不改变宽度（`SEARCH_QUALITY_FACTOR_ENABLED=1` 才启用）；不是全局搜索总闸。
+/// B05: snapshot of one independent resource pool (embedding calls / remote leaf calls).
+/// Pools are separate from the search request gate: they only bound external resource use.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourcePoolMetrics {
+    pub limit: usize,
+    pub available: usize,
+    pub in_flight: usize,
+    pub waiting: usize,
+    pub acquired_total: u64,
+    pub waits_total: u64,
+    pub max_wait_ms: u64,
+}
+
 #[derive(Debug)]
 pub struct QualityFactor {
     enabled: bool,
     target_latency_ms: u64,
     ewma_latency_ms: std::sync::atomic::AtomicU64,
     factor_bps: std::sync::atomic::AtomicU32,
+    observations: std::sync::atomic::AtomicU64,
+    degraded_observations: std::sync::atomic::AtomicU64,
+    overload_observations: std::sync::atomic::AtomicU64,
 }
 
 impl QualityFactor {
@@ -90,6 +107,9 @@ impl QualityFactor {
             target_latency_ms: target_latency_ms.max(1),
             ewma_latency_ms: std::sync::atomic::AtomicU64::new(0),
             factor_bps: std::sync::atomic::AtomicU32::new(10_000),
+            observations: std::sync::atomic::AtomicU64::new(0),
+            degraded_observations: std::sync::atomic::AtomicU64::new(0),
+            overload_observations: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -102,10 +122,17 @@ impl QualityFactor {
             (prev.saturating_mul(9).saturating_add(latency_ms)) / 10
         };
         self.ewma_latency_ms.store(next, Ordering::Relaxed);
+        self.observations.fetch_add(1, Ordering::Relaxed);
+        if degraded {
+            self.degraded_observations.fetch_add(1, Ordering::Relaxed);
+        }
+        let target = self.target_latency_ms;
+        if degraded || next > target {
+            self.overload_observations.fetch_add(1, Ordering::Relaxed);
+        }
         if !self.enabled {
             return;
         }
-        let target = self.target_latency_ms;
         let bps = if degraded || next > target.saturating_mul(2) {
             5_000
         } else if next > target {
@@ -123,6 +150,28 @@ impl QualityFactor {
 
     pub fn observed_latency_ms(&self) -> u64 {
         self.ewma_latency_ms.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn target_latency_ms(&self) -> u64 {
+        self.target_latency_ms
+    }
+
+    pub fn observations(&self) -> u64 {
+        self.observations.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn degraded_observations(&self) -> u64 {
+        self.degraded_observations
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn overload_observations(&self) -> u64 {
+        self.overload_observations
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -193,5 +242,16 @@ mod tests {
             classify_search_error(&SousouError::InvalidCursor("expired".into())),
             SearchFailureKind::ClientInvalidQuery
         );
+    }
+    #[test]
+    fn quality_factor_counts_observations_and_overload_in_shadow_mode() {
+        let shadow = QualityFactor::new(false, 800);
+        shadow.observe(1_000, false);
+        shadow.observe(2_000, true);
+        assert_eq!(shadow.observations(), 2);
+        assert_eq!(shadow.degraded_observations(), 1);
+        assert_eq!(shadow.overload_observations(), 2);
+        assert_eq!(shadow.multiplier(), 1.0);
+        assert!(!shadow.enabled());
     }
 }

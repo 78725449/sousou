@@ -1,5 +1,6 @@
 use crate::ads::AdAuctionEngine;
 use crate::query::QueryHydrator;
+use crate::resource_pool::ResourcePool;
 use crate::search_snapshot::{SearchSnapshotPack, SearchSnapshotStore};
 use async_trait::async_trait;
 use crate::simhash::hamming_distance;
@@ -7,8 +8,18 @@ use chrono::Utc;
 use futures::future::{join_all, BoxFuture};
 use sousou_core::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
+
+/// B05: dedicated pool for remote leaf calls (separate from query embeddings and never a search gate).
+static REMOTE_LEAF_POOL: LazyLock<ResourcePool> =
+    LazyLock::new(|| ResourcePool::from_env("SEARCH_REMOTE_LEAF_CONCURRENCY", 16));
+
+/// B05: snapshot of the remote-leaf resource pool.
+pub fn remote_leaf_pool_metrics() -> ResourcePoolMetrics {
+    REMOTE_LEAF_POOL.snapshot()
+}
 
 /// 管线阶段指标（本地日志/诊断使用；不改动 SearchResponse 对外契约）。
 #[derive(Debug, Clone, Default)]
@@ -32,6 +43,12 @@ pub struct PipelineMetrics {
     pub side_effect_deferred_failures: usize,
     /// E01：统一产品面阶段报告（surface / degradation / stages）。
     pub report: ProductPipelineReport,
+    /// B05: simplified per-query cost estimate.
+    pub query_cost: QueryCost,
+    /// B05: current adaptive quality factor (1.0 means full recall width).
+    pub quality_factor: f64,
+    /// B05: whether this query ran under an active shrink factor.
+    pub overloaded: bool,
 }
 
 /// 自然结果层级配额：10 个自然位默认 4D/3E/2F/1G，其他页大小按比例分配；
@@ -287,12 +304,10 @@ impl PinnedSearchCoordinator {
                     let name = "remote_leaf";
                     let node_id = leaf_request.node_id.clone();
                     let split_id = leaf_request.split_id.clone();
-                    match tokio::time::timeout(
-                        timeout,
+                    let remote_call = REMOTE_LEAF_POOL.run(
                         client.retrieve(&leaf_request, hydrated, request, limit),
-                    )
-                    .await
-                    {
+                    );
+                    match tokio::time::timeout(timeout, remote_call).await {
                         Ok(Ok(batch)) => Some((name, batch)),
                         Ok(Err(e)) => {
                             tracing::warn!(target: "search_pipeline", source = name, node_id = %node_id, split_id = %split_id, error = %e, "remote leaf failed (fail-open)");
@@ -1395,6 +1410,9 @@ pub struct HomeMixerPipeline {
     /// B03：远程 leaf 适配器（Node 0 为 None；多节点/测试可注入）。
     remote_leaf: Option<Arc<dyn RemoteLeafClient>>,
     /// 本节点身份；用于区分共享 catalog 里的本地 split 与远程 split。
+    queries_total: AtomicU64,
+    degraded_queries: AtomicU64,
+    last_query_cost: parking_lot::Mutex<Option<QueryCost>>,
     local_node_id: String,
 }
 
@@ -1436,6 +1454,9 @@ impl HomeMixerPipeline {
             snapshots,
             side_effects: Arc::new(SideEffectSink),
             remote_leaf: None,
+            queries_total: AtomicU64::new(0),
+            degraded_queries: AtomicU64::new(0),
+            last_query_cost: parking_lot::Mutex::new(None),
             local_node_id: sousou_core::collector_node_id(),
         }
     }
@@ -1462,6 +1483,24 @@ impl HomeMixerPipeline {
 
     pub fn set_side_effects(&mut self, side_effects: Arc<dyn SideEffectPort>) {
         self.side_effects = side_effects;
+    }
+
+    /// B05: process-local overload / resource-pool snapshot for /api/metrics and admin overview.
+    pub fn runtime_metrics(&self) -> SearchRuntimeMetrics {
+        SearchRuntimeMetrics {
+            embedding_pool: crate::query::embedding_pool_metrics(),
+            remote_leaf_pool: REMOTE_LEAF_POOL.snapshot(),
+            queries_total: self.queries_total.load(Ordering::Relaxed),
+            degraded_queries: self.degraded_queries.load(Ordering::Relaxed),
+            quality_factor: self.quality.multiplier(),
+            quality_factor_enabled: self.quality.enabled(),
+            quality_target_ms: self.quality.target_latency_ms(),
+            quality_observed_latency_ms: self.quality.observed_latency_ms(),
+            quality_observations: self.quality.observations(),
+            overloaded_observations: self.quality.overload_observations(),
+            degraded_observations: self.quality.degraded_observations(),
+            last_query_cost: self.last_query_cost.lock().clone(),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1703,11 +1742,18 @@ impl HomeMixerPipeline {
         let started = Instant::now();
         match self.execute_with_metrics(req.clone()).await {
             Ok((resp, _)) => {
+                let degraded = resp.degraded;
                 self.quality
-                    .observe(started.elapsed().as_millis() as u64, resp.degraded);
+                    .observe(started.elapsed().as_millis() as u64, degraded);
+                self.queries_total.fetch_add(1, Ordering::Relaxed);
+                if degraded {
+                    self.degraded_queries.fetch_add(1, Ordering::Relaxed);
+                }
                 Ok(resp)
             }
             Err(primary_err) => {
+                self.queries_total.fetch_add(1, Ordering::Relaxed);
+                self.degraded_queries.fetch_add(1, Ordering::Relaxed);
                 self.quality
                     .observe(started.elapsed().as_millis() as u64, true);
                 let kind = classify_search_error(&primary_err);
@@ -1751,10 +1797,17 @@ impl HomeMixerPipeline {
             forced_peer_id: None,
             adult_affinity: None,
         };
-        let recall_limit = ((self.config.snapshot_recall_limit(page_size) as f64)
-            * self.quality.multiplier())
-        .round()
-        .max(1.0) as usize;
+        let query_terms = hydrated.expanded_terms.len()
+            + hydrated.normalized_text.split_whitespace().count();
+        let query_cost = QueryCost::estimate(
+            query_terms,
+            hydrated.extracted_codes.len(),
+            page_size,
+            self.config.snapshot_recall_limit(page_size),
+            hydrated.query_vector.is_some(),
+            self.quality.multiplier(),
+        );
+        let recall_limit = query_cost.effective_recall;
         let provider = self.candidates.lexical_only();
         let pinned = provider.pin();
         if pinned.leaves().is_empty() {
@@ -1846,10 +1899,17 @@ impl HomeMixerPipeline {
 
         // Stage 2: Request-scoped pinned snapshot + multi-source retrieval (fail-open per source)
         let pinned = self.candidates.pin();
-        let recall_limit = ((self.config.snapshot_recall_limit(page_size) as f64)
-            * self.quality.multiplier())
-        .round()
-        .max(1.0) as usize;
+        let query_terms = hydrated.expanded_terms.len()
+            + hydrated.normalized_text.split_whitespace().count();
+        let query_cost = QueryCost::estimate(
+            query_terms,
+            hydrated.extracted_codes.len(),
+            page_size,
+            self.config.snapshot_recall_limit(page_size),
+            hydrated.query_vector.is_some(),
+            self.quality.multiplier(),
+        );
+        let recall_limit = query_cost.effective_recall;
         let t1 = Instant::now();
         let (plan, merged, source_count) = self
             .gather_candidates(&pinned, &hydrated, &req, recall_limit, true)
@@ -1974,7 +2034,11 @@ impl HomeMixerPipeline {
                 .with_stage("filter", candidate_count, visible_count, filter_us)
                 .with_stage("slot", visible_count, slot.total_candidates, slot_us)
                 .with_stage("effects", slot.total_candidates, response.hits.len(), effects_us),
+            quality_factor: query_cost.quality_multiplier,
+            overloaded: query_cost.quality_multiplier < 1.0,
+            query_cost,
         };
+        *self.last_query_cost.lock() = Some(metrics.query_cost.clone());
         tracing::debug!(
             target: "search_pipeline",
             query = %req.raw_query,
@@ -2456,9 +2520,12 @@ mod tests {
         };
         let hydrated = HydratedQuery::default();
         let request = SearchRequest::default();
+        let pool_before = remote_leaf_pool_metrics().acquired_total;
         let (merged, ok_sources) = pinned
             .gather_catalog_with_plan(&hydrated, &request, &plan, "node-0", Some(&stub), true)
             .await;
+        let pool_after = remote_leaf_pool_metrics().acquired_total;
+        assert!(pool_after > pool_before, "remote leaf call must use its resource pool");
         assert_eq!(ok_sources, 3, "local lexical + remote leaf + local auxiliary");
         assert!(merged.contains_key("d1"));
         assert!(merged.contains_key("d2"));
@@ -2614,4 +2681,30 @@ mod tests {
         assert!(resp.hits.is_empty());
     }
 
+    #[tokio::test]
+    async fn runtime_metrics_expose_query_cost_and_resource_pools() {
+        let storage: Arc<dyn StorageRepository> =
+            Arc::new(sousou_storage::MemoryStorage::new());
+        let weights = Arc::new(parking_lot::RwLock::new(RankingWeights::default()));
+        let pipeline = HomeMixerPipeline::new(storage, None, Vec::new(), weights);
+        let resp = pipeline
+            .execute(SearchRequest {
+                raw_query: "resource pool".into(),
+                page_size: 10,
+                record_search_log: false,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(resp.hits.is_empty());
+        let runtime = pipeline.runtime_metrics();
+        assert_eq!(runtime.queries_total, 1);
+        assert!(runtime.quality_factor > 0.0);
+        assert!(runtime.embedding_pool.limit > 0);
+        assert!(runtime.remote_leaf_pool.limit > 0);
+        let cost = runtime.last_query_cost.expect("query cost is recorded");
+        assert_eq!(cost.page_size, 10);
+        assert!(cost.estimated_units > 0);
+        assert!(cost.effective_recall <= cost.base_recall);
+    }
 }

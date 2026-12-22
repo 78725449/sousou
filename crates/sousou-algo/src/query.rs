@@ -1,3 +1,4 @@
+use crate::resource_pool::ResourcePool;
 use crate::video_vertical::{infer_nsfw_content, SafetySentinel};
 use sousou_core::{Embedder, HydratedQuery, Result, SearchRequest, StorageRepository};
 use std::collections::{HashMap, HashSet};
@@ -15,14 +16,13 @@ static QUERY_VECTORS: LazyLock<parking_lot::Mutex<HashMap<String, Arc<Vec<f32>>>
 static QUERY_VECTORS_INFLIGHT: LazyLock<parking_lot::Mutex<HashSet<String>>> =
     LazyLock::new(|| parking_lot::Mutex::new(HashSet::new()));
 /// 外部嵌入资源池（P0-3）：按可配置并发上限分池，不设全局搜索总闸。
-static QUERY_EMBED_SEM: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| {
-    let permits = std::env::var("SEARCH_EMBED_CONCURRENCY")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(32);
-    tokio::sync::Semaphore::new(permits)
-});
+static QUERY_EMBED_POOL: LazyLock<ResourcePool> =
+    LazyLock::new(|| ResourcePool::from_env("SEARCH_EMBED_CONCURRENCY", 32));
+
+/// B05: snapshot of the query-embedding resource pool for runtime observability.
+pub fn embedding_pool_metrics() -> sousou_core::ResourcePoolMetrics {
+    QUERY_EMBED_POOL.snapshot()
+}
 
 /// The query's vector: from cache, or from the embedder within `QUERY_VECTOR_TIMEOUT`.
 /// A call that runs past the limit keeps going in the background and fills the cache, so
@@ -43,8 +43,7 @@ pub async fn cached_query_vector(emb: Arc<dyn Embedder>, text: &str) -> Option<V
     if spawn {
         let bg_key = key.clone();
         tokio::spawn(async move {
-            let _permit = QUERY_EMBED_SEM.acquire().await.ok();
-            let result = emb.embed_query(&bg_key).await.ok();
+            let result = QUERY_EMBED_POOL.run(emb.embed_query(&bg_key)).await.ok();
             if let Some(v) = result {
                 let mut cache = QUERY_VECTORS.lock();
                 if cache.len() >= QUERY_VECTOR_CACHE_MAX {

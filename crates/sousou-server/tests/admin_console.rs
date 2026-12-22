@@ -122,6 +122,10 @@ async fn overview_exposes_ingest_stage_and_publish_metrics() {
         body["index_catalog"]["failures"].is_u64(),
         "B01 local catalog persist health missing: {body}"
     );
+    assert!(
+        body["search_runtime"]["embedding_pool"].is_object(),
+        "B05 search runtime metrics missing: {body}"
+    );
 
     // 同一公开指标视图可在 /api/metrics 读取（运维脚本不依赖管理令牌）。
     let (status, public) = h.call("GET", "/api/metrics", None, None).await;
@@ -131,6 +135,10 @@ async fn overview_exposes_ingest_stage_and_publish_metrics() {
     assert!(
         public["index_catalog"]["failures"].is_u64(),
         "B01 local catalog persist health missing from public metrics: {public}"
+    );
+    assert!(
+        public["search_runtime"]["remote_leaf_pool"].is_object(),
+        "B05 search runtime metrics missing from public metrics: {public}"
     );
 }
 

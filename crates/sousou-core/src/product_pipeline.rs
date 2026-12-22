@@ -4,6 +4,7 @@
 //! 真实变体时才抽 trait，避免为了抽象而抽象。
 
 use crate::discovery::DEFAULT_TIER_QUOTAS;
+use crate::resilience::ResourcePoolMetrics;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -228,6 +229,106 @@ impl PipelineStageMetric {
     }
 }
 
+/// B05: simplified query cost. It estimates relative work for observability and budgeting;
+/// it is not a global admission gate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueryCost {
+    pub query_terms: usize,
+    pub media_codes: usize,
+    pub page_size: usize,
+    pub base_recall: usize,
+    pub effective_recall: usize,
+    pub vector_requested: bool,
+    pub quality_multiplier: f64,
+    pub estimated_units: u32,
+}
+
+impl Default for QueryCost {
+    fn default() -> Self {
+        Self {
+            query_terms: 0,
+            media_codes: 0,
+            page_size: 10,
+            base_recall: 80,
+            effective_recall: 80,
+            vector_requested: false,
+            quality_multiplier: 1.0,
+            estimated_units: 8,
+        }
+    }
+}
+
+impl QueryCost {
+    pub fn estimate(
+        query_terms: usize,
+        media_codes: usize,
+        page_size: usize,
+        base_recall: usize,
+        vector_requested: bool,
+        quality_multiplier: f64,
+    ) -> Self {
+        let quality_multiplier = if quality_multiplier.is_finite() {
+            quality_multiplier.clamp(0.5, 1.0)
+        } else {
+            1.0
+        };
+        let base_recall = base_recall.max(1);
+        let effective_recall = ((base_recall as f64) * quality_multiplier)
+            .round()
+            .max(1.0) as usize;
+        let units = (effective_recall / 10).max(1) as u32
+            + (query_terms.min(32) as u32).saturating_mul(2)
+            + (media_codes.min(16) as u32).saturating_mul(3)
+            + if vector_requested { 20 } else { 0 };
+        Self {
+            query_terms,
+            media_codes,
+            page_size,
+            base_recall,
+            effective_recall,
+            vector_requested,
+            quality_multiplier,
+            estimated_units: units,
+        }
+    }
+}
+
+/// B05: process-local search runtime metrics for observability (not the persisted SystemMetrics).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchRuntimeMetrics {
+    pub embedding_pool: ResourcePoolMetrics,
+    pub remote_leaf_pool: ResourcePoolMetrics,
+    pub queries_total: u64,
+    pub degraded_queries: u64,
+    pub quality_factor: f64,
+    pub quality_factor_enabled: bool,
+    pub quality_target_ms: u64,
+    pub quality_observed_latency_ms: u64,
+    pub quality_observations: u64,
+    pub overloaded_observations: u64,
+    pub degraded_observations: u64,
+    pub last_query_cost: Option<QueryCost>,
+}
+
+impl Default for SearchRuntimeMetrics {
+    fn default() -> Self {
+        Self {
+            embedding_pool: ResourcePoolMetrics::default(),
+            remote_leaf_pool: ResourcePoolMetrics::default(),
+            queries_total: 0,
+            degraded_queries: 0,
+            quality_factor: 1.0,
+            quality_factor_enabled: false,
+            quality_target_ms: 800,
+            quality_observed_latency_ms: 0,
+            quality_observations: 0,
+            overloaded_observations: 0,
+            degraded_observations: 0,
+            last_query_cost: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProductPipelineReport {
     pub surface: ProductSurface,
@@ -335,5 +436,18 @@ mod tests {
         assert_eq!(report.surface, ProductSurface::BotDiscoveryEntity);
         assert_eq!(report.stages.len(), 1);
         assert_eq!(report.stages[0].output, 10);
+    }
+    #[test]
+    fn query_cost_shrinks_recall_and_charges_optional_vector_work() {
+        let full = QueryCost::estimate(4, 1, 10, 100, true, 1.0);
+        let shrunk = QueryCost::estimate(4, 1, 10, 100, true, 0.5);
+        assert_eq!(full.effective_recall, 100);
+        assert_eq!(shrunk.effective_recall, 50);
+        assert!(full.estimated_units > shrunk.estimated_units);
+        let no_vector = QueryCost::estimate(4, 1, 10, 100, false, 1.0);
+        assert!(full.estimated_units > no_vector.estimated_units);
+        let clamped = QueryCost::estimate(1000, 1000, 30, 400, true, 0.1);
+        assert!(clamped.quality_multiplier >= 0.5);
+        assert!(clamped.estimated_units > 0);
     }
 }
