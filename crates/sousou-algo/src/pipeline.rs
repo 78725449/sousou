@@ -516,6 +516,30 @@ impl FeatureProvider {
     }
 }
 
+/// B13：特征水合端口。默认实现就是现有 `FeatureProvider::hydrate`；测试/部署可注入替代实现。
+#[async_trait]
+pub trait FeatureHydrator: Send + Sync {
+    async fn hydrate(
+        &self,
+        storage: &dyn StorageRepository,
+        merged: &HashMap<String, RecalledCandidate>,
+        tg_user_id: Option<i64>,
+    ) -> FeatureBundle;
+}
+
+pub struct DefaultFeatureHydrator;
+
+#[async_trait]
+impl FeatureHydrator for DefaultFeatureHydrator {
+    async fn hydrate(
+        &self,
+        storage: &dyn StorageRepository,
+        merged: &HashMap<String, RecalledCandidate>,
+        tg_user_id: Option<i64>,
+    ) -> FeatureBundle {
+        FeatureProvider::hydrate(storage, merged, tg_user_id).await
+    }
+}
 /// FilterPolicy：可见性、安全模式、分类/分支/类型与垂类过滤。
 pub struct FilterPolicy;
 
@@ -597,6 +621,19 @@ pub struct ScoringOutcome {
     pub tier_by_doc: HashMap<String, u8>,
 }
 
+/// B13：重排上下文与 `Rescorer` 端口。默认不注入任何 rescorer，保持原打分 golden。
+pub struct RescoreContext<'a> {
+    pub req: &'a SearchRequest,
+    pub hydrated: &'a HydratedQuery,
+    pub features: &'a FeatureBundle,
+    pub weights: &'a RankingWeights,
+    pub config: &'a ProductPipelineConfig,
+}
+
+#[async_trait]
+pub trait Rescorer: Send + Sync {
+    async fn rescore(&self, ctx: &RescoreContext<'_>, hit: &mut RankedHit);
+}
 /// ScoringPolicy：相关性门禁 + 白盒 HeavyRanker（RRF / BM25 / 向量 / TGCred / 质量 /
 /// 互动 / 新鲜度 / 贝叶斯 CTR / 亲和 / 关键词目标 / 惩罚）+ 分层排序。
 pub struct ScoringPolicy;
@@ -610,6 +647,7 @@ impl ScoringPolicy {
         features: &FeatureBundle,
         mut visible_candidates: Vec<RecalledCandidate>,
         config: &ProductPipelineConfig,
+        rescorers: &[Arc<dyn Rescorer>],
     ) -> ScoringOutcome {
         let max_bm25 = visible_candidates
             .iter()
@@ -648,6 +686,13 @@ impl ScoringPolicy {
         };
 
         let now = Utc::now();
+        let rescore_ctx = RescoreContext {
+            req,
+            hydrated,
+            features,
+            weights: w,
+            config,
+        };
         let mut scored_hits: Vec<RankedHit> = Vec::with_capacity(visible_candidates.len());
         let mut tier_by_doc: HashMap<String, u8> = HashMap::with_capacity(visible_candidates.len());
 
@@ -808,7 +853,7 @@ impl ScoringPolicy {
                 None
             };
 
-            scored_hits.push(RankedHit {
+            let mut hit = RankedHit {
                 document: doc,
                 peer_tgcred,
                 peer_member_count: peer_members,
@@ -817,7 +862,14 @@ impl ScoringPolicy {
                 folded_similar_count: 0,
                 score: final_score,
                 breakdown,
-            });
+            };
+            for rescorer in rescorers {
+                rescorer.rescore(&rescore_ctx, &mut hit).await;
+            }
+            if let Some(breakdown) = hit.breakdown.as_mut() {
+                breakdown.final_score = hit.score;
+            }
+            scored_hits.push(hit);
         }
 
         scored_hits.sort_by(|a, b| {
@@ -869,6 +921,44 @@ pub struct SlotPlan {
     pub keyword_rank_ad_count: usize,
 }
 
+/// B13：多样性/去重策略端口。默认实现等价于现有 SimHash/视频指纹折叠 + debunch。
+pub trait DiversityPolicy: Send + Sync {
+    /// 返回 candidate 与 selected 中第一个重复项的下标；None 表示保留。
+    fn duplicate_of(
+        &self,
+        candidate: &RankedHit,
+        selected: &[RankedHit],
+        weights: &RankingWeights,
+    ) -> Option<usize>;
+    /// 页面级重排（默认实现执行 debunch）。
+    fn reorder_page(&self, page: &mut Vec<RankedHit>);
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DefaultDiversityPolicy;
+
+impl DiversityPolicy for DefaultDiversityPolicy {
+    fn duplicate_of(
+        &self,
+        candidate: &RankedHit,
+        selected: &[RankedHit],
+        weights: &RankingWeights,
+    ) -> Option<usize> {
+        selected.iter().position(|primary| {
+            let text_clone = candidate.document.simhash != 0
+                && primary.document.simhash != 0
+                && hamming_distance(candidate.document.simhash, primary.document.simhash)
+                    <= weights.simhash_hamming_threshold;
+            let same_video_source = candidate.document.media_fingerprint != 0
+                && candidate.document.media_fingerprint == primary.document.media_fingerprint;
+            text_clone || same_video_source
+        })
+    }
+
+    fn reorder_page(&self, page: &mut Vec<RankedHit>) {
+        debunch_page(page);
+    }
+}
 /// SlotPolicy：DiversitySelector（SimHash / 视频指纹折叠 + 同主体每页上限）
 /// + 广告位扣减 + D/E/F/G 分层配额。一次性物化完整分页快照，之后翻页只读快照。
 pub struct SlotPolicy;
@@ -885,26 +975,43 @@ impl SlotPolicy {
         tier_quotas_base: [usize; 4],
         has_top_ad: bool,
     ) -> SlotPlan {
+        Self::materialize_with_diversity(
+            storage,
+            weights,
+            page_size,
+            hydrated,
+            req,
+            scored_hits,
+            tier_by_doc,
+            tier_quotas_base,
+            has_top_ad,
+            &DefaultDiversityPolicy,
+        )
+        .await
+    }
+
+    pub async fn materialize_with_diversity(
+        storage: &dyn StorageRepository,
+        weights: &RankingWeights,
+        page_size: usize,
+        hydrated: &HydratedQuery,
+        req: &SearchRequest,
+        scored_hits: Vec<RankedHit>,
+        tier_by_doc: &HashMap<String, u8>,
+        tier_quotas_base: [usize; 4],
+        has_top_ad: bool,
+        diversity: &dyn DiversityPolicy,
+    ) -> SlotPlan {
         let w = weights;
         let page_size = page_size.max(1);
         let mut selected: Vec<RankedHit> = Vec::new();
         let mut peer_page_counts: HashMap<i64, usize> = HashMap::new();
 
         'cand_loop: for hit in scored_hits {
-            // 6a. Cross-channel clone folding (SimHash Hamming <= threshold OR identical video fingerprint)
-            for primary in &mut selected {
-                let text_clone = hit.document.simhash != 0
-                    && primary.document.simhash != 0
-                    && hamming_distance(hit.document.simhash, primary.document.simhash)
-                        <= w.simhash_hamming_threshold;
-
-                let same_video_source = hit.document.media_fingerprint != 0
-                    && hit.document.media_fingerprint == primary.document.media_fingerprint;
-
-                if text_clone || same_video_source {
-                    primary.folded_similar_count += 1;
-                    continue 'cand_loop;
-                }
+            // 6a. DiversityPolicy：默认实现为 SimHash/视频指纹折叠。
+            if let Some(idx) = diversity.duplicate_of(&hit, &selected, w) {
+                selected[idx].folded_similar_count += 1;
+                continue 'cand_loop;
             }
 
             // 6b. Per-peer diversity cap within each page bucket
@@ -990,7 +1097,7 @@ impl SlotPolicy {
             if current.is_empty() && !has_more {
                 break;
             }
-            debunch_page(&mut current);
+            diversity.reorder_page(&mut current);
             pages.push(current);
             if !has_more {
                 break;
@@ -1459,6 +1566,10 @@ pub struct HomeMixerPipeline {
     snapshots: SearchSnapshotStore,
     /// E02：副作用端口；默认 SideEffectSink，测试/部署可注入替代实现。
     side_effects: Arc<dyn SideEffectPort>,
+    /// B13：特征水合 / 多样性 / 重排端口；默认实现保持原 golden。
+    feature_hydrator: Arc<dyn FeatureHydrator>,
+    diversity: Arc<dyn DiversityPolicy>,
+    rescorers: Vec<Arc<dyn Rescorer>>,
     /// B03：远程 leaf 适配器（Node 0 为 None；多节点/测试可注入）。
     remote_leaf: Option<Arc<dyn RemoteLeafClient>>,
     /// 本节点身份；用于区分共享 catalog 里的本地 split 与远程 split。
@@ -1505,6 +1616,9 @@ impl HomeMixerPipeline {
             quality: Arc::new(QualityFactor::from_env()),
             snapshots,
             side_effects: Arc::new(SideEffectSink),
+            feature_hydrator: Arc::new(DefaultFeatureHydrator),
+            diversity: Arc::new(DefaultDiversityPolicy),
+            rescorers: Vec::new(),
             remote_leaf: None,
             queries_total: AtomicU64::new(0),
             degraded_queries: AtomicU64::new(0),
@@ -1537,6 +1651,35 @@ impl HomeMixerPipeline {
         self.side_effects = side_effects;
     }
 
+    /// B13：注入特征水合端口（默认 `DefaultFeatureHydrator` = 现有 `FeatureProvider`）。
+    pub fn with_feature_hydrator(mut self, feature_hydrator: Arc<dyn FeatureHydrator>) -> Self {
+        self.feature_hydrator = feature_hydrator;
+        self
+    }
+
+    pub fn set_feature_hydrator(&mut self, feature_hydrator: Arc<dyn FeatureHydrator>) {
+        self.feature_hydrator = feature_hydrator;
+    }
+
+    /// B13：注入多样性 / 去重 / debunch 策略（默认 `DefaultDiversityPolicy`）。
+    pub fn with_diversity_policy(mut self, diversity: Arc<dyn DiversityPolicy>) -> Self {
+        self.diversity = diversity;
+        self
+    }
+
+    pub fn set_diversity_policy(&mut self, diversity: Arc<dyn DiversityPolicy>) {
+        self.diversity = diversity;
+    }
+
+    /// B13：追加重排适配器；默认空，不改变既有打分。
+    pub fn with_rescorer(mut self, rescorer: Arc<dyn Rescorer>) -> Self {
+        self.rescorers.push(rescorer);
+        self
+    }
+
+    pub fn set_rescorers(&mut self, rescorers: Vec<Arc<dyn Rescorer>>) {
+        self.rescorers = rescorers;
+    }
     /// B05: process-local overload / resource-pool snapshot for /api/metrics and admin overview.
     pub fn runtime_metrics(&self) -> SearchRuntimeMetrics {
         SearchRuntimeMetrics {
@@ -1924,7 +2067,7 @@ impl HomeMixerPipeline {
                 "backup pipeline: no lexical source available".into(),
             ));
         }
-        let features = FeatureProvider::hydrate(self.storage.as_ref(), &merged, req.tg_user_id).await;
+        let features = self.feature_hydrator.hydrate(self.storage.as_ref(), &merged, req.tg_user_id).await;
         let (visible, safe_ios_filtered_count) =
             FilterPolicy::filter(&req, &hydrated, &features, merged);
         let w = self.weights.read().clone();
@@ -1936,9 +2079,10 @@ impl HomeMixerPipeline {
             &features,
             visible,
             &self.config,
+            &self.rescorers,
         )
         .await;
-        let slot = SlotPolicy::materialize(
+        let slot = SlotPolicy::materialize_with_diversity(
             self.storage.as_ref(),
             &w,
             page_size,
@@ -1948,6 +2092,7 @@ impl HomeMixerPipeline {
             &scored.tier_by_doc,
             self.config.tier_quotas,
             false,
+            self.diversity.as_ref(),
         )
         .await;
 
@@ -2021,7 +2166,7 @@ impl HomeMixerPipeline {
 
         // Stage 3: Feature hydration
         let t2 = Instant::now();
-        let features = FeatureProvider::hydrate(self.storage.as_ref(), &merged, req.tg_user_id).await;
+        let features = self.feature_hydrator.hydrate(self.storage.as_ref(), &merged, req.tg_user_id).await;
         let features_us = t2.elapsed().as_micros() as u64;
 
         // Stage 4: Visibility & vertical filters
@@ -2042,6 +2187,7 @@ impl HomeMixerPipeline {
             &features,
             visible_candidates,
             &self.config,
+            &self.rescorers,
         )
         .await;
         let score_us = t4.elapsed().as_micros() as u64;
@@ -2050,7 +2196,7 @@ impl HomeMixerPipeline {
 
         // Stage 6: Diversity / quota / complete snapshot pagination
         let t5 = Instant::now();
-        let slot = SlotPolicy::materialize(
+        let slot = SlotPolicy::materialize_with_diversity(
             self.storage.as_ref(),
             &w,
             page_size,
@@ -2060,6 +2206,7 @@ impl HomeMixerPipeline {
             &scored.tier_by_doc,
             self.config.tier_quotas,
             top_ad.is_some(),
+            self.diversity.as_ref(),
         )
         .await;
         let slot_us = t5.elapsed().as_micros() as u64;
@@ -2887,6 +3034,7 @@ mod tests {
             &features,
             vec![candidate("seen-doc"), candidate("fresh-doc")],
             &config,
+            &[],
         )
         .await;
         let score = |id: &str| {
@@ -2902,6 +3050,185 @@ mod tests {
             "seen content should be demoted: seen={} fresh={}",
             score("seen-doc"),
             score("fresh-doc")
+        );
+    }
+    struct FixedCandidates(Vec<RecalledCandidate>);
+
+    #[async_trait::async_trait]
+    impl CandidateSource for FixedCandidates {
+        fn source_name(&self) -> &'static str {
+            "fixed_test_source"
+        }
+        async fn retrieve(
+            &self,
+            _query: &HydratedQuery,
+            _request: &SearchRequest,
+            _limit: usize,
+        ) -> Result<Vec<RecalledCandidate>> {
+            Ok(self.0.clone())
+        }
+    }
+
+    struct BoostBRescorer;
+
+    #[async_trait::async_trait]
+    impl Rescorer for BoostBRescorer {
+        async fn rescore(&self, _ctx: &RescoreContext<'_>, hit: &mut RankedHit) {
+            if hit.document.doc_id == "b" {
+                hit.score += 100.0;
+            }
+        }
+    }
+
+    struct DropSimilarlyNamed;
+
+    impl DiversityPolicy for DropSimilarlyNamed {
+        fn duplicate_of(
+            &self,
+            _candidate: &RankedHit,
+            selected: &[RankedHit],
+            _weights: &RankingWeights,
+        ) -> Option<usize> {
+            if selected.is_empty() { None } else { Some(0) }
+        }
+        fn reorder_page(&self, _page: &mut Vec<RankedHit>) {}
+    }
+
+    struct MarkBSeenHydrator;
+
+    #[async_trait::async_trait]
+    impl FeatureHydrator for MarkBSeenHydrator {
+        async fn hydrate(
+            &self,
+            _storage: &dyn StorageRepository,
+            _merged: &HashMap<String, RecalledCandidate>,
+            _tg_user_id: Option<i64>,
+        ) -> FeatureBundle {
+            let mut features = FeatureBundle::default();
+            features.seen_doc_ids.insert("b".into());
+            features
+        }
+    }
+
+    fn pipeline_candidate(id: &str, peer_id: i64, score: f64) -> RecalledCandidate {
+        let mut document = provider_test_doc(id);
+        document.peer_id = peer_id;
+        document.title = format!("title {id}");
+        document.body = format!("body {id}");
+        RecalledCandidate {
+            document,
+            lexical_rank: Some(0),
+            lexical_score: score,
+            vector_rank: None,
+            vector_score: 0.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn pluggable_rescorer_diversity_and_feature_hydrator_keep_default_golden() {
+        let storage: Arc<dyn StorageRepository> =
+            Arc::new(sousou_storage::MemoryStorage::new());
+        let weights = Arc::new(parking_lot::RwLock::new(RankingWeights::default()));
+        let req = SearchRequest {
+            raw_query: "pluggable".into(),
+            page_size: 10,
+            record_search_log: false,
+            ..Default::default()
+        };
+        let cands = || {
+            vec![
+                pipeline_candidate("a", -1, 1.0),
+                pipeline_candidate("b", -2, 1.0),
+            ]
+        };
+
+        // 默认：无 rescorer / 默认 diversity -> doc_id tie-break 为 a,b。
+        let base = HomeMixerPipeline::new(
+            storage.clone(),
+            None,
+            vec![Arc::new(FixedCandidates(cands()))],
+            weights.clone(),
+        );
+        let base_ids: Vec<String> = base
+            .execute(req.clone())
+            .await
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.document.doc_id)
+            .collect();
+        assert_eq!(base_ids, vec!["a".to_string(), "b".to_string()]);
+
+        // Rescorer 端口：boosting b 后顺序变为 b,a。
+        let rescored = HomeMixerPipeline::new(
+            storage.clone(),
+            None,
+            vec![Arc::new(FixedCandidates(cands()))],
+            weights.clone(),
+        )
+        .with_rescorer(Arc::new(BoostBRescorer));
+        let rescored_ids: Vec<String> = rescored
+            .execute(req.clone())
+            .await
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.document.doc_id)
+            .collect();
+        assert_eq!(rescored_ids, vec!["b".to_string(), "a".to_string()]);
+
+        // DiversityPolicy 端口：自定义策略把第二条折叠到第一条。
+        let deduped = HomeMixerPipeline::new(
+            storage.clone(),
+            None,
+            vec![Arc::new(FixedCandidates(cands()))],
+            weights.clone(),
+        )
+        .with_diversity_policy(Arc::new(DropSimilarlyNamed));
+        let dedup_resp = deduped.execute(req.clone()).await.unwrap();
+        assert_eq!(dedup_resp.hits.len(), 1);
+        assert_eq!(dedup_resp.hits[0].folded_similar_count, 1);
+
+        // FeatureHydrator 端口：把 b 标为已看后，b 的分数下降，a 反超。
+        let scored_cands = vec![
+            pipeline_candidate("a", -1, 1.0),
+            pipeline_candidate("b", -2, 1.5),
+        ];
+        let base_scored = HomeMixerPipeline::new(
+            storage.clone(),
+            None,
+            vec![Arc::new(FixedCandidates(scored_cands.clone()))],
+            weights.clone(),
+        );
+        let base_order: Vec<String> = base_scored
+            .execute(req.clone())
+            .await
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.document.doc_id)
+            .collect();
+        assert_eq!(base_order, vec!["b".to_string(), "a".to_string()]);
+
+        let hydrated = HomeMixerPipeline::new(
+            storage,
+            None,
+            vec![Arc::new(FixedCandidates(scored_cands))],
+            weights,
+        )
+        .with_feature_hydrator(Arc::new(MarkBSeenHydrator));
+        let hydrated_order: Vec<String> = hydrated
+            .execute(req)
+            .await
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.document.doc_id)
+            .collect();
+        assert_eq!(
+            hydrated_order,
+            vec!["a".to_string(), "b".to_string()],
+            "custom feature hydrator must feed into scoring"
         );
     }
 }

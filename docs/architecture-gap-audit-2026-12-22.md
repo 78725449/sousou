@@ -291,4 +291,8 @@
   - `ShardedLexicalIndex` 异步 `LexicalIndex` 实现 FNV-1a 分片写入、跨 shard 删除、catalog/facet/janitor 汇总；默认 1 分片行为不变。
   - 验证：`crates/sousou-index/tests/sharded_split.rs` 2 shard 发布、共享 catalog、split 级路由、跨 shard 删除、`SearchEngine::initialize` 配置接线；全仓测试通过。契约见 `docs/physical-splits.md`。
 
+- **B13 搜索管线可插拔端口（2026-12-23 完成）**：
+  - `FeatureHydrator`（默认委托现有 `FeatureProvider`）、`DiversityPolicy`（默认现有折叠 + debunch）与 `Rescorer` 链（默认空）注入 `HomeMixerPipeline`；默认行为与 golden 一致。
+  - 验证：`pluggable_rescorer_diversity_and_feature_hydrator_keep_default_golden`（默认顺序、rescorer 重排、自定义折叠、自定义特征水合）；全仓测试通过。契约见 `docs/pipeline-ports.md`。
+
 > 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；B08~B12 已落真实远端 searcher leaf、lexical indexer 写路径、多节点闭环、索引 janitor 与物理 sharded IndexSplit（见 §5.4）；D03 原始 Update 共享队列按评估暂缓；P1/P2 见总纲 §10。

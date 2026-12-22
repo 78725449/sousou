@@ -70,9 +70,9 @@
 |---|---|---|---|
 | Product / Mixer / Recommendation Pipeline 分层 | `ProductSurface` + `PipelineConfig` | Search、BotDiscovery、CategoryKeyword、DailyDigest 共用组件 | ✅ E01：`ProductSurface` + `ProductPipelineConfig` 已统一；搜索 / Bot 发现页 / MiniApp 分类关键词 / 日报共用配置与 `ProductPipelineReport`（阶段策略仍为具体类型，有真实变体再抽 trait） |
 | Candidate Sources（多路候选） | `CandidateProvider` | 个人搜索、个人分类、点击主体、热词、分类热词、相似主体 | 🟡 搜索：`CandidateProvider` + `CandidateSource` trait（Tantivy/向量并行、超时 fail-open）✅；发现页 Provider 是 `entity_candidates` / `hot_keyword_candidates` 异步函数，非 trait |
-| Feature Hydration | `FeatureProvider` / `FeatureMap` | 用户、查询、候选特征分层加载 | 🟡 搜索有 `FeatureProvider` / `FeatureBundle`（批量水合、失败 fail-open）；未做用户/查询/候选三层特征服务 |
-| Scoring Pipelines / Rescoring | `ScoringPolicy` + `Rescorer` 链 | 先白盒规则；未来模型只换 scorer | 🟡 `ScoringPolicy` 为具体结构体，白盒规则已落地；无 `Rescorer` 链 |
-| Filter / Selector / Diversity / Debunch | `FilterPolicy` / `SlotPolicy` / `DiversityPolicy` | 已看、疲劳、来源/主体多样性、D4E3F2G1 | 🟡 搜索：`FilterPolicy` + `SlotPolicy`（SimHash/指纹折叠、同主体上限、D/E/F/G 配额、广告扣减）；`DiversityPolicy` 未单独建；发现页疲劳/已看在共享 `ProductPipelineConfig` + `DiscoverySessionCursor` |
+| Feature Hydration | `FeatureProvider` / `FeatureMap` | 用户、查询、候选特征分层加载 | 🟡 B13：`FeatureHydrator` 端口可注入（默认 `FeatureProvider` / `FeatureBundle`，批量水合、失败 fail-open）；用户/查询/候选三层 `FeatureMap` 仍未建 |
+| Scoring Pipelines / Rescoring | `ScoringPolicy` + `Rescorer` 链 | 先白盒规则；未来模型只换 scorer | 🟡 B13：白盒规则保留，`Rescorer` 链端口已落（可注入，默认空）；`ScoringPolicy` 本身仍为具体结构体 |
+| Filter / Selector / Diversity / Debunch | `FilterPolicy` / `SlotPolicy` / `DiversityPolicy` | 已看、疲劳、来源/主体多样性、D4E3F2G1 | ✅ B13：`DiversityPolicy` 端口（默认 SimHash/指纹折叠 + debunch）已注入 `SlotPolicy`；`FilterPolicy` + `SlotPolicy`（同主体上限、D/E/F/G 配额、广告扣减）保留；发现页疲劳/已看在共享配置 + `DiscoverySessionCursor` |
 | Mixing / Ads / Fixed position | `Mixer` / `SlotPolicy` | 广告、实体推荐、关键词区分层编排 | 🟡 广告与自然结果编排在 `HomeMixerPipeline` + `SlotPolicy` 内；无独立 `Mixer` 端口 |
 | Pagination / Cursor / Served | `SessionCursor` / `Impression` | Bot 换一批、发现页、日报共用 | ✅ `DiscoverySessionCursor` + `user_sessions`（换一批已看）、曝光/点击/反馈写 `traffic_events`；搜索分页仍用既有 `query_tokens`；无统一 `Impression` 类型 |
 | UUA / USS 用户信号 | `UserSignal` / `UserBehaviorProfile` / `UserPreference` | 复用 `traffic_events` / `search_tasks`，不建第二事件流 | ✅ `sousou-core::user`：显式偏好 / 推断画像（时间衰减）/ 信号投影 / 已看状态，统一读两处事实源 |
@@ -504,7 +504,7 @@ Node 0（当前）
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；
 - 频道帖 / 群消息 / 编辑消息的增量采集统一由 `sousou-bot::collector` 接管（只归档，不改变群内搜索与群管行为）；reaction 等活跃聚合事件尚未接入。
 - **文档中尚无代码对象的领域/端口（📋）**：`SurfaceRenderer`、`NotificationAdapter`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`RetentionPolicy` / `IndexJanitorReport` / `run_janitor` 已由 B11 落地。
-- **可插拔度不足**：`HomeMixerPipeline` 的阶段是具体结构体（非 trait），新增过滤/打分/槽位策略仍需改 `sousou-algo`；发现页 Provider 是函数；新增采集源需改 `sousou-crawler` 的分流逻辑；新增展示面需改对应适配器代码。
+- **可插拔度继续收口**：B13 已为 `HomeMixerPipeline` 提供 `FeatureHydrator` / `DiversityPolicy` / `Rescorer` 注入点；`FilterPolicy` / `ScoringPolicy` / `SlotPolicy` 本体仍是具体结构体；发现页 Provider 是函数、展示适配器/通知适配器仍未抽端口。
 - ~~**展示/用例层耦合**~~（E03 已收口，2026-12-23）：`console.rs` 约 525 行入口 + `console/*`、`handlers.rs` 91 行入口 + `handlers/*`、`admin.js` 4 行入口 + `admin/js/views/*.js` 已按用例与视图拆开；后续新增页面/用例按同一约定落模块，不再回写大文件。
 - **角色配置化已落（D03）**：`NodeRoleSet` / `NodeStartPlan` 按 `SOUSOU_NODE_ROLES` 启停阶段；独立 indexer 可经 `SOUSOU_REMOTE_INDEXER_URL` 接入（B09），notifier 独立进程拆分仍后续。
 - ~~**IndexSplit 元数据不足**~~（B01 已收口：time_range / tags / node_id / mapping_uid / delete_opstamp 已写入，本地 catalog + 共享 catalog 双适配器、按元数据剪枝与持久化失败可观测已落；`source_id` 预留未写）。
