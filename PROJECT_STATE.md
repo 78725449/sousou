@@ -16,13 +16,14 @@
 
 ## 已完成（最近）
 
-- **共识固化（2026-12-22 复盘后）**：总纲修订并锁定：① 抄的是每一步的解决方案（收录→初筛→全采→入库→标注→索引→搜索→展示→反馈），参考做法与原有做法作为同一模块基类下的适配器平级，流水线框架即长期架构；② 唯一主体 = 频道/群组（档案袋），内容 = 档案资料，没有外来内容对象；频道/群组链接走初筛（G→全采→F），内容链接归主体打标、规则门禁决定是否索引，已收录主体增量走同一链路；③ 结果卡星索式直链（来源名→频道/群组、清洗截断标题→采集到的内容链接；无正文/摘要/中转；广告仍追踪）；④ 用户面只走既有交互契约（Bot 分类按钮/MiniApp 类型切换），不加平行过滤字段/新界面；⑤ P0-2 提前纳入 SearchPlan/Root/Leaf 本地 fan-out（Node 0 本地，远程只换 adapter），P0-3 改为按资源分池预算 + QualityFactor 自适应降载，P0-7 去掉 Snippet；同步修正 traffic-conversion-contract / annotation-contract / pipeline-rollout-plan 的过期表述。待办：标注层减负、人工优先守卫、AI/人工 source 修正、人工改标注刷新索引投影。
+- **防漂移复盘（2026-12-22）**：新增 `docs/drift-review-2026-12-22.md`，记录本次路线漂移的事实回放（摘要 / 富文本、4 个平行过滤字段、自然结果中转 token、P0 被后置、标注层影子契约、文档只追加不维护）、根因、代理错误与固定防漂移机制（开工锚定卡 / 确认句式 / 发散与承诺分轨 / 证据分级 / 收尾漂移检查 / 决策留痕 / 红线测试）。本轮仅文档，不改业务代码。
+- **共识固化（2026-12-22 复盘后）**：总纲修订并锁定：① 抄的是每一步的解决方案（收录→初筛→全采→入库→标注→索引→搜索→展示→反馈），参考做法与原有做法作为同一模块基类下的适配器平级，流水线框架即长期架构；② 唯一主体 = 频道/群组（档案袋），内容 = 档案资料，没有外来内容对象；频道/群组链接走初筛（G→全采→F），内容链接归主体打标、规则门禁决定是否索引，已收录主体增量走同一链路；③ 结果卡星索式直链（来源名→频道/群组、清洗截断标题→采集到的内容链接；无正文/摘要/中转；广告仍追踪）；④ 用户面只走既有交互契约（Bot 分类按钮/MiniApp 类型切换），不加平行过滤字段/新界面；⑤ P0-2 提前纳入 SearchPlan/Root/Leaf 本地 fan-out（Node 0 本地，远程只换 adapter），P0-3 改为按资源分池预算 + QualityFactor 自适应降载，P0-7 去掉 Snippet；同步修正 traffic-conversion-contract / annotation-contract / pipeline-rollout-plan 的过期表述。
 - **收口（2026-12-22）**：撤掉 Wave A 收尾时加的 4 个平行过滤字段 `media_kinds` / `posted_from` / `posted_to` / `exclude_risk_bits` 及其 lexical/FilterPolicy/测试（它们没有被任何入口使用，且与既有「分类按钮 / MiniApp 类型切换 = facets.kind + branch + category」契约平行）。搜索的界面型能力一律沿用原契约；标注投影字段（DocMapping v3 的 5 个 fast 字段）保留，供既有 kind/category/branch 过滤与后续内部策略使用。
 - **结果展示与链接回归（2026-12-22）**：撤掉先前提交的合成摘要 `snippet`（以及未提交的 rich_body 尝试）；Bot / MiniApp / Inline Query 结果统一为星索式直链：来源名（频道名/群组名，可点 → `t.me/<username>`）+ 标题（可点 → 采集到的内容 `t.me` 链接）；不再经 `/r/<token>` 或 `/api/traffic/open` 中转、不显示正文；移除搜索结果的结果级点击令牌（广告点击令牌保留）；MiniApp 点赞不再携带 doc `traffic_token`；新增渲染测试 `result_links_are_direct_tme_links_for_title_and_source`。
 - **Wave B 第一项 · P0-4 失败分类 + FailOpenPolicy + 备份管线（2026-12-22）**：新增 `sousou-core::resilience`（SearchFailureKind / classify_search_error / fail_open_policy：客户端/安全/配置 fail-loud，超时/来源不可用/内部可 fail-open）；`SearchResponse` 新增 `degraded` / `degraded_reason`；`HomeMixerPipeline::execute` 主链路失败且策略允许时自动走 `execute_backup`（仅词法源、无画像/广告/副作用，沿用过滤/评分/槽位），返回降级标记；新增 core 单测与集成测试 `backup_search_pipeline_is_degraded_lexical_only`。
-- **Wave A 第一批（2026-12-22）**：落盘 `docs/pipeline-rollout-plan.md` 与 `docs/annotation-contract.md`；`sousou-core` 新增 `annotation` 契约（Annotation / AnnotationValue / SubjectType / Source / Status / Taxonomy v1 注册表 / Annotator trait / 来源优先级）；`sousou-algo` 新增规则标注器（Facts / Safety / VideoQuality / Relation + `annotate_peer`），`marks.rs` 改为 Badge 投影（不再自行判定）；迁移 `0051_annotations.sql` + Memory/PG 的 `upsert_annotations` / `list_annotations`；`SearchEngine::store_document` 入库同步写规则标注。待做（Wave A 后半）：关键 key 进 DocMapping 并被过滤/分面使用、审核抽屉读标注/人工修正、版本重打命令。
-- **2026-12-22 架构增补（P0 折入总纲）**：`docs/architecture-target.md` 新增 `1.2 精华借鉴方向（三项目机制级取舍 + 明确不抄）、`2.2 统一标注层（Annotation / Taxonomy / Annotator / SubjectProfiler；旧 `marks.rs` 读时推导退役为 Badge 投影；红线 > 人工 > 规则 > 模型）、`5 决策 12、`6 阶段 7 P0-0~P0-8 执行包、`7 影响面行、`10 缺口说明；P0-0 统一标注层为其余 P0 的共同前置，下一步先出 `docs/annotation-contract.md` 与实现。
-- **参考项目精髓审计（三遍迭代，2026-12-22）**：新增 `docs/reference-essence-audit-2026-12-22.md`，对本地 `suoyin/tantivy`、`suoyin/quickwit`、`suoyin/the-algorithm` 三仓库逐项审计（第 1 遍 70 项机制清单 → 第 2 遍逐条对照现状 → 第 3 遍 P0/P1/P2 杠杆排序 + 明确不抄清单 + 15 维防漏检查表）；作为待确认的架构输入，不改变 `architecture-target.md` 总纲；确认后折入总纲并同步状态标记。
+- **Wave A 第一批（2026-12-22）**：落盘 `docs/pipeline-rollout-plan.md` 与 `docs/annotation-contract.md`；`sousou-core` 新增 `annotation` 契约（Annotation / AnnotationValue / SubjectType / Source / Status / Taxonomy v1 注册表 / Annotator trait / 来源优先级）；`sousou-algo` 新增规则标注器（Facts / Safety / VideoQuality / Relation + `annotate_peer`），`marks.rs` 改为 Badge 投影（不再自行判定）；迁移 `0051_annotations.sql` + Memory/PG 的 `upsert_annotations` / `list_annotations`；`SearchEngine::store_document` 入库同步写规则标注。
+- **2026-12-22 架构增补（P0 折入总纲）**：`docs/architecture-target.md` 新增 §1.2 精华借鉴方向（三项目机制级取舍 + 明确不抄）、§2.2 统一标注层（Annotation / Taxonomy / Annotator / SubjectProfiler；旧 `marks.rs` 读时推导退役为 Badge 投影；红线 > 人工 > 规则 > 模型）、§5 决策 12、§6 阶段 7 P0-0~P0-8 执行包、§7 影响面、§10 缺口说明。
+- **参考项目精髓审计（三遍迭代，2026-12-22）**：新增 `docs/reference-essence-audit-2026-12-22.md`，对本地 `suoyin/tantivy`、`suoyin/quickwit`、`suoyin/the-algorithm` 三仓库逐项审计（第 1 遍 70 项机制清单 → 第 2 遍逐条对照现状 → 第 3 遍 P0/P1/P2 杠杆排序 + 明确不抄清单 + 15 维防漏检查表）；已折入 `architecture-target.md` §1.2 并同步状态标记。
 - **文档真实性核对 + 配额小修（2026-12-21）**：逐项核对 `docs/architecture-target.md` 与代码，加入实现状态图例（✅ 已落地 / 🟡 部分或逻辑形态 / 📋 仅设计位 / ⚠️ 口径偏差），对参考机制对照表、端口适配器、领域对象、分层、多节点各节、阶段 0~6 与验收清单逐项标注真实现状；新增「文档中尚无代码对象的领域/端口」清单及可插拔度、展示/用例耦合、角色配置化、IndexSplit 元数据、副作用同步、测试缺口等条目；D/E/F/G 配额从写死 `[4,3,2,1]` 收敛为 `app_settings.tier_quotas_defg`（启动时载入搜索管线、发现页与日报，缺失/非法回退默认，含解析与广告扣减单测）；⚠️ 后台可视编辑入口待系统设置页统一收口。
 - **2026-12-21 里程碑契约落盘**：新增 `docs/architecture-target.md`（目标架构/领域模型/多节点约束/影响面地图/验收基线），同步 `AGENTS.md` 与 `docs/submission-review-flow.md`、`docs/discover-more-slot-contract.md`。
 - **阶段 1 首项**：`full` 采集阶段的 `stop_at` 改为 0（完整补历史），不再复用浅采写入的 `last_crawled_msg_id`；新增 `can_page_history` 单元测试。
@@ -111,16 +112,8 @@
    - ~~阶段 4：UserSignal 统一投影、UserPreference、UserBehaviorProfile、Session/Impression/已看基础、Bot/MiniApp 身份校验~~（已完成 2026-12-21）；
    - ~~阶段 5：DiscoveryEngine + Bot 实体推荐 + 换一批 + MiniApp 分类关键词个性化 + 日报 Consumer + 后台系统BOT/克隆BOT 分页与每日增长抽屉~~（已完成 2026-12-21）；
    - ~~阶段 6：曝光/点击/不感兴趣回写、发现页指标面板、采集租约围栏与双节点接管验证~~（部分完成 2026-12-21：反馈闭环 / 指标面板 / 采集多节点围栏已完成；远程 indexer/searcher 与物理 split fan-out 未做）；
-   - **阶段 7：P0 执行包（已折入总纲 `6，按顺序实施）**：P0-0 统一标注层（前置，先出《标注契约 v1》与实现）→ P0-1 SplitMetadata + Catalog → P0-2 查询快照/游标/删除宽限期 → P0-3 准入控制与成本模型 → P0-4 失败分类/FailOpenPolicy/备份管线 → P0-5 Visibility Policy Engine → P0-6 三层事件与疲劳/多样性/探索 → P0-7 索引字段与查询能力 → P0-8 采集→可搜可观测与原子发布；P1/P2 见 `docs/reference-essence-audit-2026-12-22.md`。
+   - **阶段 7：P0 执行包（已折入总纲 §6，按顺序实施）**：P0-0 统一标注层（Wave A 已落地，剩余收口见技术债）→ P0-1 SplitMetadata + Catalog → P0-2 SearchPlan/Root/Leaf 本地 fan-out + 快照 + 游标 + 删除宽限期 → P0-3 按资源分池预算 + QualityFactor 自适应降载 → P0-4 失败分类/FailOpenPolicy/备份管线 → P0-5 Visibility Policy Engine → P0-6 三层事件与疲劳/多样性/探索 → P0-7 索引字段与查询能力 → P0-8 采集→可搜可观测与原子发布；P1/P2 见 `docs/reference-essence-audit-2026-12-22.md`。
    - 仍挂起（需用户拍板）：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
-7. 其他挂起项：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
-
-1. ~~导航顺序调整~~（已完成：`用户列表 / 频道群组 / 收录审核 / 内容索引 / 处置风险 / 规则中心`）。
-2. ~~审核结果回推提交人~~（已完成：通知层）。
-3. ~~用户封禁接入拦截（TD-013）~~（已完成：Bot/MiniApp 入口统一闸门 + 通知）。
-4. ~~内容软门禁改「入库+隐藏+标记」~~（已完成：GateReason + gate_reason）。
-5. ~~内容全量入库 + 类型化标记适配器~~（已完成：2026-12-21；有害内容入库隐藏不丢弃，索引开关不锁死，评分算法保持现状）。
-6. （待用户拍板）下一批功能候选：风险预警算法插入点（TD-014，挂起）、子 Bot 渠道收益结算（TD-015，挂起）、`env` 主 Bot `bot_name` 启动时 getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
 
 ## 未决决策
 
@@ -129,6 +122,7 @@
 
 ## 已知技术债 / 已知缺口（来自代码核查，2026-12-21）
 
+- 标注层 Wave A 契约缺口（2026-12-22 复盘确认，待收口）：标注表减负（只存判断/结论类、批量写、入库与索引共用一次计算）；`upsert_annotations` 来源优先级守卫；AI / 人工 source 修正（model / human / rule）；人工改标注后刷新索引投影；五类内容适配器未补齐。
 - ~~审核通过/驳回没有回推提交人~~（已补：通知层）。
 - ~~`user_bans` 只写不读~~（已补：Bot/MiniApp 入口统一闸门）。
 - 风险预警 `risk_warning` 事件只有种子数据，无算法触发（TD-014）。
@@ -153,4 +147,4 @@ cargo build -p sousou-server   # 前端 include_str! 嵌入，改 admin.js 必�
 
 ## 最后更新
 
-2026-12-21
+2026-12-22
