@@ -977,6 +977,16 @@ async function renderOverview(params = new URLSearchParams()) {
   updateCounts(ov.finance);
   const f = ov.finance;
   const m = ov.metrics;
+  const ingest = m.ingest || {};
+  const ttsSamples = Array.isArray(ingest.recent_time_to_search_ms)
+    ? ingest.recent_time_to_search_ms.slice().sort((a, b) => a - b) : [];
+  const ttsAvg = ingest.time_to_search_count > 0 ? ingest.time_to_search_sum_ms / ingest.time_to_search_count : null;
+  const ttsP95 = ttsSamples.length
+    ? ttsSamples[Math.min(ttsSamples.length - 1, Math.ceil(ttsSamples.length * 0.95) - 1)] : null;
+  const msLabel = (v) => (v == null ? '—' : `${Math.round(v)} ms`);
+  const recentPublishes = Array.isArray(ingest.recent_publishes) ? ingest.recent_publishes.slice(0, 6) : [];
+  const publishLockText = m.active_publish_lock
+    ? `发布锁：${m.active_publish_lock.owner}` : '发布锁空闲';
 
   const rangeTabs = h('nav', { class: 'tabs', 'aria-label': '搜索统计时间范围' },
     [[1, '近 1 天'], [7, '近 7 天'], [30, '近 30 天']].map(([d, label]) =>
@@ -1041,6 +1051,24 @@ async function renderOverview(params = new URLSearchParams()) {
       tile('待采集任务', fmtCompact(m.queued_crawl_tasks)),
       tile('可用协议号', fmtNum(m.healthy_crawler_accounts)),
       tile('投放中广告', fmtNum(m.active_ad_campaigns))),
+    h('h2', { class: 'group-title', text: '采集与发布' }),
+    h('div', { class: 'tiles' },
+      tile('到达文档', fmtCompact(ingest.docs_received || 0), `已入库 ${fmtCompact(ingest.docs_stored || 0)} · 隐藏 ${fmtCompact(ingest.docs_hidden || 0)}`),
+      tile('可搜索文档', fmtCompact(ingest.docs_searchable || 0), `平均耗时 ${msLabel(ttsAvg)} · P95 ${msLabel(ttsP95)}`),
+      tile('发布批次', fmtNum(ingest.batches || 0), `失败 ${fmtNum(ingest.failed_batches || 0)} · 进行中 ${fmtNum(ingest.pending_batches || 0)}`),
+      tile('最近发布', ingest.last_publish_at ? fmtTime(ingest.last_publish_at) : '—', `世代 #${ingest.last_generation || 0} · ${publishLockText}`),
+      tile('采集任务终态', `${fmtNum(m.crawl_indexed || 0)} / ${fmtNum(m.crawl_rejected || 0)} / ${fmtNum(m.crawl_failed || 0)}`, '已收录 / 已拒绝 / 失败')),
+    recentPublishes.length ? h('div', { class: 'section-gap' }, panel('最近发布记录', dataTable({
+      caption: '最近发布记录', rows: recentPublishes, selectable: false,
+      columns: [
+        { label: '时间', render: (r) => fmtTime(r.finished_at || r.started_at) },
+        { label: '节点', render: (r) => r.owner_node || '—' },
+        { label: '世代', num: true, render: (r) => (r.generation ? `#${r.generation}` : '—') },
+        { label: '可搜 / 入库', num: true, render: (r) => `${fmtNum(r.searchable_docs || 0)} / ${fmtNum(r.stored_docs || 0)}` },
+        { label: '耗时', num: true, render: (r) => msLabel(r.time_to_search_max_ms) },
+        { label: '状态', render: (r) => (r.status === 'published' ? '已发布' : r.status === 'preparing' ? '发布中' : '失败') },
+      ],
+    }), { hint: '采集 → 入库 → 可搜最近几次发布；失败时先看这里再看采集队列。' })) : null,
     h('h2', { class: 'group-title', text: '后台任务' }),
     h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, (ov.jobs || {})[key], staleMin))),
     analyticsDetails,

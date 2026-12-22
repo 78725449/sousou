@@ -113,6 +113,23 @@ pub trait StorageRepository: Send + Sync {
     /// 采集检查点（newest_cursor 增量刷新 / oldest_cursor 历史回填）。
     async fn get_crawl_checkpoint(&self, subject_key: &str) -> Result<Option<CrawlCheckpoint>>;
     async fn upsert_crawl_checkpoint(&self, checkpoint: &CrawlCheckpoint) -> Result<()>;
+
+    // --- 发布锁、发布日志与阶段指标（P0-8 / B07）---
+    /// 获取跨节点发布锁（带 TTL 租约）。已被其他 owner 占用且未过期时返回 `None`。
+    async fn acquire_publish_lock(&self, lock_key: &str, owner: &str, ttl_secs: i64) -> Result<Option<PublishLock>>;
+    async fn release_publish_lock(&self, lock_key: &str, owner: &str) -> Result<bool>;
+    async fn get_publish_lock(&self, lock_key: &str) -> Result<Option<PublishLock>>;
+    /// 在索引提交前登记一次发布意图（状态 preparing）。
+    async fn begin_publish(&self, run: &PublishRunSummary) -> Result<()>;
+    /// 原子提交发布结果 + 可选采集 checkpoint + 阶段指标；同一 publish_id 重复调用幂等。
+    async fn finalize_publish(
+        &self,
+        run: &PublishRunSummary,
+        checkpoint: Option<&CrawlCheckpoint>,
+        samples_ms: &[u64],
+    ) -> Result<IngestMetrics>;
+    /// 标记发布失败（不推进 checkpoint），累加失败指标供后台定位。
+    async fn fail_publish(&self, publish_id: &str, error: &str) -> Result<IngestMetrics>;
     /// Records how a crawl ended: `indexed`, `failed` (retried later) or `rejected`
     /// (not indexable, e.g. a bot; never retried). Creates the row for crawls that did
     /// not come through the queue (admin "crawl now").

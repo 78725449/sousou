@@ -93,6 +93,30 @@ async fn console_requires_the_admin_token() {
 }
 
 #[tokio::test]
+async fn overview_exposes_ingest_stage_and_publish_metrics() {
+    let h = Harness::start().await;
+    let (status, body) = h.admin("GET", "/api/admin/overview", None).await;
+    assert_eq!(status, 200, "{body}");
+    let metrics = &body["metrics"];
+    let ingest = &metrics["ingest"];
+    assert!(ingest.is_object(), "ingest metrics block missing: {body}");
+    assert!(
+        ingest["docs_received"].as_u64().unwrap_or(0) > 0,
+        "seeded ingest should produce arrival metrics: {ingest}"
+    );
+    assert!(ingest["docs_searchable"].as_u64().unwrap_or(0) > 0);
+    assert!(ingest["recent_time_to_search_ms"].is_array());
+    assert!(ingest["recent_publishes"].is_array());
+    assert!(metrics.get("active_publish_lock").is_some());
+    assert!(metrics.get("crawl_indexed").is_some());
+
+    // 同一公开指标视图可在 /api/metrics 读取（运维脚本不依赖管理令牌）。
+    let (status, public) = h.call("GET", "/api/metrics", None, None).await;
+    assert_eq!(status, 200, "{public}");
+    assert!(public["ingest"]["docs_searchable"].as_u64().unwrap_or(0) > 0);
+}
+
+#[tokio::test]
 async fn manual_adjustments_are_validated_idempotent_and_ledgered() {
     let h = Harness::start().await;
     let credit = json!({"balance": "ad", "amount_cents": 500, "memo": "offline USDT", "request_id": "req-1"});

@@ -62,7 +62,7 @@
 | Root/Leaf map-reduce 查询、无状态 searcher | `SearchCoordinator → LeafSearcher` | 第一节点本地 fan-out，第二节点接远程同接口 | 📋 两者均不存在；`SearchEngine` 直接查本地索引 |
 | Source checkpoint / WAL / 重试 | `CrawlCheckpoint` / `TaskLease` / 任务队列 | 采集断点可恢复、幂等；不靠进程内存 | ✅ 队列 + 租约领取/续约/过期接管/租约围栏回写 + `CrawlCheckpoint` 双游标；🟡 租约是任务行字段而非独立 `TaskLease` 类型，无 WAL，无共享 `RateLimitBudget`（账号池冷却在进程内） |
 | Split 合并、缓存层级、保留策略 | `IndexLifecycle / Retention` 适配点 | 第一阶段只做必要实现，但保留接口 | 📋 未建；仅 `LocalIndexCatalog` 保留最近 20 个历史世代 |
-| Ingest V2 文档校验/转换/指标 | `DocProcessor` / 归一化 / 门禁 / 指标 | 统一入库处理管道 | 🟡 归一化/门禁/类型化标记/全量入库已落地；未抽 `DocProcessor` 端口，ingest 无独立阶段指标 |
+| Ingest V2 文档校验/转换/指标 | `DocProcessor` / 归一化 / 门禁 / 指标 | 统一入库处理管道 | 🟡 归一化/门禁/类型化标记/全量入库已落地；阶段指标与发布日志已落（B07）；仍未抽 `DocProcessor` 端口 |
 
 ### the-algorithm（产品面编排与推荐）
 
@@ -432,7 +432,7 @@ Node 0（当前）
 
 ### 阶段 7：P0 执行包（2026-12-22 锁定，🟡 进行中）
 
-> 来源：`docs/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。现状：P0-0 已收口；P0-2 的 Node 0 本地快照/版本化游标/删除宽限期（B04）已收口，P0-4 搜索主链已落；逐项偏差、证据与修复顺序见 `docs/architecture-gap-audit-2026-12-22.md`。
+> 来源：`docs/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。现状：P0-0 已收口；P0-2 的 Node 0 本地快照/版本化游标/删除宽限期（B04）已收口；P0-4 搜索主链已落；P0-8 的发布锁/原子 checkpoint/time-to-search（B07）已落；逐项偏差、证据与修复顺序见 `docs/architecture-gap-audit-2026-12-22.md`。
 
 - **P0-0 统一标注层**（见 §2.2）：Annotation 契约 + Taxonomy 注册表 + 五类 Annotator + SubjectProfiler；旧 marks 读时推导退役；验收见 §2.2。
 - **P0-1 SplitMetadata 补全 + Catalog 共享事实层**：补 time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid；catalog 落 Postgres；查询能列出候选 split 并证明剪枝。
@@ -442,7 +442,7 @@ Node 0（当前）
 - **P0-5 Visibility Policy Engine**：surface + 主体/内容标注 + gate_reason + viewer 关系/设置 + 风险 → Allow/Hide/Downrank/Label/AgeGate + reason_codes；散落判断收口；SafetySentinel 硬前置。
 - **P0-6 三层事件与疲劳/多样性/探索**：Served 独立于 Impression/Click；已看去重（布隆或等价）；疲劳打分；debunch；小比例随机探索；固定位选择器；指标面板扩展。
 - **P0-7 索引字段与查询能力升级**：posted_at / peer_id / category / tier / language / risk 等 fast field（本批已入索引，待接到既有筛选/分面）；phrase（positions）/ exclude / range / boost；facet / 聚合计数；与 P0-0 的索引投影共用同一 key 注册表。结果卡不做摘要 / Snippet。
-- **P0-8 采集→可搜可观测与原子发布**：arrival→searchable 的 time-to-search；阶段转化计数；split 发布与 checkpoint 原子更新 + 发布锁；管理面板可见。
+- **P0-8 采集→可搜可观测与原子发布**：arrival→searchable 的 time-to-search；阶段转化计数；split 发布与 checkpoint 原子更新 + 发布锁；管理面板可见。**当前进度（2026-12-22）**：B07 已落（`PublishLock` 跨节点租约 + `0053_publish_lock.sql`；`publish_documents_with_checkpoint` 发布口；`finalize_publish` 同事务写 checkpoint + 发布日志 + `IngestMetrics`；后台总览展示平均/P95 time-to-search、阶段计数与发布状态；并发/幂等/失败重试测试通过）。仍缺：物理 IndexSplit/远端共享 catalog（B01）、跨节点对象存储发布和自动 stale-preparing 回收。
 
 > 阶段 7 之后（P1，详见审计文档）：远程 searcher adapter、merge/compaction/janitor/retention、管线配置化 + FeatureMap + Gate/Params/AB、Blender + 轻排重排、采集调度优化、通知资格链、关系图特征。
 

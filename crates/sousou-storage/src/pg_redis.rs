@@ -51,6 +51,7 @@ const CRAWL_CHECKPOINT_LEASE_SQL: &str = include_str!("../../../migrations/0049_
 const USER_PREFERENCES_SESSIONS_SQL: &str = include_str!("../../../migrations/0050_user_preferences_sessions.sql");
 const ANNOTATIONS_SQL: &str = include_str!("../../../migrations/0051_annotations.sql");
 const SUBJECT_COLLECTOR_SQL: &str = include_str!("../../../migrations/0052_subject_collector.sql");
+const PUBLISH_LOCK_SQL: &str = include_str!("../../../migrations/0053_publish_lock.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -66,6 +67,35 @@ macro_rules! ad_columns {
 
 fn db_err(e: sqlx::Error) -> SousouError {
     SousouError::Storage(e.to_string())
+}
+
+async fn load_ingest_metrics_for_update(conn: &mut sqlx::PgConnection) -> Result<IngestMetrics> {
+    sqlx::query(
+        "INSERT INTO app_settings (key, value) VALUES ($1, '{}'::jsonb) ON CONFLICT (key) DO NOTHING",
+    )
+    .bind(INGEST_METRICS_SETTING_KEY)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let row = sqlx::query("SELECT value FROM app_settings WHERE key = $1 FOR UPDATE")
+        .bind(INGEST_METRICS_SETTING_KEY)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let value: serde_json::Value = row.get("value");
+    Ok(serde_json::from_value::<IngestMetrics>(value).unwrap_or_default())
+}
+
+async fn save_ingest_metrics(conn: &mut sqlx::PgConnection, metrics: &IngestMetrics) -> Result<()> {
+    let value = serde_json::to_value(metrics)
+        .map_err(|e| SousouError::Storage(format!("serialize ingest metrics failed: {e}")))?;
+    sqlx::query("UPDATE app_settings SET value = $2, updated_at = NOW() WHERE key = $1")
+        .bind(INGEST_METRICS_SETTING_KEY)
+        .bind(value)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
 }
 
 fn ad_slot_db_err(e: sqlx::Error) -> SousouError {
@@ -386,6 +416,7 @@ impl PostgresRedisStorage {
             ("0050_user_preferences_sessions", USER_PREFERENCES_SESSIONS_SQL),
             ("0051_annotations", ANNOTATIONS_SQL),
             ("0052_subject_collector", SUBJECT_COLLECTOR_SQL),
+            ("0053_publish_lock", PUBLISH_LOCK_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -1247,6 +1278,112 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(db_err)?;
         Ok(())
+    }
+
+    async fn acquire_publish_lock(
+        &self,
+        lock_key: &str,
+        owner: &str,
+        ttl_secs: i64,
+    ) -> Result<Option<PublishLock>> {
+        let row = sqlx::query(
+            "INSERT INTO index_publish_locks (lock_key, owner, fence, acquired_at, expires_at) \
+             VALUES ($1, $2, 1, NOW(), NOW() + ($3::double precision * INTERVAL '1 second')) \
+             ON CONFLICT (lock_key) DO UPDATE SET \
+                owner = EXCLUDED.owner, \
+                fence = index_publish_locks.fence + 1, \
+                acquired_at = NOW(), \
+                expires_at = EXCLUDED.expires_at \
+             WHERE index_publish_locks.expires_at <= NOW() OR index_publish_locks.owner = EXCLUDED.owner \
+             RETURNING lock_key, owner, fence, acquired_at, expires_at",
+        )
+        .bind(lock_key)
+        .bind(owner)
+        .bind(ttl_secs.clamp(1, 86_400) as f64)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(|r| PublishLock {
+            lock_key: r.get("lock_key"),
+            owner: r.get("owner"),
+            fence: r.get("fence"),
+            acquired_at: r.get("acquired_at"),
+            expires_at: r.get("expires_at"),
+        }))
+    }
+
+    async fn release_publish_lock(&self, lock_key: &str, owner: &str) -> Result<bool> {
+        let result = sqlx::query("DELETE FROM index_publish_locks WHERE lock_key = $1 AND owner = $2")
+            .bind(lock_key)
+            .bind(owner)
+            .execute(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn get_publish_lock(&self, lock_key: &str) -> Result<Option<PublishLock>> {
+        let row = sqlx::query(
+            "SELECT lock_key, owner, fence, acquired_at, expires_at \
+             FROM index_publish_locks WHERE lock_key = $1 AND expires_at > NOW()",
+        )
+        .bind(lock_key)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(|r| PublishLock {
+            lock_key: r.get("lock_key"),
+            owner: r.get("owner"),
+            fence: r.get("fence"),
+            acquired_at: r.get("acquired_at"),
+            expires_at: r.get("expires_at"),
+        }))
+    }
+
+    async fn begin_publish(&self, run: &PublishRunSummary) -> Result<()> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let mut metrics = load_ingest_metrics_for_update(&mut tx).await?;
+        metrics.record_begin(run);
+        save_ingest_metrics(&mut tx, &metrics).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn finalize_publish(
+        &self,
+        run: &PublishRunSummary,
+        checkpoint: Option<&CrawlCheckpoint>,
+        samples_ms: &[u64],
+    ) -> Result<IngestMetrics> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        if let Some(cp) = checkpoint {
+            sqlx::query(
+                "INSERT INTO crawl_checkpoints (subject_key, newest_cursor, oldest_cursor, updated_at) \
+                 VALUES ($1, $2, $3, NOW()) \
+                 ON CONFLICT (subject_key) DO UPDATE SET newest_cursor = EXCLUDED.newest_cursor, \
+                    oldest_cursor = EXCLUDED.oldest_cursor, updated_at = NOW()",
+            )
+            .bind(&cp.subject_key)
+            .bind(cp.newest_cursor)
+            .bind(cp.oldest_cursor)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        }
+        let mut metrics = load_ingest_metrics_for_update(&mut tx).await?;
+        metrics.record_finalize(run, samples_ms);
+        save_ingest_metrics(&mut tx, &metrics).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(metrics)
+    }
+
+    async fn fail_publish(&self, publish_id: &str, error: &str) -> Result<IngestMetrics> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        let mut metrics = load_ingest_metrics_for_update(&mut tx).await?;
+        metrics.record_failure(publish_id, error);
+        save_ingest_metrics(&mut tx, &metrics).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(metrics)
     }
 
     async fn finish_crawl_task(&self, task: &CrawlTask, state: &str, reason: Option<&str>) -> Result<()> {
@@ -3775,6 +3912,27 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .unwrap_or(0);
 
+        let states = sqlx::query("SELECT state, COUNT(*) AS n FROM crawl_submissions GROUP BY state")
+            .fetch_all(&self.pg)
+            .await
+            .unwrap_or_default();
+        let count_state = |state: &str| -> usize {
+            states
+                .iter()
+                .find(|r| r.try_get::<String, _>("state").ok().as_deref() == Some(state))
+                .and_then(|r| r.try_get::<i64, _>("n").ok())
+                .unwrap_or(0) as usize
+        };
+        let ingest = sqlx::query("SELECT value FROM app_settings WHERE key = $1")
+            .bind(INGEST_METRICS_SETTING_KEY)
+            .fetch_optional(&self.pg)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|r| r.try_get::<serde_json::Value, _>("value").ok())
+            .and_then(|v| serde_json::from_value::<IngestMetrics>(v).ok())
+            .unwrap_or_default();
+        let active_publish_lock = self.get_publish_lock(PUBLISH_LOCK_KEY_LEXICAL).await.ok().flatten();
         Ok(SystemMetrics {
             total_peers: peers as usize,
             total_documents: docs as usize,
@@ -3783,6 +3941,11 @@ impl StorageRepository for PostgresRedisStorage {
             healthy_crawler_accounts: accounts as usize,
             active_ad_campaigns: ads as usize,
             queries_today: queries as u64,
+            crawl_indexed: count_state("indexed"),
+            crawl_rejected: count_state("rejected"),
+            crawl_failed: count_state("failed"),
+            active_publish_lock,
+            ingest,
         })
     }
 

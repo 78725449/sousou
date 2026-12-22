@@ -7,9 +7,9 @@
 ## 0. 结论
 
 - **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
-- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）与 B04 已收口**，其余完成状态以 §5 为准。
+- **原排查偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。当前 **R0（A01~A07）、B04 与 B07 已收口**，其余完成状态以 §5 为准。
 - **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
-- **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算与 B07 发布可观测仍待做；采集来源仍按 `source` 字符串硬编码（无第三方搜索适配器）；`SubjectCollector` 的群消息增量与 F 后自动监听仍待收尾。B04 的 Node 0 本地快照/游标/删除宽限已按 §5.1 收口。
+- **架构性主要剩余缺口**：共享 Catalog / 剪枝与远程 leaf、QueryCost/资源预算仍待做；采集来源仍按 `source` 字符串硬编码（无第三方搜索适配器）；`SubjectCollector` 的群消息增量与 F 后自动监听仍待收尾。B04 快照/游标/删除宽限与 B07 发布锁/原子 checkpoint/time-to-search 已按 §5.1 收口。
 
 ## 1. 已对齐项（核对后保留）
 
@@ -142,12 +142,18 @@
   - 删除宽限期：`IndexCatalog.pending_deletes` 持久化；`TantivyLexicalIndex::remove_documents` 立即把索引文档改写为 `is_indexed=0` 隐藏（新搜索立即不可见），物理删除延迟到宽限期后执行；默认 1200 秒，且 `index_delete_grace_secs()` 强制不小于游标 TTL + 60 秒，重启后仍保留隐藏与待清理标记。
   - 全端切换：Bot 搜索回调、Inline Query 的 `next_offset`、MiniApp `feed.js`、`/api/search/explain` 与后台模拟器统一改走游标，不留 page 双轨；游标过期/不匹配返回 `SousouError::InvalidCursor`（客户端错误、不 fail-open），MiniApp 自动回首页重搜，Bot 提示重新发送关键词。
   - 验证：`cursor_pagination::cursor_pagination_survives_concurrent_writes_and_deleted_docs_without_dup_or_miss`（并发写入 + 删除期间翻页不重不漏、可回退、新搜索见写/不见删、错查询/旧版本游标拒绝）；`search_snapshot`（TTL/淘汰/指纹/排序栅栏）；`lexical`（pinned snapshot 世代与隐藏/宽限/物理清理）；`pipeline_golden`（游标下一页/上一页）；`admin_console`（游标接口且无 page 字段）。
+- **B07 发布锁 + 原子 checkpoint + time-to-search（2026-12-22 完成）**：
+  - 契约：`PublishLock` / `PublishRunSummary` / `IngestMetrics` / `PublishReceipt` 落入 `sousou-core`；`SystemMetrics` 增加 `ingest`、`crawl_indexed/rejected/failed` 与 `active_publish_lock`。`StorageRepository` 新增 `acquire/release/get_publish_lock`、`begin_publish`、`finalize_publish`、`fail_publish`。
+  - 发布锁：本地 Tantivy writer 锁保留为进程内快路径；跨节点租约落 `index_publish_locks`（迁移 `0053_publish_lock.sql`：owner / fence / expires_at）；MemoryStorage 提供等价实现。过期租约可接管，fence 递增；引擎发布前等待锁、提交与 checkpoint 完成后释放。
+  - 原子发布：`SearchEngine::publish_documents_with_checkpoint` 流程为“入库准备 → {publish_id} preparing 日志 → 词法 commit（返回 catalog generation）→ `finalize_publish` 在同一 DB 事务中写 crawl checkpoint + 发布日志 + 阶段指标”。提交失败调用 `fail_publish` 且不推进 checkpoint；`finalize_publish` 以 publish_id 幂等，重试重新入库覆盖（全文同名文档幂等），避免把部分完成误判为全部完成。调度器不再在采集前提前写 checkpoint，改为把目标 checkpoint 交给发布口一次提交。
+  - time-to-search 与阶段转化：以文档 `indexed_at`（到达时刻）到词法提交时刻计算每批样本，持久化 sum/count/max 与最近 512 样本；统计 `batches / docs_received / docs_stored / docs_hidden / docs_searchable / docs_failed / failed_batches / pending_batches / last_generation / last_publish_* / recent_publishes`。管理后台总览新增“采集与发布”区，展示平均/P95 time-to-search、阶段计数、采集任务终态、最近发布记录与发布锁状态。
+  - 验证：`sousou-storage/tests/publish.rs`（锁并发阻挡/释放/过期接管/fence、begin 不写 checkpoint、finalize 原子写 checkpoint+指标、幂等重放、失败不推进 checkpoint、重试成功）；`publish_pipeline.rs`（到达→可搜样本 ≥1s、隐藏内容入库计数、世代返回、并发两批发布得到不同 catalog 世代并最终都可搜）；`admin_console.rs`（overview 与 /api/metrics 暴露 ingest 指标）；全仓测试通过。
+
 - **C05 热词分类**：由首条结果决定改为本次展示结果的主体分类投票（同票取较小分类 ID），避免结果顺序变化导致分类漂移。
 - **E05 部分**：清理 `admin.js` 中无 Rust 实现的 `keyword_collect / search_group / third_party_bot / sourceMode` 等孤儿文案；本轮文档同步执行结果。
 
 ### 5.2 部分完成（已落实现，仍需后续收口）
 
-- **B07 局部**：排序保留确定性 `doc_id` tie-break；`TantivyLexicalIndex` 的 commit → reader reload → catalog 发布在同一 writer 锁内完成（本地发布锁）。**仍缺**：time-to-search、阶段转化指标、发布与 checkpoint 原子化。
 - **B02**：已落 `LexicalIndex` / `VectorIndex` 端口（`sousou-index/src/ports.rs`），`TantivyLexicalIndex` / `HybridVectorStore` 实现端口，`SearchEngine` 字段改为依赖 trait 对象。**仍缺**：远端 indexer / searcher stub 契约测试。
 - **B01**：`IndexSplit` 已补 `time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid`；每次 commit 写入时间范围与 kind tags，并记录 `node_id`、`mapping_uid`、`delete_opstamp`；catalog 持久化失败不再静默。**仍缺**：catalog 落 Postgres 共享事实层、按元数据剪枝查询。
 - **B03**：已落 `SearchPlan`、`LeafSearcher`、`SearchCoordinator` 本地 fan-out、每 leaf 预算与快照世代（`CandidateSource::snapshot_generation`），`CandidateProvider` 为其兼容别名。**仍缺**：从共享 catalog 列候选 split 并剪枝、远程 leaf adapter、root 聚合多 leaf partial top-K。
@@ -164,7 +170,6 @@
 
 ### 5.3 尚未执行（下一轮必须继续）
 
-- **B07**：time-to-search、阶段转化指标、原子发布 + 发布锁未做。
 - **C03 收尾**：日报曝光 / 点击回写未接。
 - **D01**：`SourceAdapter` / `CrawlSource` 采集来源适配器化、第三方搜索群 / Bot / 关键词采集未实现。
 - **D02 收尾**：群消息归档增量与 F 后自动启动监听未实现（频道帖增量已落）。
@@ -172,4 +177,4 @@
 - **D04**：`DocProcessor` 入库模块化未抽离（本轮只做到标注单次计算 + 投影）。
 - **E01~E04**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分、通知资格链未做。
 
-> 对照结论：**R0 全部收口、B04 快照/游标/删除宽限期收口并通过全量测试**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收；R2 采集与主体线路仍在进行。下一轮直接以 §5.3 为待办继续。
+> 对照结论：**R0 全部收口、B04 快照/游标/删除宽限期与 B07 发布锁/原子 checkpoint/time-to-search 收口并通过全量测试**；R1/R3/R4 其余条目完成的是可独立验证的基础件，尚未全部满足原计划验收；R2 采集与主体线路仍在进行。下一轮直接以 §5.3 为待办继续。

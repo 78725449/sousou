@@ -202,7 +202,7 @@ impl TantivyLexicalIndex {
     }
 
     /// 单文档写入：内部委托批量实现，一次 commit（供重建 / 测试等直接调用方）。
-    pub fn upsert_document(&self, doc: &IndexedDocument) -> Result<()> {
+    pub fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>> {
         self.upsert_documents(std::slice::from_ref(doc))
     }
 
@@ -211,7 +211,7 @@ impl TantivyLexicalIndex {
         &self,
         doc: &IndexedDocument,
         projection: &sousou_core::DocumentProjection,
-    ) -> Result<()> {
+    ) -> Result<Option<PublishReceipt>> {
         self.upsert_documents_projected(&[(doc, projection)])
     }
 
@@ -274,9 +274,9 @@ impl TantivyLexicalIndex {
     pub fn upsert_documents_projected(
         &self,
         docs: &[(&IndexedDocument, &sousou_core::DocumentProjection)],
-    ) -> Result<()> {
+    ) -> Result<Option<PublishReceipt>> {
         if docs.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let _ = self.purge_expired_deletions();
         let mut writer = self.writer.lock();
@@ -311,14 +311,26 @@ impl TantivyLexicalIndex {
             .into_iter()
             .filter(|p| !doc_ids.iter().any(|id| id == &p.doc_id))
             .collect();
-        self.catalog.record_commit_with_pending(
+        let cat = self.catalog.record_commit_with_pending(
             self.reader.searcher().num_docs(),
             time_range,
             tags.into_iter().collect(),
             Some(pending),
         );
+        let committed_at = chrono::Utc::now();
+        let active = cat.active_split.as_ref();
+        let receipt = PublishReceipt {
+            index_name: cat.index_name.clone(),
+            generation: active.map(|s| s.generation).unwrap_or(0),
+            doc_count: active.map(|s| s.doc_count).unwrap_or(0),
+            batch_docs: docs.len(),
+            committed_at,
+            node_id: active
+                .and_then(|s| s.node_id.clone())
+                .unwrap_or_else(|| "node-0".to_string()),
+        };
         drop(writer);
-        Ok(())
+        Ok(Some(receipt))
     }
 
     fn load_doc_from_searcher(
@@ -498,9 +510,9 @@ impl TantivyLexicalIndex {
     }
 
     /// 批量写入：供重建 / 测试等未单独计算标注的调用方（内部只算一次标注）。
-    pub fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<()> {
+    pub fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<Option<PublishReceipt>> {
         if docs.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let projections: Vec<sousou_core::DocumentProjection> = docs
             .iter()
@@ -939,16 +951,16 @@ mod tests {
     }
 }
 impl crate::ports::LexicalIndex for TantivyLexicalIndex {
-    fn upsert_document(&self, doc: &IndexedDocument) -> Result<()> {
+    fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>> {
         TantivyLexicalIndex::upsert_document(self, doc)
     }
-    fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<()> {
+    fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<Option<PublishReceipt>> {
         TantivyLexicalIndex::upsert_documents(self, docs)
     }
-    fn upsert_document_projected(&self, doc: &IndexedDocument, projection: &sousou_core::DocumentProjection) -> Result<()> {
+    fn upsert_document_projected(&self, doc: &IndexedDocument, projection: &sousou_core::DocumentProjection) -> Result<Option<PublishReceipt>> {
         TantivyLexicalIndex::upsert_document_projected(self, doc, projection)
     }
-    fn upsert_documents_projected(&self, docs: &[(&IndexedDocument, &sousou_core::DocumentProjection)]) -> Result<()> {
+    fn upsert_documents_projected(&self, docs: &[(&IndexedDocument, &sousou_core::DocumentProjection)]) -> Result<Option<PublishReceipt>> {
         TantivyLexicalIndex::upsert_documents_projected(self, docs)
     }
     fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {

@@ -343,7 +343,7 @@ impl ThreeChannelCrawler {
                         )));
                     }
                 }
-                self.update_checkpoint(&checkpoint_key, &output, is_full).await;
+                let checkpoint_to_commit = self.build_checkpoint(&checkpoint_key, &output, is_full, checkpoint.as_ref());
                 let peer_title = output.peer.title.clone();
 
                 let mut peer = output.peer.clone();
@@ -389,13 +389,33 @@ impl ThreeChannelCrawler {
                     .collect();
                 // 浅收录 G 只建卡片 + 首屏样本索引；人工确认的 F 全量收录才补齐历史内容。
                 let count = if !held {
-                    if is_full {
-                        1 + self.engine.ingest_documents(docs).await
+                    let batch: Vec<IndexedDocument> = if is_full {
+                        docs
                     } else {
-                        let shallow: Vec<IndexedDocument> = docs.into_iter().take(20).collect();
-                        1 + self.engine.ingest_documents(shallow).await
+                        docs.into_iter().take(20).collect()
+                    };
+                    match self
+                        .engine
+                        .publish_documents_with_checkpoint(
+                            batch,
+                            Some(&checkpoint_to_commit),
+                            &self.node_id,
+                        )
+                        .await
+                    {
+                        Ok(outcome) => 1 + outcome.stored,
+                        Err(e) => return Err(e),
                     }
                 } else {
+                    // 待人工审核的主体不入索引，但已经完成本次巡检；保留旧行为推进检查点。
+                    if let Err(e) = self
+                        .engine
+                        .storage
+                        .upsert_crawl_checkpoint(&checkpoint_to_commit)
+                        .await
+                    {
+                        warn!("could not update crawl checkpoint for {checkpoint_key}: {e}");
+                    }
                     0
                 };
                 // F 后置通知：只有全量/群档案完成事件发生后才通知提交人（人工通过不提前通知 F）。
@@ -506,25 +526,36 @@ impl ThreeChannelCrawler {
         }
     }
 
-    async fn update_checkpoint(&self, key: &str, output: &WebMirrorCrawlOutput, is_full: bool) {
-        let existing = self.engine.storage.get_crawl_checkpoint(key).await.ok().flatten();
-        let prev_newest = existing.as_ref().map(|c| c.newest_cursor).unwrap_or(0);
-        let prev_oldest = existing.as_ref().map(|c| c.oldest_cursor).unwrap_or(0);
+    fn build_checkpoint(
+        &self,
+        key: &str,
+        output: &WebMirrorCrawlOutput,
+        is_full: bool,
+        existing: Option<&CrawlCheckpoint>,
+    ) -> CrawlCheckpoint {
+        let prev_newest = existing.map(|c| c.newest_cursor).unwrap_or(0);
+        let prev_oldest = existing.map(|c| c.oldest_cursor).unwrap_or(0);
         let newest_cursor = (output.peer.last_crawled_msg_id as i64).max(prev_newest);
-        let doc_oldest = output.documents.iter().filter_map(|d| d.message_id).min().unwrap_or(0);
+        let doc_oldest = output
+            .documents
+            .iter()
+            .filter_map(|d| d.message_id)
+            .min()
+            .unwrap_or(0);
         let oldest_cursor = if is_full && doc_oldest > 0 {
-            if prev_oldest > 0 { prev_oldest.min(doc_oldest) } else { doc_oldest }
+            if prev_oldest > 0 {
+                prev_oldest.min(doc_oldest)
+            } else {
+                doc_oldest
+            }
         } else {
             prev_oldest
         };
-        let checkpoint = CrawlCheckpoint {
+        CrawlCheckpoint {
             subject_key: key.to_string(),
             newest_cursor,
             oldest_cursor,
             updated_at: Some(chrono::Utc::now()),
-        };
-        if let Err(e) = self.engine.storage.upsert_crawl_checkpoint(&checkpoint).await {
-            warn!("could not update crawl checkpoint for {key}: {e}");
         }
     }
 

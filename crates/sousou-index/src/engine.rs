@@ -53,6 +53,28 @@ enum StoredDocument {
     Hybrid { doc: IndexedDocument, projection: sousou_core::DocumentProjection },
 }
 
+/// 一次采集发布结果（B07）：计数、索引世代与 time-to-search。
+#[derive(Debug, Clone, Default)]
+pub struct PublishOutcome {
+    pub stored: usize,
+    pub searchable: usize,
+    pub hidden: usize,
+    pub failed: usize,
+    pub generation: u64,
+    pub max_time_to_search_ms: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+struct PreparedDocuments {
+    stored: usize,
+    hidden: usize,
+    failed: usize,
+    last_error: Option<String>,
+    to_index: Vec<(IndexedDocument, sousou_core::DocumentProjection)>,
+    to_remove: Vec<String>,
+    to_embed: Vec<IndexedDocument>,
+}
+
 /// 词法索引是派生数据：schema 版本不匹配时把旧目录改名备份，重建空目录后由 DB 回填。
 fn relocate_incompatible_index_dir(dir: &str) -> std::io::Result<()> {
     let path = std::path::Path::new(dir);
@@ -301,21 +323,211 @@ impl SearchEngine {
         self.ingest_document(peer_doc).await
     }
 
+    async fn prepare_documents(&self, docs: Vec<IndexedDocument>) -> PreparedDocuments {
+        let mut prepared = PreparedDocuments {
+            stored: 0,
+            hidden: 0,
+            failed: 0,
+            last_error: None,
+            to_index: Vec::new(),
+            to_remove: Vec::new(),
+            to_embed: Vec::new(),
+        };
+        for doc in docs {
+            match self.store_document(doc).await {
+                Ok(StoredDocument::Hidden(doc_id)) => {
+                    prepared.stored += 1;
+                    prepared.hidden += 1;
+                    prepared.to_remove.push(doc_id);
+                }
+                Ok(StoredDocument::Lexical { doc, projection }) => {
+                    prepared.stored += 1;
+                    prepared.to_index.push((doc, projection));
+                }
+                Ok(StoredDocument::Hybrid { doc, projection }) => {
+                    prepared.stored += 1;
+                    prepared.to_embed.push(doc.clone());
+                    prepared.to_index.push((doc, projection));
+                }
+                Err(e) => {
+                    prepared.failed += 1;
+                    prepared.last_error = Some(e.to_string());
+                    warn!("document storage failed during ingest: {e}");
+                }
+            }
+        }
+        prepared
+    }
+
+    async fn acquire_publish_lock_wait(&self, owner_node: &str) -> Result<PublishLock> {
+        let node = owner_node.trim();
+        let node = if node.is_empty() { "node-0" } else { node };
+        let owner = format!("{node}:{}", uuid::Uuid::new_v4().simple());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(lock) = self
+                .storage
+                .acquire_publish_lock(PUBLISH_LOCK_KEY_LEXICAL, &owner, 120)
+                .await?
+            {
+                return Ok(lock);
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(SousouError::Storage(
+                    "publish lock is busy; retry the publish".into(),
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// 发布一批内容：入库 → 加发布锁 → 词法提交并拿到 catalog 世代 → 同一事务写 checkpoint 与阶段指标。
+    /// 这是采集全链路唯一需要跨节点串行化的发布口；向量嵌入在 checkpoint 提交后尽力补齐。
+    pub async fn publish_documents_with_checkpoint(
+        &self,
+        docs: Vec<IndexedDocument>,
+        checkpoint: Option<&CrawlCheckpoint>,
+        owner_node: &str,
+    ) -> Result<PublishOutcome> {
+        let prepared = self.prepare_documents(docs).await;
+        if prepared.stored == 0 && prepared.failed == 0 && checkpoint.is_none() {
+            return Ok(PublishOutcome::default());
+        }
+        let lock = self.acquire_publish_lock_wait(owner_node).await?;
+        let publish_id = uuid::Uuid::new_v4().simple().to_string();
+        let started_at = chrono::Utc::now();
+        let mut run = PublishRunSummary {
+            publish_id: publish_id.clone(),
+            owner_node: owner_node.trim().to_string(),
+            index_name: LEXICAL_INDEX_NAME.to_string(),
+            status: "preparing".to_string(),
+            generation: 0,
+            doc_count: 0,
+            batch_docs: prepared.stored + prepared.failed,
+            stored_docs: prepared.stored,
+            hidden_docs: prepared.hidden,
+            searchable_docs: 0,
+            failed_docs: prepared.failed,
+            checkpoint_key: checkpoint.map(|c| c.subject_key.clone()),
+            started_at: Some(started_at),
+            finished_at: None,
+            time_to_search_max_ms: None,
+            error: None,
+        };
+        if let Err(e) = self.storage.begin_publish(&run).await {
+            let _ = self
+                .storage
+                .release_publish_lock(PUBLISH_LOCK_KEY_LEXICAL, &lock.owner)
+                .await;
+            return Err(e);
+        }
+
+        let arrivals: Vec<chrono::DateTime<chrono::Utc>> =
+            prepared.to_index.iter().map(|(doc, _)| doc.indexed_at).collect();
+        let projected: Vec<(&IndexedDocument, &sousou_core::DocumentProjection)> = prepared
+            .to_index
+            .iter()
+            .map(|(doc, projection)| (doc, projection))
+            .collect();
+        let receipt = match if projected.is_empty() {
+            Ok(None)
+        } else {
+            self.lexical.upsert_documents_projected(&projected)
+        } {
+            Ok(receipt) => receipt,
+            Err(e) => {
+                let _ = self
+                    .storage
+                    .fail_publish(&publish_id, &e.to_string())
+                    .await;
+                let _ = self
+                    .storage
+                    .release_publish_lock(PUBLISH_LOCK_KEY_LEXICAL, &lock.owner)
+                    .await;
+                return Err(e);
+            }
+        };
+        if !prepared.to_remove.is_empty() {
+            if let Err(e) = self.lexical.remove_documents(&prepared.to_remove) {
+                let _ = self
+                    .storage
+                    .fail_publish(&publish_id, &e.to_string())
+                    .await;
+                let _ = self
+                    .storage
+                    .release_publish_lock(PUBLISH_LOCK_KEY_LEXICAL, &lock.owner)
+                    .await;
+                return Err(e);
+            }
+        }
+        let finished_at = receipt
+            .as_ref()
+            .map(|r| r.committed_at)
+            .unwrap_or_else(chrono::Utc::now);
+        let generation = receipt.as_ref().map(|r| r.generation).unwrap_or(0);
+        let doc_count = receipt.as_ref().map(|r| r.doc_count).unwrap_or(0);
+        let samples_ms: Vec<u64> = arrivals
+            .iter()
+            .map(|arrival| (finished_at - *arrival).num_milliseconds().max(0) as u64)
+            .collect();
+        let max_tts = samples_ms.iter().copied().max();
+        run.status = "published".to_string();
+        run.generation = generation;
+        run.doc_count = doc_count;
+        run.searchable_docs = prepared.to_index.len();
+        run.finished_at = Some(finished_at);
+        run.time_to_search_max_ms = max_tts;
+
+        if let Err(e) = self
+            .storage
+            .finalize_publish(&run, checkpoint, &samples_ms)
+            .await
+        {
+            let _ = self
+                .storage
+                .fail_publish(&publish_id, &e.to_string())
+                .await;
+            let _ = self
+                .storage
+                .release_publish_lock(PUBLISH_LOCK_KEY_LEXICAL, &lock.owner)
+                .await;
+            return Err(e);
+        }
+        let _ = self
+            .storage
+            .release_publish_lock(PUBLISH_LOCK_KEY_LEXICAL, &lock.owner)
+            .await;
+
+        // 向量是派生面：词法/checkpoint 已原子发布后，异步补齐或清理；失败不回滚主发布。
+        if !prepared.to_remove.is_empty() {
+            let _ = self.vector.remove_documents(&prepared.to_remove).await;
+        }
+        for chunk in prepared.to_embed.chunks(32) {
+            self.embed_and_upsert(chunk).await;
+        }
+        Ok(PublishOutcome {
+            stored: prepared.stored,
+            searchable: prepared.to_index.len(),
+            hidden: prepared.hidden,
+            failed: prepared.failed,
+            generation,
+            max_time_to_search_ms: max_tts,
+            last_error: prepared.last_error.clone(),
+        })
+    }
+
     /// Passes a document through SafetySentinel + ValueGate, enriches fingerprints/codes,
     /// stores metadata, indexes into Tantivy, and selectively vectorizes into Qdrant.
     pub async fn ingest_document(&self, doc: IndexedDocument) -> Result<()> {
-        match self.store_document(doc).await? {
-            StoredDocument::Hidden(doc_id) => {
-                let _ = self.lexical.remove_documents(std::slice::from_ref(&doc_id));
-                let _ = self.vector.remove_documents(std::slice::from_ref(&doc_id)).await;
-            }
-            StoredDocument::Lexical { doc, projection } => {
-                self.lexical.upsert_document_projected(&doc, &projection)?;
-            }
-            StoredDocument::Hybrid { doc, projection } => {
-                self.lexical.upsert_document_projected(&doc, &projection)?;
-                self.embed_and_upsert(&[doc]).await;
-            }
+        let outcome = self
+            .publish_documents_with_checkpoint(vec![doc], None, "node-0")
+            .await?;
+        if outcome.stored == 0 && outcome.failed > 0 {
+            return Err(SousouError::Storage(
+                outcome
+                    .last_error
+                    .unwrap_or_else(|| "document storage failed during single-document ingest".into()),
+            ));
         }
         Ok(())
     }
@@ -324,45 +536,16 @@ impl SearchEngine {
     /// batches (one API round trip per 32 instead of one per post). Returns how many rows
     /// were stored (including rows the gate marks hidden); only storage errors are skipped.
     pub async fn ingest_documents(&self, docs: Vec<IndexedDocument>) -> usize {
-        let mut stored = 0usize;
-        let mut to_index: Vec<(IndexedDocument, sousou_core::DocumentProjection)> = Vec::new();
-        let mut to_embed = Vec::new();
-        let mut to_remove = Vec::new();
-        for doc in docs {
-            match self.store_document(doc).await {
-                Ok(StoredDocument::Hidden(doc_id)) => {
-                    stored += 1;
-                    to_remove.push(doc_id);
-                }
-                Ok(StoredDocument::Lexical { doc, projection }) => {
-                    stored += 1;
-                    to_index.push((doc, projection));
-                }
-                Ok(StoredDocument::Hybrid { doc, projection }) => {
-                    stored += 1;
-                    to_embed.push(doc.clone());
-                    to_index.push((doc, projection));
-                }
-                Err(_) => {}
+        match self
+            .publish_documents_with_checkpoint(docs, None, "node-0")
+            .await
+        {
+            Ok(outcome) => outcome.stored,
+            Err(e) => {
+                warn!("batch ingest publish failed: {e}");
+                0
             }
         }
-        let projected: Vec<(&IndexedDocument, &sousou_core::DocumentProjection)> =
-            to_index.iter().map(|(doc, projection)| (doc, projection)).collect();
-        if let Err(e) = self.lexical.upsert_documents_projected(&projected) {
-            warn!("batch lexical upsert failed ({} docs): {e}", to_index.len());
-        }
-        if !to_remove.is_empty() {
-            if let Err(e) = self.lexical.remove_documents(&to_remove) {
-                warn!("batch lexical remove failed ({} docs): {e}", to_remove.len());
-            }
-            if let Err(e) = self.vector.remove_documents(&to_remove).await {
-                warn!("batch vector remove failed ({} docs): {e}", to_remove.len());
-            }
-        }
-        for chunk in to_embed.chunks(32) {
-            self.embed_and_upsert(chunk).await;
-        }
-        stored
     }
 
     /// 后台索引开关「重新索引」用：按 DB 行重建向量（与入库同一实现）。

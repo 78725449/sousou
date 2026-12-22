@@ -191,6 +191,17 @@ pub struct IndexSnapshot {
     pub generation: u64,
     pub doc_count: u64,
 }
+
+/// 一次词法索引提交回执：携带 generation 与提交时刻，供发布日志、checkpoint 原子提交与 time-to-search 使用。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishReceipt {
+    pub index_name: String,
+    pub generation: u64,
+    pub doc_count: u64,
+    pub batch_docs: usize,
+    pub committed_at: DateTime<Utc>,
+    pub node_id: String,
+}
 /// P0-5 可见性策略引擎：统一输出 Allow / Hide / Downrank / Label / AgeGate + 原因码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

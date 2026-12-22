@@ -1037,6 +1037,226 @@ pub struct PeerPreviewCard {
     pub similar_peers: Vec<TgPeer>,
 }
 
+/// 词法发布锁的稳定键（跨节点共享；本地 writer 锁只是进程内快路径）。
+pub const PUBLISH_LOCK_KEY_LEXICAL: &str = "sousou_lexical:publish";
+/// 采集→可搜阶段指标快照在 `app_settings` 里的持久化键。
+pub const INGEST_METRICS_SETTING_KEY: &str = "ingest_publish_metrics";
+pub const RECENT_TIME_TO_SEARCH_CAP: usize = 512;
+pub const RECENT_PUBLISH_RUN_CAP: usize = 20;
+
+/// 跨节点发布租约。`fence` 每次获取递增，用于后续共享 catalog 的写入围栏。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishLock {
+    pub lock_key: String,
+    pub owner: String,
+    pub fence: i64,
+    pub acquired_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// 一次发布尝试（准备 → 已发布 / 失败）的摘要，用于后台发布状态与失败定位。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PublishRunSummary {
+    pub publish_id: String,
+    pub owner_node: String,
+    pub index_name: String,
+    /// preparing | published | failed
+    pub status: String,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default)]
+    pub doc_count: u64,
+    #[serde(default)]
+    pub batch_docs: usize,
+    #[serde(default)]
+    pub stored_docs: usize,
+    #[serde(default)]
+    pub hidden_docs: usize,
+    #[serde(default)]
+    pub searchable_docs: usize,
+    #[serde(default)]
+    pub failed_docs: usize,
+    #[serde(default)]
+    pub checkpoint_key: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub time_to_search_max_ms: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// 采集→入库→可搜的阶段聚合指标。字段不是总量估算，而是每次发布提交时累加的事实计数。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct IngestMetrics {
+    #[serde(default)]
+    pub batches: u64,
+    #[serde(default)]
+    pub docs_received: u64,
+    #[serde(default)]
+    pub docs_stored: u64,
+    #[serde(default)]
+    pub docs_hidden: u64,
+    #[serde(default)]
+    pub docs_searchable: u64,
+    #[serde(default)]
+    pub docs_failed: u64,
+    #[serde(default)]
+    pub failed_batches: u64,
+    #[serde(default)]
+    pub pending_batches: u64,
+    #[serde(default)]
+    pub last_generation: u64,
+    #[serde(default)]
+    pub last_publish_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_publish_owner: String,
+    #[serde(default)]
+    pub last_publish_id: String,
+    #[serde(default)]
+    pub last_publish_error: String,
+    #[serde(default)]
+    pub last_time_to_search_ms: Option<u64>,
+    #[serde(default)]
+    pub time_to_search_sum_ms: u64,
+    #[serde(default)]
+    pub time_to_search_count: u64,
+    #[serde(default)]
+    pub time_to_search_max_ms: u64,
+    /// 最近样本（按到达/发布顺序追加；用于后台均值与 P95，超限只淘汰最旧）。
+    #[serde(default)]
+    pub recent_time_to_search_ms: Vec<u64>,
+    /// 最近发布记录（最多 20 条，足够面板定位最近一次失败/生成世代）。
+    #[serde(default)]
+    pub recent_publishes: Vec<PublishRunSummary>,
+}
+
+impl IngestMetrics {
+    pub fn average_time_to_search_ms(&self) -> Option<f64> {
+        if self.time_to_search_count == 0 {
+            None
+        } else {
+            Some(self.time_to_search_sum_ms as f64 / self.time_to_search_count as f64)
+        }
+    }
+
+    pub fn p95_time_to_search_ms(&self) -> Option<u64> {
+        if self.recent_time_to_search_ms.is_empty() {
+            return None;
+        }
+        let mut samples = self.recent_time_to_search_ms.clone();
+        samples.sort_unstable();
+        let idx = ((samples.len() as f64 * 0.95).ceil() as usize)
+            .saturating_sub(1)
+            .min(samples.len() - 1);
+        samples.get(idx).copied()
+    }
+
+    pub fn record_begin(&mut self, run: &PublishRunSummary) {
+        if self.recent_publishes.iter().any(|r| r.publish_id == run.publish_id) {
+            return;
+        }
+        self.recent_publishes.insert(0, run.clone());
+        if self.recent_publishes.len() > RECENT_PUBLISH_RUN_CAP {
+            self.recent_publishes.truncate(RECENT_PUBLISH_RUN_CAP);
+        }
+        self.pending_batches = self.pending_batches.saturating_add(1);
+    }
+
+    /// 发布提交与 checkpoint 在同一事务内调用；重复提交同一 publish_id 是幂等的。
+    pub fn record_finalize(&mut self, run: &PublishRunSummary, samples_ms: &[u64]) {
+        if self
+            .recent_publishes
+            .iter()
+            .any(|r| r.publish_id == run.publish_id && matches!(r.status.as_str(), "published" | "failed"))
+        {
+            return;
+        }
+        let existing_pos = self
+            .recent_publishes
+            .iter()
+            .position(|r| r.publish_id == run.publish_id);
+        let was_preparing = existing_pos
+            .and_then(|i| self.recent_publishes.get(i))
+            .is_some_and(|r| r.status == "preparing");
+        if was_preparing {
+            self.pending_batches = self.pending_batches.saturating_sub(1);
+        }
+        let batch_max = samples_ms.iter().copied().max().or(run.time_to_search_max_ms);
+        let mut stored_run = run.clone();
+        if stored_run.time_to_search_max_ms.is_none() {
+            stored_run.time_to_search_max_ms = batch_max;
+        }
+        match existing_pos {
+            Some(pos) => self.recent_publishes[pos] = stored_run,
+            None => {
+                self.recent_publishes.insert(0, stored_run);
+                if self.recent_publishes.len() > RECENT_PUBLISH_RUN_CAP {
+                    self.recent_publishes.truncate(RECENT_PUBLISH_RUN_CAP);
+                }
+            }
+        }
+
+        self.batches = self.batches.saturating_add(1);
+        self.docs_received = self
+            .docs_received
+            .saturating_add((run.stored_docs + run.failed_docs) as u64);
+        self.docs_stored = self.docs_stored.saturating_add(run.stored_docs as u64);
+        self.docs_hidden = self.docs_hidden.saturating_add(run.hidden_docs as u64);
+        self.docs_searchable = self.docs_searchable.saturating_add(run.searchable_docs as u64);
+        self.docs_failed = self.docs_failed.saturating_add(run.failed_docs as u64);
+        if run.generation > 0 {
+            self.last_generation = run.generation;
+        }
+        self.last_publish_at = run.finished_at.or(Some(Utc::now()));
+        self.last_publish_owner = run.owner_node.clone();
+        self.last_publish_id = run.publish_id.clone();
+        self.last_publish_error = run.error.clone().unwrap_or_default();
+        if let Some(max_sample) = batch_max {
+            self.last_time_to_search_ms = Some(max_sample);
+            self.time_to_search_max_ms = self.time_to_search_max_ms.max(max_sample);
+        }
+        for &sample in samples_ms {
+            self.time_to_search_sum_ms = self.time_to_search_sum_ms.saturating_add(sample);
+            self.time_to_search_count = self.time_to_search_count.saturating_add(1);
+            self.recent_time_to_search_ms.push(sample);
+        }
+        if self.recent_time_to_search_ms.len() > RECENT_TIME_TO_SEARCH_CAP {
+            let drop_n = self.recent_time_to_search_ms.len() - RECENT_TIME_TO_SEARCH_CAP;
+            self.recent_time_to_search_ms.drain(0..drop_n);
+        }
+    }
+
+    pub fn record_failure(&mut self, publish_id: &str, error: &str) {
+        let pos = self
+            .recent_publishes
+            .iter()
+            .position(|r| r.publish_id == publish_id);
+        if let Some(pos) = pos {
+            if matches!(self.recent_publishes[pos].status.as_str(), "published" | "failed") {
+                return;
+            }
+            let was_preparing = self.recent_publishes[pos].status == "preparing";
+            let batch_docs = self.recent_publishes[pos].batch_docs as u64;
+            if was_preparing {
+                self.pending_batches = self.pending_batches.saturating_sub(1);
+            }
+            self.recent_publishes[pos].status = "failed".to_string();
+            self.recent_publishes[pos].error = Some(error.to_string());
+            self.recent_publishes[pos].finished_at = Some(Utc::now());
+            self.failed_batches = self.failed_batches.saturating_add(1);
+            self.docs_received = self.docs_received.saturating_add(batch_docs);
+            self.docs_failed = self.docs_failed.saturating_add(batch_docs);
+        } else {
+            // 没有 begin 记录的孤立失败（例如锁获取前失败）只记失败计数。
+            self.failed_batches = self.failed_batches.saturating_add(1);
+        }
+        self.last_publish_error = error.to_string();
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SystemMetrics {
     pub total_peers: usize,
@@ -1046,6 +1266,19 @@ pub struct SystemMetrics {
     pub healthy_crawler_accounts: usize,
     pub active_ad_campaigns: usize,
     pub queries_today: u64,
+    /// 采集任务终态计数（来自 crawl 队列 / crawl_submissions）。
+    #[serde(default)]
+    pub crawl_indexed: usize,
+    #[serde(default)]
+    pub crawl_rejected: usize,
+    #[serde(default)]
+    pub crawl_failed: usize,
+    /// 当前仍被占用的发布锁（无锁时为 None）。
+    #[serde(default)]
+    pub active_publish_lock: Option<PublishLock>,
+    /// 到达 → 入库 → 可搜的阶段转化与 time-to-search 聚合。
+    #[serde(default)]
+    pub ingest: IngestMetrics,
 }
 
 // ============================================================================

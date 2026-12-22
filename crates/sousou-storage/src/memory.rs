@@ -17,6 +17,9 @@ pub struct MemoryStorage {
     user_queries: DashMap<i64, Vec<String>>,
     crawl_queue: RwLock<Vec<CrawlQueueRow>>,
     crawl_checkpoints: DashMap<String, CrawlCheckpoint>,
+    publish_locks: parking_lot::Mutex<HashMap<String, PublishLock>>,
+    publish_fence: AtomicI64,
+    ingest_metrics: parking_lot::Mutex<IngestMetrics>,
     seen_targets: DashMap<String, bool>,
     accounts: DashMap<String, CrawlerAccount>,
     blacklist: RwLock<Vec<(i64, String, String, String)>>,
@@ -305,6 +308,9 @@ impl MemoryStorage {
             user_queries: DashMap::new(),
             crawl_queue: RwLock::new(Vec::new()),
             crawl_checkpoints: DashMap::new(),
+            publish_locks: parking_lot::Mutex::new(HashMap::new()),
+            publish_fence: AtomicI64::new(1),
+            ingest_metrics: parking_lot::Mutex::new(IngestMetrics::default()),
             seen_targets: DashMap::new(),
             accounts: DashMap::new(),
             blacklist: RwLock::new(Vec::new()),
@@ -895,6 +901,82 @@ impl StorageRepository for MemoryStorage {
         cp.updated_at = Some(Utc::now());
         self.crawl_checkpoints.insert(cp.subject_key.clone(), cp);
         Ok(())
+    }
+
+    async fn acquire_publish_lock(
+        &self,
+        lock_key: &str,
+        owner: &str,
+        ttl_secs: i64,
+    ) -> Result<Option<PublishLock>> {
+        let now = Utc::now();
+        let mut locks = self.publish_locks.lock();
+        if let Some(existing) = locks.get(lock_key) {
+            if existing.expires_at > now && existing.owner != owner {
+                return Ok(None);
+            }
+        }
+        let acquired_at = locks
+            .get(lock_key)
+            .filter(|l| l.owner == owner && l.expires_at > now)
+            .map(|l| l.acquired_at)
+            .unwrap_or(now);
+        let fence = self.publish_fence.fetch_add(1, Ordering::Relaxed);
+        let lock = PublishLock {
+            lock_key: lock_key.to_string(),
+            owner: owner.to_string(),
+            fence,
+            acquired_at,
+            expires_at: now + chrono::Duration::seconds(ttl_secs.clamp(1, 86_400)),
+        };
+        locks.insert(lock_key.to_string(), lock.clone());
+        Ok(Some(lock))
+    }
+
+    async fn release_publish_lock(&self, lock_key: &str, owner: &str) -> Result<bool> {
+        let mut locks = self.publish_locks.lock();
+        if locks.get(lock_key).is_some_and(|l| l.owner == owner) {
+            locks.remove(lock_key);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    async fn get_publish_lock(&self, lock_key: &str) -> Result<Option<PublishLock>> {
+        let now = Utc::now();
+        let locks = self.publish_locks.lock();
+        Ok(locks
+            .get(lock_key)
+            .filter(|l| l.expires_at > now)
+            .cloned())
+    }
+
+    async fn begin_publish(&self, run: &PublishRunSummary) -> Result<()> {
+        self.ingest_metrics.lock().record_begin(run);
+        Ok(())
+    }
+
+    async fn finalize_publish(
+        &self,
+        run: &PublishRunSummary,
+        checkpoint: Option<&CrawlCheckpoint>,
+        samples_ms: &[u64],
+    ) -> Result<IngestMetrics> {
+        if let Some(cp) = checkpoint {
+            let mut cp = cp.clone();
+            cp.updated_at = Some(Utc::now());
+            self.crawl_checkpoints.insert(cp.subject_key.clone(), cp);
+        }
+        let mut metrics = self.ingest_metrics.lock();
+        metrics.record_finalize(run, samples_ms);
+        Ok(metrics.clone())
+    }
+
+    async fn fail_publish(&self, publish_id: &str, error: &str) -> Result<IngestMetrics> {
+        let mut metrics = self.ingest_metrics.lock();
+        metrics.record_failure(publish_id, error);
+        Ok(metrics.clone())
     }
 
     async fn finish_crawl_task(&self, task: &CrawlTask, state: &str, _reason: Option<&str>) -> Result<()> {
@@ -2400,6 +2482,13 @@ impl StorageRepository for MemoryStorage {
             .count();
         let active_ads = self.ads.iter().filter(|a| a.value().is_active).count();
 
+        let (crawl_indexed, crawl_rejected, crawl_failed) = {
+            let q = self.crawl_queue.read();
+            let count = |state: &str| q.iter().filter(|x| x.state == state).count();
+            (count("indexed"), count("rejected"), count("failed"))
+        };
+        let ingest = self.ingest_metrics.lock().clone();
+        let active_publish_lock = self.get_publish_lock(PUBLISH_LOCK_KEY_LEXICAL).await?;
         Ok(SystemMetrics {
             total_peers: self.peers.len(),
             total_documents: self.docs.len(),
@@ -2408,6 +2497,11 @@ impl StorageRepository for MemoryStorage {
             healthy_crawler_accounts: healthy_accounts,
             active_ad_campaigns: active_ads,
             queries_today: self.queries_today.load(Ordering::Relaxed),
+            crawl_indexed,
+            crawl_rejected,
+            crawl_failed,
+            active_publish_lock,
+            ingest,
         })
     }
 
