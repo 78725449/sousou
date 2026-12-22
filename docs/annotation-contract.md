@@ -103,7 +103,7 @@
 4. 审核抽屉显示来源/证据并可人工修正（Wave A 后半）；
 5. 版本重打一条命令可跑通并有测试（Wave A 后半）。
 ## 9. 实现进度（2026-12-22）
-- 已落：Annotation 契约与 Taxonomy v1 注册表（sousou-core）、规则标注器（Facts/Safety/VideoQuality/Relation + annotate_peer）、marks.rs 改 Badge 投影、迁移 0051 annotations 表 + Memory/PG upsert/list、入库同步写标注；
-- 已落（Wave A 后半）：DocMapping v3 投影 5 个字段（posted_at / media_kind / has_media / risk_bits / source_peer_id，fast+indexed，lexical 测试验证 term 过滤可用）；后台 `GET/POST /api/admin/annotations`（人工修正；硬红线/不可人工改 key 拒绝）与 `POST /api/admin/annotations/reannotate`（幂等重打）；收录审核列表返回 annotations，抽屉显示来源/版本/置信度/证据并支持布尔标注一键人工切换；
+- 已落：Annotation 契约与 Taxonomy v1 注册表（sousou-core）、规则标注器（Facts/Safety/VideoQuality/Relation + annotate_peer）、迁移 0051 annotations 表 + Memory/PG upsert/list、入库同步写标注；`marks.rs` 目前只保留 Badge 投影形状，但仍读时调用 `annotate_*` 重算而非读 active 标注（GAP-A03）。
+- 已落（Wave A 后半）：DocMapping v3 投影 5 个字段（posted_at / media_kind / has_media / risk_bits / source_peer_id，fast+indexed；字段写入与单测已通，但尚未被既有过滤 / 分面消费，GAP-A05）；后台 `GET/POST /api/admin/annotations`（人工修正；硬红线/不可人工改 key 拒绝）与 `POST /api/admin/annotations/reannotate`（全量重打；尚无来源优先级守卫与按版本选择，GAP-A01/A07）；收录审核列表返回 annotations，抽屉显示来源/版本/置信度/证据并支持布尔标注一键人工切换；
 - 2026-12-22 收口：4 个平行过滤字段（`media_kinds` / `posted_from` / `posted_to` / `exclude_risk_bits`）已撤掉；用户面一律沿用既有契约（Bot 分类按钮 / MiniApp 类型切换）；结果卡不做摘要/Snippet（只显示采集标题，直链到内容）与来源名（直链到频道/群组）；
-- 仍待：标注层减负（只存判断类；事实字段留在文档与索引；批量写；入库与索引共用一次规则计算）、人工优先守卫、AI/人工 source 修正、人工改标注后刷新索引投影、分面计数（接既有类型筛选，不加新界面）；内容索引页按标注筛选/计数；主体聚合 SubjectProfiler；主题/语言等 model 标注器；每类内容（视频/图片/音频/消息文章/文件贴纸）的 Annotator 适配器补齐。
+- 仍待（完整证据与修复标准见 `docs/architecture-gap-audit-2026-12-22.md` GAP-A01~A07）：人工优先守卫（存储层来源优先级）；AI=model / 人工=human / 规则=rule 的 source 修正与 peer 标注写入；Badge 改读 active 标注；事实字段移出标注表 + 批量写 + 入库/索引共用一次规则计算；人工改标注刷新索引投影；分面计数接到既有类型筛选（不加新界面）；SubjectProfiler；五类内容 Annotator 适配器 + 注册表；Topic/Language/Quality 等模型位；版本化重打。

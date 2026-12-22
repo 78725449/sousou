@@ -1,6 +1,6 @@
 # 业务流水线落地策划（Wave A~D）
 
-> 2026-12-22 批准。本文是 `docs/architecture-target.md` 阶段 7（P0-0~P0-8）的**执行编排**：不新增架构，只回答“先从哪条业务线动手、每一波交付什么、怎么验收、依赖与回滚”。与总纲冲突时以总纲为准。
+> 2026-12-22 批准。本文是 `docs/architecture-target.md` 阶段 7（P0-0~P0-8）的**执行编排**：不新增架构，只回答“先从哪条业务线动手、每一波交付什么、怎么验收、依赖与回滚”。与总纲冲突时以总纲为准。 当前偏差清单与修复顺序以 `docs/architecture-gap-audit-2026-12-22.md` 为准。
 
 ## 1. 当前 8 条业务流水线（代码实况）
 
@@ -33,23 +33,23 @@
 
 ## 3. 四个波次（执行顺序）
 
-### Wave A — 标注横切线（P0-0 + P0-7 最小集）｜当前开工
+### Wave A — 标注横切线（P0-0 + P0-7 最小集）｜🟡 首批已落地，剩余缺口见 GAP-A01~A07
 - 范围：Annotation 契约 + Taxonomy v1 注册表 + 五类 Annotator（迁入 marks/ValueGate/keywords/simhash/video_vertical/AI 初筛/人工分类）+ 入库同步抽取 + 审核抽屉读标注与人工修正 + 内容索引标记改标注投影 + 5 个 key 进 DocMapping（posted_at/language/topic_l1/media_kind/risk_bits，连同已有 doc_kind/is_indexed）+ 最小查询（term filter、facet 计数）；结果卡不做摘要/Snippet（只显示来源名与采集标题，均为 t.me 直链）。
 - 验收：同一内容在抽屉/内容索引/搜索卡同源一致；人工改一处三处同步；≥2 个搜索筛选项由索引字段驱动；旧 `marks.rs` 读时推导删除；版本重打可跑通。
 - 风险控制：第一批只启用 15~20 个 key；高基数不进索引；回填+对账。
 
-### Wave B — 搜索稳态（P0-2 + P0-3 + P0-4）
-- 范围：查询级快照 + 版本化游标（page→cursor，Bot/MiniApp 一次性改，不留双轨）+ 删除宽限期；单进程 SearchPermit + 简化 QueryCost + QualityFactor（先 shadow 观测再限额）；失败分类 + FailOpenPolicy + 备份管线。
+### Wave B — 搜索稳态（P0-1 前置 + P0-2 + P0-3 + P0-4）
+- 范围：P0-1 SplitMetadata/Catalog 前置；SearchPlan / SearchCoordinator / LeafSearcher 本地 fan-out；查询级快照 + 版本化游标（page→cursor，Bot/MiniApp 一次性改，不留双轨）+ 删除宽限期；按资源分池预算 + 简化 QueryCost + QualityFactor（先 shadow 观测再启用阈值）+ 查询向量 single-flight；失败分类 + FailOpenPolicy + 备份管线（搜索主链已落，发现页显式降级待补）。
 - 验收：并发写入翻页无重漏；注入失败仍有结果；压测内存有界、P95 与错误分类可看。
 
 ### Wave C — 可见性统一 + 反馈数据面（P0-5 + P0-6）
 - 范围：Visibility Policy Engine（surface × 标注 × gate_reason × viewer → Action + reason_codes；SafetySentinel 硬前置；先 shadow 对账再切主）；served / impression / click 三层；已看去重、疲劳、debunch、小比例随机探索、固定位；发现页指标漏斗。
 - 验收：搜索/发现/内容索引同一原因码；发现页连刷不扎堆；负反馈改变下一轮；漏斗可见。
 
-### Wave D — 索引与采集地基（P0-1 + P0-8），随后 P1
-- 范围：SplitMetadata 补全 + Catalog 落 Postgres（本地目录只作文件存储）；每次 commit 发布 split；查询前列出候选 split 并验证剪枝；发布与 checkpoint 原子化 + 发布锁；arrival→searchable time-to-search 与阶段转化指标。
+### Wave D — 索引发布可观测（P0-8），随后 P1
+- 范围：发布与 checkpoint 原子化 + 发布锁；arrival→searchable time-to-search 与阶段转化指标；管理面板可见（SplitMetadata / 共享 Catalog / 剪枝属于 Wave B 的 P0-1 前置）。
 - 验收：DB 可列出并剪枝 split（对比无漏结果）；发布失败可重试不丢不重；面板显示各阶段耗时。
-- 随后 P1：SearchPlan + Root/Leaf + 远程 searcher、merge/compaction/janitor/retention、管线配置化 + FeatureMap + Gate/AB、Blender + 轻排重排、采集调度优化、通知资格链、关系图特征。
+- 随后 P1：远程 searcher adapter、merge/compaction/janitor/retention、管线配置化 + FeatureMap + Gate/AB、Blender + 轻排重排、采集调度优化、通知资格链、关系图特征。
 
 ## 4. 落地后的目标态流水线（主干）
 

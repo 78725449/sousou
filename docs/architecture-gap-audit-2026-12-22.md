@@ -1,0 +1,125 @@
+# 架构偏差排查与修复目标（2026-12-22）
+
+> 定位：对照唯一总纲 `docs/architecture-target.md`（2026-12-22 共识）逐层核对 `main` 代码后的偏差清单，作为下一阶段修复目标。
+> 范围：只列与期望架构 / 已锁定契约的偏差；不改评分公式，不新增用户面筛选 UI，不推翻已锁定的星索式直链与既有交互契约。
+> 证据：文件与行号基于本次排查时的 `main`；每项修复完成时同步回写总纲状态标记。
+
+## 0. 结论
+
+- **已经对齐、不作为本轮修复目标**：结果卡星索式直链（无摘要 / 富文本 / 自然结果中转，广告追踪保留）；用户面既有交互契约（Bot 分类按钮 / MiniApp 类型切换）；内容全量入库 + 软门禁 + 不锁索引开关；SafetySentinel 硬前置；频道 / 群组完成策略与 F 后置、采集租约与双游标；搜索主链失败分类 + FailOpenPolicy + 词法备份管线；通知模板可编辑 + `bot_jobs` 队列；D/E/F/G 配额配置化；`CandidateSource` trait 与 7 阶段搜索管线骨架。
+- **当前偏差共 28 项，分五组**：标注层 7 项（A）、索引与搜索内核 7 项（B）、策略与反馈 5 项（C）、采集与主体 4 项（D）、框架与文档债 5 项（E）。
+- **最急需的是 R0 标注层收口**：Wave A 只落地了“能写能看”的一半，存在两套事实源与人工结论被覆盖的风险；不先收口，P0-5 策略引擎与 P0-6 反馈都会建立在不可靠的标注上。
+- **架构性最大缺口**：索引 / 搜索仍是 Node 0 直连本地 Tantivy（无 `SearchPlan` / 分片元数据 / 快照 / 游标 / 预算）；采集来源仍按 `source` 字符串硬编码（无 `SourceAdapter` / 第三方搜索适配器）；Bot 管理员增量采集与 `SubjectCollector` 仍完全缺失。
+
+## 1. 已对齐项（核对后保留）
+
+| 项 | 核对结果 |
+|---|---|
+| 星索式直链结果卡 | 代码中无 `snippet` / `rich_body` / `media_kinds` / `posted_from` / `posted_to` / `exclude_risk_bits` 残留；`render.rs` 来源名指向频道、标题指向采集到的内容 `t.me` 链接；广告 token 保留 |
+| 用户面交互契约 | Bot 同关键词分类重查、MiniApp `facets.kind` / `branch` / `category` 沿用；没有平行过滤字段或新增筛选界面 |
+| 数据面 / 检索面 | 软门禁内容入库为 `hidden + gate_reason`，不物理丢弃；主体开关只联动检索面，不改单条 status；索引可重建 |
+| 安全前置 | `SafetySentinel` 在入库 `ValueGate` 与查询 `QueryHydrator` 均生效；taxonomy 硬红线 key 拒绝人工编辑 |
+| 采集多节点基础 | `CollectorNode` 心跳 / 任务租约 / 围栏回写 / `CrawlCheckpoint` 双游标 / 频道·群组 CompletionPolicy / F 后置已落地并有测试 |
+| 搜索失败兜底 | `sousou-core::resilience` + `execute_backup` 已落地，主链失败按失败类别 fail-open 到词法备份并标记 `degraded` |
+| 通知基础层 | `notify.rs` + `bot_jobs(kind=notify)` + `notify_templates` 可编辑已运行；日报复用同一层 |
+| 候选源接入 | 搜索侧 `CandidateSource` trait + `CandidateProvider` 并行超时 fail-open；新检索源可加适配器，不需要改管线主流程 |
+| 配额配置 | D/E/F/G 配额从 `app_settings.tier_quotas_defg` 载入，搜索 / 发现页 / 日报共用 |
+
+## 2. 偏差清单
+
+### 2.1 A 组：统一标注层（P0-0 收口）——R0，立即做
+
+| ID | 期望 | 现状与证据 | 影响 | 修复完成标准 |
+|---|---|---|---|---|
+| **GAP-A01** | 来源优先级：红线 > 人工 > 规则 > 模型 > 导入；人工修改不被规则重打覆盖 | `upsert_annotations` 在 `storage/memory.rs` 与 `storage/pg_redis.rs` 只判断内容是否相同，随后无条件把旧 active 置 superseded，没有比较 `AnnotationSource::priority()`；`admin_reannotate_annotations` 会重写全部规则标注；测试 `annotations_reannotate_human_override_and_taxonomy_guard` 只测了 human 覆盖 rule，没测 rule 重打保留 human | 规则重打 / 再次采集 / 审核重算可能静默覆盖人工结论；与总纲决策 12 直接冲突 | 存储层冲突守卫：候选来源优先级不高于现有 active 时不得 supersede（硬红线 key 按硬前置规则处理）；memory + PG 双实现单测：先人工、再规则重打后 active 仍为人工；重打接口幂等且不覆盖人工 |
+| **GAP-A02** | AI 结论标 `source=model`、人工结论标 `source=human`、规则标 `rule`；审核结论进入统一标注 | `annotators.rs::push_peer` 固定写 `AnnotationSource::Rule`；`push_ai_flags` 同时处理 `ai_result` 与 `human_result` 且都走 `push_peer`；`has_key` 先到先得，AI true 会挡住人工 false；`admin_review_admission` 与采集 `record_admission_result` 只写 `admission_reviews` / `peer_reviews`，没有把 peer 结论写入 `annotations` | 主体标注表基本为空（只有后台手工 API 才可能写）；审核抽屉读到的 annotations 与 `peer_marks` 的现算徽章两套口径；人工否决不生效 | 审核 / AI / 人工结论通过适配器写入 peer annotations：AI→model，人工→human，规则→rule；人工结论覆盖同 key 的 AI / 规则结论；端到端测试：提交→AI 初筛→人工审核→`list_annotations(peer)` 与展示徽章一致 |
+| **GAP-A03** | `marks.rs` 只做 Badge 投影，从持久化的 active 标注派生；唯一事实源 | `algo/marks.rs::peer_marks` / `document_marks` 直接调用 `annotate_peer` / `annotate_document` 现算规则，不读 annotations 表；列表与审核抽屉（`console.rs` 3548 / 3899 / 4574）都走它 | 人工在标注卡里改了什么，标记列不会变；规则版本更新后徽章与标注表也可能不一致 | 列表 / 抽屉批量读取 active 标注做 Badge 投影；无标注时走显式回填而不是读时重算；人工修改后标记列立即变化；删除读时规则重算路径 |
+| **GAP-A04** | 标注表只存判断 / 结论类；事实字段留文档与索引；批量写；入库与索引共用一次规则计算 | `FactAnnotator` 把 `doc_kind` / `media_kind` / `published_at` / `has_media` / `media_codes` / `source_peer_id` 也写入 annotations；`store_document` 先 `ValueGate` + 富化，再 `persist_document_annotations` 逐条 upsert（PG 每条 SELECT / UPDATE / INSERT）；随后 `lexical.upsert_documents` 又调一次 `annotate_document` 算 `risk_bits` | 每条约 5–6 条事实标注 + 风险 / 关系标注，入库写放大；规则被重复计算；与总纲“事实不进标注表、批量写、一次计算”冲突 | 从 Taxonomy 与写入器移除事实 key（事实只留文档 / 索引字段）；PG 批量 upsert（事务 / unnest）、memory 批量；`annotate_document` 结果一次计算后同时供门禁、存储、索引投影与 Badge 使用；补一致性与批量写测试 |
+| **GAP-A05** | 至少 5 个 key 进 DocMapping 并被既有检索过滤 / 分面消费；人工修正刷新索引投影 | `DocMapping::lexical_v3` 新增 `posted_at` / `media_kind` / `has_media` / `risk_bits` / `source_peer_id`，但生产查询构造只用 `doc_kind` / `is_indexed` / 文本字段；新字段只在 `lexical.rs` 单测出现。`POST /api/admin/annotations` 只改标注表，不刷新 lexical / vector / risk_bits；投影的 `risk_bits` 由规则重算而非读 active 标注 | P0-0 验收③未达成；人工改 adult / 低质不影响搜索过滤；新字段白占索引空间 | 用 Taxonomy 的 `index_policy` 驱动投影；既有 kind / category / branch 筛选与分面计数消费这些 fast field（不新增 UI 筛选）；人工改标注后刷新该文档投影（必要时重建该文档索引）；测试“人工改 adult / 低质 → 既有过滤与分面变化” |
+| **GAP-A06** | `Annotator` 基类 + 适配器注册表；五类内容适配器 + `SubjectProfiler`；关系 / 重复标注进入管线 | `annotate_document` 硬编码 4 个 annotator 数组；仅 Video 有专属 `VideoQualityAnnotator`，Photo / Audio / Post·Article·Message / File·Sticker 无适配器；taxonomy 的 `topic_l1` / `topic_l2` / `entities` / `language` / `quality_tier` / `violence` / `spam` / `ad_solicitation` / `editorial_category` / `rating_tier` / `review_reason` 全部 `enabled=false`；无 `SubjectProfiler`；入库 `annotate_document(..., false)`，`duplicate` 从未写过 true（只有展示时按 cross_posted 现算） | 标注面窄、无法支撑评分 / 策略 / 风控画像；重复关系不在标注资产里；新增类型仍要改内核函数 | 编译期注册表按 `doc_kind` 分派适配器；补齐五类内容适配器（先接已有规则 / 已有算法，模型位留空）；`SubjectProfiler` 按时间窗聚合 peer 标注并产出 `peer_*` 快照；`duplicate` 由入库前跨频道聚类传入并落表；关键 planned key 启用并补单测 |
+| **GAP-A07** | 版本升级只重算受影响 `source_version` 的 key；superseded / retired 保留；一条命令可跑 | `admin_reannotate_annotations` 对所有文档全量生成全部规则标注并 upsert（默认 500 / 上限 5000），不按 `source_version` 过滤，不清理已删除 key，也不保留人工结论 | 规则升级只能全表重写，成本高且会覆盖人工；无退役历史 | 按 `(key, source_version)` 选择重算；跳过高于当前来源优先级的 active 标注；旧 key 置 retired；支持分页 / 游标；补 memory + PG 测试 |
+
+### 2.2 B 组：索引与搜索内核（P0-1 / P0-2 / P0-3 / P0-7 / P0-8）——R1
+
+| ID | 期望 | 现状与证据 | 影响 | 修复完成标准 |
+|---|---|---|---|---|
+| **GAP-B01** | P0-1：`SplitMetadata` 完整元数据 + Catalog 进共享事实层 + 可按元数据剪枝 | `IndexSplit`（`core/index_contract.rs` 119-132）只有 split_id / index_name / doc_mapping_version / uri / state / generation / doc_count / created_at；缺 time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid；`LocalIndexCatalog` 写本地 `catalog.json`（`index/catalog.rs`），每次 commit 复用同一本目录 URI，只做逻辑世代；`persist` 写失败被 `if let Ok` / `let _` 静默吞掉；history 上限 20 | 无法基于 catalog 做时间 / 标签 / kind 剪枝；多节点无法共享当前分片；发布失败不可见 | 补全 `IndexSplit` 元数据契约；本地 catalog 与 Postgres 共享 catalog 双适配器；查询能列出候选 split 并证明剪枝；catalog 持久化失败可观测、可重试；补元数据与剪枝测试 |
+| **GAP-B02** | P0-1 / P0-2 前置：索引读写经端口接入，远程 indexer / searcher 只换 adapter | `SearchEngine` 直接持有具体 `Arc<TantivyLexicalIndex>`、`Arc<HybridVectorStore>`、`Arc<MultiBackendEmbedder>`（`index/engine.rs` 67-74）；写 / 删 / 批量 upsert 直接调具体类型；无 `IndexWriter` / `IndexReader` 端口 | “后续只替换 adapter”不成立；远程 indexer / searcher 会牵动 SearchEngine 与入库代码 | 抽象索引读写端口（可保留本地 Tantivy adapter 的薄包装）；`SearchEngine` 与入库只依赖端口；提供本地 adapter + 远端 stub 适配器契约测试；不把 Qdrant / 内存 fallback 强行多抽无关 trait |
+| **GAP-B03** | P0-2：`SearchCoordinator` 读 catalog 生成 `SearchPlan`（候选 split、剪枝、每 leaf 预算、快照标识）→ `LeafSearcher` 本地 adapter → root 合并 partial top-K | 代码中无 `SearchPlan` / `SearchCoordinator` / `LeafSearcher`；`SearchEngine::search` 直接 `pipeline.execute`（`index/engine.rs` 658-660）；`CandidateProvider` 直接并发调本地 lexical + vector 两个 `CandidateSource`，无 catalog 剪枝、无 leaf 预算、无 root 合并 | Node 0 当前能跑，但形态与单机强耦合；加远程 leaf 需重写搜索入口 | `SearchPlan` / `SearchCoordinator` / `LeafSearcher` 落地；Node 0 通过本地 leaf adapter fan-out（先 1–2 个本地 leaf 验证）；root 合并 partial top-K / 聚合；测试：catalog 剪枝、每 leaf 预算、合并与远程 leaf stub 可替换；`CandidateSource` 仍可保留为 leaf 内部召回适配器 |
+| **GAP-B04** | P0-2：每请求钉住快照 / 世代；版本化游标；GC 宽限期 > 游标 TTL；确定性 tie-break；并发写入期间翻页不重不漏 | `TantivyLexicalIndex::retrieve` 每次取当前 `reader.searcher()`；`SearchRequest` 分页仍是 `page` 偏移；`recall_limit = (page * page_size * 8).clamp(80, 400)`（`pipeline.rs` 36-39），深页超过 400 后截断；无 cursor / snapshot token；无删除宽限期；`ScoringPolicy` 排序仅按 tier 与 score（525-529），无 `doc_id` 等确定性 tie-break | 翻页期间有写入会重复 / 漏结果；深页结果不完整；`has_next_page` 来自截断后的召回集；删除立即可见导致进行中的游标失效 | 请求级快照钉住（searcher / generation）；版本化游标（sort key + 快照标识 + 版本）；GC 宽限期大于游标 TTL；排序加确定性 tie-break；Bot / MiniApp / 接口一次切到游标，不留 page 双轨；并发写翻页测试（不重不漏）与删除宽限测试 |
+| **GAP-B05** | P0-3：按资源分池预算（向量外部调用、未来远程 leaf，不是全局搜索总闸）；简化 QueryCost；QualityFactor 自适应降载（先观测后阈值）；过载指标可看 | 无 `QueryCost` / `QualityFactor` / 资源池 / 过载指标；`CandidateProvider` 每源固定 1500ms 超时；`cached_query_vector` 在缓存 miss 时为每个请求 spawn 一个独立嵌入任务（无 single-flight），20k 满后整表清空；缓存未命中风暴会放大外部嵌入调用 | 突发流量下外部向量服务会被重复请求打爆；无法随耗时 / 失败自适应收窄召回；无过载可视化 | 资源分池预算（嵌入外部调用、未来远程 leaf 分开）；查询成本简化模型；请求级 / 管线级 QualityFactor 默认观测，阈值可配后启用；查询向量 single-flight + 有界缓存；过载 / 降载指标与测试；坚持不做全局并发闸 |
+| **GAP-B06** | P0-7：索引字段与查询能力服务既有筛选 / 分面 / 策略：posted_at / peer_id / category / tier / language / risk 等；phrase / exclude / range / boost / facet 聚合；与 Taxonomy 共用 key 注册表 | DocMapping v3 只有上述 5 个新 fast field 且未被生产查询消费；缺 category / tier / language；无 facet / 聚合计数；查询仍只有 QueryParser 字段 boost + 媒体码 boost，业务化 phrase / exclude / range 未接入；Taxonomy 的 index_policy 并未驱动 schema | 无法用现有接口做高效分面 / 剪枝；后续策略引擎缺少字段；搜索相关性只能靠现有 BM25 + 白盒分 | 补齐 fast field 并统一由 Taxonomy / DocMapping 注册表生成；既有 kind / category / branch 过滤与分面计数走索引；phrase / exclude / range 等仅作内部查询能力，不新增用户筛选 UI；结果卡仍不做 Snippet / 摘要 |
+| **GAP-B07** | P0-8：arrival → searchable 的 time-to-search、阶段转化指标；split 发布与 checkpoint 原子更新 + 发布锁；管理面板可见 | 无 time-to-search / 阶段计数；入库是 DB upsert → 索引 commit / 删除 → `catalog.record_commit` 顺序独立执行，catalog 更新在 commit 后且持久化错误被忽略；无发布锁、无原子 checkpoint（`index/lexical.rs` 181-228、`index/catalog.rs`、`index/engine.rs` 298-354） | 无法知道采集到可搜耗时与卡点；中途崩溃可能 DB / 索引 / catalog 不一致；无并发发布保护 | arrival / indexed / searchable 阶段打点与转化指标；发布锁 + catalog / checkpoint 原子发布（失败回滚 / 重试）；管理面板可看 time-to-search 与发布状态；并发发布测试 |
+
+### 2.3 C 组：策略、失败与反馈（P0-4 / P0-5 / P0-6）——R3
+
+| ID | 期望 | 现状与证据 | 影响 | 修复完成标准 |
+|---|---|---|---|---|
+| **GAP-C01** | P0-5：统一 Visibility Policy Engine：surface + 主体 / 内容标注 + gate_reason + viewer 关系 / 设置 + 风险 → Allow / Hide / Downrank / Label / AgeGate + reason_codes；SafetySentinel 硬前置 | 没有策略引擎类型；可见性规则散落在 `ValueGate`（`index/gate.rs`）、`FilterPolicy::filter`（`algo/pipeline.rs` 223-311）、`IndexPolicy::for_document`（`core/index_contract.rs`）、`SearchEngine::set_peer_visibility`（`index/engine.rs` 152-182）、`BotProfileMode::SafeIos` 分支、`minor_filter` 现算文本等 | 新策略要在多处加 if；reason_code 不统一；后台 / 搜索 / 发现页行为难对齐；安全规则易漏；无法做可解释的 Downrank / Label | 定义统一 `VisibilityPolicy`（输入 surface / subject / annotations / gate / viewer / profile，输出 action + reason_codes）；把现有可见性 / SafeIos / 未成年 / 黑名单 / 主体隐藏收口为策略适配器；SafetySentinel 保持硬前置不可覆盖；搜索 / 发现 / 详情共用同一入口；补决策矩阵测试 |
+| **GAP-C02** | P0-6：Served 独立于 Impression / Click；已看去重（布隆或等价）；疲劳、debunch、小比例探索、固定位选择器；扩展指标面板 | 事件常量没有 `served`；搜索 page 1 渲染时同时 `record_impressions` 累加 `doc.impressions` 并写 `impression` 事件（`pipeline.rs` 749-800），把“发出”当“曝光”；没有搜索侧用户级曝光去重；`UserSeenState` 只在后台详情用到（`console.rs` 7633）；发现页有 session 已看 / 疲劳，但没有 debunch / 探索 / 固定位 | 曝光 / 指标口径失真（只要被展示就算曝光）；容易形成同主体垄断；无法衡量真实消费；没有探索机制会让推荐越来越窄 | 新增 served 层事件并与 impression / click 分离；用户级去重（布隆或等价）与疲劳打分；debunch、小比例探索、固定位选择器；指标面板展示 served→impression→click 漏斗；双端共享同一事件流，不建平行事件库 |
+| **GAP-C03** | 所有推荐 / 发现展示面回写曝光 / 点击；日报有专属指标 | Bot 发现页有 impression 与不感兴趣回写；MiniApp `/api/discover/categories` 只返回数据，不记曝光 / 点击，`feed.js::renderDiscover` 只做展示与跳搜索；日报 `digest.rs` 只生成内容并入队 notify，无曝光 / 点击回写（总纲决策 7 的自述也承认） | MiniApp 个性化缺真实反馈；日报无法评估打开 / 点击效果；全站用户行为数据不完整 | MiniApp 分类 / 关键词展示与点击回写统一 traffic_events（经验签身份）；日报投递记录 served / 打开 / 点击（若 Telegram 能取得）；复用现有事件模型，不新建库；补 HTTP / UI 闭合测试 |
+| **GAP-C04** | P0-4：失败分类 + FailOpenPolicy + 备份管线；发现页回退热词 / 榜单 | 搜索主链 FailOpen + 词法备份已完成；发现页 `discover_more::recommendations_round` 在榜单读取失败时静默当作空实体，再用热词补位，没有 degraded 标记 / 原因 / 指标；若热词也失败则整页为空；`public_discover_categories` 无降级回退 | 发现页故障对用户表现为“没内容”，缺乏可观测性；无法区分正常无数据与降级 | 发现页显式失败分类与降级结果（榜单 → 热词 → 固定兜底），响应带 degraded / reason（不改用户布局）；补发现页降级测试与指标 |
+| **GAP-C05** | 热词分类来自稳定判定而非首条结果 | `SideEffectSink` 在 page 1 取首条命中主体的单一分类写回 `hot_keyword_meta.category_id`（`pipeline.rs` 702-744） | 同一关键词的结果顺序变化就会导致热词分类漂移；分类不准影响发现页分类 | 改为多结果投票 / 主体分类汇总 / 置信阈值（具体算法设计前先记录）；单条结果不能决定关键词分类；补单测 |
+
+### 2.4 D 组：采集、主体与多节点（业务线）——R2，可与 R1 并行
+
+| ID | 期望 | 现状与证据 | 影响 | 修复完成标准 |
+|---|---|---|---|---|
+| **GAP-D01** | 采集来源 = `SourceAdapter` 基类 + 适配器注册表；WebMirror / MTProto / 用户提交 / 雪球 / 相似频道 / 第三方搜索群 / 第三方 Bot 平级接入；`CrawlSource` 类型化 | `CrawlTask.source` 只是字符串；`crawler/scheduler.rs` 用 `stage` / `source` 字符串分支驱动 WebMirror、MTProto 富化、snowball_message、similar_channels、alias、admin、human_approved 等；无 `SourceAdapter` / `CrawlSource` 端口；关键词采集 / 第三方 Bot / 搜索群没有 Rust 执行逻辑（只有 `admin.js` 里 `keyword_collect` / `search_group` / `third_party_bot` / `sourceMode` 的孤儿文案映射）；`discovery_links` 只有后台手工录入 API + `DISCOVERY_HARVEST_ENABLED` 开关，未接自动来源；相似频道 / 雪球已有算法但仍是调度器内分支 | “补数据源”的业务核心仍无法用适配器扩展；第三方搜索 / Bot 来源未落地；`admin.js` 孤儿标签误导 | `SourceAdapter` trait + 编译期注册表（参考项目做法与原有方式平级）；把现有 WebMirror / MTProto / 用户提交 / 雪球 / 相似频道包成 adapter；新增关键词采集 / 第三方搜索群 / 第三方 Bot 适配器，产出统一候选写入 `discovery_links` / 收录流程；`CrawlTask` 带 `source_kind` 类型与来源元数据；清理孤儿文案；补每类适配器契约测试 |
+| **GAP-D02** | 决定 10：收录主体必须 Bot 管理员；权限快照；`collector_state`（active / admin_lost / permission_lost）；`channel_post` / 群消息增量采集；`SubjectCollector` 领域对象 | `GroupSettings` 只有 `bot_is_admin: bool`（`core/models.rs` 752-754）；`handle_my_chat_member` 只同步这个布尔值（`bot/handlers.rs` 2177-2241）；Bot dispatcher 只有 `filter_message` / callback / my_chat_member / chat_member / chat_join_request，无 `channel_post` / `edited_channel_post` 分支（`handlers.rs` 240-255）；`handle_message` 是搜索命令 / 群模块入口，不是群消息归档器；没有权限快照、`collector_state`、`SubjectCollector` 或自动增量路径；全采完成（F）不触发 Bot 监听/增量 | 收录后的频道 / 群组无法通过 Bot 管理员持续汲取新内容；权限丢失无法停采；只能靠定时 Snowball 重采；与总纲决策 10 和“滚雪球 + 持续补充”目标缺口最大 | 领域对象 `SubjectCollector` + 权限快照 + collector_state；`my_chat_member` / 权限变更写状态；接入 `channel_post` / `edited_channel_post` 与群消息采集路径（经同一入库/标注/索引管线）；F 完成后启动增量监听；权限丢失停采并发通知；补权限变更 / 增量幂等测试 |
+| **GAP-D03** | 多节点从 Node 0 同构：`TaskLease` / `RateLimitBudget` 领域类型；角色是配置不是代码分支；共享限速 / 更新队列 | `TaskLease` 仍是 `crawl_submissions` 行字段而非独立类型；`MtprotoAccountPool` 的 slots / `cooldown_until` / `flood_wait_until` / 租约全部在进程内 `RwLock`（`crawler/mtproto_pool.rs` 105-149、266-446），无共享 `RateLimitBudget`；`server/main.rs` 直接写死启动 crawler、TGCred、日报、收益、Bot、Admin；`node_id` 仅从 `COLLECTOR_NODE_ID` 读取用于采集；Bot 更新单进程消费，无共享队列 | 第二台采集节点无法共享账号冷却 / 配额，可能互相打爆；扩节点要改启动代码；搜索 / 索引角色无法拆出 | 类型化 `TaskLease` / `RateLimitBudget`（Postgres/Redis 共享）；账号冷却与限速共享；节点角色配置化（ingress / crawler / curator / indexer / searcher / scheduler / notifier 按配置启用）；评估共享更新队列；双节点共享限速与角色启动测试 |
+| **GAP-D04** | 流水线每步模块化：入库是独立 `DocProcessor` 阶段，输出供标注 / 索引 / 门禁消费；不把存储与索引决策混在 SearchEngine | `SearchEngine::store_document` / `ingest_documents` / `ingest_document`（`index/engine.rs` 296-438）同时做 `ValueGate`、NSFW / 实体 / simhash / 媒体指纹富化、跨频道广告检测、存储 upsert、标注写入、`IndexPolicy` 决策、lexical / vector 写入调度；无 `DocProcessor` 端口；入库阶段无独立指标；`SearchEngine` 同时是存储编排 + 索引 + 搜索门面 | 入库逻辑改动牵一发动全身；规则 / 门禁 / 标注 / 索引不能作为独立模块被替换或测试；与“每步产出是下一步输入”有偏差 | 抽出入库阶段模块（事实抽取 / 门禁 / 标注 / 索引决策）与 `DocProcessor` 契约，输出结构化 `ProcessedDocument`；`SearchEngine` 只负责编排与索引适配器调用；入库阶段指标可观测；与 A04 共用一次规则计算；补 golden / 回归测试 |
+
+### 2.5 E 组：框架分层、代码结构与文档债——R5（P1/P2，随改动收口）
+
+| ID | 期望 | 现状与证据 | 影响 | 修复完成标准 |
+|---|---|---|---|---|
+| **GAP-E01** | 搜索 / 发现 / 日报 / 分类关键词共用推荐与排序框架（`ProductSurface` / `PipelineConfig`）；确有真实变体的组件才抽接口 | 搜索是 `HomeMixerPipeline` 7 阶段，但 `FeatureProvider` / `FilterPolicy` / `ScoringPolicy` / `SlotPolicy` / `SideEffectSink` 是具体结构体 + 关联函数，不是可替换组件；发现页是 `core/discovery.rs` 函数集 + `bot/discover_more.rs` provider 函数，未共用同一配置；无 `ProductSurface`（只有 `DiscoverySurface` 枚举）；`CandidateSource` 已抽 trait 是好例子 | 新增过滤 / 打分 / 槽位策略仍要改 `sousou-algo` 内核；发现页与搜索两套配置 / 指标 / 降级语义，后续一致性成本高 | 先收口成共享的 Pipeline 配置与阶段输出模型（允许先具体类型）；只对已有真实变体（候选源、标注器、完成策略、展示面、索引实现）建 trait；`ProductSurface` / 统一指标 / 降级契约落地；不为了抽象而抽象 |
+| **GAP-E02** | SideEffect 同步 / 异步分清；重副作用不阻塞响应 | `SideEffectSink::emit` 在 `execute_with_metrics` 请求内 await（`pipeline.rs` 1132-1146），写入失败被吞掉；无异步队列 / 重试（当前写入轻，形态未达标） | 未来增加曝光明细、记忆、异步索引编译等副作用时直接拖慢首屏；失败不可观测 | 定义 SideEffect 端口与同步 / 异步分类；轻量写入可同步，重写入入队（复用持久化队列），失败可观测 / 重试；补超时与降级测试 |
+| **GAP-E03** | 第 3 节分层：展示适配器 / 产品用例 / Pipeline 内核 / 领域契约 / 索引存储 / 采集适配器清晰分离 | `admin/console.rs` 7736 行、`admin/admin.js` 7234 行、`bot/handlers.rs` 5294 行，HTTP 路由 / 数据组装 / 用例编排 / 展示耦合；`console.rs` 单文件 86 条路由 | 修改一处页面 / 接口易影响其他功能；新人 / 代理难定位；审查成本高 | 随功能收口按用例拆模块（不单独为拆而拆）：HTTP handler → 用例层 → 仓储 / 索引；前端页面按视图拆；先拆当前正在修改的模块，保持每步可回归 |
+| **GAP-E04** | 通知层统一且可解释：模板可编辑、频控、退订、通知资格链 | 基础层已统一（`notify.rs` + `bot_jobs` + `notify_templates`）；但无“谁该收到、何时不该收到”的资格链 / 频控决策，调用方分散 `enqueue_notify` / `enqueue_notify_job`；`NotificationAdapter` 未抽 trait（当前单一实现，按共识可暂不抽） | 通知增长后容易重复打扰、错过关键通知或无法统一审计；多通道扩展时要改调用点 | 建通知资格链（事件 → 用户偏好 / 去重 / 频控 → 模板渲染 → bot_jobs），调用方只发事件；模板与变量注册表复用现有；保留单一实现，不提前造多通道 trait；补频控 / 退订 / 去重测试 |
+| **GAP-E05** | 总纲状态标记与代码一致；`PROJECT_STATE` / 契约 / 代码不出现过期描述；UI 文案无孤儿项 | `docs/architecture-target.md` 仍把 Annotation 与 P0-0~P0-8 整体标 📋（见 §2.1 / §6 阶段 7 / §10 开头），实际 Wave A 首批与 P0-4 搜索侧已落地；`admin.js` 保留 `keyword_collect` / `search_group` / `third_party_bot` 等无 Rust 实现的文案映射；本审计已同步总纲的这一部分状态 | 读文档的人（含代理）会把已落地项当未做、把设计位当现状；偏离“文档反馈最真实现状” | 审计与代码同步时更新总纲标记（本次执行）；每次交付收尾必须核对状态标记 / 旧路径 / 孤儿文案；以本审计文档作为当前缺口单一事实源 |
+
+## 3. 下一步修复目标（按依赖排序）
+
+> 两条线可并行：**数据内核线 R1** 与 **业务采集线 R2**；但每个 PR 必须唯一实现、无平行兼容路径，且用户面交互契约不变。R0 是其余各项的前置。
+
+### R0 · 标注层收口（先做，P0-0 剩余）
+
+- 范围：GAP-A01 ~ GAP-A07。
+- 核心顺序：A01 / A02 / A03（来源优先级 + 审核结论入表 + 徽章读同一事实源）→ A04 / A05（事实出标注表、批量写、一次计算、投影接既有过滤）→ A06 / A07（适配器注册表、五类适配器、SubjectProfiler、版本重打）。
+- 验收：`annotations` 只存判断 / 结论；memory + PG 测试证明“人工 > 规则 > 模型”；审核抽屉、列表标记、搜索过滤读取同一 active 标注；重打不覆盖人工；P0-0 五条验收全部可演示。
+
+### R1 · 索引与搜索内核按分布式形态收口（P0-1 → P0-2 → P0-3）
+
+1. **GAP-B01 + GAP-B02**：SplitMetadata 补全、共享 Catalog、IndexWriter / IndexReader 端口。
+2. **GAP-B03 + GAP-B04**：SearchPlan / SearchCoordinator / LeafSearcher 本地 fan-out；请求级快照、版本化游标、删除宽限期、确定性 tie-break；Bot / MiniApp / 接口一次切换到游标，不留 page 双轨。
+3. **GAP-B05**：资源分池 + QueryCost + QualityFactor（先观测后启用阈值）+ 查询向量 single-flight；不做全局搜索总闸。
+- 验收：Node 0 本地多 leaf fan-out 合并正确；并发写翻页不重不漏；远程 leaf 仅换 adapter（stub 测试）；过载时可观测、可自适应收窄。
+
+### R2 · 采集适配器与主体增量（业务线，可与 R1 并行；P0 业务目标）
+
+1. **GAP-D01**：`SourceAdapter` + 注册表；现有 WebMirror / MTProto / 用户提交 / 雪球 / 相似频道包成 adapter；补关键词采集 / 第三方搜索群 / 第三方 Bot 适配器，候选统一进入 `discovery_links` / 收录流程；清理 admin.js 孤儿标签。
+2. **GAP-D02**：`SubjectCollector` + Bot 管理员权限快照 + `collector_state` + `channel_post` / 群消息采集路径 + F 后增量监听 + `admin_lost` 停采。
+3. **GAP-D03**：共享 `RateLimitBudget` / `TaskLease` 类型化、节点角色配置化、共享更新队列评估。
+4. **GAP-D04**：入库 `DocProcessor` 模块化，与 A04 共用一次规则计算。
+- 验收：新增采集来源只加 adapter（不改核心调度）；Bot 管理员频道 / 群组在 F 后可持续增量入库；权限丢失立即停采并通知；双节点共享限速可模拟验证。
+
+### R3 · 策略与反馈（P0-5 → P0-6，依赖 R0 / R1）
+
+- 范围：GAP-C01（Visibility Policy Engine）→ GAP-C02（Served 独立层、去重、疲劳、debunch、探索、固定位）→ GAP-C03（MiniApp / 日报回写）→ GAP-C04（发现页显式降级）→ GAP-C05（热词分类稳定化，可提前小修）。
+- 验收：搜索 / 发现 / 详情共用同一可见性策略与 reason_codes；事件能区分 served / impression / click；MiniApp 与日报反馈进入统一事件流；发现页故障有降级标记与兜底。
+
+### R4 · 索引能力与发布可观测（P0-7 → P0-8）
+
+- 范围：GAP-B06（补齐 fast field、facet / 聚合、内部查询能力，不新增 UI 筛选）→ GAP-B07（time-to-search、阶段指标、原子发布 + 发布锁）。
+- 验收：既有 kind / category / branch 筛选与分面走索引；采集到可搜耗时可见；发布失败可回滚 / 重试，并发发布受锁保护。
+
+### R5 · 结构债（P1/P2，随改动收口）
+
+- 范围：GAP-E01（共享 Pipeline / ProductSurface，按真实变体抽象）→ GAP-E02（SideEffect 异步）→ GAP-E03（大文件分层拆解）→ GAP-E04（通知资格链）→ GAP-E05（文档状态 / 孤儿文案核对，已随本次审计开始执行）。
+- 原则：不为单一实现造 trait；不单独为拆而拆；只抽真实变体、只拆正在改的模块。
+
+## 4. 设计位保留（不列入当前修复）
+
+按“只对存在真实变体的环节抽接口、单一实现保持简单”的共识，下列对象保留为设计位，不因本审计提前造抽象：`NotificationAdapter` 多通道适配、`SurfaceRenderer` 全展示面抽象、`CloneBotSurface` 独立类型、`InterestCluster` / `RepresentationProvider`（无数据与模型前不接）、对象存储 / Quickwit 索引后端、远程 indexer / searcher 物理部署。它们对应的领域位与接口方向已在总纲保留；真正接入时走已定的 adapter 扩展点。

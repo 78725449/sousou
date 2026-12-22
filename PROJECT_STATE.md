@@ -16,6 +16,7 @@
 
 ## 已完成（最近）
 
+- **架构偏差全面排查（2026-12-22）**：新增 `docs/architecture-gap-audit-2026-12-22.md`，对照总纲逐层核对代码，列出 28 项偏差（A 标注 7 / B 索引搜索 7 / C 策略反馈 5 / D 采集主体 4 / E 框架文档 5），逐项给出证据、影响与修复完成标准，并重排下一步 R0–R5；同步总纲状态标记（标注层 🟡、阶段 7 🟡）。本轮仅文档，不改代码。
 - **防漂移复盘（2026-12-22）**：新增 `docs/drift-review-2026-12-22.md`，记录本次路线漂移的事实回放（摘要 / 富文本、4 个平行过滤字段、自然结果中转 token、P0 被后置、标注层影子契约、文档只追加不维护）、根因、代理错误与固定防漂移机制（开工锚定卡 / 确认句式 / 发散与承诺分轨 / 证据分级 / 收尾漂移检查 / 决策留痕 / 红线测试）。本轮仅文档，不改业务代码。
 - **共识固化（2026-12-22 复盘后）**：总纲修订并锁定：① 抄的是每一步的解决方案（收录→初筛→全采→入库→标注→索引→搜索→展示→反馈），参考做法与原有做法作为同一模块基类下的适配器平级，流水线框架即长期架构；② 唯一主体 = 频道/群组（档案袋），内容 = 档案资料，没有外来内容对象；频道/群组链接走初筛（G→全采→F），内容链接归主体打标、规则门禁决定是否索引，已收录主体增量走同一链路；③ 结果卡星索式直链（来源名→频道/群组、清洗截断标题→采集到的内容链接；无正文/摘要/中转；广告仍追踪）；④ 用户面只走既有交互契约（Bot 分类按钮/MiniApp 类型切换），不加平行过滤字段/新界面；⑤ P0-2 提前纳入 SearchPlan/Root/Leaf 本地 fan-out（Node 0 本地，远程只换 adapter），P0-3 改为按资源分池预算 + QualityFactor 自适应降载，P0-7 去掉 Snippet；同步修正 traffic-conversion-contract / annotation-contract / pipeline-rollout-plan 的过期表述。
 - **收口（2026-12-22）**：撤掉 Wave A 收尾时加的 4 个平行过滤字段 `media_kinds` / `posted_from` / `posted_to` / `exclude_risk_bits` 及其 lexical/FilterPolicy/测试（它们没有被任何入口使用，且与既有「分类按钮 / MiniApp 类型切换 = facets.kind + branch + category」契约平行）。搜索的界面型能力一律沿用原契约；标注投影字段（DocMapping v3 的 5 个 fast 字段）保留，供既有 kind/category/branch 过滤与后续内部策略使用。
@@ -96,33 +97,26 @@
 - `内容收录` 改名 `内容索引`；四榜列与来源页对齐；频道/群组榜单去类型选择器；频道群组去内容筛选；评级 chip 只读。
 - 用户列表 `x/x/x` 跳频道群组。
 
-## 下一步（已确认待做，按顺序）
+## 下一步修复目标（2026-12-22 架构偏差排查后重排）
 
-0. **2026-12-21 里程碑（已锁定）**：以 `docs/architecture-target.md` 为唯一目标总纲（合并 Bot 管理员采集、克隆 BOT 后台管理等最终口径）；按该文档实施；先做阶段 0 契约冻结与影响面/验收基线，再按阶段 1→6。
-1. ~~导航顺序调整~~（已完成）
-2. ~~审核结果回推提交人~~（已完成）
-3. ~~用户封禁接入拦截（TD-013）~~（已完成）
-4. ~~内容软门禁改「入库+隐藏+标记」~~（已完成）
-5. ~~内容全量入库 + 类型化标记适配器~~（已完成）
-6. **待实施（按顺序）**：
-   - ~~阶段 0：契约冻结、影响面地图、验收基线~~（已完成）；
-   - ~~阶段 1：NodeRuntime/CollectorNode 租约接入、CrawlCheckpoint 双游标、频道/群组 CompletionPolicy、F 后置写入/通知~~（已完成 2026-12-21，待与阶段 2 一起跑完整回归）；
-   - ~~阶段 2：Visibility/Risk/IndexPolicy 分层、DocMapping + fast field + 查询前过滤、IndexCatalog/Split 骨架~~（已完成 2026-12-21）；
-   - ~~阶段 3：SearchPipeline 组件化 + golden 回归~~（已完成 2026-12-21，行为逐条锁定一致）；
-   - ~~阶段 4：UserSignal 统一投影、UserPreference、UserBehaviorProfile、Session/Impression/已看基础、Bot/MiniApp 身份校验~~（已完成 2026-12-21）；
-   - ~~阶段 5：DiscoveryEngine + Bot 实体推荐 + 换一批 + MiniApp 分类关键词个性化 + 日报 Consumer + 后台系统BOT/克隆BOT 分页与每日增长抽屉~~（已完成 2026-12-21）；
-   - ~~阶段 6：曝光/点击/不感兴趣回写、发现页指标面板、采集租约围栏与双节点接管验证~~（部分完成 2026-12-21：反馈闭环 / 指标面板 / 采集多节点围栏已完成；远程 indexer/searcher 与物理 split fan-out 未做）；
-   - **阶段 7：P0 执行包（已折入总纲 §6，按顺序实施）**：P0-0 统一标注层（Wave A 已落地，剩余收口见技术债）→ P0-1 SplitMetadata + Catalog → P0-2 SearchPlan/Root/Leaf 本地 fan-out + 快照 + 游标 + 删除宽限期 → P0-3 按资源分池预算 + QualityFactor 自适应降载 → P0-4 失败分类/FailOpenPolicy/备份管线 → P0-5 Visibility Policy Engine → P0-6 三层事件与疲劳/多样性/探索 → P0-7 索引字段与查询能力 → P0-8 采集→可搜可观测与原子发布；P1/P2 见 `docs/reference-essence-audit-2026-12-22.md`。
-   - 仍挂起（需用户拍板）：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
+> 唯一依据：`docs/architecture-gap-audit-2026-12-22.md`（GAP 编号）。阶段 0–6 状态以总纲 §6 为准；本列表取代旧的阶段 7 清单。
+
+0. **已冻结前提**：`docs/architecture-target.md` 为唯一总纲；唯一实现、不留平行兼容；用户面交互契约与星索式直链不变；评分公式本轮不动。
+1. **R0 · 标注层收口（P0-0 剩余，先做）**：GAP-A01~A07 —— 人工优先守卫；AI / 人工 source 修正与 peer 标注写入；徽章读同一事实源；事实字段移出标注表 + 批量写 + 一次规则计算；投影接入既有过滤 / 分面；人工改标注刷新投影；五类内容适配器 + SubjectProfiler；版本化重打。
+2. **R1 · 索引与搜索内核（P0-1→P0-2→P0-3）**：GAP-B01~B05 —— SplitMetadata + 共享 Catalog、IndexWriter / IndexReader 端口；SearchPlan / SearchCoordinator / LeafSearcher 本地 fan-out + 查询快照 + 版本化游标 + 删除宽限期（Bot / MiniApp / 接口一次切换，不留 page 双轨）；按资源分池预算 + QueryCost + QualityFactor（先观测后阈值，不做全局搜索总闸）+ 查询向量 single-flight。
+3. **R2 · 采集适配器与主体增量（业务线，可与 R1 并行）**：GAP-D01~D04 —— `SourceAdapter` + 注册表（现有 WebMirror / MTProto / 用户提交 / 雪球 / 相似频道入 adapter；补关键词采集 / 第三方搜索群 / Bot；清理 admin.js 孤儿标签）；`SubjectCollector` + Bot 管理员权限快照 + `channel_post` / 群消息采集 + F 后增量监听 + 权限丢失停采；共享 `RateLimitBudget` / `TaskLease` 类型化、角色配置化；入库 `DocProcessor` 模块化。
+4. **R3 · 策略与反馈（P0-5→P0-6，依赖 R0 / R1）**：GAP-C01~C05 —— Visibility Policy Engine（Allow / Hide / Downrank / Label / AgeGate + reason_codes，SafetySentinel 硬前置）；Served 独立层 + 去重 / 疲劳 / debunch / 探索 / 固定位；MiniApp 发现页与日报回写；发现页显式降级；热词分类不再由首条结果决定。
+5. **R4 · 索引能力与发布可观测（P0-7→P0-8）**：GAP-B06~B07 —— fast field 补全并服务既有筛选 / 分面（不新增 UI）；phrase / exclude / range / facet 聚合；time-to-search、阶段指标、原子发布 + 发布锁。
+6. **R5 · 结构债（P1/P2，随改动收口）**：GAP-E01~E05 —— 搜索 / 发现共享 Pipeline / ProductSurface（按真实变体抽象）；SideEffect 异步；大文件分层拆解；通知资格链；文档状态与孤儿文案核对。
+7. **仍挂起（需用户拍板）**：风险预警算法插入点（TD-014）、子 Bot 渠道收益结算（TD-015）、`env` 主 Bot `bot_name` getMe 落库、内容级审核（待定）、主体多维交叉评分（后续设计）。
 
 ## 未决决策
 
 - 内容级审核是否现在做（涉及 `indexed_documents` 增内容审核状态 / 或复用 `admission_reviews` 之外的新事实源；属结构改，需先给方案）。
 - 榜单默认状态是否保持「全部状态」（当前已按用户确认改为默认全部）。
 
-## 已知技术债 / 已知缺口（来自代码核查，2026-12-21）
+## 已知技术债 / 已知缺口（最新核对 2026-12-22）
 
-- 标注层 Wave A 契约缺口（2026-12-22 复盘确认，待收口）：标注表减负（只存判断/结论类、批量写、入库与索引共用一次计算）；`upsert_annotations` 来源优先级守卫；AI / 人工 source 修正（model / human / rule）；人工改标注后刷新索引投影；五类内容适配器未补齐。
 - ~~审核通过/驳回没有回推提交人~~（已补：通知层）。
 - ~~`user_bans` 只写不读~~（已补：Bot/MiniApp 入口统一闸门）。
 - 风险预警 `risk_warning` 事件只有种子数据，无算法触发（TD-014）。
@@ -131,7 +125,7 @@
 - env 主 Bot 的 `bot_name` 为空（渠道昵称列回退 `@username`）。
 - 评分体系暂保持现状：`content_quality` / 四榜使用既有算法；主体多维交叉评分待后续设计（用户 2026-12-21 明确本轮不动）。
 - 子 Bot 渠道收益分成挂起（TD-015），后续再做。
-- 已知架构缺口（按 `docs/architecture-target.md` 实施）：阶段 1~4 已补（双游标/CompletionPolicy/F 后置、Visibility/IndexPolicy、批索引+fast field+逻辑 split、Pipeline 组件化+golden、用户画像/会话）；阶段 5 已补（DiscoveryEngine/Bot 实体推荐+换一批/MiniApp 分类关键词个性化/日报/克隆 BOT 后台）；阶段 6 已补（曝光/点击/不感兴趣回写、发现页指标面板、采集租约围栏与双节点 HTTP 测试）。剩余：IndexSplit 仍为单目录逻辑世代（物理分片/远程 catalog/多 leaf fan-out 未做）；远程 indexer/searcher 独立节点未实现；`hot_keyword_meta.category_id` 由首条结果决定；`handle_message` 非群消息归档器、Bot 权限快照/频道增量未实现；MiniApp 发现页曝光/点击 UI 回写未接入。
+- 架构缺口：已统一列入 `docs/architecture-gap-audit-2026-12-22.md` 的 28 项 GAP（R0–R5），本文件不再维护第二份架构缺口清单；本节只保留运行类技术债与待拍板项。
 
 ## 验证入口
 

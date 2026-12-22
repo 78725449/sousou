@@ -1,7 +1,7 @@
 # 目标架构与里程碑决策（2026-12-21 锁定，2026-12-22 增补）
 
 > 定位：这是项目长期架构、业务目标与分阶段实施的**唯一总纲**。与旧文档、旧实现或旧注释冲突时，以本文及后续单点契约为准；实现层面坚持唯一实现，不保留平行兼容路径。
-> 版本：2026-12-21 统一定稿；2026-12-22 增补「1.2 精华借鉴方向」「2.2 统一标注层」「6 阶段 7（P0 执行包）」；来源审计见 `docs/reference-essence-audit-2026-12-22.md`。
+> 版本：2026-12-21 统一定稿；2026-12-22 增补「1.2 精华借鉴方向」「2.2 统一标注层」「6 阶段 7（P0 执行包）」；来源审计见 `docs/reference-essence-audit-2026-12-22.md`。 2026-12-22 架构偏差排查见 `docs/architecture-gap-audit-2026-12-22.md`（28 项 GAP，修复顺序 R0–R5）。
 >
 > **实现状态图例（2026-12-21 逐项核对代码后标注）**：✅ 已落地并有测试 ｜ 🟡 部分落地 / 逻辑形态（能跑，但不是最终多节点或可插拔形态）｜ 📋 仅设计位（代码中尚无对应实现）｜ ⚠️ 口径偏差（实现与本文目标不一致，待收口）
 > 状态以当前仓库 `main` 为准；每完成或调整一项，必须同步改标记，避免把设计稿当成现状。
@@ -39,6 +39,7 @@
 ## 1.1 参考项目的真正价值与采用清单
 
 > 参考的目的不是“抄功能”，而是把成熟项目解决固定问题的**领域模型、机制和接口**转成我们的长期内核。任何本期不启用的能力，都必须有领域对象/端口/配置位；不能因为暂时用不到就不设计。
+> 下表“现状”为 2026-12-21 基线；2026-12-22 的逐项偏差与修复顺序以 `docs/architecture-gap-audit-2026-12-22.md` 为准（GAP-A/B/C/D/E）。
 
 ### Tantivy（索引内核）
 
@@ -198,7 +199,7 @@ BotInstance / CloneBotSurface / SubjectCollector
 | CandidateProvider / FeatureProvider / FilterPolicy / ScoringPolicy / SlotPolicy / SideEffect | 🟡 | 搜索侧已有同名具体结构体（非可插拔 trait）；发现页未接统一管线；SideEffect 同步执行 |
 | BotInstance | ✅ | `models.rs` / `bot_instances` / 后台系统BOT、克隆BOT 分页与增长 |
 | CloneBotSurface | 📋 | 克隆 BOT 由后台与子 Bot 模块实现，无独立领域类型 |
-| Annotation / TaxonomyKey / Annotator / SubjectProfiler | 📋（2026-12-22 立项为 P0-0） | 目标见 2.2 节；现有 `marks.rs` 为读时展示推导，待迁移并退役 |
+| Annotation / TaxonomyKey / Annotator / SubjectProfiler | 🟡（P0-0 首批已落地，缺口见 GAP-A01~A07） | Annotation / Taxonomy / Annotator 契约与规则适配器已落 core+algo+0051；`SubjectProfiler` 未建；五类适配器 / 审核结论写入 / 人工优先 / 投影消费未收口；`marks.rs` 仍读时重算，待退役 |
 
 ### 2.2 统一标注层（Annotation Layer，P0-0，2026-12-22 锁定）
 
@@ -373,7 +374,7 @@ Node 0（当前）
    - 广告点击仍走 `/r/<token>` 追踪；Inline Query 的 `chosen_inline_result` token 保留；自然结果的点击监控暂缺（后续再设计，不为此加中转）。
 14. **用户面只走既有交互契约**：Bot 结果消息 = 关键词搜索 + 原有分类按钮（频道/群组/视频/图片/音乐/消息/文件/机器人）用同关键词按类型重查 + 原有最新/过滤/下一页/返回；MiniApp = 输入框搜词 + 既有类型/分类切换（`facets.kind` / `branch` / `category`）。不新增筛选界面、不加与既有契约平行的过滤字段；后端增强只能让既有按钮/切换的结果更准更快，做到用户无感。
 
-> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中「Bot 管理员前提、权限快照、`channel_post`/群增量采集、共享更新队列」尚未实现（现有 `my_chat_member` 只维护管理员布尔值）；第 7 条日报的曝光/点击专属回写尚未单独接入（统一事件流已具备）；第 12 条 P0-0 首批已实施，仍待：标注层减负、人工优先守卫、AI/人工 source 修正、人工改标注后刷新索引投影；第 13、14 条已实施。
+> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中「Bot 管理员前提、权限快照、`channel_post`/群增量采集、共享更新队列」尚未实现（现有 `my_chat_member` 只维护管理员布尔值）；第 7 条日报的曝光/点击专属回写尚未单独接入（统一事件流已具备）；第 12 条 P0-0 仅首批落地，剩余缺口见 `docs/architecture-gap-audit-2026-12-22.md` GAP-A01~A07；第 13、14 条已实施。
 
 ## 6. 实施顺序
 
@@ -429,9 +430,9 @@ Node 0（当前）
 - 真实第二节点接管 crawler/indexer/searcher；
 - 后续再评估更强推荐表示/模型。
 
-### 阶段 7：P0 执行包（2026-12-22 锁定，📋 待开工）
+### 阶段 7：P0 执行包（2026-12-22 锁定，🟡 进行中）
 
-> 来源：`docs/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。
+> 来源：`docs/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。现状：仅 P0-0 首批与 P0-4 搜索主链落地；逐项偏差、证据与修复顺序见 `docs/architecture-gap-audit-2026-12-22.md`。
 
 - **P0-0 统一标注层**（见 §2.2）：Annotation 契约 + Taxonomy 注册表 + 五类 Annotator + SubjectProfiler；旧 marks 读时推导退役；验收见 §2.2。
 - **P0-1 SplitMetadata 补全 + Catalog 共享事实层**：补 time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid；catalog 落 Postgres；查询能列出候选 split 并证明剪枝。
@@ -488,7 +489,7 @@ Node 0（当前）
 
 ## 10. 当前实现缺口（2026-12-22 更新）
 
-> 2026-12-22：2.2 节「统一标注层」与阶段 7 的 P0-0~P0-8 已立项但仍为 📋；其中涉及的新对象（Annotation/Taxonomy/SubjectProfiler、扩展后的 SplitMetadata、SearchPlan 等）在实现前不得当作现状引用。旧 marks 读时推导标记列为待退役。
+> 2026-12-22 排查：P0-0 仅首批（规则标注 + 表 + 基础抽屉/接口）与 P0-4 搜索主链部分落地，其余 P0 仍为 📋 / 🟡。**当前偏差、证据与修复顺序的唯一清单见 `docs/architecture-gap-audit-2026-12-22.md`（28 项 GAP，R0–R5）**；设计位对象在实现前不得当作现状引用，旧 marks 读时推导待退役。
 
 - ~~`last_crawled_msg_id` 仅一个最新游标~~（2026-12-21 阶段 1：`CrawlCheckpoint` 双游标 newest/oldest；旧字段保留作兜底）；
 - ~~群组无历史完成路径~~（2026-12-21 阶段 1：`CrawlCompletionPolicy::GroupProfile` 不抓全量历史，主体档案+活跃指标即 F）；
