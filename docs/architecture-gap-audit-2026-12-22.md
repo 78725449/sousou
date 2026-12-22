@@ -148,8 +148,9 @@
 - **B06**：`DocMapping v4` + `risk_tags`、既有媒体 kind / has_media / source_peer_id 查询消费。**仍缺**：category / tier / language fast field、facet / 聚合计数、phrase / exclude / range 业务化查询。
 - **C01**：已落 `VisibilityPolicy` / `VisibilityInput` / `VisibilityDecision`（Allow / Hide / Downrank / Label / AgeGate + reason_codes），`FilterPolicy` 已委托它处理 hidden / blacklisted / peer / SafeIos / minor 年龄信号；仍缺 Downrank / Label / AgeGate 与发现 / 详情全展示面接入。
 - **C04**：Bot 发现页 `recommendations_round` 现返回 `(items, degraded)`，榜单为空走热词补位并带 `rankings_unavailable_hot_fallback` / `discovery_unavailable` 标记（页面记录 warn，无用户界面变更）；仍缺独立指标与分类页回退。
-- **C03**：MiniApp 发现页已接 `POST /api/webapp/discovery/events`（验签用户；served / impression / click 统一写 traffic_events 并按用户+日去重），`feed.js` 在切换分类时回写 served、点击关键词时回写 click；仍缺日报曝光/点击回写。
+- **C03**：MiniApp 发现页已接 `POST /api/webapp/discovery/events`（验签用户；served / impression / click 统一写 traffic_events 并按用户+日去重），`feed.js` 在切换分类时回写 served、点击关键词时回写 click；日报入队时也已记 served（按用户+日去重），点击回写仍待 Telegram 侧能力。
 - **C02**：新增 `served` 事件层（按 task / 用户+日去重），与 page-1 impression 分离。**仍缺**：停写或重构既有机 organic impression 口径、搜索侧已看布隆等价去重、debunch / 探索 / 固定位选择器。
+- **D03**：已支持 `SOUSOU_NODE_ROLES`（`crawler / scheduler / ingress`，未设置时默认全部角色，兼容 Node 0）；仍缺共享 `RateLimitBudget`、独立 `TaskLease` 类型、共享更新队列。
 - **E05**：已清理孤儿文案并同步本次文档；后续每次交付仍需按清单核对。
 
 ### 5.3 尚未执行（下一轮必须继续）
@@ -159,7 +160,7 @@
 - **C03 收尾**：日报曝光 / 点击回写未接。
 - **D01**：`SourceAdapter` / `CrawlSource` 采集来源适配器化、第三方搜索群 / Bot / 关键词采集未实现。
 - **D02**：`SubjectCollector`、Bot 管理员权限快照、`channel_post` / 群消息增量采集未实现（`bot_is_admin` 仍为布尔值）。
-- **D03**：共享 `RateLimitBudget`、独立 `TaskLease` 类型、节点角色配置化、共享更新队列未做。
+- **D03 收尾**：共享 `RateLimitBudget`、独立 `TaskLease` 类型、共享更新队列未做（角色配置已落）。
 - **D04**：`DocProcessor` 入库模块化未抽离（本轮只做到标注单次计算 + 投影）。
 - **E01~E04**：ProductSurface / 共享 Pipeline 配置、SideEffect 异步、大文件分层拆分、通知资格链未做。
 

@@ -9,6 +9,7 @@ use crate::discovery::{
 };
 use crate::notify::enqueue_notify_job;
 use crate::traits::StorageRepository;
+use crate::traffic::{AttributionLevel, EntryKind, IdentitySource, TrafficEvent, TRAFFIC_EVENT_SERVED};
 use chrono::{DateTime, Datelike, Timelike, Utc};
 
 /// 日报数据（生成后直接作为 notify 模板变量）。
@@ -141,9 +142,30 @@ pub async fn enqueue_daily_digest(
     let digest = build_daily_digest(storage, uid, now).await;
     let vars = digest_notify_vars(&digest);
     let dedupe = format!("digest:{uid}:{}", digest.day);
-    enqueue_notify_job(storage, bot_username, uid, "daily_digest", vars, &dedupe, None)
+    let queued = enqueue_notify_job(storage, bot_username, uid, "daily_digest", vars, &dedupe, None)
         .await
-        .is_ok()
+        .is_ok();
+    if queued {
+        // 日报 served 层：入队即记一次投递意图（按用户+日去重）；点击回写需要 Telegram 侧能力，后续再补。
+        let now_utc = chrono::Utc::now();
+        let event = TrafficEvent {
+            event_type: TRAFFIC_EVENT_SERVED.to_string(),
+            occurred_at: Some(now_utc),
+            received_at: Some(now_utc),
+            tg_user_id: Some(uid),
+            identity_source: IdentitySource::BotApi.as_str().to_string(),
+            entry_kind: EntryKind::BotPrivate.as_str().to_string(),
+            surface: "daily_digest".to_string(),
+            bot_username: bot_username.to_string(),
+            target_kind: "digest".to_string(),
+            target_ref: digest.day.clone(),
+            attribution_level: AttributionLevel::Exact.as_str().to_string(),
+            ..TrafficEvent::default()
+        }
+        .with_dedupe(format!("digest_served:{uid}:{}", digest.day));
+        let _ = storage.record_traffic_events(&[event]).await;
+    }
+    queued
 }
 
 /// 每日定时入口（由 server 的周期任务在每天固定时间调用）：给所有订阅用户入队日报。

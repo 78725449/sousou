@@ -9,12 +9,34 @@ use tokio::time::{sleep, Duration};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
+use std::collections::HashSet;
+
+fn node_roles() -> Option<HashSet<String>> {
+    std::env::var("SOUSOU_NODE_ROLES").ok().and_then(|v| {
+        let set: HashSet<String> = v
+            .split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if set.is_empty() { None } else { Some(set) }
+    })
+}
+
+fn role_enabled(roles: &Option<HashSet<String>>, role: &str) -> bool {
+    match roles {
+        None => true,
+        Some(set) => set.contains("all") || set.contains("node-0") || set.contains(role),
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // reqwest uses rustls without a built-in provider; install ring once for every client.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let config = AppConfig::from_env();
+    let roles = node_roles();
+    info!(roles = ?roles, "Node roles (SOUSOU_NODE_ROLES; unset = all roles)");
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -60,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
     let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    if config.crawler_enabled {
+    if config.crawler_enabled && role_enabled(&roles, "crawler") {
         crawler.spawn_workers(config.crawler_concurrency, shutdown_rx.clone());
         } else {
         info!("Crawler paused (CRAWLER_ENABLED=false): nothing is fetched, queued tasks wait");
@@ -68,7 +90,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // 4. Periodic TGCred PageRank & Impersonation Scam Detector Cron Job
-    {
+    if role_enabled(&roles, "scheduler") {
         let eng = engine.clone();
         let mut rx = shutdown_rx.clone();
         let interval_secs = config.tgcred_recompute_interval_secs.max(60);
@@ -97,7 +119,7 @@ async fn main() -> anyhow::Result<()> {
 
     // 5.0 每日日报 Consumer：复用 bot_jobs / notify_templates，不新建通知层。
     // 北京时间 09:00 之后，每天为 digest_subscribed=true 的用户入队一次（dedupe_key 幂等）。
-    {
+    if role_enabled(&roles, "scheduler") {
         let eng = engine.clone();
         let mut rx = shutdown_rx.clone();
         let bot_username = config.bot_endpoints.first().map(|b| b.username.clone());
@@ -133,7 +155,7 @@ async fn main() -> anyhow::Result<()> {
         service.spawn_maintenance(shutdown_rx.clone());
     }
     // 5.1 统一收益引擎周期结算：按北京时间自然日聚合搜索收益 + 邀请奖励（幂等）。
-    {
+    if role_enabled(&roles, "scheduler") {
         let eng = engine.clone();
         let mut rx = shutdown_rx.clone();
         tokio::spawn(async move {
@@ -174,7 +196,9 @@ async fn main() -> anyhow::Result<()> {
         });
     }
     let bot_orchestrator = MultiBotOrchestrator::new(config.clone(), engine.clone(), payment.clone());
-    bot_orchestrator.spawn_all(shutdown_rx);
+    if role_enabled(&roles, "ingress") {
+        bot_orchestrator.spawn_all(shutdown_rx);
+    }
 
     // 6. Axum Web Admin API & White-Box Explain Console
     let admin_state = AdminState {
