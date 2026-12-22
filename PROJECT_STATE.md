@@ -16,6 +16,7 @@
 
 ## 已完成（最近）
 
+- **收口（2026-12-22）**：撤掉 Wave A 收尾时加的 4 个平行过滤字段 `media_kinds` / `posted_from` / `posted_to` / `exclude_risk_bits` 及其 lexical/FilterPolicy/测试（它们没有被任何入口使用，且与既有「分类按钮 / MiniApp 类型切换 = facets.kind + branch + category」契约平行）。搜索的界面型能力一律沿用原契约；标注投影字段（DocMapping v3 的 5 个 fast 字段）保留，供既有 kind/category/branch 过滤与后续内部策略使用。
 - **结果展示与链接回归（2026-12-22）**：撤掉先前提交的合成摘要 `snippet`（以及未提交的 rich_body 尝试）；Bot / MiniApp / Inline Query 结果统一为星索式直链：来源名（频道名/群组名，可点 → `t.me/<username>`）+ 标题（可点 → 采集到的内容 `t.me` 链接）；不再经 `/r/<token>` 或 `/api/traffic/open` 中转、不显示正文；移除搜索结果的结果级点击令牌（广告点击令牌保留）；MiniApp 点赞不再携带 doc `traffic_token`；新增渲染测试 `result_links_are_direct_tme_links_for_title_and_source`。
 - **Wave B 第一项 · P0-4 失败分类 + FailOpenPolicy + 备份管线（2026-12-22）**：新增 `sousou-core::resilience`（SearchFailureKind / classify_search_error / fail_open_policy：客户端/安全/配置 fail-loud，超时/来源不可用/内部可 fail-open）；`SearchResponse` 新增 `degraded` / `degraded_reason`；`HomeMixerPipeline::execute` 主链路失败且策略允许时自动走 `execute_backup`（仅词法源、无画像/广告/副作用，沿用过滤/评分/槽位），返回降级标记；新增 core 单测与集成测试 `backup_search_pipeline_is_degraded_lexical_only`。
 - **Wave A 收尾（2026-12-22）**：`SearchRequest` 新增 `media_kinds` / `posted_from` / `posted_to` / `exclude_risk_bits` 四个过滤字段（serde 默认不改变旧调用）；lexical 检索用 DocMapping v3 的 `media_kind` / `posted_at` fast+indexed 字段做查询前预过滤，`FilterPolicy` 同口径约束向量候选（`exclude_risk_bits` 用标注风险位后过滤）；`RankedHit` 新增纯文本 `snippet`（命中词窗口 ≤90 字符），Bot 搜索结果与 MiniApp 结果卡优先展示；新增 lexical 过滤测试与 snippet 单测。

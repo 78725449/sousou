@@ -291,37 +291,6 @@ impl FilterPolicy {
                 }
             }
 
-            // 标注投影字段过滤（与 lexical 预过滤同一口径；向量候选同样受约束）。
-            if !req.media_kinds.is_empty() {
-                let media_kind = match doc.doc_kind {
-                    DocKind::Video => "video",
-                    DocKind::Photo => "photo",
-                    DocKind::Audio => "audio",
-                    DocKind::File => "file",
-                    DocKind::Sticker => "sticker",
-                    _ => "none",
-                };
-                if !req.media_kinds.iter().any(|k| k.trim().eq_ignore_ascii_case(media_kind)) {
-                    continue;
-                }
-            }
-            if let Some(from) = req.posted_from {
-                if doc.published_at.timestamp() < from {
-                    continue;
-                }
-            }
-            if let Some(to) = req.posted_to {
-                if doc.published_at.timestamp() > to {
-                    continue;
-                }
-            }
-            if req.exclude_risk_bits != 0 {
-                let bits = risk_bits_from_annotations(&crate::annotators::annotate_document(doc, false));
-                if bits & req.exclude_risk_bits != 0 {
-                    continue;
-                }
-            }
-
             // Safe-iOS bot protection: shield main bot from explicit NSFW items
             let adult_peer = features.peers.get(&doc.peer_id).is_some_and(|p| p.is_nsfw);
             if req.bot_profile == BotProfileMode::SafeIos && (doc.is_nsfw || adult_peer) {
