@@ -1,4 +1,4 @@
-﻿import { h, toast, formDialog } from '../core.js';
+import { h, toast, formDialog } from '../core.js';
 import {
   editorState, loadBotMenu, selectBot, newBlankDoc, ensureDoc, ensureDocShape, ensurePage,
   nodeByKey, hasChildren, childrenOf, nodeDepth, nodeAction, addNode, removeNode, duplicateNode,
@@ -94,20 +94,29 @@ export async function renderBots() {
   loading = false;
 
   const top = h('div', { class: 'menu-editor-top' });
-  const layout = h('div', { class: 'menu-layout' });
+  const workspace = h('div', { class: 'menu-workspace' });
   const outline = h('aside', { class: 'menu-outline' });
-  const center = h('div', { class: 'menu-center' });
+  const phoneStage = h('section', { class: 'phone-stage' });
   const lintBar = h('div', { class: 'menu-lint-bar' });
-  const phoneRoot = h('div');
-  const inspector = h('aside', { class: 'menu-inspector' });
-  layout.append(outline, center, inspector);
-  center.append(lintBar, phoneRoot);
-  pageRoot.append(h('div', { class: 'menu-editor' }, top, layout));
+  const phoneRoot = h('div', { class: 'phone-mount' });
+  const inspector = h('aside', { class: 'bot-inspector' });
+  const designer = h('div', { class: 'bot-designer' }, phoneStage, inspector);
+  phoneStage.append(lintBar, phoneRoot);
+  workspace.append(outline, designer);
+  pageRoot.append(h('div', { class: 'menu-editor' }, top, workspace));
 
   const handlers = {
     changed: () => { markChanged(); updateTopStatus(); },
     rerender: () => { renderOutline(); renderInspectorPane(); renderLintBar(); },
     rerenderSoon: () => { if (handlers._outlineTimer) clearTimeout(handlers._outlineTimer); handlers._outlineTimer = setTimeout(() => { renderOutline(); }, 400); },
+    rerenderPhone: () => { if (editorState.doc) { phoneRoot.replaceChildren(); renderPhone(phoneRoot, handlers); } },
+    onGoUp: () => {
+      const pk = editorState.pageKey || 'root';
+      if (!pk.startsWith('p:')) return;
+      const owner = nodeByKey(pk.slice(2));
+      editorState.pageKey = owner?.page_key || 'root';
+      editorState.selectedNodeKey = null; renderAll(); refreshPreview();
+    },
     onSelectNode: (key) => { editorState.selectedNodeKey = key || null; renderAll(); refreshPreview(); },
     onEnterNode: (key) => {
       editorState.pageKey = internalPageKey(key);
@@ -209,8 +218,8 @@ export async function renderBots() {
 
   function updateTopStatus() {
     if (!top.isConnected) return;
-    const status = top.querySelector('[data-save-status]');
-    if (status) status.textContent = editorState.saving ? '保存中…' : (editorState.hasMenu ? '已自动保存' : '尚未保存');
+    const saveText = editorState.saving ? '保存中…' : (editorState.hasMenu ? '已自动保存' : '尚未保存');
+    document.querySelectorAll('[data-save-status]').forEach((el) => { el.textContent = saveText; });
     const pub = top.querySelector('[data-publish-btn]');
     if (pub) pub.disabled = !editorState.hasMenu || Boolean(editorState.lint?.errors?.length);
   }
@@ -371,7 +380,7 @@ export async function renderBots() {
 
   function renderAll() {
     top.parentElement && renderTop();
-    layout.className = `menu-layout${editorState.outlineOpen ? '' : ' no-outline'}`;
+    workspace.className = `menu-workspace${editorState.outlineOpen ? '' : ' no-outline'}`;
     renderOutline();
     renderCenter();
     renderInspectorPane();

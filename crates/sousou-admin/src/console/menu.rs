@@ -137,6 +137,8 @@ pub(super) async fn admin_get_bot_menu(
         _ => (Value::Null, false, Value::Null),
     };
     let default_doc = serde_json::to_value(sousou_bot::menu::defaults::default_menu_doc()).unwrap_or_else(|_| json!({}));
+    let brand = sousou_bot::brand::load(&st.engine).await;
+    let menu_button_text = brand.menu_button_text();
     Ok(Json(json!({
         "system_bots": bots,
         "bot_username": selected,
@@ -149,6 +151,8 @@ pub(super) async fn admin_get_bot_menu(
         "followers_count": follower_count(&st, &selected).await,
         "default_doc": default_doc,
         "schema": sousou_bot::menu::registry::schema_json(),
+        "brand": brand,
+        "menu_button_text": menu_button_text,
         "lint": lint,
     })))
 }

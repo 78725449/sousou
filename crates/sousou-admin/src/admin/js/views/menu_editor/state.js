@@ -1,4 +1,4 @@
-﻿import { api } from '../../core.js';
+import { api } from '../../core.js';
 
 const B62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
@@ -92,9 +92,16 @@ export function currentBot() {
 
 export async function loadBotMenu(bot) {
   const q = bot ? `?bot=${encodeURIComponent(bot)}` : '';
-  const data = await api(`/api/admin/bot-menu${q}`);
+  const [data, runtimeSchema] = await Promise.all([
+    api(`/api/admin/bot-menu${q}`),
+    api('/api/admin/orchestration-schema').catch(() => ({})),
+  ]);
   editorState.data = data;
-  editorState.schema = data.schema || { modules: [], blocks: [], actions: [], system_actions: [] };
+  editorState.schema = {
+    ...(data.schema || { modules: [], blocks: [], actions: [], system_actions: [] }),
+    reply_keyboard: Array.isArray(runtimeSchema.reply_keyboard) ? runtimeSchema.reply_keyboard : [],
+    input_field_placeholder: runtimeSchema.input_field_placeholder || '🔍 输入关键词搜索...',
+  };
   editorState.systemBots = Array.isArray(data.system_bots) ? data.system_bots : [];
   editorState.bot = data.bot_username || bot || '';
   editorState.hasMenu = Boolean(data.has_menu);
@@ -377,7 +384,7 @@ export async function refreshPreview() {
   const target = previewTarget();
   const qs = new URLSearchParams({ bot: editorState.bot, mode: editorState.previewMode || 'draft', uid: '0', name: '超级管理员' });
   if (target.node_key) qs.set('node_key', target.node_key);
-  else qs.set('page_key', target.page_key);
+  else if (target.page_key && target.page_key !== 'root') qs.set('page_key', target.page_key);
   try {
     const res = await api(`/api/admin/menu-preview?${qs.toString()}`);
     editorState.preview = res.kind === 'root' ? res.root : res.page;

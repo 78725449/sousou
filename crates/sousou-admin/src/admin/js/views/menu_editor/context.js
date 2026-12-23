@@ -1,4 +1,4 @@
-﻿import { h } from '../../core.js';
+import { h } from '../../core.js';
 import { hasChildren, nodeByKey, nodeDepth } from './state.js';
 
 let closeCurrent = null;
@@ -34,12 +34,12 @@ export function showContextMenu(ev, nodeKey, handlers) {
     add('＋ 返回首页', () => handlers.onQuickNav?.(null, 'nav_home'));
   }
 
-  const menu = h('div', { class: 'menu-context', role: 'menu' });
+  const menu = h('div', { class: 'phone-ctx-menu', role: 'menu' });
   for (const item of items) {
-    if (item.separator) { menu.append(h('div', { class: 'menu-context-sep' })); continue; }
+    if (item.separator) { menu.append(h('div', { class: 'phone-ctx-sep' })); continue; }
     menu.append(h('button', {
       type: 'button',
-      class: `menu-context-item${item.danger ? ' is-danger' : ''}`,
+      class: `phone-ctx-item${item.danger ? ' danger' : ''}`,
       text: item.label,
       onclick: (e) => { e.stopPropagation(); closeContextMenu(); item.fn(); },
     }));
