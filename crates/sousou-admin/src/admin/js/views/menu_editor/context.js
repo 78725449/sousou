@@ -16,7 +16,6 @@ export function showContextMenu(ev, nodeKey, handlers) {
   const sep = () => items.push({ separator: true });
 
   if (node) {
-    add('编辑按钮', () => handlers.onSelectNode?.(node.node_key));
     if (hasChildren(node.node_key)) add('进入内部页', () => handlers.onEnterNode?.(node.node_key));
     if (depth < 3) add('加子按钮', () => handlers.onAddChild?.(node.node_key));
     add('在此后插入', () => handlers.onInsertAfter?.(node.node_key, false));

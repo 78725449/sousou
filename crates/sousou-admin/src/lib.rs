@@ -468,7 +468,6 @@ fn dashboard_module(path: &str) -> Option<&'static str> {
         "views/menu_editor/state.js" => include_str!("admin/js/views/menu_editor/state.js"),
         "views/menu_editor/phone.js" => include_str!("admin/js/views/menu_editor/phone.js"),
         "views/menu_editor/context.js" => include_str!("admin/js/views/menu_editor/context.js"),
-        "views/menu_editor/palette.js" => include_str!("admin/js/views/menu_editor/palette.js"),
         "views/menu_editor/inspector.js" => include_str!("admin/js/views/menu_editor/inspector.js"),
         "views/bots.js" => include_str!("admin/js/views/bots.js"),
         _ => return None,

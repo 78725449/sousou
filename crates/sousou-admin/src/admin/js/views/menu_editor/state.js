@@ -33,6 +33,7 @@ export const editorState = {
   previewUid: 0,
   previewName: '普通用户',
   preview: null,
+  livePreview: null,
   lint: null,
   saving: false,
   saveTimer: null,
@@ -114,6 +115,7 @@ export async function loadBotMenu(bot) {
   editorState.selectedNodeKey = null;
   editorState.selectedBlockKey = null;
   editorState.preview = null;
+  editorState.livePreview = null;
   return data;
 }
 
@@ -364,13 +366,6 @@ export function pathTrail(pageKey) {
 }
 
 export function previewTarget() {
-  const sel = editorState.selectedNodeKey ? nodeByKey(editorState.selectedNodeKey) : null;
-  if (sel && !hasChildren(sel.node_key)) {
-    const action = nodeAction(sel);
-    if (action && (action.verb === 'open_page' || action.verb === 'run')) {
-      return { node_key: sel.node_key };
-    }
-  }
   return { page_key: editorState.pageKey || 'root' };
 }
 

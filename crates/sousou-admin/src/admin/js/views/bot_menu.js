@@ -1,4 +1,4 @@
-import { h, toast, formDialog } from '../core.js';
+import { h, api, safeUrl, toast, formDialog } from '../core.js';
 import {
   editorState, loadBotMenu, selectBot, newBlankDoc, ensureDoc, ensureDocShape, ensurePage,
   nodeByKey, hasChildren, childrenOf, nodeDepth, nodeAction, addNode, removeNode, duplicateNode,
@@ -8,13 +8,9 @@ import {
 } from './menu_editor/state.js';
 import { renderPhone } from './menu_editor/phone.js';
 import { showContextMenu, closeContextMenu } from './menu_editor/context.js';
-import { openPalette } from './menu_editor/palette.js';
 import { renderInspector } from './menu_editor/inspector.js';
 
 
-function previewButtonHandler(btn) {
-  toast('这是功能页内部按钮，由功能模块提供；菜单编排只需要配置进入这个页面的入口。');
-}
 
 function openHistoryModal(onDone) {
   const modal = h('div', { class: 'menu-modal-backdrop' });
@@ -105,79 +101,255 @@ export async function renderBots() {
   workspace.append(outline, designer);
   pageRoot.append(h('div', { class: 'menu-editor' }, top, workspace));
 
+  function renderPhonePane() {
+    if (!editorState.doc) return;
+    phoneRoot.replaceChildren();
+    renderPhone(phoneRoot, handlers);
+  }
+
+  function commitNow() {
+    markChanged();
+    if (editorState.saveTimer) { clearTimeout(editorState.saveTimer); editorState.saveTimer = null; }
+    renderAll();
+    saveNow().catch(() => {});
+  }
+
+  function liveSnapshot(entry) {
+    const { stack, ...rest } = entry;
+    return rest;
+  }
+
+  function pushLive(entry) {
+    const stack = editorState.livePreview ? [...(editorState.livePreview.stack || []), liveSnapshot(editorState.livePreview)] : [];
+    editorState.livePreview = { ...entry, stack };
+    renderPhonePane();
+  }
+
+  function popLive() {
+    const live = editorState.livePreview;
+    if (!live) return;
+    const stack = Array.isArray(live.stack) ? live.stack.slice() : [];
+    const prev = stack.pop();
+    editorState.livePreview = prev ? { ...prev, stack } : null;
+    renderPhonePane();
+  }
+
+  function exitLive() {
+    if (!editorState.livePreview) return;
+    editorState.livePreview = null;
+    renderPhonePane();
+  }
+
+  async function openLiveCapability(capability, args = '', label = '') {
+    if (!capability) return;
+    if (capability === 'nav.start' || capability === 'nav.home') {
+      editorState.livePreview = null;
+      editorState.pageKey = 'root';
+      editorState.selectedNodeKey = null;
+      renderAll();
+      refreshPreview();
+      return;
+    }
+    if (capability === 'nav.back') {
+      if ((editorState.livePreview?.stack || []).length) popLive(); else exitLive();
+      return;
+    }
+    try {
+      const qs = new URLSearchParams({
+        bot: editorState.bot, mode: editorState.previewMode || 'draft',
+        uid: String(editorState.previewUid || 0), name: editorState.previewName || '超级管理员',
+        capability, args: args || '',
+      });
+      const res = await api(`/api/admin/menu-preview?${qs.toString()}`);
+      if (!res || res.kind !== 'page' || !res.page) throw new Error('empty response');
+      pushLive({ kind: 'capability', page: res.page, capability, args: args || '', label: label || capability });
+    } catch (e) {
+      toast(`该功能暂无独立页面预览（${e?.message || e}）`, 'error');
+    }
+  }
+
+  async function openLiveNodePreview(node) {
+    if (!node) return;
+    try {
+      const qs = new URLSearchParams({
+        bot: editorState.bot, mode: editorState.previewMode || 'draft',
+        uid: String(editorState.previewUid || 0), name: editorState.previewName || '超级管理员',
+        node_key: node.node_key,
+      });
+      const res = await api(`/api/admin/menu-preview?${qs.toString()}`);
+      if (!res || res.kind !== 'page' || !res.page) throw new Error('empty response');
+      pushLive({ kind: 'node', page: res.page, label: node.icon ? `${node.icon}${node.label ? ' ' + node.label : ''}` : (node.label || '按钮预览') });
+    } catch (e) {
+      toast(`该按钮暂无独立页面预览（${e?.message || e}）`, 'error');
+    }
+  }
+
+  async function openSearchCallbackPreview(callback) {
+    const live = editorState.livePreview;
+    const keyword = live && live.kind === 'message' ? live.input : '';
+    if (!keyword) { toast('请先在预览手机里发送关键词，再点结果翻页', 'error'); return; }
+    try {
+      const res = await api('/api/admin/bot-simulate', {
+        method: 'POST',
+        body: { text: keyword, callback, uid: Number(editorState.previewUid || 0), name: editorState.previewName || '超级管理员' },
+      });
+      if (!res || !res.page) throw new Error('empty response');
+      pushLive({ kind: 'message', page: res.page, input: keyword, label: keyword });
+    } catch (e) {
+      toast(`搜索翻页预览失败：${e?.message || e}`, 'error');
+    }
+  }
+
+  async function simulateInput(raw) {
+    const text = String(raw == null ? '' : raw).trim();
+    if (!text) return;
+    try {
+      const res = await api('/api/admin/bot-simulate', {
+        method: 'POST',
+        body: { text, uid: Number(editorState.previewUid || 0), name: editorState.previewName || '超级管理员' },
+      });
+      if (!res || !res.page) throw new Error('empty response');
+      editorState.livePreview = null;
+      pushLive({ kind: 'message', page: res.page, input: text, label: text });
+    } catch (e) {
+      toast(`预览发送失败：${e?.message || e}`, 'error');
+    }
+  }
+
+  function handleModuleButton(btn) {
+    if (!btn) return;
+    if (btn.kind === 'url' || btn.kind === 'webapp') {
+      const u = safeUrl(btn.url || '');
+      if (u) window.open(u, '_blank', 'noopener,noreferrer');
+      else toast('按钮链接无效');
+      return;
+    }
+    const cb = typeof btn.callback === 'string' ? btn.callback : '';
+    if (cb.startsWith('a:')) {
+      const rest = cb.slice(2);
+      const idx = rest.indexOf(':');
+      const capability = idx < 0 ? rest : rest.slice(0, idx);
+      const args = idx < 0 ? '' : rest.slice(idx + 1);
+      openLiveCapability(capability, args, btn.text || '');
+      return;
+    }
+    if (cb.startsWith('s:')) {
+      openSearchCallbackPreview(cb);
+      return;
+    }
+    if (cb.startsWith('m:')) {
+      const key = cb.slice(2).split(':')[0];
+      if (nodeByKey(key)) { handlers.onPhoneButtonClick(key); return; }
+    }
+    toast(`预览按钮：${btn.text || ''}`);
+  }
+
   const handlers = {
     changed: () => { markChanged(); updateTopStatus(); },
     rerender: () => { renderOutline(); renderInspectorPane(); renderLintBar(); },
     rerenderSoon: () => { if (handlers._outlineTimer) clearTimeout(handlers._outlineTimer); handlers._outlineTimer = setTimeout(() => { renderOutline(); }, 400); },
-    rerenderPhone: () => { if (editorState.doc) { phoneRoot.replaceChildren(); renderPhone(phoneRoot, handlers); } },
+    rerenderPhone: renderPhonePane,
     onGoUp: () => {
+      editorState.livePreview = null;
       const pk = editorState.pageKey || 'root';
       if (!pk.startsWith('p:')) return;
       const owner = nodeByKey(pk.slice(2));
-      editorState.pageKey = owner?.page_key || 'root';
-      editorState.selectedNodeKey = null; renderAll(); refreshPreview();
+      const nextPk = owner?.page_key || 'root';
+      editorState.pageKey = nextPk;
+      const nextOwner = nextPk.startsWith('p:') ? nodeByKey(nextPk.slice(2)) : null;
+      editorState.selectedNodeKey = nextOwner?.node_key || null;
+      renderAll();
+      refreshPreview();
     },
-    onSelectNode: (key) => { editorState.selectedNodeKey = key || null; renderAll(); refreshPreview(); },
+    onPhoneBack: () => {
+      if (editorState.livePreview) {
+        if ((editorState.livePreview.stack || []).length) popLive(); else exitLive();
+        return;
+      }
+      handlers.onGoUp();
+    },
+    onExitLive: exitLive,
+    onSelectNode: (key) => {
+      editorState.livePreview = null;
+      editorState.selectedNodeKey = key || null;
+      renderAll();
+    },
     onEnterNode: (key) => {
+      editorState.livePreview = null;
       editorState.pageKey = internalPageKey(key);
       editorState.selectedNodeKey = key;
-      renderAll(); refreshPreview();
+      renderAll();
+      refreshPreview();
     },
     onPhoneButtonClick: (key) => {
       const node = nodeByKey(key);
       if (!node) return;
+      editorState.livePreview = null;
       if (hasChildren(key)) {
         editorState.pageKey = internalPageKey(key);
         editorState.selectedNodeKey = key;
+        renderAll();
+        refreshPreview();
       } else {
         editorState.selectedNodeKey = key;
+        renderAll();
+        const action = nodeAction(node);
+        if (action && (action.verb === 'open_page' || action.verb === 'run')) openLiveNodePreview(node);
       }
-      renderAll(); refreshPreview();
     },
     onStageClick: () => {
+      if (editorState.livePreview) { exitLive(); return; }
       if (editorState.selectedNodeKey) {
         editorState.selectedNodeKey = null;
-        renderAll(); refreshPreview();
+        renderAll();
       }
     },
-    onModuleButton: previewButtonHandler,
-    onContextMenu: (ev, nodeKey) => showContextMenu(ev, nodeKey, handlers),
+    onModuleButton: handleModuleButton,
+    onSimulateInput: simulateInput,
+    onContextMenu: (ev, nodeKey) => {
+      if (editorState.livePreview) return;
+      if (nodeKey && editorState.selectedNodeKey !== nodeKey) {
+        editorState.selectedNodeKey = nodeKey;
+        renderAll();
+      }
+      showContextMenu(ev, nodeKey, handlers);
+    },
     onAddButton: (opts = {}) => {
       if (!editorState.doc) return;
-      openPalette({ pageKey: editorState.pageKey || 'root', onPick: (choice) => {
-        const ref = choice ? genActionRefFromChoice(choice) : null;
-        const node = addNode(editorState.pageKey || 'root', { ...opts, ref });
-        editorState.selectedNodeKey = node.node_key;
-        markChanged(); renderAll(); saveNow().catch(() => {});
-      } });
+      editorState.livePreview = null;
+      const node = addNode(editorState.pageKey || 'root', { ...opts });
+      editorState.selectedNodeKey = node.node_key;
+      commitNow();
     },
     onAddChild: (nodeKey) => {
       const node = nodeByKey(nodeKey);
       if (!node || nodeDepth(nodeKey) >= 3) { toast('菜单最多三级，这个按钮不能再加子按钮。'); return; }
+      editorState.livePreview = null;
       const pk = convertToContainer(node);
+      const child = addNode(pk, {});
       editorState.pageKey = pk;
-      editorState.selectedNodeKey = nodeKey;
-      markChanged(); renderAll();
-      openPalette({ pageKey: pk, onPick: (choice) => {
-        const ref = choice ? genActionRefFromChoice(choice) : null;
-        const child = addNode(pk, { ref });
-        editorState.selectedNodeKey = child.node_key;
-        markChanged(); renderAll(); saveNow().catch(() => {});
-      } });
+      editorState.selectedNodeKey = child.node_key;
+      commitNow();
+    },
+    onConvertContainer: (nodeKey) => {
+      const node = nodeByKey(nodeKey);
+      if (!node) return;
+      editorState.livePreview = null;
+      convertToContainer(node);
+      commitNow();
     },
     onInsertAfter: (nodeKey, newRow) => {
       const node = nodeByKey(nodeKey);
       if (!node) return;
-      openPalette({ pageKey: node.page_key, onPick: (choice) => {
-        const ref = choice ? genActionRefFromChoice(choice) : null;
-        const created = addNode(node.page_key, { afterNodeKey: nodeKey, newRow, ref });
-        editorState.selectedNodeKey = created.node_key;
-        markChanged(); renderAll(); saveNow().catch(() => {});
-      } });
+      editorState.livePreview = null;
+      const created = addNode(node.page_key, { afterNodeKey: nodeKey, newRow });
+      editorState.selectedNodeKey = created.node_key;
+      commitNow();
     },
     onQuickNav: (nodeKey, verb) => {
       const pageKey = nodeKey ? nodeByKey(nodeKey)?.page_key : (editorState.pageKey || 'root');
       if (!pageKey) return;
+      editorState.livePreview = null;
       const ref = genActionRefFromChoice({ module_key: 'system', verb, target: '' });
       const node = addNode(pageKey, {
         label: verb === 'nav_back' ? '返回上一页' : '返回首页',
@@ -186,15 +358,16 @@ export async function renderBots() {
         afterNodeKey: nodeKey || null,
       });
       editorState.selectedNodeKey = node.node_key;
-      markChanged(); renderAll(); saveNow().catch(() => {});
+      commitNow();
     },
     onDuplicate: (nodeKey) => {
       const node = nodeByKey(nodeKey);
       if (!node) return;
+      editorState.livePreview = null;
       const clone = duplicateNode(nodeKey, { afterNodeKey: nodeKey });
       if (clone) {
         editorState.selectedNodeKey = clone.node_key;
-        markChanged(); renderAll(); saveNow().catch(() => {});
+        commitNow();
       }
     },
     onDelete: (nodeKey) => {
@@ -202,16 +375,15 @@ export async function renderBots() {
       if (!node) return;
       const hasInner = hasChildren(nodeKey);
       if (!confirm(`确认删除按钮「${node.icon || ''}${node.label || '未命名'}」？${hasInner ? '它下面的内部页和全部子按钮也会一起删除。' : ''}`)) return;
+      editorState.livePreview = null;
       removeNode(nodeKey);
       editorState.selectedNodeKey = null;
-      markChanged(); renderAll(); saveNow().catch(() => {});
+      commitNow();
     },
-  };
-  editorState._handlers = handlers;
+  };  editorState._handlers = handlers;
   editorState.onPreview = () => {
-    if (!editorState.preview) return;
-    phoneRoot.replaceChildren();
-    renderPhone(phoneRoot, handlers);
+    if (!editorState.preview && !editorState.livePreview) return;
+    renderPhonePane();
   };
   editorState.onLint = () => { renderLintBar(); updateTopStatus(); };
   editorState.onSaved = () => { updateTopStatus(); };
@@ -291,6 +463,7 @@ export async function renderBots() {
       const build = (node) => {
         const active = editorState.selectedNodeKey === node.node_key || editorState.pageKey === internalPageKey(node.node_key);
         const item = h('button', { type: 'button', class: `menu-outline-item${active ? ' is-active' : ''}`, onclick: () => {
+          editorState.livePreview = null;
           if (hasChildren(node.node_key)) {
             editorState.pageKey = internalPageKey(node.node_key);
             editorState.selectedNodeKey = node.node_key;
@@ -378,7 +551,7 @@ export async function renderBots() {
       phoneRoot.append(empty);
       return;
     }
-    renderPhone(phoneRoot, handlers);
+    renderPhonePane();
   }
 
   function renderAll() {

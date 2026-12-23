@@ -1,6 +1,8 @@
 import { h, s, safeUrl, toast } from '../../core.js';
 import { editorState, nodeByKey, hasChildren, childrenOf } from './state.js';
 
+let composerDraft = '';
+
 export function decodeTelegramEntities(text) {
   return String(text == null ? '' : text)
     .replace(/&lt;/g, '<')
@@ -63,7 +65,7 @@ function menuButtonText() {
 function labelOfNode(node) {
   const icon = String(node.icon || '').trim();
   const label = String(node.label || '').trim();
-  return icon && label ? `${icon} ${label}` : (icon || label || 'Button');
+  return icon && label ? `${icon} ${label}` : (icon || label || '未命名按钮');
 }
 
 function pageQuote() {
@@ -73,20 +75,12 @@ function pageQuote() {
   return '/start';
 }
 
-function disabledBySlot(pageKey) {
-  const bySlot = new Map();
-  for (const n of childrenOf(pageKey || 'root')) {
-    if (n.enabled !== false) continue;
-    const slot = Number(n.slot) || 0;
-    if (!bySlot.has(slot)) bySlot.set(slot, []);
-    bySlot.get(slot).push(n);
-  }
-  return [...bySlot.entries()].sort((a, b) => a[0] - b[0]).map((e) => e[1]);
-}
 
 export function renderPhone(root, handlers) {
   const pageKey = editorState.pageKey || 'root';
-  const preview = editorState.preview || { text: 'Loading...', rows: [], hint_text: '' };
+  const live = editorState.livePreview;
+  const isLive = Boolean(live);
+  const preview = (live && live.page) || editorState.preview || { text: 'Loading...', rows: [], hint_text: '' };
   const screen = h('div', { class: 'phone-screen' });
   screen.addEventListener('wheel', (e) => {
     const scroller = screen.querySelector('.phone-chat');
@@ -97,31 +91,34 @@ export function renderPhone(root, handlers) {
     e.preventDefault();
   }, { passive: false });
 
-  const backDisabled = pageKey === 'root';
+  const backDisabled = !isLive && pageKey === 'root';
   screen.append(h('div', { class: 'phone-chat-head' },
     h('button', {
       type: 'button', class: 'phone-back', title: '返回上一级', 'aria-label': '返回上一级', text: '‹',
-      disabled: backDisabled, onclick: () => handlers.onGoUp?.(),
+      disabled: backDisabled, onclick: () => handlers.onPhoneBack?.(),
     }),
     h('div', { class: 'phone-avatar', text: brandInitial() }),
     h('div', { class: 'phone-chat-title' },
       h('b', { text: `@${editorState.bot || 'bot'}` }),
-      h('span', { text: 'Bot 主菜单 · 实时预览' })),
+      h('span', { text: isLive ? `实时交互${live.label ? ' · ' + live.label : ''}` : 'Bot 主菜单 · 实时预览' })),
     h('span', { class: 'phone-head-ico', text: '🔍' }),
-    h('span', { class: 'phone-head-ico', text: '⋮' })));
+    isLive
+      ? h('button', { type: 'button', class: 'phone-head-exit', text: '↩ 编排', title: '退出实时预览，返回编排', onclick: () => handlers.onExitLive?.() })
+      : h('span', { class: 'phone-head-ico', text: '⋮' })));
 
   const chat = h('div', {
     class: 'phone-chat',
-    onclick: () => handlers.onStageClick?.(),
-    oncontextmenu: (e) => { e.preventDefault(); handlers.onContextMenu?.(e, null); },
+    onclick: () => { if (!isLive) handlers.onStageClick?.(); },
+    oncontextmenu: (e) => { e.preventDefault(); if (!isLive) handlers.onContextMenu?.(e, null); },
   });
+  const initialText = isLive && live.kind === 'message' && live.input ? live.input : '/start';
   chat.append(h('div', { class: 'phone-out-row' },
-    h('div', { class: 'phone-out-bubble' }, h('span', { text: '/start' }), h('small', { text: '✓✓' }))));
+    h('div', { class: 'phone-out-bubble' }, h('span', { text: initialText }), h('small', { text: '✓✓' }))));
 
   const card = h('div', { class: 'phone-bot-card' });
   card.append(h('div', { class: 'phone-quote' },
     h('div', { class: 'phone-quote-name', text: '超级管理员' }),
-    h('div', { class: 'phone-quote-text', text: pageQuote() })));
+    h('div', { class: 'phone-quote-text', text: live && live.kind === 'message' && live.input ? live.input : pageQuote() })));
   const textEl = h('div', { class: 'phone-text' });
   renderTelegramHtml(textEl, preview.text || '（该页面暂无正文）');
   card.append(h('div', { class: 'phone-text-area' }, textEl));
@@ -132,15 +129,15 @@ export function renderPhone(root, handlers) {
   for (const row of rows) {
     const rowEl = h('div', { class: 'phone-kb-row' });
     for (const btn of row) {
-      const nk = btn.node_key || null;
+      const nk = !isLive ? (btn.node_key || null) : null;
       const node = nk ? nodeByKey(nk) : null;
       if (nk && node) shown.add(nk);
-      const label = btn.text || (node ? labelOfNode(node) : 'Button');
+      const label = node ? labelOfNode(node) : (btn.text || '未命名按钮');
       const btnEl = h('button', {
         type: 'button',
-        class: 'phone-kb-btn' + (nk && editorState.selectedNodeKey === nk ? ' is-selected' : '') + (node && node.enabled === false ? ' is-off' : ''),
+        class: 'phone-kb-btn' + (nk && editorState.selectedNodeKey === nk ? ' is-selected' : '') + (node && node.enabled === false ? ' is-off' : '') + (!nk ? ' is-real' : '') + (node && !node.action_key && !hasChildren(nk) ? ' is-draft' : ''),
         'data-node-key': nk || '',
-        title: nk ? '左键选择 / 进入；右键编辑' : '功能页内部按钮',
+        title: nk ? '左键选择 / 进入；右键编辑' : (isLive ? '实时预览按钮' : '页面功能按钮'),
         onclick: (ev) => {
           ev.stopPropagation();
           if (nk) handlers.onPhoneButtonClick?.(nk);
@@ -148,7 +145,7 @@ export function renderPhone(root, handlers) {
         },
         oncontextmenu: (ev) => {
           ev.preventDefault(); ev.stopPropagation();
-          handlers.onContextMenu?.(ev, nk);
+          if (nk) handlers.onContextMenu?.(ev, nk);
         },
       },
         h('span', { class: 'kb-label', text: label }),
@@ -157,25 +154,39 @@ export function renderPhone(root, handlers) {
     }
     if (rowEl.childNodes.length) kb.append(rowEl);
   }
-  for (const group of disabledBySlot(pageKey)) {
-    const list = group.filter((n) => !shown.has(n.node_key));
-    if (!list.length) continue;
-    const rowEl = h('div', { class: 'phone-kb-row' });
-    for (const node of list) {
-      rowEl.append(h('button', {
-        type: 'button', class: 'phone-kb-btn is-off' + (editorState.selectedNodeKey === node.node_key ? ' is-selected' : ''),
-        'data-node-key': node.node_key, title: '已停用按钮（仍可编辑）',
-        onclick: (ev) => { ev.stopPropagation(); handlers.onPhoneButtonClick?.(node.node_key); },
-        oncontextmenu: (ev) => { ev.preventDefault(); ev.stopPropagation(); handlers.onContextMenu?.(ev, node.node_key); },
-      }, h('span', { class: 'kb-label', text: labelOfNode(node) }), h('span', { class: 'kb-off-tag', text: '停用' })));
+  if (!isLive) {
+    const bySlot = new Map();
+    for (const node of childrenOf(pageKey)) {
+      if (shown.has(node.node_key)) continue;
+      const slot = Number(node.slot) || 0;
+      if (!bySlot.has(slot)) bySlot.set(slot, []);
+      bySlot.get(slot).push(node);
     }
-    kb.append(rowEl);
+    for (const list of [...bySlot.entries()].sort((a, b) => a[0] - b[0]).map((e) => e[1])) {
+      if (!list.length) continue;
+      const rowEl = h('div', { class: 'phone-kb-row' });
+      for (const node of list) {
+        const off = node.enabled === false;
+        rowEl.append(h('button', {
+          type: 'button',
+          class: 'phone-kb-btn' + (off ? ' is-off' : (!node.action_key && !hasChildren(node.node_key) ? ' is-draft' : '')) + (editorState.selectedNodeKey === node.node_key ? ' is-selected' : ''),
+          'data-node-key': node.node_key,
+          title: off ? '已停用按钮（仍可编辑）' : '未配置功能的按钮（点击编辑）',
+          onclick: (ev) => { ev.stopPropagation(); handlers.onPhoneButtonClick?.(node.node_key); },
+          oncontextmenu: (ev) => { ev.preventDefault(); ev.stopPropagation(); handlers.onContextMenu?.(ev, node.node_key); },
+        },
+          h('span', { class: 'kb-label', text: labelOfNode(node) }),
+          hasChildren(node.node_key) ? h('span', { class: 'kb-drill', text: '›' }) : null,
+          off ? h('span', { class: 'kb-off-tag', text: '停用' }) : null));
+      }
+      kb.append(rowEl);
+    }
   }
-  if (!kb.childNodes.length) kb.append(h('div', { class: 'phone-hint-bubble', text: '当前页面暂无按钮，可右键或点击「添加按钮」创建。' }));
+  if (!kb.childNodes.length && !isLive) kb.append(h('div', { class: 'phone-hint-bubble', text: '当前页面暂无按钮，可右键空白处创建。' }));
   card.append(kb);
   chat.append(card);
 
-  if (pageKey === 'root' && preview.hint_text) {
+  if (!isLive && pageKey === 'root' && preview.hint_text) {
     chat.append(h('div', { class: 'phone-bot-card phone-hint-card' },
       h('div', { class: 'phone-text-area' },
         h('div', { class: 'phone-text', text: preview.hint_text }))));
@@ -205,14 +216,20 @@ export function renderPhone(root, handlers) {
     onclick: () => toast('附件按钮由 Telegram 客户端提供，不属于 Bot 配置'),
   }, tgIco([s('path', { d: 'M21.4 11.05 12.2 20.25a5.5 5.5 0 0 1-7.78-7.78l9.2-9.2a3.67 3.67 0 1 1 5.18 5.19l-9.19 9.2a1.83 1.83 0 0 1-2.59-2.6l8.49-8.48' })]));
   const composerInput = h('input', {
-    type: 'text', class: 'phone-input',
+    type: 'text', class: 'phone-input', value: composerDraft,
     placeholder: keyboardOpen ? (editorState.schema.input_field_placeholder || '🔍 输入关键词搜索...') : '输入消息...',
     'aria-label': '在预览手机中输入消息或命令', autocomplete: 'off',
   });
+  composerInput.addEventListener('input', () => { composerDraft = composerInput.value; });
   composerInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      if (composerInput.value.trim()) toast('草稿预览只展示当前菜单；输入搜索请在已发布的 BOT 中测试。');
+      const raw = composerInput.value.trim();
+      if (!raw) return;
+      composerDraft = '';
+      composerInput.value = '';
+      if (handlers.onSimulateInput) handlers.onSimulateInput(raw);
+      else toast('发送预览暂不可用');
     }
   });
   const kbToggle = h('button', {
@@ -238,9 +255,9 @@ export function renderPhone(root, handlers) {
     : [{ label: '🏠 首页' }, { label: '🧭 发现' }, { label: '👤 我的' }];
   const replyRow = keyboardOpen && replyItems.length
     ? h('div', { class: 'phone-reply-kb' }, replyItems.map((item) => h('button', {
-        type: 'button', class: 'phone-reply-btn', text: item.label || 'Button',
+        type: 'button', class: 'phone-reply-btn', text: item.label || '未命名按钮',
         title: `ReplyKeyboardMarkup${item.capability ? ` → ${item.capability}` : ''}`,
-        onclick: () => toast(`ReplyKeyboard：${item.label || ''}`),
+        onclick: () => { if (handlers.onSimulateInput) handlers.onSimulateInput(item.label || ''); },
       })))
     : null;
 
