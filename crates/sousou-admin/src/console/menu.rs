@@ -154,7 +154,6 @@ fn menu_template_key<'a>(kind: &str, payload: &'a serde_json::Value) -> Option<&
         "category_list" => Some("category_list"),
         "ranking_index" => Some("ranking_index"),
         "ranking_board" => Some("ranking_board"),
-        "page" => Some("help"),
         "action" => match payload.get("action").and_then(|v| v.as_str()) {
             Some("me") => Some("me_overview"),
             Some("earn") => Some("earn"),
@@ -200,7 +199,6 @@ pub(super) async fn upsert_menu_item_admin(State(st): State<AdminState>, Json(bo
         | "category_list"
         | "ranking_index"
         | "ranking_board"
-        | "page"
         | "action"
         | "submenu"
         | "builtin"

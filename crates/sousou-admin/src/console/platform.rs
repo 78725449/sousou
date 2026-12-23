@@ -97,7 +97,6 @@ pub(super) async fn admin_orchestration_schema(State(st): State<AdminState>) -> 
             { "id": "hot_keywords", "title": "热搜榜（内置）", "description": "热搜时间窗与热词按钮" },
             { "id": "category_list", "title": "发现更多（内置）", "description": "顶部推荐位与内容分类聚类视图" },
             { "id": "ranking_index", "title": "排行榜总览（内置）", "description": "四榜总览" },
-            { "id": "page", "title": "旧版帮助页（兼容）", "description": "迁移期保留" },
         ],
         "click_modes": [
             { "id": "inline", "title": "内联变化", "description": "编辑当前消息（Telegram editMessageText）" },

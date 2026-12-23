@@ -335,6 +335,7 @@ pub(crate) async fn render_menu_node(
             apply_node_body_template(ctx, node, &mut page);
             Some(page)
         }
+        // 临时兜底：历史 `page` 节点（迁移 0060 已转为 builtin/help；新建不再允许 kind=page）。
         "page" => {
             let mut page = render_help_home(ctx).await;
             apply_node_body_template(ctx, node, &mut page);

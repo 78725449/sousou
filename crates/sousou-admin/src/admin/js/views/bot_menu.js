@@ -278,7 +278,7 @@ export async function renderBots() {
     return out;
   };
   const isContainer = (node) => Boolean(node) && (node.kind === 'submenu' || node.kind === 'builtin' || childrenOf(Number(node.id)).length > 0);
-  const nodeHasPage = (node) => Boolean(node) && ['submenu', 'builtin', 'hot_keywords', 'category_list', 'ranking_index', 'ranking_board', 'capability', 'page'].includes(node.kind);
+  const nodeHasPage = (node) => Boolean(node) && ['submenu', 'builtin', 'hot_keywords', 'category_list', 'ranking_index', 'ranking_board', 'capability'].includes(node.kind);
 
   const resolveView = () => {
     const validPath = [];
@@ -1704,7 +1704,6 @@ export async function renderBots() {
       case 'category_list': return 'category_list';
       case 'ranking_index': return 'ranking_index';
       case 'ranking_board': return 'ranking_board';
-      case 'page': return 'help';
       case 'action':
         if (p.action === 'me') return 'me_overview';
         if (p.action === 'earn') return 'earn';
@@ -2119,7 +2118,6 @@ export async function renderBots() {
       case 'hot_keywords':
       case 'category_list':
       case 'ranking_index': return `special:${node.kind}`;
-      case 'page': return 'page:help';
       default: return 'submenu';
     }
   };
@@ -2150,9 +2148,6 @@ export async function renderBots() {
     } else if (kind === 'special') {
       node.kind = key;
       node.payload = { ...keepMode };
-    } else if (kind === 'page') {
-      node.kind = 'page';
-      node.payload = { page: 'help', ...keepMode };
     } else {
       node.kind = 'submenu';
       node.payload = { ...keepMode };
@@ -2200,9 +2195,6 @@ export async function renderBots() {
     addGroup('内置特殊页', (BOT_SCHEMA.special_kinds || []).map((sp) => ({
       value: `special:${sp.kind}`, label: `🧩 ${sp.title}`, desc: sp.description || '内置特殊页',
     })));
-    if (node && node.kind === 'page') {
-      addGroup('兼容', [{ value: 'page:help', label: '旧版帮助页 · page', desc: '旧版帮助页 · 迁移兼容' }]);
-    }
     const known = new Set(out.map((o) => o.value));
     if (current && !known.has(current)) {
       addGroup('当前值', [{ value: current, label: `⚠️ ${current}`, desc: '未识别的目标值' }]);
@@ -2611,7 +2603,7 @@ export async function renderBots() {
     const targetExtras = h('div', { class: 'bot-target-extras' });
 
     // ---- 3. 页面正文：Token 模板（可编辑文案 + 不可编辑变量） ----
-    const bodyKinds = ['submenu', 'builtin', 'hot_keywords', 'category_list', 'ranking_index', 'ranking_board', 'page'];
+    const bodyKinds = ['submenu', 'builtin', 'hot_keywords', 'category_list', 'ranking_index', 'ranking_board'];
     const bodyTplKey = templateKeyForNode(sel);
     const defaultBodyTpl = (BOT_SCHEMA.body_templates && BOT_SCHEMA.body_templates[bodyTplKey]) || '';
     const bodySourceHint = h('span', { class: 'bot-body-source' });

@@ -266,7 +266,7 @@
 3. **重启竞态**：服务停机时打开的后台会落到 `data:` 错误页，之后导航可能被浏览器策略拦截；关掉错误页或开新标签，不要在错误页上反复 `goto`。
 4. **`node --check` 路径**：在 SuperTG 根目录执行 `node --check sousou\crates\sousou-admin\src\admin\admin.js`；不要在 `sousou` 子目录里用相对路径。
 5. **旧文档会过期**：导航、迁移编号、权限说明变更时，同步更新 `docs/admin-navigation.md` 与 `PROJECT_STATE.md`（`docs/release-notes.md` 为 2026-12-19 历史存档，不再追加）；不要只改代码。
-6. **迁移编号**：当前最新 `0059_crawl_incremental_sync.sql`，下一个从 `0060` 开始；旧文档里的 0008/0030/0040 等编号已过期。
+6. **迁移编号**：当前最新 `0060_retire_page_menu_kind.sql`，下一个从 `0061` 开始；旧文档里的 0008/0030/0040 等编号已过期。
 7. **前端路由**：新增/改名页面必须同步 `SECTIONS`、`NAV_GROUPS`、`pageHead` 面包屑与旧 hash 回落，否则会出现“页面能开但导航不亮/面包屑错位”。
 
 ## 13. 协作与交付偏好

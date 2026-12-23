@@ -861,6 +861,15 @@ async fn menu_rankings_and_agent_roundtrip() {
         )
         .await;
     assert_eq!(status, 400);
+    // Retired legacy `page` kind can no longer be created.
+    let (status, _) = h
+        .admin(
+            "POST",
+            "/api/admin/menu-items",
+            Some(json!({"slot": 0, "sort": 10, "label": "旧帮助页", "kind": "page", "payload": {"page": "help"}})),
+        )
+        .await;
+    assert_eq!(status, 400);
     let (status, _) = h
         .admin("DELETE", &format!("/api/admin/menu-items/{child_id}"), None)
         .await;

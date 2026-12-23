@@ -17,7 +17,7 @@
   - `ranking_board`：直达指定榜单（`payload.board` ∈ `newcomer|channel|group|video`；也接受完整状态串 `board:sub:sort:minor:page`）
   - `action`：快捷动作（`me|earn|add_to_group|add_to_channel`）
   - `url` / `webapp`：外链 / 小程序入口（`payload.url` 必须 `https://`）
-  - `page`：旧版帮助页兼容
+  - `page` 已收口（不再作为可新建 kind）：迁移 `0060_retire_page_menu_kind.sql` 将历史 `kind='page'` 节点转为 `builtin` + `payload.page='help'`；后台 schema/选择器与新建/编辑 API 均不再接受 `page`；Bot 渲染层仅保留旧节点临时兜底。
 - 删除节点会级联删除全部后代（PostgreSQL 外键 `ON DELETE CASCADE`；内存 fallback 显式递归删除）。
 
 ## Bot 运行时
@@ -29,6 +29,7 @@
   - `capability`：直接生成 `a:<capability_id>[:<args>]`；Ready 调用真实能力，Planned 由 `planned_page()` 统一渲染“筹备中 + 🏠 首页”。
   - `url` / `webapp` / `action(add_to_group|add_to_channel)` 直接输出外链按钮，不经过回调。
 - 旧 maotan 回调（`me| / earn| / help| / menu| / rank| / w| / p|`）已不再解析；旧消息按钮点击仅返回回调应答。
+- **唯一保留的旧回调边界**：`s|<qid>|...` 搜索会话分页（旧消息已签发的按钮）；新签发一律 `s:<qid>:...`；该边界只用于 Telegram 已发消息，不是内部双轨。
 - **克隆机器人页（2026-12-19 对齐参考版）**：根菜单最后一行 `🤖 克隆机器人` 打开 `me_clone_bot`（参考文案：`➕ 克隆{品牌}机器人：` + 能力/收益/资料守卫说明 + 快捷创建 `点击此处` + BotFather 手动步骤 + 头像提示），页面不再有「开始克隆」按钮，也不再有第二层提示页；`点击此处` / `@BotFather` / `/newbot` / `@当前Bot` / `/setuserpic` 均为内嵌链接变量（`sub_bot::clone_bot_page_vars`）。私聊转发 BotFather Token 消息或粘贴纯 Token 自动进入克隆绑定，无需先进入 PendingInput。
 - 默认种子（`migrations/0017` + `0034` + `0035` + `0036` + `0037` + `0046`，内存 fallback 同构）：
   - 根菜单（SOSO 采集版 4 行 × 2 列 + 最后一行）：`🔥热搜 / 🧭发现 / 🏆群频道榜 / 👤我的 / 🤝帮助 / 🎁赚钱 / 👥群组管理 / 📣频道管理`；第 5 行独占 `🤖克隆机器人`。系统级 BOT 点击直达 `me_clone_bot`；用户克隆 BOT 点击由交付层改写为主 BOT `/start <clone_bot token>` 深链（详见 `docs/sub-bot-contract.md`）。

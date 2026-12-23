@@ -16,6 +16,7 @@
 
 ## 已完成（最近）
 
+- **兼容尾巴收口（2026-12-23 完成）**：新增迁移 `0060_retire_page_menu_kind.sql`（历史 `page` 菜单节点转 `builtin` + `payload.page='help'`）；后台 schema、选择器、模板校验与新建/编辑 API 移除 `page` kind（Bot 渲染层保留旧节点兜底）；`docs/bot-menu-contract.md` 明确旧 `s|` 回调为唯一外部边界；四榜两套口径与候选大文件拆分列入「下一步深研待核」；测试补充 `kind='page'` 新建被拒。
 - **阶段收尾基线清理（2026-12-23 完成）**：删除仓库根 3 个 0 字节杂物；提交 RI-01~RI-08 与后台收口阶段基线；按当前实现修订 `architecture-target.md`（阶段 2/7 状态、§10 端口清单）、`admin-navigation.md`、`ranking-board-contract.md`、`submission-review-flow.md`、`ranking-algorithms-design.md`；`pipeline-rollout-plan.md` 标注归档；`tech-debt.md` 重排为「待适配 / 挂起 / 已知边界 / 已关闭归档」（关闭 TD-010/TD-013、纠正 TD-004、TD-007 口径改为 F 档）；历史审计文档移入 `docs/archive/`；清理未使用依赖与死字段。全仓 `cargo check --workspace` / `cargo test --workspace` 与 JS 语法检查通过。
 
 - **RI-08 可选子项：MiniApp 结果打开上报（2026-12-23 完成）**：`sousou-core::traffic` 新增 `TRAFFIC_EVENT_MINAPP_RESULT_OPEN` 与 `miniapp_result_opens` 聚合；`sousou-admin` 新增 `POST /api/search/result-open`（签名 initData 用户、任务归属校验、文档存在性、`user+task+doc` 幂等、`surface=miniapp_result`），`feed.js` 在直开前用 `fetch(keepalive:true)` 上报且失败静默、不阻塞、不改直开/不加中转；后台 analytics 与 Dashboard 新增独立指标；该事件学习权重为 0，不改 `doc.clicks`、已看/画像/评分/排序。契约同步到 `docs/traffic-conversion-contract.md`；验证：core funnel/user、server 鉴权/幂等/不写 click/任务时间线测试、analytics 口径回归、`feed.js` 语法与全仓 `cargo check --workspace` / `cargo test --workspace` 全绿。
@@ -166,6 +167,11 @@
 - 评分体系暂保持现状：`content_quality` / 四榜使用既有算法；主体多维交叉评分待后续设计（用户 2026-12-21 明确本轮不动）。
 - 子 Bot 渠道收益分成挂起（TD-015），后续再做。
 - 架构缺口：已统一列入 `docs/architecture-gap-audit-2026-12-22.md` 的 28 项 GAP（R0–R5），本文件不再维护第二份架构缺口清单；本节只保留运行类技术债与待拍板项。
+
+## 下一步深研待核
+
+- **四榜两套消费口径核对**：后台四榜 = 频道群组 / 内容索引数据面直读（`peers/manage`、`collection-items`），Bot/MiniApp = `ranking_snapshots` 算法快照；深研榜单链路时核对状态过滤、只读列与排序定义不漂移，并补一致性验证。
+- **大文件拆分候选（非紧急）**：`sousou-storage/src/pg_redis.rs`、`sousou-storage/src/memory.rs`、`sousou-algo/src/pipeline.rs`、`sousou-bot/src/pages.rs`。
 
 ## 验证入口
 

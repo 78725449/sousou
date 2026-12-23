@@ -58,6 +58,7 @@ const RATE_LIMIT_BUDGET_SQL: &str = include_str!("../../../migrations/0055_rate_
 const SHARED_INDEX_CATALOG_SQL: &str = include_str!("../../../migrations/0056_shared_index_catalog.sql");
 const ADAPTER_HEALTH_SQL: &str = include_str!("../../../migrations/0058_adapter_health.sql");
 const CRAWL_INCREMENTAL_SYNC_SQL: &str = include_str!("../../../migrations/0059_crawl_incremental_sync.sql");
+const RETIRE_PAGE_MENU_KIND_SQL: &str = include_str!("../../../migrations/0060_retire_page_menu_kind.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -517,6 +518,7 @@ impl PostgresRedisStorage {
             ("0057_notification_preferences", NOTIFICATION_PREFERENCES_SQL),
             ("0058_adapter_health", ADAPTER_HEALTH_SQL),
             ("0059_crawl_incremental_sync", CRAWL_INCREMENTAL_SYNC_SQL),
+            ("0060_retire_page_menu_kind", RETIRE_PAGE_MENU_KIND_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
