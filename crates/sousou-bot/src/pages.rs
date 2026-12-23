@@ -179,16 +179,6 @@ async fn render_discover_recommendations(
     (lines.join("\n"), items)
 }
 
-/// 反馈按钮用的短标题：最多保留 `max_chars` 个字符，超出用省略号。
-fn short_label(text: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= max_chars {
-        text.to_string()
-    } else {
-        format!("{}…", chars[..max_chars].iter().collect::<String>())
-    }
-}
-
 /// 🧭 发现更多（Bot 菜单「发现」页）：顶部智能推荐位 + 中部内容分类网格 + Bot 专属换一批。
 /// 分类顺序由后台分类管理决定；未命中任何分类的搜索词进入「新热词」桶。
 pub(crate) async fn render_discover_categories(
@@ -202,32 +192,14 @@ pub(crate) async fn render_discover_categories(
     } else {
         String::new()
     };
-    let (recommendation, items) = render_discover_recommendations(ctx, uid, round).await;
+    let (recommendation, _items) = render_discover_recommendations(ctx, uid, round).await;
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     // 「换一批」固定在分类按钮之前，作为键盘第一行；只刷新顶部推荐位。
     rows.push(vec![ButtonSpec::callback(
         "🔄 换一批",
         format!("a:discover.categories:r:{}", round.wrapping_add(1)),
     )]);
-    // 推荐反馈：对实体推荐表达「不感兴趣」（写统一 traffic_events，之后发现页不再推荐该主体）。
-    let mut seen_peers: std::collections::HashSet<i64> = std::collections::HashSet::new();
-    let mut feedback_row: Vec<ButtonSpec> = Vec::new();
-    for item in &items {
-        let Some(peer_id) = item.peer_id else { continue };
-        if !seen_peers.insert(peer_id) {
-            continue;
-        }
-        feedback_row.push(ButtonSpec::callback(
-            format!("👎 {}", short_label(&item.title, 10)),
-            format!("a:discover.feedback:{round}:{peer_id}"),
-        ));
-        if feedback_row.len() == 2 {
-            rows.push(std::mem::take(&mut feedback_row));
-        }
-    }
-    if !feedback_row.is_empty() {
-        rows.push(feedback_row);
-    }
+    // 2026-12-23：发现页不再显示推荐反馈按钮。
     let mut row: Vec<ButtonSpec> = Vec::new();
     for (idx, c) in categories.iter().enumerate() {
         row.push(ButtonSpec::callback(

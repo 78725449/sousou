@@ -248,7 +248,7 @@ mod hot_page_tests {
     }
 
     #[tokio::test]
-    async fn discover_page_exposes_feedback_and_records_entity_impressions() {
+    async fn discover_page_has_no_feedback_buttons_and_records_entity_impressions() {
         let ctx = test_ctx().await;
         ctx.engine
             .storage
@@ -266,10 +266,10 @@ mod hot_page_tests {
             matches!(
                 &b.kind,
                 teloxide::types::InlineKeyboardButtonKind::CallbackData(d)
-                    if d == "a:discover.feedback:0:-1001"
+                    if d.starts_with("a:discover.feedback")
             )
         });
-        assert!(feedback, "entity recommendation must expose a feedback button");
+        assert!(!feedback, "discover page must no longer expose feedback buttons");
         // 曝光回写：本次展示的实体逐条写入统一 traffic_events。
         let events = ctx
             .engine

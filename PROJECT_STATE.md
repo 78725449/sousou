@@ -16,6 +16,7 @@
 
 ## 已完成（最近）
 
+- **Bot 发现页反馈按钮收口（2026-12-23 完成）**：`render_discover_categories` 移除「👎 标题」推荐反馈按钮行与 `a:discover.feedback` 回调；保留实体曝光事件、`not_interested` 事件/过滤模型、MiniApp 上报接口与后台指标；测试断言改为「无反馈按钮」；契约见 `docs/discover-more-slot-contract.md`。
 - **兼容尾巴收口（2026-12-23 完成）**：新增迁移 `0060_retire_page_menu_kind.sql`（历史 `page` 菜单节点转 `builtin` + `payload.page='help'`）；后台 schema、选择器、模板校验与新建/编辑 API 移除 `page` kind（Bot 渲染层保留旧节点兜底）；`docs/bot-menu-contract.md` 明确旧 `s|` 回调为唯一外部边界；四榜两套口径与候选大文件拆分列入「下一步深研待核」；测试补充 `kind='page'` 新建被拒。
 - **阶段收尾基线清理（2026-12-23 完成）**：删除仓库根 3 个 0 字节杂物；提交 RI-01~RI-08 与后台收口阶段基线；按当前实现修订 `architecture-target.md`（阶段 2/7 状态、§10 端口清单）、`admin-navigation.md`、`ranking-board-contract.md`、`submission-review-flow.md`、`ranking-algorithms-design.md`；`pipeline-rollout-plan.md` 标注归档；`tech-debt.md` 重排为「待适配 / 挂起 / 已知边界 / 已关闭归档」（关闭 TD-010/TD-013、纠正 TD-004、TD-007 口径改为 F 档）；历史审计文档移入 `docs/archive/`；清理未使用依赖与死字段。全仓 `cargo check --workspace` / `cargo test --workspace` 与 JS 语法检查通过。
 

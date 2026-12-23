@@ -268,29 +268,6 @@ async fn handle_action(
             };
             show_page(&bot, &q, &ctx, page).await;
         }
-        "discover.feedback" => {
-            // 发现页「不感兴趣」：写统一 traffic_events（后续发现页按主体过滤），再按当前轮次重绘。
-            let Some(peer_id) = args.get(1).and_then(|s| s.parse::<i64>().ok()) else {
-                let _ = bot.answer_callback_query(q.id.clone()).await;
-                return Ok(());
-            };
-            let round = args.first().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            if !ctx.preview {
-                let actor = actor_from_callback(&q, &ctx);
-                let event =
-                    TrafficEvent::new(TRAFFIC_EVENT_NOT_INTERESTED, &actor, &TrafficRef::default())
-                        .with_attribution(AttributionLevel::Direct)
-                        .with_surface("bot_discovery_feedback")
-                        .with_target("peer", peer_id.to_string(), "");
-                let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
-            }
-            let _ = bot
-                .answer_callback_query(q.id.clone())
-                .text("已减少此类推荐")
-                .await;
-            let page = render_discover_categories(&ctx, uid, round).await;
-            show_page(&bot, &q, &ctx, page).await;
-        }
         "ranking.overview" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             show_page(&bot, &q, &ctx, render_rank_overview(&ctx).await).await;

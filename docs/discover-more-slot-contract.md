@@ -83,4 +83,4 @@
   - 未来用户关键词关联结果 / 已搜索结果等 provider 只扩展 `collect_candidates`，不改渲染和动作协议。
 - `🔄 换一批` 仅 Bot 页面存在，位于键盘第一行（在分类按钮之前），回调 `a:discover.categories:r:<round>`（round 递增），只刷新顶部推荐位，底部分类网格保持不变。
 - 第 5 节所列推荐权重、时间窗、条数、空画像策略等仍未定；算法确定后只需替换候选收集与抽样策略，不改页面契约。
-- 2026-12-21 阶段 6：实体推荐项新增 `peer_id`；每轮展示的实体逐条写 `traffic_events`（`impression` / `surface=bot_discovery` / `target_kind=peer` / `placement=discovery_top`）；实体推荐下方追加「👎 标题」反馈按钮（每个主体一个、2 个一行，回调 `a:discover.feedback:<round>:<peer_id>`），点击写 `not_interested`（`surface=bot_discovery_feedback`）并立即重绘本轮，后续发现页按主体过滤；搜索深链令牌 meta 记录 `placement` 用于点击归因。
+- 2026-12-21 阶段 6：实体推荐项新增 `peer_id`；每轮展示的实体逐条写 `traffic_events`（`impression` / `surface=bot_discovery` / `target_kind=peer` / `placement=discovery_top`）；实体推荐仍逐条写 `impression` 事件；**2026-12-23 起 Bot 发现页不再显示「👎 标题」反馈按钮**（原 `a:discover.feedback` 回调一并移除）。`not_interested` 事件模型、MiniApp `/api/webapp/discovery/events` 写入口与发现页过滤逻辑保留供后续反馈入口复用；搜索深链令牌 meta 记录 `placement` 用于点击归因。
