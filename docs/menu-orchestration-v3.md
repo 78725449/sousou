@@ -8,7 +8,7 @@
 > **系统级 BOT 有一份菜单；菜单是三级按钮树（投放），每个按钮做一件事（动作）；页面由区块与样式组成；规则决定谁可见；发布有版本可回滚；子 BOT 自动跟随它来源的系统 BOT。**
 
 ```text
-BOT列表「菜单」列（仅系统BOT可编辑）
+BOT管理 → 菜单编排（页面顶部选择系统 BOT）
         │ 1:1
         ▼
 bot_menus（draft_doc / published_revision_id）── bot_menu_revisions（版本 / 回滚）
@@ -205,22 +205,22 @@ bot_menu_revisions
 - `bot_instances` 新增 `parent_bot_username`：克隆创建成功时写入发起克隆的系统 BOT（`ctx.endpoint.username`，覆盖 Managed Bot 与手动转发 Token 两条路径）；旧数据无该字段时 UI 显示回落主系统 BOT。
 - 用户列表 `频道/群组/bot` 的 bot 数量跳到克隆BOT页，按受益人 = 该用户筛选。
 
-### 4.3 系统 BOT 列表「菜单」列
+### 4.3 入口：既有「菜单编排」页面（不新增 BOT 列表菜单列）
 
-- 系统 BOT 行：显示 `已发布 vN`（有草稿时加 `· 草稿待发布`）+「编排 / 查看」进入五件套编辑器。
-- 克隆 BOT 行：只读显示 `跟随 @channel_system_bot`（菜单列可选；至少不在克隆页提供独立编辑）。
-
----
-
+- 唯一入口是既有 `BOT管理 → 菜单编排`（`renderBots` / `views/bot_menu.js` 页面），沿用其手机实时预览 + 右侧属性面板 + 右键菜单，不另起页面。
+- **系统 BOT 列表不新增「菜单」列**：`系统BOT` 列表保持现有列（BOT / 受益人 / 状态 / 资料 / 活跃用户 / 最后活跃 / 操作）。
+- 菜单编排页**顶部全局条**放 `编辑系统 BOT：[@main_bot ▾]`（只列系统级 BOT：env 主 BOT + DB `owner_tg_uid IS NULL` 的系统 BOT）；旁边是当前 BOT 的 `草稿 / 已发布 vN`、`版本历史 / 回滚`、`发布`。切换 BOT = 切换整张画布、草稿、版本与预览身份（使用该 BOT 的 `@username`、品牌变量、能力）。
+- 选中的系统 BOT 尚无菜单：中间画布显示空态 `＋ 新建菜单画布` / `从模板新建`；已有菜单则加载它的草稿/已发布。
+- 克隆 BOT 不出现在选择器里（不单独配菜单）；其只读跟随由 `parent_bot_username` 指向的系统 BOT 菜单。需要追踪时在 `克隆BOT` 页只读显示 `跟随 @channel_system_bot`。
 ## 5. 后台五件套编辑器（从「新建菜单」开始）
 
 ### 5.1 新建画布与入口
 
-- 入口：`BOT管理 → 系统BOT` 列表的「菜单」列。
+- 入口：既有的 `BOT管理 → 菜单编排` 页面（顶部全局条切换系统 BOT；不新增 BOT 列表菜单列）。
   - 该系统 BOT 还没有菜单：空白画布提供「＋ 新建菜单画布」与「从模板新建」→ 创建草稿，进入根画布。
   - 已有菜单：显示已发布版本/草稿状态 → 进入编辑器默认为**根菜单画布**；草稿编辑不自动改写线上。
 - 一个系统 BOT 只有一张**根画布**；内部页（子画布）不是独立文档，而是「某个按钮的内部页」，挂在按钮下、随按钮删除。
-- 布局：**左列 = 创建栏 + 当前路径大纲 ｜ 中列 = 手机屏画布 ｜ 右列 = 属性面板**；顶部只留系统 BOT / 草稿·已发布 / 版本历史·回滚 / 发布。
+- 布局：**顶部全局条**（系统 BOT 选择器 + 草稿·已发布 + 版本历史·回滚 + 发布）｜ **左列 = 创建栏 + 当前路径大纲** ｜ **中列 = 手机屏画布** ｜ **右列 = 属性面板**。
   - **左列**（紧贴手机屏左侧，不放进手机屏内）：`＋ 新建一级按钮`（根画布）或 `＋ 添加按钮`（当前页）、`＋ 添加动态变量按钮`；下方显示路径 `根菜单 › 我的 › 充值`（点任一级回跳并选中对应容器）。窄屏可折叠。
   - **中列**：唯一画布，真实 BotSurfaceAdapter capture；只显示当前层级页面。
   - **右列**：当前选中按钮/区块/页面的参数面板，新建后自动选中并展示。
@@ -292,14 +292,14 @@ bot_menu_revisions
 | 能力模块 | `crates/sousou-bot/src/menu/registry.rs`、`modules/*`、`blocks/*` | `CapabilityModule` trait + 注册表 + 共享区块 |
 | Bot 适配 | `crates/sousou-bot/src/menu/surface_bot.rs`、`router.rs` | `BotSurfaceAdapter`、`ActionRouter`、`m:<node_key>`/`a:<action_key>`、系统返回注入 |
 | 存储 | `crates/sousou-storage`、`migrations/0061+` | `bot_menus`、`bot_menu_revisions`、`bot_instances.parent_bot_username` |
-| 后台 API/UI | `crates/sousou-admin/src/console/{menu,bots}.rs`、`admin/js/views/{bot_menu,bots}.js` | 草稿/发布/回滚/预览/绑定；BOT列表「菜单」列；克隆BOT列改为 渠道/受益人/BOT/... |
+| 后台 API/UI | `crates/sousou-admin/src/console/{menu,bots}.rs`、`admin/js/views/{bot_menu,bots}.js` | 菜单编排页顶部系统 BOT 选择器 + 草稿/发布/回滚/预览；克隆BOT列改为 渠道/受益人/BOT/...（BOT列表不加菜单列） |
 | Bot 旧路径 | `crates/sousou-bot/src/{menu,callbacks,pages,capabilities}.rs` | 迁移完后删 `match kind`、`capability_for_page`、手写 schema 与旧 `menu_items` |
 | 文档 | `docs/sub-bot-contract.md`、`docs/bot-menu-contract.md`、`docs/admin-navigation.md` | 同步最新口径 |
 
 ## 8. 分期实施
 
 - **Phase 1（契约与试点）**：`sousou-core::menu` 五件套类型 + lint；`bot_menus / bot_menu_revisions` + `parent_bot_username` 迁移；`menu_items` → 主系统 BOT v1；`DiscoverModule` 试点（无反馈按钮）+ `BotSurfaceAdapter` golden 对比；`node_key` 回调。
-- **Phase 2（编辑器与发布）**：五件套后台编辑器（Placement/Action/Block/Style/Rule）+ BOT列表「菜单」列 + 克隆BOT列调整 + 发布/回滚/审计 + 预览切 BOT/身份；其余模块逐主题迁移。
+- **Phase 2（编辑器与发布）**：既有菜单编排页升级为五件套编辑器（顶部系统 BOT 选择器 + 左创建栏 + Placement/Action/Block/Style/Rule 属性面板）+ 克隆BOT列调整 + 发布/回滚/审计 + 预览切 BOT/身份；其余模块逐主题迁移。
 - **Phase 3（按需演进）**：命令/深链/MiniApp tab/通知按钮投放、活动定时/自动回退、Rich Message 模式、按钮级埋点；不做任意 CSS/脚本规则/每按钮一适配器类/热加载模块。
 
 ## 9. 验收样例
