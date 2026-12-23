@@ -1365,7 +1365,6 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .menu-lint-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; font-size: 13px; }
 .menu-lint-bar.bad { background: var(--bad-bg); border: 1px solid transparent; color: var(--bad-fg); }
 .menu-lint-bar.warn { background: var(--warn-bg); border: 1px solid transparent; color: var(--warn-fg); }
-.menu-lint-bar.is-hidden { display: none; }
 .menu-lint-bar .menu-lint-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .menu-empty, .menu-empty-state { color: var(--text-2); font-size: 13px; }

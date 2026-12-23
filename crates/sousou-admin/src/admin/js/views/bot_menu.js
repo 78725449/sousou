@@ -97,13 +97,13 @@ export async function renderBots() {
   const workspace = h('div', { class: 'menu-workspace' });
   const outline = h('aside', { class: 'menu-outline' });
   const phoneStage = h('section', { class: 'phone-stage' });
-  const lintBar = h('div', { class: 'menu-lint-bar' });
+  let lintBar = null;
   const phoneRoot = h('div', { class: 'phone-mount' });
   const inspector = h('aside', { class: 'bot-inspector' });
   const designer = h('div', { class: 'bot-designer' }, phoneStage, inspector);
   phoneStage.append(phoneRoot);
   workspace.append(outline, designer);
-  pageRoot.append(h('div', { class: 'menu-editor' }, top, lintBar, workspace));
+  pageRoot.append(h('div', { class: 'menu-editor' }, top, workspace));
 
   const handlers = {
     changed: () => { markChanged(); updateTopStatus(); },
@@ -322,15 +322,12 @@ export async function renderBots() {
   }
 
   function renderLintBar() {
-    lintBar.replaceChildren();
+    if (lintBar) { lintBar.remove(); lintBar = null; }
     const lint = editorState.lint;
-    if (!lint || (!lint.errors?.length && !lint.warnings?.length)) {
-      lintBar.className = 'menu-lint-bar is-hidden';
-      return;
-    }
+    if (!lint || (!lint.errors?.length && !lint.warnings?.length)) return;
     const errors = lint.errors || [];
     const warnings = lint.warnings || [];
-    lintBar.className = `menu-lint-bar ${errors.length ? 'bad' : 'warn'}`;
+    lintBar = h('div', { class: `menu-lint-bar ${errors.length ? 'bad' : 'warn'}` });
     const first = errors[0] || warnings[0];
     const text = errors.length
       ? `还有 ${errors.length} 个问题需要先修正：${first.message}`
@@ -345,6 +342,7 @@ export async function renderBots() {
       } }));
     }
     lintBar.append(h('button', { type: 'button', class: 'btn btn-sm', text: '查看全部', onclick: () => openIssuesModal() }));
+    workspace.before(lintBar);
   }
 
   function openIssuesModal() {
