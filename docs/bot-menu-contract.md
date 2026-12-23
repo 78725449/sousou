@@ -1,4 +1,4 @@
-﻿# Bot 菜单编排契约（v3，2026-12-24）
+# Bot 菜单编排契约（v3，2026-12-24）
 
 > 唯一事实源：`sousou-core::menu::MenuDoc` + `bot_menus` / `bot_menu_revisions`。
 > 旧 `menu_items`、全局 `bot_menu_root_text`、旧 `/api/admin/menu-items*` 与 `/api/admin/menu-root` 已退役并删除，不保留双写/双读或兼容入口。
@@ -94,6 +94,7 @@ MenuDoc {
 - 只列当前父级主题允许的目标；动态变量只列当前页面允许变量；第 3 级不能加子级；Planned 目标置灰。
 - 草稿自动保存；有 error 时发布按钮禁用；发布弹窗给出影响说明；历史版本可一键回滚。
 - 源码：`views/bot_menu.js` 入口 + `views/menu_editor/{state,phone,context,palette,inspector}.js`；样式在 `admin.css`，满足 CSP `style-src 'self'`。
+- 视觉基线：手机预览与右侧面板必须复用既有 `bot-designer` / `phone-*` / `bot-inspector-*` 骨架和 `admin.css` 原样式，不另造平行 UI；v3 只接入菜单数据、草稿/发布与右键创建能力。
 
 ## 9. 验证与保护基线
 

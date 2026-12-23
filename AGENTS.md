@@ -4,7 +4,7 @@
 > 任何 agent / 开发者在本仓库动手前先读完本文件；与根目录 `../AGENTS.md` 冲突时，本文件优先。
 
 > **菜单编排 v3（2026-12-24 锁定）**：菜单唯一事实源是 `MenuDoc` + `bot_menus` / `bot_menu_revisions`（每系统 BOT 1:1，草稿 + 发布版本；克隆 BOT 按 `parent_bot_username` 跟随父系统 BOT）。旧 `menu_items`、`bot_menu_root_text`、`/api/admin/menu-items*`、`/api/admin/menu-root`、旧 `match kind` 与旧 `node_id` 菜单逻辑已退役删除，不保留双写/双读；后文涉及这些旧名称的段落实行时一律以本节和 `docs/bot-menu-contract.md` 为准，不得再按旧模型新增功能。
-> 唯一入口为 `BOT管理 → 菜单编排` 顶部系统 BOT 选择器（系统 BOT 列表不加菜单列）；编辑器拆分为 `views/bot_menu.js` + `views/menu_editor/{state,phone,context,palette,inspector}.js`，样式只在 `admin.css`；新能力按 `CapabilityModule` 注册表新增（模块文件 + 注册表一行），不新增中心 `match` / 手写 schema / 旧种子 SQL。
+> 唯一入口为 `BOT管理 → 菜单编排` 顶部系统 BOT 选择器（系统 BOT 列表不加菜单列）；编辑器拆分为 `views/bot_menu.js` + `views/menu_editor/{state,phone,context,palette,inspector}.js`，样式只在 `admin.css`；新能力按 `CapabilityModule` 注册表新增（模块文件 + 注册表一行），不新增中心 `match` / 手写 schema / 旧种子 SQL。 编辑器必须沿用既有 `phone-shell` / `phone-*` 手机预览与 `bot-inspector-*` 右侧面板原骨架和原样式；v3 只扩展数据与能力，不得另造平行的手机或右侧面板 UI。
 
 ## 1. 仓库身份
 
