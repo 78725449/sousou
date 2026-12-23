@@ -1,4 +1,4 @@
-// ?? Bot??? Bot ?????????
+// BOT 列表与克隆 BOT 管理。
 import { afterMutation, api, badge, button, dataTable, drawerSection, extLink, filterSelect, fmtNum, formDialog, h, hashFor, kpiRow, openDrawer, refreshButton, segmented, sourceCell, switchEl, time, toast, uid } from '../core.js';
 
 export async function renderSubBots(params = new URLSearchParams()) {
@@ -226,18 +226,34 @@ export async function renderClonedBots(params = new URLSearchParams()) {
     location.hash = hashFor('cloned-bots', { source, status, q: q || null, ...patch });
   };
 
-  const sourceCell = (b) => {
-    const p = b.source_profile || {};
-    const uid = b.source_uid || b.owner_tg_uid || 0;
-    const nickname = (p.nickname || '').trim();
-    const username = (p.username || '').trim();
+  const beneficiaryCell = (b) => {
+    const p = b.beneficiary || b.source_profile || {};
+    const uid = p.uid || b.source_uid || b.owner_tg_uid || 0;
+    const nickname = String(p.nickname || '').trim();
+    const username = String(p.username || '').trim();
     const top = nickname || (username ? `@${username}` : `用户 ${uid}`);
     const bottom = username ? `@${username}` : String(uid);
     return h('div', { class: 'cell-main' },
       h('b', { text: top, title: `UID ${uid}` }),
       h('span', { class: 'sub' },
         username ? extLink(`https://t.me/${username}`, bottom) : bottom,
-        h('span', { class: 'muted', text: ` · UID ${uid}` })));
+        h('span', { class: 'muted', text: ` ? UID ${uid}` })));
+  };
+  const channelCell = (b) => {
+    const c = b.channel_bot || {};
+    const username = c.username || b.parent_bot_username || '';
+    const title = c.title || (username ? `@${username}` : '主系统 BOT');
+    return h('div', { class: 'cell-main' },
+      h('b', { text: title }),
+      username ? h('span', { class: 'sub' }, extLink(`https://t.me/${username}`, `跟随 @${username}`)) : null);
+  };
+  const botCell = (b) => {
+    const bot = b.bot || {};
+    const username = bot.username || b.bot_username;
+    const name = bot.name || b.bot_name || `@${username}`;
+    return h('div', { class: 'cell-main' },
+      h('b', { text: name }),
+      h('span', { class: 'sub' }, extLink(`https://t.me/${username}`, `@${username}`)));
   };
 
   const featureChips = (b) => {
@@ -283,13 +299,9 @@ export async function renderClonedBots(params = new URLSearchParams()) {
       ? '没有符合筛选条件的克隆 BOT。'
       : '还没有用户克隆 BOT。用户在系统 BOT 首页最后一行「克隆机器人」创建。',
     columns: [
-      { label: '来源', render: sourceCell },
-      {
-        label: '渠道',
-        render: (b) => h('div', { class: 'cell-main' },
-          h('b', { text: b.bot_name || `@${b.bot_username}` }),
-          h('span', { class: 'sub' }, extLink(`https://t.me/${b.bot_username}`, `@${b.bot_username}`))),
-      },
+      { label: '渠道', render: channelCell },
+      { label: '受益人', render: beneficiaryCell },
+      { label: 'BOT', render: botCell },
       { label: '类型', render: (b) => h('span', { class: 'chip', text: '克隆 BOT' }) },
       {
         label: '人数',

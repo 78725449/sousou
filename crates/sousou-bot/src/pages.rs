@@ -2275,43 +2275,6 @@ pub(crate) fn render_me_clone_bot(ctx: &BotRuntimeContext) -> PageView {
     tpl_view(ctx, "me_clone_bot", &vars, Vec::new()).with_capability("bot.clone")
 }
 
-/// 内置动态页面渲染器（文本 + 默认键盘）；由 menu_items 的 kind=builtin 节点引用。
-pub(crate) async fn render_builtin_page(
-    ctx: &BotRuntimeContext,
-    uid: i64,
-    display_name: &str,
-    page: &str,
-    back_cb: &str,
-) -> Option<PageView> {
-    match page {
-        "me_overview" => Some(render_me_overview(ctx, uid, display_name).await),
-        "me_marketing" => Some(render_me_marketing(ctx, uid).await),
-        "me_bills" => Some(render_me_bills(ctx, uid).await),
-        "me_recharge" => Some(render_me_recharge(back_cb)),
-        "me_usdt" => Some(render_me_usdt(ctx)),
-        "me_invite" | "earn_invite" => Some(render_me_invite(ctx, uid, back_cb).await),
-        "me_growth" => Some(render_me_growth(ctx, uid).await),
-        "me_report" => Some(render_me_report(ctx, uid).await),
-        "me_recall" => Some(render_me_recall(ctx, uid).await),
-        "me_assets_group" => Some(render_me_assets(ctx, uid, "group").await),
-        "me_assets_channel" => Some(render_me_assets(ctx, uid, "channel").await),
-        "me_clone_bot" => Some(render_me_clone_bot(ctx)),
-        "help" => Some(render_help_home(ctx).await),
-        "help_search" => Some(render_help_search(ctx).await),
-        "help_index" => Some(render_help_index(ctx)),
-        "help_admin" => Some(render_help_admin()),
-        "help_growth" => Some(render_help_growth(ctx)),
-        "help_commands" => Some(render_help_commands(ctx)),
-        "help_announce" => Some(render_help_announce(ctx)),
-        "earn" => Some(render_earn_home(ctx, uid).await),
-        "earn_share" => Some(render_earn_share(ctx, uid, back_cb).await),
-        "earn_badge" => Some(render_earn_badge(ctx)),
-        "earn_bio" => Some(render_earn_bio(ctx)),
-        "earn_follow" => Some(render_earn_follow(ctx, uid).await),
-        _ => None,
-    }
-}
-
 
 /// 🔥 热搜（menu|hot）：展示当前时间窗的热搜词 + 5 个时间窗筛选按钮
 /// （今天 / 近三天 / 近七天 / 近一月 / 近三月，默认近三天）。

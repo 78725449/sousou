@@ -1007,7 +1007,7 @@ async function loadDiscover() {
     const [r1, r2, r3, r4] = await Promise.all([
       api('/api/rankings').catch(() => ({ rankings: [] })),
       api('/api/dimensions').catch(() => ({ categories: [], facets: [], quick_filters: [] })),
-      api('/api/menu').catch(() => ({ menu_items: [], bot_username: null })),
+      api('/api/menu').catch(() => ({ menu_doc: null, bot_username: null })),
       api('/api/discover/categories?window=3d&limit=8').catch(() => ({ categories: [], new_hot: [] })),
     ]);
     rankings = (r1 && r1.rankings) || [];

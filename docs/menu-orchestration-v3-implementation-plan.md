@@ -1,6 +1,6 @@
 # 菜单编排 v3 改造计划（Bot 适配器模块化 + 能力模块化 + 五件套编排）
 
-> 状态：**实施计划定稿（2026-12-24）**；设计依据 `docs/menu-orchestration-v3.md`（含 2026-12-24 交互定稿与入口定稿）。
+> 状态：**已实施并验收（2026-12-24）**；设计依据 `docs/menu-orchestration-v3.md`（含 2026-12-24 交互定稿与入口定稿）。
 > 范围只做这一版设计，不重开架构讨论；每个工作包完成都要跑对应验证并按需更新文档。
 
 ## 0. 冻结口径（不得漂移）
@@ -212,3 +212,10 @@
 - 所有表/迁移、core 契约、sousou-bot 模块注册表/适配器、admin API/编辑器、BOT列调整、文档全部落地；旧实现清理完毕无并行双轨。
 - WP7 验证矩阵全部通过；`github`/本地环境无未提交脏文件。
 - 本文件与 `docs/menu-orchestration-v3.md` 的状态更新为“已实施（日期）”。
+
+## 实施结果（2026-12-24）
+
+- WP0–WP7 全部落地：`sousou-core::menu` 领域契约与 lint、`0061_bot_menus.sql` / `0062_drop_legacy_menu.sql`、Memory/PG DAO、`CapabilityModule` 注册表（含 `demo` 玩具模块）、`BotSurfaceAdapter` / `EffectiveMenuResolver` / `ActionRouter`、`bot_menu` v3 API、拆分后的五件套编辑器。
+- 旧 `menu_items`、旧菜单种子/CRUD API/`match kind`/`capability_for_page` 与旧编辑器逻辑已删除，无平行实现。
+- 系统 BOT 菜单 1:1 草稿/发布/回滚；克隆 BOT 通过 `parent_bot_username` 跟随并支持回退主系统 BOT/default；克隆 BOT 列表列已对齐。
+- 验收证据：`cargo check --workspace`、`cargo test --workspace`、全部 `admin/js/**/*.js` 语法检查、Edge/CDP 实测 `ui-smoke.json` / `ui-flow.json`（模板新建、动作修改、右键新建、分类面板、改成下级菜单、加子按钮、设置首页导航、真实预览、发布）。

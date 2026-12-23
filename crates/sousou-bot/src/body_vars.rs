@@ -4,7 +4,7 @@
 //! - 配置变量：来自 `brand.rs`（系统设置 → 品牌配置）：`{品牌}` `{英文}` `{频道}` `{备用}`
 //! - 动态变量：由各页面渲染器按当前实时数据填充（`{时间窗}` `{热搜词列表}` …）
 //!
-//! 规范模板以 `{key}` 形式保存（`menu_items.body_text` / `bot_menu_root_text`），
+//! 规范模板以 `{key}` 形式保存（v3 `MenuDoc` page/root 模板），
 //! Telegram、MiniApp、后台预览共用本模块解析与校验，禁止各端另写替换逻辑。
 
 use crate::brand::Brand;

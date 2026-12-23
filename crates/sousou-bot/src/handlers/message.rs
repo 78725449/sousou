@@ -1,4 +1,4 @@
-//! ????????/????/?????/????????
+//! 消息处理：搜索、命令、私聊流程与群管入口。
 use super::*;
 
 pub(super) async fn handle_message(
@@ -381,13 +381,10 @@ pub(super) async fn handle_message(
             let user_id = uid.unwrap_or(0);
             let name = user_label(&msg);
             let page = match capability {
-                "nav.start" => start_page(&ctx).await,
+                "nav.start" => start_page_for(&ctx, uid.unwrap_or(0)).await,
                 "discover.categories" => render_discover_categories(&ctx, user_id, 0).await,
-                "me.overview" => match try_render_tree_page(&ctx, user_id, &name, "me_overview").await {
-                    Some(page) => page,
-                    None => render_me_overview(&ctx, user_id, &name).await,
-                },
-                _ => start_page(&ctx).await,
+                "me.overview" => render_me_overview(&ctx, user_id, &name).await,
+                _ => start_page_for(&ctx, uid.unwrap_or(0)).await,
             };
             let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), page).await;
             bot.send_message(msg.chat.id, text)
@@ -567,19 +564,7 @@ pub(super) async fn handle_message(
                                         ctx.endpoint.username.trim().trim_start_matches('@'),
                                     );
                             if ctx.owner_tg_uid.is_none() && target_ok {
-                                let uid_value = uid.unwrap_or(0);
-                                let name = user_label(&msg);
-                                let page = match try_render_tree_page(
-                                    &ctx,
-                                    uid_value,
-                                    &name,
-                                    crate::sub_bot::CLONE_BOT_PAGE,
-                                )
-                                .await
-                                {
-                                    Some(v) => v,
-                                    None => crate::pages::render_me_clone_bot(&ctx),
-                                };
+                                let page = crate::pages::render_me_clone_bot(&ctx);
                                 let (text, kb) = crate::render_frame::page_parts_tracked(
                                     &ctx,
                                     &start_actor,
@@ -599,7 +584,7 @@ pub(super) async fn handle_message(
                         _ => {}
                     }
 
-                    let page = start_page(&ctx).await;
+                    let page = start_page_for(&ctx, uid.unwrap_or(0)).await;
                     let (welcome, kb) = crate::render_frame::page_parts_tracked(
                         &ctx,
                         &start_actor,
@@ -659,7 +644,7 @@ pub(super) async fn handle_message(
             }
         }
 
-        let home_page = start_page(&ctx).await;
+        let home_page = start_page_for(&ctx, uid.unwrap_or(0)).await;
         let (welcome, kb) = crate::render_frame::page_parts_tracked(
             &ctx,
             &actor,
@@ -684,12 +669,8 @@ pub(super) async fn handle_message(
     // SOSO /help：进入可编排的「帮助」树节点（与菜单按钮同一页面）。
     if command_args(trimmed, "/help").is_some() {
         if !is_group {
-            if let Some(user_id) = uid {
-                let name = user_label(&msg);
-                let page = match try_render_tree_page(&ctx, user_id, &name, "help").await {
-                    Some(page) => page,
-                    None => render_help_home(&ctx).await,
-                };
+            if uid.is_some() {
+                let page = render_help_home(&ctx).await;
                 let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), page).await;
                 bot.send_message(msg.chat.id, text)
                     .parse_mode(ParseMode::Html)
@@ -941,7 +922,7 @@ pub(super) async fn handle_message(
                 // /help 已在上方分支处理。
             } else if !is_group && spec.published {
                 // Ready 能力但无独立命令分支：回到对应菜单入口。
-                let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), start_page(&ctx).await).await;
+                let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), start_page_for(&ctx, uid.unwrap_or(0)).await).await;
                 bot.send_message(msg.chat.id, text)
                     .parse_mode(ParseMode::Html)
                     .reply_markup(kb)

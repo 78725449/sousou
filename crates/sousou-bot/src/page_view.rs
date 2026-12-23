@@ -46,27 +46,34 @@ pub struct ButtonSpec {
     pub target: String,
     /// 来源菜单节点 id（仅菜单树渲染时写入，供后台编排适配器精确映射；Telegram/MiniApp 适配器忽略）。
     pub node_id: Option<i64>,
+    /// v3 stable node key (<=12 base62 chars).
+    pub node_key: Option<String>,
 }
 
 impl ButtonSpec {
     pub fn callback(text: impl Into<String>, data: impl Into<String>) -> Self {
-        Self { text: text.into(), kind: ButtonKind::Callback, target: data.into(), node_id: None }
+        Self { text: text.into(), kind: ButtonKind::Callback, target: data.into(), node_id: None, node_key: None }
     }
 
     pub fn url(text: impl Into<String>, url: impl Into<String>) -> Self {
-        Self { text: text.into(), kind: ButtonKind::Url, target: url.into(), node_id: None }
+        Self { text: text.into(), kind: ButtonKind::Url, target: url.into(), node_id: None, node_key: None }
     }
 
     pub fn webapp(text: impl Into<String>, url: impl Into<String>) -> Self {
-        Self { text: text.into(), kind: ButtonKind::WebApp, target: url.into(), node_id: None }
+        Self { text: text.into(), kind: ButtonKind::WebApp, target: url.into(), node_id: None, node_key: None }
     }
 
     pub fn switch_inline(text: impl Into<String>, query: impl Into<String>) -> Self {
-        Self { text: text.into(), kind: ButtonKind::SwitchInline, target: query.into(), node_id: None }
+        Self { text: text.into(), kind: ButtonKind::SwitchInline, target: query.into(), node_id: None, node_key: None }
     }
 
     pub fn with_node_id(mut self, node_id: i64) -> Self {
         self.node_id = Some(node_id);
+        self
+    }
+
+    pub fn with_node_key(mut self, node_key: impl Into<String>) -> Self {
+        self.node_key = Some(node_key.into());
         self
     }
 }

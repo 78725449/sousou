@@ -48,9 +48,9 @@ use membership::{
     handle_my_chat_member,
 };
 pub use preview::{
-    capability_preview_page, preview_capability, preview_menu_node, preview_menu_root,
-    simulate_bot_message, simulate_bot_search_callback, MenuPreviewButton, MenuPreviewPage,
-    MenuPreviewVar, MenuRootPreview,
+    capability_preview_page, preview_bot_menu_page, preview_bot_menu_root, preview_capability,
+    preview_menu_root, simulate_bot_message, simulate_bot_search_callback,
+    MenuPreviewButton, MenuPreviewPage, MenuPreviewVar, MenuRootPreview,
 };
 pub(crate) use ad_order::{
     ad_order_cancel, ad_order_confirm, ad_order_creative_start, ad_order_pay, ad_order_start,

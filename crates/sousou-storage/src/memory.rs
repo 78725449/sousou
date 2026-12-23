@@ -55,7 +55,8 @@ pub struct MemoryStorage {
     keyword_targets: RwLock<Vec<KeywordTarget>>,
     discovery_links: RwLock<Vec<DiscoveryLink>>,
     collector_nodes: RwLock<Vec<CollectorNode>>,
-    menu_items: RwLock<Vec<MenuItem>>,
+    bot_menus: RwLock<HashMap<String, BotMenu>>,
+    bot_menu_revisions: RwLock<Vec<BotMenuRevision>>,
     ranking_defs: RwLock<Vec<RankingDef>>,
     ranking_snapshots: RwLock<HashMap<String, RankingSnapshot>>,
     ranking_entries: RwLock<Vec<RankingEntry>>,
@@ -106,163 +107,6 @@ struct MemSearchLog {
 }
 
 const MEM_SEARCH_LOG_CAP: usize = 50_000;
-
-fn push_menu_node(
-    items: &mut Vec<MenuItem>,
-    parent_id: Option<i64>,
-    slot: i32,
-    sort: i32,
-    label: &str,
-    icon: &str,
-    kind: &str,
-    body_text: &str,
-    payload: serde_json::Value,
-) -> i64 {
-    let id = items.iter().map(|m| m.id).max().unwrap_or(0) + 1;
-    items.push(MenuItem {
-        id,
-        parent_id,
-        slot,
-        sort,
-        label: label.to_string(),
-        icon: icon.to_string(),
-        body_text: body_text.to_string(),
-        kind: kind.to_string(),
-        payload,
-        visibility: "all".to_string(),
-        enabled: true,
-    });
-    id
-}
-
-/// 主菜单树默认种子：与 migrations/0017 + 0034 + 0035 + 0046 保持一致（内存 fallback 也能直接渲染多级菜单）。
-fn default_menu_items() -> Vec<MenuItem> {
-    let mut items = Vec::new();
-
-    // 根菜单：SOSO 实测版 8 个入口（4 行 × 2 列）+ 克隆机器人独占最后一行
-    push_menu_node(&mut items, None, 0, 10, "热搜", "🔥", "hot_keywords", "", serde_json::json!({}));
-    push_menu_node(&mut items, None, 0, 20, "发现", "🧭", "category_list", "", serde_json::json!({}));
-    push_menu_node(&mut items, None, 1, 10, "群频道榜", "🏆", "ranking_index", "", serde_json::json!({}));
-    let me = push_menu_node(&mut items, None, 1, 20, "我的", "👤", "builtin", "", serde_json::json!({"page": "me_overview"}));
-    let help = push_menu_node(&mut items, None, 2, 10, "帮助", "🤝", "builtin", "", serde_json::json!({"page": "help"}));
-    let earn = push_menu_node(&mut items, None, 2, 20, "赚钱", "🎁", "builtin", "", serde_json::json!({"page": "earn"}));
-    push_menu_node(&mut items, None, 3, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
-    push_menu_node(&mut items, None, 3, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
-    push_menu_node(&mut items, None, 4, 10, "克隆机器人", "🤖", "builtin", "", serde_json::json!({"page": "me_clone_bot"}));
-
-    // 我的
-    let marketing = push_menu_node(&mut items, Some(me), 0, 10, "营销中心", "📈", "builtin", "", serde_json::json!({"page": "me_marketing"}));
-    let recharge_me = push_menu_node(&mut items, Some(me), 0, 20, "充值", "💳", "builtin", "", serde_json::json!({"page": "me_recharge"}));
-    let invite_me = push_menu_node(&mut items, Some(me), 1, 10, "邀请好友", "📨", "builtin", "", serde_json::json!({"page": "me_invite"}));
-    let growth = push_menu_node(&mut items, Some(me), 2, 10, "{brand}增长台", "🚀", "builtin", "", serde_json::json!({"page": "me_growth"}));
-    // 群组管理 / 频道管理页的“添加”按钮由 render_me_assets 动态渲染（所有入口一致），不再挂静态子节点。
-    push_menu_node(&mut items, Some(me), 3, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
-    push_menu_node(&mut items, Some(me), 3, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
-
-    // 我的 → 营销中心
-    let ads: [(&str, &str, &str); 6] = [
-        ("关键词排名广告", "🥇", "keyword_rank"),
-        ("品牌认证广告", "🔵", "brand_cert"),
-        ("搜索结果顶部轮播广告", "🔍", "search_top_carousel"),
-        ("搜索结果底部按钮", "⚪", "search_bottom_button"),
-        ("群组置顶轮播广告", "📌", "group_pinned_carousel"),
-        ("频道广告", "📣", "channel_ad"),
-    ];
-    for (i, (label, icon, kind)) in ads.iter().enumerate() {
-        push_menu_node(
-            &mut items,
-            Some(marketing),
-            i as i32,
-            10,
-            label,
-            icon,
-            "capability",
-            "",
-            serde_json::json!({"capability": "ads.center", "args": kind}),
-        );
-    }
-    let recharge_mkt = push_menu_node(&mut items, Some(marketing), 6, 10, "充值", "💳", "builtin", "", serde_json::json!({"page": "me_recharge"}));
-    push_menu_node(&mut items, Some(marketing), 6, 20, "历史账单", "📜", "builtin", "", serde_json::json!({"page": "me_bills"}));
-    push_menu_node(&mut items, Some(marketing), 7, 10, "营销优惠码", "🎫", "capability", "", serde_json::json!({"capability": "ads.coupon"}));
-
-    // 两个充值节点下都挂 USDT / Okpay
-    for recharge in [recharge_me, recharge_mkt] {
-        push_menu_node(&mut items, Some(recharge), 0, 10, "USDT (TRC20)", "⚪", "builtin", "", serde_json::json!({"page": "me_usdt"}));
-        push_menu_node(&mut items, Some(recharge), 0, 20, "Okpay 付款", "💰", "capability", "", serde_json::json!({"capability": "me.recharge.okpay"}));
-    }
-
-    // 我的 → 增长台（静态导航）
-    push_menu_node(&mut items, Some(growth), 0, 10, "增长报表", "📈", "builtin", "", serde_json::json!({"page": "me_report"}));
-    push_menu_node(&mut items, Some(growth), 0, 20, "召回提醒", "🔔", "builtin", "", serde_json::json!({"page": "me_recall"}));
-    push_menu_node(&mut items, Some(growth), 1, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
-    push_menu_node(&mut items, Some(growth), 1, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
-    push_menu_node(&mut items, Some(growth), 2, 10, "付费放大", "💲", "capability", "", serde_json::json!({"capability": "growth.boost"}));
-    push_menu_node(&mut items, Some(growth), 2, 20, "Botgram变现", "🧧", "capability", "", serde_json::json!({"capability": "growth.botgram"}));
-
-    // 邀请好友（我的 / 赚钱 共用同一组占位入口）
-    for invite_parent in [invite_me, 0] {
-        if invite_parent == 0 {
-            break;
-        }
-        push_menu_node(&mut items, Some(invite_parent), 0, 10, "佣金账单", "📊", "capability", "", serde_json::json!({"capability": "invite.tiers"}));
-        push_menu_node(&mut items, Some(invite_parent), 0, 20, "下级列表", "👫", "capability", "", serde_json::json!({"capability": "invite.tiers"}));
-        push_menu_node(&mut items, Some(invite_parent), 1, 10, "申请提现", "💸", "capability", "", serde_json::json!({"capability": "wallet.withdraw"}));
-        push_menu_node(&mut items, Some(invite_parent), 2, 10, "今日邀请排行榜", "🏆", "capability", "", serde_json::json!({"capability": "invite.leaderboard"}));
-        push_menu_node(&mut items, Some(invite_parent), 3, 10, "红利计划1", "🎁", "capability", "", serde_json::json!({"capability": "invite.bonus"}));
-        push_menu_node(&mut items, Some(invite_parent), 3, 20, "红利计划2", "🎁", "capability", "", serde_json::json!({"capability": "invite.bonus"}));
-    }
-
-    // 帮助
-    let help_search = push_menu_node(&mut items, Some(help), 0, 10, "搜索教程", "🔍", "builtin", "", serde_json::json!({"page": "help_search"}));
-    let help_index = push_menu_node(&mut items, Some(help), 0, 20, "收录教程", "📥", "builtin", "", serde_json::json!({"page": "help_index"}));
-    let help_admin = push_menu_node(&mut items, Some(help), 1, 10, "群主管理", "🛡", "builtin", "", serde_json::json!({"page": "help_admin"}));
-    let help_growth = push_menu_node(&mut items, Some(help), 1, 20, "增长曝光", "📈", "builtin", "", serde_json::json!({"page": "help_growth"}));
-    let help_commands = push_menu_node(&mut items, Some(help), 3, 10, "常用命令", "⌨️", "builtin", "", serde_json::json!({"page": "help_commands"}));
-    push_menu_node(&mut items, Some(help), 4, 10, "官方公告", "📰", "builtin", "", serde_json::json!({"page": "help_announce"}));
-    push_menu_node(&mut items, Some(help), 3, 20, "联系客服", "📞", "submenu", "请联系客服：私聊 {backup}，或在本 Bot 内发送 /report 留言。", serde_json::json!({}));
-    push_menu_node(&mut items, Some(help), 2, 10, "营销中心", "💲", "builtin", "", serde_json::json!({"page": "me_marketing"}));
-    push_menu_node(&mut items, Some(help), 2, 20, "赚钱", "🎁", "builtin", "", serde_json::json!({"page": "earn"}));
-
-    // 帮助子页静态导航
-    push_menu_node(&mut items, Some(help_search), 0, 10, "查看热搜", "🔥", "hot_keywords", "", serde_json::json!({}));
-    push_menu_node(&mut items, Some(help_search), 0, 20, "分类发现", "🗂", "category_list", "", serde_json::json!({}));
-    push_menu_node(&mut items, Some(help_search), 0, 30, "贴纸库", "😀", "capability", "", serde_json::json!({"capability": "nav.stickers"}));
-
-    push_menu_node(&mut items, Some(help_index), 0, 10, "添加到群组", "➕", "action", "", serde_json::json!({"action": "add_to_group"}));
-    push_menu_node(&mut items, Some(help_index), 0, 20, "添加到频道", "➕", "action", "", serde_json::json!({"action": "add_to_channel"}));
-    push_menu_node(&mut items, Some(help_index), 1, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
-    push_menu_node(&mut items, Some(help_index), 1, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
-
-    push_menu_node(&mut items, Some(help_admin), 0, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
-    push_menu_node(&mut items, Some(help_admin), 0, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
-    push_menu_node(&mut items, Some(help_admin), 1, 10, "管理命令", "⚙️", "submenu", "管理员常用命令\n/config 打开群设置 · /stats 查看统计\n/warn 警告 · /mute 10m 禁言\n/ban 封禁 · /del 删除消息", serde_json::json!({}));
-
-    push_menu_node(&mut items, Some(help_growth), 0, 10, "打开{brand}增长台", "🚀", "builtin", "", serde_json::json!({"page": "me_growth"}));
-    push_menu_node(&mut items, Some(help_growth), 1, 10, "群组管理", "👥", "builtin", "", serde_json::json!({"page": "me_assets_group"}));
-    push_menu_node(&mut items, Some(help_growth), 1, 20, "频道管理", "📣", "builtin", "", serde_json::json!({"page": "me_assets_channel"}));
-    push_menu_node(&mut items, Some(help_growth), 2, 10, "付费放大流量", "💲", "builtin", "", serde_json::json!({"page": "me_marketing"}));
-
-    // 常用命令 / 官方公告：纯文本页，返回由树生成（无静态子节点）
-    let _ = help_commands;
-
-    // 赚钱
-    push_menu_node(&mut items, Some(earn), 0, 10, "一键分享赚 USDT", "🎁", "builtin", "", serde_json::json!({"page": "earn_share"}));
-    let earn_invite = push_menu_node(&mut items, Some(earn), 1, 10, "邀请好友", "📨", "builtin", "", serde_json::json!({"page": "earn_invite"}));
-    push_menu_node(&mut items, Some(earn), 2, 10, "个人简介奖励", "🏅", "builtin", "", serde_json::json!({"page": "earn_bio"}));
-    push_menu_node(&mut items, Some(earn), 2, 20, "昵称奖励", "🏷", "builtin", "", serde_json::json!({"page": "earn_badge"}));
-    push_menu_node(&mut items, Some(earn), 3, 10, "关注官方频道", "📢", "builtin", "", serde_json::json!({"page": "earn_follow"}));
-    push_menu_node(&mut items, Some(earn), 4, 10, "添加到群组", "➕", "action", "", serde_json::json!({"action": "add_to_group"}));
-
-    // 赚钱 → 邀请好友 子入口（与我的 → 邀请好友一致，全部指向能力目录）
-    push_menu_node(&mut items, Some(earn_invite), 0, 10, "佣金账单", "📊", "capability", "", serde_json::json!({"capability": "invite.tiers"}));
-    push_menu_node(&mut items, Some(earn_invite), 0, 20, "下级列表", "👫", "capability", "", serde_json::json!({"capability": "invite.tiers"}));
-    push_menu_node(&mut items, Some(earn_invite), 1, 10, "申请提现", "💸", "capability", "", serde_json::json!({"capability": "wallet.withdraw"}));
-    push_menu_node(&mut items, Some(earn_invite), 2, 10, "今日邀请排行榜", "🏆", "capability", "", serde_json::json!({"capability": "invite.leaderboard"}));
-    push_menu_node(&mut items, Some(earn_invite), 3, 10, "红利计划1", "🎁", "capability", "", serde_json::json!({"capability": "invite.bonus"}));
-    push_menu_node(&mut items, Some(earn_invite), 3, 20, "红利计划2", "🎁", "capability", "", serde_json::json!({"capability": "invite.bonus"}));
-
-    items
-}
 
 impl Default for MemoryStorage {
     fn default() -> Self {
@@ -348,7 +192,8 @@ impl MemoryStorage {
             keyword_targets: RwLock::new(Vec::new()),
             discovery_links: RwLock::new(Vec::new()),
             collector_nodes: RwLock::new(Vec::new()),
-            menu_items: RwLock::new(default_menu_items()),
+            bot_menus: RwLock::new(HashMap::new()),
+            bot_menu_revisions: RwLock::new(Vec::new()),
             ranking_defs: RwLock::new(ranking_defs),
             ranking_snapshots: RwLock::new(HashMap::new()),
             ranking_entries: RwLock::new(Vec::new()),
@@ -4711,52 +4556,159 @@ impl StorageRepository for MemoryStorage {
         Ok(true)
     }
 
-    async fn list_menu_items(&self) -> Result<Vec<MenuItem>> {
-        let mut rows = self.menu_items.read().clone();
-        rows.sort_by(|a, b| a.slot.cmp(&b.slot).then(a.sort.cmp(&b.sort)).then(a.id.cmp(&b.id)));
-        Ok(rows)
+    async fn get_bot_menu(&self, bot_username: &str) -> Result<Option<BotMenu>> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        Ok(self.bot_menus.read().get(&key).cloned())
     }
 
-    async fn upsert_menu_item(&self, item: &MenuItem) -> Result<MenuItem> {
-        let mut rows = self.menu_items.write();
-        if item.id > 0 {
-            if let Some(existing) = rows.iter_mut().find(|m| m.id == item.id) {
-                *existing = item.clone();
-                return Ok(existing.clone());
-            }
-        }
-        let mut row = item.clone();
-        row.id = rows.iter().map(|m| m.id).max().unwrap_or(0) + 1;
-        row.visibility = if row.visibility.is_empty() {
-            "all".to_string()
-        } else {
-            row.visibility.clone()
+    async fn save_bot_menu_draft(
+        &self,
+        bot_username: &str,
+        draft_doc: &serde_json::Value,
+        updated_by: Option<i64>,
+    ) -> Result<BotMenu> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let now = Utc::now();
+        let mut rows = self.bot_menus.write();
+        let row = rows.entry(key.clone()).or_insert_with(|| BotMenu {
+            bot_username: key,
+            draft_doc: serde_json::json!({}),
+            published_revision_id: None,
+            published_revision_no: None,
+            published_doc: None,
+            created_at: now,
+            updated_by: None,
+            updated_at: now,
+        });
+        row.draft_doc = draft_doc.clone();
+        row.updated_by = updated_by;
+        row.updated_at = now;
+        Ok(row.clone())
+    }
+
+    async fn publish_bot_menu(
+        &self,
+        bot_username: &str,
+        doc: &serde_json::Value,
+        by: Option<i64>,
+        note: &str,
+    ) -> Result<BotMenuRevision> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let now = Utc::now();
+        let mut revisions = self.bot_menu_revisions.write();
+        let version_no = revisions
+            .iter()
+            .filter(|r| r.bot_username == key)
+            .map(|r| r.version_no)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let rev = BotMenuRevision {
+            id,
+            bot_username: key.clone(),
+            version_no,
+            doc: doc.clone(),
+            created_at: now,
+            updated_at: now,
+            published_at: Some(now),
+            published_by: by,
+            note: note.trim().to_string(),
         };
-        rows.push(row.clone());
-        Ok(row)
+        revisions.push(rev.clone());
+        drop(revisions);
+        let mut rows = self.bot_menus.write();
+        let row = rows.entry(key.clone()).or_insert_with(|| BotMenu {
+            bot_username: key,
+            draft_doc: serde_json::json!({}),
+            published_revision_id: None,
+            published_revision_no: None,
+            published_doc: None,
+            created_at: now,
+            updated_by: None,
+            updated_at: now,
+        });
+        row.draft_doc = doc.clone();
+        row.published_revision_id = Some(rev.id);
+        row.published_revision_no = Some(rev.version_no);
+        row.published_doc = Some(doc.clone());
+        row.updated_by = by;
+        row.updated_at = now;
+        Ok(rev)
     }
 
-    async fn delete_menu_item(&self, id: i64) -> Result<bool> {
-        let mut rows = self.menu_items.write();
-        let mut to_remove = vec![id];
-        let mut idx = 0;
-        while idx < to_remove.len() {
-            let parent = to_remove[idx];
-            let children: Vec<i64> = rows
+    async fn list_bot_menu_revisions(&self, bot_username: &str) -> Result<Vec<BotMenuRevision>> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let mut out: Vec<BotMenuRevision> = self
+            .bot_menu_revisions
+            .read()
+            .iter()
+            .filter(|r| r.bot_username == key)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| b.version_no.cmp(&a.version_no));
+        Ok(out)
+    }
+
+    async fn rollback_bot_menu(
+        &self,
+        bot_username: &str,
+        version_no: i32,
+        by: Option<i64>,
+        note: &str,
+    ) -> Result<BotMenuRevision> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let doc = {
+            let revisions = self.bot_menu_revisions.read();
+            revisions
                 .iter()
-                .filter(|m| m.parent_id == Some(parent))
-                .map(|m| m.id)
-                .collect();
-            for child in children {
-                if !to_remove.contains(&child) {
-                    to_remove.push(child);
-                }
-            }
-            idx += 1;
+                .find(|r| r.bot_username == key && r.version_no == version_no)
+                .map(|r| r.doc.clone())
         }
-        let before = rows.len();
-        rows.retain(|m| !to_remove.contains(&m.id));
-        Ok(rows.len() != before)
+        .ok_or_else(|| SousouError::NotFound(format!("menu revision {version_no} for {key}")))?;
+        let note = if note.trim().is_empty() {
+            format!("回滚到 v{version_no}")
+        } else {
+            note.trim().to_string()
+        };
+        self.publish_bot_menu(&key, &doc, by, &note).await
+    }
+
+    async fn set_bot_parent(
+        &self,
+        bot_username: &str,
+        parent_bot_username: Option<&str>,
+    ) -> Result<bool> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let parent = parent_bot_username
+            .map(|p| p.trim().trim_start_matches('@').to_ascii_lowercase())
+            .filter(|p| !p.is_empty());
+        let mut rows = self.bot_instances.write();
+        let Some(row) = rows
+            .iter_mut()
+            .find(|i| i.bot_username.eq_ignore_ascii_case(&key))
+        else {
+            return Ok(false);
+        };
+        row.parent_bot_username = parent;
+        row.updated_at = Utc::now();
+        Ok(true)
+    }
+
+    async fn list_system_bots(&self) -> Result<Vec<BotInstance>> {
+        let mut out: Vec<BotInstance> = self
+            .bot_instances
+            .read()
+            .iter()
+            .filter(|i| i.owner_tg_uid.is_none())
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.bot_username.to_ascii_lowercase().cmp(&b.bot_username.to_ascii_lowercase()))
+        });
+        Ok(out)
     }
 
     async fn list_ranking_defs(&self) -> Result<Vec<RankingDef>> {
@@ -5972,6 +5924,7 @@ mod hot_window_storage_tests {
             token_masked: "123456:***".into(),
             profile_mode: BotProfileMode::FullAccess,
             companion_bot_username: None,
+            parent_bot_username: None,
             is_active: true,
             profile_aligned: true,
             profile_drift: vec![],

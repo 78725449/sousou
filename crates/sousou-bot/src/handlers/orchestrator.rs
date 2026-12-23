@@ -538,6 +538,7 @@ pub(super) async fn clone_bot_flow(
         None,
         Some(user_id),
         &system_usernames,
+        Some(&ctx.endpoint.username),
     )
     .await
     {
@@ -632,6 +633,7 @@ async fn handle_managed_bot_update(
         None,
         Some(ev.creator_uid),
         &system_usernames,
+        Some(&ctx.endpoint.username),
     )
     .await
     {

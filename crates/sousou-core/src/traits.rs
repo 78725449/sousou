@@ -6,6 +6,7 @@ use crate::earning::{
     SearchRewardCandidate,
 };
 use crate::models::*;
+use crate::menu::{BotMenu, BotMenuRevision};
 use crate::incremental_sync::CrawlSyncChange;
 use crate::annotation::DocumentProjection;
 use crate::index_contract::{IndexCatalog, IndexSplit, PublishReceipt};
@@ -734,9 +735,35 @@ pub trait StorageRepository: Send + Sync {
     async fn retry_bot_job(&self, id: i64, delay_secs: i64) -> Result<bool>;
     async fn mark_group_event_once(&self, bot_username: &str, chat_id: i64, event_key: &str) -> Result<bool>;
     // --- Menu orchestration & rankings (P3) ---
-    async fn list_menu_items(&self) -> Result<Vec<MenuItem>>;
-    async fn upsert_menu_item(&self, item: &MenuItem) -> Result<MenuItem>;
-    async fn delete_menu_item(&self, id: i64) -> Result<bool>;
+    // --- Menu orchestration v3: one menu per system BOT, versioned ---
+    async fn get_bot_menu(&self, bot_username: &str) -> Result<Option<BotMenu>>;
+    async fn save_bot_menu_draft(
+        &self,
+        bot_username: &str,
+        draft_doc: &serde_json::Value,
+        updated_by: Option<i64>,
+    ) -> Result<BotMenu>;
+    async fn publish_bot_menu(
+        &self,
+        bot_username: &str,
+        doc: &serde_json::Value,
+        by: Option<i64>,
+        note: &str,
+    ) -> Result<BotMenuRevision>;
+    async fn list_bot_menu_revisions(&self, bot_username: &str) -> Result<Vec<BotMenuRevision>>;
+    async fn rollback_bot_menu(
+        &self,
+        bot_username: &str,
+        version_no: i32,
+        by: Option<i64>,
+        note: &str,
+    ) -> Result<BotMenuRevision>;
+    async fn set_bot_parent(
+        &self,
+        bot_username: &str,
+        parent_bot_username: Option<&str>,
+    ) -> Result<bool>;
+    async fn list_system_bots(&self) -> Result<Vec<BotInstance>>;
     async fn list_ranking_defs(&self) -> Result<Vec<RankingDef>>;
     async fn upsert_ranking_def(&self, def: &RankingDef) -> Result<RankingDef>;
     async fn save_ranking_snapshot(&self, rank_key: &str, items: &serde_json::Value) -> Result<()>;

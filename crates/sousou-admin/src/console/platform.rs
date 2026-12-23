@@ -57,18 +57,24 @@ pub(super) async fn admin_list_capabilities() -> ApiResult {
 /// 编排页唯一 schema：能力（含参数规格）、内置页面、榜单、快捷动作、特殊页。
 /// 后台 JS 不再硬编码这些清单，所有选项都来自这里。
 pub(super) async fn admin_orchestration_schema(State(st): State<AdminState>) -> ApiResult {
-    let builtin_pages: Vec<Value> = sousou_bot::pages::BUILTIN_PAGES
-        .iter()
-        .map(|p| {
-            json!({
-                "key": p.key,
-                "title": p.title,
-                "group": p.group,
-                "description": p.description,
-                "admin_route": p.admin_route,
-            })
-        })
-        .collect();
+    let registry = sousou_bot::menu::registry::schema_json();
+    let mut builtin_pages = Vec::new();
+    if let Some(mods) = registry.get("modules").and_then(Value::as_array) {
+        for m in mods {
+            let module_title = m.get("title").and_then(Value::as_str).unwrap_or("");
+            if let Some(pages) = m.get("pages").and_then(Value::as_array) {
+                for page in pages {
+                    builtin_pages.push(json!({
+                        "key": page.get("page_key").and_then(Value::as_str).unwrap_or(""),
+                        "title": page.get("title").and_then(Value::as_str).unwrap_or(""),
+                        "group": module_title,
+                        "description": "",
+                        "admin_route": Value::Null,
+                    }));
+                }
+            }
+        }
+    }
     let defs = st.engine.storage.list_ranking_defs().await.unwrap_or_default();
     let boards: Vec<Value> = sousou_bot::pages::ordered_ranking_defs(&defs)
         .into_iter()
@@ -76,33 +82,13 @@ pub(super) async fn admin_orchestration_schema(State(st): State<AdminState>) -> 
         .collect();
     let brand = sousou_bot::brand::load(&st.engine).await;
     Ok(Json(json!({
+        "modules": registry.get("modules").cloned().unwrap_or_else(|| json!([])),
+        "blocks": registry.get("blocks").cloned().unwrap_or_else(|| json!([])),
+        "actions": registry.get("actions").cloned().unwrap_or_else(|| json!([])),
+        "system_actions": registry.get("system_actions").cloned().unwrap_or_else(|| json!([])),
         "capabilities": capability_catalog_json(),
         "builtin_pages": builtin_pages,
         "boards": boards,
-        "actions": [
-            { "id": "add_to_group", "title": "添加到群组", "description": "打开 Telegram 加群选择器（startgroup 深链）" },
-            { "id": "add_to_channel", "title": "添加到频道", "description": "打开 Telegram 加频道选择器（startchannel 深链）" },
-        ],
-        "special_kinds": [
-            { "kind": "hot_keywords", "title": "热搜榜（内置）", "description": "按时间窗展示热搜词，点击直接搜索" },
-            { "kind": "category_list", "title": "发现更多（内置）", "description": "顶部推荐位 + 内容分类来自「热搜管理 → 内容分类」" },
-            { "kind": "ranking_index", "title": "群频道榜（内置）", "description": "四榜总览，由「榜单管理」与算法快照驱动" },
-        ],
-        "kinds": [
-            { "id": "submenu", "title": "自定义子菜单", "description": "显示正文 + 子节点按钮" },
-            { "id": "capability", "title": "能力动作", "description": "直接调用统一能力目录（a: 回调）" },
-            { "id": "builtin", "title": "内置页面", "description": "由 Bot 实时渲染的内置动态页" },
-            { "id": "ranking_board", "title": "指定榜单", "description": "直达四榜中的某一个榜单" },
-            { "id": "action", "title": "快捷动作", "description": "加群/加频道等深链动作" },
-            { "id": "hot_keywords", "title": "热搜榜（内置）", "description": "热搜时间窗与热词按钮" },
-            { "id": "category_list", "title": "发现更多（内置）", "description": "顶部推荐位与内容分类聚类视图" },
-            { "id": "ranking_index", "title": "排行榜总览（内置）", "description": "四榜总览" },
-        ],
-        "click_modes": [
-            { "id": "inline", "title": "内联变化", "description": "编辑当前消息（Telegram editMessageText）" },
-            { "id": "new_message", "title": "下条打开", "description": "发送一条新消息" },
-            { "id": "url", "title": "打开链接", "description": "直接打开 URL / WebApp" },
-        ],
         "body_vars": {
             "config": sousou_bot::body_vars::CONFIG_VARS,
             "dynamic": sousou_bot::body_vars::DYNAMIC_VARS,

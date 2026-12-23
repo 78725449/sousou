@@ -7,9 +7,10 @@
 
 use crate::handlers::{is_chat_admin, BotRuntimeContext, TgBot};
 use crate::input::{InputKind, PendingInput, INPUT_TTL};
-use crate::menu::{
-    menu_hash, menu_node_opens_new_message, render_menu_node, start_page, try_render_tree_page,
-};
+use crate::menu::resolver::MenuMode;
+use crate::menu::router::{self, MenuRouterOutcome};
+use crate::menu::surface_bot::{BotSurfaceAdapter, SurfaceAdapter};
+use crate::menu::start_page_for;
 use crate::page_view::PageView;
 use crate::pages::{
     claim_promo_reward, me_assets, render_discover_categories, render_discover_keywords,
@@ -48,14 +49,6 @@ async fn alert(bot: &TgBot, q: &CallbackQuery, text: impl Into<String>) {
         .text(text.into())
         .show_alert(true)
         .await;
-}
-
-/// `m:<hash>:<node>`；hash 与 node 缺一不可。
-fn parse_menu(rest: &str) -> Option<(&str, i64)> {
-    let mut it = rest.splitn(2, ':');
-    let hash = it.next().filter(|h| !h.is_empty())?;
-    let node_id = it.next()?.parse::<i64>().ok()?;
-    Some((hash, node_id))
 }
 
 /// `a:<capability>[:args...]`；capability 不允许为空。
@@ -185,47 +178,64 @@ async fn handle_menu(
     ctx: BotRuntimeContext,
     rest: &str,
 ) -> std::result::Result<(), teloxide::RequestError> {
-    let Some((hash, node_id)) = parse_menu(rest) else {
-        let _ = bot.answer_callback_query(q.id).await;
-        return Ok(());
-    };
-    let all = ctx.engine.storage.list_menu_items().await.unwrap_or_default();
-    if menu_hash(&all) != hash {
+    let uid = q.from.id.0 as i64;
+    let name = tg_display_name(&q.from);
+    // Legacy hash callbacks from already-sent messages: ask user to refresh once, no dual runtime.
+    if rest.contains(':') {
         let _ = bot
             .answer_callback_query(q.id.clone())
             .text("菜单已更新，正在为你刷新…")
             .await;
-        show_page(&bot, &q, &ctx, start_page(&ctx).await).await;
+        let page = crate::menu::start_page_for(&ctx, uid).await;
+        show_page(&bot, &q, &ctx, page).await;
         return Ok(());
     }
+    let outcome = router::handle_node(&ctx, uid, &name, rest, MenuMode::Published).await;
+    apply_menu_router_outcome(bot, q, ctx, outcome).await
+}
+
+async fn apply_menu_router_outcome(
+    bot: TgBot,
+    q: CallbackQuery,
+    ctx: BotRuntimeContext,
+    outcome: MenuRouterOutcome,
+) -> std::result::Result<(), teloxide::RequestError> {
     let uid = q.from.id.0 as i64;
     let name = tg_display_name(&q.from);
-    let open_new = node_id != 0 && menu_node_opens_new_message(&ctx, node_id).await;
-    match render_menu_node(&ctx, uid, &name, node_id).await {
-        Some(page) => {
-            let actor = actor_from_callback(&q, &ctx);
-            let trace = trace_from_callback_data(q.data.as_deref());
-            let (text, kb) = page_parts_tracked(&ctx, &actor, actor.entry_kind, &trace, page).await;
-            if open_new {
-                if let Some(message) = q.regular_message() {
-                    let _ = bot
-                        .send_message(message.chat.id, text)
-                        .parse_mode(ParseMode::Html)
-                        .disable_link_preview(true)
-                        .reply_markup(kb)
-                        .await;
-                }
-            } else {
-                show_callback_page(&bot, &q, &text, kb).await;
-            }
+    match outcome {
+        MenuRouterOutcome::Render(plan) => {
+            let page = BotSurfaceAdapter.render(&plan);
+            show_page(&bot, &q, &ctx, page).await;
         }
-        None => {
+        MenuRouterOutcome::Legacy { capability, args } => {
+            let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+            return dispatch_capability_action(bot, q, ctx, &capability, args_ref).await;
+        }
+        MenuRouterOutcome::Toast(message) => {
+            alert(&bot, &q, &message).await;
+        }
+        MenuRouterOutcome::RefreshRoot { message } => {
             let _ = bot
-                .answer_callback_query(q.id)
-                .text("该菜单已下线，请重新打开 /start。")
+                .answer_callback_query(q.id.clone())
+                .text(message.unwrap_or_else(|| "菜单已更新".into()))
                 .await;
+            let page = crate::menu::start_page_for(&ctx, uid).await;
+            show_page(&bot, &q, &ctx, page).await;
+        }
+        MenuRouterOutcome::Search { query } => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let page = PageView::new(
+                "??",
+                format!("🔍 请直接发送关键词进行搜索：<code>{}</code>", crate::handlers::html_escape(&query)),
+            )
+            .with_rows(vec![vec![crate::page_view::ButtonSpec::callback(
+                "🏠 返回首页",
+                "a:nav.start",
+            )]]);
+            show_page(&bot, &q, &ctx, page).await;
         }
     }
+    let _ = name;
     Ok(())
 }
 
@@ -236,13 +246,29 @@ async fn handle_action(
     rest: &str,
 ) -> std::result::Result<(), teloxide::RequestError> {
     let (capability, args) = parse_action(rest);
+    if router::is_known_action_key(&ctx, capability).await {
+        let uid = q.from.id.0 as i64;
+        let name = tg_display_name(&q.from);
+        let outcome = router::handle_action_key(&ctx, uid, &name, capability, MenuMode::Published).await;
+        return apply_menu_router_outcome(bot, q, ctx, outcome).await;
+    }
+    dispatch_capability_action(bot, q, ctx, capability, args).await
+}
+
+async fn dispatch_capability_action(
+    bot: TgBot,
+    q: CallbackQuery,
+    ctx: BotRuntimeContext,
+    capability: &str,
+    args: Vec<&str>,
+) -> std::result::Result<(), teloxide::RequestError> {
     let uid = q.from.id.0 as i64;
     let name = tg_display_name(&q.from);
 
     match capability {
         "nav.start" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            show_page(&bot, &q, &ctx, start_page(&ctx).await).await;
+            show_page(&bot, &q, &ctx, start_page_for(&ctx, uid).await).await;
         }
         "nav.soon" => {
             let label = args.first().copied().unwrap_or("该功能");
@@ -281,18 +307,12 @@ async fn handle_action(
         }
         "me.overview" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let page = match try_render_tree_page(&ctx, uid, &name, "me_overview").await {
-                Some(v) => v,
-                None => render_me_overview(&ctx, uid, &name).await,
-            };
+            let page = render_me_overview(&ctx, uid, &name).await;
             show_page(&bot, &q, &ctx, page).await;
         }
         "me.marketing" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let page = match try_render_tree_page(&ctx, uid, &name, "me_marketing").await {
-                Some(v) => v,
-                None => render_me_marketing(&ctx, uid).await,
-            };
+            let page = render_me_marketing(&ctx, uid).await;
             show_page(&bot, &q, &ctx, page).await;
         }
         "me.billing" => {
@@ -336,36 +356,24 @@ async fn handle_action(
                 }
                 "marketing" => {
                     let _ = bot.answer_callback_query(q.id.clone()).await;
-                    let page = match try_render_tree_page(&ctx, uid, &name, "me_recharge").await {
-                        Some(v) => v,
-                        None => render_me_recharge("a:me.marketing"),
-                    };
+                    let page = render_me_recharge("a:me.marketing");
                     show_page(&bot, &q, &ctx, page).await;
                 }
                 _ => {
                     let _ = bot.answer_callback_query(q.id.clone()).await;
-                    let page = match try_render_tree_page(&ctx, uid, &name, "me_recharge").await {
-                        Some(v) => v,
-                        None => render_me_recharge("a:me.overview"),
-                    };
+                    let page = render_me_recharge("a:me.overview");
                     show_page(&bot, &q, &ctx, page).await;
                 }
             }
         }
         "me.invite" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let page = match try_render_tree_page(&ctx, uid, &name, "me_invite").await {
-                Some(v) => v,
-                None => render_me_invite(&ctx, uid, "a:me.overview").await,
-            };
+            let page = render_me_invite(&ctx, uid, "a:me.overview").await;
             show_page(&bot, &q, &ctx, page).await;
         }
         "me.growth" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let page = match try_render_tree_page(&ctx, uid, &name, "me_growth").await {
-                Some(v) => v,
-                None => render_me_growth(&ctx, uid).await,
-            };
+            let page = render_me_growth(&ctx, uid).await;
             show_page(&bot, &q, &ctx, page).await;
         }
         "me.report" => {
@@ -426,18 +434,12 @@ async fn handle_action(
         }
         "earn.home" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let page = match try_render_tree_page(&ctx, uid, &name, "earn").await {
-                Some(v) => v,
-                None => render_earn_home(&ctx, uid).await,
-            };
+            let page = render_earn_home(&ctx, uid).await;
             show_page(&bot, &q, &ctx, page).await;
         }
         "earn.invite" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let page = match try_render_tree_page(&ctx, uid, &name, "me_invite").await {
-                Some(v) => v,
-                None => render_me_invite(&ctx, uid, "a:earn.home").await,
-            };
+            let page = render_me_invite(&ctx, uid, "a:earn.home").await;
             show_page(&bot, &q, &ctx, page).await;
         }
         "earn.badge" => {
@@ -469,10 +471,7 @@ async fn handle_action(
         }
         "help.home" => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let page = match try_render_tree_page(&ctx, uid, &name, "help").await {
-                Some(v) => v,
-                None => render_help_home(&ctx).await,
-            };
+            let page = render_help_home(&ctx).await;
             show_page(&bot, &q, &ctx, page).await;
         }
         "help.search" => {
@@ -523,10 +522,7 @@ async fn handle_action(
             }
             // 旧消息的 a:bot.clone:start 与新入口统一回到同一「克隆机器人」页，不再发送第二层嵌套提示。
             let _ = bot.answer_callback_query(q.id.clone()).await;
-            let page = match try_render_tree_page(&ctx, uid, &name, "me_clone_bot").await {
-                Some(v) => v,
-                None => crate::pages::render_me_clone_bot(&ctx),
-            };
+            let page = crate::pages::render_me_clone_bot(&ctx);
             show_page(&bot, &q, &ctx, page).await;
         }
         "ads.keyword" => {

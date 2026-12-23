@@ -190,6 +190,7 @@ pub async fn bind_bot_instance(
     raw_name: Option<&str>,
     owner_uid: Option<i64>,
     system_usernames: &[String],
+    parent_bot_username: Option<&str>,
 ) -> std::result::Result<BotInstance, BindBotError> {
     let brand = crate::brand::load(engine).await;
     let token = raw_token.trim();
@@ -218,6 +219,22 @@ pub async fn bind_bot_instance(
                 .filter(|uid| *uid > 0)
                 .ok_or_else(|| BindBotError::InvalidToken("无法识别克隆用户".to_string()))?,
         ),
+    };
+    let parent = match scope {
+        BindScope::System => None,
+        BindScope::UserClone => {
+            let parent = parent_bot_username
+                .map(|p| p.trim().trim_start_matches('@').to_ascii_lowercase())
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| BindBotError::Conflict("missing parent system bot".to_string()))?;
+            if !system_usernames
+                .iter()
+                .any(|u| u.trim().trim_start_matches('@').eq_ignore_ascii_case(&parent))
+            {
+                return Err(BindBotError::Conflict("only system bots can create clones".to_string()));
+            }
+            Some(parent)
+        }
     };
     let existing = engine.storage.get_bot_instance(&identity.username).await?;
     if let Some(prev) = &existing {
@@ -293,6 +310,7 @@ pub async fn bind_bot_instance(
         token_masked: String::new(),
         profile_mode: BotProfileMode::FullAccess,
         companion_bot_username: None,
+        parent_bot_username: None,
         is_active: true,
         profile_aligned: true,
         profile_drift: Vec::new(),
@@ -306,6 +324,7 @@ pub async fn bind_bot_instance(
     inst.bot_username = canonical_username;
     inst.bot_id = Some(identity.id);
     inst.owner_tg_uid = owner.or(inst.owner_tg_uid);
+    inst.parent_bot_username = parent;
     inst.bot_name = name;
     inst.token_cipher = token_cipher;
     inst.token_masked = token_crypto::mask_token(token);
@@ -570,6 +589,7 @@ mod tests {
                 token_masked: "1:***".to_string(),
                 profile_mode: BotProfileMode::FullAccess,
                 companion_bot_username: None,
+                parent_bot_username: None,
                 is_active: active,
                 profile_aligned: true,
                 profile_drift: Vec::new(),

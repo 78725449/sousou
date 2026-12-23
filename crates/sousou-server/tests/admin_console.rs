@@ -772,108 +772,147 @@ async fn discovery_sources_config_is_validated_and_exposed_to_admin() {
 async fn menu_rankings_and_agent_roundtrip() {
     let h = Harness::start().await;
 
-    // 2) Menu orchestration (menu_items) — default seeds + public read + admin upsert.
+    // 2) Menu orchestration v3 — one menu per system BOT, draft/publish/rollback + lint gate.
     let (status, body) = h.call("GET", "/api/menu", None, None).await;
     assert_eq!(status, 200, "{body}");
-    assert!(body["menu_items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m["kind"] == "ranking_index"));
-    let (status, body) = h
-        .admin(
-            "POST",
-            "/api/admin/menu-items",
-            Some(json!({"slot":4,"sort":10,"label":"测试菜单","icon":"🧪","kind":"hot_keywords"})),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    let (status, body) = h.call("GET", "/api/menu", None, None).await;
-    assert_eq!(status, 200, "{body}");
-    assert!(body["menu_items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m["label"] == "测试菜单" && m["kind"] == "hot_keywords"));
-    // Invalid kind is rejected.
-    let (status, _) = h
-        .admin(
-            "POST",
-            "/api/admin/menu-items",
-            Some(json!({"slot":0,"sort":10,"label":"坏按钮","kind":"nope"})),
-        )
-        .await;
-    assert_eq!(status, 400);
+    assert!(body["menu_doc"]["nodes"].as_array().unwrap().len() >= 9);
+    assert!(body["menu_doc"]["actions"].as_object().unwrap().len() >= 9);
 
-    // Multi-level menu tree: child node persisted with parent_id + body_text.
-    let (_, body) = h.call("GET", "/api/menu", None, None).await;
-    let me_node = body["menu_items"]
+    let now = chrono::Utc::now();
+    let system_bot = BotInstance {
+        bot_username: "menu_test_bot".into(),
+        bot_id: Some(900001),
+        owner_tg_uid: None,
+        bot_name: "菜单测试助手".into(),
+        token_cipher: "v1:x".into(),
+        token_masked: "900001:***".into(),
+        profile_mode: BotProfileMode::FullAccess,
+        companion_bot_username: None,
+        parent_bot_username: None,
+        is_active: true,
+        profile_aligned: true,
+        profile_drift: vec![],
+        revenue_enabled: true,
+        last_profile_check_at: None,
+        last_seen_at: None,
+        total_queries: 0,
+        created_at: now,
+        updated_at: now,
+    };
+    h.storage.upsert_bot_instance(&system_bot).await.unwrap();
+
+    let (status, body) = h
+        .admin("GET", "/api/admin/bot-menu?bot=menu_test_bot", None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["bot_username"], "menu_test_bot");
+    assert_eq!(body["has_menu"], false);
+    assert!(body["schema"]["actions"].as_array().unwrap().len() >= 9);
+    assert!(body["system_bots"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|m| m["kind"] == "builtin" && m["payload"]["page"] == "me_overview")
-        .expect("seeded me_overview root node");
-    assert!(me_node["parent_id"].is_null());
-    let me_id = me_node["id"].as_i64().unwrap();
+        .any(|b| b["username"] == "menu_test_bot"));
+
+    let mut doc = body["default_doc"].clone();
+    doc["nodes"][0]["label"] = json!("测试菜单");
     let (status, body) = h
         .admin(
             "POST",
-            "/api/admin/menu-items",
-            Some(json!({
-                "parent_id": me_id,
-                "slot": 5,
-                "sort": 10,
-                "label": "测试子菜单",
-                "icon": "🧪",
-                "body_text": "<b>子菜单正文</b>",
-                "kind": "submenu"
-            })),
+            "/api/admin/bot-menu/menu_test_bot/draft",
+            Some(json!({ "doc": doc })),
         )
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["menu_item"]["parent_id"].as_i64(), Some(me_id));
-    assert_eq!(body["menu_item"]["body_text"], "<b>子菜单正文</b>");
-    let child_id = body["menu_item"]["id"].as_i64().unwrap();
-    // Parent cycle is rejected.
-    let (status, _) = h
+    assert_eq!(body["lint"]["errors"].as_array().unwrap().len(), 0, "{body}");
+
+    let (_, body) = h
+        .admin("GET", "/api/admin/bot-menu?bot=menu_test_bot", None)
+        .await;
+    assert_eq!(body["has_menu"], true);
+    assert_eq!(body["draft_doc"]["nodes"][0]["label"], "测试菜单");
+
+    let (status, body) = h
         .admin(
             "POST",
-            "/api/admin/menu-items",
-            Some(json!({
-                "id": me_id,
-                "parent_id": child_id,
-                "slot": 1,
-                "sort": 20,
-                "label": "我的",
-                "kind": "builtin",
-                "payload": {"page": "me_overview"},
-                "enabled": true
-            })),
+            "/api/admin/bot-menu/menu_test_bot/publish",
+            Some(json!({ "doc": doc, "note": "首版" })),
         )
         .await;
-    assert_eq!(status, 400);
-    // Invalid builtin page is rejected.
-    let (status, _) = h
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["revision"]["version_no"], 1);
+    assert_eq!(body["lint"]["errors"].as_array().unwrap().len(), 0);
+
+    let v1 = doc.clone();
+    doc["nodes"][0]["label"] = json!("第二版");
+    let (status, body) = h
         .admin(
             "POST",
-            "/api/admin/menu-items",
-            Some(json!({"slot": 0, "sort": 10, "label": "坏内置页", "kind": "builtin", "payload": {"page": "nope"}})),
+            "/api/admin/bot-menu/menu_test_bot/publish",
+            Some(json!({ "doc": doc, "note": "第二版" })),
         )
         .await;
-    assert_eq!(status, 400);
-    // Retired legacy `page` kind can no longer be created.
-    let (status, _) = h
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["revision"]["version_no"], 2);
+
+    let (status, body) = h
         .admin(
             "POST",
-            "/api/admin/menu-items",
-            Some(json!({"slot": 0, "sort": 10, "label": "旧帮助页", "kind": "page", "payload": {"page": "help"}})),
+            "/api/admin/bot-menu/menu_test_bot/rollback",
+            Some(json!({ "version_no": 1, "note": "回滚" })),
         )
         .await;
-    assert_eq!(status, 400);
-    let (status, _) = h
-        .admin("DELETE", &format!("/api/admin/menu-items/{child_id}"), None)
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["revision"]["version_no"], 3);
+    assert_eq!(body["draft_doc"]["nodes"][0]["label"], "测试菜单");
+
+    let (status, body) = h
+        .admin("GET", "/api/admin/bot-menu/menu_test_bot/revisions", None)
         .await;
-    assert_eq!(status, 200);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["revisions"].as_array().unwrap().len(), 3);
+
+    // Lint gate: a leaf without an action can be saved as draft but cannot be published.
+    let mut bad = v1.clone();
+    bad["nodes"][0]["action_key"] = Value::Null;
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/bot-menu/menu_test_bot/draft",
+            Some(json!({ "doc": bad })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["lint"]["errors"].as_array().unwrap().iter().any(|e| e["code"] == "leaf_without_action"), "{body}");
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/bot-menu/menu_test_bot/publish",
+            Some(json!({ "doc": bad })),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body["lint"]["errors"].as_array().unwrap().len() >= 1);
+
+    // Non-system bots are rejected by the menu API.
+    let clone = BotInstance {
+        bot_username: "menu_clone_bot".into(),
+        owner_tg_uid: Some(42),
+        parent_bot_username: Some("menu_test_bot".into()),
+        ..system_bot.clone()
+    };
+    h.storage.upsert_bot_instance(&clone).await.unwrap();
+    let (status, body) = h.admin("GET", "/api/admin/cloned-bots", None).await;
+    assert_eq!(status, 200, "{body}");
+    let clone_row = body["instances"].as_array().unwrap().iter().find(|r| r["bot_username"] == "menu_clone_bot").expect("clone row");
+    assert_eq!(clone_row["channel_bot"]["username"], "menu_test_bot");
+    assert_eq!(clone_row["beneficiary"]["uid"], 42);
+    assert_eq!(clone_row["bot"]["username"], "menu_clone_bot");
+
+    let (status, _) = h
+        .admin("GET", "/api/admin/bot-menu?bot=menu_clone_bot", None)
+        .await;
+    assert_eq!(status, 400);
 
     // 3) Ranking defs + recompute from peers + public snapshots.
     let (status, body) = h
@@ -1907,6 +1946,7 @@ async fn cloned_bots_split_and_growth_endpoint() {
                 token_masked: "123456:***".into(),
                 profile_mode: BotProfileMode::FullAccess,
                 companion_bot_username: None,
+                parent_bot_username: None,
                 is_active: true,
                 profile_aligned: true,
                 profile_drift: vec![],

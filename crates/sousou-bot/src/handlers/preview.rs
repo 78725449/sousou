@@ -2,6 +2,7 @@
 //! 从 handlers.rs 按预览用例纵切，不执行真实副作用。
 
 use super::*;
+use crate::menu::surface_bot::SurfaceAdapter;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MenuPreviewButton {
@@ -12,9 +13,11 @@ pub struct MenuPreviewButton {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback: Option<String>,
-    /// 来源菜单节点 id：有值表示该按钮是 menu_items 树里的可编排按钮；None 为动态/系统按钮。
+    /// v3 stable node key：仅菜单树按钮写入；功能页内部按钮为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_key: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -119,7 +122,7 @@ fn preview_button(b: &crate::page_view::ButtonSpec) -> MenuPreviewButton {
         K::Callback => ("callback".to_string(), None, Some(b.target.clone())),
         K::SwitchInline => ("inline".to_string(), None, None),
     };
-    MenuPreviewButton { text: b.text.clone(), kind, url, callback, node_id: b.node_id }
+    MenuPreviewButton { text: b.text.clone(), kind, url, callback, node_id: b.node_id, node_key: b.node_key.clone() }
 }
 
 fn preview_rows(rows: Vec<Vec<crate::page_view::ButtonSpec>>) -> Vec<Vec<MenuPreviewButton>> {
@@ -159,37 +162,19 @@ fn preview_bot_context(
     }
 }
 
-/// Admin preview: 真实渲染 Bot /start 页（实际欢迎语 + 与 Telegram 同源的完整根键盘）。
+/// Admin preview: ???? /start ????v3?????????
 pub async fn preview_menu_root(
     engine: Arc<SearchEngine>,
     payment: Option<Arc<sousou_payments::PaymentService>>,
     username: &str,
     public_base_url: Option<String>,
-    _uid: i64,
-    _display_name: &str,
+    uid: i64,
+    display_name: &str,
 ) -> MenuRootPreview {
-    let brand = crate::brand::load(&engine).await;
-    // 预览始终展示品牌组件定义的 BotMenuButton 文案（真实 Bot 需 HTTPS 公网地址才下发）。
-    let menu_button = Some(brand.menu_button_text());
-    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
-    let page = start_page(&ctx).await;
-    let text = page.body.clone();
-    let rows = preview_rows(page.rows);
-    let (default_tpl, effective_tpl) = crate::menu::root_welcome_templates(&ctx).await;
-    let hint_text = crate::menu::start_hint_text(&ctx).await;
-    let empty = std::collections::BTreeMap::new();
-    let body_vars = preview_var_list("root", &ctx.brand, &empty);
-    MenuRootPreview {
-        text,
-        fixed_rows: Vec::new(),
-        rows,
-        menu_button,
-        hint_text,
-        body_template: Some(effective_tpl),
-        body_template_default: Some(default_tpl),
-        body_template_key: Some("root".to_string()),
-        body_vars,
-    }
+    preview_bot_menu_root(
+        engine, payment, username, public_base_url, uid, display_name, "published",
+    )
+    .await
 }
 
 /// 能力页面的真实预览分发（只做渲染，不执行副作用）。
@@ -205,7 +190,7 @@ pub async fn capability_preview_page(
     }
     let arg = args.trim();
     let page = match capability {
-        "nav.start" => crate::menu::start_page(ctx).await,
+        "nav.start" => crate::menu::start_page_for(ctx, uid).await,
         "hot.window" => crate::pages::render_hot_page(ctx, HotWindow::from_code(arg).unwrap_or(HotWindow::DEFAULT)).await,
         "discover.categories" => crate::pages::render_discover_categories(ctx, uid, 0).await,
         "ads.keyword_price" => {
@@ -285,38 +270,132 @@ pub async fn preview_capability(
     Some(preview_page_view(&page, &ctx.brand))
 }
 
-/// Admin preview: 按 Bot 真实渲染路径生成指定菜单节点的文本与完整键盘（含内置页默认按钮 / 能力页）。
-pub async fn preview_menu_node(
+/// 编排页模拟器：用与线上 Bot 相同的 PageView 渲染器/搜索引擎处理一条命令或关键词消息。
+/// 只读、无副作用（不发送 Telegram 请求、不记搜索日志）；供后台手机模拟「发送消息」。
+/// 模拟器搜索请求构造（唯一实现）：与真实 Bot 使用同一 SearchRequest 字段语义。
+#[allow(clippy::too_many_arguments)]
+/// v3 menu preview root for a chosen system bot and draft/published mode. No traffic, no Telegram.
+pub async fn preview_bot_menu_root(
+    engine: Arc<SearchEngine>,
+    payment: Option<Arc<sousou_payments::PaymentService>>,
+    username: &str,
+    public_base_url: Option<String>,
+    uid: i64,
+    _display_name: &str,
+    mode: &str,
+) -> MenuRootPreview {
+    let brand = crate::brand::load(&engine).await;
+    let menu_button = Some(brand.menu_button_text());
+    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
+    let menu_mode = if mode == "draft" {
+        crate::menu::resolver::MenuMode::Draft
+    } else {
+        crate::menu::resolver::MenuMode::Published
+    };
+    let effective = crate::menu::resolver::resolve_effective_menu(&ctx, menu_mode).await;
+    let page = crate::menu::surface_bot::render_root(&ctx, uid, &effective);
+    let default_tpl = crate::body_vars::default_template("root").unwrap_or_default().to_string();
+    let effective_tpl = if effective.doc.root_text.trim().is_empty() {
+        default_tpl.clone()
+    } else {
+        effective.doc.root_text.clone()
+    };
+    let hint_text = crate::menu::start_hint_text(&ctx).await;
+    let empty = std::collections::BTreeMap::new();
+    MenuRootPreview {
+        text: page.body.clone(),
+        fixed_rows: Vec::new(),
+        rows: preview_rows(page.rows),
+        menu_button,
+        hint_text,
+        body_template: Some(effective_tpl),
+        body_template_default: Some(default_tpl),
+        body_template_key: Some("root".to_string()),
+        body_vars: preview_var_list("root", &ctx.brand, &empty),
+    }
+}
+
+/// v3 menu preview for a selected node/page (draft or published). Read-only capture.
+pub async fn preview_bot_menu_page(
     engine: Arc<SearchEngine>,
     payment: Option<Arc<sousou_payments::PaymentService>>,
     username: &str,
     public_base_url: Option<String>,
     uid: i64,
     display_name: &str,
-    node_id: i64,
+    mode: &str,
+    node_key: Option<&str>,
+    page_key: Option<&str>,
 ) -> Option<MenuPreviewPage> {
     let brand = crate::brand::load(&engine).await;
-    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
-    let page = match render_menu_node(&ctx, uid, display_name, node_id).await {
-        Some(page) => page,
-        None => {
-            // 叶子 capability 节点（如 a:hot.window / a:ranking.board）没有菜单页，按能力真实预览。
-            let all = ctx.engine.storage.list_menu_items().await.ok()?;
-            let node = all.iter().find(|m| m.id == node_id)?;
-            if node.kind != "capability" {
-                return None;
-            }
-            let capability = node.payload.get("capability").and_then(|v| v.as_str()).unwrap_or("");
-            let args = node.payload.get("args").and_then(|v| v.as_str()).unwrap_or("");
-            capability_preview_page(&ctx, uid, display_name, capability, args).await?
-        }
+    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand.clone());
+    let menu_mode = if mode == "draft" {
+        crate::menu::resolver::MenuMode::Draft
+    } else {
+        crate::menu::resolver::MenuMode::Published
     };
+    let effective = crate::menu::resolver::resolve_effective_menu(&ctx, menu_mode).await;
+
+    let page = if let Some(pk) = page_key.filter(|k| !k.is_empty()) {
+        if pk == "root" {
+            crate::menu::surface_bot::render_root(&ctx, uid, &effective)
+        } else if node_key_from_internal_page(pk).is_some() {
+            crate::menu::surface_bot::render_internal_page(&ctx, uid, &effective, pk)
+        } else {
+            let module = pk.split('.').next().unwrap_or("").to_string();
+            match crate::menu::registry::find_module(&module) {
+                Some(m) => {
+                    let cx = crate::menu::registry::ModuleContext {
+                        ctx: ctx.clone(),
+                        uid,
+                        display_name: display_name.to_string(),
+                    };
+                    match m.render_page(&cx, pk, &serde_json::Value::Null).await {
+                        Ok(plan) => crate::menu::surface_bot::BotSurfaceAdapter.render(&plan),
+                        Err(_) => crate::menu::surface_bot::render_root(&ctx, uid, &effective),
+                    }
+                }
+                None => crate::menu::surface_bot::render_root(&ctx, uid, &effective),
+            }
+        }
+    } else if let Some(nk) = node_key.filter(|k| !k.is_empty()) {
+        let node = effective.doc.find_node(nk)?;
+        if effective.doc.has_children(nk) {
+            crate::menu::surface_bot::render_internal_page(&ctx, uid, &effective, &internal_page_key(nk))
+        } else if let Some(action) = effective.doc.node_action(node) {
+            match action.verb {
+                ActionVerb::OpenPage => match crate::menu::registry::find_module(&action.module_key) {
+                    Some(m) => {
+                        let cx = crate::menu::registry::ModuleContext {
+                            ctx: ctx.clone(),
+                            uid,
+                            display_name: display_name.to_string(),
+                        };
+                        match m.render_page(&cx, &action.target, &action.params).await {
+                            Ok(plan) => crate::menu::surface_bot::BotSurfaceAdapter.render(&plan),
+                            Err(_) => crate::menu::surface_bot::render_root(&ctx, uid, &effective),
+                        }
+                    }
+                    None => crate::menu::surface_bot::render_root(&ctx, uid, &effective),
+                },
+                ActionVerb::Run => {
+                    let args = action.target_args().join(":");
+                    capability_preview_page(&ctx, uid, display_name, &action.target, &args)
+                        .await
+                        .unwrap_or_else(|| crate::menu::surface_bot::render_root(&ctx, uid, &effective))
+                }
+                _ => crate::menu::surface_bot::render_root(&ctx, uid, &effective),
+            }
+        } else {
+            crate::menu::surface_bot::render_root(&ctx, uid, &effective)
+        }
+    } else {
+        crate::menu::surface_bot::render_root(&ctx, uid, &effective)
+    };
+
     Some(preview_page_view(&page, &ctx.brand))
 }
-/// 编排页模拟器：用与线上 Bot 相同的 PageView 渲染器/搜索引擎处理一条命令或关键词消息。
-/// 只读、无副作用（不发送 Telegram 请求、不记搜索日志）；供后台手机模拟「发送消息」。
-/// 模拟器搜索请求构造（唯一实现）：与真实 Bot 使用同一 SearchRequest 字段语义。
-#[allow(clippy::too_many_arguments)]
+
 fn preview_search_request(
     ctx: &BotRuntimeContext,
     uid: i64,
@@ -403,13 +482,10 @@ pub async fn simulate_bot_message(
     // ReplyKeyboardMarkup 按钮文案：与线上 Bot 一样按普通消息文本路由。
     if let Some(capability) = reply_keyboard_action(input) {
         let page = match capability {
-            "nav.start" => start_page(&ctx).await,
+            "nav.start" => start_page_for(&ctx, uid).await,
             "discover.categories" => render_discover_categories(&ctx, uid, 0).await,
-            "me.overview" => match try_render_tree_page(&ctx, uid, display_name, "me_overview").await {
-                Some(page) => page,
-                None => render_me_overview(&ctx, uid, display_name).await,
-            },
-            _ => start_page(&ctx).await,
+            "me.overview" => render_me_overview(&ctx, uid, display_name).await,
+            _ => start_page_for(&ctx, uid).await,
         };
         return Some(preview_page_view(&page, &ctx.brand));
     }
@@ -420,7 +496,7 @@ pub async fn simulate_bot_message(
                 .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]])
         };
         let page = match name.as_str() {
-            "start" => start_page(&ctx).await,
+            "start" => start_page_for(&ctx, uid).await,
             "key" => {
                 let arg = command_args(input, "/key").unwrap_or("").trim();
                 if arg.is_empty() {
@@ -429,10 +505,7 @@ pub async fn simulate_bot_message(
                     render_keyword_rank_page(&ctx, uid, arg).await
                 }
             },
-            "help" => match try_render_tree_page(&ctx, uid, display_name, "help").await {
-                Some(page) => page,
-                None => render_help_home(&ctx).await,
-            },
+            "help" => render_help_home(&ctx).await,
             "cancel" => PageView::new("", "当前没有可取消的操作。")
                 .with_rows(vec![vec![crate::page_view::ButtonSpec::callback("🏠 首页", "a:nav.start")]]),
             _ => match crate::commands::find(&name) {

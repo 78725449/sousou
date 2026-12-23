@@ -6,7 +6,7 @@
 //! - 旧的 `q_` / `a_` 意图链接在这里换成 `traffic_tokens`，用户永远不会收到旧格式。
 
 use crate::handlers::BotRuntimeContext;
-use crate::menu::is_clone_entry_node;
+use crate::menu::resolver::{resolve_effective_menu, MenuMode};
 use crate::page_view::{ButtonKind, PageView};
 use chrono::Utc;
 use sousou_core::*;
@@ -281,22 +281,16 @@ async fn rewrite_clone_entry_buttons(
     if ctx.owner_tg_uid.is_none() || ctx.preview {
         return page;
     }
-    let referenced: Vec<i64> = page
-        .rows
-        .iter()
-        .flatten()
-        .filter_map(|button| button.node_id)
-        .collect();
-    if referenced.is_empty() {
-        return page;
-    }
-    let all = ctx.engine.storage.list_menu_items().await.unwrap_or_default();
-    let clone_ids: Vec<i64> = all
-        .iter()
-        .filter(|item| is_clone_entry_node(item) && referenced.contains(&item.id))
-        .map(|item| item.id)
-        .collect();
-    if clone_ids.is_empty() {
+    let effective = resolve_effective_menu(ctx, MenuMode::Published).await;
+    let is_clone_button = |button: &crate::page_view::ButtonSpec| -> bool {
+        button
+            .target
+            .strip_prefix("a:")
+            .and_then(|key| effective.doc.actions.get(key))
+            .map(|action| action.module_key == "clone")
+            .unwrap_or(false)
+    };
+    if !page.rows.iter().flatten().any(is_clone_button) {
         return page;
     }
     let target = ctx
@@ -310,7 +304,7 @@ async fn rewrite_clone_entry_buttons(
     let Some(target) = target else {
         // 没有任何可回跳的系统主 BOT 时，不保留一个点不开的克隆入口。
         for row in &mut page.rows {
-            row.retain(|button| !button.node_id.is_some_and(|id| clone_ids.contains(&id)));
+            row.retain(|button| !is_clone_button(button));
         }
         page.rows.retain(|row| !row.is_empty());
         return page;
@@ -334,7 +328,7 @@ async fn rewrite_clone_entry_buttons(
     };
     for row in &mut page.rows {
         for button in row.iter_mut() {
-            if button.node_id.is_some_and(|id| clone_ids.contains(&id)) {
+            if is_clone_button(button) {
                 button.kind = ButtonKind::Url;
                 button.target = link.clone();
             }

@@ -16,6 +16,7 @@
 
 ## 已完成（最近）
 
+- **菜单编排 v3（2026-12-24 完成）**：`sousou-core::menu` 建立 `MenuDoc / PageDoc / PlacementNode / ActionRef / Rule / Style / RenderPlan / lint` 契约；迁移 `0061_bot_menus.sql`、`0062_drop_legacy_menu.sql` 落 `bot_menus`/`bot_menu_revisions`/`parent_bot_username`；Memory/PG 双后端提供草稿/发布/回滚/系统 BOT 目录；删除旧 `menu_items`、旧种子、旧 CRUD API、旧 `match kind` 与旧编辑器逻辑。`CapabilityModule` 静态注册表含 `discover/hot/ranking/me/earn/help/assets/clone/ads/demo` 与共享区块；`BotSurfaceAdapter`、`EffectiveMenuResolver`、`ActionRouter`、`m:<node_key>`/`a:<action_key>` 运行；克隆 BOT 按 `parent_bot_username` 跟随并回退主 BOT/default，克隆 BOT 列表列对齐。后台 `views/bot_menu.js` 拆为 `views/menu_editor/{state,phone,context,palette,inspector}.js`，顶部系统 BOT 选择、可选结构大纲、手机真实预览、右键新建/分类面板、五件套人话分区、草稿自动保存、发布影响说明、历史回滚与 lint 一键修复。契约见 `docs/bot-menu-contract.md`，设计/计划状态已更新为已实施；验证：`cargo check --workspace`、`cargo test --workspace`、全部后台 JS 语法检查、Edge/CDP `ui-smoke.json` / `ui-flow.json`（新建模板、改动作、右键面板、下级菜单、加子按钮、设返回首页、预览、发布）。
 - **Bot 发现页反馈按钮收口（2026-12-23 完成）**：`render_discover_categories` 移除「👎 标题」推荐反馈按钮行与 `a:discover.feedback` 回调；保留实体曝光事件、`not_interested` 事件/过滤模型、MiniApp 上报接口与后台指标；测试断言改为「无反馈按钮」；契约见 `docs/discover-more-slot-contract.md`。
 - **兼容尾巴收口（2026-12-23 完成）**：新增迁移 `0060_retire_page_menu_kind.sql`（历史 `page` 菜单节点转 `builtin` + `payload.page='help'`）；后台 schema、选择器、模板校验与新建/编辑 API 移除 `page` kind（Bot 渲染层保留旧节点兜底）；`docs/bot-menu-contract.md` 明确旧 `s|` 回调为唯一外部边界；四榜两套口径与候选大文件拆分列入「下一步深研待核」；测试补充 `kind='page'` 新建被拒。
 - **阶段收尾基线清理（2026-12-23 完成）**：删除仓库根 3 个 0 字节杂物；提交 RI-01~RI-08 与后台收口阶段基线；按当前实现修订 `architecture-target.md`（阶段 2/7 状态、§10 端口清单）、`admin-navigation.md`、`ranking-board-contract.md`、`submission-review-flow.md`、`ranking-algorithms-design.md`；`pipeline-rollout-plan.md` 标注归档；`tech-debt.md` 重排为「待适配 / 挂起 / 已知边界 / 已关闭归档」（关闭 TD-010/TD-013、纠正 TD-004、TD-007 口径改为 F 档）；历史审计文档移入 `docs/archive/`；清理未使用依赖与死字段。全仓 `cargo check --workspace` / `cargo test --workspace` 与 JS 语法检查通过。
@@ -171,7 +172,6 @@
 
 ## 下一步深研待核
 
-- **菜单编排 v3（设计定稿 + 改造计划 2026-12-24，待实施）**：设计见 `docs/menu-orchestration-v3.md`，实施工作包 WP0~WP7 见 `docs/menu-orchestration-v3-implementation-plan.md`。系统级 BOT 1:1 菜单（`bot_menus` + `bot_menu_revisions`）、入口为既有「菜单编排」页顶部系统 BOT 选择器（不新增 BOT 列表菜单列）；子 BOT 按 `parent_bot_username` 跟随渠道系统 BOT；克隆BOT列=渠道（母系统BOT）/受益人（克隆用户）/BOT（子BOT）/类型/人数/功能状态/操作；五件套 Action/Block/Style/Placement/Rule + CapabilityModule 注册表 + BotInstance/BotSurface 适配器。
 - **四榜两套消费口径核对**：后台四榜 = 频道群组 / 内容索引数据面直读（`peers/manage`、`collection-items`），Bot/MiniApp = `ranking_snapshots` 算法快照；深研榜单链路时核对状态过滤、只读列与排序定义不漂移，并补一致性验证。
 - **大文件拆分候选（非紧急）**：`sousou-storage/src/pg_redis.rs`、`sousou-storage/src/memory.rs`、`sousou-algo/src/pipeline.rs`、`sousou-bot/src/pages.rs`。
 
@@ -190,4 +190,4 @@ cargo build -p sousou-server   # 前端 include_str! 嵌入，改 admin.js 必�
 
 ## 最后更新
 
-2026-12-23
+2026-12-24

@@ -52,6 +52,7 @@ fn bot_instance_json(
         "bot_username": i.bot_username,
         "bot_id": i.bot_id,
         "owner_tg_uid": i.owner_tg_uid,
+        "parent_bot_username": i.parent_bot_username,
         "kind": if is_user { "user" } else { "system" },
         "managed_by": "db",
         "beneficiary": beneficiary,
@@ -238,6 +239,24 @@ pub(super) async fn admin_list_cloned_bots(
     let instances = st.engine.storage.list_bot_instances().await?;
     let owners: Vec<i64> = instances.iter().filter_map(|i| i.owner_tg_uid).collect();
     let profiles = user_profiles_map(&st, &owners).await;
+    let main_bot = st
+        .config
+        .bot_endpoints
+        .first()
+        .map(|b| b.username.trim().trim_start_matches('@').to_ascii_lowercase())
+        .unwrap_or_default();
+    let system_names: std::collections::HashSet<String> = st
+        .config
+        .bot_endpoints
+        .iter()
+        .map(|b| b.username.trim().trim_start_matches('@').to_ascii_lowercase())
+        .chain(
+            instances
+                .iter()
+                .filter(|i| i.owner_tg_uid.is_none())
+                .map(|i| i.bot_username.to_ascii_lowercase()),
+        )
+        .collect();
 
     let source_filter = query.source.as_deref().and_then(|v| v.trim().parse::<i64>().ok());
     let needle = query
@@ -270,15 +289,42 @@ pub(super) async fn admin_list_cloned_bots(
             last_active,
         );
         let profile = profiles.get(&owner);
+        let parent = i
+            .parent_bot_username
+            .as_deref()
+            .map(|p| p.trim().trim_start_matches('@').to_ascii_lowercase())
+            .filter(|p| system_names.contains(p))
+            .unwrap_or_else(|| main_bot.clone());
+        let channel_title = instances
+            .iter()
+            .find(|x| x.owner_tg_uid.is_none() && x.bot_username.eq_ignore_ascii_case(&parent))
+            .map(|x| x.bot_name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("@{}", parent));
+        let beneficiary = json!({
+            "uid": owner,
+            "nickname": profile.map(|p| p.nickname.clone()).unwrap_or_default(),
+            "username": profile.map(|p| p.username.clone()).unwrap_or_default(),
+        });
         if let Some(obj) = row.as_object_mut() {
             obj.insert("source_uid".to_string(), json!(owner));
             obj.insert(
                 "source_profile".to_string(),
                 json!({
-                    "nickname": profile.map(|p| p.nickname.clone()).unwrap_or_default(),
-                    "username": profile.map(|p| p.username.clone()).unwrap_or_default(),
+                    "nickname": beneficiary["nickname"].clone(),
+                    "username": beneficiary["username"].clone(),
                 }),
             );
+            obj.insert("channel_bot".to_string(), json!({
+                "username": parent,
+                "title": channel_title,
+            }));
+            obj.insert("beneficiary".to_string(), beneficiary);
+            obj.insert("bot".to_string(), json!({
+                "username": i.bot_username,
+                "name": i.bot_name,
+                "is_active": i.is_active,
+            }));
         }
         if let Some(stf) = status_filter.as_deref() {
             match stf {
@@ -289,11 +335,13 @@ pub(super) async fn admin_list_cloned_bots(
         }
         if let Some(nd) = needle.as_deref() {
             let hay = format!(
-                "{} {} {} {}",
+                "{} {} {} {} {} {}",
                 i.bot_name,
                 i.bot_username,
                 i.bot_id.unwrap_or(0),
-                owner
+                owner,
+                parent,
+                profile.map(|p| format!("{} {}", p.nickname, p.username)).unwrap_or_default()
             )
             .to_ascii_lowercase();
             if !hay.contains(nd) {
@@ -534,6 +582,7 @@ pub(super) async fn admin_bind_bot_instance(
         req.name.as_deref(),
         None,
         &system_usernames,
+        None,
     )
     .await
     .map_err(bind_error_to_api)?;

@@ -97,8 +97,8 @@ pub use agents::{
 };
 use agents::list_collector_nodes_admin;
 use menu::{
-    delete_menu_item_admin, get_menu_root_admin, list_menu_items_admin, preview_menu_admin,
-    set_menu_root_admin, upsert_menu_item_admin,
+    admin_get_bot_menu, admin_list_bot_menu_revisions, admin_preview_bot_menu,
+    admin_publish_bot_menu, admin_rollback_bot_menu, admin_save_bot_menu_draft,
 };
 pub use bots::{
     webapp_delete_bot, webapp_list_bots, webapp_rename_bot, webapp_set_bot_active,
@@ -181,9 +181,12 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/discovery/run", post(admin_run_discovery))
         .route("/api/admin/discovery/harvest", post(harvest_discovery_links_admin))
         .route("/api/admin/collector/nodes", get(list_collector_nodes_admin))
-        .route("/api/admin/menu-items", get(list_menu_items_admin).post(upsert_menu_item_admin))
-        .route("/api/admin/menu-root", get(get_menu_root_admin).post(set_menu_root_admin))
-        .route("/api/admin/menu-preview", get(preview_menu_admin))
+        .route("/api/admin/menu-preview", get(admin_preview_bot_menu))
+        .route("/api/admin/bot-menu", get(admin_get_bot_menu))
+        .route("/api/admin/bot-menu/{bot}/draft", post(admin_save_bot_menu_draft))
+        .route("/api/admin/bot-menu/{bot}/publish", post(admin_publish_bot_menu))
+        .route("/api/admin/bot-menu/{bot}/rollback", post(admin_rollback_bot_menu))
+        .route("/api/admin/bot-menu/{bot}/revisions", get(admin_list_bot_menu_revisions))
         .route("/api/admin/brand", get(admin_get_brand).post(admin_set_brand))
         .route("/api/admin/notify-templates", get(admin_get_notify_templates).post(admin_set_notify_templates))
         .route("/api/admin/bot-profile", get(admin_get_bot_profile).post(admin_set_bot_profile))
@@ -204,7 +207,6 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/capabilities", get(admin_list_capabilities))
         .route("/api/admin/orchestration-schema", get(admin_orchestration_schema))
         .route("/api/admin/bot-simulate", post(admin_bot_simulate))
-        .route("/api/admin/menu-items/{id}", delete(delete_menu_item_admin))
         .route("/api/admin/rankings", get(list_rankings_admin).post(upsert_ranking_def_admin))
         .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))
         .route("/api/admin/ranking-entries", get(admin_list_ranking_entries).post(admin_upsert_ranking_entry))

@@ -1,6 +1,6 @@
 # Bot 菜单编排设计 v3（五件套编辑器 + 能力模块 + Bot 适配器）
 
-> 状态：**设计定稿（2026-12-24）**，尚未实施。取代「全局 `menu_items` 单树」与 v2 的 `menu_profiles / bot_menu_bindings` 多对多方案。
+> 状态：**已实施（2026-12-24）**。当前实现以 `sousou-core::menu`、`bot_menus` / `bot_menu_revisions`、`CapabilityModule` 注册表、`BotSurfaceAdapter` 与五件套编辑器为准。
 > 范围前提：只有**系统级 BOT**（env 主 BOT + DB 中 `owner_tg_uid IS NULL` 的系统 BOT）拥有自己的菜单；**用户克隆 BOT（子 BOT）是用户资产**，不单独配菜单，自动跟随其「渠道系统 BOT」的已发布菜单。
 
 ## 0. 一句话模型

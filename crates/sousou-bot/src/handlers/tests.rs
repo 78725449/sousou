@@ -52,6 +52,7 @@ mod recharge_tests {
 #[cfg(test)]
 mod hot_page_tests {
     use super::*;
+    use crate::menu::surface_bot::SurfaceAdapter;
     use sousou_index::SearchEngine;
     use sousou_storage::MemoryStorage;
     use std::sync::Arc;
@@ -89,6 +90,20 @@ mod hot_page_tests {
 
     fn tg(page: PageView) -> (String, InlineKeyboardMarkup) {
         page_parts(page)
+    }
+
+    async fn publish_menu_doc(ctx: &BotRuntimeContext, doc: &MenuDoc) {
+        let v = serde_json::to_value(doc).unwrap();
+        ctx.engine
+            .storage
+            .save_bot_menu_draft(&ctx.endpoint.username, &v, None)
+            .await
+            .unwrap();
+        ctx.engine
+            .storage
+            .publish_bot_menu(&ctx.endpoint.username, &v, None, "test")
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -513,70 +528,38 @@ mod hot_page_tests {
     }
 
     #[tokio::test]
-    async fn default_menu_seed_has_no_soon_placeholders_and_uses_capability_nodes() {
-        let ctx = test_ctx().await;
-        let items = ctx.engine.storage.list_menu_items().await.unwrap();
-        assert!(
-            items.iter().all(|m| !m.body_text.contains("即将上线")),
-            "menu seeds must not contain 即将上线 placeholders"
-        );
-        assert!(items.iter().any(|m| {
-            m.kind == "capability"
-                && m.payload.get("capability").and_then(|v| v.as_str()) == Some("wallet.withdraw")
-        }));
-        let ad_args: Vec<&str> = items
-            .iter()
-            .filter(|m| {
-                m.kind == "capability"
-                    && m.payload.get("capability").and_then(|v| v.as_str()) == Some("ads.center")
-            })
-            .filter_map(|m| m.payload.get("args").and_then(|v| v.as_str()))
-            .collect();
-        assert_eq!(ad_args.len(), 6, "six marketing buttons map to six catalog kinds");
-        for kind in [
-            "keyword_rank",
-            "brand_cert",
-            "search_top_carousel",
-            "search_bottom_button",
-            "group_pinned_carousel",
-            "channel_ad",
-        ] {
-            assert!(ad_args.contains(&kind), "missing ads.center args={kind}");
-        }
+    async fn default_menu_seed_uses_registry_actions_and_pages() {
+        let _ctx = test_ctx().await;
+        let doc = crate::menu::defaults::default_menu_doc();
+        let report = lint_menu(&doc, &crate::menu::registry::registry_view());
+        assert!(report.ok(), "default menu must pass lint: {report:?}");
+        assert_eq!(doc.nodes.len(), 9);
+        assert!(doc.actions.values().all(|a| a.verb == ActionVerb::OpenPage));
+        assert!(crate::menu::registry::find_module("demo").is_some());
+        let schema = crate::menu::registry::schema_json();
+        assert!(schema["actions"].as_array().unwrap().len() >= 9);
+        assert!(schema["modules"].as_array().unwrap().iter().any(|m| m["key"] == "demo"));
     }
 
     #[tokio::test]
     async fn default_root_menu_matches_soso_eight_entries_plus_clone_last_row() {
         let ctx = test_ctx().await;
         let page = start_page(&ctx).await;
+        let doc = crate::menu::defaults::default_menu_doc();
+        let expected: Vec<String> = doc.nodes.iter().map(|n| n.display_label()).collect();
         let labels: Vec<String> = page.rows.iter().flatten().map(|b| b.text.clone()).collect();
-        assert_eq!(
-            labels,
-            vec![
-                "🔥 热搜", "🧭 发现", "🏆 群频道榜", "👤 我的",
-                "🤝 帮助", "🎁 赚钱", "👥 群组管理", "📣 频道管理",
-                "🤖 克隆机器人",
-            ],
-            "根菜单 = SOSO 采集版 4 行 × 2 列 + 克隆机器人独占最后一行"
-        );
+        assert_eq!(labels, expected);
+        assert!(page.rows.iter().flatten().all(|b| b.node_key.is_some()));
         let root = preview_menu_root(
-            ctx.engine.clone(),
-            ctx.payment.clone(),
-            &ctx.endpoint.username,
-            None,
-            0,
-            "超级管理员",
-        )
-        .await;
+            ctx.engine.clone(), ctx.payment.clone(), &ctx.endpoint.username,
+            None, 0, "admin",
+        ).await;
         assert!(root.fixed_rows.is_empty());
         assert_eq!(root.rows.iter().map(|r| r.len()).collect::<Vec<_>>(), vec![2, 2, 2, 2, 1]);
-        assert_eq!(root.rows[0][0].node_id.is_some(), true, "root preview rows carry node ids");
-        let all = ctx.engine.storage.list_menu_items().await.unwrap();
-        assert!(
-            !all.iter().any(|m| m.parent_id.is_some()
-                && m.payload.get("page").and_then(|v| v.as_str()) == Some("me_clone_bot")),
-            "克隆机器人不再挂在「我的」子菜单"
-        );
+        assert!(root.rows[0][0].node_key.is_some());
+        let clone = doc.nodes.iter().find(|n| n.node_key == "rclone").unwrap();
+        assert_eq!(clone.page_key, "root");
+        assert_eq!(doc.node_action(clone).unwrap().module_key, "clone");
     }
 
     #[tokio::test]
@@ -653,76 +636,41 @@ mod hot_page_tests {
     }
 
     #[tokio::test]
-    async fn clone_page_opens_directly_on_system_bot_and_is_blocked_on_cloned_bot() {
+    async fn clone_page_renders_as_module_page_and_is_blocked_on_cloned_bot() {
         let ctx = test_ctx().await;
-        let page = try_render_tree_page(&ctx, 42, "测试用户", crate::sub_bot::CLONE_BOT_PAGE)
-            .await
-            .expect("system bot clone page");
-        let labels = page_labels(&page);
-        assert_eq!(labels, vec!["🔙 返回"], "clone page keeps only the menu back row: {labels:?}");
+        let module = crate::menu::registry::find_module("clone").expect("clone module");
+        let cx = crate::menu::registry::ModuleContext {
+            ctx: ctx.clone(), uid: 42, display_name: "tester".into(),
+        };
+        let plan = module.render_page(&cx, "clone.bot", &serde_json::Value::Null).await.expect("clone page");
+        let page = crate::menu::surface_bot::BotSurfaceAdapter.render(&plan);
         let text = page_text(&page);
-        assert!(text.contains("克隆搜搜机器人"), "{text}");
-        assert!(!text.contains("开始克隆"), "no extra start-clone step: {text}");
         assert!(text.contains("@BotFather"), "{text}");
         assert!(text.contains("@test_bot"), "{text}");
-        assert!(text.contains("https://t.me/newbot/test_bot/bot"), "{text}");
-        assert!(text.contains("https://t.me/BotFather?start=newbot"), "{text}");
-        assert!(text.contains("https://t.me/BotFather?start=setuserpic"), "{text}");
         let mut cloned = ctx.clone();
         cloned.owner_tg_uid = Some(42);
-        assert!(
-            try_render_tree_page(&cloned, 42, "测试用户", crate::sub_bot::CLONE_BOT_PAGE)
-                .await
-                .is_none(),
-            "cloned bot must not open clone page through forged menu callback"
-        );
+        let outcome = crate::menu::router::handle_action_key(
+            &cloned, 42, "tester", "xclone", crate::menu::resolver::MenuMode::Published,
+        ).await;
+        assert!(matches!(outcome, crate::menu::router::MenuRouterOutcome::Toast(_)), "{outcome:?}");
     }
 
     #[tokio::test]
-    async fn preview_menu_node_supports_capability_nodes() {
+    async fn preview_menu_page_and_node_render_draft_registry_pages() {
         let ctx = test_ctx().await;
-        let node = ctx
-            .engine
-            .storage
-            .upsert_menu_item(&MenuItem {
-                id: 0,
-                parent_id: None,
-                slot: 9,
-                sort: 10,
-                label: "热搜能力".into(),
-                icon: "🔥".into(),
-                body_text: String::new(),
-                kind: "capability".into(),
-                payload: serde_json::json!({"capability": "hot.window", "args": "3d"}),
-                visibility: "all".into(),
-                enabled: true,
-            })
-            .await
-            .unwrap();
-        let page = preview_menu_node(
-            ctx.engine.clone(),
-            ctx.payment.clone(),
-            &ctx.endpoint.username,
-            None,
-            0,
-            "超级管理员",
-            node.id,
-        )
-        .await
-        .expect("capability node preview");
+        let root = crate::menu::preview_root_page(&ctx, 42, crate::menu::resolver::MenuMode::Draft).await;
+        assert!(root.rows.iter().flatten().any(|b| b.target == "a:xhot"));
+        let page = crate::handlers::preview_bot_menu_page(
+            ctx.engine.clone(), ctx.payment.clone(), &ctx.endpoint.username,
+            None, 42, "tester", "draft", Some("rhot"), None,
+        ).await.expect("hot node preview");
         assert!(!page.text.is_empty());
         assert!(!page.rows.is_empty());
-        let missing = preview_menu_node(
-            ctx.engine.clone(),
-            ctx.payment.clone(),
-            &ctx.endpoint.username,
-            None,
-            0,
-            "超级管理员",
-            999_999,
-        )
-        .await;
-        assert!(missing.is_none());
+        let module_page = crate::handlers::preview_bot_menu_page(
+            ctx.engine.clone(), ctx.payment.clone(), &ctx.endpoint.username,
+            None, 42, "tester", "draft", None, Some("discover"),
+        ).await.expect("discover page preview");
+        assert!(!module_page.text.is_empty());
     }
 
     #[tokio::test]
@@ -760,39 +708,30 @@ mod hot_page_tests {
     #[tokio::test]
     async fn default_menu_is_data_driven_and_supports_ranking_board_items() {
         let ctx = test_ctx().await;
-        let rows = configured_menu_rows(&ctx).await;
-        let labels: Vec<String> = rows.iter().flatten().map(|b| b.text.clone()).collect();
-        for expected in ["🔥 热搜", "🧭 发现", "🏆 群频道榜", "👤 我的", "🤝 帮助", "🎁 赚钱", "👥 群组管理", "📣 频道管理"] {
-            assert!(labels.iter().any(|l| l == expected), "missing {expected}: {labels:?}");
-        }
-        let board_item = ctx
-            .engine
-            .storage
-            .upsert_menu_item(&MenuItem {
-                id: 0,
-                parent_id: None,
-                slot: 4,
-                sort: 10,
-                label: "频道榜".into(),
-                icon: "📣".into(),
-                body_text: String::new(),
-                kind: "ranking_board".into(),
-                payload: serde_json::json!({"board": "channel"}),
-                visibility: "all".into(),
-                enabled: true,
-            })
-            .await
-            .unwrap();
-        assert!(board_item.id > 0);
-        let rows = configured_menu_rows(&ctx).await;
-        let expected_suffix = format!(":{}", board_item.id);
-        let has_direct = rows.iter().flatten().any(|b| {
-            b.text == "📣 频道榜"
-                && b.kind == crate::page_view::ButtonKind::Callback
-                && b.target.starts_with("m:")
-                && b.target.ends_with(&expected_suffix)
-        });
-        assert!(has_direct, "ranking_board item should route to its menu node");
+        let mut doc = crate::menu::defaults::default_menu_doc();
+        let mut node = PlacementNode::new("nchanrank", ROOT_PAGE_KEY, "ChannelRank");
+        node.icon = "C".into();
+        node.slot = 4;
+        node.order = 20;
+        node.action_key = Some("xchanrank".into());
+        doc.nodes.push(node);
+        doc.actions.insert(
+            "xchanrank".into(),
+            ActionRef::open_page("xchanrank", "ranking", "ranking.channel"),
+        );
+        let report = lint_menu(&doc, &crate::menu::registry::registry_view());
+        assert!(report.ok(), "data-driven channel ranking entry must lint: {report:?}");
+        publish_menu_doc(&ctx, &doc).await;
+        let page = start_page(&ctx).await;
+        let button = page.rows.iter().flatten().find(|b| b.text == "C ChannelRank").expect("channel ranking button");
+        assert_eq!(button.target, "a:xchanrank");
+        let outcome = crate::menu::router::handle_action_key(
+            &ctx, 42, "tester", "xchanrank", crate::menu::resolver::MenuMode::Published,
+        ).await;
+        let crate::menu::router::MenuRouterOutcome::Render(plan) = outcome else {
+            panic!("channel ranking should render: {outcome:?}");
+        };
+        assert!(!plan.full_text().is_empty());
     }
 
     fn page_text(page: &PageView) -> &str {
@@ -812,147 +751,64 @@ mod hot_page_tests {
     }
 
     #[tokio::test]
-    async fn menu_tree_renders_nested_submenus_and_builtin_children() {
+    async fn menu_tree_renders_nested_internal_pages_and_nav_home() {
         let ctx = test_ctx().await;
-        let all = ctx.engine.storage.list_menu_items().await.unwrap();
-        let me = all
-            .iter()
-            .find(|m| m.parent_id.is_none() && m.payload.get("page").and_then(|v| v.as_str()) == Some("me_overview"))
-            .expect("me root node")
-            .clone();
-        let page = render_menu_node(&ctx, 42, "测试用户", me.id)
-            .await
-            .expect("render me tree node");
-        assert!(page_text(&page).contains("我的"));
-        assert!(
-            page_labels(&page).iter().any(|l| l == "📈 营销中心"),
-            "missing marketing child: {:?}",
-            page_labels(&page)
-        );
-
-        let marketing = all
-            .iter()
-            .find(|m| {
-                m.parent_id == Some(me.id)
-                    && m.payload.get("page").and_then(|v| v.as_str()) == Some("me_marketing")
-            })
-            .expect("marketing node")
-            .clone();
-        let mpage = render_menu_node(&ctx, 42, "测试用户", marketing.id)
-            .await
-            .expect("render marketing");
-        assert!(page_text(&mpage).contains("营销中心"));
-        let mlabels = page_labels(&mpage);
-        assert!(mlabels.iter().any(|l| l == "🥇 关键词排名广告"), "{mlabels:?}");
-        assert!(mlabels.iter().any(|l| l == "🔙 返回"), "{mlabels:?}");
-
-        // 自定义多层节点：正文 + 子按钮 + 返回父节点
-        let sub = ctx
-            .engine
-            .storage
-            .upsert_menu_item(&MenuItem {
-                id: 0,
-                parent_id: Some(me.id),
-                slot: 9,
-                sort: 10,
-                label: "自定义子菜单".into(),
-                icon: "🧪".into(),
-                body_text: "<b>自定义正文</b>".into(),
-                kind: "submenu".into(),
-                payload: serde_json::json!({}),
-                visibility: "all".into(),
-                enabled: true,
-            })
-            .await
-            .unwrap();
-        let child = ctx
-            .engine
-            .storage
-            .upsert_menu_item(&MenuItem {
-                id: 0,
-                parent_id: Some(sub.id),
-                slot: 0,
-                sort: 10,
-                label: "子按钮".into(),
-                icon: "👉".into(),
-                body_text: String::new(),
-                kind: "submenu".into(),
-                payload: serde_json::json!({}),
-                visibility: "all".into(),
-                enabled: true,
-            })
-            .await
-            .unwrap();
-        let spage = render_menu_node(&ctx, 42, "测试用户", sub.id).await.unwrap();
-        assert!(page_text(&spage).contains("自定义正文"));
-        assert!(page_labels(&spage).iter().any(|l| l == "👉 子按钮"));
-        let cpage = render_menu_node(&ctx, 42, "测试用户", child.id).await.unwrap();
-        let back = page_callback(&cpage, "🔙 返回").expect("child back button");
-        assert!(back.starts_with("m:") && back.ends_with(&format!(":{}", sub.id)), "{back}");
-
-        // 旧入口走树节点，展示可编排的「我的」按钮
-        let tree_page = try_render_tree_page(&ctx, 42, "测试用户", "me_overview")
-            .await
-            .expect("tree me overview");
-        assert!(page_text(&tree_page).contains("我的"));
-        assert!(page_labels(&tree_page).iter().any(|l| l == "📈 营销中心"));
-
-        // 删除父节点时级联删除子节点
-        assert!(ctx.engine.storage.delete_menu_item(sub.id).await.unwrap());
-        let left = ctx.engine.storage.list_menu_items().await.unwrap();
-        assert!(left.iter().all(|m| m.id != sub.id && m.id != child.id));
+        let mut doc = crate::menu::defaults::default_menu_doc();
+        let me_pk = internal_page_key("rme");
+        doc.ensure_page(&me_pk, "Me internal");
+        if let Some(n) = doc.find_node_mut("rme") { n.action_key = None; }
+        let mut sub = PlacementNode::new("ntest", &me_pk, "Custom submenu");
+        sub.icon = "T".into();
+        doc.nodes.push(sub);
+        let child_pk = internal_page_key("ntest");
+        doc.ensure_page(&child_pk, "Child page").body_template = "<b>Custom body</b>".into();
+        let mut child = PlacementNode::new("nchild", &child_pk, "Child");
+        child.icon = "C".into();
+        child.action_key = Some("xnavback".into());
+        doc.nodes.push(child);
+        doc.actions.insert("xnavback".into(), ActionRef::nav("xnavback", ActionVerb::NavHome));
+        let report = lint_menu(&doc, &crate::menu::registry::registry_view());
+        assert!(report.ok(), "nested doc must lint: {report:?}");
+        publish_menu_doc(&ctx, &doc).await;
+        let root = start_page(&ctx).await;
+        assert!(root.rows.iter().flatten().any(|b| b.target == "m:rme"));
+        let outcome = crate::menu::router::handle_node(
+            &ctx, 42, "tester", "rme", crate::menu::resolver::MenuMode::Published,
+        ).await;
+        let crate::menu::router::MenuRouterOutcome::Render(plan) = outcome else {
+            panic!("container should render internal page: {outcome:?}");
+        };
+        let page = crate::menu::surface_bot::BotSurfaceAdapter.render(&plan);
+        assert!(page_labels(&page).iter().any(|l| l == "T Custom submenu"));
+        let outcome = crate::menu::router::handle_node(
+            &ctx, 42, "tester", "ntest", crate::menu::resolver::MenuMode::Published,
+        ).await;
+        let crate::menu::router::MenuRouterOutcome::Render(plan) = outcome else {
+            panic!("nested container should render internal page: {outcome:?}");
+        };
+        let page = crate::menu::surface_bot::BotSurfaceAdapter.render(&plan);
+        assert!(page_text(&page).contains("Custom body"));
+        assert!(page_labels(&page).iter().any(|l| l == "C Child"));
+        assert_eq!(page_callback(&page, "C Child").as_deref(), Some("a:xnavback"));
     }
 
     #[tokio::test]
-    async fn menu_click_modes_route_new_message_url_and_text_override() {
+    async fn menu_action_keys_route_to_modules_and_refresh_when_disabled() {
         let ctx = test_ctx().await;
-        let all = ctx.engine.storage.list_menu_items().await.unwrap();
-        let hash = menu_hash(&all);
-        let mut node = MenuItem {
-            id: 77,
-            parent_id: None,
-            slot: 0,
-            sort: 10,
-            label: "热搜".into(),
-            icon: "🔥".into(),
-            body_text: String::new(),
-            kind: "hot_keywords".into(),
-            payload: serde_json::json!({}),
-            visibility: "all".into(),
-            enabled: true,
+        let outcome = crate::menu::router::handle_action_key(
+            &ctx, 42, "tester", "xhot", crate::menu::resolver::MenuMode::Published,
+        ).await;
+        let crate::menu::router::MenuRouterOutcome::Render(plan) = outcome else {
+            panic!("hot action should open module page: {outcome:?}");
         };
-        let inline_btn = menu_item_button(&ctx, &node, &hash).unwrap();
-        let expected = format!("m:{hash}:77");
-        assert_eq!(inline_btn.kind, crate::page_view::ButtonKind::Callback);
-        assert_eq!(inline_btn.target, expected);
-        node.payload = serde_json::json!({"mode": "new_message"});
-        let new_btn = menu_item_button(&ctx, &node, &hash).unwrap();
-        assert_eq!(new_btn.kind, crate::page_view::ButtonKind::Callback);
-        assert_eq!(new_btn.target, expected);
-
-        let mut link_node = node.clone();
-        link_node.id = 78;
-        link_node.kind = "url".into();
-        link_node.payload = serde_json::json!({"url": "https://example.com/a"});
-        let link_btn = menu_item_button(&ctx, &link_node, &hash).unwrap();
-        assert_eq!(link_btn.kind, crate::page_view::ButtonKind::Url);
-
-        let me = all
-            .iter()
-            .find(|m| m.parent_id.is_none() && m.payload.get("page").and_then(|v| v.as_str()) == Some("me_overview"))
-            .cloned()
-            .unwrap();
-        let updated = ctx
-            .engine
-            .storage
-            .upsert_menu_item(&MenuItem {
-                body_text: "<b>自定义我的正文</b>".into(),
-                ..me
-            })
-            .await
-            .unwrap();
-        let page = render_menu_node(&ctx, 42, "测试用户", updated.id).await.unwrap();
-        assert!(page_text(&page).contains("自定义我的正文"));
+        assert!(!plan.full_text().is_empty());
+        let mut doc = crate::menu::defaults::default_menu_doc();
+        doc.find_node_mut("rhot").unwrap().enabled = false;
+        publish_menu_doc(&ctx, &doc).await;
+        let outcome = crate::menu::router::handle_action_key(
+            &ctx, 42, "tester", "xhot", crate::menu::resolver::MenuMode::Published,
+        ).await;
+        assert!(matches!(outcome, crate::menu::router::MenuRouterOutcome::RefreshRoot { .. }), "{outcome:?}");
     }
 
     #[tokio::test]

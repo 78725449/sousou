@@ -59,6 +59,8 @@ const SHARED_INDEX_CATALOG_SQL: &str = include_str!("../../../migrations/0056_sh
 const ADAPTER_HEALTH_SQL: &str = include_str!("../../../migrations/0058_adapter_health.sql");
 const CRAWL_INCREMENTAL_SYNC_SQL: &str = include_str!("../../../migrations/0059_crawl_incremental_sync.sql");
 const RETIRE_PAGE_MENU_KIND_SQL: &str = include_str!("../../../migrations/0060_retire_page_menu_kind.sql");
+const BOT_MENUS_SQL: &str = include_str!("../../../migrations/0061_bot_menus.sql");
+const DROP_LEGACY_MENU_SQL: &str = include_str!("../../../migrations/0062_drop_legacy_menu.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -170,6 +172,7 @@ fn row_to_bot_instance(r: &sqlx::postgres::PgRow) -> BotInstance {
         token_masked: r.get("token_masked"),
         profile_mode: BotProfileMode::from_db(&profile_mode),
         companion_bot_username: r.try_get("companion_bot_username").ok().flatten(),
+        parent_bot_username: r.try_get("parent_bot_username").ok().flatten(),
         is_active: r.try_get::<bool, _>("is_active").unwrap_or(true),
         profile_aligned: r.try_get::<bool, _>("profile_aligned").unwrap_or(true),
         profile_drift: serde_json::from_value(drift_json).unwrap_or_default(),
@@ -179,6 +182,20 @@ fn row_to_bot_instance(r: &sqlx::postgres::PgRow) -> BotInstance {
         total_queries: r.try_get::<i64, _>("total_queries").unwrap_or(0),
         created_at: r.try_get("created_at").unwrap_or_else(|_| Utc::now()),
         updated_at: r.try_get("updated_at").unwrap_or_else(|_| Utc::now()),
+    }
+}
+
+fn row_to_bot_menu_revision(r: &sqlx::postgres::PgRow) -> BotMenuRevision {
+    BotMenuRevision {
+        id: r.get("id"),
+        bot_username: r.get("bot_username"),
+        version_no: r.get("version_no"),
+        doc: r.try_get("doc").unwrap_or_else(|_| serde_json::json!({})),
+        created_at: r.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+        updated_at: r.try_get("updated_at").unwrap_or_else(|_| Utc::now()),
+        published_at: r.try_get("published_at").ok().flatten(),
+        published_by: r.try_get("published_by").ok().flatten(),
+        note: r.try_get("note").unwrap_or_default(),
     }
 }
 
@@ -335,22 +352,6 @@ fn row_to_collector_node(r: &sqlx::postgres::PgRow) -> CollectorNode {
         node_id: r.get("node_id"),
         capabilities: r.get("capabilities"),
         last_heartbeat: r.get("last_heartbeat"),
-    }
-}
-
-fn row_to_menu_item(r: &sqlx::postgres::PgRow) -> MenuItem {
-    MenuItem {
-        id: r.get("id"),
-        parent_id: r.get("parent_id"),
-        slot: r.get("slot"),
-        sort: r.get("sort"),
-        label: r.get("label"),
-        icon: r.get("icon"),
-        body_text: r.get("body_text"),
-        kind: r.get("kind"),
-        payload: r.get("payload"),
-        visibility: r.get("visibility"),
-        enabled: r.get("enabled"),
     }
 }
 
@@ -519,6 +520,8 @@ impl PostgresRedisStorage {
             ("0058_adapter_health", ADAPTER_HEALTH_SQL),
             ("0059_crawl_incremental_sync", CRAWL_INCREMENTAL_SYNC_SQL),
             ("0060_retire_page_menu_kind", RETIRE_PAGE_MENU_KIND_SQL),
+            ("0061_bot_menus", BOT_MENUS_SQL),
+            ("0062_drop_legacy_menu", DROP_LEGACY_MENU_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -5752,9 +5755,9 @@ impl StorageRepository for PostgresRedisStorage {
             r#"
             INSERT INTO bot_instances
                 (bot_username, bot_id, owner_tg_uid, bot_name, token_cipher, token_masked,
-                 profile_mode, companion_bot_username, is_active, profile_aligned, profile_drift,
+                 profile_mode, companion_bot_username, parent_bot_username, is_active, profile_aligned, profile_drift,
                  revenue_enabled, last_profile_check_at, created_at, last_seen_at, total_queries, updated_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW())
             ON CONFLICT (bot_username) DO UPDATE SET
                 bot_id = EXCLUDED.bot_id,
                 owner_tg_uid = EXCLUDED.owner_tg_uid,
@@ -5763,6 +5766,7 @@ impl StorageRepository for PostgresRedisStorage {
                 token_masked = EXCLUDED.token_masked,
                 profile_mode = EXCLUDED.profile_mode,
                 companion_bot_username = EXCLUDED.companion_bot_username,
+                parent_bot_username = EXCLUDED.parent_bot_username,
                 is_active = EXCLUDED.is_active,
                 profile_aligned = EXCLUDED.profile_aligned,
                 profile_drift = EXCLUDED.profile_drift,
@@ -5781,6 +5785,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(&instance.token_masked)
         .bind(instance.profile_mode.as_str())
         .bind(&instance.companion_bot_username)
+        .bind(&instance.parent_bot_username)
         .bind(instance.is_active)
         .bind(instance.profile_aligned)
         .bind(&drift)
@@ -6476,66 +6481,179 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn list_menu_items(&self) -> Result<Vec<MenuItem>> {
-        let rows = sqlx::query("SELECT * FROM menu_items ORDER BY slot, sort, id")
-            .fetch_all(&self.pg)
-            .await
-            .map_err(db_err)?;
-        Ok(rows.iter().map(row_to_menu_item).collect())
-    }
-
-    async fn upsert_menu_item(&self, item: &MenuItem) -> Result<MenuItem> {
-        let visibility = if item.visibility.is_empty() { "all" } else { item.visibility.as_str() };
-        if item.id > 0 {
-            let updated = sqlx::query(
-                "UPDATE menu_items SET parent_id = $2, slot = $3, sort = $4, label = $5, icon = $6, body_text = $7, \
-                     kind = $8, payload = $9, visibility = $10, enabled = $11, updated_at = NOW() WHERE id = $1 RETURNING *",
-            )
-            .bind(item.id)
-            .bind(item.parent_id)
-            .bind(item.slot)
-            .bind(item.sort)
-            .bind(&item.label)
-            .bind(&item.icon)
-            .bind(&item.body_text)
-            .bind(&item.kind)
-            .bind(&item.payload)
-            .bind(visibility)
-            .bind(item.enabled)
-            .fetch_optional(&self.pg)
-            .await
-            .map_err(db_err)?;
-            if let Some(row) = updated {
-                return Ok(row_to_menu_item(&row));
-            }
-        }
+    async fn get_bot_menu(&self, bot_username: &str) -> Result<Option<BotMenu>> {
+        let cleaned = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
         let row = sqlx::query(
-            "INSERT INTO menu_items (parent_id, slot, sort, label, icon, body_text, kind, payload, visibility, enabled) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
+            r#"SELECT m.bot_username, m.draft_doc, m.published_revision_id, m.created_at,
+                      m.updated_by, m.updated_at,
+                      r.version_no AS published_revision_no, r.doc AS published_doc
+               FROM bot_menus m
+               LEFT JOIN bot_menu_revisions r ON r.id = m.published_revision_id
+               WHERE LOWER(m.bot_username) = LOWER($1) LIMIT 1"#,
         )
-        .bind(item.parent_id)
-        .bind(item.slot)
-        .bind(item.sort)
-        .bind(&item.label)
-        .bind(&item.icon)
-        .bind(&item.body_text)
-        .bind(&item.kind)
-        .bind(&item.payload)
-        .bind(visibility)
-        .bind(item.enabled)
-        .fetch_one(&self.pg)
+        .bind(&cleaned)
+        .fetch_optional(&self.pg)
         .await
         .map_err(db_err)?;
-        Ok(row_to_menu_item(&row))
+        Ok(row.map(|r| BotMenu {
+            bot_username: r.get("bot_username"),
+            draft_doc: r.try_get("draft_doc").unwrap_or_else(|_| serde_json::json!({})),
+            published_revision_id: r.try_get("published_revision_id").ok().flatten(),
+            published_revision_no: r.try_get("published_revision_no").ok().flatten(),
+            published_doc: r.try_get("published_doc").ok().flatten(),
+            created_at: r.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+            updated_by: r.try_get("updated_by").ok().flatten(),
+            updated_at: r.try_get("updated_at").unwrap_or_else(|_| Utc::now()),
+        }))
     }
 
-    async fn delete_menu_item(&self, id: i64) -> Result<bool> {
-        let res = sqlx::query("DELETE FROM menu_items WHERE id = $1")
-            .bind(id)
-            .execute(&self.pg)
+    async fn save_bot_menu_draft(
+        &self,
+        bot_username: &str,
+        draft_doc: &serde_json::Value,
+        updated_by: Option<i64>,
+    ) -> Result<BotMenu> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        sqlx::query(
+            r#"INSERT INTO bot_menus (bot_username, draft_doc, updated_by, updated_at)
+               VALUES ($1, $2, $3, NOW())
+               ON CONFLICT (bot_username) DO UPDATE SET
+                   draft_doc = EXCLUDED.draft_doc,
+                   updated_by = EXCLUDED.updated_by,
+                   updated_at = NOW()"#,
+        )
+        .bind(&key)
+        .bind(draft_doc)
+        .bind(updated_by)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        self.get_bot_menu(&key)
+            .await?
+            .ok_or_else(|| SousouError::Storage("bot menu draft was not saved".into()))
+    }
+
+    async fn publish_bot_menu(
+        &self,
+        bot_username: &str,
+        doc: &serde_json::Value,
+        by: Option<i64>,
+        note: &str,
+    ) -> Result<BotMenuRevision> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(format!("bot-menu:{key}"))
+            .execute(&mut *tx)
             .await
             .map_err(db_err)?;
+        let version_no: i32 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(version_no), 0) + 1 FROM bot_menu_revisions WHERE bot_username = $1",
+        )
+        .bind(&key)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let rev_row = sqlx::query(
+            r#"INSERT INTO bot_menu_revisions
+                   (bot_username, version_no, doc, created_at, updated_at, published_at, published_by, note)
+               VALUES ($1, $2, $3, NOW(), NOW(), NOW(), $4, $5)
+               RETURNING *"#,
+        )
+        .bind(&key)
+        .bind(version_no)
+        .bind(doc)
+        .bind(by)
+        .bind(note.trim())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let revision = row_to_bot_menu_revision(&rev_row);
+        sqlx::query(
+            r#"INSERT INTO bot_menus (bot_username, draft_doc, published_revision_id, updated_by, updated_at)
+               VALUES ($1, $2, $3, $4, NOW())
+               ON CONFLICT (bot_username) DO UPDATE SET
+                   draft_doc = EXCLUDED.draft_doc,
+                   published_revision_id = EXCLUDED.published_revision_id,
+                   updated_by = EXCLUDED.updated_by,
+                   updated_at = NOW()"#,
+        )
+        .bind(&key)
+        .bind(doc)
+        .bind(revision.id)
+        .bind(by)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(revision)
+    }
+
+    async fn list_bot_menu_revisions(&self, bot_username: &str) -> Result<Vec<BotMenuRevision>> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let rows = sqlx::query(
+            "SELECT * FROM bot_menu_revisions WHERE LOWER(bot_username) = LOWER($1) ORDER BY version_no DESC",
+        )
+        .bind(&key)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_bot_menu_revision).collect())
+    }
+
+    async fn rollback_bot_menu(
+        &self,
+        bot_username: &str,
+        version_no: i32,
+        by: Option<i64>,
+        note: &str,
+    ) -> Result<BotMenuRevision> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let doc: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT doc FROM bot_menu_revisions WHERE LOWER(bot_username) = LOWER($1) AND version_no = $2 LIMIT 1",
+        )
+        .bind(&key)
+        .bind(version_no)
+        .fetch_optional(&self.pg)
+        .await
+        .map_err(db_err)?;
+        let doc = doc.ok_or_else(|| SousouError::NotFound(format!("menu revision {version_no} for {key}")))?;
+        let note = if note.trim().is_empty() {
+            format!("回滚到 v{version_no}")
+        } else {
+            note.trim().to_string()
+        };
+        self.publish_bot_menu(&key, &doc, by, &note).await
+    }
+
+    async fn set_bot_parent(
+        &self,
+        bot_username: &str,
+        parent_bot_username: Option<&str>,
+    ) -> Result<bool> {
+        let key = bot_username.trim().trim_start_matches('@');
+        let parent = parent_bot_username
+            .map(|p| p.trim().trim_start_matches('@').to_ascii_lowercase())
+            .filter(|p| !p.is_empty());
+        let res = sqlx::query(
+            "UPDATE bot_instances SET parent_bot_username = $2, updated_at = NOW() WHERE LOWER(bot_username) = LOWER($1)",
+        )
+        .bind(key)
+        .bind(parent)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
         Ok(res.rows_affected() > 0)
+    }
+
+    async fn list_system_bots(&self) -> Result<Vec<BotInstance>> {
+        let rows = sqlx::query(
+            "SELECT * FROM bot_instances WHERE owner_tg_uid IS NULL ORDER BY created_at ASC, LOWER(bot_username) ASC",
+        )
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_bot_instance).collect())
     }
 
     async fn list_ranking_defs(&self) -> Result<Vec<RankingDef>> {

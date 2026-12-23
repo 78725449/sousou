@@ -217,6 +217,9 @@ pub struct BotInstance {
     #[serde(default)]
     pub profile_mode: BotProfileMode,
     pub companion_bot_username: Option<String>,
+    /// ?? BOT ????? BOT ?????? BOT ? None?
+    #[serde(default)]
+    pub parent_bot_username: Option<String>,
     pub is_active: bool,
     /// 资料是否与平台强制模板一致（名称 + 简介 + 描述）。
     #[serde(default = "default_true")]
@@ -1932,23 +1935,6 @@ pub struct CollectorNode {
 }
 
 /// A bot/web menu tree node (编排层): parent_id = None 表示根菜单，slot = 行，sort = 行内顺序。
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct MenuItem {
-    pub id: i64,
-    /// None = 根菜单（/start）；Some(parent_id) = 子菜单节点
-    pub parent_id: Option<i64>,
-    pub slot: i32,
-    pub sort: i32,
-    pub label: String,
-    pub icon: String,
-    /// 子菜单页面的消息正文（kind=submenu 时使用；支持 Telegram HTML）
-    pub body_text: String,
-    /// hot_keywords | category_list | ranking_index | ranking_board | page | action | submenu | builtin | url | webapp
-    pub kind: String,
-    pub payload: serde_json::Value,
-    pub visibility: String,
-    pub enabled: bool,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RankingDef {

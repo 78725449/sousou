@@ -44,14 +44,6 @@ pub async fn webapp_tasks(headers: HeaderMap, State(st): State<AdminState>) -> A
 }
 
 pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
-    let items: Vec<MenuItem> = st
-        .engine
-        .storage
-        .list_menu_items()
-        .await?
-        .into_iter()
-        .filter(|m| m.enabled)
-        .collect();
     let defs = st.engine.storage.list_ranking_defs().await?;
     let bot_username = st
         .config
@@ -60,7 +52,20 @@ pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
         .find(|b| b.profile_mode == BotProfileMode::FullAccess)
         .or_else(|| st.config.bot_endpoints.first())
         .map(|b| b.username.clone());
-    Ok(Json(json!({ "menu_items": items, "ranking_defs": defs, "bot_username": bot_username })))
+    let menu_doc = match bot_username.as_deref() {
+        Some(bot) => st
+            .engine
+            .storage
+            .get_bot_menu(bot)
+            .await?
+            .and_then(|m| m.published_doc),
+        None => None,
+    }
+    .unwrap_or_else(|| {
+        serde_json::to_value(sousou_bot::menu::defaults::default_menu_doc())
+            .unwrap_or_else(|_| json!({}))
+    });
+    Ok(Json(json!({ "menu_doc": menu_doc, "ranking_defs": defs, "bot_username": bot_username })))
 }
 
 /// Public: latest ranking snapshots + content boards (内容总榜及五类内容子榜).
