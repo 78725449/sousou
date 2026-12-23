@@ -294,5 +294,51 @@
 - **B13 搜索管线可插拔端口（2026-12-23 完成）**：
   - `FeatureHydrator`（默认委托现有 `FeatureProvider`）、`DiversityPolicy`（默认现有折叠 + debunch）与 `Rescorer` 链（默认空）注入 `HomeMixerPipeline`；默认行为与 golden 一致。
   - 验证：`pluggable_rescorer_diversity_and_feature_hydrator_keep_default_golden`（默认顺序、rescorer 重排、自定义折叠、自定义特征水合）；全仓测试通过。契约见 `docs/pipeline-ports.md`。
+- **RI-01 入口链接归一化与多候选扇出（2026-12-23 完成）**：
+  - `sousou-core::source` 统一解析 Telegram 公开用户名 / 邀请链接并读取 `DiscoveryRequest.entity_urls`；`DiscoveryLink` 与内存存储保留邀请 hash 大小写。
+  - `sousou-bot` `/submit` 读取 `MessageEntity` `text_link` / `url`（含 caption），一消息多候选逐个走既有审核申请与采集入队流程，按规范目标去重，单条消息最多 10 个目标；修复群内 `/submit` 无参数提交当前群的分支。
+  - `sousou-crawler` `SnowballTarget::parse_single` 与 `extract_snowball_targets` 的 Telegram 部分委托 core 解析；新增 snowball 统一解析与多候选 4 条独立任务/重复消息幂等测试。验证：`cargo check --workspace`、`cargo test --workspace` 全绿。详见 `docs/reference-inspiration-plan-2026-12-23.md` §RI-01。
+- **RI-02 适配器健康与熔断契约（2026-12-23 完成）**：
+  - 新增 `sousou-core::adapter_health` 状态模型/策略/转移纯函数与 `StorageRepository` 五个共享状态端口；`migrations/0058_adapter_health.sql` + Memory/PG 原子实现（PG 行锁，多节点冷却后单探针、租约接管、人工 reset）。
+  - `SourceRegistry` / `FetchRegistry` 统一接入 `with_health` 门控与结果回写；`ThreeChannelCrawler` 注入环境策略；`run_discovery_cycle` 将 `AdapterUnavailable` 计入 `skipped`，不阻断其它适配器。
+  - 后台新增适配器列表/人工恢复接口与 Dashboard 面板（审计 `adapter_health.reset`）；公开 `/api/metrics` 脱敏（不含原始错误、节点与探针归属，仅 `last_error_present`）。
+  - 验证：core 状态机、storage 契约（Memory 实跑；PostgreSQL 条件双后端用例已就绪，需配置测试库环境变量运行）、crawler 隔离与 skipped、server 鉴权/恢复/审计/脱敏测试通过；`cargo check --workspace`、`cargo test --workspace` 全绿。契约见 `docs/adapter-health.md`。
+- **RI-03 增量同步：缺口回填与变更缓冲（2026-12-23 完成）**：
+  - `sousou-core::incremental_sync` 新增 `CrawlGap` / `CrawlSyncChange` 与缺口检测/合并/收窄/覆盖层纯函数；`CrawlCheckpoint` 扩展 `pending_gaps`（迁移 `0059_crawl_incremental_sync.sql`）。
+  - WebMirror 新增 `crawl_backfill` + `FetchInput::PublicBackfill`；调度器刷新发现缺口后按 `CRAWLER_MAX_HISTORY_MESSAGES` 执行有界 `?before=` 回填，剩余缺口持久化到 checkpoint；全量阶段清空缺口，`F` 与群组策略不变。
+  - 新增 `crawl_sync_changes` 变更缓冲（delete/edit、dedupe_key、applied_at）与存储端口；发布前覆盖批次、发布后按 id 回放；`source_deleted` 墓碑优先于编辑与旧回填，`RuleDocProcessor` 保持删除隐藏行不复活。
+  - `upsert_crawl_checkpoint` / `finalize_publish` 接受 `TaskLease` 围栏，旧节点不能推进 checkpoint；Bot API 采集路径未改。当前实接 WebMirror；MTProto 实时 update 监听未新增，共享缓冲入口已就绪。契约见 `docs/incremental-sync.md`。
+  - 验证：core、storage（Memory 实跑；PostgreSQL 条件双后端用例已就绪）、crawler（模拟缺口→回填→回填中删除→不复活）、WebMirror 本地 HTTP 回填测试与全仓 `cargo check --workspace` / `cargo test --workspace` 全绿。
+- **RI-04 AnalyzerProfile 多语言分词适配器（2026-12-23 实验 profile 落地，默认未切换）**：
+  - `AnalyzerProfileSpec` / `DocMapping::for_analyzer` 绑定 profile、tokenizer 与 mapping version（`jieba_v1`=5、`multilingual_v1`=6）；`SOUSOU_ANALYZER_PROFILE` 选择，非法值明确回退默认。
+  - 新增 `sousou-index::analyzer`（`AnalyzerAdapter`、`JiebaV1Analyzer`、`MultilingualV1Analyzer`、`TantivyAnalyzer`）：默认逐 token 保持旧行为；实验 profile 使用纯 Rust NFKD/去变音符/Unicode 小写 + CJK bigram/unigram（未引入 ICU 原生依赖，偏移为归一化文本偏移）。
+  - `TantivyLexicalIndex` / `ShardedLexicalIndex` 按 profile 注册 tokenizer、使用 profile mapping version 与独立派生目录；`SplitPruneFilter`/分片 catalog 读取当前 profile mapping version；默认配置路径与行为不变。
+  - 固定回归集：9 文档 / 12 查询，`cargo run -p sousou-index --example analyzer_profile_bench`；实测 Recall@5 0.4615→1.0000、MRR 0.5000→0.9583（jieba→multilingual），token 179→208、索引 21179→22181 B（约）；测试 `analyzer_profile_contract` 回归断言。契约见 `docs/analyzer-profiles.md`。
+  - 验证：core/index 定向测试与全仓 `cargo check --workspace` / `cargo test --workspace` 通过；默认 `jieba_v1`、video 基线、评分公式、结果卡未改。
+  - 边界：实验 profile 使用独立空目录，切过去后的存量回填尚未接后台/CLI 自动入口（需调用 `SearchEngine::rebuild_lexical_from_storage()`）；原文精确偏移与大规模语料延迟尚未验证。
+- **RI-05 主体级索引统计与对账（2026-12-23 完成）**：
+  - `sousou-core::index_stats`：`PeerIndexStats` / `PeerDocumentStats` / `PeerIndexReconcile` / `IndexReconcileReport` / `build_index_reconcile_report`；只读、不替代 DB 事实源或 catalog。
+  - `sousou-index::ports::IndexStatsPort` 由 `TantivyLexicalIndex`（倒排词典 + `Count` + `posted_at` fast field Top-1，仅每主体回读一条 stored payload）、`ShardedLexicalIndex`（分片合并）、`HttpRemoteLexicalIndex`（`/api/index/lexical/stats`）实现；`SearchEngine::peer_index_stats` / `reconcile_peer_index` 接入；`StorageRepository::peer_document_stats` Memory/PG 双后端（无迁移）。
+  - `GET /api/admin/index/reconcile`（`peer_id`/`only_drift`/`limit`）+ Dashboard 按需对账面板；内部节点接口 `GET /api/index/lexical/stats`。判定：missing/extra/latest_mismatch/ok；计数漂移优先，最新时间按秒级比对。
+  - 验证：core 单测、storage `index_stats`（Memory 必跑 + PG 条件）、index 契约（隐藏/缺失/重建/多余全链路 + 2,000 文档/20 主体约 8–9 ms 基线）、server admin HTTP 与真实远端 indexer 测试通过。契约见 `docs/index-stats.md`；不改变默认 profile、mapping version、video 基线、评分公式与结果卡。
+- **RI-06 供需趋势指标与 TermGroup 词族（2026-12-23 完成）**：
+  - `sousou-core::trend`：版本化 `TermGroup` / `TermGroupRegistry`（规范词、别名、翻译、转写、语言/文字、版本、来源）与 `TrendMetric` / `TrendReport` 契约；指标带分子、分母、样本量、时间窗、来源集合、公式版本，需求/供给分区。
+  - 需求真实分母 = 同窗口 `search_logs` 非空归一化查询总数；供给真实分母 = 同窗口 `indexed_documents` 中 `status=indexed` 且排除 `channel/group` 卡片的文档与不同非零 `peer_id` 数；不使用 `max-min+1` 估算。
+  - `StorageRepository::search_term_counts` / `content_term_counts` Memory/PG 双实现（无迁移）；`SearchEngine::trend_report` + `GET /api/admin/trends?window=&top=` + Dashboard「供需趋势（TermGroup）」按需面板；内置词族只读 v1，不自动注入查询、不替代热搜榜、不接入排序。
+  - 验证：core 单测、storage `trends`（Memory 必跑 + PG 条件）、server admin HTTP 测试与全仓 `cargo check` / `cargo test`；契约见 `docs/trend-metrics.md`。
+- **RI-07 短消息打分对照实验（2026-12-23 离线完成）**：
+  - `sousou-algo::scoring_experiment`：`ScoringExperimentMode`（`current_bm25` / `short_message_const_idf` 开关，默认 BM25）、固定 7 文档/4 查询、`rank_const_idf`（手算 IDF + 字段 boost，不做 tf 饱和/长度归一化）、Recall@2/MRR/差异/名次移动报告。
+  - `sousou-index::scoring_experiment_bench` + 示例：用真实 Tantivy 默认 BM25 + 字段 boost 检索同一固定语料，ConstScore+IDF 在同一候选集重排；固定样本 BM25 Recall@2 0.75 / MRR 0.8333，ConstScore+IDF 1.00 / 1.0000，2 条查询 top-2 不同（长文多词 vs 短文重复词）。
+  - 验证：algo 单测、index 契约回归（重复运行一致、开关不改变对照基线）与全仓测试；默认 `ScoringPolicy`、BM25/boost、四榜、video 基线未改，未接入线上。契约见 `docs/scoring-experiment.md`。
+- **RI-08 点击反馈口径与覆盖补齐（2026-12-23 完成，含 MiniApp 结果打开上报）**：
+  - `sousou-core::traffic` 新增 `inline_chosen` / `miniapp_like` / `ad_click` 语义常量与 `summarize_traffic_funnel`：自然结果只聚合 `surface=search_results` 的 `served/impression`（直链 `click_observable=false`），广告曝光/点击独立成对，深链到达用 `bot_start + surface=deep_link` 观测，并输出 `surfaces` 逐面计数。
+  - `sousou-bot` Inline 选中写 `inline_chosen`；`sousou-admin` 点赞写 `miniapp_like`、广告令牌跳转/打开写 `ad_click`；`sousou-storage` 广告点击快照只统计 `ad_click`；`sousou-core::user` 保留新语义的原有学习权重，不改评分公式。
+  - 后台 `/api/admin/analytics` 与 Dashboard 按可观测口径展示；README / deploy / sub-bot 契约 / traffic 契约补 `/setinlinefeedback` 人工核对指引（系统 Bot 逐个核对，克隆 Bot 由所有者自行设置；Bot API 无法查询或自动开启）。
+  - MiniApp 结果打开可选子项（2026-12-23 完成）：`TRAFFIC_EVENT_MINAPP_RESULT_OPEN` + `TrafficSurfaceMetrics.miniapp_result_opens`；`POST /api/search/result-open`（initData 鉴权、search task 归属校验、doc 存在性、`user+task+doc` 幂等、`surface=miniapp_result`）；`feed.js` 直开前 `fetch(keepalive:true)` 上报、失败静默不阻塞、不中转；analytics/Dashboard 独立指标；学习权重 0，不改 `doc.clicks`/画像/评分；契约见 `docs/traffic-conversion-contract.md`。
+  - 验证：core funnel/user、bot 规则、server analytics/点赞/广告跳转及 `miniapp_result_open_is_exact_idempotent_and_not_click` 测试通过；`cargo check --workspace`、`cargo test --workspace` 全绿。
+- **参考项目启发后续计划（2026-12-23 采纳，RI-01~RI-08 全部实施）**
+  - 新增 `docs/reference-inspiration-plan-2026-12-23.md`，登记 RI-01~RI-08：入口链接归一化与多候选扇出、适配器健康与熔断契约、增量同步缺口回填与变更缓冲、AnalyzerProfile 多语言分词适配器、主体级索引统计与对账、趋势指标契约与 TermGroup 词族、短消息打分对照实验、点击反馈口径与覆盖补齐（先核对 Inline feedback、拆清 click/miniapp_like/impression 口径，普通 Bot 直链不改中转）。
+  - 该计划**不在原 28 项 GAP 内**，不改变既有评分公式、`video` 基线、用户面交互契约与星索式直链结果卡；不重复 Sousou 已有的 `bot_jobs`/租约/发布锁/`QueryParser`/共享 catalog/快照游标；开工前补实际影响面与验收基线。
+  - 明确不采纳：TG-Radar 单进程/动态插件热加载/照搬 `admin_jobs`；tg_searcher 的 Whoosh 语法、单机内存分页、逐条 commit；tg-keyword-trends 的原生搜索与 `max-min+1` 估算；Chinses-search-for-TG 的 SQLite `LIKE`/混表/存储频道转发/伪续传。
 
 > 对照结论：**R0 全部收口；B01~B07、C01~C05、D01~D04、E01~E04 收口并通过全量测试**；E05 已清理孤儿文案并随每次交付核对。原 28 项偏差已全部收口；B08~B12 已落真实远端 searcher leaf、lexical indexer 写路径、多节点闭环、索引 janitor 与物理 sharded IndexSplit（见 §5.4）；D03 原始 Update 共享队列按评估暂缓；P1/P2 见总纲 §10。

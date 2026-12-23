@@ -148,17 +148,16 @@ impl DocProcessor for RuleDocProcessor {
         let gate_decision = inspection.decision;
         let safety_detail = inspection.safety_detail;
 
+        let prior_doc = storage.get_document(&doc.doc_id).await.ok().flatten();
+        let source_deleted = prior_doc.as_ref().is_some_and(|prior| {
+            prior.status == PEER_STATUS_HIDDEN
+                && prior.gate_reason == SOURCE_DELETED_GATE_REASON
+        });
         let already_handled = if safety_detail.is_some() {
-            storage
-                .get_document(&doc.doc_id)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|prior| {
-                    prior.status == PEER_STATUS_HIDDEN
-                        && GateReason::from_code(&prior.gate_reason)
-                            .is_some_and(GateReason::is_safety)
-                })
+            prior_doc.as_ref().is_some_and(|prior| {
+                prior.status == PEER_STATUS_HIDDEN
+                    && GateReason::from_code(&prior.gate_reason).is_some_and(GateReason::is_safety)
+            })
         } else {
             false
         };
@@ -183,10 +182,14 @@ impl DocProcessor for RuleDocProcessor {
             hidden_reason = Some(GateReason::CrossPostedAd);
             hidden_cross_posted = true;
         }
-        doc.has_vector = gate_decision == GateDecision::FullHybridVector && hidden_reason.is_none();
+        doc.has_vector = !source_deleted && gate_decision == GateDecision::FullHybridVector && hidden_reason.is_none();
         if let Some(reason) = hidden_reason {
             doc.status = PEER_STATUS_HIDDEN.to_string();
             doc.gate_reason = reason.code().to_string();
+        }
+        if source_deleted {
+            doc.status = PEER_STATUS_HIDDEN.to_string();
+            doc.gate_reason = SOURCE_DELETED_GATE_REASON.to_string();
         }
 
         // 规则标注只算一次：同一结果既供标注表，也供索引投影。
@@ -207,7 +210,9 @@ impl DocProcessor for RuleDocProcessor {
         let projection = DocumentProjection::from_annotations(&annotations);
 
         // 索引决策：隐藏优先；否则按 IndexPolicy（词法 / 词法+向量）。
-        let decision = if let Some(reason) = hidden_reason {
+        let decision = if source_deleted {
+            ProcessDecision::Hidden { reason: None }
+        } else if let Some(reason) = hidden_reason {
             ProcessDecision::Hidden {
                 reason: Some(reason),
             }
@@ -227,7 +232,7 @@ impl DocProcessor for RuleDocProcessor {
             safety_needs_peer_action: safety_detail.is_some()
                 && !already_handled
                 && doc.peer_id != 0,
-            hidden_gate: hidden_reason.is_some(),
+            hidden_gate: hidden_reason.is_some() && !source_deleted,
             hidden_safety: hidden_reason.is_some_and(GateReason::is_safety),
             hidden_cross_posted,
             duplicate,

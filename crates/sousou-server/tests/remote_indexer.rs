@@ -131,6 +131,15 @@ async fn writer_engine_routes_ingest_and_remove_through_real_http_indexer() {
         resp.hits
     );
 
+    let remote_stats = writer
+        .reconcile_peer_index(Some(&[-9911]))
+        .await
+        .expect("remote index stats through HTTP adapter");
+    assert_eq!(remote_stats.drift_peers, 0, "{remote_stats:?}");
+    assert_eq!(remote_stats.db_indexed_docs, 1);
+    assert_eq!(remote_stats.index_indexed_docs, 1);
+    assert_eq!(remote_stats.items[0].index_latest_message_id, Some(1));
+
     let shared = writer_storage
         .list_shared_index_splits(LEXICAL_INDEX_NAME)
         .await
@@ -168,6 +177,13 @@ async fn writer_engine_routes_ingest_and_remove_through_real_http_indexer() {
         "removed doc must be hidden in remote indexer: {:?}",
         after.hits
     );
+    let after_stats = writer
+        .reconcile_peer_index(Some(&[-9911]))
+        .await
+        .expect("remote reconcile after takedown");
+    assert_eq!(after_stats.drift_peers, 0, "{after_stats:?}");
+    assert_eq!(after_stats.db_indexed_docs, 0);
+    assert_eq!(after_stats.index_indexed_docs, 0);
 
     let unauthorized = reqwest::Client::new()
         .post(format!("{base}/api/index/lexical/upsert"))

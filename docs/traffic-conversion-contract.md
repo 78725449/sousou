@@ -4,6 +4,7 @@
 > 证据截图：`../scripts/runtime/2026-12-19-keyword-traffic/hutui-start-conversion.png`（用户提供的互推跳转后机器人页面）。
 > 原则：转化必须由真实可观测事件推导；不把点击当加入、不把加入当留存、不对无法观测的行为虚报归因。
 > **2026-12-22 修订**：自然搜索结果改为星索式直链（来源名 → 频道/群组 t.me 链接；清洗截断后的标题 → 采集到的内容 t.me 链接），不经 `/r/{token}` 中转、不写自然结果点击事件；“任何渲染外链都有 token”的表述对自然结果不适用（明确 untracked 豁免）。广告点击仍走 `/r/{token}`；Inline 的 `chosen_inline_result` token 保留。
+> **2026-12-23 RI-08 修订**：事件语义与漏斗口径拆分——`inline_chosen`、`miniapp_like`、`ad_click` 独立命名；深链点击/到达由 `bot_start` + `surface=deep_link` 观测；自然结果只统计 `surface=search_results` 的 `served/impression` 且 Bot 原帖直链点击不可观测（`click_observable=false`）；MiniApp 客户端在直开前上报独立 `miniapp_result_open`（`surface=miniapp_result`，不中转、不写 `click`、不进入自然结果 `click_rate`）；`doc.clicks / doc.impressions` 仅是内部学习信号，不作为全站 CTR。
 
 ## 1. 互推消息实测链路（截图观察）
 
@@ -92,7 +93,7 @@ Telegram 标准机制可以确定：`t.me/<bot>?start=<payload>` 会打开机器
 search_logs（搜索意图）
     ↓
 traffic_events（append-only 漏斗事实）
-  event_type: impression | click | bot_start | join_request | join | verify | leave | content_open
+  event_type: impression | click | inline_chosen | miniapp_like | miniapp_result_open | ad_click | served | bot_start | join_request | join | verify | leave | content_open
   search_task_id / traffic_token / order_id / campaign_id
   tg_user_id / source_bot / from_chat_id / to_chat_id / target_doc_id / invite_link_id
   query_norm / matched_keyword_norm / surface / meta / created_at
@@ -103,6 +104,17 @@ traffic_events（append-only 漏斗事实）
 - 广告点击、自然结果点击、互推跳转都写同一事件流，只是 `order_id` / `event_type` / `surface` 不同；
 - 不把广告点击直接叫“转化”；至少经过 `click → destination_start/join/verify` 才叫转化；
 - 事件未观测到时写 null/unknown，不推断补齐。
+
+### 4.1.1 事件语义与口径拆分（RI-08，2026-12-23 锁定）
+
+- **`inline_chosen`**：Telegram `chosen_inline_result`，`surface=inline_query`，目标为 `doc`；仅表示用户在内联结果中选中并发送，不等同于普通结果点击。`/setinline` + `/setinlinefeedback` 未开启时不会产生该事件（`doc.clicks` 仍可能被旧内部学习路径使用，但不属于可观测漏斗）。
+- **`miniapp_like`**：MiniApp 显式点赞，`surface=miniapp_like`，目标为 `doc`；只表示点赞偏好，不进入点击率分子。
+- **`miniapp_result_open`**：MiniApp 普通结果在调用 `openTelegramLink()` 直开原帖前，由客户端用 `fetch(..., {keepalive:true})` 上报 `/api/search/result-open`；`surface=miniapp_result`，目标为 `doc`。身份取签名 `initData`，`search_task_id` 必须存在且归属当前用户，`doc_id` 必须存在；按 `用户+任务+文档` 幂等。仅表示客户端触发直开意图，**不代表 Telegram 到达、不中转、不写 `click`、不进入自然结果 `click_rate`，也不修改 `doc.clicks` 学习信号**；上报失败静默且不阻塞直开。
+- **`ad_click`**：`TrafficPurpose::AdClick` 令牌经 `/r/{token}` 跳转或 MiniApp `/api/traffic/open` 打开；广告曝光取带 `order_id` / `campaign_id` 的 `impression`（`surface=search`），广告点击率只在“广告曝光 → 广告点击”这一口径内计算，不混入自然结果漏斗。
+- **深链点击 / 到达**：`/start <token>` 是 Telegram 唯一可观测的深链进入证据，写入 `bot_start` + `surface=deep_link`（附 token / placement）；管理端 `deep_link_click` 汇总该语义，不伪造独立浏览器点击。日报按钮仍额外写 `digest_click_event` 的精确 `click`（`surface=daily_digest`）以区分日报内容点击。
+- **自然搜索结果**：`surface=search_results` 的 `served` / `impression` 单独成漏斗；Bot 结果卡是星索式直链，原帖打开由 Telegram 客户端直接完成，服务端不可观测；MiniApp 直开后是否到达 Telegram 同样不可观测，但客户端可在直开前上报 `miniapp_result_open`（独立 `surface=miniapp_result`、`target=doc`、携带 `search_task_id`）。因此自然结果 `click_observable=false`、`click_rate=null`，`miniapp_result_open` 单独聚合、不并入点击率或广告口径。
+- **其它泛化 `click`**：`search_callback`（翻页/筛选）、`redirect`（非广告跳转）、`miniapp_open` / `miniapp_webapp_button`、`token_callback` 等各自保留 `surface` 与原始计数，不跨面合并成统一 CTR。
+- **内部学习信号**：`record_click` 更新的 `doc.clicks / doc.impressions` 仍服务于现有搜索/质量学习（Inline 选中与 MiniApp 点赞都可能更新 `doc.clicks`），属于混合学习信号；本项不改评分公式，也不把它当作干净的全站 CTR。可观测分析统一使用 `traffic_events` 的 `summarize_traffic_funnel` 结果。
 
 ### 4.2 深链 token 设计
 
@@ -401,7 +413,7 @@ traffic_tokens(
 ```text
 traffic_events(
   id BIGSERIAL PRIMARY KEY,
-  event_type TEXT NOT NULL,            -- impression | click | bot_start | join_request | joined | verified | left | content_open | like
+  event_type TEXT NOT NULL,            -- impression | click | served | inline_chosen | miniapp_like | miniapp_result_open | ad_click | bot_start | join_request | joined | verified | left | content_open | not_interested
   occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   tg_user_id BIGINT,                   -- 观测到的真实用户；无则 NULL

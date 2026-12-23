@@ -98,6 +98,9 @@ pub struct DiscoveryCycleSummary {
     pub discovered: usize,
     pub recorded: usize,
     pub queued: usize,
+    /// RI-02：因适配器熔断/探针在飞而跳过的调用数（不伪装成成功，也不重复计为普通失败）。
+    #[serde(default)]
+    pub skipped: usize,
     pub errors: usize,
     #[serde(default)]
     pub error_samples: Vec<String>,
@@ -305,6 +308,7 @@ pub async fn run_discovery_cycle(
                 provider: Some(provider),
                 target: Some(entry.target.clone()),
                 options: entry.options.clone(),
+                entity_urls: Vec::new(),
             };
             match registry.discover_one(&entry.kind, &request).await {
                 Ok(links) => {
@@ -324,6 +328,13 @@ pub async fn run_discovery_cycle(
                                 ));
                             }
                         }
+                    }
+                }
+                Err(SousouError::AdapterUnavailable(reason)) => {
+                    summary.skipped += 1;
+                    if summary.error_samples.len() < 8 {
+                        summary.error_samples
+                            .push(format!("{} skipped: {reason}", entry.kind.code()));
                     }
                 }
                 Err(e) => {

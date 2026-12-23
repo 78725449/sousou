@@ -196,200 +196,335 @@ pub(crate) async fn report_flow(
     bot.send_message(msg.chat.id, reply).parse_mode(ParseMode::Html).await?;
     Ok(())
 }
+
+const MAX_SUBMIT_TARGETS_PER_MESSAGE: usize = 10;
+
+fn extract_entity_urls(text: &str, entities: &[teloxide::types::MessageEntity]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for entity in teloxide::types::MessageEntityRef::parse(text, entities) {
+        let raw = match entity.kind() {
+            teloxide::types::MessageEntityKind::TextLink { url } => url.as_str().to_string(),
+            teloxide::types::MessageEntityKind::Url => entity.text().to_string(),
+            _ => continue,
+        };
+        let raw = raw.trim().to_string();
+        if !raw.is_empty() && seen.insert(raw.clone()) {
+            out.push(raw);
+        }
+    }
+    out
+}
+
+fn message_entity_urls(msg: &Message) -> Vec<String> {
+    if let (Some(text), Some(entities)) = (msg.text(), msg.entities()) {
+        return extract_entity_urls(text, entities);
+    }
+    if let (Some(caption), Some(entities)) = (msg.caption(), msg.caption_entities()) {
+        return extract_entity_urls(caption, entities);
+    }
+    Vec::new()
+}
+
+/// 统一入口候选：明文与 MessageEntity URL 一起解析，规范化用户名/邀请链接并按目标去重。
+pub(crate) fn submit_targets_from_input(
+    target_str: &str,
+    entity_urls: &[String],
+) -> Vec<SnowballTarget> {
+    let mut targets: Vec<SnowballTarget> =
+        sousou_core::extract_link_candidates(target_str, entity_urls)
+            .into_iter()
+            .filter_map(|link| {
+                let username = link.username;
+                if let Some(hash) = username.strip_prefix('+') {
+                    Some(SnowballTarget::PrivateInviteHash(hash.to_string()))
+                } else if username.is_empty() {
+                    None
+                } else {
+                    Some(SnowballTarget::PublicUsername(username))
+                }
+            })
+            .collect();
+    if targets.is_empty() {
+        if let Some(target) = SnowballTarget::parse_single(target_str) {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
 pub(crate) async fn submit_target_flow(
     bot: &TgBot,
     ctx: &BotRuntimeContext,
     msg: &Message,
     uid: i64,
     target_str: &str,
-) -> std::result::Result<(), teloxide::RequestError> {        if target_str.is_empty() {
-            bot.send_message(
-                msg.chat.id,
-                "📥 用法：<code>/submit @channel_username</code> 或 <code>/submit https://t.me/+InviteHash</code>",
-            )
-            .parse_mode(ParseMode::Html)
-            .await?;
-            return Ok(());
-        }
-        if SafetySentinel::check_text(target_str).is_err() {
-            bot.send_message(msg.chat.id, "⛔ 触发安全红线规则，拒绝收录。")
-                .await?;
-            return Ok(());
-        }
+) -> std::result::Result<(), teloxide::RequestError> {
+    let current_chat = target_str.is_empty()
+        && (msg.chat.is_group() || msg.chat.is_supergroup() || msg.chat.is_channel());
+    if target_str.is_empty() && !current_chat {
+        bot.send_message(
+            msg.chat.id,
+            "📥 用法：<code>/submit @channel_username</code> 或 <code>/submit https://t.me/+InviteHash</code>",
+        )
+        .parse_mode(ParseMode::Html)
+        .await?;
+        return Ok(());
+    }
 
-        // 前置条件：机器人必须已在目标群/频道，且提交人必须是群主或管理员。
-        // 私聊提交只接受公开 @username；群内提交优先使用当前群。
-        let parsed = SnowballTarget::parse_single(target_str);
-        let current_chat = target_str.is_empty()
-            && (msg.chat.is_group() || msg.chat.is_supergroup() || msg.chat.is_channel());
-        let target_info = if current_chat {
-            None
-        } else {
-            match parsed.as_ref() {
-                Some(SnowballTarget::PublicUsername(u)) => {
-                    bot.get_chat(format!("@{u}")).await.ok()
-                }
-                _ => None,
-            }
-        };
-        let (chat_id, chat_title, chat_username, is_channel) = if current_chat {
-            (
-                msg.chat.id,
-                msg.chat.title().unwrap_or("未命名群组").to_string(),
-                msg.chat.username().map(str::to_string),
-                msg.chat.is_channel(),
-            )
-        } else if let Some(info) = target_info {
-            (
-                info.id,
-                info.title().unwrap_or("未命名频道").to_string(),
-                info.username().map(str::to_string),
-                info.is_channel(),
-            )
-        } else {
-            bot.send_message(
-                msg.chat.id,
-                "⚠️ 无法从私聊核验目标。请先在目标群/频道内把机器人设为管理员，再在群内发送 <code>/submit</code>；或使用公开的 <code>@username</code>。",
-            )
-            .parse_mode(ParseMode::Html)
-            .await?;
-            return Ok(());
-        };
-
-        let bot_id = bot.get_me().await.map(|m| m.id.0 as i64).unwrap_or(0);
-        let bot_admin = bot_id != 0 && is_chat_admin(&bot, chat_id, bot_id).await;
-        let requester_admin = is_chat_admin(&bot, chat_id, uid).await;
-        if !bot_admin || !requester_admin {
-            bot.send_message(
-                msg.chat.id,
-                "⛔ 收录前置条件未满足：请先把机器人拉进群组/频道并设为管理员，再由群主或管理员提交。",
-            )
-            .await?;
-            return Ok(());
-        }
-
-        let Some(username) = chat_username
-            .as_deref()
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
-        else {
-            bot.send_message(
-                msg.chat.id,
-                "⚠️ 该群组/频道没有公开用户名，暂不能加入日常采集队列。请先设置公开链接后再提交。",
-            )
-            .await?;
-            return Ok(());
-        };
-
-        let members = bot
-            .get_chat_member_count(chat_id)
-            .await
-            .map(|n| n as i32)
-            .unwrap_or(0);
-        // 审核记录以主体规范 ID 为主键（与 TgPeer.id / 文档 peer_id / 采集侧一致），
-        // Telegram 真实会话 ID 只留在 GroupSettings 里供 Bot API 调用。
-        let peer_id = sousou_core::peer_identity::peer_id_for_username(username);
-        let full_collected = ctx
-            .engine
-            .storage
-            .find_peer_by_username(username)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|p| p.is_full_collected());
-        if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(chat_id.0).await {
-            if !gs.bot_is_admin {
-                gs.bot_is_admin = true;
-                gs.collector_state = if full_collected {
-                    SubjectCollector::ACTIVE.to_string()
-                } else {
-                    SubjectCollector::INACTIVE.to_string()
-                };
-                gs.collector_verified_at = Some(Utc::now());
-                let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
-            }
-        }
-
-        let existing = ctx
-            .engine
-            .storage
-            .get_admission_review_by_chat(peer_id)
-            .await
-            .ok()
-            .flatten();
-        if let Some(existing) = existing {
-            if existing.flow_status == "approved" || !existing.tier.is_empty() {
-                bot.send_message(msg.chat.id, "ℹ️ 该群组/频道已经收录，无需重复提交。").await?;
-                return Ok(());
-            }
-            if existing.flow_status == "pending_review" || existing.flow_status == "pending_rating" {
-                bot.send_message(
-                    msg.chat.id,
-                    "⏳ 该群组/频道已提交收录申请，正在等待审核；期间请保持机器人为管理员。",
-                )
-                .await?;
-                return Ok(());
-            }
-        }
-
-        let review = match ctx
-            .engine
-            .storage
-            .upsert_admission_review(&AdmissionReview {
-                id: 0,
-                chat_id: peer_id,
-                chat_username: Some(username.to_string()),
-                chat_title: chat_title.clone(),
-                kind: if is_channel { "channel" } else { "group" }.to_string(),
-                origin: "user_submit".to_string(),
-                submitted_by: uid,
-                member_count: members,
-                bot_admin: true,
-                flow_status: "pending_review".to_string(),
-                tier: String::new(),
-                tier_since: None,
-                review_note: String::new(),
-                reviewed_by: None,
-                reviewed_at: None,
-                created_at: None,
-                updated_at: None,
-                source_bot_username: ctx.endpoint.username.clone(),
-                ai_result: serde_json::json!({}),
-                human_result: serde_json::json!({}),
-                snapshot: serde_json::json!({
-                    "channel": ctx.endpoint.username.clone(),
-                    "source": uid,
-                    "kind": if is_channel { "channel" } else { "group" },
-                    "chat_title": chat_title,
-                    "chat_username": username,
-                    "member_count": members,
-                    "captured_at": chrono::Utc::now(),
-                }),
-            })
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                bot.send_message(msg.chat.id, format!("⚠️ 写入审核队列失败：{e}")).await?;
-                return Ok(());
-            }
-        };
-
-        let queue_target = SnowballTarget::PublicUsername(username.to_ascii_lowercase());
-        let queued = ctx
-            .engine
-            .storage
-            .enqueue_crawl_task(queue_target.to_crawl_task("owner_submit", 90, Some(uid)))
-            .await
-            .unwrap_or(false);
-        let reply = format!(
-            "✅ 已提交收录申请 <code>@{}</code>\n📥 已自动加入日常采集队列：{}\n🧾 审核编号：<code>#{}</code>\n审核通过后会按算法权重进入对应榜单。",
-            escape_html(username),
-            if queued { "已入队" } else { "已在队列/索引中" },
-            review.id
-        );
+    if current_chat {
+        let reply = submit_one_target(bot, ctx, msg, uid, None, true).await;
         bot.send_message(msg.chat.id, reply)
             .parse_mode(ParseMode::Html)
             .await?;
         return Ok(());
+    }
+
+    let entity_urls = message_entity_urls(msg);
+    let mut safety_input = target_str.to_string();
+    for url in &entity_urls {
+        safety_input.push('\n');
+        safety_input.push_str(url);
+    }
+    if SafetySentinel::check_text(&safety_input).is_err() {
+        bot.send_message(msg.chat.id, "⛔ 触发安全红线规则，拒绝收录。")
+            .await?;
+        return Ok(());
+    }
+
+    let mut targets = submit_targets_from_input(target_str, &entity_urls);
+    let mut seen = std::collections::HashSet::new();
+    targets.retain(|target| seen.insert(target.canonical_string()));
+
+    let total = targets.len();
+    let mut replies = Vec::new();
+    if targets.is_empty() {
+        replies.push(submit_one_target(bot, ctx, msg, uid, None, false).await);
+    } else {
+        for target in targets.iter().take(MAX_SUBMIT_TARGETS_PER_MESSAGE) {
+            replies.push(submit_one_target(bot, ctx, msg, uid, Some(target), false).await);
+        }
+        if total > MAX_SUBMIT_TARGETS_PER_MESSAGE {
+            replies.push(format!(
+                "⚠️ 单条消息最多处理 {} 个收录目标，其余 {} 个未处理，请分批提交。",
+                MAX_SUBMIT_TARGETS_PER_MESSAGE,
+                total - MAX_SUBMIT_TARGETS_PER_MESSAGE
+            ));
+        }
+    }
+    bot.send_message(msg.chat.id, replies.join("\n\n"))
+        .parse_mode(ParseMode::Html)
+        .await?;
+    Ok(())
+}
+
+async fn submit_one_target(
+    bot: &TgBot,
+    ctx: &BotRuntimeContext,
+    msg: &Message,
+    uid: i64,
+    parsed: Option<&SnowballTarget>,
+    current_chat: bool,
+) -> String {
+    // 前置条件：机器人必须已在目标群/频道，且提交人必须是群主或管理员。
+    // 私聊提交只接受公开 @username；群内提交优先使用当前群。
+    let target_info = if current_chat {
+        None
+    } else {
+        match parsed {
+            Some(SnowballTarget::PublicUsername(u)) => bot.get_chat(format!("@{u}")).await.ok(),
+            _ => None,
+        }
+    };
+    let (chat_id, chat_title, chat_username, is_channel) = if current_chat {
+        (
+            msg.chat.id,
+            msg.chat.title().unwrap_or("未命名群组").to_string(),
+            msg.chat.username().map(str::to_string),
+            msg.chat.is_channel(),
+        )
+    } else if let Some(info) = target_info {
+        (
+            info.id,
+            info.title().unwrap_or("未命名频道").to_string(),
+            info.username().map(str::to_string),
+            info.is_channel(),
+        )
+    } else {
+        return "⚠️ 无法从私聊核验目标。请先在目标群/频道内把机器人设为管理员，再在群内发送 <code>/submit</code>；或使用公开的 <code>@username</code>。".to_string();
+    };
+
+    let bot_id = bot.get_me().await.map(|m| m.id.0 as i64).unwrap_or(0);
+    let bot_admin = bot_id != 0 && is_chat_admin(bot, chat_id, bot_id).await;
+    let requester_admin = is_chat_admin(bot, chat_id, uid).await;
+    if !bot_admin || !requester_admin {
+        return "⛔ 收录前置条件未满足：请先把机器人拉进群组/频道并设为管理员，再由群主或管理员提交。".to_string();
+    }
+
+    let Some(username) = chat_username
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    else {
+        return "⚠️ 该群组/频道没有公开用户名，暂不能加入日常采集队列。请先设置公开链接后再提交。".to_string();
+    };
+
+    let members = bot
+        .get_chat_member_count(chat_id)
+        .await
+        .map(|n| n as i32)
+        .unwrap_or(0);
+    // 审核记录以主体规范 ID 为主键（与 TgPeer.id / 文档 peer_id / 采集侧一致），
+    // Telegram 真实会话 ID 只留在 GroupSettings 里供 Bot API 调用。
+    let peer_id = sousou_core::peer_identity::peer_id_for_username(username);
+    let full_collected = ctx
+        .engine
+        .storage
+        .find_peer_by_username(username)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|p| p.is_full_collected());
+    if let Ok(Some(mut gs)) = ctx.engine.storage.get_group_settings(chat_id.0).await {
+        if !gs.bot_is_admin {
+            gs.bot_is_admin = true;
+            gs.collector_state = if full_collected {
+                SubjectCollector::ACTIVE.to_string()
+            } else {
+                SubjectCollector::INACTIVE.to_string()
+            };
+            gs.collector_verified_at = Some(Utc::now());
+            let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+        }
+    }
+
+    let existing = ctx
+        .engine
+        .storage
+        .get_admission_review_by_chat(peer_id)
+        .await
+        .ok()
+        .flatten();
+    if let Some(existing) = existing {
+        if existing.flow_status == "approved" || !existing.tier.is_empty() {
+            return "ℹ️ 该群组/频道已经收录，无需重复提交。".to_string();
+        }
+        if existing.flow_status == "pending_review" || existing.flow_status == "pending_rating" {
+            return "⏳ 该群组/频道已提交收录申请，正在等待审核；期间请保持机器人为管理员。".to_string();
+        }
+    }
+
+    let review = match ctx
+        .engine
+        .storage
+        .upsert_admission_review(&AdmissionReview {
+            id: 0,
+            chat_id: peer_id,
+            chat_username: Some(username.to_string()),
+            chat_title: chat_title.clone(),
+            kind: if is_channel { "channel" } else { "group" }.to_string(),
+            origin: "user_submit".to_string(),
+            submitted_by: uid,
+            member_count: members,
+            bot_admin: true,
+            flow_status: "pending_review".to_string(),
+            tier: String::new(),
+            tier_since: None,
+            review_note: String::new(),
+            reviewed_by: None,
+            reviewed_at: None,
+            created_at: None,
+            updated_at: None,
+            source_bot_username: ctx.endpoint.username.clone(),
+            ai_result: serde_json::json!({}),
+            human_result: serde_json::json!({}),
+            snapshot: serde_json::json!({
+                "channel": ctx.endpoint.username.clone(),
+                "source": uid,
+                "kind": if is_channel { "channel" } else { "group" },
+                "chat_title": chat_title,
+                "chat_username": username,
+                "member_count": members,
+                "captured_at": chrono::Utc::now(),
+            }),
+        })
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return format!("⚠️ 写入审核队列失败：{}", escape_html(&e.to_string()));
+        }
+    };
+
+    let queue_target = SnowballTarget::PublicUsername(username.to_ascii_lowercase());
+    let queued = ctx
+        .engine
+        .storage
+        .enqueue_crawl_task(queue_target.to_crawl_task("owner_submit", 90, Some(uid)))
+        .await
+        .unwrap_or(false);
+    format!(
+        "✅ 已提交收录申请 <code>@{}</code>\n📥 已自动加入日常采集队列：{}\n🧾 审核编号：<code>#{}</code>\n审核通过后会按算法权重进入对应榜单。",
+        escape_html(username),
+        if queued { "已入队" } else { "已在队列/索引中" },
+        review.id
+    )
+}
+
+#[cfg(test)]
+mod link_entry_tests {
+    use super::*;
+
+    fn entities_from_json(value: serde_json::Value) -> Vec<teloxide::types::MessageEntity> {
+        serde_json::from_value(value).expect("valid MessageEntity JSON")
+    }
+
+    #[test]
+    fn entity_urls_include_text_link_and_url_spans() {
+        let text = "点这里 和 https://t.me/beta_chan";
+        let entities = entities_from_json(serde_json::json!([
+            {"type":"text_link","url":"https://t.me/alpha_chan","offset":0,"length":3},
+            {"type":"url","offset":6,"length":22}
+        ]));
+        let urls = extract_entity_urls(text, &entities);
+        assert_eq!(
+            urls,
+            vec![
+                "https://t.me/alpha_chan".to_string(),
+                "https://t.me/beta_chan".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_text_link_becomes_target_without_visible_url() {
+        // "看 " 占 2 个 UTF-16 code unit；"点这里" 占 3 个。
+        let text = "看 点这里";
+        let entities = entities_from_json(serde_json::json!([
+            {"type":"text_link","url":"https://t.me/Hidden_Chan","offset":2,"length":3}
+        ]));
+        let urls = extract_entity_urls(text, &entities);
+        let targets = submit_targets_from_input("点这里", &urls);
+        assert_eq!(
+            targets,
+            vec![SnowballTarget::PublicUsername("hidden_chan".to_string())]
+        );
+    }
+
+    #[test]
+    fn multiple_targets_are_independent_and_deduped() {
+        let urls = vec![
+            "https://t.me/Beta_Chan".to_string(),
+            "t.me/+InviteHashAbCdEf12345".to_string(),
+        ];
+        let targets = submit_targets_from_input("看 @Alpha_Chan 和 @alpha_chan", &urls);
+        assert_eq!(
+            targets,
+            vec![
+                SnowballTarget::PublicUsername("alpha_chan".to_string()),
+                SnowballTarget::PublicUsername("beta_chan".to_string()),
+                SnowballTarget::PrivateInviteHash("InviteHashAbCdEf12345".to_string()),
+            ]
+        );
+    }
 }

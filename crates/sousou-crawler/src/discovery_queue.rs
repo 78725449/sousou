@@ -49,3 +49,58 @@ pub async fn record_and_maybe_harvest(
     }
     Ok((recorded, queued))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sousou_core::{extract_link_candidates, CrawlSource};
+    use sousou_storage::MemoryStorage;
+
+    #[tokio::test]
+    async fn message_candidates_fan_out_into_independent_idempotent_tasks() {
+        let storage = MemoryStorage::new();
+        let links = extract_link_candidates(
+            "看 @Alpha_Chan 和 https://t.me/Beta_Chan/123",
+            &[
+                "https://t.me/hidden_chan".to_string(),
+                "t.me/+InviteHashAbCdEf12345".to_string(),
+            ],
+        );
+        assert_eq!(links.len(), 4);
+
+        let (recorded, queued) =
+            record_and_maybe_harvest(&storage, &links, 10, true).await.unwrap();
+        assert_eq!((recorded, queued), (4, 4));
+
+        let mut targets = Vec::new();
+        while let Some((_, task)) = storage
+            .claim_crawl_task_for_node("test-node", 300)
+            .await
+            .unwrap()
+        {
+            assert_eq!(task.source, CrawlSource::Import);
+            assert_eq!(task.meta.provider.as_deref(), Some("text"));
+            targets.push(task.target);
+        }
+        targets.sort();
+        assert_eq!(
+            targets,
+            vec![
+                "@alpha_chan".to_string(),
+                "@beta_chan".to_string(),
+                "@hidden_chan".to_string(),
+                "https://t.me/+InviteHashAbCdEf12345".to_string(),
+            ]
+        );
+
+        // 重复消息幂等：候选不新增、任务不重复入队。
+        let (recorded_again, queued_again) =
+            record_and_maybe_harvest(&storage, &links, 10, true).await.unwrap();
+        assert_eq!((recorded_again, queued_again), (0, 0));
+        assert!(storage
+            .claim_crawl_task_for_node("test-node", 300)
+            .await
+            .unwrap()
+            .is_none());
+    }
+}

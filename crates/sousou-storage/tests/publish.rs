@@ -118,10 +118,11 @@ async fn publish_lock_metrics_checkpoint_and_retry_are_consistent() {
             subject_key: key.clone(),
             newest_cursor: 42,
             oldest_cursor: 7,
+            pending_gaps: Vec::new(),
             updated_at: None,
         };
         let finalized = store
-            .finalize_publish(&run, Some(&checkpoint), &[120, 480])
+            .finalize_publish(&run, Some(&checkpoint), &[120, 480], None)
             .await
             .unwrap();
         assert_eq!(finalized.pending_batches, baseline.pending_batches);
@@ -158,7 +159,7 @@ async fn publish_lock_metrics_checkpoint_and_retry_are_consistent() {
 
         // 幂等：重放同一个 finalize 不重复计数。
         let replayed = store
-            .finalize_publish(&run, Some(&checkpoint), &[120, 480])
+            .finalize_publish(&run, Some(&checkpoint), &[120, 480], None)
             .await
             .unwrap();
         assert_eq!(replayed.batches, finalized.batches, "[{name}] idempotent batches");
@@ -208,10 +209,11 @@ async fn publish_lock_metrics_checkpoint_and_retry_are_consistent() {
             subject_key: retry_key.clone(),
             newest_cursor: 99,
             oldest_cursor: 8,
+            pending_gaps: Vec::new(),
             updated_at: None,
         };
         let retried = store
-            .finalize_publish(&retry_run, Some(&retry_cp), &[50, 60, 70])
+            .finalize_publish(&retry_run, Some(&retry_cp), &[50, 60, 70], None)
             .await
             .unwrap();
         assert_eq!(retried.batches, finalized.batches + 1);

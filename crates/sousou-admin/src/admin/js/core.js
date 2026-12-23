@@ -107,6 +107,7 @@ export const LABELS = {
   withdrawal: { pending: ['待打款', 'warn'], paid: ['已打款', 'good'], rejected: ['已驳回', 'bad'] },
   report: { open: ['待处理', 'warn'], resolved: ['已下架', 'good'], dismissed: ['已忽略', ''] },
   peer: { indexed: ['已索引', 'good'], hidden: ['已隐藏', ''] },
+  indexDrift: { ok: ['一致', 'good'], missing_in_index: ['索引缺失', 'bad'], extra_in_index: ['索引多余', 'bad'], latest_mismatch: ['最新消息不一致', 'warn'] },
   submission: { pending_review: ['待审核', 'warn'], pending_rating: ['待评级', 'orange'], approved: ['已通过', 'good'], rejected: ['未通过', 'bad'], human_rejected: ['已驳回', 'bad'], down: ['已下架', 'bad'] },
   verdict: { accept: ['通过', 'good'], reject: ['拒绝', 'bad'], review: ['待人工', 'warn'] },
   reviewSource: { rules: '规则', ai: 'AI', admin: '人工' },

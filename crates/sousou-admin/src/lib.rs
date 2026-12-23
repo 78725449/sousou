@@ -66,6 +66,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/traffic/open", post(open_traffic_token_webapp))
         .route("/api/webapp/invite-link", get(webapp_invite_link))
         .route("/api/search/like", post(webapp_like_result))
+        .route("/api/search/result-open", post(webapp_result_open))
         .route("/api/dimensions", get(console::public_dimensions))
         .route("/api/menu", get(console::public_menu))
         .route("/api/brand", get(console::public_brand))
@@ -311,6 +312,7 @@ fn internal_index_routes() -> Router<AdminState> {
         .route("/api/index/lexical/remove", post(indexer::lexical_remove))
         .route("/api/index/lexical/catalog", get(indexer::lexical_catalog))
         .route("/api/index/lexical/facets", get(indexer::lexical_facets))
+        .route("/api/index/lexical/stats", get(indexer::lexical_stats))
         .route("/api/index/lexical/janitor", post(indexer::lexical_janitor))
         .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
 }
@@ -622,7 +624,8 @@ async fn webapp_invite_link(headers: HeaderMap, State(st): State<AdminState>) ->
     }
 }
 
-/// MiniApp 搜索结果点赞：写入统一流量事件 + 排序点击状态，匿名/伪造调用拒绝。
+/// MiniApp 搜索结果点赞：写入 `miniapp_like` 语义事件 + 内部排序点击状态（`record_click`），匿名/伪造调用拒绝。
+/// 内部 `doc.clicks` 同时承接 Inline 选中/点赞等学习信号，不作为干净的漏斗点击口径。
 async fn webapp_like_result(
     headers: HeaderMap,
     State(st): State<AdminState>,
@@ -652,12 +655,98 @@ async fn webapp_like_result(
             }
         }
     }
-    let event = TrafficEvent::new(TRAFFIC_EVENT_LIKE, &actor, &trace)
+    let event = TrafficEvent::new(TRAFFIC_EVENT_MINAPP_LIKE, &actor, &trace)
         .with_attribution(AttributionLevel::Exact)
         .with_surface("miniapp_like")
         .with_target("doc", body.doc_id.clone(), "");
     let _ = st.engine.storage.record_traffic_events(&[event]).await;
     (StatusCode::OK, Json(json!({ "liked": true })))
+}
+
+#[derive(Deserialize)]
+struct WebappResultOpenReq {
+    doc_id: String,
+    #[serde(default)]
+    task_id: Option<i64>,
+}
+
+/// MiniApp 普通结果直开前上报：只记录客户端 `miniapp_result_open` 可观测事件，不中转、不阻塞直开。
+/// 身份必须来自签名 initData；任务必须属于该用户；按 用户+任务+文档 幂等。
+async fn webapp_result_open(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Json(body): Json<WebappResultOpenReq>,
+) -> impl IntoResponse {
+    let Some(session) = webapp_session(&headers, &st).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing or invalid Telegram initData" })),
+        )
+            .into_response();
+    };
+    let doc_id = body.doc_id.trim();
+    if doc_id.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "doc_id is required" })),
+        )
+            .into_response();
+    }
+    let Some(task_id) = body.task_id.filter(|id| *id > 0) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "task_id is required" })),
+        )
+            .into_response();
+    };
+    let task = match st.engine.storage.get_search_task(task_id).await {
+        Ok(Some(task)) if task.tg_user_id.is_none() || task.tg_user_id == Some(session.uid) => task,
+        Ok(Some(_)) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "search task is not owned by this user" })),
+            )
+                .into_response();
+        }
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "search task not found" })),
+            )
+                .into_response();
+        }
+    };
+    let doc = match st.engine.storage.get_document(doc_id).await {
+        Ok(Some(doc)) => doc,
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "document not found" })),
+            )
+                .into_response();
+        }
+    };
+    let actor = webapp_actor(Some(&session), &st, EntryKind::MiniApp);
+    let trace = TrafficRef {
+        search_task_id: Some(task.id),
+        ..Default::default()
+    };
+    let mut event = TrafficEvent::new(TRAFFIC_EVENT_MINAPP_RESULT_OPEN, &actor, &trace)
+        .with_attribution(AttributionLevel::Exact)
+        .with_surface("miniapp_result")
+        .with_target("doc", doc_id.to_string(), doc.url.clone())
+        .with_meta(json!({ "reported_before_open": true }))
+        .with_dedupe(format!(
+            "miniapp_result_open:{}:{}:{}",
+            session.uid, task.id, doc_id
+        ));
+    event.query_norm = normalize_keyword(&task.keyword);
+    let _ = st.engine.storage.record_traffic_events(&[event]).await;
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "doc_id": doc_id, "task_id": task.id })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -799,7 +888,13 @@ async fn traffic_redirect(
         String::new(),
     );
     let trace = TrafficRef::from_token(&row);
-    let mut event = TrafficEvent::new(TRAFFIC_EVENT_CLICK, &actor, &trace)
+    // 广告点击与菜单/普通跳转共用 token 表，但事件语义必须分开，不能都混成 click。
+    let event_type = if row.purpose_enum() == Some(TrafficPurpose::AdClick) {
+        TRAFFIC_EVENT_AD_CLICK
+    } else {
+        TRAFFIC_EVENT_CLICK
+    };
+    let mut event = TrafficEvent::new(event_type, &actor, &trace)
         .with_attribution(attribution)
         .with_surface("redirect")
         .with_target(&row.target_kind, row.target_ref.clone(), target.clone())
@@ -838,10 +933,29 @@ async fn health_check() -> impl IntoResponse {
     Json(json!({ "status": "ok", "service": "sousou-hybrid-search" }))
 }
 
+/// 公开指标只暴露健康状态，不暴露原始错误、节点名或探针归属（这些只在受保护的管理端可见）。
+fn redact_adapter_health_for_public(metrics: &mut serde_json::Value) {
+    let Some(rows) = metrics.get_mut("adapter_health").and_then(|v| v.as_array_mut()) else {
+        return;
+    };
+    for row in rows {
+        let Some(obj) = row.as_object_mut() else { continue };
+        let had_error = obj
+            .get("last_error")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        obj.remove("last_error");
+        obj.remove("last_node");
+        obj.remove("probe_owner");
+        obj.insert("last_error_present".to_string(), json!(had_error));
+    }
+}
+
 async fn get_metrics(State(st): State<AdminState>) -> impl IntoResponse {
     match st.engine.storage.get_metrics().await {
         Ok(m) => {
             let mut body = serde_json::to_value(&m).unwrap_or_else(|_| json!({}));
+            redact_adapter_health_for_public(&mut body);
             body["index_catalog"] = json!(st.engine.catalog_persist_stats().await);
             body["search_runtime"] = json!(st.engine.search_runtime_metrics());
             body["discovery_runtime"] = json!(sousou_core::discovery_runtime_metrics());
@@ -1083,7 +1197,7 @@ struct OpenTrafficTokenReq {
     token: String,
 }
 
-/// MiniApp 外链打开：initData 已验证用户身份；先写统一 click 事件并返回服务端目标。
+/// MiniApp 外链打开：initData 已验证用户身份；先写统一 click / ad_click 事件并返回服务端目标。
 async fn open_traffic_token_webapp(
     headers: HeaderMap,
     State(st): State<AdminState>,
@@ -1114,7 +1228,12 @@ async fn open_traffic_token_webapp(
     let actor = webapp_actor(Some(&session), &st, EntryKind::MiniApp);
     let trace = TrafficRef::from_token(&row);
     let surface = if webapp_button { "miniapp_webapp_button" } else { "miniapp_open" };
-    let event = TrafficEvent::new(TRAFFIC_EVENT_CLICK, &actor, &trace)
+    let event_type = if row.purpose_enum() == Some(TrafficPurpose::AdClick) {
+        TRAFFIC_EVENT_AD_CLICK
+    } else {
+        TRAFFIC_EVENT_CLICK
+    };
+    let event = TrafficEvent::new(event_type, &actor, &trace)
         .with_attribution(AttributionLevel::Exact)
         .with_surface(surface)
         .with_target(&row.target_kind, row.target_ref.clone(), target.clone())

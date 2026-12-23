@@ -1,5 +1,6 @@
 pub mod discover;
 pub mod discovery;
+pub mod adapter_health;
 pub mod ads;
 pub mod earning;
 pub mod hot;
@@ -12,6 +13,8 @@ pub mod content_boards;
 pub mod error;
 pub mod heartbeat;
 pub mod index_contract;
+pub mod index_stats;
+pub mod incremental_sync;
 pub mod models;
 pub mod node_roles;
 pub mod notify;
@@ -23,6 +26,7 @@ pub mod search_cursor;
 pub mod side_effect;
 pub mod source;
 pub mod traffic;
+pub mod trend;
 pub mod annotation;
 pub mod user;
 
@@ -31,6 +35,9 @@ pub use peer_identity::*;
 pub use config::{AppConfig, BotEndpointConfig, EmbeddingMode, RankingWeights, RemoteLeafPeer, SharedWeights, parse_remote_leaf_peers};
 pub use error::{Result, SousouError};
 pub use index_contract::*;
+pub use index_stats::*;
+pub use incremental_sync::*;
+pub use adapter_health::*;
 pub use ads::*;
 pub use annotation::*;
 pub use content_boards::*;
@@ -48,6 +55,7 @@ pub use search_cursor::*;
 pub use side_effect::*;
 pub use source::*;
 pub use traffic::*;
+pub use trend::*;
 pub use user::*;
 
 /// reqwest is built with `rustls-no-provider`: any binary or test process that builds an

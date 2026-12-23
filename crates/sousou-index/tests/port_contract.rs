@@ -4,7 +4,7 @@ use sousou_core::{
     BotProfileMode, DocKind, DocumentProjection, IndexedDocument, MediaMeta, PublishReceipt,
     RankingWeights, StorageRepository, TgPeer,
 };
-use sousou_index::{LexicalIndex, MultiBackendEmbedder, SearchEngine, VectorIndex};
+use sousou_index::{IndexStatsPort, LexicalIndex, MultiBackendEmbedder, SearchEngine, VectorIndex};
 use sousou_storage::MemoryStorage;
 use std::sync::Arc;
 
@@ -12,6 +12,16 @@ use std::sync::Arc;
 struct StubLexical {
     upserts: Mutex<Vec<String>>,
     removes: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl IndexStatsPort for StubLexical {
+    async fn peer_index_stats(
+        &self,
+        _peer_ids: Option<&[i64]>,
+    ) -> sousou_core::Result<Vec<sousou_core::PeerIndexStats>> {
+        Ok(Vec::new())
+    }
 }
 
 #[async_trait]

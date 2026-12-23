@@ -1,83 +1,19 @@
 use crate::catalog::LocalIndexCatalog;
 use async_trait::async_trait;
 use parking_lot::Mutex;
-use sousou_algo::{normalize_cjk, GLOBAL_JIEBA};
 use sousou_core::*;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Bound;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tantivy::collector::TopDocs;
+use tantivy::collector::{Count, TopDocs};
 use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, RangeQuery, TermQuery};
 use tantivy::schema::{
     Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions, Value, FAST, STORED, STRING,
 };
-use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
+use crate::analyzer::TantivyAnalyzer;
 use tantivy::{doc, Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
-
-const TOKENIZER_NAME: &str = LEXICAL_TOKENIZER;
-
-/// Custom Tantivy Tokenizer combining Traditional->Simplified normalization,
-/// Jieba search-mode segmentation, and alphanumeric code preservation.
-#[derive(Clone)]
-pub struct SousouJiebaTokenizer;
-
-pub struct VecTokenStream {
-    tokens: Vec<Token>,
-    index: usize,
-}
-
-impl TokenStream for VecTokenStream {
-    fn advance(&mut self) -> bool {
-        if self.index < self.tokens.len() {
-            self.index += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn token(&self) -> &Token {
-        &self.tokens[self.index - 1]
-    }
-
-    fn token_mut(&mut self) -> &mut Token {
-        &mut self.tokens[self.index - 1]
-    }
-}
-
-impl Tokenizer for SousouJiebaTokenizer {
-    type TokenStream<'a> = VecTokenStream;
-
-    fn token_stream<'a>(&'a mut self, text: &'a str) -> Self::TokenStream<'a> {
-        let normalized = normalize_cjk(text);
-        let words = GLOBAL_JIEBA.cut_for_search(&normalized, true);
-        let mut tokens = Vec::with_capacity(words.len());
-        let mut pos = 0usize;
-
-        for w in words {
-            let trimmed = w.word.trim();
-            if trimmed.is_empty()
-                || trimmed
-                    .chars()
-                    .all(|c| c.is_whitespace() || c.is_ascii_punctuation())
-            {
-                continue;
-            }
-            tokens.push(Token {
-                offset_from: 0,
-                offset_to: trimmed.len(),
-                position: pos,
-                text: trimmed.to_string(),
-                position_length: 1,
-            });
-            pos += 1;
-        }
-
-        VecTokenStream { tokens, index: 0 }
-    }
-}
 
 #[derive(Clone)]
 struct LexicalFields {
@@ -122,23 +58,50 @@ pub struct TantivyLexicalIndex {
 
 impl TantivyLexicalIndex {
     pub fn open_or_in_ram(dir_path: Option<&str>) -> Result<Self> {
-        Self::open_with_grace(dir_path, sousou_core::index_delete_grace())
+        Self::open_with_profile(dir_path, active_analyzer_profile())
+    }
+
+    #[cfg(test)]
+    fn open_with_grace(dir_path: Option<&str>, delete_grace: Duration) -> Result<Self> {
+        let profile = active_analyzer_profile();
+        let effective = dir_path.map(|d| profile.effective_index_dir(d));
+        Self::open_at_with_profile(effective.as_deref(), delete_grace, None, profile)
+    }
+
+    /// 显式 profile（启动装配 / 测试 / 对比评测用）；非默认 profile 自动使用独立派生目录。
+    pub fn open_with_profile(dir_path: Option<&str>, profile: AnalyzerProfileSpec) -> Result<Self> {
+        let effective = dir_path.map(|d| profile.effective_index_dir(d));
+        Self::open_at_with_profile(
+            effective.as_deref(),
+            sousou_core::index_delete_grace(),
+            None,
+            profile,
+        )
     }
 
     /// B12：打开单个物理 shard 目录（shard_id 写入 catalog split_id / IndexSplit.shard_id）。
     pub fn open_or_in_ram_for_shard(dir_path: Option<&str>, shard_id: Option<&str>) -> Result<Self> {
-        Self::open_with_grace_for_shard(dir_path, sousou_core::index_delete_grace(), shard_id)
+        let profile = active_analyzer_profile();
+        let effective = dir_path.map(|d| profile.effective_index_dir(d));
+        Self::open_at_with_profile(
+            effective.as_deref(),
+            sousou_core::index_delete_grace(),
+            shard_id,
+            profile,
+        )
     }
 
-    fn open_with_grace(dir_path: Option<&str>, delete_grace: Duration) -> Result<Self> {
-        Self::open_with_grace_for_shard(dir_path, delete_grace, None)
-    }
-
-    fn open_with_grace_for_shard(dir_path: Option<&str>, delete_grace: Duration, shard_id: Option<&str>) -> Result<Self> {
+    /// 打开已解析好物理目录的索引（调用方负责 profile 目录隔离）。
+    pub(crate) fn open_at_with_profile(
+        dir_path: Option<&str>,
+        delete_grace: Duration,
+        shard_id: Option<&str>,
+        profile: AnalyzerProfileSpec,
+    ) -> Result<Self> {
         let mut schema_builder = Schema::builder();
 
         let text_indexing = TextFieldIndexing::default()
-            .set_tokenizer(TOKENIZER_NAME)
+            .set_tokenizer(&profile.tokenizer)
             .set_index_option(IndexRecordOption::WithFreqsAndPositions);
         let text_opts = TextOptions::default().set_indexing_options(text_indexing);
 
@@ -177,7 +140,7 @@ impl TantivyLexicalIndex {
 
         index
             .tokenizers()
-            .register(TOKENIZER_NAME, SousouJiebaTokenizer);
+            .register(&profile.tokenizer, TantivyAnalyzer::new(profile.clone()));
 
         let writer = index
             .writer(50_000_000)
@@ -189,7 +152,7 @@ impl TantivyLexicalIndex {
             .try_into()
             .map_err(|e| SousouError::Index(format!("create tantivy reader failed: {e}")))?;
 
-        let catalog = LocalIndexCatalog::open_for_shard(LEXICAL_INDEX_NAME, LEXICAL_MAPPING_VERSION, dir_path, shard_id);
+        let catalog = LocalIndexCatalog::open_for_shard(LEXICAL_INDEX_NAME, profile.mapping_version, dir_path, shard_id);
 
         let fields = LexicalFields {
             f_doc_id,
@@ -581,6 +544,129 @@ impl TantivyLexicalIndex {
             doc_mapping_version: cat.doc_mapping_version,
             generation: cat.active_split.as_ref().map(|s| s.generation).unwrap_or(0),
             doc_count: searcher.num_docs(),
+        }
+    }
+
+    fn peer_filter_clauses(&self, peer_id: i64) -> Vec<(Occur, Box<dyn Query>)> {
+        vec![
+            (
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_i64(self.fields.f_source_peer_id, peer_id),
+                    IndexRecordOption::Basic,
+                )),
+            ),
+            (
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(self.fields.f_is_indexed, "1"),
+                    IndexRecordOption::Basic,
+                )),
+            ),
+        ]
+    }
+
+    fn peer_index_stats_one(
+        &self,
+        searcher: &tantivy::Searcher,
+        peer_id: i64,
+    ) -> Result<PeerIndexStats> {
+        let count = searcher
+            .search(&BooleanQuery::new(self.peer_filter_clauses(peer_id)), &Count)
+            .map_err(|e| SousouError::Index(format!("peer index count failed: {e}")))?;
+        if count == 0 {
+            return Ok(PeerIndexStats {
+                peer_id,
+                ..Default::default()
+            });
+        }
+        let mut latest_clauses = self.peer_filter_clauses(peer_id);
+        for card_kind in ["channel", "group"] {
+            latest_clauses.push((
+                Occur::MustNot,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(self.fields.f_doc_kind, card_kind),
+                    IndexRecordOption::Basic,
+                )),
+            ));
+        }
+        let top = searcher
+            .search(
+                &BooleanQuery::new(latest_clauses),
+                &TopDocs::with_limit(1)
+                    .order_by_fast_field::<u64>("posted_at", tantivy::Order::Desc),
+            )
+            .map_err(|e| SousouError::Index(format!("peer latest post query failed: {e}")))?;
+        let (latest_post_at, latest_message_id) = if let Some((posted_secs, addr)) = top.first() {
+            let fallback_at = posted_secs.and_then(|secs| {
+                chrono::DateTime::<chrono::Utc>::from_timestamp(secs as i64, 0)
+            });
+            let parsed = searcher
+                .doc::<TantivyDocument>(*addr)
+                .ok()
+                .and_then(|doc| {
+                    doc.get_first(self.fields.f_payload_json)
+                        .and_then(|v| v.as_str())
+                        .and_then(|json| serde_json::from_str::<IndexedDocument>(json).ok())
+                });
+            match parsed {
+                Some(doc) => (Some(doc.published_at), doc.message_id),
+                None => (fallback_at, None),
+            }
+        } else {
+            (None, None)
+        };
+        Ok(PeerIndexStats {
+            peer_id,
+            indexed_docs: count as u64,
+            latest_post_at,
+            latest_message_id,
+        })
+    }
+
+    /// RI-05：按主体统计词法索引覆盖。只读倒排词典/fast field；
+    /// 每个主体最多回读一条 stored 文档以提取最新 message_id，不扫全量 stored document。
+    pub fn collect_peer_index_stats(
+        &self,
+        peer_ids: Option<&[i64]>,
+    ) -> Result<Vec<PeerIndexStats>> {
+        let searcher = self.reader.searcher();
+        match peer_ids {
+            Some(ids) => {
+                let unique: BTreeSet<i64> = ids.iter().copied().collect();
+                let mut out = Vec::with_capacity(unique.len());
+                for peer_id in unique {
+                    out.push(self.peer_index_stats_one(&searcher, peer_id)?);
+                }
+                Ok(out)
+            }
+            None => {
+                let mut discovered = BTreeSet::new();
+                for segment in searcher.segment_readers() {
+                    let inv = segment
+                        .inverted_index(self.fields.f_source_peer_id)
+                        .map_err(|e| {
+                            SousouError::Index(format!("peer term dictionary unavailable: {e}"))
+                        })?;
+                    let mut stream = inv.terms().stream().map_err(|e| {
+                        SousouError::Index(format!("peer term dictionary stream failed: {e}"))
+                    })?;
+                    while stream.advance() {
+                        let key = stream.key();
+                        if let Ok(bytes) = <[u8; 8]>::try_from(key) {
+                            discovered.insert(tantivy::u64_to_i64(u64::from_be_bytes(bytes)));
+                        }
+                    }
+                }
+                let mut out = Vec::with_capacity(discovered.len());
+                for peer_id in discovered {
+                    let stats = self.peer_index_stats_one(&searcher, peer_id)?;
+                    if stats.indexed_docs > 0 {
+                        out.push(stats);
+                    }
+                }
+                Ok(out)
+            }
         }
     }
 
@@ -1141,6 +1227,13 @@ mod tests {
         assert!(categories.iter().any(|(k, n)| k == "channel" && *n == 1));
     }
 }
+#[async_trait]
+impl crate::ports::IndexStatsPort for TantivyLexicalIndex {
+    async fn peer_index_stats(&self, peer_ids: Option<&[i64]>) -> Result<Vec<PeerIndexStats>> {
+        self.collect_peer_index_stats(peer_ids)
+    }
+}
+
 #[async_trait]
 impl crate::ports::LexicalIndex for TantivyLexicalIndex {
     async fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>> {

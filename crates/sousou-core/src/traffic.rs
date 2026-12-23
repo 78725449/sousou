@@ -210,14 +210,25 @@ impl AttributionLevel {
 
 pub const TRAFFIC_EVENT_SERVED: &str = "served";
 pub const TRAFFIC_EVENT_IMPRESSION: &str = "impression";
+/// 泛化面内点击（搜索筛选回调、菜单/回调按钮等）；不同面的分母各自计算，不跨面汇总成 CTR。
 pub const TRAFFIC_EVENT_CLICK: &str = "click";
+/// Inline 结果被用户选中（`chosen_inline_result`）；不是普通搜索结果点击。
+pub const TRAFFIC_EVENT_INLINE_CHOSEN: &str = "inline_chosen";
+/// MiniApp 显式点赞；不是结果点击。
+pub const TRAFFIC_EVENT_MINAPP_LIKE: &str = "miniapp_like";
+/// MiniApp 普通结果在直开前主动上报的打开事件（客户端观测，不是 Telegram 到达证明，也不是中转点击）。
+pub const TRAFFIC_EVENT_MINAPP_RESULT_OPEN: &str = "miniapp_result_open";
+/// 广告点击（`TrafficPurpose::AdClick` 的 `/r` 或 MiniApp 外链打开）；与自然结果点击分开。
+pub const TRAFFIC_EVENT_AD_CLICK: &str = "ad_click";
+/// 深链到达/点击：Telegram 对 `t.me/<bot>?start=<token>` 只回传 `/start`，因此用
+/// `bot_start` + `surface="deep_link"` 观测深链进入，不伪造独立的浏览器点击事件。
 pub const TRAFFIC_EVENT_BOT_START: &str = "bot_start";
 pub const TRAFFIC_EVENT_JOIN_REQUEST: &str = "join_request";
 pub const TRAFFIC_EVENT_JOINED: &str = "joined";
 pub const TRAFFIC_EVENT_VERIFIED: &str = "verified";
 pub const TRAFFIC_EVENT_LEFT: &str = "left";
 pub const TRAFFIC_EVENT_CONTENT_OPEN: &str = "content_open";
-pub const TRAFFIC_EVENT_LIKE: &str = "like";
+
 pub const TRAFFIC_EVENT_BOT_ADDED: &str = "bot_added";
 /// 用户对推荐结果表达「不感兴趣」（发现页反馈闭环；不进入搜索排序的直接特征）。
 pub const TRAFFIC_EVENT_NOT_INTERESTED: &str = "not_interested";
@@ -563,6 +574,138 @@ impl TrafficEvent {
     pub fn with_meta(mut self, meta: Value) -> Self {
         self.meta = meta;
         self
+    }
+}
+
+/// 单个 `surface` 的原始计数。比率只在相同语义口径内计算，不把不同 surface 混在一起。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrafficSurfaceMetrics {
+    pub surface: String,
+    pub served: u64,
+    pub impressions: u64,
+    pub clicks: u64,
+    pub inline_chosen: u64,
+    pub miniapp_like: u64,
+    #[serde(default)]
+    pub miniapp_result_opens: u64,
+    pub ad_clicks: u64,
+    pub bot_starts: u64,
+    pub content_opens: u64,
+    pub not_interested: u64,
+    pub other_events: u64,
+}
+
+impl TrafficSurfaceMetrics {
+    pub fn impression_rate(&self) -> Option<f64> {
+        (self.served > 0).then(|| self.impressions as f64 / self.served as f64)
+    }
+
+    pub fn click_rate(&self) -> Option<f64> {
+        (self.impressions > 0).then(|| self.clicks as f64 / self.impressions as f64)
+    }
+}
+
+/// 广告口径：曝光取带 `order_id/campaign_id` 的 impression，点击只取 `ad_click`。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrafficAdMetrics {
+    pub impressions: u64,
+    pub clicks: u64,
+}
+
+impl TrafficAdMetrics {
+    pub fn click_rate(&self) -> Option<f64> {
+        (self.impressions > 0).then(|| self.clicks as f64 / self.impressions as f64)
+    }
+}
+
+/// 统一口径汇总：`traffic_events` 仍是唯一事实流，本结构只按 surface / 事件语义做可审计聚合。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrafficFunnelSummary {
+    /// 自然搜索结果面（`surface=search_results`）：直链原帖不写点击，因此 `clicks` 仅供未来显式点击语义使用。
+    pub natural_results: TrafficSurfaceMetrics,
+    /// 广告面：广告曝光与广告点击单独成对，不混入自然结果漏斗。
+    pub ads: TrafficAdMetrics,
+    /// 每个 surface 的原始计数（含 search_results / search / inline_query / miniapp_like / redirect / deep_link 等）。
+    pub surfaces: Vec<TrafficSurfaceMetrics>,
+}
+
+impl TrafficFunnelSummary {
+    pub fn total_inline_chosen(&self) -> u64 {
+        self.surfaces.iter().map(|s| s.inline_chosen).sum()
+    }
+
+    pub fn total_miniapp_like(&self) -> u64 {
+        self.surfaces.iter().map(|s| s.miniapp_like).sum()
+    }
+
+    /// MiniApp 客户端结果打开上报总数（独立语义；不并入自然结果 click_rate）。
+    pub fn total_miniapp_result_opens(&self) -> u64 {
+        self.surfaces.iter().map(|s| s.miniapp_result_opens).sum()
+    }
+
+    /// 深链点击/到达：`surface=deep_link` 的 `bot_start`（Telegram `/start` 唯一可观测证据）。
+    pub fn deep_link_clicks(&self) -> u64 {
+        self.surfaces
+            .iter()
+            .filter(|s| s.surface == "deep_link")
+            .map(|s| s.bot_starts)
+            .sum()
+    }
+}
+
+/// 按语义聚合流量事件；不计算跨 surface / 跨事件类型的混合 CTR。
+pub fn summarize_traffic_funnel(events: &[TrafficEvent]) -> TrafficFunnelSummary {
+    use std::collections::BTreeMap;
+    let mut by_surface: BTreeMap<String, TrafficSurfaceMetrics> = BTreeMap::new();
+    let mut ads = TrafficAdMetrics::default();
+    for event in events {
+        let surface = if event.surface.trim().is_empty() {
+            "unknown"
+        } else {
+            event.surface.trim()
+        };
+        let row = by_surface
+            .entry(surface.to_string())
+            .or_insert_with(|| TrafficSurfaceMetrics {
+                surface: surface.to_string(),
+                ..Default::default()
+            });
+        let is_ad_target = event.order_id.is_some() || event.campaign_id.is_some();
+        match event.event_type.as_str() {
+            TRAFFIC_EVENT_SERVED => row.served += 1,
+            TRAFFIC_EVENT_IMPRESSION => {
+                row.impressions += 1;
+                if is_ad_target {
+                    ads.impressions += 1;
+                }
+            }
+            TRAFFIC_EVENT_CLICK => row.clicks += 1,
+            TRAFFIC_EVENT_AD_CLICK => {
+                row.ad_clicks += 1;
+                ads.clicks += 1;
+            }
+            TRAFFIC_EVENT_INLINE_CHOSEN => row.inline_chosen += 1,
+            TRAFFIC_EVENT_MINAPP_LIKE => row.miniapp_like += 1,
+            TRAFFIC_EVENT_MINAPP_RESULT_OPEN => row.miniapp_result_opens += 1,
+            TRAFFIC_EVENT_BOT_START => row.bot_starts += 1,
+            TRAFFIC_EVENT_CONTENT_OPEN => row.content_opens += 1,
+            TRAFFIC_EVENT_NOT_INTERESTED => row.not_interested += 1,
+            _ => row.other_events += 1,
+        }
+    }
+    let surfaces: Vec<TrafficSurfaceMetrics> = by_surface.into_values().collect();
+    let natural_results = surfaces
+        .iter()
+        .find(|s| s.surface == "search_results")
+        .cloned()
+        .unwrap_or_else(|| TrafficSurfaceMetrics {
+            surface: "search_results".to_string(),
+            ..Default::default()
+        });
+    TrafficFunnelSummary {
+        natural_results,
+        ads,
+        surfaces,
     }
 }
 
@@ -950,5 +1093,64 @@ impl<'a> TrafficLinkBuilder<'a> {
             return Ok(redirect);
         }
         Ok(raw_url.to_string())
+    }
+}
+
+#[cfg(test)]
+mod funnel_tests {
+    use super::*;
+
+    fn event(event_type: &str, surface: &str) -> TrafficEvent {
+        TrafficEvent {
+            event_type: event_type.to_string(),
+            surface: surface.to_string(),
+            occurred_at: Some(Utc::now()),
+            received_at: Some(Utc::now()),
+            ..TrafficEvent::default()
+        }
+    }
+
+    #[test]
+    fn funnel_separates_natural_results_ads_inline_likes_and_deep_links() {
+        let mut ad_impression = event(TRAFFIC_EVENT_IMPRESSION, "search");
+        ad_impression.order_id = Some(9);
+        let mut ad_click = event(TRAFFIC_EVENT_AD_CLICK, "redirect");
+        ad_click.order_id = Some(9);
+
+        let events = vec![
+            event(TRAFFIC_EVENT_SERVED, "search_results"),
+            event(TRAFFIC_EVENT_IMPRESSION, "search_results"),
+            event(TRAFFIC_EVENT_SERVED, "search_results"),
+            ad_impression,
+            event(TRAFFIC_EVENT_CLICK, "search_callback"),
+            event(TRAFFIC_EVENT_INLINE_CHOSEN, "inline_query"),
+            event(TRAFFIC_EVENT_MINAPP_LIKE, "miniapp_like"),
+            event(TRAFFIC_EVENT_MINAPP_RESULT_OPEN, "miniapp_result"),
+            ad_click,
+            event(TRAFFIC_EVENT_BOT_START, "deep_link"),
+        ];
+        let summary = summarize_traffic_funnel(&events);
+        assert_eq!(summary.natural_results.served, 2);
+        assert_eq!(summary.natural_results.impressions, 1);
+        assert_eq!(summary.natural_results.clicks, 0, "search_callback is not a result click");
+        assert_eq!(summary.ads.impressions, 1);
+        assert_eq!(summary.ads.clicks, 1);
+        assert_eq!(summary.ads.click_rate(), Some(1.0));
+        assert_eq!(summary.total_inline_chosen(), 1);
+        assert_eq!(summary.total_miniapp_like(), 1);
+        assert_eq!(summary.total_miniapp_result_opens(), 1);
+        assert_eq!(summary.natural_results.clicks, 0);
+        assert_eq!(summary.deep_link_clicks(), 1);
+        let miniapp_result = summary
+            .surfaces
+            .iter()
+            .find(|s| s.surface == "miniapp_result")
+            .unwrap();
+        assert_eq!(miniapp_result.miniapp_result_opens, 1);
+        assert_eq!(miniapp_result.clicks, 0);
+
+        let redirect = summary.surfaces.iter().find(|s| s.surface == "redirect").unwrap();
+        assert_eq!(redirect.clicks, 0);
+        assert_eq!(redirect.ad_clicks, 1);
     }
 }

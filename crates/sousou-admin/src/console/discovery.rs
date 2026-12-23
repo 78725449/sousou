@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use sousou_core::{
-    CrawlSource, DiscoveryLink, HotWindow, TRAFFIC_EVENT_BOT_START,
-    TRAFFIC_EVENT_NOT_INTERESTED,
+    CrawlSource, DiscoveryLink, HotWindow, TRAFFIC_EVENT_BOT_START, TRAFFIC_EVENT_CLICK,
+    TRAFFIC_EVENT_CONTENT_OPEN, TRAFFIC_EVENT_IMPRESSION, TRAFFIC_EVENT_NOT_INTERESTED,
 };
 use crate::AdminState;
 
@@ -333,8 +333,9 @@ pub(super) async fn admin_discovery_metrics(
             continue;
         }
         match event.event_type.as_str() {
-            "impression" => impressions += 1,
-            "click" | "content_open" | "like" => clicks += 1,
+            TRAFFIC_EVENT_IMPRESSION => impressions += 1,
+            // 发现页只把自己的显式 click / content_open 计为点击；miniapp_like / inline_chosen 独立语义不混入。
+            TRAFFIC_EVENT_CLICK | TRAFFIC_EVENT_CONTENT_OPEN => clicks += 1,
             TRAFFIC_EVENT_NOT_INTERESTED => {
                 not_interested += 1;
                 if event.target_kind == "peer" {

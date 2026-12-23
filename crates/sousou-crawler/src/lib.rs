@@ -6,6 +6,7 @@ pub mod discovery;
 pub mod discovery_queue;
 pub mod discovery_sources;
 pub mod fetch_adapter;
+pub mod incremental_sync;
 pub mod mtproto_pool;
 pub mod resolver;
 pub mod scheduler;
@@ -19,6 +20,7 @@ pub use fetch_adapter::{
     crawler_registry as fetch_registry, FetchAdapter, FetchChannel, FetchInput, FetchOutput,
     FetchRegistry, SubjectFetchMode,
 };
+pub use incremental_sync::{apply_pending_overlay, buffer_subject_delete, merge_backfill_output, replay_subject_changes, SyncReplaySummary};
 pub use discovery_sources::{
     builtin_registry, load_config as load_discovery_sources_config,
     run_discovery_cycle, save_config as save_discovery_sources_config, DiscoveryCycleSummary,

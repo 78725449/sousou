@@ -129,6 +129,8 @@ const MAX_ADJUST_CENTS: i64 = 10_000_000;
 pub fn console_routes(state: AdminState) -> Router<AdminState> {
     Router::new()
         .route("/api/admin/overview", get(overview))
+        .route("/api/admin/adapter-health", get(admin_list_adapter_health))
+        .route("/api/admin/adapter-health/reset", post(admin_reset_adapter_health))
         .route("/api/admin/ad-options", get(admin_ad_options))
         .route("/api/admin/ad-slots", get(admin_list_ad_slots).post(admin_upsert_ad_slot))
         .route("/api/admin/ad-slots/{id}", delete(admin_delete_ad_slot))
@@ -164,6 +166,8 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/blacklist/{id}", delete(remove_blacklist_rule))
         .route("/api/admin/analytics", get(analytics))
         .route("/api/admin/index/facets", get(index_facets))
+        .route("/api/admin/index/reconcile", get(index_reconcile))
+        .route("/api/admin/trends", get(trends))
         .route("/api/admin/audit", get(audit_log))
         .route("/api/admin/dimensions", get(list_dimensions))
         .route("/api/admin/categories", post(upsert_category))
@@ -333,6 +337,47 @@ async fn overview(State(st): State<AdminState>) -> ApiResult {
     })))
 }
 
+async fn admin_list_adapter_health(State(st): State<AdminState>) -> ApiResult {
+    let adapters = st.engine.storage.list_adapter_health().await?;
+    Ok(Json(json!({ "adapters": adapters })))
+}
+
+#[derive(Deserialize)]
+struct ResetAdapterHealthReq {
+    adapter_key: String,
+}
+
+/// 人工恢复：清空熔断/探针并回到 healthy；只允许重置已存在的适配器行。
+async fn admin_reset_adapter_health(
+    State(st): State<AdminState>,
+    Json(body): Json<ResetAdapterHealthReq>,
+) -> ApiResult {
+    let key = body.adapter_key.trim();
+    if key.is_empty() {
+        return Err(ApiError::bad_request("adapter_key is required"));
+    }
+    let Some(before) = st.engine.storage.get_adapter_health(key).await? else {
+        return Err(ApiError::not_found(format!("unknown adapter_key: {key}")));
+    };
+    let health = st
+        .engine
+        .storage
+        .reset_adapter_health(key, "admin-console")
+        .await?;
+    audit(
+        &st,
+        "adapter_health.reset",
+        key,
+        json!({
+            "from": before.state.as_str(),
+            "to": health.state.as_str(),
+            "previous_failures": before.consecutive_failures,
+        }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "health": health })))
+}
+
 // ----------------------------------------------------------------------------
 // Wallets & ledger
 // ----------------------------------------------------------------------------
@@ -430,36 +475,54 @@ async fn analytics(State(st): State<AdminState>, Query(p): Query<AnalyticsParams
         .list_traffic_events_since(since, 100_000)
         .await
         .unwrap_or_default();
-    let mut served = 0u64;
-    let mut impression = 0u64;
-    let mut click = 0u64;
-    for event in events {
-        let search_surface = event.surface == "search_results"
-            || event.surface.starts_with("search");
-        let miniapp_click = matches!(
-            event.surface.as_str(),
-            "miniapp_open" | "miniapp_webapp_button" | "miniapp_like"
-        );
-        match event.event_type.as_str() {
-            TRAFFIC_EVENT_SERVED if search_surface => served += 1,
-            TRAFFIC_EVENT_IMPRESSION if search_surface => impression += 1,
-            TRAFFIC_EVENT_CLICK | TRAFFIC_EVENT_CONTENT_OPEN | TRAFFIC_EVENT_LIKE
-                if search_surface || miniapp_click =>
-            {
-                click += 1
-            }
-            _ => {}
-        }
-    }
+    let funnel = summarize_traffic_funnel(&events);
+    let natural = &funnel.natural_results;
     let mut body = serde_json::to_value(report).unwrap_or_else(|_| json!({}));
     body["funnel"] = json!({
-        "served": served,
-        "impression": impression,
-        "click": click,
-        "impression_rate": if served > 0 { impression as f64 / served as f64 } else { 0.0 },
-        "click_rate": if impression > 0 { click as f64 / impression as f64 } else { 0.0 },
+        "served": natural.served,
+        "impression": natural.impressions,
+        "click": natural.clicks,
+        "impression_rate": natural.impression_rate(),
+        "click_observable": false,
+        "click_rate": Value::Null,
+        "inline_chosen": funnel.total_inline_chosen(),
+        "miniapp_like": funnel.total_miniapp_like(),
+        "miniapp_result_open": funnel.total_miniapp_result_opens(),
+        "ad_click": funnel.ads.clicks,
+        "deep_link_click": funnel.deep_link_clicks(),
+        "ads": {
+            "impressions": funnel.ads.impressions,
+            "clicks": funnel.ads.clicks,
+            "click_rate": funnel.ads.click_rate(),
+        },
+        "surfaces": funnel.surfaces,
     });
     Ok(Json(body))
+}
+
+#[derive(Deserialize)]
+struct TrendParams {
+    window: Option<String>,
+    top: Option<usize>,
+}
+
+async fn trends(
+    State(st): State<AdminState>,
+    Query(p): Query<TrendParams>,
+) -> ApiResult {
+    let window = match p.window.as_deref() {
+        Some(raw) => HotWindow::from_code(raw).ok_or_else(|| {
+            ApiError::bad_request(format!(
+                "unsupported trend window: {raw}; expected today/3d/7d/month/3m"
+            ))
+        })?,
+        None => HotWindow::DEFAULT,
+    };
+    let mut report = st.engine.trend_report(window, Utc::now()).await?;
+    let top = clamp_limit(p.top, 30, 100);
+    report.demand.rows.truncate(top);
+    report.supply.rows.truncate(top);
+    Ok(Json(json!(report)))
 }
 
 async fn index_facets(
@@ -475,6 +538,48 @@ async fn index_facets(
     }
     let counts = st.engine.facet_counts(field).await?;
     Ok(Json(json!({ "field": field, "counts": counts })))
+}
+
+#[derive(Deserialize, Default)]
+struct IndexReconcileQuery {
+    peer_id: Option<i64>,
+    #[serde(default)]
+    only_drift: bool,
+    limit: Option<usize>,
+}
+
+async fn index_reconcile(
+    State(st): State<AdminState>,
+    Query(q): Query<IndexReconcileQuery>,
+) -> ApiResult {
+    let peer_ids = q.peer_id.map(|id| vec![id]);
+    let mut report = st
+        .engine
+        .reconcile_peer_index(peer_ids.as_deref())
+        .await?;
+    if q.only_drift {
+        report
+            .items
+            .retain(|item| item.status != IndexReconcileStatus::Ok);
+    }
+    let limit = clamp_limit(q.limit, 100, 1000);
+    let truncated = report.items.len() > limit;
+    report.items.truncate(limit);
+    let returned = report.items.len();
+    Ok(Json(json!({
+        "index_name": report.index_name,
+        "doc_mapping_version": report.doc_mapping_version,
+        "generated_at": report.generated_at,
+        "db_peers": report.db_peers,
+        "index_peers": report.index_peers,
+        "db_indexed_docs": report.db_indexed_docs,
+        "index_indexed_docs": report.index_indexed_docs,
+        "index_delta": report.index_delta,
+        "drift_peers": report.drift_peers,
+        "returned": returned,
+        "truncated": truncated,
+        "items": report.items,
+    })))
 }
 
 async fn audit_log(State(st): State<AdminState>, Query(p): Query<ListParams>) -> ApiResult {

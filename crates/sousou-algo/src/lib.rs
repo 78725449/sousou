@@ -6,6 +6,7 @@ pub mod pipeline;
 pub mod search_snapshot;
 pub mod query;
 pub mod resource_pool;
+pub mod scoring_experiment;
 pub mod simhash;
 pub mod quality;
 pub mod rankings;
@@ -32,3 +33,4 @@ pub use video_vertical::{
     SafetySentinel, VideoQualityEval,
 };
 pub use resource_pool::ResourcePool;
+pub use scoring_experiment::*;

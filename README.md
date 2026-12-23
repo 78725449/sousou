@@ -127,7 +127,10 @@ cargo test -p sousou-storage --test ledger
 
 这几项只能在 @BotFather 里设置，代码改不了：
 
-- `/setinline` 开启内联模式，`/setinlinefeedback` 设为 100%（或按量设 10%）：用户在内联结果里选中哪条，会作为点击信号回传给排序。
+- `/setinline` 开启内联模式；`/setinlinefeedback` 设为 100%（流量大时至少 10%）：用户选中并发送内联结果后，Telegram 才会回传 `chosen_inline_result`，系统据此记录 `inline_chosen` 语义事件并更新内部学习信号。未开启时该事件始终为 0，不是统计漏报。
+- 普通 Bot / MiniApp 的自然结果是星索式 `t.me` 直链，点击由 Telegram 客户端直接跳转，服务端不可观测，因此不写点击事件，也不计算 `search_results` CTR。
+- **系统 Bot**：每个启用中的 Bot（`BOT_ENDPOINTS` / 矩阵配置中的每一个）都要在各自 @BotFather 核对 `/setinline` 与 `/setinlinefeedback`。
+- **用户克隆 Bot**：每位机器人所有者需在自己的 @BotFather 为克隆 Bot 设置 `/setinline` 与 `/setinlinefeedback`；平台无法代改，未设置时该克隆 Bot 的 Inline 选中不会回传。
 - `/setprivacy` 设为 Disable：群里不带 `/` 的「搜 关键词」消息才能被机器人收到。
 - `/setprivacy_policy`（或 Bot Settings 里的 Privacy Policy）：开发者条款 §4 要求提供隐私政策。
 - Bot Settings → Configure Mini App 把 `https://<域名>/feed` 设为 Main Mini App，资料页会出现「打开应用」按钮。

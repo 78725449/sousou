@@ -1,5 +1,5 @@
 // ????????????
-import { $, afterMutation, api, button, dataTable, errorMessage, extLink, fmtCompact, fmtNum, fmtPct, fmtTime, formDialog, h, hashFor, JOBS, jobTile, LABELS, money, panel, refreshButton, run, searchChart, switchEl, tile, toast, todoTile, updateCounts } from '../core.js';
+import { $, afterMutation, api, badge, button, dataTable, errorMessage, extLink, fmtCompact, fmtNum, fmtPct, fmtTime, formDialog, h, hashFor, JOBS, jobTile, LABELS, money, panel, refreshButton, run, searchChart, switchEl, tile, toast, todoTile, updateCounts } from '../core.js';
 
 export async function renderOverview(params = new URLSearchParams()) {
   const days = [1, 7, 30].includes(Number(params.get('days'))) ? Number(params.get('days')) : 7;
@@ -53,13 +53,22 @@ export async function renderOverview(params = new URLSearchParams()) {
       tile('零结果率', `${(an.zero_result_rate * 100).toFixed(1)}%`, '越低越好')));
 
   const funnel = an.funnel || {};
+  const ads = funnel.ads || {};
+  const clickObs = funnel.click_observable !== false;
+  const adSub = ads.click_rate == null
+    ? `广告曝光 ${fmtCompact(ads.impressions || 0)}`
+    : `广告点击率 ${(Number(ads.click_rate) * 100).toFixed(1)}% · 曝光 ${fmtCompact(ads.impressions || 0)}`;
   const funnelSummary = h('div', {},
-    h('h2', { class: 'group-title', text: '搜索漏斗' }),
+    h('h2', { class: 'group-title', text: '搜索漏斗（按可观测口径）' }),
     h('div', { class: 'tiles' },
-      tile('结果下发 served', fmtCompact(funnel.served || 0), '每次实际发出的结果页'),
-      tile('已曝光 impression', fmtCompact(funnel.impression || 0), `曝光/下发 ${(Number(funnel.impression_rate || 0) * 100).toFixed(1)}%`),
-      tile('结果点击', fmtCompact(funnel.click || 0), `点击/曝光 ${(Number(funnel.click_rate || 0) * 100).toFixed(1)}%`)));
-  const analyticsDetails = h('div', {},
+      tile('自然结果下发', fmtCompact(funnel.served || 0), 'surface=search_results'),
+      tile('首屏曝光', fmtCompact(funnel.impression || 0), `曝光/下发 ${(Number(funnel.impression_rate || 0) * 100).toFixed(1)}%`),
+      tile('自然结果点击', clickObs ? fmtCompact(funnel.click || 0) : '不可观测', clickObs ? `点击/曝光 ${(Number(funnel.click_rate || 0) * 100).toFixed(1)}%` : 'Bot 原帖不可观测；MiniApp 结果打开单列'),
+      tile('Inline 选中', fmtCompact(funnel.inline_chosen || 0), 'chosen_inline_result · 非结果点击'),
+      tile('MiniApp 点赞', fmtCompact(funnel.miniapp_like || 0), '显式点赞 · 非结果点击'),
+      tile('MiniApp 结果打开', fmtCompact(funnel.miniapp_result_open || 0), '直开前上报 · 独立语义 · 按用户+任务+doc 幂等'),
+      tile('广告点击', fmtCompact(funnel.ad_click || 0), adSub),
+      tile('深链到达', fmtCompact(funnel.deep_link_click || 0), 'bot_start · surface=deep_link')));  const analyticsDetails = h('div', {},
     h('div', { class: 'cols section-gap' },
       panel(`近 ${days} 天搜索量`, h('div', { class: 'chart-box' }, searchChart(an.daily, days)), { actions: [rangeTabs] }),
       panel('零结果搜索词', dataTable({
@@ -77,6 +86,102 @@ export async function renderOverview(params = new URLSearchParams()) {
       ],
     }))) : null);
 
+  const adapterRows = Array.isArray(m.adapter_health) ? m.adapter_health : [];
+  const adapterStateLabel = { healthy: '健康', open: '熔断', half_open: '半开探测' };
+  const adapterHealth = panel('适配器健康', dataTable({
+    caption: '适配器健康与熔断', rows: adapterRows, selectable: false,
+    empty: '暂无适配器调用记录。',
+    columns: [
+      { label: '适配器', render: (a) => h('span', { class: 'wrap-anywhere', text: a.adapter_key }) },
+      { label: '状态', render: (a) => adapterStateLabel[a.state] || a.state },
+      { label: '连续失败', num: true, render: (a) => fmtNum(a.consecutive_failures || 0) },
+      { label: '累计成功 / 失败', num: true, render: (a) => `${fmtNum(a.total_successes || 0)} / ${fmtNum(a.total_failures || 0)}` },
+      { label: '最近错误', render: (a) => h('span', { class: 'wrap-anywhere', text: a.last_error || '—', title: a.last_error || '' }) },
+      { label: '最近更新', render: (a) => fmtTime(a.updated_at || a.last_failure_at || a.last_success_at) },
+      { label: '操作', render: (a) => a.state === 'healthy' ? h('span', { class: 'muted', text: '—' }) : button('重置', async () => {
+        await api('/api/admin/adapter-health/reset', { method: 'POST', body: { adapter_key: a.adapter_key } });
+        toast(`已重置 ${a.adapter_key}`);
+        await afterMutation();
+      }, 'btn btn-sm') },
+    ],
+  }), { hint: '单适配器失败达到阈值后熔断；冷却结束只放行一个探针，成功后自动恢复。' });
+
+  const trendWindowSelect = h('select', { 'aria-label': '供需趋势时间窗' },
+    [['today', '今天'], ['3d', '近三天'], ['7d', '近七天'], ['month', '近一月'], ['3m', '近三月']].map(([value, label]) =>
+      h('option', { value, text: label, selected: value === '7d' ? true : null })));
+  const trendOut = h('div', {}, h('p', { class: 'empty', text: '按需运行供需趋势；需求侧与供给侧分开，不注入搜索或排序。' }));
+  const runTrends = async () => {
+    const report = await api(`/api/admin/trends?window=${encodeURIComponent(trendWindowSelect.value)}&top=30`);
+    const demand = new Map(report.demand.rows.map((row) => [row.group_id, row]));
+    const supply = new Map(report.supply.rows.map((row) => [row.group_id, row]));
+    const ids = [...new Set([...demand.keys(), ...supply.keys()])];
+    const metric = (row, name) => row?.metrics?.find((m) => m.name === name) || null;
+    const fmtMetric = (row, name) => {
+      const m = metric(row, name);
+      if (!m || m.denominator === 0 || m.value == null) return '—';
+      return `${fmtPct(m.numerator, m.denominator)} (${fmtNum(m.numerator)}/${fmtNum(m.denominator)})`;
+    };
+    const rows = ids.map((id) => {
+      const d = demand.get(id);
+      const s = supply.get(id);
+      return { group: d || s, d, s };
+    });
+    const summary = h('div', { class: 'tiles' },
+      tile('需求搜索总量', fmtCompact(report.demand.total_searches), `${report.window.label} · search_logs`),
+      tile('供给文档分母', fmtCompact(report.supply.total_documents), `${report.window.label} · 非卡片已索引`),
+      tile('供给发布主体', fmtCompact(report.supply.total_publishers), 'indexed_documents'),
+      tile('词族版本', `v${report.term_group_registry_version}`, `${report.algorithm_version} · ${report.term_group_source}`));
+    const table = dataTable({
+      caption: '供需趋势（TermGroup）', rows, selectable: false,
+      columns: [
+        { label: '词族', render: (r) => h('div', {}, h('strong', { text: r.group.canonical }), h('span', { class: 'muted', text: ` #${r.group.group_id}` })) },
+        { label: '别名', render: (r) => (r.group.aliases || []).join(' / ') || '—' },
+        { label: '语言/文字', render: (r) => `${r.group.language} · ${r.group.script}` },
+        { label: '需求搜索占比', num: true, render: (r) => fmtMetric(r.d, 'demand_search_share') },
+        { label: '需求零结果率', num: true, render: (r) => fmtMetric(r.d, 'demand_zero_result_rate') },
+        { label: '供给文档占比', num: true, render: (r) => fmtMetric(r.s, 'supply_document_share') },
+        { label: '供给主体占比', num: true, render: (r) => fmtMetric(r.s, 'supply_publisher_share') },
+      ],
+    });
+    trendOut.replaceChildren(summary, table);
+  };
+  const trendPanel = h('div', { class: 'section-gap' },
+    panel('供需趋势（TermGroup）', trendOut, {
+      actions: [trendWindowSelect, button('运行趋势', runTrends)],
+      hint: '需求侧与供给侧分开计算；供给侧用 indexed_documents 真实分母，不替代热搜榜、不自动注入查询。',
+    }));
+
+  const indexReconcileOut = h('div', {}, h('p', { class: 'empty', text: '按需运行词法索引对账；只读，不修改 DB 或索引。' }));
+  const runIndexReconcile = async () => {
+    const res = await api('/api/admin/index/reconcile?only_drift=true&limit=20');
+    const delta = Number(res.index_delta || 0);
+    const summary = h('div', { class: 'tiles' },
+      tile('DB 已索引', fmtCompact(res.db_indexed_docs || 0), `${fmtCompact(res.db_peers || 0)} 个主体`),
+      tile('词法索引可搜', fmtCompact(res.index_indexed_docs || 0), `${fmtCompact(res.index_peers || 0)} 个主体 · 差值 ${delta > 0 ? '+' : ''}${fmtCompact(delta)}`),
+      tile('漂移主体', fmtCompact(res.drift_peers || 0), res.drift_peers ? '存在 DB↔索引差异' : 'DB 与索引一致'),
+      tile('本次返回', fmtCompact(res.returned || 0), res.truncated ? '已截断，仅显示前 20 个漂移主体' : '按主体 ID 排序'));
+    const rows = Array.isArray(res.items) ? res.items : [];
+    const table = rows.length ? dataTable({
+      caption: '主体级词法索引对账', rows, selectable: false,
+      columns: [
+        { label: '主体 ID', render: (r) => String(r.peer_id) },
+        { label: 'DB 已索引', num: true, render: (r) => fmtNum(r.db_indexed_docs) },
+        { label: 'DB 隐藏', num: true, render: (r) => fmtNum(r.db_hidden_docs) },
+        { label: '索引条数', num: true, render: (r) => fmtNum(r.index_indexed_docs) },
+        { label: '差值', num: true, render: (r) => (r.index_delta > 0 ? `+${r.index_delta}` : String(r.index_delta)) },
+        { label: '状态', render: (r) => badge(LABELS.indexDrift, r.status) },
+        { label: 'DB 最新', render: (r) => `${fmtTime(r.db_latest_post_at)}${r.db_latest_message_id != null ? ` · #${r.db_latest_message_id}` : ''}` },
+        { label: '索引最新', render: (r) => `${fmtTime(r.index_latest_post_at)}${r.index_latest_message_id != null ? ` · #${r.index_latest_message_id}` : ''}` },
+      ],
+    }) : h('p', { class: 'empty', text: 'DB 与词法索引一致（无漂移主体）。' });
+    indexReconcileOut.replaceChildren(summary, table);
+  };
+  const indexReconcile = h('div', { class: 'section-gap' },
+    panel('主体级词法索引对账', indexReconcileOut, {
+      actions: [button('运行对账', runIndexReconcile)],
+      hint: '只读比较 DB 可索引行与词法索引可检索条数；不扫描 stored document，不修复漂移。',
+    }));
+
   const body = h('div', {},
     m.total_documents === 0
       ? h('div', { class: 'callout' },
@@ -91,6 +196,7 @@ export async function renderOverview(params = new URLSearchParams()) {
       todoTile('待处理风险', f.open_reports, hashFor('reports', { status: 'open' })),
       todoTile('待审频道', f.pending_peer_reviews || 0, hashFor('submission-queue', { status: 'all' }))),
     analyticsSummary,
+    trendPanel,
     funnelSummary,
     h('h2', { class: 'group-title', text: '资金' }),
     h('div', { class: 'tiles' },
@@ -112,6 +218,7 @@ export async function renderOverview(params = new URLSearchParams()) {
       tile('发布批次', fmtNum(ingest.batches || 0), `失败 ${fmtNum(ingest.failed_batches || 0)} · 进行中 ${fmtNum(ingest.pending_batches || 0)}`),
       tile('最近发布', ingest.last_publish_at ? fmtTime(ingest.last_publish_at) : '—', `世代 #${ingest.last_generation || 0} · ${publishLockText}`),
       tile('采集任务终态', `${fmtNum(m.crawl_indexed || 0)} / ${fmtNum(m.crawl_rejected || 0)} / ${fmtNum(m.crawl_failed || 0)}`, '已收录 / 已拒绝 / 失败')),
+    adapterHealth,
     recentPublishes.length ? h('div', { class: 'section-gap' }, panel('最近发布记录', dataTable({
       caption: '最近发布记录', rows: recentPublishes, selectable: false,
       columns: [
@@ -124,6 +231,7 @@ export async function renderOverview(params = new URLSearchParams()) {
       ],
     }), { hint: '采集 → 入库 → 可搜最近几次发布；失败时先看这里再看采集队列。' })) : null,
     searchRuntime,
+    indexReconcile,
     h('h2', { class: 'group-title', text: '后台任务' }),
     h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, (ov.jobs || {})[key], staleMin))),
     analyticsDetails,

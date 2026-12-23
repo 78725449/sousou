@@ -17,6 +17,8 @@ pub struct MemoryStorage {
     user_queries: DashMap<i64, Vec<String>>,
     crawl_queue: RwLock<Vec<CrawlQueueRow>>,
     crawl_checkpoints: DashMap<String, CrawlCheckpoint>,
+    crawl_sync_changes: RwLock<Vec<CrawlSyncChange>>,
+    next_crawl_sync_change_id: AtomicI64,
     publish_locks: parking_lot::Mutex<HashMap<String, PublishLock>>,
     publish_fence: AtomicI64,
     ingest_metrics: parking_lot::Mutex<IngestMetrics>,
@@ -74,6 +76,7 @@ pub struct MemoryStorage {
     user_sessions: RwLock<HashMap<(i64, String), UserSession>>,
     annotations: RwLock<Vec<Annotation>>,
     shared_index_catalogs: RwLock<HashMap<(String, String), IndexCatalog>>,
+    adapter_health: RwLock<HashMap<String, AdapterHealth>>,
 }
 
 #[derive(Clone)]
@@ -310,6 +313,8 @@ impl MemoryStorage {
             user_queries: DashMap::new(),
             crawl_queue: RwLock::new(Vec::new()),
             crawl_checkpoints: DashMap::new(),
+            crawl_sync_changes: RwLock::new(Vec::new()),
+            next_crawl_sync_change_id: AtomicI64::new(1),
             publish_locks: parking_lot::Mutex::new(HashMap::new()),
             publish_fence: AtomicI64::new(1),
             ingest_metrics: parking_lot::Mutex::new(IngestMetrics::default()),
@@ -364,6 +369,7 @@ impl MemoryStorage {
             user_sessions: RwLock::new(HashMap::new()),
             annotations: RwLock::new(Vec::new()),
             shared_index_catalogs: RwLock::new(HashMap::new()),
+            adapter_health: RwLock::new(HashMap::new()),
         };
         store.seed_demo_submissions();
         store
@@ -737,6 +743,21 @@ impl MemoryStorage {
     }
 }
 
+impl MemoryStorage {
+    /// RI-03：任务租约围栏（task_id + owner + attempts + 未过期）。
+    fn crawl_lease_valid(&self, lease: &TaskLease) -> bool {
+        let now = Utc::now();
+        let q = self.crawl_queue.read();
+        q.iter().any(|row| {
+            row.id == lease.task_id
+                && row.state == "processing"
+                && row.owner_node.as_deref() == Some(lease.owner_node.as_str())
+                && row.attempts.max(0) as u32 == lease.attempts
+                && row.lease_until.is_some_and(|until| until >= now)
+        })
+    }
+}
+
 #[async_trait]
 impl StorageRepository for MemoryStorage {
     async fn upsert_peer(&self, peer: &TgPeer) -> Result<()> {
@@ -943,12 +964,73 @@ impl StorageRepository for MemoryStorage {
         Ok(self.crawl_checkpoints.get(subject_key).map(|c| c.clone()))
     }
 
-    async fn upsert_crawl_checkpoint(&self, checkpoint: &CrawlCheckpoint) -> Result<()> {
+    async fn upsert_crawl_checkpoint(&self, checkpoint: &CrawlCheckpoint, lease: Option<&TaskLease>) -> Result<bool> {
+        if let Some(lease) = lease {
+            if !self.crawl_lease_valid(lease) {
+                return Ok(false);
+            }
+        }
         let mut cp = checkpoint.clone();
         cp.updated_at = Some(Utc::now());
+        cp.pending_gaps = merge_crawl_gaps(&cp.pending_gaps, std::iter::empty());
         self.crawl_checkpoints.insert(cp.subject_key.clone(), cp);
-        Ok(())
+        Ok(true)
     }
+
+    async fn append_crawl_sync_change(&self, change: &CrawlSyncChange) -> Result<CrawlSyncChange> {
+        let mut rows = self.crawl_sync_changes.write();
+        if let Some(existing) = rows.iter().find(|c| c.dedupe_key == change.dedupe_key) {
+            return Ok(existing.clone());
+        }
+        let mut saved = change.clone();
+        saved.id = self.next_crawl_sync_change_id.fetch_add(1, Ordering::Relaxed);
+        saved.created_at = Some(Utc::now());
+        saved.applied_at = None;
+        rows.push(saved.clone());
+        Ok(saved)
+    }
+
+    async fn list_pending_crawl_sync_changes(&self, subject_key: &str, limit: usize) -> Result<Vec<CrawlSyncChange>> {
+        let mut out: Vec<CrawlSyncChange> = self
+            .crawl_sync_changes
+            .read()
+            .iter()
+            .filter(|c| c.subject_key == subject_key && c.applied_at.is_none())
+            .cloned()
+            .collect();
+        out.sort_by_key(|c| c.id);
+        out.truncate(limit);
+        Ok(out)
+    }
+
+    async fn list_crawl_sync_deletions(&self, subject_key: &str) -> Result<Vec<CrawlSyncChange>> {
+        let mut out: Vec<CrawlSyncChange> = self
+            .crawl_sync_changes
+            .read()
+            .iter()
+            .filter(|c| c.subject_key == subject_key && c.kind == CrawlSyncChangeKind::Delete)
+            .cloned()
+            .collect();
+        out.sort_by_key(|c| c.id);
+        Ok(out)
+    }
+
+    async fn mark_crawl_sync_changes_applied(&self, subject_key: &str, ids: &[i64]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now();
+        let mut rows = self.crawl_sync_changes.write();
+        let mut marked = 0usize;
+        for row in rows.iter_mut() {
+            if row.subject_key == subject_key && ids.contains(&row.id) && row.applied_at.is_none() {
+                row.applied_at = Some(now);
+                marked += 1;
+            }
+        }
+        Ok(marked)
+    }
+
 
     async fn acquire_publish_lock(
         &self,
@@ -1009,10 +1091,19 @@ impl StorageRepository for MemoryStorage {
         run: &PublishRunSummary,
         checkpoint: Option<&CrawlCheckpoint>,
         samples_ms: &[u64],
+        lease: Option<&TaskLease>,
     ) -> Result<IngestMetrics> {
+        if let Some(lease) = lease {
+            if !self.crawl_lease_valid(lease) {
+                return Err(SousouError::Crawler(
+                    "crawl task lease lost; publish checkpoint rejected".into(),
+                ));
+            }
+        }
         if let Some(cp) = checkpoint {
             let mut cp = cp.clone();
             cp.updated_at = Some(Utc::now());
+            cp.pending_gaps = merge_crawl_gaps(&cp.pending_gaps, std::iter::empty());
             self.crawl_checkpoints.insert(cp.subject_key.clone(), cp);
         }
         let mut metrics = self.ingest_metrics.lock();
@@ -1198,6 +1289,60 @@ impl StorageRepository for MemoryStorage {
         entry.flood_wait_until = flood_wait_until;
         entry.updated_at = Some(Utc::now());
         Ok(())
+    }
+
+    async fn get_adapter_health(&self, adapter_key: &str) -> Result<Option<AdapterHealth>> {
+        Ok(self.adapter_health.read().get(adapter_key).cloned())
+    }
+
+    async fn list_adapter_health(&self) -> Result<Vec<AdapterHealth>> {
+        let mut out: Vec<AdapterHealth> = self.adapter_health.read().values().cloned().collect();
+        out.sort_by(|a, b| a.adapter_key.cmp(&b.adapter_key));
+        Ok(out)
+    }
+
+    async fn begin_adapter_call(
+        &self,
+        adapter_key: &str,
+        node_id: &str,
+        policy: &AdapterHealthPolicy,
+        now: DateTime<Utc>,
+    ) -> Result<AdapterCallDecision> {
+        let mut rows = self.adapter_health.write();
+        let health = rows
+            .entry(adapter_key.to_string())
+            .or_insert_with(|| AdapterHealth::new(adapter_key));
+        Ok(adapter_health_on_begin(health, node_id, policy, now))
+    }
+
+    async fn finish_adapter_call(
+        &self,
+        adapter_key: &str,
+        node_id: &str,
+        success: bool,
+        error: Option<&str>,
+        policy: &AdapterHealthPolicy,
+        now: DateTime<Utc>,
+    ) -> Result<AdapterHealth> {
+        let mut rows = self.adapter_health.write();
+        let health = rows
+            .entry(adapter_key.to_string())
+            .or_insert_with(|| AdapterHealth::new(adapter_key));
+        adapter_health_on_finish(health, node_id, success, error, policy, now);
+        Ok(health.clone())
+    }
+
+    async fn reset_adapter_health(
+        &self,
+        adapter_key: &str,
+        node_id: &str,
+    ) -> Result<AdapterHealth> {
+        let mut rows = self.adapter_health.write();
+        let health = rows
+            .entry(adapter_key.to_string())
+            .or_insert_with(|| AdapterHealth::new(adapter_key));
+        adapter_health_reset(health, node_id, Utc::now());
+        Ok(health.clone())
     }
 
     async fn find_stale_resident_peers(&self, inactive_days: i64) -> Result<Vec<TgPeer>> {
@@ -1887,7 +2032,7 @@ impl StorageRepository for MemoryStorage {
             if in_yesterday {
                 match event.event_type.as_str() {
                     TRAFFIC_EVENT_IMPRESSION => ad_impressions_yesterday += 1,
-                    TRAFFIC_EVENT_CLICK => ad_clicks_yesterday += 1,
+                    TRAFFIC_EVENT_AD_CLICK => ad_clicks_yesterday += 1,
                     _ => {}
                 }
             }
@@ -2668,7 +2813,11 @@ impl StorageRepository for MemoryStorage {
                 }
             }
         }
+        let mut adapter_health: Vec<AdapterHealth> =
+            self.adapter_health.read().values().cloned().collect();
+        adapter_health.sort_by(|a, b| a.adapter_key.cmp(&b.adapter_key));
         Ok(SystemMetrics {
+            adapter_health,
             total_peers: self.peers.len(),
             total_documents: self.docs.len(),
             total_videos,
@@ -3709,6 +3858,45 @@ impl StorageRepository for MemoryStorage {
             .collect())
     }
 
+    async fn peer_document_stats(
+        &self,
+        peer_ids: Option<&[i64]>,
+    ) -> Result<HashMap<i64, PeerDocumentStats>> {
+        if peer_ids.is_some_and(|ids| ids.is_empty()) {
+            return Ok(HashMap::new());
+        }
+        let wanted: Option<HashSet<i64>> = peer_ids.map(|ids| ids.iter().copied().collect());
+        let mut out: HashMap<i64, PeerDocumentStats> = HashMap::new();
+        for entry in self.docs.iter() {
+            let d = entry.value();
+            if wanted.as_ref().is_some_and(|set| !set.contains(&d.peer_id)) {
+                continue;
+            }
+            let stats = out.entry(d.peer_id).or_default();
+            if d.status == PEER_STATUS_INDEXED {
+                stats.indexed_docs += 1;
+                if !matches!(d.doc_kind, DocKind::Channel | DocKind::Group) {
+                    let newer = match stats.latest_post_at {
+                        None => true,
+                        Some(prev) => {
+                            d.published_at > prev
+                                || (d.published_at == prev
+                                    && d.message_id.unwrap_or(i64::MIN)
+                                        > stats.latest_message_id.unwrap_or(i64::MIN))
+                        }
+                    };
+                    if newer {
+                        stats.latest_post_at = Some(d.published_at);
+                        stats.latest_message_id = d.message_id;
+                    }
+                }
+            } else {
+                stats.hidden_docs += 1;
+            }
+        }
+        Ok(out)
+    }
+
     async fn peer_first_indexed(&self, peer_ids: &[i64]) -> Result<HashMap<i64, DateTime<Utc>>> {
         let wanted: std::collections::HashSet<i64> = peer_ids.iter().copied().collect();
         let mut out: HashMap<i64, DateTime<Utc>> = HashMap::new();
@@ -4039,8 +4227,9 @@ impl StorageRepository for MemoryStorage {
             let day = beijing_day(at).format("%Y-%m-%d").to_string();
             let Some(&i) = index.get(&day) else { continue };
             match event.event_type.as_str() {
-                "impression" => out[i].impressions += 1,
-                "click" => out[i].clicks += 1,
+                // 每日增长只展示原始事件计数，不计算 CTR；点击类事件合并展示为 click + ad_click。
+                TRAFFIC_EVENT_IMPRESSION => out[i].impressions += 1,
+                TRAFFIC_EVENT_CLICK | TRAFFIC_EVENT_AD_CLICK => out[i].clicks += 1,
                 _ => {}
             }
         }
@@ -4384,7 +4573,13 @@ impl StorageRepository for MemoryStorage {
     async fn record_discovery_link(&self, link: &DiscoveryLink) -> Result<bool> {
         let mut rows = self.discovery_links.write();
         if let Some(existing) = rows.iter_mut().find(|l| {
-            l.keyword == link.keyword && l.source == link.source && l.username.eq_ignore_ascii_case(&link.username)
+            let same_username = if link.username.starts_with('+') {
+                // 邀请 hash 区分大小写（与 PG 唯一键语义一致）。
+                l.username == link.username
+            } else {
+                l.username.eq_ignore_ascii_case(&link.username)
+            };
+            l.keyword == link.keyword && l.source == link.source && same_username
         }) {
             existing.title = link.title.clone();
             existing.provider = link.provider.clone();
@@ -5197,6 +5392,102 @@ impl StorageRepository for MemoryStorage {
         rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         rows.truncate(limit);
         Ok(rows)
+    }
+
+    async fn search_term_counts(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<SearchTermCount>> {
+        let mut counts: HashMap<String, (u64, u64)> = HashMap::new();
+        for log in self.search_logs.read().iter() {
+            if log.at < from || log.at >= to || log.query_norm.is_empty() {
+                continue;
+            }
+            let entry = counts.entry(log.query_norm.clone()).or_insert((0, 0));
+            entry.0 += 1;
+            if log.result_count == 0 {
+                entry.1 += 1;
+            }
+        }
+        let mut rows: Vec<SearchTermCount> = counts
+            .into_iter()
+            .map(|(term, (searches, zero_results))| SearchTermCount {
+                term,
+                searches,
+                zero_results,
+            })
+            .collect();
+        rows.sort_by(|a, b| a.term.cmp(&b.term));
+        Ok(rows)
+    }
+
+    async fn content_term_counts(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        groups: &[ContentTermGroupQuery],
+    ) -> Result<ContentTermCounts> {
+        let prepared: Vec<(String, Vec<String>)> = groups
+            .iter()
+            .map(|group| {
+                let mut seen = HashSet::new();
+                let terms = group
+                    .terms
+                    .iter()
+                    .map(|term| normalize_keyword(term))
+                    .filter(|term| !term.is_empty() && seen.insert(term.clone()))
+                    .collect();
+                (group.group_id.clone(), terms)
+            })
+            .collect();
+        let mut total_docs = 0u64;
+        let mut peers: HashSet<i64> = HashSet::new();
+        let mut matched: HashMap<String, (u64, HashSet<i64>)> = prepared
+            .iter()
+            .map(|(id, _)| (id.clone(), (0u64, HashSet::new())))
+            .collect();
+        for entry in self.docs.iter() {
+            let d = entry.value();
+            if !d.is_indexed() || matches!(d.doc_kind, DocKind::Channel | DocKind::Group) {
+                continue;
+            }
+            if d.published_at < from || d.published_at >= to {
+                continue;
+            }
+            total_docs += 1;
+            if d.peer_id != 0 {
+                peers.insert(d.peer_id);
+            }
+            let text = normalize_keyword(&format!("{} {}", d.title, d.body));
+            for (group_id, terms) in &prepared {
+                if terms.iter().any(|term| text.contains(term)) {
+                    if let Some((count, peer_set)) = matched.get_mut(group_id) {
+                        *count += 1;
+                        if d.peer_id != 0 {
+                            peer_set.insert(d.peer_id);
+                        }
+                    }
+                }
+            }
+        }
+        let groups = groups
+            .iter()
+            .filter_map(|group| {
+                matched.get(&group.group_id).map(|(count, peer_set)| {
+                    ContentTermMatchCount {
+                        group_id: group.group_id.clone(),
+                        matched_docs: *count,
+                        matched_peers: peer_set.len() as u64,
+                    }
+                })
+            })
+            .collect();
+        Ok(ContentTermCounts {
+            total_docs,
+            total_peers: peers.len() as u64,
+            groups,
+        })
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {

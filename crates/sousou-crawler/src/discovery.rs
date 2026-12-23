@@ -1,12 +1,10 @@
 use regex::Regex;
-use sousou_core::{CrawlMeta, CrawlSource, CrawlTask};
+use sousou_core::{
+    parse_telegram_link_target, CrawlMeta, CrawlSource, CrawlTask, TelegramLinkTarget,
+};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-static INVITE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:https?://)?(?:t\.me|telegram\.me)/(?:\+|joinchat/)([a-zA-Z0-9_\-]{10,64})")
-        .expect("invite regex")
-});
 
 static PUBLIC_TME_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:https?://)?(?:t\.me|telegram\.me)/(?:s/)?([a-zA-Z][a-zA-Z0-9_]{3,31})\b")
@@ -67,26 +65,11 @@ impl SnowballTarget {
         if let Some(cap) = TELEGRAPH_RE.find(trimmed) {
             return Some(Self::TelegraphUrl(cap.as_str().to_string()));
         }
-        if let Some(cap) = INVITE_RE.captures(trimmed) {
-            return Some(Self::PrivateInviteHash(cap[1].to_string()));
+        // Telegram 用户名 / 邀请链接的规范化统一归口 sousou-core，避免入口与爬虫两套规则漂移。
+        match parse_telegram_link_target(trimmed)? {
+            TelegramLinkTarget::PublicUsername(username) => Some(Self::PublicUsername(username)),
+            TelegramLinkTarget::PrivateInviteHash(hash) => Some(Self::PrivateInviteHash(hash)),
         }
-        if let Some(cap) = PUBLIC_TME_RE.captures(trimmed) {
-            let uname = cap[1].to_ascii_lowercase();
-            if !is_reserved_tme_path(&uname) {
-                return Some(Self::PublicUsername(uname));
-            }
-        }
-        let clean = trimmed.trim_start_matches('@').to_ascii_lowercase();
-        if clean.len() >= 4
-            && clean.len() <= 32
-            && clean
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && clean.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
-        {
-            return Some(Self::PublicUsername(clean));
-        }
-        None
     }
 
     pub fn canonical_string(&self) -> String {
@@ -120,36 +103,43 @@ impl SnowballTarget {
 }
 
 /// Scans message text / channel bios / HTML for snowball discovery targets.
+/// Telegram 目标扫描复用 core 统一解析；Telegraph 仍由本模块专属正则处理。
 pub fn extract_snowball_targets(text: &str) -> Vec<SnowballTarget> {
     let mut found = HashSet::new();
 
     for m in TELEGRAPH_RE.find_iter(text) {
         found.insert(SnowballTarget::TelegraphUrl(m.as_str().to_string()));
     }
-    for cap in INVITE_RE.captures_iter(text) {
-        found.insert(SnowballTarget::PrivateInviteHash(cap[1].to_string()));
-    }
-    for cap in PUBLIC_TME_RE.captures_iter(text) {
-        let uname = cap[1].to_ascii_lowercase();
-        if !is_reserved_tme_path(&uname) {
-            found.insert(SnowballTarget::PublicUsername(uname));
-        }
-    }
-    for cap in MENTION_RE.captures_iter(text) {
-        let uname = cap[1].to_ascii_lowercase();
-        if !is_reserved_tme_path(&uname) {
-            found.insert(SnowballTarget::PublicUsername(uname));
-        }
+    for target in sousou_core::extract_telegram_link_targets(text) {
+        found.insert(match target {
+            TelegramLinkTarget::PublicUsername(username) => SnowballTarget::PublicUsername(username),
+            TelegramLinkTarget::PrivateInviteHash(hash) => SnowballTarget::PrivateInviteHash(hash),
+        });
     }
 
     found.into_iter().collect()
 }
 
-fn is_reserved_tme_path(s: &str) -> bool {
-    matches!(
-        s,
-        "joinchat" | "share" | "addstickers" | "addemoji" | "proxy" | "socks" | "iv" | "c" | "s" | "login"
-    )
+
+#[cfg(test)]
+mod snowball_tests {
+    use super::*;
+
+    #[test]
+    fn snowball_targets_share_core_telegram_normalization() {
+        let got: HashSet<SnowballTarget> = extract_snowball_targets(
+            "联系 @Alpha_Chan t.me/+InviteHashAbCdEf12345 https://t.me/Beta_Chan/9 https://telegra.ph/x",
+        )
+        .into_iter()
+        .collect();
+        assert_eq!(got.len(), 4);
+        assert!(got.contains(&SnowballTarget::PublicUsername("alpha_chan".to_string())));
+        assert!(got.contains(&SnowballTarget::PublicUsername("beta_chan".to_string())));
+        assert!(got.contains(&SnowballTarget::PrivateInviteHash(
+            "InviteHashAbCdEf12345".to_string()
+        )));
+        assert!(got.contains(&SnowballTarget::TelegraphUrl("https://telegra.ph/x".to_string())));
+    }
 }
 
 #[cfg(test)]

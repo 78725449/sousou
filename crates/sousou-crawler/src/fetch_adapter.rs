@@ -8,7 +8,10 @@ use crate::mtproto_pool::MtprotoAccountPool;
 use crate::web_mirror::{WebMirrorCrawlOutput, WebMirrorScraper};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use sousou_core::{IndexedDocument, Result, SousouError, TgPeer};
+use sousou_core::{
+    adapter_health_key, AdapterCallDecision, AdapterHealthPolicy, IndexedDocument, Result,
+    SousouError, StorageRepository, TgPeer,
+};
 use std::sync::Arc;
 
 /// 抓取通道身份（用于注册、路由、审计；不是业务分支）。
@@ -46,6 +49,14 @@ pub enum FetchInput {
         stop_at_msg_id: i64,
         seed: Option<WebMirrorCrawlOutput>,
     },
+    /// RI-03：从指定消息 ID 之前抓取有限回填区间（仅 WebMirror/序列可读通道）。
+    PublicBackfill {
+        username: String,
+        seed: WebMirrorCrawlOutput,
+        before_msg_id: i64,
+        stop_at_msg_id: i64,
+        max_messages: usize,
+    },
     PrivateInvite {
         hash: String,
     },
@@ -62,7 +73,7 @@ pub enum FetchInput {
 impl FetchInput {
     pub fn channel(&self) -> FetchChannel {
         match self {
-            Self::PublicSubject { .. } => FetchChannel::WebMirror,
+            Self::PublicSubject { .. } | Self::PublicBackfill { .. } => FetchChannel::WebMirror,
             Self::PrivateInvite { .. } => FetchChannel::MtprotoInvite,
             Self::Article { .. } => FetchChannel::Article,
             Self::BotIncremental { .. } => FetchChannel::BotIncremental,
@@ -88,6 +99,22 @@ impl FetchInput {
             mode: SubjectFetchMode::History,
             stop_at_msg_id,
             seed: Some(seed),
+        }
+    }
+
+    pub fn public_backfill(
+        username: impl Into<String>,
+        seed: WebMirrorCrawlOutput,
+        before_msg_id: i64,
+        stop_at_msg_id: i64,
+        max_messages: usize,
+    ) -> Self {
+        Self::PublicBackfill {
+            username: username.into(),
+            seed,
+            before_msg_id,
+            stop_at_msg_id,
+            max_messages,
         }
     }
 
@@ -143,11 +170,33 @@ pub trait FetchAdapter: Send + Sync {
 #[derive(Default)]
 pub struct FetchRegistry {
     adapters: Vec<Arc<dyn FetchAdapter>>,
+    health: Option<FetchHealthContext>,
+}
+
+struct FetchHealthContext {
+    storage: Arc<dyn StorageRepository>,
+    node_id: String,
+    policy: AdapterHealthPolicy,
 }
 
 impl FetchRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 启用 RI-02 共享健康/熔断（生产抓取器注入 storage / node / policy）。
+    pub fn with_health(
+        mut self,
+        storage: Arc<dyn StorageRepository>,
+        node_id: impl Into<String>,
+        policy: AdapterHealthPolicy,
+    ) -> Self {
+        self.health = Some(FetchHealthContext {
+            storage,
+            node_id: node_id.into(),
+            policy,
+        });
+        self
     }
 
     pub fn register(&mut self, adapter: Arc<dyn FetchAdapter>) {
@@ -178,15 +227,49 @@ impl FetchRegistry {
                 channel.code()
             ))
         })?;
-        let output = adapter.fetch(input).await?;
-        if output.channel() != channel {
-            return Err(SousouError::Crawler(format!(
-                "抓取通道 {} 返回了不匹配的结果 {}",
-                channel.code(),
-                output.channel().code()
-            )));
+        let key = adapter_health_key("fetch", channel.code());
+        if let Some(health) = &self.health {
+            let decision = health
+                .storage
+                .begin_adapter_call(&key, &health.node_id, &health.policy, chrono::Utc::now())
+                .await?;
+            if let AdapterCallDecision::Skip { retry_after } = decision {
+                let suffix = retry_after
+                    .map(|until| format!(" retry_after={}", until.to_rfc3339()))
+                    .unwrap_or_default();
+                return Err(SousouError::AdapterUnavailable(format!(
+                    "fetch adapter {} circuit open{}",
+                    channel.code(),
+                    suffix
+                )));
+            }
         }
-        Ok(output)
+        let result = adapter.fetch(input).await.and_then(|output| {
+            if output.channel() != channel {
+                Err(SousouError::Crawler(format!(
+                    "抓取通道 {} 返回了不匹配的结果 {}",
+                    channel.code(),
+                    output.channel().code()
+                )))
+            } else {
+                Ok(output)
+            }
+        });
+        if let Some(health) = &self.health {
+            let error = result.as_ref().err().map(ToString::to_string);
+            let _ = health
+                .storage
+                .finish_adapter_call(
+                    &key,
+                    &health.node_id,
+                    result.is_ok(),
+                    error.as_deref(),
+                    &health.policy,
+                    chrono::Utc::now(),
+                )
+                .await;
+        }
+        result
     }
 
     pub async fn fetch_subject(&self, input: FetchInput) -> Result<WebMirrorCrawlOutput> {
@@ -257,6 +340,19 @@ impl FetchAdapter for WebMirrorFetchAdapter {
                             .await
                     }
                 };
+                Ok(FetchOutput::Subject(output))
+            }
+            FetchInput::PublicBackfill {
+                username,
+                seed,
+                before_msg_id,
+                stop_at_msg_id,
+                max_messages,
+            } => {
+                let output = self
+                    .scraper
+                    .crawl_backfill(&username, &seed, before_msg_id, stop_at_msg_id, max_messages)
+                    .await?;
                 Ok(FetchOutput::Subject(output))
             }
             _ => Err(SousouError::Config(
@@ -465,5 +561,101 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("未注册的抓取通道适配器"));
+    }
+
+    struct FailingBotFetch {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl FetchAdapter for FailingBotFetch {
+        fn channel(&self) -> FetchChannel {
+            FetchChannel::BotIncremental
+        }
+
+        async fn fetch(&self, _input: FetchInput) -> Result<FetchOutput> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(SousouError::Crawler("bot upstream down".into()))
+        }
+    }
+
+    struct ArticleEcho;
+
+    #[async_trait]
+    impl FetchAdapter for ArticleEcho {
+        fn channel(&self) -> FetchChannel {
+            FetchChannel::Article
+        }
+
+        async fn fetch(&self, input: FetchInput) -> Result<FetchOutput> {
+            match input {
+                FetchInput::Article { .. } => Ok(FetchOutput::Document {
+                    channel: FetchChannel::Article,
+                    document: sample_document(),
+                }),
+                _ => Err(SousouError::Config("wrong article input".into())),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_registry_opens_per_channel_circuit_and_resets() {
+        let storage = Arc::new(sousou_storage::MemoryStorage::new());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = FetchRegistry::new();
+        registry.register(Arc::new(FailingBotFetch { calls: calls.clone() }));
+        registry.register(Arc::new(ArticleEcho));
+        let registry = registry.with_health(
+            storage.clone(),
+            "node-a",
+            AdapterHealthPolicy {
+                failure_threshold: 1,
+                cooldown_secs: 300,
+                probe_lease_secs: 30,
+            },
+        );
+
+        let first = registry
+            .fetch(FetchInput::bot_incremental(sample_document()))
+            .await;
+        assert!(!matches!(first, Err(SousouError::AdapterUnavailable(_))));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let second = registry
+            .fetch(FetchInput::bot_incremental(sample_document()))
+            .await;
+        assert!(matches!(second, Err(SousouError::AdapterUnavailable(_))));
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "open circuit must not reach the upstream adapter"
+        );
+
+        let bot_key = adapter_health_key("fetch", FetchChannel::BotIncremental.code());
+        let bot_health = storage.get_adapter_health(&bot_key).await.unwrap().unwrap();
+        assert_eq!(bot_health.state, sousou_core::AdapterHealthState::Open);
+        assert!(bot_health.last_error.contains("bot upstream down"));
+
+        // 同注册表的其它抓取通道不受影响。
+        let article = registry
+            .fetch(FetchInput::article("https://telegra.ph/x", 1, "Source"))
+            .await
+            .unwrap();
+        assert_eq!(article.channel(), FetchChannel::Article);
+        let article_key = adapter_health_key("fetch", FetchChannel::Article.code());
+        let article_health = storage.get_adapter_health(&article_key).await.unwrap().unwrap();
+        assert_eq!(article_health.state, sousou_core::AdapterHealthState::Healthy);
+        assert_eq!(article_health.total_successes, 1);
+
+        storage.reset_adapter_health(&bot_key, "admin-console").await.unwrap();
+        let third = registry
+            .fetch(FetchInput::bot_incremental(sample_document()))
+            .await;
+        assert!(!matches!(third, Err(SousouError::AdapterUnavailable(_))));
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "manual reset must allow the next call through"
+        );
     }
 }

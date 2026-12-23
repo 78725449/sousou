@@ -180,7 +180,9 @@ impl SearchEngine {
         remote_leaf: Option<Arc<dyn RemoteLeafClient>>,
     ) -> Result<Arc<Self>> {
         let embedder = MultiBackendEmbedder::from_config(config);
-        let dir = &config.tantivy_index_dir;
+        let profile = active_analyzer_profile();
+        let effective_dir = profile.effective_index_dir(&config.tantivy_index_dir);
+        let dir = &effective_dir;
         let shard_count = config.lexical_shards.max(1);
         let (local_source, lexical_port, rebuilt): (
             Arc<dyn CandidateSource>,
@@ -188,7 +190,7 @@ impl SearchEngine {
             bool,
         ) = if shard_count > 1 {
             info!(shards = shard_count, "Sharded lexical index enabled (SOUSOU_LEXICAL_SHARDS)");
-            let (sharded, rebuilt) = match crate::sharded::ShardedLexicalIndex::open(Some(dir), shard_count) {
+            let (sharded, rebuilt) = match crate::sharded::ShardedLexicalIndex::open_at_with_profile(Some(dir), shard_count, profile.clone()) {
                 Ok(index) => (Arc::new(index), false),
                 Err(e) => {
                     warn!("Sharded lexical index at {dir} cannot be opened ({e}); rebuilding derived index from storage");
@@ -196,7 +198,7 @@ impl SearchEngine {
                         SousouError::Index(format!("relocate incompatible index dir {dir}: {io}"))
                     })?;
                     (
-                        Arc::new(crate::sharded::ShardedLexicalIndex::open(Some(dir), shard_count)?),
+                        Arc::new(crate::sharded::ShardedLexicalIndex::open_at_with_profile(Some(dir), shard_count, profile.clone())?),
                         true,
                     )
                 }
@@ -205,14 +207,14 @@ impl SearchEngine {
             let port: Arc<dyn crate::ports::LexicalIndex> = sharded;
             (source, port, rebuilt)
         } else {
-            let (lexical, rebuilt) = match TantivyLexicalIndex::open_or_in_ram(Some(dir)) {
+            let (lexical, rebuilt) = match TantivyLexicalIndex::open_at_with_profile(Some(dir), sousou_core::index_delete_grace(), None, profile.clone()) {
                 Ok(index) => (Arc::new(index), false),
                 Err(e) => {
                     warn!("Lexical index at {dir} cannot be opened ({e}); rebuilding derived index from storage");
                     relocate_incompatible_index_dir(dir).map_err(|io| {
                         SousouError::Index(format!("relocate incompatible index dir {dir}: {io}"))
                     })?;
-                    (Arc::new(TantivyLexicalIndex::open_or_in_ram(Some(dir))?), true)
+                    (Arc::new(TantivyLexicalIndex::open_at_with_profile(Some(dir), sousou_core::index_delete_grace(), None, profile.clone())?), true)
                 }
             };
             let source: Arc<dyn CandidateSource> = lexical.clone();
@@ -494,6 +496,68 @@ impl SearchEngine {
         self.lexical.facet_counts(field).await
     }
 
+    /// RI-05：按主体读取词法索引统计（本地 / 分片 / 远端 indexer 由 LexicalIndex 适配器代理）。
+    pub async fn peer_index_stats(
+        &self,
+        peer_ids: Option<&[i64]>,
+    ) -> Result<Vec<PeerIndexStats>> {
+        self.lexical.peer_index_stats(peer_ids).await
+    }
+
+    /// RI-05：DB 事实源与词法索引只读对账；不改变 DB、索引或 catalog。
+    pub async fn reconcile_peer_index(
+        &self,
+        peer_ids: Option<&[i64]>,
+    ) -> Result<IndexReconcileReport> {
+        let db_stats = self.storage.peer_document_stats(peer_ids).await?;
+        let index_stats = self.lexical.peer_index_stats(peer_ids).await?;
+        let catalog = self.lexical.catalog_snapshot().await;
+        let index_name = catalog
+            .as_ref()
+            .map(|c| c.index_name.clone())
+            .unwrap_or_else(|| LEXICAL_INDEX_NAME.to_string());
+        let mapping_version = catalog
+            .as_ref()
+            .map(|c| c.doc_mapping_version)
+            .unwrap_or_else(|| active_analyzer_profile().mapping_version);
+        Ok(build_index_reconcile_report(
+            index_name,
+            mapping_version,
+            &db_stats,
+            &index_stats,
+            chrono::Utc::now(),
+        ))
+    }
+
+    /// RI-06：按时间窗组装需求侧 / 供给侧趋势报告；只读，不改变热榜或排序。
+    pub async fn trend_report(
+        &self,
+        window: HotWindow,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<TrendReport> {
+        let trend_window = TrendWindow::from_hot_window(window, now);
+        let registry = builtin_term_group_registry();
+        let search_counts = self
+            .storage
+            .search_term_counts(trend_window.from, trend_window.to)
+            .await?;
+        let content_counts = self
+            .storage
+            .content_term_counts(
+                trend_window.from,
+                trend_window.to,
+                &registry.content_group_queries(),
+            )
+            .await?;
+        Ok(build_trend_report(
+            trend_window,
+            &registry,
+            &search_counts,
+            &content_counts,
+            now,
+        ))
+    }
+
     /// B08：作为远端 leaf 被 root 调用时，只读本地词法快照并返回候选。
     pub async fn retrieve_local_leaf(
         &self,
@@ -588,6 +652,7 @@ impl SearchEngine {
         docs: Vec<IndexedDocument>,
         checkpoint: Option<&CrawlCheckpoint>,
         owner_node: &str,
+        lease: Option<&TaskLease>,
     ) -> Result<PublishOutcome> {
         let prepared = self.prepare_documents(docs).await;
         if prepared.stored == 0 && prepared.failed == 0 && checkpoint.is_none() {
@@ -693,7 +758,7 @@ impl SearchEngine {
 
         if let Err(e) = self
             .storage
-            .finalize_publish(&run, checkpoint, &samples_ms)
+            .finalize_publish(&run, checkpoint, &samples_ms, lease)
             .await
         {
             let _ = self
@@ -733,7 +798,7 @@ impl SearchEngine {
     /// stores metadata, indexes into Tantivy, and selectively vectorizes into Qdrant.
     pub async fn ingest_document(&self, doc: IndexedDocument) -> Result<()> {
         let outcome = self
-            .publish_documents_with_checkpoint(vec![doc], None, "node-0")
+            .publish_documents_with_checkpoint(vec![doc], None, "node-0", None)
             .await?;
         if outcome.stored == 0 && outcome.failed > 0 {
             return Err(SousouError::Storage(
@@ -750,7 +815,7 @@ impl SearchEngine {
     /// were stored (including rows the gate marks hidden); only storage errors are skipped.
     pub async fn ingest_documents(&self, docs: Vec<IndexedDocument>) -> usize {
         match self
-            .publish_documents_with_checkpoint(docs, None, "node-0")
+            .publish_documents_with_checkpoint(docs, None, "node-0", None)
             .await
         {
             Ok(outcome) => outcome.stored,

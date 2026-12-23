@@ -85,6 +85,20 @@ impl HttpRemoteLexicalIndex {
 }
 
 #[async_trait]
+impl crate::ports::IndexStatsPort for HttpRemoteLexicalIndex {
+    async fn peer_index_stats(&self, peer_ids: Option<&[i64]>) -> Result<Vec<PeerIndexStats>> {
+        let path = match peer_ids {
+            None => "/api/index/lexical/stats".to_string(),
+            Some(ids) => format!(
+                "/api/index/lexical/stats?peer_ids={}",
+                ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+            ),
+        };
+        self.get::<Vec<PeerIndexStats>>(&path).await
+    }
+}
+
+#[async_trait]
 impl crate::ports::LexicalIndex for HttpRemoteLexicalIndex {
     async fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>> {
         self.upsert_documents(std::slice::from_ref(doc)).await

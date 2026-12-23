@@ -56,6 +56,8 @@ const PUBLISH_LOCK_SQL: &str = include_str!("../../../migrations/0053_publish_lo
 const DISCOVERY_ADAPTER_SQL: &str = include_str!("../../../migrations/0054_discovery_adapter.sql");
 const RATE_LIMIT_BUDGET_SQL: &str = include_str!("../../../migrations/0055_rate_limit_budget.sql");
 const SHARED_INDEX_CATALOG_SQL: &str = include_str!("../../../migrations/0056_shared_index_catalog.sql");
+const ADAPTER_HEALTH_SQL: &str = include_str!("../../../migrations/0058_adapter_health.sql");
+const CRAWL_INCREMENTAL_SYNC_SQL: &str = include_str!("../../../migrations/0059_crawl_incremental_sync.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -259,6 +261,74 @@ fn row_to_rate_limit_budget(r: &sqlx::postgres::PgRow) -> RateLimitBudget {
 
 
 
+fn row_to_adapter_health(r: &sqlx::postgres::PgRow) -> AdapterHealth {
+    let state: String = r.try_get("state").unwrap_or_default();
+    AdapterHealth {
+        adapter_key: r.get("adapter_key"),
+        state: AdapterHealthState::from_code(&state).unwrap_or(AdapterHealthState::Healthy),
+        consecutive_failures: r
+            .try_get::<i32, _>("consecutive_failures")
+            .unwrap_or(0)
+            .max(0) as u32,
+        total_successes: r.try_get::<i64, _>("total_successes").unwrap_or(0).max(0) as u64,
+        total_failures: r.try_get::<i64, _>("total_failures").unwrap_or(0).max(0) as u64,
+        last_error: r.try_get("last_error").unwrap_or_default(),
+        last_success_at: r.try_get("last_success_at").ok().flatten(),
+        last_failure_at: r.try_get("last_failure_at").ok().flatten(),
+        circuit_open_until: r.try_get("circuit_open_until").ok().flatten(),
+        probe_until: r.try_get("probe_until").ok().flatten(),
+        probe_owner: r.try_get("probe_owner").unwrap_or_default(),
+        last_node: r.try_get("last_node").unwrap_or_default(),
+        version: r.try_get("version").unwrap_or(0),
+        updated_at: r.try_get("updated_at").ok().flatten(),
+    }
+}
+
+fn row_to_crawl_sync_change(r: &sqlx::postgres::PgRow) -> CrawlSyncChange {
+    let kind: String = r.try_get("kind").unwrap_or_default();
+    CrawlSyncChange {
+        id: r.get("id"),
+        subject_key: r.get("subject_key"),
+        doc_id: r.get("doc_id"),
+        message_id: r.try_get("message_id").ok().flatten(),
+        kind: CrawlSyncChangeKind::from_code(&kind).unwrap_or(CrawlSyncChangeKind::Delete),
+        payload: r.try_get("payload").ok().flatten(),
+        dedupe_key: r.get("dedupe_key"),
+        created_at: r.try_get("created_at").ok().flatten(),
+        applied_at: r.try_get("applied_at").ok().flatten(),
+    }
+}
+
+async fn save_adapter_health(
+    conn: &mut sqlx::PgConnection,
+    health: &AdapterHealth,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE adapter_health SET state = $2, consecutive_failures = $3, total_successes = $4, \
+         total_failures = $5, last_error = $6, last_success_at = $7, last_failure_at = $8, \
+         circuit_open_until = $9, probe_until = $10, probe_owner = $11, last_node = $12, \
+         version = $13, updated_at = COALESCE($14, NOW()) WHERE adapter_key = $1",
+    )
+    .bind(&health.adapter_key)
+    .bind(health.state.as_str())
+    .bind(health.consecutive_failures as i32)
+    .bind(health.total_successes as i64)
+    .bind(health.total_failures as i64)
+    .bind(&health.last_error)
+    .bind(health.last_success_at)
+    .bind(health.last_failure_at)
+    .bind(health.circuit_open_until)
+    .bind(health.probe_until)
+    .bind(&health.probe_owner)
+    .bind(&health.last_node)
+    .bind(health.version)
+    .bind(health.updated_at)
+    .execute(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
 fn row_to_collector_node(r: &sqlx::postgres::PgRow) -> CollectorNode {
     CollectorNode {
         node_id: r.get("node_id"),
@@ -445,6 +515,8 @@ impl PostgresRedisStorage {
             ("0055_rate_limit_budget", RATE_LIMIT_BUDGET_SQL),
             ("0056_shared_index_catalog", SHARED_INDEX_CATALOG_SQL),
             ("0057_notification_preferences", NOTIFICATION_PREFERENCES_SQL),
+            ("0058_adapter_health", ADAPTER_HEALTH_SQL),
+            ("0059_crawl_incremental_sync", CRAWL_INCREMENTAL_SYNC_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -1280,34 +1352,119 @@ impl StorageRepository for PostgresRedisStorage {
 
     async fn get_crawl_checkpoint(&self, subject_key: &str) -> Result<Option<CrawlCheckpoint>> {
         let row = sqlx::query(
-            "SELECT subject_key, newest_cursor, oldest_cursor, updated_at FROM crawl_checkpoints WHERE subject_key = $1",
+            "SELECT subject_key, newest_cursor, oldest_cursor, pending_gaps, updated_at FROM crawl_checkpoints WHERE subject_key = $1",
         )
         .bind(subject_key)
         .fetch_optional(&self.pg)
         .await
         .map_err(db_err)?;
-        Ok(row.map(|r| CrawlCheckpoint {
-            subject_key: r.get("subject_key"),
-            newest_cursor: r.get("newest_cursor"),
-            oldest_cursor: r.get("oldest_cursor"),
-            updated_at: r.get("updated_at"),
+        Ok(row.map(|r| {
+            let pending: serde_json::Value = r.try_get("pending_gaps").unwrap_or_else(|_| serde_json::json!([]));
+            CrawlCheckpoint {
+                subject_key: r.get("subject_key"),
+                newest_cursor: r.get("newest_cursor"),
+                oldest_cursor: r.get("oldest_cursor"),
+                pending_gaps: serde_json::from_value(pending).unwrap_or_default(),
+                updated_at: r.get("updated_at"),
+            }
         }))
     }
 
-    async fn upsert_crawl_checkpoint(&self, checkpoint: &CrawlCheckpoint) -> Result<()> {
+    async fn upsert_crawl_checkpoint(&self, checkpoint: &CrawlCheckpoint, lease: Option<&TaskLease>) -> Result<bool> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        if let Some(lease) = lease {
+            let allowed: Option<i32> = sqlx::query_scalar(
+                "SELECT 1 FROM crawl_submissions WHERE id = $1 AND owner_node = $2 AND state = 'processing' \
+                 AND attempts = $3 AND (lease_until IS NULL OR lease_until >= NOW())",
+            )
+            .bind(lease.task_id)
+            .bind(&lease.owner_node)
+            .bind(lease.attempts as i32)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if allowed.is_none() {
+                return Ok(false);
+            }
+        }
+        let pending = serde_json::to_value(merge_crawl_gaps(&checkpoint.pending_gaps, std::iter::empty()))
+            .map_err(|e| SousouError::Storage(e.to_string()))?;
         sqlx::query(
-            "INSERT INTO crawl_checkpoints (subject_key, newest_cursor, oldest_cursor, updated_at) \
-             VALUES ($1, $2, $3, NOW()) \
+            "INSERT INTO crawl_checkpoints (subject_key, newest_cursor, oldest_cursor, pending_gaps, updated_at) \
+             VALUES ($1, $2, $3, $4, NOW()) \
              ON CONFLICT (subject_key) DO UPDATE SET newest_cursor = EXCLUDED.newest_cursor, \
-                oldest_cursor = EXCLUDED.oldest_cursor, updated_at = NOW()",
+                oldest_cursor = EXCLUDED.oldest_cursor, pending_gaps = EXCLUDED.pending_gaps, updated_at = NOW()",
         )
         .bind(&checkpoint.subject_key)
         .bind(checkpoint.newest_cursor)
         .bind(checkpoint.oldest_cursor)
+        .bind(pending)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+
+    async fn append_crawl_sync_change(&self, change: &CrawlSyncChange) -> Result<CrawlSyncChange> {
+        let row = sqlx::query(
+            "INSERT INTO crawl_sync_changes (subject_key, doc_id, message_id, kind, payload, dedupe_key) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (dedupe_key) DO UPDATE SET dedupe_key = EXCLUDED.dedupe_key \
+             RETURNING id, subject_key, doc_id, message_id, kind, payload, dedupe_key, created_at, applied_at",
+        )
+        .bind(&change.subject_key)
+        .bind(&change.doc_id)
+        .bind(change.message_id)
+        .bind(change.kind.as_str())
+        .bind(change.payload.clone())
+        .bind(&change.dedupe_key)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(row_to_crawl_sync_change(&row))
+    }
+
+    async fn list_pending_crawl_sync_changes(&self, subject_key: &str, limit: usize) -> Result<Vec<CrawlSyncChange>> {
+        let rows = sqlx::query(
+            "SELECT id, subject_key, doc_id, message_id, kind, payload, dedupe_key, created_at, applied_at \
+             FROM crawl_sync_changes WHERE subject_key = $1 AND applied_at IS NULL \
+             ORDER BY id ASC LIMIT $2",
+        )
+        .bind(subject_key)
+        .bind(limit.max(1) as i64)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_crawl_sync_change).collect())
+    }
+
+    async fn list_crawl_sync_deletions(&self, subject_key: &str) -> Result<Vec<CrawlSyncChange>> {
+        let rows = sqlx::query(
+            "SELECT id, subject_key, doc_id, message_id, kind, payload, dedupe_key, created_at, applied_at \
+             FROM crawl_sync_changes WHERE subject_key = $1 AND kind = 'delete' ORDER BY id ASC",
+        )
+        .bind(subject_key)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_crawl_sync_change).collect())
+    }
+
+    async fn mark_crawl_sync_changes_applied(&self, subject_key: &str, ids: &[i64]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let res = sqlx::query(
+            "UPDATE crawl_sync_changes SET applied_at = NOW() \
+             WHERE subject_key = $1 AND id = ANY($2) AND applied_at IS NULL",
+        )
+        .bind(subject_key)
+        .bind(ids)
         .execute(&self.pg)
         .await
         .map_err(db_err)?;
-        Ok(())
+        Ok(res.rows_affected() as usize)
     }
 
     async fn acquire_publish_lock(
@@ -1384,18 +1541,37 @@ impl StorageRepository for PostgresRedisStorage {
         run: &PublishRunSummary,
         checkpoint: Option<&CrawlCheckpoint>,
         samples_ms: &[u64],
+        lease: Option<&TaskLease>,
     ) -> Result<IngestMetrics> {
         let mut tx = self.pg.begin().await.map_err(db_err)?;
+        if let Some(lease) = lease {
+            let allowed: Option<i32> = sqlx::query_scalar(
+                "SELECT 1 FROM crawl_submissions WHERE id = $1 AND owner_node = $2 AND state = 'processing' \
+                 AND attempts = $3 AND (lease_until IS NULL OR lease_until >= NOW())",
+            )
+            .bind(lease.task_id)
+            .bind(&lease.owner_node)
+            .bind(lease.attempts as i32)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if allowed.is_none() {
+                return Err(SousouError::Crawler("crawl task lease lost; publish checkpoint rejected".into()));
+            }
+        }
         if let Some(cp) = checkpoint {
+            let pending = serde_json::to_value(merge_crawl_gaps(&cp.pending_gaps, std::iter::empty()))
+                .map_err(|e| SousouError::Storage(e.to_string()))?;
             sqlx::query(
-                "INSERT INTO crawl_checkpoints (subject_key, newest_cursor, oldest_cursor, updated_at) \
-                 VALUES ($1, $2, $3, NOW()) \
+                "INSERT INTO crawl_checkpoints (subject_key, newest_cursor, oldest_cursor, pending_gaps, updated_at) \
+                 VALUES ($1, $2, $3, $4, NOW()) \
                  ON CONFLICT (subject_key) DO UPDATE SET newest_cursor = EXCLUDED.newest_cursor, \
-                    oldest_cursor = EXCLUDED.oldest_cursor, updated_at = NOW()",
+                    oldest_cursor = EXCLUDED.oldest_cursor, pending_gaps = EXCLUDED.pending_gaps, updated_at = NOW()",
             )
             .bind(&cp.subject_key)
             .bind(cp.newest_cursor)
             .bind(cp.oldest_cursor)
+            .bind(pending)
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
@@ -1406,7 +1582,6 @@ impl StorageRepository for PostgresRedisStorage {
         tx.commit().await.map_err(db_err)?;
         Ok(metrics)
     }
-
     async fn fail_publish(&self, publish_id: &str, error: &str) -> Result<IngestMetrics> {
         let mut tx = self.pg.begin().await.map_err(db_err)?;
         let mut metrics = load_ingest_metrics_for_update(&mut tx).await?;
@@ -1687,6 +1862,111 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(db_err)?;
         Ok(())
+    }
+
+    async fn get_adapter_health(&self, adapter_key: &str) -> Result<Option<AdapterHealth>> {
+        let row = sqlx::query("SELECT * FROM adapter_health WHERE adapter_key = $1")
+            .bind(adapter_key)
+            .fetch_optional(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(row.as_ref().map(row_to_adapter_health))
+    }
+
+    async fn list_adapter_health(&self) -> Result<Vec<AdapterHealth>> {
+        let rows = sqlx::query("SELECT * FROM adapter_health ORDER BY adapter_key")
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.iter().map(row_to_adapter_health).collect())
+    }
+
+    async fn begin_adapter_call(
+        &self,
+        adapter_key: &str,
+        node_id: &str,
+        policy: &AdapterHealthPolicy,
+        now: DateTime<Utc>,
+    ) -> Result<AdapterCallDecision> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        sqlx::query(
+            "INSERT INTO adapter_health (adapter_key, updated_at) VALUES ($1, $2) \
+             ON CONFLICT (adapter_key) DO NOTHING",
+        )
+        .bind(adapter_key)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let row = sqlx::query("SELECT * FROM adapter_health WHERE adapter_key = $1 FOR UPDATE")
+            .bind(adapter_key)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let mut health = row_to_adapter_health(&row);
+        let decision = adapter_health_on_begin(&mut health, node_id, policy, now);
+        save_adapter_health(&mut tx, &health).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(decision)
+    }
+
+    async fn finish_adapter_call(
+        &self,
+        adapter_key: &str,
+        node_id: &str,
+        success: bool,
+        error: Option<&str>,
+        policy: &AdapterHealthPolicy,
+        now: DateTime<Utc>,
+    ) -> Result<AdapterHealth> {
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        sqlx::query(
+            "INSERT INTO adapter_health (adapter_key, updated_at) VALUES ($1, $2) \
+             ON CONFLICT (adapter_key) DO NOTHING",
+        )
+        .bind(adapter_key)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let row = sqlx::query("SELECT * FROM adapter_health WHERE adapter_key = $1 FOR UPDATE")
+            .bind(adapter_key)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let mut health = row_to_adapter_health(&row);
+        adapter_health_on_finish(&mut health, node_id, success, error, policy, now);
+        save_adapter_health(&mut tx, &health).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(health)
+    }
+
+    async fn reset_adapter_health(
+        &self,
+        adapter_key: &str,
+        node_id: &str,
+    ) -> Result<AdapterHealth> {
+        let now = Utc::now();
+        let mut tx = self.pg.begin().await.map_err(db_err)?;
+        sqlx::query(
+            "INSERT INTO adapter_health (adapter_key, updated_at) VALUES ($1, $2) \
+             ON CONFLICT (adapter_key) DO NOTHING",
+        )
+        .bind(adapter_key)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let row = sqlx::query("SELECT * FROM adapter_health WHERE adapter_key = $1 FOR UPDATE")
+            .bind(adapter_key)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let mut health = row_to_adapter_health(&row);
+        adapter_health_reset(&mut health, node_id, now);
+        save_adapter_health(&mut tx, &health).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(health)
     }
 
     async fn find_stale_resident_peers(&self, inactive_days: i64) -> Result<Vec<TgPeer>> {
@@ -3018,7 +3298,7 @@ impl StorageRepository for PostgresRedisStorage {
         let events = sqlx::query(
             "SELECT \
                COUNT(*) FILTER (WHERE event_type = 'impression')::bigint AS impressions, \
-               COUNT(*) FILTER (WHERE event_type = 'click')::bigint AS clicks \
+               COUNT(*) FILTER (WHERE event_type = 'ad_click')::bigint AS clicks \
              FROM traffic_events WHERE matched_keyword_norm = $1 AND placement <> '' AND occurred_at >= $2 AND occurred_at < $3",
         )
         .bind(&keyword_norm)
@@ -4122,6 +4402,7 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .unwrap_or_default();
         Ok(SystemMetrics {
+            adapter_health: self.list_adapter_health().await?,
             total_peers: peers as usize,
             total_documents: docs as usize,
             total_videos: videos as usize,
@@ -5141,6 +5422,68 @@ impl StorageRepository for PostgresRedisStorage {
             .collect())
     }
 
+    async fn peer_document_stats(
+        &self,
+        peer_ids: Option<&[i64]>,
+    ) -> Result<HashMap<i64, PeerDocumentStats>> {
+        if peer_ids.is_some_and(|ids| ids.is_empty()) {
+            return Ok(HashMap::new());
+        }
+        let count_rows = sqlx::query(
+            "SELECT peer_id, \
+                    COUNT(*) FILTER (WHERE status = 'indexed') AS indexed_docs, \
+                    COUNT(*) FILTER (WHERE status = 'hidden') AS hidden_docs \
+             FROM indexed_documents \
+             WHERE peer_id IS NOT NULL AND ($1::bigint[] IS NULL OR peer_id = ANY($1)) \
+             GROUP BY peer_id",
+        )
+        .bind(peer_ids)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        let mut out: HashMap<i64, PeerDocumentStats> = count_rows
+            .iter()
+            .filter_map(|row| {
+                Some((
+                    row.try_get::<i64, _>("peer_id").ok()?,
+                    PeerDocumentStats {
+                        indexed_docs: row
+                            .try_get::<i64, _>("indexed_docs")
+                            .unwrap_or(0)
+                            .max(0) as u64,
+                        hidden_docs: row
+                            .try_get::<i64, _>("hidden_docs")
+                            .unwrap_or(0)
+                            .max(0) as u64,
+                        ..Default::default()
+                    },
+                ))
+            })
+            .collect();
+        let latest_rows = sqlx::query(
+            "SELECT DISTINCT ON (peer_id) peer_id, published_at, message_id \
+             FROM indexed_documents \
+             WHERE peer_id IS NOT NULL AND status = 'indexed' \
+               AND doc_kind NOT IN ('channel', 'group') \
+               AND ($1::bigint[] IS NULL OR peer_id = ANY($1)) \
+             ORDER BY peer_id, published_at DESC, message_id DESC NULLS LAST",
+        )
+        .bind(peer_ids)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        for row in latest_rows {
+            let Ok(peer_id) = row.try_get::<i64, _>("peer_id") else {
+                continue;
+            };
+            if let Some(stats) = out.get_mut(&peer_id) {
+                stats.latest_post_at = row.try_get("published_at").ok().flatten();
+                stats.latest_message_id = row.try_get("message_id").ok().flatten();
+            }
+        }
+        Ok(out)
+    }
+
     async fn peer_first_indexed(&self, peer_ids: &[i64]) -> Result<HashMap<i64, DateTime<Utc>>> {
         if peer_ids.is_empty() {
             return Ok(HashMap::new());
@@ -5629,8 +5972,9 @@ impl StorageRepository for PostgresRedisStorage {
         let event_rows = sqlx::query(
             r#"
             SELECT to_char((COALESCE(occurred_at, received_at) AT TIME ZONE 'Asia/Shanghai')::date, 'YYYY-MM-DD') AS day,
+                   -- 原始每日事件计数，不计算 CTR；点击类事件合并展示为 click + ad_click。
                    COUNT(*) FILTER (WHERE event_type = 'impression')::bigint AS impressions,
-                   COUNT(*) FILTER (WHERE event_type = 'click')::bigint AS clicks
+                   COUNT(*) FILTER (WHERE event_type IN ('click', 'ad_click'))::bigint AS clicks
             FROM traffic_events
             WHERE LOWER(bot_username) = $1
               AND COALESCE(occurred_at, received_at) >= NOW() - ($2::int * INTERVAL '1 day')
@@ -7024,6 +7368,119 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(db_err)?;
         Ok(rows.iter().map(|r| (r.get::<String, _>("kw"), r.get::<i64, _>("n"))).collect())
+    }
+
+    async fn search_term_counts(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<SearchTermCount>> {
+        let rows = sqlx::query(
+            "SELECT CASE WHEN query_norm <> '' THEN query_norm ELSE lower(btrim(query_raw)) END AS term, \
+                    COUNT(*)::bigint AS searches, \
+                    COUNT(*) FILTER (WHERE result_count = 0)::bigint AS zero_results \
+             FROM search_logs \
+             WHERE created_at >= $1 AND created_at < $2 AND btrim(query_raw) <> '' \
+             GROUP BY 1 ORDER BY 1",
+        )
+        .bind(from)
+        .bind(to)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|row| SearchTermCount {
+                term: row.get("term"),
+                searches: row.get::<i64, _>("searches").max(0) as u64,
+                zero_results: row.get::<i64, _>("zero_results").max(0) as u64,
+            })
+            .collect())
+    }
+
+    async fn content_term_counts(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        groups: &[ContentTermGroupQuery],
+    ) -> Result<ContentTermCounts> {
+        let totals = sqlx::query(
+            "SELECT COUNT(*)::bigint AS total_docs, \
+                    COUNT(DISTINCT peer_id) FILTER (WHERE peer_id IS NOT NULL AND peer_id <> 0) AS total_peers \
+             FROM indexed_documents \
+             WHERE status = 'indexed' AND doc_kind NOT IN ('channel', 'group') \
+               AND published_at >= $1 AND published_at < $2",
+        )
+        .bind(from)
+        .bind(to)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        let total_docs = totals.try_get::<i64, _>("total_docs").unwrap_or(0).max(0) as u64;
+        let total_peers = totals.try_get::<i64, _>("total_peers").unwrap_or(0).max(0) as u64;
+
+        let mut group_ids: Vec<String> = Vec::new();
+        let mut terms: Vec<String> = Vec::new();
+        for group in groups {
+            let mut seen: Vec<String> = Vec::new();
+            for term in &group.terms {
+                let normalized = normalize_keyword(term);
+                if !normalized.is_empty() && !seen.contains(&normalized) {
+                    seen.push(normalized.clone());
+                    group_ids.push(group.group_id.clone());
+                    terms.push(normalized);
+                }
+            }
+        }
+        let mut found: HashMap<String, (u64, u64)> = HashMap::new();
+        if !group_ids.is_empty() {
+            let rows = sqlx::query(
+                "WITH term_rows AS ( \
+                    SELECT * FROM UNNEST($3::text[], $4::text[]) AS t(group_id, term) \
+                 ) \
+                 SELECT t.group_id, \
+                        COUNT(DISTINCT d.doc_id) AS matched_docs, \
+                        COUNT(DISTINCT d.peer_id) FILTER (WHERE d.peer_id IS NOT NULL AND d.peer_id <> 0) AS matched_peers \
+                 FROM indexed_documents d \
+                 JOIN term_rows t ON STRPOS(LOWER(d.title || ' ' || d.body), t.term) > 0 \
+                 WHERE d.status = 'indexed' AND d.doc_kind NOT IN ('channel', 'group') \
+                   AND d.published_at >= $1 AND d.published_at < $2 \
+                 GROUP BY t.group_id",
+            )
+            .bind(from)
+            .bind(to)
+            .bind(&group_ids)
+            .bind(&terms)
+            .fetch_all(&self.pg)
+            .await
+            .map_err(db_err)?;
+            for row in rows {
+                found.insert(
+                    row.get("group_id"),
+                    (
+                        row.try_get::<i64, _>("matched_docs").unwrap_or(0).max(0) as u64,
+                        row.try_get::<i64, _>("matched_peers").unwrap_or(0).max(0) as u64,
+                    ),
+                );
+            }
+        }
+        let groups = groups
+            .iter()
+            .map(|group| {
+                let (matched_docs, matched_peers) =
+                    found.get(&group.group_id).copied().unwrap_or((0, 0));
+                ContentTermMatchCount {
+                    group_id: group.group_id.clone(),
+                    matched_docs,
+                    matched_peers,
+                }
+            })
+            .collect();
+        Ok(ContentTermCounts {
+            total_docs,
+            total_peers,
+            groups,
+        })
     }
 
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()> {

@@ -2,13 +2,22 @@
 
 use async_trait::async_trait;
 use sousou_core::{
-    CatalogPersistStats, DocumentProjection, IndexCatalog, IndexJanitorReport, IndexedDocument, PublishReceipt, Result, RetentionPolicy,
+    CatalogPersistStats, DocumentProjection, IndexCatalog, IndexJanitorReport, IndexedDocument,
+    PeerIndexStats, PublishReceipt, Result, RetentionPolicy,
 };
+
+/// 轻量主体级索引统计端口（RI-05）：只读、不回写事实源。
+#[async_trait]
+pub trait IndexStatsPort: Send + Sync {
+    /// 按主体返回可检索文档数、最新非卡片内容时间与 message_id。
+    /// `peer_ids=None` 表示索引内全部主体；`Some(&[])` 返回空。
+    async fn peer_index_stats(&self, peer_ids: Option<&[i64]>) -> Result<Vec<PeerIndexStats>>;
+}
 
 /// 词法索引写 / 删端口。本地实现 = TantivyLexicalIndex；B09 远端实现 = HttpRemoteLexicalIndex。
 /// 端口异步化：网络 indexer 不得阻塞 search/ingest 运行时线程。
 #[async_trait]
-pub trait LexicalIndex: Send + Sync {
+pub trait LexicalIndex: IndexStatsPort + Send + Sync {
     async fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>>;
     async fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<Option<PublishReceipt>>;
     async fn upsert_document_projected(

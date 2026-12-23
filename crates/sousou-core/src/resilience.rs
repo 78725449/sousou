@@ -48,6 +48,7 @@ pub fn classify_search_error(err: &SousouError) -> SearchFailureKind {
         SousouError::Index(msg) if msg.to_ascii_lowercase().contains("timeout") => {
             SearchFailureKind::Timeout
         }
+        SousouError::AdapterUnavailable(_) => SearchFailureKind::SourceUnavailable,
         SousouError::Crawler(_) | SousouError::Index(_) | SousouError::Internal(_) => {
             SearchFailureKind::Internal
         }

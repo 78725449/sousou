@@ -87,11 +87,11 @@
 
 ## TD-011 Bot 内联结果蓝字链接点击不可观测
 
-- **状态**：已知边界（不做短链改造）
-- **发现时间**：2026-12-17
-- **位置**：`sousou-bot` 搜索结果渲染（原生 `<a href="https://t.me/...">`）；`search_tasks` / `search_task_events`
-- **现状**：Bot 结果使用 Telegram 原生链接包装，用户点击外链不会回调我们的 Bot；`search_task_events` 只记录 callback 翻页/筛选与 MiniApp `open_result`。`/api/search/task-event` 负责 MiniApp 点击归因。
-- **处理方向**：如未来必须统计 Bot 端外链点击，需引入自有跳转短链/中转页并评估成本；当前不做，避免为统计引入额外链路。
+- **状态**：已知边界（Bot 原帖不中转）；MiniApp 结果打开已单独上报
+- **发现时间**：2026-12-17（2026-12-23 更新）
+- **位置**：`sousou-bot` 搜索结果渲染（原生 `<a href="https://t.me/...">`）；`sousou-admin` `feed.js` / `/api/search/result-open`；`traffic_events`
+- **现状**：Bot 结果使用 Telegram 原生链接包装，用户点击外链不会回调我们的 Bot，仍不可观测；统一事件写入 `traffic_events`（旧 `search_task_events` 已并入）。MiniApp 普通结果在直开前可上报 `miniapp_result_open`（独立语义，不代表 Telegram 到达）；自然结果仍 `click_observable=false`、不写 `click`。
+- **处理方向**：不为 Bot 端外链引入短链/中转页；如未来必须统计 Bot 点击，再评估成本。MiniApp 打开事件仅作观测，不改评分/学习信号。
 
 ## TD-012 itboy 式完整群管能力尚未接入执行层
 

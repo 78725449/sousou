@@ -928,7 +928,7 @@ async fn keyword_traffic_snapshot_dedupes_task_logs_and_feeds_rank_quotes() {
             ..TrafficEvent::default()
         };
         let click = TrafficEvent {
-            event_type: TRAFFIC_EVENT_CLICK.to_string(),
+            event_type: TRAFFIC_EVENT_AD_CLICK.to_string(),
             search_task_id: None,
             dedupe_key: None,
             ..event.clone()

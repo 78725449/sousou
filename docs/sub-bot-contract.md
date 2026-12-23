@@ -51,6 +51,7 @@
   7. 通过该子 Bot 尝试向用户私聊推送使用规则（`sub_bot::usage_rules`）；若用户尚未 /start 子 Bot，则在系统 BOT 回执中附上规则全文。
   - 兼容：旧消息的 `a:bot.clone:start` 回调直接返回同一克隆页（不再发第二层提示）；`/cancel` 可清理遗留的 `PendingInput::CloneBotToken`。
 - 每个用户最多 `MAX_SUB_BOTS_PER_USER = 3` 个；同一 Bot 不能重复绑定给其他用户。
+- **BotFather 人工配置**：克隆 Bot 的所有者必须自行在 @BotFather 开启 `/setinline`（如需 Inline 查询）与 `/setinlinefeedback`（100% 或至少 10%）；平台无法代改。未开启时 Telegram 不发送 `chosen_inline_result`，该 Bot 的 Inline 选中不会被记录为 `inline_chosen`。
 - 绑定、改名、后台保存全局资料均复用 `profile::push_to_token`，不另写推送逻辑。
 
 ## 5. 资料守卫（使用规则执行）

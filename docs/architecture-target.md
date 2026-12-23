@@ -1,7 +1,7 @@
-# 目标架构与里程碑决策（2026-12-21 锁定，2026-12-22 增补）
+# 目标架构与里程碑决策（2026-12-21 锁定，2026-12-22 增补，2026-12-23 后续计划）
 
 > 定位：这是项目长期架构、业务目标与分阶段实施的**唯一总纲**。与旧文档、旧实现或旧注释冲突时，以本文及后续单点契约为准；实现层面坚持唯一实现，不保留平行兼容路径。
-> 版本：2026-12-21 统一定稿；2026-12-22 增补「1.2 精华借鉴方向」「2.2 统一标注层」「6 阶段 7（P0 执行包）」，并落地 E01 统一 `ProductSurface` / `ProductPipelineConfig` / `ProductPipelineReport`、D01 抓取执行通道统一为 `FetchAdapter` / `FetchRegistry`；来源审计见 `docs/reference-essence-audit-2026-12-22.md`。 2026-12-22 架构偏差排查见 `docs/architecture-gap-audit-2026-12-22.md`（28 项 GAP，修复顺序 R0–R5）。
+> 版本：2026-12-21 统一定稿；2026-12-22 增补「1.2 精华借鉴方向」「2.2 统一标注层」「6 阶段 7（P0 执行包）」，并落地 E01 统一 `ProductSurface` / `ProductPipelineConfig` / `ProductPipelineReport`、D01 抓取执行通道统一为 `FetchAdapter` / `FetchRegistry`；来源审计见 `docs/reference-essence-audit-2026-12-22.md`。 2026-12-22 架构偏差排查见 `docs/architecture-gap-audit-2026-12-22.md`（28 项 GAP，修复顺序 R0–R5）。2026-12-23 增补「10.1 参考项目启发后续计划」（RI-01~RI-08 全部完成，见 `docs/reference-inspiration-plan-2026-12-23.md`）。
 >
 > **实现状态图例（2026-12-21 逐项核对代码后标注）**：✅ 已落地并有测试 ｜ 🟡 部分落地 / 逻辑形态（能跑，但不是最终多节点或可插拔形态）｜ 📋 仅设计位（代码中尚无对应实现）｜ ⚠️ 口径偏差（实现与本文目标不一致，待收口）
 > 状态以当前仓库 `main` 为准；每完成或调整一项，必须同步改标记，避免把设计稿当成现状。
@@ -98,8 +98,12 @@ Tantivy Segment/Searcher  → IndexSplit 内部实现 / IndexSnapshot
 
 | 端口 | 第一节点实现 | 未来适配器 | 现状（2026-12-23） |
 |---|---|---|---|
-| `SourceAdapter` | 候选来源：雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot / 文本导入 | 更多平台与来源 | ✅ 核心：`CrawlSource` + `SourceAdapter` / `SourceRegistry`，第三方执行与候选池/队列已接 |
-| `FetchAdapter` | WebMirror / MTProto 邀请 / 文章抽取 / Bot 增量 | 更多取数执行通道 | ✅ `sousou-crawler::fetch_adapter`：`FetchChannel` + `FetchInput` / `FetchOutput` + `FetchAdapter` / `FetchRegistry`；调度器已改为注册表路由，Bot 增量共用同一契约 |
+| `SourceAdapter` | 候选来源：雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot / 文本导入 | 更多平台与来源 | ✅ 核心：`CrawlSource` + `SourceAdapter` / `SourceRegistry`，第三方执行与候选池/队列已接；RI-02 已接共享健康/熔断 |
+| `FetchAdapter` | WebMirror / MTProto 邀请 / 文章抽取 / Bot 增量 | 更多取数执行通道 | ✅ `sousou-crawler::fetch_adapter`：`FetchChannel` + `FetchInput` / `FetchOutput` + `FetchAdapter` / `FetchRegistry`；调度器已改为注册表路由，Bot 增量共用同一契约；RI-02 已接共享健康/熔断 |
+| `AnalyzerProfile` | `jieba_v1`（默认，mapping v5）/ `multilingual_v1`（实验，mapping v6） | ICU 原生或其他多语言分析器（新 profile/version） | ✅ RI-04：`AnalyzerProfileSpec` + `AnalyzerAdapter` + `TantivyAnalyzer`；固定回归集基准见 `docs/analyzer-profiles.md`；默认未切换 |
+| `IndexStatsPort` | 本地 Tantivy 统计 / 分片合并 / 远端 HTTP indexer 代理 | 更多索引后端（向量/对象存储）统计 | ✅ RI-05：`PeerIndexStats` + DB `peer_document_stats` + `/api/admin/index/reconcile`；只读对账，契约见 `docs/index-stats.md` |
+| `TrendMetric` / `TermGroupRegistry` | 需求 `search_logs` + 供给 `indexed_documents` 真实分母；内置词族 v1 | 运营可编辑词族、更多趋势指标/画像特征 | ✅ RI-06：`sousou-core::trend` + Memory/PG 聚合 + `/api/admin/trends` + Dashboard 面板；不接入排序/查询注入，契约见 `docs/trend-metrics.md` |
+| `ScoringExperiment` | 真实 Tantivy BM25（默认）/ 离线 ConstScore+IDF 对照 | 真实回放后评估短帖专用或融合变体 | ✅ RI-07：`ScoringExperimentMode` + 固定 7 文档/4 查询 + `rank_const_idf`；仅离线，默认 `ScoringPolicy` 未改，契约见 `docs/scoring-experiment.md` |
 | `CrawlCompletionPolicy` | ChannelFull / GroupProfile | 运营商/来源特有完成策略 | ✅ `sousou-crawler::completion`：频道有界历史 / 群组档案+活跃样本；F 后置写入并通知 |
 | `IndexWriter` / `IndexReader` | 本地 Tantivy / Qdrant | 对象存储、Quickwit、远程 Indexer | ✅ B02：写端口 `LexicalIndex` / `VectorIndex`（`TantivyLexicalIndex` / `HybridVectorStore` 实现），读端口 `CandidateSource` / `CandidateSnapshot` + `RemoteLeafClient`；`SearchEngine::from_ports` 可注入远端 stub；B08 已落远端 searcher HTTP leaf 服务/客户端；B09 已落远端 indexer HTTP 写服务/客户端（`SOUSOU_REMOTE_INDEXER_URL` + `/api/index/lexical/*`）；物理 IndexSplit 仍 📋 |
 | `SearchCoordinator` / `LeafSearcher` | 本地单节点 | 多节点 fan-out、远程 searcher | ✅ B03/B08：`SearchPlan` + `SearchCoordinator` + `LeafSearcher` 本地 fan-out，`RemoteLeafClient` 可替换；真实远端 searcher HTTP leaf（`/api/index/leaf/retrieve` + `HttpRemoteLeafClient` + `SOUSOU_REMOTE_LEAVES`）已落并通过端到端测试 |
@@ -228,7 +232,7 @@ BotInstance / CloneBotSurface / SubjectCollector
 | 质量价值 | 值不值得看 | quality_tier / low_quality / lure / short_preview / originality / completeness |
 | 安全风险 | 红线与违规（可继续扩细分，带 source + score） | safety_redline / csam_suspect / adult / nsfw / violence / illegal / gambling / fraud / keyword_stuffing / spam / ad_solicitation / impersonation |
 | 关系结构 | 重复与来源关系 | content_cluster_id / duplicate / forward_of / similar_peers |
-| 行为反馈 | 用户侧信号投影 | impression / click / like / not_interested / report / fatigue |
+| 行为反馈 | 用户侧信号投影 | impression / click / inline_chosen / miniapp_like / ad_click / not_interested / report / fatigue |
 | 运营人工 | 人审与运营 | editorial_category / rating_tier / review_reason / featured / pinned |
 
 **五类内容适配器 + 一个主体聚合器**：
@@ -511,3 +515,20 @@ Node 0（当前）
 - ~~**搜索管线副作用同步执行**~~（E02 已收口：`SideEffectPort` + Sync/Deferred 分类 + `bot_jobs` 持久化队列 worker + 超时降级 + `SystemMetrics.side_effect` 可观测）。
 - **测试缺口**：B10 已覆盖 writer→remote indexer→root 双 HTTP leaf 闭环与并发重复写入幂等；B12 已覆盖物理 sharded split 发布/路由（`sharded_split.rs`）；📋 双节点并发共享 session/已看并发仍缺；split catalog 聚合、剪枝预算、remote leaf（B08）与 remote indexer（B09）鉴权/写入测试与 stub fail-open 已有测试。
 - **小修已收口（2026-12-21）**：D/E/F/G 配额已从写死 `[4,3,2,1]` 收敛为 `app_settings.tier_quotas_defg`（JSON `[D,E,F,G]`，启动时载入搜索管线、发现页与日报，非法/缺失回退默认）；⚠️ 后台可视编辑入口尚未提供（待系统设置页统一收口）。
+
+### 10.1 参考项目启发后续计划（2026-12-23 采纳；RI-01~RI-08 全部完成）
+
+> 来源：`docs/reference-inspiration-plan-2026-12-23.md`。此项不是原 28 项 GAP，不改变当前已收口结论、既有评分公式、`video` 基线、用户面交互契约与星索式直链结果卡；仅登记为后续计划，开工前需补实际影响面与验收基线。
+
+| ID | 后续计划 | 建议顺序 | 主要落点 |
+|---|---|---|---|
+| RI-01 | ✅ 入口链接归一化与多候选扇出（明文 + `MessageEntity` 隐藏链接；一消息多候选拆独立任务） | P1 小修先行 | `sousou-core` 统一解析、`sousou-bot` 入口、`sousou-crawler` 候选提取 |
+| RI-02 | ✅ 适配器健康与熔断契约（共享状态、多节点单探针、后台观测与人工恢复；契约见 `docs/adapter-health.md`） | P1 稳定性主线 | `sousou-core` 适配器健康端口、`sousou-crawler` Source/Fetch 适配器、`sousou-admin` 指标/后台 |
+| RI-03 | ✅ 增量同步：缺口回填与变更缓冲（`pending_gaps` + 有界 `?before=` 回填 + 发布前覆盖/发布后回放 + 删除墓碑 + 租约围栏；契约见 `docs/incremental-sync.md`） | P1 采集正确性主线 | `sousou-core` 同步契约、`sousou-crawler` WebMirror/调度器、`sousou-storage`/`sousou-index` 发布口 |
+| RI-04 | ✅ AnalyzerProfile 多语言分词适配器（可选 `multilingual_v1` + 映射/目录隔离 + 固定回归集基准；默认 `jieba_v1` 未切换，契约见 `docs/analyzer-profiles.md`） | P2 评估后立项 | `sousou-core` 映射/profile、`sousou-index` analyzer/lexical/sharded、基准脚本与测试 |
+| RI-05 | ✅ 主体级索引统计与对账（`IndexStatsPort` + DB 计数/最新内容 + 只读对账 API/Dashboard；契约见 `docs/index-stats.md`） | P2 | `sousou-core`/`sousou-storage`/`sousou-index`/`sousou-admin` |
+| RI-06 | ✅ 趋势指标契约 + TermGroup 词族（需求/供给分离；真实分母；版本化内置只读 v1；契约见 `docs/trend-metrics.md`） | P2，非搜索阻塞 | `sousou-core` trend/taxonomy、`sousou-storage` 聚合、`sousou-admin` 分析接口/面板 |
+| RI-07 | ✅ 短消息打分对照实验（`ConstScore + IDF` vs 真实 BM25，固定集开关与报告；默认 ScoringPolicy 未改，契约见 `docs/scoring-experiment.md`） | P3 研究项 | `sousou-algo` 实验公式/报告、`sousou-index` 真实 BM25 对照、示例与回归 |
+| RI-08 | ✅ 点击反馈口径与覆盖补齐（`inline_chosen` / `miniapp_like` / `miniapp_result_open` / `ad_click` / 深链到达与分 surface 漏斗；MiniApp 结果打开独立上报） | P1，先核对配置、再拆口径 | `sousou-core` traffic 漏斗、`sousou-bot` Inline、`sousou-admin` 事件/Dashboard/MiniApp、`sousou-storage` 广告点击兼容 |
+
+**明确不采纳**：TG-Radar 单进程/动态插件热加载/照搬 `admin_jobs`；tg_searcher 的 Whoosh 语法、单机内存分页、逐条 commit；tg-keyword-trends 的 Telegram 原生搜索与 `max-min+1` 估算；Chinses-search-for-TG 的 SQLite `LIKE`、混表、存储频道转发、伪断点续传。详细边界与验收见计划文档。

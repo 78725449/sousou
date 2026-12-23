@@ -14,6 +14,9 @@ pub enum SousouError {
     #[error("crawler error: {0}")]
     Crawler(String),
 
+    #[error("adapter unavailable: {0}")]
+    AdapterUnavailable(String),
+
     #[error("safety sentinel blocked content: {0}")]
     SafetyBlocked(String),
 

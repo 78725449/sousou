@@ -9,7 +9,7 @@ use crate::ports::LexicalIndex;
 use async_trait::async_trait;
 use chrono::Utc;
 use sousou_core::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 pub struct ShardedLexicalIndex {
@@ -20,14 +20,36 @@ pub struct ShardedLexicalIndex {
 impl ShardedLexicalIndex {
     /// 打开 N 个物理 shard；dir_path = Some(root) 时为 `<root>/shard-i`，各 shard 拥有独立 catalog.json。
     pub fn open(dir_path: Option<&str>, shard_count: usize) -> Result<Self> {
+        Self::open_with_profile(dir_path, shard_count, active_analyzer_profile())
+    }
+
+    pub fn open_with_profile(
+        dir_path: Option<&str>,
+        shard_count: usize,
+        profile: AnalyzerProfileSpec,
+    ) -> Result<Self> {
+        let effective_root = dir_path.map(|root| profile.effective_index_dir(root));
+        Self::open_at_with_profile(effective_root.as_deref(), shard_count, profile)
+    }
+
+    /// 打开已经解析好 profile 物理根目录的分片索引。
+    pub(crate) fn open_at_with_profile(
+        root: Option<&str>,
+        shard_count: usize,
+        profile: AnalyzerProfileSpec,
+    ) -> Result<Self> {
         let shard_count = shard_count.max(1);
         let mut shards = Vec::with_capacity(shard_count);
         let mut shard_names = Vec::with_capacity(shard_count);
         for index in 0..shard_count {
             let name = format!("shard-{index}");
-            let shard_dir = dir_path
-                .map(|root| format!("{}/{}", root.trim_end_matches('/'), name));
-            let shard = TantivyLexicalIndex::open_or_in_ram_for_shard(shard_dir.as_deref(), Some(&name))?;
+            let shard_dir = root.map(|root| format!("{}/{}", root.trim_end_matches('/'), name));
+            let shard = TantivyLexicalIndex::open_at_with_profile(
+                shard_dir.as_deref(),
+                sousou_core::index_delete_grace(),
+                Some(&name),
+                profile.clone(),
+            )?;
             shards.push(shard);
             shard_names.push(name);
         }
@@ -61,7 +83,7 @@ impl ShardedLexicalIndex {
         let active_split = active_splits.first().cloned();
         Some(IndexCatalog {
             index_name: LEXICAL_INDEX_NAME.to_string(),
-            doc_mapping_version: LEXICAL_MAPPING_VERSION,
+            doc_mapping_version: active_splits.first().map(|s| s.doc_mapping_version).unwrap_or(LEXICAL_MAPPING_VERSION),
             active_split,
             active_splits,
             history: Vec::new(),
@@ -213,6 +235,27 @@ impl CandidateSnapshot for ShardedLexicalSnapshot {
         shard.retrieve(query, request, limit).await
     }
 }
+#[async_trait]
+impl crate::ports::IndexStatsPort for ShardedLexicalIndex {
+    async fn peer_index_stats(&self, peer_ids: Option<&[i64]>) -> Result<Vec<PeerIndexStats>> {
+        let mut merged: BTreeMap<i64, PeerIndexStats> = BTreeMap::new();
+        for shard in &self.shards {
+            for stats in shard.collect_peer_index_stats(peer_ids)? {
+                merge_peer_index_stats(&mut merged, stats);
+            }
+        }
+        if let Some(ids) = peer_ids {
+            for peer_id in ids {
+                merged.entry(*peer_id).or_insert_with(|| PeerIndexStats {
+                    peer_id: *peer_id,
+                    ..Default::default()
+                });
+            }
+        }
+        Ok(merged.into_values().collect())
+    }
+}
+
 #[async_trait]
 impl LexicalIndex for ShardedLexicalIndex {
     async fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>> {

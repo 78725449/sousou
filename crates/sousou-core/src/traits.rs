@@ -6,9 +6,12 @@ use crate::earning::{
     SearchRewardCandidate,
 };
 use crate::models::*;
+use crate::incremental_sync::CrawlSyncChange;
 use crate::annotation::DocumentProjection;
 use crate::index_contract::{IndexCatalog, IndexSplit, PublishReceipt};
+use crate::index_stats::PeerDocumentStats;
 use crate::user::{UserPreference, UserSession};
+use crate::trend::{ContentTermCounts, ContentTermGroupQuery, SearchTermCount};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use chrono::{DateTime, Utc};
@@ -203,7 +206,14 @@ pub trait StorageRepository: Send + Sync {
     async fn enqueue_crawl_task(&self, task: CrawlTask) -> Result<bool>;
     /// 采集检查点（newest_cursor 增量刷新 / oldest_cursor 历史回填）。
     async fn get_crawl_checkpoint(&self, subject_key: &str) -> Result<Option<CrawlCheckpoint>>;
-    async fn upsert_crawl_checkpoint(&self, checkpoint: &CrawlCheckpoint) -> Result<()>;
+    /// RI-03：写入双游标 + 待回填缺口；传 lease 时只允许当前未过期租约持有者回写（返回 false = 围栏拒绝）。
+    async fn upsert_crawl_checkpoint(&self, checkpoint: &CrawlCheckpoint, lease: Option<&TaskLease>) -> Result<bool>;
+    /// RI-03：追加源侧删除/编辑事件（按 dedupe_key 幂等）；同一变更在回填窗口后只回放一次。
+    async fn append_crawl_sync_change(&self, change: &CrawlSyncChange) -> Result<CrawlSyncChange>;
+    async fn list_pending_crawl_sync_changes(&self, subject_key: &str, limit: usize) -> Result<Vec<CrawlSyncChange>>;
+    /// 主体全部 delete 墓碑（含已应用），防止旧回填/重试把已删除文档复活。
+    async fn list_crawl_sync_deletions(&self, subject_key: &str) -> Result<Vec<CrawlSyncChange>>;
+    async fn mark_crawl_sync_changes_applied(&self, subject_key: &str, ids: &[i64]) -> Result<usize>;
 
     // --- 发布锁、发布日志与阶段指标（P0-8 / B07）---
     /// 获取跨节点发布锁（带 TTL 租约）。已被其他 owner 占用且未过期时返回 `None`。
@@ -218,6 +228,7 @@ pub trait StorageRepository: Send + Sync {
         run: &PublishRunSummary,
         checkpoint: Option<&CrawlCheckpoint>,
         samples_ms: &[u64],
+        lease: Option<&TaskLease>,
     ) -> Result<IngestMetrics>;
     /// 标记发布失败（不推进 checkpoint），累加失败指标供后台定位。
     async fn fail_publish(&self, publish_id: &str, error: &str) -> Result<IngestMetrics>;
@@ -262,6 +273,34 @@ pub trait StorageRepository: Send + Sync {
         flood_wait_until: Option<DateTime<Utc>>,
     ) -> Result<()>;
     async fn find_stale_resident_peers(&self, inactive_days: i64) -> Result<Vec<TgPeer>>;
+
+    // --- Adapter health (RI-02; shared across nodes) ---
+    async fn get_adapter_health(&self, adapter_key: &str) -> Result<Option<crate::adapter_health::AdapterHealth>>;
+    async fn list_adapter_health(&self) -> Result<Vec<crate::adapter_health::AdapterHealth>>;
+    /// Atomically acquire permission to call an adapter (cooldown / single half-open probe).
+    async fn begin_adapter_call(
+        &self,
+        adapter_key: &str,
+        node_id: &str,
+        policy: &crate::adapter_health::AdapterHealthPolicy,
+        now: DateTime<Utc>,
+    ) -> Result<crate::adapter_health::AdapterCallDecision>;
+    /// Atomically record a permitted call outcome and return the resulting health row.
+    async fn finish_adapter_call(
+        &self,
+        adapter_key: &str,
+        node_id: &str,
+        success: bool,
+        error: Option<&str>,
+        policy: &crate::adapter_health::AdapterHealthPolicy,
+        now: DateTime<Utc>,
+    ) -> Result<crate::adapter_health::AdapterHealth>;
+    /// Manual recovery: clear failures/circuit/probe and return to healthy.
+    async fn reset_adapter_health(
+        &self,
+        adapter_key: &str,
+        node_id: &str,
+    ) -> Result<crate::adapter_health::AdapterHealth>;
 
     // --- Blacklist & Safety ---
     async fn is_peer_blacklisted(&self, peer_id: i64, username: Option<&str>) -> Result<bool>;
@@ -555,6 +594,12 @@ pub trait StorageRepository: Send + Sync {
     async fn find_peer_by_username(&self, username: &str) -> Result<Option<TgPeer>>;
     /// Per-peer post statistics (cards excluded) for the content-quality score.
     async fn peer_content_stats(&self) -> Result<HashMap<i64, ContentStats>>;
+    /// RI-05：按主体汇总 DB 可索引覆盖（status=indexed / hidden）供词法索引对账；只读事实查询。
+    /// `peer_ids=None` 表示全部主体，`Some(&[])` 返回空。
+    async fn peer_document_stats(
+        &self,
+        peer_ids: Option<&[i64]>,
+    ) -> Result<HashMap<i64, PeerDocumentStats>>;
     /// Earliest `indexed_at` per peer (first time indexed), used by the newcomer ranking.
     async fn peer_first_indexed(&self, peer_ids: &[i64]) -> Result<HashMap<i64, DateTime<Utc>>>;
     /// Stores recomputed content-quality scores; leaves `updated_at` alone (derived data).
@@ -865,6 +910,19 @@ pub trait StorageRepository: Send + Sync {
         to: DateTime<Utc>,
         limit: usize,
     ) -> Result<Vec<(String, i64)>>;
+    /// RI-06 需求侧趋势：按时间窗聚合非空查询的搜索次数与零结果次数（不替代 hot_keywords）。
+    async fn search_term_counts(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<SearchTermCount>>;
+    /// RI-06 供给侧趋势：按时间窗统计可索引非卡片文档的真实分母与词族命中。
+    async fn content_term_counts(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        groups: &[ContentTermGroupQuery],
+    ) -> Result<ContentTermCounts>;
     /// R-25: search log with branch / section / result source / bot profile.
     #[allow(clippy::too_many_arguments)]
     async fn record_search_log_ext(

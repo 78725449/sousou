@@ -62,6 +62,7 @@ redis = { version = "1.8", features = ["tokio-comp", "connection-manager"] }
 # Search & AI Embeddings
 tantivy = "0.27"
 jieba-rs = "0.11"
+unicode-normalization = "0.1"
 fastembed = { version = "7.8", default-features = false, features = ["onnx", "ort-download-binaries-rustls-tls", "hf-hub-rustls-tls", "fancy-regex"] }
 qdrant-client = { version = "1.20", default-features = false, features = ["serde"] }
 

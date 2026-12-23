@@ -247,8 +247,25 @@ async function openTrackedToken(token, fallbackUrl) {
   if (fallbackUrl) openLink(fallbackUrl);
 }
 
+// MiniApp 普通结果直开前上报：同源 fetch keepalive，失败静默；不等待、不中转、不改直开原帖。
+function reportMiniAppResultOpen(docId) {
+  if (!initData || !docId) return;
+  const taskId = Number(state.search && state.search.taskId);
+  if (!Number.isFinite(taskId) || taskId <= 0) return;
+  try {
+    const req = fetch('/api/search/result-open', {
+      method: 'POST',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': initData },
+      body: JSON.stringify({ doc_id: String(docId), task_id: taskId }),
+    });
+    if (req && typeof req.catch === 'function') req.catch(() => {});
+  } catch (_) { /* 上报失败不阻塞打开原帖 */ }
+}
+
 // 结果链接直连采集到的 t.me 链接（Telegram 原生跳到帖子/频道/群组），不做中转。
-function openResultLink(raw) {
+function openResultLink(raw, docId) {
+  reportMiniAppResultOpen(docId);
   if (raw) openLink(raw);
 }
 
@@ -378,7 +395,7 @@ function videoHitCard(hit) {
     h('div', { class: 'v-badges' },
       h('span', { class: 'v-pill', text: '▶ 视频' }),
       dur ? h('span', { class: 'v-pill dur', text: `⏱ ${dur}` }) : null),
-    h('button', { type: 'button', class: 'v-title', onclick: () => openResultLink(d.url) },
+    h('button', { type: 'button', class: 'v-title', onclick: () => openResultLink(d.url, d.doc_id) },
       h('span', { text: d.title || d.peer_title || '未命名视频' }),
       h('span', { class: 'v-open', text: '↗' })),
     h('div', { class: 'v-foot' },
@@ -398,7 +415,7 @@ function sourceNameNode(d) {
 function hitPost(hit) {
   const d = hit.document || {};
   if (d.doc_kind === 'video') return videoHitCard(hit);
-  const open = h('button', { type: 'button', class: 'open-tg act-btn', text: '原帖 ↗', onclick: () => openResultLink(d.url) });
+  const open = h('button', { type: 'button', class: 'open-tg act-btn', text: '原帖 ↗', onclick: () => openResultLink(d.url, d.doc_id) });
   const kindLabel = KIND_LABELS[d.doc_kind] || d.doc_kind || '';
 
   return h('article', { class: 'post' },
@@ -411,7 +428,7 @@ function hitPost(hit) {
           : null,
         d.peer_username ? h('span', { class: 'handle', text: `@${d.peer_username}` }) : null),
       open),
-    h('a', { class: 'post-title', href: d.url || '#', title: '点击跳转到来源', onclick: (e) => { e.preventDefault(); openResultLink(d.url); }, text: d.title || '' }),
+    h('a', { class: 'post-title', href: d.url || '#', title: '点击跳转到来源', onclick: (e) => { e.preventDefault(); openResultLink(d.url, d.doc_id); }, text: d.title || '' }),
     h('div', { class: 'actions' },
       likeButton(d),
       h('span', { class: 'act-btn', text: `🔁 ${Number(d.forwards) || 0}` }),

@@ -4308,6 +4308,7 @@ dependencies = [
  "tantivy",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "uuid",
 ]
 

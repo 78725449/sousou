@@ -97,4 +97,9 @@ button to `PUBLIC_BASE_URL/feed` automatically; no webhook is needed.
 
 For group search, disable privacy mode for the bot in BotFather (`/setprivacy`
 -> Disable) and re-add it to existing groups. Inline search needs `/setinline`;
-it is not required for private or group search.
+it is not required for private or group search. To receive `chosen_inline_result`
+updates, also set `/setinlinefeedback` to 100% (or at least 10%) for **every**
+system Bot and for each user-cloned Bot (the owner must do this in their own
+BotFather; the platform cannot set it). Without it, Inline selections are not
+recorded as `inline_chosen` events; ordinary Bot/MiniApp result links stay
+direct `t.me` links and are intentionally untracked.

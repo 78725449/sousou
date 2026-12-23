@@ -7,13 +7,17 @@
 //! 由它们产出的雪球候选、相似频道候选，以及第三方关键词 / 搜索群 / Bot 候选
 //! 都汇入同一候选池（`discovery_links`）→ 收录采集队列（`crawl_submissions`）。
 
+use crate::adapter_health::{adapter_health_key, AdapterCallDecision, AdapterHealthPolicy};
 use crate::models::DiscoveryLink;
+use crate::traits::StorageRepository;
 use crate::{Result, SousouError};
 use async_trait::async_trait;
+use chrono::Utc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
+use url::Url;
 
 /// 采集来源 / 候选来源类型。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -215,6 +219,8 @@ pub struct DiscoveryRequest {
     pub target: Option<String>,
     /// 适配器专属选项（max_pages / reply_timeout_secs / send_start / bound_account …）
     pub options: serde_json::Value,
+    /// 入口消息实体携带的额外 URL（Telegram `text_link` 隐藏 URL、`url` 实体文本等）。
+    pub entity_urls: Vec<String>,
 }
 
 impl DiscoveryRequest {
@@ -263,11 +269,32 @@ pub trait SourceAdapter: Send + Sync {
 #[derive(Default)]
 pub struct SourceRegistry {
     adapters: Vec<Arc<dyn SourceAdapter>>,
+    health: Option<AdapterHealthContext>,
+}
+
+struct AdapterHealthContext {
+    storage: Arc<dyn StorageRepository>,
+    node_id: String,
+    policy: AdapterHealthPolicy,
 }
 
 impl SourceRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// 启用 RI-02 共享健康/熔断：生产注册表由调度器注入 storage/node/policy。
+    pub fn with_health(
+        mut self,
+        storage: Arc<dyn StorageRepository>,
+        node_id: impl Into<String>,
+        policy: AdapterHealthPolicy,
+    ) -> Self {
+        self.health = Some(AdapterHealthContext {
+            storage,
+            node_id: node_id.into(),
+            policy,
+        });
+        self
     }
     pub fn register(&mut self, adapter: Arc<dyn SourceAdapter>) {
         self.adapters.push(adapter);
@@ -299,15 +326,47 @@ impl SourceRegistry {
                 kind.code()
             ))
         })?;
-        adapter.discover(request).await
+        let Some(health) = &self.health else {
+            return adapter.discover(request).await;
+        };
+        let key = adapter_health_key("source", kind.code());
+        let decision = health
+            .storage
+            .begin_adapter_call(&key, &health.node_id, &health.policy, Utc::now())
+            .await?;
+        if let AdapterCallDecision::Skip { retry_after } = decision {
+            let suffix = retry_after
+                .map(|until| format!(" retry_after={}", until.to_rfc3339()))
+                .unwrap_or_default();
+            return Err(SousouError::AdapterUnavailable(format!(
+                "source adapter {} circuit open{}",
+                kind.code(),
+                suffix
+            )));
+        }
+        let result = adapter.discover(request).await;
+        let error = result.as_ref().err().map(ToString::to_string);
+        let _ = health
+            .storage
+            .finish_adapter_call(
+                &key,
+                &health.node_id,
+                result.is_ok(),
+                error.as_deref(),
+                &health.policy,
+                Utc::now(),
+            )
+            .await;
+        result
     }
     /// 依次执行已注册适配器；单个适配器失败不阻断其它适配器。
     pub async fn discover(&self, request: &DiscoveryRequest) -> Vec<(CrawlSource, Vec<DiscoveryLink>)> {
         let mut out = Vec::new();
-        for adapter in &self.adapters {
-            if let Ok(links) = adapter.discover(request).await {
+        let kinds: Vec<CrawlSource> = self.adapters.iter().map(|a| a.kind()).collect();
+        for kind in kinds {
+            if let Ok(links) = self.discover_one(&kind, request).await {
                 if !links.is_empty() {
-                    out.push((adapter.kind(), links));
+                    out.push((kind, links));
                 }
             }
         }
@@ -315,7 +374,7 @@ impl SourceRegistry {
     }
 }
 
-/// 文本链接适配器：从导入清单 / Bot 回复 / 搜索群消息提取公开用户名（t.me / @username）。
+/// 文本链接适配器：从导入清单 / Bot 回复 / 搜索群消息提取 Telegram 公开用户名与私密邀请链接。
 pub struct TextLinkSource;
 
 #[async_trait]
@@ -328,7 +387,7 @@ impl SourceAdapter for TextLinkSource {
     }
     async fn discover(&self, request: &DiscoveryRequest) -> Result<Vec<DiscoveryLink>> {
         let provider = request.provider_or("text");
-        Ok(extract_text_links(&request.query)
+        Ok(extract_link_candidates(&request.query, &request.entity_urls)
             .into_iter()
             .map(|mut link| {
                 link.source = CrawlSource::Import;
@@ -339,67 +398,295 @@ impl SourceAdapter for TextLinkSource {
     }
 }
 
-/// 同步解析器（供异步适配器与单测复用）：只提取公开用户名，不解析私密邀请 / 机器人链接。
-pub fn extract_text_links(query: &str) -> Vec<DiscoveryLink> {
+/// Telegram 候选目标的规范化形态（不是主体事实，仅用于入口去重与转任务）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TelegramLinkTarget {
+    PublicUsername(String),
+    PrivateInviteHash(String),
+}
+
+impl TelegramLinkTarget {
+    pub fn canonical_string(&self) -> String {
+        match self {
+            Self::PublicUsername(username) => format!("@{username}"),
+            Self::PrivateInviteHash(hash) => format!("https://t.me/+{hash}"),
+        }
+    }
+
+    /// 写入 `DiscoveryLink.username` 的规范值：公开用户名小写，邀请 hash 保留大小写并带 `+`。
+    pub fn discovery_username(&self) -> String {
+        match self {
+            Self::PublicUsername(username) => username.clone(),
+            Self::PrivateInviteHash(hash) => format!("+{hash}"),
+        }
+    }
+
+    fn dedupe_key(&self) -> String {
+        match self {
+            Self::PublicUsername(username) => format!("u:{username}"),
+            Self::PrivateInviteHash(hash) => format!("i:{hash}"),
+        }
+    }
+}
+
+/// 解析单条入口输入（允许裸用户名；用于 `/submit`、后台手工提交等单目标入口）。
+/// 邀请 hash 区分大小写，公开用户名按 Telegram 规则归一为小写。
+pub fn parse_telegram_link_target(raw: &str) -> Option<TelegramLinkTarget> {
+    canonicalize_telegram_target(clean_link_token(raw), true)
+}
+
+/// 从普通文本扫描 Telegram 目标（只接受显式 `@username` / `t.me` 链接，不把英文单词当用户名）。
+pub fn extract_telegram_link_targets(text: &str) -> Vec<TelegramLinkTarget> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for raw in query.split_whitespace() {
-        let Some(username) = public_username_from_raw(raw) else {
-            continue;
-        };
-        if seen.insert(username.clone()) {
-            out.push(DiscoveryLink {
-                keyword: String::new(),
-                source: CrawlSource::Import,
-                provider: "text".to_string(),
-                username,
-                kind: "channel".to_string(),
-                harvest_state: "pending".to_string(),
-                ..Default::default()
-            });
+    for raw in collect_embedded_link_tokens(text) {
+        if let Some(target) = canonicalize_telegram_target(&raw, false) {
+            if seen.insert(target.dedupe_key()) {
+                out.push(target);
+            }
         }
     }
     out
 }
 
+/// 统一入口链接提取：明文 + 实体 URL（Telegram `text_link` 隐藏 URL / `url` 文本），
+/// 规范化公开用户名与邀请链接并按目标去重。实体 URL 不局限于公开频道，私密邀请只作为候选记录，
+/// 后续是否可抓仍由既有能力/权限门禁决定。
+pub fn extract_link_candidates(text: &str, entity_urls: &[String]) -> Vec<DiscoveryLink> {
+    let mut targets = extract_telegram_link_targets(text);
+    let mut seen: HashSet<String> = targets.iter().map(TelegramLinkTarget::dedupe_key).collect();
+    for raw in entity_urls {
+        if let Some(target) = canonicalize_telegram_target(clean_link_token(raw), false) {
+            if seen.insert(target.dedupe_key()) {
+                targets.push(target);
+            }
+        }
+    }
+    targets
+        .into_iter()
+        .map(|target| DiscoveryLink {
+            keyword: String::new(),
+            source: CrawlSource::Import,
+            provider: "text".to_string(),
+            username: target.discovery_username(),
+            kind: "channel".to_string(),
+            harvest_state: "pending".to_string(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// 兼容既有调用：只读取明文中的公开用户名与邀请链接。
+pub fn extract_text_links(query: &str) -> Vec<DiscoveryLink> {
+    extract_link_candidates(query, &[])
+}
+
 /// 从一段原始 token / URL 解析公开用户名（大小写归一，拒绝私密邀请与非资源路径）。
 pub fn public_username_from_raw(raw: &str) -> Option<String> {
-    let cleaned = raw.trim_matches(|c: char| {
+    match parse_telegram_link_target(raw)? {
+        TelegramLinkTarget::PublicUsername(username) => Some(username),
+        TelegramLinkTarget::PrivateInviteHash(_) => None,
+    }
+}
+
+fn clean_link_token(raw: &str) -> &str {
+    raw.trim().trim_matches(|c: char| {
         matches!(
             c,
-            ',' | '.' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\''
+            ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>'
+                | '"' | '\'' | '，' | '。' | '；' | '：' | '！' | '？' | '（' | '）' | '【' | '】'
+                | '、'
         )
-    });
-    let lower = cleaned.to_ascii_lowercase();
-    let rest = if let Some(pos) = lower.find("t.me/") {
-        &cleaned[pos + 5..]
-    } else if let Some(pos) = lower.find("telegram.me/") {
-        &cleaned[pos + 12..]
-    } else if let Some(rest) = cleaned.strip_prefix('@') {
-        rest
-    } else {
+    })
+}
+
+fn is_url_delimiter(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '<' | '>' | '"' | '\'' | ',' | ';' | ')' | ']' | '}' | '，' | '。' | '；' | '：'
+                | '！' | '？' | '）' | '】' | '》' | '、'
+        )
+}
+
+fn collect_embedded_link_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+
+    // 1) 普通空白分隔 token（含 @username / t.me / https://t.me）。
+    for raw in text.split_whitespace() {
+        let token = clean_link_token(raw);
+        if !token.is_empty() {
+            out.push(token.to_string());
+        }
+    }
+
+    let lower = text.to_ascii_lowercase();
+    let mut consumed: Vec<(usize, usize)> = Vec::new();
+
+    // 2) 中文/标点紧贴的显式 http(s) URL：保留完整 host 供后续校验。
+    for scheme in ["https://", "http://"] {
+        let mut from = 0usize;
+        while let Some(rel) = lower[from..].find(scheme) {
+            let start = from + rel;
+            let end = text[start..]
+                .char_indices()
+                .find(|(_, c)| is_url_delimiter(*c))
+                .map(|(i, _)| start + i)
+                .unwrap_or(text.len());
+            if end > start {
+                out.push(text[start..end].to_string());
+                consumed.push((start, end));
+            }
+            from = end.max(start + scheme.len());
+            if from >= lower.len() {
+                break;
+            }
+        }
+    }
+
+    // 3) 无 scheme 的裸 t.me / telegram.me 链接，跳过已经由完整 URL 覆盖的片段。
+    for needle in ["t.me/", "telegram.me/"] {
+        let mut from = 0usize;
+        while let Some(rel) = lower[from..].find(needle) {
+            let start = from + rel;
+            let inside_consumed = consumed
+                .iter()
+                .any(|(s, e)| start >= *s && start < *e);
+            let boundary_ok = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| c.is_whitespace() || is_url_delimiter(c) || matches!(c, '(' | '[' | '{'));
+            let end = text[start..]
+                .char_indices()
+                .find(|(_, c)| is_url_delimiter(*c))
+                .map(|(i, _)| start + i)
+                .unwrap_or(text.len());
+            if !inside_consumed && boundary_ok && end > start {
+                out.push(text[start..end].to_string());
+            }
+            from = end.max(start + needle.len());
+            if from >= lower.len() {
+                break;
+            }
+        }
+    }
+
+    // 4) 文本内的 @username（允许中文标点后紧跟；email 中的 @ 不当作候选）。
+    let mut previous: Option<char> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch == '@' && previous.is_none_or(|p| !p.is_ascii_alphanumeric() && p != '_') {
+            let rest = &text[idx + 1..];
+            let len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            if len > 0 {
+                out.push(format!("@{}", &rest[..len]));
+            }
+        }
+        previous = Some(ch);
+    }
+
+    out
+}
+
+fn canonicalize_telegram_target(raw: &str, allow_bare: bool) -> Option<TelegramLinkTarget> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return None;
-    };
-    let rest = rest
-        .strip_prefix("s/")
-        .or_else(|| rest.strip_prefix("S/"))
-        .unwrap_or(rest);
-    let u = rest
-        .split(|c| c == '/' || c == '?' || c == '#')
-        .next()
-        .unwrap_or("")
-        .trim();
-    if u.is_empty()
-        || u.starts_with('+')
-        || u.len() < 4
-        || u.len() > 32
-        || u.eq_ignore_ascii_case("joinchat")
-        || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        || !u.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+    }
+    if let Some(rest) = trimmed.strip_prefix('@') {
+        return valid_public_username(rest).map(TelegramLinkTarget::PublicUsername);
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let looks_like_tme = lower.starts_with("t.me/")
+        || lower.starts_with("www.t.me/")
+        || lower.starts_with("telegram.me/")
+        || lower.starts_with("www.telegram.me/")
+        || lower.starts_with("//t.me/")
+        || lower.starts_with("//www.t.me/")
+        || lower.starts_with("//telegram.me/")
+        || lower.starts_with("//www.telegram.me/");
+    let looks_like_http = lower.starts_with("http://") || lower.starts_with("https://");
+
+    if looks_like_tme || looks_like_http {
+        let with_scheme = if looks_like_http {
+            trimmed.to_string()
+        } else if lower.starts_with("//") {
+            format!("https:{trimmed}")
+        } else {
+            format!("https://{trimmed}")
+        };
+        let url = Url::parse(&with_scheme).ok()?;
+        let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+        if !matches!(
+            host.as_str(),
+            "t.me" | "www.t.me" | "telegram.me" | "www.telegram.me"
+        ) {
+            return None;
+        }
+        let segments: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+        let idx = if segments
+            .first()
+            .is_some_and(|s| s.eq_ignore_ascii_case("s"))
+        {
+            1
+        } else {
+            0
+        };
+        let first = *segments.get(idx)?;
+        if first.eq_ignore_ascii_case("joinchat") {
+            let hash = *segments.get(idx + 1)?;
+            return valid_invite_hash(hash)
+                .then(|| TelegramLinkTarget::PrivateInviteHash(hash.to_string()));
+        }
+        if let Some(hash) = first.strip_prefix('+') {
+            return valid_invite_hash(hash)
+                .then(|| TelegramLinkTarget::PrivateInviteHash(hash.to_string()));
+        }
+        if is_reserved_tme_path(first) {
+            return None;
+        }
+        return valid_public_username(first).map(TelegramLinkTarget::PublicUsername);
+    }
+
+    if allow_bare {
+        return valid_public_username(trimmed).map(TelegramLinkTarget::PublicUsername);
+    }
+    None
+}
+
+fn valid_public_username(raw: &str) -> Option<String> {
+    let username = raw.trim().to_ascii_lowercase();
+    if !(4..=32).contains(&username.len())
+        || !username
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+        || !username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        || is_reserved_tme_path(&username)
     {
         return None;
     }
-    Some(u.to_ascii_lowercase())
+    Some(username)
+}
+
+fn valid_invite_hash(hash: &str) -> bool {
+    (10..=64).contains(&hash.len())
+        && hash
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn is_reserved_tme_path(path: &str) -> bool {
+    matches!(
+        path.to_ascii_lowercase().as_str(),
+        "s" | "c" | "joinchat" | "addstickers" | "addemoji" | "share" | "iv" | "proxy"
+            | "socks" | "setlanguage" | "login" | "boost" | "addlist"
+    )
 }
 
 #[cfg(test)]
@@ -420,9 +707,9 @@ mod tests {
     }
 
     #[test]
-    fn text_link_source_extracts_unique_public_usernames_only() {
+    fn text_link_source_extracts_public_usernames_and_invites_without_duplicates() {
         let links = extract_text_links(
-            "看 @alpha_chan https://t.me/beta_chan t.me/beta_chan/123 t.me/+privateInvite @alpha_chan https://telegram.me/s/gamma_chan",
+            "看 @alpha_chan https://t.me/beta_chan t.me/beta_chan/123 t.me/+privateInvite123 @alpha_chan https://telegram.me/s/gamma_chan",
         );
         let names: Vec<String> = links.into_iter().map(|l| l.username).collect();
         assert_eq!(
@@ -430,8 +717,63 @@ mod tests {
             vec![
                 "alpha_chan".to_string(),
                 "beta_chan".to_string(),
+                "+privateInvite123".to_string(),
                 "gamma_chan".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn link_candidates_read_hidden_entity_urls_and_dedupe() {
+        let links = extract_link_candidates(
+            "看 @Alpha_Chan 和 https://t.me/Beta_Chan/123，以及 @alpha_chan",
+            &[
+                "https://t.me/hidden_chan".to_string(),
+                "https://t.me/alpha_chan".to_string(),
+                "https://t.me/+InviteHashAbCdEf12345".to_string(),
+                "https://example.com/not-telegram".to_string(),
+            ],
+        );
+        let names: Vec<String> = links.into_iter().map(|l| l.username).collect();
+        assert_eq!(
+            names,
+            vec![
+                "alpha_chan".to_string(),
+                "beta_chan".to_string(),
+                "hidden_chan".to_string(),
+                "+InviteHashAbCdEf12345".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_link_anchor_without_visible_url_is_extracted() {
+        let links = extract_link_candidates("点击这里", &["https://t.me/hidden_chan".to_string()]);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].username, "hidden_chan");
+        assert_eq!(links[0].crawl_target(), "@hidden_chan");
+    }
+
+    #[test]
+    fn invite_hash_keeps_case_when_building_crawl_target() {
+        let target = parse_telegram_link_target("https://t.me/+AbCdEfGhIjKlMnOp").unwrap();
+        assert_eq!(target.canonical_string(), "https://t.me/+AbCdEfGhIjKlMnOp");
+        let link = extract_link_candidates("", &["t.me/joinchat/AbCdEfGhIjKl".to_string()]).remove(0);
+        assert_eq!(link.username, "+AbCdEfGhIjKl");
+        assert_eq!(link.crawl_target(), "https://t.me/+AbCdEfGhIjKl");
+    }
+
+    #[test]
+    fn single_target_parser_keeps_bare_username_support_for_existing_submit() {
+        assert_eq!(
+            parse_telegram_link_target("alpha_chan"),
+            Some(TelegramLinkTarget::PublicUsername("alpha_chan".to_string()))
+        );
+        assert_eq!(
+            parse_telegram_link_target("https://t.me/+AbCdEfGhIjKlMnOp"),
+            Some(TelegramLinkTarget::PrivateInviteHash(
+                "AbCdEfGhIjKlMnOp".to_string()
+            ))
         );
     }
 

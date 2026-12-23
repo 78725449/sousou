@@ -196,7 +196,7 @@ export async function renderDiscoveryMetrics(params = new URLSearchParams()) {
   };
   const kpis = kpiRow([
     { label: `曝光（近 ${days} 天）`, value: fmtNum(data.impressions || 0), hint: '发现页推荐与分类页曝光（统一 traffic_events）' },
-    { label: '点击', value: fmtNum(data.clicks || 0), hint: '推荐深链点击 / 打开内容 / 点赞' },
+    { label: '点击', value: fmtNum(data.clicks || 0), hint: '推荐深链点击 / 打开内容' },
     { label: '不感兴趣', value: fmtNum(data.not_interested || 0), hint: '反馈闭环：已从该用户发现页过滤' },
   ]);
   const table = dataTable({

@@ -4,7 +4,9 @@
 use super::*;
 
 /// Inline feedback (enable with BotFather /setinlinefeedback): the result a user
-/// actually picked is a click signal for ranking.
+/// actually picked is recorded as the semantic `inline_chosen` traffic event. `record_click`
+/// also updates the internal ranking/taste signal; that mixed learning counter is not a
+/// clean funnel click metric (see `summarize_traffic_funnel`).
 pub(super) async fn handle_chosen_inline_result(
     r: ChosenInlineResult,
     ctx: BotRuntimeContext,
@@ -40,7 +42,7 @@ pub(super) async fn handle_chosen_inline_result(
                 EntryKind::InlineQuery,
                 r.from.full_name(),
             );
-            let mut event = TrafficEvent::new(TRAFFIC_EVENT_CLICK, &actor, &trace)
+            let mut event = TrafficEvent::new(TRAFFIC_EVENT_INLINE_CHOSEN, &actor, &trace)
                 .with_attribution(AttributionLevel::Direct)
                 .with_surface("inline_query")
                 .with_target("doc", doc.doc_id.clone(), doc.url.clone());

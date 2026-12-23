@@ -7,7 +7,7 @@ use crate::keyword::normalize_keyword;
 use crate::models::{IndexedDocument, SearchTask};
 use crate::traffic::{
     TrafficEvent, TRAFFIC_EVENT_CLICK, TRAFFIC_EVENT_CONTENT_OPEN, TRAFFIC_EVENT_IMPRESSION,
-    TRAFFIC_EVENT_LIKE,
+    TRAFFIC_EVENT_INLINE_CHOSEN, TRAFFIC_EVENT_MINAPP_LIKE, TRAFFIC_EVENT_MINAPP_RESULT_OPEN,
 };
 use crate::traits::StorageRepository;
 use chrono::{DateTime, Duration, Utc};
@@ -79,7 +79,7 @@ pub fn normalize_user_preference(mut pref: UserPreference) -> UserPreference {
 /// 统一用户信号：由 `search_tasks`（发起搜索）与 `traffic_events`（曝光/点击/打开/点赞）投影而来。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct UserSignal {
-    /// search | impression | click | content_open | like | other
+    /// search | impression | click | content_open | inline_chosen | miniapp_like | other
     pub kind: String,
     #[serde(default)]
     pub keyword: String,
@@ -159,10 +159,12 @@ pub struct UserSeenState {
 
 pub fn signal_weight_for_event(event_type: &str) -> f64 {
     match event_type {
-        TRAFFIC_EVENT_LIKE => 2.5,
-        TRAFFIC_EVENT_CLICK => 2.0,
+        TRAFFIC_EVENT_MINAPP_LIKE => 2.5,
+        TRAFFIC_EVENT_INLINE_CHOSEN | TRAFFIC_EVENT_CLICK => 2.0,
         TRAFFIC_EVENT_CONTENT_OPEN => 1.5,
         "search" => 1.0,
+        // MiniApp 结果打开仅用于可观测漏斗，不进入学习信号。
+        TRAFFIC_EVENT_MINAPP_RESULT_OPEN => 0.0,
         // 曝光只是触达，不代表偏好；保留极小权重用于统一投影/计数
         TRAFFIC_EVENT_IMPRESSION => 0.05,
         _ => 0.2,
@@ -215,6 +217,10 @@ pub fn project_user_signals(
         if event.tg_user_id != Some(tg_user_id) {
             continue;
         }
+        let weight = signal_weight_for_event(&event.event_type);
+        if weight <= 0.0 {
+            continue;
+        }
         let doc_id = if event.target_kind == "doc" && !event.target_ref.trim().is_empty() {
             Some(event.target_ref.clone())
         } else {
@@ -227,7 +233,7 @@ pub fn project_user_signals(
             peer_id: None,
             doc_kind: None,
             surface: event.surface.clone(),
-            weight: signal_weight_for_event(&event.event_type),
+            weight,
             occurred_at: event_time(event),
         });
     }
@@ -313,7 +319,10 @@ pub fn build_user_behavior_profile(
             if let Some(doc) = docs.get(&event.target_ref) {
                 let positive = matches!(
                     kind_name,
-                    TRAFFIC_EVENT_CLICK | TRAFFIC_EVENT_CONTENT_OPEN | TRAFFIC_EVENT_LIKE
+                    TRAFFIC_EVENT_CLICK
+                        | TRAFFIC_EVENT_CONTENT_OPEN
+                        | TRAFFIC_EVENT_INLINE_CHOSEN
+                        | TRAFFIC_EVENT_MINAPP_LIKE
                 );
                 if positive {
                     *category_weights
@@ -408,7 +417,11 @@ pub fn build_user_seen_state(
         if event.target_kind == "doc" && !event.target_ref.trim().is_empty() {
             let positive = matches!(
                 event.event_type.as_str(),
-                TRAFFIC_EVENT_IMPRESSION | TRAFFIC_EVENT_CLICK | TRAFFIC_EVENT_CONTENT_OPEN | TRAFFIC_EVENT_LIKE
+                TRAFFIC_EVENT_IMPRESSION
+                    | TRAFFIC_EVENT_CLICK
+                    | TRAFFIC_EVENT_CONTENT_OPEN
+                    | TRAFFIC_EVENT_INLINE_CHOSEN
+                    | TRAFFIC_EVENT_MINAPP_LIKE
             );
             if positive {
                 seen_docs.insert(event.target_ref.clone());
@@ -578,6 +591,13 @@ mod tests {
         assert!(!profile.keyword_affinity.iter().any(|(k, _)| k == "旧关键词"));
         assert_eq!(profile.peer_affinity[0].0, -11);
         assert_eq!(profile.signal_count, 4, "2 recent tasks + 2 recent events");
+    }
+
+    #[test]
+    fn new_semantic_events_keep_positive_signal_weights() {
+        assert_eq!(signal_weight_for_event(TRAFFIC_EVENT_INLINE_CHOSEN), 2.0);
+        assert_eq!(signal_weight_for_event(TRAFFIC_EVENT_MINAPP_LIKE), 2.5);
+        assert_eq!(signal_weight_for_event(TRAFFIC_EVENT_MINAPP_RESULT_OPEN), 0.0);
     }
 
     #[test]

@@ -74,6 +74,8 @@ pub struct ThreeChannelCrawler {
     /// Links are only followed from peers with at least this many members (admin seeds
     /// excepted), which starves networks of tiny spam groups that link to each other.
     min_members_expand: i32,
+    /// RI-03：单次刷新用于缺口回填的最大消息预算（复用历史抓取上限）。
+    backfill_max_messages: usize,
 }
 
 /// Counts from a curation pass over already-indexed peers.
@@ -106,25 +108,33 @@ enum Twins {
 impl ThreeChannelCrawler {
     pub async fn new(config: &AppConfig, engine: Arc<SearchEngine>) -> Arc<Self> {
         let mtproto_pool = MtprotoAccountPool::initialize(config, engine.storage.clone()).await;
-        let sources = Arc::new(crate::discovery_sources::builtin_registry(mtproto_pool.clone()));
+        let node_id = std::env::var("COLLECTOR_NODE_ID")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "node-0".to_string());
+        let adapter_policy = AdapterHealthPolicy::from_env();
+        let sources = Arc::new(
+            crate::discovery_sources::builtin_registry(mtproto_pool.clone())
+                .with_health(engine.storage.clone(), node_id.clone(), adapter_policy),
+        );
         let web_mirror = Arc::new(WebMirrorScraper::new(config.crawler_max_history_messages));
         let articles = Arc::new(ArticleExtractor::new());
-        let fetch = Arc::new(crawler_registry(
-            web_mirror.clone(),
-            mtproto_pool.clone(),
-            articles.clone(),
-        ));
+        let fetch = Arc::new(
+            crawler_registry(
+                web_mirror.clone(),
+                mtproto_pool.clone(),
+                articles.clone(),
+            )
+            .with_health(engine.storage.clone(), node_id.clone(), adapter_policy),
+        );
         Arc::new(Self {
             engine,
             mtproto_pool,
             sources,
             fetch,
             last_discovery_cycle_at: AtomicU64::new(0),
-            node_id: std::env::var("COLLECTOR_NODE_ID")
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "node-0".to_string()),
+            node_id,
             notify_bot_username: config.bot_endpoints.first().map(|b| b.username.clone()),
             enable_similar_fission: config.crawler_enable_similar_channels,
             join_private_invites: config.crawler_join_private_invites,
@@ -135,6 +145,7 @@ impl ThreeChannelCrawler {
             ),
             min_members_index: env_i32("CRAWLER_MIN_MEMBERS", 100),
             min_members_expand: env_i32("CRAWLER_EXPAND_MIN_MEMBERS", 500),
+            backfill_max_messages: config.crawler_max_history_messages.max(1),
             reviewer: AiReviewer::from_env().map(|r| {
                 info!("AI curation enabled (model {})", r.model());
                 Arc::new(r)
@@ -190,14 +201,14 @@ impl ThreeChannelCrawler {
 
     /// 直接执行（后台“立即抓取”/后台进程内调用）：按 target 记录结果。
     pub async fn crawl(&self, task: &CrawlTask) -> Result<usize> {
-        let result = self.process(&task.target, &task.source, &task.stage).await;
+        let result = self.process(&task.target, &task.source, &task.stage, None).await;
         self.record_crawl_outcome(task, None, &result).await;
         Self::into_crawl_result(result)
     }
 
     /// 通过统一任务租约领取的任务：完成/失败按 TaskLease 围栏回写（多节点可接管）。
     pub async fn crawl_claimed(&self, lease: &TaskLease, task: &CrawlTask) -> Result<usize> {
-        let result = self.process(&task.target, &task.source, &task.stage).await;
+        let result = self.process(&task.target, &task.source, &task.stage, Some(lease)).await;
         self.record_crawl_outcome(task, Some(lease), &result).await;
         Self::into_crawl_result(result)
     }
@@ -239,7 +250,13 @@ impl ThreeChannelCrawler {
         }
     }
 
-    async fn process(&self, raw_target: &str, source: &CrawlSource, stage: &str) -> Result<CrawlOutcome> {
+    async fn process(
+        &self,
+        raw_target: &str,
+        source: &CrawlSource,
+        stage: &str,
+        lease: Option<&TaskLease>,
+    ) -> Result<CrawlOutcome> {
         let explicit = source.is_explicit();
         let Some(parsed) = SnowballTarget::parse_single(raw_target) else {
             return Err(SousouError::Crawler(format!(
@@ -381,7 +398,7 @@ impl ThreeChannelCrawler {
                     verdict.clone()
                 };
                 // 浅收录（G）只抓首屏；人工确认后的全量收录（F）才抓历史。
-                let output = if is_full && !held {
+                let mut output = if is_full && !held {
                     self.fetch
                         .fetch_subject(FetchInput::public_history(
                             uname.clone(),
@@ -402,7 +419,57 @@ impl ThreeChannelCrawler {
                         )));
                     }
                 }
-                let checkpoint_to_commit = self.build_checkpoint(&checkpoint_key, &output, is_full, checkpoint.as_ref());
+                // RI-03：刷新发现“旧水位 → 新首屏”之间的消息缺口时，做一次有界区间回填；
+                // 剩余缺口留在 checkpoint.pending_gaps，下次刷新继续。全量阶段清空缺口。
+                let mut pending_gaps = if is_full {
+                    Vec::new()
+                } else {
+                    checkpoint
+                        .as_ref()
+                        .map(|c| c.pending_gaps.clone())
+                        .unwrap_or_default()
+                };
+                if kind == AccountKind::Channel && !held && !is_full {
+                    let watermark = checkpoint.as_ref().map(|c| c.newest_cursor).unwrap_or(0);
+                    let observed: Vec<i64> = output
+                        .documents
+                        .iter()
+                        .filter_map(|d| d.message_id)
+                        .collect();
+                    if let Some(gap) = detect_message_gap(watermark, &observed) {
+                        pending_gaps = merge_crawl_gaps(&pending_gaps, [gap]);
+                    }
+                    if let Some(gap) = pending_gaps.last().copied() {
+                        let backfill = self
+                            .fetch
+                            .fetch_subject(FetchInput::public_backfill(
+                                uname.clone(),
+                                output.clone(),
+                                gap.high.saturating_add(1),
+                                gap.low,
+                                self.backfill_max_messages,
+                            ))
+                            .await?;
+                        let fetched_ids: Vec<i64> = backfill
+                            .documents
+                            .iter()
+                            .filter_map(|d| d.message_id)
+                            .collect();
+                        let remaining = advance_crawl_gap(gap, &fetched_ids);
+                        pending_gaps.retain(|g| *g != gap);
+                        if let Some(remaining) = remaining {
+                            pending_gaps = merge_crawl_gaps(&pending_gaps, [remaining]);
+                        }
+                        crate::incremental_sync::merge_backfill_output(&mut output, backfill);
+                    }
+                }
+                let checkpoint_to_commit = self.build_checkpoint(
+                    &checkpoint_key,
+                    &output,
+                    is_full,
+                    checkpoint.as_ref(),
+                    pending_gaps,
+                );
                 let peer_title = output.peer.title.clone();
 
                 let mut peer = output.peer.clone();
@@ -436,7 +503,7 @@ impl ThreeChannelCrawler {
 
                 // 全量入库：赌场 / 诈骗等有害帖子不再在这里预丢弃，由统一门禁分类、
                 // 默认隐藏并打标，保留为后续聚类风控的数据面。
-                let docs: Vec<IndexedDocument> = output
+                let mut docs: Vec<IndexedDocument> = output
                     .documents
                     .into_iter()
                     .map(|mut d| {
@@ -446,34 +513,53 @@ impl ThreeChannelCrawler {
                         d
                     })
                     .collect();
-                // 浅收录 G 只建卡片 + 首屏样本索引；人工确认的 F 全量收录才补齐历史内容。
+                // 浅收录 G 建卡片 + 首屏；F 全量补齐历史；刷新命中缺口时会额外并入本轮回填文档。
                 let count = if !held {
-                    let batch: Vec<IndexedDocument> = if is_full {
-                        docs
-                    } else {
-                        docs.into_iter().take(20).collect()
-                    };
+                    crate::incremental_sync::apply_pending_overlay(
+                        self.engine.storage.as_ref(),
+                        &checkpoint_key,
+                        &mut docs,
+                    )
+                    .await?;
                     match self
                         .engine
                         .publish_documents_with_checkpoint(
-                            batch,
+                            docs,
                             Some(&checkpoint_to_commit),
                             &self.node_id,
+                            lease,
                         )
                         .await
                     {
-                        Ok(outcome) => 1 + outcome.stored,
+                        Ok(outcome) => {
+                            // 回填/发布期间积压的删除或编辑在本批次发布后按序回放；
+                            // 删除墓碑优先于本批次写入，回填后的旧数据不会再复活已删内容。
+                            crate::incremental_sync::replay_subject_changes(
+                                self.engine.as_ref(),
+                                &checkpoint_key,
+                                &self.node_id,
+                                lease,
+                            )
+                            .await?;
+                            1 + outcome.stored
+                        }
                         Err(e) => return Err(e),
                     }
                 } else {
-                    // 待人工审核的主体不入索引，但已经完成本次巡检；保留旧行为推进检查点。
-                    if let Err(e) = self
+                    // 待人工审核的主体不入索引，但已经完成本次巡检；检查点回写同样受租约围栏保护。
+                    match self
                         .engine
                         .storage
-                        .upsert_crawl_checkpoint(&checkpoint_to_commit)
+                        .upsert_crawl_checkpoint(&checkpoint_to_commit, lease)
                         .await
                     {
-                        warn!("could not update crawl checkpoint for {checkpoint_key}: {e}");
+                        Ok(true) => {}
+                        Ok(false) => warn!(
+                            "crawl task lease lost; checkpoint rejected for {checkpoint_key}"
+                        ),
+                        Err(e) => {
+                            warn!("could not update crawl checkpoint for {checkpoint_key}: {e}");
+                        }
                     }
                     0
                 };
@@ -569,6 +655,7 @@ impl ThreeChannelCrawler {
                         provider: Some(format!("@{uname}")),
                         target: None,
                         options: serde_json::Value::Null,
+                        entity_urls: Vec::new(),
                     };
                     match self
                         .sources
@@ -641,6 +728,7 @@ impl ThreeChannelCrawler {
         output: &WebMirrorCrawlOutput,
         is_full: bool,
         existing: Option<&CrawlCheckpoint>,
+        pending_gaps: Vec<CrawlGap>,
     ) -> CrawlCheckpoint {
         let prev_newest = existing.map(|c| c.newest_cursor).unwrap_or(0);
         let prev_oldest = existing.map(|c| c.oldest_cursor).unwrap_or(0);
@@ -664,6 +752,7 @@ impl ThreeChannelCrawler {
             subject_key: key.to_string(),
             newest_cursor,
             oldest_cursor,
+            pending_gaps: merge_crawl_gaps(&pending_gaps, std::iter::empty()),
             updated_at: Some(chrono::Utc::now()),
         }
     }

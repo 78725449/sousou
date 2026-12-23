@@ -150,6 +150,46 @@ pub async fn lexical_facets(
     }
 }
 
+pub async fn lexical_stats(
+    State(st): State<crate::AdminState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(resp) = authorize(&st, &headers) {
+        return resp;
+    }
+    let peer_ids = match q.get("peer_ids").map(|raw| raw.trim()) {
+        None => None,
+        Some("") => Some(Vec::new()),
+        Some(raw) => {
+            let mut ids = Vec::new();
+            for part in raw.split(',') {
+                match part.trim().parse::<i64>() {
+                    Ok(id) => ids.push(id),
+                    Err(_) => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "error": "invalid peer_ids; expected comma-separated integers"
+                            })),
+                        )
+                            .into_response();
+                    }
+                }
+            }
+            Some(ids)
+        }
+    };
+    match st.engine.lexical.peer_index_stats(peer_ids.as_deref()).await {
+        Ok(stats) => (StatusCode::OK, Json(stats)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn lexical_janitor(
     State(st): State<crate::AdminState>,
     headers: HeaderMap,

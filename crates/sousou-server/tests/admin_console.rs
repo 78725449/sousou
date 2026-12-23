@@ -152,6 +152,163 @@ async fn overview_exposes_ingest_stage_and_publish_metrics() {
 }
 
 #[tokio::test]
+async fn analytics_funnel_keeps_surface_and_event_semantics_separate() {
+    let h = Harness::start().await;
+    let base = || TrafficEvent {
+        occurred_at: Some(chrono::Utc::now()),
+        received_at: Some(chrono::Utc::now()),
+        ..TrafficEvent::default()
+    };
+    let mut ad_impression = TrafficEvent {
+        event_type: TRAFFIC_EVENT_IMPRESSION.to_string(),
+        surface: "search".to_string(),
+        target_kind: "ad_order".to_string(),
+        order_id: Some(9),
+        ..base()
+    };
+    ad_impression.campaign_id = None;
+    let ad_click = TrafficEvent {
+        event_type: TRAFFIC_EVENT_AD_CLICK.to_string(),
+        surface: "redirect".to_string(),
+        target_kind: "ad_order".to_string(),
+        order_id: Some(9),
+        ..base()
+    };
+    let events = vec![
+        TrafficEvent {
+            event_type: TRAFFIC_EVENT_SERVED.to_string(),
+            surface: "search_results".to_string(),
+            target_kind: "doc".to_string(),
+            target_ref: "doc-1".to_string(),
+            ..base()
+        },
+        TrafficEvent {
+            event_type: TRAFFIC_EVENT_IMPRESSION.to_string(),
+            surface: "search_results".to_string(),
+            target_kind: "doc".to_string(),
+            target_ref: "doc-1".to_string(),
+            ..base()
+        },
+        ad_impression,
+        TrafficEvent {
+            event_type: TRAFFIC_EVENT_CLICK.to_string(),
+            surface: "search_callback".to_string(),
+            ..base()
+        },
+        TrafficEvent {
+            event_type: TRAFFIC_EVENT_INLINE_CHOSEN.to_string(),
+            surface: "inline_query".to_string(),
+            target_kind: "doc".to_string(),
+            target_ref: "doc-1".to_string(),
+            ..base()
+        },
+        TrafficEvent {
+            event_type: TRAFFIC_EVENT_MINAPP_LIKE.to_string(),
+            surface: "miniapp_like".to_string(),
+            target_kind: "doc".to_string(),
+            target_ref: "doc-1".to_string(),
+            ..base()
+        },
+        TrafficEvent {
+            event_type: TRAFFIC_EVENT_MINAPP_RESULT_OPEN.to_string(),
+            surface: "miniapp_result".to_string(),
+            target_kind: "doc".to_string(),
+            target_ref: "doc-1".to_string(),
+            ..base()
+        },
+        ad_click,
+        TrafficEvent {
+            event_type: TRAFFIC_EVENT_BOT_START.to_string(),
+            surface: "deep_link".to_string(),
+            ..base()
+        },
+    ];
+    h.storage.record_traffic_events(&events).await.unwrap();
+
+    let (status, body) = h.admin("GET", "/api/admin/analytics?days=7", None).await;
+    assert_eq!(status, 200, "{body}");
+    let f = &body["funnel"];
+    assert_eq!(f["served"], 1, "{f}");
+    assert_eq!(f["impression"], 1, "{f}");
+    assert_eq!(f["click"], 0, "search_callback must not count as result click: {f}");
+    assert_eq!(f["click_observable"], false);
+    assert!(f["click_rate"].is_null());
+    assert_eq!(f["inline_chosen"], 1);
+    assert_eq!(f["miniapp_like"], 1);
+    assert_eq!(f["miniapp_result_open"], 1);
+    assert_eq!(f["click"], 0, "miniapp_result_open must not enter natural click rate");
+    assert_eq!(f["ad_click"], 1);
+    assert_eq!(f["deep_link_click"], 1);
+    assert_eq!(f["ads"]["impressions"], 1);
+    assert_eq!(f["ads"]["clicks"], 1);
+    assert!((f["ads"]["click_rate"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+
+    let surfaces = f["surfaces"].as_array().expect("surface breakdown");
+    let by = |name: &str| surfaces.iter().find(|s| s["surface"] == name).unwrap();
+    assert_eq!(by("search_results")["impressions"], 1);
+    assert_eq!(by("search_results")["clicks"], 0);
+    assert_eq!(by("search")["impressions"], 1);
+    assert_eq!(by("search_callback")["clicks"], 1);
+    assert_eq!(by("inline_query")["inline_chosen"], 1);
+    assert_eq!(by("miniapp_like")["miniapp_like"], 1);
+    assert_eq!(by("miniapp_result")["miniapp_result_opens"], 1);
+    assert_eq!(by("miniapp_result")["clicks"], 0);
+    assert_eq!(by("redirect")["ad_clicks"], 1);
+    assert_eq!(by("deep_link")["bot_starts"], 1);
+}
+
+#[tokio::test]
+async fn webapp_like_records_miniapp_like_semantics_not_click() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let token = "123456:TEST-bot-token";
+    let mut config = AppConfig::from_env();
+    config.bot_endpoints = vec![BotEndpointConfig {
+        token: token.to_string(),
+        username: "sousou_test_bot".to_string(),
+        profile_mode: BotProfileMode::FullAccess,
+        companion_bot_username: None,
+    }];
+    config.database_url = None;
+    config.admin_api_token = TOKEN.into();
+    let storage = Arc::new(MemoryStorage::new());
+    let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
+    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let app = build_admin_router(AdminState {
+        config,
+        engine: engine.clone(),
+        crawler,
+        payment: None,
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let base = format!("http://{addr}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let init = signed_init_data(token, 8810, "like_user", now);
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/api/search/like"))
+        .header("x-telegram-init-data", &init)
+        .json(&json!({"doc_id": "doc-like-1", "doc_kind": "video"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let events = storage.list_traffic_events(None, None, 20).await.unwrap();
+    assert!(events.iter().any(|e| {
+        e.event_type == TRAFFIC_EVENT_MINAPP_LIKE
+            && e.surface == "miniapp_like"
+            && e.target_ref == "doc-like-1"
+    }), "like must be recorded as miniapp_like: {events:?}");
+    assert!(!events.iter().any(|e| e.event_type == TRAFFIC_EVENT_CLICK),
+        "like must not be stored as generic click: {events:?}");
+}
+
+#[tokio::test]
 async fn manual_adjustments_are_validated_idempotent_and_ledgered() {
     let h = Harness::start().await;
     let credit = json!({"balance": "ad", "amount_cents": 500, "memo": "offline USDT", "request_id": "req-1"});
@@ -1364,7 +1521,7 @@ async fn keyword_rank_click_redirect_records_event_and_never_open_redirects() {
         .await
         .unwrap();
     assert!(events.iter().any(|e| {
-        e.event_type == TRAFFIC_EVENT_CLICK
+        e.event_type == TRAFFIC_EVENT_AD_CLICK
             && e.attribution_level == AttributionLevel::TokenBound.as_str()
             && e.tg_user_id == Some(owner)
     }));
@@ -2148,6 +2305,105 @@ async fn index_facets_endpoint_returns_fast_field_counts() {
     let (status, _) = h.call("GET", "/api/admin/index/facets?field=tier", None, None).await;
     assert_eq!(status, 401, "facet endpoint requires admin token");
 }
+#[tokio::test]
+async fn adapter_health_admin_reset_and_public_metric_redaction() {
+    let h = Harness::start().await;
+    let key = "source:test_secret_adapter";
+    let policy = AdapterHealthPolicy {
+        failure_threshold: 2,
+        cooldown_secs: 60,
+        probe_lease_secs: 30,
+    };
+    let now = chrono::Utc::now();
+    for _ in 0..2 {
+        h.storage
+            .finish_adapter_call(
+                key,
+                "node-internal-alpha",
+                false,
+                Some("https://internal.invalid token=secret-abc"),
+                &policy,
+                now,
+            )
+            .await
+            .unwrap();
+    }
+
+    let (status, overview) = h.admin("GET", "/api/admin/overview", None).await;
+    assert_eq!(status, 200, "{overview}");
+    let rows = overview["metrics"]["adapter_health"].as_array().expect("admin adapter rows");
+    let full = rows.iter().find(|r| r["adapter_key"] == key).expect("adapter row");
+    assert_eq!(full["state"], "open");
+    assert!(full["last_error"].as_str().unwrap().contains("secret-abc"));
+
+    let (status, listed) = h.admin("GET", "/api/admin/adapter-health", None).await;
+    assert_eq!(status, 200, "{listed}");
+    assert!(listed["adapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["adapter_key"] == key));
+
+    // 公开指标保留状态，但不泄漏原始错误、内部节点名或探针归属。
+    let (status, public) = h.call("GET", "/api/metrics", None, None).await;
+    assert_eq!(status, 200, "{public}");
+    let public_row = public["adapter_health"]
+        .as_array()
+        .expect("public adapter rows")
+        .iter()
+        .find(|r| r["adapter_key"] == key)
+        .expect("public adapter row");
+    assert_eq!(public_row["state"], "open");
+    assert_eq!(public_row["consecutive_failures"], 2);
+    assert!(public_row.get("last_error").is_none());
+    assert!(public_row.get("last_node").is_none());
+    assert!(public_row.get("probe_owner").is_none());
+    assert_eq!(public_row["last_error_present"], true);
+    assert!(!public.to_string().contains("secret-abc"));
+
+    assert_eq!(
+        h.call("POST", "/api/admin/adapter-health/reset", Some(json!({"adapter_key": key})), None)
+            .await
+            .0,
+        401
+    );
+    let (status, _) = h
+        .admin(
+            "POST",
+            "/api/admin/adapter-health/reset",
+            Some(json!({"adapter_key": "source:does_not_exist"})),
+        )
+        .await;
+    assert_eq!(status, 404, "resetting an unknown key must not fabricate a row");
+
+    let (status, reset) = h
+        .admin(
+            "POST",
+            "/api/admin/adapter-health/reset",
+            Some(json!({"adapter_key": key})),
+        )
+        .await;
+    assert_eq!(status, 200, "{reset}");
+    assert_eq!(reset["health"]["state"], "healthy");
+    assert_eq!(reset["health"]["consecutive_failures"], 0);
+    assert_eq!(reset["health"]["last_error"], "");
+
+    let (status, listed) = h.admin("GET", "/api/admin/adapter-health", None).await;
+    assert_eq!(status, 200, "{listed}");
+    let healed = listed["adapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["adapter_key"] == key)
+        .expect("healed adapter row");
+    assert_eq!(healed["state"], "healthy");
+    assert_eq!(healed["total_failures"], 2, "reset keeps historical totals");
+
+    let (status, audit) = h.admin("GET", "/api/admin/audit?limit=50", None).await;
+    assert_eq!(status, 200, "{audit}");
+    assert!(audit.to_string().contains("adapter_health.reset"), "{audit}");
+}
+
 async fn h_admin_get(base: &str, path: &str) -> (u16, Value) {
     let client = reqwest::Client::new();
     let resp = client
@@ -2159,4 +2415,325 @@ async fn h_admin_get(base: &str, path: &str) -> (u16, Value) {
     let status = resp.status().as_u16();
     let text = resp.text().await.unwrap();
     (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+}
+
+#[tokio::test]
+async fn index_reconcile_endpoint_reports_drift_and_recovers() {
+    let h = Harness::start().await;
+    let peer_id = -5_150_505i64;
+    let now = chrono::Utc::now();
+    let doc = IndexedDocument {
+        doc_id: "ri05:admin:1".into(),
+        doc_kind: DocKind::Post,
+        peer_id,
+        peer_username: Some("ri05_admin".into()),
+        peer_title: "RI05 Admin".into(),
+        message_id: Some(1),
+        url: "https://t.me/ri05_admin/1".into(),
+        title: "RI05 reconcile admin fixture".into(),
+        body: "normal searchable content long enough for lexical indexing".into(),
+        media_codes: Vec::new(),
+        media_meta: MediaMeta::default(),
+        media_fingerprint: 0,
+        is_nsfw: false,
+        has_vector: false,
+        tier: "F".into(),
+        status: PEER_STATUS_INDEXED.into(),
+        gate_reason: String::new(),
+        views: 0,
+        forwards: 0,
+        replies: 0,
+        impressions: 0,
+        clicks: 0,
+        simhash: 0,
+        published_at: now,
+        indexed_at: now,
+    };
+    h.engine.ingest_document(doc.clone()).await.expect("ingest fixture");
+    let path = format!("/api/admin/index/reconcile?peer_id={peer_id}");
+    let (status, body) = h.admin("GET", &path, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["db_indexed_docs"], 1, "{body}");
+    assert_eq!(body["index_indexed_docs"], 1, "{body}");
+    assert_eq!(body["drift_peers"], 0, "{body}");
+    assert_eq!(body["items"][0]["status"], "ok", "{body}");
+    assert_eq!(body["items"][0]["index_latest_message_id"], 1);
+    assert_eq!(
+        h.call("GET", "/api/admin/index/reconcile", None, None).await.0,
+        401
+    );
+
+    h.engine
+        .lexical
+        .remove_documents(&[doc.doc_id.clone()])
+        .await
+        .expect("index-only remove");
+    let drift_path = format!("/api/admin/index/reconcile?peer_id={peer_id}&only_drift=true&limit=1");
+    let (status, body) = h.admin("GET", &drift_path, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["drift_peers"], 1, "{body}");
+    assert_eq!(body["items"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["items"][0]["status"], "missing_in_index", "{body}");
+    assert_eq!(body["items"][0]["index_delta"], -1, "{body}");
+    assert_eq!(body["returned"], 1);
+    assert_eq!(body["truncated"], false);
+
+    h.engine.rebuild_lexical_from_storage().await.expect("rebuild");
+    let (status, body) = h.admin("GET", &path, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["drift_peers"], 0, "{body}");
+    assert_eq!(body["items"][0]["status"], "ok", "{body}");
+}
+
+#[tokio::test]
+async fn trends_endpoint_exposes_versioned_demand_and_supply_metrics() {
+    let h = Harness::start().await;
+    let now = chrono::Utc::now();
+    let doc = IndexedDocument {
+        doc_id: "ri06:admin:1".into(),
+        doc_kind: DocKind::Post,
+        peer_id: -6_060_606,
+        peer_username: Some("ri06_trend".into()),
+        peer_title: "RI06 Trend".into(),
+        message_id: Some(1),
+        url: "https://t.me/ri06_trend/1".into(),
+        title: "中文字幕 高清 测试".into(),
+        body: "normal supply trend fixture with chinese subtitles".into(),
+        media_codes: Vec::new(),
+        media_meta: MediaMeta::default(),
+        media_fingerprint: 0,
+        is_nsfw: false,
+        has_vector: false,
+        tier: "F".into(),
+        status: PEER_STATUS_INDEXED.into(),
+        gate_reason: String::new(),
+        views: 0,
+        forwards: 0,
+        replies: 0,
+        impressions: 0,
+        clicks: 0,
+        simhash: 0,
+        published_at: now,
+        indexed_at: now,
+    };
+    h.engine.ingest_document(doc).await.expect("ingest trend fixture");
+    h.storage
+        .record_search_log(None, None, "ri06bot", "中文字幕 高清", "test", 2, 0, "private")
+        .await
+        .unwrap();
+    h.storage
+        .record_search_log(None, None, "ri06bot", "中文字幕", "test", 0, 0, "private")
+        .await
+        .unwrap();
+
+    let (status, body) = h.admin("GET", "/api/admin/trends?window=7d&top=3", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["algorithm_version"], TREND_ALGORITHM_VERSION);
+    assert_eq!(body["term_group_registry_version"], 1);
+    assert_eq!(body["term_group_source"], "builtin_seed_v1");
+    assert_eq!(body["window"]["code"], "7d");
+    assert!(body["window"]["from"].is_string());
+    assert!(body["window"]["to"].is_string());
+    assert_eq!(body["demand"]["sources"][0], "search_logs");
+    assert_eq!(body["supply"]["sources"][0], "indexed_documents");
+    assert!(body["demand"]["total_searches"].as_u64().unwrap() >= 2, "{body}");
+    assert!(body["supply"]["total_documents"].as_u64().unwrap() >= 1, "{body}");
+    assert!(body["supply"]["total_publishers"].as_u64().unwrap() >= 1, "{body}");
+    assert!(body["demand"]["rows"].as_array().unwrap().len() <= 3);
+
+    let demand_rows = body["demand"]["rows"].as_array().unwrap();
+    assert!(demand_rows.iter().any(|row| row["group_id"] == "subtitle_zh"), "{body}");
+    for row in demand_rows {
+        for metric in row["metrics"].as_array().unwrap() {
+            assert_eq!(metric["side"], "demand", "{metric}");
+            assert!(metric["numerator"].is_u64());
+            assert!(metric["denominator"].is_u64());
+            assert!(metric["sample_size"].is_u64());
+            assert_eq!(metric["formula_version"], "trend_metric_v1");
+            assert_eq!(metric["sources"][0], "search_logs");
+            assert_eq!(metric["window"]["code"], "7d");
+        }
+    }
+    let supply_rows = body["supply"]["rows"].as_array().unwrap();
+    assert!(supply_rows.iter().any(|row| row["group_id"] == "subtitle_zh"), "{body}");
+    for row in supply_rows {
+        for metric in row["metrics"].as_array().unwrap() {
+            assert_eq!(metric["side"], "supply", "{metric}");
+            assert_eq!(metric["sources"][0], "indexed_documents");
+            assert!(metric["denominator"].is_u64());
+        }
+    }
+
+    let (status, err) = h.admin("GET", "/api/admin/trends?window=bad", None).await;
+    assert_eq!(status, 400, "{err}");
+    assert_eq!(h.call("GET", "/api/admin/trends", None, None).await.0, 401);
+}
+#[tokio::test]
+async fn miniapp_result_open_is_exact_idempotent_and_not_click() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let token = "123456:TEST-bot-token";
+    let mut config = AppConfig::from_env();
+    config.bot_endpoints = vec![BotEndpointConfig {
+        token: token.to_string(),
+        username: "sousou_test_bot".to_string(),
+        profile_mode: BotProfileMode::FullAccess,
+        companion_bot_username: None,
+    }];
+    config.database_url = None;
+    config.admin_api_token = TOKEN.into();
+    let storage = Arc::new(MemoryStorage::new());
+    let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
+    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let app = build_admin_router(AdminState {
+        config,
+        engine: engine.clone(),
+        crawler,
+        payment: None,
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let base = format!("http://{addr}");
+    let now = chrono::Utc::now();
+    storage
+        .upsert_document(&IndexedDocument {
+            doc_id: "doc-open-1".into(),
+            doc_kind: DocKind::Post,
+            peer_id: -9001,
+            peer_username: Some("open_peer".into()),
+            peer_title: "Open Peer".into(),
+            message_id: Some(1),
+            url: "https://t.me/open_peer/1".into(),
+            title: "MiniApp open fixture".into(),
+            body: "normal searchable content for result open event".into(),
+            media_codes: Vec::new(),
+            media_meta: MediaMeta::default(),
+            media_fingerprint: 0,
+            is_nsfw: false,
+            has_vector: false,
+            tier: "E".into(),
+            status: PEER_STATUS_INDEXED.into(),
+            gate_reason: String::new(),
+            views: 0,
+            forwards: 0,
+            replies: 0,
+            impressions: 0,
+            clicks: 0,
+            simhash: 0,
+            published_at: now,
+            indexed_at: now,
+        })
+        .await
+        .unwrap();
+    let task = storage
+        .create_search_task(&SearchTask {
+            query_token: "task-open-token".into(),
+            bot_username: "sousou_test_bot".into(),
+            tg_user_id: Some(8820),
+            keyword: "Rust 搜索".into(),
+            status: "done".into(),
+            created_at: Some(now),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let foreign = storage
+        .create_search_task(&SearchTask {
+            query_token: "task-open-foreign".into(),
+            bot_username: "sousou_test_bot".into(),
+            tg_user_id: Some(9999),
+            keyword: "Rust".into(),
+            status: "done".into(),
+            created_at: Some(now),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let init = signed_init_data(token, 8820, "open_user", now_secs);
+    let url = format!("{base}/api/search/result-open");
+    let client = reqwest::Client::new();
+
+    let unauthorized = client
+        .post(&url)
+        .json(&json!({"doc_id": "doc-open-1", "task_id": task.id}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status().as_u16(), 401);
+
+    let missing_task = client
+        .post(&url)
+        .header("x-telegram-init-data", &init)
+        .json(&json!({"doc_id": "doc-open-1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_task.status().as_u16(), 400);
+
+    let foreign_task = client
+        .post(&url)
+        .header("x-telegram-init-data", &init)
+        .json(&json!({"doc_id": "doc-open-1", "task_id": foreign.id}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign_task.status().as_u16(), 403);
+
+    let missing_doc = client
+        .post(&url)
+        .header("x-telegram-init-data", &init)
+        .json(&json!({"doc_id": "doc-missing", "task_id": task.id}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_doc.status().as_u16(), 404);
+
+    for _ in 0..2 {
+        let ok = client
+            .post(&url)
+            .header("x-telegram-init-data", &init)
+            .json(&json!({"doc_id": "doc-open-1", "task_id": task.id}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status().as_u16(), 200);
+        let body: Value = ok.json().await.unwrap();
+        assert_eq!(body["ok"], true, "{body}");
+        assert_eq!(body["doc_id"], "doc-open-1");
+        assert_eq!(body["task_id"], task.id);
+    }
+
+    let events = storage.list_traffic_events(Some(task.id), None, 50).await.unwrap();
+    let opens: Vec<_> = events
+        .iter()
+        .filter(|e| e.event_type == TRAFFIC_EVENT_MINAPP_RESULT_OPEN)
+        .collect();
+    assert_eq!(opens.len(), 1, "same user+task+doc must be idempotent: {events:?}");
+    let event = opens[0];
+    assert_eq!(event.surface, "miniapp_result");
+    assert_eq!(event.target_kind, "doc");
+    assert_eq!(event.target_ref, "doc-open-1");
+    assert_eq!(event.target_url, "https://t.me/open_peer/1");
+    assert_eq!(event.search_task_id, Some(task.id));
+    assert_eq!(event.tg_user_id, Some(8820));
+    assert_eq!(event.identity_source, "telegram_init_data");
+    assert_eq!(event.attribution_level, "exact");
+    assert_eq!(event.query_norm, "rust 搜索");
+    assert!(event
+        .dedupe_key
+        .as_deref()
+        .unwrap_or_default()
+        .starts_with("miniapp_result_open:8820:"));
+    assert!(!events.iter().any(|e| e.event_type == TRAFFIC_EVENT_CLICK));
+    let doc = storage.get_document("doc-open-1").await.unwrap().unwrap();
+    assert_eq!(doc.clicks, 0, "result open report must not mutate doc.click learning signal");
+
+    let timeline = storage.list_search_task_events(task.id, 20).await.unwrap();
+    assert!(timeline.iter().any(|e| e.kind == TRAFFIC_EVENT_MINAPP_RESULT_OPEN));
 }

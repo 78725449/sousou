@@ -34,7 +34,7 @@ impl AccountKind {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct WebMirrorCrawlOutput {
     pub kind: AccountKind,
     /// Set when the handle crawled is a secondary username: Telegram channels can own
@@ -50,7 +50,10 @@ pub struct WebMirrorCrawlOutput {
 }
 
 /// Pause between history pages of one channel, so a deep crawl stays polite.
+#[cfg(not(test))]
 const PAGE_DELAY: Duration = Duration::from_millis(1000);
+#[cfg(test)]
+const PAGE_DELAY: Duration = Duration::from_millis(10);
 /// How long every worker backs off after t.me answers 429 Too Many Requests.
 const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(90);
 
@@ -58,6 +61,7 @@ const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(90);
 /// Zero MTProto account usage, zero FLOOD_WAIT risk, extracts video durations, file sizes,
 /// view counts, forward origins (for TGCred graph!), and snowball links.
 pub struct WebMirrorScraper {
+    base_url: String,
     http: reqwest::Client,
     max_messages: usize,
     /// Shared by all workers: no request goes out before this instant after a 429.
@@ -66,6 +70,11 @@ pub struct WebMirrorScraper {
 
 impl WebMirrorScraper {
     pub fn new(max_messages: usize) -> Self {
+        Self::with_base_url("https://t.me", max_messages)
+    }
+
+    /// 允许部署时指向同协议镜像/测试服务器；默认仍是 https://t.me。
+    pub fn with_base_url(base_url: impl Into<String>, max_messages: usize) -> Self {
         sousou_core::ensure_tls_provider();
         let http = reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 Chrome/128.0 Safari/537.36")
@@ -75,10 +84,10 @@ impl WebMirrorScraper {
         Self {
             http,
             max_messages,
+            base_url: base_url.into().trim_end_matches('/').to_string(),
             cooldown_until: Mutex::new(None),
         }
     }
-
     async fn fetch_page(&self, username: &str, before: Option<i64>) -> Result<String> {
         let wait = self
             .cooldown_until
@@ -88,8 +97,8 @@ impl WebMirrorScraper {
             tokio::time::sleep(wait).await;
         }
         let url = match before {
-            Some(id) => format!("https://t.me/s/{username}?before={id}"),
-            None => format!("https://t.me/s/{username}"),
+            Some(id) => format!("{}/s/{username}?before={id}", self.base_url),
+            None => format!("{}/s/{username}", self.base_url),
         };
         let resp = self
             .http
@@ -185,6 +194,59 @@ impl WebMirrorScraper {
             && (reached_start
                 || !can_page_history(out.documents.len(), self.max_messages, oldest, stop_at_msg_id));
         out
+    }
+
+    /// RI-03：从显式 `before_msg_id` 起按 `?before=` 向前抓取有限区间（最多 `max_messages` 条）。
+    /// 返回只包含本次区间文档的输出（继承 seed 的 peer/card 元数据）；失败向上抛错，不关闭缺口。
+    pub async fn crawl_backfill(
+        &self,
+        username: &str,
+        seed: &WebMirrorCrawlOutput,
+        before_msg_id: i64,
+        stop_at_msg_id: i64,
+        max_messages: usize,
+    ) -> Result<WebMirrorCrawlOutput> {
+        let clean = username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let mut out = seed.clone();
+        out.documents.clear();
+        out.forward_usernames.clear();
+        out.snowball_targets.clear();
+        out.history_complete = false;
+        if out.kind != AccountKind::Channel || before_msg_id <= 0 {
+            out.history_complete = true;
+            return Ok(out);
+        }
+        let limit = max_messages.max(1);
+        let mut before = before_msg_id;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut reached_start = false;
+        while out.documents.len() < limit && before > stop_at_msg_id.max(1) {
+            tokio::time::sleep(PAGE_DELAY).await;
+            let html = self.fetch_page(&clean, Some(before)).await?;
+            let page = Self::parse_mirror_html(&clean, &html, limit)?;
+            if page.kind != AccountKind::Channel || page.documents.is_empty() {
+                reached_start = true;
+                break;
+            }
+            let fresh: Vec<IndexedDocument> = page
+                .documents
+                .into_iter()
+                .filter(|d| seen.insert(d.doc_id.clone()))
+                .collect();
+            let next_before = oldest_message_id(&fresh);
+            if fresh.is_empty() || next_before >= before {
+                reached_start = true;
+                break;
+            }
+            before = next_before;
+            out.documents.extend(fresh);
+            out.snowball_targets.extend(page.snowball_targets);
+            out.forward_usernames.extend(page.forward_usernames);
+        }
+        out.documents.truncate(limit);
+        finalize(&mut out);
+        out.history_complete = reached_start || before <= stop_at_msg_id.max(1);
+        Ok(out)
     }
 
     pub fn parse_mirror_html(
@@ -762,5 +824,61 @@ mod tests {
         // 全量补历史：stop_at=0 必须继续翻页，直到达到上限或历史末尾。
         assert!(can_page_history(20, 300, 80, 0));
         assert!(!can_page_history(300, 300, 80, 0));
+    }
+
+    fn channel_messages_html(ids: impl Iterator<Item = i64>) -> String {
+        let mut html = String::from(
+            r#"<html><body><div class="tgme_channel_info"><div class="tgme_channel_info_header_title">Gap Channel</div></div>"#,
+        );
+        for id in ids {
+            html.push_str(&format!(
+                r#"<div class="tgme_widget_message" data-post="gap_chan/{id}"><div class="tgme_widget_message_text">Normal channel message {id} for bounded backfill verification</div></div>"#
+            ));
+        }
+        html.push_str("</body></html>");
+        html
+    }
+
+    #[tokio::test]
+    async fn backfill_fetches_explicit_before_window_with_budget() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap();
+            let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+            let html = channel_messages_html((116..=120).rev());
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                html.len(),
+                html
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let scraper = WebMirrorScraper::with_base_url(format!("http://{addr}"), 50);
+        let seed_html = channel_messages_html((121..=125).rev());
+        let seed = WebMirrorScraper::parse_mirror_html("gap_chan", &seed_html, 50).unwrap();
+        let gap = detect_message_gap(100, &[121, 122, 123, 124, 125]).expect("gap detected");
+        assert_eq!(gap, CrawlGap { low: 101, high: 120 });
+
+        let page = scraper
+            .crawl_backfill("gap_chan", &seed, gap.high + 1, gap.low, 5)
+            .await
+            .unwrap();
+        let request = rx.await.unwrap();
+        assert!(request.starts_with("GET /s/gap_chan?before=121 "), "{request}");
+        let ids: Vec<i64> = page.documents.iter().filter_map(|d| d.message_id).collect();
+        assert_eq!(ids.len(), 5, "budget caps the slice");
+        assert_eq!((*ids.iter().min().unwrap(), *ids.iter().max().unwrap()), (116, 120));
+        assert!(!page.history_complete, "bounded slice did not reach low bound");
+        assert_eq!(
+            advance_crawl_gap(gap, &ids),
+            Some(CrawlGap { low: 101, high: 115 }),
+            "remaining lower part stays pending for next refresh"
+        );
     }
 }

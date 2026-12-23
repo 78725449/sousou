@@ -141,8 +141,9 @@ async fn crawl_checkpoint_keeps_newest_and_oldest_cursors() {
                 subject_key: key.clone(),
                 newest_cursor: 500,
                 oldest_cursor: 0,
+                pending_gaps: Vec::new(),
                 updated_at: None,
-            })
+            }, None)
             .await
             .unwrap();
         store
@@ -150,8 +151,9 @@ async fn crawl_checkpoint_keeps_newest_and_oldest_cursors() {
                 subject_key: key.clone(),
                 newest_cursor: 520,
                 oldest_cursor: 100,
+                pending_gaps: Vec::new(),
                 updated_at: None,
-            })
+            }, None)
             .await
             .unwrap();
         let cp = store.get_crawl_checkpoint(&key).await.unwrap().expect("checkpoint roundtrip");

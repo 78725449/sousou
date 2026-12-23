@@ -54,10 +54,11 @@ async fn publish_with_checkpoint_records_stage_metrics_and_generation() {
         subject_key: "@publishmetric".into(),
         newest_cursor: 321,
         oldest_cursor: 12,
+        pending_gaps: Vec::new(),
         updated_at: None,
     };
     let outcome = engine
-        .publish_documents_with_checkpoint(docs, Some(&checkpoint), "node-test")
+        .publish_documents_with_checkpoint(docs, Some(&checkpoint), "node-test", None)
         .await
         .unwrap();
     assert_eq!(outcome.stored, 3, "all rows stored in the data plane");
@@ -184,12 +185,14 @@ async fn concurrent_publish_batches_are_serialized_with_distinct_generations() {
         subject_key: "@concurrent-a".into(),
         newest_cursor: 10,
         oldest_cursor: 0,
+        pending_gaps: Vec::new(),
         updated_at: None,
     };
     let cp2 = CrawlCheckpoint {
         subject_key: "@concurrent-b".into(),
         newest_cursor: 20,
         oldest_cursor: 0,
+        pending_gaps: Vec::new(),
         updated_at: None,
     };
     let h1 = tokio::spawn(async move {
@@ -197,6 +200,7 @@ async fn concurrent_publish_batches_are_serialized_with_distinct_generations() {
             vec![doc(-8201, 1, "concurrentpublish alpha", arrival)],
             Some(&cp1),
             "node-a",
+            None,
         )
         .await
         .unwrap()
@@ -206,6 +210,7 @@ async fn concurrent_publish_batches_are_serialized_with_distinct_generations() {
             vec![doc(-8202, 2, "concurrentpublish beta", arrival)],
             Some(&cp2),
             "node-b",
+            None,
         )
         .await
         .unwrap()

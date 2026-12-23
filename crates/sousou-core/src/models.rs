@@ -1126,6 +1126,9 @@ pub struct CrawlCheckpoint {
     #[serde(default)]
     pub oldest_cursor: i64,
     pub updated_at: Option<DateTime<Utc>>,
+    /// RI-03：尚未回填完成的缺失消息区间（有序、互不重叠）。
+    #[serde(default)]
+    pub pending_gaps: Vec<crate::incremental_sync::CrawlGap>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1435,6 +1438,9 @@ pub struct SystemMetrics {
     /// 采集任务终态计数（来自 crawl 队列 / crawl_submissions）。
     #[serde(default)]
     pub crawl_indexed: usize,
+    /// RI-02：共享适配器健康状态（source / fetch 等统一键）。
+    #[serde(default)]
+    pub adapter_health: Vec<crate::adapter_health::AdapterHealth>,
     #[serde(default)]
     pub crawl_rejected: usize,
     #[serde(default)]
@@ -1864,13 +1870,20 @@ impl DiscoveryLink {
         kind: impl Into<String>,
     ) -> Self {
         let username = username.into();
+        let raw_username = username.trim().trim_start_matches('@');
+        // 公开用户名大小写不敏感；私密邀请 hash 大小写敏感，不能一并 lower。
+        let normalized_username = if let Some(hash) = raw_username.strip_prefix('+') {
+            format!("+{hash}")
+        } else {
+            raw_username.to_ascii_lowercase()
+        };
         let kind = kind.into();
         Self {
             id: 0,
             keyword: keyword.into(),
             source,
             provider: provider.into(),
-            username: username.trim().trim_start_matches('@').to_ascii_lowercase(),
+            username: normalized_username,
             title: title.into(),
             member_count,
             kind: if kind.trim().is_empty() { "channel".to_string() } else { kind },

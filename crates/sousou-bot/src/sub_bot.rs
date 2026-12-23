@@ -169,7 +169,7 @@ pub fn extract_bot_token(text: &str) -> Option<String> {
 /// 克隆机器人使用规则（随绑定结果推送；也可在页面/消息中复用，保证单一文案来源）。
 pub fn usage_rules(brand: &Brand) -> String {
     format!(
-        "📜 {} 克隆机器人使用规则\n\n1. 机器人共享平台搜索、菜单、收录与钱包能力，请勿修改平台规定的名称（必须包含「{}」或「{}」）、简介与描述。\n2. 平台会在启动与工作前校验资料；名称/签名/描述被修改或触发使用规则时，将立即停用机器人并由该机器人通知你。\n3. 你是该机器人的来源（受益人），享有该渠道的收益分成；停用期间收益暂停。\n4. 禁止将机器人用于违法、欺诈、侵权、色情或骚扰用途；平台可停用、删除违规机器人并追回违规收益。\n5. 每个用户最多创建 {} 个克隆机器人；机器人 Token 仅由你在本对话中提交，平台加密存储。",
+        "📜 {} 克隆机器人使用规则\n\n1. 机器人共享平台搜索、菜单、收录与钱包能力，请勿修改平台规定的名称（必须包含「{}」或「{}」）、简介与描述。\n2. 平台会在启动与工作前校验资料；名称/签名/描述被修改或触发使用规则时，将立即停用机器人并由该机器人通知你。\n3. 你是该机器人的来源（受益人），享有该渠道的收益分成；停用期间收益暂停。\n4. 禁止将机器人用于违法、欺诈、侵权、色情或骚扰用途；平台可停用、删除违规机器人并追回违规收益。\n5. 每个用户最多创建 {} 个克隆机器人；机器人 Token 仅由你在本对话中提交，平台加密存储。\n6. 如需 Inline 搜索与选中反馈，请在 @BotFather 为你的机器人设置 `/setinline` 与 `/setinlinefeedback`（建议 100%）；平台无法代改，未开启时 Telegram 不会回传 Inline 选中事件。",
         brand.name,
         brand.name,
         brand.latin,
@@ -553,6 +553,7 @@ mod tests {
         assert!(rules.contains("搜搜"));
         assert!(rules.contains("SouSou"));
         assert!(rules.contains(&profile::MAX_SUB_BOTS_PER_USER.to_string()));
+        assert!(rules.contains("/setinlinefeedback"));
     }
 
     #[test]
