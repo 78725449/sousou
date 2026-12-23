@@ -28,7 +28,6 @@ export const editorState = {
   pageKey: 'root',
   selectedNodeKey: null,
   selectedBlockKey: null,
-  outlineOpen: true,
   outlineQuery: '',
   previewMode: 'draft',
   previewUid: 0,

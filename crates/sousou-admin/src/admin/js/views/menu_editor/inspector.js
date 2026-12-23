@@ -76,9 +76,6 @@ function themeTitle(theme) {
   return m?.title || theme;
 }
 
-function saveBadge() {
-  return h('span', { class: 'menu-autosave', 'data-save-status': '1', text: editorState.saving ? '保存中…' : '已自动保存' });
-}
 
 function ruleSummary(rule) {
   if (!rule || !Array.isArray(rule.all) || !rule.all.length) return 'all';
@@ -155,8 +152,7 @@ function renderNodeInspector(root, node, handlers) {
     h('div', { class: 'bot-inspector-title-wrap' },
       h('div', { class: 'bot-inspector-kicker', text: '按钮设置' }),
       h('h3', { text: labelOfNode(node) || '（未命名按钮）' }),
-      h('p', { class: 'bot-inspector-path', text: pathText })),
-    h('div', { class: 'bot-inspector-status' }, saveBadge()));
+      h('p', { class: 'bot-inspector-path', text: pathText })));
   card.append(headEl, scroll);
   root.append(card);
 
@@ -181,7 +177,6 @@ function renderNodeInspector(root, node, handlers) {
   if (container) {
     actionSection.append(
       h('div', { class: 'bot-target-meta', text: '这个按钮已经有内部页，点击会进入下级菜单。' }),
-      h('button', { type: 'button', class: 'btn btn-sm', text: '进入内部页', onclick: () => handlers.onEnterNode?.(node.node_key) }),
       h('div', { class: 'menu-field-help', text: '如果希望它直接执行功能，请先删除内部页里的全部按钮。' }));
   } else {
     const currentVal = action ? actionChoiceValue(action) : '__none';
@@ -332,8 +327,7 @@ function renderPageInspector(root, handlers) {
     h('div', { class: 'bot-inspector-title-wrap' },
       h('div', { class: 'bot-inspector-kicker', text: '页面设置' }),
       h('h3', { text: title }),
-      pk === 'root' ? null : h('p', { class: 'bot-inspector-path', text: pathText })),
-    h('div', { class: 'bot-inspector-status' }, saveBadge()));
+      pk === 'root' ? null : h('p', { class: 'bot-inspector-path', text: pathText })));
   card.append(headEl, scroll);
   root.append(card);
 
@@ -368,9 +362,6 @@ function renderPageInspector(root, handlers) {
     scroll.append(sectionEl);
     renderPageBlocks(scroll, pk, handlers);
   }
-  scroll.append(h('div', { class: 'bot-inspector-section' },
-    h('div', { class: 'bot-section-title' }, h('span', { text: '小提示' })),
-    h('div', { class: 'bot-inspector-path', text: '右键手机屏空白处可以新建按钮；点击已有按钮可选中并编辑。' })));
 }
 
 export function renderInspector(root, handlers) {

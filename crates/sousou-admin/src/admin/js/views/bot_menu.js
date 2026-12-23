@@ -101,9 +101,9 @@ export async function renderBots() {
   const phoneRoot = h('div', { class: 'phone-mount' });
   const inspector = h('aside', { class: 'bot-inspector' });
   const designer = h('div', { class: 'bot-designer' }, phoneStage, inspector);
-  phoneStage.append(lintBar, phoneRoot);
+  phoneStage.append(phoneRoot);
   workspace.append(outline, designer);
-  pageRoot.append(h('div', { class: 'menu-editor' }, top, workspace));
+  pageRoot.append(h('div', { class: 'menu-editor' }, top, lintBar, workspace));
 
   const handlers = {
     changed: () => { markChanged(); updateTopStatus(); },
@@ -219,7 +219,10 @@ export async function renderBots() {
   function updateTopStatus() {
     if (!top.isConnected) return;
     const saveText = editorState.saving ? '保存中…' : (editorState.hasMenu ? '已自动保存' : '尚未保存');
-    document.querySelectorAll('[data-save-status]').forEach((el) => { el.textContent = saveText; });
+    document.querySelectorAll('[data-save-status]').forEach((el) => {
+      el.textContent = saveText;
+      if (el.classList.contains('menu-autosave')) el.classList.toggle('saved', editorState.hasMenu && !editorState.saving);
+    });
     const pub = top.querySelector('[data-publish-btn]');
     if (pub) pub.disabled = !editorState.hasMenu || Boolean(editorState.lint?.errors?.length);
   }
@@ -234,32 +237,35 @@ export async function renderBots() {
       if (b.username === editorState.bot) o.selected = true;
       botSelect.append(o);
     }
-    const statusPill = editorState.publishedRevision
-      ? h('span', { class: 'menu-editor-pill ok', text: `已发布 v${editorState.publishedRevision}` })
-      : h('span', { class: 'menu-editor-pill warn', text: '尚未发布' });
-    const saveStatus = h('span', { class: 'menu-editor-pill', 'data-save-status': '1', text: editorState.saving ? '保存中…' : (editorState.hasMenu ? '已自动保存' : '尚未保存') });
-    const outlineBtn = h('button', { type: 'button', class: 'btn btn-sm', text: editorState.outlineOpen ? '隐藏目录' : '显示目录', onclick: () => { editorState.outlineOpen = !editorState.outlineOpen; renderAll(); } });
-    const historyBtn = h('button', { type: 'button', class: 'btn btn-sm', text: '历史版本', onclick: () => openHistoryModal(async () => { await loadBotMenu(editorState.bot); renderAll(); refreshPreview(); }) });
-    const publishBtn = h('button', { type: 'button', class: 'btn btn-sm btn-primary', 'data-publish-btn': '1', text: '发布', disabled: !editorState.hasMenu || Boolean(editorState.lint?.errors?.length), onclick: () => openPublishDialog(async () => { await loadBotMenu(editorState.bot); renderAll(); refreshPreview(); }) });
-    const previewModeSel = h('select', { class: 'input', title: '预览版本', onchange: (e) => {
+    const publishState = editorState.publishedRevision
+      ? h('span', { class: 'menu-publish-state is-published', text: `已发布 v${editorState.publishedRevision}` })
+      : h('span', { class: 'menu-publish-state', text: '尚未发布' });
+    const saveStatus = h('span', { class: `menu-autosave${editorState.hasMenu && !editorState.saving ? ' saved' : ''}`, 'data-save-status': '1', text: editorState.saving ? '保存中…' : (editorState.hasMenu ? '已自动保存' : '尚未保存') });
+    const historyBtn = h('button', { type: 'button', class: 'btn', text: '历史版本', onclick: () => openHistoryModal(async () => { await loadBotMenu(editorState.bot); renderAll(); refreshPreview(); }) });
+    const publishBtn = h('button', { type: 'button', class: 'btn btn-primary', 'data-publish-btn': '1', text: '发布', disabled: !editorState.hasMenu || Boolean(editorState.lint?.errors?.length), onclick: () => openPublishDialog(async () => { await loadBotMenu(editorState.bot); renderAll(); refreshPreview(); }) });
+    const previewModeSel = h('select', { class: 'input menu-top-select', title: '预览版本', onchange: (e) => {
       editorState.previewMode = e.target.value; refreshPreview();
-    } }, h('option', { value: 'draft', text: '预览草稿' }), h('option', { value: 'published', text: '预览已发布' }));
+    } }, h('option', { value: 'draft', text: '草稿' }), h('option', { value: 'published', text: '已发布' }));
     previewModeSel.value = editorState.previewMode || 'draft';
-    const identitySel = h('select', { class: 'input', title: '预览身份', onchange: (e) => {
+    const identitySel = h('select', { class: 'input menu-top-select', title: '预览身份', onchange: (e) => {
       const [uid, name] = e.target.value.split('|');
       editorState.previewUid = Number(uid) || 0; editorState.previewName = name || '普通用户'; refreshPreview();
     } },
-      h('option', { value: '0|普通用户', text: '身份：普通用户' }),
-      h('option', { value: '10001|群主', text: '身份：群主' }),
-      h('option', { value: '999|管理员', text: '身份：管理员' }));
+      h('option', { value: '0|普通用户', text: '普通用户' }),
+      h('option', { value: '10001|群主', text: '群主' }),
+      h('option', { value: '999|管理员', text: '管理员' }));
     identitySel.value = `${editorState.previewUid || 0}|${editorState.previewName || '普通用户'}`;
     top.append(
-      h('div', { class: 'menu-bot-pick' }, h('span', { text: '编辑系统 BOT' }), botSelect),
-      statusPill, saveStatus,
+      h('div', { class: 'menu-top-group menu-bot-pick' },
+        h('span', { class: 'menu-top-label', text: '系统 BOT' }), botSelect),
+      h('div', { class: 'menu-top-group menu-top-status' }, publishState, saveStatus),
       h('span', { class: 'menu-editor-spacer' }),
-      h('span', { class: 'menu-editor-pill', text: `跟随克隆 BOT：${editorState.followersCount}` }),
-      previewModeSel, identitySel,
-      outlineBtn, historyBtn, publishBtn);
+      h('div', { class: 'menu-top-group menu-top-preview' },
+        h('label', { class: 'menu-top-field' }, h('span', { class: 'menu-top-label', text: '预览' }), previewModeSel),
+        h('label', { class: 'menu-top-field' }, h('span', { class: 'menu-top-label', text: '身份' }), identitySel)),
+      h('div', { class: 'menu-top-group menu-top-actions' },
+        h('span', { class: 'menu-top-meta', title: '跟随此系统 BOT 的克隆 BOT 数量', text: `克隆 BOT ${editorState.followersCount}` }),
+        historyBtn, publishBtn));
   }
 
   function renderOutline() {
@@ -319,8 +325,7 @@ export async function renderBots() {
     lintBar.replaceChildren();
     const lint = editorState.lint;
     if (!lint || (!lint.errors?.length && !lint.warnings?.length)) {
-      lintBar.className = 'menu-lint-bar ok';
-      lintBar.append(h('span', { class: 'menu-lint-text', text: '检查通过，可以发布。' }));
+      lintBar.className = 'menu-lint-bar is-hidden';
       return;
     }
     const errors = lint.errors || [];
@@ -380,7 +385,7 @@ export async function renderBots() {
 
   function renderAll() {
     top.parentElement && renderTop();
-    workspace.className = `menu-workspace${editorState.outlineOpen ? '' : ' no-outline'}`;
+    workspace.className = 'menu-workspace';
     renderOutline();
     renderCenter();
     renderInspectorPane();
