@@ -171,6 +171,7 @@
 
 ## 下一步深研待核
 
+- **菜单编排 v3（设计定稿 2026-12-24，待实施）**：见 `docs/menu-orchestration-v3.md`。系统级 BOT 1:1 菜单（`bot_menus` + `bot_menu_revisions`）、BOT列表「菜单」列；子 BOT 按 `parent_bot_username` 跟随渠道系统 BOT；克隆BOT列=渠道（母系统BOT）/受益人（克隆用户）/BOT（子BOT）/类型/人数/功能状态/操作；五件套 Action/Block/Style/Placement/Rule + CapabilityModule 注册表 + BotInstance/BotSurface 适配器。
 - **四榜两套消费口径核对**：后台四榜 = 频道群组 / 内容索引数据面直读（`peers/manage`、`collection-items`），Bot/MiniApp = `ranking_snapshots` 算法快照；深研榜单链路时核对状态过滤、只读列与排序定义不漂移，并补一致性验证。
 - **大文件拆分候选（非紧急）**：`sousou-storage/src/pg_redis.rs`、`sousou-storage/src/memory.rs`、`sousou-algo/src/pipeline.rs`、`sousou-bot/src/pages.rs`。
 
