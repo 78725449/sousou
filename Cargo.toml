@@ -17,7 +17,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-only"
-authors = ["SouSou Team"]
+
 
 [workspace.dependencies]
 # Internal workspace crates
@@ -64,7 +64,7 @@ tantivy = "0.27"
 jieba-rs = "0.11"
 unicode-normalization = "0.1"
 fastembed = { version = "7.8", default-features = false, features = ["onnx", "ort-download-binaries-rustls-tls", "hf-hub-rustls-tls", "fancy-regex"] }
-qdrant-client = { version = "1.20", default-features = false, features = ["serde"] }
+
 
 # Telegram Bot & MTProto Crawler
 teloxide = { version = "0.17", default-features = false, features = ["macros", "throttle", "rustls", "ctrlc_handler"] }

@@ -1,6 +1,6 @@
 # 搜搜 SouSou 发布说明
 
-> 更新时间：2026-12-19
+> 更新时间：2026-12-19（**历史存档**：2026-12-23 标注；当前状态以 `PROJECT_STATE.md` 与 `docs/architecture-target.md` 为准）
 > 当前版本：`v0.1`（内部可用）  
 > 当前分支：`main`
 > 仓库：`78725449/sousou`（private）  

@@ -120,7 +120,7 @@ R = 0.70 * content_quality + 0.30 * tgcred_score      // 评级
 score = 0.40 * T + 0.60 * R
 ```
 
-- 门槛：仅 `tg_peers.tier = E`（已收录·新秀扶持期）且 `tier_since`（进入 E 的时间）在 30 天窗口内；`members≥50`（群）/`members≥100`（频道）；D 已毕业、F 已采集待认领、G 关键词线索均不入新秀榜。
+- 门槛：仅 `tg_peers.tier = F`（全量收录·新秀扶持期）且 `tier_since`（进入 F 的时间）在 30 天窗口内；`members≥50`（群）/`members≥100`（频道）；E 已毕业、G 关键词线索、D 均不入新秀榜。
 - 排序并列时按 `tier_since DESC`；F 满 30 天后由 `expire_newcomer_tiers` 自动升为 E。
 - 参考：kbindex 的“最新入库”（`group_id DESC`）+ timi 的 `authority_score`。
 
@@ -163,13 +163,14 @@ score = 0.40 * T + 0.60 * R
 - **算法文件**：`sousou/crates/sousou-algo/src/rankings.rs`（纯函数 + 单元测试）
   - `evaluate_channel` / `evaluate_group` / `evaluate_video` / `evaluate_newcomer` 返回 `BoardEval { score, qualified }`。
   - **2026-12-17 起资源展示档位改为生命周期**：G（浅收录）/ F（全量收录·新秀扶持 30 天）/ E（新秀期满·智能推荐准入）/ D（预留·顶级位次扶持）。原 A–E 质量评级停用，A/B/C 预留给广告档位；数值 `score` 继续用于榜内排序。
-  - 权重与门槛来自 `app_settings.ranking_weights`（后台「收录管理 → 收录规则」仍可调）；默认值与 0021 种子一致。
+  - 权重与门槛来自 `app_settings.ranking_weights`（后台「运维管理 → 规则中心 → 收录规则」仍可调）；默认值与 0021 种子一致。
 - **实际公式口径**（与第 2 节一致，按可配置权重执行）：
   - 频道：`Q=(1-tgcred_share)*content_quality + tgcred_share*tgcred`，`U=exp(-ln2*idle/72h)`，`score=quality*Q+freshness*U`；gate：channel / active / 非高仿 / 成员 ≥ `channel_min_members` / `content_quality≥0.20` / 综合 ≥0.20。
   - 群组：`O` 在线率对数归一，`P` 活跃发言占比对数归一，`M=daily_posts/members/0.05`，`A=0.6P+0.4M`，`score=online*O+activity*A+freshness*U`；gate：group|forum / active / 非高仿 / 成员 ≥ `group_min_members` / 非僵尸群（成员≥5000 且在线<0.3% 且活跃发言<0.2%）/ 综合 ≥0.20。
   - 视频：`V=evaluate_video_quality`，`E=(ln(views+1)/12+ln(forwards+1)/10+ln(clicks+1)/8)/3`，`score=quality*V+engagement*E`；`is_short_preview`（<90s）综合分 ×0.7；gate：video / 非 `is_bait_clip` / 来源 peer active 非高仿且内容质量 ≥0.20 / 综合 ≥0.20。
-  - 新秀：`T=clamp(1-age_days/window_days)`（首次收录时间来自 `MIN(indexed_documents.indexed_at)`），`R=(1-tgcred_share)*content_quality+tgcred_share*tgcred`，`score=recency*T+quality*R`；gate：窗口内 / channel|group|forum / active / 非高仿 / 成员 ≥ `newcomer_min_members` / `content_quality≥0.20` / 综合 ≥0.20。
-  - 群组 `daily_posts` 当前用最近 3 天 `peer_window_stats.posts / 3` 作为有界活跃代理（见 `docs/tech-debt.md` TD-005）。\n  - 频道/群组/视频榜只允许已评级档（G/F/E/D）；空评级（未收录）不进入任何算法榜单。新秀榜只收 F 档且在 30 天窗口内。
+  - 新秀：`T=clamp(1-age_days/window_days)`（从进入 F 档的 `tier_since` 起算），`R=(1-tgcred_share)*content_quality+tgcred_share*tgcred`，`score=recency*T+quality*R`；gate：F 档且在窗口内 / channel|group|forum / 已索引 / 非高仿 / 成员 ≥ `newcomer_min_members` / `content_quality≥0.20` / 综合 ≥0.20。
+  - 群组 `daily_posts` 当前用最近 3 天 `peer_window_stats.posts / 3` 作为有界活跃代理（见 `docs/tech-debt.md` TD-005）。
+  - 频道/群组/视频榜只允许已评级档（G/F/E/D）；空评级（未收录）不进入任何算法榜单。新秀榜只收 F 档且在 30 天窗口内。
 - **重算与落盘**：`sousou-admin::console::recompute_rankings(&AdminState)`
   1. 先执行 `expire_newcomer_tiers`（F 满 30 天自动 E）；读取 `tg_peers`、`peer_content_stats`、`peer_window_stats(3d)`、最近 2000 条视频文档（有界候选窗口，TD-006）。新秀不再读取 `peer_first_indexed`。
   2. 对四榜分别评分、排序（`score DESC`，并列按指标分量/时间/ID）。

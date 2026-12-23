@@ -460,7 +460,7 @@ impl SearchCoordinator {
         SearchCoordinator::new(sources, self.timeout.as_millis() as u64)
     }
 }
-/// 兼容旧命名：搜索管线内部持有 SearchCoordinator。
+/// 管线术语：CandidateProvider 是 SearchCoordinator 的类型别名（保持既有导出名）。
 pub type CandidateProvider = SearchCoordinator;
 
 /// FeatureBundle：候选与主体特征水合结果（主体档案、黑名单、单条隐藏集合）。

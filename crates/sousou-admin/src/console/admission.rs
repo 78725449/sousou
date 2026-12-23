@@ -26,7 +26,7 @@ pub(super) struct AdmissionReviewsQuery {
     pub category: Option<String>,
     pub channel: Option<String>,
     pub source: Option<String>,
-    pub content: Option<String>,
+
     pub peer: Option<i64>,
     pub q: Option<String>,
     pub limit: Option<usize>,

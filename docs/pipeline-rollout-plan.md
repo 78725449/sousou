@@ -1,5 +1,7 @@
 # 业务流水线落地策划（Wave A~D）
 
+> 状态：✅ 已归档（2026-12-23）。Wave A~D 与 P0-0~P0-8 已全部收口；本文保留为 2026-12-22 的执行编排记录，文中「仍缺 / 待 / 🟡」均为当时时点状态，现状以 `docs/architecture-target.md`、`docs/architecture-gap-audit-2026-12-22.md` 与 `PROJECT_STATE.md` 为准。
+
 > 2026-12-22 批准。本文是 `docs/architecture-target.md` 阶段 7（P0-0~P0-8）的**执行编排**：不新增架构，只回答“先从哪条业务线动手、每一波交付什么、怎么验收、依赖与回滚”。与总纲冲突时以总纲为准。 当前偏差清单与修复顺序以 `docs/architecture-gap-audit-2026-12-22.md` 为准。
 
 ## 1. 当前 8 条业务流水线（代码实况）

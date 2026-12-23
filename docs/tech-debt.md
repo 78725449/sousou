@@ -1,37 +1,40 @@
 # 技术债清单（Tech Debt Register）
 
-> 记录已知但暂缓的适配项；每条包含 ID、状态、影响、后续处理方向。
+> 记录尚未关闭的适配项、挂起项与已知边界；已解决项归入文末「已关闭归档」。最后核对：2026-12-23。
 
-## TD-001 审核风控 BOT 能力 vs 榜单「收益功能」能力未统一
+## 状态总览
+
+| 分类 | 条目 |
+| --- | --- |
+| 待适配 / 待开发 | TD-001、TD-004、TD-005、TD-006、TD-012、TD-017、TD-018、TD-019 |
+| 挂起 / 待外部条件 | TD-008、TD-009、TD-014、TD-015 |
+| 已知边界（不修） | TD-011、TD-016 |
+| 已关闭归档 | TD-002、TD-003、TD-007、TD-010、TD-013 |
+
+## 一、待适配 / 待开发
+
+## TD-001 收录审核 BOT 能力 vs 榜单「收益功能」能力未统一
 
 - **状态**：待适配（后期补齐）；当前「收益功能」列先复用 `submission_capabilities()` 并按 key 临时筛选 5 项（自荐/定时广告/置顶广告/互推/助力）
 - **发现时间**：2026-12-16
-- **位置**：运维管理 → 审核风控 BOT 能力（`console.rs::submission_capabilities`）；榜单管理 → 四榜「BOT 列」与「收益功能列」（`crates/sousou-admin/src/admin/admin.js`）
+- **位置**：运维管理 → 收录审核 BOT 能力（`console.rs::submission_capabilities`）；榜单管理 → 四榜「BOT 列」与「收益功能列」（`crates/sousou-admin/src/admin/js/`）
 - **现状**：
-  - 审核风控详情/操作中使用的机器人能力（当前 8 项：群内搜索、自荐、定时广告、欢迎语、入群验证、置顶广告、互推、助力），来源 `group_settings.capabilities` + `self_promo_enabled` + `timed_ads` + `welcome_config` + `captcha_enabled`。
+  - 收录审核详情/操作中使用的机器人能力（当前 8 项：群内搜索、自荐、定时广告、欢迎语、入群验证、置顶广告、互推、助力），来源 `group_settings.capabilities` + `self_promo_enabled` + `timed_ads` + `welcome_config` + `captcha_enabled`。
   - 榜单管理的 BOT 列沿用同一能力展示，同时新增「收益功能」列，需要列出所有能为其带来收入的功能开启情况。
   - 两套语义（机器人能力 / 变现能力）目前没有统一的能力字典、字段映射和收益功能清单。
 - **影响**：四榜「BOT」「收益功能」列无法可靠区分运营能力与变现能力；可能出现同一能力重复或遗漏。
 - **处理方向**：
   1. 抽出统一能力字典（key / 名称 / 类别：机器人能力 / 变现能力 / 增长能力）。
   2. 明确「收益功能」清单（如自荐、互推、置顶广告、定时广告、助力、拉新推送等）与收益归因字段。
-  3. 审核风控与四榜共用同一能力接口，不再各写一份列表。
+  3. 收录审核与四榜共用同一能力接口，不再各写一份列表。
 - **关联契约**：`docs/ranking-board-contract.md`
 
-## TD-002 `ranking_entries` 四榜新列数据字段/聚合查询（已缓解）
+## TD-004 榜单「受益人」的收益归属映射未完整实现
 
-- **状态**：已适配（2026-12-16：`admin_list_ranking_entries` 实时 enrich；四榜算法重算已把 `score/title/meta` 固化进 `ranking_entries` 与 `ranking_snapshots`，BOT/人数/受益人/收益功能仍按 target 实时回查）
-- **位置**：`ranking_entries`（`0021_ranking_entries.sql` / `RankingEntry`）；`admin_list_ranking_entries`、`public_rankings`
-- **现状**：条目只有 `def_key / target / title / kind / sort / pinned / hidden / score / meta`。四榜新列需要的 BOT、人数、质量/活跃、受益人、收益功能、来源频道/群组、类型都需要按 `target` 回查 `tg_peers` / `group_settings` / `indexed_documents` 或写入快照。
-- **影响**：四榜页面目前无法直接渲染新列表。
-- **处理方向**：后台 `admin_list_ranking_entries` 已实时 enrich（peer、BOT 能力、人数、质量/活跃、受益人、收益功能、视频来源 peer）；后续如需高性能可改为批量查询或固化进 `ranking_snapshots`。
-
-## TD-003 四榜算法/指标口径（已落地）
-
-- **状态**：已落地（2026-12-16）
-- **位置**：`crates/sousou-algo/src/rankings.rs`；`console.rs::recompute_rankings`；`sousou-server/src/main.rs` 600s 调度
-- **现状**：四榜公式与硬门槛按 `docs/ranking-algorithms-design.md` 实现，权重/门槛读取 `ranking_weights`；重算同步 `ranking_entries`（人工条目优先）并写 `ranking_snapshots`；算法条目下架为软隐藏持久化，重算不复活。
-- **剩余**：见 TD-005（群活跃 `daily_posts` 为 3 天文档数代理）与 TD-006（视频候选窗口 2000 条）。
+- **状态**：待适配（2026-12-23 核对：状态文字纠正；受益人归属优先级尚未最终确认）
+- **位置**：`group_settings.owner_tg_uid`、提交收录人 `submitted_by`
+- **现状**：频道主/群主字段存在（`owner_tg_uid`），但收益归属（如提交人、群主、互推受益人）在不同榜单类型下口径尚未最终确认；视频榜需通过来源频道/群组映射受益人。
+- **处理方向**：确认受益人优先级（频道主/群主 > 提交人？）并在榜单 enrichment 中统一输出。
 
 ## TD-005 群组榜「今日消息数」暂无真实群消息聚合源
 
@@ -47,52 +50,6 @@
 - **现状**：通过 `list_documents_admin(&[DocKind::Video], 2000, 0)` 取最近入库的 2000 条视频评分；更早的视频若未进入窗口不会出现在算法榜（人工条目不受影响）。
 - **处理方向**：后续需要时可加 SQL 聚合/预筛（按 views/forwards 排名取候选）再交给评分函数；保持纯函数评分不变。
 
-## TD-007 新秀榜「首次收录时间」（已改为 E 档 tier_since，已关闭）
-
-- **状态**：已解决（2026-12-17：新秀榜改由 `tg_peers.tier = E` 与 `tier_since` 起算 30 天，不再使用 `peer_first_indexed`）
-- **位置**：`StorageRepository::peer_first_indexed`（`MIN(indexed_documents.indexed_at)`）
-- **现状**：已通过审核但尚未产出文档的 peer 不进新秀榜；已有历史文档后被审核通过的 peer 以历史文档时间为准，不算新收录。
-- **处理方向**：如需把「人工审核通过时间」也计入首次收录，可在 `admission_reviews` 审核通过时补写 `peers.first_indexed_at` 或在 `load_first_indexed` 中合并 `reviewed_at`。
-
-## TD-004 榜单「受益人」的收益归属映射未完整实现
-
-- **状态**：已解决（2026-12-17：新秀榜改由 `tg_peers.tier = E` 与 `tier_since` 起算 30 天，不再使用 `peer_first_indexed`）/待适配
-- **位置**：`group_settings.owner_tg_uid`、提交收录人 `submitted_by`
-- **现状**：频道主/群主字段存在（`owner_tg_uid`），但收益归属（如提交人、群主、互推受益人）在不同榜单类型下口径尚未最终确认；视频榜需通过来源频道/群组映射受益人。
-- **处理方向**：确认受益人优先级（频道主/群主 > 提交人？）并在榜单 enrichment 中统一输出。
-## TD-008 广告 A/B/C 全广告位权益矩阵与租期投放（挂起）
-
-- **状态**：挂起（2026-12-17，用户决定先推进后续开发，恢复时再统一做）
-- **已明确口径**：A/B/C 是**全广告类型通用商业租赁档位**（按时长租用，到期回收），不是关键词广告专属；关键词结果位 A=全站/约定页面随机1位、B=关键词+分类智能推荐随机2–3位、C=仅关键词4–10位 只是该广告位的权益示例。
-- **待补全**：全部广告位清单（`top_keyword`、`button_sponsor`、`inline_top`、群内定时广告 `timed_ads`、群内置顶广告 `ad_top`、其他新增类型）及每个 `placement × tier(A/B/C)` 的投放面/位置/匹配范围/频控/轮播/租期/价格；统一数据字段（tier、租期起止）与 slot planner；租期租金 vs 租期内 CPM 计费方式。
-- **现有实现差距**：`AdAuctionEngine::select_ads` 仅处理 `top_keyword`/`button_sponsor`，`inline_top` 未接入；无 tier/租期字段、无 1–10 位注入、无统一 slot 规则。
-
-## TD-009 第三方搜索协议号执行器（已接入，待真实账号联调）
-
-- **状态**：实现已落地（2026-12-17），待真实 TG 协议号与目标搜索群/Bot 联调
-- **位置**：`crates/sousou-crawler/src/collection.rs`、`mtproto_pool.rs`
-- **已实现**：
-  - `keyword_collect` 真实执行：executor 租约（支持渠道 `bound_account` 绑定）→ `resolve_username` → 发关键词 → 轮询机器人回复 → 解析 URL/WebView 按钮与文本 `t.me` 链接 → 解析回调按钮并通过 `messages.GetBotCallbackAnswer` 递归翻页到 `max_pages` → 去重落 G 档；超时/失败记录来源 `last_error` 并保留任务重试；FloodWait 回写账号状态。
-  - `listener` 账号通过 `stream_updates` 监听已启用搜索群，仅提取非 bot 用户文本关键词入队 `group_listen`（60s 同词去重）。
-  - 前台搜索（Bot `send_search` / MiniApp `explain_search` `record_search=true`）异步触发 `own_search` 高优先级任务（1000）；已有 queued 同词任务通过 `boost_collection_task` 提权，不抢占执行中任务；无渠道/无健康 executor 时自动不入队。
-  - 搜索时聚合与顺路采集已停用；第三方搜索只作采集适配器。
-- **剩余**：真实第三方机器人 UI/翻页按钮文案可能不同，需要真号联调后按 `parser_version` 细化解析；监听外部群时当前以群消息文本本身为关键词（必要时可加清洗规则）；运行中新增 `listener` 角色需重启会话才建立更新流。
-
-## TD-010 G 档线索按来源关键词可检索的索引归因
-
-- **状态**：待适配
-- **位置**：`sousou-index/src/engine.rs::ingest_peer_clue`、搜索管线
-- **现状**：G 档线索以 `peer:<id>` 卡片入统一索引，搜索命中依赖标题/简介文本；任务 payload 记录 `keyword` 仅用于采集列表归因，尚未作为可检索字段参与关键词匹配。真实第三方结果标题/简介通常含关键词，但不保证。
-- **处理方向**：不建平行结果表；可在统一资源上维护 `clue_keywords` 或写入可检索的独立文档/字段（去重到 peer），确保按来源关键词命中 G 档并按 `search_tier_rank` 排在 D/E/F 之后。广告 + 已收录优先策略不变。
-
-## TD-011 Bot 内联结果蓝字链接点击不可观测
-
-- **状态**：已知边界（Bot 原帖不中转）；MiniApp 结果打开已单独上报
-- **发现时间**：2026-12-17（2026-12-23 更新）
-- **位置**：`sousou-bot` 搜索结果渲染（原生 `<a href="https://t.me/...">`）；`sousou-admin` `feed.js` / `/api/search/result-open`；`traffic_events`
-- **现状**：Bot 结果使用 Telegram 原生链接包装，用户点击外链不会回调我们的 Bot，仍不可观测；统一事件写入 `traffic_events`（旧 `search_task_events` 已并入）。MiniApp 普通结果在直开前可上报 `miniapp_result_open`（独立语义，不代表 Telegram 到达）；自然结果仍 `click_observable=false`、不写 `click`。
-- **处理方向**：不为 Bot 端外链引入短链/中转页；如未来必须统计 Bot 点击，再评估成本。MiniApp 打开事件仅作观测，不改评分/学习信号。
-
 ## TD-012 itboy 式完整群管能力尚未接入执行层
 
 - **状态**：待适配（本次仅落 `bot_jobs` / `group_events` 骨架与搜索门禁）
@@ -100,39 +57,6 @@
 - **位置**：`crates/sousou-bot/src/group_modules.rs`、`group_settings`
 - **现状**：已执行：屏蔽词删消息、欢迎文本+按钮、简易按钮入群提示、搜索门禁/限速/长度/去重、搜索消息延迟删除（`bot_jobs`）。未执行：完整入群验证状态机（私聊深链/超时/离群重入/人工接管）、搜索验证码 6 题型、欢迎模板变量与自动清理、广告链接白名单/关键词拦截/转发媒体拦截/刷屏、定时群发、关键词回复、频道 `channel_post` 自动收录与权限核验、定时/置顶广告与增长执行。
 - **处理方向**：后续群管迭代直接复用 `bot_jobs` + `group_events` 租约/去重主干；`channel_post` 收录复用统一收录审核与 `CrawlTask`（权限核验后入队），不新起平行机制。
-
-
-## TD-013 用户封禁仅后台记录，尚未接入拦截执行
-
-- **状态**：待适配
-- **位置**：`user_bans`（迁移 0032）、`admin_set_user_ban`、用户列表「封禁」
-- **现状**：后台可记录封禁原因与状态并在用户列表显示；Bot 搜索、MiniApp 入口、广告投放等链路尚未读取 `user_bans` 做拦截。
-- **处理方向**：在统一鉴权/搜索入口读取有效封禁记录；复用同一状态，不另建黑名单副本。
-
-
-## TD-014 风险预警事件自动触发尚未接入风险算法
-
-- **状态**：待适配
-- **位置**：`content_reports`（迁移 0033）、`create_moderation_event`、`docs/tech-debt.md`
-- **现状**：处置风险已统一承载 `event_type = report | risk_warning`，并支持下架/警告/忽略三种处置；当前仅在演示种子中写入风险预警示例事件。风险分类占比/阈值达到预警条件时自动写入 `risk_warning` 事件的链路尚未实现。
-- **处理方向**：在统一风险分类统计任务中调用 `create_moderation_event("risk_warning", None, target, reason, snapshot)`，复用同一处置风险队列与状态机，不新建平行事件表。
-
-## TD-015 子 Bot 渠道收益与查询统计未接结算
-
-- **状态**：部分完成（2026-12-19：遥测与统一收益引擎已就绪；渠道分成未接）
-- **发现时间**：2026-12-18
-- **位置**：`bot_instances.owner_tg_uid`、`search_logs.bot_username`、`search_tasks.bot_username`、`submission_reviews.source_bot_username`
-- **现状**：`search_logs.bot_username` 已改为真实 Bot 用户名（`SearchRequest.bot_username`，profile mode 仍写 `bot_profile` 列）；统一收益引擎（`credit_earning`、`channel_revenue` 类型、`revenue_enabled` 闸门与 `docs/earning-contract.md`）已落地。尚未实现：按 `bot_instances.owner_tg_uid` 将子 Bot 归因的广告实收/渠道收益结算到受益人、`bot_instances.total_queries` 汇总、BOT 列表「渠道收益」列。
-- **处理方向**：广告扣费或日结事件带渠道 `bot_username` → 调用 `credit_earning(tx_kind=channel_revenue)`，闸门 `is_active && revenue_enabled`，系统级 BOT（owner 为空）留平台；`total_queries` 从 `search_tasks` 汇总；不新建平行收益表。
-
-## TD-016 子 Bot 内打开 MiniApp 的平台级身份方案
-
-- **状态**：已知边界（安全设计）
-- **发现时间**：2026-12-18
-- **位置**：`crates/sousou-admin/src/lib.rs::webapp_session`、`crates/sousou-bot/src/handlers.rs::launch_bot_runtime`
-- **现状**：Telegram `initData` 由打开 MiniApp 的 Bot Token 签名。用户自建子 Bot 的 Token 由用户掌握，若用其验证平台 `/api/webapp/*`，绑定人可伪造任意用户身份访问钱包/订单；因此当前只信任平台自营 Bot Token，且子 Bot 不下发 MiniApp 菜单按钮，MiniApp「我的机器人」由主 Bot 提供。
-- **处理方向**：如未来需要子 Bot 内使用 MiniApp，必须增加独立于 Bot Token 的平台账号绑定/会话签发机制（例如主 Bot 登录确认后签发短期会话），绝不可直接加入子 Bot Token 验签集合。
-
 
 ## TD-017 SOSO 剩余收益源与广告变现链路
 
@@ -142,7 +66,6 @@
 - **已完成**：六类广告位目录 `ad_slots`（`keyword_rank / brand_cert / search_top_carousel / search_bottom_button / group_pinned_carousel / channel_ad`）+ 订单状态机 `ad_orders`（请求幂等、价格/规则快照、容量、审核、到期、驳回/幂等退款）；搜索类订单自动生成预付费 `ad_campaigns` 影子；外部群组/频道订单自动投递 + `delivery_issue` 人工接管；频道/群组广告按 `revenue_share_bps` 经统一收益引擎写 `channel_revenue`；后台「广告位 / 广告订单」与 Bot 营销中心下单向导；见 `docs/ads-contract.md`。
 - **剩余**：邀请排行榜 / 下级列表 / 佣金账单 / 红利计划 UI；小程序提现页、提现手续费与自动出款；违规收益反冲（`earning_clawback` 已预留类型但无入口）；`Botgram 变现`；搜索顶部多卡轮播渲染（当前沿用单 `SponsoredSlot` 竞价胜者）；广告订单状态通知与子 Bot 渠道归属（订单尚无 `bot_username` 字段）。
 - **处理方向**：邀请下游数据直接从 `referrals` + 账本衍生查询，不建平行结算表；违规回收只追加 `earning_clawback` 反冲流水；广告扩展继续扩充 `ad_slots`/`ad_orders` 字段，不新增平行表。
-
 
 ## TD-018 广告产品模型与 SOSO 实测标准层偏离
 
@@ -172,3 +95,94 @@
   - 创意：已复用 `ad_orders.title/target_url/content` 落盘字段，并补上 `update_ad_order_creative` 与 Bot 订单页「编辑创意」入口；Bot 外链经 `/r/{token}` 只可按 `token_bound`（私聊）或 `unknown`（群聊/转发）记录，不能冒充真实点击者；MiniApp 经 `initData` 精确归因。
   - 其余 SOSO 指标（近7日定价有效量、预计月展现、需求保护价/低搜索量限价、分类潜力/购买热度）的公式待样本校准，未验证前不写死。
 - **处理方向**：继续以 `docs/soso-ad-standard.md` 实测样本为主证据，先补样本再在唯一 `quote_keyword_rank` 函数内接入模型；不新建平行流量表/定价表/投放路径。
+
+## 二、挂起 / 待外部条件
+
+## TD-008 广告 A/B/C 全广告位权益矩阵与租期投放（挂起）
+
+- **状态**：挂起（2026-12-17，用户决定先推进后续开发，恢复时再统一做）
+- **已明确口径**：A/B/C 是**全广告类型通用商业租赁档位**（按时长租用，到期回收），不是关键词广告专属；关键词结果位 A=全站/约定页面随机1位、B=关键词+分类智能推荐随机2–3位、C=仅关键词4–10位 只是该广告位的权益示例。
+- **待补全**：全部广告位清单（`top_keyword`、`button_sponsor`、`inline_top`、群内定时广告 `timed_ads`、群内置顶广告 `ad_top`、其他新增类型）及每个 `placement × tier(A/B/C)` 的投放面/位置/匹配范围/频控/轮播/租期/价格；统一数据字段（tier、租期起止）与 slot planner；租期租金 vs 租期内 CPM 计费方式。
+- **现有实现差距**：`AdAuctionEngine::select_ads` 仅处理 `top_keyword`/`button_sponsor`，`inline_top` 未接入；无 tier/租期字段、无 1–10 位注入、无统一 slot 规则。
+
+## TD-009 第三方搜索协议号执行器（已接入，待真实账号联调）
+
+- **状态**：实现已落地（2026-12-17），待真实 TG 协议号与目标搜索群/Bot 联调
+- **位置**：`crates/sousou-crawler/src/collection.rs`、`mtproto_pool.rs`
+- **已实现**：
+  - `keyword_collect` 真实执行：executor 租约（支持渠道 `bound_account` 绑定）→ `resolve_username` → 发关键词 → 轮询机器人回复 → 解析 URL/WebView 按钮与文本 `t.me` 链接 → 解析回调按钮并通过 `messages.GetBotCallbackAnswer` 递归翻页到 `max_pages` → 去重落 G 档；超时/失败记录来源 `last_error` 并保留任务重试；FloodWait 回写账号状态。
+  - `listener` 账号通过 `stream_updates` 监听已启用搜索群，仅提取非 bot 用户文本关键词入队 `group_listen`（60s 同词去重）。
+  - 前台搜索（Bot `send_search` / MiniApp `explain_search` `record_search=true`）异步触发 `own_search` 高优先级任务（1000）；已有 queued 同词任务通过 `boost_collection_task` 提权，不抢占执行中任务；无渠道/无健康 executor 时自动不入队。
+  - 搜索时聚合与顺路采集已停用；第三方搜索只作采集适配器。
+- **剩余**：真实第三方机器人 UI/翻页按钮文案可能不同，需要真号联调后按 `parser_version` 细化解析；监听外部群时当前以群消息文本本身为关键词（必要时可加清洗规则）；运行中新增 `listener` 角色需重启会话才建立更新流。
+
+## TD-014 风险预警事件自动触发尚未接入风险算法
+
+- **状态**：待适配
+- **位置**：`content_reports`（迁移 0033）、`create_moderation_event`、`docs/tech-debt.md`
+- **现状**：处置风险已统一承载 `event_type = report | risk_warning`，并支持下架/警告/忽略三种处置；当前仅在演示种子中写入风险预警示例事件。风险分类占比/阈值达到预警条件时自动写入 `risk_warning` 事件的链路尚未实现。
+- **处理方向**：在统一风险分类统计任务中调用 `create_moderation_event("risk_warning", None, target, reason, snapshot)`，复用同一处置风险队列与状态机，不新建平行事件表。
+
+## TD-015 子 Bot 渠道收益与查询统计未接结算
+
+- **状态**：部分完成（2026-12-19：遥测与统一收益引擎已就绪；渠道分成未接）
+- **发现时间**：2026-12-18
+- **位置**：`bot_instances.owner_tg_uid`、`search_logs.bot_username`、`search_tasks.bot_username`、`submission_reviews.source_bot_username`
+- **现状**：`search_logs.bot_username` 已改为真实 Bot 用户名（`SearchRequest.bot_username`，profile mode 仍写 `bot_profile` 列）；统一收益引擎（`credit_earning`、`channel_revenue` 类型、`revenue_enabled` 闸门与 `docs/earning-contract.md`）已落地。尚未实现：按 `bot_instances.owner_tg_uid` 将子 Bot 归因的广告实收/渠道收益结算到受益人、`bot_instances.total_queries` 汇总、BOT 列表「渠道收益」列。
+- **处理方向**：广告扣费或日结事件带渠道 `bot_username` → 调用 `credit_earning(tx_kind=channel_revenue)`，闸门 `is_active && revenue_enabled`，系统级 BOT（owner 为空）留平台；`total_queries` 从 `search_tasks` 汇总；不新建平行收益表。
+
+## 三、已知边界（不修）
+
+## TD-011 Bot 内联结果蓝字链接点击不可观测
+
+- **状态**：已知边界（Bot 原帖不中转）；MiniApp 结果打开已单独上报
+- **发现时间**：2026-12-17（2026-12-23 更新）
+- **位置**：`sousou-bot` 搜索结果渲染（原生 `<a href="https://t.me/...">`）；`sousou-admin` `feed.js` / `/api/search/result-open`；`traffic_events`
+- **现状**：Bot 结果使用 Telegram 原生链接包装，用户点击外链不会回调我们的 Bot，仍不可观测；统一事件写入 `traffic_events`（旧 `search_task_events` 已并入）。MiniApp 普通结果在直开前可上报 `miniapp_result_open`（独立语义，不代表 Telegram 到达）；自然结果仍 `click_observable=false`、不写 `click`。
+- **处理方向**：不为 Bot 端外链引入短链/中转页；如未来必须统计 Bot 点击，再评估成本。MiniApp 打开事件仅作观测，不改评分/学习信号。
+
+## TD-016 子 Bot 内打开 MiniApp 的平台级身份方案
+
+- **状态**：已知边界（安全设计）
+- **发现时间**：2026-12-18
+- **位置**：`crates/sousou-admin/src/lib.rs::webapp_session`、`crates/sousou-bot/src/handlers.rs::launch_bot_runtime`
+- **现状**：Telegram `initData` 由打开 MiniApp 的 Bot Token 签名。用户自建子 Bot 的 Token 由用户掌握，若用其验证平台 `/api/webapp/*`，绑定人可伪造任意用户身份访问钱包/订单；因此当前只信任平台自营 Bot Token，且子 Bot 不下发 MiniApp 菜单按钮，MiniApp「我的机器人」由主 Bot 提供。
+- **处理方向**：如未来需要子 Bot 内使用 MiniApp，必须增加独立于 Bot Token 的平台账号绑定/会话签发机制（例如主 Bot 登录确认后签发短期会话），绝不可直接加入子 Bot Token 验签集合。
+
+## 四、已关闭归档
+
+## TD-002 `ranking_entries` 四榜新列数据字段/聚合查询（已缓解）
+
+- **状态**：已适配（2026-12-16：`admin_list_ranking_entries` 实时 enrich；四榜算法重算已把 `score/title/meta` 固化进 `ranking_entries` 与 `ranking_snapshots`，BOT/人数/受益人/收益功能仍按 target 实时回查）
+- **位置**：`ranking_entries`（`0021_ranking_entries.sql` / `RankingEntry`）；`admin_list_ranking_entries`、`public_rankings`
+- **现状**：条目只有 `def_key / target / title / kind / sort / pinned / hidden / score / meta`。四榜新列需要的 BOT、人数、质量/活跃、受益人、收益功能、来源频道/群组、类型都需要按 `target` 回查 `tg_peers` / `group_settings` / `indexed_documents` 或写入快照。
+- **影响**：四榜页面目前无法直接渲染新列表。
+- **处理方向**：后台 `admin_list_ranking_entries` 已实时 enrich（peer、BOT 能力、人数、质量/活跃、受益人、收益功能、视频来源 peer）；后续如需高性能可改为批量查询或固化进 `ranking_snapshots`。
+
+## TD-003 四榜算法/指标口径（已落地）
+
+- **状态**：已落地（2026-12-16）
+- **位置**：`crates/sousou-algo/src/rankings.rs`；`console.rs::recompute_rankings`；`sousou-server/src/main.rs` 600s 调度
+- **现状**：四榜公式与硬门槛按 `docs/ranking-algorithms-design.md` 实现，权重/门槛读取 `ranking_weights`；重算同步 `ranking_entries`（人工条目优先）并写 `ranking_snapshots`；算法条目下架为软隐藏持久化，重算不复活。
+- **剩余**：见 TD-005（群活跃 `daily_posts` 为 3 天文档数代理）与 TD-006（视频候选窗口 2000 条）。
+
+## TD-007 新秀榜「首次收录时间」（已关闭：改由 F 档 tier_since 起算）
+
+- **状态**：已解决（2026-12-23 核对：新秀榜由 F 档与 `tier_since` 起算 30 天，不再使用 `peer_first_indexed`）
+- **位置**：`StorageRepository::peer_first_indexed`（`MIN(indexed_documents.indexed_at)`）
+- **现状**：已通过审核但尚未产出文档的 peer 不进新秀榜；已有历史文档后被审核通过的 peer 以历史文档时间为准，不算新收录。
+- **处理方向**：如需把「人工审核通过时间」也计入首次收录，可在 `admission_reviews` 审核通过时补写 `peers.first_indexed_at` 或在 `load_first_indexed` 中合并 `reviewed_at`。
+
+## TD-010 G 档线索按来源关键词可检索（已关闭：不采纳）
+
+- **状态**：已关闭（不采纳：用户明确不需要 G 档线索按来源关键词可检索；采集来源与其它信息来源同级，经统一流程产生关键词）
+- **位置**：`sousou-index/src/engine.rs::ingest_peer_clue`、搜索管线
+- **现状**：G 档线索以 `peer:<id>` 卡片入统一索引，搜索命中依赖标题/简介文本；任务 payload 记录 `keyword` 仅用于采集列表归因，尚未作为可检索字段参与关键词匹配。真实第三方结果标题/简介通常含关键词，但不保证。
+- **处理方向**：不建平行结果表；可在统一资源上维护 `clue_keywords` 或写入可检索的独立文档/字段（去重到 peer），确保按来源关键词命中 G 档并按 `search_tier_rank` 排在 D/E/F 之后。广告 + 已收录优先策略不变。
+
+## TD-013 用户封禁拦截（已解决）
+
+- **状态**：已解决（2026-12-23：Bot 入口与 MiniApp 搜索入口统一读取 `user_bans` 拦截；后台仍记录封禁原因与状态）
+- **位置**：`user_bans`（迁移 0032）、`admin_set_user_ban`、用户列表「封禁」
+- **现状**：后台可记录封禁原因与状态并在用户列表显示；Bot 搜索、MiniApp 入口、广告投放等链路尚未读取 `user_bans` 做拦截。
+- **处理方向**：在统一鉴权/搜索入口读取有效封禁记录；复用同一状态，不另建黑名单副本。

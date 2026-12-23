@@ -1,5 +1,7 @@
 # 防漂移复盘（2026-12-22）
 
+> 状态：历史存档（2026-12-23 移入 `docs/archive/`）；仅保留当时审计/复盘记录，现状以 `PROJECT_STATE.md` 与 `docs/architecture-target.md` 为准。
+
 > 定位：记录 2026-12-22 共识固化前后暴露的路线漂移，以及后续防止复发的协作约束。
 > 本文不是第二份总纲；架构事实以 `docs/architecture-target.md` 与各契约为准。
 

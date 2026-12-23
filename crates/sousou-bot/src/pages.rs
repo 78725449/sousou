@@ -1698,7 +1698,7 @@ pub(crate) struct GrowthSnapshot {
     self_on: usize,
     mutual_on: usize,
     self_off_first: Option<String>,
-    self_off_first_id: Option<i64>,
+
     recall: Vec<(i64, String, String, &'static str)>,
     self_sent: i64,
     self_score: f64,
@@ -1738,7 +1738,7 @@ pub(crate) async fn growth_snapshot(ctx: &BotRuntimeContext, uid: i64) -> Growth
         self_on: s.self_on,
         mutual_on: s.mutual_on,
         self_off_first: first_off.map(|c| c.title.clone()),
-        self_off_first_id: first_off.map(|c| c.chat_id),
+
         recall,
         self_sent: s.self_sent,
         self_score: s.self_score,

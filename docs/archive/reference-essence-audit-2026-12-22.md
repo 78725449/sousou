@@ -1,5 +1,7 @@
 # 参考项目精髓审计（三遍迭代）· 2026-12-22
 
+> 状态：历史存档（2026-12-23 移入 `docs/archive/`）；仅保留当时审计/复盘记录，现状以 `PROJECT_STATE.md` 与 `docs/architecture-target.md` 为准。
+
 > 范围：本地 `suoyin/tantivy`（commit `8909d72`，2026-12-18）、`suoyin/quickwit`（`fd422bb`，2026-12-21）、`suoyin/the-algorithm`（`c54bec0`，2025-09-03）。
 > 性质：架构输入审计，**不是实施承诺**，不改变 `architecture-target.md` 的唯一总纲地位。经你确认采纳的条目，再折入总纲并更新实现状态标记。
 > 状态图例：✅ 我们已有并测试 ｜ 🟡 半有 / 形态不足 ｜ ❌ 没有 ｜ 🚫 明确不抄

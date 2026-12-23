@@ -984,7 +984,7 @@ pub async fn expire_newcomer_tiers(st: &AdminState) -> Result<usize> {
     Ok(n)
 }
 
-/// 计算四榜并写 `ranking_snapshots` 与 `ranking_entries`；同时兼容旧 metric 定义。
+/// 计算四榜并写 `ranking_snapshots` 与 `ranking_entries`；自定义榜单 def 仍按 metric 做确定性排序。
 /// HTTP 手动重算与后台定时任务共用该入口（重算前先执行 E→D 新秀期满流转）。
 pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSummary> {
     let _ = expire_newcomer_tiers(st).await;
@@ -1140,7 +1140,7 @@ pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSumma
             continue;
         }
 
-        // 旧 metric 兼容：保持原有确定性排序（most_active / hot_updating / 默认质量+TGCred）。
+        // 自定义榜单 def：按 metric 做确定性排序（most_active / hot_updating / 默认质量+TGCred）。
         let branch = def.filter.get("branch").and_then(|v| v.as_str()).unwrap_or("all");
         let branch_of = |p: &TgPeer| -> &'static str {
             match p.peer_type.as_str() {

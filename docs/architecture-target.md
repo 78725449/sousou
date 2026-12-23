@@ -1,7 +1,7 @@
 # 目标架构与里程碑决策（2026-12-21 锁定，2026-12-22 增补，2026-12-23 后续计划）
 
 > 定位：这是项目长期架构、业务目标与分阶段实施的**唯一总纲**。与旧文档、旧实现或旧注释冲突时，以本文及后续单点契约为准；实现层面坚持唯一实现，不保留平行兼容路径。
-> 版本：2026-12-21 统一定稿；2026-12-22 增补「1.2 精华借鉴方向」「2.2 统一标注层」「6 阶段 7（P0 执行包）」，并落地 E01 统一 `ProductSurface` / `ProductPipelineConfig` / `ProductPipelineReport`、D01 抓取执行通道统一为 `FetchAdapter` / `FetchRegistry`；来源审计见 `docs/reference-essence-audit-2026-12-22.md`。 2026-12-22 架构偏差排查见 `docs/architecture-gap-audit-2026-12-22.md`（28 项 GAP，修复顺序 R0–R5）。2026-12-23 增补「10.1 参考项目启发后续计划」（RI-01~RI-08 全部完成，见 `docs/reference-inspiration-plan-2026-12-23.md`）。
+> 版本：2026-12-21 统一定稿；2026-12-22 增补「1.2 精华借鉴方向」「2.2 统一标注层」「6 阶段 7（P0 执行包）」，并落地 E01 统一 `ProductSurface` / `ProductPipelineConfig` / `ProductPipelineReport`、D01 抓取执行通道统一为 `FetchAdapter` / `FetchRegistry`；来源审计见 `docs/archive/reference-essence-audit-2026-12-22.md`。 2026-12-22 架构偏差排查见 `docs/architecture-gap-audit-2026-12-22.md`（28 项 GAP，修复顺序 R0–R5）。2026-12-23 增补「10.1 参考项目启发后续计划」（RI-01~RI-08 全部完成，见 `docs/reference-inspiration-plan-2026-12-23.md`）。
 >
 > **实现状态图例（2026-12-21 逐项核对代码后标注）**：✅ 已落地并有测试 ｜ 🟡 部分落地 / 逻辑形态（能跑，但不是最终多节点或可插拔形态）｜ 📋 仅设计位（代码中尚无对应实现）｜ ⚠️ 口径偏差（实现与本文目标不一致，待收口）
 > 状态以当前仓库 `main` 为准；每完成或调整一项，必须同步改标记，避免把设计稿当成现状。
@@ -115,7 +115,7 @@ Tantivy Segment/Searcher  → IndexSplit 内部实现 / IndexSnapshot
 
 ### 1.2 精华借鉴方向（2026-12-22 三遍审计后锁定）
 
-> 完整机制矩阵（70 项机制、逐条现状对照、P0/P1/P2）见 `docs/reference-essence-audit-2026-12-22.md`。本节只保留“真正对我们有杠杆的”取舍原则。
+> 完整机制矩阵（70 项机制、逐条现状对照、P0/P1/P2）见 `docs/archive/reference-essence-audit-2026-12-22.md`。本节只保留“真正对我们有杠杆的”取舍原则。
 
 **判断标准（三条同时满足才算精华）**：
 
@@ -400,7 +400,7 @@ Node 0（当前）
 - F 后置写入/通知；
 - 双节点租约测试。
 
-### 阶段 2：可见性/风险/索引策略 + 索引内核 — 🟡 本地形态 + 共享 Catalog/SearchPlan 完成（物理分片 / 真实远程节点 📋）
+### 阶段 2：可见性/风险/索引策略 + 索引内核 — ✅ 已完成（本地形态 + 共享 Catalog/SearchPlan + 物理分片 + 真实远程节点；对象存储仍后续）
 
 - Visibility/Risk/IndexPolicy 分层；
 - DocMapping + fast field；
@@ -435,9 +435,9 @@ Node 0（当前）
 - 真实第二节点接管 crawler/indexer/searcher；
 - 后续再评估更强推荐表示/模型。
 
-### 阶段 7：P0 执行包（2026-12-22 锁定，🟡 进行中）
+### 阶段 7：P0 执行包（2026-12-22 锁定，✅ 已完成）
 
-> 来源：`docs/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。现状：P0-0 已收口；P0-2 的 Node 0 本地快照/版本化游标/删除宽限期（B04）已收口；P0-4 搜索主链已落；P0-7 的 fast field / phrase / exclude / range / facet 聚合（B06）已收口；P0-8 的发布锁/原子 checkpoint/time-to-search（B07）已落；B08/B09/B12 已落真实远端 searcher leaf、lexical indexer 写路径与物理 sharded split；逐项偏差、证据与修复顺序见 `docs/architecture-gap-audit-2026-12-22.md`。
+> 来源：`docs/archive/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。现状：P0-0 已收口；P0-2 的 Node 0 本地快照/版本化游标/删除宽限期（B04）已收口；P0-4 搜索主链已落；P0-7 的 fast field / phrase / exclude / range / facet 聚合（B06）已收口；P0-8 的发布锁/原子 checkpoint/time-to-search（B07）已落；B08/B09/B12 已落真实远端 searcher leaf、lexical indexer 写路径与物理 sharded split；B10~B13 与 RI-01~RI-08 亦已完成，P0-0~P0-8 全部收口；逐项偏差、证据与修复顺序见 `docs/architecture-gap-audit-2026-12-22.md`。
 
 - **P0-0 统一标注层**（见 §2.2）：Annotation 契约 + Taxonomy 注册表 + 五类 Annotator + SubjectProfiler；旧 marks 读时推导退役；验收见 §2.2。
 - **P0-1 SplitMetadata 补全 + Catalog 共享事实层**：补 time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid；catalog 落 Postgres；查询能列出候选 split 并证明剪枝。
@@ -507,7 +507,7 @@ Node 0（当前）
 - **多节点进展**：B08 已落真实 HTTP 远端 searcher leaf；B09 已落真实远端 lexical indexer 写路径；B12 已落可配置物理 sharded split（`SOUSOU_LEXICAL_SHARDS`，每 shard 独立目录/IndexSplit）；仍待对象存储/外部独立进程部署。共享 catalog、SearchPlan 剪枝、root partial top-K 合并与 Node 0 本地 fan-out 已落并可通过 Memory/PG 与 stub 验证（采集侧已有节点心跳、租约独占、过期接管与租约围栏回写）；MiniApp 发现页曝光/点击已接统一事件流；日报 served/打开/点击已接；通知资格链（退订 / 去重 / 频控 / 静默）已由 E04 落地；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；
 - 频道帖 / 群消息 / 编辑消息的增量采集统一由 `sousou-bot::collector` 接管（只归档，不改变群内搜索与群管行为）；reaction 等活跃聚合事件尚未接入。
-- **文档中尚无代码对象的领域/端口（📋）**：`SurfaceRenderer`、`NotificationAdapter`、`DiversityPolicy`、`Rescorer`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`RetentionPolicy` / `IndexJanitorReport` / `run_janitor` 已由 B11 落地。
+- **文档中尚无代码对象的领域/端口（📋）**：`SurfaceRenderer`、`NotificationAdapter`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`DiversityPolicy` / `Rescorer` 已由 B13 落地，`RetentionPolicy` / `IndexJanitorReport` / `run_janitor` 已由 B11 落地。
 - **可插拔度继续收口**：B13 已为 `HomeMixerPipeline` 提供 `FeatureHydrator` / `DiversityPolicy` / `Rescorer` 注入点；`FilterPolicy` / `ScoringPolicy` / `SlotPolicy` 本体仍是具体结构体；发现页 Provider 是函数、展示适配器/通知适配器仍未抽端口。
 - ~~**展示/用例层耦合**~~（E03 已收口，2026-12-23）：`console.rs` 约 525 行入口 + `console/*`、`handlers.rs` 91 行入口 + `handlers/*`、`admin.js` 4 行入口 + `admin/js/views/*.js` 已按用例与视图拆开；后续新增页面/用例按同一约定落模块，不再回写大文件。
 - **角色配置化已落（D03）**：`NodeRoleSet` / `NodeStartPlan` 按 `SOUSOU_NODE_ROLES` 启停阶段；独立 indexer 可经 `SOUSOU_REMOTE_INDEXER_URL` 接入（B09），notifier 独立进程拆分仍后续。

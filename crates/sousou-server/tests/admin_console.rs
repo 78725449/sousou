@@ -17,7 +17,7 @@ struct Harness {
     http: reqwest::Client,
     storage: Arc<MemoryStorage>,
     engine: Arc<SearchEngine>,
-    crawler: Arc<ThreeChannelCrawler>,
+
 }
 
 impl Harness {
@@ -49,7 +49,6 @@ impl Harness {
             http: reqwest::Client::new(),
             storage,
             engine,
-            crawler,
         }
     }
 
