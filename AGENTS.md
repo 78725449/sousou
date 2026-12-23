@@ -70,7 +70,7 @@
 
 ## 5. 数据与迁移
 
-- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0057_notification_preferences.sql`，下一个从 `0058` 开始**。
+- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0060_retire_page_menu_kind.sql`，下一个从 `0061` 开始**。
 - 只增不删；改类型先加新列 → 双写 → 回填 → 切换读取 → 再清理。
 - 时间字段用 `TIMESTAMPTZ`，不要新增 `varchar` 时间。
 - 新表带 `created_at` / `updated_at`；资金流水类表只追加。
