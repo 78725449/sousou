@@ -179,40 +179,25 @@ export function renderPhone(root, handlers) {
   card.append(h('div', { class: 'phone-text-area' }, textEl));
 
   const kb = h('div', { class: 'phone-kb' });
-  const shown = new Set();
-  const rows = Array.isArray(preview.rows) ? preview.rows : [];
-  for (const row of rows) {
-    const rowEl = h('div', { class: 'phone-kb-row' });
-    for (const btn of row) {
-      const nk = !isLive ? (btn.node_key || null) : null;
-      const node = nk ? nodeByKey(nk) : null;
-      if (nk && node) shown.add(nk);
-      const label = node ? labelOfNode(node) : (btn.text || '未命名按钮');
-      const btnEl = h('button', {
-        type: 'button',
-        class: 'phone-kb-btn' + (nk && editorState.selectedNodeKey === nk ? ' is-selected' : '') + (node && node.enabled === false ? ' is-off' : '') + (!nk ? ' is-real' : '') + (node && !node.action_key && !hasChildren(nk) ? ' is-draft' : ''),
-        'data-node-key': nk || '',
-        title: nk ? '左键选择 / 进入；右键编辑' : (isLive ? '实时预览按钮' : '页面功能按钮'),
-        onclick: (ev) => {
-          ev.stopPropagation();
-          if (nk) handlers.onPhoneButtonClick?.(nk);
-          else handlers.onModuleButton?.(btn);
+  if (isLive) {
+    const rows = Array.isArray(preview.rows) ? preview.rows : [];
+    for (const row of rows) {
+      const rowEl = h('div', { class: 'phone-kb-row' });
+      for (const btn of row) {
+        rowEl.append(h('button', {
+          type: 'button', class: 'phone-kb-btn is-real',
+          title: '实时预览按钮',
+          onclick: (ev) => { ev.stopPropagation(); handlers.onModuleButton?.(btn); },
         },
-        oncontextmenu: (ev) => {
-          ev.preventDefault(); ev.stopPropagation();
-          if (nk) handlers.onContextMenu?.(ev, nk);
-        },
-      },
-        h('span', { class: 'kb-label', text: label }),
-        nk && hasChildren(nk) ? h('span', { class: 'kb-drill', text: '›' }) : null);
-      rowEl.append(btnEl);
+          h('span', { class: 'kb-label', text: btn.text || '未命名按钮' })));
+      }
+      if (rowEl.childNodes.length) kb.append(rowEl);
     }
-    if (rowEl.childNodes.length) kb.append(rowEl);
-  }
-  if (!isLive) {
+  } else {
+    // 编辑态以 MenuDoc 当前页节点为唯一排序来源：未配置动作、已隐藏的按钮也留在原行原位，
+    // 不再等到 preview.rows 之后按 slot 补到末尾。
     const bySlot = new Map();
     for (const node of childrenOf(pageKey)) {
-      if (shown.has(node.node_key)) continue;
       const slot = Number(node.slot) || 0;
       if (!bySlot.has(slot)) bySlot.set(slot, []);
       bySlot.get(slot).push(node);
@@ -222,17 +207,21 @@ export function renderPhone(root, handlers) {
       const rowEl = h('div', { class: 'phone-kb-row' });
       for (const node of list) {
         const off = node.enabled === false;
+        const draft = !node.action_key && !hasChildren(node.node_key);
         rowEl.append(h('button', {
           type: 'button',
-          class: 'phone-kb-btn' + (off ? ' is-off' : (!node.action_key && !hasChildren(node.node_key) ? ' is-draft' : '')) + (editorState.selectedNodeKey === node.node_key ? ' is-selected' : ''),
+          class: 'phone-kb-btn'
+            + (off ? ' is-off' : '')
+            + (draft ? ' is-draft' : '')
+            + (editorState.selectedNodeKey === node.node_key ? ' is-selected' : ''),
           'data-node-key': node.node_key,
-          title: off ? '已停用按钮（仍可编辑）' : '未配置功能的按钮（点击编辑）',
+          title: off ? '已隐藏按钮（仍可编辑）' : (draft ? '未配置功能的按钮（点击编辑）' : '左键选择 / 进入；右键编辑'),
           onclick: (ev) => { ev.stopPropagation(); handlers.onPhoneButtonClick?.(node.node_key); },
           oncontextmenu: (ev) => { ev.preventDefault(); ev.stopPropagation(); handlers.onContextMenu?.(ev, node.node_key); },
         },
           h('span', { class: 'kb-label', text: labelOfNode(node) }),
           hasChildren(node.node_key) ? h('span', { class: 'kb-drill', text: '›' }) : null,
-          off ? h('span', { class: 'kb-off-tag', text: '停用' }) : null));
+          off ? h('span', { class: 'kb-off-tag', text: '已隐藏' }) : null));
       }
       kb.append(rowEl);
     }

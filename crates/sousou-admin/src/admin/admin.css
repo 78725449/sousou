@@ -1340,6 +1340,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .menu-publish-state.is-published::before { background: var(--good-fg); }
 .menu-editor-top .menu-autosave { font-size: 12px; }
 .menu-editor-spacer { flex: 1; }
+.menu-outline-toggle { display: none; }
 
 .menu-workspace { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 14px; align-items: stretch; min-width: 0; }
 
@@ -1396,8 +1397,6 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .menu-summary-line { font-size: 13px; color: var(--text-2); }
 
 .phone-ctx-sep { height: 1px; background: var(--border); margin: 4px 2px; }
-.bot-inspector-check { display: inline-flex; align-items: center; gap: 7px; min-height: 24px; margin-top: 8px; color: var(--text-2); font-size: 12.5px; cursor: pointer; }
-.bot-inspector-check input[type="checkbox"] { accent-color: var(--ink); }
 .bot-ss-label.is-placeholder { color: var(--text-2); font-weight: 400; }
 .bot-ss-option.is-disabled { opacity: .45; cursor: not-allowed; }
 .bot-ss-option:disabled:hover { background: transparent; color: var(--text); }
@@ -1410,6 +1409,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
   .menu-workspace { grid-template-columns: minmax(0, 1fr); }
   .menu-outline { display: none; }
   .menu-outline.is-mobile-open { display: block; }
+  .menu-outline-toggle { display: inline-flex; }
   .menu-workspace .bot-designer { height: auto; }
   .menu-workspace .bot-inspector { height: min(700px, calc(100vh - 150px)); min-height: 420px; }
 }

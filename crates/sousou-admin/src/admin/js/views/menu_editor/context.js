@@ -21,6 +21,7 @@ export function showContextMenu(ev, nodeKey, handlers) {
     add('在此后插入', () => handlers.onInsertAfter?.(node.node_key, false));
     add('下方新起一行', () => handlers.onInsertAfter?.(node.node_key, true));
     add('复制按钮', () => handlers.onDuplicate?.(node.node_key));
+    add(node.enabled === false ? '恢复显示' : '隐藏按钮', () => handlers.onToggleHidden?.(node.node_key));
     sep();
     add('＋ 返回上一页', () => handlers.onQuickNav?.(node.node_key, 'nav_back'));
     add('＋ 返回首页', () => handlers.onQuickNav?.(node.node_key, 'nav_home'));

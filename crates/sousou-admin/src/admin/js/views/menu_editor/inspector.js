@@ -64,11 +64,6 @@ function textarea(value, onInput, attrs = {}) {
   return h('textarea', { rows: 3, ...attrs, oninput: (e) => onInput(e.target.value) }, value ?? '');
 }
 
-function checkbox(checked, onChange, label) {
-  const box = h('input', { type: 'checkbox', checked: !!checked, onchange: (e) => onChange(e.target.checked) });
-  return h('label', { class: 'bot-inspector-check' }, box, h('span', { text: label }));
-}
-
 function selectEl(options, value, onChange, attrs = {}) {
   const sel = h('select', { ...attrs, onchange: (e) => onChange(e.target.value) });
   for (const opt of options) {
@@ -368,10 +363,14 @@ function loadNodeBodyPreview(node, targetPageKey, templateKey, editor) {
     editor.setVarValues(vals);
   }).catch(() => {});
 }
-function buildTargetOptions(choices) {
+function buildTargetOptions(choices, { canContainer = true } = {}) {
   const options = [
     { value: '__none__', group: '按钮行为', label: '未选择功能', desc: '只保留按钮外观，稍后再配置' },
-    { value: '__container__', group: '按钮行为', label: '进入下级菜单', desc: '点击进入这个按钮的内部页' },
+    {
+      value: '__container__', group: '按钮行为', label: '进入下级菜单',
+      desc: canContainer ? '点击进入这个按钮的内部页' : '已达三级上限，不能再进入下级菜单',
+      disabled: !canContainer,
+    },
   ];
   const grouped = new Map();
   const seen = new Set();
@@ -447,8 +446,7 @@ function renderNodeInspector(root, node, handlers) {
   scroll.append(h('div', { class: 'bot-inspector-section bot-click-section' },
     h('div', { class: 'bot-title-mode-row' },
       field('按钮标题', titleInput, '图标就是 emoji，与文案在同一个输入框（例：🔹 新按钮）；自动拆分为图标 + 文案。'),
-      container ? null : field('触发方式', modeSel, '内联变化：编辑当前消息；下条打开：发送新消息。')),
-    checkbox(node.enabled !== false, (v) => { node.enabled = v; handlers.changed(); }, '启用这个按钮')));
+      container ? null : field('触发方式', modeSel, '内联变化：编辑当前消息；下条打开：发送新消息。'))));
 
   const actionSection = section('点了之后');
   if (container) {
@@ -456,7 +454,7 @@ function renderNodeInspector(root, node, handlers) {
       h('div', { class: 'bot-target-meta', text: '这个按钮已经有内部页，点击会进入下级菜单。' }),
       h('div', { class: 'menu-field-help', text: '如果希望它直接执行功能，请先删除内部页里的全部按钮。' }));
   } else {
-    let options = buildTargetOptions(choices);
+    let options = buildTargetOptions(choices, { canContainer: depth < 3 });
     let currentVal = '__none__';
     if (action) {
       const key = actionChoiceValue(action);
@@ -483,6 +481,7 @@ function renderNodeInspector(root, node, handlers) {
           return;
         }
         if (v === '__container__') {
+          if (depth >= 3) { toast('菜单最多三级，这个按钮不能再进入下级菜单。'); return; }
           handlers.onConvertContainer?.(node.node_key);
           return;
         }
@@ -585,8 +584,8 @@ function renderNodeInspector(root, node, handlers) {
         scroll.append(h('div', { class: 'bot-inspector-section' },
           h('div', { class: 'bot-body-head' },
             h('div', { class: 'bot-section-title' },
-              h('span', { text: '页面正文' }),
-              helpDot('正文由可编辑文案 + 不可编辑变量 token 组成：配置变量来自系统设置，动态变量由页面实时数据填充；直接编辑文字或插入变量；支持 Telegram HTML。')),
+              h('span', { text: '目标页面正文' }),
+              helpDot('正文属于目标页面配置，所有打开同一页面的按钮共用；由可编辑文案 + 不可编辑变量 token 组成：配置变量来自系统设置，动态变量由页面实时数据填充；直接编辑文字或插入变量；支持 Telegram HTML。')),
             bodyTpl.sourceHint, bodyTpl.resetBtn),
           bodyTpl.editor.wrap, bodyTpl.varBar));
         loadNodeBodyPreview(node, targetPageKey, pageTemplateKey, bodyTpl.editor);
@@ -596,25 +595,9 @@ function renderNodeInspector(root, node, handlers) {
 
   const more = section('更多设置');
   if (container) {
-    const content = h('div', { class: 'menu-more-group' }, h('h5', { text: '页面内容' }));
-    const pk = internalPageKey(node.node_key);
-    const page = ensurePage(doc, pk, node.label || '内部页');
-    content.append(field('页面标题', input(page.title || '', (v) => { page.title = v; handlers.changed(); })));
-    const bodyTpl = makeTemplateBody({
-      get: () => page.body_template,
-      set: (v) => { page.body_template = v; },
-      templateKey: 'submenu', owner: node, handlers,
-      placeholder: '自定义菜单正文（支持 HTML 与变量）；清空恢复内置模板',
-      ariaLabel: '页面正文',
-    });
-    content.append(
-      h('div', { class: 'bot-body-head' },
-        h('div', { class: 'bot-section-title' }, h('span', { text: '页面正文' }), helpDot('正文由可编辑文案 + 不可编辑变量 token 组成：配置变量来自系统设置，动态变量由页面实时数据填充；支持 Telegram HTML。')),
-        bodyTpl.sourceHint, bodyTpl.resetBtn),
-      bodyTpl.editor.wrap, bodyTpl.varBar);
-    renderPageBlocks(content, pk, handlers);
-    more.append(content);
+    more.append(h('div', { class: 'menu-field-help', text: '页面标题、正文和内容区块属于页面配置：进入内部页后点击手机空白处，在「页面设置」中编辑。' }));
   }
+
   const appearance = h('div', { class: 'menu-more-group' }, h('h5', { text: '外观' }),
     field('按钮样式', selectEl([
       { value: 'default', label: '普通' }, { value: 'primary', label: '主要（每页最多一个）' },
@@ -640,11 +623,6 @@ function renderNodeInspector(root, node, handlers) {
   more.append(ruleGroup);
   scroll.append(more);
 
-  const footer = h('div', { class: 'bot-inspector-actions' });
-  if (container) footer.append(h('button', { type: 'button', class: 'btn btn-sm', text: '进入内部页', onclick: () => handlers.onEnterNode?.(node.node_key) }));
-  if (depth < 3) footer.append(h('button', { type: 'button', class: 'btn btn-sm', text: '加子按钮', onclick: () => handlers.onAddChild?.(node.node_key) }));
-  footer.append(h('button', { type: 'button', class: 'btn btn-sm btn-danger', text: '删除按钮', onclick: () => handlers.onDelete?.(node.node_key) }));
-  card.append(footer);
 }
 
 

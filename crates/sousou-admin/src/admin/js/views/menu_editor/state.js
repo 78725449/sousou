@@ -33,6 +33,7 @@ export const editorState = {
   previewUid: 0,
   previewName: '普通用户',
   preview: null,
+  previewSeq: 0,
   livePreview: null,
   nodePreviews: {},
   profileOpen: false,
@@ -105,6 +106,7 @@ export function currentBot() {
 }
 
 export async function loadBotMenu(bot) {
+  editorState.previewSeq = (editorState.previewSeq || 0) + 1;
   const q = bot ? `?bot=${encodeURIComponent(bot)}` : '';
   const [data, runtimeSchema] = await Promise.all([
     api(`/api/admin/bot-menu${q}`),
@@ -144,7 +146,22 @@ export async function loadBotMenu(bot) {
   return data;
 }
 
+export async function flushPendingSave() {
+  if (editorState.saveTimer) {
+    clearTimeout(editorState.saveTimer);
+    editorState.saveTimer = null;
+    await saveNow().catch(() => {});
+    return;
+  }
+  let guard = 0;
+  while (editorState.saving && guard < 100) {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    guard += 1;
+  }
+}
+
 export async function selectBot(bot) {
+  if (bot && bot !== editorState.bot) await flushPendingSave();
   await loadBotMenu(bot);
   if (editorState.doc) await refreshPreview();
   editorState.onPreview?.();
@@ -304,7 +321,7 @@ export function addNode(pageKey, opts = {}) {
     action_key: null,
     style: opts.style || {},
     rule: opts.rule || null,
-    enabled: true,
+    enabled: opts.enabled !== false,
   };
   doc.nodes.push(node);
   if (opts.ref) assignAction(node, opts.ref);
@@ -343,6 +360,7 @@ export function duplicateNode(nodeKey, opts = {}) {
   const cloneInto = (source, pageKey, pos) => {
     const node = addNode(pageKey, {
       ...pos,
+      enabled: source.enabled !== false,
       label: source.label, icon: source.icon, trigger: source.trigger,
       style: JSON.parse(JSON.stringify(source.style || {})),
       rule: source.rule ? JSON.parse(JSON.stringify(source.rule)) : null,
@@ -357,7 +375,9 @@ export function duplicateNode(nodeKey, opts = {}) {
     if (doc.pages[oldPk]) {
       doc.pages[newPk] = JSON.parse(JSON.stringify(doc.pages[oldPk]));
       doc.pages[newPk].page_key = newPk;
-      for (const child of childrenOf(oldPk)) cloneInto(child, newPk, {});
+      for (const child of childrenOf(oldPk)) {
+        cloneInto(child, newPk, { position: { slot: Number(child.slot) || 0, order: Number(child.order) || 0 } });
+      }
     }
     return node;
   };
@@ -395,19 +415,23 @@ export function previewTarget() {
 }
 
 export async function refreshPreview() {
+  const seq = (editorState.previewSeq = (editorState.previewSeq || 0) + 1);
   if (!editorState.bot || !editorState.hasMenu) {
     editorState.preview = null;
     editorState.onPreview?.();
     return;
   }
+  const bot = editorState.bot;
   const target = previewTarget();
-  const qs = new URLSearchParams({ bot: editorState.bot, mode: editorState.previewMode || 'draft', uid: '0', name: '超级管理员' });
+  const qs = new URLSearchParams({ bot, mode: editorState.previewMode || 'draft', uid: '0', name: '超级管理员' });
   if (target.node_key) qs.set('node_key', target.node_key);
   else if (target.page_key && target.page_key !== 'root') qs.set('page_key', target.page_key);
   try {
     const res = await api(`/api/admin/menu-preview?${qs.toString()}`);
+    if (seq !== editorState.previewSeq || bot !== editorState.bot) return;
     editorState.preview = res.kind === 'root' ? res.root : res.page;
   } catch (e) {
+    if (seq !== editorState.previewSeq || bot !== editorState.bot) return;
     editorState.preview = { text: `预览加载失败：${e?.message || e}`, rows: [] };
   }
   editorState.onPreview?.();

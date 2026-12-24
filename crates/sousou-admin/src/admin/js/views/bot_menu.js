@@ -352,12 +352,27 @@ export async function renderBots() {
       }
       showContextMenu(ev, nodeKey, handlers);
     },
-    onAddButton: (opts = {}) => {
-      if (!editorState.doc) return;
+    onToggleHidden: (nodeKey) => {
+      const node = nodeByKey(nodeKey);
+      if (!node) return;
       editorState.livePreview = null;
       editorState.profileOpen = false;
       editorState.menuButtonOpen = false;
-      const node = addNode(editorState.pageKey || 'root', { ...opts });
+      node.enabled = node.enabled === false;
+      commitNow();
+    },
+    onAddButton: (opts = {}) => {
+      if (!editorState.doc) return;
+      const targetPage = editorState.pageKey || 'root';
+      const ownerKey = nodeKeyOfPage(targetPage);
+      if (ownerKey && nodeDepth(ownerKey) >= 3) {
+        toast('菜单最多三级，这里不能再添加子按钮。');
+        return;
+      }
+      editorState.livePreview = null;
+      editorState.profileOpen = false;
+      editorState.menuButtonOpen = false;
+      const node = addNode(targetPage, { ...opts });
       editorState.selectedNodeKey = node.node_key;
       commitNow();
     },
@@ -376,7 +391,10 @@ export async function renderBots() {
     onConvertContainer: (nodeKey) => {
       const node = nodeByKey(nodeKey);
       if (!node) return;
+      if (nodeDepth(nodeKey) >= 3) { toast('菜单最多三级，这个按钮不能再进入下级菜单。'); return; }
       editorState.livePreview = null;
+      editorState.profileOpen = false;
+      editorState.menuButtonOpen = false;
       convertToContainer(node);
       commitNow();
     },
@@ -384,6 +402,14 @@ export async function renderBots() {
       const node = nodeByKey(nodeKey);
       if (!node) return;
       editorState.livePreview = null;
+      editorState.profileOpen = false;
+      editorState.menuButtonOpen = false;
+      if (newRow) {
+        const anchorSlot = Number(node.slot) || 0;
+        for (const sibling of childrenOf(node.page_key)) {
+          if ((Number(sibling.slot) || 0) > anchorSlot) sibling.slot = (Number(sibling.slot) || 0) + 1;
+        }
+      }
       const created = addNode(node.page_key, { afterNodeKey: nodeKey, newRow });
       editorState.selectedNodeKey = created.node_key;
       commitNow();
@@ -391,7 +417,14 @@ export async function renderBots() {
     onQuickNav: (nodeKey, verb) => {
       const pageKey = nodeKey ? nodeByKey(nodeKey)?.page_key : (editorState.pageKey || 'root');
       if (!pageKey) return;
+      const ownerKey = nodeKey ? null : nodeKeyOfPage(pageKey);
+      if (ownerKey && nodeDepth(ownerKey) >= 3) {
+        toast('菜单最多三级，这里不能再添加子按钮。');
+        return;
+      }
       editorState.livePreview = null;
+      editorState.profileOpen = false;
+      editorState.menuButtonOpen = false;
       const ref = genActionRefFromChoice({ module_key: 'system', verb, target: '' });
       const node = addNode(pageKey, {
         label: verb === 'nav_back' ? '返回上一页' : '返回首页',
@@ -470,10 +503,22 @@ export async function renderBots() {
       h('option', { value: '10001|群主', text: '群主' }),
       h('option', { value: '999|管理员', text: '管理员' }));
     identitySel.value = `${editorState.previewUid || 0}|${editorState.previewName || '普通用户'}`;
+    const outlineOpen = outline.classList.contains('is-mobile-open');
+    const outlineToggle = h('button', {
+      type: 'button', class: 'btn btn-sm menu-outline-toggle',
+      text: outlineOpen ? '收起按钮树' : '按钮树',
+      'aria-expanded': String(outlineOpen),
+      onclick: () => {
+        const open = outline.classList.toggle('is-mobile-open');
+        outlineToggle.textContent = open ? '收起按钮树' : '按钮树';
+        outlineToggle.setAttribute('aria-expanded', String(open));
+      },
+    });
     top.append(
       h('div', { class: 'menu-top-group menu-bot-pick' },
         h('span', { class: 'menu-top-label', text: '系统 BOT' }), botSelect),
       h('div', { class: 'menu-top-group menu-top-status' }, publishState, saveStatus),
+      outlineToggle,
       h('span', { class: 'menu-editor-spacer' }),
       h('div', { class: 'menu-top-group menu-top-preview' },
         h('label', { class: 'menu-top-field' }, h('span', { class: 'menu-top-label', text: '预览' }), previewModeSel),
@@ -537,7 +582,7 @@ export async function renderBots() {
           h('span', { class: 'menu-outline-name', text: node.label || '未命名按钮' }),
           isAncestor ? h('span', { class: 'menu-outline-tag', text: '上级' }) : null,
           hasChildren(node.node_key) ? h('span', { class: 'menu-outline-tag', text: '内部页' }) : null,
-          node.enabled === false ? h('span', { class: 'menu-outline-tag', text: '已停用' }) : null);
+          node.enabled === false ? h('span', { class: 'menu-outline-tag', text: '已隐藏' }) : null);
         const wrap = h('div', {}, item);
         const allKids = childrenOf(internalPageKey(node.node_key));
         const kids = isAncestor
