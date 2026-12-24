@@ -72,7 +72,7 @@ pub struct MenuRootPreview {
 fn preview_var_list(
     template_key: &str,
     brand: &crate::brand::Brand,
-    values: &std::collections::BTreeMap<&'static str, String>,
+    values: &std::collections::BTreeMap<String, String>,
 ) -> Vec<MenuPreviewVar> {
     let mut out = Vec::new();
     for spec in crate::body_vars::CONFIG_VARS {
@@ -81,7 +81,7 @@ fn preview_var_list(
             label: spec.label.to_string(),
             description: spec.description.to_string(),
             kind: "config",
-            value: crate::body_vars::resolve_var(spec.key, brand, values).unwrap_or_default(),
+            value: crate::body_vars::config_value(spec.key, brand).unwrap_or_default(),
         });
     }
     for spec in crate::body_vars::dynamic_vars_for(template_key) {
@@ -108,8 +108,8 @@ fn preview_page_view(page: &PageView, brand: &crate::brand::Brand) -> MenuPrevie
     if let Some(meta) = &page.body_template {
         out.body_template = Some(meta.template.clone());
         out.body_template_default = Some(meta.default_template.clone());
-        out.body_template_key = Some(meta.key.to_string());
-        out.body_vars = preview_var_list(meta.key, brand, &meta.vars);
+        out.body_template_key = Some(meta.key.clone());
+        out.body_vars = preview_var_list(&meta.key, brand, &meta.vars);
     }
     out
 }
@@ -294,14 +294,25 @@ pub async fn preview_bot_menu_root(
     };
     let effective = crate::menu::resolver::resolve_effective_menu(&ctx, menu_mode).await;
     let page = crate::menu::surface_bot::render_root(&ctx, uid, &effective);
-    let default_tpl = crate::body_vars::default_template("root").unwrap_or_default().to_string();
-    let effective_tpl = if effective.doc.root_text.trim().is_empty() {
-        default_tpl.clone()
+    let (_, hint_tpl) = crate::menu::start_hint_templates_for(&effective.doc);
+    let hint_text = crate::body_vars::resolve_template_owned(
+        &hint_tpl,
+        &ctx.brand,
+        &std::collections::BTreeMap::new(),
+    );
+    let (effective_tpl, default_tpl, body_vars) = if let Some(meta) = &page.body_template {
+        (
+            meta.template.clone(),
+            meta.default_template.clone(),
+            preview_var_list(&meta.key, &ctx.brand, &meta.vars),
+        )
     } else {
-        effective.doc.root_text.clone()
+        (
+            crate::body_vars::default_template("root").unwrap_or_default().to_string(),
+            crate::body_vars::default_template("root").unwrap_or_default().to_string(),
+            preview_var_list("root", &ctx.brand, &std::collections::BTreeMap::new()),
+        )
     };
-    let hint_text = crate::menu::start_hint_text(&ctx).await;
-    let empty = std::collections::BTreeMap::new();
     MenuRootPreview {
         text: page.body.clone(),
         fixed_rows: Vec::new(),
@@ -311,7 +322,7 @@ pub async fn preview_bot_menu_root(
         body_template: Some(effective_tpl),
         body_template_default: Some(default_tpl),
         body_template_key: Some("root".to_string()),
-        body_vars: preview_var_list("root", &ctx.brand, &empty),
+        body_vars,
     }
 }
 
@@ -351,7 +362,14 @@ pub async fn preview_bot_menu_page(
                         display_name: display_name.to_string(),
                     };
                     match m.render_page(&cx, pk, &serde_json::Value::Null).await {
-                        Ok(plan) => crate::menu::surface_bot::BotSurfaceAdapter.render(&plan),
+                        Ok(mut plan) => {
+                            if let Err(e) = crate::menu::surface_bot::apply_page_body_override(
+                                &mut plan, &effective.doc, pk, &ctx.brand,
+                            ) {
+                                tracing::warn!("menu page {pk} body template invalid: {e}");
+                            }
+                            crate::menu::surface_bot::BotSurfaceAdapter.render(&plan)
+                        }
                         Err(_) => crate::menu::surface_bot::render_root(&ctx, uid, &effective),
                     }
                 }
@@ -372,7 +390,14 @@ pub async fn preview_bot_menu_page(
                             display_name: display_name.to_string(),
                         };
                         match m.render_page(&cx, &action.target, &action.params).await {
-                            Ok(plan) => crate::menu::surface_bot::BotSurfaceAdapter.render(&plan),
+                            Ok(mut plan) => {
+                                if let Err(e) = crate::menu::surface_bot::apply_page_body_override(
+                                    &mut plan, &effective.doc, &action.target, &ctx.brand,
+                                ) {
+                                    tracing::warn!("menu page {} body template invalid: {e}", action.target);
+                                }
+                                crate::menu::surface_bot::BotSurfaceAdapter.render(&plan)
+                            }
                             Err(_) => crate::menu::surface_bot::render_root(&ctx, uid, &effective),
                         }
                     }

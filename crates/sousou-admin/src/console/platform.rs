@@ -94,6 +94,7 @@ pub(super) async fn admin_orchestration_schema(State(st): State<AdminState>) -> 
             "dynamic": sousou_bot::body_vars::DYNAMIC_VARS,
         },
         "body_templates": sousou_bot::body_vars::all_templates(),
+        "page_template_keys": sousou_bot::body_vars::page_template_keys(),
         "brand": brand,
         "menu_button_text": brand.menu_button_text(),
         "bot_username": st.config.bot_endpoints.first().map(|b| b.username.clone()),

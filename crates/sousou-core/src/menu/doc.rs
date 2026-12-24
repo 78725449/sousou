@@ -29,6 +29,9 @@ pub struct MenuDoc {
     pub schema_version: u32,
     #[serde(default)]
     pub root_text: String,
+    /// /start 第二条提示消息的正文模板覆盖（空串使用内置 `start_hint` 模板）。
+    #[serde(default)]
+    pub start_hint_text: String,
     #[serde(default)]
     pub pages: BTreeMap<PageKey, PageDoc>,
     #[serde(default)]
@@ -42,6 +45,7 @@ impl Default for MenuDoc {
         Self {
             schema_version: MENU_SCHEMA_VERSION,
             root_text: String::new(),
+            start_hint_text: String::new(),
             pages: BTreeMap::new(),
             nodes: Vec::new(),
             actions: BTreeMap::new(),

@@ -1,9 +1,10 @@
-import { h } from '../../core.js';
+import { h, api, toast, errorMessage } from '../../core.js';
 import {
   editorState, ensureDoc, ensurePage, nodeByKey, nodeAction, hasChildren, nodeDepth,
   allChoices, findActionSpec, genActionRefFromChoice, assignAction, clearNodeAction,
   internalPageKey, allowedVariables, scopeTheme, pathTrail,
 } from './state.js';
+import { createTokenEditor, createVarBar, refreshTokenEditors, expandBrandText } from './token_editor.js';
 
 const VERB_LABELS = {
   open_page: '打开页面',
@@ -291,6 +292,82 @@ function renderPageBlocks(container, pageKey, handlers) {
   container.append(list, h('div', { class: 'bot-target-links' }, pick, addBtn));
 }
 
+function templateDefault(templateKey, fallback = '') {
+  const templates = (editorState.schema && editorState.schema.body_templates) || {};
+  return String(templates[templateKey] != null ? templates[templateKey] : (fallback || ''));
+}
+
+function pageTemplateKeyFor(pageKey) {
+  const map = (editorState.schema && editorState.schema.page_template_keys) || {};
+  return map[pageKey] || '';
+}
+
+function makeTemplateBody({
+  get, set, templateKey, owner, handlers, placeholder, ariaLabel,
+  onCustomChange, preview = null, compact = false, resetLabel = '恢复默认',
+}) {
+  const defaultTpl = templateDefault(templateKey);
+  const storedValue = () => String(get() || '');
+  const writeValue = (v) => set(String(v == null ? '' : v));
+  const isCustom = () => {
+    const stored = storedValue().trim();
+    return Boolean(stored) && stored !== defaultTpl.trim();
+  };
+  const sourceHint = h('span', { class: 'bot-body-source' });
+  const resetBtn = h('button', { type: 'button', class: 'bot-link-btn', text: resetLabel });
+  const refreshSource = () => {
+    const custom = isCustom();
+    sourceHint.textContent = custom ? '已自定义模板' : '当前使用内置模板';
+    resetBtn.hidden = !custom;
+    if (onCustomChange) onCustomChange(custom);
+  };
+  const extraVars = owner ? () => ({ '按钮名': labelOfNode(owner) }) : null;
+  const effective = storedValue().trim() ? storedValue() : defaultTpl;
+  let editor = null;
+  editor = createTokenEditor({
+    value: effective, placeholder, ariaLabel, templateKey, extraVars, preview, compact,
+    onInput: (v) => { writeValue(v); refreshSource(); handlers.changed(); },
+    onBlur: () => {
+      if (!editor.getValue().trim() && defaultTpl) {
+        writeValue('');
+        editor.setValue(defaultTpl);
+        refreshSource();
+        handlers.changed();
+      }
+    },
+  });
+  resetBtn.addEventListener('click', () => {
+    writeValue('');
+    editor.setValue(defaultTpl);
+    refreshSource();
+    handlers.changed();
+  });
+  refreshSource();
+  const varBar = createVarBar(editor, templateKey);
+  return { sourceHint, resetBtn, editor, varBar, isCustom };
+}
+
+function loadNodeBodyPreview(node, targetPageKey, templateKey, editor) {
+  if (!editorState.bot || !editorState.hasMenu || !targetPageKey) return;
+  const cacheKey = `${node.node_key}|${targetPageKey}`;
+  if (!editorState.nodePreviews) editorState.nodePreviews = {};
+  if (editorState.nodePreviews[cacheKey]) return;
+  const qs = new URLSearchParams({
+    bot: editorState.bot, mode: editorState.previewMode || 'draft',
+    uid: String(editorState.previewUid || 0), name: editorState.previewName || '超级管理员',
+    node_key: node.node_key,
+  });
+  api(`/api/admin/menu-preview?${qs.toString()}`).then((res) => {
+    if (!res || res.kind !== 'page' || !res.page) return;
+    if (!editorState.nodePreviews) editorState.nodePreviews = {};
+    editorState.nodePreviews[cacheKey] = { page: res.page, templateKey, targetPageKey };
+    if (!editor.el.isConnected) return;
+    if (res.page.body_template_key && res.page.body_template_key !== templateKey) return;
+    const vals = {};
+    for (const v of res.page.body_vars || []) vals[v.key] = v.value == null ? '' : v.value;
+    editor.setVarValues(vals);
+  }).catch(() => {});
+}
 function buildTargetOptions(choices) {
   const options = [
     { value: '__none__', group: '按钮行为', label: '未选择功能', desc: '只保留按钮外观，稍后再配置' },
@@ -358,6 +435,7 @@ function renderNodeInspector(root, node, handlers) {
     node.label = parsed.label;
     headerTitle.textContent = labelOfNode(node) || '未命名按钮';
     headerPath.textContent = nodePathText();
+    refreshTokenEditors();
     handlers.changed();
     handlers.rerenderSoon();
   }, { placeholder: '例如：🔥 热搜', maxlength: 48, 'aria-label': '按钮标题' });
@@ -485,13 +563,55 @@ function renderNodeInspector(root, node, handlers) {
   }
   scroll.append(actionSection);
 
+  if (!container) {
+    const leafAction = nodeAction(node);
+    if (leafAction && leafAction.verb === 'open_page') {
+      const targetPageKey = leafAction.target || '';
+      const pageTemplateKey = pageTemplateKeyFor(targetPageKey);
+      if (pageTemplateKey) {
+        const targetPage = ensurePage(doc, targetPageKey, targetPageKey);
+        const cacheKey = `${node.node_key}|${targetPageKey}`;
+        const preview = () => {
+          const cached = editorState.nodePreviews && editorState.nodePreviews[cacheKey];
+          return cached && cached.page ? cached.page : null;
+        };
+        const bodyTpl = makeTemplateBody({
+          get: () => targetPage.body_template,
+          set: (v) => { targetPage.body_template = v; },
+          templateKey: pageTemplateKey, owner: null, handlers, preview,
+          placeholder: '编辑页面正文或插入变量；清空恢复内置模板',
+          ariaLabel: '页面正文',
+        });
+        scroll.append(h('div', { class: 'bot-inspector-section' },
+          h('div', { class: 'bot-body-head' },
+            h('div', { class: 'bot-section-title' },
+              h('span', { text: '页面正文' }),
+              helpDot('正文由可编辑文案 + 不可编辑变量 token 组成：配置变量来自系统设置，动态变量由页面实时数据填充；直接编辑文字或插入变量；支持 Telegram HTML。')),
+            bodyTpl.sourceHint, bodyTpl.resetBtn),
+          bodyTpl.editor.wrap, bodyTpl.varBar));
+        loadNodeBodyPreview(node, targetPageKey, pageTemplateKey, bodyTpl.editor);
+      }
+    }
+  }
+
   const more = section('更多设置');
   if (container) {
     const content = h('div', { class: 'menu-more-group' }, h('h5', { text: '页面内容' }));
     const pk = internalPageKey(node.node_key);
     const page = ensurePage(doc, pk, node.label || '内部页');
     content.append(field('页面标题', input(page.title || '', (v) => { page.title = v; handlers.changed(); })));
-    content.append(field('页面正文', textarea(page.body_template || '', (v) => { page.body_template = v; handlers.changed(); }, { placeholder: '可留空使用默认文字；支持 Telegram 富文本' })));
+    const bodyTpl = makeTemplateBody({
+      get: () => page.body_template,
+      set: (v) => { page.body_template = v; },
+      templateKey: 'submenu', owner: node, handlers,
+      placeholder: '自定义菜单正文（支持 HTML 与变量）；清空恢复内置模板',
+      ariaLabel: '页面正文',
+    });
+    content.append(
+      h('div', { class: 'bot-body-head' },
+        h('div', { class: 'bot-section-title' }, h('span', { text: '页面正文' }), helpDot('正文由可编辑文案 + 不可编辑变量 token 组成：配置变量来自系统设置，动态变量由页面实时数据填充；支持 Telegram HTML。')),
+        bodyTpl.sourceHint, bodyTpl.resetBtn),
+      bodyTpl.editor.wrap, bodyTpl.varBar);
     renderPageBlocks(content, pk, handlers);
     more.append(content);
   }
@@ -527,22 +647,6 @@ function renderNodeInspector(root, node, handlers) {
   card.append(footer);
 }
 
-const BOT_VARS = [
-  { label: '品牌', token: '{品牌}', cls: 'var-brand' },
-  { label: '英文', token: '{英文}', cls: 'var-latin' },
-  { label: '频道', token: '{频道}', cls: 'var-channel' },
-  { label: '备用', token: '{备用}', cls: 'var-backup' },
-];
-
-function insertToken(ta, token, after) {
-  const v = String(ta.value || '');
-  const start = ta.selectionStart == null ? v.length : ta.selectionStart;
-  const end = ta.selectionEnd == null ? v.length : ta.selectionEnd;
-  ta.value = v.slice(0, start) + token + v.slice(end);
-  ta.focus();
-  ta.selectionStart = ta.selectionEnd = start + token.length;
-  if (after) after();
-}
 
 function renderPageInspector(root, handlers) {
   const doc = ensureDoc();
@@ -554,52 +658,294 @@ function renderPageInspector(root, handlers) {
   const headEl = h('div', { class: 'bot-inspector-head' });
   const scroll = h('div', { class: 'bot-inspector-scroll' });
   const trail = pathTrail(pk).map((n) => labelOfNode(n));
-  const rootText = String(page.body_template || doc.root_text || '').trim();
-  const title = pk === 'root' ? (rootText ? '根菜单（自定义欢迎语）' : '根菜单') : (owner ? labelOfNode(owner) : (page.title || '内部页'));
+  const rootDefault = templateDefault('root');
+  const rootStored = String(doc.root_text || '').trim();
+  const rootCustom = Boolean(rootStored) && rootStored !== rootDefault.trim();
+  const title = pk === 'root' ? (rootCustom ? '根菜单（自定义欢迎语）' : '根菜单') : (owner ? labelOfNode(owner) : (page.title || '内部页'));
   const pathText = ['/start', ...trail].join(' › ');
+  const headerTitle = h('h3', { text: title });
   headEl.append(
     h('div', { class: 'bot-inspector-title-wrap' },
       h('div', { class: 'bot-inspector-kicker', text: '页面设置' }),
-      h('h3', { text: title }),
+      headerTitle,
       pk === 'root' ? null : h('p', { class: 'bot-inspector-path', text: pathText })));
   card.append(headEl, scroll);
   root.append(card);
 
   if (pk === 'root') {
-    const ta = h('textarea', {
-      class: 'bot-body-input is-plain', rows: 6,
-      placeholder: '可留空使用默认欢迎语；支持 {品牌} 等变量',
-      oninput: (e) => { page.body_template = e.target.value; doc.root_text = e.target.value; handlers.changed(); },
-    }, page.body_template || doc.root_text || '');
-    const editor = h('div', { class: 'bot-body-editor' }, ta);
-    const chips = h('div', { class: 'bot-var-chips' },
-      ...BOT_VARS.map((v) => h('button', {
-        type: 'button', class: 'bot-var-chip ' + v.cls, text: '{' + v.label + '}',
-        onclick: () => insertToken(ta, v.token, () => { page.body_template = ta.value; doc.root_text = ta.value; handlers.changed(); }),
-      })));
+    const bodyTpl = makeTemplateBody({
+      get: () => doc.root_text,
+      set: (v) => { doc.root_text = v; },
+      templateKey: 'root', owner: null, handlers,
+      placeholder: '编辑 /start 欢迎语文案，或插入变量…', ariaLabel: '根欢迎语',
+      onCustomChange: (custom) => { headerTitle.textContent = custom ? '根菜单（自定义欢迎语）' : '根菜单'; },
+    });
+    const hintTpl = makeTemplateBody({
+      get: () => doc.start_hint_text,
+      set: (v) => { doc.start_hint_text = v; },
+      templateKey: 'start_hint', owner: null, handlers, compact: true,
+      placeholder: '第二条消息 · 输入框提示文案…', ariaLabel: '输入框提示消息',
+    });
     scroll.append(h('div', { class: 'bot-inspector-section is-grow' },
       h('div', { class: 'bot-body-head' },
-        h('div', { class: 'bot-section-title' }, h('span', { text: '第一条消息 · 根欢迎语' }), helpDot('触发 /start 时发送的第一条消息；支持 Telegram HTML；文字可自由编辑，品牌变量以彩色 token 嵌入。'))),
-      editor, chips));
+        h('div', { class: 'bot-section-title' }, h('span', { text: '第一条消息 · 根欢迎语' }), helpDot('触发 /start 时发送的第一条消息；支持 Telegram HTML；文字可自由编辑，品牌变量以彩色 token 嵌入（点击下方色块插入）；清空恢复内置欢迎语。')),
+        bodyTpl.sourceHint, bodyTpl.resetBtn),
+      bodyTpl.editor.wrap, bodyTpl.varBar));
+    scroll.append(h('div', { class: 'bot-inspector-section' },
+      h('div', { class: 'bot-body-head' },
+        h('div', { class: 'bot-section-title' }, h('span', { text: '第二条消息 · 输入框提示' }), helpDot('紧随其后的第二条消息，携带 ReplyKeyboardMarkup（🏠 首页 / 🧭 发现 / 👤 我的）；清空恢复内置提示。')),
+        hintTpl.sourceHint, hintTpl.resetBtn),
+      hintTpl.editor.wrap, hintTpl.varBar));
   } else {
     const titleInput = input(page.title || '', (v) => { page.title = v; handlers.changed(); });
-    const ta = h('textarea', {
-      class: 'bot-body-input is-plain', rows: 6,
-      placeholder: '可留空使用默认文字；支持 Telegram 富文本',
-      oninput: (e) => { page.body_template = e.target.value; handlers.changed(); },
-    }, page.body_template || '');
+    const bodyTpl = makeTemplateBody({
+      get: () => page.body_template,
+      set: (v) => { page.body_template = v; },
+      templateKey: 'submenu', owner, handlers,
+      placeholder: '自定义菜单正文（支持 HTML 与变量）；清空恢复内置模板', ariaLabel: '页面正文',
+    });
     const sectionEl = section('页面内容');
     sectionEl.append(
       field('页面标题', titleInput),
-      field('页面正文', h('div', { class: 'bot-body-editor' }, ta)),
+      h('div', { class: 'bot-body-head' },
+        h('div', { class: 'bot-section-title' }, h('span', { text: '页面正文' }), helpDot('正文由可编辑文案 + 不可编辑变量 token 组成：配置变量来自系统设置，动态变量由页面实时数据填充；直接编辑文字或插入变量；支持 Telegram HTML。')),
+        bodyTpl.sourceHint, bodyTpl.resetBtn),
+      bodyTpl.editor.wrap, bodyTpl.varBar,
       field('功能范围', h('div', { class: 'bot-target-meta', text: themeTitle(scopeTheme(pk)) }), '这个内部页只能选择同一主题下的功能；返回/首页始终可选。'));
     scroll.append(sectionEl);
     renderPageBlocks(scroll, pk, handlers);
   }
 }
 
+let profileSaveTimer = null;
+let menuButtonSaveTimer = null;
+
+function scheduleProfileSave(handlers, statusEl, delay = 700) {
+  if (profileSaveTimer) clearTimeout(profileSaveTimer);
+  if (statusEl) statusEl.textContent = '待保存…';
+  profileSaveTimer = setTimeout(async () => {
+    profileSaveTimer = null;
+    if (statusEl) statusEl.textContent = '保存中…';
+    try {
+      const res = await api('/api/admin/bot-profile', {
+        method: 'POST',
+        body: {
+          name: editorState.profileForm.name || '',
+          short_description: editorState.profileForm.short_description || '',
+          description: editorState.profileForm.description || '',
+        },
+      });
+      if (editorState.profileData) {
+        editorState.profileData.profile = res.profile || editorState.profileData.profile;
+        editorState.profileData.resolved = res.resolved || editorState.profileData.resolved;
+      }
+      editorState.profileTouched = false;
+      const errs = Array.isArray(res.errors) ? res.errors : [];
+      if (statusEl) {
+        statusEl.textContent = (errs.length && !res.synced)
+          ? '已保存，推送失败'
+          : (res.synced > 0 ? '已保存并同步' : '已自动保存');
+      }
+    } catch (e) {
+      if (statusEl) statusEl.textContent = '保存失败';
+      toast(`保存失败：${errorMessage(e)}`, 'error');
+    }
+  }, delay);
+}
+
+function makeProfileTokenEditor({ key, label, defaultValue, limit, handlers, statusEl }) {
+  const value = String(editorState.profileForm[key] || defaultValue || '');
+  const count = h('span', { class: 'bot-char-count', text: `${value.length}/${limit}` });
+  const resetBtn = h('button', { type: 'button', class: 'bot-link-btn', text: '恢复默认' });
+  let editor = null;
+  const applyValue = (v, saveDelay = 0) => {
+    const next = String(v == null ? '' : v);
+    editorState.profileForm[key] = next;
+    editorState.profileTouched = true;
+    count.textContent = `${next.length}/${limit}`;
+    handlers.rerenderPhone?.();
+    scheduleProfileSave(handlers, statusEl, saveDelay);
+  };
+  editor = createTokenEditor({
+    value,
+    placeholder: label,
+    ariaLabel: label,
+    templateKey: '', compact: key === 'short_description',
+    onInput: (v) => applyValue(v, 700),
+    onBlur: () => {
+      if (!editor.getValue().trim() && defaultValue) {
+        editor.setValue(defaultValue);
+        applyValue(defaultValue, 0);
+      }
+    },
+  });
+  resetBtn.addEventListener('click', () => {
+    editor.setValue(defaultValue || '');
+    applyValue(defaultValue || '', 0);
+  });
+  const varBar = createVarBar(editor, '');
+  return { editor, varBar, count, resetBtn };
+}
+
+function renderProfileInspector(root, handlers) {
+  const card = h('div', { class: 'bot-inspector-card' });
+  const headEl = h('div', { class: 'bot-inspector-head' });
+  const scroll = h('div', { class: 'bot-inspector-scroll' });
+  const statusEl = h('span', { class: 'menu-autosave', text: '' });
+  headEl.append(
+    h('div', { class: 'bot-inspector-title-wrap' },
+      h('div', { class: 'bot-inspector-kicker', text: 'Bot 资料' }),
+      h('h3', { text: '资料页' })),
+    statusEl);
+  card.append(headEl, scroll);
+  root.append(card);
+
+  if (!editorState.profileData) {
+    scroll.append(h('div', { class: 'bot-inspector-section' },
+      h('div', { class: 'bot-target-meta', text: editorState._profileLoadError ? `资料加载失败：${editorState._profileLoadError}` : '正在加载 Bot 资料…' }),
+      editorState._profileLoadError
+        ? h('div', { class: 'bot-inspector-actions' }, h('button', { type: 'button', class: 'btn btn-sm', text: '重试', onclick: () => {
+          editorState._profileLoadError = '';
+          editorState._profileLoading = false;
+          handlers.rerender?.();
+        } }))
+        : null));
+    if (!editorState._profileLoading && !editorState._profileLoadError) {
+      editorState._profileLoading = true;
+      api('/api/admin/bot-profile').then((data) => {
+        editorState._profileLoading = false;
+        editorState.profileData = data;
+        if (!editorState.profileTouched) editorState.profileForm = { ...(data.profile || {}) };
+        handlers.rerenderPhone?.();
+        handlers.rerender?.();
+      }).catch((e) => {
+        editorState._profileLoading = false;
+        editorState._profileLoadError = errorMessage(e);
+        handlers.rerender?.();
+      });
+    }
+    const footer = h('div', { class: 'bot-inspector-actions' },
+      h('button', { type: 'button', class: 'btn btn-sm', text: '返回菜单', onclick: () => handlers.onCloseProfile?.() }));
+    card.append(footer);
+    return;
+  }
+
+  const data = editorState.profileData;
+  const defaults = data.defaults || {};
+  const limits = data.limits || { name: 64, short_description: 120, description: 512 };
+  const form = editorState.profileForm || (editorState.profileForm = { name: '', short_description: '', description: '' });
+
+  const nameCount = h('span', { class: 'bot-char-count', text: `${String(form.name || '').length}/${limits.name}` });
+  const nameInput = input(String(form.name || ''), (v) => {
+    form.name = v;
+    editorState.profileTouched = true;
+    nameCount.textContent = `${v.length}/${limits.name}`;
+    handlers.rerenderPhone?.();
+    scheduleProfileSave(handlers, statusEl);
+  }, { placeholder: defaults.name || '{英文}{品牌}', maxlength: limits.name, 'aria-label': 'Bot 名称' });
+
+  const short = makeProfileTokenEditor({
+    key: 'short_description', label: '简介', defaultValue: defaults.short_description || '',
+    limit: limits.short_description, handlers, statusEl,
+  });
+  const desc = makeProfileTokenEditor({
+    key: 'description', label: '描述', defaultValue: defaults.description || '',
+    limit: limits.description, handlers, statusEl,
+  });
+
+  scroll.append(
+    h('div', { class: 'bot-inspector-section' },
+      h('label', { class: 'field' },
+        h('div', { class: 'bot-field-head' },
+          h('span', { class: 'bot-field-label' }, 'Bot 名称', helpDot('Bot API setMyName（0–64 字符）：Bot 资料页与聊天标题显示的名称，支持 {品牌} {英文} 变量；保存后自动同步到 Bot。')),
+          nameCount),
+        nameInput)),
+    h('div', { class: 'bot-inspector-section' },
+      h('div', { class: 'bot-body-head' },
+        h('div', { class: 'bot-section-title' }, h('span', { text: '简介' }), helpDot('Bot API setMyShortDescription（0–120 字符）：显示在 Bot 资料页的简介区域；支持品牌变量，点击下方色块插入。')),
+        short.count, short.resetBtn),
+      short.editor.wrap, short.varBar),
+    h('div', { class: 'bot-inspector-section is-grow' },
+      h('div', { class: 'bot-body-head' },
+        h('div', { class: 'bot-section-title' }, h('span', { text: '描述' }), helpDot('Bot API setMyDescription（0–512 字符）：用户首次打开与 Bot 的私聊时显示；支持品牌变量，点击下方色块插入。')),
+        desc.count, desc.resetBtn),
+      desc.editor.wrap, desc.varBar));
+
+  const footer = h('div', { class: 'bot-inspector-actions' },
+    h('button', { type: 'button', class: 'btn btn-sm', text: '返回菜单', onclick: () => handlers.onCloseProfile?.() }));
+  card.append(footer);
+}
+
+function scheduleMenuButtonSave(handlers, statusEl, delay = 600) {
+  if (menuButtonSaveTimer) clearTimeout(menuButtonSaveTimer);
+  if (statusEl) statusEl.textContent = '待保存…';
+  menuButtonSaveTimer = setTimeout(async () => {
+    menuButtonSaveTimer = null;
+    const raw = String((editorState.data && editorState.data.brand && editorState.data.brand.menu_button) || '').trim();
+    if (statusEl) statusEl.textContent = '保存中…';
+    try {
+      const res = await api('/api/admin/brand', { method: 'POST', body: { menu_button: raw } });
+      const brand = res.brand || {};
+      if (editorState.data) {
+        editorState.data.brand = brand;
+        editorState.data.menu_button_text = expandBrandText(brand.menu_button || '{英文}发现');
+      }
+      if (statusEl) statusEl.textContent = '已自动保存';
+      handlers.rerenderPhone?.();
+    } catch (e) {
+      if (statusEl) statusEl.textContent = '保存失败';
+      toast(`保存失败：${errorMessage(e)}`, 'error');
+    }
+  }, delay);
+}
+
+function renderMenuButtonInspector(root, handlers) {
+  const current = String((editorState.data && editorState.data.brand && editorState.data.brand.menu_button) || '{英文}发现');
+  const card = h('div', { class: 'bot-inspector-card' });
+  const headEl = h('div', { class: 'bot-inspector-head' });
+  const scroll = h('div', { class: 'bot-inspector-scroll' });
+  const statusEl = h('span', { class: 'menu-autosave', text: '' });
+  headEl.append(
+    h('div', { class: 'bot-inspector-title-wrap' },
+      h('div', { class: 'bot-inspector-kicker', text: 'BotMenuButton' }),
+      h('h3', { text: '左下角按钮' })),
+    statusEl);
+  card.append(headEl, scroll);
+
+  const inputEl = input(current, (v) => {
+    if (editorState.data) {
+      editorState.data.brand = { ...(editorState.data.brand || {}), menu_button: v };
+      editorState.data.menu_button_text = expandBrandText(v || '{英文}发现');
+    }
+    handlers.rerenderPhone?.();
+    scheduleMenuButtonSave(handlers, statusEl);
+  }, { placeholder: '{英文}发现', maxlength: 64, 'aria-label': '左下角按钮模板' });
+  const resetBtn = h('button', { type: 'button', class: 'bot-link-btn', text: '恢复默认', onclick: () => {
+    inputEl.value = '{英文}发现';
+    if (editorState.data) {
+      editorState.data.brand = { ...(editorState.data.brand || {}), menu_button: '{英文}发现' };
+      editorState.data.menu_button_text = expandBrandText('{英文}发现');
+    }
+    handlers.rerenderPhone?.();
+    scheduleMenuButtonSave(handlers, statusEl, 0);
+  } });
+  scroll.append(h('div', { class: 'bot-inspector-section' },
+    h('div', { class: 'bot-body-head' },
+      h('div', { class: 'bot-section-title' },
+        h('span', { text: '按钮文案' }),
+        helpDot('输入框左侧蓝色按钮的文案，支持 {品牌} {英文} {频道} {备用}；留空或恢复默认使用 {英文}发现。对应 Telegram BotMenuButton（setChatMenuButton），点击后固定打开站内 MiniApp /feed。')),
+      resetBtn),
+    inputEl));
+  const footer = h('div', { class: 'bot-inspector-actions' },
+    h('button', { type: 'button', class: 'btn btn-sm', text: '返回菜单', onclick: () => handlers.onCloseMenuButton?.() }));
+  card.append(footer);
+  root.append(card);
+}
+
 export function renderInspector(root, handlers) {
   root.replaceChildren();
+  if (editorState.profileOpen) { renderProfileInspector(root, handlers); return; }
+  if (editorState.menuButtonOpen) { renderMenuButtonInspector(root, handlers); return; }
   if (!editorState.doc) {
     root.append(h('div', { class: 'bot-inspector-card empty-inspector' },
       h('div', { class: 'empty-inspector-title', text: '菜单编排' }),

@@ -1,7 +1,7 @@
 # Bot 菜单编排契约（v3，2026-12-24）
 
 > 唯一事实源：`sousou-core::menu::MenuDoc` + `bot_menus` / `bot_menu_revisions`。
-> 旧 `menu_items`、全局 `bot_menu_root_text`、旧 `/api/admin/menu-items*` 与 `/api/admin/menu-root` 已退役并删除，不保留双写/双读或兼容入口。
+> 旧 `menu_items`、全局 `bot_menu_root_text` / `bot_menu_start_hint`、旧 `/api/admin/menu-items*` 与 `/api/admin/menu-root` 已退役并删除，不保留双写/双读或兼容入口。
 > v3 之前的旧契约归档于 `docs/archive/bot-menu-contract-pre-v3.md`。
 
 ## 1. 归属与入口
@@ -18,6 +18,9 @@
 
 - `0061_bot_menus.sql`：`bot_menus`、`bot_menu_revisions`、`bot_instances.parent_bot_username`。
 - `0062_drop_legacy_menu.sql`：删除 `menu_items` 与旧 `bot_menu_root_text` 设置。
+- `0063_drop_legacy_start_hint.sql`：删除旧 `bot_menu_start_hint` 设置。
+
+`/start` 第一条欢迎语与第二条输入框提示均归属 `MenuDoc`（`root_text` / `start_hint_text`）；克隆 BOT 跟随父系统 BOT 的同一份菜单。
 - `StorageRepository` v3 方法（Memory 与 PostgreSQL 同步）：
   `get_bot_menu / save_bot_menu_draft / publish_bot_menu / list_bot_menu_revisions / rollback_bot_menu / set_bot_parent / list_system_bots`。
 - 发布：事务内取 `MAX(version_no)+1` 写 revision，并更新 `bot_menus` 草稿和发布指针。
@@ -29,7 +32,8 @@
 ```text
 MenuDoc {
   schema_version: 3,
-  root_text: String,
+  root_text: String,        // /start 第一条欢迎语模板；空串用内置 root 模板
+  start_hint_text: String,  // /start 第二条输入框提示模板；空串用内置 start_hint 模板
   pages: BTreeMap<PageKey, PageDoc>,
   nodes: Vec<PlacementNode>,
   actions: BTreeMap<ActionKey, ActionRef>,
@@ -38,6 +42,7 @@ MenuDoc {
 
 - `PageDoc`：`page_key / title / body_template / blocks / allowed_variables / scope_theme / style / rule / enabled`。
   - 根页面 `root`；容器按钮的内部页 `p:<node_key>`；模块页面（如 `hot`、`discover`、`me.overview`）由能力模块提供。
+  - 模块页面的 `body_template` 覆盖只替换正文模板，动态变量与按钮仍由模块渲染器生成（`RenderPlan.body_template` 保留模板元数据，`apply_page_body_override` 统一应用）；保存时校验模板变量作用域。
 - `PlacementNode`：`node_key / page_key / slot / order / label / icon / trigger / action_key / style / rule / enabled`。
   - 最多 3 级；叶子必须绑定动作；有内部页或子节点的容器不能再绑定执行动作。
   - `trigger`: `inline | new_message | url | webapp`。
@@ -83,7 +88,8 @@ MenuDoc {
 - `POST /api/admin/bot-menu/{bot}/rollback` `{ version_no, note }`：追加回滚版本。
 - `GET /api/admin/bot-menu/{bot}/revisions`：版本摘要。
 - `GET /api/admin/menu-preview?bot=&mode=draft|published&uid=&name=&node_key=|page_key=`：真实 capture，不写 traffic、不发 Telegram。
-- `/api/admin/orchestration-schema` 从模块注册表派生 `modules / blocks / actions / system_actions`，不再手写 kinds。
+- `/api/admin/orchestration-schema` 从模块注册表派生 `modules / blocks / actions / system_actions`，并下发 `body_vars / body_templates / page_template_keys`（页面 key → 正文模板 key），不再手写 kinds。
+- `POST .../draft` 与 `publish` 在保存前校验 `root_text / start_hint_text / PageDoc.body_template` 的变量作用域；未知变量返回 400。
 - 非系统 BOT 调用 bot-menu 写/发布/回滚 API 返回 400；克隆 BOT 不能独立配菜单。
 
 ## 8. 编辑器交互
@@ -91,9 +97,11 @@ MenuDoc {
 - 布局：顶部全局条（系统 BOT 选择、发布状态、自动保存、预览版本/身份、跟随克隆数、历史版本、发布）+ 左侧结构大纲（桌面默认显示，窄屏自动收起）+ 中间手机画布 + 右侧属性面板；手机、左侧目录、右侧面板同高对齐，手机随窗口缩放完整显示，不产生整页翻页。
 - 右键手机屏空白直接新增未配置的空白按钮，自动选中并在右侧面板载入其属性；右键已有按钮先载入右侧面板，再提供进入内部页、加子按钮、在此后插入、下方新起一行、复制、删除以及返回上一页/返回首页快捷项；不另开组件/分类选择弹窗。
 - 右侧面板用人话分区：`按钮`、`点了之后`、`更多设置`（页面内容、外观、谁可以看到）；不显示内部领域术语或原始 key。
+- 欢迎语/页面正文/资料页等模板文本区统一复用 `views/menu_editor/token_editor.js`（唯一实现，不造第二套）：可编辑文案 + `contenteditable=false` 的变量胶囊；`{key}` 保存为规范模板。配置变量来自系统设置品牌配置（`{品牌}` `{英文}` `{频道}` `{备用}`），胶囊显示当前配置值，未配置显示变量名；动态变量按 `body_vars.dynamic[].templates` 作用域过滤，通过文本区下方「＋ 动态变量」弹层插入，胶囊完整显示当前页面的实时内容（保留换行）；支持 Telegram HTML 编辑/序列化、粘贴解析、整体删除 token、清空恢复内置模板。
+- 覆盖范围与旧版对齐：根欢迎语（第一条）、输入框提示（第二条，`start_hint`）、容器内部页正文（`submenu` + `{按钮名}`）、模块页面正文（`hot / discover / ranking / me / help / earn / assets / clone` 等由 `page_template_keys` 映射，动态变量从 `menu-preview` 实时回填）、Bot 资料页（名称单行 + 简介/描述 Token 编辑器，复用 `/api/admin/bot-profile`）、左下角 BotMenuButton 文案（点击手机底部按钮打开快速编辑，复用 `/api/admin/brand`）。
 - `点了之后` 使用可搜索的分组目标选择器，只列当前父级主题允许的目标与按钮行为；目标按真实参数去重匹配；动态变量只列当前页面允许变量；第 3 级不能加子级；Planned 目标置灰。
 - 草稿自动保存；有 error 时发布按钮禁用；发布弹窗给出影响说明；历史版本可一键回滚。
-- 源码：`views/bot_menu.js` 入口 + `views/menu_editor/{state,phone,context,inspector}.js`；样式在 `admin.css`，满足 CSP `style-src 'self'`。
+- 源码：`views/bot_menu.js` 入口 + `views/menu_editor/{state,phone,context,inspector,token_editor}.js`；样式在 `admin.css`，满足 CSP `style-src 'self'`。
 - 视觉基线：手机预览与右侧面板必须复用既有 `bot-designer` / `phone-*` / `bot-inspector-*` 骨架和 `admin.css` 原样式，不另造平行 UI；v3 只接入菜单数据、草稿/发布与右键创建能力。
 
 ## 9. 验证与保护基线

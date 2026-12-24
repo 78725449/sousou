@@ -1,5 +1,6 @@
 import { h, s, safeUrl, toast } from '../../core.js';
 import { editorState, nodeByKey, hasChildren, childrenOf } from './state.js';
+import { expandBrandText } from './token_editor.js';
 
 let composerDraft = '';
 
@@ -76,7 +77,58 @@ function pageQuote() {
 }
 
 
+function profileDisplayValue(key) {
+  const data = editorState.profileData || {};
+  const form = editorState.profileForm || {};
+  const raw = String(form[key] || '').trim();
+  const fallback = String((data.defaults && data.defaults[key]) || '');
+  return expandBrandText(raw || fallback);
+}
+
+function renderProfilePhone(root, handlers) {
+  const data = editorState.profileData || {};
+  const username = data.username || editorState.bot || 'bot';
+  const brandLetter = brandInitial();
+  const displayName = profileDisplayValue('name') || `@${username}`;
+  const shortDesc = profileDisplayValue('short_description');
+  const desc = profileDisplayValue('description');
+  const screen = h('div', { class: 'phone-screen' });
+  screen.append(
+    h('div', { class: 'phone-chat-head phone-profile-head' },
+      h('button', {
+        type: 'button', class: 'phone-back', text: '‹', title: '返回聊天', 'aria-label': '返回聊天',
+        onclick: () => handlers.onCloseProfile?.(),
+      }),
+      h('b', { class: 'phone-profile-head-title', text: 'Bot 资料页' }),
+      h('span', { class: 'phone-head-ico', text: '✏️', title: '在右侧编辑资料' })),
+    h('div', { class: 'phone-profile-scroll' },
+      h('div', { class: 'phone-profile-top' },
+        h('div', { class: 'phone-profile-avatar', text: brandLetter }),
+        h('div', { class: 'phone-profile-name', text: displayName }),
+        h('div', { class: 'phone-profile-username', text: `@${username}` }),
+        h('div', { class: 'phone-profile-meta', text: 'Bot · 资料页实时预览' }),
+        h('div', { class: 'phone-profile-actions' },
+          h('button', { type: 'button', class: 'phone-profile-act', text: '💬 消息', onclick: () => toast('「消息」是 Telegram 客户端按钮，不属于 Bot 配置') }),
+          h('button', { type: 'button', class: 'phone-profile-act', text: '🔕 静音', onclick: () => toast('「静音」是 Telegram 客户端按钮，不属于 Bot 配置') }),
+          h('button', { type: 'button', class: 'phone-profile-act', text: '⋯ 更多', onclick: () => toast('「更多」是 Telegram 客户端按钮，不属于 Bot 配置') }))),
+      h('div', { class: 'phone-profile-section' },
+        h('div', { class: 'phone-profile-label', text: '简介' }),
+        h('div', { class: 'phone-profile-bio', text: shortDesc || '（未设置简介）' })),
+      h('div', { class: 'phone-profile-handle' },
+        h('span', { text: `@${username}` }),
+        h('span', { class: 'phone-profile-qr', text: '▦', title: '二维码（Telegram 客户端）' })),
+      h('button', {
+        type: 'button', class: 'phone-profile-openapp', text: '打开应用',
+        onclick: () => toast('「打开应用」由 @BotFather 的主 Mini App 配置决定，Bot API 不可修改'),
+      }),
+      h('div', { class: 'phone-profile-section' },
+        h('div', { class: 'phone-profile-label', text: '描述' }),
+        h('div', { class: 'phone-profile-desc', text: desc || '（未设置描述）' }))));
+  root.replaceChildren(h('div', { class: 'phone-shell' }, screen));
+}
+
 export function renderPhone(root, handlers) {
+  if (editorState.profileOpen) { renderProfilePhone(root, handlers); return; }
   const pageKey = editorState.pageKey || 'root';
   const live = editorState.livePreview;
   const isLive = Boolean(live);
@@ -97,7 +149,10 @@ export function renderPhone(root, handlers) {
       type: 'button', class: 'phone-back', title: '返回上一级', 'aria-label': '返回上一级', text: '‹',
       disabled: backDisabled, onclick: () => handlers.onPhoneBack?.(),
     }),
-    h('div', { class: 'phone-avatar', text: brandInitial() }),
+    h('div', {
+      class: 'phone-avatar', text: brandInitial(), title: '点击查看 Bot 资料页', role: 'button', tabindex: '0',
+      onclick: () => handlers.onOpenProfile?.(),
+    }),
     h('div', { class: 'phone-chat-title' },
       h('b', { text: `@${editorState.bot || 'bot'}` }),
       h('span', { text: isLive ? `实时交互${live.label ? ' · ' + live.label : ''}` : 'Bot 主菜单 · 实时预览' })),
@@ -206,10 +261,10 @@ export function renderPhone(root, handlers) {
   }, ...children);
 
   const menuBtn = h('button', {
-    type: 'button', class: 'phone-bot-chip', text: menuButtonText(),
-    title: 'BotMenuButton（setChatMenuButton）',
+    type: 'button', class: 'phone-bot-chip' + (editorState.menuButtonOpen ? ' is-selected' : ''), text: menuButtonText(),
+    title: '点击编辑左下角按钮模板（setChatMenuButton）',
     'aria-label': `左下角按钮 ${menuButtonText()}`,
-    onclick: (e) => { e.stopPropagation(); },
+    onclick: (e) => { e.stopPropagation(); handlers.onOpenMenuButton?.(); },
   });
   const attachBtn = h('button', {
     type: 'button', class: 'phone-input-ico', title: '附件（Telegram 客户端原生按钮）', 'aria-label': '附件',

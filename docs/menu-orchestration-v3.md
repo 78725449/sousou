@@ -262,7 +262,14 @@ bot_menu_revisions
 - 右键一级菜单保持克制项数；编辑器对单屏 >12 个按钮给 warn 提示；起步方式：空白（`＋ 新建菜单画布`）/ 从模板新建 / 复制已有系统 BOT 菜单 / JSON 导入导出。
 - 起步方式：空白（`＋ 新建菜单画布`）/ 从模板新建 / 复制已有系统 BOT 菜单 / JSON 导入导出。
 
-### 5.7 发布前校验
+### 5.7 正文 Token 编辑器与变量（旧版交互对齐）
+
+- 唯一组件 `views/menu_editor/token_editor.js`：`contenteditable` 编辑区 + 不可编辑 `{变量}` 胶囊；配置变量来自系统设置品牌配置（`{品牌}` `{英文}` `{频道}` `{备用}`），动态变量按 `body_vars.dynamic[].templates` 过滤并在文本区下方「＋ 动态变量」弹层中插入；胶囊显示当前实时内容，保存仍为规范 `{key}` 模板并保留 Telegram HTML。
+- 适用范围：根欢迎语（`MenuDoc.root_text`）、输入框提示（`MenuDoc.start_hint_text`）、容器内部页正文（`submenu` + `{按钮名}`）、模块页面正文（`page_template_keys` 映射，`PageDoc.body_template` 覆盖，`apply_page_body_override` 统一应用）、Bot 资料页（简介/描述 + 资料名称）与 BotMenuButton 文案（手机底部按钮快速编辑）。
+- 模块页面正文保存前校验变量作用域；预览/运行时都复用同一 `RenderPlan.body_template` 元数据，不在前端重算动态数据。
+- 根菜单面板 = 第一条根欢迎语（弹性高度）+ 第二条输入框提示（紧凑编辑器）；点击手机头像进入 Bot 资料页编辑，点击底部菜单按钮打开 BotMenuButton 快速编辑。
+
+### 5.8 发布前校验
 
 `menu_lint`：深度 >3、叶子带子级或容器被当叶子执行、模块/动作/参数/样式/规则非法、动态变量越出父级作用域、重复/跨主题 warn、一屏多个 primary、callback 短 key 长度、空节点/死路、非根页面无出口 warn、根页面放入 `nav_back/nav_home` warn；发布需确认影响范围并写审计；紧急发布跳过等待但不跳过校验；支持一键回滚。
 ---

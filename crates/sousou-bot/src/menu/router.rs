@@ -112,6 +112,11 @@ async fn dispatch_action(
             };
             match module.render_page(&cx, &action.target, &action.params).await {
                 Ok(mut plan) => {
+                    if let Err(e) = super::surface_bot::apply_page_body_override(
+                        &mut plan, &effective.doc, &action.target, &ctx.brand,
+                    ) {
+                        tracing::warn!("menu page {} body template invalid: {e}", action.target);
+                    }
                     plan.page_key = Some(action.target.clone());
                     plan.node_key = Some(node.node_key.clone());
                     MenuRouterOutcome::Render(plan)

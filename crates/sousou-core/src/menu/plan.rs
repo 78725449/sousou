@@ -1,4 +1,5 @@
 ﻿use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -59,6 +60,20 @@ pub struct RenderBlock {
     pub data: Value,
 }
 
+/// 渲染阶段保留的正文模板元数据：让页面正文可还原为 token 模板，
+/// 也让上层在不重跑业务渲染的情况下应用页面级正文覆盖。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenderBodyTemplate {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub default_template: String,
+    #[serde(default)]
+    pub template: String,
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RenderPlan {
     #[serde(default)]
@@ -77,6 +92,8 @@ pub struct RenderPlan {
     pub node_key: Option<String>,
     #[serde(default)]
     pub new_message: bool,
+    #[serde(default)]
+    pub body_template: Option<RenderBodyTemplate>,
 }
 
 impl RenderPlan {

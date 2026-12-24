@@ -65,15 +65,15 @@ fn tpl_view(
     vars: &[(&'static str, String)],
     rows: Vec<Vec<ButtonSpec>>,
 ) -> PageView {
-    let mut map: std::collections::BTreeMap<&'static str, String> = std::collections::BTreeMap::new();
+    let mut map: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for (k, v) in vars {
-        map.insert(*k, v.clone());
+        map.insert((*k).to_string(), v.clone());
     }
     let tpl = crate::body_vars::default_template(key).unwrap_or_default().to_string();
-    let body = crate::body_vars::resolve_template(&tpl, &ctx.brand, &map);
+    let body = crate::body_vars::resolve_template_owned(&tpl, &ctx.brand, &map);
     let mut pv = view(body, rows);
     pv.body_template = Some(crate::page_view::BodyTemplateMeta {
-        key,
+        key: key.to_string(),
         default_template: tpl.clone(),
         template: tpl,
         vars: map,
@@ -86,10 +86,10 @@ fn static_tpl_view(key: &'static str, rows: Vec<Vec<ButtonSpec>>) -> PageView {
     let brand = crate::brand::current();
     let map = std::collections::BTreeMap::new();
     let tpl = crate::body_vars::default_template(key).unwrap_or_default().to_string();
-    let body = crate::body_vars::resolve_template(&tpl, &brand, &map);
+    let body = crate::body_vars::resolve_template_owned(&tpl, &brand, &map);
     let mut pv = view(body, rows);
     pv.body_template = Some(crate::page_view::BodyTemplateMeta {
-        key,
+        key: key.to_string(),
         default_template: tpl.clone(),
         template: tpl,
         vars: map,

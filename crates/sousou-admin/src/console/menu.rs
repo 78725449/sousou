@@ -78,6 +78,34 @@ fn parse_menu_doc(value: &Value) -> std::result::Result<MenuDoc, ApiError> {
         .map_err(|e| ApiError::bad_request(format!("菜单内容格式不正确：{e}")))
 }
 
+fn validate_menu_templates(doc: &MenuDoc) -> std::result::Result<(), ApiError> {
+    fn check(tpl: &str, template_key: &str, label: &str) -> std::result::Result<(), ApiError> {
+        if tpl.trim().is_empty() {
+            return Ok(());
+        }
+        sousou_bot::body_vars::validate_template(tpl, template_key)
+            .map_err(|e| ApiError::bad_request(format!("{label}：{e}")))
+    }
+    check(&doc.root_text, "root", "根欢迎语")?;
+    check(&doc.start_hint_text, "start_hint", "输入框提示")?;
+    for (pk, page) in &doc.pages {
+        let tpl = page.body_template.as_str();
+        if tpl.trim().is_empty() {
+            continue;
+        }
+        if pk == ROOT_PAGE_KEY {
+            check(tpl, "root", "根欢迎语")?;
+        } else if node_key_from_internal_page(pk).is_some() {
+            check(tpl, "submenu", "页面正文")?;
+        } else if let Some(key) = sousou_bot::body_vars::page_template_key(pk) {
+            check(tpl, key, &format!("页面「{}」正文", if page.title.trim().is_empty() { pk.as_str() } else { page.title.as_str() }))?;
+        } else {
+            return Err(ApiError::bad_request(format!("页面 {pk} 不支持自定义正文模板")));
+        }
+    }
+    Ok(())
+}
+
 fn lint_json(doc: &MenuDoc) -> Value {
     json!(lint_menu(doc, &sousou_bot::menu::registry::registry_view()))
 }
@@ -169,6 +197,7 @@ pub(super) async fn admin_save_bot_menu_draft(
 ) -> ApiResult {
     let bot = require_system_bot(&st, &bot).await?;
     let doc = parse_menu_doc(&req.doc)?;
+    validate_menu_templates(&doc)?;
     let lint = lint_json(&doc);
     let saved = st
         .engine
@@ -210,6 +239,7 @@ pub(super) async fn admin_publish_bot_menu(
             .ok_or_else(|| ApiError::bad_request("还没有可发布的菜单草稿"))?,
     };
     let doc = parse_menu_doc(&doc_value)?;
+    validate_menu_templates(&doc)?;
     let report = lint_menu(&doc, &sousou_bot::menu::registry::registry_view());
     if !report.ok() {
         let message = format!("还有 {} 个问题需要先修正，暂时不能发布", report.errors.len());

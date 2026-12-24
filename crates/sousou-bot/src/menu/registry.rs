@@ -60,6 +60,12 @@ impl std::fmt::Display for ModuleError {
 impl std::error::Error for ModuleError {}
 
 pub fn page_plan(page: PageView) -> RenderPlan {
+    let body_template = page.body_template.map(|m| RenderBodyTemplate {
+        key: m.key,
+        default_template: m.default_template,
+        template: m.template,
+        vars: m.vars,
+    });
     let mut rows = Vec::with_capacity(page.rows.len());
     for row in page.rows {
         let mut out = Vec::with_capacity(row.len());
@@ -89,6 +95,7 @@ pub fn page_plan(page: PageView) -> RenderPlan {
         page_key: None,
         node_key: None,
         new_message: false,
+        body_template,
     }
 }
 

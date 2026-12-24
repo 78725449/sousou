@@ -11,27 +11,25 @@ pub mod resolver;
 pub mod router;
 pub mod surface_bot;
 
-/// `/start` second message hint (global sender hint, not a menu document field).
-pub(crate) async fn start_hint_templates(ctx: &BotRuntimeContext) -> (String, String) {
+/// `/start` 第二条提示消息模板：唯一来源是当前生效 `MenuDoc.start_hint_text`，
+/// 留空回退内置 `start_hint`。不再读取旧全局 setting。
+pub fn start_hint_templates_for(doc: &sousou_core::MenuDoc) -> (String, String) {
     let default = crate::body_vars::default_template("start_hint")
         .unwrap_or_default()
         .to_string();
-    let custom = ctx
-        .engine
-        .storage
-        .get_setting("bot_menu_start_hint")
-        .await
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .filter(|s| !s.trim().is_empty());
-    let effective = custom.unwrap_or_else(|| default.clone());
+    let custom = doc.start_hint_text.trim();
+    let effective = if custom.is_empty() {
+        default.clone()
+    } else {
+        custom.to_string()
+    };
     (default, effective)
 }
 
 pub(crate) async fn start_hint_text(ctx: &BotRuntimeContext) -> String {
-    let (_, effective) = start_hint_templates(ctx).await;
-    crate::body_vars::resolve_template(&effective, &ctx.brand, &std::collections::BTreeMap::new())
+    let effective = resolver::resolve_effective_menu(ctx, resolver::MenuMode::Published).await;
+    let (_, hint_tpl) = start_hint_templates_for(&effective.doc);
+    crate::body_vars::resolve_template_owned(&hint_tpl, &ctx.brand, &std::collections::BTreeMap::new())
 }
 
 /// `/start` root menu (v3): resolved per system bot / clone parent, rendered by BotSurfaceAdapter.

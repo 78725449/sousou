@@ -381,6 +381,57 @@ pub fn all_templates() -> BTreeMap<&'static str, &'static str> {
         .collect()
 }
 
+/// 模块页面 key → 正文模板 key（旧版节点正文编辑语义在 v3 的对应映射）。
+/// 仅列出由 `tpl_view` 渲染的页面；纯数据/无模板页面返回 None。
+pub fn page_template_key(page_key: &str) -> Option<&'static str> {
+    Some(match page_key {
+        "hot" => "hot_keywords",
+        "discover" => "category_list",
+        "ranking.overview" => "ranking_index",
+        "ranking.newcomer" | "ranking.group" | "ranking.channel" | "ranking.video" => "ranking_board",
+        "me.overview" => "me_overview",
+        "me.marketing" => "me_marketing",
+        "me.bills" => "me_bills",
+        "me.recharge" => "me_recharge",
+        "me.usdt" => "me_usdt",
+        "me.invite" | "earn.invite" => "me_invite",
+        "me.growth" => "me_growth",
+        "me.report" => "me_report",
+        "me.recall" => "me_recall",
+        "assets.group" => "me_assets_group",
+        "assets.channel" => "me_assets_channel",
+        "clone.bot" => "me_clone_bot",
+        "help.home" => "help",
+        "help.search" => "help_search",
+        "help.index" => "help_index",
+        "help.admin" => "help_admin",
+        "help.growth" => "help_growth",
+        "help.commands" => "help_commands",
+        "help.announce" => "help_announce",
+        "earn.home" => "earn",
+        "earn.share" => "earn_share",
+        "earn.badge" => "earn_badge",
+        "earn.bio" => "earn_bio",
+        "earn.follow" => "earn_follow",
+        _ => return None,
+    })
+}
+
+/// 后台 schema 下发：页面 key → 模板 key，供编排器选择正文编辑器。
+pub fn page_template_keys() -> BTreeMap<&'static str, &'static str> {
+    [
+        "hot", "discover", "ranking.overview", "ranking.newcomer", "ranking.group",
+        "ranking.channel", "ranking.video", "me.overview", "me.marketing", "me.bills",
+        "me.recharge", "me.usdt", "me.invite", "me.growth", "me.report", "me.recall",
+        "assets.group", "assets.channel", "clone.bot", "help.home", "help.search",
+        "help.index", "help.admin", "help.growth", "help.commands", "help.announce",
+        "earn.home", "earn.share", "earn.invite", "earn.badge", "earn.bio", "earn.follow",
+    ]
+    .into_iter()
+    .filter_map(|page| page_template_key(page).map(|tpl| (page, tpl)))
+    .collect()
+}
+
 fn config_key(key: &str) -> Option<&'static str> {
     match key {
         "品牌" | "brand" => Some("品牌"),
@@ -391,18 +442,19 @@ fn config_key(key: &str) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn config_value(key: &str, brand: &Brand) -> Option<String> {
+    match config_key(key)? {
+        "品牌" => Some(brand.name.clone()),
+        "英文" => Some(brand.latin.clone()),
+        "频道" => Some(brand.official_channel.clone()),
+        "备用" => Some(brand.backup_bot.clone()),
+        _ => None,
+    }
+}
+
 /// 解析单个变量 token（不含花括号）；未知变量返回 None。
 pub fn resolve_var(key: &str, brand: &Brand, vars: &BTreeMap<&'static str, String>) -> Option<String> {
-    if let Some(cfg) = config_key(key) {
-        return Some(match cfg {
-            "品牌" => brand.name.clone(),
-            "英文" => brand.latin.clone(),
-            "频道" => brand.official_channel.clone(),
-            "备用" => brand.backup_bot.clone(),
-            _ => return None,
-        });
-    }
-    vars.get(key).cloned()
+    config_value(key, brand).or_else(|| vars.get(key).cloned())
 }
 
 fn for_each_token<'a>(template: &'a str, mut f: impl FnMut(&'a str)) {
@@ -427,8 +479,10 @@ fn for_each_token<'a>(template: &'a str, mut f: impl FnMut(&'a str)) {
     }
 }
 
-/// 渲染模板：先匹配配置变量与动态变量；未知 `{...}` 原样保留。
-pub fn resolve_template(template: &str, brand: &Brand, vars: &BTreeMap<&'static str, String>) -> String {
+fn resolve_template_with(
+    template: &str,
+    mut lookup: impl FnMut(&str) -> Option<String>,
+) -> String {
     let mut out = String::with_capacity(template.len() + 32);
     let bytes = template.as_bytes();
     let mut i = 0;
@@ -442,7 +496,7 @@ pub fn resolve_template(template: &str, brand: &Brand, vars: &BTreeMap<&'static 
                     && inner.len() <= 32
                     && !inner.chars().any(|c| c.is_whitespace() || c == '{' || c == '}');
                 if valid {
-                    if let Some(val) = resolve_var(inner, brand, vars) {
+                    if let Some(val) = lookup(inner) {
                         out.push_str(&template[plain_start..i]);
                         out.push_str(&val);
                         i = end + 1;
@@ -456,6 +510,22 @@ pub fn resolve_template(template: &str, brand: &Brand, vars: &BTreeMap<&'static 
     }
     out.push_str(&template[plain_start..]);
     out
+}
+
+/// 渲染模板：先匹配配置变量与动态变量；未知 `{...}` 原样保留。
+pub fn resolve_template(template: &str, brand: &Brand, vars: &BTreeMap<&'static str, String>) -> String {
+    resolve_template_with(template, |key| resolve_var(key, brand, vars))
+}
+
+/// 渲染模板（拥有所有权的动态变量 map；供渲染计划/后台预览复用）。
+pub fn resolve_template_owned(
+    template: &str,
+    brand: &Brand,
+    vars: &BTreeMap<String, String>,
+) -> String {
+    resolve_template_with(template, |key| {
+        config_value(key, brand).or_else(|| vars.get(key).cloned())
+    })
 }
 
 /// 校验模板中的变量是否都合法（配置变量全局可用；动态变量必须属于该模板 key）。
@@ -532,5 +602,9 @@ mod tests {
         assert_eq!(keys, vec!["时间窗", "热搜词列表"]);
         assert!(default_template("ranking_board").unwrap().contains("{榜单标题}"));
         assert!(all_templates().contains_key("root"));
+        assert_eq!(page_template_key("hot"), Some("hot_keywords"));
+        assert_eq!(page_template_key("me.overview"), Some("me_overview"));
+        assert_eq!(page_template_key("earn.invite"), Some("me_invite"));
+        assert_eq!(page_template_key("ads.center"), None);
     }
 }

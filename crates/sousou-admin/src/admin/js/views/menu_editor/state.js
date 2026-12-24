@@ -34,6 +34,12 @@ export const editorState = {
   previewName: '普通用户',
   preview: null,
   livePreview: null,
+  nodePreviews: {},
+  profileOpen: false,
+  profileData: null,
+  profileTouched: false,
+  profileForm: { name: '', short_description: '', description: '' },
+  menuButtonOpen: false,
   lint: null,
   saving: false,
   saveTimer: null,
@@ -46,6 +52,7 @@ export function newBlankDoc() {
   return {
     schema_version: 3,
     root_text: '',
+    start_hint_text: '',
     pages: {
       root: {
         page_key: 'root', title: '根菜单', body_template: '', blocks: [],
@@ -73,10 +80,17 @@ export function ensureDocShape(doc) {
   const d = doc && typeof doc === 'object' ? doc : newBlankDoc();
   d.schema_version = d.schema_version || 3;
   d.root_text = typeof d.root_text === 'string' ? d.root_text : '';
+  d.start_hint_text = typeof d.start_hint_text === 'string' ? d.start_hint_text : '';
   d.pages = d.pages && typeof d.pages === 'object' ? d.pages : {};
   d.nodes = Array.isArray(d.nodes) ? d.nodes : [];
   d.actions = d.actions && typeof d.actions === 'object' ? d.actions : {};
   ensurePage(d, 'root');
+  // 根欢迎语唯一保存于 root_text；把旧草稿里的 root page.body_template 归并后清掉。
+  const rootPage = d.pages.root;
+  if (rootPage && typeof rootPage.body_template === 'string' && rootPage.body_template.trim()) {
+    if (!d.root_text.trim()) d.root_text = rootPage.body_template;
+    delete rootPage.body_template;
+  }
   for (const n of d.nodes) {
     if (!n.page_key) n.page_key = 'root';
     if (!n.style || typeof n.style !== 'object') n.style = {};
@@ -99,6 +113,9 @@ export async function loadBotMenu(bot) {
   editorState.data = data;
   editorState.schema = {
     ...(data.schema || { modules: [], blocks: [], actions: [], system_actions: [] }),
+    body_vars: runtimeSchema.body_vars || { config: [], dynamic: [] },
+    body_templates: runtimeSchema.body_templates || {},
+    page_template_keys: runtimeSchema.page_template_keys || {},
     reply_keyboard: Array.isArray(runtimeSchema.reply_keyboard) ? runtimeSchema.reply_keyboard : [],
     input_field_placeholder: runtimeSchema.input_field_placeholder || '🔍 输入关键词搜索...',
   };
@@ -116,6 +133,14 @@ export async function loadBotMenu(bot) {
   editorState.selectedBlockKey = null;
   editorState.preview = null;
   editorState.livePreview = null;
+  editorState.nodePreviews = {};
+  editorState.profileOpen = false;
+  editorState.profileData = null;
+  editorState.profileTouched = false;
+  editorState.profileForm = { name: '', short_description: '', description: '' };
+  editorState._profileLoading = false;
+  editorState._profileLoadError = '';
+  editorState.menuButtonOpen = false;
   return data;
 }
 

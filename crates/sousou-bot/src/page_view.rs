@@ -82,14 +82,14 @@ impl ButtonSpec {
 /// Telegram/MiniApp 适配器只读 `body`；后台编排器利用它把所有页面统一还原成可编辑的 token 模板。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BodyTemplateMeta {
-    /// 模板键（root / submenu / hot_keywords / 各 builtin page key …），决定可用动态变量集合。
-    pub key: &'static str,
+    /// 模板键（root / start_hint / submenu / hot_keywords / 各 builtin page key …），决定可用动态变量集合。
+    pub key: String,
     /// 内置默认模板（含 `{配置变量}` 与 `{动态变量}` 占位）。
     pub default_template: String,
-    /// 本次实际使用的模板（节点正文覆盖存在时覆盖默认模板）。
+    /// 本次实际使用的模板（页面/节点正文覆盖存在时覆盖默认模板）。
     pub template: String,
     /// 本次渲染用到的动态变量值（HTML 安全；由页面渲染器提供）。
-    pub vars: std::collections::BTreeMap<&'static str, String>,
+    pub vars: std::collections::BTreeMap<String, String>,
 }
 
 /// 适配器无关的一页内容。`title` 只用于导航/预览元数据，`body` 才是消息正文。

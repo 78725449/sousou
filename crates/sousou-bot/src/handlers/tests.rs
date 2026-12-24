@@ -793,6 +793,39 @@ mod hot_page_tests {
     }
 
     #[tokio::test]
+    async fn start_hint_reads_menu_doc_and_ignores_legacy_setting() {
+        let ctx = test_ctx().await;
+        let mut doc = crate::menu::defaults::default_menu_doc();
+        doc.start_hint_text = "请输入 {品牌} 关键词".into();
+        publish_menu_doc(&ctx, &doc).await;
+        ctx.engine
+            .storage
+            .put_setting("bot_menu_start_hint", &serde_json::json!("旧提示"))
+            .await
+            .unwrap();
+        let hint = crate::menu::start_hint_text(&ctx).await;
+        assert_eq!(hint, format!("请输入 {} 关键词", ctx.brand.name));
+    }
+
+    #[tokio::test]
+    async fn module_page_body_override_is_applied_and_marked_in_plan() {
+        let ctx = test_ctx().await;
+        let mut doc = crate::menu::defaults::default_menu_doc();
+        doc.ensure_page("hot", "热搜榜").body_template = "自定义 {时间窗}\n{热搜词列表}".into();
+        publish_menu_doc(&ctx, &doc).await;
+        let outcome = crate::menu::router::handle_action_key(
+            &ctx, 42, "tester", "xhot", crate::menu::resolver::MenuMode::Published,
+        ).await;
+        let crate::menu::router::MenuRouterOutcome::Render(plan) = outcome else {
+            panic!("hot action should render: {outcome:?}");
+        };
+        assert!(plan.body.starts_with("自定义 "), "{}", plan.body);
+        let meta = plan.body_template.expect("template meta preserved");
+        assert_eq!(meta.key, "hot_keywords");
+        assert!(meta.template.starts_with("自定义 "), "{}", meta.template);
+    }
+
+    #[tokio::test]
     async fn menu_action_keys_route_to_modules_and_refresh_when_disabled() {
         let ctx = test_ctx().await;
         let outcome = crate::menu::router::handle_action_key(

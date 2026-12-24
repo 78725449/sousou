@@ -9,6 +9,7 @@ import {
 import { renderPhone } from './menu_editor/phone.js';
 import { showContextMenu, closeContextMenu } from './menu_editor/context.js';
 import { renderInspector } from './menu_editor/inspector.js';
+import { refreshTokenEditors } from './menu_editor/token_editor.js';
 
 
 
@@ -271,11 +272,35 @@ export async function renderBots() {
     onExitLive: exitLive,
     onSelectNode: (key) => {
       editorState.livePreview = null;
+      editorState.profileOpen = false;
+      editorState.menuButtonOpen = false;
       editorState.selectedNodeKey = key || null;
+      renderAll();
+    },
+    onOpenProfile: () => {
+      editorState.livePreview = null;
+      editorState.profileOpen = true;
+      editorState.menuButtonOpen = false;
+      renderAll();
+    },
+    onCloseProfile: () => {
+      editorState.profileOpen = false;
+      renderAll();
+    },
+    onOpenMenuButton: () => {
+      editorState.livePreview = null;
+      editorState.profileOpen = false;
+      editorState.menuButtonOpen = !editorState.menuButtonOpen;
+      renderAll();
+    },
+    onCloseMenuButton: () => {
+      editorState.menuButtonOpen = false;
       renderAll();
     },
     onEnterNode: (key) => {
       editorState.livePreview = null;
+      editorState.profileOpen = false;
+      editorState.menuButtonOpen = false;
       editorState.pageKey = internalPageKey(key);
       editorState.selectedNodeKey = key;
       renderAll();
@@ -285,6 +310,8 @@ export async function renderBots() {
       const node = nodeByKey(key);
       if (!node) return;
       editorState.livePreview = null;
+      editorState.profileOpen = false;
+      editorState.menuButtonOpen = false;
       if (hasChildren(key)) {
         editorState.pageKey = internalPageKey(key);
         editorState.selectedNodeKey = key;
@@ -298,7 +325,13 @@ export async function renderBots() {
       }
     },
     onStageClick: () => {
+      if (editorState.profileOpen) return;
       if (editorState.livePreview) { exitLive(); return; }
+      if (editorState.menuButtonOpen) {
+        editorState.menuButtonOpen = false;
+        renderAll();
+        return;
+      }
       if (editorState.selectedNodeKey) {
         editorState.selectedNodeKey = null;
         renderAll();
@@ -307,7 +340,11 @@ export async function renderBots() {
     onModuleButton: handleModuleButton,
     onSimulateInput: simulateInput,
     onContextMenu: (ev, nodeKey) => {
-      if (editorState.livePreview) return;
+      if (editorState.livePreview || editorState.profileOpen) return;
+      if (editorState.menuButtonOpen) {
+        editorState.menuButtonOpen = false;
+        renderAll();
+      }
       if (nodeKey && editorState.selectedNodeKey !== nodeKey) {
         editorState.selectedNodeKey = nodeKey;
         renderAll();
@@ -317,6 +354,8 @@ export async function renderBots() {
     onAddButton: (opts = {}) => {
       if (!editorState.doc) return;
       editorState.livePreview = null;
+      editorState.profileOpen = false;
+      editorState.menuButtonOpen = false;
       const node = addNode(editorState.pageKey || 'root', { ...opts });
       editorState.selectedNodeKey = node.node_key;
       commitNow();
@@ -325,6 +364,8 @@ export async function renderBots() {
       const node = nodeByKey(nodeKey);
       if (!node || nodeDepth(nodeKey) >= 3) { toast('菜单最多三级，这个按钮不能再加子按钮。'); return; }
       editorState.livePreview = null;
+      editorState.profileOpen = false;
+      editorState.menuButtonOpen = false;
       const pk = convertToContainer(node);
       const child = addNode(pk, {});
       editorState.pageKey = pk;
@@ -382,6 +423,7 @@ export async function renderBots() {
     },
   };  editorState._handlers = handlers;
   editorState.onPreview = () => {
+    refreshTokenEditors();
     if (!editorState.preview && !editorState.livePreview) return;
     renderPhonePane();
   };
@@ -464,6 +506,8 @@ export async function renderBots() {
         const active = editorState.selectedNodeKey === node.node_key || editorState.pageKey === internalPageKey(node.node_key);
         const item = h('button', { type: 'button', class: `menu-outline-item${active ? ' is-active' : ''}`, onclick: () => {
           editorState.livePreview = null;
+          editorState.profileOpen = false;
+          editorState.menuButtonOpen = false;
           if (hasChildren(node.node_key)) {
             editorState.pageKey = internalPageKey(node.node_key);
             editorState.selectedNodeKey = node.node_key;

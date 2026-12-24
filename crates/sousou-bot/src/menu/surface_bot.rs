@@ -1,4 +1,4 @@
-﻿use std::collections::BTreeMap;
+use std::collections::BTreeMap;
 
 use sousou_core::*;
 
@@ -37,7 +37,14 @@ impl SurfaceAdapter for BotSurfaceAdapter {
                 rows.push(out);
             }
         }
-        PageView::new(plan.title.clone(), plan.full_text()).with_rows(rows)
+        let mut pv = PageView::new(plan.title.clone(), plan.full_text()).with_rows(rows);
+        pv.body_template = plan.body_template.as_ref().map(|m| crate::page_view::BodyTemplateMeta {
+            key: m.key.clone(),
+            default_template: m.default_template.clone(),
+            template: m.template.clone(),
+            vars: m.vars.clone(),
+        });
+        pv
     }
 
     fn parse_callback(&self, raw: &str) -> Option<ActionInvocation> {
@@ -136,14 +143,16 @@ fn rows_for_page(menu: &MenuDoc, page_key: &str, rule_ctx: &RuleContext) -> Vec<
 }
 
 pub fn root_plan(ctx: &BotRuntimeContext, uid: i64, menu: &EffectiveMenu) -> RenderPlan {
+    let default_tpl = crate::body_vars::default_template("root")
+        .unwrap_or_default()
+        .to_string();
     let tpl = if menu.doc.root_text.trim().is_empty() {
-        crate::body_vars::default_template("root")
-            .unwrap_or_default()
-            .to_string()
+        default_tpl.clone()
     } else {
         menu.doc.root_text.clone()
     };
-    let body = crate::body_vars::resolve_template(&tpl, &ctx.brand, &BTreeMap::new());
+    let vars: BTreeMap<String, String> = BTreeMap::new();
+    let body = crate::body_vars::resolve_template_owned(&tpl, &ctx.brand, &vars);
     let rule_ctx = rule_context(ctx, uid, ctx.preview);
     let rows = rows_for_page(&menu.doc, ROOT_PAGE_KEY, &rule_ctx);
     RenderPlan {
@@ -155,6 +164,12 @@ pub fn root_plan(ctx: &BotRuntimeContext, uid: i64, menu: &EffectiveMenu) -> Ren
         page_key: Some(ROOT_PAGE_KEY.into()),
         node_key: None,
         new_message: false,
+        body_template: Some(RenderBodyTemplate {
+            key: "root".into(),
+            default_template: default_tpl,
+            template: tpl,
+            vars,
+        }),
     }
 }
 
@@ -174,16 +189,16 @@ pub fn internal_page_plan(
     let default_tpl = crate::body_vars::default_template("submenu")
         .unwrap_or_default()
         .to_string();
-    let mut vars: BTreeMap<&'static str, String> = BTreeMap::new();
+    let mut vars: BTreeMap<String, String> = BTreeMap::new();
     if let Some(owner) = owner {
-        vars.insert("按钮名", crate::handlers::html_escape(&owner.display_label()));
+        vars.insert("按钮名".into(), crate::handlers::html_escape(&owner.display_label()));
     }
     let tpl = page
         .map(|p| p.body_template.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or(&default_tpl)
         .to_string();
-    let body = crate::body_vars::resolve_template(&tpl, &ctx.brand, &vars);
+    let body = crate::body_vars::resolve_template_owned(&tpl, &ctx.brand, &vars);
     let mut blocks = Vec::new();
     if let Some(page) = page {
         for b in page.blocks.iter().filter(|b| b.enabled) {
@@ -222,6 +237,12 @@ pub fn internal_page_plan(
         page_key: Some(page_key.to_string()),
         node_key: owner.map(|n| n.node_key.clone()),
         new_message: false,
+        body_template: Some(RenderBodyTemplate {
+            key: "submenu".into(),
+            default_template: default_tpl,
+            template: tpl,
+            vars,
+        }),
     }
 }
 
@@ -232,16 +253,31 @@ pub fn render_internal_page(
     page_key: &str,
 ) -> PageView {
     let plan = internal_page_plan(ctx, uid, menu, page_key);
-    let mut pv = BotSurfaceAdapter.render(&plan);
-    pv.body_template = Some(crate::page_view::BodyTemplateMeta {
-        key: "submenu",
-        default_template: crate::body_vars::default_template("submenu")
-            .unwrap_or_default()
-            .to_string(),
-        template: plan.body.clone(),
-        vars: BTreeMap::new(),
-    });
-    pv
+    BotSurfaceAdapter.render(&plan)
+}
+
+/// 应用 `MenuDoc` 页面级正文覆盖：只替换模板并复用同一批动态变量重新解析，
+/// 不覆盖业务渲染出的动态数据与按钮。
+pub fn apply_page_body_override(
+    plan: &mut RenderPlan,
+    doc: &MenuDoc,
+    page_key: &str,
+    brand: &crate::brand::Brand,
+) -> std::result::Result<(), String> {
+    let Some(page) = doc.page(page_key) else {
+        return Ok(());
+    };
+    let tpl = page.body_template.trim();
+    if tpl.is_empty() {
+        return Ok(());
+    }
+    let Some(meta) = plan.body_template.as_mut() else {
+        return Ok(());
+    };
+    crate::body_vars::validate_template(tpl, &meta.key)?;
+    meta.template = tpl.to_string();
+    plan.body = crate::body_vars::resolve_template_owned(tpl, brand, &meta.vars);
+    Ok(())
 }
 
 pub fn node_exists_enabled(menu: &EffectiveMenu, node_key: &str) -> bool {

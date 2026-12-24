@@ -155,7 +155,7 @@
    - `GET /api/admin/bot-menu/{bot}/revisions`
    - `GET /api/admin/menu-preview?bot=...&mode=draft|published&uid=...&name=...`（复用 BotSurfaceAdapter capture；选中身份/品牌；不写 traffic）
    - 旧 `/api/admin/menu-items*`、`/api/admin/menu-root` 在 WP6 删除（迁移过渡期仅后端自用）。
-2. **编辑器（基于既有 `views/bot_menu.js` 改造，不另起页面）**：`bot_menu.js` 当前约 2800 行，改造时拆为 `views/menu_editor/{state,phone,inspector,context}.js` + `bot_menu.js` 入口（沿用现有模块加载路由），不继续堆大文件。
+2. **编辑器（基于既有 `views/bot_menu.js` 改造，不另起页面）**：`bot_menu.js` 当前约 2800 行，改造时拆为 `views/menu_editor/{state,phone,inspector,context,token_editor}.js` + `bot_menu.js` 入口（沿用现有模块加载路由），不继续堆大文件。
    - 顶部全局条：`系统 BOT 选择器`（env + DB 系统 BOT；不含克隆）+ `草稿/已发布 vN` + `版本历史/回滚` + `发布`；切换 BOT 切换整张画布/草稿/版本/预览；无菜单时显示「新建菜单画布/从模板新建」。
    - 布局：顶部栏；可选左列「结构大纲」（只读层级树+搜索+点击跳转，宽屏显示，窄屏折叠/抽屉，不覆盖手机）；中间手机 preview（保持当前 `phone-stage` 9:16 实现）；右列属性面板按人话分区：`按钮（位置/触发）`、`点了之后（动作/目标）`、`页面内容（Block）`、`外观（Style）`、`谁可以看到（Rule）`；Block/Style/Rule 默认折叠在「更多设置」，只显示当前对象可用项。
    - 交互：右键空白 → 直接新建未配置按钮（落点插入、自动选中、右侧载入面板）；右键已有按钮 → 先载入右侧面板，再提供进入/加子按钮/插入/复制/删除及「返回上一页」「返回首页」快捷项；点击有子级按钮进入内部页，最深 3 级；`上一步/返回首页` 在每级目标选择器可选（系统导航分组），不自动注入，lint 提示。

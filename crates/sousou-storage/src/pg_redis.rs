@@ -61,6 +61,7 @@ const CRAWL_INCREMENTAL_SYNC_SQL: &str = include_str!("../../../migrations/0059_
 const RETIRE_PAGE_MENU_KIND_SQL: &str = include_str!("../../../migrations/0060_retire_page_menu_kind.sql");
 const BOT_MENUS_SQL: &str = include_str!("../../../migrations/0061_bot_menus.sql");
 const DROP_LEGACY_MENU_SQL: &str = include_str!("../../../migrations/0062_drop_legacy_menu.sql");
+const DROP_LEGACY_START_HINT_SQL: &str = include_str!("../../../migrations/0063_drop_legacy_start_hint.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
@@ -522,6 +523,7 @@ impl PostgresRedisStorage {
             ("0060_retire_page_menu_kind", RETIRE_PAGE_MENU_KIND_SQL),
             ("0061_bot_menus", BOT_MENUS_SQL),
             ("0062_drop_legacy_menu", DROP_LEGACY_MENU_SQL),
+            ("0063_drop_legacy_start_hint", DROP_LEGACY_START_HINT_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
