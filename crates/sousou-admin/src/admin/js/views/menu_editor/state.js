@@ -143,6 +143,14 @@ export async function loadBotMenu(bot) {
   editorState._profileLoading = false;
   editorState._profileLoadError = '';
   editorState.menuButtonOpen = false;
+  // 头像资料页全局一份：提前拉取，点开头像立即有内容，不把“点不开”赌在点击后的请求上。
+  if (editorState.bot) {
+    api('/api/admin/bot-profile').then((profileData) => {
+      editorState.profileData = profileData;
+      editorState._profileLoadError = '';
+      if (!editorState.profileTouched) editorState.profileForm = { ...((profileData && profileData.profile) || {}) };
+    }).catch(() => {});
+  }
   return data;
 }
 

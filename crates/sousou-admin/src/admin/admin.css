@@ -941,7 +941,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .phone-back { min-height: 28px; width: 26px; padding: 0; border-radius: 50%; border: 0; background: transparent; color: #cfe1f0; font-size: 24px; line-height: 1; flex: none; }
 .phone-back:hover:not(:disabled) { background: rgba(255, 255, 255, .08); }
 .phone-back:disabled { opacity: .25; }
-.phone-avatar { width: 38px; height: 38px; border-radius: 50%; background: linear-gradient(180deg, #35b5f2, #2a8cd8); color: #fff; display: grid; place-items: center; font-size: 17px; font-weight: 800; flex: none; }
+.phone-avatar { width: 38px; height: 38px; border-radius: 50%; border: 0; padding: 0; background: linear-gradient(180deg, #35b5f2, #2a8cd8); color: #fff; display: grid; place-items: center; font-family: inherit; line-height: 1; font-size: 17px; font-weight: 800; flex: none; }
 .phone-chat-title { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; flex: 1; }
 .phone-chat-title b { font-size: 14px; color: #f1f6fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .phone-chat-title span { font-size: 10.5px; color: #8fa3b5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

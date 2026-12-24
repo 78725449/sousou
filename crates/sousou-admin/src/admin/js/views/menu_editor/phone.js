@@ -149,8 +149,9 @@ export function renderPhone(root, handlers) {
       type: 'button', class: 'phone-back', title: '返回上一级', 'aria-label': '返回上一级', text: '‹',
       disabled: backDisabled, onclick: () => handlers.onPhoneBack?.(),
     }),
-    h('div', {
-      class: 'phone-avatar', text: brandInitial(), title: '点击查看 Bot 资料页', role: 'button', tabindex: '0',
+    h('button', {
+      type: 'button', class: 'phone-avatar', text: brandInitial(),
+      title: '点击查看 Bot 资料页', 'aria-label': '查看 Bot 资料页',
       onclick: () => handlers.onOpenProfile?.(),
     }),
     h('div', { class: 'phone-chat-title' },
