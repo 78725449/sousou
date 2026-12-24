@@ -100,7 +100,11 @@ function renderProfilePhone(root, handlers) {
         onclick: () => handlers.onCloseProfile?.(),
       }),
       h('b', { class: 'phone-profile-head-title', text: 'Bot 资料页' }),
-      h('span', { class: 'phone-head-ico', text: '✏️', title: '在右侧编辑资料' })),
+      h('button', {
+        type: 'button', class: 'phone-head-ico phone-head-btn', text: '✏️',
+        title: '在右侧编辑资料', 'aria-label': '在右侧编辑资料',
+        onclick: () => document.querySelector('.bot-inspector input[aria-label="Bot 名称"]')?.focus(),
+      })),
     h('div', { class: 'phone-profile-scroll' },
       h('div', { class: 'phone-profile-top' },
         h('div', { class: 'phone-profile-avatar', text: brandLetter }),
@@ -154,13 +158,24 @@ export function renderPhone(root, handlers) {
       title: '点击查看 Bot 资料页', 'aria-label': '查看 Bot 资料页',
       onclick: () => handlers.onOpenProfile?.(),
     }),
-    h('div', { class: 'phone-chat-title' },
+    h('button', {
+      type: 'button', class: 'phone-chat-title', title: '查看 Bot 资料页', 'aria-label': '查看 Bot 资料页',
+      onclick: () => handlers.onOpenProfile?.(),
+    },
       h('b', { text: `@${editorState.bot || 'bot'}` }),
       h('span', { text: isLive ? `实时交互${live.label ? ' · ' + live.label : ''}` : 'Bot 主菜单 · 实时预览' })),
-    h('span', { class: 'phone-head-ico', text: '🔍' }),
+    h('button', {
+      type: 'button', class: 'phone-head-ico phone-head-btn', text: '🔍',
+      title: '搜索：在输入框输入关键词', 'aria-label': '在输入框输入关键词搜索',
+      onclick: () => root.querySelector('.phone-input')?.focus(),
+    }),
     isLive
       ? h('button', { type: 'button', class: 'phone-head-exit', text: '↩ 编排', title: '退出实时预览，返回编排', onclick: () => handlers.onExitLive?.() })
-      : h('span', { class: 'phone-head-ico', text: '⋮' })));
+      : h('button', {
+          type: 'button', class: 'phone-head-ico phone-head-btn', text: '⋮',
+          title: '更多（Telegram 客户端菜单）', 'aria-label': '更多',
+          onclick: () => toast('「更多」菜单由 Telegram 客户端提供（资料、静音等）'),
+        })));
 
   const chat = h('div', {
     class: 'phone-chat',

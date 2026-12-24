@@ -942,10 +942,13 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .phone-back:hover:not(:disabled) { background: rgba(255, 255, 255, .08); }
 .phone-back:disabled { opacity: .25; }
 .phone-avatar { width: 38px; height: 38px; border-radius: 50%; border: 0; padding: 0; background: linear-gradient(180deg, #35b5f2, #2a8cd8); color: #fff; display: grid; place-items: center; font-family: inherit; line-height: 1; font-size: 17px; font-weight: 800; flex: none; }
-.phone-chat-title { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; flex: 1; }
+.phone-chat-title { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; flex: 1; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.phone-chat-title:hover b { color: #8fd0ff; }
 .phone-chat-title b { font-size: 14px; color: #f1f6fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .phone-chat-title span { font-size: 10.5px; color: #8fa3b5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .phone-head-ico { font-size: 16px; color: #9fb3c8; width: 24px; text-align: center; flex: none; }
+.phone-head-btn { border: 0; padding: 0; background: transparent; cursor: pointer; line-height: 1; }
+.phone-head-btn:hover { color: #e9edf2; }
 
 .phone-chat { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 10px 8px; display: flex; flex-direction: column; gap: 8px; background: #0e1621; }
 .phone-chat::-webkit-scrollbar { width: 5px; }
