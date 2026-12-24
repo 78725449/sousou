@@ -95,6 +95,7 @@ export async function renderBots() {
   const outline = h('aside', { class: 'menu-outline' });
   const phoneStage = h('section', { class: 'phone-stage' });
   let lintBar = null;
+  let outlineSelectedKey = null;
   const phoneRoot = h('div', { class: 'phone-mount' });
   const inspector = h('aside', { class: 'bot-inspector' });
   const designer = h('div', { class: 'bot-designer' }, phoneStage, inspector);
@@ -484,13 +485,26 @@ export async function renderBots() {
 
   function renderOutline() {
     outline.replaceChildren();
+    const selected = editorState.selectedNodeKey ? nodeByKey(editorState.selectedNodeKey) : null;
+    if ((editorState.selectedNodeKey || null) !== outlineSelectedKey) {
+      outlineSelectedKey = editorState.selectedNodeKey || null;
+      editorState.outlineQuery = '';
+    }
     const head = h('div', { class: 'menu-outline-head' },
-      h('span', { text: '菜单结构' }),
-      h('span', { class: 'menu-outline-tag', text: `${editorState.doc?.nodes?.length || 0} 个按钮` }));
-    const search = h('input', { class: 'input', type: 'search', placeholder: '搜索按钮…', value: editorState.outlineQuery || '' });
+      h('span', { text: selected ? '当前按钮树' : '按钮树' }));
+    outline.append(head);
     const tree = h('div', { class: 'menu-outline-tree' });
+    if (!editorState.doc || !selected) {
+      tree.append(h('div', { class: 'menu-empty', text: editorState.doc ? '在手机屏点选一个按钮，这里显示它的按钮树。' : '还没有菜单。' }));
+      outline.append(tree);
+      return;
+    }
+    const search = h('input', {
+      class: 'input', type: 'search', placeholder: '搜索当前按钮树…',
+      value: editorState.outlineQuery || '', 'aria-label': '搜索当前按钮树',
+    });
     search.addEventListener('input', () => { editorState.outlineQuery = search.value; renderTree(); });
-    outline.append(head, search, tree);
+    outline.append(search, tree);
     function matches(node, q) {
       if (!q) return true;
       if (`${node.icon || ''}${node.label || ''}`.toLowerCase().includes(q)) return true;
@@ -498,12 +512,15 @@ export async function renderBots() {
     }
     function renderTree() {
       tree.replaceChildren();
-      if (!editorState.doc) { tree.append(h('div', { class: 'menu-empty', text: '还没有菜单。' })); return; }
+      const selectedNow = nodeByKey(editorState.selectedNodeKey);
+      if (!selectedNow) return;
       const q = (editorState.outlineQuery || '').trim().toLowerCase();
-      const roots = childrenOf('root').filter((n) => matches(n, q));
-      if (!roots.length) { tree.append(h('div', { class: 'menu-empty', text: q ? '没有匹配的按钮。' : '还没有按钮。' })); return; }
+      const chain = [...pathTrail(selectedNow.page_key).filter(Boolean), selectedNow];
+      const pathChild = new Map();
+      for (let i = 0; i < chain.length - 1; i += 1) pathChild.set(chain[i].node_key, chain[i + 1].node_key);
       const build = (node) => {
-        const active = editorState.selectedNodeKey === node.node_key || editorState.pageKey === internalPageKey(node.node_key);
+        const active = selectedNow.node_key === node.node_key;
+        const isAncestor = pathChild.has(node.node_key);
         const item = h('button', { type: 'button', class: `menu-outline-item${active ? ' is-active' : ''}`, onclick: () => {
           editorState.livePreview = null;
           editorState.profileOpen = false;
@@ -518,10 +535,14 @@ export async function renderBots() {
         } },
           h('span', { text: node.icon || '•' }),
           h('span', { class: 'menu-outline-name', text: node.label || '未命名按钮' }),
+          isAncestor ? h('span', { class: 'menu-outline-tag', text: '上级' }) : null,
           hasChildren(node.node_key) ? h('span', { class: 'menu-outline-tag', text: '内部页' }) : null,
           node.enabled === false ? h('span', { class: 'menu-outline-tag', text: '已停用' }) : null);
         const wrap = h('div', {}, item);
-        const kids = childrenOf(internalPageKey(node.node_key)).filter((n) => matches(n, q));
+        const allKids = childrenOf(internalPageKey(node.node_key));
+        const kids = isAncestor
+          ? allKids.filter((n) => n.node_key === pathChild.get(node.node_key))
+          : allKids.filter((n) => matches(n, q));
         if (kids.length) {
           const childWrap = h('div', { class: 'menu-outline-children' });
           for (const c of kids) childWrap.append(build(c));
@@ -529,11 +550,13 @@ export async function renderBots() {
         }
         return wrap;
       };
-      for (const n of roots) tree.append(build(n));
+      tree.append(build(chain[0]));
+      if (q && !matches(selectedNow, q)) {
+        tree.append(h('div', { class: 'menu-empty', text: '当前按钮树中没有匹配的按钮。' }));
+      }
     }
     renderTree();
   }
-
   function renderInspectorPane() {
     renderInspector(inspector, handlers);
   }
