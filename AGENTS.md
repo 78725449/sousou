@@ -41,14 +41,14 @@
 2. **任何改动不得改变 video 输出**：同一批查询，`VERTICAL_PROFILE=video` 下排序、过滤、得分拆解须与改造前逐条一致；不一致即回滚该提交。
 3. **`SafetySentinel` / 违法红线 / NSFW 判定属于全局安全策略**：任何重构不得删除、弱化或绕过。
 4. **视频垂类逻辑（番号归一 `extract_media_codes`、片源指纹 `compute_media_fingerprint`、`evaluate_video_quality`、快捷筛选）只能“委托旧函数”式迁移**到 `VerticalProfile`，不得借重构之名重写算法。
-5. 改动前先跑基线：`cargo test --workspace`；不绿不动手。
+5. 改动前先跑基线：`cargo nextest run --offline --workspace`（或 `cargo test --workspace`）；不绿不动手。
 
 ### 迭代节奏（批量编译）与提交前必过
 
 - 迭代期不要每改一行就全量编译：一个逻辑单元（一个文件 / 一组函数）写完再 `cargo check -p <crate>`（只类型检查不链接，最快）。
-- 一个改造项（R-xx）涉及的文件全部写完，统一 `cargo test -p <crate>`；跨 crate 改动或提交前再 `cargo test --workspace`。
+- 一个改造项（R-xx）涉及的文件全部写完，统一 `cargo test -p <crate>`（或 `cargo nextest run --offline -p <crate>`）；跨 crate 改动或提交前再 `cargo test --workspace`。
 - 改 `sousou-core` 会触发全 workspace 重编译：尽量把 core 的改动攒成一批，一次编译。
-- 不要 `cargo clean`（D 盘空间紧张）；Windows 本地构建用 `CARGO_PROFILE_DEV_DEBUG=0` / `CARGO_PROFILE_TEST_DEBUG=0`，避免 PDB 过大导致 LNK1201/LNK1318。
+- 不要 `cargo clean`（D 盘空间紧张）；Windows 本地构建不需要也不应再手工设 `CARGO_PROFILE_DEV_DEBUG=0`（PDB 大小已在 `Cargo.toml` 的 `[profile.dev]/[profile.test]` 中用 `debug = "line-tables-only"` 解决，避免 LNK1201/LNK1318）。
 - 仓库基线在 rustfmt 1.100 下并非全绿：**不要全量 `cargo fmt`**，只格式化本次改动的文件；提交前检查 diff 不夹带无关格式改动。
 - 提交前必过：`cargo check --workspace` + `cargo test --workspace` 全绿；涉及支付再跑 `cargo test -p sousou-payments`。
 - **构建配置**（`.cargo/config.toml` + `Cargo.toml` 的 `[profile.dev]/[profile.test]`）：已设 `rust-lld` 链接器、`debug = "line-tables-only"`、`CARGO_INCREMENTAL=1`，并由 `[env] INCLUDE` 注入 MSVC 头文件路径。不要再手工加 `CARGO_PROFILE_DEV_DEBUG=0` 之类的环境变量（`[profile]` 会覆盖它，且造成往返重编）。
@@ -294,7 +294,7 @@
 ## 12. 已知坑与恢复手册
 
 1. **前端资源是 `include_str!` 嵌入的**：改 `admin.js` / `admin.css` 后必须 `cargo build -p sousou-server` 并重启；浏览器还要 cache-bust（`?v=...`）或开新标签，否则会看到旧界面。
-2. **Windows 构建**：先 `vcvars64.bat`，再 `CARGO_PROFILE_DEV_DEBUG=0`，只构建 `-p sousou-server`；不要 `cargo clean`（D 盘空间紧张）。
+2. **Windows 构建**：`.cargo/config.toml` 已配 `rust-lld` + `[env] INCLUDE`（本机 BuildTools 缺 `Auxiliary\Build\vcvars64.bat`，无需再手工执行 vcvars）；debug 信息由 `Cargo.toml` 的 `[profile.dev]/[profile.test]` 控制，**不需要**再设 `CARGO_PROFILE_DEV_DEBUG=0`。只构建 `-p sousou-server`；不要 `cargo clean`（D 盘空间紧张）。
 3. **重启竞态**：服务停机时打开的后台会落到 `data:` 错误页，之后导航可能被浏览器策略拦截；关掉错误页或开新标签，不要在错误页上反复 `goto`。
 4. **`node --check` 路径**：在 SuperTG 根目录执行 `node --check sousou\crates\sousou-admin\src\admin\admin.js`；不要在 `sousou` 子目录里用相对路径。
 5. **旧文档会过期**：导航、迁移编号、权限说明变更时，同步更新 `docs/admin-navigation.md` 与 `PROJECT_STATE.md`（`docs/release-notes.md` 为 2026-12-19 历史存档，不再追加）；不要只改代码。
@@ -305,7 +305,7 @@
 
 - 中文、简洁、先结论后证据；交付时给出改动文件、验证命令、commit。
 - 架构优先「可编排、数据驱动、单一实现」；不为一次性需求写第二套组件。
-- 先批量改完再统一编译/测试，避免反复编译拖慢进度；提交前至少 `cargo check --workspace`，跨 crate 改动再 `cargo test --workspace`。
+- 先批量改完再统一编译/测试，避免反复编译拖慢进度；提交前至少 `cargo check --workspace`，跨 crate 改动再 `cargo nextest run --offline --workspace`（或 `cargo test --workspace`）。
 - 不扩大范围：未明确要求不引入新依赖、不重写前端框架、不拆微服务、不改 video 基线、不弱化 SafetySentinel。
 - 参考项目 `../suoyin/` 只读；运行时文件统一放 `../scripts/runtime/<task>/`。
 - 用户偏好：页面干净、少说明文字；列表以观察+操作为导向；能行内解决就不弹窗；能配置就不硬编码。
