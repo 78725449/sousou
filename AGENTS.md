@@ -51,6 +51,15 @@
 - 不要 `cargo clean`（D 盘空间紧张）；Windows 本地构建用 `CARGO_PROFILE_DEV_DEBUG=0` / `CARGO_PROFILE_TEST_DEBUG=0`，避免 PDB 过大导致 LNK1201/LNK1318。
 - 仓库基线在 rustfmt 1.100 下并非全绿：**不要全量 `cargo fmt`**，只格式化本次改动的文件；提交前检查 diff 不夹带无关格式改动。
 - 提交前必过：`cargo check --workspace` + `cargo test --workspace` 全绿；涉及支付再跑 `cargo test -p sousou-payments`。
+- **构建配置**（`.cargo/config.toml` + `Cargo.toml` 的 `[profile.dev]/[profile.test]`）：已设 `rust-lld` 链接器、`debug = "line-tables-only"`、`CARGO_INCREMENTAL=1`，并由 `[env] INCLUDE` 注入 MSVC 头文件路径。不要再手工加 `CARGO_PROFILE_DEV_DEBUG=0` 之类的环境变量（`[profile]` 会覆盖它，且造成往返重编）。
+
+### 测试文件组织（**新增测试务必遵守**）
+
+- 集成测试按 crate **每 crate 只有一个测试目标**，形如 `crates/<crate>/tests/<crate>_contract.rs`：
+  - `sousou-storage` → `storage_contract`；`sousou-server` → `server_contract`；`sousou-core` → `core_contract`；`sousou-index` → `index_contract`；`sousou-crawler` → `crawler_contract`；`sousou-payments` → `payments_contract`；`sousou-algo` → `golden_video`（仅 1 个文件，未合并）。
+- **新增测试请加进对应 `tests/<crate>_contract/<name>.rs`，并在 `tests/<crate>_contract.rs` 里追加 `#[path = "..."] mod <name>;`**，不要再新建 `tests/xxx.rs` —— 每个 `tests/*.rs` 都会各自链接一份完整依赖树（20 个文件 = 20 次链接、~2.3GB 产物）。
+- 子模块内 `include_str!` / `include_bytes!` 是相对**源文件自身目录**解析的；`sousou-core/tests/fixtures/` 是多个 crate 共用的（`sousou-bot/src/features/mod.rs` 与 docs 都按 `sousou-core/tests/fixtures/...` 引用），**不要移动它**，子模块里用 `../fixtures/...` 引用。
+- CI 的存储双后端作业跑 `cargo test -p sousou-storage --test storage_contract`（带 PG + Redis，覆盖全部 20 个契约测试）。
 
 ## 3. 架构约定（泛化与扩展）
 
