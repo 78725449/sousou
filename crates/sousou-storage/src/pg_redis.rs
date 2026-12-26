@@ -64,13 +64,14 @@ const DROP_LEGACY_MENU_SQL: &str = include_str!("../../../migrations/0062_drop_l
 const DROP_LEGACY_START_HINT_SQL: &str = include_str!("../../../migrations/0063_drop_legacy_start_hint.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
-/// once the stored spend day is in the past (daily budgets roll over at UTC midnight).
+/// once the stored spend day is in the past. 自然日口径是北京时间（UTC+8），不是 DB 时区的
+/// `CURRENT_DATE`（见 docs/earning-contract.md:18）。
 /// A macro so queries can be assembled with `concat!` into `&'static str`.
 macro_rules! ad_columns {
     () => {
         "id, owner_tg_uid, advertiser, placement, keywords, match_mode, title, target_url, \
          is_nsfw, bid_cpm_cents, daily_budget_cents, \
-         CASE WHEN spent_day = CURRENT_DATE THEN spent_today_cents ELSE 0 END AS spent_today_cents, \
+         CASE WHEN spent_day = (NOW() AT TIME ZONE 'Asia/Shanghai')::date THEN spent_today_cents ELSE 0 END AS spent_today_cents, \
          impressions, clicks, audit_status, is_active, total_spent_cents, review_note, prepaid, order_id"
     };
 }
@@ -2268,7 +2269,7 @@ impl StorageRepository for PostgresRedisStorage {
             " FROM ad_campaigns a \
              LEFT JOIN wallets w ON w.tg_user_id = a.owner_tg_uid \
              WHERE a.is_active = TRUE AND a.audit_status = 'approved' \
-               AND (a.prepaid OR a.spent_day <> CURRENT_DATE OR a.spent_today_cents < a.daily_budget_cents) \
+               AND (a.prepaid OR a.spent_day <> (NOW() AT TIME ZONE 'Asia/Shanghai')::date OR a.spent_today_cents < a.daily_budget_cents) \
                AND ($1 OR a.is_nsfw = FALSE) \
                AND (a.prepaid OR a.owner_tg_uid = 0 OR COALESCE(w.ad_balance_cents, 0) > 0)"
         ))
@@ -2353,7 +2354,7 @@ impl StorageRepository for PostgresRedisStorage {
                 sqlx::query(
                     r#"
                     INSERT INTO wallet_transactions (tx_id, tg_user_id, tx_kind, amount_cents, balance_kind, memo)
-                    VALUES ('adspend:' || $1::text || ':' || CURRENT_DATE::text, $2, 'ad_spend', $3, 'ad', 'campaign #' || $1::text || ' daily spend')
+                    VALUES ('adspend:' || $1::text || ':' || (NOW() AT TIME ZONE 'Asia/Shanghai')::date::text, $2, 'ad_spend', $3, 'ad', 'campaign #' || $1::text || ' daily spend')
                     ON CONFLICT (tx_id) DO UPDATE SET amount_cents = wallet_transactions.amount_cents + EXCLUDED.amount_cents
                     "#,
                 )
@@ -2374,8 +2375,8 @@ impl StorageRepository for PostgresRedisStorage {
             r#"
             UPDATE ad_campaigns SET
                 impressions = impressions + 1,
-                spent_today_cents = CASE WHEN spent_day = CURRENT_DATE THEN spent_today_cents + $2 ELSE $2 END,
-                spent_day = CURRENT_DATE,
+                spent_today_cents = CASE WHEN spent_day = (NOW() AT TIME ZONE 'Asia/Shanghai')::date THEN spent_today_cents + $2 ELSE $2 END,
+                spent_day = (NOW() AT TIME ZONE 'Asia/Shanghai')::date,
                 spend_remainder_millicents = $3,
                 total_spent_cents = total_spent_cents + $2
             WHERE id = $1
@@ -3565,7 +3566,14 @@ impl StorageRepository for PostgresRedisStorage {
             return Ok(None);
         };
         let mut record = Self::row_to_traffic_token(&row);
-        if !record.is_usable(Utc::now()) {
+        // 可用性判定统一取 DB 时钟（NOW()），与同文件 `find_traffic_token_by_target` 的
+        // `expires_at > NOW()` 以及本函数的 `UPDATE ... SET used_at = NOW()` 保持一致。
+        let db_now = sqlx::query("SELECT NOW() AS now")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .get::<DateTime<Utc>, _>("now");
+        if !record.is_usable(db_now) {
             return Ok(None);
         }
         if record.single_use {
@@ -4007,6 +4015,17 @@ impl StorageRepository for PostgresRedisStorage {
         conn.get(format!("sousou:qtok:{token}"))
             .await
             .map_err(|e| SousouError::Storage(format!("redis get query token failed: {e}")))
+    }
+
+    async fn delete_query_token(&self, token: &str) -> Result<()> {
+        // 交互令牌一次性消费：DEL 掉与 put_query_token 相同的键，后续点击查不到。
+        let mut conn = self.redis.clone();
+        let _: i64 = redis::cmd("DEL")
+            .arg(format!("sousou:qtok:{token}"))
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| SousouError::Storage(format!("redis del query token failed: {e}")))?;
+        Ok(())
     }
 
     async fn get_user_recent_queries(&self, tg_user_id: i64, limit: usize) -> Result<Vec<String>> {
@@ -4998,7 +5017,7 @@ impl StorageRepository for PostgresRedisStorage {
                 (SELECT COALESCE(SUM(earning_balance_cents), 0)::bigint FROM wallets) AS earn_bal,
                 (SELECT COALESCE(SUM(total_recharged_cents), 0)::bigint FROM wallets) AS recharged,
                 (SELECT COALESCE(SUM(-amount_cents), 0)::bigint FROM wallet_transactions
-                    WHERE tx_kind = 'ad_spend' AND created_at >= CURRENT_DATE) AS spend_today,
+                    WHERE tx_kind = 'ad_spend' AND created_at >= (NOW() AT TIME ZONE 'Asia/Shanghai')::date) AS spend_today,
                 (SELECT COUNT(*) FROM withdrawal_requests WHERE status = 'pending') AS wd_count,
                 (SELECT COALESCE(SUM(amount_cents), 0)::bigint FROM withdrawal_requests WHERE status = 'pending') AS wd_cents,
                 (SELECT COUNT(*) FROM ad_orders WHERE status = 'pending_review') AS ads_pending,
@@ -5078,7 +5097,7 @@ impl StorageRepository for PostgresRedisStorage {
     async fn list_withdrawals(&self, status: Option<&str>, tg_user_id: Option<i64>, limit: usize) -> Result<Vec<WithdrawalRequest>> {
         let rows = sqlx::query(
             "SELECT * FROM withdrawal_requests WHERE ($1::text IS NULL OR status = $1) AND ($2::bigint IS NULL OR tg_user_id = $2) \
-             ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT $3",
+             ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC, id DESC LIMIT $3",
         )
         .bind(status)
         .bind(tg_user_id)
@@ -5978,7 +5997,7 @@ impl StorageRepository for PostgresRedisStorage {
                    COUNT(DISTINCT tg_user_id)::bigint AS users
             FROM search_tasks
             WHERE LOWER(bot_username) = $1
-              AND created_at >= NOW() - ($2::int * INTERVAL '1 day')
+              AND created_at >= (date_trunc('day', NOW() AT TIME ZONE 'Asia/Shanghai') - ($2::int - 1) * INTERVAL '1 day') AT TIME ZONE 'Asia/Shanghai'
             GROUP BY 1
             "#,
         )
@@ -6002,7 +6021,7 @@ impl StorageRepository for PostgresRedisStorage {
                    COUNT(*) FILTER (WHERE event_type IN ('click', 'ad_click'))::bigint AS clicks
             FROM traffic_events
             WHERE LOWER(bot_username) = $1
-              AND COALESCE(occurred_at, received_at) >= NOW() - ($2::int * INTERVAL '1 day')
+              AND COALESCE(occurred_at, received_at) >= (date_trunc('day', NOW() AT TIME ZONE 'Asia/Shanghai') - ($2::int - 1) * INTERVAL '1 day') AT TIME ZONE 'Asia/Shanghai'
             GROUP BY 1
             "#,
         )

@@ -392,8 +392,9 @@ impl MemoryStorage {
         }
     }
 
+    /// 北京自然日（UTC+8），与 SQL 侧 `(NOW() AT TIME ZONE 'Asia/Shanghai')::date` 对齐。
     fn today() -> NaiveDate {
-        Utc::now().date_naive()
+        beijing_day(Utc::now())
     }
 
     /// Spend counted against today's budget (0 once the stored spend day is past).
@@ -614,13 +615,9 @@ impl StorageRepository for MemoryStorage {
             next.quality_score = existing.quality_score;
             next.impersonation_risk = existing.impersonation_risk;
             next.last_crawled_msg_id = next.last_crawled_msg_id.max(existing.last_crawled_msg_id);
-            if next.tier.trim().is_empty() {
-                next.tier = existing.tier.clone();
-                next.tier_since = existing.tier_since;
-            }
-        } else if next.tier.trim().is_empty() {
-            next.tier = String::new();
         }
+        // 与 PG `ON CONFLICT (id) DO UPDATE SET tier = EXCLUDED.tier` 对齐：tier 无条件覆盖。
+        // 评级粘滞由调用方（engine::ingest_peer）在写入前从既有记录复制，不在本函数里做继承。
         self.peers.insert(peer.id, next);
         Ok(())
     }
@@ -2463,6 +2460,12 @@ impl StorageRepository for MemoryStorage {
             .and_then(|v| v.as_str().map(str::to_string)))
     }
 
+    async fn delete_query_token(&self, token: &str) -> Result<()> {
+        // 交互令牌一次性消费：命中即从同一 `settings` map 移除，重复点击必然查不到。
+        self.settings.remove(&format!("qtok:{token}"));
+        Ok(())
+    }
+
     async fn get_user_recent_queries(&self, tg_user_id: i64, limit: usize) -> Result<Vec<String>> {
         Ok(self
             .user_queries
@@ -3357,7 +3360,8 @@ impl StorageRepository for MemoryStorage {
             .ledger
             .read()
             .iter()
-            .filter(|t| t.tx_kind == "ad_spend" && t.created_at.date_naive() == today)
+            // `today` 已是北京自然日，时间戳要按同一时区归日后再比。
+            .filter(|t| t.tx_kind == "ad_spend" && beijing_day(t.created_at) == today)
             .map(|t| -t.amount_cents)
             .sum();
         for w in self.withdrawals.read().iter().filter(|w| w.status == "pending") {
@@ -3434,7 +3438,13 @@ impl StorageRepository for MemoryStorage {
             .filter(|w| tg_user_id.map(|u| w.tg_user_id == u).unwrap_or(true))
             .cloned()
             .collect();
-        out.sort_by(|a, b| (a.status != "pending").cmp(&(b.status != "pending")).then(b.created_at.cmp(&a.created_at)));
+        out.sort_by(|a, b| {
+            (a.status != "pending")
+                .cmp(&(b.status != "pending"))
+                .then(b.created_at.cmp(&a.created_at))
+                // 与 PG `ORDER BY ..., created_at DESC, id DESC` 对齐：新 id 在前。
+                .then(b.id.cmp(&a.id))
+        });
         out.truncate(limit);
         Ok(out)
     }
@@ -3631,22 +3641,25 @@ impl StorageRepository for MemoryStorage {
     }
 
     async fn graduate_expired_newcomers(&self, cutoff: DateTime<Utc>) -> Result<usize> {
+        // 与 PG 的两条独立 UPDATE 对齐：tg_peers 与 admission_reviews 各自按
+        // `tier = 'F' AND tier_since <= cutoff` 升级，互不关联。
+        // 返回值只数 tg_peers（PG 侧 `Ok(res.rows_affected())`）。
         let mut n = 0usize;
-        let mut graduated: Vec<i64> = Vec::new();
         for mut e in self.peers.iter_mut() {
             let p = e.value_mut();
             if p.tier.eq_ignore_ascii_case("F") && p.tier_since.is_some_and(|t| t <= cutoff) {
                 p.tier = "E".to_string();
                 p.tier_since = Some(Utc::now());
                 p.updated_at = Utc::now();
-                graduated.push(p.id);
                 n += 1;
             }
         }
-        if !graduated.is_empty() {
+        {
             let mut reviews = self.admission_reviews.write();
             for review in reviews.iter_mut() {
-                if graduated.contains(&review.chat_id) && review.tier.eq_ignore_ascii_case("F") {
+                if review.tier.eq_ignore_ascii_case("F")
+                    && review.tier_since.is_some_and(|t| t <= cutoff)
+                {
                     review.tier = "E".to_string();
                     review.tier_since = Some(Utc::now());
                     review.updated_at = Some(Utc::now());
@@ -4194,14 +4207,17 @@ impl StorageRepository for MemoryStorage {
     }
 
     async fn reorder_hot_categories(&self, slugs: &[String]) -> Result<usize> {
+        // 先在副本上算完新 sort，再整体替换：与 PG 的事务语义一致（不留半改状态）。
         let mut rows = self.hot_categories.write();
+        let mut next: Vec<HotCategory> = rows.clone();
         let mut updated = 0usize;
         for (i, slug) in slugs.iter().enumerate() {
-            if let Some(row) = rows.iter_mut().find(|c| &c.slug == slug) {
+            if let Some(row) = next.iter_mut().find(|c| &c.slug == slug) {
                 row.sort = ((i + 1) * 10) as i32;
                 updated += 1;
             }
         }
+        *rows = next;
         Ok(updated)
     }
 
@@ -4233,15 +4249,18 @@ impl StorageRepository for MemoryStorage {
     }
 
     async fn reorder_hot_keywords(&self, keywords: &[String]) -> Result<usize> {
-        let mut updated = 0usize;
+        // 先在副本上算完新 sort，再整体替换：与 PG 的事务语义一致（不留半改状态）。
         let mut rows = self.hot_keyword_meta.write();
+        let mut next: HashMap<String, HotKeywordMeta> = rows.clone();
+        let mut updated = 0usize;
         for (i, kw) in keywords.iter().enumerate() {
             let key = kw.to_lowercase();
-            if let Some(row) = rows.get_mut(&key) {
+            if let Some(row) = next.get_mut(&key) {
                 row.sort = ((i + 1) * 10) as i32;
                 updated += 1;
             }
         }
+        *rows = next;
         Ok(updated)
     }
 
