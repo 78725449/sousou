@@ -104,7 +104,7 @@ async fn follower_count(st: &AdminState, bot: &str) -> i64 {
         .count() as i64
 }
 
-fn catalog_schema_json() -> Value {
+fn menu_schema_json() -> Value {
     json!({
         "body_vars": { "config": sousou_bot::body_vars::config_vars() },
         "input_field_placeholder": sousou_bot::handlers::INPUT_FIELD_PLACEHOLDER,
@@ -150,7 +150,7 @@ pub(super) async fn admin_get_bot_menu(
         "published_doc": stored.as_ref().and_then(|m| m.published_doc.clone()),
         "revisions": revisions.iter().map(revision_json).collect::<Vec<_>>(),
         "followers_count": follower_count(&st, &selected).await,
-        "schema": catalog_schema_json(),
+        "schema": menu_schema_json(),
         "catalog": catalog,
         "brand": brand,
         "menu_button_text": menu_button_text,

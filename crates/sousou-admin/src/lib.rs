@@ -18,6 +18,7 @@ use tracing::info;
 pub mod console;
 pub mod indexer;
 pub mod leaf;
+mod rate_limit;
 pub mod webapp_auth;
 
 const DASHBOARD_HTML: &str = include_str!("admin/index.html");
@@ -106,6 +107,12 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/webapp/wallet/order", post(webapp_create_order))
         .merge(payment_admin_routes(state.clone()))
         .merge(console::console_routes(state.clone()))
+        // X-4: 进程内写接口限流（只作用于白名单写路径，超限 429）。挂在 CORS 内层，
+        // 这样被 429 的响应也带 CORS 头，MiniApp 能读到错误而不是网络错误。
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            rate_limit::rate_limit_writes,
+        ))
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
@@ -1118,7 +1125,9 @@ async fn explain_search(
             .ok()
     } else if let Some(tid) = request_task_id {
         match st.engine.storage.get_search_task(tid).await {
-            Ok(Some(t)) if t.tg_user_id.is_none() || t.tg_user_id == uid => Some(t),
+            // X-12: 只认任务归属本人。匿名任务（tg_user_id=None，如匿名 MiniApp 搜索）
+            // 不再对任意用户开放——否则任何人都能引用别人的匿名任务归因自己的搜索。
+            Ok(Some(t)) if t.tg_user_id.is_some() && t.tg_user_id == uid => Some(t),
             _ => None,
         }
     } else {
