@@ -3090,7 +3090,9 @@ impl StorageRepository for PostgresRedisStorage {
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
-            Self::insert_ledger(
+            // 幂等命中（同一 adorder:{id}:pay 已入账）= 重复支付：整笔事务回滚，
+            // 连同上方的 wallets 扣款一起撤销，避免"扣了钱但没有流水"的重复扣款。
+            let fresh = Self::insert_ledger(
                 &mut tx,
                 &format!("adorder:{}:pay", order.id),
                 owner_tg_uid,
@@ -3100,6 +3102,10 @@ impl StorageRepository for PostgresRedisStorage {
                 &format!("购买广告位 {} #{}", order.slot_name, order.id),
             )
             .await?;
+            if !fresh {
+                tx.rollback().await.map_err(db_err)?;
+                return Err(SousouError::Config("重复的广告订单支付键".into()));
+            }
         }
         let updated = sqlx::query(
             "UPDATE ad_orders SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING *",
@@ -3878,14 +3884,21 @@ impl StorageRepository for PostgresRedisStorage {
 
     async fn list_ad_revenue_candidates(&self) -> Result<Vec<AdRevenueCandidate>> {
         let rows = sqlx::query(
+            // LATERAL + LIMIT 1：chat_id→username 的 OR 匹配可能命中多行 group_settings，
+            // 用 LATERAL 保证每个 order 至多产出一条候选（与 memory 侧 `.find()` 取首条同口径）。
             "SELECT o.id AS order_id, o.slot_id, o.slot_name, o.target_chat, \
                     g.owner_tg_uid AS beneficiary_uid, o.price_cents, o.revenue_share_bps \
              FROM ad_orders o \
-             JOIN group_settings g ON ( \
-                 g.chat_id::text = btrim(o.target_chat) \
-                 OR (btrim(o.target_chat) LIKE '@%' \
-                     AND lower(ltrim(COALESCE(g.chat_username, ''), '@')) = lower(substring(btrim(o.target_chat) FROM 2))) \
-             ) \
+             JOIN LATERAL ( \
+                 SELECT gs.owner_tg_uid FROM group_settings gs \
+                 WHERE gs.owner_tg_uid > 0 AND ( \
+                     gs.chat_id::text = btrim(o.target_chat) \
+                     OR (btrim(o.target_chat) LIKE '@%' \
+                         AND lower(ltrim(COALESCE(gs.chat_username, ''), '@')) = lower(substring(btrim(o.target_chat) FROM 2))) \
+                 ) \
+                 ORDER BY gs.chat_id \
+                 LIMIT 1 \
+             ) g ON TRUE \
              WHERE o.status IN ('active', 'completed') \
                AND o.revenue_share_bps > 0 AND btrim(o.target_chat) <> '' \
                AND g.owner_tg_uid > 0 \
@@ -5637,7 +5650,10 @@ impl StorageRepository for PostgresRedisStorage {
                    r.note AS r_note, r.reviewed_at AS r_at
             FROM tg_peers p
             LEFT JOIN peer_reviews r ON r.peer_id = p.id
-            WHERE ($1::text IS NULL OR p.title ILIKE $1 OR p.username ILIKE $1 OR p.id = $2)
+            WHERE ($1::text IS NULL
+                    OR LOWER(p.title) LIKE LOWER($1) ESCAPE '\'
+                    OR LOWER(COALESCE(p.username, '')) LIKE LOWER($1) ESCAPE '\'
+                    OR p.id = $2)
               AND ($3::text IS NULL OR p.status = $3)
             ORDER BY p.updated_at DESC
             LIMIT $4 OFFSET $5

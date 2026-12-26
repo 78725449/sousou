@@ -695,6 +695,27 @@ impl StorageRepository for MemoryStorage {
         if d.status.trim().is_empty() {
             d.status = PEER_STATUS_INDEXED.to_string();
         }
+        // 与 PG 的 `ON CONFLICT (doc_id) DO UPDATE` 对齐（见 pg_redis.rs upsert_document）：
+        //   tier      = CASE WHEN old.tier='F' THEN 'F' ELSE new END   ← 'F' 粘滞
+        //   views     = GREATEST(old, new)
+        //   forwards  = GREATEST(old, new)
+        //   replies / impressions / clicks 在 DO UPDATE 的 SET 清单里没有，故保留旧值
+        // 其余在 SET 清单里的列（title/body/media_codes/media_meta/entity_keys/
+        // profile_version/media_fingerprint/is_nsfw/has_vector/simhash/status/
+        // gate_reason/indexed_at）按新值覆盖。
+        if let Some(mut existing) = self.docs.get_mut(&doc.doc_id) {
+            // 旧 tier 仅在等于 'F' 时覆盖新值；否则用新 doc 的 tier（empty 也照收）。
+            if existing.tier == "F" {
+                d.tier = "F".to_string();
+            }
+            d.views = existing.views.max(d.views);
+            d.forwards = existing.forwards.max(d.forwards);
+            d.replies = existing.replies;
+            d.impressions = existing.impressions;
+            d.clicks = existing.clicks;
+            *existing = d;
+            return Ok(());
+        }
         self.docs.insert(doc.doc_id.clone(), d);
         Ok(())
     }
@@ -1515,8 +1536,10 @@ impl StorageRepository for MemoryStorage {
                 .filter(|o| {
                     o.slot_id == slot.id
                         && (!scoped || o.keyword.eq_ignore_ascii_case(&keyword))
-                        && (matches!(o.status.as_str(), "pending_review" | "dispatching" | "delivery_issue")
-                            || (o.status == "active" && o.ends_at.is_some_and(|e| e > now)))
+                        && (matches!(
+                            o.status.as_str(),
+                            AD_ORDER_PENDING_REVIEW | AD_ORDER_DISPATCHING | AD_ORDER_DELIVERY_ISSUE
+                        ) || (o.status == AD_ORDER_ACTIVE && o.ends_at.is_some_and(|e| e > now)))
                 })
                 .count();
             if live_count >= slot.capacity as usize {
@@ -1626,8 +1649,10 @@ impl StorageRepository for MemoryStorage {
                     o.id != order.id
                         && o.slot_id == slot.id
                         && (!scoped || o.keyword.eq_ignore_ascii_case(&order.keyword))
-                        && (matches!(o.status.as_str(), "pending_review" | "dispatching" | "delivery_issue")
-                            || (o.status == "active" && o.ends_at.is_some_and(|e| e > now)))
+                        && (matches!(
+                            o.status.as_str(),
+                            AD_ORDER_PENDING_REVIEW | AD_ORDER_DISPATCHING | AD_ORDER_DELIVERY_ISSUE
+                        ) || (o.status == AD_ORDER_ACTIVE && o.ends_at.is_some_and(|e| e > now)))
                 })
                 .count();
             if live_count >= slot.capacity as usize {
