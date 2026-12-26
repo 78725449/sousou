@@ -4,6 +4,7 @@ use sousou_core::AppConfig;
 use sousou_crawler::ThreeChannelCrawler;
 use sousou_index::{seed::seed_demo_ecosystem, SearchEngine};
 use sousou_storage::connect_or_fallback;
+use std::sync::Arc;
 use tokio::sync::watch;
 use tokio::time::{sleep, Duration};
 use tracing::info;
@@ -64,7 +65,9 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // 3. Three-Channel Anti-Ban Crawler (t.me/s/ Web Mirror + MTProto Public Enrich + <450 Resident Pool)
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    // A-7：crawler 只依赖 IndexPort，这里把 SearchEngine 擦除成 `Arc<dyn IndexPort>`。
+    let index: Arc<dyn sousou_core::IndexPort> = engine.clone();
+    let crawler = ThreeChannelCrawler::new(&config, index).await;
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     if config.crawler_enabled && plan.crawler_workers {

@@ -9,7 +9,6 @@ use crate::completion::CrawlCompletionPolicy;
 use crate::source_adapters::SnowballSource;
 use crate::web_mirror::{deterministic_peer_id, AccountKind, WebMirrorCrawlOutput, WebMirrorScraper};
 use sousou_core::*;
-use sousou_index::SearchEngine;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::watch;
@@ -51,7 +50,8 @@ struct CurationOutcome {
 }
 
 pub struct ThreeChannelCrawler {
-    pub engine: Arc<SearchEngine>,
+    /// A-7：索引端口（`sousou-index::SearchEngine` 实现），采集侧不再依赖 `sousou-index`。
+    pub engine: Arc<dyn IndexPort>,
     pub mtproto_pool: Arc<MtprotoAccountPool>,
     /// D01 来源适配器注册表（雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot）。
     pub sources: Arc<SourceRegistry>,
@@ -106,8 +106,10 @@ enum Twins {
 }
 
 impl ThreeChannelCrawler {
-    pub async fn new(config: &AppConfig, engine: Arc<SearchEngine>) -> Arc<Self> {
-        let mtproto_pool = MtprotoAccountPool::initialize(config, engine.storage.clone()).await;
+    pub async fn new(config: &AppConfig, engine: Arc<dyn IndexPort>) -> Arc<Self> {
+        // A-7：storage 从端口取一次，下面注入给 MTProto 池与健康上下文（原先直接 clone 字段）。
+        let storage = engine.storage_arc();
+        let mtproto_pool = MtprotoAccountPool::initialize(config, storage.clone()).await;
         let node_id = std::env::var("COLLECTOR_NODE_ID")
             .ok()
             .map(|v| v.trim().to_string())
@@ -116,7 +118,7 @@ impl ThreeChannelCrawler {
         let adapter_policy = AdapterHealthPolicy::from_env();
         let sources = Arc::new(
             crate::discovery_sources::builtin_registry(mtproto_pool.clone())
-                .with_health(engine.storage.clone(), node_id.clone(), adapter_policy),
+                .with_health(storage.clone(), node_id.clone(), adapter_policy),
         );
         let web_mirror = Arc::new(WebMirrorScraper::new(config.crawler_max_history_messages));
         let articles = Arc::new(ArticleExtractor::new());
@@ -126,7 +128,7 @@ impl ThreeChannelCrawler {
                 mtproto_pool.clone(),
                 articles.clone(),
             )
-            .with_health(engine.storage.clone(), node_id.clone(), adapter_policy),
+            .with_health(storage.clone(), node_id.clone(), adapter_policy),
         );
         Arc::new(Self {
             engine,
@@ -155,7 +157,7 @@ impl ThreeChannelCrawler {
 
     /// D01 数据源配置（app_settings.discovery_sources）。
     pub async fn discovery_sources_config(&self) -> crate::discovery_sources::DiscoverySourcesConfig {
-        crate::discovery_sources::load_config(self.engine.storage.as_ref()).await
+        crate::discovery_sources::load_config(self.engine.storage()).await
     }
 
     /// 保存数据源配置：先校验适配器注册 / 周期 / 目标，再落库。
@@ -164,7 +166,7 @@ impl ThreeChannelCrawler {
         config: &crate::discovery_sources::DiscoverySourcesConfig,
     ) -> Result<()> {
         crate::discovery_sources::validate_config(&self.sources, config)?;
-        crate::discovery_sources::save_config(self.engine.storage.as_ref(), config).await
+        crate::discovery_sources::save_config(self.engine.storage(), config).await
     }
 
     /// 立即跑一轮关键词采集（可用于后台“立即执行”或单关键词验证）。
@@ -177,7 +179,7 @@ impl ThreeChannelCrawler {
             return Err(SousouError::Config("数据源未启用".into()));
         }
         let summary = crate::discovery_sources::run_discovery_cycle(
-            self.engine.storage.as_ref(),
+            self.engine.storage(),
             &self.sources,
             &config,
             override_keyword,
@@ -227,13 +229,13 @@ impl ThreeChannelCrawler {
         let write = match lease {
             Some(lease) => self
                 .engine
-                .storage
+                .storage()
                 .complete_crawl_task_leased(lease, state, reason.as_deref())
                 .await
                 .map(|_| ()),
             None => self
                 .engine
-                .storage
+                .storage()
                 .finish_crawl_task(task, state, reason.as_deref())
                 .await,
         };
@@ -267,12 +269,12 @@ impl ThreeChannelCrawler {
         match parsed {
             SnowballTarget::PublicUsername(uname) => {
                 let peer_id = deterministic_peer_id(&uname);
-                let existing = self.engine.storage.get_peer(peer_id).await.ok().flatten();
+                let existing = self.engine.storage().get_peer(peer_id).await.ok().flatten();
                 // Taken-down peers stay down: never re-ingest them through discovery.
                 if existing.as_ref().is_some_and(|p| p.status == PEER_STATUS_HIDDEN)
                     || self
                         .engine
-                        .storage
+                        .storage()
                         .is_peer_blacklisted(peer_id, Some(&uname))
                         .await
                         .unwrap_or(false)
@@ -283,7 +285,7 @@ impl ThreeChannelCrawler {
                 let checkpoint_key = crawl_checkpoint_key(&uname);
                 let checkpoint = self
                     .engine
-                    .storage
+                    .storage()
                     .get_crawl_checkpoint(&checkpoint_key)
                     .await
                     .ok()
@@ -318,7 +320,7 @@ impl ThreeChannelCrawler {
                     }
                     let _ = self
                         .engine
-                        .storage
+                        .storage()
                         .enqueue_crawl_task(SnowballTarget::PublicUsername(primary.clone()).to_crawl_task("alias", 45, None))
                         .await;
                     return Ok(CrawlOutcome::Rejected(format!("alias_of:@{primary}")));
@@ -496,7 +498,7 @@ impl ThreeChannelCrawler {
                 };
                 self.engine.ingest_peer(stored_peer).await?;
                 if let Some(tier) = approved_tier {
-                    let _ = self.engine.storage.set_peer_tier(peer_id, tier, Some(chrono::Utc::now())).await;
+                    let _ = self.engine.storage().set_peer_tier(peer_id, tier, Some(chrono::Utc::now())).await;
                 }
                 self.apply_verdict(peer_id, true, &effective_verdict, review_source).await?;
                 let admission = self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, review_source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts, &rules_verdict).await;
@@ -516,7 +518,7 @@ impl ThreeChannelCrawler {
                 // 浅收录 G 建卡片 + 首屏；F 全量补齐历史；刷新命中缺口时会额外并入本轮回填文档。
                 let count = if !held {
                     crate::incremental_sync::apply_pending_overlay(
-                        self.engine.storage.as_ref(),
+                        self.engine.storage(),
                         &checkpoint_key,
                         &mut docs,
                     )
@@ -549,7 +551,7 @@ impl ThreeChannelCrawler {
                     // 待人工审核的主体不入索引，但已经完成本次巡检；检查点回写同样受租约围栏保护。
                     match self
                         .engine
-                        .storage
+                        .storage()
                         .upsert_crawl_checkpoint(&checkpoint_to_commit, lease)
                         .await
                     {
@@ -568,7 +570,7 @@ impl ThreeChannelCrawler {
                 if is_full && !held {
                     self.notify_admission_approved(&admission, &peer_title).await;
                     if sousou_core::collector::activate_subject_collection(
-                        self.engine.storage.as_ref(),
+                        self.engine.storage(),
                         &uname,
                     )
                     .await
@@ -588,7 +590,7 @@ impl ThreeChannelCrawler {
                     let dst_id = deterministic_peer_id(&fwd_uname);
                     let _ = self
                         .engine
-                        .storage
+                        .storage()
                         .record_graph_edge(&GraphEdge {
                             src_peer_id,
                             dst_peer_id: dst_id,
@@ -608,7 +610,7 @@ impl ThreeChannelCrawler {
                 );
                 if !snowball_links.is_empty() {
                     let _ = crate::discovery_queue::record_links(
-                        self.engine.storage.as_ref(),
+                        self.engine.storage(),
                         &snowball_links,
                     )
                     .await;
@@ -625,7 +627,7 @@ impl ThreeChannelCrawler {
                     if let SnowballTarget::PublicUsername(dst) = &sb {
                         let _ = self
                             .engine
-                            .storage
+                            .storage()
                             .record_graph_edge(&GraphEdge {
                                 src_peer_id,
                                 dst_peer_id: deterministic_peer_id(dst),
@@ -636,7 +638,7 @@ impl ThreeChannelCrawler {
                     }
                     let _ = self
                         .engine
-                        .storage
+                        .storage()
                         .enqueue_crawl_task(sb.to_crawl_task_typed(CrawlSource::Snowball, 40, None))
                         .await;
                 }
@@ -666,11 +668,11 @@ impl ThreeChannelCrawler {
                             for mut link in links {
                                 // 立即转采集队列：候选池标 queued，避免后续 harvest 再转一次。
                                 link.harvest_state = "queued".to_string();
-                                let _ = self.engine.storage.record_discovery_link(&link).await;
+                                let _ = self.engine.storage().record_discovery_link(&link).await;
                                 let sim_id = deterministic_peer_id(&link.username);
                                 let _ = self
                                     .engine
-                                    .storage
+                                    .storage()
                                     .record_graph_edge(&GraphEdge {
                                         src_peer_id,
                                         dst_peer_id: sim_id,
@@ -681,7 +683,7 @@ impl ThreeChannelCrawler {
                                 let target = SnowballTarget::PublicUsername(link.username);
                                 let _ = self
                                     .engine
-                                    .storage
+                                    .storage()
                                     .enqueue_crawl_task(target.to_crawl_task_typed(
                                         CrawlSource::SimilarChannels,
                                         55,
@@ -763,7 +765,7 @@ impl ThreeChannelCrawler {
             return;
         }
         let Some(bot_username) = sousou_core::notify::system_notify_bot(
-            self.engine.storage.as_ref(),
+            self.engine.storage(),
             self.notify_bot_username.as_deref(),
         )
         .await
@@ -785,7 +787,7 @@ impl ThreeChannelCrawler {
             format!("admission:{}:approved", review.id),
         );
         if let Err(e) = sousou_core::notify::enqueue_notify_event(
-            self.engine.storage.as_ref(),
+            self.engine.storage(),
             &bot_username,
             review.submitted_by,
             &event,
@@ -809,7 +811,7 @@ impl ThreeChannelCrawler {
         sample_posts: &[serde_json::Value],
         rule_gate: &curation::RuleGate,
     ) -> AdmissionReview {
-        let existing = self.engine.storage.get_admission_review_by_chat(peer_id).await.ok().flatten();
+        let existing = self.engine.storage().get_admission_review_by_chat(peer_id).await.ok().flatten();
         let is_full = stage.eq_ignore_ascii_case("full");
         let is_admin_decision = source == "admin" || source == "human_approved";
         // 已有人工确认的 F/E/D 不因重采集降级。
@@ -915,11 +917,11 @@ impl ThreeChannelCrawler {
             human_result: existing.as_ref().map(|r| r.human_result.clone()).unwrap_or_default(),
             snapshot,
         };
-        let saved = self.engine.storage.upsert_admission_review(&row).await.unwrap_or(row);
+        let saved = self.engine.storage().upsert_admission_review(&row).await.unwrap_or(row);
         // 审核结论（AI / 人工 / 规则）进入统一标注层；徽章 / 策略统一读 active 标注。
         let anns = sousou_algo::annotate_peer(Some(peer), None, Some(&saved));
         if !anns.is_empty() {
-            if let Err(e) = self.engine.storage.upsert_annotations(&anns).await {
+            if let Err(e) = self.engine.storage().upsert_annotations(&anns).await {
                 tracing::warn!("persist peer annotations failed for {}: {e}", saved.chat_id);
             }
         }
@@ -937,7 +939,7 @@ impl ThreeChannelCrawler {
     async fn curate(&self, peer_id: i64, sample: &PeerSample, fresh_ai: bool) -> CurationOutcome {
         let gate = curation::rule_gate(sample, self.language_scope);
         let rules = gate.verdict.clone();
-        let prior = self.engine.storage.get_peer_review(peer_id).await.ok().flatten();
+        let prior = self.engine.storage().get_peer_review(peer_id).await.ok().flatten();
         if let Some(p) = &prior {
             if p.source == "admin" {
                 let (verdict, source) = match rules.clone() {
@@ -984,7 +986,7 @@ impl ThreeChannelCrawler {
     async fn resolve_twins(&self, candidate: &TgPeer) -> Result<Twins> {
         let twins: Vec<TgPeer> = self
             .engine
-            .storage
+            .storage()
             .find_peers_by_title(&candidate.title)
             .await?
             .into_iter()
@@ -994,7 +996,7 @@ impl ThreeChannelCrawler {
             return Ok(Twins::None);
         }
         for t in &twins {
-            let admin = matches!(self.engine.storage.get_peer_review(t.id).await, Ok(Some(r)) if r.source == "admin");
+            let admin = matches!(self.engine.storage().get_peer_review(t.id).await, Ok(Some(r)) if r.source == "admin");
             if admin || !t.is_indexed() {
                 return Ok(Twins::KeepOther(t.username.clone().unwrap_or_default()));
             }
@@ -1029,13 +1031,13 @@ impl ThreeChannelCrawler {
             }
         };
         // Admin decisions are never overwritten by automated passes.
-        if let Ok(Some(prior)) = self.engine.storage.get_peer_review(peer_id).await {
+        if let Ok(Some(prior)) = self.engine.storage().get_peer_review(peer_id).await {
             if prior.source == "admin" && !matches!(verdict, Verdict::Reject(curation::RejectReason::Csam, _)) {
                 return Ok(());
             }
         }
         self.engine
-            .storage
+            .storage()
             .record_peer_review(&PeerReview {
                 peer_id,
                 verdict: verdict_str.into(),
@@ -1056,12 +1058,12 @@ impl ThreeChannelCrawler {
                 self.engine.retire_peer(peer_id).await?;
             }
             Verdict::Review(_) => {
-                self.engine.storage.set_peer_status(peer_id, PEER_STATUS_HIDDEN).await?;
+                self.engine.storage().set_peer_status(peer_id, PEER_STATUS_HIDDEN).await?;
             }
             Verdict::Accept => {
-                if let Ok(Some(p)) = self.engine.storage.get_peer(peer_id).await {
+                if let Ok(Some(p)) = self.engine.storage().get_peer(peer_id).await {
                     if !p.is_indexed() {
-                        self.engine.storage.set_peer_status(peer_id, PEER_STATUS_INDEXED).await?;
+                        self.engine.storage().set_peer_status(peer_id, PEER_STATUS_INDEXED).await?;
                     }
                 }
             }
@@ -1078,7 +1080,7 @@ impl ThreeChannelCrawler {
             Err(e) => warn!("cross-posted ad sweep failed: {e}"),
         }
         let mut retired = std::collections::HashSet::new();
-        for peer in self.engine.storage.list_all_peers().await? {
+        for peer in self.engine.storage().list_all_peers().await? {
             if retired.contains(&peer.id) {
                 continue;
             }
@@ -1106,7 +1108,7 @@ impl ThreeChannelCrawler {
                     summary.gated_posts += sweep.gated;
                     if sweep.unsafe_hidden > 0 {
                         summary.unsafe_posts_hidden += sweep.unsafe_hidden;
-                        let now = self.engine.storage.get_peer(peer.id).await.ok().flatten().map(|p| p.status);
+                        let now = self.engine.storage().get_peer(peer.id).await.ok().flatten().map(|p| p.status);
                         if now.as_deref() == Some(PEER_STATUS_HIDDEN) {
                             summary.held_for_review += 1;
                             continue; // held (or taken down) by the sweep; keep that decision
@@ -1121,19 +1123,19 @@ impl ThreeChannelCrawler {
             let mut is_adult = peer.is_nsfw;
             if !is_adult
                 && sousou_algo::infer_nsfw_content(&card, &sousou_algo::extract_media_codes(&card))
-                && self.engine.storage.set_peer_nsfw(peer.id, true).await.unwrap_or(false)
+                && self.engine.storage().set_peer_nsfw(peer.id, true).await.unwrap_or(false)
             {
                 is_adult = true;
                 summary.marked_adult += 1;
             }
-            if let Ok(Some(prior)) = self.engine.storage.get_peer_review(peer.id).await {
+            if let Ok(Some(prior)) = self.engine.storage().get_peer_review(peer.id).await {
                 if prior.source == "admin" {
                     summary.skipped_admin_decided += 1;
                     continue;
                 }
             }
             if peer.member_count < self.min_members_index
-                && self.engine.storage.get_group_settings(peer.id).await.ok().flatten().is_none()
+                && self.engine.storage().get_group_settings(peer.id).await.ok().flatten().is_none()
             {
                 let verdict = Verdict::Reject(
                     curation::RejectReason::TooSmall,
@@ -1145,7 +1147,7 @@ impl ThreeChannelCrawler {
                 }
                 continue;
             }
-            let docs = self.engine.storage.list_peer_top_documents(peer.id, curation::SAMPLE_MESSAGES).await.unwrap_or_default();
+            let docs = self.engine.storage().list_peer_top_documents(peer.id, curation::SAMPLE_MESSAGES).await.unwrap_or_default();
             let sample = PeerSample {
                 username: peer.username.clone().unwrap_or_default(),
                 title: peer.title.clone(),
@@ -1155,7 +1157,7 @@ impl ThreeChannelCrawler {
                 messages: docs.into_iter().map(|d| d.body).filter(|b| !b.trim().is_empty()).collect(),
             };
             let CurationOutcome { verdict, source, ai_adult, .. } = self.curate(peer.id, &sample, fresh_ai).await;
-            if ai_adult && !is_adult && self.engine.storage.set_peer_nsfw(peer.id, true).await.unwrap_or(false) {
+            if ai_adult && !is_adult && self.engine.storage().set_peer_nsfw(peer.id, true).await.unwrap_or(false) {
                 summary.marked_adult += 1;
             }
             match &verdict {
@@ -1184,7 +1186,7 @@ impl ThreeChannelCrawler {
                 sleep(Duration::from_secs(every)).await;
                 match crawler
                     .engine
-                    .storage
+                    .storage()
                     .renew_crawl_task_lease(&lease, lease_secs)
                     .await
                 {
@@ -1212,7 +1214,7 @@ impl ThreeChannelCrawler {
             ];
             let _ = heartbeat
                 .engine
-                .storage
+                .storage()
                 .upsert_collector_node(&heartbeat.node_id, &caps)
                 .await;
             loop {
@@ -1221,7 +1223,7 @@ impl ThreeChannelCrawler {
                     _ = sleep(Duration::from_secs(30)) => {
                         let _ = heartbeat
                             .engine
-                            .storage
+                            .storage()
                             .upsert_collector_node(&heartbeat.node_id, &caps)
                             .await;
                     }
@@ -1241,7 +1243,7 @@ impl ThreeChannelCrawler {
                         _ = sleep(Duration::from_secs(2)) => {
                             let claimed = crawler
                                 .engine
-                                .storage
+                                .storage()
                                 .claim_crawl_task_for_node(&crawler.node_id, lease_secs)
                                 .await;
                             let (lease, task) = match claimed {
@@ -1276,7 +1278,7 @@ impl ThreeChannelCrawler {
                 tokio::select! {
                     _ = refresh_rx.changed() => break,
                     _ = sleep(Duration::from_secs(600)) => {
-                        match refresher.engine.storage.requeue_stale_crawls(refresher.refresh_hours, 200).await {
+                        match refresher.engine.storage().requeue_stale_crawls(refresher.refresh_hours, 200).await {
                             Ok(n) => {
                                 if n > 0 {
                                     info!("Requeued {n} channels for refresh crawling");
@@ -1317,7 +1319,7 @@ impl ThreeChannelCrawler {
                             + chrono::Duration::seconds(config.interval_secs.max(60) as i64);
                         let claimed = discovery
                             .engine
-                            .storage
+                            .storage()
                             .try_claim_rate_limit_budget(
                                 DISCOVERY_CYCLE_BUDGET_KEY,
                                 &discovery.node_id,

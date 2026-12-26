@@ -168,7 +168,7 @@ async fn gap_backfill_replays_delete_from_buffer_and_stale_republish_stays_hidde
     config.database_url = None;
     config.bot_endpoints.clear();
     config.crawler_max_history_messages = 5;
-    let mut crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let mut crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let fake = Arc::new(ScriptedWebMirror {
         peer_id,
         storage: storage.clone(),
@@ -248,7 +248,7 @@ async fn gap_backfill_replays_delete_from_buffer_and_stale_republish_stays_hidde
     )
     .await
     .unwrap();
-    let replay = replay_subject_changes(engine.as_ref(), "@gap_chan", "node-test", None)
+    let replay = replay_subject_changes(engine.as_ref() as &dyn sousou_core::IndexPort, "@gap_chan", "node-test", None)
         .await
         .unwrap();
     assert!(replay.deletes >= 1);
@@ -264,7 +264,7 @@ async fn gap_backfill_replays_delete_from_buffer_and_stale_republish_stays_hidde
     edited.body = "EDITEDMARKER 已编辑内容 这是一段用于验证编辑事件回放的中文频道正文，内容足够长避免低质噪音".into();
     let edit = CrawlSyncChange::edit("@gap_chan", &edited, "edit:104:v1").unwrap();
     storage.append_crawl_sync_change(&edit).await.unwrap();
-    let replay = replay_subject_changes(engine.as_ref(), "@gap_chan", "node-test", None)
+    let replay = replay_subject_changes(engine.as_ref() as &dyn sousou_core::IndexPort, "@gap_chan", "node-test", None)
         .await
         .unwrap();
     assert!(replay.edits >= 1);

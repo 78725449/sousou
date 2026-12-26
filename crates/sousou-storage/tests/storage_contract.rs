@@ -1,6 +1,11 @@
 //! 双后端契约测试（原 20 个独立集成测试文件，合并为一个测试目标以只链接 1 次）。
 //! 各子模块内容未改动，仍是独立模块（use/helper 不会互相污染）。
 //! PostgreSQL 后端在 TEST_DATABASE_URL/TEST_REDIS_URL 都设置时才启用。
+//!
+//! M-14：`storage_contract/backends.rs` 是新的双后端工厂（memory 恒跑 + env-gated PG），
+//! `storage_contract/contract_gaps.rs` 补上本轮审计点名、此前只在 PG 上编译验证过的
+//! 三个方法（M-2 `list_ad_revenue_candidates` / M-3 `search_peers_admin` /
+//! M-6 `bot_daily_growth`）的双后端契约。纯 PG-only 卡口见 `tests/pg_contract_env.rs`。
 
 #[path = "storage_contract/adapter_health.rs"]
 mod adapter_health;
@@ -16,6 +21,10 @@ mod bot_menu;
 
 #[path = "storage_contract/collector.rs"]
 mod collector;
+
+// M-14：本轮审计点名、此前只在 PG 上编译验证过的三个方法的双后端契约。
+#[path = "storage_contract/contract_gaps.rs"]
+mod contract_gaps;
 
 #[path = "storage_contract/crawl_lease.rs"]
 mod crawl_lease;

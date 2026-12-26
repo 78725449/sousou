@@ -1,10 +1,9 @@
 //! RI-03：采集侧增量同步编排（覆盖层 + 回填后变更回放）。
 //!
 //! 纯逻辑在 `sousou_core::incremental_sync`；这里只负责读取存储缓冲并在统一的
-//! `SearchEngine::publish_documents_with_checkpoint` 发布口套用，不新建第二条入库链。
+//! `IndexPort::publish_documents_with_checkpoint` 发布口套用，不新建第二条入库链。
 
 use sousou_core::*;
-use sousou_index::SearchEngine;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +32,7 @@ pub async fn apply_pending_overlay(
 
 /// 发布完成后按 id 顺序回放主体的删除/编辑缓冲；删除墓碑永久优先于编辑与旧回填。
 pub async fn replay_subject_changes(
-    engine: &SearchEngine,
+    engine: &dyn IndexPort,
     subject_key: &str,
     owner_node: &str,
     lease: Option<&TaskLease>,
@@ -41,14 +40,14 @@ pub async fn replay_subject_changes(
     let mut summary = SyncReplaySummary::default();
     for _ in 0..8 {
         let pending = engine
-            .storage
+            .storage()
             .list_pending_crawl_sync_changes(subject_key, 500)
             .await?;
         if pending.is_empty() {
             break;
         }
         let tombstones = engine
-            .storage
+            .storage()
             .list_crawl_sync_deletions(subject_key)
             .await?;
         let deleted: HashSet<&str> = tombstones.iter().map(|c| c.doc_id.as_str()).collect();
@@ -59,7 +58,7 @@ pub async fn replay_subject_changes(
             match change.kind {
                 CrawlSyncChangeKind::Delete => {
                     summary.deletes += 1;
-                    if let Some(mut doc) = engine.storage.get_document(&change.doc_id).await? {
+                    if let Some(mut doc) = engine.storage().get_document(&change.doc_id).await? {
                         if doc.status != PEER_STATUS_HIDDEN
                             || doc.gate_reason != SOURCE_DELETED_GATE_REASON
                         {
@@ -93,7 +92,7 @@ pub async fn replay_subject_changes(
                             )));
                         }
                         let prior_deleted = engine
-                            .storage
+                            .storage()
                             .get_document(&doc.doc_id)
                             .await?
                             .is_some_and(|prior| {
@@ -116,7 +115,7 @@ pub async fn replay_subject_changes(
                 .await?;
         }
         let marked = engine
-            .storage
+            .storage()
             .mark_crawl_sync_changes_applied(subject_key, &applied_ids)
             .await?;
         summary.applied += marked;

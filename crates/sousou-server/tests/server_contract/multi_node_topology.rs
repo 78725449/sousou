@@ -73,7 +73,7 @@ async fn spawn_node(engine: Arc<SearchEngine>, token: &str) -> String {
     config.qdrant_url = None;
     config.admin_api_token = token.into();
     config.leaf_api_token = token.into();
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let app = build_admin_router(AdminState {
         config,
         engine,

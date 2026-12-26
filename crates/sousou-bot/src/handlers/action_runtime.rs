@@ -375,13 +375,15 @@ pub(crate) async fn try_handle_pending_input(
     uid: i64,
     text: &str,
 ) -> Result<bool, teloxide::RequestError> {
-    let Some(stored) = ctx.action_sessions.get(uid) else {
+    // S-2：内存 miss 时回源 storage KV（`action_session:{uid}`），跨重启/跨节点接续。
+    let storage = ctx.action_sessions.storage().cloned();
+    let Some(stored) = ctx.action_sessions.get_or_load(storage.as_deref(), uid).await else {
         return Ok(false);
     };
     // `is_expired` 同时看进程内单调时钟（`SESSION_TTL` 兜底）与会话自带的
     // 绝对过期时间 `session.expires_at_unix_ms`（见 `actions/session.rs`）。
     if stored.is_expired(SESSION_TTL) || stored.session_expired() {
-        ctx.action_sessions.remove(uid);
+        ctx.action_sessions.remove_persisted(uid).await;
         bot.send_message(msg.chat.id, "⏳ 操作已过期，请重新点击按钮。")
             .await?;
         return Ok(true);
@@ -389,7 +391,7 @@ pub(crate) async fn try_handle_pending_input(
     if stored.chat_id != msg.chat.id.0 {
         return Ok(false);
     }
-    let Some(mut stored) = ctx.action_sessions.take(uid) else {
+    let Some(mut stored) = ctx.action_sessions.take_or_load(storage.as_deref(), uid).await else {
         return Ok(false);
     };
     let name = msg.from.as_ref().map(tg_display_name).unwrap_or_default();
@@ -448,6 +450,8 @@ pub(crate) async fn save_prompt(
     ctx.action_sessions.prune(SESSION_TTL);
     ctx.action_sessions
         .set(uid, chat_id, prompt.session);
+    // S-2：写内存后立刻镜像到 storage KV（内部已吞错，不阻塞主流程）。
+    let _ = ctx.action_sessions.persist(uid).await;
 }
 
 pub(crate) async fn send_prompt_for_message(

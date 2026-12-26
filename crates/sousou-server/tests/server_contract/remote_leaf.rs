@@ -99,7 +99,7 @@ async fn root_search_fans_out_to_real_http_remote_leaf() {
     leaf_config.database_url = None;
     leaf_config.admin_api_token = "leaf-token".into();
     leaf_config.leaf_api_token = "leaf-token".into();
-    let crawler = ThreeChannelCrawler::new(&leaf_config, leaf_engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&leaf_config, { let __idx: Arc<dyn sousou_core::IndexPort> = leaf_engine.clone(); __idx }).await;
     let app = build_admin_router(AdminState {
         config: leaf_config,
         engine: leaf_engine.clone(),

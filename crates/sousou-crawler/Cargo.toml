@@ -9,7 +9,6 @@ async-trait.workspace = true
 sousou-core.workspace = true
 sousou-bootstrap.workspace = true
 sousou-algo.workspace = true
-sousou-index.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -30,3 +29,5 @@ tracing.workspace = true
 
 [dev-dependencies]
 sousou-storage.workspace = true
+# A-7：只在测试里构造 SearchEngine（生产代码走 sousou_core::IndexPort，无此依赖）。
+sousou-index.workspace = true

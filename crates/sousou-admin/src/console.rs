@@ -50,8 +50,8 @@ use users::{
     admin_get_notify_templates, admin_list_users, admin_set_notify_templates, admin_set_user_ban,
 };
 use finance::{
-    adjust_wallet, list_transactions, list_wallets, list_withdrawals, mark_withdrawal_paid,
-    reject_withdrawal, wallet_detail,
+    adjust_wallet, issue_withdrawal_confirm_token, list_transactions, list_wallets,
+    list_withdrawals, mark_withdrawal_paid, reject_withdrawal, wallet_detail,
 };
 use ads::{
     admin_ad_options, admin_ad_order_issue, admin_delete_ad_slot, admin_deliver_ad_order,
@@ -146,6 +146,11 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/wallets/{uid}/adjust", post(adjust_wallet))
         .route("/api/admin/transactions", get(list_transactions))
         .route("/api/admin/withdrawals", get(list_withdrawals))
+        // X-7：高危资金写操作两阶段确认——先领一次性令牌，再带 confirm_token 调 /paid。
+        .route(
+            "/api/admin/withdrawals/{id}/confirm-token",
+            post(issue_withdrawal_confirm_token),
+        )
         .route("/api/admin/withdrawals/{id}/paid", post(mark_withdrawal_paid))
         .route("/api/admin/withdrawals/{id}/reject", post(reject_withdrawal))
         .route("/api/admin/reports", get(list_reports))

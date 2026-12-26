@@ -21,14 +21,9 @@ static HOLD_AFTER_POST_HITS: std::sync::LazyLock<u32> = std::sync::LazyLock::new
 });
 const SAFETY_HITS_KEY: &str = "safety_post_hits";
 
-/// What [`SearchEngine::sweep_peer_documents`] newly hid / reclassified.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SweepOutcome {
-    /// Safety posts newly hidden by this sweep (the peer is held or taken down for review).
-    pub unsafe_hidden: usize,
-    /// Posts hidden/gated by value rules: ads, noise, harmful content (the peer is untouched).
-    pub gated: usize,
-}
+/// A-7：`SweepOutcome` / `PublishOutcome` 已搬到 `sousou-core::index_port`（IndexPort 的返回类型
+/// 不能引用 index 侧类型），这里重导出以保持既有调用方（含 index 内部）不变。
+pub use sousou_core::{PublishOutcome, SweepOutcome};
 
 /// Result of preparing a document for storage/indexing.
 /// Hidden rows are data-plane only; Lexical/Hybrid are ready for the lexical batch writer.
@@ -41,18 +36,7 @@ enum StoredDocument {
     Hybrid { doc: IndexedDocument, projection: sousou_core::DocumentProjection },
 }
 
-/// 一次采集发布结果（B07）：计数、索引世代与 time-to-search。
-#[derive(Debug, Clone, Default)]
-pub struct PublishOutcome {
-    pub stored: usize,
-    pub searchable: usize,
-    pub hidden: usize,
-    pub failed: usize,
-    pub generation: u64,
-    pub max_time_to_search_ms: Option<u64>,
-    pub last_error: Option<String>,
-}
-
+/// 一次采集发布结果（B07）：计数、索引世代与 time-to-search —— 定义见 `sousou_core::index_port`。
 struct PreparedDocuments {
     stored: usize,
     hidden: usize,
@@ -1322,5 +1306,52 @@ impl SearchEngine {
             top_documents,
             similar_peers,
         })
+    }
+}
+
+/// A-7：采集侧端口实现（crawler 只持 `Arc<dyn IndexPort>`，不依赖 `sousou-index`）。
+/// 每个方法都转发到既有的 `SearchEngine` 入库 / 下线 / 扫描口。
+#[async_trait::async_trait]
+impl IndexPort for SearchEngine {
+    fn storage(&self) -> &dyn StorageRepository {
+        self.storage.as_ref()
+    }
+
+    fn storage_arc(&self) -> Arc<dyn StorageRepository> {
+        self.storage.clone()
+    }
+
+    async fn ingest_peer(&self, peer: TgPeer) -> Result<()> {
+        SearchEngine::ingest_peer(self, peer).await
+    }
+
+    async fn ingest_document(&self, doc: IndexedDocument) -> Result<()> {
+        SearchEngine::ingest_document(self, doc).await
+    }
+
+    async fn retire_peer(&self, peer_id: i64) -> Result<usize> {
+        SearchEngine::retire_peer(self, peer_id).await
+    }
+
+    async fn takedown_peer(&self, peer_id: i64, reason: &str, add_rule: bool) -> Result<usize> {
+        SearchEngine::takedown_peer(self, peer_id, reason, add_rule).await
+    }
+
+    async fn sweep_peer_documents(&self, peer_id: i64) -> Result<SweepOutcome> {
+        SearchEngine::sweep_peer_documents(self, peer_id).await
+    }
+
+    async fn sweep_cross_posted_ads(&self) -> Result<usize> {
+        SearchEngine::sweep_cross_posted_ads(self).await
+    }
+
+    async fn publish_documents_with_checkpoint(
+        &self,
+        docs: Vec<IndexedDocument>,
+        checkpoint: Option<&CrawlCheckpoint>,
+        owner_node: &str,
+        lease: Option<&TaskLease>,
+    ) -> Result<PublishOutcome> {
+        SearchEngine::publish_documents_with_checkpoint(self, docs, checkpoint, owner_node, lease).await
     }
 }

@@ -1,5 +1,11 @@
 //! 钱包与提现后台模块：余额、流水、人工调账与提现审核。
 //! 从 console.rs 按金融用例纵切，路由继续由 console::console_routes 挂载。
+//!
+//! X-7：高危资金写操作（标记提现已打款）走**两阶段确认**。先 `POST
+//! /api/admin/withdrawals/{id}/confirm-token` 领取一次性确认令牌（5 分钟有效，绑定
+//! `(kind, id)`），再把它随正式请求体提交；令牌校验通过即消费（`remove`），所以
+//! 前端双击 / 手工重放同一条请求都拿不到第二次成功。存储是进程内的
+//! `OnceLock<Mutex<HashMap<..>>>`（与 `rate_limit.rs` 同一风格），不新增表。
 
 use super::{
     audit, clamp_limit, enqueue_notify, status_filter, ApiError, ApiResult, ListParams,
@@ -11,6 +17,9 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use sousou_core::*;
 use crate::AdminState;
 
@@ -98,6 +107,111 @@ pub(super) async fn list_transactions(State(st): State<AdminState>, Query(p): Qu
 }
 
 // ----------------------------------------------------------------------------
+// X-7: one-shot confirmation tokens for high-risk money writes
+// ----------------------------------------------------------------------------
+
+/// 确认令牌有效期：5 分钟。
+const CONFIRM_TTL_MS: i64 = 5 * 60 * 1000;
+
+/// `(kind, id)` 绑定的确认令牌条目。`expires_at_ms` 是 unix 毫秒。
+struct ConfirmEntry {
+    kind: &'static str,
+    id: i64,
+    expires_at_ms: i64,
+}
+
+/// 进程内令牌表：token -> (kind, id, 过期时刻)。
+/// 与 `rate_limit.rs` 同风格（`OnceLock<Mutex<HashMap<..>>>`），`AdminState` 不加字段。
+fn confirm_tokens() -> &'static Mutex<HashMap<String, ConfirmEntry>> {
+    static TOKENS: OnceLock<Mutex<HashMap<String, ConfirmEntry>>> = OnceLock::new();
+    TOKENS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 校验并**消费**一个确认令牌：命中、未过期且 `(kind, id)` 匹配才放行。
+///
+/// 校验通过即 `remove`（一次性），因此前端双击或手工重放同一条请求只会成功一次。
+/// 返回的字符串是给调用方直接塞进 [`ApiError`] 的错误文案。
+fn consume_confirm_token(kind: &str, id: i64, token: &str) -> std::result::Result<(), (&'static str, String)> {
+    let hint = format!("POST /api/admin/withdrawals/{id}/confirm-token");
+    let token = token.trim();
+    if token.is_empty() {
+        return Err((
+            "missing",
+            format!("missing confirm_token: call {hint} first"),
+        ));
+    }
+    let mut tokens = match confirm_tokens().lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let now = now_unix_ms();
+    // 顺手清掉过期条目，长跑进程不会无限攒 token。
+    tokens.retain(|_, e| e.expires_at_ms > now);
+    let Some(entry) = tokens.get(token) else {
+        return Err((
+            "invalid",
+            format!("confirm_token is invalid, expired or already used: request a new one from {hint}"),
+        ));
+    };
+    if entry.kind != kind || entry.id != id {
+        return Err((
+            "mismatch",
+            "confirm_token does not match this target (kind/id): request a new one".to_string(),
+        ));
+    }
+    tokens.remove(token);
+    Ok(())
+}
+
+/// 校验失败 → HTTP 400（缺失 / 过期 / 已用 / 不匹配，前端可读 error 文案）。
+fn confirm_token_error(err: (&'static str, String)) -> ApiError {
+    ApiError::bad_request(err.1)
+}
+
+/// `POST /api/admin/withdrawals/{id}/confirm-token`
+///
+/// 领取一次性确认令牌（5 分钟有效），供 `POST /api/admin/withdrawals/{id}/paid` 使用。
+/// 需要管理员鉴权（整台 console router 的 `require_admin` 中间件已覆盖）。
+pub(super) async fn issue_withdrawal_confirm_token(
+    State(st): State<AdminState>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let expires_at_ms = now_unix_ms() + CONFIRM_TTL_MS;
+    {
+        let mut tokens = match confirm_tokens().lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let now = now_unix_ms();
+        tokens.retain(|_, e| e.expires_at_ms > now);
+        tokens.insert(
+            token.clone(),
+            ConfirmEntry {
+                kind: "withdrawal",
+                id,
+                expires_at_ms,
+            },
+        );
+    }
+    audit(
+        &st,
+        "withdrawal_confirm_token_issued",
+        &format!("withdrawal:{id}"),
+        json!({ "expires_at_ms": expires_at_ms }),
+    )
+    .await;
+    Ok(Json(json!({ "confirm_token": token, "expires_at": expires_at_ms })))
+}
+
+// ----------------------------------------------------------------------------
 // Withdrawals
 // ----------------------------------------------------------------------------
 
@@ -113,6 +227,8 @@ pub(super) async fn list_withdrawals(State(st): State<AdminState>, Query(p): Que
 #[derive(Deserialize)]
 pub(super) struct PaidReq {
     payout_tx_hash: String,
+    /// X-7：一次性确认令牌（`POST .../confirm-token` 领取）。缺失/过期/重放都会被拒。
+    confirm_token: String,
 }
 
 pub(super) async fn mark_withdrawal_paid(
@@ -120,6 +236,8 @@ pub(super) async fn mark_withdrawal_paid(
     Path(id): Path<i64>,
     Json(body): Json<PaidReq>,
 ) -> ApiResult {
+    // X-7：先消费一次性确认令牌，再碰资金。令牌无效直接 400，不会走到 storage。
+    consume_confirm_token("withdrawal", id, &body.confirm_token).map_err(confirm_token_error)?;
     let hash = body.payout_tx_hash.trim();
     if hash.is_empty() || hash.len() > 200 {
         return Err(ApiError::bad_request("payout_tx_hash is required"));

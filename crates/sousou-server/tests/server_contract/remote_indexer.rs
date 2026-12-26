@@ -81,7 +81,7 @@ async fn writer_engine_routes_ingest_and_remove_through_real_http_indexer() {
     indexer_config.database_url = None;
     indexer_config.admin_api_token = "indexer-token".into();
     indexer_config.leaf_api_token = "indexer-token".into();
-    let crawler = ThreeChannelCrawler::new(&indexer_config, indexer_engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&indexer_config, { let __idx: Arc<dyn sousou_core::IndexPort> = indexer_engine.clone(); __idx }).await;
     let app = build_admin_router(AdminState {
         config: indexer_config,
         engine: indexer_engine.clone(),

@@ -95,8 +95,6 @@ const KNOWN_VIOLATIONS: &[(&str, &str)] = &[
     ("sousou-admin", "sousou-payments"),
     // V8b (P2) admin → index：HTTP 接入层直接 `use sousou_index::SearchEngine`（lib.rs:12）。
     ("sousou-admin", "sousou-index"),
-    // V9 (P2) crawler → index：infra 内部夫妻共生（采集调度器持 Arc<SearchEngine>）。
-    ("sousou-crawler", "sousou-index"),
 ];
 
 /// 内部 crate 间**必须不存在**的边（未来新代码不得引入；即使白名单有也不能再新增）。
@@ -282,8 +280,12 @@ fn dev_dependencies_do_not_bypass_layers() {
                 if !name.starts_with("sousou-") {
                     continue;
                 }
-                let allowed_dev = name == "sousou-storage"
-                    && matches!(c, "sousou-algo" | "sousou-bot" | "sousou-crawler" | "sousou-index" | "sousou-payments");
+                let allowed_dev = (name == "sousou-storage"
+                    && matches!(c, "sousou-algo" | "sousou-bot" | "sousou-crawler" | "sousou-index" | "sousou-payments"))
+                    // A-7（2026-12-27）：crawler 的正式依赖已去 sousou-index（改 Arc<dyn IndexPort>）；
+                    // `tests/crawler_contract/incremental_sync.rs` 仍需真 SearchEngine 验证
+                    // 增量同步/发布口端到端（fixture 即实现），故仅 dev-dependency 保留。
+                    || (name == "sousou-index" && c == "sousou-crawler");
                 if !allowed_dev {
                     bad.push(format!("{c} [dev] -> {name}"));
                 }
@@ -292,7 +294,7 @@ fn dev_dependencies_do_not_bypass_layers() {
     }
     assert!(
         bad.is_empty(),
-        "dev-dependencies 不能用于绕过分层（当前仅允许 infra crate 用 sousou-storage 做双后端测试）: {bad:?}"
+        "dev-dependencies 不能用于绕过分层（仅 infra 用 sousou-storage 做双后端测试；crawler 测试允许 sousou-index 作 IndexPort 夹具）: {bad:?}"
     );
 }
 

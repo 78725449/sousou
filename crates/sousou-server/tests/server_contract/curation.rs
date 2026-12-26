@@ -60,7 +60,7 @@ async fn rereview_cleans_off_topic_and_harmful_peers_but_respects_admin() {
         .await
         .unwrap();
 
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let summary = crawler.rereview_all(false).await.unwrap();
     assert_eq!(summary.checked, 4);
     assert_eq!(summary.skipped_admin_decided, 1);
@@ -210,7 +210,7 @@ async fn rereview_retires_tiny_discovered_peers_but_keeps_groups_the_bot_serves(
         .await
         .unwrap();
 
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     crawler.rereview_all(false).await.unwrap();
     let st = |id: i64| {
         let s = storage.clone();
@@ -247,7 +247,7 @@ async fn rereview_folds_one_group_under_several_usernames_into_one_entry() {
     tiny_held.status = "hidden".into();
     engine.ingest_peer(tiny_held).await.unwrap();
 
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let summary = crawler.rereview_all(false).await.unwrap();
     assert_eq!(summary.duplicates_merged, 2, "{summary:?}");
     let st = |id: i64| {
@@ -290,7 +290,7 @@ async fn adult_channels_are_labelled_even_when_an_admin_approved_them() {
         .unwrap();
     engine.ingest_peer(peer(-5002, "news_cn", "每日新闻速递", "国内外时事新闻")).await.unwrap();
 
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let summary = crawler.rereview_all(false).await.unwrap();
     assert_eq!(summary.marked_adult, 1, "{summary:?}");
     assert!(storage.get_peer(-5001).await.unwrap().unwrap().is_nsfw);
@@ -341,7 +341,7 @@ async fn rereview_sweeps_stored_posts_with_the_current_safety_rules() {
         storage.upsert_document(&more).await.unwrap();
     }
 
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let summary = crawler.rereview_all(false).await.unwrap();
     assert_eq!(summary.unsafe_posts_hidden, 10, "{summary:?}");
     assert_eq!(storage.get_peer(-6001).await.unwrap().unwrap().status, "hidden", "hidden until a human decides");
@@ -368,7 +368,7 @@ async fn lure_ads_are_stored_hidden_and_old_ones_are_swept_without_holding_the_c
     assert_eq!(stored.gate_reason, "lure_ad");
     // ...and ones stored before the rule existed are swept (hidden + marked).
     storage.upsert_document(&ad).await.unwrap();
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let summary = crawler.rereview_all(false).await.unwrap();
     assert_eq!(summary.gated_posts, 1, "{summary:?}");
     let swept = storage.get_document(&ad.doc_id).await.unwrap().expect("swept ad row kept");
@@ -415,7 +415,7 @@ async fn a_promotion_pasted_into_many_channels_is_hidden_but_the_advertisers_cop
     assert!(has(3, 1).await, "advertiser keeps its own post");
 
     // 重扫：更早的两份也转为隐藏 + 标记（行保留）。
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let summary = crawler.rereview_all(false).await.unwrap();
     assert!(summary.gated_posts >= 2, "{summary:?}");
     for i in 0..2 {

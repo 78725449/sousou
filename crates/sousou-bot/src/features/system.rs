@@ -28,10 +28,12 @@ fn cancel_input_def() -> ActionDef {
 
 fn cancel_input<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let prompt_id = env.ctx.action_sessions().get(env.uid)
+        // S-2：内存 miss 时回源 storage KV，否则重启/换节点后取消拿不到 prompt 消息 id。
+        let storage = env.ctx.action_sessions().storage().cloned();
+        let prompt_id = env.ctx.action_sessions().get_or_load(storage.as_deref(), env.uid).await
             .map(|s| s.session.prompt_message_id)
             .filter(|id| *id > 0);
-        env.ctx.action_sessions().remove(env.uid);
+        env.ctx.action_sessions().remove_persisted(env.uid).await;
         if env.preview() {
             return ActionOutcome::Ack;
         }

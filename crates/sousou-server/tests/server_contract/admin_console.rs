@@ -55,7 +55,7 @@ impl Harness {
         let storage = Arc::new(MemoryStorage::new());
         let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
         seed_demo_ecosystem(&engine).await.unwrap();
-        let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+        let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
         let app = build_admin_router(AdminState { config, engine: engine.clone(), crawler: crawler.clone(), payment: None });
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -316,7 +316,7 @@ async fn webapp_like_records_miniapp_like_semantics_not_click() {
     config.admin_api_token = TOKEN.into();
     let storage = Arc::new(MemoryStorage::new());
     let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let app = build_admin_router(AdminState {
         config,
         engine: engine.clone(),
@@ -395,12 +395,28 @@ async fn withdrawals_are_reviewed_once() {
     let (_, overview) = h.admin("GET", "/api/admin/overview", None).await;
     assert_eq!(overview["finance"]["pending_withdrawal_cents"], 2_000 + seeded);
 
-    assert_eq!(h.admin("POST", &format!("/api/admin/withdrawals/{}/paid", a.id), Some(json!({"payout_tx_hash": ""}))).await.0, 400);
+    // X-7：高危资金操作需要二次确认——先领一次性 confirm_token（绑定 kind/id）。
+    let (status, issued) = h.admin("POST", &format!("/api/admin/withdrawals/{}/confirm-token", a.id), None).await;
+    assert_eq!(status, 200);
+    let token = issued["confirm_token"].as_str().expect("confirm_token").to_string();
+    // 没有 token → 被拒
+    assert_eq!(h.admin("POST", &format!("/api/admin/withdrawals/{}/paid", a.id), Some(json!({"payout_tx_hash": ""}))).await.0, 422);
+    // 空 hash 但带 token：token 先被消费 → 400
+    assert_eq!(h.admin("POST", &format!("/api/admin/withdrawals/{}/paid", a.id), Some(json!({"payout_tx_hash": "", "confirm_token": token}))).await.0, 400);
+    // 重新领 token（上一枚已消费）
+    let (_, issued) = h.admin("POST", &format!("/api/admin/withdrawals/{}/confirm-token", a.id), None).await;
+    let token = issued["confirm_token"].as_str().unwrap().to_string();
     let (status, paid) = h
-        .admin("POST", &format!("/api/admin/withdrawals/{}/paid", a.id), Some(json!({"payout_tx_hash": "abc123"})))
+        .admin("POST", &format!("/api/admin/withdrawals/{}/paid", a.id), Some(json!({"payout_tx_hash": "abc123", "confirm_token": token})))
         .await;
     assert_eq!((status, paid["status"].as_str()), (200, Some("paid")));
-    assert_eq!(h.admin("POST", &format!("/api/admin/withdrawals/{}/paid", a.id), Some(json!({"payout_tx_hash": "again"}))).await.0, 404);
+    // 已支付后再次打款：新 token 也救不了（404）
+    let (_, issued) = h.admin("POST", &format!("/api/admin/withdrawals/{}/confirm-token", a.id), None).await;
+    let token = issued["confirm_token"].as_str().unwrap().to_string();
+    assert_eq!(h.admin("POST", &format!("/api/admin/withdrawals/{}/paid", a.id), Some(json!({"payout_tx_hash": "again", "confirm_token": token}))).await.0, 404);
+    // 重放：同一枚 token 再用一次 → 400（一次性消费）
+    let (status, _) = h.admin("POST", &format!("/api/admin/withdrawals/{}/paid", a.id), Some(json!({"payout_tx_hash": "again", "confirm_token": token}))).await;
+    assert_eq!(status, 400, "consumed confirm_token must not be replayable");
 
     let (status, _) = h
         .admin("POST", &format!("/api/admin/withdrawals/{}/reject", b.id), Some(json!({"reason": "wrong chain"})))
@@ -1848,7 +1864,7 @@ async fn webapp_preferences_require_init_data_and_roundtrip() {
     config.admin_api_token = TOKEN.into();
     let storage = Arc::new(MemoryStorage::new());
     let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let app = build_admin_router(AdminState { config, engine: engine.clone(), crawler, payment: None });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1926,7 +1942,7 @@ async fn discover_categories_personalizes_only_with_verified_init_data() {
     config.admin_api_token = TOKEN.into();
     let storage = Arc::new(MemoryStorage::new());
     let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let app = build_admin_router(AdminState { config, engine: engine.clone(), crawler, payment: None });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2220,7 +2236,7 @@ async fn discovery_feedback_requires_init_data_and_feeds_metrics() {
     config.admin_api_token = TOKEN.into();
     let storage = Arc::new(MemoryStorage::new());
     let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let app = build_admin_router(AdminState { config, engine: engine.clone(), crawler, payment: None });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2675,7 +2691,7 @@ async fn miniapp_result_open_is_exact_idempotent_and_not_click() {
     config.admin_api_token = TOKEN.into();
     let storage = Arc::new(MemoryStorage::new());
     let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
-    let crawler = ThreeChannelCrawler::new(&config, engine.clone()).await;
+    let crawler = ThreeChannelCrawler::new(&config, { let __idx: Arc<dyn sousou_core::IndexPort> = engine.clone(); __idx }).await;
     let app = build_admin_router(AdminState {
         config,
         engine: engine.clone(),

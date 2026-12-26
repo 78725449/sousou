@@ -20,13 +20,23 @@ export async function renderWithdrawals(params) {
 
   const actionsFor = (w) => (w.status !== 'pending' ? h('span', { class: 'muted', text: '—' }) : h('div', { class: 'actions' },
     button('标记已打款', async () => {
+      // X-7：两阶段确认。先领一次性令牌（5 分钟有效、绑定提现 id），
+      // 弹窗二次确认后带 confirm_token 调正式接口；令牌校验通过即消费，防重放。
       const done = await formDialog({
         title: `确认提现 #${w.id} 已打款`,
         description: '先在钱包里完成转账，再填写链上交易哈希。标记后无法撤回。',
         summary: summaryOf(w),
         fields: [{ name: 'hash', label: '打款交易哈希', required: true, maxlength: 200, placeholder: '链上 tx hash' }],
         submitLabel: '确认已打款',
-        onSubmit: (v) => api(`/api/admin/withdrawals/${w.id}/paid`, { method: 'POST', body: { payout_tx_hash: v.hash } }),
+        onSubmit: async (v) => {
+          const issued = await api(`/api/admin/withdrawals/${w.id}/confirm-token`, { method: 'POST' });
+          const ok = window.confirm(`确认提现 #${w.id}（${money(w.amount_cents)}）已打款？此操作不可撤回。`);
+          if (!ok) throw new Error('已取消打款确认，未提交。');
+          return api(`/api/admin/withdrawals/${w.id}/paid`, {
+            method: 'POST',
+            body: { payout_tx_hash: v.hash, confirm_token: issued.confirm_token },
+          });
+        },
       });
       if (done) { toast(`提现 #${w.id} 已标记为已打款`); await afterMutation(); }
     }, 'btn btn-sm btn-primary'),

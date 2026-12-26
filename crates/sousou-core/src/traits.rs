@@ -174,6 +174,12 @@ pub struct BotDailyGrowth {
 
 #[async_trait]
 pub trait StorageRepository: Send + Sync {
+    /// A-7：把 `&dyn StorageRepository` 还原成 `Arc<dyn StorageRepository>`（供需要持有/注入
+    /// Arc 的适配器使用，例如 crawler 的 `with_health`、MTProto 池）。默认不可还原。
+    fn as_arc(&self) -> Option<Arc<dyn StorageRepository>> {
+        None
+    }
+
     // --- Peers & Graph ---
     async fn upsert_peer(&self, peer: &TgPeer) -> Result<()>;
     async fn get_peer(&self, peer_id: i64) -> Result<Option<TgPeer>>;
