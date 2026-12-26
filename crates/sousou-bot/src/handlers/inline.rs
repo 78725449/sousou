@@ -238,10 +238,4 @@ pub(super) async fn handle_inline_query(
     Ok(())
 }
 
-pub(crate) fn truncate_chars(s: &str, n: usize) -> String {
-    let mut out: String = s.chars().take(n).collect();
-    if s.chars().count() > n {
-        out.push('…');
-    }
-    out
-}
+use crate::view_support::truncate_chars;

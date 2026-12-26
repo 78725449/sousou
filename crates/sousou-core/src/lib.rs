@@ -6,6 +6,10 @@ pub mod earning;
 pub mod hot;
 pub mod keyword;
 pub mod keyword_rank;
+pub mod action;
+pub mod ids;
+
+pub use ids::{ActionId, ButtonId, PageId};
 pub mod menu;
 pub mod collector;
 pub mod config;
@@ -30,6 +34,7 @@ pub mod traffic;
 pub mod trend;
 pub mod annotation;
 pub mod user;
+pub mod view;
 
 pub use collector::*;
 pub use peer_identity::*;

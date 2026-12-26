@@ -85,10 +85,7 @@ use hot::{
     admin_reorder_hot_categories, admin_reorder_hot_keywords, admin_upsert_hot_category,
     admin_upsert_hot_keyword,
 };
-use platform::{
-    admin_bot_simulate, admin_get_brand, admin_list_capabilities, admin_orchestration_schema,
-    admin_set_brand,
-};
+use platform::{admin_bot_simulate, admin_get_brand, admin_set_brand};
 pub use moderation::{parse_takedown_target, TakedownTarget};
 use moderation::{list_peers, list_reports, resolve_report, review_peer, takedown};
 pub use agents::{
@@ -204,8 +201,6 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         )
         .route("/api/admin/cloned-bots", get(admin_list_cloned_bots))
         .route("/api/admin/discovery/metrics", get(admin_discovery_metrics))
-        .route("/api/admin/capabilities", get(admin_list_capabilities))
-        .route("/api/admin/orchestration-schema", get(admin_orchestration_schema))
         .route("/api/admin/bot-simulate", post(admin_bot_simulate))
         .route("/api/admin/rankings", get(list_rankings_admin).post(upsert_ranking_def_admin))
         .route("/api/admin/rankings/recompute", post(recompute_rankings_admin))

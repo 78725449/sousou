@@ -1,5 +1,5 @@
 //! Prints rendered bot pages for visual review: `cargo test --test render_preview -- --nocapture`.
-use sousou_bot::render::{render_search_page, PageContext};
+use sousou_bot::result_views::search::{render_search_page, PageContext};
 use sousou_core::*;
 use sousou_index::{seed::seed_demo_ecosystem, SearchEngine};
 use sousou_storage::MemoryStorage;

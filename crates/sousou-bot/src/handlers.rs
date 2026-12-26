@@ -1,30 +1,23 @@
-use crate::input::{InputKind, PendingInput, PendingInputs, INPUT_TTL};
 use crate::menu::*;
 use crate::page_view::PageView;
-use crate::pages::*;
-use crate::render::{build_search_tracked_links, clean_title, escape_html, query_token, render_search_page, PageContext};
+use crate::result_views::interpush::render_interpush_landing;
+use crate::result_views::search::{render_search_page, PageContext};
+use crate::view_support::{clean_title, escape_html, query_token};
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
-use sousou_algo::SafetySentinel;
 use sousou_core::*;
-use sousou_crawler::SnowballTarget;
 use sousou_index::SearchEngine;
 use std::sync::Arc;
-mod ad_order;
+pub(crate) mod action_runtime;
 mod preview;
 mod membership;
 mod commands;
-mod flows;
 mod inline;
 mod orchestrator;
 mod message;
 mod runtime;
 #[cfg(test)]
 mod tests;
-pub use runtime::{
-    reply_keyboard_action, reply_keyboard_markup, BotRuntimeContext, INPUT_FIELD_PLACEHOLDER,
-    REPLY_KEYBOARD,
-};
+pub use runtime::{BotRuntimeContext, INPUT_FIELD_PLACEHOLDER};
 pub(crate) use runtime::live_ctx;
 pub use orchestrator::MultiBotOrchestrator;
 use orchestrator::clone_bot_flow;
@@ -32,45 +25,32 @@ use message::handle_message;
 use inline::{
     configure_bot_commands, configure_bot_profile, handle_chosen_inline_result, handle_inline_query,
 };
-pub(crate) use inline::truncate_chars;
 pub(crate) use commands::{
-    command_args, command_head, ensure_group_settings, handle_group_admin_command,
-    is_chat_admin, parse_group_search_command, search_text_units, send_search, user_label,
+    command_args, command_head, ensure_group_settings,
+    is_chat_admin, search_text_units, send_search, user_label,
 };
-pub(crate) use flows::{
-    html_escape, parse_recharge_amount, report_flow, send_recharge_order, submit_target_flow,
-    withdraw_flow,
-};
-#[cfg(test)]
-use flows::withdrawal_chain_for_address;
+pub(crate) use crate::view_support::html_escape;
 use membership::{
     handle_channel_post, handle_chat_join_request, handle_chat_member, handle_edited_message,
     handle_my_chat_member,
 };
 pub use preview::{
-    capability_preview_page, preview_bot_menu_page, preview_bot_menu_root, preview_capability,
-    preview_menu_root, simulate_bot_message, simulate_bot_search_callback,
-    MenuPreviewButton, MenuPreviewPage, MenuPreviewVar, MenuRootPreview,
+    preview_action_outcome, preview_bot_menu_page_outcome, preview_bot_menu_root,
+    simulate_bot_message, simulate_bot_search_callback,
+    MenuPreviewButton, MenuPreviewPage, MenuPreviewVar, MenuPreviewOutcome, MenuRootPreview,
 };
-pub(crate) use ad_order::{
-    ad_order_cancel, ad_order_confirm, ad_order_creative_start, ad_order_pay, ad_order_start,
-    clear_ad_order_draft, set_recharge_return_order, take_recharge_return_order,
-};
-use ad_order::{ad_order_flow, load_ad_order_draft};
-#[cfg(test)]
-use ad_order::{ad_order_step_after_keyword, ad_order_step_before_external};
 
 use teloxide::{
     adaptors::{throttle::Limits, Throttle},
     payloads::{
-        AnswerInlineQuerySetters, EditMessageTextSetters,
+        AnswerInlineQuerySetters,
         SendMessageSetters, SetChatMenuButtonSetters, SetMyCommandsSetters,
     },
     prelude::*,
     sugar::request::RequestLinkPreviewExt,
     types::{
-        BotCommandScope, ChatPermissions, ChosenInlineResult, InlineKeyboardButton,
-        KeyboardButton, KeyboardMarkup, UserId, InlineKeyboardMarkup, InlineQueryResult,
+        BotCommandScope, ChosenInlineResult, InlineKeyboardButton,
+        UserId, InlineKeyboardMarkup, InlineQueryResult,
         InlineQueryResultArticle, InlineQueryResultsButton,
         InlineQueryResultsButtonKind, InputMessageContent, InputMessageContentText, MenuButton,
         MessageId, ParseMode, ReplyParameters, WebAppInfo,

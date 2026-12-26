@@ -1,0 +1,2754 @@
+{
+  "actions": [
+    {
+      "id": "ads.keyword.buy",
+      "title": "购买关键词广告",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "order_id",
+            "label": "订单 ID",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "payment",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "ads.keyword.expiring.query",
+      "title": "查询到期关键词",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "keyword",
+            "label": "关键词",
+            "kind": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "rank",
+            "label": "名次",
+            "kind": {
+              "kind": "number"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "ads.keyword.hot.query",
+      "title": "查询热门广告关键词",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "keyword",
+            "label": "关键词",
+            "kind": {
+              "kind": "text"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "ads.keyword.quote",
+      "title": "关键词广告报价",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "keyword",
+            "label": "关键词",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "current_item",
+              "literal",
+              "user_input"
+            ]
+          },
+          {
+            "key": "keyword_token",
+            "label": "关键词令牌",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          },
+          {
+            "key": "rank",
+            "label": "名次",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal",
+              "user_input"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "ads.keyword.reminder.set",
+      "title": "设置关键词到期提醒",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "keyword",
+            "label": "关键词",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          },
+          {
+            "key": "keyword_token",
+            "label": "关键词令牌",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          },
+          {
+            "key": "rank",
+            "label": "名次",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          },
+          {
+            "key": "enabled",
+            "label": "启用提醒",
+            "kind": {
+              "kind": "bool"
+            },
+            "required": true,
+            "allowed_sources": [
+              "literal",
+              "user_input"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "ads.keyword.view",
+      "title": "查看关键词广告",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "keyword",
+            "label": "关键词",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          },
+          {
+            "key": "keyword_token",
+            "label": "关键词令牌",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "template"
+    },
+    {
+      "id": "ads.order.create",
+      "title": "创建广告订单",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "slot_id",
+            "label": "广告位 ID",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          },
+          {
+            "key": "title",
+            "label": "标题",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "user_input"
+            ]
+          },
+          {
+            "key": "url",
+            "label": "链接",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "user_input"
+            ]
+          },
+          {
+            "key": "keyword",
+            "label": "关键词",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "user_input"
+            ]
+          },
+          {
+            "key": "match_mode",
+            "label": "匹配方式",
+            "kind": {
+              "kind": "select",
+              "options": [
+                {
+                  "value": "broad",
+                  "label": "模糊匹配"
+                },
+                {
+                  "value": "exact",
+                  "label": "精确匹配"
+                }
+              ]
+            },
+            "required": false,
+            "allowed_sources": [
+              "user_input"
+            ]
+          },
+          {
+            "key": "target_chat",
+            "label": "投放目标",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "user_input"
+            ]
+          },
+          {
+            "key": "content",
+            "label": "广告文案",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "user_input"
+            ]
+          },
+          {
+            "key": "confirm",
+            "label": "确认提交",
+            "kind": {
+              "kind": "bool"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          },
+          {
+            "key": "cancel",
+            "label": "取消下单",
+            "kind": {
+              "kind": "bool"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "template"
+    },
+    {
+      "id": "ads.order.edit_creative",
+      "title": "修改广告创意",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "order_id",
+            "label": "订单 ID",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          },
+          {
+            "key": "title",
+            "label": "标题",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "user_input"
+            ]
+          },
+          {
+            "key": "url",
+            "label": "链接",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "user_input"
+            ]
+          },
+          {
+            "key": "confirm",
+            "label": "确认保存",
+            "kind": {
+              "kind": "bool"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          },
+          {
+            "key": "cancel",
+            "label": "取消编辑",
+            "kind": {
+              "kind": "bool"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "ads.order.pay",
+      "title": "支付广告订单",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "order_id",
+            "label": "订单 ID",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "payment",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "ads.order.recharge",
+      "title": "广告订单充值",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "order_id",
+            "label": "订单 ID",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "ads.order.view",
+      "title": "查看广告订单",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "order_id",
+            "label": "订单 ID",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "ads.slots.query",
+      "title": "查询广告位",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "slot_id",
+            "label": "广告位 ID",
+            "kind": {
+              "kind": "number"
+            }
+          },
+          {
+            "key": "title",
+            "label": "广告位",
+            "kind": {
+              "kind": "text"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "assets.asset.open",
+      "title": "打开群/频道资产",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "chat_id",
+            "label": "会话 ID",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "template"
+    },
+    {
+      "id": "assets.channel.list",
+      "title": "查询频道资产",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "chat_id",
+            "label": "频道 ID",
+            "kind": {
+              "kind": "number"
+            }
+          },
+          {
+            "key": "title",
+            "label": "名称",
+            "kind": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "url",
+            "label": "链接",
+            "kind": {
+              "kind": "text"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "assets.group.list",
+      "title": "查询群组资产",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "chat_id",
+            "label": "群 ID",
+            "kind": {
+              "kind": "number"
+            }
+          },
+          {
+            "key": "title",
+            "label": "名称",
+            "kind": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "url",
+            "label": "链接",
+            "kind": {
+              "kind": "text"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "bot.clone.help",
+      "title": "克隆帮助提示",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "text",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "direct"
+    },
+    {
+      "id": "bot.clone.token_input",
+      "title": "等待克隆 Token",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "text",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "discover.categories.query",
+      "title": "查询发现分类",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "page",
+            "label": "页码",
+            "kind": {
+              "kind": "number"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "category_id",
+            "label": "分类 ID",
+            "kind": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "title",
+            "label": "分类名",
+            "kind": {
+              "kind": "text"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "discover.category_keywords.open",
+      "title": "打开分类关键词",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "category_id",
+            "label": "分类 ID",
+            "kind": {
+              "kind": "text"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "template"
+    },
+    {
+      "id": "discover.random_refresh",
+      "title": "换一批",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "template"
+    },
+    {
+      "id": "discover.recommendations.query",
+      "title": "查询推荐位",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "title",
+            "label": "标题",
+            "kind": {
+              "kind": "text"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "earn.badge.claim",
+      "title": "领取昵称奖励",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "direct"
+    },
+    {
+      "id": "earn.bio.claim",
+      "title": "领取简介奖励",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "direct"
+    },
+    {
+      "id": "earn.follow.claim",
+      "title": "领取关注奖励",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "direct"
+    },
+    {
+      "id": "earn.official_channel.query",
+      "title": "查询官方频道链接",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "url",
+            "label": "链接",
+            "kind": {
+              "kind": "text"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "earn.share_links.query",
+      "title": "查询邀请分享链接",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "label",
+            "label": "文案",
+            "kind": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "url",
+            "label": "链接",
+            "kind": {
+              "kind": "text"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "group.member.mygroup",
+      "title": "查看本群资料",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "group.member.verify",
+      "title": "群内验证提示",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "group.moderation.ban",
+      "title": "封禁群成员",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "group.moderation.delete",
+      "title": "删除回复消息",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "group.moderation.kick",
+      "title": "踢出群成员",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "group.moderation.mute",
+      "title": "禁言群成员",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "group.moderation.unban",
+      "title": "解封群成员",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "group.moderation.unmute",
+      "title": "解除禁言",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "group.moderation.unwarn",
+      "title": "清除警告记录",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "group.moderation.warn",
+      "title": "警告群成员",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "group.moderation.warns",
+      "title": "查看警告次数",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "group.settings.open",
+      "title": "打开当前群设置",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "direct"
+    },
+    {
+      "id": "group.settings.toggle",
+      "title": "修改群设置",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "chat_id",
+            "label": "群组 ID",
+            "kind": {
+              "kind": "number"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          },
+          {
+            "key": "setting",
+            "label": "设置项",
+            "kind": {
+              "kind": "select",
+              "options": [
+                {
+                  "value": "search",
+                  "label": "群内搜索"
+                },
+                {
+                  "value": "trigger",
+                  "label": "触发方式"
+                },
+                {
+                  "value": "index",
+                  "label": "公开收录"
+                },
+                {
+                  "value": "safe",
+                  "label": "安全模式"
+                },
+                {
+                  "value": "captcha",
+                  "label": "入群验证"
+                },
+                {
+                  "value": "welcome",
+                  "label": "欢迎消息"
+                }
+              ]
+            },
+            "required": true,
+            "allowed_sources": [
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "growth.auto_self.toggle",
+      "title": "切换自动自荐",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "direct"
+    },
+    {
+      "id": "help.tutorial.search_movie",
+      "title": "搜索教程：电影",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "direct"
+    },
+    {
+      "id": "hot.keywords.query",
+      "title": "查询热搜词",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "window",
+            "label": "时间窗",
+            "kind": {
+              "kind": "select",
+              "options": [
+                {
+                  "value": "today",
+                  "label": "今天"
+                },
+                {
+                  "value": "3d",
+                  "label": "近三天"
+                },
+                {
+                  "value": "7d",
+                  "label": "近七天"
+                },
+                {
+                  "value": "30d",
+                  "label": "近一月"
+                },
+                {
+                  "value": "90d",
+                  "label": "近三月"
+                }
+              ]
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "keyword",
+            "label": "关键词",
+            "kind": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "rank",
+            "label": "名次",
+            "kind": {
+              "kind": "number"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "me.report.weekly.toggle",
+      "title": "切换群周报",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "direct"
+    },
+    {
+      "id": "ranking.entries.query",
+      "title": "查询榜单条目",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "board",
+            "label": "榜单",
+            "kind": {
+              "kind": "select",
+              "options": [
+                {
+                  "value": "newcomer",
+                  "label": "新秀榜"
+                },
+                {
+                  "value": "channel",
+                  "label": "频道榜"
+                },
+                {
+                  "value": "group",
+                  "label": "群组榜"
+                },
+                {
+                  "value": "video",
+                  "label": "内容榜"
+                }
+              ]
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          },
+          {
+            "key": "sub",
+            "label": "内容子榜",
+            "kind": {
+              "kind": "select",
+              "options": [
+                {
+                  "value": "all",
+                  "label": "全部"
+                },
+                {
+                  "value": "video",
+                  "label": "视频"
+                },
+                {
+                  "value": "photo",
+                  "label": "图片"
+                },
+                {
+                  "value": "music",
+                  "label": "音乐"
+                },
+                {
+                  "value": "message",
+                  "label": "消息"
+                },
+                {
+                  "value": "file",
+                  "label": "文件"
+                }
+              ]
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          },
+          {
+            "key": "sort",
+            "label": "排序",
+            "kind": {
+              "kind": "select",
+              "options": [
+                {
+                  "value": "rel",
+                  "label": "综合"
+                },
+                {
+                  "value": "new",
+                  "label": "最新"
+                }
+              ]
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          },
+          {
+            "key": "minor",
+            "label": "过滤",
+            "kind": {
+              "kind": "bool"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          },
+          {
+            "key": "page",
+            "label": "页码",
+            "kind": {
+              "kind": "number"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "title",
+            "label": "榜单",
+            "kind": {
+              "kind": "text"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "report.create",
+      "title": "创建举报",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "target",
+            "label": "举报对象",
+            "kind": {
+              "kind": "text"
+            },
+            "required": true,
+            "allowed_sources": [
+              "user_input"
+            ]
+          },
+          {
+            "key": "reason",
+            "label": "举报原因",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "user_input"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "direct"
+    },
+    {
+      "id": "search.peer.view",
+      "title": "查看搜索主体详情",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "peer_id",
+            "label": "主体 ID",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal"
+            ]
+          },
+          {
+            "key": "qid",
+            "label": "搜索会话",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "literal"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "search.query",
+      "title": "搜索关键词",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "keyword",
+            "label": "关键词",
+            "kind": {
+              "kind": "text"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "user_input"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "page",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "template"
+    },
+    {
+      "id": "submit.create",
+      "title": "创建收录申请",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "target",
+            "label": "目标群组/频道",
+            "kind": {
+              "kind": "text"
+            },
+            "required": false,
+            "allowed_sources": [
+              "user_input"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "direct"
+    },
+    {
+      "id": "system.cancel_input",
+      "title": "取消当前输入",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "internal"
+    },
+    {
+      "id": "view.refresh",
+      "title": "刷新当前页",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "read",
+      "binding_mode": "direct"
+    },
+    {
+      "id": "wallet.recharge.create_order",
+      "title": "创建充值订单",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "amount",
+            "label": "金额",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "current_item",
+              "literal",
+              "user_input"
+            ]
+          },
+          {
+            "key": "method",
+            "label": "支付方式",
+            "kind": {
+              "kind": "select",
+              "options": [
+                {
+                  "value": "usdt",
+                  "label": "USDT"
+                },
+                {
+                  "value": "okpay",
+                  "label": "Okpay"
+                }
+              ]
+            },
+            "required": false,
+            "allowed_sources": [
+              "user_input"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "url",
+        "fields": []
+      },
+      "effect": "payment",
+      "binding_mode": "template"
+    },
+    {
+      "id": "wallet.recharge.options",
+      "title": "查询充值金额选项",
+      "description": "",
+      "input": {
+        "fields": []
+      },
+      "output": {
+        "kind": "data",
+        "fields": [
+          {
+            "key": "amount_cents",
+            "label": "金额（分）",
+            "kind": {
+              "kind": "number"
+            }
+          },
+          {
+            "key": "label",
+            "label": "文案",
+            "kind": {
+              "kind": "text"
+            }
+          }
+        ]
+      },
+      "effect": "read",
+      "binding_mode": "producer"
+    },
+    {
+      "id": "wallet.withdraw.request",
+      "title": "申请提现",
+      "description": "",
+      "input": {
+        "fields": [
+          {
+            "key": "amount",
+            "label": "金额",
+            "kind": {
+              "kind": "number"
+            },
+            "required": true,
+            "allowed_sources": [
+              "user_input"
+            ]
+          },
+          {
+            "key": "address",
+            "label": "收款地址",
+            "kind": {
+              "kind": "text"
+            },
+            "required": true,
+            "allowed_sources": [
+              "user_input"
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "none",
+        "fields": []
+      },
+      "effect": "write",
+      "binding_mode": "direct"
+    }
+  ],
+  "entrypoints": [
+    {
+      "command": "start",
+      "title": "start",
+      "scope": "bot",
+      "kind": "menu",
+      "admin_only": false,
+      "published": true,
+      "order": 0,
+      "target": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "command": "help",
+      "title": "help",
+      "scope": "bot",
+      "kind": "menu",
+      "admin_only": false,
+      "published": true,
+      "order": 10,
+      "target": {
+        "kind": "page",
+        "page_id": "cmd:bot:help"
+      }
+    },
+    {
+      "command": "hotkeys",
+      "title": "hotkeys",
+      "scope": "bot",
+      "kind": "menu",
+      "admin_only": false,
+      "published": true,
+      "order": 20,
+      "target": {
+        "kind": "page",
+        "page_id": "cmd:bot:hotkeys"
+      }
+    },
+    {
+      "command": "rank",
+      "title": "rank",
+      "scope": "bot",
+      "kind": "menu",
+      "admin_only": false,
+      "published": true,
+      "order": 30,
+      "target": {
+        "kind": "page",
+        "page_id": "cmd:bot:rank"
+      }
+    },
+    {
+      "command": "key",
+      "title": "key",
+      "scope": "bot",
+      "kind": "menu",
+      "admin_only": false,
+      "published": true,
+      "order": 40,
+      "target": {
+        "kind": "page",
+        "page_id": "cmd:bot:key"
+      }
+    },
+    {
+      "command": "invite",
+      "title": "invite",
+      "scope": "bot",
+      "kind": "menu",
+      "admin_only": false,
+      "published": true,
+      "order": 50,
+      "target": {
+        "kind": "page",
+        "page_id": "cmd:bot:invite"
+      }
+    },
+    {
+      "command": "recharge",
+      "title": "recharge",
+      "scope": "bot",
+      "kind": "menu",
+      "admin_only": false,
+      "published": true,
+      "order": 60,
+      "target": {
+        "kind": "page",
+        "page_id": "cmd:bot:recharge"
+      }
+    },
+    {
+      "command": "privacy",
+      "title": "privacy",
+      "scope": "bot",
+      "kind": "menu",
+      "admin_only": false,
+      "published": true,
+      "order": 70,
+      "target": {
+        "kind": "page",
+        "page_id": "cmd:bot:privacy"
+      }
+    },
+    {
+      "command": "submit",
+      "title": "提交收录",
+      "scope": "bot",
+      "kind": "flow",
+      "admin_only": false,
+      "published": true,
+      "order": 100,
+      "target": {
+        "kind": "action",
+        "action_id": "submit.create"
+      }
+    },
+    {
+      "command": "report",
+      "title": "举报",
+      "scope": "bot",
+      "kind": "flow",
+      "admin_only": false,
+      "published": true,
+      "order": 110,
+      "target": {
+        "kind": "action",
+        "action_id": "report.create"
+      }
+    },
+    {
+      "command": "cancel",
+      "title": "取消当前输入",
+      "scope": "bot",
+      "kind": "utility",
+      "admin_only": false,
+      "published": true,
+      "order": 120,
+      "target": {
+        "kind": "action",
+        "action_id": "system.cancel_input"
+      }
+    },
+    {
+      "command": "config",
+      "title": "群设置",
+      "scope": "group",
+      "kind": "menu",
+      "admin_only": true,
+      "published": true,
+      "order": 10,
+      "target": {
+        "kind": "page",
+        "page_id": "cmd:group:config"
+      }
+    },
+    {
+      "command": "warn",
+      "title": "警告成员",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": true,
+      "published": true,
+      "order": 20,
+      "target": {
+        "kind": "action",
+        "action_id": "group.moderation.warn"
+      }
+    },
+    {
+      "command": "unwarn",
+      "title": "清除警告",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": true,
+      "published": true,
+      "order": 21,
+      "target": {
+        "kind": "action",
+        "action_id": "group.moderation.unwarn"
+      }
+    },
+    {
+      "command": "warns",
+      "title": "警告次数",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": false,
+      "published": true,
+      "order": 22,
+      "target": {
+        "kind": "action",
+        "action_id": "group.moderation.warns"
+      }
+    },
+    {
+      "command": "mute",
+      "title": "禁言成员",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": true,
+      "published": true,
+      "order": 23,
+      "target": {
+        "kind": "action",
+        "action_id": "group.moderation.mute"
+      }
+    },
+    {
+      "command": "unmute",
+      "title": "解除禁言",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": true,
+      "published": true,
+      "order": 24,
+      "target": {
+        "kind": "action",
+        "action_id": "group.moderation.unmute"
+      }
+    },
+    {
+      "command": "ban",
+      "title": "封禁成员",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": true,
+      "published": true,
+      "order": 25,
+      "target": {
+        "kind": "action",
+        "action_id": "group.moderation.ban"
+      }
+    },
+    {
+      "command": "unban",
+      "title": "解封成员",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": true,
+      "published": true,
+      "order": 26,
+      "target": {
+        "kind": "action",
+        "action_id": "group.moderation.unban"
+      }
+    },
+    {
+      "command": "kick",
+      "title": "踢出成员",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": true,
+      "published": true,
+      "order": 27,
+      "target": {
+        "kind": "action",
+        "action_id": "group.moderation.kick"
+      }
+    },
+    {
+      "command": "del",
+      "title": "删除回复消息",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": true,
+      "published": true,
+      "order": 28,
+      "target": {
+        "kind": "action",
+        "action_id": "group.moderation.delete"
+      }
+    },
+    {
+      "command": "cancel",
+      "title": "取消当前输入",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": false,
+      "published": true,
+      "order": 29,
+      "target": {
+        "kind": "action",
+        "action_id": "system.cancel_input"
+      }
+    },
+    {
+      "command": "verify",
+      "title": "群内验证",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": false,
+      "published": true,
+      "order": 30,
+      "target": {
+        "kind": "action",
+        "action_id": "group.member.verify"
+      }
+    },
+    {
+      "command": "mygroup",
+      "title": "本群资料",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": false,
+      "published": true,
+      "order": 31,
+      "target": {
+        "kind": "action",
+        "action_id": "group.member.mygroup"
+      }
+    },
+    {
+      "command": "search",
+      "title": "群内搜索",
+      "scope": "group",
+      "kind": "utility",
+      "admin_only": false,
+      "published": true,
+      "order": 32,
+      "aliases": [
+        "s",
+        "so"
+      ],
+      "target": {
+        "kind": "action",
+        "action_id": "search.query"
+      }
+    },
+    {
+      "command": "config",
+      "title": "频道设置",
+      "scope": "channel",
+      "kind": "menu",
+      "admin_only": false,
+      "published": true,
+      "order": 10,
+      "target": {
+        "kind": "page",
+        "page_id": "cmd:channel:config"
+      }
+    }
+  ],
+  "variables": [
+    {
+      "key": "充值金额",
+      "title": "充值金额",
+      "description": "",
+      "producer_action": "wallet.recharge.options",
+      "pagination": false,
+      "fields": [
+        {
+          "key": "amount_cents",
+          "title": "金额（分）",
+          "kind": {
+            "kind": "number"
+          }
+        },
+        {
+          "key": "label",
+          "title": "文案",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "recharge_amounts",
+          "title": "充值金额",
+          "layout": {
+            "columns": 1,
+            "max_items": 8,
+            "max_rows": 8
+          },
+          "label_field": "label",
+          "target": {
+            "kind": "action",
+            "action_id": "wallet.recharge.create_order",
+            "input_bindings": {
+              "amount": {
+                "source": "item_field",
+                "key": "amount_cents"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "邀请链接",
+      "title": "邀请链接",
+      "description": "",
+      "producer_action": "earn.share_links.query",
+      "pagination": false,
+      "fields": [
+        {
+          "key": "label",
+          "title": "文案",
+          "kind": {
+            "kind": "text"
+          }
+        },
+        {
+          "key": "url",
+          "title": "链接",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "share_links",
+          "title": "分享链接",
+          "layout": {
+            "columns": 2,
+            "max_items": 2,
+            "max_rows": 1
+          },
+          "label_field": "label",
+          "target": {
+            "kind": "url",
+            "url": {
+              "source": "item_field",
+              "key": "url"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "官方频道链接",
+      "title": "官方频道链接",
+      "description": "",
+      "producer_action": "earn.official_channel.query",
+      "pagination": false,
+      "fields": [
+        {
+          "key": "url",
+          "title": "链接",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "official_channel_link",
+          "title": "官方频道",
+          "layout": {
+            "columns": 1,
+            "max_items": 1,
+            "max_rows": 1
+          },
+          "label_field": null,
+          "target": {
+            "kind": "url",
+            "url": {
+              "source": "item_field",
+              "key": "url"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "广告位",
+      "title": "广告位",
+      "description": "",
+      "producer_action": "ads.slots.query",
+      "pagination": false,
+      "fields": [
+        {
+          "key": "slot_id",
+          "title": "广告位 ID",
+          "kind": {
+            "kind": "number"
+          }
+        },
+        {
+          "key": "title",
+          "title": "广告位",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "ad_slot_list",
+          "title": "广告位列表",
+          "layout": {
+            "columns": 1,
+            "max_items": 20,
+            "max_rows": 20
+          },
+          "label_field": "title",
+          "target": {
+            "kind": "action",
+            "action_id": "ads.order.create",
+            "input_bindings": {
+              "slot_id": {
+                "source": "item_field",
+                "key": "slot_id"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "广告关键词",
+      "title": "广告关键词",
+      "description": "",
+      "producer_action": "ads.keyword.hot.query",
+      "pagination": false,
+      "fields": [
+        {
+          "key": "keyword",
+          "title": "关键词",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "ad_keyword_list",
+          "title": "热门关键词",
+          "layout": {
+            "columns": 2,
+            "max_items": 10,
+            "max_rows": 5
+          },
+          "label_field": "keyword",
+          "target": {
+            "kind": "action",
+            "action_id": "ads.keyword.view",
+            "input_bindings": {
+              "keyword": {
+                "source": "item_field",
+                "key": "keyword"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "到期关键词",
+      "title": "到期关键词",
+      "description": "",
+      "producer_action": "ads.keyword.expiring.query",
+      "pagination": false,
+      "fields": [
+        {
+          "key": "keyword",
+          "title": "关键词",
+          "kind": {
+            "kind": "text"
+          }
+        },
+        {
+          "key": "rank",
+          "title": "名次",
+          "kind": {
+            "kind": "number"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "ad_expiring_list",
+          "title": "到期关键词",
+          "layout": {
+            "columns": 2,
+            "max_items": 6,
+            "max_rows": 3
+          },
+          "label_field": "keyword",
+          "target": {
+            "kind": "action",
+            "action_id": "ads.keyword.view",
+            "input_bindings": {
+              "keyword": {
+                "source": "item_field",
+                "key": "keyword"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "热搜词列表",
+      "title": "今日热搜词",
+      "description": "",
+      "producer_action": "hot.keywords.query",
+      "producer_inputs": {
+        "window": "today"
+      },
+      "pagination": false,
+      "fields": [
+        {
+          "key": "keyword",
+          "title": "关键词",
+          "kind": {
+            "kind": "text"
+          }
+        },
+        {
+          "key": "rank",
+          "title": "名次",
+          "kind": {
+            "kind": "number"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "keyword_list",
+          "title": "关键词列表",
+          "layout": {
+            "columns": 4,
+            "max_items": 40,
+            "max_rows": 10
+          },
+          "label_field": "keyword",
+          "target": {
+            "kind": "action",
+            "action_id": "search.query",
+            "input_bindings": {
+              "keyword": {
+                "source": "item_field",
+                "key": "keyword"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "热搜词列表·近三天",
+      "title": "近三天热搜词",
+      "description": "",
+      "producer_action": "hot.keywords.query",
+      "producer_inputs": {
+        "window": "3d"
+      },
+      "pagination": false,
+      "fields": [
+        {
+          "key": "keyword",
+          "title": "关键词",
+          "kind": {
+            "kind": "text"
+          }
+        },
+        {
+          "key": "rank",
+          "title": "名次",
+          "kind": {
+            "kind": "number"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "keyword_list",
+          "title": "关键词列表",
+          "layout": {
+            "columns": 4,
+            "max_items": 40,
+            "max_rows": 10
+          },
+          "label_field": "keyword",
+          "target": {
+            "kind": "action",
+            "action_id": "search.query",
+            "input_bindings": {
+              "keyword": {
+                "source": "item_field",
+                "key": "keyword"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "热搜词列表·近七天",
+      "title": "近七天热搜词",
+      "description": "",
+      "producer_action": "hot.keywords.query",
+      "producer_inputs": {
+        "window": "7d"
+      },
+      "pagination": false,
+      "fields": [
+        {
+          "key": "keyword",
+          "title": "关键词",
+          "kind": {
+            "kind": "text"
+          }
+        },
+        {
+          "key": "rank",
+          "title": "名次",
+          "kind": {
+            "kind": "number"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "keyword_list",
+          "title": "关键词列表",
+          "layout": {
+            "columns": 4,
+            "max_items": 40,
+            "max_rows": 10
+          },
+          "label_field": "keyword",
+          "target": {
+            "kind": "action",
+            "action_id": "search.query",
+            "input_bindings": {
+              "keyword": {
+                "source": "item_field",
+                "key": "keyword"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "热搜词列表·近一月",
+      "title": "近一月热搜词",
+      "description": "",
+      "producer_action": "hot.keywords.query",
+      "producer_inputs": {
+        "window": "30d"
+      },
+      "pagination": false,
+      "fields": [
+        {
+          "key": "keyword",
+          "title": "关键词",
+          "kind": {
+            "kind": "text"
+          }
+        },
+        {
+          "key": "rank",
+          "title": "名次",
+          "kind": {
+            "kind": "number"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "keyword_list",
+          "title": "关键词列表",
+          "layout": {
+            "columns": 4,
+            "max_items": 40,
+            "max_rows": 10
+          },
+          "label_field": "keyword",
+          "target": {
+            "kind": "action",
+            "action_id": "search.query",
+            "input_bindings": {
+              "keyword": {
+                "source": "item_field",
+                "key": "keyword"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "热搜词列表·近三月",
+      "title": "近三月热搜词",
+      "description": "",
+      "producer_action": "hot.keywords.query",
+      "producer_inputs": {
+        "window": "90d"
+      },
+      "pagination": false,
+      "fields": [
+        {
+          "key": "keyword",
+          "title": "关键词",
+          "kind": {
+            "kind": "text"
+          }
+        },
+        {
+          "key": "rank",
+          "title": "名次",
+          "kind": {
+            "kind": "number"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "keyword_list",
+          "title": "关键词列表",
+          "layout": {
+            "columns": 4,
+            "max_items": 40,
+            "max_rows": 10
+          },
+          "label_field": "keyword",
+          "target": {
+            "kind": "action",
+            "action_id": "search.query",
+            "input_bindings": {
+              "keyword": {
+                "source": "item_field",
+                "key": "keyword"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "分类",
+      "title": "分类列表",
+      "description": "",
+      "producer_action": "discover.categories.query",
+      "producer_inputs": {
+        "page": 0
+      },
+      "pagination": true,
+      "fields": [
+        {
+          "key": "category_id",
+          "title": "分类 ID",
+          "kind": {
+            "kind": "text"
+          }
+        },
+        {
+          "key": "title",
+          "title": "分类名",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "category_list",
+          "title": "分类列表",
+          "layout": {
+            "columns": 3,
+            "max_items": 27,
+            "max_rows": 9
+          },
+          "label_field": "title",
+          "target": {
+            "kind": "action",
+            "action_id": "discover.category_keywords.open",
+            "input_bindings": {
+              "category_id": {
+                "source": "item_field",
+                "key": "category_id"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "推荐位",
+      "title": "推荐位",
+      "description": "",
+      "producer_action": "discover.recommendations.query",
+      "pagination": false,
+      "fields": [
+        {
+          "key": "title",
+          "title": "标题",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "random_button",
+          "title": "随机按钮",
+          "layout": {
+            "columns": 1,
+            "max_items": 1,
+            "max_rows": 1
+          },
+          "label_field": null,
+          "target": {
+            "kind": "action",
+            "action_id": "discover.random_refresh",
+            "input_bindings": {}
+          }
+        }
+      ]
+    },
+    {
+      "key": "群组资产列表",
+      "title": "群组资产列表",
+      "description": "",
+      "producer_action": "assets.group.list",
+      "pagination": false,
+      "fields": [
+        {
+          "key": "chat_id",
+          "title": "群 ID",
+          "kind": {
+            "kind": "number"
+          }
+        },
+        {
+          "key": "title",
+          "title": "名称",
+          "kind": {
+            "kind": "text"
+          }
+        },
+        {
+          "key": "url",
+          "title": "链接",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "asset_list",
+          "title": "群组资产",
+          "layout": {
+            "columns": 1,
+            "max_items": 10,
+            "max_rows": 10
+          },
+          "label_field": "title",
+          "target": {
+            "kind": "action",
+            "action_id": "assets.asset.open",
+            "input_bindings": {
+              "chat_id": {
+                "source": "item_field",
+                "key": "chat_id"
+              }
+            }
+          }
+        },
+        {
+          "key": "asset_add_link",
+          "title": "添加新群组",
+          "layout": {
+            "columns": 1,
+            "max_items": 1,
+            "max_rows": 1
+          },
+          "label_field": null,
+          "target": {
+            "kind": "url",
+            "url": {
+              "source": "item_field",
+              "key": "url"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "频道资产列表",
+      "title": "频道资产列表",
+      "description": "",
+      "producer_action": "assets.channel.list",
+      "pagination": false,
+      "fields": [
+        {
+          "key": "chat_id",
+          "title": "频道 ID",
+          "kind": {
+            "kind": "number"
+          }
+        },
+        {
+          "key": "title",
+          "title": "名称",
+          "kind": {
+            "kind": "text"
+          }
+        },
+        {
+          "key": "url",
+          "title": "链接",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": [
+        {
+          "key": "asset_list",
+          "title": "频道资产",
+          "layout": {
+            "columns": 1,
+            "max_items": 10,
+            "max_rows": 10
+          },
+          "label_field": "title",
+          "target": {
+            "kind": "action",
+            "action_id": "assets.asset.open",
+            "input_bindings": {
+              "chat_id": {
+                "source": "item_field",
+                "key": "chat_id"
+              }
+            }
+          }
+        },
+        {
+          "key": "asset_add_link",
+          "title": "添加新频道",
+          "layout": {
+            "columns": 1,
+            "max_items": 1,
+            "max_rows": 1
+          },
+          "label_field": null,
+          "target": {
+            "kind": "url",
+            "url": {
+              "source": "item_field",
+              "key": "url"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "榜单条目",
+      "title": "新秀榜条目",
+      "description": "",
+      "producer_action": "ranking.entries.query",
+      "producer_inputs": {
+        "board": "newcomer",
+        "minor": false,
+        "page": 1,
+        "sort": "rel",
+        "sub": "all"
+      },
+      "pagination": true,
+      "fields": [
+        {
+          "key": "title",
+          "title": "榜单",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": []
+    },
+    {
+      "key": "频道榜条目",
+      "title": "频道榜条目",
+      "description": "",
+      "producer_action": "ranking.entries.query",
+      "producer_inputs": {
+        "board": "channel",
+        "minor": false,
+        "page": 1,
+        "sort": "rel",
+        "sub": "all"
+      },
+      "pagination": true,
+      "fields": [
+        {
+          "key": "title",
+          "title": "榜单",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": []
+    },
+    {
+      "key": "群组榜条目",
+      "title": "群组榜条目",
+      "description": "",
+      "producer_action": "ranking.entries.query",
+      "producer_inputs": {
+        "board": "group",
+        "minor": false,
+        "page": 1,
+        "sort": "rel",
+        "sub": "all"
+      },
+      "pagination": true,
+      "fields": [
+        {
+          "key": "title",
+          "title": "榜单",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": []
+    },
+    {
+      "key": "内容榜条目",
+      "title": "内容榜条目",
+      "description": "",
+      "producer_action": "ranking.entries.query",
+      "producer_inputs": {
+        "board": "video",
+        "minor": false,
+        "page": 1,
+        "sort": "rel",
+        "sub": "all"
+      },
+      "pagination": true,
+      "fields": [
+        {
+          "key": "title",
+          "title": "榜单",
+          "kind": {
+            "kind": "text"
+          }
+        }
+      ],
+      "templates": []
+    }
+  ]
+}

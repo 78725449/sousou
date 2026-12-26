@@ -80,7 +80,7 @@ pub(super) struct HotCategoryReq {
     pub enabled: Option<bool>,
 }
 
-/// 能力目录 JSON（唯一来源：sousou_bot::capabilities::CAPABILITIES + arg_spec）。
+/// 能力目录 JSON（唯一来源：sousou_bot::result_views::CAPABILITIES + arg_spec）。
 
 pub(super) async fn admin_list_hot_categories(State(st): State<AdminState>) -> ApiResult {
     let categories = st.engine.storage.list_hot_categories().await?;

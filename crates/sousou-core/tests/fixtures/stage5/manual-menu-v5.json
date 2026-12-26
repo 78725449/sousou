@@ -1,0 +1,6828 @@
+{
+  "schema_version": 5,
+  "start_hint_text": "👇 在输入框发送你想找的关键词",
+  "pages": {
+    "cmd:bot:help": {
+      "title": "帮助 · 首页",
+      "body_template": "❓ <b>{品牌} 使用帮助</b>\n\n💡 最快的用法：直接给我发送一个关键词，立即搜索群组、频道、视频。\n\n{品牌} 也是群主和频道主的增长工具。选择你现在要做的事：\n\n🔍 找资源：搜索群组、频道、视频、音乐和帖子\n📥 收录群/频道：进入 {品牌} 搜索流量池，让更多用户能找到你\n🛡 管理群/频道：反垃圾、验证、统计与运营\n📈 增长与曝光：查看曝光、使用自荐、互推和助力\n💲 营销与赚钱：购买流量或参与推广收益\n\n认准 {品牌} 永久用户名：@机器人用户名",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "cmd:bot:hotkeys": {
+      "title": "热搜榜",
+      "body_template": "🔥 热搜榜 · 时间窗\n\n请选择时间窗",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "cmd:bot:invite": {
+      "title": "邀请好友",
+      "body_template": "💌 <b>邀请好友</b>\n\n🎁 分享奖励：每邀请 1 个有效用户，奖励 一级邀请奖励 USDT\n🎁 二级分享奖励：好友再邀请 1 个有效用户，奖励 二级邀请奖励 USDT\n🎁 搜索奖励：好友每次使用搜索，最高奖励 一级搜索返佣 USDT\n🎁 二级搜索奖励：好友的好友搜索，奖励 二级搜索返佣 USDT\n\n💡 奖励余额满 30 USDT 可在小程序申请提现，管理员人工审核后处理\n🛡️ 正常收益会继续累计；异常流量会在提现审核时复核\n⚠️ 虚假用户/刷量会被封禁并取消违规收益\n\n💰 奖励余额: 奖励余额\n💰 预计今日搜索收益: 今日预估收益\n👛 群主收益余额: 群主收益余额\n\n🔗 邀请链接（点击复制）：\n<code>{邀请链接}</code>",
+      "inserted_variables": [
+        "邀请链接"
+      ],
+      "enabled": true
+    },
+    "cmd:bot:key": {
+      "title": "关键词广告首页",
+      "body_template": "广告页正文",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "cmd:bot:privacy": {
+      "title": "隐私政策",
+      "body_template": "🔒 <b>{品牌} 隐私与数据说明</b>\n\n本机器人仅处理提供服务所必需的账号标识、搜索关键词与公开群频道资料。\n搜索日志用于结果排序、反滥用与收益结算；不向无关第三方出售个人信息。\n需要查询、更正或删除个人数据，请在 Bot 内发送 /report 留言。\n详细政策以运营主体公示版本为准。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "cmd:bot:rank": {
+      "title": "榜单总览",
+      "body_template": "🏆 榜单总览\n\n请选择榜单",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "cmd:bot:recharge": {
+      "title": "充值方式",
+      "body_template": "👇 请选择存款方式",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0001": {
+      "title": "增长台",
+      "body_template": "🚀 <b>{品牌}增长台</b>\n把搜索曝光、免费增长、付费放大和商业承接放在一个地方。\n\n📊 <b>经营总览</b>\n经营总览\n\n🩺 <b>经营诊断</b>\n经营诊断\n\n下一步建议",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0002": {
+      "title": "关键词广告 · 热门",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告关键词"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0003": {
+      "title": "充值方式",
+      "body_template": "👇 请选择存款方式",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0004": {
+      "title": "USDT 充值",
+      "body_template": "💳 <b>USDT (TRC20) 充值</b>\n\n充值说明",
+      "inserted_variables": [
+        "充值金额"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0005": {
+      "title": "营销中心",
+      "body_template": "广告页正文",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0006": {
+      "title": "增长台",
+      "body_template": "🚀 <b>{品牌}增长台</b>\n把搜索曝光、免费增长、付费放大和商业承接放在一个地方。\n\n📊 <b>经营总览</b>\n经营总览\n\n🩺 <b>经营诊断</b>\n经营诊断\n\n下一步建议",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0007": {
+      "title": "搜索教程",
+      "body_template": "🔍 <b>怎么使用 {品牌} 搜索</b>\n\n私聊搜索\n直接发送关键词，例如 电影、音乐、AI工具。结果支持群组、频道、视频、图片、音乐和帖子筛选。\n\n在任意聊天中搜索\n输入 @机器人用户名 关键词，从结果中点选并发送。\n\n在群聊里搜索\n发送 /s 关键词 或 /so 关键词。群主开启群内搜索后，也可以直接发送普通关键词。\n\n查群/频道状态\n把公开链接或 @用户名 直接发给 {品牌}，即可查看收录、权重、曝光和相似推荐。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0008": {
+      "title": "申请提现",
+      "body_template": "🏦 <b>收益提现</b>\n\n可提现收益：<code>可提现收益</code> USDT\n单笔最低：<code>单笔最低</code>\n支持网络：USDT-TRC20 / TON\n\n• 提交后立即冻结对应收益\n• 管理员审核通过后打款\n• 群主收益按日结算，异常流量会在提现审核时复核",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0009": {
+      "title": "群组管理",
+      "body_template": "👥 <b>群组管理</b>\n\n👇 以下是您的群组列表\n添加时请核对目标群名；授权后可查看收录条件，按需配置群管。\n\n共 群组资产数量 个\n{群组资产列表}",
+      "inserted_variables": [
+        "群组资产列表"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0010": {
+      "title": "申请提现",
+      "body_template": "🏦 <b>收益提现</b>\n\n可提现收益：<code>可提现收益</code> USDT\n单笔最低：<code>单笔最低</code>\n支持网络：USDT-TRC20 / TON\n\n• 提交后立即冻结对应收益\n• 管理员审核通过后打款\n• 群主收益按日结算，异常流量会在提现审核时复核",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0011": {
+      "title": "营销中心",
+      "body_template": "📈 <b>{品牌} 营销中心</b>\n\n🪙 营销余额: 营销余额 USDT\n\n📊 <b>平台搜索活跃（近30天）</b>\n平台活跃统计\n\n👇 请选择广告类型",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0012": {
+      "title": "频道管理",
+      "body_template": "📣 <b>频道管理</b>\n\n💰 待提现\n≈ 群主收益余额 USDT\n💡 提示：余额 >= 30 U 将在每月 5 日前自动提取到 Okpay 钱包。\n\n👇 以下是您的频道列表\n添加时请核对目标频道名；授权后会显示收录与增长条件。\n\n共 频道资产数量 个\n{频道资产列表}",
+      "inserted_variables": [
+        "频道资产列表"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0013": {
+      "title": "收录教程",
+      "body_template": "📕 <b>怎么收录群组或频道</b>\n\n1. 群组或频道需要有可公开访问的链接\n2. 把 {品牌} 添加为管理员，让资料和内容保持更新\n3. 打开「群组管理」或「频道管理」检查状态\n4. 满足条件后点击「提交收录」，通过审核即可进入公开搜索\n\n频道还可以申请内容收录，让具体帖子、视频和图片直接获得搜索曝光。\n\n💡 直接把群/频道链接发给 {品牌}，也能立即查看当前缺少哪一步。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0014": {
+      "title": "增长报表",
+      "body_template": "📈 <b>增长报表</b>\n资产统计\n\n📊 <b>累计数据</b>\n累计数据\n\n当前优先\n\n🏆 <b>当前带量前三</b>\n当前带量前三",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0015": {
+      "title": "增长曝光",
+      "body_template": "📈 <b>增长与曝光</b>\n\n{品牌} 把群主和频道主的增长动作集中在「{品牌}增长台」：\n\n📊 真实曝光：查看今日、昨日及近 7/30 天的群频道卡片曝光和频道内容曝光\n🎖 {品牌} 权重：公开显示 0-10 评级，值越高代表综合评级越高；具体公式不公开\n🔁 自动自荐：持续补充免费公开曝光\n🤝 {品牌}互推：和同类群频道交换真实访客\n⚡ 助力：邀请用户帮助目标获得更多曝光\n💲 营销中心：用关键词/广告等产品放大流量\n\n💡 先完成收录，再在增长台处理系统给出的唯一下一步。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0016": {
+      "title": "增长曝光",
+      "body_template": "📈 <b>增长与曝光</b>\n\n{品牌} 把群主和频道主的增长动作集中在「{品牌}增长台」：\n\n📊 真实曝光：查看今日、昨日及近 7/30 天的群频道卡片曝光和频道内容曝光\n🎖 {品牌} 权重：公开显示 0-10 评级，值越高代表综合评级越高；具体公式不公开\n🔁 自动自荐：持续补充免费公开曝光\n🤝 {品牌}互推：和同类群频道交换真实访客\n⚡ 助力：邀请用户帮助目标获得更多曝光\n💲 营销中心：用关键词/广告等产品放大流量\n\n💡 先完成收录，再在增长台处理系统给出的唯一下一步。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0017": {
+      "title": "群组管理",
+      "body_template": "👥 <b>群组管理</b>\n\n👇 以下是您的群组列表\n添加时请核对目标群名；授权后可查看收录条件，按需配置群管。\n\n共 群组资产数量 个\n{群组资产列表}",
+      "inserted_variables": [
+        "群组资产列表"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0018": {
+      "title": "常用命令",
+      "body_template": "⌨️ <b>{品牌} 常用命令</b>\n\n私聊\n/start 首页 · /help 使用帮助\n/hotkeys 热搜 · /rank 群频道榜\n/key 关键词 查询关键词广告价格\n/stickers 贴纸库 · /invite 邀请好友\n/recharge 充值 · /privacy 隐私政策\n/submit 提交收录 · /report 举报 · /cancel 取消输入\n\n群成员\n/s 关键词 搜索 · /msgrank 今日发言榜\n/mygroup 我的群资料（仅自己可见）\n/verify 私聊发送，继续未完成的入群验证\n\n群管理员\n/config 设置 · /reload 刷新权限 · /stats 统计\n/warn /warns /unwarn 警告管理\n/tag 答疑志愿者 · /untag 清除\n/grouptools 群工具卡 · /poll 投票 · /quiz 答题\n/save 标题 加入群精华 · /guide 查看 · /guard 加强守群30分钟\n/mute /unmute /ban /unban /kick /del 成员治理\n\n💡 群内管理命令需要机器人具备管理员权限；标注筹备中的命令由统一能力页提示。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0019": {
+      "title": "我的 · 首页",
+      "body_template": "👤 <b>我的</b>\n🆔 用户ID · 用户昵称\n\n💰 余额\n营销 营销余额 · 联盟 联盟余额 · 邀请 0.0000\n💸 提现：小程序提交，管理员审核。\n\n🏘 我的群 群组数 · 频道 频道数\n📌 待办：自动自荐 待办自荐 · 助力 待办助力\n🎯 建议先做：增长建议",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0020": {
+      "title": "邀请好友",
+      "body_template": "💌 <b>邀请好友</b>\n\n🎁 分享奖励：每邀请 1 个有效用户，奖励 一级邀请奖励 USDT\n🎁 二级分享奖励：好友再邀请 1 个有效用户，奖励 二级邀请奖励 USDT\n🎁 搜索奖励：好友每次使用搜索，最高奖励 一级搜索返佣 USDT\n🎁 二级搜索奖励：好友的好友搜索，奖励 二级搜索返佣 USDT\n\n💡 奖励余额满 30 USDT 可在小程序申请提现，管理员人工审核后处理\n🛡️ 正常收益会继续累计；异常流量会在提现审核时复核\n⚠️ 虚假用户/刷量会被封禁并取消违规收益\n\n💰 奖励余额: 奖励余额\n💰 预计今日搜索收益: 今日预估收益\n👛 群主收益余额: 群主收益余额\n\n🔗 邀请链接（点击复制）：\n<code>{邀请链接}</code>",
+      "inserted_variables": [
+        "邀请链接"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0021": {
+      "title": "关键词广告 · 热门",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告关键词"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0022": {
+      "title": "官方公告",
+      "body_template": "📰 <b>官方公告</b>\n\n• {品牌} 搜索与收录持续开放，提交后进入审核队列。\n• 群主收益按日结算，满额可在小程序申请提现，管理员人工复核。\n• 官方频道：{频道}\n• 备用机器人：{备用}",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0023": {
+      "title": "关键词广告首页",
+      "body_template": "广告页正文",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0024": {
+      "title": "邀请好友",
+      "body_template": "💌 <b>邀请好友</b>\n\n🎁 分享奖励：每邀请 1 个有效用户，奖励 一级邀请奖励 USDT\n🎁 二级分享奖励：好友再邀请 1 个有效用户，奖励 二级邀请奖励 USDT\n🎁 搜索奖励：好友每次使用搜索，最高奖励 一级搜索返佣 USDT\n🎁 二级搜索奖励：好友的好友搜索，奖励 二级搜索返佣 USDT\n\n💡 奖励余额满 30 USDT 可在小程序申请提现，管理员人工审核后处理\n🛡️ 正常收益会继续累计；异常流量会在提现审核时复核\n⚠️ 虚假用户/刷量会被封禁并取消违规收益\n\n💰 奖励余额: 奖励余额\n💰 预计今日搜索收益: 今日预估收益\n👛 群主收益余额: 群主收益余额\n\n🔗 邀请链接（点击复制）：\n<code>{邀请链接}</code>",
+      "inserted_variables": [
+        "邀请链接"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0025": {
+      "title": "群组管理",
+      "body_template": "👥 <b>群组管理</b>\n\n👇 以下是您的群组列表\n添加时请核对目标群名；授权后可查看收录条件，按需配置群管。\n\n共 群组资产数量 个\n{群组资产列表}",
+      "inserted_variables": [
+        "群组资产列表"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0026": {
+      "title": "发现",
+      "body_template": "🧭 发现更多\n\n{推荐位}\n\n选择你感兴趣的类别：\n分类提示",
+      "inserted_variables": [
+        "推荐位",
+        "分类"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0027": {
+      "title": "频道广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0028": {
+      "title": "充值方式",
+      "body_template": "👇 请选择存款方式",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0029": {
+      "title": "搜索结果底部按钮",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0030": {
+      "title": "频道管理",
+      "body_template": "📣 <b>频道管理</b>\n\n💰 待提现\n≈ 群主收益余额 USDT\n💡 提示：余额 >= 30 U 将在每月 5 日前自动提取到 Okpay 钱包。\n\n👇 以下是您的频道列表\n添加时请核对目标频道名；授权后会显示收录与增长条件。\n\n共 频道资产数量 个\n{频道资产列表}",
+      "inserted_variables": [
+        "频道资产列表"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0031": {
+      "title": "邀请好友",
+      "body_template": "💌 <b>邀请好友</b>\n\n🎁 分享奖励：每邀请 1 个有效用户，奖励 一级邀请奖励 USDT\n🎁 二级分享奖励：好友再邀请 1 个有效用户，奖励 二级邀请奖励 USDT\n🎁 搜索奖励：好友每次使用搜索，最高奖励 一级搜索返佣 USDT\n🎁 二级搜索奖励：好友的好友搜索，奖励 二级搜索返佣 USDT\n\n💡 奖励余额满 30 USDT 可在小程序申请提现，管理员人工审核后处理\n🛡️ 正常收益会继续累计；异常流量会在提现审核时复核\n⚠️ 虚假用户/刷量会被封禁并取消违规收益\n\n💰 奖励余额: 奖励余额\n💰 预计今日搜索收益: 今日预估收益\n👛 群主收益余额: 群主收益余额\n\n🔗 邀请链接（点击复制）：\n<code>{邀请链接}</code>",
+      "inserted_variables": [
+        "邀请链接"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0032": {
+      "title": "历史账单",
+      "body_template": "📜 <b>历史账单</b>\n账单列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0033": {
+      "title": "历史账单",
+      "body_template": "📜 <b>历史账单</b>\n账单列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0034": {
+      "title": "增长曝光",
+      "body_template": "📈 <b>增长与曝光</b>\n\n{品牌} 把群主和频道主的增长动作集中在「{品牌}增长台」：\n\n📊 真实曝光：查看今日、昨日及近 7/30 天的群频道卡片曝光和频道内容曝光\n🎖 {品牌} 权重：公开显示 0-10 评级，值越高代表综合评级越高；具体公式不公开\n🔁 自动自荐：持续补充免费公开曝光\n🤝 {品牌}互推：和同类群频道交换真实访客\n⚡ 助力：邀请用户帮助目标获得更多曝光\n💲 营销中心：用关键词/广告等产品放大流量\n\n💡 先完成收录，再在增长台处理系统给出的唯一下一步。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0035": {
+      "title": "USDT 充值",
+      "body_template": "💳 <b>USDT (TRC20) 充值</b>\n\n充值说明",
+      "inserted_variables": [
+        "充值金额"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0036": {
+      "title": "营销中心",
+      "body_template": "📈 <b>{品牌} 营销中心</b>\n\n🪙 营销余额: 营销余额 USDT\n\n📊 <b>平台搜索活跃（近30天）</b>\n平台活跃统计\n\n👇 请选择广告类型",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0037": {
+      "title": "关键词广告 · 热门",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告关键词"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0038": {
+      "title": "关键词广告首页",
+      "body_template": "广告页正文",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0039": {
+      "title": "频道管理",
+      "body_template": "📣 <b>频道管理</b>\n\n💰 待提现\n≈ 群主收益余额 USDT\n💡 提示：余额 >= 30 U 将在每月 5 日前自动提取到 Okpay 钱包。\n\n👇 以下是您的频道列表\n添加时请核对目标频道名；授权后会显示收录与增长条件。\n\n共 频道资产数量 个\n{频道资产列表}",
+      "inserted_variables": [
+        "频道资产列表"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0040": {
+      "title": "增长报表",
+      "body_template": "📈 <b>增长报表</b>\n资产统计\n\n📊 <b>累计数据</b>\n累计数据\n\n当前优先\n\n🏆 <b>当前带量前三</b>\n当前带量前三",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0041": {
+      "title": "充值方式",
+      "body_template": "👇 请选择存款方式",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0042": {
+      "title": "常用命令",
+      "body_template": "⌨️ <b>{品牌} 常用命令</b>\n\n私聊\n/start 首页 · /help 使用帮助\n/hotkeys 热搜 · /rank 群频道榜\n/key 关键词 查询关键词广告价格\n/stickers 贴纸库 · /invite 邀请好友\n/recharge 充值 · /privacy 隐私政策\n/submit 提交收录 · /report 举报 · /cancel 取消输入\n\n群成员\n/s 关键词 搜索 · /msgrank 今日发言榜\n/mygroup 我的群资料（仅自己可见）\n/verify 私聊发送，继续未完成的入群验证\n\n群管理员\n/config 设置 · /reload 刷新权限 · /stats 统计\n/warn /warns /unwarn 警告管理\n/tag 答疑志愿者 · /untag 清除\n/grouptools 群工具卡 · /poll 投票 · /quiz 答题\n/save 标题 加入群精华 · /guide 查看 · /guard 加强守群30分钟\n/mute /unmute /ban /unban /kick /del 成员治理\n\n💡 群内管理命令需要机器人具备管理员权限；标注筹备中的命令由统一能力页提示。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0043": {
+      "title": "充值方式",
+      "body_template": "👇 请选择存款方式",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0044": {
+      "title": "搜索结果顶部轮播广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0045": {
+      "title": "频道管理",
+      "body_template": "📣 <b>频道管理</b>\n\n💰 待提现\n≈ 群主收益余额 USDT\n💡 提示：余额 >= 30 U 将在每月 5 日前自动提取到 Okpay 钱包。\n\n👇 以下是您的频道列表\n添加时请核对目标频道名；授权后会显示收录与增长条件。\n\n共 频道资产数量 个\n{频道资产列表}",
+      "inserted_variables": [
+        "频道资产列表"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0046": {
+      "title": "我的 · 首页",
+      "body_template": "👤 <b>我的</b>\n🆔 用户ID · 用户昵称\n\n💰 余额\n营销 营销余额 · 联盟 联盟余额 · 邀请 0.0000\n💸 提现：小程序提交，管理员审核。\n\n🏘 我的群 群组数 · 频道 频道数\n📌 待办：自动自荐 待办自荐 · 助力 待办助力\n🎯 建议先做：增长建议",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0047": {
+      "title": "官方公告",
+      "body_template": "📰 <b>官方公告</b>\n\n• {品牌} 搜索与收录持续开放，提交后进入审核队列。\n• 群主收益按日结算，满额可在小程序申请提现，管理员人工复核。\n• 官方频道：{频道}\n• 备用机器人：{备用}",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0048": {
+      "title": "搜索结果底部按钮",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0049": {
+      "title": "收录教程",
+      "body_template": "📕 <b>怎么收录群组或频道</b>\n\n1. 群组或频道需要有可公开访问的链接\n2. 把 {品牌} 添加为管理员，让资料和内容保持更新\n3. 打开「群组管理」或「频道管理」检查状态\n4. 满足条件后点击「提交收录」，通过审核即可进入公开搜索\n\n频道还可以申请内容收录，让具体帖子、视频和图片直接获得搜索曝光。\n\n💡 直接把群/频道链接发给 {品牌}，也能立即查看当前缺少哪一步。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0050": {
+      "title": "营销中心",
+      "body_template": "📈 <b>{品牌} 营销中心</b>\n\n🪙 营销余额: 营销余额 USDT\n\n📊 <b>平台搜索活跃（近30天）</b>\n平台活跃统计\n\n👇 请选择广告类型",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0051": {
+      "title": "关键词广告 · 热门",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告关键词"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0052": {
+      "title": "隐私政策",
+      "body_template": "🔒 <b>{品牌} 隐私与数据说明</b>\n\n本机器人仅处理提供服务所必需的账号标识、搜索关键词与公开群频道资料。\n搜索日志用于结果排序、反滥用与收益结算；不向无关第三方出售个人信息。\n需要查询、更正或删除个人数据，请在 Bot 内发送 /report 留言。\n详细政策以运营主体公示版本为准。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0053": {
+      "title": "营销中心",
+      "body_template": "📈 <b>{品牌} 营销中心</b>\n\n🪙 营销余额: 营销余额 USDT\n\n📊 <b>平台搜索活跃（近30天）</b>\n平台活跃统计\n\n👇 请选择广告类型",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0055": {
+      "title": "频道广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0056": {
+      "title": "品牌认证广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0057": {
+      "title": "收录教程",
+      "body_template": "📕 <b>怎么收录群组或频道</b>\n\n1. 群组或频道需要有可公开访问的链接\n2. 把 {品牌} 添加为管理员，让资料和内容保持更新\n3. 打开「群组管理」或「频道管理」检查状态\n4. 满足条件后点击「提交收录」，通过审核即可进入公开搜索\n\n频道还可以申请内容收录，让具体帖子、视频和图片直接获得搜索曝光。\n\n💡 直接把群/频道链接发给 {品牌}，也能立即查看当前缺少哪一步。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0058": {
+      "title": "常用命令",
+      "body_template": "⌨️ <b>{品牌} 常用命令</b>\n\n私聊\n/start 首页 · /help 使用帮助\n/hotkeys 热搜 · /rank 群频道榜\n/key 关键词 查询关键词广告价格\n/stickers 贴纸库 · /invite 邀请好友\n/recharge 充值 · /privacy 隐私政策\n/submit 提交收录 · /report 举报 · /cancel 取消输入\n\n群成员\n/s 关键词 搜索 · /msgrank 今日发言榜\n/mygroup 我的群资料（仅自己可见）\n/verify 私聊发送，继续未完成的入群验证\n\n群管理员\n/config 设置 · /reload 刷新权限 · /stats 统计\n/warn /warns /unwarn 警告管理\n/tag 答疑志愿者 · /untag 清除\n/grouptools 群工具卡 · /poll 投票 · /quiz 答题\n/save 标题 加入群精华 · /guide 查看 · /guard 加强守群30分钟\n/mute /unmute /ban /unban /kick /del 成员治理\n\n💡 群内管理命令需要机器人具备管理员权限；标注筹备中的命令由统一能力页提示。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0060": {
+      "title": "品牌认证广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0061": {
+      "title": "USDT 充值",
+      "body_template": "💳 <b>USDT (TRC20) 充值</b>\n\n充值说明",
+      "inserted_variables": [
+        "充值金额"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0062": {
+      "title": "帮助 · 首页",
+      "body_template": "❓ <b>{品牌} 使用帮助</b>\n\n💡 最快的用法：直接给我发送一个关键词，立即搜索群组、频道、视频。\n\n{品牌} 也是群主和频道主的增长工具。选择你现在要做的事：\n\n🔍 找资源：搜索群组、频道、视频、音乐和帖子\n📥 收录群/频道：进入 {品牌} 搜索流量池，让更多用户能找到你\n🛡 管理群/频道：反垃圾、验证、统计与运营\n📈 增长与曝光：查看曝光、使用自荐、互推和助力\n💲 营销与赚钱：购买流量或参与推广收益\n\n认准 {品牌} 永久用户名：@机器人用户名",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0063": {
+      "title": "USDT 充值",
+      "body_template": "💳 <b>USDT (TRC20) 充值</b>\n\n充值说明",
+      "inserted_variables": [
+        "充值金额"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0064": {
+      "title": "关键词广告 · 即将到期",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "到期关键词"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0065": {
+      "title": "申请提现",
+      "body_template": "🏦 <b>收益提现</b>\n\n可提现收益：<code>可提现收益</code> USDT\n单笔最低：<code>单笔最低</code>\n支持网络：USDT-TRC20 / TON\n\n• 提交后立即冻结对应收益\n• 管理员审核通过后打款\n• 群主收益按日结算，异常流量会在提现审核时复核",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0066": {
+      "title": "历史账单",
+      "body_template": "📜 <b>历史账单</b>\n账单列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0067": {
+      "title": "营销中心",
+      "body_template": "广告页正文",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0068": {
+      "title": "频道广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0069": {
+      "title": "群组管理",
+      "body_template": "👥 <b>群组管理</b>\n\n👇 以下是您的群组列表\n添加时请核对目标群名；授权后可查看收录条件，按需配置群管。\n\n共 群组资产数量 个\n{群组资产列表}",
+      "inserted_variables": [
+        "群组资产列表"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0070": {
+      "title": "USDT 充值",
+      "body_template": "💳 <b>USDT (TRC20) 充值</b>\n\n充值说明",
+      "inserted_variables": [
+        "充值金额"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0071": {
+      "title": "群主管理",
+      "body_template": "🛡 <b>群组与频道管理</b>\n\n群组\n反广告、入群验证、强制关注、欢迎消息、新成员限制、警告/禁言/踢出、签到、红包、抽奖、群统计和群内搜索。\n\n频道\n收录状态、内容收录、定时发帖、自动按钮、互推、自荐、助力、曝光与转化数据。\n\n管理员常用命令\n/config 打开群设置 · /stats 查看统计\n/warn 警告 · /mute 10m 禁言\n/ban 封禁 · /del 删除消息\n/submit 提交收录（需机器人管理员）· /report 举报违规\n\n💡 管理命令需要在群内使用；处罚类命令请回复目标消息。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0072": {
+      "title": "召回提醒",
+      "body_template": "🔔 <b>召回提醒</b>\n\n待召回统计\n\n召回列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0073": {
+      "title": "群组置顶轮播广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0074": {
+      "title": "搜索结果顶部轮播广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0075": {
+      "title": "关键词广告 · 即将到期",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "到期关键词"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0076": {
+      "title": "USDT 充值",
+      "body_template": "💳 <b>USDT (TRC20) 充值</b>\n\n充值说明",
+      "inserted_variables": [
+        "充值金额"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0077": {
+      "title": "隐私政策",
+      "body_template": "🔒 <b>{品牌} 隐私与数据说明</b>\n\n本机器人仅处理提供服务所必需的账号标识、搜索关键词与公开群频道资料。\n搜索日志用于结果排序、反滥用与收益结算；不向无关第三方出售个人信息。\n需要查询、更正或删除个人数据，请在 Bot 内发送 /report 留言。\n详细政策以运营主体公示版本为准。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0078": {
+      "title": "品牌认证广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0079": {
+      "title": "搜索教程",
+      "body_template": "🔍 <b>怎么使用 {品牌} 搜索</b>\n\n私聊搜索\n直接发送关键词，例如 电影、音乐、AI工具。结果支持群组、频道、视频、图片、音乐和帖子筛选。\n\n在任意聊天中搜索\n输入 @机器人用户名 关键词，从结果中点选并发送。\n\n在群聊里搜索\n发送 /s 关键词 或 /so 关键词。群主开启群内搜索后，也可以直接发送普通关键词。\n\n查群/频道状态\n把公开链接或 @用户名 直接发给 {品牌}，即可查看收录、权重、曝光和相似推荐。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0080": {
+      "title": "历史账单",
+      "body_template": "📜 <b>历史账单</b>\n账单列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0081": {
+      "title": "群组置顶轮播广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0082": {
+      "title": "搜索结果底部按钮",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0083": {
+      "title": "增长台",
+      "body_template": "🚀 <b>{品牌}增长台</b>\n把搜索曝光、免费增长、付费放大和商业承接放在一个地方。\n\n📊 <b>经营总览</b>\n经营总览\n\n🩺 <b>经营诊断</b>\n经营诊断\n\n下一步建议",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0084": {
+      "title": "群主管理",
+      "body_template": "🛡 <b>群组与频道管理</b>\n\n群组\n反广告、入群验证、强制关注、欢迎消息、新成员限制、警告/禁言/踢出、签到、红包、抽奖、群统计和群内搜索。\n\n频道\n收录状态、内容收录、定时发帖、自动按钮、互推、自荐、助力、曝光与转化数据。\n\n管理员常用命令\n/config 打开群设置 · /stats 查看统计\n/warn 警告 · /mute 10m 禁言\n/ban 封禁 · /del 删除消息\n/submit 提交收录（需机器人管理员）· /report 举报违规\n\n💡 管理命令需要在群内使用；处罚类命令请回复目标消息。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0085": {
+      "title": "个人简介奖励",
+      "body_template": "🏅 <b>个人简介推广奖励</b>\n\n把个人邀请链接挂到 Telegram 简介，即可领取奖励。\n首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n轻触复制\n<code>来{品牌}搜索，发现更多频道与群组</code>",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0086": {
+      "title": "召回提醒",
+      "body_template": "🔔 <b>召回提醒</b>\n\n待召回统计\n\n召回列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0087": {
+      "title": "关键词广告 · 即将到期",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "到期关键词"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0088": {
+      "title": "群组管理",
+      "body_template": "👥 <b>群组管理</b>\n\n👇 以下是您的群组列表\n添加时请核对目标群名；授权后可查看收录条件，按需配置群管。\n\n共 群组资产数量 个\n{群组资产列表}",
+      "inserted_variables": [
+        "群组资产列表"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0089": {
+      "title": "一键分享",
+      "body_template": "🎁 <b>一键分享赚 USDT</b>\n\n把邀请链接分享给好友，好友使用{品牌}搜索即可获得奖励。\n\n邀请链接：\n<code>{邀请链接}</code>",
+      "inserted_variables": [
+        "邀请链接"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0090": {
+      "title": "营销中心",
+      "body_template": "广告页正文",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0091": {
+      "title": "增长台",
+      "body_template": "🚀 <b>{品牌}增长台</b>\n把搜索曝光、免费增长、付费放大和商业承接放在一个地方。\n\n📊 <b>经营总览</b>\n经营总览\n\n🩺 <b>经营诊断</b>\n经营诊断\n\n下一步建议",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0092": {
+      "title": "昵称奖励",
+      "body_template": "🏷 <b>昵称新手推广奖励</b>\n\n将 {品牌} 加入昵称，即可领取奖励。\n首次领取 0.5 USDT，后续随机 0.01 ~ 0.05 USDT。参与期间每天最多领取一次。\n\n轻触复制\n<code>{品牌}</code>",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0093": {
+      "title": "群主管理",
+      "body_template": "🛡 <b>群组与频道管理</b>\n\n群组\n反广告、入群验证、强制关注、欢迎消息、新成员限制、警告/禁言/踢出、签到、红包、抽奖、群统计和群内搜索。\n\n频道\n收录状态、内容收录、定时发帖、自动按钮、互推、自荐、助力、曝光与转化数据。\n\n管理员常用命令\n/config 打开群设置 · /stats 查看统计\n/warn 警告 · /mute 10m 禁言\n/ban 封禁 · /del 删除消息\n/submit 提交收录（需机器人管理员）· /report 举报违规\n\n💡 管理命令需要在群内使用；处罚类命令请回复目标消息。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0094": {
+      "title": "历史账单",
+      "body_template": "📜 <b>历史账单</b>\n账单列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0095": {
+      "title": "增长报表",
+      "body_template": "📈 <b>增长报表</b>\n资产统计\n\n📊 <b>累计数据</b>\n累计数据\n\n当前优先\n\n🏆 <b>当前带量前三</b>\n当前带量前三",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0096": {
+      "title": "官方公告",
+      "body_template": "📰 <b>官方公告</b>\n\n• {品牌} 搜索与收录持续开放，提交后进入审核队列。\n• 群主收益按日结算，满额可在小程序申请提现，管理员人工复核。\n• 官方频道：{频道}\n• 备用机器人：{备用}",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0097": {
+      "title": "帮助 · 首页",
+      "body_template": "❓ <b>{品牌} 使用帮助</b>\n\n💡 最快的用法：直接给我发送一个关键词，立即搜索群组、频道、视频。\n\n{品牌} 也是群主和频道主的增长工具。选择你现在要做的事：\n\n🔍 找资源：搜索群组、频道、视频、音乐和帖子\n📥 收录群/频道：进入 {品牌} 搜索流量池，让更多用户能找到你\n🛡 管理群/频道：反垃圾、验证、统计与运营\n📈 增长与曝光：查看曝光、使用自荐、互推和助力\n💲 营销与赚钱：购买流量或参与推广收益\n\n认准 {品牌} 永久用户名：@机器人用户名",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0098": {
+      "title": "召回提醒",
+      "body_template": "🔔 <b>召回提醒</b>\n\n待召回统计\n\n召回列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0099": {
+      "title": "历史账单",
+      "body_template": "📜 <b>历史账单</b>\n账单列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0100": {
+      "title": "搜索教程",
+      "body_template": "🔍 <b>怎么使用 {品牌} 搜索</b>\n\n私聊搜索\n直接发送关键词，例如 电影、音乐、AI工具。结果支持群组、频道、视频、图片、音乐和帖子筛选。\n\n在任意聊天中搜索\n输入 @机器人用户名 关键词，从结果中点选并发送。\n\n在群聊里搜索\n发送 /s 关键词 或 /so 关键词。群主开启群内搜索后，也可以直接发送普通关键词。\n\n查群/频道状态\n把公开链接或 @用户名 直接发给 {品牌}，即可查看收录、权重、曝光和相似推荐。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0101": {
+      "title": "充值方式",
+      "body_template": "👇 请选择存款方式",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0102": {
+      "title": "我的 · 首页",
+      "body_template": "👤 <b>我的</b>\n🆔 用户ID · 用户昵称\n\n💰 余额\n营销 营销余额 · 联盟 联盟余额 · 邀请 0.0000\n💸 提现：小程序提交，管理员审核。\n\n🏘 我的群 群组数 · 频道 频道数\n📌 待办：自动自荐 待办自荐 · 助力 待办助力\n🎯 建议先做：增长建议",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0103": {
+      "title": "我的 · 首页",
+      "body_template": "👤 <b>我的</b>\n🆔 用户ID · 用户昵称\n\n💰 余额\n营销 营销余额 · 联盟 联盟余额 · 邀请 0.0000\n💸 提现：小程序提交，管理员审核。\n\n🏘 我的群 群组数 · 频道 频道数\n📌 待办：自动自荐 待办自荐 · 助力 待办助力\n🎯 建议先做：增长建议",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0104": {
+      "title": "邀请好友",
+      "body_template": "💌 <b>邀请好友</b>\n\n🎁 分享奖励：每邀请 1 个有效用户，奖励 一级邀请奖励 USDT\n🎁 二级分享奖励：好友再邀请 1 个有效用户，奖励 二级邀请奖励 USDT\n🎁 搜索奖励：好友每次使用搜索，最高奖励 一级搜索返佣 USDT\n🎁 二级搜索奖励：好友的好友搜索，奖励 二级搜索返佣 USDT\n\n💡 奖励余额满 30 USDT 可在小程序申请提现，管理员人工审核后处理\n🛡️ 正常收益会继续累计；异常流量会在提现审核时复核\n⚠️ 虚假用户/刷量会被封禁并取消违规收益\n\n💰 奖励余额: 奖励余额\n💰 预计今日搜索收益: 今日预估收益\n👛 群主收益余额: 群主收益余额\n\n🔗 邀请链接（点击复制）：\n<code>{邀请链接}</code>",
+      "inserted_variables": [
+        "邀请链接"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0105": {
+      "title": "搜索结果顶部轮播广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0106": {
+      "title": "关键词广告 · 热门",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告关键词"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0107": {
+      "title": "USDT 充值",
+      "body_template": "💳 <b>USDT (TRC20) 充值</b>\n\n充值说明",
+      "inserted_variables": [
+        "充值金额"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0108": {
+      "title": "召回提醒",
+      "body_template": "🔔 <b>召回提醒</b>\n\n待召回统计\n\n召回列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0109": {
+      "title": "历史账单",
+      "body_template": "📜 <b>历史账单</b>\n账单列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0110": {
+      "title": "历史账单",
+      "body_template": "📜 <b>历史账单</b>\n账单列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0111": {
+      "title": "增长报表",
+      "body_template": "📈 <b>增长报表</b>\n资产统计\n\n📊 <b>累计数据</b>\n累计数据\n\n当前优先\n\n🏆 <b>当前带量前三</b>\n当前带量前三",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0112": {
+      "title": "群组置顶轮播广告",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告位"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0113": {
+      "title": "频道管理",
+      "body_template": "📣 <b>频道管理</b>\n\n💰 待提现\n≈ 群主收益余额 USDT\n💡 提示：余额 >= 30 U 将在每月 5 日前自动提取到 Okpay 钱包。\n\n👇 以下是您的频道列表\n添加时请核对目标频道名；授权后会显示收录与增长条件。\n\n共 频道资产数量 个\n{频道资产列表}",
+      "inserted_variables": [
+        "频道资产列表"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0114": {
+      "title": "申请提现",
+      "body_template": "🏦 <b>收益提现</b>\n\n可提现收益：<code>可提现收益</code> USDT\n单笔最低：<code>单笔最低</code>\n支持网络：USDT-TRC20 / TON\n\n• 提交后立即冻结对应收益\n• 管理员审核通过后打款\n• 群主收益按日结算，异常流量会在提现审核时复核",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0115": {
+      "title": "关键词广告 · 热门",
+      "body_template": "广告页正文",
+      "inserted_variables": [
+        "广告关键词"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0117": {
+      "title": "充值方式",
+      "body_template": "👇 请选择存款方式",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0118": {
+      "title": "克隆机器人",
+      "body_template": "➕ <b>克隆{品牌}机器人</b>：\n\n• 与平台共享菜单、搜索、收录与钱包能力\n• 你将成为该克隆机器人的受益人，享有渠道收益分成\n• 绑定后自动初始化机器人名称（须包含「{品牌}」或「{英文}」）与简介/描述\n• 机器人工作前会校验名称/签名，触发使用规则将立即停用并通知你\n\n快捷创建👉 快捷创建 并按照步骤操作。\n\n如果上述方法对您无效，请按以下步骤操作：\n\n• 前往 BotFather链接\n• 启动机器人，发送 新建机器人命令\n• 输入机器人名称\n• 输入机器人用户名\n• 将您从 BotFather 收到的消息转发给 当前Bot链接\n• 完成！\n\n📸 如果您想设置机器人头像，请向 BotFather链接 发送 头像命令，选择机器人，然后发送新图片。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0119": {
+      "title": "历史账单",
+      "body_template": "📜 <b>历史账单</b>\n账单列表",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:migrated:0120": {
+      "title": "关注官方频道",
+      "body_template": "📢 <b>关注官方频道</b>\n\n关注官方频道 {频道} 即可领取奖励。\n首次奖励 首次奖励 USDT；之后每日随机奖励 每日随机奖励 USDT，每天最多领取一次。\n\n💰 当前奖励余额: 奖励余额",
+      "inserted_variables": [
+        "官方频道链接"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0121": {
+      "title": "邀请好友",
+      "body_template": "💌 <b>邀请好友</b>\n\n🎁 分享奖励：每邀请 1 个有效用户，奖励 一级邀请奖励 USDT\n🎁 二级分享奖励：好友再邀请 1 个有效用户，奖励 二级邀请奖励 USDT\n🎁 搜索奖励：好友每次使用搜索，最高奖励 一级搜索返佣 USDT\n🎁 二级搜索奖励：好友的好友搜索，奖励 二级搜索返佣 USDT\n\n💡 奖励余额满 30 USDT 可在小程序申请提现，管理员人工审核后处理\n🛡️ 正常收益会继续累计；异常流量会在提现审核时复核\n⚠️ 虚假用户/刷量会被封禁并取消违规收益\n\n💰 奖励余额: 奖励余额\n💰 预计今日搜索收益: 今日预估收益\n👛 群主收益余额: 群主收益余额\n\n🔗 邀请链接（点击复制）：\n<code>{邀请链接}</code>",
+      "inserted_variables": [
+        "邀请链接"
+      ],
+      "enabled": true
+    },
+    "page:migrated:0122": {
+      "title": "赚钱 · 首页",
+      "body_template": "🎁 <b>来 {品牌} 一起赚奖励</b>\n\n1) 邀请好友：每邀请 1 位有效好友即可获得奖励，好友产生有效搜索后可获得持续搜索返佣\n2) 新手推广奖励：简介挂个人邀请链接，昵称含 {品牌}，首次各 +0.50 USDT，之后每日可领随机奖励\n3) 关注官方频道：首次可领奖励，之后每日可领随机奖励\n\n邀请链接：\n<code>{邀请链接}</code>",
+      "inserted_variables": [
+        "邀请链接"
+      ],
+      "enabled": true
+    },
+    "cmd:bot:start": {
+      "title": "根菜单",
+      "body_template": "🔍 发送关键词来寻找群组、频道或视频。\n🚀 每月 500万+ 用户用 {英文} 搜遍全网\n群组 · 频道 · 视频",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "page:hot:today": {
+      "title": "热搜榜 · 今天",
+      "body_template": "🔥 热搜榜 · 今天\n\n{热搜词列表}",
+      "inserted_variables": [
+        "热搜词列表"
+      ],
+      "enabled": true
+    },
+    "page:hot:3d": {
+      "title": "热搜榜 · 近三天",
+      "body_template": "🔥 热搜榜 · 近三天\n\n{热搜词列表·近三天}",
+      "inserted_variables": [
+        "热搜词列表·近三天"
+      ],
+      "enabled": true
+    },
+    "page:hot:7d": {
+      "title": "热搜榜 · 近七天",
+      "body_template": "🔥 热搜榜 · 近七天\n\n{热搜词列表·近七天}",
+      "inserted_variables": [
+        "热搜词列表·近七天"
+      ],
+      "enabled": true
+    },
+    "page:hot:30d": {
+      "title": "热搜榜 · 近一月",
+      "body_template": "🔥 热搜榜 · 近一月\n\n{热搜词列表·近一月}",
+      "inserted_variables": [
+        "热搜词列表·近一月"
+      ],
+      "enabled": true
+    },
+    "page:hot:90d": {
+      "title": "热搜榜 · 近三月",
+      "body_template": "🔥 热搜榜 · 近三月\n\n{热搜词列表·近三月}",
+      "inserted_variables": [
+        "热搜词列表·近三月"
+      ],
+      "enabled": true
+    },
+    "page:rank:newcomer": {
+      "title": "新秀榜",
+      "body_template": "🏆 新秀榜\n\n{榜单条目}",
+      "inserted_variables": [
+        "榜单条目"
+      ],
+      "enabled": true
+    },
+    "page:rank:channel": {
+      "title": "频道榜",
+      "body_template": "🏆 频道榜\n\n{频道榜条目}",
+      "inserted_variables": [
+        "频道榜条目"
+      ],
+      "enabled": true
+    },
+    "page:rank:group": {
+      "title": "群组榜",
+      "body_template": "🏆 群组榜\n\n{群组榜条目}",
+      "inserted_variables": [
+        "群组榜条目"
+      ],
+      "enabled": true
+    },
+    "page:rank:video": {
+      "title": "内容榜",
+      "body_template": "🏆 内容榜\n\n{内容榜条目}",
+      "inserted_variables": [
+        "内容榜条目"
+      ],
+      "enabled": true
+    },
+    "cmd:group:config": {
+      "title": "群组设置",
+      "body_template": "🛡 群组设置\n\n点击下方按钮打开当前群设置。",
+      "inserted_variables": [],
+      "enabled": true
+    },
+    "cmd:channel:config": {
+      "title": "频道设置",
+      "body_template": "📣 频道设置\n\n点击下方按钮打开当前频道设置。",
+      "inserted_variables": [],
+      "enabled": true
+    }
+  },
+  "buttons": [
+    {
+      "id": "btn:legacy:nwtYgb5ugm3u",
+      "page_id": "cmd:bot:start",
+      "label": "热搜",
+      "icon": "🔥",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:hotkeys"
+      }
+    },
+    {
+      "id": "btn:legacy:nAFutf4IKMPi",
+      "page_id": "page:migrated:0026",
+      "label": "换一批",
+      "icon": "🔄",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "推荐位",
+        "template_key": "random_button"
+      }
+    },
+    {
+      "id": "btn:legacy:nSpFMd2yNKPG",
+      "page_id": "page:migrated:0026",
+      "label": "分类列表",
+      "icon": "",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "分类",
+        "template_key": "category_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nZvUbNrPes7s",
+      "page_id": "page:migrated:0026",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nBdhcfbsjpf2",
+      "page_id": "cmd:bot:start",
+      "label": "发现",
+      "icon": "🧭",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0026"
+      }
+    },
+    {
+      "id": "btn:legacy:nOx7mWKiTP2e",
+      "page_id": "cmd:bot:start",
+      "label": "群频道榜",
+      "icon": "🏆",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:rank"
+      }
+    },
+    {
+      "id": "btn:legacy:nfc8TBO7SAWu",
+      "page_id": "page:migrated:0035",
+      "label": "充值金额",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "充值金额",
+        "template_key": "recharge_amounts"
+      }
+    },
+    {
+      "id": "btn:legacy:nja0LkehLN1m",
+      "page_id": "page:migrated:0035",
+      "label": "返回充值",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0117"
+      }
+    },
+    {
+      "id": "btn:legacy:nF1lap05hUsI",
+      "page_id": "page:migrated:0117",
+      "label": "USDT (TRC20)",
+      "icon": "⚪",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0035"
+      }
+    },
+    {
+      "id": "btn:legacy:nac33SQQkASy",
+      "page_id": "page:migrated:0117",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0103"
+      }
+    },
+    {
+      "id": "btn:legacy:nx7TxHo4UwE7",
+      "page_id": "page:migrated:0103",
+      "label": "充值",
+      "icon": "💳",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0117"
+      }
+    },
+    {
+      "id": "btn:legacy:npEUInOHiRNw",
+      "page_id": "page:migrated:0024",
+      "label": "分享好友",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "邀请链接",
+        "template_key": "share_links"
+      }
+    },
+    {
+      "id": "btn:legacy:n1kTBPSO093J",
+      "page_id": "page:migrated:0024",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nAYWnYXVDRlx",
+      "page_id": "page:migrated:0103",
+      "label": "邀请好友",
+      "icon": "📨",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0024"
+      }
+    },
+    {
+      "id": "btn:legacy:nqEeytcRehyZ",
+      "page_id": "page:migrated:0037",
+      "label": "热门关键词",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告关键词",
+        "template_key": "ad_keyword_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nT0kKqyNWzf0",
+      "page_id": "page:migrated:0037",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0038"
+      }
+    },
+    {
+      "id": "btn:legacy:nGALjUjnoyWq",
+      "page_id": "page:migrated:0038",
+      "label": "热门关键词",
+      "icon": "🔥",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0037"
+      }
+    },
+    {
+      "id": "btn:legacy:n7r76ZvTlysO",
+      "page_id": "page:migrated:0064",
+      "label": "到期关键词",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "到期关键词",
+        "template_key": "ad_expiring_list"
+      }
+    },
+    {
+      "id": "btn:legacy:naPeiNcGxEC4",
+      "page_id": "page:migrated:0064",
+      "label": "查看全部",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0038"
+      }
+    },
+    {
+      "id": "btn:legacy:nr7QuWr8mP1q",
+      "page_id": "page:migrated:0021",
+      "label": "热门关键词",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告关键词",
+        "template_key": "ad_keyword_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nTOl5Qm2ldkp",
+      "page_id": "page:migrated:0021",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0038"
+      }
+    },
+    {
+      "id": "btn:legacy:n8lbM6EMhn74",
+      "page_id": "page:migrated:0064",
+      "label": "热门关键词",
+      "icon": "",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0021"
+      }
+    },
+    {
+      "id": "btn:legacy:nV85RrVrawEs",
+      "page_id": "page:migrated:0038",
+      "label": "7天内到期",
+      "icon": "⏳",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0064"
+      }
+    },
+    {
+      "id": "btn:legacy:n3JMtp72u4VA",
+      "page_id": "page:migrated:0038",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0090"
+      }
+    },
+    {
+      "id": "btn:legacy:nGTBhdNKIGeg",
+      "page_id": "page:migrated:0090",
+      "label": "关键词排名广告",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0038"
+      }
+    },
+    {
+      "id": "btn:legacy:nZmb5mvuk88g",
+      "page_id": "page:migrated:0078",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nWKAdZaqbEZ1",
+      "page_id": "page:migrated:0078",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nHqNDUSRKVon",
+      "page_id": "page:migrated:0078",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0090"
+      }
+    },
+    {
+      "id": "btn:legacy:nbJiyalZMLH8",
+      "page_id": "page:migrated:0090",
+      "label": "品牌认证广告",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0078"
+      }
+    },
+    {
+      "id": "btn:legacy:neGwWMA5kUvT",
+      "page_id": "page:migrated:0074",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nALyOhiK7BF8",
+      "page_id": "page:migrated:0074",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nB0sYbmUE4sV",
+      "page_id": "page:migrated:0074",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0090"
+      }
+    },
+    {
+      "id": "btn:legacy:nZgE6qFM2COs",
+      "page_id": "page:migrated:0090",
+      "label": "搜索结果顶部轮播广告",
+      "icon": "",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0074"
+      }
+    },
+    {
+      "id": "btn:legacy:n6DxrKmI7VxA",
+      "page_id": "page:migrated:0082",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:n2WaZ1gachDd",
+      "page_id": "page:migrated:0082",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nVmdkyB43LNO",
+      "page_id": "page:migrated:0082",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0090"
+      }
+    },
+    {
+      "id": "btn:legacy:ndUjZqX4ygwA",
+      "page_id": "page:migrated:0090",
+      "label": "搜索结果底部按钮广告",
+      "icon": "",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0082"
+      }
+    },
+    {
+      "id": "btn:legacy:n4FQPRWaV1GE",
+      "page_id": "page:migrated:0112",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nzt2Fe5UosIQ",
+      "page_id": "page:migrated:0112",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nXiX6cvhOpB7",
+      "page_id": "page:migrated:0112",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0090"
+      }
+    },
+    {
+      "id": "btn:legacy:nvlwZ8Fm2TYQ",
+      "page_id": "page:migrated:0090",
+      "label": "群组置顶轮播广告",
+      "icon": "",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0112"
+      }
+    },
+    {
+      "id": "btn:legacy:n9hZAK12UJcx",
+      "page_id": "page:migrated:0055",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nO3d1LzaZQY9",
+      "page_id": "page:migrated:0055",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nSJic0BI9NEv",
+      "page_id": "page:migrated:0055",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0090"
+      }
+    },
+    {
+      "id": "btn:legacy:nP27yC9TEwwm",
+      "page_id": "page:migrated:0090",
+      "label": "频道广告",
+      "icon": "",
+      "slot": 2,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0055"
+      }
+    },
+    {
+      "id": "btn:legacy:nYL71kG2I72Z",
+      "page_id": "page:migrated:0107",
+      "label": "充值金额",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "充值金额",
+        "template_key": "recharge_amounts"
+      }
+    },
+    {
+      "id": "btn:legacy:n94GSijky2S6",
+      "page_id": "page:migrated:0107",
+      "label": "返回充值",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0028"
+      }
+    },
+    {
+      "id": "btn:legacy:ntBKo5LLYal0",
+      "page_id": "page:migrated:0028",
+      "label": "USDT (TRC20)",
+      "icon": "⚪",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0107"
+      }
+    },
+    {
+      "id": "btn:legacy:nkAHQbCkR5Q7",
+      "page_id": "page:migrated:0028",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0103"
+      }
+    },
+    {
+      "id": "btn:legacy:nDIWcdK46uj4",
+      "page_id": "page:migrated:0090",
+      "label": "充值",
+      "icon": "💳",
+      "slot": 3,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0028"
+      }
+    },
+    {
+      "id": "btn:legacy:ng5TmoHkz4t2",
+      "page_id": "page:migrated:0033",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0103"
+      }
+    },
+    {
+      "id": "btn:legacy:nE6cHD1rsHxV",
+      "page_id": "page:migrated:0090",
+      "label": "历史账单",
+      "icon": "📜",
+      "slot": 3,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0033"
+      }
+    },
+    {
+      "id": "btn:legacy:nrSszVJ1aPtx",
+      "page_id": "page:migrated:0090",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 4,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nitDzrGwoWqQ",
+      "page_id": "page:migrated:0011",
+      "label": "广告中心",
+      "icon": "📈",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0090"
+      }
+    },
+    {
+      "id": "btn:legacy:ntUOs2rE3rNt",
+      "page_id": "page:migrated:0070",
+      "label": "充值金额",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "充值金额",
+        "template_key": "recharge_amounts"
+      }
+    },
+    {
+      "id": "btn:legacy:nuELcM3qjAeI",
+      "page_id": "page:migrated:0070",
+      "label": "返回充值",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0003"
+      }
+    },
+    {
+      "id": "btn:legacy:nYe3batobA2b",
+      "page_id": "page:migrated:0003",
+      "label": "USDT (TRC20)",
+      "icon": "⚪",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0070"
+      }
+    },
+    {
+      "id": "btn:legacy:npq4lP54RNfe",
+      "page_id": "page:migrated:0003",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0103"
+      }
+    },
+    {
+      "id": "btn:legacy:n1vGF3O2eC5x",
+      "page_id": "page:migrated:0011",
+      "label": "充值",
+      "icon": "💳",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0003"
+      }
+    },
+    {
+      "id": "btn:legacy:nUhYUoEEdoTY",
+      "page_id": "page:migrated:0032",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0103"
+      }
+    },
+    {
+      "id": "btn:legacy:nE6E5GU1c4M8",
+      "page_id": "page:migrated:0011",
+      "label": "历史账单",
+      "icon": "📜",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0032"
+      }
+    },
+    {
+      "id": "btn:legacy:nsmk9JJu8O9I",
+      "page_id": "page:migrated:0011",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0103"
+      }
+    },
+    {
+      "id": "btn:legacy:n58wrM8kGYZ0",
+      "page_id": "page:migrated:0103",
+      "label": "营销中心",
+      "icon": "📈",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0011"
+      }
+    },
+    {
+      "id": "btn:legacy:neNvMeayZhoS",
+      "page_id": "page:migrated:0094",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0103"
+      }
+    },
+    {
+      "id": "btn:legacy:nmDK5J73ArH3",
+      "page_id": "page:migrated:0103",
+      "label": "历史账单",
+      "icon": "📜",
+      "slot": 0,
+      "order": 40,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0094"
+      }
+    },
+    {
+      "id": "btn:legacy:nh6fMgQ4Ccd4",
+      "page_id": "page:migrated:0006",
+      "label": "开启自动自荐",
+      "icon": "📣",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "growth.auto_self.toggle"
+      }
+    },
+    {
+      "id": "btn:legacy:nUig3pcOnJwu",
+      "page_id": "page:migrated:0014",
+      "label": "关闭群周报",
+      "icon": "🔕",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "me.report.weekly.toggle"
+      }
+    },
+    {
+      "id": "btn:legacy:nef6DpVsB2Hi",
+      "page_id": "page:migrated:0014",
+      "label": "返回增长台",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0006"
+      }
+    },
+    {
+      "id": "btn:legacy:n6bphKfxOTCl",
+      "page_id": "page:migrated:0006",
+      "label": "增长报表",
+      "icon": "📈",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0014"
+      }
+    },
+    {
+      "id": "btn:legacy:ntp9BhF1K7JV",
+      "page_id": "page:migrated:0072",
+      "label": "返回增长台",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0006"
+      }
+    },
+    {
+      "id": "btn:legacy:nZIjV1gctZu6",
+      "page_id": "page:migrated:0006",
+      "label": "召回提醒",
+      "icon": "🔔",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0072"
+      }
+    },
+    {
+      "id": "btn:legacy:nBvES5Ygt1AH",
+      "page_id": "page:migrated:0006",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0103"
+      }
+    },
+    {
+      "id": "btn:legacy:n3G0yh7BqaYZ",
+      "page_id": "page:migrated:0103",
+      "label": "增长台",
+      "icon": "🚀",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0006"
+      }
+    },
+    {
+      "id": "btn:legacy:nB9uUJnjHXv6",
+      "page_id": "page:migrated:0114",
+      "label": "申请提现",
+      "icon": "💸",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "wallet.withdraw.request"
+      }
+    },
+    {
+      "id": "btn:legacy:nIAKO1XIlQfl",
+      "page_id": "page:migrated:0114",
+      "label": "首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nwA377Uc1p7F",
+      "page_id": "page:migrated:0103",
+      "label": "申请提现",
+      "icon": "💸",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0114"
+      }
+    },
+    {
+      "id": "btn:legacy:nf3LJe4Ws35L",
+      "page_id": "page:migrated:0088",
+      "label": "资产列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "群组资产列表",
+        "template_key": "asset_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nxrUZr5bC4WB",
+      "page_id": "page:migrated:0088",
+      "label": "添加新群组 ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "群组资产列表",
+        "template_key": "asset_add_link"
+      }
+    },
+    {
+      "id": "btn:legacy:n9eKw9o6UyDI",
+      "page_id": "page:migrated:0088",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nhOaTO9HpUma",
+      "page_id": "page:migrated:0103",
+      "label": "群组管理",
+      "icon": "👥",
+      "slot": 1,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0088"
+      }
+    },
+    {
+      "id": "btn:legacy:nkD82feUSTRn",
+      "page_id": "page:migrated:0012",
+      "label": "资产列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "频道资产列表",
+        "template_key": "asset_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nTrHbc2r5Zel",
+      "page_id": "page:migrated:0012",
+      "label": "添加新频道 ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "频道资产列表",
+        "template_key": "asset_add_link"
+      }
+    },
+    {
+      "id": "btn:legacy:ndtT8phspzem",
+      "page_id": "page:migrated:0012",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:n5VajIvYHmue",
+      "page_id": "page:migrated:0103",
+      "label": "频道管理",
+      "icon": "📣",
+      "slot": 1,
+      "order": 40,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0012"
+      }
+    },
+    {
+      "id": "btn:legacy:nLVgyeJvlxhu",
+      "page_id": "page:migrated:0103",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nrc4Ev1u6zvi",
+      "page_id": "cmd:bot:start",
+      "label": "我的",
+      "icon": "👤",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0103"
+      }
+    },
+    {
+      "id": "btn:legacy:nYvvygTjSiLE",
+      "page_id": "page:migrated:0007",
+      "label": "搜「电影」",
+      "icon": "🔍",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "help.tutorial.search_movie"
+      }
+    },
+    {
+      "id": "btn:legacy:nmps0yJVFDiW",
+      "page_id": "page:migrated:0007",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0062"
+      }
+    },
+    {
+      "id": "btn:legacy:n3H01otDqCsV",
+      "page_id": "page:migrated:0062",
+      "label": "搜索教程",
+      "icon": "🔍",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0007"
+      }
+    },
+    {
+      "id": "btn:legacy:nz1RKiPRr74H",
+      "page_id": "page:migrated:0049",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0062"
+      }
+    },
+    {
+      "id": "btn:legacy:nMArdfFGp12F",
+      "page_id": "page:migrated:0062",
+      "label": "收录教程",
+      "icon": "📥",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0049"
+      }
+    },
+    {
+      "id": "btn:legacy:n6R8KPwLIWjm",
+      "page_id": "page:migrated:0071",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0062"
+      }
+    },
+    {
+      "id": "btn:legacy:nZ1eaSrmkdsn",
+      "page_id": "page:migrated:0062",
+      "label": "群主管理",
+      "icon": "🛡",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0071"
+      }
+    },
+    {
+      "id": "btn:legacy:nmpWnF86vToO",
+      "page_id": "page:migrated:0016",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0062"
+      }
+    },
+    {
+      "id": "btn:legacy:n75wKvX0sftK",
+      "page_id": "page:migrated:0062",
+      "label": "增长曝光",
+      "icon": "📈",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0016"
+      }
+    },
+    {
+      "id": "btn:legacy:npRLK8ELxY1g",
+      "page_id": "page:migrated:0058",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0062"
+      }
+    },
+    {
+      "id": "btn:legacy:nSGVsr2Rm6Ue",
+      "page_id": "page:migrated:0062",
+      "label": "常用命令",
+      "icon": "⌨️",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0058"
+      }
+    },
+    {
+      "id": "btn:legacy:nlACv68ES0mC",
+      "page_id": "page:migrated:0047",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0062"
+      }
+    },
+    {
+      "id": "btn:legacy:nKvjYvue1MGr",
+      "page_id": "page:migrated:0062",
+      "label": "官方公告",
+      "icon": "📰",
+      "slot": 1,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0047"
+      }
+    },
+    {
+      "id": "btn:legacy:nRGDVAVqSAs4",
+      "page_id": "page:migrated:0077",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0062"
+      }
+    },
+    {
+      "id": "btn:legacy:naWf5U1gmOdf",
+      "page_id": "page:migrated:0062",
+      "label": "隐私政策",
+      "icon": "🔒",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0077"
+      }
+    },
+    {
+      "id": "btn:legacy:n7Zu1btD4k9e",
+      "page_id": "page:migrated:0062",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 3,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nUuM8zgU5zYm",
+      "page_id": "cmd:bot:start",
+      "label": "帮助",
+      "icon": "❓",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0062"
+      }
+    },
+    {
+      "id": "btn:legacy:n9mr2CKssr9U",
+      "page_id": "page:migrated:0031",
+      "label": "分享好友",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "邀请链接",
+        "template_key": "share_links"
+      }
+    },
+    {
+      "id": "btn:legacy:nyetVeibLmBk",
+      "page_id": "page:migrated:0031",
+      "label": "返回赚钱",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0122"
+      }
+    },
+    {
+      "id": "btn:legacy:nDtfMtkyyX0G",
+      "page_id": "page:migrated:0122",
+      "label": "邀请好友",
+      "icon": "📨",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0031"
+      }
+    },
+    {
+      "id": "btn:legacy:nOtKiMHeePUL",
+      "page_id": "page:migrated:0089",
+      "label": "一键分享赚 USDT ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "邀请链接",
+        "template_key": "share_links"
+      }
+    },
+    {
+      "id": "btn:legacy:nw05TGU4Qz0o",
+      "page_id": "page:migrated:0089",
+      "label": "返回赚钱",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0122"
+      }
+    },
+    {
+      "id": "btn:legacy:nhTEVr7CbHjU",
+      "page_id": "page:migrated:0122",
+      "label": "一键分享赚 USDT",
+      "icon": "🎁",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0089"
+      }
+    },
+    {
+      "id": "btn:legacy:n3C21bdHy6ym",
+      "page_id": "page:migrated:0092",
+      "label": "领取奖励",
+      "icon": "🎁",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "earn.badge.claim"
+      }
+    },
+    {
+      "id": "btn:legacy:nx7fk9wkcJZ4",
+      "page_id": "page:migrated:0092",
+      "label": "返回赚钱",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0122"
+      }
+    },
+    {
+      "id": "btn:legacy:nk74XZ1e8jsr",
+      "page_id": "page:migrated:0122",
+      "label": "昵称奖励",
+      "icon": "🏷",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0092"
+      }
+    },
+    {
+      "id": "btn:legacy:n45HEXnupBGh",
+      "page_id": "page:migrated:0085",
+      "label": "领取奖励",
+      "icon": "🎁",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "earn.bio.claim"
+      }
+    },
+    {
+      "id": "btn:legacy:nGv5xDdmzR15",
+      "page_id": "page:migrated:0085",
+      "label": "返回赚钱",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0122"
+      }
+    },
+    {
+      "id": "btn:legacy:ngPD57tBt1Aw",
+      "page_id": "page:migrated:0122",
+      "label": "个人简介奖励",
+      "icon": "🏅",
+      "slot": 0,
+      "order": 40,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0085"
+      }
+    },
+    {
+      "id": "btn:legacy:ndZPu4D3STtd",
+      "page_id": "page:migrated:0120",
+      "label": "领取奖励",
+      "icon": "🎁",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "earn.follow.claim"
+      }
+    },
+    {
+      "id": "btn:legacy:nAoq3C8uRQ2c",
+      "page_id": "page:migrated:0120",
+      "label": "打开官方频道 ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "官方频道链接",
+        "template_key": "official_channel_link"
+      }
+    },
+    {
+      "id": "btn:legacy:nA8EZAVaZuxy",
+      "page_id": "page:migrated:0120",
+      "label": "返回赚钱",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0122"
+      }
+    },
+    {
+      "id": "btn:legacy:nz67JJWMcn5E",
+      "page_id": "page:migrated:0122",
+      "label": "关注官方频道",
+      "icon": "📢",
+      "slot": 0,
+      "order": 50,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0120"
+      }
+    },
+    {
+      "id": "btn:legacy:n0KBLChebnIg",
+      "page_id": "page:migrated:0122",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nzdiM4zHhINw",
+      "page_id": "cmd:bot:start",
+      "label": "赚钱",
+      "icon": "💰",
+      "slot": 2,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0122"
+      }
+    },
+    {
+      "id": "btn:legacy:nohuLFP0PFtj",
+      "page_id": "page:migrated:0025",
+      "label": "资产列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "群组资产列表",
+        "template_key": "asset_list"
+      }
+    },
+    {
+      "id": "btn:legacy:n3CTydJEabsv",
+      "page_id": "page:migrated:0025",
+      "label": "添加新群组 ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "群组资产列表",
+        "template_key": "asset_add_link"
+      }
+    },
+    {
+      "id": "btn:legacy:ntDJsNDEjvbx",
+      "page_id": "page:migrated:0025",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nArWTe7ZzKi5",
+      "page_id": "cmd:bot:start",
+      "label": "群组管理",
+      "icon": "👥",
+      "slot": 3,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0025"
+      }
+    },
+    {
+      "id": "btn:legacy:nBEy3wKjXcPW",
+      "page_id": "page:migrated:0030",
+      "label": "资产列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "频道资产列表",
+        "template_key": "asset_list"
+      }
+    },
+    {
+      "id": "btn:legacy:n6jctzezLxSb",
+      "page_id": "page:migrated:0030",
+      "label": "添加新频道 ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "频道资产列表",
+        "template_key": "asset_add_link"
+      }
+    },
+    {
+      "id": "btn:legacy:ngSTH6CVLh4R",
+      "page_id": "page:migrated:0030",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nDcsHEJvh2jw",
+      "page_id": "cmd:bot:start",
+      "label": "频道管理",
+      "icon": "📣",
+      "slot": 3,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0030"
+      }
+    },
+    {
+      "id": "btn:legacy:nkQqR2dctlnl",
+      "page_id": "page:migrated:0118",
+      "label": "创建克隆机器人",
+      "icon": "🤖",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "bot.clone.help"
+      }
+    },
+    {
+      "id": "btn:legacy:nC3dPxbNmirU",
+      "page_id": "page:migrated:0118",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nyNhDW4A9RFl",
+      "page_id": "cmd:bot:start",
+      "label": "克隆机器人",
+      "icon": "🤖",
+      "slot": 4,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0118"
+      }
+    },
+    {
+      "id": "btn:legacy:nFhXDok0VL7d",
+      "page_id": "page:migrated:0106",
+      "label": "热门关键词",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告关键词",
+        "template_key": "ad_keyword_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nrbFguxH0AKK",
+      "page_id": "page:migrated:0106",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:key"
+      }
+    },
+    {
+      "id": "btn:legacy:nslJHGgAakui",
+      "page_id": "cmd:bot:key",
+      "label": "热门关键词",
+      "icon": "🔥",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0106"
+      }
+    },
+    {
+      "id": "btn:legacy:nCcU1PNsK71f",
+      "page_id": "page:migrated:0075",
+      "label": "到期关键词",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "到期关键词",
+        "template_key": "ad_expiring_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nZdNgMiRpm8C",
+      "page_id": "page:migrated:0075",
+      "label": "查看全部",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:key"
+      }
+    },
+    {
+      "id": "btn:legacy:nbGRos2MboZ6",
+      "page_id": "page:migrated:0115",
+      "label": "热门关键词",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告关键词",
+        "template_key": "ad_keyword_list"
+      }
+    },
+    {
+      "id": "btn:legacy:n9uT8U9Oigy4",
+      "page_id": "page:migrated:0115",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:key"
+      }
+    },
+    {
+      "id": "btn:legacy:nwGLD4lVtEar",
+      "page_id": "page:migrated:0075",
+      "label": "热门关键词",
+      "icon": "",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0115"
+      }
+    },
+    {
+      "id": "btn:legacy:nZt2fyoW8fyx",
+      "page_id": "cmd:bot:key",
+      "label": "7天内到期",
+      "icon": "⏳",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0075"
+      }
+    },
+    {
+      "id": "btn:legacy:n6cK1FE1hx1q",
+      "page_id": "page:migrated:0067",
+      "label": "关键词排名广告",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:key"
+      }
+    },
+    {
+      "id": "btn:legacy:naND1N0oI2Gg",
+      "page_id": "page:migrated:0060",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nFB7aiAFGZa4",
+      "page_id": "page:migrated:0060",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nGiW6QItKiUr",
+      "page_id": "page:migrated:0060",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0067"
+      }
+    },
+    {
+      "id": "btn:legacy:nTBLjak2yroX",
+      "page_id": "page:migrated:0067",
+      "label": "品牌认证广告",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0060"
+      }
+    },
+    {
+      "id": "btn:legacy:nCJAePqbFuO7",
+      "page_id": "page:migrated:0044",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:n9t5vd0F5AVm",
+      "page_id": "page:migrated:0044",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nFXEyixg4IBn",
+      "page_id": "page:migrated:0044",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0067"
+      }
+    },
+    {
+      "id": "btn:legacy:nK0cFIXtd9PZ",
+      "page_id": "page:migrated:0067",
+      "label": "搜索结果顶部轮播广告",
+      "icon": "",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0044"
+      }
+    },
+    {
+      "id": "btn:legacy:n2a5HS5HuWxF",
+      "page_id": "page:migrated:0048",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:n8NmNGxewhlw",
+      "page_id": "page:migrated:0048",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nlSrNW8ZK8Ar",
+      "page_id": "page:migrated:0048",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0067"
+      }
+    },
+    {
+      "id": "btn:legacy:nLDYkG7CK5qA",
+      "page_id": "page:migrated:0067",
+      "label": "搜索结果底部按钮广告",
+      "icon": "",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0048"
+      }
+    },
+    {
+      "id": "btn:legacy:nFp7X19Dn9UY",
+      "page_id": "page:migrated:0073",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nypj1i9TJrTm",
+      "page_id": "page:migrated:0073",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nMiBrQ3hM8ss",
+      "page_id": "page:migrated:0073",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0067"
+      }
+    },
+    {
+      "id": "btn:legacy:nZbG4cEmeeZH",
+      "page_id": "page:migrated:0067",
+      "label": "群组置顶轮播广告",
+      "icon": "",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0073"
+      }
+    },
+    {
+      "id": "btn:legacy:n7bVe7insaqW",
+      "page_id": "page:migrated:0027",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nxTmonspoAF1",
+      "page_id": "page:migrated:0027",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nk3DfYD4rjyL",
+      "page_id": "page:migrated:0027",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0067"
+      }
+    },
+    {
+      "id": "btn:legacy:nChLalqk334o",
+      "page_id": "page:migrated:0067",
+      "label": "频道广告",
+      "icon": "",
+      "slot": 2,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0027"
+      }
+    },
+    {
+      "id": "btn:legacy:ncb0AwnkkjJy",
+      "page_id": "page:migrated:0076",
+      "label": "充值金额",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "充值金额",
+        "template_key": "recharge_amounts"
+      }
+    },
+    {
+      "id": "btn:legacy:nPyM5nFqsiT3",
+      "page_id": "page:migrated:0076",
+      "label": "返回充值",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0041"
+      }
+    },
+    {
+      "id": "btn:legacy:na1L3uSrfauD",
+      "page_id": "page:migrated:0041",
+      "label": "USDT (TRC20)",
+      "icon": "⚪",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0076"
+      }
+    },
+    {
+      "id": "btn:legacy:nTN7YK5xsGD0",
+      "page_id": "page:migrated:0102",
+      "label": "充值",
+      "icon": "💳",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0041"
+      }
+    },
+    {
+      "id": "btn:legacy:n28XmiuDDzGJ",
+      "page_id": "page:migrated:0121",
+      "label": "分享好友",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "邀请链接",
+        "template_key": "share_links"
+      }
+    },
+    {
+      "id": "btn:legacy:nzzNOW9pO6wk",
+      "page_id": "page:migrated:0121",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nzTmXARkPRNc",
+      "page_id": "page:migrated:0102",
+      "label": "邀请好友",
+      "icon": "📨",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0121"
+      }
+    },
+    {
+      "id": "btn:legacy:nO8oLrfr94Sz",
+      "page_id": "page:migrated:0050",
+      "label": "广告中心",
+      "icon": "📈",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0067"
+      }
+    },
+    {
+      "id": "btn:legacy:nNE6JJp8YGRb",
+      "page_id": "page:migrated:0050",
+      "label": "充值",
+      "icon": "💳",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0041"
+      }
+    },
+    {
+      "id": "btn:legacy:nxSZfIXndm7m",
+      "page_id": "page:migrated:0099",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0102"
+      }
+    },
+    {
+      "id": "btn:legacy:npsueN8PgbDC",
+      "page_id": "page:migrated:0050",
+      "label": "历史账单",
+      "icon": "📜",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0099"
+      }
+    },
+    {
+      "id": "btn:legacy:neeWbJ1ISDOz",
+      "page_id": "page:migrated:0050",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0102"
+      }
+    },
+    {
+      "id": "btn:legacy:nMNNQu64v6ya",
+      "page_id": "page:migrated:0102",
+      "label": "营销中心",
+      "icon": "📈",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0050"
+      }
+    },
+    {
+      "id": "btn:legacy:n2TVzybOKsyI",
+      "page_id": "page:migrated:0110",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0102"
+      }
+    },
+    {
+      "id": "btn:legacy:nvdxSrYDnesw",
+      "page_id": "page:migrated:0102",
+      "label": "历史账单",
+      "icon": "📜",
+      "slot": 0,
+      "order": 40,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0110"
+      }
+    },
+    {
+      "id": "btn:legacy:nvWEgC6X3gcP",
+      "page_id": "page:migrated:0091",
+      "label": "开启自动自荐",
+      "icon": "📣",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "growth.auto_self.toggle"
+      }
+    },
+    {
+      "id": "btn:legacy:ns4U42OOJMNW",
+      "page_id": "page:migrated:0095",
+      "label": "关闭群周报",
+      "icon": "🔕",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "me.report.weekly.toggle"
+      }
+    },
+    {
+      "id": "btn:legacy:nfee0P52uSI6",
+      "page_id": "page:migrated:0095",
+      "label": "返回增长台",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0091"
+      }
+    },
+    {
+      "id": "btn:legacy:nmMLlbbnaaOA",
+      "page_id": "page:migrated:0091",
+      "label": "增长报表",
+      "icon": "📈",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0095"
+      }
+    },
+    {
+      "id": "btn:legacy:nqoHjONN594i",
+      "page_id": "page:migrated:0086",
+      "label": "返回增长台",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0091"
+      }
+    },
+    {
+      "id": "btn:legacy:ngz1V3zDlwlx",
+      "page_id": "page:migrated:0091",
+      "label": "召回提醒",
+      "icon": "🔔",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0086"
+      }
+    },
+    {
+      "id": "btn:legacy:nW3SIWs1vrJN",
+      "page_id": "page:migrated:0091",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0102"
+      }
+    },
+    {
+      "id": "btn:legacy:nk71TchzC4nI",
+      "page_id": "page:migrated:0102",
+      "label": "增长台",
+      "icon": "🚀",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0091"
+      }
+    },
+    {
+      "id": "btn:legacy:nIksNr4xRXvc",
+      "page_id": "page:migrated:0065",
+      "label": "申请提现",
+      "icon": "💸",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "wallet.withdraw.request"
+      }
+    },
+    {
+      "id": "btn:legacy:nhTuw8VmgRUW",
+      "page_id": "page:migrated:0065",
+      "label": "首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nWMyllpFNcEA",
+      "page_id": "page:migrated:0102",
+      "label": "申请提现",
+      "icon": "💸",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0065"
+      }
+    },
+    {
+      "id": "btn:legacy:nyGREA7z68Ho",
+      "page_id": "page:migrated:0009",
+      "label": "资产列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "群组资产列表",
+        "template_key": "asset_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nNem5aiiLpMj",
+      "page_id": "page:migrated:0009",
+      "label": "添加新群组 ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "群组资产列表",
+        "template_key": "asset_add_link"
+      }
+    },
+    {
+      "id": "btn:legacy:nosBPoJa2vBW",
+      "page_id": "page:migrated:0009",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:n3wN6HCoQm2v",
+      "page_id": "page:migrated:0102",
+      "label": "群组管理",
+      "icon": "👥",
+      "slot": 1,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0009"
+      }
+    },
+    {
+      "id": "btn:legacy:ntUg5gKCi51x",
+      "page_id": "page:migrated:0039",
+      "label": "资产列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "频道资产列表",
+        "template_key": "asset_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nd0Tey4TenwA",
+      "page_id": "page:migrated:0039",
+      "label": "添加新频道 ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "频道资产列表",
+        "template_key": "asset_add_link"
+      }
+    },
+    {
+      "id": "btn:legacy:n0a5KYNJJv55",
+      "page_id": "page:migrated:0039",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nHNDpoPlL0kf",
+      "page_id": "page:migrated:0102",
+      "label": "频道管理",
+      "icon": "📣",
+      "slot": 1,
+      "order": 40,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0039"
+      }
+    },
+    {
+      "id": "btn:legacy:nFv3ztVCoYbl",
+      "page_id": "page:migrated:0102",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nqQlOqDBZoaj",
+      "page_id": "page:migrated:0041",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0102"
+      }
+    },
+    {
+      "id": "btn:legacy:nIst5lYKb3GH",
+      "page_id": "page:migrated:0067",
+      "label": "充值",
+      "icon": "💳",
+      "slot": 3,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0041"
+      }
+    },
+    {
+      "id": "btn:legacy:n1Az1jMrZVnh",
+      "page_id": "page:migrated:0063",
+      "label": "充值金额",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "充值金额",
+        "template_key": "recharge_amounts"
+      }
+    },
+    {
+      "id": "btn:legacy:nXbM5HZyAhV4",
+      "page_id": "page:migrated:0063",
+      "label": "返回充值",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0043"
+      }
+    },
+    {
+      "id": "btn:legacy:nV6Iw0m6eFno",
+      "page_id": "page:migrated:0043",
+      "label": "USDT (TRC20)",
+      "icon": "⚪",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0063"
+      }
+    },
+    {
+      "id": "btn:legacy:nlujHjlHkKPA",
+      "page_id": "page:migrated:0043",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0019"
+      }
+    },
+    {
+      "id": "btn:legacy:nJKLxLis1KBl",
+      "page_id": "page:migrated:0019",
+      "label": "充值",
+      "icon": "💳",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0043"
+      }
+    },
+    {
+      "id": "btn:legacy:nLPXfxfCui37",
+      "page_id": "page:migrated:0104",
+      "label": "分享好友",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "邀请链接",
+        "template_key": "share_links"
+      }
+    },
+    {
+      "id": "btn:legacy:npBnAd2g79sa",
+      "page_id": "page:migrated:0104",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nrsBy1XIJH6E",
+      "page_id": "page:migrated:0019",
+      "label": "邀请好友",
+      "icon": "📨",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0104"
+      }
+    },
+    {
+      "id": "btn:legacy:ncA31zmXcmi8",
+      "page_id": "page:migrated:0053",
+      "label": "广告中心",
+      "icon": "📈",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0067"
+      }
+    },
+    {
+      "id": "btn:legacy:noikRSx139Pq",
+      "page_id": "page:migrated:0004",
+      "label": "充值金额",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "充值金额",
+        "template_key": "recharge_amounts"
+      }
+    },
+    {
+      "id": "btn:legacy:n0o49b1VXfA4",
+      "page_id": "page:migrated:0004",
+      "label": "返回充值",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0101"
+      }
+    },
+    {
+      "id": "btn:legacy:n1zx0Ihf2NXo",
+      "page_id": "page:migrated:0101",
+      "label": "USDT (TRC20)",
+      "icon": "⚪",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0004"
+      }
+    },
+    {
+      "id": "btn:legacy:nG63LC1Fae1f",
+      "page_id": "page:migrated:0101",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0019"
+      }
+    },
+    {
+      "id": "btn:legacy:nqCOCaE1oOJD",
+      "page_id": "page:migrated:0053",
+      "label": "充值",
+      "icon": "💳",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0101"
+      }
+    },
+    {
+      "id": "btn:legacy:nL9jzpaj0gwa",
+      "page_id": "page:migrated:0053",
+      "label": "历史账单",
+      "icon": "📜",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0109"
+      }
+    },
+    {
+      "id": "btn:legacy:n7t1AAy1lQ2B",
+      "page_id": "page:migrated:0053",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0019"
+      }
+    },
+    {
+      "id": "btn:legacy:nON1xstV7lNo",
+      "page_id": "page:migrated:0019",
+      "label": "营销中心",
+      "icon": "📈",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0053"
+      }
+    },
+    {
+      "id": "btn:legacy:nf6bZnp1pE46",
+      "page_id": "page:migrated:0019",
+      "label": "历史账单",
+      "icon": "📜",
+      "slot": 0,
+      "order": 40,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0109"
+      }
+    },
+    {
+      "id": "btn:legacy:nMWiEUVizXBl",
+      "page_id": "page:migrated:0001",
+      "label": "开启自动自荐",
+      "icon": "📣",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "growth.auto_self.toggle"
+      }
+    },
+    {
+      "id": "btn:legacy:n7FJPDtOkZnO",
+      "page_id": "page:migrated:0111",
+      "label": "关闭群周报",
+      "icon": "🔕",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "me.report.weekly.toggle"
+      }
+    },
+    {
+      "id": "btn:legacy:n7SNsgQb9BDY",
+      "page_id": "page:migrated:0111",
+      "label": "返回增长台",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0001"
+      }
+    },
+    {
+      "id": "btn:legacy:nvftGkou2Evg",
+      "page_id": "page:migrated:0001",
+      "label": "增长报表",
+      "icon": "📈",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0111"
+      }
+    },
+    {
+      "id": "btn:legacy:nO4VuWJjnnTh",
+      "page_id": "page:migrated:0108",
+      "label": "返回增长台",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0001"
+      }
+    },
+    {
+      "id": "btn:legacy:ntVZuUbLGaIE",
+      "page_id": "page:migrated:0001",
+      "label": "召回提醒",
+      "icon": "🔔",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0108"
+      }
+    },
+    {
+      "id": "btn:legacy:nyy7k8ZWSCvn",
+      "page_id": "page:migrated:0001",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0019"
+      }
+    },
+    {
+      "id": "btn:legacy:n0zHn1GFFwPJ",
+      "page_id": "page:migrated:0019",
+      "label": "增长台",
+      "icon": "🚀",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0001"
+      }
+    },
+    {
+      "id": "btn:legacy:nMYhbvtHgXlS",
+      "page_id": "page:migrated:0010",
+      "label": "申请提现",
+      "icon": "💸",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "wallet.withdraw.request"
+      }
+    },
+    {
+      "id": "btn:legacy:ngK42DFh1X9J",
+      "page_id": "page:migrated:0010",
+      "label": "首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:n4K5GiH42pCL",
+      "page_id": "page:migrated:0019",
+      "label": "申请提现",
+      "icon": "💸",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0010"
+      }
+    },
+    {
+      "id": "btn:legacy:ngvxEizLUos8",
+      "page_id": "page:migrated:0069",
+      "label": "资产列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "群组资产列表",
+        "template_key": "asset_list"
+      }
+    },
+    {
+      "id": "btn:legacy:n5R9tbPddcJy",
+      "page_id": "page:migrated:0069",
+      "label": "添加新群组 ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "群组资产列表",
+        "template_key": "asset_add_link"
+      }
+    },
+    {
+      "id": "btn:legacy:np0k6zGqbG2B",
+      "page_id": "page:migrated:0069",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nY4SIKbmmPV2",
+      "page_id": "page:migrated:0019",
+      "label": "群组管理",
+      "icon": "👥",
+      "slot": 1,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0069"
+      }
+    },
+    {
+      "id": "btn:legacy:n9LsSGKhdS45",
+      "page_id": "page:migrated:0045",
+      "label": "资产列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "频道资产列表",
+        "template_key": "asset_list"
+      }
+    },
+    {
+      "id": "btn:legacy:ntofp1SV5kLg",
+      "page_id": "page:migrated:0045",
+      "label": "添加新频道 ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "频道资产列表",
+        "template_key": "asset_add_link"
+      }
+    },
+    {
+      "id": "btn:legacy:nquzWv6FATzd",
+      "page_id": "page:migrated:0045",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nK1cFEpdhfvR",
+      "page_id": "page:migrated:0019",
+      "label": "频道管理",
+      "icon": "📣",
+      "slot": 1,
+      "order": 40,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0045"
+      }
+    },
+    {
+      "id": "btn:legacy:nODTRIVkDogo",
+      "page_id": "page:migrated:0019",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:n7ach7mP9NLC",
+      "page_id": "page:migrated:0109",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0019"
+      }
+    },
+    {
+      "id": "btn:legacy:nuXCZ37rztAL",
+      "page_id": "page:migrated:0067",
+      "label": "历史账单",
+      "icon": "📜",
+      "slot": 3,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0109"
+      }
+    },
+    {
+      "id": "btn:legacy:nTIiLwZjuiSf",
+      "page_id": "page:migrated:0067",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 4,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nX4e6IPg3Z1n",
+      "page_id": "cmd:bot:key",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0067"
+      }
+    },
+    {
+      "id": "btn:legacy:nzpFATdb2Eki",
+      "page_id": "page:migrated:0100",
+      "label": "搜「电影」",
+      "icon": "🔍",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "help.tutorial.search_movie"
+      }
+    },
+    {
+      "id": "btn:legacy:n9dim6cWn42a",
+      "page_id": "page:migrated:0100",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:help"
+      }
+    },
+    {
+      "id": "btn:legacy:nqC4KaXd8HUe",
+      "page_id": "cmd:bot:help",
+      "label": "搜索教程",
+      "icon": "🔍",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0100"
+      }
+    },
+    {
+      "id": "btn:legacy:njVJmnTy7QTT",
+      "page_id": "page:migrated:0057",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:help"
+      }
+    },
+    {
+      "id": "btn:legacy:nRlr6ngzIFz3",
+      "page_id": "cmd:bot:help",
+      "label": "收录教程",
+      "icon": "📥",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0057"
+      }
+    },
+    {
+      "id": "btn:legacy:n9Jx9KGD5IEk",
+      "page_id": "page:migrated:0084",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:help"
+      }
+    },
+    {
+      "id": "btn:legacy:ngIs373xDR9Y",
+      "page_id": "cmd:bot:help",
+      "label": "群主管理",
+      "icon": "🛡",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0084"
+      }
+    },
+    {
+      "id": "btn:legacy:n2Pz4bPQGJ3z",
+      "page_id": "page:migrated:0034",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:help"
+      }
+    },
+    {
+      "id": "btn:legacy:nF17IED8daQR",
+      "page_id": "cmd:bot:help",
+      "label": "增长曝光",
+      "icon": "📈",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0034"
+      }
+    },
+    {
+      "id": "btn:legacy:nRdLMP9KgAs5",
+      "page_id": "page:migrated:0042",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:help"
+      }
+    },
+    {
+      "id": "btn:legacy:nJCRWmbe7Bn4",
+      "page_id": "cmd:bot:help",
+      "label": "常用命令",
+      "icon": "⌨️",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0042"
+      }
+    },
+    {
+      "id": "btn:legacy:nKS1Ju01JAD8",
+      "page_id": "page:migrated:0096",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:help"
+      }
+    },
+    {
+      "id": "btn:legacy:nmURRScKcCJe",
+      "page_id": "cmd:bot:help",
+      "label": "官方公告",
+      "icon": "📰",
+      "slot": 1,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0096"
+      }
+    },
+    {
+      "id": "btn:legacy:n24ijCswtNEX",
+      "page_id": "page:migrated:0052",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:help"
+      }
+    },
+    {
+      "id": "btn:legacy:nOK2w0aPiNUk",
+      "page_id": "cmd:bot:help",
+      "label": "隐私政策",
+      "icon": "🔒",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0052"
+      }
+    },
+    {
+      "id": "btn:legacy:nyrl0CO1Dc1q",
+      "page_id": "cmd:bot:help",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 3,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nJ2zJaBesVKj",
+      "page_id": "page:migrated:0079",
+      "label": "搜「电影」",
+      "icon": "🔍",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "help.tutorial.search_movie"
+      }
+    },
+    {
+      "id": "btn:legacy:nE8F5elqiQk4",
+      "page_id": "page:migrated:0079",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0097"
+      }
+    },
+    {
+      "id": "btn:legacy:ncTaUfCMFUAA",
+      "page_id": "page:migrated:0097",
+      "label": "搜索教程",
+      "icon": "🔍",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0079"
+      }
+    },
+    {
+      "id": "btn:legacy:nFiWQillIR4B",
+      "page_id": "page:migrated:0013",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0097"
+      }
+    },
+    {
+      "id": "btn:legacy:n605PMyC8pq2",
+      "page_id": "page:migrated:0097",
+      "label": "收录教程",
+      "icon": "📥",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0013"
+      }
+    },
+    {
+      "id": "btn:legacy:nHsf5iyXJdZu",
+      "page_id": "page:migrated:0093",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0097"
+      }
+    },
+    {
+      "id": "btn:legacy:nkmy4ZBwF6q7",
+      "page_id": "page:migrated:0097",
+      "label": "群主管理",
+      "icon": "🛡",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0093"
+      }
+    },
+    {
+      "id": "btn:legacy:nJoIsLM5tCAm",
+      "page_id": "page:migrated:0015",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0097"
+      }
+    },
+    {
+      "id": "btn:legacy:n6tuKTZvS0yx",
+      "page_id": "page:migrated:0097",
+      "label": "增长曝光",
+      "icon": "📈",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0015"
+      }
+    },
+    {
+      "id": "btn:legacy:n8jGjclBrR4F",
+      "page_id": "page:migrated:0018",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0097"
+      }
+    },
+    {
+      "id": "btn:legacy:n7Qa948G6PT0",
+      "page_id": "page:migrated:0097",
+      "label": "常用命令",
+      "icon": "⌨️",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0018"
+      }
+    },
+    {
+      "id": "btn:legacy:nEDHJCuq6o8f",
+      "page_id": "page:migrated:0022",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0097"
+      }
+    },
+    {
+      "id": "btn:legacy:n97JA7qIZY2d",
+      "page_id": "page:migrated:0097",
+      "label": "官方公告",
+      "icon": "📰",
+      "slot": 1,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0022"
+      }
+    },
+    {
+      "id": "btn:legacy:nbdTDoq0RqGZ",
+      "page_id": "page:migrated:0097",
+      "label": "隐私政策",
+      "icon": "🔒",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:privacy"
+      }
+    },
+    {
+      "id": "btn:legacy:n0X4LefAQFa4",
+      "page_id": "page:migrated:0097",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 3,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nn6jYcbAdoiW",
+      "page_id": "cmd:bot:privacy",
+      "label": "返回帮助",
+      "icon": "🔙",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0097"
+      }
+    },
+    {
+      "id": "btn:legacy:nI90QibOBZvg",
+      "page_id": "cmd:bot:invite",
+      "label": "分享好友",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "邀请链接",
+        "template_key": "share_links"
+      }
+    },
+    {
+      "id": "btn:legacy:nL0lOlqW8SgG",
+      "page_id": "cmd:bot:invite",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:ndQhKZmoMceu",
+      "page_id": "page:migrated:0061",
+      "label": "充值金额",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "充值金额",
+        "template_key": "recharge_amounts"
+      }
+    },
+    {
+      "id": "btn:legacy:nKRPEPTTa64w",
+      "page_id": "page:migrated:0061",
+      "label": "返回充值",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:recharge"
+      }
+    },
+    {
+      "id": "btn:legacy:nU42VtCtvps2",
+      "page_id": "cmd:bot:recharge",
+      "label": "USDT (TRC20)",
+      "icon": "⚪",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0061"
+      }
+    },
+    {
+      "id": "btn:legacy:nSSVyKS4Zilu",
+      "page_id": "page:migrated:0046",
+      "label": "充值",
+      "icon": "💳",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:recharge"
+      }
+    },
+    {
+      "id": "btn:legacy:nMI9L64Ci0mS",
+      "page_id": "page:migrated:0020",
+      "label": "分享好友",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "邀请链接",
+        "template_key": "share_links"
+      }
+    },
+    {
+      "id": "btn:legacy:nuyZVJO2rgMa",
+      "page_id": "page:migrated:0020",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:n7ku3C3113In",
+      "page_id": "page:migrated:0046",
+      "label": "邀请好友",
+      "icon": "📨",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0020"
+      }
+    },
+    {
+      "id": "btn:legacy:nbMqPqov6Nwv",
+      "page_id": "page:migrated:0051",
+      "label": "热门关键词",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告关键词",
+        "template_key": "ad_keyword_list"
+      }
+    },
+    {
+      "id": "btn:legacy:n783vCVhGlvV",
+      "page_id": "page:migrated:0051",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0023"
+      }
+    },
+    {
+      "id": "btn:legacy:nNT4pOCZ7hgT",
+      "page_id": "page:migrated:0023",
+      "label": "热门关键词",
+      "icon": "🔥",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0051"
+      }
+    },
+    {
+      "id": "btn:legacy:n86yCvkAulp7",
+      "page_id": "page:migrated:0087",
+      "label": "到期关键词",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "到期关键词",
+        "template_key": "ad_expiring_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nBVHKdqOElY2",
+      "page_id": "page:migrated:0087",
+      "label": "查看全部",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0023"
+      }
+    },
+    {
+      "id": "btn:legacy:nt7H0FAEsK6u",
+      "page_id": "page:migrated:0002",
+      "label": "热门关键词",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告关键词",
+        "template_key": "ad_keyword_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nTAJzv57mett",
+      "page_id": "page:migrated:0002",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0023"
+      }
+    },
+    {
+      "id": "btn:legacy:n1JbH12N60RE",
+      "page_id": "page:migrated:0087",
+      "label": "热门关键词",
+      "icon": "",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0002"
+      }
+    },
+    {
+      "id": "btn:legacy:nhEh7pmSpvG5",
+      "page_id": "page:migrated:0023",
+      "label": "7天内到期",
+      "icon": "⏳",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0087"
+      }
+    },
+    {
+      "id": "btn:legacy:n5GEsePghMNK",
+      "page_id": "page:migrated:0023",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0005"
+      }
+    },
+    {
+      "id": "btn:legacy:nAYG6vYaKrOC",
+      "page_id": "page:migrated:0005",
+      "label": "关键词排名广告",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0023"
+      }
+    },
+    {
+      "id": "btn:legacy:nTYaNV3jSen7",
+      "page_id": "page:migrated:0056",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:ncXBh41XXlV6",
+      "page_id": "page:migrated:0056",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nmi9bPVXnX88",
+      "page_id": "page:migrated:0056",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0005"
+      }
+    },
+    {
+      "id": "btn:legacy:nRKxn1g6584T",
+      "page_id": "page:migrated:0005",
+      "label": "品牌认证广告",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0056"
+      }
+    },
+    {
+      "id": "btn:legacy:nYW7efwVdMxb",
+      "page_id": "page:migrated:0105",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nMUvOoWTVCFO",
+      "page_id": "page:migrated:0105",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nq9YNOXvOCuM",
+      "page_id": "page:migrated:0105",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0005"
+      }
+    },
+    {
+      "id": "btn:legacy:nsZW7uI3AgQL",
+      "page_id": "page:migrated:0005",
+      "label": "搜索结果顶部轮播广告",
+      "icon": "",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0105"
+      }
+    },
+    {
+      "id": "btn:legacy:ne5fe5pvHGN1",
+      "page_id": "page:migrated:0029",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:n1XBOJ9KSbTp",
+      "page_id": "page:migrated:0029",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:nIRD8plDSNgc",
+      "page_id": "page:migrated:0029",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0005"
+      }
+    },
+    {
+      "id": "btn:legacy:nDXotfLsrsLX",
+      "page_id": "page:migrated:0005",
+      "label": "搜索结果底部按钮广告",
+      "icon": "",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0029"
+      }
+    },
+    {
+      "id": "btn:legacy:n0XTcP4sMUtw",
+      "page_id": "page:migrated:0081",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nf7pKIZaMyUe",
+      "page_id": "page:migrated:0081",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:n7bprL14xyyt",
+      "page_id": "page:migrated:0081",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0005"
+      }
+    },
+    {
+      "id": "btn:legacy:ndMytlolfkMh",
+      "page_id": "page:migrated:0005",
+      "label": "群组置顶轮播广告",
+      "icon": "",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0081"
+      }
+    },
+    {
+      "id": "btn:legacy:nvymHp6O6har",
+      "page_id": "page:migrated:0068",
+      "label": "广告位",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "广告位",
+        "template_key": "ad_slot_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nhszH72ehqZo",
+      "page_id": "page:migrated:0068",
+      "label": "刷新",
+      "icon": "🔄",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "view.refresh"
+      }
+    },
+    {
+      "id": "btn:legacy:n0Qxca5JxaUr",
+      "page_id": "page:migrated:0068",
+      "label": "返回",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0005"
+      }
+    },
+    {
+      "id": "btn:legacy:nXuwlOI6A7oA",
+      "page_id": "page:migrated:0005",
+      "label": "频道广告",
+      "icon": "",
+      "slot": 2,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0068"
+      }
+    },
+    {
+      "id": "btn:legacy:np7YlF9P5biJ",
+      "page_id": "page:migrated:0005",
+      "label": "充值",
+      "icon": "💳",
+      "slot": 3,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:recharge"
+      }
+    },
+    {
+      "id": "btn:legacy:nMw6vK61A9jG",
+      "page_id": "page:migrated:0066",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0046"
+      }
+    },
+    {
+      "id": "btn:legacy:nWka80Thz9KV",
+      "page_id": "page:migrated:0005",
+      "label": "历史账单",
+      "icon": "📜",
+      "slot": 3,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0066"
+      }
+    },
+    {
+      "id": "btn:legacy:nJEp6xnoX5e0",
+      "page_id": "page:migrated:0005",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 4,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:n2DkT3Sh80Nd",
+      "page_id": "page:migrated:0036",
+      "label": "广告中心",
+      "icon": "📈",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0005"
+      }
+    },
+    {
+      "id": "btn:legacy:nWuBym4VJRuX",
+      "page_id": "page:migrated:0036",
+      "label": "充值",
+      "icon": "💳",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:recharge"
+      }
+    },
+    {
+      "id": "btn:legacy:ny5Qr7Lg8Gp6",
+      "page_id": "page:migrated:0080",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0046"
+      }
+    },
+    {
+      "id": "btn:legacy:ndKQXC41BwB7",
+      "page_id": "page:migrated:0036",
+      "label": "历史账单",
+      "icon": "📜",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0080"
+      }
+    },
+    {
+      "id": "btn:legacy:nfqbIXgTj27C",
+      "page_id": "page:migrated:0036",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0046"
+      }
+    },
+    {
+      "id": "btn:legacy:nFlPznfvNeSB",
+      "page_id": "page:migrated:0046",
+      "label": "营销中心",
+      "icon": "📈",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0036"
+      }
+    },
+    {
+      "id": "btn:legacy:nc0GCOVuWhRl",
+      "page_id": "page:migrated:0119",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0046"
+      }
+    },
+    {
+      "id": "btn:legacy:nyQW57wVEDfL",
+      "page_id": "page:migrated:0046",
+      "label": "历史账单",
+      "icon": "📜",
+      "slot": 0,
+      "order": 40,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0119"
+      }
+    },
+    {
+      "id": "btn:legacy:nf7aD1vxPICo",
+      "page_id": "page:migrated:0083",
+      "label": "开启自动自荐",
+      "icon": "📣",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "growth.auto_self.toggle"
+      }
+    },
+    {
+      "id": "btn:legacy:nAn7ZPBIFywR",
+      "page_id": "page:migrated:0040",
+      "label": "关闭群周报",
+      "icon": "🔕",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "me.report.weekly.toggle"
+      }
+    },
+    {
+      "id": "btn:legacy:njyzGyuvni4p",
+      "page_id": "page:migrated:0040",
+      "label": "返回增长台",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0083"
+      }
+    },
+    {
+      "id": "btn:legacy:nIk5fCOCS6iL",
+      "page_id": "page:migrated:0083",
+      "label": "增长报表",
+      "icon": "📈",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0040"
+      }
+    },
+    {
+      "id": "btn:legacy:nHnkLEDYo3ZU",
+      "page_id": "page:migrated:0098",
+      "label": "返回增长台",
+      "icon": "🔙",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0083"
+      }
+    },
+    {
+      "id": "btn:legacy:noGEWXYWdO3d",
+      "page_id": "page:migrated:0083",
+      "label": "召回提醒",
+      "icon": "🔔",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0098"
+      }
+    },
+    {
+      "id": "btn:legacy:nX15y8R5HP9e",
+      "page_id": "page:migrated:0083",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0046"
+      }
+    },
+    {
+      "id": "btn:legacy:nfR4pRJa0ea3",
+      "page_id": "page:migrated:0046",
+      "label": "增长台",
+      "icon": "🚀",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0083"
+      }
+    },
+    {
+      "id": "btn:legacy:nPkxGXoJX7Jw",
+      "page_id": "page:migrated:0008",
+      "label": "申请提现",
+      "icon": "💸",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "wallet.withdraw.request"
+      }
+    },
+    {
+      "id": "btn:legacy:ngYJY9plam7M",
+      "page_id": "page:migrated:0008",
+      "label": "首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:n3T0pzz0pG40",
+      "page_id": "page:migrated:0046",
+      "label": "申请提现",
+      "icon": "💸",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0008"
+      }
+    },
+    {
+      "id": "btn:legacy:nLCP0BYRJ4E4",
+      "page_id": "page:migrated:0017",
+      "label": "资产列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "群组资产列表",
+        "template_key": "asset_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nBO7fIUf7o0m",
+      "page_id": "page:migrated:0017",
+      "label": "添加新群组 ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "群组资产列表",
+        "template_key": "asset_add_link"
+      }
+    },
+    {
+      "id": "btn:legacy:n9o8CcoZaige",
+      "page_id": "page:migrated:0017",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:n7QEc92Dq03r",
+      "page_id": "page:migrated:0046",
+      "label": "群组管理",
+      "icon": "👥",
+      "slot": 1,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0017"
+      }
+    },
+    {
+      "id": "btn:legacy:nLeyELbgYSos",
+      "page_id": "page:migrated:0113",
+      "label": "资产列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "频道资产列表",
+        "template_key": "asset_list"
+      }
+    },
+    {
+      "id": "btn:legacy:nT7pItu59Lts",
+      "page_id": "page:migrated:0113",
+      "label": "添加新频道 ↗",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "频道资产列表",
+        "template_key": "asset_add_link"
+      }
+    },
+    {
+      "id": "btn:legacy:n2j4oQjOfeAa",
+      "page_id": "page:migrated:0113",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nvm355NoQRvP",
+      "page_id": "page:migrated:0046",
+      "label": "频道管理",
+      "icon": "📣",
+      "slot": 1,
+      "order": 40,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0113"
+      }
+    },
+    {
+      "id": "btn:legacy:niNkZsnkxqUD",
+      "page_id": "page:migrated:0046",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nKf7XsMi09Dz",
+      "page_id": "cmd:bot:recharge",
+      "label": "返回我的",
+      "icon": "🔙",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:migrated:0046"
+      }
+    },
+    {
+      "id": "btn:legacy:nfg1SqCPeiWv",
+      "page_id": "cmd:bot:key",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nOGU2oRQjMJC",
+      "page_id": "page:migrated:0041",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:neKr0vMHgDmE",
+      "page_id": "page:migrated:0109",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:n9PdR3kyabBo",
+      "page_id": "cmd:bot:privacy",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 3,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:legacy:nuVbwaxejC2v",
+      "page_id": "cmd:bot:recharge",
+      "label": "返回首页",
+      "icon": "🏠",
+      "slot": 2,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:hot-hub-today",
+      "page_id": "cmd:bot:hotkeys",
+      "label": "今天",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:hot:today"
+      }
+    },
+    {
+      "id": "btn:hot-hub-3d",
+      "page_id": "cmd:bot:hotkeys",
+      "label": "近三天",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:hot:3d"
+      }
+    },
+    {
+      "id": "btn:hot-hub-7d",
+      "page_id": "cmd:bot:hotkeys",
+      "label": "近七天",
+      "icon": "",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:hot:7d"
+      }
+    },
+    {
+      "id": "btn:hot-hub-30d",
+      "page_id": "cmd:bot:hotkeys",
+      "label": "近一月",
+      "icon": "",
+      "slot": 0,
+      "order": 40,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:hot:30d"
+      }
+    },
+    {
+      "id": "btn:hot-hub-90d",
+      "page_id": "cmd:bot:hotkeys",
+      "label": "近三月",
+      "icon": "",
+      "slot": 0,
+      "order": 50,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:hot:90d"
+      }
+    },
+    {
+      "id": "btn:hot-hub-home",
+      "page_id": "cmd:bot:hotkeys",
+      "label": "返回菜单",
+      "icon": "",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:hot-var-today",
+      "page_id": "page:hot:today",
+      "label": "关键词列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "热搜词列表",
+        "template_key": "keyword_list"
+      }
+    },
+    {
+      "id": "btn:hot-back-today",
+      "page_id": "page:hot:today",
+      "label": "返回时间窗",
+      "icon": "",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:hotkeys"
+      }
+    },
+    {
+      "id": "btn:hot-home-today",
+      "page_id": "page:hot:today",
+      "label": "返回菜单",
+      "icon": "",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:hot-var-3d",
+      "page_id": "page:hot:3d",
+      "label": "关键词列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "热搜词列表·近三天",
+        "template_key": "keyword_list"
+      }
+    },
+    {
+      "id": "btn:hot-back-3d",
+      "page_id": "page:hot:3d",
+      "label": "返回时间窗",
+      "icon": "",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:hotkeys"
+      }
+    },
+    {
+      "id": "btn:hot-home-3d",
+      "page_id": "page:hot:3d",
+      "label": "返回菜单",
+      "icon": "",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:hot-var-7d",
+      "page_id": "page:hot:7d",
+      "label": "关键词列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "热搜词列表·近七天",
+        "template_key": "keyword_list"
+      }
+    },
+    {
+      "id": "btn:hot-back-7d",
+      "page_id": "page:hot:7d",
+      "label": "返回时间窗",
+      "icon": "",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:hotkeys"
+      }
+    },
+    {
+      "id": "btn:hot-home-7d",
+      "page_id": "page:hot:7d",
+      "label": "返回菜单",
+      "icon": "",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:hot-var-30d",
+      "page_id": "page:hot:30d",
+      "label": "关键词列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "热搜词列表·近一月",
+        "template_key": "keyword_list"
+      }
+    },
+    {
+      "id": "btn:hot-back-30d",
+      "page_id": "page:hot:30d",
+      "label": "返回时间窗",
+      "icon": "",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:hotkeys"
+      }
+    },
+    {
+      "id": "btn:hot-home-30d",
+      "page_id": "page:hot:30d",
+      "label": "返回菜单",
+      "icon": "",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:hot-var-90d",
+      "page_id": "page:hot:90d",
+      "label": "关键词列表",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "variable",
+        "variable_key": "热搜词列表·近三月",
+        "template_key": "keyword_list"
+      }
+    },
+    {
+      "id": "btn:hot-back-90d",
+      "page_id": "page:hot:90d",
+      "label": "返回时间窗",
+      "icon": "",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:hotkeys"
+      }
+    },
+    {
+      "id": "btn:hot-home-90d",
+      "page_id": "page:hot:90d",
+      "label": "返回菜单",
+      "icon": "",
+      "slot": 1,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:rank-hub-newcomer",
+      "page_id": "cmd:bot:rank",
+      "label": "新秀榜",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:rank:newcomer"
+      }
+    },
+    {
+      "id": "btn:rank-hub-channel",
+      "page_id": "cmd:bot:rank",
+      "label": "频道榜",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:rank:channel"
+      }
+    },
+    {
+      "id": "btn:rank-hub-group",
+      "page_id": "cmd:bot:rank",
+      "label": "群组榜",
+      "icon": "",
+      "slot": 0,
+      "order": 30,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:rank:group"
+      }
+    },
+    {
+      "id": "btn:rank-hub-video",
+      "page_id": "cmd:bot:rank",
+      "label": "内容榜",
+      "icon": "",
+      "slot": 0,
+      "order": 40,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "page:rank:video"
+      }
+    },
+    {
+      "id": "btn:rank-hub-home",
+      "page_id": "cmd:bot:rank",
+      "label": "返回菜单",
+      "icon": "",
+      "slot": 1,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:rank-back-newcomer",
+      "page_id": "page:rank:newcomer",
+      "label": "返回榜单",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:rank"
+      }
+    },
+    {
+      "id": "btn:rank-home-newcomer",
+      "page_id": "page:rank:newcomer",
+      "label": "返回菜单",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:rank-back-channel",
+      "page_id": "page:rank:channel",
+      "label": "返回榜单",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:rank"
+      }
+    },
+    {
+      "id": "btn:rank-home-channel",
+      "page_id": "page:rank:channel",
+      "label": "返回菜单",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:rank-back-group",
+      "page_id": "page:rank:group",
+      "label": "返回榜单",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:rank"
+      }
+    },
+    {
+      "id": "btn:rank-home-group",
+      "page_id": "page:rank:group",
+      "label": "返回菜单",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:rank-back-video",
+      "page_id": "page:rank:video",
+      "label": "返回榜单",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:rank"
+      }
+    },
+    {
+      "id": "btn:rank-home-video",
+      "page_id": "page:rank:video",
+      "label": "返回菜单",
+      "icon": "",
+      "slot": 0,
+      "order": 20,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:group-settings-open",
+      "page_id": "cmd:group:config",
+      "label": "打开群设置",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "group.settings.open"
+      }
+    },
+    {
+      "id": "btn:channel-settings-open",
+      "page_id": "cmd:channel:config",
+      "label": "打开频道设置",
+      "icon": "",
+      "slot": 0,
+      "order": 10,
+      "enabled": true,
+      "style": {},
+      "rule": null,
+      "binding": {
+        "kind": "action",
+        "action_id": "group.settings.open"
+      }
+    }
+  ]
+}

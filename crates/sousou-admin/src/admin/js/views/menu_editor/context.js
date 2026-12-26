@@ -1,65 +1,129 @@
-import { h } from '../../core.js';
-import { hasChildren, nodeByKey, nodeDepth } from './state.js';
+﻿import { h } from '../../core.js';
+import { editorState, buttonById, templateTitle, variableTemplates } from './state.js';
 
 let closeCurrent = null;
 
 export function closeContextMenu() {
-  if (closeCurrent) { closeCurrent(); closeCurrent = null; }
+  if (closeCurrent) { const fn = closeCurrent; closeCurrent = null; fn(); }
 }
 
-export function showContextMenu(ev, nodeKey, handlers) {
-  closeContextMenu();
-  const node = nodeKey ? nodeByKey(nodeKey) : null;
-  const depth = node ? nodeDepth(node.node_key) : 1;
-  const items = [];
-  const add = (label, fn, opts = {}) => items.push({ label, fn, ...opts });
-  const sep = () => items.push({ separator: true });
+function placeMenu(el, x, y) {
+  document.body.append(el);
+  const rect = el.getBoundingClientRect();
+  const left = Math.max(6, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(6, Math.min(y, window.innerHeight - rect.height - 8));
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+  return el;
+}
 
-  if (node) {
-    if (hasChildren(node.node_key)) add('进入内部页', () => handlers.onEnterNode?.(node.node_key));
-    if (depth < 3) add('加子按钮', () => handlers.onAddChild?.(node.node_key));
-    add('在此后插入', () => handlers.onInsertAfter?.(node.node_key, false));
-    add('下方新起一行', () => handlers.onInsertAfter?.(node.node_key, true));
-    add('复制按钮', () => handlers.onDuplicate?.(node.node_key));
-    add(node.enabled === false ? '恢复显示' : '隐藏按钮', () => handlers.onToggleHidden?.(node.node_key));
-    sep();
-    add('＋ 返回上一页', () => handlers.onQuickNav?.(node.node_key, 'nav_back'));
-    add('＋ 返回首页', () => handlers.onQuickNav?.(node.node_key, 'nav_home'));
-    sep();
-    add('删除按钮', () => handlers.onDelete?.(node.node_key), { danger: true });
-  } else {
-    add('＋ 新建按钮', () => handlers.onAddButton?.());
-    sep();
-    add('＋ 返回上一页', () => handlers.onQuickNav?.(null, 'nav_back'));
-    add('＋ 返回首页', () => handlers.onQuickNav?.(null, 'nav_home'));
-  }
-
-  const menu = h('div', { class: 'phone-ctx-menu', role: 'menu' });
+function buildMenu(items, x, y) {
+  const el = h('div', { class: 'phone-ctx-menu', role: 'menu' });
+  let openSub = null;
+  const closeSub = () => { if (openSub) { openSub.close(); openSub = null; } };
   for (const item of items) {
-    if (item.separator) { menu.append(h('div', { class: 'phone-ctx-sep' })); continue; }
-    menu.append(h('button', {
-      type: 'button',
-      class: `phone-ctx-item${item.danger ? ' danger' : ''}`,
-      text: item.label,
-      onclick: (e) => { e.stopPropagation(); closeContextMenu(); item.fn(); },
-    }));
+    if (item.separator) { el.append(h('div', { class: 'menu-ctx-sep' })); continue; }
+    const btn = h('button', {
+      type: 'button', class: `phone-ctx-item${item.danger ? ' danger' : ''}`, role: 'menuitem',
+      disabled: Boolean(item.disabled),
+      title: item.hint || '',
+      onclick: (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        if (item.submenu) {
+          ev.stopImmediatePropagation();
+          if (openSub) { closeSub(); return; }
+          const sub = buildMenu(item.submenu(), 0, 0);
+          sub.el.classList.add('phone-ctx-submenu');
+          const rect = btn.getBoundingClientRect();
+          placeMenu(sub.el, Math.min(window.innerWidth - 190, rect.right + 4), rect.top);
+          openSub = sub;
+          return;
+        }
+        const fn = item.fn;
+        closeCurrent?.();
+        fn?.();
+      },
+    });
+    btn.append(h('span', { class: 'phone-ctx-label', text: item.label }));
+    if (item.submenu) btn.append(h('span', { class: 'phone-ctx-arrow', text: '›' }));
+    if (item.hint && !item.submenu) btn.append(h('span', { class: 'phone-ctx-hint', text: item.hint }));
+    el.append(btn);
   }
-  document.body.append(menu);
-  const rect = menu.getBoundingClientRect();
-  const x = Math.min(ev.clientX, window.innerWidth - rect.width - 8);
-  const y = Math.min(ev.clientY, window.innerHeight - rect.height - 8);
-  menu.style.left = `${Math.max(8, x)}px`;
-  menu.style.top = `${Math.max(8, y)}px`;
+  if (x != null) placeMenu(el, x, y);
+  return { el, close: () => { closeSub(); el.remove(); } };
+}
 
-  const onDoc = (e) => { if (!menu.contains(e.target)) closeContextMenu(); };
+function installDismiss(built) {
+  const onDoc = (e) => {
+    if (e.target.closest?.('.phone-ctx-menu')) return;
+    closeContextMenu();
+  };
   const onKey = (e) => { if (e.key === 'Escape') closeContextMenu(); };
   setTimeout(() => {
     document.addEventListener('mousedown', onDoc, true);
     document.addEventListener('keydown', onKey, true);
   }, 0);
   closeCurrent = () => {
+    built.close();
     document.removeEventListener('mousedown', onDoc, true);
     document.removeEventListener('keydown', onKey, true);
-    menu.remove();
   };
+}
+
+export function showCommandMenu(ev, command, handlers) {
+  ev.preventDefault(); ev.stopPropagation();
+  closeContextMenu();
+  const items = [
+    { label: '引用回复', fn: () => handlers.onQuoteReply?.(command) },
+  ];
+  const built = buildMenu(items, ev.clientX, ev.clientY);
+  installDismiss(built);
+}
+
+function inlineVariableItems(pageId, anchorButtonId, handlers) {
+  const page = editorState.doc?.pages?.[pageId];
+  if (!page) return [];
+  const items = [];
+  for (const key of page.inserted_variables || []) {
+    const templates = variableTemplates(key);
+    for (const tpl of templates) {
+      items.push({
+        label: tpl.title || templateTitle(key, tpl.key),
+        hint: key,
+        fn: () => handlers.onCreateVariableButton?.(pageId, key, tpl.key, anchorButtonId),
+      });
+    }
+  }
+  if (!items.length) items.push({ label: '当前页面正文未插入动态变量', disabled: true });
+  return items;
+}
+
+export function showPageCreateMenu(ev, pageId, anchorButtonId, handlers) {
+  ev.preventDefault(); ev.stopPropagation();
+  closeContextMenu();
+  const page = editorState.doc?.pages?.[pageId];
+  const items = [
+    { label: '创建按钮', fn: () => handlers.onCreateButton?.(pageId, anchorButtonId) },
+  ];
+  if (page && (page.inserted_variables || []).length) {
+    items.push({ label: '内联变量', submenu: () => inlineVariableItems(pageId, anchorButtonId, handlers) });
+  } else {
+    items.push({ label: '内联变量', disabled: true, hint: '正文先插入动态变量' });
+  }
+  if (anchorButtonId) {
+    const b = buttonById(anchorButtonId);
+    items.push({ separator: true });
+    items.push({ label: '复制按钮', fn: () => handlers.onDuplicateButton?.(anchorButtonId) });
+    items.push({ label: b?.enabled === false ? '恢复显示' : '隐藏按钮', fn: () => handlers.onToggleHidden?.(anchorButtonId) });
+    items.push({ separator: true });
+    items.push({ label: '删除按钮', danger: true, fn: () => handlers.onDeleteButton?.(anchorButtonId) });
+  }
+  const built = buildMenu(items, ev.clientX, ev.clientY);
+  installDismiss(built);
+}
+
+export function showButtonMenu(ev, buttonId, handlers) {
+  const b = buttonById(buttonId);
+  if (!b) return;
+  showPageCreateMenu(ev, b.page_id, buttonId, handlers);
 }

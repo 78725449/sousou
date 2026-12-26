@@ -7,7 +7,7 @@
 
 use crate::handlers::BotRuntimeContext;
 use crate::menu::resolver::{resolve_effective_menu, MenuMode};
-use crate::page_view::{ButtonKind, PageView};
+use crate::page_view::{ButtonKind, PageView, PageViewTelegramExt};
 use chrono::Utc;
 use sousou_core::*;
 use std::collections::HashMap;
@@ -283,12 +283,8 @@ async fn rewrite_clone_entry_buttons(
     }
     let effective = resolve_effective_menu(ctx, MenuMode::Published).await;
     let is_clone_button = |button: &crate::page_view::ButtonSpec| -> bool {
-        button
-            .target
-            .strip_prefix("a:")
-            .and_then(|key| effective.doc.actions.get(key))
-            .map(|action| action.module_key == "clone")
-            .unwrap_or(false)
+        let _ = &effective;
+        button.target.strip_prefix("a:").is_some_and(|rest| rest.starts_with("clone."))
     };
     if !page.rows.iter().flatten().any(is_clone_button) {
         return page;
@@ -368,20 +364,20 @@ pub async fn page_parts_for_callback(
 }
 
 /// 供发送搜索消息等场景使用的 token 构建器（管理员预览/测试不要调用）。
-pub fn live_link_builder(ctx: &BotRuntimeContext) -> TrafficLinkBuilder<'_> {
-    if ctx.preview {
+pub fn live_link_builder(ctx: &dyn crate::context::CapabilityContext) -> TrafficLinkBuilder<'_> {
+    if ctx.preview() {
         TrafficLinkBuilder::preview(
-            ctx.engine.storage.as_ref(),
-            ctx.bot_id,
-            ctx.endpoint.username.clone(),
-            ctx.public_base_url.as_deref(),
+            ctx.engine().storage.as_ref(),
+            ctx.bot_id(),
+            ctx.bot_username().to_string(),
+            ctx.public_base_url(),
         )
     } else {
         TrafficLinkBuilder::live(
-            ctx.engine.storage.as_ref(),
-            ctx.bot_id,
-            ctx.endpoint.username.clone(),
-            ctx.public_base_url.as_deref(),
+            ctx.engine().storage.as_ref(),
+            ctx.bot_id(),
+            ctx.bot_username().to_string(),
+            ctx.public_base_url(),
         )
     }
 }

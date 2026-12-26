@@ -985,5 +985,14 @@ pub trait StorageRepository: Send + Sync {
     /// (callback_data and start parameters are capped at 64 bytes).
     async fn put_query_token(&self, token: &str, query: &str) -> Result<()>;
     async fn get_query_token(&self, token: &str) -> Result<Option<String>>;
+    /// Short-lived interaction token payload (MenuDoc actions/region continuation).
+    /// Reuses the same shared token storage as search pagination; payload carries
+    /// its own expiry and user/chat binding.
+    async fn put_interaction_token(&self, token: &str, payload: &str) -> Result<()> {
+        self.put_query_token(&format!("mi:{token}"), payload).await
+    }
+    async fn get_interaction_token(&self, token: &str) -> Result<Option<String>> {
+        self.get_query_token(&format!("mi:{token}")).await
+    }
     async fn get_metrics(&self) -> Result<SystemMetrics>;
 }

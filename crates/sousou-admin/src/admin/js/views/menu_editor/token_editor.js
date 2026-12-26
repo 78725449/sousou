@@ -1,8 +1,6 @@
 import { h, safeUrl } from '../../core.js';
 import { editorState } from './state.js';
 
-const VAR_CLASS = { '品牌': 'var-brand', '英文': 'var-latin', '频道': 'var-channel', '备用': 'var-backup' };
-const VAR_ALIAS = { brand: '品牌', latin: '英文', channel: '频道', backup: '备用' };
 const TG_EDITOR_TAGS = {
   b: { dom: 'strong', group: 'b' }, strong: { dom: 'strong', group: 'b' },
   i: { dom: 'em', group: 'i' }, em: { dom: 'em', group: 'i' },
@@ -16,68 +14,69 @@ const TG_EDITOR_TAGS = {
 
 const liveEditors = new Set();
 
-function canonicalVarKey(raw) {
-  const key = String(raw || '').trim();
-  return VAR_ALIAS[key] || key;
-}
-
-function bodyVarDefs() {
+function configVarDefs() {
   const raw = editorState.schema && editorState.schema.body_vars ? editorState.schema.body_vars : {};
-  return {
-    config: Array.isArray(raw.config) ? raw.config : [],
-    dynamic: Array.isArray(raw.dynamic) ? raw.dynamic : [],
-  };
+  const list = Array.isArray(raw.config) ? raw.config : [];
+  return list.map((v) => ({ ...v, key: String(v.key || '').trim(), kind: 'config' }));
 }
 
-function varMap() {
-  const map = new Map();
-  const defs = bodyVarDefs();
-  for (const v of defs.config) {
-    const key = canonicalVarKey(v.key);
-    if (key) map.set(key, { ...v, key, kind: 'config' });
-  }
-  for (const v of defs.dynamic) {
-    const key = canonicalVarKey(v.key);
-    if (key) map.set(key, { ...v, key, kind: 'dynamic' });
-  }
-  return map;
+function dynamicVarDefs() {
+  const list = editorState.catalog && Array.isArray(editorState.catalog.variables)
+    ? editorState.catalog.variables : [];
+  return list.map((v) => ({
+    key: String(v.key || '').trim(),
+    label: v.title || v.key || '',
+    description: v.description || '',
+    kind: 'dynamic',
+    css_class: '',
+  }));
 }
 
-function varSpecsForTemplate(templateKey) {
-  const defs = bodyVarDefs();
-  const config = defs.config.map((v) => ({ ...v, kind: 'config' }));
-  const dynamic = defs.dynamic
-    .filter((v) => Array.isArray(v.templates) && v.templates.includes(templateKey))
-    .map((v) => ({ ...v, kind: 'dynamic' }));
+function canonicalVarKey(raw) {
+  return String(raw || '').trim();
+}
+
+function varSpecsForTemplate(_templateKey, dynamicKeys = null) {
+  const config = configVarDefs();
+  let dynamic = [];
+  if (Array.isArray(dynamicKeys)) {
+    const keys = new Set(dynamicKeys.map(canonicalVarKey));
+    dynamic = dynamicVarDefs().filter((v) => keys.has(v.key));
+  }
   return { config, dynamic };
 }
 
-function brandConfigValue(key) {
-  const b = (editorState.data && editorState.data.brand) || (editorState.schema && editorState.schema.brand) || {};
-  switch (key) {
-    case '品牌': return String(b.name || '');
-    case '英文': return String(b.latin || '');
-    case '频道': return String(b.official_channel || '');
-    case '备用': return String(b.backup_bot || '');
-    default: return '';
-  }
+function varMap(dynamicKeys = null) {
+  const map = new Map();
+  const defs = varSpecsForTemplate('', dynamicKeys);
+  for (const v of [...defs.config, ...defs.dynamic]) if (v.key) map.set(v.key, v);
+  return map;
 }
 
-/** 仅用于通知预览等纯文本场景：按品牌配置展开 {品牌}/{英文}/{频道}/{备用}（支持英文别名）。 */
+function brandConfig() {
+  return (editorState.data && editorState.data.brand) || (editorState.schema && editorState.schema.brand) || {};
+}
+
+function brandConfigValue(spec) {
+  const brand = brandConfig();
+  const field = spec && spec.brand_field ? String(spec.brand_field) : '';
+  return field ? String(brand[field] == null ? '' : brand[field]) : '';
+}
+
+/** 纯文本场景：按 schema.body_vars.config 的 brand_field 展开配置变量。 */
 export function expandBrandText(raw) {
-  const keys = ['品牌', '英文', '频道', '备用'];
-  const aliases = { brand: '品牌', latin: '英文', channel: '频道', backup: '备用' };
+  const map = new Map(configVarDefs().map((v) => [v.key, v]));
   return String(raw == null ? '' : raw).replace(/\{([^{}\n]{1,32})\}/g, (full, name) => {
-    const key = aliases[name] || name;
-    return keys.includes(key) ? brandConfigValue(key) : full;
+    const spec = map.get(name);
+    return spec ? brandConfigValue(spec) : full;
   });
 }
 
 function collectVarValues(templateKey, extraVars, preview) {
   const out = {};
-  for (const v of varSpecsForTemplate(templateKey).config) out[canonicalVarKey(v.key)] = brandConfigValue(v.key);
+  for (const v of configVarDefs()) out[v.key] = brandConfigValue(v);
   const pv = typeof preview === 'function' ? preview() : editorState.preview;
-  if (pv && Array.isArray(pv.body_vars) && (!pv.body_template_key || pv.body_template_key === templateKey)) {
+  if (pv && Array.isArray(pv.body_vars)) {
     for (const v of pv.body_vars) {
       if (v && v.key) out[canonicalVarKey(v.key)] = String(v.value == null ? '' : v.value);
     }
@@ -115,9 +114,9 @@ function plainText(raw) {
 
 export function createTokenEditor({
   value = '', placeholder = '', ariaLabel = '页面正文', templateKey = 'root', extraVars = null,
-  preview = null, compact = false, onInput, onBlur,
+  preview = null, compact = false, dynamicKeys = null, onInput, onBlur,
 } = {}) {
-  const specs = varMap();
+  const specs = varMap(dynamicKeys);
   let varValues = collectVarValues(templateKey, extraVars, preview);
   const editor = h('div', {
     class: 'bot-token-editor' + (compact ? ' is-compact' : ''),
@@ -151,7 +150,7 @@ export function createTokenEditor({
     const canonical = canonicalVarKey(rawKey);
     const spec = specs.get(canonical);
     const span = document.createElement('span');
-    const cls = spec && spec.kind === 'dynamic' ? 'var-dynamic' : (VAR_CLASS[canonical] || 'var-config');
+    const cls = (spec && spec.css_class) || (spec && spec.kind === 'dynamic' ? 'var-dynamic' : 'var-config');
     span.className = `bot-token ${cls}`;
     span.setAttribute('contenteditable', 'false');
     span.dataset.token = canonical;
@@ -432,40 +431,18 @@ export function refreshTokenEditors() {
   }
 }
 
-export function createVarBar(editor, templateKey) {
-  const defs = varSpecsForTemplate(templateKey);
+export function createVarBar(editor, templateKey, dynamicKeys = null, options = {}) {
+  const defs = varSpecsForTemplate(templateKey, dynamicKeys);
   const vals = collectVarValues(templateKey);
-  let popOpen = false;
-  let popEl = null;
-  let trigger = null;
-
-  const closePop = () => {
-    if (!popOpen) return;
-    popOpen = false;
-    if (popEl) popEl.hidden = true;
-    if (trigger) trigger.setAttribute('aria-expanded', 'false');
-    document.removeEventListener('click', onDocClick, true);
-    document.removeEventListener('keydown', onDocEsc, true);
-  };
-  const onDocClick = (e) => { if (popEl && !popEl.contains(e.target) && e.target !== trigger) closePop(); };
-  const onDocEsc = (e) => { if (e.key === 'Escape') closePop(); };
-  const openPop = () => {
-    if (!popEl) return;
-    popOpen = true;
-    popEl.hidden = false;
-    if (trigger) trigger.setAttribute('aria-expanded', 'true');
-    setTimeout(() => {
-      document.addEventListener('click', onDocClick, true);
-      document.addEventListener('keydown', onDocEsc, true);
-    }, 0);
-  };
+  const closers = [];
+  const closeAll = () => closers.forEach((fn) => fn());
 
   const configChips = defs.config.map((v) => {
     const key = canonicalVarKey(v.key);
     const value = String(vals[key] || '').trim();
     const label = value || `{${key}}`;
     return h('button', {
-      type: 'button', class: `bot-var-chip ${VAR_CLASS[key] || 'var-config'}`,
+      type: 'button', class: `bot-var-chip ${v.css_class || 'var-config'}`,
       title: `插入变量 {${key}}（${v.label || key}）${v.description ? ' · ' + v.description : ''}${value ? ' · 当前内容：' + value : ' · 未配置，显示变量名'}`,
       text: label.length > 20 ? label.slice(0, 20) + '…' : label,
       onmousedown: (e) => e.preventDefault(),
@@ -473,25 +450,73 @@ export function createVarBar(editor, templateKey) {
     });
   });
 
-  if (defs.dynamic.length) {
+  const makePicker = ({ triggerClass, triggerText, triggerTitle, ariaLabel, items, itemClass, onPick }) => {
+    let open = false;
+    let pop = null;
+    let trigger = null;
+    const close = () => {
+      if (!open) return;
+      open = false;
+      if (pop) pop.hidden = true;
+      if (trigger) trigger.setAttribute('aria-expanded', 'false');
+      document.removeEventListener('mousedown', onDocClick, true);
+      document.removeEventListener('keydown', onDocEsc, true);
+    };
+    const onDocClick = (e) => { if (pop && !pop.contains(e.target) && e.target !== trigger) close(); };
+    const onDocEsc = (e) => { if (e.key === 'Escape') close(); };
+    const openPop = () => {
+      if (!pop) return;
+      closeAll();
+      open = true;
+      pop.hidden = false;
+      if (trigger) trigger.setAttribute('aria-expanded', 'true');
+      setTimeout(() => {
+        document.addEventListener('mousedown', onDocClick, true);
+        document.addEventListener('keydown', onDocEsc, true);
+      }, 0);
+    };
+    closers.push(close);
     trigger = h('button', {
-      type: 'button', class: 'bot-var-chip bot-dyn-trigger', text: '＋ 动态变量',
-      title: '插入当前页面的动态变量（由实时数据填充，不可编辑）',
+      type: 'button', class: `bot-var-chip ${triggerClass}`, text: triggerText, title: triggerTitle,
       'aria-haspopup': 'listbox', 'aria-expanded': 'false',
       onmousedown: (e) => e.preventDefault(),
-      onclick: (e) => { e.stopPropagation(); if (popOpen) closePop(); else openPop(); },
+      onclick: (e) => { e.stopPropagation(); if (open) close(); else openPop(); },
     });
-    popEl = h('div', { class: 'bot-dyn-pop', role: 'listbox', 'aria-label': '动态变量列表', hidden: true },
-      defs.dynamic.map((v) => h('button', {
-        type: 'button', class: 'bot-dyn-item', role: 'option', title: v.description || '',
+    pop = h('div', { class: 'bot-dyn-pop', role: 'listbox', 'aria-label': ariaLabel, hidden: true },
+      items.map((v) => h('button', {
+        type: 'button', class: `bot-dyn-item${itemClass ? ' ' + itemClass : ''}`, role: 'option', title: v.description || '',
         onmousedown: (e) => e.preventDefault(),
-        onclick: () => { editor.insertToken(canonicalVarKey(v.key)); closePop(); },
+        onclick: () => { onPick(v); close(); },
       },
         h('span', { class: 'bot-token var-dynamic bot-dyn-token', text: canonicalVarKey(v.key) }),
         h('span', { class: 'bot-dyn-desc', text: v.description || v.label || '' }))));
+    return { trigger, pop };
+  };
+
+  let dynTrigger = null;
+  let dynPop = null;
+  let dataTrigger = null;
+  let dataPop = null;
+  if (defs.dynamic.length) {
+    const picker = makePicker({
+      triggerClass: 'bot-dyn-trigger', triggerText: '＋ 动态变量',
+      triggerTitle: '把动态变量插入页面正文（由实时数据填充，不可编辑）',
+      ariaLabel: '动态变量列表', items: defs.dynamic, itemClass: '',
+      onPick: (v) => editor.insertToken(canonicalVarKey(v.key)),
+    });
+    dynTrigger = picker.trigger; dynPop = picker.pop;
+    if (typeof options.onAddDataSource === 'function') {
+      const dataPicker = makePicker({
+        triggerClass: 'bot-dyn-data-trigger', triggerText: '＋ 数据源',
+        triggerTitle: '仅添加为按钮数据源，不显示在页面正文',
+        ariaLabel: '按钮数据源列表', items: defs.dynamic, itemClass: 'bot-dyn-data-item',
+        onPick: (v) => options.onAddDataSource(canonicalVarKey(v.key)),
+      });
+      dataTrigger = dataPicker.trigger; dataPop = dataPicker.pop;
+    }
   }
 
   return h('div', { class: 'bot-var-bar' },
-    h('div', { class: 'bot-var-chips' }, ...configChips, trigger),
-    popEl);
+    h('div', { class: 'bot-var-chips' }, ...configChips, dynTrigger, dataTrigger),
+    dynPop, dataPop);
 }

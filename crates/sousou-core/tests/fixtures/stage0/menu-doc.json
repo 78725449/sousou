@@ -1,0 +1,231 @@
+{
+  "schema_version": 5,
+  "start_hint_text": "请输入关键词",
+  "pages": {
+    "cmd:bot:start": {
+      "title": "开始",
+      "body_template": "欢迎使用，{品牌}",
+      "inserted_variables": [
+        "热搜词列表",
+        "充值金额",
+        "官方频道链接"
+      ],
+      "enabled": true
+    },
+    "cmd:bot:hotkeys": {
+      "title": "热搜",
+      "body_template": "热搜榜",
+      "inserted_variables": [
+        "热搜词列表"
+      ],
+      "enabled": true
+    },
+    "page:hot": {
+      "title": "热搜页",
+      "body_template": "热搜列表",
+      "inserted_variables": [
+        "热搜词列表",
+        "分类"
+      ],
+      "enabled": true
+    },
+    "page:category-1": {
+      "title": "分类页",
+      "body_template": "分类关键词",
+      "inserted_variables": [
+        "热搜词列表",
+        "广告关键词"
+      ],
+      "enabled": true
+    }
+  },
+  "buttons": [
+    {
+      "id": "btn:start-hot",
+      "page_id": "cmd:bot:start",
+      "label": "🔥 热搜",
+      "icon": "",
+      "slot": 0,
+      "order": 0,
+      "enabled": true,
+      "style": {
+        "button_style": "primary"
+      },
+      "binding": {
+        "kind": "page",
+        "page_id": "page:hot"
+      }
+    },
+    {
+      "id": "btn:start-category",
+      "page_id": "cmd:bot:start",
+      "label": "🧭 分类",
+      "icon": "",
+      "slot": 0,
+      "order": 1,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "page",
+        "page_id": "page:category-1"
+      }
+    },
+    {
+      "id": "btn:start-withdraw",
+      "page_id": "cmd:bot:start",
+      "label": "申请提现",
+      "icon": "",
+      "slot": 1,
+      "order": 0,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "action",
+        "action_id": "wallet.withdraw.request"
+      }
+    },
+    {
+      "id": "btn:start-badge",
+      "page_id": "cmd:bot:start",
+      "label": "领取奖励",
+      "icon": "",
+      "slot": 1,
+      "order": 1,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "action",
+        "action_id": "earn.badge.claim"
+      }
+    },
+    {
+      "id": "btn:start-official",
+      "page_id": "cmd:bot:start",
+      "label": "官方频道",
+      "icon": "",
+      "slot": 2,
+      "order": 0,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "url",
+        "url": "https://t.me/example"
+      }
+    },
+    {
+      "id": "btn:start-keywords",
+      "page_id": "cmd:bot:start",
+      "label": "关键词列表",
+      "icon": "▦",
+      "slot": 3,
+      "order": 0,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "variable",
+        "variable_key": "热搜词列表",
+        "template_key": "keyword_list"
+      }
+    },
+    {
+      "id": "btn:hotkeys-hot",
+      "page_id": "cmd:bot:hotkeys",
+      "label": "🔥 热搜",
+      "icon": "",
+      "slot": 0,
+      "order": 0,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "page",
+        "page_id": "page:hot"
+      }
+    },
+    {
+      "id": "btn:hot-category",
+      "page_id": "page:hot",
+      "label": "影视",
+      "icon": "",
+      "slot": 0,
+      "order": 0,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "page",
+        "page_id": "page:category-1"
+      }
+    },
+    {
+      "id": "btn:hot-back",
+      "page_id": "page:hot",
+      "label": "返回首页",
+      "icon": "",
+      "slot": 0,
+      "order": 1,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "page",
+        "page_id": "cmd:bot:start"
+      }
+    },
+    {
+      "id": "btn:hot-keywords",
+      "page_id": "page:hot",
+      "label": "关键词列表",
+      "icon": "",
+      "slot": 1,
+      "order": 0,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "variable",
+        "variable_key": "热搜词列表",
+        "template_key": "keyword_list"
+      }
+    },
+    {
+      "id": "btn:category-back",
+      "page_id": "page:category-1",
+      "label": "返回热搜",
+      "icon": "",
+      "slot": 0,
+      "order": 0,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "page",
+        "page_id": "page:hot"
+      }
+    },
+    {
+      "id": "btn:category-hot",
+      "page_id": "page:category-1",
+      "label": "再去热搜",
+      "icon": "",
+      "slot": 0,
+      "order": 1,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "page",
+        "page_id": "page:hot"
+      }
+    },
+    {
+      "id": "btn:category-keywords",
+      "page_id": "page:category-1",
+      "label": "分类关键词",
+      "icon": "",
+      "slot": 1,
+      "order": 0,
+      "enabled": true,
+      "style": {},
+      "binding": {
+        "kind": "variable",
+        "variable_key": "热搜词列表",
+        "template_key": "keyword_list"
+      }
+    }
+  ]
+}

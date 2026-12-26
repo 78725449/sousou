@@ -410,3 +410,31 @@ pub async fn owner_growth(engine: &SearchEngine, uid: i64) -> OwnerGrowthData {
     OwnerGrowthData { chats, summary }
 }
 
+
+use crate::context::CapabilityContext;
+
+pub(crate) struct MeAssets {
+    pub(crate) owned: Vec<GroupSettings>,
+    pub(crate) groups: Vec<GroupSettings>,
+    pub(crate) channels: Vec<GroupSettings>,
+}
+
+pub(crate) async fn me_assets(ctx: &dyn CapabilityContext, uid: i64) -> MeAssets {
+    let owned = ctx
+        .engine()
+        .storage
+        .list_group_settings_by_owner(uid)
+        .await
+        .unwrap_or_default();
+    let channels: Vec<GroupSettings> = owned
+        .iter()
+        .filter(|g| g.chat_type.eq_ignore_ascii_case("channel"))
+        .cloned()
+        .collect();
+    let groups: Vec<GroupSettings> = owned
+        .iter()
+        .filter(|g| !g.chat_type.eq_ignore_ascii_case("channel"))
+        .cloned()
+        .collect();
+    MeAssets { owned, groups, channels }
+}

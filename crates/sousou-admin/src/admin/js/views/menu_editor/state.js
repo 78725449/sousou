@@ -1,47 +1,44 @@
-import { api } from '../../core.js';
+﻿import { api } from '../../core.js';
 
 const B62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
-export function randomKey(prefix) {
-  const bytes = new Uint8Array(11);
-  if (globalThis.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+function randomId(prefix) {
+  const bytes = new Uint8Array(10);
+  if (globalThis.crypto?.getRandomValues) crypto.getRandomValues(bytes);
   else for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
   let out = prefix;
-  for (let i = 0; i < 11; i += 1) out += B62[bytes[i] % B62.length];
+  for (let i = 0; i < bytes.length; i += 1) out += B62[bytes[i] % B62.length];
   return out;
 }
-
-export function internalPageKey(nodeKey) { return `p:${nodeKey}`; }
-export function nodeKeyOfPage(pageKey) { return String(pageKey || '').startsWith('p:') ? pageKey.slice(2) : null; }
 
 export const editorState = {
   data: null,
   doc: null,
-  schema: { modules: [], blocks: [], actions: [], system_actions: [] },
+  catalog: { entrypoints: [], actions: [], variables: [] },
+  schema: { body_vars: { config: [] }, input_field_placeholder: '' },
   systemBots: [],
   bot: '',
   hasMenu: false,
   publishedRevision: null,
   revisions: [],
   followersCount: 0,
-  defaultDoc: null,
-  pageKey: 'root',
-  selectedNodeKey: null,
-  selectedBlockKey: null,
-  outlineQuery: '',
+  channelTab: 'bot',
+  command: 'start',
+  expandedPaths: {},
+  currentPageId: null,
+  selectedButtonId: null,
+  previewForPageId: null,
+  docVersion: 0,
   previewMode: 'draft',
   previewUid: 0,
   previewName: '普通用户',
   preview: null,
+  searchPreview: null,
   previewSeq: 0,
-  livePreview: null,
-  nodePreviews: {},
   profileOpen: false,
   profileData: null,
-  profileTouched: false,
-  profileForm: { name: '', short_description: '', description: '' },
   menuButtonOpen: false,
-  lint: null,
+  lint: { ok: true, errors: [], warnings: [] },
   saving: false,
   saveTimer: null,
   onPreview: null,
@@ -49,414 +46,576 @@ export const editorState = {
   onSaved: null,
 };
 
-export function newBlankDoc() {
-  return {
-    schema_version: 3,
-    root_text: '',
-    start_hint_text: '',
-    pages: {
-      root: {
-        page_key: 'root', title: '根菜单', body_template: '', blocks: [],
-        allowed_variables: [], scope_theme: null, style: {}, rule: null, enabled: true,
-      },
-    },
-    nodes: [],
-    actions: {},
-  };
+export function emptyDoc() {
+  return { schema_version: 5, start_hint_text: '', pages: {}, buttons: [] };
 }
 
-export function ensurePage(doc, pageKey, title = '') {
-  if (!doc.pages) doc.pages = {};
-  if (!doc.pages[pageKey]) {
-    doc.pages[pageKey] = {
-      page_key: pageKey, title: title || (pageKey === 'root' ? '根菜单' : '内部页'),
-      body_template: '', blocks: [], allowed_variables: [], scope_theme: null,
-      style: {}, rule: null, enabled: true,
+function normalizeDoc(input) {
+  const src = input && typeof input === 'object' ? input : emptyDoc();
+  if (Number(src.schema_version) !== 5) return null;
+  const doc = {
+    schema_version: 5,
+    start_hint_text: typeof src.start_hint_text === 'string' ? src.start_hint_text : '',
+    pages: {},
+    buttons: [],
+  };
+  for (const [id, raw] of Object.entries(src.pages || {})) {
+    if (!raw || typeof raw !== 'object') continue;
+    doc.pages[id] = {
+      title: typeof raw.title === 'string' ? raw.title : '',
+      body_template: typeof raw.body_template === 'string' ? raw.body_template : '',
+      inserted_variables: Array.isArray(raw.inserted_variables) ? [...new Set(raw.inserted_variables.map(String))] : [],
+      enabled: raw.enabled !== false,
     };
   }
-  return doc.pages[pageKey];
-}
-
-export function ensureDocShape(doc) {
-  const d = doc && typeof doc === 'object' ? doc : newBlankDoc();
-  d.schema_version = d.schema_version || 3;
-  d.root_text = typeof d.root_text === 'string' ? d.root_text : '';
-  d.start_hint_text = typeof d.start_hint_text === 'string' ? d.start_hint_text : '';
-  d.pages = d.pages && typeof d.pages === 'object' ? d.pages : {};
-  d.nodes = Array.isArray(d.nodes) ? d.nodes : [];
-  d.actions = d.actions && typeof d.actions === 'object' ? d.actions : {};
-  ensurePage(d, 'root');
-  // 根欢迎语唯一保存于 root_text；把旧草稿里的 root page.body_template 归并后清掉。
-  const rootPage = d.pages.root;
-  if (rootPage && typeof rootPage.body_template === 'string' && rootPage.body_template.trim()) {
-    if (!d.root_text.trim()) d.root_text = rootPage.body_template;
-    delete rootPage.body_template;
+  const seen = new Set();
+  for (const raw of Array.isArray(src.buttons) ? src.buttons : []) {
+    if (!raw || !raw.id || seen.has(raw.id)) continue;
+    seen.add(raw.id);
+    const b = raw.binding && typeof raw.binding === 'object' ? raw.binding : { kind: 'unbound' };
+    let binding = { kind: 'unbound' };
+    if (b.kind === 'page' && b.page_id) binding = { kind: 'page', page_id: String(b.page_id) };
+    else if (b.kind === 'action' && b.action_id) binding = { kind: 'action', action_id: String(b.action_id) };
+    else if (b.kind === 'url') binding = { kind: 'url', url: String(b.url || '') };
+    else if (b.kind === 'variable' && b.variable_key && b.template_key) {
+      binding = { kind: 'variable', variable_key: String(b.variable_key), template_key: String(b.template_key) };
+    }
+    doc.buttons.push({
+      id: String(raw.id), page_id: String(raw.page_id || ''), label: String(raw.label || ''),
+      icon: String(raw.icon || ''), slot: Number.isFinite(Number(raw.slot)) ? Math.trunc(Number(raw.slot)) : 0,
+      order: Number.isFinite(Number(raw.order)) ? Math.trunc(Number(raw.order)) : 0,
+      enabled: raw.enabled !== false,
+      style: raw.style && typeof raw.style === 'object' ? raw.style : {},
+      rule: raw.rule ?? null,
+      binding,
+    });
   }
-  for (const n of d.nodes) {
-    if (!n.page_key) n.page_key = 'root';
-    if (!n.style || typeof n.style !== 'object') n.style = {};
-    if (!('enabled' in n)) n.enabled = true;
-    if (!n.trigger) n.trigger = 'inline';
+  return doc;
+}
+
+export function pageById(id) { return editorState.doc?.pages?.[id] || null; }
+export function buttonById(id) { return (editorState.doc?.buttons || []).find((b) => b.id === id) || null; }
+
+export function buttonsOfPage(pageId) {
+  return (editorState.doc?.buttons || [])
+    .filter((b) => b.page_id === pageId)
+    .sort((a, b) => (a.slot - b.slot) || (a.order - b.order) || a.id.localeCompare(b.id));
+}
+
+function normalizePageOrder(pageId) {
+  const rows = new Map();
+  for (const b of buttonsOfPage(pageId)) {
+    if (!rows.has(b.slot)) rows.set(b.slot, []);
+    rows.get(b.slot).push(b);
   }
-  return d;
+  for (const list of rows.values()) list.forEach((b, i) => { b.order = i; });
 }
 
-export function currentBot() {
-  return editorState.bot;
+function scopeForChannel(channel) {
+  if (channel === 'channel') return 'channel';
+  if (channel === 'group') return 'group';
+  return 'bot';
 }
 
-export async function loadBotMenu(bot) {
-  editorState.previewSeq = (editorState.previewSeq || 0) + 1;
-  const q = bot ? `?bot=${encodeURIComponent(bot)}` : '';
-  const [data, runtimeSchema] = await Promise.all([
-    api(`/api/admin/bot-menu${q}`),
-    api('/api/admin/orchestration-schema').catch(() => ({})),
-  ]);
-  editorState.data = data;
-  editorState.schema = {
-    ...(data.schema || { modules: [], blocks: [], actions: [], system_actions: [] }),
-    body_vars: runtimeSchema.body_vars || { config: [], dynamic: [] },
-    body_templates: runtimeSchema.body_templates || {},
-    page_template_keys: runtimeSchema.page_template_keys || {},
-    reply_keyboard: Array.isArray(runtimeSchema.reply_keyboard) ? runtimeSchema.reply_keyboard : [],
-    input_field_placeholder: runtimeSchema.input_field_placeholder || '🔍 输入关键词搜索...',
+export function commandsForChannel(channel) {
+  const scope = scopeForChannel(channel);
+  return (editorState.catalog.entrypoints || [])
+    .filter((e) => e.kind === 'menu' && e.scope === scope)
+    .sort((a, b) => (a.order || 0) - (b.order || 0) || a.command.localeCompare(b.command));
+}
+
+function entryForCommand(command, channel = editorState.channelTab) {
+  const name = String(command || '').replace(/^\//, '').toLowerCase();
+  return commandsForChannel(channel).find((e) => e.command === name) || null;
+}
+
+export function commandPageId(command, channel = editorState.channelTab) {
+  const entry = entryForCommand(command, channel);
+  return entry?.target?.kind === 'page' ? entry.target.page_id : null;
+}
+
+export function allPages() {
+  return Object.entries(editorState.doc?.pages || {}).map(([id, page]) => ({ id, ...page }));
+}
+
+export function pageLabel(pageId) {
+  const page = pageById(pageId);
+  if (!page) return pageId || '';
+  return page.title?.trim() || pageId;
+}
+
+export function variableByKey(key) { return (editorState.catalog.variables || []).find((v) => v.key === key) || null; }
+export function variableTemplates(key) { return variableByKey(key)?.templates || []; }
+export function templateTitle(variableKey, templateKey) {
+  const t = variableTemplates(variableKey).find((x) => x.key === templateKey);
+  return t?.title || templateKey || variableKey;
+}
+
+export function labelOfButton(b) {
+  const raw = String(b?.label || '').trim();
+  return raw || '未命名';
+}
+
+export function bindingPrefix(binding) {
+  switch (binding?.kind) {
+    case 'page': return '页面·';
+    case 'action': return '动作·';
+    case 'variable': return '变量·';
+    case 'url': return '链接·';
+    default: return '按钮·';
+  }
+}
+
+export function branchIsOpen(key) {
+  return Object.values(editorState.expandedPaths || {}).some((path) => Array.isArray(path) && path.includes(key));
+}
+
+export function setBranchPath(commandKey, fullPath, open) {
+  if (!editorState.expandedPaths) editorState.expandedPaths = {};
+  if (!open) {
+    const cur = editorState.expandedPaths[commandKey] || [];
+    const leaf = fullPath[fullPath.length - 1];
+    const idx = cur.indexOf(leaf);
+    editorState.expandedPaths[commandKey] = idx >= 0 ? cur.slice(0, idx) : cur.filter((k) => !fullPath.includes(k));
+  } else {
+    editorState.expandedPaths[commandKey] = [...fullPath];
+  }
+}
+
+function currentCommandKey() {
+  return `cmd:${editorState.channelTab}:${editorState.command}`;
+}
+
+function findPagePath(rootId, targetId) {
+  if (!rootId || !targetId || !pageById(rootId) || !pageById(targetId)) return null;
+  if (rootId === targetId) return { pagePath: [rootId], branchKeys: [] };
+  const queue = [[rootId, [rootId], []]];
+  const seen = new Set([rootId]);
+  while (queue.length) {
+    const [pageId, pagePath, branches] = queue.shift();
+    for (const edge of buttonsOfPage(pageId)) {
+      if (edge.binding?.kind !== 'page') continue;
+      const target = edge.binding.page_id;
+      if (!target || seen.has(target) || !pageById(target)) continue;
+      const branchKey = `btn:${edge.id}@${pagePath.join('/')}`;
+      const nextBranches = [...branches, branchKey];
+      if (target === targetId) return { pagePath: [...pagePath, target], branchKeys: nextBranches };
+      seen.add(target);
+      queue.push([target, [...pagePath, target], nextBranches]);
+    }
+  }
+  return null;
+}
+
+function expandPagePath(pageId) {
+  if (!pageId || !pageById(pageId)) return false;
+  const cmdKey = currentCommandKey();
+  const rootId = commandPageId(editorState.command, editorState.channelTab);
+  const path = findPagePath(rootId, pageId);
+  if (!path) return false;
+  editorState.expandedPaths = { ...(editorState.expandedPaths || {}), [cmdKey]: [cmdKey, ...path.branchKeys] };
+  return true;
+}
+
+export function navigateToPage(pageId, opts = {}) {
+  editorState.searchPreview = null;
+  const id = pageId && pageById(pageId) ? pageId : null;
+  editorState.currentPageId = id;
+  editorState.selectedButtonId = null;
+  if (!id) return null;
+  if (opts.command) {
+    editorState.command = String(opts.command).replace(/^\//, '').toLowerCase();
+  } else if (opts.switchCommand !== false) {
+    const owner = ownerCommandOfPage(id);
+    if (owner) { editorState.channelTab = owner.channel; editorState.command = owner.command; }
+  }
+  if (opts.expand !== false) expandPagePath(id);
+  return id;
+}
+
+export function selectCommandPage(command, opts = {}) {
+  const ch = opts.channel || editorState.channelTab;
+  editorState.searchPreview = null;
+  if (ch !== editorState.channelTab) {
+    editorState.channelTab = ch;
+    editorState.expandedPaths = {};
+  }
+  editorState.command = String(command || '').replace(/^\//, '').toLowerCase();
+  const pageId = commandPageId(editorState.command, editorState.channelTab);
+  if (pageId && pageById(pageId)) {
+    editorState.currentPageId = pageId;
+    editorState.selectedButtonId = null;
+    if (opts.expand) {
+      const cmdKey = currentCommandKey();
+      editorState.expandedPaths = { ...(editorState.expandedPaths || {}), [cmdKey]: [cmdKey] };
+    }
+    return pageId;
+  }
+  editorState.currentPageId = null;
+  editorState.selectedButtonId = null;
+  return null;
+}
+
+export function selectButton(buttonId) {
+  editorState.searchPreview = null;
+  const b = buttonById(buttonId);
+  if (!b) return;
+  editorState.selectedButtonId = b.id;
+  editorState.currentPageId = b.page_id;
+  const owner = ownerCommandOfPage(b.page_id);
+  if (owner) { editorState.channelTab = owner.channel; editorState.command = owner.command; }
+  expandPagePath(b.page_id);
+}
+
+export function deriveView() {
+  const currentPageId = editorState.currentPageId;
+  const rawPage = currentPageId ? pageById(currentPageId) : null;
+  const selectedButton = editorState.selectedButtonId ? buttonById(editorState.selectedButtonId) : null;
+  return {
+    currentPageId: rawPage ? currentPageId : null,
+    currentPage: rawPage ? { id: currentPageId, ...rawPage } : null,
+    currentButtons: rawPage ? buttonsOfPage(currentPageId) : [],
+    selectedButtonId: selectedButton?.id || null,
+    selectedButton,
+    command: editorState.command,
+    channel: editorState.channelTab,
   };
-  editorState.systemBots = Array.isArray(data.system_bots) ? data.system_bots : [];
-  editorState.bot = data.bot_username || bot || '';
-  editorState.hasMenu = Boolean(data.has_menu);
-  editorState.publishedRevision = data.published_revision ?? null;
-  editorState.revisions = Array.isArray(data.revisions) ? data.revisions : [];
-  editorState.followersCount = Number(data.followers_count) || 0;
-  editorState.defaultDoc = data.default_doc || null;
-  editorState.lint = data.lint && typeof data.lint === 'object' ? data.lint : null;
-  editorState.doc = data.has_menu ? ensureDocShape(data.draft_doc) : null;
-  editorState.pageKey = 'root';
-  editorState.selectedNodeKey = null;
-  editorState.selectedBlockKey = null;
-  editorState.preview = null;
-  editorState.livePreview = null;
-  editorState.nodePreviews = {};
-  editorState.profileOpen = false;
-  editorState.profileData = null;
-  editorState.profileTouched = false;
-  editorState.profileForm = { name: '', short_description: '', description: '' };
-  editorState._profileLoading = false;
-  editorState._profileLoadError = '';
-  editorState.menuButtonOpen = false;
-  // 头像资料页全局一份：提前拉取，点开头像立即有内容，不把“点不开”赌在点击后的请求上。
-  if (editorState.bot) {
-    api('/api/admin/bot-profile').then((profileData) => {
-      editorState.profileData = profileData;
-      editorState._profileLoadError = '';
-      if (!editorState.profileTouched) editorState.profileForm = { ...((profileData && profileData.profile) || {}) };
-    }).catch(() => {});
-  }
-  return data;
 }
 
-export async function flushPendingSave() {
-  if (editorState.saveTimer) {
-    clearTimeout(editorState.saveTimer);
-    editorState.saveTimer = null;
-    await saveNow().catch(() => {});
-    return;
+function ownerCommandOfPage(pageId) {
+  for (const channel of ['bot', 'channel', 'group']) {
+    const entry = commandsForChannel(channel).find((e) => e.target?.kind === 'page' && e.target.page_id === pageId);
+    if (entry) return { command: entry.command, channel };
   }
-  let guard = 0;
-  while (editorState.saving && guard < 100) {
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    guard += 1;
+  return null;
+}
+
+export function setChannel(channel) {
+  editorState.searchPreview = null;
+  editorState.channelTab = channel;
+  editorState.expandedPaths = {};
+  const cmds = commandsForChannel(channel);
+  if (!cmds.some((c) => c.command === editorState.command)) {
+    editorState.command = cmds[0]?.command || '';
   }
+  selectCommandPage(editorState.command, { channel, expand: false });
+}
+
+export function createReplyPageForCommand(command = editorState.command) {
+  const doc = editorState.doc || (editorState.doc = emptyDoc());
+  const pageId = commandPageId(command);
+  if (!pageId) return null;
+  if (!doc.pages[pageId]) {
+    const entry = entryForCommand(command);
+    doc.pages[pageId] = { title: entry?.title || `/${command}`, body_template: '', inserted_variables: [], enabled: true };
+    markChanged();
+  }
+  selectCommandPage(command, { expand: true });
+  return doc.pages[pageId];
+}
+
+export function createButton(pageId, anchorId = null, binding = { kind: 'unbound' }) {
+  const doc = editorState.doc || (editorState.doc = emptyDoc());
+  if (!doc.pages[pageId]) return null;
+  let slot = 0;
+  if (anchorId) {
+    const anchor = buttonById(anchorId);
+    if (anchor && anchor.page_id === pageId) {
+      slot = anchor.slot + 1;
+      for (const b of doc.buttons) {
+        if (b.page_id === pageId && b.slot >= slot) b.slot += 1;
+      }
+    } else {
+      slot = Math.max(-1, ...buttonsOfPage(pageId).map((b) => b.slot)) + 1;
+    }
+  } else {
+    slot = Math.max(-1, ...buttonsOfPage(pageId).map((b) => b.slot)) + 1;
+  }
+  const b = {
+    id: randomId('btn:'), page_id: pageId, label: '新按钮', icon: '', slot, order: 0,
+    enabled: true, style: {}, rule: null, binding: { ...binding },
+  };
+  doc.buttons.push(b);
+  normalizePageOrder(pageId);
+  selectButton(b.id);
+  markChanged();
+  return b;
+}
+
+export function createVariableButton(pageId, variableKey, templateKey, anchorId = null) {
+  return createButton(pageId, anchorId, { kind: 'variable', variable_key: variableKey, template_key: templateKey });
+}
+
+export function createPageFromButton(buttonId) {
+  const b = buttonById(buttonId);
+  if (!b) return null;
+  const doc = editorState.doc;
+  const id = randomId('page:');
+  doc.pages[id] = {
+    title: String(b.label || '页面').trim() || '页面',
+    body_template: '', inserted_variables: [], enabled: true,
+  };
+  b.binding = { kind: 'page', page_id: id };
+  markChanged();
+  return id;
+}
+
+export function duplicateButton(buttonId) {
+  const doc = editorState.doc;
+  const src = buttonById(buttonId);
+  if (!doc || !src) return null;
+  const slot = src.slot + 1;
+  for (const b of doc.buttons) if (b.page_id === src.page_id && b.slot >= slot) b.slot += 1;
+  const copy = {
+    ...JSON.parse(JSON.stringify(src)), id: randomId('btn:'), slot, order: 0,
+    label: `${src.label} 副本`,
+  };
+  doc.buttons.push(copy);
+  normalizePageOrder(src.page_id);
+  selectButton(copy.id);
+  markChanged();
+  return copy;
+}
+
+export function removeButton(buttonId) {
+  const doc = editorState.doc;
+  const b = buttonById(buttonId);
+  if (!doc || !b) return;
+  doc.buttons = doc.buttons.filter((x) => x.id !== buttonId);
+  normalizePageOrder(b.page_id);
+  if (editorState.selectedButtonId === buttonId) {
+    editorState.selectedButtonId = null;
+    editorState.currentPageId = b.page_id;
+  }
+  markChanged();
+}
+
+export function toggleHidden(buttonId) {
+  const b = buttonById(buttonId);
+  if (!b) return;
+  b.enabled = b.enabled === false;
+  markChanged();
+}
+
+export function moveButton(buttonId, targetId, placement = 'after') {
+  const doc = editorState.doc;
+  const src = buttonById(buttonId);
+  const target = buttonById(targetId);
+  if (!doc || !src || !target || src.id === target.id || src.page_id !== target.page_id) return;
+  src.slot = target.slot;
+  src.order = target.order + (placement === 'before' ? -0.5 : 0.5);
+  normalizePageOrder(src.page_id);
+  markChanged();
+}
+
+export function setButtonLabel(buttonId, label) {
+  const b = buttonById(buttonId);
+  if (!b) return;
+  b.label = label;
+  markChanged();
+}
+
+export function setButtonBinding(buttonId, binding) {
+  const b = buttonById(buttonId);
+  if (!b) return;
+  b.binding = binding;
+  if (binding.kind === 'page' && binding.page_id) {
+    // initial page name inherited from button label at creation time; do not rename existing target
+  }
+  markChanged();
+}
+
+export function setPageTitle(pageId, title) {
+  const page = pageById(pageId);
+  if (page) { page.title = title; markChanged(); }
+}
+
+export function setPageBody(pageId, body) {
+  const page = pageById(pageId);
+  if (!page) return;
+  page.body_template = body;
+  syncInsertedVariables(pageId, body);
+  markChanged();
+}
+
+function syncInsertedVariables(pageId, body) {
+  const page = pageById(pageId);
+  if (!page) return;
+  const known = new Set((editorState.catalog.variables || []).map((v) => v.key));
+  const re = /\{([^{}\n]{1,32})\}/g;
+  let m;
+  while ((m = re.exec(String(body || '')))) {
+    const key = m[1].trim();
+    if (known.has(key) && !page.inserted_variables.includes(key)) page.inserted_variables.push(key);
+  }
+}
+
+export function addInsertedVariable(pageId, key) {
+  const page = pageById(pageId);
+  if (!page) return;
+  if (!page.inserted_variables.includes(key)) page.inserted_variables.push(key);
+  markChanged();
+}
+
+export function removeInsertedVariable(pageId, key) {
+  const page = pageById(pageId);
+  if (!page) return;
+  page.inserted_variables = page.inserted_variables.filter((k) => k !== key);
+  markChanged();
+}
+
+
+export async function loadBotMenu(bot = '') {
+  const qs = new URLSearchParams();
+  if (bot) qs.set('bot', bot);
+  const res = await api(`/api/admin/bot-menu${qs.toString() ? `?${qs}` : ''}`);
+  editorState.data = res;
+  editorState.systemBots = res.system_bots || [];
+  editorState.bot = res.bot_username || '';
+  editorState.hasMenu = Boolean(res.has_menu);
+  editorState.publishedRevision = res.published_revision ?? null;
+  editorState.revisions = res.revisions || [];
+  editorState.followersCount = res.followers_count || 0;
+  editorState.catalog = res.catalog || { entrypoints: [], actions: [], variables: [] };
+  editorState.schema = res.schema || editorState.schema;
+  editorState.lint = res.lint || { ok: true, errors: [], warnings: [] };
+  editorState.doc = res.has_menu ? normalizeDoc(res.draft_doc) : null;
+  editorState.expandedPaths = {};
+  editorState.searchPreview = null;
+  editorState.preview = null;
+  editorState.previewForPageId = null;
+  editorState.docVersion = 0;
+  const commands = commandsForChannel(editorState.channelTab);
+  if (!commands.some((c) => c.command === editorState.command)) editorState.command = commands[0]?.command || '';
+  selectCommandPage(editorState.command, { channel: editorState.channelTab, expand: false });
+  return res;
 }
 
 export async function selectBot(bot) {
-  if (bot && bot !== editorState.bot) await flushPendingSave();
   await loadBotMenu(bot);
-  if (editorState.doc) await refreshPreview();
-  editorState.onPreview?.();
-}
-
-export function ensureDoc() {
-  if (!editorState.doc) {
-    editorState.doc = newBlankDoc();
-  }
-  return ensureDocShape(editorState.doc);
-}
-
-export function nodeByKey(key) {
-  return (editorState.doc?.nodes || []).find((n) => n.node_key === key) || null;
-}
-
-export function childrenOf(pageKey) {
-  const nodes = (editorState.doc?.nodes || []).filter((n) => n.page_key === pageKey);
-  nodes.sort((a, b) => (Number(a.slot) || 0) - (Number(b.slot) || 0)
-    || (Number(a.order) || 0) - (Number(b.order) || 0)
-    || String(a.node_key).localeCompare(String(b.node_key)));
-  return nodes;
-}
-
-export function hasChildren(nodeKey) {
-  const pk = internalPageKey(nodeKey);
-  return Boolean(editorState.doc?.pages?.[pk])
-    || (editorState.doc?.nodes || []).some((n) => n.page_key === pk);
-}
-
-export function nodeDepth(nodeKey, guard = 0) {
-  const node = nodeByKey(nodeKey);
-  if (!node || guard > 16) return 0;
-  if (!node.page_key || node.page_key === 'root') return 1;
-  const parentKey = nodeKeyOfPage(node.page_key);
-  if (!parentKey) return 1;
-  return nodeDepth(parentKey, guard + 1) + 1;
-}
-
-export function nodeAction(node) {
-  if (!node || !node.action_key) return null;
-  return editorState.doc?.actions?.[node.action_key] || null;
-}
-
-export function moduleTheme(moduleKey) {
-  if (!moduleKey) return null;
-  if (moduleKey === 'system') return 'system';
-  const mod = (editorState.schema.modules || []).find((m) => m.key === moduleKey);
-  return mod?.theme || moduleKey;
-}
-
-export function scopeTheme(pageKey, guard = 0) {
-  if (!pageKey || pageKey === 'root' || guard > 12) return null;
-  const page = editorState.doc?.pages?.[pageKey];
-  if (page?.scope_theme) return page.scope_theme;
-  const ownerKey = nodeKeyOfPage(pageKey);
-  if (!ownerKey) return null;
-  const owner = nodeByKey(ownerKey);
-  if (!owner) return null;
-  const action = nodeAction(owner);
-  if (action?.module_key) return moduleTheme(action.module_key);
-  return scopeTheme(owner.page_key, guard + 1);
-}
-
-export function allowedVariables(pageKey) {
-  const page = editorState.doc?.pages?.[pageKey];
-  const own = Array.isArray(page?.allowed_variables) ? page.allowed_variables : [];
-  const fromSchema = [];
-  for (const mod of editorState.schema.modules || []) {
-    for (const p of mod.pages || []) {
-      if (p.page_key === pageKey) fromSchema.push(...(p.variables || []));
-    }
-  }
-  return [...new Set([...own, ...fromSchema])];
-}
-
-export function allChoices(pageKey) {
-  const scope = scopeTheme(pageKey);
-  const out = [];
-  for (const a of editorState.schema.actions || []) {
-    if (scope && a.theme !== scope && a.theme !== 'system') continue;
-    out.push({ ...a, label: a.title });
-  }
-  for (const a of editorState.schema.system_actions || []) out.push({ ...a, label: a.title });
-  return out;
-}
-
-export function findActionSpec(moduleKey, verb, target) {
-  const all = [...(editorState.schema.actions || []), ...(editorState.schema.system_actions || [])];
-  return all.find((a) => a.module_key === moduleKey && a.verb === verb && (a.target || '') === (target || '')) || null;
-}
-
-export function genActionRefFromChoice(choice, existingKey = null) {
-  return {
-    key: existingKey || randomKey('x'),
-    module_key: choice.module_key || 'system',
-    verb: choice.verb,
-    target: choice.target || '',
-    params: choice.default_params && typeof choice.default_params === 'object' ? JSON.parse(JSON.stringify(choice.default_params)) : {},
-    confirm: false,
-  };
-}
-
-export function assignAction(node, ref) {
-  if (!node || !editorState.doc) return;
-  if (node.action_key && node.action_key !== ref?.key) {
-    const stillUsed = editorState.doc.nodes.some((n) => n !== node && n.action_key === node.action_key);
-    if (!stillUsed) delete editorState.doc.actions[node.action_key];
-  }
-  if (!ref) { node.action_key = null; return; }
-  editorState.doc.actions[ref.key] = ref;
-  node.action_key = ref.key;
-}
-
-export function clearNodeAction(node) {
-  if (!node) return;
-  if (node.action_key) {
-    const stillUsed = editorState.doc.nodes.some((n) => n !== node && n.action_key === node.action_key);
-    if (!stillUsed) delete editorState.doc.actions[node.action_key];
-  }
-  node.action_key = null;
-}
-
-export function nextPosition(pageKey, { slot = null, order = null, afterNodeKey = null, newRow = false } = {}) {
-  const siblings = childrenOf(pageKey);
-  if (afterNodeKey) {
-    const idx = siblings.findIndex((n) => n.node_key === afterNodeKey);
-    if (idx >= 0) {
-      const after = siblings[idx];
-      if (newRow) return { slot: (Number(after.slot) || 0) + 1, order: 10 };
-      const sameRow = siblings.filter((n) => Number(n.slot) === Number(after.slot));
-      const maxOrder = Math.max(0, ...sameRow.map((n) => Number(n.order) || 0));
-      return { slot: Number(after.slot) || 0, order: maxOrder + 10 };
-    }
-  }
-  if (slot != null && order != null) return { slot: Number(slot), order: Number(order) };
-  const maxSlot = Math.max(-1, ...siblings.map((n) => Number(n.slot) || 0));
-  const last = siblings.filter((n) => (Number(n.slot) || 0) === maxSlot);
-  if (siblings.length && !newRow) {
-    return { slot: maxSlot, order: Math.max(0, ...last.map((n) => Number(n.order) || 0)) + 10 };
-  }
-  return { slot: maxSlot + 1, order: 10 };
-}
-
-export function addNode(pageKey, opts = {}) {
-  const doc = ensureDoc();
-  ensurePage(doc, pageKey);
-  const pos = opts.position || nextPosition(pageKey, opts);
-  const node = {
-    node_key: randomKey('n'),
-    page_key: pageKey,
-    slot: pos.slot,
-    order: pos.order,
-    label: opts.label || '',
-    icon: opts.icon || '',
-    trigger: opts.trigger || 'inline',
-    action_key: null,
-    style: opts.style || {},
-    rule: opts.rule || null,
-    enabled: opts.enabled !== false,
-  };
-  doc.nodes.push(node);
-  if (opts.ref) assignAction(node, opts.ref);
-  return node;
-}
-
-export function removeNode(nodeKey) {
-  const doc = ensureDoc();
-  const doomed = new Set([nodeKey]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const n of doc.nodes) {
-      const parentKey = nodeKeyOfPage(n.page_key);
-      if (parentKey && doomed.has(parentKey) && !doomed.has(n.node_key)) {
-        doomed.add(n.node_key); changed = true;
-      }
-    }
-  }
-  const usedActions = new Set(doc.nodes.filter((n) => !doomed.has(n.node_key)).map((n) => n.action_key).filter(Boolean));
-  for (const n of doc.nodes) {
-    if (doomed.has(n.node_key) && n.action_key && !usedActions.has(n.action_key)) delete doc.actions[n.action_key];
-  }
-  doc.nodes = doc.nodes.filter((n) => !doomed.has(n.node_key));
-  for (const k of [...doomed]) {
-    delete doc.pages[internalPageKey(k)];
-    if (editorState.pageKey === internalPageKey(k)) editorState.pageKey = 'root';
-    if (editorState.selectedNodeKey === k) editorState.selectedNodeKey = null;
-  }
-}
-
-export function duplicateNode(nodeKey, opts = {}) {
-  const doc = ensureDoc();
-  const src = nodeByKey(nodeKey);
-  if (!src) return null;
-  const cloneInto = (source, pageKey, pos) => {
-    const node = addNode(pageKey, {
-      ...pos,
-      enabled: source.enabled !== false,
-      label: source.label, icon: source.icon, trigger: source.trigger,
-      style: JSON.parse(JSON.stringify(source.style || {})),
-      rule: source.rule ? JSON.parse(JSON.stringify(source.rule)) : null,
-    });
-    const action = nodeAction(source);
-    if (action) {
-      const ref = { ...JSON.parse(JSON.stringify(action)), key: randomKey('x') };
-      assignAction(node, ref);
-    }
-    const oldPk = internalPageKey(source.node_key);
-    const newPk = internalPageKey(node.node_key);
-    if (doc.pages[oldPk]) {
-      doc.pages[newPk] = JSON.parse(JSON.stringify(doc.pages[oldPk]));
-      doc.pages[newPk].page_key = newPk;
-      for (const child of childrenOf(oldPk)) {
-        cloneInto(child, newPk, { position: { slot: Number(child.slot) || 0, order: Number(child.order) || 0 } });
-      }
-    }
-    return node;
-  };
-  return cloneInto(src, src.page_key, opts);
-}
-
-export function convertToContainer(node) {
-  const doc = ensureDoc();
-  const action = nodeAction(node);
-  const inherited = scopeTheme(node.page_key);
-  const openedTheme = action?.module_key ? moduleTheme(action.module_key) : inherited;
-  clearNodeAction(node);
-  const pk = internalPageKey(node.node_key);
-  const page = ensurePage(doc, pk, node.label || '内部页');
-  if (!page.scope_theme) page.scope_theme = openedTheme || null;
-  return pk;
-}
-
-export function pathTrail(pageKey) {
-  const trail = [];
-  let cur = pageKey || 'root';
-  let guard = 0;
-  while (cur && cur !== 'root' && guard < 16) {
-    const ownerKey = nodeKeyOfPage(cur);
-    const owner = ownerKey ? nodeByKey(ownerKey) : null;
-    if (owner) trail.unshift(owner);
-    cur = owner?.page_key || 'root';
-    guard += 1;
-  }
-  return trail;
-}
-
-export function previewTarget() {
-  return { page_key: editorState.pageKey || 'root' };
+  editorState.preview = null;
 }
 
 export async function refreshPreview() {
   const seq = (editorState.previewSeq = (editorState.previewSeq || 0) + 1);
-  if (!editorState.bot || !editorState.hasMenu) {
+  const pageId = editorState.currentPageId || null;
+  if (!editorState.bot || !editorState.hasMenu || !pageId || editorState.lint?.ok === false) {
     editorState.preview = null;
+    editorState.previewForPageId = null;
     editorState.onPreview?.();
     return;
   }
   const bot = editorState.bot;
-  const target = previewTarget();
-  const qs = new URLSearchParams({ bot, mode: editorState.previewMode || 'draft', uid: '0', name: '超级管理员' });
-  if (target.node_key) qs.set('node_key', target.node_key);
-  else if (target.page_key && target.page_key !== 'root') qs.set('page_key', target.page_key);
+  const qs = new URLSearchParams({
+    bot, mode: editorState.previewMode || 'draft', uid: String(editorState.previewUid || 0),
+    name: editorState.previewName || '普通用户', page_id: pageId,
+  });
   try {
     const res = await api(`/api/admin/menu-preview?${qs.toString()}`);
-    if (seq !== editorState.previewSeq || bot !== editorState.bot) return;
-    editorState.preview = res.kind === 'root' ? res.root : res.page;
-  } catch (e) {
-    if (seq !== editorState.previewSeq || bot !== editorState.bot) return;
-    editorState.preview = { text: `预览加载失败：${e?.message || e}`, rows: [] };
+    if (seq !== editorState.previewSeq || bot !== editorState.bot || editorState.currentPageId !== pageId) return;
+    editorState.preview = res.kind === 'page' ? res.page : null;
+    editorState.previewForPageId = editorState.preview ? pageId : null;
+  } catch {
+    if (seq !== editorState.previewSeq || bot !== editorState.bot || editorState.currentPageId !== pageId) return;
+    editorState.preview = null;
+    editorState.previewForPageId = null;
   }
   editorState.onPreview?.();
 }
 
-export async function saveNow() {
+function previewPlainText(raw) {
+  if (!raw) return '';
+  const el = document.createElement('div');
+  el.innerHTML = String(raw);
+  return (el.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+export async function previewAction(actionId, opts = {}) {
+  if (!editorState.bot) return { kind: 'none', text: '' };
+  const pageId = opts.pageId || editorState.currentPageId || null;
+  const qs = new URLSearchParams({
+    bot: editorState.bot, mode: editorState.previewMode || 'draft',
+    uid: String(editorState.previewUid || 0), name: editorState.previewName || '普通用户',
+    action: actionId,
+  });
+  if (pageId) qs.set('page_id', pageId);
+  if (opts.regionKey) qs.set('region_key', opts.regionKey);
+  if (opts.inputs && Object.keys(opts.inputs).length) qs.set('inputs', JSON.stringify(opts.inputs));
+  try {
+    const res = await api(`/api/admin/menu-preview?${qs.toString()}`);
+    const kind = res.kind || 'none';
+    const out = {
+      kind, page: res.page || null, text: previewPlainText(res.text || ''),
+      toast: previewPlainText(res.toast || ''), cancelLabel: res.cancel_label || '',
+      scope: res.scope || '', regionKey: res.region_key || '', inputs: res.inputs || {},
+    };
+    if ((kind === 'page' || kind === 'refresh') && res.page) {
+      editorState.preview = res.page;
+      editorState.previewForPageId = editorState.currentPageId;
+      editorState.onPreview?.();
+    }
+    return out;
+  } catch (e) {
+    return { kind: 'none', text: `预览暂时不可用：${e?.message || e}` };
+  }
+}
+
+export async function previewContinuation(regionKey, inputs) {
+  const pageId = editorState.currentPageId || null;
+  if (!editorState.bot || !pageId || !regionKey) return null;
+  const runtimeInputs = { [regionKey]: inputs || {} };
+  const qs = new URLSearchParams({
+    bot: editorState.bot, mode: editorState.previewMode || 'draft',
+    uid: String(editorState.previewUid || 0), name: editorState.previewName || '普通用户',
+    page_id: pageId, runtime_inputs: JSON.stringify(runtimeInputs),
+  });
+  try {
+    const res = await api(`/api/admin/menu-preview?${qs.toString()}`);
+    if (res.kind === 'page' && res.page) {
+      editorState.preview = res.page;
+      editorState.previewForPageId = pageId;
+      editorState.onPreview?.();
+      return res.page;
+    }
+  } catch { /* fall through */ }
+  return null;
+}
+
+export async function simulateSearch(text) {
+  if (!text.trim()) return { text: '', page: null };
+  try {
+    const res = await api('/api/admin/bot-simulate', {
+      method: 'POST',
+      body: { text, uid: editorState.previewUid || 0, name: editorState.previewName || '普通用户' },
+    });
+    editorState.searchPreview = { text, page: res?.page || null };
+    return editorState.searchPreview;
+  } catch (e) {
+    editorState.searchPreview = { text, page: null, error: e?.message || String(e) };
+    return editorState.searchPreview;
+  }
+}
+
+async function saveNow() {
   if (!editorState.bot || !editorState.doc) return null;
-  const doc = ensureDoc();
+  const sentVersion = editorState.docVersion || 0;
+  const sendingDoc = editorState.doc;
   editorState.saving = true;
   try {
     const res = await api(`/api/admin/bot-menu/${encodeURIComponent(editorState.bot)}/draft`, {
-      method: 'POST', body: { doc },
+      method: 'POST', body: { doc: sendingDoc },
     });
     editorState.hasMenu = true;
-    editorState.lint = res.lint || null;
-    editorState.onLint?.(editorState.lint);
-    await refreshPreview();
+    if ((editorState.docVersion || 0) === sentVersion) {
+      editorState.doc = normalizeDoc(res.draft_doc) || editorState.doc;
+      editorState.lint = res.lint || { ok: true, errors: [], warnings: [] };
+      editorState.onLint?.(editorState.lint);
+      await refreshPreview();
+    } else {
+      editorState.lint = res.lint || editorState.lint;
+      editorState.onLint?.(editorState.lint);
+      scheduleSave();
+    }
     return res;
   } finally {
     editorState.saving = false;
@@ -464,45 +623,28 @@ export async function saveNow() {
   }
 }
 
-export function scheduleSave() {
+function scheduleSave() {
   if (editorState.saveTimer) clearTimeout(editorState.saveTimer);
-  editorState.saveTimer = setTimeout(() => { saveNow().catch(() => {}); }, 320);
+  editorState.saveTimer = setTimeout(() => { saveNow().catch(() => {}); }, 380);
 }
 
 export function markChanged() {
   editorState.hasMenu = true;
+  editorState.docVersion = (editorState.docVersion || 0) + 1;
+  editorState.preview = null;
+  editorState.previewForPageId = null;
   scheduleSave();
 }
 
-export function applyAutoFix() {
-  const doc = ensureDoc();
-  const changed = [];
-  for (const n of doc.nodes) {
-    if (hasChildren(n.node_key) && n.action_key) {
-      clearNodeAction(n);
-      changed.push(`已清除「${n.icon || ''}${n.label || '未命名'}」的执行动作`);
-    }
-  }
-  for (const [pk, page] of Object.entries(doc.pages || {})) {
-    if (pk === 'root') continue;
-    const owner = nodeKeyOfPage(pk);
-    if (!owner || !nodeByKey(owner)) continue;
-    const nodes = childrenOf(pk);
-    if (!nodes.length) continue;
-    const hasExit = nodes.some((n) => ['nav_back', 'nav_home'].includes(nodeAction(n)?.verb));
-    if (!hasExit && nodeDepth(owner) < 3) {
-      const ref = genActionRefFromChoice({ module_key: 'system', verb: 'nav_home', target: '' });
-      addNode(pk, { label: '返回首页', icon: '🏠', ref, position: { slot: Math.max(0, ...nodes.map((n) => Number(n.slot) || 0)) + 1, order: 10 } });
-      changed.push(`已为「${page.title || '内部页'}」补上返回首页按钮`);
-    }
-  }
-  return changed;
+export async function flushPendingSave() {
+  if (editorState.saveTimer) { clearTimeout(editorState.saveTimer); editorState.saveTimer = null; }
+  return saveNow();
 }
 
 export async function publishMenu(note = '') {
-  const doc = ensureDoc();
+  await flushPendingSave();
   return api(`/api/admin/bot-menu/${encodeURIComponent(editorState.bot)}/publish`, {
-    method: 'POST', body: { doc, note },
+    method: 'POST', body: { doc: editorState.doc, note },
   });
 }
 
@@ -510,11 +652,14 @@ export async function rollbackMenu(versionNo, note = '') {
   const res = await api(`/api/admin/bot-menu/${encodeURIComponent(editorState.bot)}/rollback`, {
     method: 'POST', body: { version_no: Number(versionNo), note },
   });
-  if (res.draft_doc) editorState.doc = ensureDocShape(res.draft_doc);
+  if (res.draft_doc) editorState.doc = normalizeDoc(res.draft_doc);
+  editorState.docVersion = 0;
+  editorState.preview = null;
+  editorState.previewForPageId = null;
   await refreshPreview();
   return res;
 }
 
-export function treeRoot() {
-  return childrenOf('root');
+export function dynamicVarKeys() {
+  return (editorState.catalog.variables || []).map((v) => v.key);
 }

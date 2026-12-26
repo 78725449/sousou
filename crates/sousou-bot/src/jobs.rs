@@ -39,7 +39,7 @@ pub async fn enqueue_delete_message(
 
 /// 订阅已售关键词名次时，登记一个到期的提醒任务（取消订阅后执行时自动跳过）。
 pub async fn enqueue_keyword_rank_reminder(
-    ctx: &BotRuntimeContext,
+    ctx: &dyn crate::context::CapabilityContext,
     owner_uid: i64,
     keyword: &str,
     rank: i32,
@@ -48,7 +48,7 @@ pub async fn enqueue_keyword_rank_reminder(
     expires_at: chrono::DateTime<Utc>,
 ) {
     let job = BotJob {
-        bot_username: ctx.endpoint.username.clone(),
+        bot_username: ctx.bot_username().to_string(),
         chat_id: owner_uid,
         job_kind: "keyword_rank_expiry_reminder".to_string(),
         dedupe_key: Some(format!(
@@ -63,7 +63,7 @@ pub async fn enqueue_keyword_rank_reminder(
         run_at: expires_at,
         ..Default::default()
     };
-    if let Err(e) = ctx.engine.storage.enqueue_bot_job(&job).await {
+    if let Err(e) = ctx.engine().storage.enqueue_bot_job(&job).await {
         warn!("enqueue keyword_rank_expiry_reminder failed: {e}");
     }
 }
@@ -265,17 +265,17 @@ async fn execute_job(bot: &TgBot, engine: &Arc<SearchEngine>, job: BotJob) {
                 if keyword.is_empty() || rank <= 0 {
                     Err("keyword_rank_expiry_reminder payload invalid".to_string())
                 } else {
-                    let token = crate::render::query_token(&keyword);
+                    let token = crate::view_support::query_token(&keyword);
                     let _ = engine.storage.put_query_token(&token, &keyword).await;
                     let brand = crate::brand::load(engine).await;
                     let overrides = crate::notify::load_overrides(engine.storage.as_ref()).await;
                     let mut vars: std::collections::BTreeMap<&'static str, String> = std::collections::BTreeMap::new();
-                    vars.insert("关键词", crate::handlers::html_escape(&keyword));
+                    vars.insert("关键词", crate::view_support::html_escape(&keyword));
                     vars.insert("名次", rank.to_string());
                     let text = crate::notify::render("keyword_rank_expiry", &brand, &vars, &overrides);
                     let kb = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
                         "查看名次与价格",
-                        format!("a:ads.keyword:view:{token}"),
+                        format!("a:ads.keyword.view:keyword_token={token}"),
                     )]]);
                     bot.send_message(ChatId(job.chat_id), text)
                         .parse_mode(ParseMode::Html)

@@ -109,7 +109,7 @@ Tantivy Segment/Searcher  → IndexSplit 内部实现 / IndexSnapshot
 | `SearchCoordinator` / `LeafSearcher` | 本地单节点 | 多节点 fan-out、远程 searcher | ✅ B03/B08：`SearchPlan` + `SearchCoordinator` + `LeafSearcher` 本地 fan-out，`RemoteLeafClient` 可替换；真实远端 searcher HTTP leaf（`/api/index/leaf/retrieve` + `HttpRemoteLeafClient` + `SOUSOU_REMOTE_LEAVES`）已落并通过端到端测试 |
 | `VectorIndex` | Qdrant / 内存 fallback | 其他向量库 | ✅ `VectorIndex` 端口（`HybridVectorStore` 实现）+ `Embedder` trait；B02 远端 stub 契约测试已覆盖 |
 | `FeatureProvider` / `CandidateProvider` | 规则/已有行为事件 | 表示学习、社区聚类、图候选 | 🟡 搜索侧已组件化（具体结构体 + `CandidateSource` trait）；发现页是函数；表示学习/图候选 📋 |
-| `SurfaceRenderer` | Bot / MiniApp / 日报 / 后台 | 新展示面 | 📋 未抽端口：Bot（`pages.rs`/`callbacks.rs`）、MiniApp（`feed.js`）、后台（`admin.js`）各自渲染 |
+| `SurfaceRenderer` | Bot / MiniApp / 日报 / 后台 | 新展示面 | 🟡 Bot 侧已收为中性 `PageView` + `capabilities/*` 插件与 `capabilities/dispatch.rs`（2026-12-25），接入层仅做 Telegram 落地（`callbacks.rs`/`render_frame.rs`）；MiniApp（`feed.js`）、后台（`admin.js`）仍各自渲染 |
 | `NotificationAdapter` | `notify.rs` + `bot_jobs` | 其他推送渠道 | 🟡 `notify.rs` + `bot_jobs(kind=notify)` + 可编辑 `notify_templates` 已运行；单一实现，未抽 trait |
 | `BotCollector` | Bot API admin updates | 更多群管/事件源 | ✅ `sousou-bot::collector`：权限快照 + `channel_post`/编辑/群消息增量；reaction 等更多事件源后续扩展 |
 

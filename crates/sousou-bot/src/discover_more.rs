@@ -5,7 +5,7 @@
 //! - Scoring/SlotPolicy：D4E3F2G1 分层 + 动态补位（未评级/关键词不占分层配额）；
 //! - SessionCursor：换一批用持久化 session（round + seen_keys）做已看疲劳，不使用纯 hash 重抽。
 
-use crate::handlers::BotRuntimeContext;
+use crate::context::CapabilityContext;
 use sousou_core::{
     cursor_from_session, next_cursor, select_slots, ActorContext, AttributionLevel, ChatKind,
     DiscoverySessionCursor, EntityTier, EntryKind, HotWindow, IdentitySource,
@@ -40,16 +40,16 @@ pub struct DiscoverRecommendation {
 /// 快照结构：peer_snapshot_value = {peer_id, username, title, tier, score, kind}；
 /// video_snapshot_value = {doc_id, peer_id, title, score, ...}（无 tier，按未评级处理）。
 async fn entity_candidates(
-    ctx: &BotRuntimeContext,
+    ctx: &dyn CapabilityContext,
 ) -> (Vec<(RecommendationCandidate, &'static str, String)>, bool) {
     let mut out = Vec::new();
-    let defs = match ctx.engine.storage.list_ranking_defs().await {
+    let defs = match ctx.engine().storage.list_ranking_defs().await {
         Ok(defs) => defs,
         Err(_) => return (out, true),
     };
     let mut failed = false;
     for def in defs.into_iter().filter(|d| d.enabled) {
-        let snap = match ctx.engine.storage.get_ranking_snapshot(&def.key).await {
+        let snap = match ctx.engine().storage.get_ranking_snapshot(&def.key).await {
             Ok(Some(snap)) => snap,
             Ok(None) => continue,
             Err(_) => {
@@ -74,7 +74,7 @@ async fn entity_candidates(
                 "bot_discovery",
                 &VisibilityFlags {
                     adult: is_nsfw,
-                    bot_profile: ctx.endpoint.profile_mode,
+                    bot_profile: ctx.profile_mode(),
                     ..Default::default()
                 },
             );
@@ -123,9 +123,9 @@ async fn entity_candidates(
 
 /// Provider：今日热搜关键词候选（补位；不套 D/E/F/G）。
 async fn hot_keyword_candidates(
-    ctx: &BotRuntimeContext,
+    ctx: &dyn CapabilityContext,
 ) -> (Vec<(RecommendationCandidate, &'static str)>, bool) {
-    let data = crate::queries::hot_keywords(&ctx.engine, HotWindow::Today, 24).await;
+    let data = crate::queries::hot_keywords(ctx.engine(), HotWindow::Today, 24).await;
     let failed = data.degradation.degraded;
     let out: Vec<(RecommendationCandidate, &'static str)> = data.keywords.into_iter()
         .map(|row| {
@@ -203,8 +203,42 @@ fn discovery_degradation(
     }
 }
 
+/// Current persisted discovery round for the Bot discovery entity region.
+pub async fn current_discovery_round(ctx: &dyn CapabilityContext, uid: i64) -> usize {
+    let surface = ProductSurface::BotDiscoveryEntity.as_str();
+    ctx.engine()
+        .storage
+        .get_user_session(uid, surface)
+        .await
+        .ok()
+        .flatten()
+        .map(|s| s.round)
+        .unwrap_or(0)
+}
+
+/// Advance the persisted discovery round without generating a page. The
+/// MenuDoc renderer re-runs the 推荐位 region producer with the new round.
+pub async fn advance_discovery_round(ctx: &dyn CapabilityContext, uid: i64) -> usize {
+    let surface = ProductSurface::BotDiscoveryEntity.as_str();
+    let saved = ctx.engine().storage.get_user_session(uid, surface).await.ok().flatten();
+    let next_round = saved.as_ref().map(|s| s.round).unwrap_or(0).saturating_add(1);
+    let seen_keys = saved.map(|s| s.seen_keys).unwrap_or_default();
+    let _ = ctx
+        .engine()
+        .storage
+        .upsert_user_session(&sousou_core::UserSession {
+            tg_user_id: uid,
+            surface: surface.to_string(),
+            round: next_round,
+            seen_keys,
+            updated_at: None,
+        })
+        .await;
+    next_round
+}
+
 pub async fn recommendations_round(
-    ctx: &BotRuntimeContext,
+    ctx: &dyn CapabilityContext,
     uid: i64,
     round: usize,
 ) -> (Vec<DiscoverRecommendation>, ProductPipelineReport) {
@@ -212,7 +246,7 @@ pub async fn recommendations_round(
     let surface = ProductSurface::BotDiscoveryEntity;
     let surface_key = surface.as_str();
     let saved = ctx
-        .engine
+        .engine()
         .storage
         .get_user_session(uid, surface_key)
         .await
@@ -226,7 +260,7 @@ pub async fn recommendations_round(
             ..Default::default()
         },
     };
-    let profile = sousou_core::load_discovery_profile(ctx.engine.storage.as_ref(), uid).await;
+    let profile = sousou_core::load_discovery_profile(ctx.engine().storage.as_ref(), uid).await;
 
     // 实体候选（带搜索词）
     let (entity_rows, rankings_failed) = entity_candidates(ctx).await;
@@ -243,7 +277,7 @@ pub async fn recommendations_round(
         .collect();
 
     let slot_cfg = ProductPipelineConfig::bot_discovery(
-        sousou_core::load_tier_quotas(ctx.engine.storage.as_ref()).await,
+        sousou_core::load_tier_quotas(ctx.engine().storage.as_ref()).await,
     );
     let picked_entities = select_slots(
         std::mem::take(&mut entity_cands),
@@ -284,12 +318,12 @@ pub async fn recommendations_round(
     picked.truncate(DISCOVER_MORE_PAGE_SIZE);
 
     // 曝光回写：本轮实际展示的实体逐条记 impression（统一 traffic_events，预览/无真实用户不写）。
-    if !ctx.preview && uid > 0 {
+    if !ctx.preview() && uid > 0 {
         let actor = ActorContext::new(
             Some(uid),
             IdentitySource::BotApi,
-            ctx.bot_id,
-            ctx.endpoint.username.clone(),
+            ctx.bot_id(),
+            ctx.bot_username().to_string(),
             None,
             ChatKind::Private,
             EntryKind::BotPrivate,
@@ -310,14 +344,14 @@ pub async fn recommendations_round(
             events.push(event);
         }
         if !events.is_empty() {
-            let _ = ctx.engine.storage.record_traffic_events(&events).await;
+            let _ = ctx.engine().storage.record_traffic_events(&events).await;
         }
     }
 
     // 写回会话：记录已看 keys/主体（换一批的轮次由回调传入 round）
     let next = next_cursor(surface, &cursor, &picked);
     let _ = ctx
-        .engine
+        .engine()
         .storage
         .upsert_user_session(&sousou_core::UserSession {
             tg_user_id: uid,

@@ -53,18 +53,10 @@ pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
         .or_else(|| st.config.bot_endpoints.first())
         .map(|b| b.username.clone());
     let menu_doc = match bot_username.as_deref() {
-        Some(bot) => st
-            .engine
-            .storage
-            .get_bot_menu(bot)
-            .await?
-            .and_then(|m| m.published_doc),
+        Some(bot) => st.engine.storage.get_bot_menu(bot).await?.and_then(|m| m.published_doc),
         None => None,
     }
-    .unwrap_or_else(|| {
-        serde_json::to_value(sousou_bot::menu::defaults::default_menu_doc())
-            .unwrap_or_else(|_| json!({}))
-    });
+    .unwrap_or(Value::Null);
     Ok(Json(json!({ "menu_doc": menu_doc, "ranking_defs": defs, "bot_username": bot_username })))
 }
 

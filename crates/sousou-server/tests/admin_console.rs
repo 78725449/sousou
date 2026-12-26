@@ -775,8 +775,7 @@ async fn menu_rankings_and_agent_roundtrip() {
     // 2) Menu orchestration v3 — one menu per system BOT, draft/publish/rollback + lint gate.
     let (status, body) = h.call("GET", "/api/menu", None, None).await;
     assert_eq!(status, 200, "{body}");
-    assert!(body["menu_doc"]["nodes"].as_array().unwrap().len() >= 9);
-    assert!(body["menu_doc"]["actions"].as_object().unwrap().len() >= 9);
+    assert!(body["menu_doc"].is_null(), "unconfigured public menu must be null, not a code default");
 
     let now = chrono::Utc::now();
     let system_bot = BotInstance {
@@ -807,89 +806,75 @@ async fn menu_rankings_and_agent_roundtrip() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["bot_username"], "menu_test_bot");
     assert_eq!(body["has_menu"], false);
-    assert!(body["schema"]["actions"].as_array().unwrap().len() >= 9);
+    assert!(body["catalog"]["actions"].as_array().unwrap().len() >= 40);
+    assert_eq!(body["catalog"]["entrypoints"].as_array().unwrap().len(), 26);
     assert!(body["system_bots"]
         .as_array()
         .unwrap()
         .iter()
         .any(|b| b["username"] == "menu_test_bot"));
 
-    let mut doc = body["default_doc"].clone();
-    doc["nodes"][0]["label"] = json!("测试菜单");
+    assert!(body.get("default_doc").is_none(), "menu API must not expose code-generated default docs");
+    let mut doc = json!({
+        "schema_version": 5,
+        "start_hint_text": "",
+        "pages": {
+            "cmd:bot:start": {
+                "title": "开始", "body_template": "欢迎使用", "inserted_variables": [], "enabled": true
+            }
+        },
+        "buttons": [{
+            "id": "btn:start-refresh", "page_id": "cmd:bot:start", "label": "刷新",
+            "icon": "", "slot": 0, "order": 0, "enabled": true, "style": {},
+            "binding": { "kind": "action", "action_id": "view.refresh" }
+        }]
+    });
     let (status, body) = h
-        .admin(
-            "POST",
-            "/api/admin/bot-menu/menu_test_bot/draft",
-            Some(json!({ "doc": doc })),
-        )
+        .admin("POST", "/api/admin/bot-menu/menu_test_bot/draft", Some(json!({ "doc": doc })))
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["lint"]["errors"].as_array().unwrap().len(), 0, "{body}");
 
-    let (_, body) = h
-        .admin("GET", "/api/admin/bot-menu?bot=menu_test_bot", None)
-        .await;
+    let (_, body) = h.admin("GET", "/api/admin/bot-menu?bot=menu_test_bot", None).await;
     assert_eq!(body["has_menu"], true);
-    assert_eq!(body["draft_doc"]["nodes"][0]["label"], "测试菜单");
+    assert_eq!(body["draft_doc"]["pages"]["cmd:bot:start"]["title"], "开始");
 
     let (status, body) = h
-        .admin(
-            "POST",
-            "/api/admin/bot-menu/menu_test_bot/publish",
-            Some(json!({ "doc": doc, "note": "首版" })),
-        )
+        .admin("POST", "/api/admin/bot-menu/menu_test_bot/publish", Some(json!({ "doc": doc, "note": "首版" })))
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["revision"]["version_no"], 1);
     assert_eq!(body["lint"]["errors"].as_array().unwrap().len(), 0);
 
     let v1 = doc.clone();
-    doc["nodes"][0]["label"] = json!("第二版");
+    doc["pages"]["cmd:bot:start"]["title"] = json!("第二版");
     let (status, body) = h
-        .admin(
-            "POST",
-            "/api/admin/bot-menu/menu_test_bot/publish",
-            Some(json!({ "doc": doc, "note": "第二版" })),
-        )
+        .admin("POST", "/api/admin/bot-menu/menu_test_bot/publish", Some(json!({ "doc": doc, "note": "第二版" })))
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["revision"]["version_no"], 2);
 
     let (status, body) = h
-        .admin(
-            "POST",
-            "/api/admin/bot-menu/menu_test_bot/rollback",
-            Some(json!({ "version_no": 1, "note": "回滚" })),
-        )
+        .admin("POST", "/api/admin/bot-menu/menu_test_bot/rollback", Some(json!({ "version_no": 1, "note": "回滚" })))
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["revision"]["version_no"], 3);
-    assert_eq!(body["draft_doc"]["nodes"][0]["label"], "测试菜单");
+    assert_eq!(body["draft_doc"]["pages"]["cmd:bot:start"]["title"], "开始");
 
-    let (status, body) = h
-        .admin("GET", "/api/admin/bot-menu/menu_test_bot/revisions", None)
-        .await;
+    let (status, body) = h.admin("GET", "/api/admin/bot-menu/menu_test_bot/revisions", None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["revisions"].as_array().unwrap().len(), 3);
 
-    // Lint gate: a leaf without an action can be saved as draft but cannot be published.
+    // Invalid draft can be saved for WIP but cannot be published.
     let mut bad = v1.clone();
-    bad["nodes"][0]["action_key"] = Value::Null;
+    bad["buttons"][0]["binding"] = json!({ "kind": "unbound" });
     let (status, body) = h
-        .admin(
-            "POST",
-            "/api/admin/bot-menu/menu_test_bot/draft",
-            Some(json!({ "doc": bad })),
-        )
+        .admin("POST", "/api/admin/bot-menu/menu_test_bot/draft", Some(json!({ "doc": bad })))
         .await;
     assert_eq!(status, 200, "{body}");
-    assert!(body["lint"]["errors"].as_array().unwrap().iter().any(|e| e["code"] == "leaf_without_action"), "{body}");
+    assert!(body["lint"]["errors"].as_array().unwrap().iter().any(|e| e["code"] == "unbound_button"), "{body}");
     let (status, body) = h
-        .admin(
-            "POST",
-            "/api/admin/bot-menu/menu_test_bot/publish",
-            Some(json!({ "doc": bad })),
-        )
+        .admin("POST", "/api/admin/bot-menu/menu_test_bot/publish", Some(json!({ "doc": bad })))
         .await;
     assert_eq!(status, 400, "{body}");
     assert!(body["lint"]["errors"].as_array().unwrap().len() >= 1);

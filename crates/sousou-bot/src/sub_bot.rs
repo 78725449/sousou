@@ -382,13 +382,10 @@ pub fn clone_bot_page_vars(bot_username: &str) -> std::collections::BTreeMap<&'s
 }
 
 /// 「克隆机器人」页面 HTML（与 `body_vars::me_clone_bot` 模板单一来源）。
-pub fn clone_prompt_text(brand: &Brand, bot_username: &str) -> String {
-    let tpl = crate::body_vars::default_template("me_clone_bot").unwrap_or_default();
-    crate::body_vars::resolve_template(&tpl, brand, &clone_bot_page_vars(bot_username))
+pub fn clone_prompt_text(_brand: &Brand, bot_username: &str) -> String {
+    format!("请按页面说明在 @BotFather 创建机器人，并把 BotFather 发来的消息转发到 @{} 当前对话完成绑定。", bot_username.trim_start_matches('@'))
 }
 
-/// 私聊转发 @BotFather 的 Token 消息（或直接粘贴纯 Token / 复制整段 BotFather 文本）时，
-/// 自动识别为克隆绑定提交，无须先点「开始克隆」。
 pub fn looks_like_bot_token_submission(text: &str, forwarded: bool) -> bool {
     let trimmed = text.trim();
     let Some(token) = extract_bot_token(trimmed) else {
@@ -403,8 +400,8 @@ pub fn looks_like_bot_token_submission(text: &str, forwarded: bool) -> bool {
 
 /// 克隆成功回执（HTML）；`rules_pushed` 表示使用规则是否已通过该子 Bot 私聊送达。
 pub fn clone_success_text(brand: &Brand, inst: &BotInstance, rules_pushed: bool) -> String {
-    let uname = crate::render::escape_html(&inst.bot_username);
-    let bname = crate::render::escape_html(&inst.bot_name);
+    let uname = crate::view_support::escape_html(&inst.bot_username);
+    let bname = crate::view_support::escape_html(&inst.bot_name);
     let owner = inst.owner_tg_uid.unwrap_or(0);
     let rules_note = if rules_pushed {
         "📜 使用规则已通过该机器人推送到你的 Telegram。".to_string()
@@ -415,7 +412,7 @@ pub fn clone_success_text(brand: &Brand, inst: &BotInstance, rules_pushed: bool)
     };
     format!(
         "✅ <b>克隆机器人已创建</b>\n\n🤖 <a href=\"https://t.me/{uname}\">@{uname}</a>\n🏷 名称：{bname}\n📝 简介与描述已按平台模板初始化\n💰 受益人：<code>{owner}</code>（渠道收益分成归你）\n{rules_note}\n\n{}",
-        crate::render::escape_html(&usage_rules(brand))
+        crate::view_support::escape_html(&usage_rules(brand))
     )
 }
 

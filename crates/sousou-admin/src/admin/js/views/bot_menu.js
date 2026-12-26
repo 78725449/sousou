@@ -1,79 +1,70 @@
-import { h, api, safeUrl, toast, formDialog } from '../core.js';
+﻿import { h, safeUrl, toast } from '../core.js';
 import {
-  editorState, loadBotMenu, selectBot, newBlankDoc, ensureDoc, ensureDocShape, ensurePage,
-  nodeByKey, hasChildren, childrenOf, nodeDepth, nodeAction, addNode, removeNode, duplicateNode,
-  convertToContainer, assignAction, clearNodeAction, genActionRefFromChoice, internalPageKey,
-  markChanged, saveNow, refreshPreview, publishMenu, rollbackMenu, applyAutoFix, scheduleSave,
-  pathTrail, nodeKeyOfPage, randomKey,
+  editorState, loadBotMenu, selectBot, emptyDoc, markChanged, refreshPreview,
+  publishMenu, rollbackMenu, flushPendingSave, setChannel, navigateToPage, selectCommandPage, selectButton, deriveView,
+  commandsForChannel, commandPageId, pageById, buttonsOfPage,
+  buttonById, labelOfButton, bindingPrefix, branchIsOpen, setBranchPath, createReplyPageForCommand,
+  createButton, createVariableButton, duplicateButton, removeButton, toggleHidden, moveButton,
+  previewAction, previewContinuation, simulateSearch,
 } from './menu_editor/state.js';
 import { renderPhone } from './menu_editor/phone.js';
-import { showContextMenu, closeContextMenu } from './menu_editor/context.js';
-import { renderInspector } from './menu_editor/inspector.js';
-import { refreshTokenEditors } from './menu_editor/token_editor.js';
-
-
+import { showCommandMenu, showPageCreateMenu, showButtonMenu, closeContextMenu } from './menu_editor/context.js';
+import { renderInspector, renderButtonStrip } from './menu_editor/inspector.js';
+import { expandBrandText } from './menu_editor/token_editor.js';
+import { attachReorderGesture } from './menu_editor/drag.js';
 
 function openHistoryModal(onDone) {
   const modal = h('div', { class: 'menu-modal-backdrop' });
   const box = h('div', { class: 'menu-modal' });
   const close = () => modal.remove();
-  const head = h('div', { class: 'menu-modal-head' },
-    h('b', { text: '历史版本' }),
-    h('button', { type: 'button', class: 'btn btn-sm', text: '关闭', onclick: close }));
+  box.append(
+    h('div', { class: 'menu-modal-head' }, h('b', { text: '历史版本' }),
+      h('button', { type: 'button', class: 'btn btn-sm', text: '关闭', onclick: close })),
+  );
   const list = h('div', { class: 'menu-rev-list' });
   if (!editorState.revisions.length) list.append(h('div', { class: 'menu-empty', text: '还没有发布过版本。' }));
   for (const rev of editorState.revisions) {
-    const isCurrent = Number(rev.version_no) === Number(editorState.publishedRevision);
-    const item = h('div', { class: 'menu-rev-item' },
-      h('div', {},
-        h('b', { text: `v${rev.version_no}${isCurrent ? '（当前线上）' : ''}` }),
+    const current = Number(rev.version_no) === Number(editorState.publishedRevision);
+    list.append(h('div', { class: 'menu-rev-item' },
+      h('div', {}, h('b', { text: `v${rev.version_no}${current ? '（当前线上）' : ''}` }),
         h('span', { text: `${rev.note || '未填写说明'} · ${String(rev.published_at || rev.created_at || '').replace('T', ' ').slice(0, 16)}` })),
-      h('button', { type: 'button', class: 'btn btn-sm', text: '回滚到这一版', disabled: isCurrent, onclick: async () => {
+      h('button', { type: 'button', class: 'btn btn-sm', text: '回滚到这一版', disabled: current, onclick: async () => {
         if (!confirm(`确认回滚到 v${rev.version_no}？当前线上菜单会被替换，历史记录会保留。`)) return;
-        try {
-          await rollbackMenu(rev.version_no, `回滚到 v${rev.version_no}`);
-          close(); toast(`已回滚到 v${rev.version_no}`); await onDone?.();
-        } catch (e) { toast(`回滚失败：${e?.message || e}`, 'error'); }
-      } }));
-    list.append(item);
+        try { await rollbackMenu(rev.version_no, `回滚到 v${rev.version_no}`); close(); toast(`已回滚到 v${rev.version_no}`); await onDone?.(); }
+        catch (e) { toast(`回滚失败：${e?.message || e}`, 'error'); }
+      } }),
+    ));
   }
-  box.append(head, list);
-  modal.append(box);
+  box.append(list); modal.append(box);
   modal.addEventListener('mousedown', (e) => { if (e.target === modal) close(); });
   document.body.append(modal);
 }
 
 async function openPublishDialog(onDone) {
-  await saveNow().catch(() => {});
-  const lint = editorState.lint || { errors: [], warnings: [] };
+  await flushPendingSave().catch(() => {});
+  const lint = editorState.lint || { errors: [] };
   const modal = h('div', { class: 'menu-modal-backdrop' });
   const box = h('div', { class: 'menu-modal' });
   const close = () => modal.remove();
   const note = h('input', { class: 'input', type: 'text', placeholder: '这次发布改了什么？（可选）' });
-  const issues = h('div', { class: 'menu-issue-list' });
-  for (const e of lint.errors || []) issues.append(h('div', { class: 'menu-issue', text: `需要修正：${e.message}` }));
-  for (const w of lint.warnings || []) issues.append(h('div', { class: 'menu-issue warn', text: `提醒：${w.message}` }));
-  if (!lint.errors?.length && !lint.warnings?.length) issues.append(h('div', { class: 'menu-summary-line', text: '检查通过，没有发现问题。' }));
+  const errors = lint.errors || [];
+  const issues = errors.length ? h('div', { class: 'menu-issue-list' }) : null;
+  if (issues) for (const e of errors) issues.append(h('div', { class: 'menu-issue', text: `需要修正：${e.message}` }));
   const publishBtn = h('button', {
-    type: 'button', class: 'btn btn-primary', text: '确认发布',
-    disabled: Boolean(lint.errors?.length),
+    type: 'button', class: 'btn btn-primary', text: '确认发布', disabled: errors.length > 0,
     onclick: async () => {
-      try {
-        const res = await publishMenu(note.value.trim());
-        close();
-        toast(`已发布 v${res.revision.version_no}`);
-        await onDone?.();
-      } catch (e) {
-        toast(`发布失败：${e?.message || e}`, 'error');
-      }
+      try { const res = await publishMenu(note.value.trim()); close(); toast(`已发布 v${res.revision.version_no}`); await onDone?.(); }
+      catch (e) { toast(`发布失败：${e?.message || e}`, 'error'); }
     },
   });
   box.append(
-    h('div', { class: 'menu-modal-head' }, h('b', { text: '发布菜单' }), h('button', { type: 'button', class: 'btn btn-sm', text: '取消', onclick: close })),
+    h('div', { class: 'menu-modal-head' }, h('b', { text: '发布菜单' }),
+      h('button', { type: 'button', class: 'btn btn-sm', text: '取消', onclick: close })),
     h('div', { class: 'menu-notice', text: `发布后立即生效，将影响 @${editorState.bot} 及 ${editorState.followersCount} 个跟随它的克隆 BOT。` }),
     h('label', { class: 'menu-field' }, h('span', { class: 'menu-field-label', text: '发布说明' }), note),
-    issues,
-    h('div', { class: 'menu-inspector-actions' }, publishBtn));
+  );
+  if (issues) box.append(issues);
+  box.append(h('div', { class: 'menu-modal-actions' }, publishBtn));
   modal.append(box);
   modal.addEventListener('mousedown', (e) => { if (e.target === modal) close(); });
   document.body.append(modal);
@@ -81,605 +72,372 @@ async function openPublishDialog(onDone) {
 
 export async function renderBots() {
   const pageRoot = h('div', { class: 'menu-editor-page' });
-  let loading = true;
-  try {
-    await loadBotMenu();
-  } catch (e) {
-    pageRoot.append(h('div', { class: 'menu-empty', text: `加载菜单编排失败：${e?.message || e}` }));
-    return { body: pageRoot, actions: [] };
-  }
-  loading = false;
+  try { await loadBotMenu(); }
+  catch (e) { pageRoot.append(h('div', { class: 'menu-empty', text: `加载菜单编排失败：${e?.message || e}` })); return { body: pageRoot, actions: [] }; }
 
   const top = h('div', { class: 'menu-editor-top' });
   const workspace = h('div', { class: 'menu-workspace' });
   const outline = h('aside', { class: 'menu-outline' });
-  const phoneStage = h('section', { class: 'phone-stage' });
-  let lintBar = null;
-  let outlineSelectedKey = null;
-  const phoneRoot = h('div', { class: 'phone-mount' });
+  const phoneMount = h('div', { class: 'phone-mount' });
+  const phoneStage = h('div', { class: 'phone-stage' }, phoneMount);
   const inspector = h('aside', { class: 'bot-inspector' });
   const designer = h('div', { class: 'bot-designer' }, phoneStage, inspector);
-  phoneStage.append(phoneRoot);
   workspace.append(outline, designer);
-  pageRoot.append(h('div', { class: 'menu-editor' }, top, workspace));
-
-  function renderPhonePane() {
-    if (!editorState.doc) return;
-    phoneRoot.replaceChildren();
-    renderPhone(phoneRoot, handlers);
-  }
-
-  function commitNow() {
-    markChanged();
-    if (editorState.saveTimer) { clearTimeout(editorState.saveTimer); editorState.saveTimer = null; }
-    renderAll();
-    saveNow().catch(() => {});
-  }
-
-  function liveSnapshot(entry) {
-    const { stack, ...rest } = entry;
-    return rest;
-  }
-
-  function pushLive(entry) {
-    const stack = editorState.livePreview ? [...(editorState.livePreview.stack || []), liveSnapshot(editorState.livePreview)] : [];
-    editorState.livePreview = { ...entry, stack };
-    renderPhonePane();
-  }
-
-  function popLive() {
-    const live = editorState.livePreview;
-    if (!live) return;
-    const stack = Array.isArray(live.stack) ? live.stack.slice() : [];
-    const prev = stack.pop();
-    editorState.livePreview = prev ? { ...prev, stack } : null;
-    renderPhonePane();
-  }
-
-  function exitLive() {
-    if (!editorState.livePreview) return;
-    editorState.livePreview = null;
-    renderPhonePane();
-  }
-
-  async function openLiveCapability(capability, args = '', label = '') {
-    if (!capability) return;
-    if (capability === 'nav.start' || capability === 'nav.home') {
-      editorState.livePreview = null;
-      editorState.pageKey = 'root';
-      editorState.selectedNodeKey = null;
-      renderAll();
-      refreshPreview();
-      return;
-    }
-    if (capability === 'nav.back') {
-      if ((editorState.livePreview?.stack || []).length) popLive(); else exitLive();
-      return;
-    }
-    try {
-      const qs = new URLSearchParams({
-        bot: editorState.bot, mode: editorState.previewMode || 'draft',
-        uid: String(editorState.previewUid || 0), name: editorState.previewName || '超级管理员',
-        capability, args: args || '',
-      });
-      const res = await api(`/api/admin/menu-preview?${qs.toString()}`);
-      if (!res || res.kind !== 'page' || !res.page) throw new Error('empty response');
-      pushLive({ kind: 'capability', page: res.page, capability, args: args || '', label: label || capability });
-    } catch (e) {
-      toast(`该功能暂无独立页面预览（${e?.message || e}）`, 'error');
-    }
-  }
-
-  async function openLiveNodePreview(node) {
-    if (!node) return;
-    try {
-      const qs = new URLSearchParams({
-        bot: editorState.bot, mode: editorState.previewMode || 'draft',
-        uid: String(editorState.previewUid || 0), name: editorState.previewName || '超级管理员',
-        node_key: node.node_key,
-      });
-      const res = await api(`/api/admin/menu-preview?${qs.toString()}`);
-      if (!res || res.kind !== 'page' || !res.page) throw new Error('empty response');
-      pushLive({ kind: 'node', page: res.page, label: node.icon ? `${node.icon}${node.label ? ' ' + node.label : ''}` : (node.label || '按钮预览') });
-    } catch (e) {
-      toast(`该按钮暂无独立页面预览（${e?.message || e}）`, 'error');
-    }
-  }
-
-  async function openSearchCallbackPreview(callback) {
-    const live = editorState.livePreview;
-    const keyword = live && live.kind === 'message' ? live.input : '';
-    if (!keyword) { toast('请先在预览手机里发送关键词，再点结果翻页', 'error'); return; }
-    try {
-      const res = await api('/api/admin/bot-simulate', {
-        method: 'POST',
-        body: { text: keyword, callback, uid: Number(editorState.previewUid || 0), name: editorState.previewName || '超级管理员' },
-      });
-      if (!res || !res.page) throw new Error('empty response');
-      pushLive({ kind: 'message', page: res.page, input: keyword, label: keyword });
-    } catch (e) {
-      toast(`搜索翻页预览失败：${e?.message || e}`, 'error');
-    }
-  }
-
-  async function simulateInput(raw) {
-    const text = String(raw == null ? '' : raw).trim();
-    if (!text) return;
-    try {
-      const res = await api('/api/admin/bot-simulate', {
-        method: 'POST',
-        body: { text, uid: Number(editorState.previewUid || 0), name: editorState.previewName || '超级管理员' },
-      });
-      if (!res || !res.page) throw new Error('empty response');
-      editorState.livePreview = null;
-      pushLive({ kind: 'message', page: res.page, input: text, label: text });
-    } catch (e) {
-      toast(`预览发送失败：${e?.message || e}`, 'error');
-    }
-  }
-
-  function handleModuleButton(btn) {
-    if (!btn) return;
-    if (btn.kind === 'url' || btn.kind === 'webapp') {
-      const u = safeUrl(btn.url || '');
-      if (u) window.open(u, '_blank', 'noopener,noreferrer');
-      else toast('按钮链接无效');
-      return;
-    }
-    const cb = typeof btn.callback === 'string' ? btn.callback : '';
-    if (cb.startsWith('a:')) {
-      const rest = cb.slice(2);
-      const idx = rest.indexOf(':');
-      const capability = idx < 0 ? rest : rest.slice(0, idx);
-      const args = idx < 0 ? '' : rest.slice(idx + 1);
-      openLiveCapability(capability, args, btn.text || '');
-      return;
-    }
-    if (cb.startsWith('s:')) {
-      openSearchCallbackPreview(cb);
-      return;
-    }
-    if (cb.startsWith('m:')) {
-      const key = cb.slice(2).split(':')[0];
-      if (nodeByKey(key)) { handlers.onPhoneButtonClick(key); return; }
-    }
-    toast(`预览按钮：${btn.text || ''}`);
-  }
-
-  const handlers = {
-    changed: () => { markChanged(); updateTopStatus(); },
-    rerender: () => { renderOutline(); renderInspectorPane(); renderLintBar(); },
-    rerenderSoon: () => { if (handlers._outlineTimer) clearTimeout(handlers._outlineTimer); handlers._outlineTimer = setTimeout(() => { renderOutline(); }, 400); },
-    rerenderPhone: renderPhonePane,
-    onGoUp: () => {
-      editorState.livePreview = null;
-      const pk = editorState.pageKey || 'root';
-      if (!pk.startsWith('p:')) return;
-      const owner = nodeByKey(pk.slice(2));
-      const nextPk = owner?.page_key || 'root';
-      editorState.pageKey = nextPk;
-      const nextOwner = nextPk.startsWith('p:') ? nodeByKey(nextPk.slice(2)) : null;
-      editorState.selectedNodeKey = nextOwner?.node_key || null;
-      renderAll();
-      refreshPreview();
-    },
-    onPhoneBack: () => {
-      if (editorState.livePreview) {
-        if ((editorState.livePreview.stack || []).length) popLive(); else exitLive();
-        return;
-      }
-      handlers.onGoUp();
-    },
-    onExitLive: exitLive,
-    onSelectNode: (key) => {
-      editorState.livePreview = null;
-      editorState.profileOpen = false;
-      editorState.menuButtonOpen = false;
-      editorState.selectedNodeKey = key || null;
-      renderAll();
-    },
-    onOpenProfile: () => {
-      editorState.livePreview = null;
-      editorState.profileOpen = true;
-      editorState.menuButtonOpen = false;
-      renderAll();
-    },
-    onCloseProfile: () => {
-      editorState.profileOpen = false;
-      renderAll();
-    },
-    onOpenMenuButton: () => {
-      editorState.livePreview = null;
-      editorState.profileOpen = false;
-      editorState.menuButtonOpen = !editorState.menuButtonOpen;
-      renderAll();
-    },
-    onCloseMenuButton: () => {
-      editorState.menuButtonOpen = false;
-      renderAll();
-    },
-    onEnterNode: (key) => {
-      editorState.livePreview = null;
-      editorState.profileOpen = false;
-      editorState.menuButtonOpen = false;
-      editorState.pageKey = internalPageKey(key);
-      editorState.selectedNodeKey = key;
-      renderAll();
-      refreshPreview();
-    },
-    onPhoneButtonClick: (key) => {
-      const node = nodeByKey(key);
-      if (!node) return;
-      editorState.livePreview = null;
-      editorState.profileOpen = false;
-      editorState.menuButtonOpen = false;
-      if (hasChildren(key)) {
-        editorState.pageKey = internalPageKey(key);
-        editorState.selectedNodeKey = key;
-        renderAll();
-        refreshPreview();
-      } else {
-        editorState.selectedNodeKey = key;
-        renderAll();
-        const action = nodeAction(node);
-        if (action && (action.verb === 'open_page' || action.verb === 'run')) openLiveNodePreview(node);
-      }
-    },
-    onStageClick: () => {
-      if (editorState.profileOpen) return;
-      if (editorState.livePreview) { exitLive(); return; }
-      if (editorState.menuButtonOpen) {
-        editorState.menuButtonOpen = false;
-        renderAll();
-        return;
-      }
-      if (editorState.selectedNodeKey) {
-        editorState.selectedNodeKey = null;
-        renderAll();
-      }
-    },
-    onModuleButton: handleModuleButton,
-    onSimulateInput: simulateInput,
-    onContextMenu: (ev, nodeKey) => {
-      if (editorState.livePreview || editorState.profileOpen) return;
-      if (editorState.menuButtonOpen) {
-        editorState.menuButtonOpen = false;
-        renderAll();
-      }
-      if (nodeKey && editorState.selectedNodeKey !== nodeKey) {
-        editorState.selectedNodeKey = nodeKey;
-        renderAll();
-      }
-      showContextMenu(ev, nodeKey, handlers);
-    },
-    onToggleHidden: (nodeKey) => {
-      const node = nodeByKey(nodeKey);
-      if (!node) return;
-      editorState.livePreview = null;
-      editorState.profileOpen = false;
-      editorState.menuButtonOpen = false;
-      node.enabled = node.enabled === false;
-      commitNow();
-    },
-    onAddButton: (opts = {}) => {
-      if (!editorState.doc) return;
-      const targetPage = editorState.pageKey || 'root';
-      const ownerKey = nodeKeyOfPage(targetPage);
-      if (ownerKey && nodeDepth(ownerKey) >= 3) {
-        toast('菜单最多三级，这里不能再添加子按钮。');
-        return;
-      }
-      editorState.livePreview = null;
-      editorState.profileOpen = false;
-      editorState.menuButtonOpen = false;
-      const node = addNode(targetPage, { ...opts });
-      editorState.selectedNodeKey = node.node_key;
-      commitNow();
-    },
-    onAddChild: (nodeKey) => {
-      const node = nodeByKey(nodeKey);
-      if (!node || nodeDepth(nodeKey) >= 3) { toast('菜单最多三级，这个按钮不能再加子按钮。'); return; }
-      editorState.livePreview = null;
-      editorState.profileOpen = false;
-      editorState.menuButtonOpen = false;
-      const pk = convertToContainer(node);
-      const child = addNode(pk, {});
-      editorState.pageKey = pk;
-      editorState.selectedNodeKey = child.node_key;
-      commitNow();
-    },
-    onConvertContainer: (nodeKey) => {
-      const node = nodeByKey(nodeKey);
-      if (!node) return;
-      if (nodeDepth(nodeKey) >= 3) { toast('菜单最多三级，这个按钮不能再进入下级菜单。'); return; }
-      editorState.livePreview = null;
-      editorState.profileOpen = false;
-      editorState.menuButtonOpen = false;
-      convertToContainer(node);
-      commitNow();
-    },
-    onInsertAfter: (nodeKey, newRow) => {
-      const node = nodeByKey(nodeKey);
-      if (!node) return;
-      editorState.livePreview = null;
-      editorState.profileOpen = false;
-      editorState.menuButtonOpen = false;
-      if (newRow) {
-        const anchorSlot = Number(node.slot) || 0;
-        for (const sibling of childrenOf(node.page_key)) {
-          if ((Number(sibling.slot) || 0) > anchorSlot) sibling.slot = (Number(sibling.slot) || 0) + 1;
-        }
-      }
-      const created = addNode(node.page_key, { afterNodeKey: nodeKey, newRow });
-      editorState.selectedNodeKey = created.node_key;
-      commitNow();
-    },
-    onQuickNav: (nodeKey, verb) => {
-      const pageKey = nodeKey ? nodeByKey(nodeKey)?.page_key : (editorState.pageKey || 'root');
-      if (!pageKey) return;
-      const ownerKey = nodeKey ? null : nodeKeyOfPage(pageKey);
-      if (ownerKey && nodeDepth(ownerKey) >= 3) {
-        toast('菜单最多三级，这里不能再添加子按钮。');
-        return;
-      }
-      editorState.livePreview = null;
-      editorState.profileOpen = false;
-      editorState.menuButtonOpen = false;
-      const ref = genActionRefFromChoice({ module_key: 'system', verb, target: '' });
-      const node = addNode(pageKey, {
-        label: verb === 'nav_back' ? '返回上一页' : '返回首页',
-        icon: verb === 'nav_back' ? '🔙' : '🏠',
-        ref,
-        afterNodeKey: nodeKey || null,
-      });
-      editorState.selectedNodeKey = node.node_key;
-      commitNow();
-    },
-    onDuplicate: (nodeKey) => {
-      const node = nodeByKey(nodeKey);
-      if (!node) return;
-      editorState.livePreview = null;
-      const clone = duplicateNode(nodeKey, { afterNodeKey: nodeKey });
-      if (clone) {
-        editorState.selectedNodeKey = clone.node_key;
-        commitNow();
-      }
-    },
-    onDelete: (nodeKey) => {
-      const node = nodeByKey(nodeKey);
-      if (!node) return;
-      const hasInner = hasChildren(nodeKey);
-      if (!confirm(`确认删除按钮「${node.icon || ''}${node.label || '未命名'}」？${hasInner ? '它下面的内部页和全部子按钮也会一起删除。' : ''}`)) return;
-      editorState.livePreview = null;
-      removeNode(nodeKey);
-      editorState.selectedNodeKey = null;
-      commitNow();
-    },
-  };  editorState._handlers = handlers;
-  editorState.onPreview = () => {
-    refreshTokenEditors();
-    if (!editorState.preview && !editorState.livePreview) return;
-    renderPhonePane();
-  };
-  editorState.onLint = () => { renderLintBar(); updateTopStatus(); };
-  editorState.onSaved = () => { updateTopStatus(); };
+  pageRoot.append(top, workspace);
 
   function updateTopStatus() {
-    if (!top.isConnected) return;
-    const saveText = editorState.saving ? '保存中…' : (editorState.hasMenu ? '已自动保存' : '尚未保存');
-    document.querySelectorAll('[data-save-status]').forEach((el) => {
-      el.textContent = saveText;
-      if (el.classList.contains('menu-autosave')) el.classList.toggle('saved', editorState.hasMenu && !editorState.saving);
-    });
+    const save = editorState.saving ? '保存中…' : (editorState.hasMenu ? '已自动保存' : '尚未保存');
+    document.querySelectorAll('[data-save-status]').forEach((el) => { el.textContent = save; });
     const pub = top.querySelector('[data-publish-btn]');
-    if (pub) pub.disabled = !editorState.hasMenu || Boolean(editorState.lint?.errors?.length);
+    if (pub) pub.disabled = !editorState.hasMenu;
   }
 
   function renderTop() {
     top.replaceChildren();
-    const botSelect = h('select', { class: 'input', onchange: (e) => {
-      selectBot(e.target.value).then(() => { renderAll(); }).catch((err) => toast(`切换失败：${err?.message || err}`, 'error'));
+    const botSelect = h('select', { class: 'input menu-top-select', 'aria-label': '选择 BOT', onchange: async (e) => {
+      await selectBot(e.target.value);
+      editorState.expandedPaths = {};
+      renderAll();
+      refreshPreview();
     } });
     for (const b of editorState.systemBots) {
-      const o = h('option', { value: b.username, text: `${b.name || b.title} (@${b.username})${b.is_env ? ' · 主 BOT' : ''}` });
+      const o = h('option', { value: b.username, text: b.title || `@${b.username}` });
       if (b.username === editorState.bot) o.selected = true;
       botSelect.append(o);
     }
-    const publishState = editorState.publishedRevision
+    const status = editorState.publishedRevision
       ? h('span', { class: 'menu-publish-state is-published', text: `已发布 v${editorState.publishedRevision}` })
       : h('span', { class: 'menu-publish-state', text: '尚未发布' });
-    const saveStatus = h('span', { class: `menu-autosave${editorState.hasMenu && !editorState.saving ? ' saved' : ''}`, 'data-save-status': '1', text: editorState.saving ? '保存中…' : (editorState.hasMenu ? '已自动保存' : '尚未保存') });
+    const saveStatus = h('span', { class: 'menu-autosave', 'data-save-status': '1', text: editorState.saving ? '保存中…' : (editorState.hasMenu ? '已自动保存' : '尚未保存') });
     const historyBtn = h('button', { type: 'button', class: 'btn', text: '历史版本', onclick: () => openHistoryModal(async () => { await loadBotMenu(editorState.bot); renderAll(); refreshPreview(); }) });
-    const publishBtn = h('button', { type: 'button', class: 'btn btn-primary', 'data-publish-btn': '1', text: '发布', disabled: !editorState.hasMenu || Boolean(editorState.lint?.errors?.length), onclick: () => openPublishDialog(async () => { await loadBotMenu(editorState.bot); renderAll(); refreshPreview(); }) });
-    const previewModeSel = h('select', { class: 'input menu-top-select', title: '预览版本', onchange: (e) => {
-      editorState.previewMode = e.target.value; refreshPreview();
-    } }, h('option', { value: 'draft', text: '草稿' }), h('option', { value: 'published', text: '已发布' }));
+    const publishBtn = h('button', { type: 'button', class: 'btn btn-primary', 'data-publish-btn': '1', text: '发布', disabled: !editorState.hasMenu, onclick: () => openPublishDialog(async () => { await loadBotMenu(editorState.bot); renderAll(); refreshPreview(); }) });
+    const previewModeSel = h('select', { class: 'input menu-top-select', title: '预览版本', onchange: (e) => { editorState.previewMode = e.target.value || 'draft'; refreshPreview(); renderPhonePane(); } },
+      h('option', { value: 'draft', text: '草稿' }), h('option', { value: 'published', text: '已发布' }));
     previewModeSel.value = editorState.previewMode || 'draft';
     const identitySel = h('select', { class: 'input menu-top-select', title: '预览身份', onchange: (e) => {
       const [uid, name] = e.target.value.split('|');
-      editorState.previewUid = Number(uid) || 0; editorState.previewName = name || '普通用户'; refreshPreview();
-    } },
-      h('option', { value: '0|普通用户', text: '普通用户' }),
-      h('option', { value: '10001|群主', text: '群主' }),
-      h('option', { value: '999|管理员', text: '管理员' }));
-    identitySel.value = `${editorState.previewUid || 0}|${editorState.previewName || '普通用户'}`;
-    const outlineOpen = outline.classList.contains('is-mobile-open');
-    const outlineToggle = h('button', {
-      type: 'button', class: 'btn btn-sm menu-outline-toggle',
-      text: outlineOpen ? '收起按钮树' : '按钮树',
-      'aria-expanded': String(outlineOpen),
-      onclick: () => {
-        const open = outline.classList.toggle('is-mobile-open');
-        outlineToggle.textContent = open ? '收起按钮树' : '按钮树';
-        outlineToggle.setAttribute('aria-expanded', String(open));
-      },
-    });
+      editorState.previewUid = Number(uid) || 0; editorState.previewName = name || '普通用户';
+      refreshPreview(); renderPhonePane();
+    } }, h('option', { value: '0|普通用户', text: '普通用户' }), h('option', { value: '1|测试用户', text: '测试用户' }));
+    identitySel.value = `${editorState.previewUid}|${editorState.previewName}`;
     top.append(
-      h('div', { class: 'menu-top-group menu-bot-pick' },
-        h('span', { class: 'menu-top-label', text: '系统 BOT' }), botSelect),
-      h('div', { class: 'menu-top-group menu-top-status' }, publishState, saveStatus),
-      outlineToggle,
-      h('span', { class: 'menu-editor-spacer' }),
-      h('div', { class: 'menu-top-group menu-top-preview' },
-        h('label', { class: 'menu-top-field' }, h('span', { class: 'menu-top-label', text: '预览' }), previewModeSel),
-        h('label', { class: 'menu-top-field' }, h('span', { class: 'menu-top-label', text: '身份' }), identitySel)),
-      h('div', { class: 'menu-top-group menu-top-actions' },
-        h('span', { class: 'menu-top-meta', title: '跟随此系统 BOT 的克隆 BOT 数量', text: `克隆 BOT ${editorState.followersCount}` }),
-        historyBtn, publishBtn));
+      h('div', { class: 'menu-top-group' }, h('span', { class: 'menu-top-label', text: 'BOT' }), botSelect),
+      h('div', { class: 'menu-top-group' }, status, saveStatus),
+      h('div', { class: 'menu-top-group' }, h('span', { class: 'menu-top-label', text: '预览' }), previewModeSel, identitySel),
+      h('div', { class: 'menu-top-group', style: { marginLeft: 'auto' } }, historyBtn, publishBtn),
+    );
+  }
+
+  function treeRow(opts) {
+    const caretBtn = h('button', {
+      type: 'button', class: 'menu-tree-caret', 'aria-label': opts.caret ? (opts.caret.title || '展开') : '无子级',
+      text: opts.caret ? opts.caret.text : '', disabled: !opts.caret, tabindex: '-1',
+      onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); opts.caret?.onClick?.(); },
+      oncontextmenu: (ev) => { ev.preventDefault(); ev.stopPropagation(); },
+    });
+    const row = h('div', {
+      class: `menu-tree-row${opts.active ? ' is-active' : ''}`, role: 'treeitem', tabindex: '0',
+      'aria-expanded': opts.caret ? String(Boolean(opts.expanded)) : null,
+      onclick: () => opts.onClick?.(),
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); opts.onClick?.(); } },
+      oncontextmenu: (ev) => { ev.preventDefault(); ev.stopPropagation(); opts.onContextMenu?.(ev); },
+    }, caretBtn, h('span', { class: 'menu-tree-label', text: opts.text }));
+    if (opts.desc) row.append(h('span', { class: 'menu-tree-desc', text: opts.desc }));
+    if (opts.tag) row.append(h('span', { class: 'menu-tree-tag', text: opts.tag }));
+    return row;
+  }
+
+  function renderPageContents(pageId, path, handlers, depth, commandKey, ancestorBranches) {
+    const page = pageById(pageId);
+    if (!page) return null;
+    const view = deriveView();
+    const branch = h('div', { class: 'menu-tree-branch', 'data-depth': depth });
+    branch.append(treeRow({
+      text: '📄正文',
+      active: view.currentPageId === pageId && !view.selectedButtonId,
+      onClick: () => handlers.onSelectPage(pageId),
+      onContextMenu: (ev) => handlers.onTreePageContext(ev, pageId),
+    }));
+    for (const b of buttonsOfPage(pageId)) {
+      const prefix = bindingPrefix(b.binding);
+      const title = `${prefix}${labelOfButton(b)}`;
+      const isPage = b.binding?.kind === 'page';
+      const targetId = isPage ? b.binding.page_id : null;
+      const targetExists = targetId && pageById(targetId);
+      const inPath = targetId && path.includes(targetId);
+      const branchKey = `btn:${b.id}@${path.join('/')}`;
+      const branchPath = [...ancestorBranches, branchKey];
+      const open = Boolean(targetExists) && !inPath && branchIsOpen(branchKey);
+      const row = treeRow({
+        text: title,
+        active: view.selectedButtonId === b.id,
+        tag: b.enabled === false ? '隐藏' : '',
+        caret: targetExists && !inPath ? {
+          text: open ? '▾' : '▸', title: open ? '收起' : '展开',
+          onClick: () => { setBranchPath(commandKey, branchPath, !open); renderAll(); },
+        } : null,
+        expanded: open,
+        onClick: () => handlers.onSelectTreeButton(b.id, { open: isPage }),
+        onContextMenu: (ev) => handlers.onTreeButtonContext(ev, b.id),
+      });
+      attachReorderGesture(row, { key: b.id, pageKey: b.page_id, orientation: 'vertical', ignoreSelector: '.menu-tree-caret', onDrop: (src, dst, placement) => handlers.onMoveButton?.(src, dst, placement) });
+      branch.append(row);
+      if (open) {
+        const child = renderPageContents(targetId, [...path, targetId], handlers, depth + 1, commandKey, branchPath);
+        if (child) {
+          const wrap = h('div', { class: 'menu-tree-children' }, child);
+          branch.append(wrap);
+        }
+      }
+    }
+    return branch;
   }
 
   function renderOutline() {
+    closeContextMenu();
     outline.replaceChildren();
-    const selected = editorState.selectedNodeKey ? nodeByKey(editorState.selectedNodeKey) : null;
-    if ((editorState.selectedNodeKey || null) !== outlineSelectedKey) {
-      outlineSelectedKey = editorState.selectedNodeKey || null;
-      editorState.outlineQuery = '';
+    const tabs = h('div', { class: 'menu-channel-tabs', role: 'tablist' });
+    for (const [key, label] of [['bot', 'BOT'], ['channel', '频道'], ['group', '群组']]) {
+      tabs.append(h('button', {
+        type: 'button', class: `menu-channel-tab${editorState.channelTab === key ? ' is-active' : ''}`, role: 'tab',
+        'aria-selected': String(editorState.channelTab === key), text: label,
+        onclick: () => { setChannel(key); renderAll(); refreshPreview(); },
+      }));
     }
-    const head = h('div', { class: 'menu-outline-head' },
-      h('span', { text: selected ? '当前按钮树' : '按钮树' }));
-    outline.append(head);
-    const tree = h('div', { class: 'menu-outline-tree' });
-    if (!editorState.doc || !selected) {
-      tree.append(h('div', { class: 'menu-empty', text: editorState.doc ? '在手机屏点选一个按钮，这里显示它的按钮树。' : '还没有菜单。' }));
-      outline.append(tree);
-      return;
-    }
-    const search = h('input', {
-      class: 'input', type: 'search', placeholder: '搜索当前按钮树…',
-      value: editorState.outlineQuery || '', 'aria-label': '搜索当前按钮树',
-    });
-    search.addEventListener('input', () => { editorState.outlineQuery = search.value; renderTree(); });
-    outline.append(search, tree);
-    function matches(node, q) {
-      if (!q) return true;
-      if (`${node.icon || ''}${node.label || ''}`.toLowerCase().includes(q)) return true;
-      return childrenOf(internalPageKey(node.node_key)).some((c) => matches(c, q));
-    }
-    function renderTree() {
-      tree.replaceChildren();
-      const selectedNow = nodeByKey(editorState.selectedNodeKey);
-      if (!selectedNow) return;
-      const q = (editorState.outlineQuery || '').trim().toLowerCase();
-      const chain = [...pathTrail(selectedNow.page_key).filter(Boolean), selectedNow];
-      const pathChild = new Map();
-      for (let i = 0; i < chain.length - 1; i += 1) pathChild.set(chain[i].node_key, chain[i + 1].node_key);
-      const build = (node) => {
-        const active = selectedNow.node_key === node.node_key;
-        const isAncestor = pathChild.has(node.node_key);
-        const item = h('button', { type: 'button', class: `menu-outline-item${active ? ' is-active' : ''}`, onclick: () => {
-          editorState.livePreview = null;
-          editorState.profileOpen = false;
-          editorState.menuButtonOpen = false;
-          if (hasChildren(node.node_key)) {
-            editorState.pageKey = internalPageKey(node.node_key);
-            editorState.selectedNodeKey = node.node_key;
-          } else {
-            editorState.selectedNodeKey = node.node_key;
-          }
-          renderAll(); refreshPreview();
-        } },
-          h('span', { text: node.icon || '•' }),
-          h('span', { class: 'menu-outline-name', text: node.label || '未命名按钮' }),
-          isAncestor ? h('span', { class: 'menu-outline-tag', text: '上级' }) : null,
-          hasChildren(node.node_key) ? h('span', { class: 'menu-outline-tag', text: '内部页' }) : null,
-          node.enabled === false ? h('span', { class: 'menu-outline-tag', text: '已隐藏' }) : null);
-        const wrap = h('div', {}, item);
-        const allKids = childrenOf(internalPageKey(node.node_key));
-        const kids = isAncestor
-          ? allKids.filter((n) => n.node_key === pathChild.get(node.node_key))
-          : allKids.filter((n) => matches(n, q));
-        if (kids.length) {
-          const childWrap = h('div', { class: 'menu-outline-children' });
-          for (const c of kids) childWrap.append(build(c));
-          wrap.append(childWrap);
-        }
-        return wrap;
-      };
-      tree.append(build(chain[0]));
-      if (q && !matches(selectedNow, q)) {
-        tree.append(h('div', { class: 'menu-empty', text: '当前按钮树中没有匹配的按钮。' }));
+    outline.append(tabs);
+    const list = h('div', { class: 'menu-tree', role: 'tree', 'aria-label': '命令与页面树' });
+    const view = deriveView();
+    const commands = commandsForChannel(editorState.channelTab);
+    if (!commands.length) list.append(h('div', { class: 'menu-empty', text: '当前渠道没有菜单命令。' }));
+    for (const cmd of commands) {
+      const pageId = cmd.target?.kind === 'page' ? cmd.target.page_id : null;
+      const page = pageId ? pageById(pageId) : null;
+      const branchKey = `cmd:${editorState.channelTab}:${cmd.command}`;
+      const open = Boolean(page) && branchIsOpen(branchKey);
+      const desc = expandBrandText(cmd.title || '').replace(/\s+/g, ' ').trim();
+      list.append(treeRow({
+        text: `/${cmd.command}`, desc,
+        active: editorState.command === cmd.command && !view.selectedButtonId && (view.currentPageId === pageId || !view.currentPageId),
+        caret: page ? { text: open ? '▾' : '▸', title: open ? '收起命令树' : '展开命令树', onClick: () => { setBranchPath(branchKey, [branchKey], !open); renderAll(); } } : null,
+        expanded: open,
+        onClick: () => handlers.onSelectCommand(cmd.command),
+      }));
+      if (open) {
+        const branch = renderPageContents(pageId, [pageId], handlers, 1, branchKey, [branchKey]);
+        if (branch) list.append(h('div', { class: 'menu-tree-children' }, branch));
       }
     }
-    renderTree();
+    outline.append(list);
+    requestAnimationFrame(() => {
+      const active = outline.querySelector('.menu-tree-row.is-active');
+      active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    });
   }
+
+  function renderPhonePane() {
+    const oldChat = phoneMount.querySelector('.phone-chat');
+    const scrollTop = oldChat ? oldChat.scrollTop : 0;
+    renderPhone(phoneMount, handlers);
+    const newChat = phoneMount.querySelector('.phone-chat');
+    if (newChat) newChat.scrollTop = scrollTop;
+    requestAnimationFrame(() => {
+      const selected = phoneMount.querySelector('.phone-kb-btn.is-selected');
+      selected?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+
   function renderInspectorPane() {
+    inspector.replaceChildren();
+    if (!editorState.doc) {
+      inspector.append(h('div', { class: 'bot-inspector-card empty-inspector' },
+        h('div', { class: 'empty-inspector-title', text: '尚未创建菜单' }),
+        h('button', { type: 'button', class: 'btn btn-primary', text: '新建空白画布', onclick: () => {
+          editorState.doc = emptyDoc(); editorState.hasMenu = true;
+          editorState.currentPageId = null; editorState.selectedButtonId = null; editorState.expandedPaths = {};
+          markChanged(); renderAll();
+        } })));
+      return;
+    }
     renderInspector(inspector, handlers);
   }
 
-  function renderLintBar() {
-    if (lintBar) { lintBar.remove(); lintBar = null; }
-    const lint = editorState.lint;
-    if (!lint || (!lint.errors?.length && !lint.warnings?.length)) return;
-    const errors = lint.errors || [];
-    const warnings = lint.warnings || [];
-    lintBar = h('div', { class: `menu-lint-bar ${errors.length ? 'bad' : 'warn'}` });
-    const first = errors[0] || warnings[0];
-    const text = errors.length
-      ? `还有 ${errors.length} 个问题需要先修正：${first.message}`
-      : `有 ${warnings.length} 条提醒：${first.message}`;
-    lintBar.append(h('span', { class: 'menu-lint-text', title: [...errors, ...warnings].map((x) => x.message).join('\n'), text }));
-    const fixable = [...errors, ...warnings].some((x) => ['container_has_action', 'page_missing_exit'].includes(x.code));
-    if (fixable) {
-      lintBar.append(h('button', { type: 'button', class: 'btn btn-sm', text: '一键修复', onclick: async () => {
-        const changed = applyAutoFix();
-        if (!changed.length) { toast('没有可以自动修复的问题'); return; }
-        markChanged(); renderAll(); await saveNow().catch(() => {}); toast(`已修复 ${changed.length} 项`);
-      } }));
-    }
-    lintBar.append(h('button', { type: 'button', class: 'btn btn-sm', text: '查看全部', onclick: () => openIssuesModal() }));
-    workspace.before(lintBar);
-  }
-
-  function openIssuesModal() {
-    const lint = editorState.lint || { errors: [], warnings: [] };
-    const modal = h('div', { class: 'menu-modal-backdrop' });
-    const close = () => modal.remove();
-    const box = h('div', { class: 'menu-modal' });
-    const list = h('div', { class: 'menu-issue-list' });
-    for (const e of lint.errors || []) list.append(h('div', { class: 'menu-issue', text: `需要修正：${e.message}${e.fix ? `（${e.fix}）` : ''}` }));
-    for (const w of lint.warnings || []) list.append(h('div', { class: 'menu-issue warn', text: `提醒：${w.message}${w.fix ? `（${w.fix}）` : ''}` }));
-    if (!list.childNodes.length) list.append(h('div', { class: 'menu-summary-line', text: '没有发现问题。' }));
-    box.append(h('div', { class: 'menu-modal-head' }, h('b', { text: '检查结果' }), h('button', { type: 'button', class: 'btn btn-sm', text: '关闭', onclick: close })), list);
-    modal.append(box);
-    modal.addEventListener('mousedown', (e) => { if (e.target === modal) close(); });
-    document.body.append(modal);
-  }
-
-  function renderCenter() {
-    phoneRoot.replaceChildren();
-    if (!editorState.doc) {
-      const empty = h('div', { class: 'menu-empty-state' },
-        h('b', { text: '这个系统 BOT 还没有菜单' }),
-        h('span', { text: '从空白画布开始，或先用默认菜单模板搭好 9 个入口，再按需要调整。' }),
-        h('div', { class: 'menu-inspector-actions' },
-          h('button', { type: 'button', class: 'btn btn-primary', text: '＋ 新建菜单画布', onclick: async () => {
-            editorState.doc = newBlankDoc(); editorState.hasMenu = true;
-            markChanged(); renderAll(); await saveNow().catch(() => {});
-          } }),
-          h('button', { type: 'button', class: 'btn', text: '从模板新建', onclick: async () => {
-            editorState.doc = ensureDocShape(editorState.defaultDoc || newBlankDoc()); editorState.hasMenu = true;
-            markChanged(); renderAll(); await saveNow().catch(() => {});
-          } })));
-      phoneRoot.append(empty);
-      return;
-    }
-    renderPhonePane();
-  }
-
   function renderAll() {
-    top.parentElement && renderTop();
-    workspace.className = 'menu-workspace';
+    renderTop();
     renderOutline();
-    renderCenter();
+    renderPhonePane();
     renderInspectorPane();
-    renderLintBar();
+    editorState.onPreview = () => { renderPhonePane(); };
     updateTopStatus();
   }
 
-  renderTop();
-  renderAll();
-  if (editorState.doc) {
+  async function refreshAndRender() {
+    renderAll();
     await refreshPreview();
   }
+
+  // Single render scheduler: event handlers submit the parts that changed and one
+  // microtask flushes them in a fixed order instead of hand-chaining rerenderXxx.
+  const pendingRender = new Set();
+  let renderScheduled = false;
+  function scheduleRender(parts = {}) {
+    for (const [key, value] of Object.entries(parts)) if (value) pendingRender.add(key);
+    if (renderScheduled) return;
+    renderScheduled = true;
+    queueMicrotask(() => {
+      renderScheduled = false;
+      const pending = new Set(pendingRender);
+      pendingRender.clear();
+      if (pending.has('top')) renderTop();
+      if (pending.has('outline')) renderOutline();
+      if (pending.has('phone')) renderPhonePane();
+      if (pending.has('inspector')) renderInspectorPane();
+      else if (pending.has('strip')) {
+        const strip = inspector.querySelector('.menu-button-strip-wrap');
+        if (strip) renderButtonStrip(strip, handlers);
+      }
+      updateTopStatus();
+    });
+  }
+
+  const handlers = {
+    rerenderAll: () => renderAll(),
+    rerender: (parts) => scheduleRender(parts),
+    onRevealPage: async (pageId) => { navigateToPage(pageId); renderAll(); await refreshPreview(); },
+    onSelectCommand: async (command) => {
+      selectCommandPage(command, { channel: editorState.channelTab, expand: false });
+      renderAll();
+      await refreshPreview();
+    },
+    onSelectPage: async (pageId) => {
+      navigateToPage(pageId);
+      renderAll();
+      await refreshPreview();
+    },
+    onSelectTreeButton: async (buttonId, opts = {}) => {
+      const b = buttonById(buttonId);
+      if (opts.open && b?.binding?.kind === 'page' && pageById(b.binding.page_id)) {
+        navigateToPage(b.binding.page_id);
+      } else {
+        selectButton(buttonId);
+      }
+      renderAll();
+      await refreshPreview();
+    },
+    onFocusButton: (buttonId) => {
+      selectButton(buttonId);
+      renderAll();
+    },
+    onSelectButton: async (buttonId) => {
+      selectButton(buttonId);
+      renderAll();
+      await refreshPreview();
+    },
+    onActivateButton: async (buttonId) => {
+      const b = buttonById(buttonId);
+      if (!b) return;
+      if (b.binding?.kind === 'page' && pageById(b.binding.page_id)) {
+        navigateToPage(b.binding.page_id);
+        renderAll();
+        await refreshPreview();
+        return;
+      }
+      selectButton(buttonId);
+      if (b.binding?.kind === 'action') {
+        const out = await previewAction(b.binding.action_id, { pageId: b.page_id });
+        if (out.kind === 'page') {
+          if (out.toast) toast(out.toast);
+        } else if (out.kind === 'toast') toast(out.text || '动作已完成预览。');
+        else if (out.kind === 'prompt') toast(`将提示用户：${out.text || ''}`);
+        else if (out.kind === 'refresh') toast(out.text || '将刷新当前页。');
+        else if (out.kind === 'none') toast(out.text || '该动作运行时将直接响应或提示用户输入。');
+        renderAll();
+        return;
+      }
+      if (b.binding?.kind === 'url') {
+        const u = safeUrl(b.binding.url);
+        if (u) window.open(u, '_blank', 'noopener,noreferrer'); else toast('链接无效');
+        renderAll();
+        return;
+      }
+      renderAll();
+    },
+    onPreviewAction: async (actionId, opts = {}) => {
+      const out = await previewAction(actionId, opts);
+      if (out.kind === 'toast') toast(out.text || '动作已完成预览。');
+      else if (out.kind === 'prompt') toast(`将提示用户：${out.text || ''}`);
+      else if (out.kind === 'refresh') toast(out.text || '已刷新当前页面预览。');
+      else if (out.kind === 'none') toast(out.text || '该动作在预览中不返回页面。');
+      else if (out.kind === 'page' && out.toast) toast(out.toast);
+      renderPhonePane();
+    },
+    onPreviewContinuation: async (pageId, regionKey, inputs) => {
+      const page = await previewContinuation(regionKey, inputs);
+      if (!page) toast('结果区刷新预览不可用。', 'error');
+      renderPhonePane();
+    },
+    onSimulateInput: async (raw) => {
+      if (raw.startsWith('/')) {
+        const name = raw.slice(1).trim().split(/\s+/)[0].toLowerCase();
+        for (const channel of ['bot', 'channel', 'group']) {
+          const cmd = commandsForChannel(channel).find((c) => c.command === name);
+          if (cmd) {
+            selectCommandPage(name, { channel, expand: true });
+            renderAll(); await refreshPreview(); return;
+          }
+        }
+        toast(`未识别的命令 /${name}`); return;
+      }
+      const out = await simulateSearch(raw);
+      if (out.page) { renderPhonePane(); return; }
+      toast(out.error ? `搜索预览失败：${out.error}` : '没有可预览的搜索结果。', 'error');
+    },
+    onPhoneBack: async () => {
+      const pageId = commandPageId(editorState.command);
+      if (pageId) { navigateToPage(pageId, { command: editorState.command, switchCommand: false }); renderAll(); await refreshPreview(); }
+    },
+    onOpenMenuButton: () => toast('Telegram 客户端左下角菜单按钮由平台配置。'),
+    onCommandContextMenu: (ev, command) => showCommandMenu(ev, command, handlers),
+    onQuoteReply: async (command) => {
+      createReplyPageForCommand(command);
+      renderAll();
+      await refreshPreview();
+    },
+    onContextMenu: (ev, buttonId) => {
+      if (buttonId) return handlers.onPhoneButtonContext(ev, buttonId);
+      const pageId = editorState.currentPageId;
+      if (pageId && pageById(pageId)) showPageCreateMenu(ev, pageId, null, handlers);
+    },
+    onPhoneButtonContext: (ev, buttonId) => {
+      selectButton(buttonId);
+      renderAll();
+      showButtonMenu(ev, buttonId, handlers);
+    },
+    onTreeButtonContext: (ev, buttonId) => {
+      selectButton(buttonId);
+      renderAll();
+      showButtonMenu(ev, buttonId, handlers);
+    },
+    onTreePageContext: (ev, pageId) => {
+      navigateToPage(pageId); renderAll();
+      showPageCreateMenu(ev, pageId, null, handlers);
+    },
+    onCreateButton: async (pageId, anchorId) => {
+      const b = createButton(pageId, anchorId);
+      renderAll();
+      if (b) await refreshPreview();
+    },
+    onCreateVariableButton: async (pageId, key, templateKey, anchorId) => {
+      createVariableButton(pageId, key, templateKey, anchorId);
+      renderAll();
+      await refreshPreview();
+    },
+    onDuplicateButton: async (buttonId) => { duplicateButton(buttonId); renderAll(); await refreshPreview(); },
+    onDeleteButton: async (buttonId) => { removeButton(buttonId); renderAll(); await refreshPreview(); },
+    onToggleHidden: async (buttonId) => { toggleHidden(buttonId); renderAll(); await refreshPreview(); },
+    onMoveButton: async (src, dst, placement) => { moveButton(src, dst, placement); renderAll(); await refreshPreview(); },
+  };
+
+  renderAll();
+  refreshPreview();
   return { body: pageRoot, actions: [] };
 }

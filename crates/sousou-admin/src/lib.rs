@@ -470,6 +470,7 @@ fn dashboard_module(path: &str) -> Option<&'static str> {
         "views/menu_editor/context.js" => include_str!("admin/js/views/menu_editor/context.js"),
         "views/menu_editor/inspector.js" => include_str!("admin/js/views/menu_editor/inspector.js"),
         "views/menu_editor/token_editor.js" => include_str!("admin/js/views/menu_editor/token_editor.js"),
+        "views/menu_editor/drag.js" => include_str!("admin/js/views/menu_editor/drag.js"),
         "views/bots.js" => include_str!("admin/js/views/bots.js"),
         _ => return None,
     })
@@ -1169,7 +1170,7 @@ async fn explain_search(
                         session_bot.clone().unwrap_or_default(),
                         st.config.public_base_url.as_deref(),
                     );
-                    let tracked = sousou_bot::render::build_search_tracked_links(
+                    let tracked = sousou_bot::result_views::search::build_search_tracked_links(
                         &resp, &req, &actor, &trace, &builder,
                     )
                     .await;
