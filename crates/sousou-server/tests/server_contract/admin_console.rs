@@ -399,8 +399,8 @@ async fn withdrawals_are_reviewed_once() {
     let (status, issued) = h.admin("POST", &format!("/api/admin/withdrawals/{}/confirm-token", a.id), None).await;
     assert_eq!(status, 200);
     let token = issued["confirm_token"].as_str().expect("confirm_token").to_string();
-    // 没有 token → 被拒
-    assert_eq!(h.admin("POST", &format!("/api/admin/withdrawals/{}/paid", a.id), Some(json!({"payout_tx_hash": ""}))).await.0, 422);
+    // 没有 token → 被拒（400 统一文案，缺字段也走 consume_confirm_token 的判空分支）
+    assert_eq!(h.admin("POST", &format!("/api/admin/withdrawals/{}/paid", a.id), Some(json!({"payout_tx_hash": ""}))).await.0, 400);
     // 空 hash 但带 token：token 先被消费 → 400
     assert_eq!(h.admin("POST", &format!("/api/admin/withdrawals/{}/paid", a.id), Some(json!({"payout_tx_hash": "", "confirm_token": token}))).await.0, 400);
     // 重新领 token（上一枚已消费）

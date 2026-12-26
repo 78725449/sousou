@@ -228,7 +228,10 @@ pub(super) async fn list_withdrawals(State(st): State<AdminState>, Query(p): Que
 pub(super) struct PaidReq {
     payout_tx_hash: String,
     /// X-7：一次性确认令牌（`POST .../confirm-token` 领取）。缺失/过期/重放都会被拒。
-    confirm_token: String,
+    /// 用 `Option<String>` + 手工判空：缺字段也走统一 400 文案（否则 axum 的
+    /// `Json` 提取器会在反序列化阶段直接 422，前端看不到可读的 error）。
+    #[serde(default)]
+    confirm_token: Option<String>,
 }
 
 pub(super) async fn mark_withdrawal_paid(
@@ -237,7 +240,8 @@ pub(super) async fn mark_withdrawal_paid(
     Json(body): Json<PaidReq>,
 ) -> ApiResult {
     // X-7：先消费一次性确认令牌，再碰资金。令牌无效直接 400，不会走到 storage。
-    consume_confirm_token("withdrawal", id, &body.confirm_token).map_err(confirm_token_error)?;
+    let token = body.confirm_token.as_deref().unwrap_or("");
+    consume_confirm_token("withdrawal", id, token).map_err(confirm_token_error)?;
     let hash = body.payout_tx_hash.trim();
     if hash.is_empty() || hash.len() > 200 {
         return Err(ApiError::bad_request("payout_tx_hash is required"));
