@@ -228,12 +228,12 @@ pub async fn preview_bot_menu_page_outcome(
         return MenuPreviewOutcome::None { reason: Some("page_not_found".into()) };
     }
     let catalog = crate::menu::catalog();
-    let issues = effective.doc.validate(&catalog);
+    let issues = effective.doc.validate(catalog);
     if !issues.is_empty() {
         return MenuPreviewOutcome::None { reason: Some("draft_invalid".into()) };
     }
     match crate::menu::v5_runtime::render_page_with_state(
-        &ctx, &effective.doc, &catalog, crate::menu::action_registry(), &page_id, uid, display_name,
+        &ctx, &effective.doc, catalog, crate::menu::action_registry(), &page_id, uid, display_name,
         Some(uid), runtime_inputs,
     ).await {
         Ok(page) => MenuPreviewOutcome::Page { page: preview_page_view(&page), toast: None },
@@ -332,7 +332,7 @@ pub async fn preview_action_outcome(
                 let effective = crate::menu::resolve_effective_menu(&ctx, menu_mode).await;
                 let catalog = crate::menu::catalog();
                 crate::menu::v5_runtime::render_page_with_state(
-                    &ctx, &effective.doc, &catalog, registry, pid, uid, display_name, Some(uid), &runtime_inputs,
+                    &ctx, &effective.doc, catalog, registry, pid, uid, display_name, Some(uid), &runtime_inputs,
                 ).await.ok().map(|p| preview_page_view(&p))
             }
             _ => None,
@@ -382,7 +382,7 @@ fn preview_search_request(
         raw_query: raw_query.to_string(),
         category_filter: DocKind::from_str_lossy(cat),
         branch_filter, video_filter, facets, minor_filter: minor,
-        sort_mode: SortMode::from_code(sort), cursor, page_size: 8,
+        sort_mode: SortMode::from_code(sort), cursor, page_size: BOT_PAGE_SIZE,
         tg_user_id: if uid > 0 { Some(uid) } else { None },
         source_group_id: None,
         bot_profile: ctx.endpoint.profile_mode,

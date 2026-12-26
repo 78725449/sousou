@@ -468,6 +468,19 @@ pub struct GraphEdge {
     pub weight: f64,
 }
 
+/// 每页条数的权威常量（2026-12-27 收口）。
+///
+/// 三个展示面各有自己的每页条数——不是「重复定义」，但此前散落硬编码：
+/// - Bot 私聊/群/菜单回调/预览（`features/search/service.rs`、`callbacks.rs`、`handlers/preview.rs`）
+/// - Inline 查询（`handlers/inline.rs`）
+/// - Admin MiniApp（`admin/lib.rs`）
+/// 新增入口请引用常量，禁止再写裸数字。
+pub const BOT_PAGE_SIZE: usize = 8;
+pub const INLINE_PAGE_SIZE: usize = 20;
+pub const MINIAPP_PAGE_SIZE: usize = 15;
+/// `SearchRequest::default()` 的 page_size（未显式指定时）。
+pub const DEFAULT_PAGE_SIZE: usize = 10;
+
 /// Search request entering the Twitter Home-Mixer style CandidatePipeline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchRequest {
@@ -526,7 +539,7 @@ impl Default for SearchRequest {
             facets: BTreeMap::new(),
             sort_mode: SortMode::Relevance,
             cursor: None,
-            page_size: 10,
+            page_size: DEFAULT_PAGE_SIZE,
             tg_user_id: None,
             source_group_id: None,
             bot_profile: BotProfileMode::FullAccess,

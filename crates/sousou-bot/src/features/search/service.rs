@@ -87,7 +87,7 @@ pub async fn execute(
                 keyword: query_text.to_string(),
                 filters: serde_json::json!({
                     "sort": "relevance",
-                    "page_size": 8,
+                    "page_size": BOT_PAGE_SIZE,
                     "minor_filter": false,
                 }),
                 status: "running".to_string(),
@@ -121,7 +121,7 @@ pub async fn execute(
         minor_filter: false,
         sort_mode: SortMode::Relevance,
         cursor: None,
-        page_size: 8,
+        page_size: BOT_PAGE_SIZE,
         tg_user_id: uid,
         source_group_id: opts.source_group_id,
         bot_profile: ctx.endpoint.profile_mode,

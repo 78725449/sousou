@@ -127,7 +127,7 @@ pub(super) async fn handle_inline_query(
     let req = SearchRequest {
         raw_query: query_str.to_string(),
         cursor,
-        page_size: 20,
+        page_size: INLINE_PAGE_SIZE,
         tg_user_id: Some(q.from.id.0 as i64),
         bot_profile: ctx.endpoint.profile_mode,
         bot_username: ctx.endpoint.username.clone(),

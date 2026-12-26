@@ -173,7 +173,7 @@ async fn handle_v5_page(
     };
     let chat_id = q.regular_message().map(|m| m.chat.id.0).unwrap_or(uid);
     match crate::menu::v5_runtime::render_page_with_state(
-        &ctx, &effective.doc, &crate::menu::catalog(), crate::menu::action_registry(),
+        &ctx, &effective.doc, crate::menu::catalog(), crate::menu::action_registry(),
         page_id.as_str(), uid, &name, Some(chat_id), &std::collections::BTreeMap::new(),
     ).await {
         Ok(page) => {
@@ -328,7 +328,7 @@ async fn handle_search(
         minor_filter,
         sort_mode: SortMode::from_code(sort_str),
         cursor: if cursor_str.is_empty() { None } else { Some(cursor_str.to_string()) },
-        page_size: 8,
+        page_size: BOT_PAGE_SIZE,
         tg_user_id: Some(caller),
         source_group_id: search_task
             .as_ref()
