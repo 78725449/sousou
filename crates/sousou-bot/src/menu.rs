@@ -4,6 +4,7 @@
 //! ActionRegistry -> PageView. No module/capability mapping is consulted here.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use crate::actions::ActionRegistry;
 use crate::handlers::BotRuntimeContext;
@@ -20,8 +21,13 @@ pub fn action_registry() -> &'static ActionRegistry {
     crate::actions::registry()
 }
 
-pub fn catalog() -> OrchestrationCatalog {
-    crate::features::catalog(action_registry())
+/// Cached process-wide orchestration catalog.
+///
+/// `features::catalog` clones every `ActionDef`, rebuilds entrypoints and
+/// aggregates the 7 feature variable sets, so it must not run per render.
+pub fn catalog() -> &'static OrchestrationCatalog {
+    static CATALOG: OnceLock<OrchestrationCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| crate::features::catalog(action_registry()))
 }
 
 fn start_page_id() -> Option<String> {
@@ -53,7 +59,7 @@ async fn render_doc_page_with_state(
 ) -> Option<PageView> {
     let catalog = catalog();
     v5_runtime::render_page_with_state(
-        ctx, doc, &catalog, action_registry(), page_id, uid, display_name, chat_id, runtime_inputs,
+        ctx, doc, catalog, action_registry(), page_id, uid, display_name, chat_id, runtime_inputs,
     )
     .await
     .ok()
@@ -97,7 +103,7 @@ pub async fn render_menu_page_result(
     let effective = resolve_effective_menu(ctx, MenuMode::Published).await;
     let catalog = catalog();
     v5_runtime::render_page_with_state(
-        ctx, &effective.doc, &catalog, action_registry(), page_id, uid, display_name, chat_id, runtime_inputs,
+        ctx, &effective.doc, catalog, action_registry(), page_id, uid, display_name, chat_id, runtime_inputs,
     ).await
 }
 

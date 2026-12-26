@@ -70,7 +70,7 @@ pub async fn resolve_effective_menu(ctx: &BotRuntimeContext, mode: MenuMode) -> 
         return EffectiveMenu { owner_system_bot: owner, revision, doc, is_fallback: false };
     }
     if mode == MenuMode::Draft {
-        if let Ok(Some(menu)) = ctx.engine.storage.get_bot_menu(&owner).await {
+        if let Some(menu) = &stored {
             if let Some(doc) = parse_doc(menu.published_doc.as_ref()) {
                 return EffectiveMenu { owner_system_bot: owner, revision: menu.published_revision_no, doc, is_fallback: false };
             }

@@ -6,7 +6,6 @@
 //! - 旧的 `q_` / `a_` 意图链接在这里换成 `traffic_tokens`，用户永远不会收到旧格式。
 
 use crate::handlers::BotRuntimeContext;
-use crate::menu::resolver::{resolve_effective_menu, MenuMode};
 use crate::page_view::{ButtonKind, PageView, PageViewTelegramExt};
 use chrono::Utc;
 use sousou_core::*;
@@ -281,9 +280,7 @@ async fn rewrite_clone_entry_buttons(
     if ctx.owner_tg_uid.is_none() || ctx.preview {
         return page;
     }
-    let effective = resolve_effective_menu(ctx, MenuMode::Published).await;
     let is_clone_button = |button: &crate::page_view::ButtonSpec| -> bool {
-        let _ = &effective;
         button.target.strip_prefix("a:").is_some_and(|rest| rest.starts_with("clone."))
     };
     if !page.rows.iter().flatten().any(is_clone_button) {
