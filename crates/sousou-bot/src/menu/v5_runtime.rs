@@ -20,7 +20,7 @@ use crate::actions::{
     interaction::{self, InteractionPayload},
     ActionEnv, ActionInput, ActionOutcome, ActionRegistry, RewardCheckPort,
 };
-use crate::handlers::BotRuntimeContext;
+use crate::context::BotRuntimeContext;
 
 struct NoReward;
 #[async_trait::async_trait]

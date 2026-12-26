@@ -407,7 +407,7 @@ mod tests {
     use sousou_storage::MemoryStorage;
 
     use crate::actions::{ActionEnv, RewardCheckPort};
-    use crate::handlers::BotRuntimeContext;
+    use crate::context::BotRuntimeContext;
 
     struct NoReward;
     #[async_trait::async_trait]

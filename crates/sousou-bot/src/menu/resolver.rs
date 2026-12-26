@@ -5,7 +5,7 @@
 use serde_json::Value;
 use sousou_core::menu::contract::MenuDoc;
 
-use crate::handlers::BotRuntimeContext;
+use crate::context::BotRuntimeContext;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuMode { Draft, Published }

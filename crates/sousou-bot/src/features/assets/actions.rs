@@ -106,7 +106,7 @@ mod tests {
     use super::*;
     use crate::features::test_support::{test_ctx, NoReward};
 
-    fn env<'a>(ctx: &'a crate::handlers::BotRuntimeContext, reward: &'a dyn crate::actions::RewardCheckPort) -> ActionEnv<'a> {
+    fn env<'a>(ctx: &'a crate::context::BotRuntimeContext, reward: &'a dyn crate::actions::RewardCheckPort) -> ActionEnv<'a> {
         ActionEnv {
             ctx,
             uid: 42,

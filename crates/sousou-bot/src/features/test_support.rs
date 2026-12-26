@@ -4,7 +4,7 @@ use sousou_core::{BotEndpointConfig, BotProfileMode};
 use sousou_index::SearchEngine;
 use sousou_storage::MemoryStorage;
 
-use crate::handlers::BotRuntimeContext;
+use crate::context::BotRuntimeContext;
 
 pub(crate) async fn test_ctx(preview: bool) -> (BotRuntimeContext, Arc<MemoryStorage>) {
     let storage = Arc::new(MemoryStorage::new());

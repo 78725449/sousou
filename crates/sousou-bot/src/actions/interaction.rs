@@ -10,7 +10,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::handlers::BotRuntimeContext;
+use crate::context::BotRuntimeContext;
 
 pub const INTERACTION_TOKEN_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 

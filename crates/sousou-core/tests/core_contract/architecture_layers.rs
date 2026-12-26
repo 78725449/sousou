@@ -295,28 +295,9 @@ fn dev_dependencies_do_not_bypass_layers() {
 /// 已知的模块级越层引用（文件相对 `crates/sousou-bot/src/` 的路径）。
 /// 每修掉一个文件，就从这里删掉该行。
 const KNOWN_UPWARD_IMPORTS: &[&str] = &[
-    // features/* → handlers（生产路径已清零（A-2：search/service.rs 改 &dyn；
-    // ActionEnv.ctx 改 &dyn CapabilityContext 后 actions/mod.rs 也不再引用），
-    // 余下均为测试夹具 11 处）
-    "features/test_support.rs",
-    "features/ads/actions.rs",
-    "features/assets/actions.rs",
-    "features/discover/actions.rs",
-    "features/earn/actions.rs",
-    "features/growth/actions.rs",
-    "features/hot/actions.rs",
-    "features/ranking/actions.rs",
-    "features/report/actions.rs",
-    "features/search/actions.rs",
-    "features/submission/actions.rs",
-    "features/wallet/actions.rs",
-    // actions/* → handlers（ActionEnv.ctx 已改 &dyn CapabilityContext（A-2），
-    // actions/mod.rs 只剩 interaction 的运行期调用方仍拿具体类型）
-    "actions/interaction.rs",
-    // menu/* → handlers（编排层拿 BotRuntimeContext）
-    "menu.rs",
-    "menu/resolver.rs",
-    "menu/v5_runtime.rs",
+    // 2026-12-27：A-2 把 BotRuntimeContext 迁到 context.rs 后，features/actions/menu
+    // 的 `crate::handlers::BotRuntimeContext` 全部改 `crate::context::BotRuntimeContext`；
+    // 白名单清零。新增向上引用（features/actions/menu 里出现 `crate::handlers::`）直接 fail。
 ];
 
 fn collect_bot_src_files(dir: &Path, out: &mut Vec<PathBuf>) {
