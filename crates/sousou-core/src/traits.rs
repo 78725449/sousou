@@ -986,6 +986,11 @@ pub trait StorageRepository: Send + Sync {
     /// (callback_data and start parameters are capped at 64 bytes).
     async fn put_query_token(&self, token: &str, query: &str) -> Result<()>;
     async fn get_query_token(&self, token: &str) -> Result<Option<String>>;
+    /// 删除一个短时令牌（`get_query_token` 的反向操作）。
+    ///
+    /// 无默认实现：交互令牌的「一次性消费」语义完全依赖它，后端漏实现会静默退化为
+    /// 「24h 内可无限重放」，因此要求每个存储后端显式声明自己的删除能力。
+    async fn delete_query_token(&self, token: &str) -> Result<()>;
     /// Short-lived interaction token payload (MenuDoc actions/region continuation).
     /// Reuses the same shared token storage as search pagination; payload carries
     /// its own expiry and user/chat binding.
@@ -994,6 +999,17 @@ pub trait StorageRepository: Send + Sync {
     }
     async fn get_interaction_token(&self, token: &str) -> Result<Option<String>> {
         self.get_query_token(&format!("mi:{token}")).await
+    }
+    /// 读取并**消费**交互令牌（一次性）：命中即删除，避免同一按钮在 TTL 内被重放。
+    ///
+    /// 默认实现先取后删；`get` 为空时不写操作，避免无谓的删除往返。
+    async fn take_interaction_token(&self, token: &str) -> Result<Option<String>> {
+        let key = format!("mi:{token}");
+        let value = self.get_query_token(&key).await?;
+        if value.is_some() {
+            self.delete_query_token(&key).await?;
+        }
+        Ok(value)
     }
     async fn get_metrics(&self) -> Result<SystemMetrics>;
 }

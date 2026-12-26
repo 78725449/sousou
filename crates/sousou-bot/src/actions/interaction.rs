@@ -72,21 +72,78 @@ pub fn new_token() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..24].to_string()
 }
 
-pub async fn store(ctx: &BotRuntimeContext, mut payload: InteractionPayload) -> String {
+/// Preview renders still mint `mi:` callback data, so the payload has to be
+/// readable for preview clicks to resolve; it only gets a shorter TTL.
+pub const PREVIEW_INTERACTION_TOKEN_TTL_MS: u64 = 2 * 60 * 60 * 1000;
+
+/// One interaction token produced for a button, awaiting a batched store.
+#[derive(Debug, Clone)]
+pub struct PendingInteraction {
+    pub token: String,
+    pub payload: InteractionPayload,
+}
+
+#[allow(dead_code)]
+pub async fn store(ctx: &BotRuntimeContext, payload: InteractionPayload) -> String {
+    let pending = mint_pending(ctx, payload);
+    if let Ok(raw) = serde_json::to_string(&pending.payload) {
+        let _ = ctx
+            .engine
+            .storage
+            .put_interaction_token(&pending.token, &raw)
+            .await;
+    }
+    pending.token
+}
+
+/// Allocate a token + stamped payload without touching storage yet.
+pub fn mint_pending(ctx: &BotRuntimeContext, payload: InteractionPayload) -> PendingInteraction {
+    let ttl = if ctx.preview {
+        PREVIEW_INTERACTION_TOKEN_TTL_MS
+    } else {
+        INTERACTION_TOKEN_TTL_MS
+    };
+    mint_pending_with_ttl(payload, ttl)
+}
+
+/// Same, but callers decide the TTL — renderers collect tokens first and only
+/// hold the ctx at the single [`store_pending`] pass.
+pub fn mint_pending_with_ttl(mut payload: InteractionPayload, ttl_ms: u64) -> PendingInteraction {
     let token = new_token();
-    let expiry = now_ms().saturating_add(INTERACTION_TOKEN_TTL_MS);
+    let expiry = now_ms().saturating_add(ttl_ms);
     match &mut payload {
         InteractionPayload::ActionInvocation { expires_at_unix_ms, .. }
         | InteractionPayload::RegionContinuation { expires_at_unix_ms, .. } => {
             *expires_at_unix_ms = expiry;
         }
     }
-    if !ctx.preview {
-        if let Ok(raw) = serde_json::to_string(&payload) {
-            let _ = ctx.engine.storage.put_interaction_token(&token, &raw).await;
-        }
+    PendingInteraction { token, payload }
+}
+
+/// Write every pending payload in one pass.
+///
+/// The storage trait has no batched interaction-token put (the generic
+/// `put_interaction_token` is a single Redis SETEX / map insert), so the write
+/// count is unchanged — but instead of one storage round-trip per button while
+/// the page is being built, all of a page's writes are issued together with
+/// `join_all` so their latency overlaps.
+pub async fn store_pending(ctx: &BotRuntimeContext, pending: Vec<PendingInteraction>) {
+    let writes = pending
+        .into_iter()
+        .filter_map(|item| {
+            serde_json::to_string(&item.payload)
+                .ok()
+                .map(|raw| (item.token, raw))
+        })
+        .collect::<Vec<_>>();
+    if writes.is_empty() {
+        return;
     }
-    token
+    let storage = ctx.engine.storage.as_ref();
+    let futures = writes.iter().map(|(token, raw)| async move {
+        let _ = storage.put_interaction_token(token, raw).await;
+    });
+    for _ in futures::future::join_all(futures).await {}
 }
 
 pub async fn load(
@@ -113,6 +170,12 @@ pub async fn load(
     if payload.expires_at_unix_ms() < now_ms() {
         return Err("按钮已过期，请重新打开菜单。".into());
     }
+    // U-3b/S-4：`ActionInvocation` 是一次性动作（支付/写操作），校验通过后立刻消费掉
+    // 令牌，避免同一按钮在 24h TTL 内被无限重放。`RegionContinuation` 是分页/区域刷新
+    // 语义（可重复点击），保留可重放。消费失败不阻塞本次点击：令牌已通过全部绑定校验。
+    if matches!(payload, InteractionPayload::ActionInvocation { .. }) {
+        let _ = ctx.engine.storage.take_interaction_token(token).await;
+    }
     Ok(payload)
 }
 
@@ -120,6 +183,7 @@ pub async fn load(
 mod tests {
     use super::*;
     use crate::features::test_support::test_ctx;
+    use sousou_core::StorageRepository;
 
     #[tokio::test]
     async fn interaction_token_round_trip_and_binding_check() {
@@ -142,5 +206,58 @@ mod tests {
         assert_eq!(loaded.uid(), 42);
         assert!(load(&ctx, &token, 42, 100).await.is_err());
         assert!(load(&ctx, &token, 43, 99).await.is_err());
+    }
+
+    /// U-3b/S-4：`ActionInvocation` 令牌一次性消费——首次点击成功，第二次必然失效。
+    #[tokio::test]
+    async fn action_invocation_token_is_single_use() {
+        let (ctx, storage) = test_ctx(false).await;
+        let token = store(
+            &ctx,
+            InteractionPayload::ActionInvocation {
+                action_id: "wallet.buy".into(),
+                inputs: BTreeMap::new(),
+                origin_page_id: Some("cmd:bot:wallet".into()),
+                origin_region_key: None,
+                origin_button_id: Some("btn:buy".into()),
+                uid: 7,
+                chat_id: 8,
+                expires_at_unix_ms: 0,
+            },
+        )
+        .await;
+        // 第一次点击：校验通过并被消费。
+        let first = load(&ctx, &token, 7, 8).await.expect("first click should resolve");
+        assert_eq!(first.uid(), 7);
+        // 令牌已从存储中移除：重放同一按钮直接失效。
+        assert!(
+            storage.get_interaction_token(&token).await.unwrap().is_none(),
+            "action token must be deleted after the first successful load"
+        );
+        assert!(load(&ctx, &token, 7, 8).await.is_err(), "replay must fail");
+    }
+
+    /// 分页/区域刷新令牌保持可重放：`RegionContinuation` 不能被一次性消费。
+    #[tokio::test]
+    async fn region_continuation_token_stays_replayable() {
+        let (ctx, storage) = test_ctx(false).await;
+        let token = store(
+            &ctx,
+            InteractionPayload::RegionContinuation {
+                page_id: "cmd:bot:discover".into(),
+                region_key: "分类".into(),
+                next_inputs: BTreeMap::new(),
+                uid: 42,
+                chat_id: 42,
+                expires_at_unix_ms: 0,
+            },
+        )
+        .await;
+        assert!(load(&ctx, &token, 42, 42).await.is_ok());
+        assert!(
+            storage.get_interaction_token(&token).await.unwrap().is_some(),
+            "region continuation token must survive a load"
+        );
+        assert!(load(&ctx, &token, 42, 42).await.is_ok(), "second click must still work");
     }
 }
