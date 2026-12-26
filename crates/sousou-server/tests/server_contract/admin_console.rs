@@ -412,7 +412,9 @@ async fn report_takedown_removes_peer_from_search() {
 #[tokio::test]
 async fn weights_are_validated_and_persisted() {
     let h = Harness::start().await;
-    let (_, mut weights) = h.call("GET", "/api/weights", None, None).await;
+    // X-5: reading the weights requires the admin token, anonymous reads are rejected.
+    assert_eq!(h.call("GET", "/api/weights", None, None).await.0, 401);
+    let (_, mut weights) = h.admin("GET", "/api/weights", None).await;
     weights["bm25_weight"] = json!(-1.0);
     assert_eq!(h.call("PUT", "/api/weights", Some(weights.clone()), Some(TOKEN)).await.0, 400);
     weights["bm25_weight"] = json!(0.55);

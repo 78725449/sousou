@@ -325,13 +325,22 @@ impl AppConfig {
         let remote_leaves = parse_remote_leaf_peers(
             &env::var("SOUSOU_REMOTE_LEAVES").unwrap_or_default(),
         );
+        // X-3: no shared/public default. An unset or empty `ADMIN_API_TOKEN` stays empty,
+        // and an empty secret fails closed in the admin token check, so every `/api/admin/*`
+        // endpoint answers 401 until the operator configures a real token.
         let admin_api_token = env::var("ADMIN_API_TOKEN")
-            .unwrap_or_else(|_| "sousou-admin-dev-token".to_string());
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
+        // X-2: the leaf/indexer token is its own secret. It no longer falls back to
+        // `ADMIN_API_TOKEN`, so the admin secret is not handed to every node that talks to
+        // a leaf; an unset token here also fails closed (401).
         let leaf_api_token = env::var("SOUSOU_LEAF_TOKEN")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| admin_api_token.clone());
+            .unwrap_or_default();
         let index_janitor_interval_secs = env::var("INDEX_JANITOR_INTERVAL_SECS")
             .ok()
             .and_then(|v| v.trim().parse().ok())

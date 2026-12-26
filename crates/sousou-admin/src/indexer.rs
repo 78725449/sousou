@@ -1,7 +1,7 @@
 //! B09：远端 lexical indexer 写接口（供 root/crawler 节点 `HttpRemoteLexicalIndex` 调用）。
 //!
 //! 只负责把文档/删除落到本节点 Tantivy 并同步共享 catalog；搜索排序、广告、副作用仍由 root 负责。
-//! 鉴权复用内部节点 token（`x-leaf-token`，`SOUSOU_LEAF_TOKEN` 回退 `ADMIN_API_TOKEN`）。
+//! 鉴权复用内部节点 token（`x-leaf-token`，`SOUSOU_LEAF_TOKEN`；不回退 `ADMIN_API_TOKEN`，未设置即 fail-closed）。
 
 use axum::{
     extract::{Query, State},

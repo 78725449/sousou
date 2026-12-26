@@ -330,9 +330,6 @@ pub async fn run_admin_server(state: AdminState) -> Result<()> {
 }
 
 fn check_admin_token(headers: &HeaderMap, expected: &str) -> std::result::Result<(), (StatusCode, Json<serde_json::Value>)> {
-    if expected.is_empty() {
-        return Ok(());
-    }
     let provided = headers
         .get("x-admin-token")
         .and_then(|v| v.to_str().ok())
@@ -366,10 +363,18 @@ pub(crate) fn leaf_token_ok(headers: &HeaderMap, expected: &str) -> bool {
         .unwrap_or_default();
     token_matches(provided, expected)
 }
-/// Constant-time secret comparison. An empty `expected` disables the check (local dev only).
+/// Constant-time secret comparison. An empty `expected` means "no secret configured",
+/// which fails closed: nothing can match, so every token-gated endpoint answers 401
+/// (X-1: previously an empty expected disabled the check and opened the whole surface).
 pub(crate) fn token_matches(provided: &str, expected: &str) -> bool {
     if expected.is_empty() {
-        return true;
+        // Warn (not error) because this runs on every gated request and the guard is
+        // already hardened — the operator just needs to know the surface is locked out.
+        tracing::warn!(
+            "api token is empty (ADMIN_API_TOKEN / SOUSOU_LEAF_TOKEN unset): \
+             token-gated endpoints are fail-closed and will answer 401 until a token is configured"
+        );
+        return false;
     }
     let (a, b) = (provided.as_bytes(), expected.as_bytes());
     if a.len() != b.len() {
@@ -971,9 +976,15 @@ async fn get_metrics(State(st): State<AdminState>) -> impl IntoResponse {
     }
 }
 
-async fn get_weights(State(st): State<AdminState>) -> impl IntoResponse {
+/// X-5: reading the ranking weights is admin-only, exactly like writing them.
+async fn get_weights(headers: HeaderMap, State(st): State<AdminState>) -> impl IntoResponse {
+    if let Err(resp) = check_admin_token(&headers, &st.config.admin_api_token) {
+        return resp;
+    }
     let w = st.engine.weights.read().clone();
-    Json(w)
+    // 错误分支是 Json<Value>（check_admin_token 的返回类型），这里统一成 Value，
+    // 保证 `impl IntoResponse` 两条路径同型。
+    (StatusCode::OK, Json(json!(w)))
 }
 
 async fn update_weights(

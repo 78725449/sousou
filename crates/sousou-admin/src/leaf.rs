@@ -1,7 +1,7 @@
 //! B08：远端 leaf 检索接口（供 root 节点 `HttpRemoteLeafClient` 调用）。
 //!
 //! 只提供本地词法快照的候选召回，不做最终排序 / 广告 / 副作用；
-//! 鉴权使用独立的 `SOUSOU_LEAF_TOKEN`（默认回退 `ADMIN_API_TOKEN`）。
+//! 鉴权使用独立的 `SOUSOU_LEAF_TOKEN`（不回退 `ADMIN_API_TOKEN`；未设置即 fail-closed，全部 401）。
 
 use axum::{
     extract::State,
