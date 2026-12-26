@@ -408,3 +408,96 @@ fn result_views_never_imports_upward() {
     }
     assert!(hits.is_empty(), "result_views 不得向上依赖: {hits:?}");
 }
+
+// ---------------------------------------------------------------------------
+// C-1b（2026-12-27，方案 B）：admin 只能通过 `sousou_bot::admin_api` 调用 bot
+//
+// `sousou-admin` → `sousou-bot` 的 Cargo 边仍在（bot 的预览/绑定/推送能力
+// 无法下沉 core）；把这条反向依赖收敛成一个**显式唯一的契约面**：
+// admin 所有对 `sousou_bot::` 的引用都必须走 `sousou_bot::admin_api::*`。
+// 无论新增什么 cross-crate 调用都会 fail，迫使走 admin_api（并在此登记）。
+// ---------------------------------------------------------------------------
+
+/// admin 源码里出现 `sousou_bot::` 时，只允许这条前缀（其它一律 fail）。
+const ADMIN_BOT_CONTRACT_PREFIX: &str = "sousou_bot::admin_api::";
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_rs_files(&p, out);
+        } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// admin 只能经 `sousou_bot::admin_api::*` 访问 bot（方案 B 的唯一契约面）。
+#[test]
+fn admin_talks_to_bot_only_through_admin_api() {
+    let root = workspace_root();
+    let src = root.join("crates").join("sousou-admin").join("src");
+    let mut files = Vec::new();
+    collect_rs_files(&src, &mut files);
+
+    let mut violations = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        for (i, line) in text.lines().enumerate() {
+            let trimmed = line.trim_start();
+            // 注释里提到不算（含 doc 注释）
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            let mut rest = line;
+            while let Some(pos) = rest.find("sousou_bot::") {
+                let tail = &rest[pos..];
+                if !tail.starts_with(ADMIN_BOT_CONTRACT_PREFIX) {
+                    let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace(char::from(92u8), "/");
+                    violations.push(format!("{rel}:{}: {}", i + 1, trimmed.chars().take(120).collect::<String>()));
+                }
+                rest = &rest[pos + "sousou_bot::".len()..];
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "admin 只能通过 `sousou_bot::admin_api::*`（方案 B 唯一契约面）调用 bot，发现其他路径：\n{}\n\
+         修复：改用 `sousou_bot::admin_api::<symbol>`（见 crates/sousou-bot/src/admin_api.rs）。",
+        violations.join("\n")
+    );
+}
+
+/// `admin_api` 的符号清单（doc 化）：admin 用到的必须都在 admin_api 里导出。
+/// （反查：若 admin 用了 admin_api 里没导出的符号，rustc 会先报编译错；
+///   这条测试保证**不存在**「admin 里写 admin_api::X 但 X 其实没导出」的历史漂移。）
+#[test]
+fn admin_api_module_exists_and_exports_expected_symbols() {
+    let root = workspace_root();
+    let api_path = root.join("crates").join("sousou-bot").join("src").join("admin_api.rs");
+    let text = std::fs::read_to_string(&api_path).expect("admin_api.rs must exist (方案 B)");
+    let expected = [
+        "action_registry",
+        "feature_catalog",
+        "preview_action_outcome",
+        "preview_bot_menu_page_outcome",
+        "preview_bot_menu_root",
+        "simulate_bot_message",
+        "simulate_bot_search_callback",
+        "INPUT_FIELD_PLACEHOLDER",
+        "validate_page_template",
+        "enable_management_mode",
+        "push_to_token",
+        "bind_bot_instance",
+        "BindBotError",
+        "BindScope",
+        "deliver_ad_message",
+    ];
+    let missing: Vec<&str> = expected
+        .iter()
+        .filter(|s| !text.contains(&format!("{s}")))
+        .copied()
+        .collect();
+    assert!(missing.is_empty(), "admin_api.rs 缺少预期导出: {missing:?}");
+}

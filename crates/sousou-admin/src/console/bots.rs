@@ -115,8 +115,8 @@ fn sub_bot_policy_json(brand: &sousou_core::brand::Brand) -> Value {
     })
 }
 
-fn bind_error_to_api(e: sousou_bot::sub_bot::BindBotError) -> ApiError {
-    use sousou_bot::sub_bot::BindBotError;
+fn bind_error_to_api(e: sousou_bot::admin_api::BindBotError) -> ApiError {
+    use sousou_bot::admin_api::BindBotError;
     match e {
         BindBotError::InvalidToken(m) | BindBotError::InvalidName(m) => ApiError::bad_request(m),
         BindBotError::Encryption(m) => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, m),
@@ -166,7 +166,7 @@ async fn rename_sub_bot_instance(
         .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e))?;
     let global_profile = sousou_core::bot_profile::load_from_storage(st.engine.storage.as_ref()).await;
     let resolved = sousou_core::bot_profile::named_profile(&global_profile, &brand, &name);
-    match sousou_bot::profile::push_to_token(&token, &resolved).await {
+    match sousou_bot::admin_api::push_to_token(&token, &resolved).await {
         Ok(()) => {
             let _ = st
                 .engine
@@ -575,9 +575,9 @@ pub(super) async fn admin_bind_bot_instance(
         .iter()
         .map(|b| b.username.clone())
         .collect();
-    let inst = sousou_bot::sub_bot::bind_bot_instance(
+    let inst = sousou_bot::admin_api::bind_bot_instance(
         &st.engine,
-        sousou_bot::sub_bot::BindScope::System,
+        sousou_bot::admin_api::BindScope::System,
         &req.token,
         req.name.as_deref(),
         None,
@@ -670,14 +670,14 @@ pub(super) async fn admin_sync_bot_instance_profile(
         .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e))?;
     let global_profile = sousou_core::bot_profile::load_from_storage(st.engine.storage.as_ref()).await;
     let resolved = sousou_core::bot_profile::named_profile(&global_profile, &brand, &name);
-    if let Err(e) = sousou_bot::profile::push_to_token(&token, &resolved).await {
+    if let Err(e) = sousou_bot::admin_api::push_to_token(&token, &resolved).await {
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
             format!("同步 Telegram 资料失败：{e}"),
         ));
     }
     if inst.owner_tg_uid.is_none() {
-        if let Err(e) = sousou_bot::managed_bots::enable_management_mode(&token).await {
+        if let Err(e) = sousou_bot::admin_api::enable_management_mode(&token).await {
             tracing::warn!("enable Bot Management Mode failed for @{}: {e}", inst.bot_username);
         }
     }
@@ -839,7 +839,7 @@ pub(super) async fn admin_set_bot_profile(
         if ep.token.trim().is_empty() {
             continue;
         }
-        match sousou_bot::profile::push_to_token(&ep.token, &resolved).await {
+        match sousou_bot::admin_api::push_to_token(&ep.token, &resolved).await {
             Ok(()) => synced += 1,
             Err(e) => errors.push(format!("@{}: {}", ep.username, e)),
         }
@@ -872,7 +872,7 @@ pub(super) async fn admin_set_bot_profile(
                 }
             };
             let expected = sousou_core::bot_profile::named_profile(&profile, &brand, &name);
-            match sousou_bot::profile::push_to_token(&token, &expected).await {
+            match sousou_bot::admin_api::push_to_token(&token, &expected).await {
                 Ok(()) => {
                     synced += 1;
                     let _ = st

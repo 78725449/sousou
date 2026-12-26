@@ -41,7 +41,7 @@ pub(super) async fn admin_bot_simulate(
         .unwrap_or_else(|| "超级管理员".to_string());
     let page = match req.callback.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(callback) => {
-            sousou_bot::handlers::simulate_bot_search_callback(
+            sousou_bot::admin_api::simulate_bot_search_callback(
                 st.engine.clone(),
                 st.payment.clone(),
                 &username,
@@ -53,7 +53,7 @@ pub(super) async fn admin_bot_simulate(
             .await
         }
         None => {
-            sousou_bot::handlers::simulate_bot_message(
+            sousou_bot::admin_api::simulate_bot_message(
                 st.engine.clone(),
                 st.payment.clone(),
                 &username,

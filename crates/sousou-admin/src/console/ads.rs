@@ -156,7 +156,7 @@ async fn try_deliver_external_ad(st: &AdminState, order: &AdOrder) -> AdOrder {
         return order.clone();
     }
     let pin = order.kind == AD_KIND_GROUP_PINNED_CAROUSEL;
-    match sousou_bot::ads_delivery::deliver_ad_message(
+    match sousou_bot::admin_api::deliver_ad_message(
         &ep.token,
         &order.target_chat,
         &order.slot_name,

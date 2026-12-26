@@ -53,7 +53,7 @@ async fn require_system_bot(st: &AdminState, raw: &str) -> std::result::Result<S
 }
 
 fn catalog() -> OrchestrationCatalog {
-    sousou_bot::features::catalog(sousou_bot::actions::registry())
+    sousou_bot::admin_api::feature_catalog(sousou_bot::admin_api::action_registry())
 }
 
 fn parse_menu_doc(value: &Value) -> std::result::Result<MenuDocV5, ApiError> {
@@ -70,7 +70,7 @@ fn parse_menu_doc(value: &Value) -> std::result::Result<MenuDocV5, ApiError> {
 fn validate_templates(doc: &MenuDocV5) -> std::result::Result<(), ApiError> {
     fn check(tpl: &str, label: &str) -> std::result::Result<(), ApiError> {
         if tpl.trim().is_empty() { return Ok(()); }
-        sousou_bot::body_vars::validate_page_template(tpl, "", None)
+        sousou_bot::admin_api::validate_page_template(tpl, "", None)
             .map_err(|e| ApiError::bad_request(format!("{label}：{e}")))
     }
     check(&doc.start_hint_text, "输入框提示")?;
@@ -107,7 +107,7 @@ async fn follower_count(st: &AdminState, bot: &str) -> i64 {
 fn menu_schema_json() -> Value {
     json!({
         "body_vars": { "config": sousou_core::body_vars::config_vars() },
-        "input_field_placeholder": sousou_bot::handlers::INPUT_FIELD_PLACEHOLDER,
+        "input_field_placeholder": sousou_bot::admin_api::INPUT_FIELD_PLACEHOLDER,
     })
 }
 
@@ -251,7 +251,7 @@ pub(super) async fn admin_preview_bot_menu(
                 .map_err(|e| ApiError::bad_request(format!("inputs 参数无效：{e}")))?,
             _ => std::collections::BTreeMap::new(),
         };
-        let outcome = sousou_bot::handlers::preview_action_outcome(
+        let outcome = sousou_bot::admin_api::preview_action_outcome(
             st.engine.clone(), st.payment.clone(), &selected, public_base_url, uid, &name,
             mode, action, args, page_id, region_key, &extra_inputs,
         ).await;
@@ -264,13 +264,13 @@ pub(super) async fn admin_preview_bot_menu(
                 .map_err(|e| ApiError::bad_request(format!("runtime_inputs 参数无效：{e}")))?,
             _ => std::collections::BTreeMap::new(),
         };
-        let outcome = sousou_bot::handlers::preview_bot_menu_page_outcome(
+        let outcome = sousou_bot::admin_api::preview_bot_menu_page_outcome(
             st.engine.clone(), st.payment.clone(), &selected, public_base_url,
             uid, &name, mode, Some(page_id), &runtime_inputs,
         ).await;
         Ok(Json(json!(outcome)))
     } else {
-        let root = sousou_bot::handlers::preview_bot_menu_root(
+        let root = sousou_bot::admin_api::preview_bot_menu_root(
             st.engine.clone(), st.payment.clone(), &selected, public_base_url, uid, &name, mode,
         ).await;
         Ok(Json(json!({ "kind": "root", "root": root })))
