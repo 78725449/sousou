@@ -228,7 +228,7 @@ pub async fn public_discover_categories(
         .and_then(HotWindow::from_code)
         .unwrap_or(HotWindow::DEFAULT);
     let per_category = q.limit.unwrap_or(8).clamp(1, 12);
-    let data = sousou_bot::queries::discover_categories(&st.engine, window, per_category).await;
+    let data = sousou_core::queries::discover_categories(st.engine.storage.as_ref(), window, per_category).await;
     let degradation = data.degradation.clone();
     let total = data.total;
     let session = crate::webapp_session(&headers, &st).await;

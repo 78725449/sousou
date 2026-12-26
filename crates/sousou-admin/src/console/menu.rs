@@ -106,7 +106,7 @@ async fn follower_count(st: &AdminState, bot: &str) -> i64 {
 
 fn menu_schema_json() -> Value {
     json!({
-        "body_vars": { "config": sousou_bot::body_vars::config_vars() },
+        "body_vars": { "config": sousou_core::body_vars::config_vars() },
         "input_field_placeholder": sousou_bot::handlers::INPUT_FIELD_PLACEHOLDER,
     })
 }

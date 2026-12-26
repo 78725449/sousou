@@ -1205,7 +1205,7 @@ async fn explain_search(
                         session_bot.clone().unwrap_or_default(),
                         st.config.public_base_url.as_deref(),
                     );
-                    let tracked = sousou_bot::result_views::search::build_search_tracked_links(
+                    let tracked = sousou_core::search_links::build_search_tracked_links(
                         &resp, &req, &actor, &trace, &builder,
                     )
                     .await;

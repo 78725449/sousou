@@ -39,7 +39,7 @@ pub async fn public_hot_keywords(
         .or_else(|| q.days.map(HotWindow::from_legacy_days))
         .unwrap_or(HotWindow::DEFAULT);
     let limit = q.limit.unwrap_or(20).clamp(1, 100);
-    let data = sousou_bot::queries::hot_keywords(&st.engine, window, limit).await;
+    let data = sousou_core::queries::hot_keywords(st.engine.storage.as_ref(), window, limit).await;
     let total = data.total;
     let keywords: Vec<serde_json::Value> = data
         .keywords

@@ -33,7 +33,7 @@ pub async fn webapp_growth(
             "summary": null,
         })));
     };
-    let data = sousou_bot::queries::owner_growth(&st.engine, uid).await;
+    let data = sousou_core::queries::owner_growth(st.engine.storage.as_ref(), uid).await;
     Ok(Json(json!({
         "authenticated": true,
         "bot_username": bot_username,
@@ -213,7 +213,7 @@ pub async fn webapp_me(
             "max_cents": payment.settings().max_cents,
         })
     });
-    let growth = sousou_bot::queries::owner_growth(&st.engine, uid).await;
+    let growth = sousou_core::queries::owner_growth(st.engine.storage.as_ref(), uid).await;
     let bot_username = session
         .bot_username
         .clone()

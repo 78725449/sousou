@@ -357,11 +357,11 @@ pub(super) async fn admin_set_user_ban(
 
 /// 通知模板（默认 + 覆盖值）给后台编辑页。
 async fn notify_templates_view(st: &AdminState) -> Vec<Value> {
-    let overrides = sousou_bot::notify::load_overrides(st.engine.storage.as_ref()).await;
-    sousou_bot::notify::TEMPLATES
+    let overrides = sousou_core::notify_templates::load_overrides(st.engine.storage.as_ref()).await;
+    sousou_core::notify_templates::TEMPLATES
         .iter()
         .map(|t| {
-            let effective = sousou_bot::notify::effective_template(t.key, &overrides);
+            let effective = sousou_core::notify_templates::effective_template(t.key, &overrides);
             json!({
                 "key": t.key,
                 "label": t.label,
@@ -396,7 +396,7 @@ pub(super) async fn admin_set_notify_templates(
     // 校验：key 必须存在、变量必须合法；空串 = 恢复默认（从覆盖值中移除）。
     let mut merged: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for (key, text) in &body.templates {
-        let Some(spec) = sousou_bot::notify::spec(key) else {
+        let Some(spec) = sousou_core::notify_templates::spec(key) else {
             return Err(ApiError::bad_request(format!("未知通知模板 {key}")));
         };
         let trimmed = text.trim();
@@ -406,12 +406,12 @@ pub(super) async fn admin_set_notify_templates(
         if trimmed.chars().count() > 2000 {
             return Err(ApiError::bad_request(format!("模板 {} 过长（最多 2000 字）", spec.label)));
         }
-        sousou_bot::notify::validate(key, trimmed).map_err(ApiError::bad_request)?;
+        sousou_core::notify_templates::validate(key, trimmed).map_err(ApiError::bad_request)?;
         merged.insert(key.clone(), trimmed.to_string());
     }
     st.engine
         .storage
-        .put_setting(sousou_bot::notify::SETTINGS_KEY, &json!(merged))
+        .put_setting(sousou_core::notify_templates::SETTINGS_KEY, &json!(merged))
         .await?;
     audit(&st, "notify_templates.update", "notify_templates", json!({ "keys": merged.keys().collect::<Vec<_>>() })).await;
     Ok(Json(json!({ "ok": true, "templates": notify_templates_view(&st).await })))

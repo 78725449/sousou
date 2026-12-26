@@ -3,8 +3,6 @@
 //! 视图为适配器无关的 `PageView`；Telegram/后台/预览各自适配。
 //! 通用文本辅助（HTML 转义、标题清洗、计数格式、查询 token）在 `view_support` 共享。
 
-use std::collections::HashMap;
-
 use sousou_core::view::{ButtonSpec, PageView};
 use sousou_core::*;
 use url::Url;
@@ -126,99 +124,9 @@ fn meta_line(hit: &RankedHit) -> String {
 }
 
 /// 搜索页每条结果/广告的唯一跳转 URL（由 TrafficLinkBuilder 签发，渲染层不自行拼 token）。
-#[derive(Debug, Default, Clone)]
-pub struct SearchTrackedLinks {
-    /// Bot 渲染用 URL（有 PUBLIC_BASE_URL 时为 `/r/{token}`，否则退回目标 URL）。
-    pub ranked_ads: HashMap<i64, String>,
-    pub campaigns: HashMap<i64, String>,
-    /// MiniApp 使用的令牌映射（不依赖 PUBLIC_BASE_URL，走 `/api/traffic/open` 精确归因）。
-    pub ranked_ad_tokens: HashMap<i64, String>,
-    pub campaign_tokens: HashMap<i64, String>,
-}
-
-/// 为本次搜索结果页签发点击令牌；同一 search_task 下每条结果/广告各一枚，同任务重渲染可复用。
-pub async fn build_search_tracked_links(
-    resp: &SearchResponse,
-    req: &SearchRequest,
-    actor: &ActorContext,
-    base_trace: &TrafficRef,
-    builder: &TrafficLinkBuilder<'_>,
-) -> SearchTrackedLinks {
-    let mut out = SearchTrackedLinks::default();
-    if !builder.is_live() {
-        return out;
-    }
-    let query_norm = normalize_keyword(&req.raw_query);
-    let origin = builder.public_origin();
-    for ad in &resp.ranked_ads {
-        let mut trace = base_trace.clone();
-        trace.order_id = Some(ad.order_id);
-        trace.campaign_id = None;
-        let Ok(token) = builder
-            .mint_token(
-                actor,
-                &trace,
-                TrafficPurpose::AdClick,
-                "ad_order",
-                &ad.order_id.to_string(),
-                &ad.target_url,
-                actor.entry_kind,
-                serde_json::json!({
-                    "placement": AD_KIND_KEYWORD_RANK,
-                    "rank": ad.rank,
-                    "query_norm": query_norm,
-                    "keyword_norm": if ad.keyword_norm.is_empty() { query_norm.clone() } else { ad.keyword_norm.clone() },
-                }),
-            )
-            .await
-        else {
-            continue;
-        };
-        out.ranked_ad_tokens.insert(ad.order_id, token.token.clone());
-        out.ranked_ads.insert(
-            ad.order_id,
-            match &origin {
-                Some(origin) => format!("{origin}/r/{}", token.token),
-                None => ad.target_url.clone(),
-            },
-        );
-    }
-    for (placement, ad) in [
-        ("search_top", resp.top_ad.as_ref()),
-        ("button_sponsor", resp.button_sponsor.as_ref()),
-    ] {
-        let Some(ad) = ad else { continue };
-        let mut trace = base_trace.clone();
-        trace.campaign_id = Some(ad.campaign_id);
-        let Ok(token) = builder
-            .mint_token(
-                actor,
-                &trace,
-                TrafficPurpose::AdClick,
-                "ad_campaign",
-                &ad.campaign_id.to_string(),
-                &ad.target_url,
-                actor.entry_kind,
-                serde_json::json!({
-                    "placement": placement,
-                    "query_norm": query_norm,
-                }),
-            )
-            .await
-        else {
-            continue;
-        };
-        out.campaign_tokens.insert(ad.campaign_id, token.token.clone());
-        out.campaigns.insert(
-            ad.campaign_id,
-            match &origin {
-                Some(origin) => format!("{origin}/r/{}", token.token),
-                None => ad.target_url.clone(),
-            },
-        );
-    }
-    out
-}
+///
+/// 实现已下沉到 `sousou_core::search_links`（Bot / MiniApp / 后台编排预览共用）。
+pub use sousou_core::search_links::{SearchTrackedLinks, build_search_tracked_links};
 
 /// 搜索页回调 `s:<qid>:<cat>:<vsub>:<sort>:<cursor>:<kind>:<minor>` 的唯一解析器
 /// （真实 Bot 翻页/筛选与后台编排搜索回调预览共用）。`cursor` 为空表示从第一页开始。

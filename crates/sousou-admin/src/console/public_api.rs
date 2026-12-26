@@ -25,22 +25,8 @@ pub async fn webapp_tasks(headers: HeaderMap, State(st): State<AdminState>) -> A
             "missing or invalid Telegram initData",
         ));
     };
-    let tasks = sousou_bot::queries::user_search_tasks(&st.engine, uid, 30).await;
-    let items: Vec<Value> = tasks
-        .into_iter()
-        .map(|t| {
-            json!({
-                "id": t.id,
-                "keyword": t.keyword,
-                "status": t.status,
-                "result_count": t.result_count,
-                "latency_ms": t.latency_ms,
-                "entry_kind": t.entry_kind,
-                "created_at": t.created_at,
-            })
-        })
-        .collect();
-    Ok(Json(json!({ "tasks": items })))
+    let tasks = sousou_core::queries::webapp_tasks(st.engine.storage.as_ref(), uid, 30).await;
+    Ok(Json(json!({ "tasks": tasks })))
 }
 
 pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
