@@ -38,6 +38,19 @@ struct BotLaunchSpec {
     enable_jobs: bool,
 }
 
+/// S-8 开关：显式声明「本节点不消费 getUpdates」。
+///
+/// 同一 bot token 的 `getUpdates` 只能有一个消费方（多节点同时 poll 会抢更新 / 丢更新 / 429），
+/// 集群里请只让一个 ingress 节点跑 dispatch（`SOUSOU_NODE_ROLES`），其它节点只拿 `notifier` 等角色；
+/// 万一同一个 token 已经在别处消费（或本节点改接 webhook），用 `SOUSOU_DISABLE_DISPATCH=1`
+/// 关掉本进程全部 Bot 的 dispatch（**注意粒度是整个进程，不是单个 token**）。
+fn dispatch_disabled_by_env() -> bool {
+    matches!(
+        std::env::var("SOUSOU_DISABLE_DISPATCH").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes")
+    )
+}
+
 /// 主 Bot（env 配置）与用户子 Bot（DB 实例）共用的唯一启动器：
 /// 同一 dispatcher / handler / 菜单 / 页面 / 搜索引擎，只替换渠道身份与资料。
 async fn launch_bot_runtime(spec: BotLaunchSpec) {
@@ -145,6 +158,27 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
             .endpoint(handle_managed_bot_update),
         );
 
+    // ---------------------------------------------------------------------------------
+    // S-8：同一 bot **token** 只能有**一个** getUpdates 消费方。
+    //
+    // Telegram Bot API 的长轮询（`getUpdates`）对同一个 token 只支持一个有效消费者：
+    // 两个节点同时 poll 会互相抢更新、offset 被对方覆盖、触发 429，并可能丢更新 / 重复处理
+    // （见 docs/bot-update-queue-evaluation.md §C「多节点各自 poll 同一 Token」= 不可行）。
+    // 多节点部署时必须**只让一个 ingress 节点跑 dispatch**（其余节点用 `SOUSOU_NODE_ROLES`
+    // 只给 `notifier` / `crawler` 等角色），或者改接 webhook。
+    // 这里没有单实例栅栏（本轮只做文档 + 断言 + 一个显式开关，不做真栅栏）。
+    // 注意隔离粒度是 token 而非进程：`SOUSOU_DISABLE_DISPATCH=1` 会让本节点**所有** Bot
+    // （主 Bot + 子 Bot）都不消费 getUpdates，所以它只适合「本节点完全不接更新」的部署。
+    // ---------------------------------------------------------------------------------
+    if dispatch_disabled_by_env() {
+        // 轻量防御：显式要求本节点不消费 getUpdates（同一 token 已在另一个 ingress 节点跑，
+        // 或本节点接的是 webhook）。出站 job worker 仍按 `enable_jobs` 工作，只是不轮询更新。
+        warn!(
+            "S-8: SOUSOU_DISABLE_DISPATCH=1 → @{uname} 跳过 getUpdates/dispatch（同一 token 的更新必须由唯一的其它消费方处理）"
+        );
+        return;
+    }
+
     let mut dispatcher = Dispatcher::builder(bot.clone(), handler)
         .dependencies(dptree::deps![ctx])
         .build();
@@ -167,6 +201,13 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
     } else {
         dispatcher.dispatch().await;
     }
+    // S-8 提醒（只记录、不修复）：`dispatch*()` 正常路径只在 `shutdown` 触发后才返回。
+    // 若它**提前**返回，最常见的原因是同一 token 被另一个节点/进程同时 `getUpdates`
+    // （Telegram 回 409 Conflict）。代码没有单实例栅栏，所以这里只能靠日志暴露：
+    // 排查「Bot 静默不响应」时看这条。
+    warn!(
+        "S-8: @{uname} 的 dispatch 已返回（正常只在 shutdown 后出现）——若服务仍在运行，检查是否有另一个进程/节点用同一 token 在 getUpdates（Telegram 回 409 Conflict）"
+    );
 }
 
 /// Runs env-configured main bots plus DB-backed user sub-bots concurrently,
@@ -192,6 +233,20 @@ impl MultiBotOrchestrator {
         if !enable_ingress && !enable_jobs {
             info!("Bot runtime disabled on this node (ingress/notifier roles not enabled)");
             return;
+        }
+        // S-8 轻量断言：`SOUSOU_DISABLE_DISPATCH=1` 只在「本节点不该收更新」时才有意义。
+        // 光靠它关 dispatch 而不改节点角色，会让本节点白拿 ingress 角色（idle 掉），
+        // 排障时看起来像「Bot 不响应」——直接把这条组合拦下来。
+        assert!(
+            !(dispatch_disabled_by_env() && enable_ingress),
+            "S-8: SOUSOU_DISABLE_DISPATCH=1 与 ingress 角色同时生效：本节点白拿 ingress 却不消费 getUpdates。\
+             请二选一：去掉 SOUSOU_DISABLE_DISPATCH，或把角色改成不含 ingress（如 SOUSOU_NODE_ROLES=notifier）"
+        );
+        if dispatch_disabled_by_env() {
+            warn!(
+                "S-8: SOUSOU_DISABLE_DISPATCH=1 → 本节点的 dispatch 全部被关掉（粒度是进程，覆盖主 Bot 与全部子 Bot）；\
+                 请确认同一 token 的 getUpdates 由唯一的另一个 ingress 节点（或 webhook）消费"
+            );
         }
         if self.config.bot_endpoints.is_empty() {
             info!("No TELOXIDE_TOKEN / BOT_MATRIX_CONFIG configured; Telegram main Bots idle (sub-Bots still supervised)");

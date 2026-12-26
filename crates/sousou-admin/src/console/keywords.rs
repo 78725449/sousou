@@ -103,6 +103,19 @@ pub(super) async fn test_keywords(Json(body): Json<TestKeywordsReq>) -> ApiResul
 static REREVIEW_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static VECTOR_REBUILD_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// RAII 释放后台任务锁（S-6）：`Drop` 无条件把标志改回 `false`。
+///
+/// 旧写法在 `tokio::spawn` 的 async 块里手动 `store(false)`，只要中间 `?` / panic /
+/// 早退就会永久把锁留在 `true`，之后所有请求都 409。把 guard move 进任务后，
+/// 任务正常结束与 unwind（panic 会被 tokio task cancel 后 unwind drop 局部变量）都会释放锁。
+struct RunningGuard(&'static std::sync::atomic::AtomicBool);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct SeedImportReq {
     text: String,
@@ -143,12 +156,17 @@ pub(super) async fn start_vector_rebuild(State(st): State<AdminState>) -> ApiRes
     if VECTOR_REBUILD_RUNNING.swap(true, Ordering::SeqCst) {
         return Err(ApiError::new(StatusCode::CONFLICT, "a vector rebuild is already running"));
     }
+    // S-6：锁交给 guard；下面 `audit(...).await` 失败/返回错误时它会随作用域 drop 释放锁，
+    // 否则标志会永久停在 `true`（后续请求全部 409）。
+    let guard = RunningGuard(&VECTOR_REBUILD_RUNNING);
     audit(&st, "vectors.rebuild.start", "all_documents", json!({})).await;
     let st2 = st.clone();
     tokio::spawn(async move {
+        // guard 移进任务：正常结束、提前 return、panic unwind 都会 drop → 释放锁。
+        // 顺序固定为：跑任务 → audit → guard drop。
+        let _guard = guard;
         let started = std::time::Instant::now();
         let result = st2.engine.rebuild_vectors().await;
-        VECTOR_REBUILD_RUNNING.store(false, Ordering::SeqCst);
         let detail = match result {
             Ok(n) => json!({ "vectors": n, "seconds": started.elapsed().as_secs() }),
             Err(e) => json!({ "error": e.to_string() }),
@@ -178,11 +196,13 @@ pub(super) async fn start_rereview(State(st): State<AdminState>, body: axum::bod
     if REREVIEW_RUNNING.swap(true, Ordering::SeqCst) {
         return Err(ApiError::new(StatusCode::CONFLICT, "a curation pass is already running"));
     }
+    // S-6：同 `start_vector_rebuild`——锁由 guard 负责，`audit(...).await` 失败也不会泄漏。
+    let guard = RunningGuard(&REREVIEW_RUNNING);
     audit(&st, "curation.rereview.start", "all_peers", json!({ "fresh_ai": fresh_ai })).await;
     let st2 = st.clone();
     tokio::spawn(async move {
+        let _guard = guard;
         let result = st2.crawler.rereview_all(fresh_ai).await;
-        REREVIEW_RUNNING.store(false, Ordering::SeqCst);
         let detail = match result {
             Ok(summary) => json!(summary),
             Err(e) => json!({ "error": e.to_string() }),

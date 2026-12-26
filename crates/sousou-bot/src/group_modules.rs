@@ -15,9 +15,28 @@ use teloxide::types::{ChatPermissions, InlineKeyboardButton, InlineKeyboardMarku
 
 static FLOOD_WINDOW: OnceLock<DashMap<(i64, i64), Vec<Instant>>> = OnceLock::new();
 
+/// `FLOOD_WINDOW` 条目数超过该值时做一次整体过期清理（否则只有被查询的 key 会被 retain，
+/// 其它 key 永不清理 → 内存只增不减，见 S-7）。
+const FLOOD_WINDOW_SWEEP_THRESHOLD: usize = 10_000;
+/// 整体清理时判定「过期」的窗口上限：窗口逐个 key 传入（目前 10s），这里取一个更宽的值，
+/// 只清掉明显已无用的条目，避免误清某个 key 正在使用的窗口。
+const FLOOD_WINDOW_SWEEP_GRACE: Duration = Duration::from_secs(600);
+
+/// 反刷屏计数（S-7）：**进程内**计数（`FLOOD_WINDOW` 是本进程的 `DashMap`）。
+/// 多节点部署下每个 ingress 节点各自计数，阈值被放大 N 倍（`limit` 实际变成 `limit * N`）。
+/// 跨节点需要接共享限流表（`rate_limit_budgets` / `try_claim_rate_limit_budget`），但那套是
+/// 「预算租约」语义（owner + lease_until）不是按 key 的滑动窗口计数，且调用点是 sync 的
+/// （`handle_group_message` 里的 `flood_hit` 计算），异步化要连带改调用点 → 本轮未做，只记录。
 fn flood_exceeded(chat_id: i64, uid: i64, limit: usize, window: Duration) -> bool {
     let map = FLOOD_WINDOW.get_or_init(DashMap::new);
     let now = Instant::now();
+    // 条目数超阈值时整体 retain 清理过期项（低频路径；每个 key 一个 Vec，10k 级别可接受）。
+    if map.len() > FLOOD_WINDOW_SWEEP_THRESHOLD {
+        map.retain(|_, stamps| {
+            stamps.retain(|t| now.duration_since(*t) <= FLOOD_WINDOW_SWEEP_GRACE.max(window));
+            !stamps.is_empty()
+        });
+    }
     let mut entry = map.entry((chat_id, uid)).or_default();
     entry.retain(|t| now.duration_since(*t) <= window);
     entry.push(now);
