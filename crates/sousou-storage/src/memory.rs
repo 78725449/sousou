@@ -95,6 +95,7 @@ fn crawl_target_key(target: &str) -> String {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)] // R-25 扩展列：与 pg 对齐；memory 侧的读路径(统计/导出)暂未消费，先落库（与 pg 一致）
 struct MemSearchLog {
     at: DateTime<Utc>,
     tg_user_id: Option<i64>,
@@ -104,6 +105,31 @@ struct MemSearchLog {
     search_task_id: Option<i64>,
     result_count: usize,
     latency_ms: u64,
+    // --- R-25 扩展列：与 pg_redis 的 search_logs 表对齐 ---
+    // 之前 record_search_log_ext 把这 7 个字段全部 `_` 前缀丢掉（memory 后端静默丢列）。
+    source_group_id: Option<i64>,
+    category: String,
+    chat_type: String,
+    branch: String,
+    bot_profile: String,
+    section: String,
+    result_source: String,
+}
+
+/// R-25 扩展列（只有 `record_search_log_ext` 才携带的 7 个字段）。
+///
+/// 单独抽成结构体是为了让「普通 `record_search_log` 路径」用 `Default::default()`
+/// 一次性填好空值，而不必在两处构造点重复 7 行 `None` / `String::new()`。
+#[derive(Clone, Default)]
+#[allow(dead_code)]
+struct MemSearchLogExt {
+    source_group_id: Option<i64>,
+    category: String,
+    chat_type: String,
+    branch: String,
+    bot_profile: String,
+    section: String,
+    result_source: String,
 }
 
 const MEM_SEARCH_LOG_CAP: usize = 50_000;
@@ -535,7 +561,8 @@ impl MemoryStorage {
         latency_ms: u64,
         search_task_id: Option<i64>,
     ) {
-        self.push_memory_search_log_at(
+        // 普通路径没有 R-25 扩展列，全部落空值（与 pg_redis 的 `record_search_log` 一致）。
+        self.push_memory_search_log_with_ext(
             tg_user_id,
             bot_username,
             query,
@@ -543,9 +570,35 @@ impl MemoryStorage {
             latency_ms,
             search_task_id,
             Utc::now(),
+            MemSearchLogExt::default(),
         );
     }
 
+    /// R-25：带扩展列的写入（`record_search_log_ext` 走这里，不再丢列）。
+    #[allow(clippy::too_many_arguments)]
+    fn push_memory_search_log_ext(
+        &self,
+        tg_user_id: Option<i64>,
+        bot_username: &str,
+        query: &str,
+        result_count: usize,
+        latency_ms: u64,
+        search_task_id: Option<i64>,
+        ext: MemSearchLogExt,
+    ) {
+        self.push_memory_search_log_with_ext(
+            tg_user_id,
+            bot_username,
+            query,
+            result_count,
+            latency_ms,
+            search_task_id,
+            Utc::now(),
+            ext,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn push_memory_search_log_at(
         &self,
         tg_user_id: Option<i64>,
@@ -555,6 +608,30 @@ impl MemoryStorage {
         latency_ms: u64,
         search_task_id: Option<i64>,
         at: DateTime<Utc>,
+    ) {
+        self.push_memory_search_log_with_ext(
+            tg_user_id,
+            bot_username,
+            query,
+            result_count,
+            latency_ms,
+            search_task_id,
+            at,
+            MemSearchLogExt::default(),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_memory_search_log_with_ext(
+        &self,
+        tg_user_id: Option<i64>,
+        bot_username: &str,
+        query: &str,
+        result_count: usize,
+        latency_ms: u64,
+        search_task_id: Option<i64>,
+        at: DateTime<Utc>,
+        ext: MemSearchLogExt,
     ) {
         let mut logs = self.search_logs.write();
         if let Some(task_id) = search_task_id {
@@ -575,6 +652,13 @@ impl MemoryStorage {
             search_task_id,
             result_count,
             latency_ms,
+            source_group_id: ext.source_group_id,
+            category: ext.category,
+            chat_type: ext.chat_type,
+            branch: ext.branch,
+            bot_profile: ext.bot_profile,
+            section: ext.section,
+            result_source: ext.result_source,
         });
         drop(logs);
         if let Some(uid) = tg_user_id {
@@ -2424,26 +2508,36 @@ impl StorageRepository for MemoryStorage {
     async fn record_search_log_ext(
         &self,
         tg_user_id: Option<i64>,
-        _source_group_id: Option<i64>,
+        source_group_id: Option<i64>,
         bot_username: &str,
         query: &str,
-        _category: &str,
+        category: &str,
         result_count: usize,
         latency_ms: u64,
-        _chat_type: &str,
-        _branch: &str,
-        _bot_profile: &str,
-        _section: &str,
-        _result_source: &str,
+        chat_type: &str,
+        branch: &str,
+        bot_profile: &str,
+        section: &str,
+        result_source: &str,
         search_task_id: Option<i64>,
     ) -> Result<()> {
-        self.push_memory_search_log(
+        // M-9：这 7 个字段曾经全部被 `_` 前缀丢掉（memory 后端静默丢列），现在真正写入。
+        self.push_memory_search_log_ext(
             tg_user_id,
             bot_username,
             query,
             result_count,
             latency_ms,
             search_task_id,
+            MemSearchLogExt {
+                source_group_id,
+                category: category.to_string(),
+                chat_type: chat_type.to_string(),
+                branch: branch.to_string(),
+                bot_profile: bot_profile.to_string(),
+                section: section.to_string(),
+                result_source: result_source.to_string(),
+            },
         );
         Ok(())
     }
@@ -2754,6 +2848,16 @@ impl StorageRepository for MemoryStorage {
     }
 
     async fn create_payment_order(&self, order: &PaymentOrder) -> Result<()> {
+        // X-14：同一 order_id 重复写入是「覆盖」语义（PG 侧用 `ON CONFLICT (order_id) DO UPDATE`
+        // 对齐）。`DashMap::insert` 天然幂等，重试/重放都返回 Ok。
+        //
+        // 注意：memory 后端**不**模拟 migration 0064 的 partial unique index
+        // `(tg_user_id, provider, amount_cents) WHERE status IN ('created','pending')
+        //  AND payment_url IS NOT NULL`。那条并发防线是 PostgreSQL 侧独有的（内存后端没有
+        // 唯一约束/事务层可以拒绝写入）；而 `PaymentService::create_order` 里的「重读既有
+        // open 单」分支在内存后端下永远走不到 —— 这也是期望的行为：内存后端下
+        // `find_open_payment_order` 的先后顺序由 DashMap 的锁保证，同一 amount 的两次并发
+        // 下单仍可能各建一单，但那只影响 tests/demo，不影响生产（生产走 PG）。
         self.payment_orders.insert(order.order_id.clone(), order.clone());
         Ok(())
     }
@@ -5791,6 +5895,8 @@ mod hot_window_storage_tests {
     }
 
     fn push_log(storage: &MemoryStorage, at: DateTime<Utc>, query: &str) {
+        // 测试直接用字面量构造（不走 push_memory_search_log_* 路径），
+        // 所以 R-25 扩展列也在这里补成空值。
         storage.search_logs.write().push(MemSearchLog {
             at,
             tg_user_id: None,
@@ -5800,6 +5906,13 @@ mod hot_window_storage_tests {
             search_task_id: None,
             result_count: 0,
             latency_ms: 0,
+            source_group_id: None,
+            category: String::new(),
+            chat_type: String::new(),
+            branch: String::new(),
+            bot_profile: String::new(),
+            section: String::new(),
+            result_source: String::new(),
         });
     }
 

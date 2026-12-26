@@ -62,6 +62,8 @@ const RETIRE_PAGE_MENU_KIND_SQL: &str = include_str!("../../../migrations/0060_r
 const BOT_MENUS_SQL: &str = include_str!("../../../migrations/0061_bot_menus.sql");
 const DROP_LEGACY_MENU_SQL: &str = include_str!("../../../migrations/0062_drop_legacy_menu.sql");
 const DROP_LEGACY_START_HINT_SQL: &str = include_str!("../../../migrations/0063_drop_legacy_start_hint.sql");
+const PAYMENT_OPEN_ORDER_UNIQUE_SQL: &str =
+    include_str!("../../../migrations/0064_payment_open_order_unique.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past. 自然日口径是北京时间（UTC+8），不是 DB 时区的
@@ -547,6 +549,7 @@ impl PostgresRedisStorage {
             ("0061_bot_menus", BOT_MENUS_SQL),
             ("0062_drop_legacy_menu", DROP_LEGACY_MENU_SQL),
             ("0063_drop_legacy_start_hint", DROP_LEGACY_START_HINT_SQL),
+            ("0064_payment_open_order_unique", PAYMENT_OPEN_ORDER_UNIQUE_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -2426,12 +2429,35 @@ impl StorageRepository for PostgresRedisStorage {
     }
 
     async fn create_payment_order(&self, order: &PaymentOrder) -> Result<()> {
+        // X-14：写入必须幂等。重试/并发重放同一个 order_id 时，`MemoryStorage::create_payment_order`
+        // 是「覆盖」语义（`insert` 同一 key），这里用 `ON CONFLICT (order_id) DO UPDATE` 对齐，
+        // 保证两边对「同一 order_id 写两次」都返回 Ok 且最终状态一致。
         sqlx::query(
             r#"INSERT INTO payment_orders
                (order_id, tg_user_id, provider, amount_cents, fiat_currency, fiat_amount,
                 token, network, trade_id, payment_url, receive_address, block_transaction_id,
                 status, paid_cents, error, raw_create, raw_callback, created_at, expires_at, paid_at)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"#,
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+               ON CONFLICT (order_id) DO UPDATE SET
+                 tg_user_id = EXCLUDED.tg_user_id,
+                 provider = EXCLUDED.provider,
+                 amount_cents = EXCLUDED.amount_cents,
+                 fiat_currency = EXCLUDED.fiat_currency,
+                 fiat_amount = EXCLUDED.fiat_amount,
+                 token = EXCLUDED.token,
+                 network = EXCLUDED.network,
+                 trade_id = EXCLUDED.trade_id,
+                 payment_url = EXCLUDED.payment_url,
+                 receive_address = EXCLUDED.receive_address,
+                 block_transaction_id = EXCLUDED.block_transaction_id,
+                 status = EXCLUDED.status,
+                 paid_cents = EXCLUDED.paid_cents,
+                 error = EXCLUDED.error,
+                 raw_create = EXCLUDED.raw_create,
+                 raw_callback = EXCLUDED.raw_callback,
+                 created_at = EXCLUDED.created_at,
+                 expires_at = EXCLUDED.expires_at,
+                 paid_at = EXCLUDED.paid_at"#,
         )
         .bind(&order.order_id)
         .bind(order.tg_user_id)
@@ -2455,7 +2481,20 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(order.paid_at)
         .execute(&self.pg)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| {
+            // migration 0064 的 partial unique index：同一 (tg_user_id, provider, amount_cents)
+            // 只允许一个 open 单。并发双击时后到的那一单会撞上 23505；这里不当作存储故障，
+            // 而是返回一个可辨识的错误，让 `PaymentService::create_order` 重读既有单。
+            if let sqlx::Error::Database(db) = &e {
+                if sqlx::error::DatabaseError::code(&**db).as_deref() == Some("23505") {
+                    return SousouError::Internal(
+                        "payment order conflict: an open order with the same amount already exists"
+                            .into(),
+                    );
+                }
+            }
+            db_err(e)
+        })?;
         Ok(())
     }
 
@@ -2493,7 +2532,20 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(expires_at)
         .execute(&self.pg)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| {
+            // X-14：回填 payment_url 让这一行进入「open 集」，会撞上 0064 的 partial unique
+            // index —— 并发双击时另一个请求的同额单已经先变成 pending/有链接。这里返回
+            // 可辨识的冲突错误，让 `PaymentService::create_order` 重读既有单。
+            if let sqlx::Error::Database(db) = &e {
+                if sqlx::error::DatabaseError::code(&**db).as_deref() == Some("23505") {
+                    return SousouError::Internal(
+                        "payment order conflict: an open order with the same amount already exists"
+                            .into(),
+                    );
+                }
+            }
+            db_err(e)
+        })?;
         Ok(())
     }
 

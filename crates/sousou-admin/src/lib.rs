@@ -40,7 +40,11 @@ const FEED_CSP: &str = "default-src 'none'; script-src 'self' https://telegram.o
     connect-src 'self'; img-src 'self' data: https:; base-uri 'none'; form-action 'none'";
 
 /// Signed Mini App data older than this is rejected.
-const WEBAPP_INIT_MAX_AGE_SECS: i64 = 24 * 3600;
+///
+/// X-13：Telegram 只在打开小程序那一刻签一次 initData，Mini App 每次冷启动都会拿到新的
+/// initData，所以这个窗口不需要「覆盖一整天」。原先 24 小时意味着被截获的 initData 可以在
+/// 一天内无限次重放（配合 `webapp_create_order` 这类写接口尤其危险）。收到 1 小时。
+const WEBAPP_INIT_MAX_AGE_SECS: i64 = 3600;
 
 #[derive(Clone)]
 pub struct AdminState {

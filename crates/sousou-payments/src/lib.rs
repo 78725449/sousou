@@ -208,6 +208,11 @@ impl PaymentService {
                 return Ok(existing);
             }
         }
+        // X-14：上面的「先查后建」在并发双击下会两边都查到「没有 open 单」，于是各建一单。
+        // 真正防线是数据库：migration 0064 给 payment_orders 加了 partial unique index
+        // `(tg_user_id, provider, amount_cents) WHERE status IN ('created','pending')
+        //  AND payment_url IS NOT NULL`，同一用户同一渠道同一金额只允许一个 open 单。
+        // 冲突（另一个请求先写成功了）时重读 open 单并返回既有单，避免用户拿到两个支付链接。
         let order_id = generate_order_id();
         let now = Utc::now();
         let fiat_per_usd = self.provider.fiat_per_usd().max(0.000001);
@@ -234,7 +239,24 @@ impl PaymentService {
             expires_at: None,
             paid_at: None,
         };
-        self.storage.create_payment_order(&order).await?;
+        if let Err(e) = self.storage.create_payment_order(&order).await {
+            // X-14：主 INSERT 也可能撞上 0064 的 partial unique index（gateway 已回填 live 的行
+            // 会被算进 open 集）。与上面一致：重读既有 open 单，有就直接复用。
+            if let Some(existing) = self
+                .storage
+                .find_open_payment_order(tg_user_id, self.provider.id())
+                .await?
+            {
+                if existing.amount_cents == amount_cents && existing.payment_url.is_some() {
+                    info!(
+                        order_id = existing.order_id,
+                        "Concurrent order create: reusing the winner's open order (insert)"
+                    );
+                    return Ok(existing);
+                }
+            }
+            return Err(e);
+        }
 
         let req = PaymentOrderRequest {
             order_id: order_id.clone(),
@@ -244,7 +266,8 @@ impl PaymentService {
         };
         match self.provider.create_order(&req).await {
             Ok(created) => {
-                self.storage
+                if let Err(e) = self
+                    .storage
                     .update_payment_order_created(
                         &order_id,
                         &created.trade_id,
@@ -254,7 +277,25 @@ impl PaymentService {
                         created.expires_at,
                         &created.raw,
                     )
-                    .await?;
+                    .await
+                {
+                    // X-14：回填 payment_url 时撞上 0064 的 partial unique index（另一个并发
+                    // 请求已经先一步把同一 (user, provider, amount) 的 open 单变成「有链接」）。
+                    // 把自己这张占位单标失败（释放唯一键）并返回既有单，用户只看到一个支付链接。
+                    let _ = self.storage.fail_payment_order(&order_id, &e.to_string()).await;
+                    if let Some(existing) = self
+                        .storage
+                        .find_open_payment_order(tg_user_id, self.provider.id())
+                        .await?
+                    {
+                        info!(
+                            order_id = existing.order_id,
+                            "Concurrent order create: reusing the winner's open order"
+                        );
+                        return Ok(existing);
+                    }
+                    return Err(e);
+                }
                 let mut updated = order;
                 updated.trade_id = Some(created.trade_id);
                 updated.payment_url = Some(created.payment_url);
