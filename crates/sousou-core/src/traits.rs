@@ -899,15 +899,16 @@ pub trait StorageRepository: Send + Sync {
     /// 列出某主体当前 active 标注（按 key 升序）。
     async fn list_annotations(&self, subject_type: &str, subject_id: &str) -> Result<Vec<crate::annotation::Annotation>>;
     /// 版本重打后：把某来源（默认规则）不再产出的旧 active 标注置 retired（保留历史）。
+    ///
+    /// 无默认实现：历史上这里曾是 `Ok(0)` 空操作，导致某个后端「看起来实现了」但
+    /// 标注永不 retire。现在要求每个实现显式写出（memory 与 pg_redis 均已实现）。
     async fn retire_annotations_except(
         &self,
-        _subject_type: &str,
-        _subject_id: &str,
-        _source: crate::annotation::AnnotationSource,
-        _keep_keys: &[String],
-    ) -> Result<usize> {
-        Ok(0)
-    }
+        subject_type: &str,
+        subject_id: &str,
+        source: crate::annotation::AnnotationSource,
+        keep_keys: &[String],
+    ) -> Result<usize>;
     /// 批量列出多个主体的 active 标注（列表 / 徽章投影用；返回非空主体）。
     async fn list_annotations_for_subjects(
         &self,
