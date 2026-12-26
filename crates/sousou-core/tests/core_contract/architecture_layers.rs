@@ -295,8 +295,9 @@ fn dev_dependencies_do_not_bypass_layers() {
 /// 已知的模块级越层引用（文件相对 `crates/sousou-bot/src/` 的路径）。
 /// 每修掉一个文件，就从这里删掉该行。
 const KNOWN_UPWARD_IMPORTS: &[&str] = &[
-    // features/* → handlers（生产路径 2 处 + 测试夹具 11 处）
-    "features/search/service.rs",
+    // features/* → handlers（生产路径已清零（A-2：search/service.rs 改 &dyn；
+    // ActionEnv.ctx 改 &dyn CapabilityContext 后 actions/mod.rs 也不再引用），
+    // 余下均为测试夹具 11 处）
     "features/test_support.rs",
     "features/ads/actions.rs",
     "features/assets/actions.rs",
@@ -309,8 +310,8 @@ const KNOWN_UPWARD_IMPORTS: &[&str] = &[
     "features/search/actions.rs",
     "features/submission/actions.rs",
     "features/wallet/actions.rs",
-    // actions/* → handlers（ActionEnv.ctx 仍是 &BotRuntimeContext）
-    "actions/mod.rs",
+    // actions/* → handlers（ActionEnv.ctx 已改 &dyn CapabilityContext（A-2），
+    // actions/mod.rs 只剩 interaction 的运行期调用方仍拿具体类型）
     "actions/interaction.rs",
     // menu/* → handlers（编排层拿 BotRuntimeContext）
     "menu.rs",

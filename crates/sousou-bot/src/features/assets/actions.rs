@@ -87,7 +87,7 @@ fn asset_open<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a
         let Some(chat_id) = input.i64("chat_id") else {
             return ActionOutcome::Toast { text: "资产参数无效。".into() };
         };
-        let Some(gs) = env.ctx.engine.storage.get_group_settings(chat_id).await.ok().flatten() else {
+        let Some(gs) = env.ctx.engine().storage.get_group_settings(chat_id).await.ok().flatten() else {
             return ActionOutcome::Toast { text: "群组/频道资产不存在或无权查看。".into() };
         };
         let is_admin = match env.channel_ops {

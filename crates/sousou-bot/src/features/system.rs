@@ -28,10 +28,10 @@ fn cancel_input_def() -> ActionDef {
 
 fn cancel_input<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let prompt_id = env.ctx.action_sessions.get(env.uid)
+        let prompt_id = env.ctx.action_sessions().get(env.uid)
             .map(|s| s.session.prompt_message_id)
             .filter(|id| *id > 0);
-        env.ctx.action_sessions.remove(env.uid);
+        env.ctx.action_sessions().remove(env.uid);
         if env.preview() {
             return ActionOutcome::Ack;
         }

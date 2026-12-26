@@ -130,7 +130,7 @@ fn withdraw_request_def() -> ActionDef {
 
 fn recharge_options<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let Some(payment) = env.ctx.payment.as_ref() else {
+        let Some(payment) = env.ctx.payment() else {
             return ActionOutcome::Data { rows: Vec::new(), next_inputs: None };
         };
         let settings = payment.settings();
@@ -184,7 +184,7 @@ async fn create_recharge_outcome(
     method: Option<String>,
     session: Option<&sousou_core::action::PendingActionSession>,
 ) -> ActionOutcome {
-    let Some(payment) = env.ctx.payment.as_ref() else {
+        let Some(payment) = env.ctx.payment() else {
         return ActionOutcome::Toast {
             text: "⚠️ 当前实例未配置在线支付，请联系管理员手动充值。".into(),
         };
@@ -297,7 +297,7 @@ async fn withdraw_outcome(
     address: Option<String>,
     session: Option<&sousou_core::action::PendingActionSession>,
 ) -> ActionOutcome {
-    let min_usdt = env.ctx.withdraw_min_cents as f64 / 100.0;
+    let min_usdt = env.ctx.withdraw_min_cents() as f64 / 100.0;
     let usage = format!(
         "💸 <b>申请提现</b>\n\n请发送：<code>金额 收款地址</code>\n例如：<code>10 T...</code>（USDT-TRC20）或 <code>10 UQ...</code>（TON）\n\n• 单笔最低 <code>${:.2}</code>\n• 提交后冻结对应收益，管理员审核通过后打款\n• 发送 /cancel 取消",
         min_usdt
@@ -322,7 +322,7 @@ async fn withdraw_outcome(
         };
         return ActionOutcome::Prompt(prompt);
     }
-    if amount_cents < env.ctx.withdraw_min_cents {
+    if amount_cents < env.ctx.withdraw_min_cents() {
         let message = format!("⚠️ 单笔最低提现 <code>${:.2}</code>，请重新输入或发送 /cancel 取消。", min_usdt);
         return match session {
             Some(session) => ActionOutcome::Prompt(prompt_withdraw_error(env, &message, session)),
@@ -347,7 +347,7 @@ async fn withdraw_outcome(
     }
     let result: SousouResult<_> = env
         .ctx
-        .engine
+        .engine()
         .storage
         .create_withdrawal(env.uid, amount_cents, chain, &address)
         .await;

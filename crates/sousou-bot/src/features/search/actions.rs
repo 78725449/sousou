@@ -35,8 +35,8 @@ pub(crate) async fn search_page_outcome(env: &ActionEnv<'_>, keyword: &str) -> A
     let actor = ActorContext::new(
         Some(env.uid),
         if env.preview() { IdentitySource::SystemPreview } else { IdentitySource::BotApi },
-        env.ctx.bot_id,
-        env.ctx.endpoint.username.clone(),
+        env.ctx.bot_id(),
+        env.ctx.bot_username().to_string(),
         env.chat_id,
         if env.in_private_chat { ChatKind::Private } else { ChatKind::Group },
         if env.preview() { EntryKind::AdminPreview } else { EntryKind::Menu },

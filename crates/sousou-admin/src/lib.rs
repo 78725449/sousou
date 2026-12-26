@@ -1138,8 +1138,9 @@ async fn explain_search(
         None
     };
 
+    // U-9：page_size（MINIAPP_PAGE_SIZE）/ explain / 入口类型 / 身份来源（匿名降级）
+    // 由 for_miniapp 统一给出；MiniApp 可显式指定 page_size（clamp 1..=50）。
     let req = SearchRequest {
-        raw_query: body.query.clone(),
         category_filter: body.category.as_deref().and_then(DocKind::from_str_lossy),
         video_filter: body
             .video_filter
@@ -1151,17 +1152,19 @@ async fn explain_search(
         minor_filter: body.minor_filter,
         sort_mode: SortMode::from_code(body.sort.as_deref().unwrap_or("rel")),
         cursor: body.cursor,
-        page_size: body.page_size.unwrap_or(15).clamp(1, 50),
+        page_size: body
+            .page_size
+            .unwrap_or(MINIAPP_PAGE_SIZE)
+            .clamp(1, 50),
         record_search_log,
-        tg_user_id: uid,
-        source_group_id: None,
-        bot_profile: profile,
-        bot_username: session_bot.clone().unwrap_or_default(),
-        explain: true,
         search_task_id: task.as_ref().map(|t| t.id),
-        entry_kind: EntryKind::MiniApp.as_str().to_string(),
         traffic_token: task.as_ref().and_then(|t| t.traffic_token.clone()),
-        identity_source: actor.identity_source.as_str().to_string(),
+        ..SearchRequest::for_miniapp(
+            body.query.clone(),
+            uid,
+            profile,
+            session_bot.clone().unwrap_or_default(),
+        )
     };
 
     // 第三方搜索只作为采集适配器，不直接进入搜索结果页（当前不做搜索时聚合）。

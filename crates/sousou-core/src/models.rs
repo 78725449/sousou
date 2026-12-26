@@ -1,4 +1,5 @@
 use crate::source::{CrawlMeta, CrawlSource};
+use crate::traffic::{EntryKind, IdentitySource};
 use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -557,6 +558,100 @@ impl Default for SearchRequest {
 }
 
 impl SearchRequest {
+    /// 入口级构造器（U-9）：每一页的 `page_size` 由入口所属展示面决定，散落的裸数字与
+    /// 逐字段手写都在这里收口；跳过的字段沿用 [`SearchRequest::default`]。
+    ///
+    /// 这组构造器**只负责**「哪个入口 → 哪些默认值」（page_size / record_search_log /
+    /// entry_kind / identity_source）；入口特有的筛选、排序、游标、任务与令牌仍由调用方
+    /// 在返回值上覆写。构造器不吞筛选参数，避免把 sorted/faceted 的路径越收越深。
+    fn for_entry(page_size: usize, entry_kind: EntryKind, identity_source: IdentitySource) -> Self {
+        Self {
+            page_size,
+            entry_kind: entry_kind.as_str().to_string(),
+            identity_source: identity_source.as_str().to_string(),
+            // 翻页/筛选重放不重复进热搜；首屏由调用方按入口语义显式打开。
+            record_search_log: false,
+            ..Default::default()
+        }
+    }
+
+    /// Bot 私聊 / 群 / 菜单回调 / 后台模拟入口的请求骨架（`BOT_PAGE_SIZE`）。
+    ///
+    /// `bot_profile` 与 `bot_username` 来自渠道端点（`ctx.endpoint`），`tg_user_id`
+    /// 由调用方给（回调 / 预览允许无用户）。
+    pub fn for_bot(
+        query: impl Into<String>,
+        uid: Option<i64>,
+        source_group_id: Option<i64>,
+        bot_profile: BotProfileMode,
+        bot_username: impl Into<String>,
+    ) -> Self {
+        Self {
+            raw_query: query.into(),
+            tg_user_id: uid,
+            source_group_id,
+            page_size: BOT_PAGE_SIZE,
+            bot_profile,
+            bot_username: bot_username.into(),
+            ..Self::for_entry(
+                BOT_PAGE_SIZE,
+                EntryKind::BotPrivate,
+                IdentitySource::TelegramMessage,
+            )
+        }
+    }
+
+    /// Telegram 内联查询入口（`INLINE_PAGE_SIZE`）；内联不记热搜、不带群归属。
+    pub fn for_inline(
+        query: impl Into<String>,
+        uid: i64,
+        bot_profile: BotProfileMode,
+        bot_username: impl Into<String>,
+    ) -> Self {
+        Self {
+            raw_query: query.into(),
+            tg_user_id: Some(uid),
+            bot_profile,
+            bot_username: bot_username.into(),
+            ..Self::for_entry(
+                INLINE_PAGE_SIZE,
+                EntryKind::InlineQuery,
+                IdentitySource::TelegramInlineQuery,
+            )
+        }
+    }
+
+    /// MiniApp 搜索入口（`MINIAPP_PAGE_SIZE`）。匿名打开（无 initData）时 `uid` 为
+    /// `None`，身份来源退化为 `Unknown`（X-11：匿名只读不记账）。
+    pub fn for_miniapp(
+        query: impl Into<String>,
+        uid: Option<i64>,
+        bot_profile: BotProfileMode,
+        bot_username: impl Into<String>,
+    ) -> Self {
+        let identity = if uid.is_some() {
+            IdentitySource::TelegramInitData
+        } else {
+            IdentitySource::Unknown
+        };
+        Self {
+            raw_query: query.into(),
+            tg_user_id: uid,
+            bot_profile,
+            bot_username: bot_username.into(),
+            explain: true,
+            ..Self::for_entry(MINIAPP_PAGE_SIZE, EntryKind::MiniApp, identity)
+        }
+    }
+
+    /// With `on`, records this request into search_logs (hot-search telemetry).
+    /// First-screen searches pass `true`; paging / filter replay / previews pass
+    /// `false`. This is the only writer of the `record_search_log` field.
+    pub fn with_record_search_log(mut self, on: bool) -> Self {
+        self.record_search_log = on;
+        self
+    }
+
     /// Effective facet code for `key`: the generic `facets` map wins; the legacy
     /// `video_filter` field stays as the fallback for `"video"` (R-11).
     pub fn facet_code(&self, key: &str) -> Option<&str> {

@@ -124,18 +124,15 @@ pub(super) async fn handle_inline_query(
         EntryKind::InlineQuery,
         q.from.full_name(),
     );
+    // U-9：page_size / 入口类型 / 身份来源 / record_search_log 由 for_inline 统一给出。
     let req = SearchRequest {
-        raw_query: query_str.to_string(),
         cursor,
-        page_size: INLINE_PAGE_SIZE,
-        tg_user_id: Some(q.from.id.0 as i64),
-        bot_profile: ctx.endpoint.profile_mode,
-        bot_username: ctx.endpoint.username.clone(),
-        record_search_log: false,
-        entry_kind: EntryKind::InlineQuery.as_str().to_string(),
-        traffic_token: None,
-        identity_source: IdentitySource::TelegramInlineQuery.as_str().to_string(),
-        ..Default::default()
+        ..SearchRequest::for_inline(
+            query_str,
+            q.from.id.0 as i64,
+            ctx.endpoint.profile_mode,
+            ctx.endpoint.username.clone(),
+        )
     };
 
     let Ok(resp) = ctx.engine.search(req).await else {

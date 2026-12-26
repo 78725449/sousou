@@ -14,8 +14,6 @@ use sousou_core::action::{ActionBindingMode, ActionDef, ContractViolation, Pendi
 use sousou_core::view::PageView;
 use sousou_core::ActionId;
 
-use crate::handlers::BotRuntimeContext;
-
 pub mod interaction;
 pub mod session;
 
@@ -103,7 +101,9 @@ pub trait GroupModerationPort: Send + Sync {
 }
 
 pub struct ActionEnv<'a> {
-    pub ctx: &'a BotRuntimeContext,
+    /// 能力层契约：动作 handler 只通过 `CapabilityContext` 访问运行时上下文，
+    /// 不接触具体的 `BotRuntimeContext` / Telegram endpoint。
+    pub ctx: &'a dyn crate::context::CapabilityContext,
     pub uid: i64,
     pub display_name: &'a str,
     pub chat_id: Option<i64>,
@@ -122,7 +122,7 @@ pub struct ActionEnv<'a> {
 
 impl ActionEnv<'_> {
     pub fn preview(&self) -> bool {
-        self.ctx.preview
+        self.ctx.preview()
     }
 }
 

@@ -131,13 +131,13 @@ const LEGACY_AD_DRAFT_PREFIX: &str = "ad_order_draft:";
 async fn save_action_draft(env: &ActionEnv<'_>, uid: i64, state: &ActionAdFlowState) {
     if env.preview() { return; }
     if let Ok(value) = serde_json::to_value(state) {
-        let _ = env.ctx.engine.storage.put_setting(&format!("{ACTION_AD_DRAFT_PREFIX}{uid}"), &value).await;
+        let _ = env.ctx.engine().storage.put_setting(&format!("{ACTION_AD_DRAFT_PREFIX}{uid}"), &value).await;
     }
 }
 
 async fn load_action_draft(env: &ActionEnv<'_>, uid: i64) -> Option<ActionAdFlowState> {
     for prefix in [ACTION_AD_DRAFT_PREFIX, LEGACY_AD_DRAFT_PREFIX] {
-        if let Some(value) = env.ctx.engine.storage.get_setting(&format!("{prefix}{uid}")).await.ok().flatten() {
+        if let Some(value) = env.ctx.engine().storage.get_setting(&format!("{prefix}{uid}")).await.ok().flatten() {
             if !value.is_null() {
                 if let Ok(state) = serde_json::from_value::<ActionAdFlowState>(value) {
                     return Some(state);
@@ -149,18 +149,18 @@ async fn load_action_draft(env: &ActionEnv<'_>, uid: i64) -> Option<ActionAdFlow
 }
 
 async fn clear_action_draft(env: &ActionEnv<'_>, uid: i64) {
-    let _ = env.ctx.engine.storage.put_setting(&format!("{ACTION_AD_DRAFT_PREFIX}{uid}"), &Value::Null).await;
-    let _ = env.ctx.engine.storage.put_setting(&format!("{LEGACY_AD_DRAFT_PREFIX}{uid}"), &serde_json::json!({})).await;
+    let _ = env.ctx.engine().storage.put_setting(&format!("{ACTION_AD_DRAFT_PREFIX}{uid}"), &Value::Null).await;
+    let _ = env.ctx.engine().storage.put_setting(&format!("{LEGACY_AD_DRAFT_PREFIX}{uid}"), &serde_json::json!({})).await;
 }
 
 /// 统一广告订单确认页：由 action 层查好订单与营销余额后交给 `result_views::ads::ad_order_view`
 /// 纯呈现（视图层不再读 storage，见 docs/backend-layering-contract.md §4.7）。
 async fn render_ad_order_page(env: &ActionEnv<'_>, order_id: i64) -> Option<PageView> {
-    let order = env.ctx.engine.storage.get_ad_order(order_id).await.ok().flatten()?;
+    let order = env.ctx.engine().storage.get_ad_order(order_id).await.ok().flatten()?;
     if order.owner_tg_uid != env.uid {
         return None;
     }
-    let wallet = env.ctx.engine.storage.get_wallet(env.uid).await.unwrap_or_default();
+    let wallet = env.ctx.engine().storage.get_wallet(env.uid).await.unwrap_or_default();
     crate::result_views::ads::ad_order_view(order, wallet.ad_balance_cents)
 }
 
@@ -221,7 +221,7 @@ fn step_after_keyword(slot: &AdSlot, keyword: &str) -> &'static str {
 }
 
 async fn confirm_page_for_create(env: &ActionEnv<'_>, state: &ActionAdFlowState, slot: &AdSlot) -> PageView {
-    let wallet = env.ctx.engine.storage.get_wallet(env.uid).await.unwrap_or_default();
+    let wallet = env.ctx.engine().storage.get_wallet(env.uid).await.unwrap_or_default();
     let mut text = format!(
         "🧾 <b>请确认广告订单</b>\n\n广告位：{}\n类型：{}\n标题：{}\n链接：{}\n时长：{} 天\n应付金额：<code>{} USDT</code>\n当前营销余额：<code>{} USDT</code>",
         crate::view_support::html_escape(&slot.name),
@@ -402,12 +402,12 @@ fn order_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<
             let Some(state) = load_action_draft(env, env.uid).await else {
                 return ActionOutcome::Toast { text: "下单会话已失效，请返回广告中心重新选择。".into() };
             };
-            let Some(slot) = env.ctx.engine.storage.get_ad_slot(state.slot_id).await.ok().flatten() else {
+            let Some(slot) = env.ctx.engine().storage.get_ad_slot(state.slot_id).await.ok().flatten() else {
                 clear_action_draft(env, env.uid).await;
                 return ActionOutcome::Toast { text: "广告位不存在或已下线。".into() };
             };
             if let Some(order_id) = state.edit_order_id {
-                return match env.ctx.engine.storage.update_ad_order_creative(order_id, env.uid, &state.title, &state.target_url, &state.content).await {
+                return match env.ctx.engine().storage.update_ad_order_creative(order_id, env.uid, &state.title, &state.target_url, &state.content).await {
                     Ok(Some(_)) => match render_ad_order_page(env, order_id).await {
                         Some(page) => { clear_action_draft(env, env.uid).await; ActionOutcome::Page(page) }
                         None => ActionOutcome::Toast { text: "创意已保存，但订单页暂时无法显示。".into() },
@@ -429,7 +429,7 @@ fn order_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<
                 rank_position: None,
                 ..Default::default()
             };
-            return match env.ctx.engine.storage.create_ad_order(env.uid, &draft).await {
+            return match env.ctx.engine().storage.create_ad_order(env.uid, &draft).await {
                 Ok(order) => {
                     clear_action_draft(env, env.uid).await;
                     match render_ad_order_page(env, order.id).await {
@@ -446,7 +446,7 @@ fn order_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<
         let Some(slot_id) = input.i64("slot_id") else {
             return ActionOutcome::Toast { text: "广告位参数无效。".into() };
         };
-        let Some(slot) = env.ctx.engine.storage.get_ad_slot(slot_id).await.ok().flatten() else {
+        let Some(slot) = env.ctx.engine().storage.get_ad_slot(slot_id).await.ok().flatten() else {
             return ActionOutcome::Toast { text: "广告位不存在或已下线。".into() };
         };
         if !slot.enabled {
@@ -473,7 +473,7 @@ fn order_create_input<'a>(
         let Some(mut state) = state_from_session(session) else {
             return ActionOutcome::Toast { text: "下单会话已失效，请返回广告中心重新选择。".into() };
         };
-        let Some(slot) = env.ctx.engine.storage.get_ad_slot(state.slot_id).await.ok().flatten() else {
+        let Some(slot) = env.ctx.engine().storage.get_ad_slot(state.slot_id).await.ok().flatten() else {
             clear_action_draft(env, env.uid).await;
             return ActionOutcome::Toast { text: "广告位不存在或已下线。".into() };
         };
@@ -546,7 +546,7 @@ fn order_edit<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a
             if state.edit_order_id != Some(order_id) {
                 return ActionOutcome::Toast { text: "编辑会话与订单不匹配，请重新打开订单。".into() };
             }
-            return match env.ctx.engine.storage.update_ad_order_creative(order_id, env.uid, &state.title, &state.target_url, &state.content).await {
+            return match env.ctx.engine().storage.update_ad_order_creative(order_id, env.uid, &state.title, &state.target_url, &state.content).await {
                 Ok(Some(_)) => {
                     clear_action_draft(env, env.uid).await;
                     match render_ad_order_page(env, order_id).await {
@@ -558,13 +558,13 @@ fn order_edit<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a
                 Err(e) => ActionOutcome::Toast { text: format!("保存失败：{e}") },
             };
         }
-        let Some(order) = env.ctx.engine.storage.get_ad_order(order_id).await.ok().flatten().filter(|o| o.owner_tg_uid == env.uid) else {
+        let Some(order) = env.ctx.engine().storage.get_ad_order(order_id).await.ok().flatten().filter(|o| o.owner_tg_uid == env.uid) else {
             return ActionOutcome::Toast { text: "订单不存在或无权查看。".into() };
         };
         if !matches!(order.status.as_str(), AD_ORDER_PENDING_PAYMENT | AD_ORDER_PENDING_REVIEW) {
             return ActionOutcome::Toast { text: "订单已进入投放或终结，不能修改创意。".into() };
         }
-        let Some(slot) = env.ctx.engine.storage.get_ad_slot(order.slot_id).await.ok().flatten() else {
+        let Some(slot) = env.ctx.engine().storage.get_ad_slot(order.slot_id).await.ok().flatten() else {
             return ActionOutcome::Toast { text: "广告位不存在或已下线。".into() };
         };
         if env.preview() {
@@ -597,7 +597,7 @@ fn order_edit_input<'a>(
         let Some(mut state) = state_from_session(session) else {
             return ActionOutcome::Toast { text: "编辑会话已失效，请重新打开订单。".into() };
         };
-        let Some(slot) = env.ctx.engine.storage.get_ad_slot(state.slot_id).await.ok().flatten() else {
+        let Some(slot) = env.ctx.engine().storage.get_ad_slot(state.slot_id).await.ok().flatten() else {
             return ActionOutcome::Toast { text: "广告位不存在或已下线。".into() };
         };
         let input = text.trim();
@@ -633,7 +633,7 @@ fn order_edit_input<'a>(
 
 fn slots_query<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let slots = env.ctx.engine.storage.list_ad_slots(false).await.unwrap_or_default();
+        let slots = env.ctx.engine().storage.list_ad_slots(false).await.unwrap_or_default();
         let rows = slots.into_iter().map(|slot| {
             BTreeMap::from([
                 ("slot_id".to_string(), Value::from(slot.id)),
@@ -646,7 +646,7 @@ fn slots_query<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<
 
 fn keyword_hot_query<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let data = crate::queries::hot_keywords(env.ctx.engine.as_ref(), HotWindow::SevenDays, 10).await;
+        let data = crate::queries::hot_keywords(env.ctx.engine().as_ref(), HotWindow::SevenDays, 10).await;
         let rows = data.keywords.into_iter().map(|item| {
             BTreeMap::from([("keyword".to_string(), Value::from(item.keyword))])
         }).collect();
@@ -656,7 +656,7 @@ fn keyword_hot_query<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionF
 
 fn keyword_expiring_query<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let orders = expiring_keyword_rank_orders(env.ctx.engine.storage.as_ref(), Utc::now(), 7).await.unwrap_or_default();
+        let orders = expiring_keyword_rank_orders(env.ctx.engine().storage.as_ref(), Utc::now(), 7).await.unwrap_or_default();
         let mut seen = std::collections::HashSet::new();
         let mut rows = Vec::new();
         for order in orders {
@@ -685,7 +685,7 @@ fn order_view<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a
 fn order_recharge<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Toast { text: "订单参数无效。".into() }; };
-        let owned = env.ctx.engine.storage.get_ad_order(order_id).await.ok().flatten()
+        let owned = env.ctx.engine().storage.get_ad_order(order_id).await.ok().flatten()
             .is_some_and(|order| order.owner_tg_uid == env.uid);
         if !owned { return ActionOutcome::Toast { text: "订单不存在或无权查看。".into() }; }
         ActionOutcome::Page(crate::result_views::ads::ad_order_recharge_view(order_id))
@@ -693,7 +693,7 @@ fn order_recharge<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFutur
 }
 
 async fn pay_ad_order_outcome(env: &ActionEnv<'_>, order_id: i64) -> ActionOutcome {
-    let Some(order) = env.ctx.engine.storage.get_ad_order(order_id).await.ok().flatten() else {
+    let Some(order) = env.ctx.engine().storage.get_ad_order(order_id).await.ok().flatten() else {
         return ActionOutcome::Toast { text: "订单不存在或无权查看。".into() };
     };
     if order.owner_tg_uid != env.uid {
@@ -702,7 +702,7 @@ async fn pay_ad_order_outcome(env: &ActionEnv<'_>, order_id: i64) -> ActionOutco
     if env.preview() {
         return ActionOutcome::Toast { text: format!("预览：将支付广告订单 #{order_id}（未扣款）") };
     }
-    match env.ctx.engine.storage.pay_ad_order(order_id, env.uid).await {
+    match env.ctx.engine().storage.pay_ad_order(order_id, env.uid).await {
         Ok(_) => match render_ad_order_page(env, order_id).await {
             Some(page) => ActionOutcome::Page(page),
             None => ActionOutcome::Toast { text: "支付成功，但订单页暂时无法显示。".into() },
@@ -731,7 +731,7 @@ fn order_pay<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a>
 fn keyword_buy<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Toast { text: "订单参数无效。".into() }; };
-        let Some(order) = env.ctx.engine.storage.get_ad_order(order_id).await.ok().flatten() else {
+        let Some(order) = env.ctx.engine().storage.get_ad_order(order_id).await.ok().flatten() else {
             return ActionOutcome::Toast { text: "订单不存在或无权查看。".into() };
         };
         if order.owner_tg_uid != env.uid || order.kind != AD_KIND_KEYWORD_RANK {
@@ -746,7 +746,7 @@ async fn keyword_from_input(env: &ActionEnv<'_>, input: &ActionInput) -> Option<
         return Some(keyword.to_string());
     }
     let token = input.str("keyword_token").map(str::trim).filter(|s| !s.is_empty())?;
-    env.ctx.engine.storage.get_query_token(token).await.ok().flatten()
+    env.ctx.engine().storage.get_query_token(token).await.ok().flatten()
 }
 
 /// 关键词排名页的数据准备：action 层查好 slot / board / 按钮令牌，
@@ -759,10 +759,10 @@ async fn keyword_rank_page_inputs(
     std::result::Result<KeywordRankBoard, String>,
     crate::result_views::ads::KeywordButtonTokens,
 ) {
-    let slot = primary_keyword_rank_slot(env.ctx.engine.storage.as_ref()).await.ok().flatten();
+    let slot = primary_keyword_rank_slot(env.ctx.engine().storage.as_ref()).await.ok().flatten();
     let board = match &slot {
         Some(slot) if slot.enabled => {
-            build_keyword_rank_board(env.ctx.engine.storage.as_ref(), slot, keyword, Some(env.uid), Utc::now())
+            build_keyword_rank_board(env.ctx.engine().storage.as_ref(), slot, keyword, Some(env.uid), Utc::now())
                 .await
                 .map_err(|e| e.to_string())
         }
@@ -770,7 +770,7 @@ async fn keyword_rank_page_inputs(
         None => Err(String::new()),
     };
     let tokens = match &board {
-        Ok(board) => crate::result_views::ads::store_keyword_tokens(env.ctx.engine.storage.as_ref(), board).await,
+        Ok(board) => crate::result_views::ads::store_keyword_tokens(env.ctx.engine().storage.as_ref(), board).await,
         Err(_) => crate::result_views::ads::KeywordButtonTokens { keyword: None, related: Vec::new() },
     };
     (slot, board, tokens)
@@ -797,13 +797,13 @@ fn keyword_quote<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture
         if env.preview() {
             return ActionOutcome::Toast { text: format!("预览：将查询「{keyword}」第 {rank} 名报价（未创建订单）") };
         }
-        let Some(slot) = primary_keyword_rank_slot(env.ctx.engine.storage.as_ref()).await.ok().flatten() else {
+        let Some(slot) = primary_keyword_rank_slot(env.ctx.engine().storage.as_ref()).await.ok().flatten() else {
             return ActionOutcome::Toast { text: "关键词排名广告暂未配置。".into() };
         };
-        match quote_keyword_rank_order(env.ctx.engine.storage.as_ref(), &slot, env.uid, &keyword, rank, Utc::now()).await {
+        match quote_keyword_rank_order(env.ctx.engine().storage.as_ref(), &slot, env.uid, &keyword, rank, Utc::now()).await {
             Ok(order) => {
                 // 视图层不读 storage：由 action 层重新读回订单再交给纯呈现函数。
-                let order = env.ctx.engine.storage.get_ad_order(order.id).await.ok().flatten()
+                let order = env.ctx.engine().storage.get_ad_order(order.id).await.ok().flatten()
                     .filter(|o| o.owner_tg_uid == env.uid && o.kind == AD_KIND_KEYWORD_RANK);
                 match order {
                     Some(order) => ActionOutcome::Page(crate::result_views::ads::keyword_rank_quote_view(order)),
@@ -829,12 +829,12 @@ fn keyword_reminder_set<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Actio
         if env.preview() {
             return ActionOutcome::Toast { text: format!("预览：将{}「{keyword}」第 {rank} 名到期提醒（未保存）", if enabled { "订阅" } else { "取消" }) };
         }
-        if let Err(e) = set_keyword_rank_reminder(env.ctx.engine.storage.as_ref(), env.uid, &keyword, rank, enabled).await {
+        if let Err(e) = set_keyword_rank_reminder(env.ctx.engine().storage.as_ref(), env.uid, &keyword, rank, enabled).await {
             return ActionOutcome::Toast { text: format!("操作失败：{e}") };
         }
         if enabled {
             let inventory_key = keyword_rank_inventory_key(&keyword, rank);
-            if let Ok(orders) = env.ctx.engine.storage.list_ad_orders_for_keyword(AD_KIND_KEYWORD_RANK, &keyword, 500).await {
+            if let Ok(orders) = env.ctx.engine().storage.list_ad_orders_for_keyword(AD_KIND_KEYWORD_RANK, &keyword, 500).await {
                 if let Some(order) = orders.into_iter().find(|o| {
                     o.rank_position == Some(rank) && o.status == AD_ORDER_ACTIVE && o.ends_at.is_some()
                 }) {

@@ -378,19 +378,22 @@ fn preview_search_request(
     let parsed_vsub = VideoSubFilter::from_code(vsub);
     let declared = sousou_algo::vertical::current().quick_filters().iter().any(|(c, _)| *c == vsub);
     let video_filter = if vsub == "all" || parsed_vsub.code() == vsub || declared { parsed_vsub } else { VideoSubFilter::All };
+    // U-9：page_size（BOT_PAGE_SIZE）/ bot_profile / bot_username 由 for_bot 统一给出；
+    // 预览特有的筛选、入口类型与身份来源在这里覆写。
     SearchRequest {
-        raw_query: raw_query.to_string(),
         category_filter: DocKind::from_str_lossy(cat),
         branch_filter, video_filter, facets, minor_filter: minor,
-        sort_mode: SortMode::from_code(sort), cursor, page_size: BOT_PAGE_SIZE,
-        tg_user_id: if uid > 0 { Some(uid) } else { None },
-        source_group_id: None,
-        bot_profile: ctx.endpoint.profile_mode,
-        bot_username: ctx.endpoint.username.clone(),
-        explain: false, record_search_log: false, search_task_id: None,
+        sort_mode: SortMode::from_code(sort), cursor,
+        record_search_log: false,
         entry_kind: EntryKind::AdminPreview.as_str().to_string(),
-        traffic_token: None,
         identity_source: IdentitySource::SystemPreview.as_str().to_string(),
+        ..SearchRequest::for_bot(
+            raw_query,
+            if uid > 0 { Some(uid) } else { None },
+            None,
+            ctx.endpoint.profile_mode,
+            ctx.endpoint.username.clone(),
+        )
     }
 }
 

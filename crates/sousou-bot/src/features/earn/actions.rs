@@ -79,7 +79,7 @@ fn claim_def(id: &str, title: &str) -> ActionDef {
 fn share_links_query<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let link = crate::links::referral_link(&*env.ctx, env.uid).await;
-        let text = env.ctx.brand.share_text();
+        let text = env.ctx.brand().share_text();
         let tg = format!(
             "https://t.me/share/url?url={}&text={}",
             pct_encode(&link),
@@ -133,7 +133,7 @@ fn claim_follow<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture
 }
 
 async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
-    let rules = load_rules(env.ctx.engine.storage.as_ref()).await.unwrap_or_default();
+    let rules = load_rules(env.ctx.engine().storage.as_ref()).await.unwrap_or_default();
     let task_enabled = match kind {
         "badge" => rules.promo.enabled && rules.promo.badge_enabled,
         "bio" => rules.promo.enabled && rules.promo.bio_enabled,
@@ -152,8 +152,8 @@ async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
                 return "无法读取 Telegram 资料，请稍后重试。".to_string();
             };
             let lower = name.to_lowercase();
-            lower.contains(&env.ctx.brand.name.to_lowercase())
-                || lower.contains(&env.ctx.brand.latin.to_lowercase())
+            lower.contains(&env.ctx.brand().name.to_lowercase())
+                || lower.contains(&env.ctx.brand().latin.to_lowercase())
         }
         "bio" => {
             let Some(bio) = env.reward.user_bio(env.uid).await else {
@@ -161,8 +161,8 @@ async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
             };
             let lower = bio.to_lowercase();
             lower.contains("t.me/")
-                || lower.contains(&env.ctx.brand.name.to_lowercase())
-                || lower.contains(&env.ctx.brand.latin.to_lowercase())
+                || lower.contains(&env.ctx.brand().name.to_lowercase())
+                || lower.contains(&env.ctx.brand().latin.to_lowercase())
         }
         "follow" => {
             let name = official_channel_username(&*env.ctx);
@@ -178,7 +178,7 @@ async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
     };
     if !eligible {
         return match kind {
-            "badge" => format!("暂未满足领取条件：请先把昵称加入「{}」后再领取。", env.ctx.brand.name),
+            "badge" => format!("暂未满足领取条件：请先把昵称加入「{}」后再领取。", env.ctx.brand().name),
             "bio" => "暂未满足领取条件：请先把邀请链接挂到个人简介后再领取。".to_string(),
             "follow" => "暂未满足领取条件：请先关注官方频道后再领取。".to_string(),
             _ => "暂未满足领取条件。".to_string(),
@@ -186,7 +186,7 @@ async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
     }
     let prior = env
         .ctx
-        .engine
+        .engine()
         .storage
         .count_earning_events(env.uid, TX_KIND_PROMO_REWARD, kind)
         .await
@@ -219,7 +219,7 @@ async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
         user_lifetime_cap_cents: None,
         global_daily_cap_cents: None,
     };
-    match env.ctx.engine.storage.credit_earning(&req).await {
+    match env.ctx.engine().storage.credit_earning(&req).await {
         Ok(EarningCreditOutcome::Credited) => {
             format!("✅ 已领取 {:.2} USDT，已计入联盟余额。", cents as f64 / 100.0)
         }

@@ -33,7 +33,7 @@ fn help_def() -> ActionDef {
 
 fn help<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let text = if env.ctx.owner_tg_uid.is_some() {
+        let text = if env.ctx.owner_tg_uid().is_some() {
             "仅系统级 BOT 可以创建克隆机器人。"
         } else {
             "请按页面说明在 @BotFather 创建机器人，并把 BotFather 发来的消息转发到这里完成绑定。"
@@ -69,7 +69,8 @@ fn token_input_prompt<'a>(
     _text: &'a str,
 ) -> ActionFuture<'a> {
     Box::pin(async move {
-        let prompt = crate::sub_bot::clone_prompt_text(&env.ctx.brand, &env.ctx.endpoint.username);
+        let prompt =
+            crate::sub_bot::clone_prompt_text(env.ctx.brand(), env.ctx.bot_username());
         ActionOutcome::Prompt(ActionPrompt::new(
             prompt,
             CLONE_TOKEN_INPUT_ID,

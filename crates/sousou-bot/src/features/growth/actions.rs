@@ -40,7 +40,7 @@ fn report_weekly_toggle<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> Acti
         let key = format!("weekly_report:{}", env.uid);
         let current = env
             .ctx
-            .engine
+            .engine()
             .storage
             .get_setting(&key)
             .await
@@ -55,7 +55,7 @@ fn report_weekly_toggle<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> Acti
         }
         let _ = env
             .ctx
-            .engine
+            .engine()
             .storage
             .put_setting(&key, &json!(!current))
             .await;

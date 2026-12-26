@@ -4,7 +4,6 @@
 use sousou_core::*;
 
 use crate::result_views::search::{build_search_tracked_links, render_search_page, PageContext};
-use crate::handlers::BotRuntimeContext;
 use crate::view_support::query_token;
 
 pub struct SearchOptions {
@@ -53,7 +52,7 @@ pub enum SearchOutcome {
 }
 
 pub async fn execute(
-    ctx: &BotRuntimeContext,
+    ctx: &dyn crate::context::CapabilityContext,
     actor: &ActorContext,
     query_text: &str,
     opts: SearchOptions,
@@ -69,16 +68,16 @@ pub async fn execute(
     }
     let uid = actor.tg_user_id.filter(|v| *v > 0);
     let base_token = query_token(query_text);
-    let create_task = opts.create_task && !ctx.preview;
+    let create_task = opts.create_task && !ctx.preview();
     let task = if create_task {
-        ctx.engine
+        ctx.engine()
             .storage
             .create_search_task(&SearchTask {
                 query_token: base_token.clone(),
                 entry_kind: actor.entry_kind.as_str().to_string(),
                 traffic_token: opts.initial_token.clone(),
-                bot_id: ctx.bot_id,
-                bot_username: ctx.endpoint.username.clone(),
+                bot_id: ctx.bot_id(),
+                bot_username: ctx.bot_username().to_string(),
                 chat_id: opts.chat_id.unwrap_or(0),
                 chat_title: opts.chat_title.clone(),
                 source_group_id: opts.source_group_id,
@@ -100,45 +99,40 @@ pub async fn execute(
     };
     let qid = if let Some(t) = &task {
         let unique = t.id.to_string();
-        if let Err(e) = ctx.engine.storage.set_search_task_token(t.id, &unique).await {
+        if let Err(e) = ctx.engine().storage.set_search_task_token(t.id, &unique).await {
             tracing::warn!("could not persist search task token: {e}");
         }
         unique
     } else {
-        if !ctx.preview {
-            if let Err(e) = ctx.engine.storage.put_query_token(&base_token, query_text).await {
+        if !ctx.preview() {
+            if let Err(e) = ctx.engine().storage.put_query_token(&base_token, query_text).await {
                 tracing::warn!("could not persist fallback query token: {e}");
             }
         }
         base_token.clone()
     };
+    // U-9：页面尺寸与入口基线字段统一由 SearchRequest::for_bot 给出，这里只覆写
+    // 本入口独有的状态（热搜计数、任务归因、actor 的入口/身份来源、流量令牌）。
     let req = SearchRequest {
-        raw_query: query_text.to_string(),
-        category_filter: None,
-        video_filter: VideoSubFilter::All,
-        facets: Default::default(),
-        branch_filter: None,
-        minor_filter: false,
-        sort_mode: SortMode::Relevance,
-        cursor: None,
-        page_size: BOT_PAGE_SIZE,
-        tg_user_id: uid,
-        source_group_id: opts.source_group_id,
-        bot_profile: ctx.endpoint.profile_mode,
-        bot_username: ctx.endpoint.username.clone(),
-        explain: false,
-        record_search_log: opts.record_search_log && !ctx.preview,
+        record_search_log: opts.record_search_log && !ctx.preview(),
         search_task_id: task.as_ref().map(|t| t.id),
         entry_kind: actor.entry_kind.as_str().to_string(),
         traffic_token: opts.initial_token.clone(),
         identity_source: actor.identity_source.as_str().to_string(),
+        ..SearchRequest::for_bot(
+            query_text,
+            uid,
+            opts.source_group_id,
+            ctx.profile_mode(),
+            ctx.bot_username(),
+        )
     };
     let trace = TrafficRef {
         traffic_token: opts.initial_token.clone(),
         search_task_id: task.as_ref().map(|t| t.id),
         ..Default::default()
     };
-    match ctx.engine.search(req.clone()).await {
+    match ctx.engine().search(req.clone()).await {
         Ok(resp) => {
             let builder = crate::render_frame::live_link_builder(ctx);
             let tracked = build_search_tracked_links(&resp, &req, actor, &trace, &builder).await;
@@ -146,7 +140,7 @@ pub async fn execute(
                 &resp,
                 &req,
                 &qid,
-                ctx.endpoint.companion_bot_username.as_deref(),
+                ctx.companion_bot_username(),
                 Some(&tracked),
                 if opts.group_context { PageContext::Group } else { PageContext::Private },
             );
@@ -171,14 +165,14 @@ pub async fn execute(
 }
 
 pub async fn complete_failed(
-    ctx: &BotRuntimeContext,
+    ctx: &dyn crate::context::CapabilityContext,
     task: &Option<SearchTask>,
     elapsed_ms: i64,
     reason: &str,
 ) {
     if let Some(t) = task {
         let _ = ctx
-            .engine
+            .engine()
             .storage
             .complete_search_task(t.id, "failed", 0, elapsed_ms, None, reason)
             .await;

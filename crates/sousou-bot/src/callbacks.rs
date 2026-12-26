@@ -308,8 +308,9 @@ async fn handle_search(
             }
         })
         .unwrap_or_else(|| actor.entry_kind.as_str().to_string());
+    // U-9：page_size / tg_user_id / bot_profile / bot_username 由 for_bot 统一给出，
+    // 这里只覆写翻页特有的筛选、游标、任务归因与回调身份来源。
     let req = SearchRequest {
-        raw_query,
         category_filter: DocKind::from_str_lossy(cat_str),
         branch_filter,
         video_filter: {
@@ -328,20 +329,21 @@ async fn handle_search(
         minor_filter,
         sort_mode: SortMode::from_code(sort_str),
         cursor: if cursor_str.is_empty() { None } else { Some(cursor_str.to_string()) },
-        page_size: BOT_PAGE_SIZE,
-        tg_user_id: Some(caller),
-        source_group_id: search_task
-            .as_ref()
-            .and_then(|t| t.source_group_id)
-            .or_else(|| if in_group { group_chat_id } else { None }),
-        bot_profile: ctx.endpoint.profile_mode,
-        bot_username: ctx.endpoint.username.clone(),
-        explain: false,
         record_search_log: false,
         search_task_id: search_task.as_ref().map(|t| t.id),
         entry_kind,
         traffic_token: search_task.as_ref().and_then(|t| t.traffic_token.clone()),
         identity_source: IdentitySource::TelegramCallback.as_str().to_string(),
+        ..SearchRequest::for_bot(
+            raw_query,
+            Some(caller),
+            search_task
+                .as_ref()
+                .and_then(|t| t.source_group_id)
+                .or_else(|| if in_group { group_chat_id } else { None }),
+            ctx.endpoint.profile_mode,
+            ctx.endpoint.username.clone(),
+        )
     };
     match ctx.engine.search(req.clone()).await {
         Ok(resp) => {
