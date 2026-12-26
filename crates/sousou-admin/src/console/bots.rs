@@ -109,7 +109,7 @@ fn sub_bot_policy_json(brand: &sousou_bot::brand::Brand) -> Value {
         "name_keywords": [brand.name, brand.latin],
         "default_name": sousou_bot::profile::default_sub_bot_name(brand),
         "max_per_user": sousou_bot::profile::MAX_SUB_BOTS_PER_USER,
-        "token_encryption_configured": std::env::var(sousou_bot::token_crypto::TOKEN_ENC_KEY_ENV)
+        "token_encryption_configured": std::env::var(sousou_core::token_crypto::TOKEN_ENC_KEY_ENV)
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false),
     })
@@ -162,7 +162,7 @@ async fn rename_sub_bot_instance(
     next.bot_name = name.clone();
     next.updated_at = Utc::now();
     let saved = st.engine.storage.upsert_bot_instance(&next).await?;
-    let token = sousou_bot::token_crypto::decrypt_token(&saved.token_cipher)
+    let token = sousou_core::token_crypto::decrypt_token(&saved.token_cipher)
         .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e))?;
     let global_profile = sousou_bot::profile::load(&st.engine, &brand).await;
     let resolved = sousou_bot::profile::named_profile(&global_profile, &brand, &name);
@@ -666,7 +666,7 @@ pub(super) async fn admin_sync_bot_instance_profile(
     let brand = sousou_bot::brand::load(&st.engine).await;
     let name = sousou_bot::profile::validate_sub_bot_name(&inst.bot_name, &brand)
         .map_err(ApiError::bad_request)?;
-    let token = sousou_bot::token_crypto::decrypt_token(&inst.token_cipher)
+    let token = sousou_core::token_crypto::decrypt_token(&inst.token_cipher)
         .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e))?;
     let global_profile = sousou_bot::profile::load(&st.engine, &brand).await;
     let resolved = sousou_bot::profile::named_profile(&global_profile, &brand, &name);
@@ -847,7 +847,7 @@ pub(super) async fn admin_set_bot_profile(
     // 子 Bot：名称保留各自自定义名，简介/描述强制跟随平台模板。
     if let Ok(instances) = st.engine.storage.list_bot_instances().await {
         for inst in instances.into_iter().filter(|i| i.is_active) {
-            let Ok(token) = sousou_bot::token_crypto::decrypt_token(&inst.token_cipher) else {
+            let Ok(token) = sousou_core::token_crypto::decrypt_token(&inst.token_cipher) else {
                 tracing::warn!(
                     "skip profile sync for sub-bot @{}: token decrypt failed",
                     inst.bot_username
