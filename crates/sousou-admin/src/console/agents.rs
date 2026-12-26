@@ -4,6 +4,7 @@
 use super::{ApiError, ApiResult};
 use axum::{
     extract::{Path, State},
+    http::HeaderMap,
     Json,
 };
 use serde::Deserialize;
@@ -13,6 +14,29 @@ use crate::AdminState;
 
 // P3: collector nodes, agent tasks
 // ----------------------------------------------------------------------------
+
+/// X-8：agent 端点鉴权。这三个端点此前只信请求体里自报的 `node_id`，任何人不带凭据
+/// 就能注册节点、领取采集任务、把别的节点的租约回写成「完成」。现在统一要求
+/// `x-admin-token`（复用 admin token，不新引 token 类型）。
+fn require_agent_admin(
+    headers: &HeaderMap,
+    st: &AdminState,
+) -> std::result::Result<(), ApiError> {
+    if crate::token_matches(
+        headers
+            .get("x-admin-token")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default(),
+        &st.config.admin_api_token,
+    ) {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            axum::http::StatusCode::UNAUTHORIZED,
+            "invalid or missing x-admin-token",
+        ))
+    }
+}
 
 pub(super) async fn list_collector_nodes_admin(State(st): State<AdminState>) -> ApiResult {
     let nodes = st.engine.storage.list_collector_nodes(200).await?;
@@ -26,11 +50,13 @@ pub struct AgentHeartbeatReq {
     pub capabilities: Vec<String>,
 }
 
-/// Public (agent-facing): node heartbeat.
+/// Agent-facing: node heartbeat. X-8: 需要 admin token（见 `require_agent_admin`）。
 pub async fn agent_heartbeat(
+    headers: HeaderMap,
     State(st): State<AdminState>,
     Json(body): Json<AgentHeartbeatReq>,
 ) -> ApiResult {
+    require_agent_admin(&headers, &st)?;
     let node_id = body.node_id.trim();
     if node_id.is_empty() {
         return Err(ApiError::bad_request("node_id is required"));
@@ -46,11 +72,13 @@ pub struct AgentClaimReq {
     pub lease_secs: Option<i64>,
 }
 
-/// Public (agent-facing): claim one crawl task with a lease.
+/// Agent-facing: claim one crawl task with a lease. X-8: 需要 admin token。
 pub async fn agent_claim_task(
+    headers: HeaderMap,
     State(st): State<AdminState>,
     Json(body): Json<AgentClaimReq>,
 ) -> ApiResult {
+    require_agent_admin(&headers, &st)?;
     let node_id = body.node_id.trim();
     if node_id.is_empty() {
         return Err(ApiError::bad_request("node_id is required"));
@@ -81,12 +109,14 @@ pub struct AgentCompleteReq {
     pub reason: Option<String>,
 }
 
-/// Public (agent-facing): report a claimed task's outcome (`resolved`/`failed`/…).
+/// Agent-facing: report a claimed task's outcome (`resolved`/`failed`/…). X-8: 需要 admin token。
 pub async fn agent_complete_task(
+    headers: HeaderMap,
     State(st): State<AdminState>,
     Path(id): Path<i64>,
     Json(body): Json<AgentCompleteReq>,
 ) -> ApiResult {
+    require_agent_admin(&headers, &st)?;
     let node_id = body.node_id.trim();
     if node_id.is_empty() {
         return Err(ApiError::bad_request("node_id is required"));

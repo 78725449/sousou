@@ -90,6 +90,8 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/api/webapp/growth/policy", post(console::set_group_security_policy))
         .route("/api/webapp/growth/toggle", post(console::toggle_group_growth))
         .route("/api/webapp/growth/index", post(console::apply_group_indexing))
+        // X-8: agent 端点要求 admin token（x-admin-token）。此前三个 handler 只信自报
+        // node_id，任何人都能注册节点、领任务、把别人的租约回写成完成。
         .route("/api/agent/heartbeat", post(console::agent_heartbeat))
         .route("/api/agent/tasks/claim", post(console::agent_claim_task))
         .route("/api/agent/tasks/{id}/complete", post(console::agent_complete_task))
@@ -660,7 +662,9 @@ async fn webapp_like_result(
     if !trace.has_trace() {
         if let Some(task_id) = body.task_id {
             if let Ok(Some(task)) = st.engine.storage.get_search_task(task_id).await {
-                if task.tg_user_id.is_none() || task.tg_user_id == Some(uid) {
+                // X-12: 只认任务归属本人。匿名任务（tg_user_id=None，如匿名 MiniApp 搜索）
+                // 不再能被任意用户引用去归因自己的点击。
+                if task.tg_user_id == Some(uid) {
                     trace.search_task_id = Some(task.id);
                 }
             }
@@ -711,7 +715,8 @@ async fn webapp_result_open(
             .into_response();
     };
     let task = match st.engine.storage.get_search_task(task_id).await {
-        Ok(Some(task)) if task.tg_user_id.is_none() || task.tg_user_id == Some(session.uid) => task,
+        // X-12: 只认任务归属本人（匿名任务不再对任意用户开放）。
+        Ok(Some(task)) if task.tg_user_id == Some(session.uid) => task,
         Ok(Some(_)) => {
             return (
                 StatusCode::FORBIDDEN,
@@ -1049,6 +1054,9 @@ async fn explain_search(
     };
     let session = webapp_session(&headers, &st).await;
     let uid = session.as_ref().map(|s| s.uid);
+    // X-11: 匿名（无有效 Telegram initData）调用仍然降级放行，但不计入热搜/搜索日志——
+    // 否则任何人都能刷热搜榜与 keywords.sea（写放大 / 榜单污染）。匿名只读不记账。
+    let record_search_log = body.record_search.unwrap_or(true) && uid.is_some();
     // 封禁拦截：MiniApp 搜索入口统一闸门（与 Bot 入口共用 user_bans）。
     let banned_reason: Option<String> = match uid {
         Some(uid) => st
@@ -1131,7 +1139,7 @@ async fn explain_search(
         sort_mode: SortMode::from_code(body.sort.as_deref().unwrap_or("rel")),
         cursor: body.cursor,
         page_size: body.page_size.unwrap_or(15).clamp(1, 50),
-        record_search_log: body.record_search.unwrap_or(true),
+        record_search_log,
         tg_user_id: uid,
         source_group_id: None,
         bot_profile: profile,
@@ -1417,6 +1425,12 @@ pub struct UsdtWebhookPayload {
     pub chain: String, // "TRC20" | "TON"
 }
 
+/// X-6：legacy USDT webhook 单笔入账上限（`amount_usdt_cents` 是 cent 单位）。
+/// 1000 USDT = 100_000 cents；超过即拒绝，避免一条伪造/回放请求把广告钱包打满。
+const LEGACY_WEBHOOK_MAX_AMOUNT_CENTS: i64 = 100_000;
+/// X-6：`tx_hash` 长度上限（真实 TRC20/TON 哈希远短于此，超长即视为垃圾输入）。
+const LEGACY_WEBHOOK_MAX_TX_HASH_CHARS: usize = 128;
+
 async fn usdt_deposit_webhook(
     State(st): State<AdminState>,
     Json(payload): Json<UsdtWebhookPayload>,
@@ -1427,13 +1441,31 @@ async fn usdt_deposit_webhook(
             Json(json!({ "error": "legacy payment webhook is disabled; use /api/payments/epusdt/notify" })),
         );
     }
-    if payload.secret != st.config.payment_webhook_secret {
+    // X-6: constant-time secret compare (and fail-closed: an empty configured
+    // secret matches nothing, so the endpoint answers 401 instead of opening up).
+    if !token_matches(&payload.secret, &st.config.payment_webhook_secret) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid webhook secret" })));
     }
-    if payload.amount_usdt_cents <= 0 || payload.tx_hash.trim().is_empty() {
+    if payload.amount_usdt_cents <= 0
+        || payload.amount_usdt_cents > LEGACY_WEBHOOK_MAX_AMOUNT_CENTS
+        || payload.tx_hash.trim().is_empty()
+    {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "amount_usdt_cents must be positive and tx_hash non-empty" })),
+            Json(json!({ "error": "amount_usdt_cents must be in 1..=100000 cents and tx_hash non-empty" })),
+        );
+    }
+    // X-6: tx_hash length cap + chain whitelist (only the two chains the product supports).
+    if payload.tx_hash.trim().chars().count() > LEGACY_WEBHOOK_MAX_TX_HASH_CHARS {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "tx_hash is too long" })),
+        );
+    }
+    if !matches!(payload.chain.as_str(), "TRC20" | "TON") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "chain must be TRC20 or TON" })),
         );
     }
     match st

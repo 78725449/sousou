@@ -51,8 +51,10 @@ pub(crate) fn query_token(query: &str) -> String {
     hex::encode(&h.finalize()[..5]) // 10 hex chars
 }
 
+/// X-10：`escape_html` 与 `html_escape` 合并为一个实现——两者都转 `& < > "`。
+/// 保留这个名字只是因为调用点很多（>30 处），行为由 `html_escape` 决定。
 pub(crate) fn escape_html(s: &str) -> String {
-    html_escape(s).replace('"', "&quot;")
+    html_escape(s)
 }
 
 /// Leading decoration that crawled post titles are full of ("| ● ◆ 🔥🔥 ...").
@@ -96,9 +98,14 @@ pub(crate) fn format_count(n: i64) -> String {
     }
 }
 
-/// Telegram HTML 文本转义（只转义 `& < >`，与既有页面输出一致）。
+/// Telegram HTML 文本转义：`& < > "` 全部转义（X-10：`"` 也转 `&quot;`，避免属性值
+/// 位置的引号逃逸；展示文本里多出的 `&quot;` 对 Telegram HTML 安全无害）。
+/// X-10 之后 `escape_html` 只是它的别名。
 pub(crate) fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// 按字符截断，超出加省略号（与既有按钮/文案截断行为一致）。

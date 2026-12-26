@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 const TOKEN: &str = "test-admin-token";
 const HOOK_SECRET: &str = "test-webhook-secret";
+/// X-11：给需要 Telegram 身份（签名 initData）的测试用的自营 Bot token。
+const TEST_BOT_TOKEN: &str = "123456:TEST-bot-token";
 
 struct Harness {
     base: String,
@@ -22,10 +24,27 @@ struct Harness {
 
 impl Harness {
     async fn start() -> Self {
+        Self::start_with_bot_token(None).await
+    }
+
+    /// X-11: 带一个可验签的自营 Bot endpoint（签名 initData 才能通过 webapp_session）。
+    async fn start_with_identity() -> Self {
+        Self::start_with_bot_token(Some(TEST_BOT_TOKEN)).await
+    }
+
+    async fn start_with_bot_token(bot_token: Option<&str>) -> Self {
         // reqwest is built with rustls-no-provider: install ring once for every test client.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut config = AppConfig::from_env();
         config.bot_endpoints.clear();
+        if let Some(t) = bot_token {
+            config.bot_endpoints = vec![BotEndpointConfig {
+                token: t.to_string(),
+                username: "sousou_test_bot".to_string(),
+                profile_mode: BotProfileMode::FullAccess,
+                companion_bot_username: None,
+            }];
+        }
         config.database_url = None;
         config.admin_api_token = TOKEN.into();
         config.payment_webhook_secret = HOOK_SECRET.into();
@@ -76,6 +95,32 @@ impl Harness {
     async fn admin(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
         self.call(method, path, body, Some(TOKEN)).await
     }
+
+    /// X-11: `/api/search/explain` 带上签名 initData 身份调用（匿名不计搜索日志）。
+    async fn explain(&self, init_data: &str, body: Value) -> (u16, Value) {
+        let resp = self
+            .http
+            .post(format!("{}/api/search/explain", self.base))
+            .header("x-telegram-init-data", init_data)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    }
+}
+
+/// X-11：给带身份调用的测试造签名 initData。
+/// `Harness::start` 会 `bot_endpoints.clear()`（没有 Bot token），`webapp_session` 就
+/// 验不出身份；这些测试需要各自的 endpoint，见 `Harness::start_with_bot_token`。
+async fn harness_init(_h: &Harness, uid: i64, username: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    signed_init_data(TEST_BOT_TOKEN, uid, username, now)
 }
 
 #[tokio::test]
@@ -924,13 +969,23 @@ async fn menu_rankings_and_agent_roundtrip() {
     assert!(target["snapshot"]["items"].is_array());
 
     // 4) Agent 双节点：心跳注册 / 租约独占 / 非持有者回写被围栏拒绝 / 持有者完成。
+    // X-8: agent 端点现在要求 admin token —— 不带 token 必须 401。
+    let (status, _) = h
+        .call(
+            "POST",
+            "/api/agent/heartbeat",
+            Some(json!({"node_id": "node-noauth", "capabilities": ["tme"]})),
+            None,
+        )
+        .await;
+    assert_eq!(status, 401, "agent endpoints must require the admin token (X-8)");
     for node in ["node-1", "node-2"] {
         let (status, body) = h
             .call(
                 "POST",
                 "/api/agent/heartbeat",
                 Some(json!({"node_id": node, "capabilities": ["tme"]})),
-                None,
+                Some(TOKEN),
             )
             .await;
         assert_eq!(status, 200, "{body}");
@@ -951,14 +1006,14 @@ async fn menu_rankings_and_agent_roundtrip() {
         .await
         .unwrap();
     let (status, body) = h
-        .call("POST", "/api/agent/tasks/claim", Some(json!({"node_id":"node-1"})), None)
+        .call("POST", "/api/agent/tasks/claim", Some(json!({"node_id":"node-1"})), Some(TOKEN))
         .await;
     assert_eq!(status, 200, "{body}");
     let tid = body["task"]["id"].as_i64().unwrap();
     assert_eq!(body["task"]["target"], "@agent_target");
     // 租约在线期间另一节点领不到同一任务。
     let (_, body) = h
-        .call("POST", "/api/agent/tasks/claim", Some(json!({"node_id":"node-2"})), None)
+        .call("POST", "/api/agent/tasks/claim", Some(json!({"node_id":"node-2"})), Some(TOKEN))
         .await;
     assert!(body["task"].is_null(), "{body}");
     // 缺少 node_id 或非租约持有者回写都会被拒绝。
@@ -967,7 +1022,7 @@ async fn menu_rankings_and_agent_roundtrip() {
             "POST",
             &format!("/api/agent/tasks/{tid}/complete"),
             Some(json!({"state":"indexed"})),
-            None,
+            Some(TOKEN),
         )
         .await;
     assert_eq!(status, 400);
@@ -976,7 +1031,7 @@ async fn menu_rankings_and_agent_roundtrip() {
             "POST",
             &format!("/api/agent/tasks/{tid}/complete"),
             Some(json!({"node_id":"node-2","state":"indexed"})),
-            None,
+            Some(TOKEN),
         )
         .await;
     assert_eq!(status, 409, "{body}");
@@ -985,23 +1040,25 @@ async fn menu_rankings_and_agent_roundtrip() {
             "POST",
             &format!("/api/agent/tasks/{tid}/complete"),
             Some(json!({"node_id":"node-1","state":"indexed"})),
-            None,
+            Some(TOKEN),
         )
         .await;
     assert_eq!(status, 200, "{body}");
     // 任务完成后其他节点无可领取任务。
     let (_, body) = h
-        .call("POST", "/api/agent/tasks/claim", Some(json!({"node_id":"node-2"})), None)
+        .call("POST", "/api/agent/tasks/claim", Some(json!({"node_id":"node-2"})), Some(TOKEN))
         .await;
     assert!(body["task"].is_null());
 }
 
 #[tokio::test]
 async fn hot_keywords_count_recent_searches() {
-    let h = Harness::start().await;
+    // X-11: 匿名调用不再计入搜索日志/热搜，所以这里必须带签名 initData 身份。
+    let h = Harness::start_with_identity().await;
+    let init = harness_init(&h, 8802, "hot_user").await;
     for _ in 0..2 {
         let (status, _) = h
-            .call("POST", "/api/search/explain", Some(json!({"query": "星际穿越"})), None)
+            .explain(&init, json!({"query": "星际穿越"}))
             .await;
         assert_eq!(status, 200);
     }

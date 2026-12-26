@@ -119,8 +119,11 @@ pub async fn handle_group_message(
         if let Some(cfg) = &settings.welcome_config {
             let text = cfg.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
             if !text.is_empty() {
+                // X-9: 欢迎语是纯文本配置项（全仓没有「欢迎语支持 HTML」的设计/注释，
+                // 默认值也是纯文本），但它被塞进 ParseMode::Html 里——一条含 `<` 的
+                // 配置就会让 Telegram 返回 400 且整条欢迎语发不出去。这里做完整转义。
                 let mut sent = bot
-                    .send_message(msg.chat.id, text.to_string())
+                    .send_message(msg.chat.id, crate::view_support::html_escape(text))
                     .parse_mode(ParseMode::Html);
                 if let (Some(bt), Some(bu)) = (
                     cfg.get("button_text").and_then(|v| v.as_str()),
