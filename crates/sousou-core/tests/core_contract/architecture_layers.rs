@@ -106,7 +106,8 @@ const FORBIDDEN_NEW_EDGES: &[(&str, &str)] = &[
     ("sousou-admin", "sousou-payments"),
     ("sousou-crawler", "sousou-index"),
     ("sousou-algo", "sousou-index"), // algo 不向上依赖 index
-    ("sousou-core", "sousou-"), // core 不得依赖任何 workspace crate
+    // NOTE: core 不得依赖任何 workspace crate —— 由 `leaf_and_isolated_crates_stay_leaf` 断言兜住
+    //      （原先这里写过一条 ("sousou-core", "sousou-") 的精确匹配死规则，永远不会命中，已删）。
 ];
 
 fn workspace_root() -> PathBuf {
