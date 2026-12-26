@@ -17,7 +17,7 @@ pub fn pricing_week_window(now: chrono::DateTime<chrono::Utc>) -> (chrono::DateT
 
 /// 报价所属自然日（北京时间 YYYY-MM-DD），用于报价快照审计。
 pub fn pricing_day_label(now: chrono::DateTime<chrono::Utc>) -> String {
-    let offset = chrono::FixedOffset::east_opt(8 * 3600).expect("valid UTC+8 offset");
+    let offset = crate::earning::beijing_tz();
     now.with_timezone(&offset).format("%Y-%m-%d").to_string()
 }
 
@@ -39,11 +39,11 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let (from, to) = pricing_week_window(now);
         assert_eq!(
-            to.with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap()).to_rfc3339(),
+            to.with_timezone(&crate::earning::beijing_tz()).to_rfc3339(),
             "2026-12-19T00:00:00+08:00"
         );
         assert_eq!(
-            from.with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap()).to_rfc3339(),
+            from.with_timezone(&crate::earning::beijing_tz()).to_rfc3339(),
             "2026-12-12T00:00:00+08:00"
         );
         assert_eq!(pricing_day_label(now), "2026-12-19");

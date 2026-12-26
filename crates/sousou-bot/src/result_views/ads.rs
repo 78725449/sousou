@@ -24,7 +24,7 @@ fn keyword_rank_unit(days: i32) -> String {
 }
 
 fn beijing_time(dt: chrono::DateTime<Utc>) -> String {
-    let offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+    let offset = sousou_core::earning::beijing_tz();
     dt.with_timezone(&offset).format("%Y-%m-%d %H:%M:%S").to_string()
 }
 

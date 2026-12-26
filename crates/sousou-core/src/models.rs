@@ -2127,7 +2127,7 @@ fn add_months(date: NaiveDate, delta: i32) -> NaiveDate {
 }
 
 fn shanghai_offset() -> FixedOffset {
-    FixedOffset::east_opt(8 * 3600).expect("UTC+8 is a valid fixed offset")
+    crate::earning::beijing_tz()
 }
 
 fn local_midnight_utc(offset: &FixedOffset, date: NaiveDate) -> DateTime<Utc> {

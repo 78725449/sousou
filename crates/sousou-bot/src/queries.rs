@@ -263,7 +263,7 @@ pub struct OwnerGrowthData {
 /// 群主视角的群频道列表与增长汇总。Bot 的增长台与 MiniApp `/api/webapp/growth` 共用。
 pub async fn owner_growth(engine: &SearchEngine, uid: i64) -> OwnerGrowthData {
     let settings = engine.storage.list_group_settings_by_owner(uid).await.unwrap_or_default();
-    let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+    let tz = sousou_core::earning::beijing_tz();
     let fmt_ts = |t: Option<chrono::DateTime<Utc>>| {
         t.map(|x| x.with_timezone(&tz).format("%Y-%m-%d %H:%M:%S").to_string())
             .unwrap_or_default()
