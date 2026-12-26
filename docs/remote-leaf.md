@@ -1,6 +1,6 @@
 # 远端 Leaf 检索契约（B08）
 
-> 更新时间：2026-12-23。对应实现：`crates/sousou-core/src/{traits,config}.rs`、`crates/sousou-index/src/remote_leaf.rs`、`crates/sousou-admin/src/leaf.rs`、`crates/sousou-server/tests/remote_leaf.rs`。
+> 更新时间：2026-12-23。对应实现：`crates/sousou-core/src/{traits,config}.rs`、`crates/sousou-index/src/remote_leaf.rs`、`crates/sousou-admin/src/leaf.rs`、`crates/sousou-server/tests/server_contract/remote_leaf.rs`。
 
 ## 拓扑与职责
 
@@ -71,7 +71,7 @@
 
 ## 验证
 
-- 端到端：`crates/sousou-server/tests/remote_leaf.rs`
+- 端到端：`crates/sousou-server/tests/server_contract/remote_leaf.rs`
   - leaf 节点真实写入文档并启动 axum HTTP 服务；
   - root 读取共享 catalog，把 split 路由到 `HttpRemoteLeafClient`；
   - 断言 root 搜索拿到远端命中；

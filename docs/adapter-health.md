@@ -78,7 +78,7 @@ open / half_open --非探针的迟到成功--> 不提前关闭熔断，只累计
 ## 7. 测试与验收
 
 - core 单测：连续失败打开、冷却后单探针、探针失败重开、人工 reset、迟到成功不提前关闭。
-- storage 双后端测试：`crates/sousou-storage/tests/adapter_health.rs`（Memory 必跑；设置 `TEST_DATABASE_URL` + `TEST_REDIS_URL` 时同一套断言跑 PostgreSQL，含多节点单探针与行隔离/排序）。
-- crawler 测试：`crates/sousou-crawler/tests/adapter_health.rs` 与 `fetch_adapter.rs` 单测，覆盖熔断跳过、`skipped` 计数、其它适配器继续成功、人工 reset 后恢复调用。
-- server 测试：`crates/sousou-server/tests/admin_console.rs`，覆盖管理端查看/重置鉴权、未知 key 404、审计、公开指标脱敏。
+- storage 双后端测试：`crates/sousou-storage/tests/storage_contract/adapter_health.rs`（Memory 必跑；设置 `TEST_DATABASE_URL` + `TEST_REDIS_URL` 时同一套断言跑 PostgreSQL，含多节点单探针与行隔离/排序）。
+- crawler 测试：`crates/sousou-crawler/tests/crawler_contract/adapter_health.rs` 与 `fetch_adapter.rs` 单测，覆盖熔断跳过、`skipped` 计数、其它适配器继续成功、人工 reset 后恢复调用。
+- server 测试：`crates/sousou-server/tests/server_contract/admin_console.rs`，覆盖管理端查看/重置鉴权、未知 key 404、审计、公开指标脱敏。
 - 验收口径：单适配器连续失败后熔断，其它适配器/搜索/采集正常；冷却后半开探针恢复；多节点共享状态与单探针成立；状态/错误可在管理后台查看并人工恢复。

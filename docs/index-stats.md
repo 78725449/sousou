@@ -46,10 +46,10 @@
 
 - 功能测试：
   - `sousou-core`：`index_stats::tests`（状态分类、分片合并）。
-  - `sousou-storage/tests/index_stats.rs`：DB 计数、隐藏行、卡片排除最新内容、peer 过滤（Memory 必跑；配置 `TEST_DATABASE_URL` + `TEST_REDIS_URL` 时同断言跑 PostgreSQL）。
-  - `sousou-index/tests/index_stats_contract.rs`：fast field/倒排词典统计、隐藏与卡片语义、分片合并、**隐藏→指数缺失→重建→多余**全链路对账、性能基线。
-  - `sousou-server/tests/admin_console.rs`：管理对账 HTTP 鉴权、漂移报告与重建恢复。
-  - `sousou-server/tests/remote_indexer.rs`：真实 HTTP 远端 indexer 的 stats/reconcile 闭环。
+  - `sousou-storage/tests/storage_contract/index_stats.rs`：DB 计数、隐藏行、卡片排除最新内容、peer 过滤（Memory 必跑；配置 `TEST_DATABASE_URL` + `TEST_REDIS_URL` 时同断言跑 PostgreSQL）。
+  - `sousou-index/tests/index_contract/index_stats_contract.rs`：fast field/倒排词典统计、隐藏与卡片语义、分片合并、**隐藏→指数缺失→重建→多余**全链路对账、性能基线。
+  - `sousou-server/tests/server_contract/admin_console.rs`：管理对账 HTTP 鉴权、漂移报告与重建恢复。
+  - `sousou-server/tests/server_contract/remote_indexer.rs`：真实 HTTP 远端 indexer 的 stats/reconcile 闭环。
 - 本地 Windows x86_64 实测基线：2,000 文档装入索引 / 20 主体后，全量主体统计一次约 **8–9 ms**（测试只设 5 秒宽松上限，防止退化为全量 stored 扫描；具体耗时机型而定）。
 
 ## 5. 边界与非目标

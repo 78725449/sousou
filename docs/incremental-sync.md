@@ -57,9 +57,9 @@ pub pending_gaps: Vec<CrawlGap>, // CrawlGap { low, high }，闭区间
 ## 4. 测试与验收
 
 - core：`incremental_sync` 纯函数单测（缺口检测、合并/收窄、删除墓碑压过编辑、批次隐藏）。
-- storage：`crates/sousou-storage/tests/incremental_sync.rs`（Memory 必跑；设置 `TEST_DATABASE_URL` + `TEST_REDIS_URL` 时同一套断言跑 PostgreSQL）；覆盖缺口 JSON 往返、变更缓冲去重/排序/标记应用、删除墓碑保留、陈旧租约拒绝 checkpoint 与 finalize。
+- storage：`crates/sousou-storage/tests/storage_contract/incremental_sync.rs`（Memory 必跑；设置 `TEST_DATABASE_URL` + `TEST_REDIS_URL` 时同一套断言跑 PostgreSQL）；覆盖缺口 JSON 往返、变更缓冲去重/排序/标记应用、删除墓碑保留、陈旧租约拒绝 checkpoint 与 finalize。
 - crawler：
-  - `crates/sousou-crawler/tests/incremental_sync.rs`：模拟首屏 `106..110` + 水位 `100` → 触发 `101..105` 有界回填；回填 fetch 期间写入删除缓冲，发布后目标文档保持 `hidden/source_deleted`、不进入搜索、旧回填不复活；发布后的新删除也能被回放。
+  - `crates/sousou-crawler/tests/crawler_contract/incremental_sync.rs`：模拟首屏 `106..110` + 水位 `100` → 触发 `101..105` 有界回填；回填 fetch 期间写入删除缓冲，发布后目标文档保持 `hidden/source_deleted`、不进入搜索、旧回填不复活；发布后的新删除也能被回放。
   - `web_mirror` 本地 HTTP 测试：验证显式 `?before=121`、切片预算 5、剩余缺口 `101..115`。
 - 全仓 `cargo check --workspace`、`cargo test --workspace` 通过；Bot API 采集路径无行为变化（`sousou-bot::collector::archive_incoming_message` 未改）。
 

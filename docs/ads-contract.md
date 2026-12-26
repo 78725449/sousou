@@ -103,6 +103,6 @@ pending_review ──approve(search)──▶ active ──ends_at 到期──�
 ## 8. 验收测试
 
 - 单元：`sousou-core` `ads::tests`（目录 6 类、placement 映射、校验、分成取整）。
-- 存储双后端：`crates/sousou-storage/tests/ads.rs`（目录 CRUD、待支付/支付幂等与余额感知、容量隔离、驳回/退款幂等、搜索影子不扣钱包、到期停投、外部异常/人工投放、频道分账幂等、账本对账、关键词流量快照/幂等日志/报价快照/固定名次直投）。
-- HTTP：`crates/sousou-server/tests/admin_console.rs::unified_ad_slots_and_order_lifecycle_http`、`keyword_rank_click_redirect_records_event_and_never_open_redirects`；搜索投放：`integration_search.rs::keyword_rank_active_order_is_delivered_on_exact_search_with_idempotent_events`。
+- 存储双后端：`crates/sousou-storage/tests/storage_contract/ads.rs`（目录 CRUD、待支付/支付幂等与余额感知、容量隔离、驳回/退款幂等、搜索影子不扣钱包、到期停投、外部异常/人工投放、频道分账幂等、账本对账、关键词流量快照/幂等日志/报价快照/固定名次直投）。
+- HTTP：`crates/sousou-server/tests/server_contract/admin_console.rs::unified_ad_slots_and_order_lifecycle_http`、`keyword_rank_click_redirect_records_event_and_never_open_redirects`；搜索投放：`integration_search.rs::keyword_rank_active_order_is_delivered_on_exact_search_with_idempotent_events`。
 - Bot 渲染/步骤：`sousou-bot/src/handlers.rs` 的 `ads_center_renders_catalog_then_enabled_slots`、`ad_order_page_switches_between_recharge_and_pay_by_balance` 与步骤单测。

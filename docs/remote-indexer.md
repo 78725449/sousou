@@ -1,6 +1,6 @@
 # 远端 Lexical Indexer 契约（B09）
 
-> 更新时间：2026-12-23。对应实现：`crates/sousou-core/src/{traits,config}.rs`、`crates/sousou-index/src/{ports,remote_indexer,engine}.rs`、`crates/sousou-admin/src/indexer.rs`、`crates/sousou-server/tests/remote_indexer.rs`。
+> 更新时间：2026-12-23。对应实现：`crates/sousou-core/src/{traits,config}.rs`、`crates/sousou-index/src/{ports,remote_indexer,engine}.rs`、`crates/sousou-admin/src/indexer.rs`、`crates/sousou-server/tests/server_contract/remote_indexer.rs`。
 
 ## 目标
 
@@ -60,10 +60,10 @@
 
 ## 验证
 
-- `crates/sousou-server/tests/remote_indexer.rs`：
+- `crates/sousou-server/tests/server_contract/remote_indexer.rs`：
   - 真实 HTTP indexer 节点接收 writer 的 `ingest_document`；
   - indexer 本地搜索能查到命中；
   - catalog 同步到 writer 的共享 catalog；
   - `takedown_documents` 经 HTTP remove 后 indexer 搜索为空；
   - 未带 token 的 upsert 返回 401。
-- `crates/sousou-index/tests/port_contract.rs` 与 core 配置单测随异步端口/配置更新通过。
+- `crates/sousou-index/tests/index_contract/port_contract.rs` 与 core 配置单测随异步端口/配置更新通过。

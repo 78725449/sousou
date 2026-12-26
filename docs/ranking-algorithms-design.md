@@ -179,4 +179,4 @@ score = 0.40 * T + 0.60 * R
   5. 每条包含 `rank / title / username / member_count / avg_views / score / grade ...`，视频条目额外含 `doc_id / url / source_peer_*`，保持 Bot `/rank` 与 MiniApp `feed.js` 兼容。
 - **下架持久化**：后台「下架」算法条目写 `hidden=true` + `meta.dismissed`（软下架），后续重算跳过它并在快照中排除；人工条目仍是直接删除。人工重新创建同 target 条目会清除 hidden。
 - **调度**：`sousou-server/src/main.rs` 在后台维护任务中每 600 秒调用 `recompute_rankings`（启动后立即首跑）；HTTP 手动入口 `POST /api/admin/rankings/recompute` 与定时任务共用同一函数。
-- **测试**：`sousou-algo` 单元测试覆盖四榜公式/门槛/权重变化；`sousou-server/tests/admin_console.rs::ranking_algorithms_populate_four_boards_and_takedown_persists` 覆盖演示生态四榜生成、视频诱饵剔除、下架持久化与重算不复活。
+- **测试**：`sousou-algo` 单元测试覆盖四榜公式/门槛/权重变化；`sousou-server/tests/server_contract/admin_console.rs::ranking_algorithms_populate_four_boards_and_takedown_persists` 覆盖演示生态四榜生成、视频诱饵剔除、下架持久化与重算不复活。

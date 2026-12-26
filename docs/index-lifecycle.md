@@ -55,4 +55,4 @@ worker 仅在有回收/裁剪时输出 info 日志；失败 warn 且不阻塞服
 
 - `sousou-index/src/catalog.rs::prune_history_keeps_newest_and_persists`
 - `sousou-index/src/lexical.rs::janitor_purges_expired_deletes_and_prunes_history`
-- `sousou-server/tests/remote_indexer.rs` 通过 `writer.run_index_janitor` 验证远端 indexer janitor 端点。
+- `sousou-server/tests/server_contract/remote_indexer.rs` 通过 `writer.run_index_janitor` 验证远端 indexer janitor 端点。

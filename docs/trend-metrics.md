@@ -68,8 +68,8 @@
 ## 5. 验证
 
 - `sousou-core`：词族注册表版本/精确查找/受控展开、需求与供给分区、别名合并、零分母、同输入可复算单测。
-- `sousou-storage/tests/trends.rs`：Memory 必跑；配置 `TEST_DATABASE_URL` + `TEST_REDIS_URL` 时同断言跑 PostgreSQL；覆盖窗口边界、真实分母、隐藏/卡片排除、词族去重与发布主体计数。
-- `sousou-server/tests/admin_console.rs`：`/api/admin/trends` 鉴权、参数校验、完整元数据与两区指标不混用。
+- `sousou-storage/tests/storage_contract/trends.rs`：Memory 必跑；配置 `TEST_DATABASE_URL` + `TEST_REDIS_URL` 时同断言跑 PostgreSQL；覆盖窗口边界、真实分母、隐藏/卡片排除、词族去重与发布主体计数。
+- `sousou-server/tests/server_contract/admin_console.rs`：`/api/admin/trends` 鉴权、参数校验、完整元数据与两区指标不混用。
 - `node --experimental-default-type=module --check`：Dashboard JS 语法通过。
 - 全仓 `cargo check --workspace`、`cargo test --workspace` 通过（跑通后同步）。
 
