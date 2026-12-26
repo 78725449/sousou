@@ -4,8 +4,9 @@
 linker = "rust-lld"
 
 [env]
-# 2) 本机 git-bash 下 vcvars 不可用（VS BuildTools 缺 Auxiliary\Build），cc 构建脚本
-#    （ring 等）找不到 stddef.h。这里注入 INCLUDE，避免依赖 shell 环境。
-INCLUDE = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\include;C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\ucrt;C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared;C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um;C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\winrt'
-# 3) 显式开增量编译：本机此前 incremental 目录恒为空（改了文件≈全量重编）
+# 2) 显式开增量编译：本机此前 incremental 目录恒为空（改了文件≈全量重编）
 CARGO_INCREMENTAL = "1"
+#
+# 注：本机 MSVC 头文件路径（INCLUDE）属于机器私有配置，已移至 ~/.cargo/config.toml，
+#     不放仓库（避免换机器失效 / 覆盖所有子进程 env）。新机器请自行设 INCLUDE 或
+#     运行 vcvars64.bat。
