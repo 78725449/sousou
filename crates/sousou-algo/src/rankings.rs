@@ -19,21 +19,8 @@ pub fn clamp01(v: f64) -> f64 {
     if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
 }
 
-/// 已评级（G/F/E/D 都算收录；空串=未评级/未收录）。
-pub fn is_collected_tier(tier: &str) -> bool {
-    matches!(tier.trim().to_ascii_uppercase().as_str(), "D" | "E" | "F" | "G")
-}
-
-/// 搜索/展示层级：D=4 > E=3 > F=2 > G=1 > 未评级=0。
-pub fn tier_rank(tier: &str) -> u8 {
-    match tier.trim().to_ascii_uppercase().as_str() {
-        "D" => 4,
-        "E" => 3,
-        "F" => 2,
-        "G" => 1,
-        _ => 0,
-    }
-}
+// 评级判定/层级的唯一实现是 `sousou_core::TgPeer::{is_collected_tier, search_tier_rank}`；
+// 本文件不再自带 tier 字符串的同义实现（调用点统一走 `peer.is_collected_tier()`）。
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChannelBoardWeights {
@@ -161,7 +148,7 @@ pub fn evaluate_channel(
     let score = clamp01(w.channel.quality * q + w.channel.freshness * fresh);
     let qualified = peer.peer_type == "channel"
         && peer.is_indexed()
-        && is_collected_tier(&peer.tier)
+        && peer.is_collected_tier()
         && !peer.impersonation_risk
         && peer.member_count >= w.thresholds.channel_min_members
         && q_raw >= GRADE_E_MIN
@@ -201,7 +188,7 @@ pub fn evaluate_group(
     let zombie = peer.member_count >= 5000 && raw_online_ratio < 0.003 && posters < 0.002;
     let qualified = matches!(peer.peer_type.as_str(), "group" | "forum")
         && peer.is_indexed()
-        && is_collected_tier(&peer.tier)
+        && peer.is_collected_tier()
         && !peer.impersonation_risk
         && peer.member_count >= w.thresholds.group_min_members
         && !zombie
@@ -241,7 +228,7 @@ pub fn evaluate_video(
         score = clamp01(score * 0.7);
     }
     let source_ok = source_peer.is_some_and(|p| {
-        p.is_indexed() && !p.impersonation_risk && is_collected_tier(&p.tier)
+        p.is_indexed() && !p.impersonation_risk && p.is_collected_tier()
     }) && source_quality.is_some_and(|q| q >= GRADE_E_MIN);
     let qualified = !vq.is_bait_clip && source_ok && score >= GRADE_E_MIN;
     BoardEval { score, qualified }
@@ -281,7 +268,7 @@ pub fn evaluate_newcomer(
     let qualified = in_window
         && matches!(peer.peer_type.as_str(), "channel" | "group" | "forum")
         && peer.is_indexed()
-        && is_collected_tier(&peer.tier)
+        && peer.is_collected_tier()
         && !peer.impersonation_risk
         && peer.member_count >= w.thresholds.newcomer_min_members
         && q_raw >= GRADE_E_MIN
@@ -373,11 +360,17 @@ mod tests {
 
     #[test]
     fn collected_tiers_and_priority_ladder() {
-        assert!(is_collected_tier("D") && is_collected_tier("E") && is_collected_tier("F") && is_collected_tier("G"));
-        assert!(!is_collected_tier(""));
-        assert!(tier_rank("D") > tier_rank("E"));
-        assert!(tier_rank("E") > tier_rank("F"));
-        assert!(tier_rank("F") > tier_rank("G"));
+        let with_tier = |tier: &str| {
+            let mut p = peer("channel", 0, 0, 0.0, 0.0, 0.0);
+            p.tier = tier.to_string();
+            p
+        };
+        assert!(with_tier("D").is_collected_tier() && with_tier("E").is_collected_tier());
+        assert!(with_tier("F").is_collected_tier() && with_tier("G").is_collected_tier());
+        assert!(!with_tier("").is_collected_tier());
+        assert!(with_tier("D").search_tier_rank() > with_tier("E").search_tier_rank());
+        assert!(with_tier("E").search_tier_rank() > with_tier("F").search_tier_rank());
+        assert!(with_tier("F").search_tier_rank() > with_tier("G").search_tier_rank());
     }
 
     #[test]

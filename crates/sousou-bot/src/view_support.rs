@@ -4,13 +4,10 @@
 use crate::context::CapabilityContext;
 use crate::page_view::{ButtonSpec, PageView};
 
+/// 中性页面包装：无标题、正文即 text、附加给定键盘行。
+/// 走 `PageView::new` + `with_rows` 单一构造路径，不在这里手工拼结构体。
 pub(crate) fn view(text: String, rows: Vec<Vec<ButtonSpec>>) -> PageView {
-    PageView {
-        title: String::new(),
-        body: text,
-        rows,
-        body_template: None,
-    }
+    PageView::new(String::new(), text).with_rows(rows)
 }
 
 pub(crate) fn pct_encode(s: &str) -> String {
