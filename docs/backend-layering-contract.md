@@ -68,6 +68,22 @@
 4. 插件之间平级：不直接调用对方内部模块；跨功能通过动态变量引用、已注册动作、共享领域服务或端口交互。
 5. 只有应用编排层可以同时看见能力目录和统一动作契约；接入层只看见应用层接口。
 6. 迁移期间若物理上暂不独立 crate，也必须先以目录与依赖规则落实上述边界；稳定后再按需拆 crate。
+7. **模块级分层（2026-12-27 新增，针对 `sousou-bot` 内模块；crate 级护栏见 §9.0）**：
+   ```text
+   handlers/（接入适配：Telegram 收发、薄路由）
+      ↓ 只允许向下
+   menu/（编排） ── features/（动作注册） ── actions/（动作调度）
+      ↓                 ↓
+   result_views/（视图渲染，PageView 构造）  ← 禁止向上依赖 features/handlers/actions；禁止直读 storage
+   ```
+   - `features/*` **不得** `use crate::handlers::*`（不得引用 `BotRuntimeContext`）；需要上下文时用 `crate::context::CapabilityContext`（`&dyn`）。
+   - `result_views/*` **不得** 依赖 `features`/`handlers`/`actions`，**不得** 直接调 `ctx.engine().storage.*`（数据由 action 层查好传入，视图只做呈现）。
+   - `actions/mod.rs` 的 `ActionEnv.ctx` 必须是 `&dyn CapabilityContext`（不得写具体 `&BotRuntimeContext`）。
+   - `handlers/*` 不得绕过 `features/*` 直接写库（`upsert_group_settings`、`record_traffic_events` 等写路径只能在 features 或 features 调用的存储层）。
+   - `menu/*` 不得直接读 storage（`list_system_bots`/`get_bot_menu` 等应走注入的只读端口）。
+   - `BotRuntimeContext` 定义在 `handlers/runtime.rs` 是现状；整改方向是把它挪到 `context.rs`（或只留 trait），**不要在别处复制一份**。
+8. **模块级双向依赖**：`handlers↔features`、`handlers↔actions`、`handlers↔menu`、`handlers↔sub_bot` 这 4 组双向依赖是 `Rust` 编译器允许的「隐形环」，任何新代码都不得新增双向边；整改时按 §9 源码级护栏收敛。
+9. **共享只读层归属**：`queries.rs`（`hot_keywords`/`discover_categories`/`owner_growth`）、`notify.rs` 的模板目录、`brand.rs`、`token_crypto.rs` 等「bot 与 admin 共用」的纯逻辑应下沉 `sousou-core`（或独立 contract crate），**不得**让 admin 通过 `sousou_bot::*` 反向拿。
 
 ## 5. 能力插件统一骨架
 
