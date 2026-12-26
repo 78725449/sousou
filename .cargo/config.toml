@@ -1,0 +1,11 @@
+# 构建提速（2026-12-27 审查后追加；只影响本机构建，不改任何 crate 行为）
+# 1) rust-lld 替代 MSVC link.exe：Windows 下链接快 2~4 倍（rust-lld 随 rustc 自带）
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
+[env]
+# 2) 本机 git-bash 下 vcvars 不可用（VS BuildTools 缺 Auxiliary\Build），cc 构建脚本
+#    （ring 等）找不到 stddef.h。这里注入 INCLUDE，避免依赖 shell 环境。
+INCLUDE = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\include;C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\ucrt;C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared;C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um;C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\winrt'
+# 3) 显式开增量编译：本机此前 incremental 目录恒为空（改了文件≈全量重编）
+CARGO_INCREMENTAL = "1"

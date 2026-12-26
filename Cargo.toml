@@ -79,3 +79,11 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 scraper = "0.29"
+
+# --- 构建提速（2026-12-27 审查后追加；不改任何 crate 行为）---
+# debug 信息降为行号级：MSVC 下 PDB 从 ~70MB 降到 ~1MB，链接和写盘都省
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
