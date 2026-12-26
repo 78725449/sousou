@@ -556,4 +556,14 @@ fn every_migration_file_is_registered_and_included() {
         }
     }
     assert!(dangling.is_empty(), "include_str 引用了不存在的迁移文件: {dangling:?}");
+
+    // BOM 守卫：UTF-8 BOM 在文件头会让 PostgreSQL 解析报 syntax error（0061/0062 曾中招）
+    let mut bom = Vec::new();
+    for f in &files {
+        let bytes = std::fs::read(dir.join(format!("{f}.sql"))).expect("read migration");
+        if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            bom.push(f.clone());
+        }
+    }
+    assert!(bom.is_empty(), "这些迁移文件带 UTF-8 BOM（PostgreSQL 会报 syntax error）: {bom:?}");
 }

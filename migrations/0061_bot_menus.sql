@@ -1,4 +1,4 @@
-﻿-- ============================================================================
+-- ============================================================================
 -- 0061: menu orchestration v3 storage
 -- - one menu per system BOT: draft + published pointer
 -- - immutable-ish revision history (rollback appends a new revision)
