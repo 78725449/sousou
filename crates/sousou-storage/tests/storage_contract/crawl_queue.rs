@@ -1,6 +1,7 @@
 //! Crawl queue lifecycle on both backends (PostgreSQL runs when TEST_DATABASE_URL and
 //! TEST_REDIS_URL are set; use a throwaway database).
 
+use chrono::Timelike;
 use sousou_core::*;
 use sousou_storage::{MemoryStorage, PostgresRedisStorage};
 use std::sync::Arc;
@@ -193,7 +194,12 @@ async fn crawler_account_roles_and_cooldown_roundtrip() {
             "role_acc_{}",
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() % 1_000_000_000
         );
-        let cooldown = chrono::Utc::now() + chrono::Duration::seconds(30);
+        // PG timestamptz 是微秒精度：把 cooldown 截到微秒，避免 nanosecond 尾数让
+        // memory(全精度) 与 postgres(微秒) 的「读回相等」断言不稳定。
+        let cooldown_now = chrono::Utc::now() + chrono::Duration::seconds(30);
+        let cooldown = cooldown_now
+            .with_nanosecond((cooldown_now.timestamp_subsec_nanos() / 1_000) * 1_000)
+            .expect("truncate to micros");
         let acc = CrawlerAccount {
             id: id.clone(),
             phone_masked: "mask".into(),

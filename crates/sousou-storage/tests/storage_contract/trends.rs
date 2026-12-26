@@ -101,12 +101,19 @@ async fn trend_queries_use_true_window_denominators_for_demand_and_supply() {
         let now = Utc::now();
         let search_from = now - Duration::minutes(5);
         let search_to = now + Duration::minutes(5);
+        // 共享 PG 库上其它测试也会写 search_logs（同一 5 分钟窗口），所以本测试的关键词
+        // 带唯一 nonce 后缀，只统计自己这 5 条，不做全表断言。
+        let seed = nonce();
+        let t_zhongzi = format!("中字{seed}");
+        let t_zimu = format!("中文字幕{seed}");
+        let t_hd = format!("高清{seed}");
+        let t_other = format!("无关词{seed}");
         for (query, result_count) in [
-            ("中字", 0usize),
-            ("中文字幕", 2),
-            ("中文字幕", 1),
-            ("高清", 0),
-            ("无关词", 1),
+            (t_zhongzi.as_str(), 0usize),
+            (t_zimu.as_str(), 2),
+            (t_zimu.as_str(), 1),
+            (t_hd.as_str(), 0),
+            (t_other.as_str(), 1),
         ] {
             store
                 .record_search_log(None, None, "ri06bot", query, "test", result_count, 0, "private")
@@ -119,14 +126,19 @@ async fn trend_queries_use_true_window_denominators_for_demand_and_supply() {
                 .find(|r| r.term == term)
                 .unwrap_or_else(|| panic!("[{name}] missing term {term}: {rows:?}"))
         };
-        assert_eq!((lookup("中字").searches, lookup("中字").zero_results), (1, 1), "[{name}]");
+        assert_eq!((lookup(&t_zhongzi).searches, lookup(&t_zhongzi).zero_results), (1, 1), "[{name}]");
         assert_eq!(
-            (lookup("中文字幕").searches, lookup("中文字幕").zero_results),
+            (lookup(&t_zimu).searches, lookup(&t_zimu).zero_results),
             (2, 0),
             "[{name}]"
         );
-        assert_eq!((lookup("高清").searches, lookup("高清").zero_results), (1, 1), "[{name}]");
-        assert_eq!(rows.iter().map(|r| r.searches).sum::<u64>(), 5, "[{name}]");
+        assert_eq!((lookup(&t_hd).searches, lookup(&t_hd).zero_results), (1, 1), "[{name}]");
+        let mine: u64 = rows
+            .iter()
+            .filter(|r| r.term.ends_with(&seed.to_string()))
+            .map(|r| r.searches)
+            .sum();
+        assert_eq!(mine, 5, "[{name}] only this test's terms count");
         let future = store
             .search_term_counts(now + Duration::hours(1), now + Duration::hours(2))
             .await

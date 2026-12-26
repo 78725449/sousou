@@ -1554,12 +1554,19 @@ impl StorageRepository for PostgresRedisStorage {
     }
 
     async fn release_publish_lock(&self, lock_key: &str, owner: &str) -> Result<bool> {
-        let result = sqlx::query("DELETE FROM index_publish_locks WHERE lock_key = $1 AND owner = $2")
-            .bind(lock_key)
-            .bind(owner)
-            .execute(&self.pg)
-            .await
-            .map_err(db_err)?;
+        // 不 DELETE 行：保留 fence 序列（fence 必须跨「释放→重新获取」单调递增；
+        // 删行会让下一次 acquire 的 INSERT 从 fence=1 重新开始，与 memory 后端
+        // 的全局 setTimeout 自增语义不一致）。置 expires_at = NOW() → 行立即失效，
+        // get_publish_lock 的 `expires_at > NOW()` 过滤掉它，下一次 acquire 走
+        // ON CONFLICT 的 `expires_at <= NOW()` 分支把 fence + 1。
+        let result = sqlx::query(
+            "UPDATE index_publish_locks SET expires_at = NOW()              WHERE lock_key = $1 AND owner = $2 AND expires_at > NOW()",
+        )
+        .bind(lock_key)
+        .bind(owner)
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
         Ok(result.rows_affected() > 0)
     }
 
@@ -2131,7 +2138,7 @@ impl StorageRepository for PostgresRedisStorage {
                 timed_ads, menu_config, chat_type, bot_is_admin, self_promo_enabled, capabilities,
                 bot_permissions, collector_state, collector_verified_at, updated_at
             )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,NOW())
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,NOW())
             ON CONFLICT (chat_id) DO UPDATE SET
                 chat_title = EXCLUDED.chat_title,
                 chat_username = EXCLUDED.chat_username,
@@ -3419,8 +3426,8 @@ impl StorageRepository for PostgresRedisStorage {
 
         let related = sqlx::query(
             "SELECT \
-               COUNT(*) FILTER (WHERE created_at >= $2 AND created_at < $3)::bigint AS day_before, \
-               COUNT(*) FILTER (WHERE created_at >= $3 AND created_at < $4)::bigint AS yesterday \
+               COUNT(*) FILTER (WHERE occurred_at >= $2 AND occurred_at < $3)::bigint AS day_before, \
+               COUNT(*) FILTER (WHERE occurred_at >= $3 AND occurred_at < $4)::bigint AS yesterday \
              FROM traffic_events \
              WHERE matched_keyword_norm = $1 AND event_type = 'impression' AND placement <> '' \
                AND query_norm <> '' AND query_norm <> matched_keyword_norm",
