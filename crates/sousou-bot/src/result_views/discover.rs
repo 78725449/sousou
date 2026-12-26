@@ -1,23 +1,22 @@
-use sousou_core::HotWindow;
-
-use crate::context::CapabilityContext;
+use crate::queries::DiscoverData;
 
 /// 分类关键词页正文数据（文本 + 关键词词表）；`sel = None` 表示未归类的“新热词”。
-pub(crate) async fn discover_keyword_text(
-    ctx: &dyn CapabilityContext,
+///
+/// A-3：视图只做呈现——`data` 由 action 层查好传入（result_views 不直读 engine/storage）。
+pub(crate) fn discover_keyword_text(
+    data: &DiscoverData,
     sel: Option<usize>,
 ) -> (String, Vec<String>) {
     // 与发现页分类网格使用同一分类顺序（网格取前 27 个），避免下标错位。
-    let data = crate::queries::discover_categories(ctx.engine(), HotWindow::ThreeDays, 40).await;
-    let categories = data.categories;
-    let unmatched = data.unmatched;
+    let categories = &data.categories;
+    let unmatched = &data.unmatched;
     let mut words: Vec<String> = Vec::new();
     let text = match sel {
         None => {
-            for (k, _) in &unmatched {
+            for (k, _) in unmatched {
                 words.push(k.clone());
             }
-            for c in &categories {
+            for c in categories {
                 for (k, _) in &c.keywords {
                     if !words.contains(k) {
                         words.push(k.clone());

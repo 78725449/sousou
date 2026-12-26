@@ -122,7 +122,8 @@ fn category_keywords_open<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Act
             Some(c) => format!("🧭 {} {}", c.emoji, c.name),
             None => "🔥 新热词".into(),
         };
-        let (text, words) = crate::result_views::discover::discover_keyword_text(&*env.ctx, sel).await;
+        // A-3：复用已查好的 data（不再让 result_views 重复查询 engine）。
+        let (text, words) = crate::result_views::discover::discover_keyword_text(&data, sel);
         if text.is_empty() {
             return ActionOutcome::Toast { text: "分类不存在或已下线。".into() };
         }

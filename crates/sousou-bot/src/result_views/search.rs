@@ -7,7 +7,6 @@ use sousou_core::view::{ButtonSpec, PageView};
 use sousou_core::*;
 use url::Url;
 
-use crate::context::CapabilityContext;
 use crate::view_support::{clean_title, escape_html, format_count, is_decoration, truncate};
 
 
@@ -418,11 +417,9 @@ pub fn render_peer_preview_card(card: &PeerPreviewCard, back_qid: &str) -> PageV
 
 // ── 动作：频道/群组详情卡（search.peer）────────────────────────────────────
 
-pub(crate) async fn action_peer(ctx: &dyn CapabilityContext, args: &[&str]) -> Option<PageView> {
-    let peer_id = args.first().and_then(|s| s.parse::<i64>().ok())?;
-    let back_qid = args.get(1).copied().unwrap_or_default();
-    let card = ctx.engine().build_peer_preview_for(peer_id, ctx.profile_mode()).await.ok()?;
-    Some(render_peer_preview_card(&card, back_qid))
+/// A-3：视图只做呈现——`card` 由 action 层查好传入（result_views 不直读 engine）。
+pub(crate) fn render_peer_view(card: &PeerPreviewCard, back_qid: &str) -> PageView {
+    render_peer_preview_card(card, back_qid)
 }
 
 #[cfg(test)]
