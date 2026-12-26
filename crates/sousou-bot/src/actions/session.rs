@@ -2,8 +2,15 @@
 
 use std::time::Instant;
 
+use chrono::Utc;
 use dashmap::DashMap;
 use sousou_core::action::PendingActionSession;
+
+/// 补全会话的绝对过期时间（unix 毫秒）：`PendingActionSession::expires_at_unix_ms`
+/// 在提示发出时由 `action_runtime::save_prompt` 赋值，供读侧做真判定。
+pub fn session_expiry_unix_ms(ttl: std::time::Duration) -> u64 {
+    (Utc::now().timestamp_millis().max(0) as u64).saturating_add(ttl.as_millis() as u64)
+}
 
 #[derive(Debug, Clone)]
 pub struct StoredActionSession {
@@ -17,8 +24,16 @@ impl StoredActionSession {
         Self { chat_id, session, created_at: Instant::now() }
     }
 
+    /// `ttl` 是进程内单调时钟兜底；`session.expires_at_unix_ms` 是会话自带的
+    /// 绝对过期时间（`0` = 未赋值，视为不过期），两把尺子任一判定过期即过期。
     pub fn is_expired(&self, ttl: std::time::Duration) -> bool {
-        self.created_at.elapsed() > ttl
+        self.created_at.elapsed() > ttl || self.session_expired()
+    }
+
+    /// 会话自带的绝对过期时间是否已到（`expires_at_unix_ms == 0` 表示未赋值）。
+    pub fn session_expired(&self) -> bool {
+        let expires_at = self.session.expires_at_unix_ms;
+        expires_at > 0 && Utc::now().timestamp_millis() as u64 > expires_at
     }
 }
 
@@ -99,5 +114,26 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(2));
         sessions.prune(std::time::Duration::from_millis(1));
         assert!(sessions.get(7).is_none());
+    }
+
+    /// S-3：`expires_at_unix_ms` 是会话自带的绝对过期时间，读侧必须真正消费它；
+    /// `0` 表示未赋值（不过期），仍由 `SESSION_TTL` 兜底。
+    #[test]
+    fn session_absolute_expiry_is_the_declared_deadline() {
+        let mut future = sample_session();
+        future.expires_at_unix_ms = session_expiry_unix_ms(std::time::Duration::from_secs(600));
+        let stored = StoredActionSession::new(1, future);
+        assert!(!stored.session_expired(), "600s in the future is not expired");
+        assert!(!stored.is_expired(std::time::Duration::from_secs(600)));
+
+        let mut past = sample_session();
+        past.expires_at_unix_ms = 1; // 1970 年的绝对时间，早已过期
+        let expired = StoredActionSession::new(1, past);
+        assert!(expired.session_expired());
+        // 单调时钟还没到 SESSION_TTL，绝对过期时间也要能独立判定为过期。
+        assert!(expired.is_expired(std::time::Duration::from_secs(600)));
+
+        // 未赋值（0）时只看单调时钟，不会被误判为过期。
+        assert!(!StoredActionSession::new(1, sample_session()).session_expired());
     }
 }

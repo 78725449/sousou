@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 
-use chrono::Utc;
 use teloxide::prelude::*;
 use teloxide::types::{
     CallbackQuery, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageId,
@@ -379,7 +378,9 @@ pub(crate) async fn try_handle_pending_input(
     let Some(stored) = ctx.action_sessions.get(uid) else {
         return Ok(false);
     };
-    if stored.is_expired(SESSION_TTL) {
+    // `is_expired` 同时看进程内单调时钟（`SESSION_TTL` 兜底）与会话自带的
+    // 绝对过期时间 `session.expires_at_unix_ms`（见 `actions/session.rs`）。
+    if stored.is_expired(SESSION_TTL) || stored.session_expired() {
         ctx.action_sessions.remove(uid);
         bot.send_message(msg.chat.id, "⏳ 操作已过期，请重新点击按钮。")
             .await?;
@@ -443,8 +444,7 @@ pub(crate) async fn save_prompt(
     prompt_message_id: i32,
 ) {
     prompt.session.prompt_message_id = prompt_message_id;
-    prompt.session.expires_at_unix_ms =
-        Utc::now().timestamp_millis().max(0) as u64 + SESSION_TTL.as_millis() as u64;
+    prompt.session.expires_at_unix_ms = actions::session::session_expiry_unix_ms(SESSION_TTL);
     ctx.action_sessions.prune(SESSION_TTL);
     ctx.action_sessions
         .set(uid, chat_id, prompt.session);

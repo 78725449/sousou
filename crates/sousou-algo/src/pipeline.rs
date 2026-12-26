@@ -540,6 +540,14 @@ impl FeatureHydrator for DefaultFeatureHydrator {
         FeatureProvider::hydrate(storage, merged, tg_user_id).await
     }
 }
+/// `VisibilityPolicy::evaluate` 里 `safety_gate` 的判定口径（同一份规则，
+/// 见 `sousou_core::index_contract::VisibilityPolicy::evaluate`）；这里抽出来
+/// 只为了在 FilterPolicy 里能提前短路，避免为必然被 Hide 的候选做文本归一化。
+fn is_safety_gate_reason(gate_reason: &str) -> bool {
+    let gate = gate_reason.trim().to_ascii_lowercase();
+    gate.starts_with("safety_redline") || gate.starts_with("csam")
+}
+
 /// FilterPolicy：可见性、安全模式、分类/分支/类型与垂类过滤。
 pub struct FilterPolicy;
 
@@ -555,6 +563,18 @@ impl FilterPolicy {
         for (_, cand) in merged {
             let doc = &cand.document;
             let peer = features.peers.get(&doc.peer_id);
+            // P-8 前置快路径：`minor_age_signal` 只有在「本来会放行」的候选上才影响判决
+            // （`VisibilityPolicy::evaluate_flags` 里 hidden / blacklisted /
+            // not_indexed / safety_gate 都无条件 Hide，`minor_age_signal` 不改变结论）。
+            // 先把这些候选跳过，省掉每次 3 次堆分配（`format!` + `to_lowercase` +
+            // `collect`）的文本归一化；未被跳过的候选仍走完整判定与计数口径。
+            if features.hidden_docs.contains(&doc.doc_id)
+                || features.blacklisted.contains(&doc.peer_id)
+                || peer.map(|p| !p.is_indexed()).unwrap_or(false)
+                || is_safety_gate_reason(&doc.gate_reason)
+            {
+                continue;
+            }
             let age_text = format!("{} {}", doc.title, doc.body);
             let compact: String = age_text
                 .to_lowercase()

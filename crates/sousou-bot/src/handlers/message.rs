@@ -1,5 +1,83 @@
 //! 消息处理：搜索、命令、私聊流程与群管入口。
 use super::*;
+use dashmap::DashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::LazyLock;
+// `Duration` 已由 `handlers.rs` 的 `use tokio::time::Duration` 经 `use super::*` 带入，
+// 这里只取 `Instant`，避免同名类型重复导入（E0252）。
+use std::time::Instant;
+
+/// 每条消息固定 2-3 次 PG 中的两次写入/读取的本地节流：同一 uid 的
+/// `tg_users` 展示资料（昵称 / @username）相同内容在窗口内只写一次。
+/// 昵称/用户名在 Telegram 侧变化时内容指纹变化，会立刻突破窗口重新落库，
+/// 因此不存在「昵称变更被延迟 60s 覆盖」的问题。
+const PROFILE_WRITE_TTL: Duration = Duration::from_secs(60);
+static PROFILE_WRITE_LAST: LazyLock<DashMap<i64, (u64, Instant)>> =
+    LazyLock::new(DashMap::new);
+
+/// 封禁拦截读取的短 TTL 缓存：同一 uid 30s 内复用上一次的封禁判定结果。
+/// 封禁生效到拦截之间最多 30s 窗口，与 `sub_bot.rs` 的 30s 缓存同量级；
+/// `callbacks.rs` / MiniApp 入口仍是独立实时读取，不受此缓存影响。
+const BAN_READ_TTL: Duration = Duration::from_secs(30);
+static BAN_READ_CACHE: LazyLock<DashMap<i64, (Instant, Option<sousou_core::UserBan>)>> =
+    LazyLock::new(DashMap::new);
+
+/// 与 `sub_bot.rs::token_fingerprint` 同口径的内容指纹。
+fn profile_fingerprint(tg_user_id: i64, username: &str, nickname: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    tg_user_id.hash(&mut hasher);
+    username.hash(&mut hasher);
+    nickname.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// 用户展示资料缓存（昵称 / @username）：每条消息顺手刷新，但相同内容在
+/// 60s 窗口内只写一次库，避免每条消息都产生一次 PG 写。
+async fn maybe_write_user_profile(
+    storage: &dyn sousou_core::StorageRepository,
+    tg_user_id: i64,
+    username: &str,
+    nickname: &str,
+) {
+    let fp = profile_fingerprint(tg_user_id, username, nickname);
+    let now = Instant::now();
+    let mut skip = false;
+    {
+        if let Some(last) = PROFILE_WRITE_LAST.get(&tg_user_id) {
+            if last.0 == fp && now.duration_since(last.1) < PROFILE_WRITE_TTL {
+                skip = true;
+            }
+        }
+    }
+    if skip {
+        return;
+    }
+    PROFILE_WRITE_LAST.insert(tg_user_id, (fp, now));
+    let _ = storage.upsert_user_profile(&sousou_core::TgUserProfile {
+        tg_user_id,
+        username: username.to_string(),
+        nickname: nickname.to_string(),
+    })
+    .await;
+}
+
+/// 读取用户封禁记录，带 30s 本地缓存（缓存的是「上一次读到的结果」，含
+/// `None`，因此解封后同样最多 30s 内恢复放行）。
+async fn get_user_ban_cached(
+    storage: &dyn sousou_core::StorageRepository,
+    tg_user_id: i64,
+) -> Result<Option<sousou_core::UserBan>> {
+    let now = Instant::now();
+    if let Some(entry) = BAN_READ_CACHE.get(&tg_user_id) {
+        let (at, cached) = entry.value();
+        if now.duration_since(*at) < BAN_READ_TTL {
+            return Ok(cached.clone());
+        }
+    }
+    let result = storage.get_user_ban(tg_user_id).await?;
+    BAN_READ_CACHE.insert(tg_user_id, (now, result.clone()));
+    Ok(result)
+}
 
 pub(super) async fn handle_message(
     bot: TgBot,
@@ -13,7 +91,7 @@ pub(super) async fn handle_message(
     }
     crate::sub_bot::touch_bot_activity(&ctx).await;
     let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
-    // 用户展示资料缓存（昵称 / @username）：每条消息顺手刷新；身份仍是 tg_user_id。
+    // 用户展示资料缓存（昵称 / @username）：每条消息顺手刷新（见 `maybe_write_user_profile`）；身份仍是 tg_user_id。
     if let Some(u) = msg.from.as_ref().filter(|u| !u.is_bot) {
         let nickname = {
             let mut parts: Vec<&str> = Vec::new();
@@ -27,15 +105,14 @@ pub(super) async fn handle_message(
             }
             parts.join(" ")
         };
-        let _ = ctx
-            .engine
-            .storage
-            .upsert_user_profile(&sousou_core::TgUserProfile {
-                tg_user_id: u.id.0 as i64,
-                username: u.username.clone().unwrap_or_default(),
-                nickname,
-            })
-            .await;
+        // 用户展示资料缓存（昵称 / @username）：每条消息顺手刷新，但相同内容
+        // 在 60s 窗口内只写一次库（见 `maybe_write_user_profile`）。身份仍是 tg_user_id。
+        let _ = maybe_write_user_profile(
+            ctx.engine.storage.as_ref(),
+            u.id.0 as i64,
+            u.username.as_deref().unwrap_or_default(),
+            &nickname,
+        );
     }
     let actor = crate::render_frame::actor_from_message(
         &msg,
@@ -43,8 +120,9 @@ pub(super) async fn handle_message(
         if is_group { EntryKind::OwnSearchGroup } else { EntryKind::BotPrivate },
     );
     // 封禁拦截：Bot 入口统一闸门（与 MiniApp / 后台共用 user_bans）。
+    // 30s 本地缓存见 `get_user_ban_cached`：封禁/解封到本入口生效最多 30s 窗口。
     if let Some(uid) = msg.from.as_ref().map(|u| u.id.0 as i64).filter(|u| *u > 0) {
-        if let Ok(Some(ban)) = ctx.engine.storage.get_user_ban(uid).await {
+        if let Ok(Some(ban)) = get_user_ban_cached(ctx.engine.storage.as_ref(), uid).await {
             if !is_group {
                 let _ = bot
                     .send_message(

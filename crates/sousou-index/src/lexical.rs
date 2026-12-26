@@ -744,7 +744,33 @@ impl CandidateSnapshot for TantivyLexicalSnapshot {
     }
 }
 
+/// `retrieve` 的 async 外壳：把整段 CPU/IO 密集的 tantivy 检索放到阻塞线程池，
+/// 避免在 tokio worker 上同步跑 `search` / 逐条 `doc` / `serde_json::from_str`
+/// （P-8）。`Index`（内部 `Arc`）、`Searcher`（`Arc<SearcherInner>`）、
+/// `LexicalFields`（全部为 `Field` 句柄，`Copy`）都是 `Send + 'static`；
+/// `HydratedQuery` / `SearchRequest` 克隆成 owned 后移入闭包。
 async fn retrieve_with_searcher(
+    index: &Index,
+    searcher: &tantivy::Searcher,
+    fields: &LexicalFields,
+    query: &HydratedQuery,
+    request: &SearchRequest,
+    limit: usize,
+) -> Result<Vec<RecalledCandidate>> {
+    let index = index.clone();
+    let searcher = searcher.clone();
+    let fields = fields.clone();
+    let query = query.clone();
+    let request = request.clone();
+    tokio::task::spawn_blocking(move || {
+        retrieve_blocking(&index, &searcher, &fields, &query, &request, limit)
+    })
+    .await
+    .map_err(|e| SousouError::Index(format!("tantivy retrieve join error: {e}")))?
+}
+
+/// 同步检索主体（只在阻塞线程池里跑）。
+fn retrieve_blocking(
     index: &Index,
     searcher: &tantivy::Searcher,
     fields: &LexicalFields,
