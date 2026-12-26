@@ -26,6 +26,15 @@ const DISCOVERY_LINKS_SQL: &str = include_str!("../../../migrations/0015_discove
 const FEDERATION_NODES_SQL: &str = include_str!("../../../migrations/0016_federation_nodes.sql");
 const MENU_RANKINGS_SQL: &str = include_str!("../../../migrations/0017_menu_rankings.sql");
 const BOT_DOC_KIND_SQL: &str = include_str!("../../../migrations/0018_bot_doc_kind.sql");
+const GROUP_CHAT_TYPE_SQL: &str = include_str!("../../../migrations/0019_group_chat_type.sql");
+const HOT_TAXONOMY_SQL: &str = include_str!("../../../migrations/0020_hot_taxonomy.sql");
+const RANKING_ENTRIES_SQL: &str = include_str!("../../../migrations/0021_ranking_entries.sql");
+const SUBMISSION_REVIEWS_SQL: &str = include_str!("../../../migrations/0022_submission_reviews.sql");
+const PEER_OPS_SQL: &str = include_str!("../../../migrations/0023_peer_ops.sql");
+const PEER_HOT_CATEGORY_SQL: &str = include_str!("../../../migrations/0024_peer_hot_category.sql");
+const SUBMISSION_OBSERVATION_SQL: &str = include_str!("../../../migrations/0025_submission_observation.sql");
+const GROUP_CAPABILITIES_SQL: &str = include_str!("../../../migrations/0026_group_capabilities.sql");
+const HOT_RANK_CONTRACT_SQL: &str = include_str!("../../../migrations/0027_hot_rank_contract.sql");
 const RESOURCE_TIERS_SQL: &str = include_str!("../../../migrations/0028_resource_tiers.sql");
 const CRAWLER_ACCOUNT_ROLES_SQL: &str = include_str!("../../../migrations/0029_crawler_account_roles.sql");
 const COLLECTION_ORCHESTRATION_SQL: &str = include_str!("../../../migrations/0030_collection_orchestration.sql");
@@ -515,6 +524,15 @@ impl PostgresRedisStorage {
             ("0016_federation_nodes", FEDERATION_NODES_SQL),
             ("0017_menu_rankings", MENU_RANKINGS_SQL),
             ("0018_bot_doc_kind", BOT_DOC_KIND_SQL),
+            ("0019_group_chat_type", GROUP_CHAT_TYPE_SQL),
+            ("0020_hot_taxonomy", HOT_TAXONOMY_SQL),
+            ("0021_ranking_entries", RANKING_ENTRIES_SQL),
+            ("0022_submission_reviews", SUBMISSION_REVIEWS_SQL),
+            ("0023_peer_ops", PEER_OPS_SQL),
+            ("0024_peer_hot_category", PEER_HOT_CATEGORY_SQL),
+            ("0025_submission_observation", SUBMISSION_OBSERVATION_SQL),
+            ("0026_group_capabilities", GROUP_CAPABILITIES_SQL),
+            ("0027_hot_rank_contract", HOT_RANK_CONTRACT_SQL),
             ("0028_resource_tiers", RESOURCE_TIERS_SQL),
             ("0029_crawler_account_roles", CRAWLER_ACCOUNT_ROLES_SQL),
             ("0030_collection_orchestration", COLLECTION_ORCHESTRATION_SQL),

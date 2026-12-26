@@ -497,3 +497,63 @@ fn admin_api_module_exists_and_exports_expected_symbols() {
         .collect();
     assert!(missing.is_empty(), "admin_api.rs 缺少预期导出: {missing:?}");
 }
+
+// ---------------------------------------------------------------------------
+// M-14b（2026-12-27）：migrations/*.sql 必须全部注册进 pg_redis.rs 的 MIGRATIONS
+//
+// 背景：磁盘上有 0019–0027 共 9 个迁移文件，但 `MIGRATIONS` 注册表从 0018 直接跳到 0028
+// → PG 初始化时 0032 的 `ALTER TABLE submission_reviews` 找不到表，CI storage job 一直红。
+// 这里锁死「文件数 == 注册数 == include_str 数」，任何新迁移漏注册都会立即 fail。
+// ---------------------------------------------------------------------------
+
+#[test]
+fn every_migration_file_is_registered_and_included() {
+    let root = workspace_root();
+    let dir = root.join("migrations");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .expect("migrations dir")
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".sql"))
+        .map(|n| n.trim_end_matches(".sql").to_string())
+        .collect();
+    files.sort();
+
+    let src = std::fs::read_to_string(
+        root.join("crates").join("sousou-storage").join("src").join("pg_redis.rs"),
+    )
+    .expect("pg_redis.rs");
+
+    let mut missing_reg = Vec::new();
+    let mut missing_inc = Vec::new();
+    for f in &files {
+        if !src.contains(&format!("(\"{f}\",")) {
+            missing_reg.push(f.clone());
+        }
+        if !src.contains(&format!("migrations/{f}.sql")) {
+            missing_inc.push(f.clone());
+        }
+    }
+    assert!(
+        missing_reg.is_empty(),
+        "这些迁移文件没有注册进 MIGRATIONS（会被静默跳过 → PG 初始化失败）: {missing_reg:?}"
+    );
+    assert!(
+        missing_inc.is_empty(),
+        "这些迁移文件没有被 include_str! 嵌入: {missing_inc:?}"
+    );
+    // include_str 里出现但磁盘没有的（悬空引用）也要报
+    let mut dangling = Vec::new();
+    for line in src.lines() {
+        if let Some(pos) = line.find("migrations/") {
+            let tail = &line[pos + "migrations/".len()..];
+            if let Some(end) = tail.find(".sql") {
+                let name = &tail[..end];
+                if !files.iter().any(|f| f == name) {
+                    dangling.push(name.to_string());
+                }
+            }
+        }
+    }
+    assert!(dangling.is_empty(), "include_str 引用了不存在的迁移文件: {dangling:?}");
+}
