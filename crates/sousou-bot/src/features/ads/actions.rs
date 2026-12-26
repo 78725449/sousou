@@ -153,6 +153,17 @@ async fn clear_action_draft(env: &ActionEnv<'_>, uid: i64) {
     let _ = env.ctx.engine.storage.put_setting(&format!("{LEGACY_AD_DRAFT_PREFIX}{uid}"), &serde_json::json!({})).await;
 }
 
+/// 统一广告订单确认页：由 action 层查好订单与营销余额后交给 `result_views::ads::ad_order_view`
+/// 纯呈现（视图层不再读 storage，见 docs/backend-layering-contract.md §4.7）。
+async fn render_ad_order_page(env: &ActionEnv<'_>, order_id: i64) -> Option<PageView> {
+    let order = env.ctx.engine.storage.get_ad_order(order_id).await.ok().flatten()?;
+    if order.owner_tg_uid != env.uid {
+        return None;
+    }
+    let wallet = env.ctx.engine.storage.get_wallet(env.uid).await.unwrap_or_default();
+    crate::result_views::ads::ad_order_view(order, wallet.ad_balance_cents)
+}
+
 fn state_from_session(session: &sousou_core::action::PendingActionSession) -> Option<ActionAdFlowState> {
     session.partial_inputs.get("state").and_then(|v| serde_json::from_value(v.clone()).ok())
 }
@@ -397,7 +408,7 @@ fn order_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<
             };
             if let Some(order_id) = state.edit_order_id {
                 return match env.ctx.engine.storage.update_ad_order_creative(order_id, env.uid, &state.title, &state.target_url, &state.content).await {
-                    Ok(Some(_)) => match crate::result_views::ads::ad_order_view(&*env.ctx, env.uid, order_id).await {
+                    Ok(Some(_)) => match render_ad_order_page(env, order_id).await {
                         Some(page) => { clear_action_draft(env, env.uid).await; ActionOutcome::Page(page) }
                         None => ActionOutcome::Toast { text: "创意已保存，但订单页暂时无法显示。".into() },
                     },
@@ -421,7 +432,7 @@ fn order_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<
             return match env.ctx.engine.storage.create_ad_order(env.uid, &draft).await {
                 Ok(order) => {
                     clear_action_draft(env, env.uid).await;
-                    match crate::result_views::ads::ad_order_view(&*env.ctx, env.uid, order.id).await {
+                    match render_ad_order_page(env, order.id).await {
                         Some(page) => ActionOutcome::Page(page),
                         None => ActionOutcome::Toast { text: "订单已创建，但订单页暂时无法显示，请返回广告中心查看。".into() },
                     }
@@ -538,7 +549,7 @@ fn order_edit<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a
             return match env.ctx.engine.storage.update_ad_order_creative(order_id, env.uid, &state.title, &state.target_url, &state.content).await {
                 Ok(Some(_)) => {
                     clear_action_draft(env, env.uid).await;
-                    match crate::result_views::ads::ad_order_view(&*env.ctx, env.uid, order_id).await {
+                    match render_ad_order_page(env, order_id).await {
                         Some(page) => ActionOutcome::Page(page),
                         None => ActionOutcome::Toast { text: "创意已保存，但订单页暂时无法显示。".into() },
                     }
@@ -664,7 +675,7 @@ fn keyword_expiring_query<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> Ac
 fn order_view<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Toast { text: "订单参数无效。".into() }; };
-        match crate::result_views::ads::ad_order_view(&*env.ctx, env.uid, order_id).await {
+        match render_ad_order_page(env, order_id).await {
             Some(page) => ActionOutcome::Page(page),
             None => ActionOutcome::Toast { text: "订单不存在或无权查看。".into() },
         }
@@ -692,7 +703,7 @@ async fn pay_ad_order_outcome(env: &ActionEnv<'_>, order_id: i64) -> ActionOutco
         return ActionOutcome::Toast { text: format!("预览：将支付广告订单 #{order_id}（未扣款）") };
     }
     match env.ctx.engine.storage.pay_ad_order(order_id, env.uid).await {
-        Ok(_) => match crate::result_views::ads::ad_order_view(&*env.ctx, env.uid, order_id).await {
+        Ok(_) => match render_ad_order_page(env, order_id).await {
             Some(page) => ActionOutcome::Page(page),
             None => ActionOutcome::Toast { text: "支付成功，但订单页暂时无法显示。".into() },
         },
@@ -701,7 +712,7 @@ async fn pay_ad_order_outcome(env: &ActionEnv<'_>, order_id: i64) -> ActionOutco
                 "营销余额不足：需要 {} USDT，当前 {} USDT，请先充值。",
                 crate::view_support::fmt_usdt2(required), crate::view_support::fmt_usdt2(available)
             );
-            match crate::result_views::ads::ad_order_view(&*env.ctx, env.uid, order_id).await {
+            match render_ad_order_page(env, order_id).await {
                 Some(page) => ActionOutcome::ToastThenPage { text, page },
                 None => ActionOutcome::Toast { text },
             }
@@ -738,12 +749,40 @@ async fn keyword_from_input(env: &ActionEnv<'_>, input: &ActionInput) -> Option<
     env.ctx.engine.storage.get_query_token(token).await.ok().flatten()
 }
 
+/// 关键词排名页的数据准备：action 层查好 slot / board / 按钮令牌，
+/// `result_views::ads::keyword_rank_*_view` 只做纯呈现（§4.7）。
+async fn keyword_rank_page_inputs(
+    env: &ActionEnv<'_>,
+    keyword: &str,
+) -> (
+    Option<AdSlot>,
+    std::result::Result<KeywordRankBoard, String>,
+    crate::result_views::ads::KeywordButtonTokens,
+) {
+    let slot = primary_keyword_rank_slot(env.ctx.engine.storage.as_ref()).await.ok().flatten();
+    let board = match &slot {
+        Some(slot) if slot.enabled => {
+            build_keyword_rank_board(env.ctx.engine.storage.as_ref(), slot, keyword, Some(env.uid), Utc::now())
+                .await
+                .map_err(|e| e.to_string())
+        }
+        Some(_) => Err(String::new()),
+        None => Err(String::new()),
+    };
+    let tokens = match &board {
+        Ok(board) => crate::result_views::ads::store_keyword_tokens(env.ctx.engine.storage.as_ref(), board).await,
+        Err(_) => crate::result_views::ads::KeywordButtonTokens { keyword: None, related: Vec::new() },
+    };
+    (slot, board, tokens)
+}
+
 fn keyword_view<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let Some(keyword) = keyword_from_input(env, &input).await else {
             return ActionOutcome::Toast { text: "请提供关键词。".into() };
         };
-        ActionOutcome::Page(crate::result_views::ads::keyword_rank_result_view(&*env.ctx, env.uid, &keyword).await)
+        let (slot, board, tokens) = keyword_rank_page_inputs(env, &keyword).await;
+        ActionOutcome::Page(crate::result_views::ads::keyword_rank_result_view(&keyword, slot.as_ref(), board, &tokens))
     })
 }
 
@@ -762,7 +801,15 @@ fn keyword_quote<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture
             return ActionOutcome::Toast { text: "关键词排名广告暂未配置。".into() };
         };
         match quote_keyword_rank_order(env.ctx.engine.storage.as_ref(), &slot, env.uid, &keyword, rank, Utc::now()).await {
-            Ok(order) => ActionOutcome::Page(crate::result_views::ads::keyword_rank_quote_view(&*env.ctx, env.uid, order.id).await),
+            Ok(order) => {
+                // 视图层不读 storage：由 action 层重新读回订单再交给纯呈现函数。
+                let order = env.ctx.engine.storage.get_ad_order(order.id).await.ok().flatten()
+                    .filter(|o| o.owner_tg_uid == env.uid && o.kind == AD_KIND_KEYWORD_RANK);
+                match order {
+                    Some(order) => ActionOutcome::Page(crate::result_views::ads::keyword_rank_quote_view(order)),
+                    None => ActionOutcome::Toast { text: "订单不存在或无权查看。".into() },
+                }
+            }
             Err(e) => ActionOutcome::Toast { text: format!("无法报价：{e}") },
         }
     })
@@ -797,7 +844,10 @@ fn keyword_reminder_set<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Actio
                 }
             }
         }
-        ActionOutcome::Page(crate::result_views::ads::keyword_rank_reminder_view(&*env.ctx, env.uid, &keyword, rank, enabled).await)
+        ActionOutcome::Page({
+            let (slot, board, tokens) = keyword_rank_page_inputs(env, &keyword).await;
+            crate::result_views::ads::keyword_rank_reminder_view(&keyword, slot.as_ref(), board, &tokens, rank, enabled)
+        })
     })
 }
 

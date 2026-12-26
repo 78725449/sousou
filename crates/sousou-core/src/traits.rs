@@ -955,6 +955,11 @@ pub trait StorageRepository: Send + Sync {
         groups: &[ContentTermGroupQuery],
     ) -> Result<ContentTermCounts>;
     /// R-25: search log with branch / section / result source / bot profile.
+    ///
+    /// 无默认实现：历史上这里有一个「只转发 8 参数版」的默认实现，会**静默丢弃**
+    /// branch / bot_profile / section / result_source / search_task_id 五个列
+    /// （会重演 `retire_annotations_except` 的 `Ok(0)` 教训）。现在要求每个存储后端
+    /// 显式实现（memory 与 pg_redis 均已实现）。
     #[allow(clippy::too_many_arguments)]
     async fn record_search_log_ext(
         &self,
@@ -971,20 +976,7 @@ pub trait StorageRepository: Send + Sync {
         section: &str,
         result_source: &str,
         search_task_id: Option<i64>,
-    ) -> Result<()> {
-        let _ = (branch, bot_profile, section, result_source, search_task_id);
-        self.record_search_log(
-            tg_user_id,
-            source_group_id,
-            bot_username,
-            query,
-            category,
-            result_count,
-            latency_ms,
-            chat_type,
-        )
-        .await
-    }
+    ) -> Result<()>;
     /// Short-lived token -> query text map backing bot pagination buttons and deep links
     /// (callback_data and start parameters are capped at 64 bytes).
     async fn put_query_token(&self, token: &str, query: &str) -> Result<()>;

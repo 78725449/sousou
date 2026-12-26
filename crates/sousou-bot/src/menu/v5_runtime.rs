@@ -4,7 +4,7 @@
 //! the single ActionRegistry. No legacy capability/module mapping is consulted.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use sousou_core::action::{
@@ -185,6 +185,18 @@ fn merged_inputs(variable: &VariableDef, override_inputs: Option<&BTreeMap<Strin
     inputs
 }
 
+/// 生产动作返回的结果行（`ActionOutcome::Data { rows, .. }` 里的 `rows`）。
+type ProducerRows = Vec<BTreeMap<String, Value>>;
+
+/// P-11：生产结果单页内的复用缓存。
+///
+/// 缓存值只可能是 `ActionOutcome::Data { rows, next_inputs }`（其余变体不进缓存），
+/// 而 `rows` 是 `Vec<BTreeMap<String, Value>>`（可能几十上百行 JSON），每次命中都
+/// 深拷贝整份 `ActionOutcome` 代价很高。这里只存这两项的 `Arc`，命中时 `Arc::clone`
+/// 即可（只增引用计数），出口处再解引用克隆给调用方。
+type ProducerOutcomeCache =
+    BTreeMap<String, Arc<(ProducerRows, Option<BTreeMap<String, Value>>)>>;
+
 async fn producer_outcome(
     _ctx: &BotRuntimeContext,
     catalog: &OrchestrationCatalog,
@@ -192,7 +204,7 @@ async fn producer_outcome(
     variable: &VariableDef,
     env: &ActionEnv<'_>,
     runtime_inputs: Option<&BTreeMap<String, Value>>,
-    cache: &mut BTreeMap<String, ActionOutcome>,
+    cache: &mut ProducerOutcomeCache,
 ) -> Result<Option<ActionOutcome>, String> {
     let Some(def) = catalog.action(&variable.producer_action) else {
         return Err(format!("变量 `{}` 的生产动作 `{}` 未注册", variable.key, variable.producer_action));
@@ -208,7 +220,9 @@ async fn producer_outcome(
         serde_json::to_string(&inputs).unwrap_or_default()
     );
     if let Some(hit) = cache.get(&key) {
-        return Ok(Some(hit.clone()));
+        // Arc::clone：不再深拷贝 rows。
+        let (rows, next_inputs) = Arc::clone(hit).as_ref().clone();
+        return Ok(Some(ActionOutcome::Data { rows, next_inputs }));
     }
     let mut input = ActionInput::empty();
     for (k, v) in &inputs {
@@ -220,13 +234,15 @@ async fn producer_outcome(
             if let Some(next) = &next_inputs {
                 validate_inputs(def, next)?;
             }
-            let outcome = ActionOutcome::Data { rows, next_inputs };
-            cache.insert(key, outcome.clone());
-            Ok(Some(outcome))
+            let shared = Arc::new((rows, next_inputs));
+            cache.insert(key, Arc::clone(&shared));
+            let (rows, next_inputs) = shared.as_ref().clone();
+            Ok(Some(ActionOutcome::Data { rows, next_inputs }))
         }
         _ => Ok(None),
     }
 }
+
 async fn next_page_button(
     ctx: &BotRuntimeContext,
     page_id: &str,
@@ -297,7 +313,7 @@ async fn variable_rows(
     variable: &VariableDef,
     template: &VariableTemplate,
     runtime_inputs: Option<&BTreeMap<String, Value>>,
-    cache: &mut BTreeMap<String, ActionOutcome>,
+    cache: &mut ProducerOutcomeCache,
     pending: &mut PendingInteractions,
 ) -> Result<(Vec<Vec<ButtonSpec>>, Option<BTreeMap<String, Value>>), String> {
     let reward = NoReward;
@@ -357,7 +373,7 @@ async fn collect_body_variables(
     chat_id: i64,
     display_name: &str,
     runtime_inputs: &BTreeMap<String, BTreeMap<String, Value>>,
-    cache: &mut BTreeMap<String, ActionOutcome>,
+    cache: &mut ProducerOutcomeCache,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for key in &page.inserted_variables {
@@ -478,7 +494,7 @@ pub async fn render_page_with_state(
     let chat_id = chat_id.unwrap_or(uid);
     let pid = PageId::new(page_id);
     let page = doc.page(&pid).ok_or_else(|| format!("page not found: {page_id}"))?;
-    let mut producer_cache: BTreeMap<String, ActionOutcome> = BTreeMap::new();
+    let mut producer_cache: ProducerOutcomeCache = BTreeMap::new();
     let mut pending: PendingInteractions = Vec::new();
     let body_vars = collect_body_variables(
         ctx, catalog, registry, page, page_id, uid, chat_id, display_name, runtime_inputs, &mut producer_cache,

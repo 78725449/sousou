@@ -2,7 +2,6 @@ use sousou_core::view::{ButtonSpec, PageView};
 use sousou_core::*;
 use chrono::Utc;
 
-use crate::context::CapabilityContext;
 use crate::view_support::{html_escape, truncate_chars};
 use crate::view_support::query_token;
 use crate::view_support::{fmt_usdt2, view};
@@ -28,57 +27,66 @@ fn beijing_time(dt: chrono::DateTime<Utc>) -> String {
     dt.with_timezone(&offset).format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-async fn store_keyword_token(ctx: &dyn CapabilityContext, keyword: &str) -> Option<String> {
-    let token = query_token(keyword);
-    ctx.engine()
-        .storage
-        .put_query_token(&token, keyword)
-        .await
-        .ok()
-        .map(|_| token)
+/// 关键词按钮令牌：action 层用 `store_keyword_tokens` 预先写好 `query_tokens`，
+/// 视图层只消费结果（视图层不读 storage，见 §4.7）。
+pub(crate) struct KeywordButtonTokens {
+    /// `board.keyword` 对应的令牌。
+    pub(crate) keyword: Option<String>,
+    /// `board.related` 每个词对应的令牌（顺序与 `related` 一致）。
+    pub(crate) related: Vec<Option<String>>,
 }
 
-fn keyword_rank_unavailable_view(ctx: &dyn CapabilityContext, message: &str) -> PageView {
-    let _ = ctx;
+/// action 层调用：为主关键词与同分类热搜词逐个写入 `query_tokens`。
+pub(crate) async fn store_keyword_tokens(
+    storage: &dyn StorageRepository,
+    board: &KeywordRankBoard,
+) -> KeywordButtonTokens {
+    let mut keyword_token = None;
+    let token = query_token(&board.keyword);
+    if storage.put_query_token(&token, &board.keyword).await.is_ok() {
+        keyword_token = Some(token);
+    }
+    let mut related = Vec::with_capacity(board.related.len());
+    for (kw, _) in &board.related {
+        let token = query_token(kw);
+        let ok = storage.put_query_token(&token, kw).await.is_ok();
+        related.push(if ok { Some(token) } else { None });
+    }
+    KeywordButtonTokens { keyword: keyword_token, related }
+}
+
+fn keyword_rank_unavailable_view(message: &str) -> PageView {
     view(message.to_string(), vec![])
 }
 
 /// `/key 关键词`：名次库存 + 实际搜索次数 + 购买/到期提醒入口。
-pub(crate) async fn keyword_rank_result_view(
-    ctx: &dyn CapabilityContext,
-    uid: i64,
+///
+/// 纯呈现：`slot` / `board` / `tokens` 由 action 层查好传入
+/// （视图层不读 storage，见 docs/backend-layering-contract.md §4.7）。
+pub(crate) fn keyword_rank_result_view(
     keyword: &str,
+    slot: Option<&AdSlot>,
+    board: std::result::Result<KeywordRankBoard, String>,
+    tokens: &KeywordButtonTokens,
 ) -> PageView {
     let keyword = keyword.trim();
     if keyword.is_empty() {
-        return keyword_rank_unavailable_view(ctx, "请发送 /key 关键词 查询价格。");
+        return keyword_rank_unavailable_view("请发送 /key 关键词 查询价格。");
     }
-    let Some(slot) = primary_keyword_rank_slot(ctx.engine().storage.as_ref())
-        .await
-        .ok()
-        .flatten()
-    else {
-        return keyword_rank_unavailable_view(ctx, "关键词排名广告暂未配置。");
+    let Some(slot) = slot else {
+        return keyword_rank_unavailable_view("关键词排名广告暂未配置。");
     };
     if !slot.enabled {
-        return keyword_rank_unavailable_view(ctx, "关键词排名广告暂未开放，请稍后再试。");
+        return keyword_rank_unavailable_view("关键词排名广告暂未开放，请稍后再试。");
     }
-    let board = match build_keyword_rank_board(
-        ctx.engine().storage.as_ref(),
-        &slot,
-        keyword,
-        Some(uid),
-        Utc::now(),
-    )
-    .await
-    {
+    let board = match board {
         Ok(b) => b,
         Err(e) => {
-            return keyword_rank_unavailable_view(ctx, &format!("查询失败：{}", html_escape(&e.to_string())));
+            return keyword_rank_unavailable_view(&format!("查询失败：{}", html_escape(&e)));
         }
     };
-    let Some(token) = store_keyword_token(ctx, &board.keyword).await else {
-        return keyword_rank_unavailable_view(ctx, "暂时无法生成关键词按钮，请稍后重试。");
+    let Some(token) = tokens.keyword.clone() else {
+        return keyword_rank_unavailable_view("暂时无法生成关键词按钮，请稍后重试。");
     };
     let unit = keyword_rank_unit(board.duration_days);
     let mut text = format!(
@@ -169,8 +177,8 @@ pub(crate) async fn keyword_rank_result_view(
         rows.push(rank_row);
     }
     let mut rel_row: Vec<ButtonSpec> = Vec::new();
-    for (kw, n) in &board.related {
-        if let Some(rel_token) = store_keyword_token(ctx, kw).await {
+    for (idx, (kw, n)) in board.related.iter().enumerate() {
+        if let Some(rel_token) = tokens.related.get(idx).cloned().flatten() {
             rel_row.push(ButtonSpec::callback(
                 format!("{} · {}次", truncate_chars(kw, 14), n),
                 format!("a:ads.keyword.view:keyword_token={rel_token}"),
@@ -187,23 +195,9 @@ pub(crate) async fn keyword_rank_result_view(
 }
 
 /// 立即购买名次后的 24h 锁价确认页（复用统一订单确认页完成支付）。
-pub(crate) async fn keyword_rank_quote_view(
-    ctx: &dyn CapabilityContext,
-    uid: i64,
-    order_id: i64,
-) -> PageView {
-    let Some(order) = ctx
-        .engine()
-        .storage
-        .get_ad_order(order_id)
-        .await
-        .ok()
-        .flatten()
-        .filter(|o| o.owner_tg_uid == uid && o.kind == AD_KIND_KEYWORD_RANK)
-    else {
-        return view("订单不存在或无权查看。".to_string(), vec![]);
-    };
-    let _ = ctx;
+///
+/// 纯呈现：`order` 由 action 层查好传入（视图层不读 storage，见 §4.7）。
+pub(crate) fn keyword_rank_quote_view(order: AdOrder) -> PageView {
     let rank = order.rank_position.unwrap_or(0);
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     if order.status == AD_ORDER_PENDING_PAYMENT {
@@ -240,40 +234,30 @@ pub(crate) async fn keyword_rank_quote_view(
 }
 
 /// 已售名次的到期提醒订阅/取消结果页。
-pub(crate) async fn keyword_rank_reminder_view(
-    ctx: &dyn CapabilityContext,
-    uid: i64,
-    keyword: &str,
+///
+/// 纯呈现：`slot` / `board` / `tokens` 由 action 层查好传入（视图层不读 storage，见 §4.7）。
+pub(crate) fn keyword_rank_reminder_view(
+    _keyword: &str,
+    slot: Option<&AdSlot>,
+    board: std::result::Result<KeywordRankBoard, String>,
+    tokens: &KeywordButtonTokens,
     rank: i32,
     subscribed: bool,
 ) -> PageView {
-    let keyword = keyword.trim();
-    let Some(slot) = primary_keyword_rank_slot(ctx.engine().storage.as_ref())
-        .await
-        .ok()
-        .flatten()
-    else {
-        return keyword_rank_unavailable_view(ctx, "关键词排名广告暂未配置。");
+    let Some(_slot) = slot else {
+        return keyword_rank_unavailable_view("关键词排名广告暂未配置。");
     };
-    let board = match build_keyword_rank_board(
-        ctx.engine().storage.as_ref(),
-        &slot,
-        keyword,
-        Some(uid),
-        Utc::now(),
-    )
-    .await
-    {
+    let board = match board {
         Ok(b) => b,
         Err(e) => {
-            return keyword_rank_unavailable_view(ctx, &format!("查询失败：{}", html_escape(&e.to_string())));
+            return keyword_rank_unavailable_view(&format!("查询失败：{}", html_escape(&e)));
         }
     };
-    let Some(token) = store_keyword_token(ctx, &board.keyword).await else {
-        return keyword_rank_unavailable_view(ctx, "暂时无法生成关键词按钮，请稍后重试。");
+    let Some(token) = tokens.keyword.clone() else {
+        return keyword_rank_unavailable_view("暂时无法生成关键词按钮，请稍后重试。");
     };
     let Some(entry) = board.ranks.iter().find(|r| r.rank == rank) else {
-        return keyword_rank_unavailable_view(ctx, "名次无效。");
+        return keyword_rank_unavailable_view("名次无效。");
     };
     let expiry = entry
         .expires_at
@@ -338,22 +322,14 @@ pub(crate) fn ad_order_recharge_view(order_id: i64) -> PageView {
 
 /// 统一广告订单确认页：订单号 / 类型 / 价格 / 说明 / 营销余额 + 余额感知按钮。
 /// 待支付且余额充足 → 立即支付；余额不足 → 立即充值（充值后返回本页刷新）。
-pub(crate) async fn ad_order_view(
-    ctx: &dyn CapabilityContext,
-    uid: i64,
-    order_id: i64,
+///
+/// 纯呈现：`order` 与 `ad_balance_cents` 由 action 层查好传入，
+/// 视图层不再触碰 `ctx.engine().storage`（见 docs/backend-layering-contract.md §4.7）。
+pub(crate) fn ad_order_view(
+    order: AdOrder,
+    ad_balance_cents: i64,
 ) -> Option<PageView> {
-    let order = ctx
-        .engine()
-        .storage
-        .get_ad_order(order_id)
-        .await
-        .ok()
-        .flatten()?;
-    if order.owner_tg_uid != uid {
-        return None;
-    }
-    let wallet = ctx.engine().storage.get_wallet(uid).await.unwrap_or_default();
+    if order.owner_tg_uid <= 0 { return None; }
     let mut text = format!(
         "🧾 <b>订单确认</b>\n\n订单编号：<code>#{}</code>\n广告位：{}\n类型：{}\n标题：{}\n",
         order.id,
@@ -388,12 +364,12 @@ pub(crate) async fn ad_order_view(
     text.push_str(&format!(
         "应付金额：<code>{} USDT</code>\n当前营销余额：<code>{} USDT</code>\n",
         fmt_usdt2(order.price_cents),
-        fmt_usdt2(wallet.ad_balance_cents),
+        fmt_usdt2(ad_balance_cents),
     ));
 
     let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
     if order.status == AD_ORDER_PENDING_PAYMENT {
-        let shortfall = (order.price_cents - wallet.ad_balance_cents).max(0);
+        let shortfall = (order.price_cents - ad_balance_cents).max(0);
         if shortfall > 0 {
             text.push_str(&format!(
                 "\n当前状态：待支付\n余额不足，还差 <code>{} USDT</code>。充值完成后返回本页即可支付。",

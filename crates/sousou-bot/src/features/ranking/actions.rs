@@ -9,6 +9,7 @@ use sousou_core::action::{
     ActionOutputField, ActionOutputKind, InputSource, SelectOption, ValueKind,
 };
 use sousou_core::ids::ActionId;
+use sousou_core::content_boards::build_content_boards;
 
 use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome, ActionRegistry};
 
@@ -65,7 +66,24 @@ fn entries_query<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture
         let sort = input.str("sort").unwrap_or("rel");
         let minor = input.bool("minor").unwrap_or(false);
         let page = input.i64("page").unwrap_or(1).max(1) as usize;
-        let (text, has_more) = crate::result_views::ranking::ranking_text(&*env.ctx, board, sub, sort, minor, page).await;
+        // 数据获取留在 action 层；result_views 只做纯渲染（docs/backend-layering-contract.md §4.7）。
+        let defs = env.ctx.engine.storage.list_ranking_defs().await.unwrap_or_default();
+        let items: Vec<Value> = if board == "video" {
+            build_content_boards(env.ctx.engine.storage.as_ref()).await
+                .get(sub).and_then(|v| v.as_array().cloned()).unwrap_or_default()
+        } else {
+            env.ctx.engine.storage.get_ranking_snapshot(board).await.ok().flatten()
+                .and_then(|s| s.items.as_array().cloned()).unwrap_or_default()
+        };
+        let (text, has_more) = crate::result_views::ranking::ranking_text(
+            &defs,
+            items,
+            board,
+            sub,
+            sort,
+            minor,
+            page,
+        );
         let next_inputs = has_more.then(|| BTreeMap::from([
             ("board".to_string(), Value::from(board.to_string())),
             ("sub".to_string(), Value::from(sub.to_string())),

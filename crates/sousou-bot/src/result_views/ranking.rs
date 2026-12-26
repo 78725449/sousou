@@ -3,8 +3,6 @@
 use serde_json::Value;
 use sousou_core::*;
 
-use crate::context::CapabilityContext;
-
 pub fn ordered_ranking_defs(defs: &[RankingDef]) -> Vec<RankingDef> {
     const ORDER: [&str; 4] = ["newcomer", "channel", "group", "video"];
     ORDER
@@ -77,22 +75,17 @@ fn item_timestamp(it: &Value, board: &str) -> i64 {
     0
 }
 
-pub(crate) async fn ranking_text(
-    ctx: &dyn CapabilityContext,
+/// 榜单页的纯渲染：`defs` / `items` 由 action 层查好传入
+/// （视图层不读 storage，见 docs/backend-layering-contract.md §4.7）。
+pub(crate) fn ranking_text(
+    defs: &[RankingDef],
+    mut items: Vec<Value>,
     board: &str,
     sub: &str,
     sort: &str,
     minor: bool,
     page: usize,
 ) -> (String, bool) {
-    let defs = ctx.engine().storage.list_ranking_defs().await.unwrap_or_default();
-    let mut items: Vec<Value> = if board == "video" {
-        build_content_boards(ctx.engine().storage.as_ref()).await
-            .get(sub).and_then(|v| v.as_array().cloned()).unwrap_or_default()
-    } else {
-        ctx.engine().storage.get_ranking_snapshot(board).await.ok().flatten()
-            .and_then(|s| s.items.as_array().cloned()).unwrap_or_default()
-    };
     if minor {
         items.retain(|it| !it.get("is_nsfw").and_then(|v| v.as_bool()).unwrap_or(false));
     }
@@ -106,7 +99,7 @@ pub(crate) async fn ranking_text(
     let total_pages = items.len().div_ceil(10).max(1);
     let page = page.clamp(1, total_pages);
     let start = (page - 1) * 10;
-    let heading = rank_heading(&defs, board, sub);
+    let heading = rank_heading(defs, board, sub);
     let mut title = format!("<b>{}</b>", crate::view_support::html_escape(&heading));
     if total_pages > 1 { title.push_str(&format!("\n<i>第 {}/{} 页</i>", page, total_pages)); }
     let entries: Vec<String> = items.iter().skip(start).take(10).enumerate().map(|(offset, it)| {
