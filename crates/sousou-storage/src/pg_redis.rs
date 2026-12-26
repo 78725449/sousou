@@ -64,6 +64,8 @@ const DROP_LEGACY_MENU_SQL: &str = include_str!("../../../migrations/0062_drop_l
 const DROP_LEGACY_START_HINT_SQL: &str = include_str!("../../../migrations/0063_drop_legacy_start_hint.sql");
 const PAYMENT_OPEN_ORDER_UNIQUE_SQL: &str =
     include_str!("../../../migrations/0064_payment_open_order_unique.sql");
+const KEYWORD_TITLE_CASE_UNIQUE_SQL: &str =
+    include_str!("../../../migrations/0065_keyword_title_case_unique.sql");
 
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past. 自然日口径是北京时间（UTC+8），不是 DB 时区的
@@ -550,6 +552,7 @@ impl PostgresRedisStorage {
             ("0062_drop_legacy_menu", DROP_LEGACY_MENU_SQL),
             ("0063_drop_legacy_start_hint", DROP_LEGACY_START_HINT_SQL),
             ("0064_payment_open_order_unique", PAYMENT_OPEN_ORDER_UNIQUE_SQL),
+            ("0065_keyword_title_case_unique", KEYWORD_TITLE_CASE_UNIQUE_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -4628,20 +4631,23 @@ impl StorageRepository for PostgresRedisStorage {
         let kind = if delta_cents > 0 { "admin_credit" } else { "admin_debit" };
         let mut tx = self.pg.begin().await.map_err(db_err)?;
         let current = Self::lock_wallet(&mut tx, tg_user_id).await?;
-        if !Self::insert_ledger(&mut tx, tx_id, tg_user_id, kind, balance, delta_cents, memo).await? {
-            // Replayed request id: already applied once.
-            tx.rollback().await.map_err(db_err)?;
-            return self.get_wallet(tg_user_id).await;
-        }
+        // M-12：先校验余额再写 ledger（以前先 insert_ledger 再校验，被拒时靠事务回滚
+        // 抹掉 ledger 行；提前校验让「余额不足」不会先占住 tx_id 再回滚）。
         let available = match balance {
             BalanceKind::Ad => current.ad_balance_cents,
             BalanceKind::Earning => current.earning_balance_cents,
         };
         if available + delta_cents < 0 {
+            tx.rollback().await.map_err(db_err).ok();
             return Err(SousouError::InsufficientBalance {
                 required: -delta_cents,
                 available,
             });
+        }
+        if !Self::insert_ledger(&mut tx, tx_id, tg_user_id, kind, balance, delta_cents, memo).await? {
+            // Replayed request id: already applied once.
+            tx.rollback().await.map_err(db_err)?;
+            return self.get_wallet(tg_user_id).await;
         }
         let sql = match balance {
             // A manual ad credit is an offline top-up, so it counts as recharge.
@@ -6375,7 +6381,7 @@ impl StorageRepository for PostgresRedisStorage {
     async fn upsert_keyword(&self, title: &str, money_cents: i64, enabled: bool) -> Result<Keyword> {
         let row = sqlx::query(
             "INSERT INTO keywords (title, money_cents, enabled) VALUES ($1, $2, $3) \
-             ON CONFLICT (title) DO UPDATE SET money_cents = EXCLUDED.money_cents, enabled = EXCLUDED.enabled, updated_at = NOW() \
+             ON CONFLICT ((lower(title))) DO UPDATE SET money_cents = EXCLUDED.money_cents, enabled = EXCLUDED.enabled, updated_at = NOW() \
              RETURNING *",
         )
         .bind(title.trim())
@@ -6469,7 +6475,7 @@ impl StorageRepository for PostgresRedisStorage {
             return Ok(true);
         }
         sqlx::query(
-            "UPDATE discovery_links SET provider = $3, title = $5, member_count = $6, kind = $7, updated_at = NOW() \
+            "UPDATE discovery_links SET provider = $3, title = $5, member_count = $6, kind = $7, discovered_at = NOW(), updated_at = NOW() \
              WHERE keyword = $1 AND source = $2 AND username = $4",
         )
         .bind(&link.keyword)
@@ -7091,7 +7097,7 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO bot_jobs
                 (bot_username, chat_id, job_kind, dedupe_key, search_task_id, payload, run_at, state)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-            ON CONFLICT (dedupe_key) DO UPDATE SET dedupe_key = EXCLUDED.dedupe_key
+            ON CONFLICT (dedupe_key) DO NOTHING
             RETURNING *
             "#,
         )
@@ -7103,10 +7109,25 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(payload)
         .bind(job.run_at)
         .bind(state)
-        .fetch_one(&self.pg)
+        .fetch_optional(&self.pg)
         .await
         .map_err(db_err)?;
-        Ok(Self::row_to_bot_job(&row))
+        if let Some(row) = row {
+            return Ok(Self::row_to_bot_job(&row));
+        }
+        // M-12：dedupe_key 冲突（DO NOTHING 未返回行）时读回既有 job —— 与 memory 后端
+        // 「同 dedupe_key 返回既有行」语义一致；以前用 DO UPDATE SET dedupe_key=... 既
+        // 命中这一步又要写一版新行（MVCC 死元组/行膨胀）。
+        let key = job.dedupe_key.as_deref().unwrap_or("").trim();
+        if key.is_empty() {
+            return Err(SousouError::Storage("bot job dedupe conflict without dedupe_key".into()));
+        }
+        let existing = sqlx::query("SELECT * FROM bot_jobs WHERE dedupe_key = $1")
+            .bind(key)
+            .fetch_one(&self.pg)
+            .await
+            .map_err(db_err)?;
+        Ok(Self::row_to_bot_job(&existing))
     }
 
     async fn bot_job_exists_by_dedupe_key(&self, dedupe_key: &str) -> Result<bool> {

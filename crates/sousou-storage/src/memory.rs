@@ -2914,21 +2914,20 @@ impl StorageRepository for MemoryStorage {
             }
         }
         let tx_id = format!("epusdt:{}", trade_id);
-        if !self.seen_txs.contains_key(&tx_id) {
-            self.seen_txs.insert(tx_id.clone(), true);
-            {
-                let mut wallet = self.wallet_mut(order.tg_user_id);
-                wallet.ad_balance_cents += credit_cents;
-                wallet.total_recharged_cents += credit_cents;
-            }
-            self.bump_ledger(
-                &tx_id,
-                order.tg_user_id,
-                "usdt_deposit",
-                BalanceKind::Ad,
-                credit_cents,
-                &format!("{} recharge {}", order.provider, trade_id),
-            );
+        // X-15：用 push_ledger 的「首次插入才为 true」语义（对应 PG insert_ledger 的 fresh），
+        // 只有真的新记一笔账才加余额 —— 以前先手动插 seen_txs 再 bump_ledger（合并语义），
+        // 同一 trade_id 二次结算会把余额加两遍而账本行被合并成一笔（金额掩盖重复）。
+        if self.push_ledger(
+            &tx_id,
+            order.tg_user_id,
+            "usdt_deposit",
+            BalanceKind::Ad,
+            credit_cents,
+            &format!("{} recharge {}", order.provider, trade_id),
+        ) {
+            let mut wallet = self.wallet_mut(order.tg_user_id);
+            wallet.ad_balance_cents += credit_cents;
+            wallet.total_recharged_cents += credit_cents;
         }
         order.status = "paid".to_string();
         order.trade_id = Some(trade_id.to_string());
