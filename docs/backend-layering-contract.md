@@ -140,6 +140,12 @@ capabilities/<能力标识>/
 
 ## 9. 架构校验规则
 
+0. **依赖方向护栏（2026-12-27 起，已落地为测试）**：`crates/sousou-core/tests/core_contract/architecture_layers.rs`（G-1）解析 10 个 `Cargo.toml`，断言正式依赖边只能向下（crate 边清单见该文件 `ALLOWED`）。
+   - 既有违规边（V1 `admin→bot` 等）登记在 `KNOWN_VIOLATIONS` 白名单，**白名单只减不增**（删一条 = 修完一条，同时断言该边确实消失）。
+   - **任何新增的违规依赖边会直接 fail 测试**；`sousou-core` 必须是纯叶节点；`dev-dependencies` 不得用于绕过分层。
+   - 改动分层时：先改本文 §4，再同步 `ALLOWED` / `KNOWN_VIOLATIONS`。
+   - 当前违规清单与工单映射见 `.alma/audit/sousou-2026-12-26/00-merged-work-orders.md`（G-1 / A-4 等）。
+
 1. **单一目录**：能力、动作、动态变量、按钮模板、命令入口不得在页面函数、接入层、`body_vars.rs`、后台 JS 各自维护第二份清单（现状：命令/动态变量由 manifest 聚合，页面/动作由 `capabilities/dispatch.rs` 统一分发）。
 2. **未知引用拦截**：变量、字段、动作、触发、插件不存在时，保存/发布/运行时均报错。
 3. **上下文校验**：动态变量/动作声明上下文要求；缺失时给出明确空态/禁用/提示，不静默失败。

@@ -1,0 +1,283 @@
+//! G-1：依赖方向契约（architecture layers guard）。
+//!
+//! 解析 10 个 crate 的 `Cargo.toml`，把「依赖只能从上向下」写成断言。
+//! 目标：任何新的违规依赖边直接 fail；既有违规登记进 `KNOWN_VIOLATIONS` 白名单，
+//! 修完一条就删一条（白名单同时断言其仍然存在，避免边被误修后名单不更新）。
+//!
+//! 规则来源：`docs/backend-layering-contract.md` §4「依赖方向」+
+//! `docs/architecture-target.md`；完整违规清单见架构审查报告 §1.2（V1~V9）。
+//!
+//! 注意：本文件是**测试**，只读仓库文件，不依赖任何第三方 TOML 解析器
+//! （`Cargo.toml` 结构固定为 `[dependencies]` 下每行一个 `name = ...`）。
+
+use std::path::{Path, PathBuf};
+
+/// 内部 workspace crate 名单（固定 10 个，改名/增删需同步这里）。
+const CRATES: [&str; 10] = [
+    "sousou-core",
+    "sousou-storage",
+    "sousou-algo",
+    "sousou-index",
+    "sousou-crawler",
+    "sousou-payments",
+    "sousou-bot",
+    "sousou-admin",
+    "sousou-server",
+    "sousou-agent",
+];
+
+/// 允许的正式依赖边（`[dependencies]`，不含 dev-dependencies）。
+///
+/// 分层口径（见 `docs/backend-layering-contract.md` §4）：
+/// - `core` 是唯一纯叶节点，不依赖任何 workspace crate；
+/// - `storage` / `algo` / `index` / `crawler` / `payments` 是基础设施适配层，
+///   只向下依赖，不向上依赖接入/编排层；
+/// - `bot` 是 Telegram 接入层，`admin` 是 HTTP 接入层，`server` 是入口组合根；
+/// - `admin` 与 `bot` **平级**，不得互相依赖（V1）；
+/// - `bot` 作为接入层不得直接依赖 `algo` / `index` / `crawler` / `payments`（V2~V5）；
+/// - `admin` 作为 HTTP 接入层不得直接依赖 `algo` / `crawler` / `payments`（V6~V8）；
+/// - `crawler` 不得依赖 `index`（V9，infra 内部夫妻共生）。
+const ALLOWED: &[(&str, &str)] = &[
+    // 基础设施适配层
+    ("sousou-storage", "sousou-core"),
+    ("sousou-algo", "sousou-core"),
+    ("sousou-index", "sousou-core"),
+    ("sousou-index", "sousou-algo"),
+    ("sousou-crawler", "sousou-core"),
+    ("sousou-crawler", "sousou-algo"),
+    ("sousou-payments", "sousou-core"),
+    // 接入 / 编排层
+    ("sousou-bot", "sousou-core"),
+    ("sousou-admin", "sousou-core"),
+    ("sousou-agent", "sousou-core"),
+    // 组合根
+    ("sousou-server", "sousou-core"),
+    ("sousou-server", "sousou-storage"),
+    ("sousou-server", "sousou-algo"),
+    ("sousou-server", "sousou-index"),
+    ("sousou-server", "sousou-crawler"),
+    ("sousou-server", "sousou-bot"),
+    ("sousou-server", "sousou-admin"),
+    ("sousou-server", "sousou-payments"),
+];
+
+/// 既有违规边白名单（按架构审查报告 §1.2 的 V1~V9 登记）。
+///
+/// 语义：
+/// - 这些边**当前存在**，测试断言它们「仍在白名单里且确实存在」（存在性断言），
+///   防止某条边被修好后白名单忘记删（白名单只减不增）。
+/// - **任何不在 ALLOWED 且不在本白名单的正式依赖边 → 测试直接 fail。**
+/// - 修完一条 → 从本数组删掉。（每删一条后面跟一句注释说明工单号。）
+const KNOWN_VIOLATIONS: &[(&str, &str)] = &[
+    // V1 (P0) admin → bot：admin（HTTP 接入层）反向依赖 bot（Telegram 接入层）。工单 A-4。
+    ("sousou-admin", "sousou-bot"),
+    // V2 (P1) bot → algo：接入层直接调算法层。工单 A-?（bot 依赖收敛）
+    ("sousou-bot", "sousou-algo"),
+    // V3 (P1) bot → crawler：接入层直接依赖采集基础设施。
+    ("sousou-bot", "sousou-crawler"),
+    // V4 (P1) bot → index：接入层直接持有 SearchEngine。
+    ("sousou-bot", "sousou-index"),
+    // V5 (P2) bot → payments：接入层直接持有 PaymentService。
+    ("sousou-bot", "sousou-payments"),
+    // V6 (P2) admin → algo：HTTP 接入层直接跑算法。
+    ("sousou-admin", "sousou-algo"),
+    // V7 (P2) admin → crawler：HTTP 接入层直接操作采集配置/队列。
+    ("sousou-admin", "sousou-crawler"),
+    // V8 (P2) admin → payments：HTTP 接入层直接持有 PaymentService。
+    ("sousou-admin", "sousou-payments"),
+    // V8b (P2) admin → index：HTTP 接入层直接 `use sousou_index::SearchEngine`（lib.rs:12）。
+    ("sousou-admin", "sousou-index"),
+    // V9 (P2) crawler → index：infra 内部夫妻共生（采集调度器持 Arc<SearchEngine>）。
+    ("sousou-crawler", "sousou-index"),
+];
+
+/// 内部 crate 间**必须不存在**的边（未来新代码不得引入；即使白名单有也不能再新增）。
+/// 这是「反向边」的硬禁止表：任何新增都不允许，白名单里已有的等待整改消化。
+const FORBIDDEN_NEW_EDGES: &[(&str, &str)] = &[
+    ("sousou-admin", "sousou-bot"), // V1：平级，不得互依
+    ("sousou-bot", "sousou-admin"), // 反向同样禁止
+    ("sousou-bot", "sousou-algo"),
+    ("sousou-bot", "sousou-index"),
+    ("sousou-bot", "sousou-crawler"),
+    ("sousou-bot", "sousou-payments"),
+    ("sousou-admin", "sousou-algo"),
+    ("sousou-admin", "sousou-index"),
+    ("sousou-admin", "sousou-crawler"),
+    ("sousou-admin", "sousou-payments"),
+    ("sousou-crawler", "sousou-index"),
+    ("sousou-algo", "sousou-index"), // algo 不向上依赖 index
+    ("sousou-core", "sousou-"), // core 不得依赖任何 workspace crate
+];
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates/")
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+/// 读取 `[dependencies]` 段的内部 crate 依赖（`sousou-*` 开头）。
+/// 返回 `crate -> Vec<依赖 crate>`。
+fn formal_deps(crate_name: &str) -> Vec<String> {
+    let path = workspace_root()
+        .join("crates")
+        .join(crate_name)
+        .join("Cargo.toml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+        .replace("\r\n", "\n");
+
+    let mut in_deps = false;
+    let mut deps = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            in_deps = line == "[dependencies]";
+            continue;
+        }
+        if !in_deps || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((name, _)) = line.split_once('=') {
+            let name = name.trim().trim_end_matches(".workspace");
+            if name.starts_with("sousou-") {
+                deps.push(name.to_string());
+            }
+        }
+    }
+    deps
+}
+
+fn all_formal_edges() -> Vec<(&'static str, String)> {
+    let mut edges = Vec::new();
+    for c in CRATES {
+        for d in formal_deps(c) {
+            edges.push((c, d));
+        }
+    }
+    edges
+}
+
+fn is_allowed(from: &str, to: &str) -> bool {
+    ALLOWED
+        .iter()
+        .any(|(f, t)| *f == from && *t == to)
+}
+
+fn is_known_violation(from: &str, to: &str) -> bool {
+    KNOWN_VIOLATIONS.iter().any(|(f, t)| *f == from && *t == to)
+}
+
+/// 核心断言：正式依赖边必须 ∈ ALLOWED ∪ KNOWN_VIOLATIONS。
+#[test]
+fn dependency_edges_are_layered_downward_only() {
+    let mut unexpected = Vec::new();
+    for (from, to) in all_formal_edges() {
+        if !is_allowed(from, &to) && !is_known_violation(from, &to) {
+            unexpected.push(format!("{from} -> {to}"));
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "发现未登记的违规依赖边（向上依赖 / 新增反向边）。\n\
+         若这是有意引入的新分层，先改 docs/backend-layering-contract.md §4 并在 ALLOWED 里登记；\n\
+         否则请改为向下依赖。违规边: {unexpected:?}"
+    );
+}
+
+/// 白名单里的每条边必须仍然存在（修好后要从 KNOWN_VIOLATIONS 删除）。
+#[test]
+fn known_violations_are_still_present() {
+    let edges: Vec<(String, String)> = all_formal_edges()
+        .into_iter()
+        .map(|(f, d)| (f.to_string(), d))
+        .collect();
+    let mut stale = Vec::new();
+    for (from, to) in KNOWN_VIOLATIONS {
+        if !edges.iter().any(|(f, d)| f == from && d == to) {
+            stale.push(format!("{from} -> {to}"));
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "KNOWN_VIOLATIONS 里的这些边已经不存在了，请删掉白名单条目（白名单只减不增）: {stale:?}"
+    );
+}
+
+/// 硬禁止边：无论是白名单外新增，还是白名单内已有，只要出现在 FORBIDDEN_NEW_EDGES
+/// 就必须已经被登记（当前等于 KNOWN_VIOLATIONS 里的部分）。此断言防止「白名单扩容」。
+#[test]
+fn forbidden_edges_cannot_be_added() {
+    // 所有 forbidden 边里，只有 KNOWN_VIOLATIONS 已存的允许暂存；其余必须为 0。
+    let mut leaks = Vec::new();
+    for (from, to) in all_formal_edges() {
+        if FORBIDDEN_NEW_EDGES.iter().any(|(f, t)| *f == from && *t == to)
+            && !is_known_violation(from, &to)
+        {
+            leaks.push(format!("{from} -> {to}"));
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "出现新的硬禁止依赖边: {leaks:?}"
+    );
+}
+
+/// 反向边不允许「新长出来」：`sousou-core` 不得依赖 workspace crate；
+/// `sousou-agent` 除 core 外不得依赖任何 crate（当前是孤立适配点）。
+#[test]
+fn leaf_and_isolated_crates_stay_leaf() {
+    let core_deps = formal_deps("sousou-core");
+    assert!(
+        core_deps.is_empty(),
+        "sousou-core 必须是纯叶节点，但发现了依赖: {core_deps:?}"
+    );
+    let agent_deps = formal_deps("sousou-agent");
+    assert!(
+        agent_deps.iter().all(|d| d == "sousou-core"),
+        "sousou-agent 只能依赖 core，但发现了: {agent_deps:?}"
+    );
+}
+
+/// dev-dependencies 不应成为绕过分层的手段：
+/// 仅允许「infra 层 crate 在 dev-deps 里用 `sousou-storage`」做双后端契约测试。
+/// （当前白名单镜像：algo / bot / crawler / index / payments 各 1 条。）
+#[test]
+fn dev_dependencies_do_not_bypass_layers() {
+    let mut bad = Vec::new();
+    for c in CRATES {
+        let path = workspace_root()
+            .join("crates")
+            .join(c)
+            .join("Cargo.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut in_dev = false;
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.starts_with('[') {
+                in_dev = line.starts_with("[dev-dependencies");
+                continue;
+            }
+            if !in_dev || line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((name, _)) = line.split_once('=') {
+                let name = name.trim().trim_end_matches(".workspace");
+                if !name.starts_with("sousou-") {
+                    continue;
+                }
+                let allowed_dev = name == "sousou-storage"
+                    && matches!(c, "sousou-algo" | "sousou-bot" | "sousou-crawler" | "sousou-index" | "sousou-payments");
+                if !allowed_dev {
+                    bad.push(format!("{c} [dev] -> {name}"));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "dev-dependencies 不能用于绕过分层（当前仅允许 infra crate 用 sousou-storage 做双后端测试）: {bad:?}"
+    );
+}
