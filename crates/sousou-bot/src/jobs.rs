@@ -103,13 +103,27 @@ pub fn spawn_worker(
     });
 }
 
+/// S-5：`lease_owner` 必须能区分「哪个进程」在消费，多 notifier / 多节点共享同一
+/// `bot_jobs` 队列时只写 `bot:{username}` 会让所有进程的租约身份相同，无法定位
+/// 卡住的 worker。进程级后缀 = `SOUSOU_NODE_ROLES`（节点角色声明）+ 进程 id，
+/// 同一进程内所有 worker 复用同一后缀（按 (bot_username, pid) 缓存，不每次领取重建）。
+fn worker_owner(bot_username: &str) -> String {
+    static NODE_SUFFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let suffix = NODE_SUFFIX.get_or_init(|| {
+        let roles = sousou_core::NodeRoleSet::from_env().describe().join(",");
+        let roles = if roles.is_empty() { "all".to_string() } else { roles };
+        format!("{roles}#{}", std::process::id())
+    });
+    format!("bot:{bot_username}:{suffix}")
+}
+
 async fn worker_loop(
     bot: TgBot,
     engine: Arc<SearchEngine>,
     bot_username: String,
     shutdown: watch::Receiver<bool>,
 ) {
-    let owner = format!("bot:{bot_username}");
+    let owner = worker_owner(&bot_username);
     loop {
         if *shutdown.borrow() {
             break;

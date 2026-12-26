@@ -4,11 +4,12 @@
 //! the single ActionRegistry. No legacy capability/module mapping is consulted.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 use serde_json::Value;
 use sousou_core::action::{
-    ActionEffect, OrchestrationCatalog, VariableDef, VariableInputBinding, VariableTemplate,
-    VariableTemplateTarget,
+    ActionEffect, ContractViolation, OrchestrationCatalog, VariableDef, VariableInputBinding,
+    VariableTemplate, VariableTemplateTarget,
 };
 use sousou_core::ids::{PageId};
 use sousou_core::menu::contract::{ButtonBinding, MenuDoc};
@@ -90,6 +91,27 @@ fn validate_inputs(def: &sousou_core::action::ActionDef, inputs: &BTreeMap<Strin
     Ok(())
 }
 
+/// Tokens minted while rendering one page. Nothing is written to storage until
+/// the whole page is built, so one render costs one write pass (`join_all`)
+/// instead of one storage round-trip per button interleaved with the build.
+type PendingInteractions = Vec<interaction::PendingInteraction>;
+
+fn pending_token(
+    pending: &mut PendingInteractions,
+    preview: bool,
+    payload: InteractionPayload,
+) -> String {
+    let ttl = if preview {
+        interaction::PREVIEW_INTERACTION_TOKEN_TTL_MS
+    } else {
+        interaction::INTERACTION_TOKEN_TTL_MS
+    };
+    let item = interaction::mint_pending_with_ttl(payload, ttl);
+    let token = item.token.clone();
+    pending.push(item);
+    token
+}
+
 async fn template_button(
     ctx: &BotRuntimeContext,
     doc: &MenuDoc,
@@ -102,7 +124,11 @@ async fn template_button(
     template: &VariableTemplate,
     row: &BTreeMap<String, Value>,
     row_index: u32,
+    pending: &mut PendingInteractions,
 ) -> Option<ButtonSpec> {
+    // The write itself happens once per render (see `store_pending`); `ctx` is
+    // still needed for the preview TTL.
+    let preview = ctx.preview;
     let label = template
         .label_field
         .as_deref()
@@ -118,8 +144,9 @@ async fn template_button(
                 inputs.insert(input_key.clone(), value);
             }
             let preview_inputs = inputs.clone();
-            let token = interaction::store(
-                ctx,
+            let token = pending_token(
+                pending,
+                preview,
                 InteractionPayload::ActionInvocation {
                     action_id: action_id.to_string(),
                     inputs,
@@ -130,7 +157,7 @@ async fn template_button(
                     chat_id,
                     expires_at_unix_ms: 0,
                 },
-            ).await;
+            );
             Some(source(
                 ButtonSpec::callback(label, format!("mi:{token}"))
                     .with_preview_action(action_id.to_string(), preview_inputs),
@@ -208,9 +235,12 @@ async fn next_page_button(
     next_inputs: &BTreeMap<String, Value>,
     uid: i64,
     chat_id: i64,
+    pending: &mut PendingInteractions,
 ) -> ButtonSpec {
-    let token = interaction::store(
-        ctx,
+    let preview = ctx.preview;
+    let token = pending_token(
+        pending,
+        preview,
         InteractionPayload::RegionContinuation {
             page_id: page_id.to_string(),
             region_key: variable_key.to_string(),
@@ -219,7 +249,7 @@ async fn next_page_button(
             chat_id,
             expires_at_unix_ms: 0,
         },
-    ).await;
+    );
     ButtonSpec::callback("下一页", format!("mi:{token}"))
         .with_menu_source(None, Some(variable_key), template_key, None)
         .with_preview_inputs(next_inputs.clone())
@@ -268,6 +298,7 @@ async fn variable_rows(
     template: &VariableTemplate,
     runtime_inputs: Option<&BTreeMap<String, Value>>,
     cache: &mut BTreeMap<String, ActionOutcome>,
+    pending: &mut PendingInteractions,
 ) -> Result<(Vec<Vec<ButtonSpec>>, Option<BTreeMap<String, Value>>), String> {
     let reward = NoReward;
     let env = region_env(ctx, uid, chat_id, display_name, page_id, &variable.key, &reward);
@@ -303,6 +334,7 @@ async fn variable_rows(
         for row in chunk {
             if let Some(button) = template_button(
                 ctx, doc, page_id, &variable.key, button_id, button_label, uid, chat_id, template, row, source_index,
+                pending,
             ).await {
                 line.push(button);
             }
@@ -375,6 +407,46 @@ pub async fn body_refresh_inputs(
     out
 }
 
+/// `MenuDoc::validate` walks every page and button against the whole catalog on
+/// each render, yet the answer only changes when the doc text changes. Key the
+/// verdict on a stable FNV-1a digest of the serialized doc (renders see a freshly
+/// parsed `MenuDoc` with no revision number attached — `EffectiveMenu.revision`
+/// is not threaded through `render_page_with_state`). The cache is a single-slot
+/// memo so a stale entry can never be reused after a save.
+fn doc_digest(doc: &MenuDoc) -> u64 {
+    match serde_json::to_string(doc) {
+        Ok(text) => fnv1a(&text),
+        // Unserializable doc: fall back to hashing the debug shape so the entry
+        // is still only reused for the same in-memory doc instance.
+        Err(_) => fnv1a(&format!("{doc:?}")),
+    }
+}
+
+fn validate_doc_cached(doc: &MenuDoc, catalog: &OrchestrationCatalog) -> Result<(), String> {
+    static LAST_VALIDATED: Mutex<Option<(u64, Vec<ContractViolation>)>> = Mutex::new(None);
+    let key = doc_digest(doc);
+    if let Some(cached) = LAST_VALIDATED
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone()))
+    {
+        return if cached.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("MenuDoc validation failed: {cached:?}"))
+        };
+    }
+    let issues = doc.validate(catalog);
+    if let Ok(mut slot) = LAST_VALIDATED.lock() {
+        *slot = Some((key, issues.clone()));
+    }
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("MenuDoc validation failed: {issues:?}"))
+    }
+}
+
 /// Render one persisted MenuDoc page (no runtime region overrides).
 pub async fn render_page(
     ctx: &BotRuntimeContext,
@@ -402,14 +474,12 @@ pub async fn render_page_with_state(
     chat_id: Option<i64>,
     runtime_inputs: &BTreeMap<String, BTreeMap<String, Value>>,
 ) -> Result<PageView, String> {
-    let issues = doc.validate(catalog);
-    if !issues.is_empty() {
-        return Err(format!("MenuDoc validation failed: {issues:?}"));
-    }
+    validate_doc_cached(doc, catalog)?;
     let chat_id = chat_id.unwrap_or(uid);
     let pid = PageId::new(page_id);
     let page = doc.page(&pid).ok_or_else(|| format!("page not found: {page_id}"))?;
     let mut producer_cache: BTreeMap<String, ActionOutcome> = BTreeMap::new();
+    let mut pending: PendingInteractions = Vec::new();
     let body_vars = collect_body_variables(
         ctx, catalog, registry, page, page_id, uid, chat_id, display_name, runtime_inputs, &mut producer_cache,
     ).await?;
@@ -438,8 +508,9 @@ pub async fn render_page_with_state(
                     );
                 }
                 ButtonBinding::Action { action_id } => {
-                    let token = interaction::store(
-                        ctx,
+                    let token = pending_token(
+                        &mut pending,
+                        ctx.preview,
                         InteractionPayload::ActionInvocation {
                             action_id: action_id.to_string(),
                             inputs: BTreeMap::new(),
@@ -450,7 +521,7 @@ pub async fn render_page_with_state(
                             chat_id,
                             expires_at_unix_ms: 0,
                         },
-                    ).await;
+                    );
                     line.push(
                         ButtonSpec::callback(button.label.clone(), format!("mi:{token}"))
                             .with_menu_source(Some(button.id.as_str()), None, None, None)
@@ -475,7 +546,7 @@ pub async fn render_page_with_state(
                     let overrides = runtime_inputs.get(variable_key);
                     let (region_rows, next_inputs) = variable_rows(
                         ctx, doc, catalog, registry, page_id, button.id.as_str(), &button.label, uid, chat_id, display_name,
-                        variable, template, overrides, &mut producer_cache,
+                        variable, template, overrides, &mut producer_cache, &mut pending,
                     ).await?;
                     rows.extend(region_rows);
                     if variable.pagination && emitted_controls.insert(variable_key.clone()) {
@@ -484,6 +555,7 @@ pub async fn render_page_with_state(
                             merged.extend(next);
                             rows.push(vec![next_page_button(
                                 ctx, page_id, variable_key, Some(template.key.as_str()), &merged, uid, chat_id,
+                                &mut pending,
                             ).await]);
                         }
                     }
@@ -507,10 +579,12 @@ pub async fn render_page_with_state(
         ).await? {
             let mut merged = runtime_inputs.get(key).cloned().unwrap_or_default();
             merged.extend(next);
-            rows.push(vec![next_page_button(ctx, page_id, key, None, &merged, uid, chat_id).await]);
+            rows.push(vec![next_page_button(ctx, page_id, key, None, &merged, uid, chat_id, &mut pending).await]);
             emitted_controls.insert(key.clone());
         }
     }
+    // One write pass for every interaction token this page minted.
+    interaction::store_pending(ctx, pending).await;
     let title = if page.title.trim().is_empty() { page_id.to_string() } else { page.title.clone() };
     let body = if body.trim().is_empty() { title.clone() } else { body };
     Ok(PageView::new(title, body).with_rows(rows))

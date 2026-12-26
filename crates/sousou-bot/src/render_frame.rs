@@ -167,9 +167,13 @@ async fn wrap_webapp_url(
     trace: &TrafficRef,
     entry_kind: EntryKind,
     raw_url: &str,
+    cache: &mut HashMap<String, String>,
 ) -> String {
     if !builder.is_live() {
         return raw_url.to_string();
+    }
+    if let Some(hit) = cache.get(raw_url) {
+        return hit.clone();
     }
     let Ok(mut url) = url::Url::parse(raw_url) else {
         return raw_url.to_string();
@@ -177,7 +181,7 @@ async fn wrap_webapp_url(
     if !matches!(url.scheme(), "http" | "https") || url.query_pairs().any(|(k, _)| k == "traffic_token") {
         return raw_url.to_string();
     }
-    match builder
+    let wrapped = match builder
         .mint_token(
             actor,
             trace,
@@ -198,10 +202,17 @@ async fn wrap_webapp_url(
             warn!("webapp traffic token mint failed: {e}");
             raw_url.to_string()
         }
-    }
+    };
+    cache.insert(raw_url.to_string(), wrapped.clone());
+    wrapped
 }
 
 /// 把 PageView 中的所有外链/深链统一包成可追踪链接。渲染器自身保持纯函数。
+///
+/// 三个步骤：先收集所有需要签发 token 的按钮 URL 去重，再并发签发（一页 20 个外链
+/// 原本是 20 次串行 DB 事务），最后回填到按钮。token 字符串由 `TrafficToken::new`
+/// 在调用方生成、`create_traffic_tokens` 只做 INSERT（不回填 id），因此并发签发不改变
+/// 语义：每条链接仍各自拿到一枚新 token，只是 DB 往返互相重叠。
 pub async fn track_page_view(
     builder: &TrafficLinkBuilder<'_>,
     actor: &ActorContext,
@@ -213,28 +224,45 @@ pub async fn track_page_view(
         return page;
     }
     let mut cache: HashMap<String, String> = HashMap::new();
+    // 阶段一：收集需要 wrap 的 Url 按钮（去重，保留首次出现顺序）。
+    let mut raw_urls: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for row in &page.rows {
+        for button in row {
+            if button.kind == ButtonKind::Url && seen.insert(button.target.clone()) {
+                raw_urls.push(button.target.clone());
+            }
+        }
+    }
+    // 阶段二：并发 wrap（同一 URL 只 mint 一次）。
+    if !raw_urls.is_empty() {
+        let jobs = raw_urls.iter().map(|raw| async move {
+            let wrapped = match builder.wrap_url(actor, trace, raw, entry_kind).await {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!("traffic button wrap failed: {e}");
+                    raw.clone()
+                }
+            };
+            (raw.clone(), wrapped)
+        });
+        for (raw, wrapped) in futures::future::join_all(jobs).await {
+            cache.insert(raw, wrapped);
+        }
+    }
+    // 阶段三：回填按钮目标；WebApp 按钮走带缓存的签发。
     for row in &mut page.rows {
         for button in row.iter_mut() {
             match button.kind {
                 ButtonKind::Url => {
-                    let raw = button.target.clone();
-                    if let Some(hit) = cache.get(&raw) {
+                    if let Some(hit) = cache.get(&button.target) {
                         button.target = hit.clone();
-                    } else {
-                        let wrapped = match builder.wrap_url(actor, trace, &raw, entry_kind).await {
-                            Ok(v) => v,
-                            Err(e) => {
-                                warn!("traffic button wrap failed: {e}");
-                                raw.clone()
-                            }
-                        };
-                        cache.insert(raw, wrapped.clone());
-                        button.target = wrapped;
                     }
                 }
                 ButtonKind::WebApp => {
                     let raw = button.target.clone();
-                    let wrapped = wrap_webapp_url(builder, actor, trace, entry_kind, &raw).await;
+                    let wrapped =
+                        wrap_webapp_url(builder, actor, trace, entry_kind, &raw, &mut cache).await;
                     button.target = wrapped;
                 }
                 ButtonKind::Callback | ButtonKind::SwitchInline => {}
