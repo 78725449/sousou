@@ -61,6 +61,15 @@
 - 子模块内 `include_str!` / `include_bytes!` 是相对**源文件自身目录**解析的；`sousou-core/tests/fixtures/` 是多个 crate 共用的（`sousou-bot/src/features/mod.rs` 与 docs 都按 `sousou-core/tests/fixtures/...` 引用），**不要移动它**，子模块里用 `../fixtures/...` 引用。
 - CI 的存储双后端作业跑 `cargo test -p sousou-storage --test storage_contract`（带 PG + Redis，覆盖全部 20 个契约测试）。
 
+### 运行测试（已装 cargo-nextest）
+
+- 本机已装 `cargo-nextest 0.9.154`（`~/.cargo/bin/cargo-nextest.exe`）。日常跑测试优先用它：
+  - `cargo nextest run --offline --workspace`（全量 504 个测试约 **19s**，`cargo test` 约 44s）
+  - `cargo nextest run --offline -p sousou-storage`（只测单 crate）
+  - 注意：nextest 跑的是**进程级并行**（默认按 CPU 核数），有共享状态或固定端口的测试需用 `--test-threads 1` 或配置文件限定。
+- nextest 内部会调用 `cargo metadata --all-features`，因此它比 `cargo test` 需要更多 feature 依赖（缺包时先 `cargo fetch`，网络可用后再 `--offline`）。
+- `--doc` 文档测试 nextest 不支持，仍用 `cargo test --doc`。
+
 ## 3. 架构约定（泛化与扩展）
 
 - 四类扩展契约：`VerticalProfile`（垂类）、`SourceAdapter` / `Resolver`（采集源）、`RankingStage` / `FeatureProvider`（排序阶段）、数据驱动维度（`categories` / `facets` / `quick_filters`）。
