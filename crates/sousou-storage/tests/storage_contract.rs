@@ -1,0 +1,63 @@
+//! 双后端契约测试（原 20 个独立集成测试文件，合并为一个测试目标以只链接 1 次）。
+//! 各子模块内容未改动，仍是独立模块（use/helper 不会互相污染）。
+//! PostgreSQL 后端在 TEST_DATABASE_URL/TEST_REDIS_URL 都设置时才启用。
+
+#[path = "storage_contract/adapter_health.rs"]
+mod adapter_health;
+
+#[path = "storage_contract/ads.rs"]
+mod ads;
+
+#[path = "storage_contract/annotations.rs"]
+mod annotations;
+
+#[path = "storage_contract/bot_menu.rs"]
+mod bot_menu;
+
+#[path = "storage_contract/collector.rs"]
+mod collector;
+
+#[path = "storage_contract/crawl_lease.rs"]
+mod crawl_lease;
+
+#[path = "storage_contract/crawl_queue.rs"]
+mod crawl_queue;
+
+#[path = "storage_contract/earning.rs"]
+mod earning;
+
+#[path = "storage_contract/incremental_sync.rs"]
+mod incremental_sync;
+
+#[path = "storage_contract/index_stats.rs"]
+mod index_stats;
+
+#[path = "storage_contract/ledger.rs"]
+mod ledger;
+
+#[path = "storage_contract/notification_chain.rs"]
+mod notification_chain;
+
+#[path = "storage_contract/payment_orders.rs"]
+mod payment_orders;
+
+#[path = "storage_contract/publish.rs"]
+mod publish;
+
+#[path = "storage_contract/rate_limit_budget.rs"]
+mod rate_limit_budget;
+
+#[path = "storage_contract/shared_index_catalog.rs"]
+mod shared_index_catalog;
+
+#[path = "storage_contract/side_effect_queue.rs"]
+mod side_effect_queue;
+
+#[path = "storage_contract/traffic.rs"]
+mod traffic;
+
+#[path = "storage_contract/trends.rs"]
+mod trends;
+
+#[path = "storage_contract/user_profile.rs"]
+mod user_profile;
