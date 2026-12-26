@@ -8,9 +8,9 @@ use sousou_core::menu::contract::{
 };
 use std::collections::BTreeSet;
 
-const CATALOG_JSON: &str = include_str!("fixtures/stage0/orchestration-catalog.json");
-const MENU_DOC_JSON: &str = include_str!("fixtures/stage0/menu-doc.json");
-const MATRIX_JSON: &str = include_str!("fixtures/stage0/migration-matrix.json");
+const CATALOG_JSON: &str = include_str!("../fixtures/stage0/orchestration-catalog.json");
+const MENU_DOC_JSON: &str = include_str!("../fixtures/stage0/menu-doc.json");
+const MATRIX_JSON: &str = include_str!("../fixtures/stage0/migration-matrix.json");
 
 fn load_catalog() -> OrchestrationCatalog {
     serde_json::from_str(CATALOG_JSON).expect("catalog fixture must parse")

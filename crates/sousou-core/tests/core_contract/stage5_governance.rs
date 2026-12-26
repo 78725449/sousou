@@ -4,10 +4,10 @@ use sousou_core::menu::contract::MenuDoc;
 
 #[test]
 fn migrated_v5_manual_menu_snapshot_validates_against_frozen_catalog() {
-    let doc: MenuDoc = serde_json::from_str(include_str!("fixtures/stage5/manual-menu-v5.json"))
+    let doc: MenuDoc = serde_json::from_str(include_str!("../fixtures/stage5/manual-menu-v5.json"))
         .expect("stage5 v5 snapshot must deserialize");
     let catalog: OrchestrationCatalog =
-        serde_json::from_str(include_str!("fixtures/stage0/orchestration-catalog.json"))
+        serde_json::from_str(include_str!("../fixtures/stage0/orchestration-catalog.json"))
             .expect("stage0 catalog fixture");
     let issues = doc.validate(&catalog);
     assert!(issues.is_empty(), "v5 snapshot validation issues: {issues:?}");
