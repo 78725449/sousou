@@ -5122,12 +5122,16 @@ impl StorageRepository for MemoryStorage {
         Ok(out)
     }
 
-    async fn finish_bot_job(&self, id: i64, state: &str, error: &str) -> Result<bool> {
+    async fn finish_bot_job(&self, id: i64, owner: &str, state: &str, error: &str) -> Result<bool> {
         let now = Utc::now();
         let mut rows = self.bot_jobs.write();
         let Some(row) = rows.iter_mut().find(|j| j.id == id) else {
             return Ok(false);
         };
+        // S-1 租约围栏：只有持有当前租约的 owner 才能结束任务（与 pg 侧 `lease_owner = $2` 一致）。
+        if row.lease_owner.as_deref() != Some(owner) {
+            return Ok(false);
+        }
         row.state = state.to_string();
         row.last_error = error.to_string();
         row.lease_owner = None;
@@ -5139,12 +5143,16 @@ impl StorageRepository for MemoryStorage {
         Ok(true)
     }
 
-    async fn retry_bot_job(&self, id: i64, delay_secs: i64) -> Result<bool> {
+    async fn retry_bot_job(&self, id: i64, owner: &str, delay_secs: i64) -> Result<bool> {
         let now = Utc::now();
         let mut rows = self.bot_jobs.write();
         let Some(row) = rows.iter_mut().find(|j| j.id == id) else {
             return Ok(false);
         };
+        // S-1 租约围栏：只允许当前 lease owner 重排任务。
+        if row.lease_owner.as_deref() != Some(owner) {
+            return Ok(false);
+        }
         row.state = "queued".to_string();
         row.run_at = now + Duration::seconds(delay_secs.max(1));
         row.lease_owner = None;
@@ -5948,10 +5956,18 @@ mod hot_window_storage_tests {
         let claimed = storage.claim_due_bot_jobs("bot", "owner", 10, 60).await.unwrap();
         assert_eq!(claimed.len(), 1);
         assert_eq!(claimed[0].state, "processing");
-        storage.retry_bot_job(first.id, 1).await.unwrap();
+        // S-1 租约围栏：非当前 lease owner 不能重排任务。
+        assert!(!storage.retry_bot_job(first.id, "someone-else", 1).await.unwrap());
+        assert!(storage.retry_bot_job(first.id, "owner", 1).await.unwrap());
+        // 重排后 lease_owner 已清空，claim 看 run_at（+1s 才到期）→ 若要再领需先让时间过。
+        // 这里直接验证「已释放租约」语义：此时 finish 因无租约 owner 必须被拒。
+        assert!(!storage.finish_bot_job(first.id, "owner", "done", "").await.unwrap());
+        // 重新 claim（将 run_at 视为到期由 claim 内部判断；这里 wait 1s 后重领，
+        // 或者直接检查：过度到期的 claim 会拿到它）。
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
         let again = storage.claim_due_bot_jobs("bot", "owner", 10, 60).await.unwrap();
-        assert!(again.is_empty());
-        assert!(storage.finish_bot_job(first.id, "done", "").await.unwrap());
+        assert_eq!(again.len(), 1, "retried job should be claimable again");
+        assert!(storage.finish_bot_job(first.id, "owner", "done", "").await.unwrap());
         assert!(storage.mark_group_event_once("bot", -1, "msg:1").await.unwrap());
         assert!(!storage.mark_group_event_once("bot", -1, "msg:1").await.unwrap());
     }

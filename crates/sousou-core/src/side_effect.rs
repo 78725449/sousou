@@ -216,19 +216,19 @@ pub async fn process_due_side_effect_jobs(
         };
         match result {
             Ok(()) => {
-                let _ = storage.finish_bot_job(job.id, "done", "").await;
+                let _ = storage.finish_bot_job(job.id, owner, "done", "").await;
                 outcome.processed += 1;
             }
             Err(e) => {
                 let msg = e.to_string();
                 if job.attempts < SIDE_EFFECT_MAX_ATTEMPTS {
                     // 先保留错误再排下一次重试（retry_bot_job 只改状态/run_at，不清除 last_error）。
-                    let _ = storage.finish_bot_job(job.id, "queued", &msg).await;
+                    let _ = storage.finish_bot_job(job.id, owner, "queued", &msg).await;
                     let delay = 5 * job.attempts.max(1) as i64;
-                    let _ = storage.retry_bot_job(job.id, delay).await;
+                    let _ = storage.retry_bot_job(job.id, owner, delay).await;
                     outcome.retried += 1;
                 } else {
-                    let _ = storage.finish_bot_job(job.id, "failed", &msg).await;
+                    let _ = storage.finish_bot_job(job.id, owner, "failed", &msg).await;
                     outcome.failed += 1;
                 }
             }

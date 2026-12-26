@@ -443,9 +443,31 @@ pub struct PostgresRedisStorage {
 }
 
 impl PostgresRedisStorage {
+    /// 默认连接池上限（P-9：保留 `connect` 两参签名，测试与旧调用点不受影响）。
+    pub const DEFAULT_MAX_CONNECTIONS: u32 = 16;
+
+    /// 与 `AppConfig::database_max_connections` 同一 env / 同一 clamp 规则；
+    /// `connect_or_fallback` 走两参 `connect` 时也能生效。
+    fn pool_size_from_env() -> u32 {
+        std::env::var("DATABASE_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map(|v| v.clamp(1, 200))
+            .unwrap_or(Self::DEFAULT_MAX_CONNECTIONS)
+    }
+
     pub async fn connect(database_url: &str, redis_url: &str) -> Result<Self> {
+        Self::connect_with_pool_size(database_url, redis_url, Self::pool_size_from_env()).await
+    }
+
+    /// P-9：可配置连接池上限（`AppConfig::database_max_connections`，见 `DATABASE_MAX_CONNECTIONS`）。
+    pub async fn connect_with_pool_size(
+        database_url: &str,
+        redis_url: &str,
+        max_connections: u32,
+    ) -> Result<Self> {
         let pg = PgPoolOptions::new()
-            .max_connections(16)
+            .max_connections(max_connections.clamp(1, 200))
             .acquire_timeout(Duration::from_secs(4))
             .connect(database_url)
             .await
@@ -3404,66 +3426,77 @@ impl StorageRepository for PostgresRedisStorage {
         let now = Utc::now();
         let mut touched_tasks: Vec<i64> = Vec::new();
         let mut tx = self.pg.begin().await.map_err(db_err)?;
+        // P-6：先收集需要回写时间线的 search_task（保持「每个 search_callback 事件一次」的重数），
+        // 再统一做一次 `unnest($1)` 聚合 UPDATE，避免逐条 UPDATE 往返。
         for event in events {
-            let occurred_at = event.occurred_at.unwrap_or(now);
-            let received_at = event.received_at.unwrap_or(now);
-            sqlx::query(
-                r#"
-                INSERT INTO traffic_events
-                    (event_type, occurred_at, received_at, tg_user_id, identity_source,
-                     traffic_token, search_task_id, order_id, campaign_id, entry_kind, surface,
-                     bot_username, source_chat_id, source_group_id, target_kind, target_ref,
-                     target_url, placement, rank_position, query_norm, matched_keyword_norm,
-                     attribution_level, meta, dedupe_key)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
-                ON CONFLICT DO NOTHING
-                "#,
-            )
-            .bind(&event.event_type)
-            .bind(occurred_at)
-            .bind(received_at)
-            .bind(event.tg_user_id)
-            .bind(&event.identity_source)
-            .bind(&event.traffic_token)
-            .bind(event.search_task_id)
-            .bind(event.order_id)
-            .bind(event.campaign_id)
-            .bind(&event.entry_kind)
-            .bind(&event.surface)
-            .bind(&event.bot_username)
-            .bind(event.source_chat_id)
-            .bind(event.source_group_id)
-            .bind(&event.target_kind)
-            .bind(&event.target_ref)
-            .bind(&event.target_url)
-            .bind(&event.placement)
-            .bind(event.rank_position.map(|rank| rank as i16))
-            .bind(&event.query_norm)
-            .bind(&event.matched_keyword_norm)
-            .bind(&event.attribution_level)
-            .bind(&event.meta)
-            .bind(&event.dedupe_key)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
             if event.surface == "search_callback" {
                 if let Some(task_id) = event.search_task_id {
                     touched_tasks.push(task_id);
                 }
             }
         }
-        for task_id in touched_tasks {
+        // P-6：多值 INSERT（每批 <= TRAFFIC_EVENTS_INSERT_CHUNK 行，24 列 * 500 远低于 pg 65535 参数上限）。
+        // 列清单与每行 push_bind 顺序必须一一对应（与原逐条 INSERT 完全一致）。
+        const TRAFFIC_EVENTS_INSERT_CHUNK: usize = 500;
+        for chunk in events.chunks(TRAFFIC_EVENTS_INSERT_CHUNK) {
+            let mut qb = sqlx::QueryBuilder::new(
+                r#"INSERT INTO traffic_events
+                    (event_type, occurred_at, received_at, tg_user_id, identity_source,
+                     traffic_token, search_task_id, order_id, campaign_id, entry_kind, surface,
+                     bot_username, source_chat_id, source_group_id, target_kind, target_ref,
+                     target_url, placement, rank_position, query_norm, matched_keyword_norm,
+                     attribution_level, meta, dedupe_key) "#,
+            );
+            qb.push_values(chunk.iter(), |mut row, event| {
+                let occurred_at = event.occurred_at.unwrap_or(now);
+                let received_at = event.received_at.unwrap_or(now);
+                row.push_bind(&event.event_type)
+                    .push_bind(occurred_at)
+                    .push_bind(received_at)
+                    .push_bind(event.tg_user_id)
+                    .push_bind(&event.identity_source)
+                    .push_bind(&event.traffic_token)
+                    .push_bind(event.search_task_id)
+                    .push_bind(event.order_id)
+                    .push_bind(event.campaign_id)
+                    .push_bind(&event.entry_kind)
+                    .push_bind(&event.surface)
+                    .push_bind(&event.bot_username)
+                    .push_bind(event.source_chat_id)
+                    .push_bind(event.source_group_id)
+                    .push_bind(&event.target_kind)
+                    .push_bind(&event.target_ref)
+                    .push_bind(&event.target_url)
+                    .push_bind(&event.placement)
+                    .push_bind(event.rank_position.map(|rank| rank as i16))
+                    .push_bind(&event.query_norm)
+                    .push_bind(&event.matched_keyword_norm)
+                    .push_bind(&event.attribution_level)
+                    .push_bind(&event.meta)
+                    .push_bind(&event.dedupe_key);
+            });
+            qb.push(" ON CONFLICT DO NOTHING");
+            qb.build().execute(&mut *tx).await.map_err(db_err)?;
+        }
+        if !touched_tasks.is_empty() {
+            // 一次 UPDATE 覆盖全部 touched_tasks；`cnt` 保留同一任务被多次命中的重数
+            // （原逐条 UPDATE 会累加多次），语义与逐条等价。
             sqlx::query(
                 r#"
-                UPDATE search_tasks SET
-                    revision = revision + 1,
-                    interaction_count = interaction_count + 1,
+                UPDATE search_tasks t SET
+                    revision = t.revision + g.cnt,
+                    interaction_count = t.interaction_count + g.cnt,
                     last_interaction_at = NOW(),
                     updated_at = NOW()
-                WHERE id = $1
+                FROM (
+                    SELECT task_id, COUNT(*)::bigint AS cnt
+                    FROM unnest($1::bigint[]) AS task_id
+                    GROUP BY task_id
+                ) g
+                WHERE t.id = g.task_id
                 "#,
             )
-            .bind(task_id)
+            .bind(&touched_tasks)
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
@@ -3501,38 +3534,42 @@ impl StorageRepository for PostgresRedisStorage {
             return Ok(());
         }
         let mut tx = self.pg.begin().await.map_err(db_err)?;
-        for token in tokens {
-            sqlx::query(
-                r#"
-                INSERT INTO traffic_tokens
+        // P-6：多值 INSERT（18 列 * 500 行仍在 pg 65535 参数上限内）；
+        // `created_at` 用 `COALESCE(col, NOW())` 在 SQL 侧兜底，与原逐条语句等价。
+        const TRAFFIC_TOKENS_INSERT_CHUNK: usize = 500;
+        for chunk in tokens.chunks(TRAFFIC_TOKENS_INSERT_CHUNK) {
+            let mut qb = sqlx::QueryBuilder::new(
+                r#"INSERT INTO traffic_tokens
                     (token, purpose, creator_tg_uid, bot_id, bot_username, entry_kind,
                      search_task_id, order_id, campaign_id, source_chat_id, target_kind,
-                     target_ref, target_url, meta, expires_at, single_use, used_at, created_at)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,COALESCE($18, NOW()))
-                ON CONFLICT (token) DO NOTHING
-                "#,
-            )
-            .bind(&token.token)
-            .bind(&token.purpose)
-            .bind(token.creator_tg_uid)
-            .bind(token.bot_id)
-            .bind(&token.bot_username)
-            .bind(&token.entry_kind)
-            .bind(token.search_task_id)
-            .bind(token.order_id)
-            .bind(token.campaign_id)
-            .bind(token.source_chat_id)
-            .bind(&token.target_kind)
-            .bind(&token.target_ref)
-            .bind(&token.target_url)
-            .bind(&token.meta)
-            .bind(token.expires_at)
-            .bind(token.single_use)
-            .bind(token.used_at)
-            .bind(token.created_at)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
+                     target_ref, target_url, meta, expires_at, single_use, used_at, created_at) "#,
+            );
+            qb.push_values(chunk.iter(), |mut row, token| {
+                row.push_bind(&token.token)
+                    .push_bind(&token.purpose)
+                    .push_bind(token.creator_tg_uid)
+                    .push_bind(token.bot_id)
+                    .push_bind(&token.bot_username)
+                    .push_bind(&token.entry_kind)
+                    .push_bind(token.search_task_id)
+                    .push_bind(token.order_id)
+                    .push_bind(token.campaign_id)
+                    .push_bind(token.source_chat_id)
+                    .push_bind(&token.target_kind)
+                    .push_bind(&token.target_ref)
+                    .push_bind(&token.target_url)
+                    .push_bind(&token.meta)
+                    .push_bind(token.expires_at)
+                    .push_bind(token.single_use)
+                    .push_bind(token.used_at)
+                    // 保留原 `COALESCE($18, NOW())` 语义：`created_at` 为 NOT NULL，
+                    // NULL 时用 DB 时钟兜底。
+                    .push("COALESCE(")
+                    .push_bind_unseparated(token.created_at)
+                    .push_unseparated(", NOW())");
+            });
+            qb.push(" ON CONFLICT (token) DO NOTHING");
+            qb.build().execute(&mut *tx).await.map_err(db_err)?;
         }
         tx.commit().await.map_err(db_err)?;
         Ok(())
@@ -7097,20 +7134,23 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(rows.iter().map(Self::row_to_bot_job).collect())
     }
 
-    async fn finish_bot_job(&self, id: i64, state: &str, error: &str) -> Result<bool> {
+    async fn finish_bot_job(&self, id: i64, owner: &str, state: &str, error: &str) -> Result<bool> {
+        // S-1 租约围栏：`lease_owner = $2` 只认当前 lease owner（对齐 complete_crawl_task_leased），
+        // 租约被接管后旧 owner 的 finish 不生效（rows_affected = 0 → false）。
         let res = sqlx::query(
             r#"
             UPDATE bot_jobs SET
-                state = $2,
-                last_error = $3,
+                state = $3,
+                last_error = $4,
                 lease_owner = NULL,
                 lease_until = NULL,
                 updated_at = NOW(),
-                finished_at = CASE WHEN $2 IN ('done', 'failed') THEN NOW() ELSE finished_at END
-            WHERE id = $1
+                finished_at = CASE WHEN $3 IN ('done', 'failed') THEN NOW() ELSE finished_at END
+            WHERE id = $1 AND lease_owner = $2
             "#,
         )
         .bind(id)
+        .bind(owner)
         .bind(state)
         .bind(error)
         .execute(&self.pg)
@@ -7119,19 +7159,21 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn retry_bot_job(&self, id: i64, delay_secs: i64) -> Result<bool> {
+    async fn retry_bot_job(&self, id: i64, owner: &str, delay_secs: i64) -> Result<bool> {
+        // S-1 租约围栏：只允许当前 lease owner 重排任务。
         let res = sqlx::query(
             r#"
             UPDATE bot_jobs SET
                 state = 'queued',
-                run_at = NOW() + ($2::bigint * INTERVAL '1 second'),
+                run_at = NOW() + ($3::bigint * INTERVAL '1 second'),
                 lease_owner = NULL,
                 lease_until = NULL,
                 updated_at = NOW()
-            WHERE id = $1
+            WHERE id = $1 AND lease_owner = $2
             "#,
         )
         .bind(id)
+        .bind(owner)
         .bind(delay_secs.max(1))
         .execute(&self.pg)
         .await

@@ -146,6 +146,8 @@ pub struct AppConfig {
     /// 垂类策略：video（默认，保护影视基线）| generic（通用）。P0/R-02 先落配置，P1 再接入 VerticalProfile。
     pub vertical_profile: String,
     pub database_url: Option<String>,
+    /// P-9：PostgreSQL 连接池上限（`DATABASE_MAX_CONNECTIONS`，默认 16，clamp 1..=200）。
+    pub database_max_connections: u32,
     pub redis_url: Option<String>,
     pub qdrant_url: Option<String>,
     pub qdrant_collection: String,
@@ -318,6 +320,12 @@ impl AppConfig {
             .collect();
 
         let database_url = env::var("DATABASE_URL").ok().filter(|s| !s.is_empty());
+        // P-9：连接池上限可配置（原 16 为硬编码）。非法/越界值回退默认 16。
+        let database_max_connections = env::var("DATABASE_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map(|v| v.clamp(1, 200))
+            .unwrap_or(16);
         let remote_indexer_url = env::var("SOUSOU_REMOTE_INDEXER_URL")
             .ok()
             .map(|s| s.trim().trim_end_matches('/').to_string())
@@ -365,6 +373,7 @@ impl AppConfig {
                 if v.is_empty() { "video".to_string() } else { v }
             },
             database_url,
+            database_max_connections,
             redis_url: env::var("REDIS_URL").ok().filter(|s| !s.is_empty()),
             qdrant_url: env::var("QDRANT_URL").ok().filter(|s| !s.is_empty()),
             qdrant_collection: env::var("QDRANT_COLLECTION")

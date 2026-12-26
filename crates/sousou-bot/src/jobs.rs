@@ -135,7 +135,7 @@ async fn worker_loop(
         {
             Ok(jobs) if !jobs.is_empty() => {
                 for job in jobs {
-                    execute_job(&bot, &engine, job).await;
+                    execute_job(&bot, &engine, job, &owner).await;
                 }
             }
             Ok(_) => {
@@ -149,7 +149,7 @@ async fn worker_loop(
     }
 }
 
-async fn execute_job(bot: &TgBot, engine: &Arc<SearchEngine>, job: BotJob) {
+async fn execute_job(bot: &TgBot, engine: &Arc<SearchEngine>, job: BotJob, owner: &str) {
     let outcome: Result<(), String> = match job.job_kind.as_str() {
         "delete_message" => {
             let mid = job
@@ -307,16 +307,16 @@ async fn execute_job(bot: &TgBot, engine: &Arc<SearchEngine>, job: BotJob) {
     match outcome {
         Ok(()) => {
             debug!("bot job #{} done ({})", job.id, job.job_kind);
-            let _ = engine.storage.finish_bot_job(job.id, "done", "").await;
+            let _ = engine.storage.finish_bot_job(job.id, owner, "done", "").await;
         }
         Err(e) => {
             if job.attempts < 3 {
                 let delay = 5 * job.attempts.max(1) as i64;
                 warn!("bot job #{} failed (attempt {}), retry in {}s: {e}", job.id, job.attempts, delay);
-                let _ = engine.storage.retry_bot_job(job.id, delay).await;
+                let _ = engine.storage.retry_bot_job(job.id, owner, delay).await;
             } else {
                 warn!("bot job #{} permanently failed: {e}", job.id);
-                let _ = engine.storage.finish_bot_job(job.id, "failed", &e).await;
+                let _ = engine.storage.finish_bot_job(job.id, owner, "failed", &e).await;
             }
         }
     }

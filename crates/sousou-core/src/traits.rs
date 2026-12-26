@@ -731,8 +731,11 @@ pub trait StorageRepository: Send + Sync {
         limit: usize,
         lease_secs: i64,
     ) -> Result<Vec<BotJob>>;
-    async fn finish_bot_job(&self, id: i64, state: &str, error: &str) -> Result<bool>;
-    async fn retry_bot_job(&self, id: i64, delay_secs: i64) -> Result<bool>;
+    /// S-1：`owner` 是租约围栏——只有当前持有该任务租约的 worker 才能结束/重排它。
+    /// 租约被接管（`lease_owner` 变成别人）后，旧 owner 的 finish/retry 必须不生效（返回 false）。
+    async fn finish_bot_job(&self, id: i64, owner: &str, state: &str, error: &str) -> Result<bool>;
+    /// S-1：同 `finish_bot_job`，`owner` 用于租约围栏。
+    async fn retry_bot_job(&self, id: i64, owner: &str, delay_secs: i64) -> Result<bool>;
     async fn mark_group_event_once(&self, bot_username: &str, chat_id: i64, event_key: &str) -> Result<bool>;
     // --- Menu orchestration & rankings (P3) ---
     // --- Menu orchestration v3: one menu per system BOT, versioned ---
