@@ -89,6 +89,15 @@
     - admin 侧**只许** `sousou_bot::admin_api::*`，其他任何 `sousou_bot::*` 路径都 fail（守卫：`crates/sousou-core/tests/core_contract/architecture_layers.rs::admin_talks_to_bot_only_through_admin_api` + `admin_api_module_exists_and_exports_expected_symbols`）；
     - 新增/删除符号要同步改 `admin_api.rs` + 该守卫的 `expected` 列表；能下沉 core 的一律先下沉并从这里删掉；
     - 等 `admin_api` 清空后，才能删 `KNOWN_VIOLATIONS` 里的 `("sousou-admin","sousou-bot")` 与 `sousou-admin/Cargo.toml` 的 `sousou-bot` 依赖。
+11. **进程级引导 `sousou-bootstrap`（2026-12-27，A-6）**：`sousou-core` 只放纯领域/契约，**不持有 TLS crypto provider、IO、环境注册**。需要进程级副作用的（`ensure_tls_provider`：rustls `ring` provider 安装）统一走 `sousou_bootstrap::ensure_tls_provider()`。
+    - `sousou-bootstrap` 是**纯叶节点**（只依赖 `rustls`，不依赖任何 `sousou-*`）；`index`/`crawler`/`payments`/`server`/`agent` 都在 `ALLOWED` 里登记了 `* → sousou-bootstrap`。
+    - 禁止再在业务 crate 里写裸 `rustls::crypto::ring::default_provider().install_default()`。
+12. **handlers 写库只经 features（2026-12-27，A-4）**：`handlers/*` 不得直接调 `ctx.engine.storage.<write>`。统一走 features 层写入口：
+    - `features::group::save_group_settings(storage, gs)`（upsert group settings）
+    - `features::search::service::finish_search_task(storage, ...)`（complete search task）
+    - `features::search::service::record_event(storage, event)`（record traffic event）
+    - `features::search::service::put_query_token(storage, token, query)`
+    - 新增业务写路径时先在 features 层留 pub helper，再让 handler 调它。
 
 ## 5. 能力插件统一骨架
 

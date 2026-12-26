@@ -85,8 +85,7 @@ impl MultiBackendEmbedder {
                     "Initialized Cloud API embedding engine ({} -> {})",
                     cfg.embedding_api_base, cfg.embedding_api_model
                 );
-                let _ = rustls::crypto::ring::default_provider().install_default();
-                sousou_core::ensure_tls_provider();
+                sousou_bootstrap::ensure_tls_provider();
                 let client = reqwest::Client::builder()
                     .timeout(std::time::Duration::from_secs(60))
                     .build()

@@ -4188,7 +4188,7 @@ dependencies = [
  "reqwest 0.13.5",
  "serde",
  "serde_json",
- "sousou-core",
+ "sousou-bootstrap",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -4212,6 +4212,13 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "sousou-bootstrap"
+version = "0.1.0"
+dependencies = [
+ "rustls",
 ]
 
 [[package]]
@@ -4249,7 +4256,6 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "parking_lot",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4278,6 +4284,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sousou-algo",
+ "sousou-bootstrap",
  "sousou-core",
  "sousou-index",
  "sousou-storage",
@@ -4297,11 +4304,11 @@ dependencies = [
  "jieba-rs",
  "parking_lot",
  "reqwest 0.13.5",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "sousou-algo",
+ "sousou-bootstrap",
  "sousou-core",
  "sousou-storage",
  "tantivy",
@@ -4321,10 +4328,10 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "reqwest 0.13.5",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sousou-bootstrap",
  "sousou-core",
  "sousou-storage",
  "tokio",
@@ -4343,11 +4350,11 @@ dependencies = [
  "grammers-mtsender",
  "grammers-session",
  "reqwest 0.13.5",
- "rustls",
  "serde",
  "serde_json",
  "sousou-admin",
  "sousou-algo",
+ "sousou-bootstrap",
  "sousou-bot",
  "sousou-core",
  "sousou-crawler",

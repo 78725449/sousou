@@ -107,6 +107,16 @@ fn settings_toggle<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFutu
     })
 }
 
+/// 写群设置（唯一写入口；handlers 与 actions 都走这里，§4.7 第 4 条）。
+///
+/// 返回 `false` 表示持久化失败（错误不再向上抛，调用方按 bool 判断即可）。
+pub async fn save_group_settings(
+    storage: &dyn sousou_core::StorageRepository,
+    gs: &GroupSettings,
+) -> bool {
+    storage.upsert_group_settings(gs).await.is_ok()
+}
+
 /// 只改内存中的设置对象，持久化与 Telegram 呈现由调用方负责。
 pub(crate) fn apply_setting_action(gs: &mut GroupSettings, action: &str) -> bool {
     match action {

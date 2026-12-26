@@ -119,7 +119,7 @@ pub(super) async fn handle_my_chat_member(
             .to_string();
             gs.bot_permissions = perms;
             gs.collector_verified_at = verified_at;
-            let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+            let _ = crate::features::group::save_group_settings(ctx.engine.storage.as_ref(), &gs).await;
             if was_admin {
                 notify_collector_stopped(&ctx, &gs, "机器人已被移出群组/频道").await;
             }
@@ -155,7 +155,7 @@ pub(super) async fn handle_my_chat_member(
             }));
         event.source_chat_id = Some(chat.id.0);
         event.source_group_id = Some(chat.id.0);
-        let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
+        crate::features::search::service::record_event(ctx.engine.storage.as_ref(), &event).await;
     }
     let adder_is_admin = is_chat_admin(&bot, chat.id, adder).await;
     let mut gs = ensure_group_settings(&bot, &ctx, chat, adder_is_admin.then_some(adder)).await;
@@ -189,7 +189,7 @@ pub(super) async fn handle_my_chat_member(
         gs.collector_state = new_state;
         gs.bot_permissions = perms;
         gs.collector_verified_at = verified_at;
-        let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+        let _ = crate::features::group::save_group_settings(ctx.engine.storage.as_ref(), &gs).await;
     }
     if was_admin && !bot_admin {
         notify_collector_stopped(&ctx, &gs, "机器人被取消管理员权限").await;
@@ -204,7 +204,7 @@ pub(super) async fn handle_my_chat_member(
     }
     if gs.trigger_mode == "off" {
         gs.trigger_mode = "prefix".to_string();
-        let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+        let _ = crate::features::group::save_group_settings(ctx.engine.storage.as_ref(), &gs).await;
     }
     info!("@{} joined group {} (owner {})", ctx.endpoint.username, chat.id.0, gs.owner_tg_uid);
     let prefixes = ctx.group_prefixes.iter().map(|p| p.trim()).collect::<Vec<_>>().join(" / ");
@@ -304,7 +304,7 @@ pub(super) async fn handle_chat_member(
         ));
     event.source_chat_id = Some(chat.id.0);
     event.source_group_id = Some(chat.id.0);
-    let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
+    crate::features::search::service::record_event(ctx.engine.storage.as_ref(), &event).await;
     Ok(())
 }
 
@@ -368,7 +368,7 @@ pub(super) async fn handle_chat_join_request(
         ));
     event.source_chat_id = Some(chat.id.0);
     event.source_group_id = Some(chat.id.0);
-    let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
+    crate::features::search::service::record_event(ctx.engine.storage.as_ref(), &event).await;
     let auto_approve = ctx
         .engine
         .storage

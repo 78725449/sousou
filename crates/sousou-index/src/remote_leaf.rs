@@ -16,7 +16,7 @@ pub struct HttpRemoteLeafClient {
 
 impl HttpRemoteLeafClient {
     pub fn new(peers: &[RemoteLeafPeer], token: impl Into<String>) -> Self {
-        let _ = sousou_core::ensure_tls_provider();
+        let _ = sousou_bootstrap::ensure_tls_provider();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .build()

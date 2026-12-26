@@ -178,3 +178,44 @@ pub async fn complete_failed(
             .await;
     }
 }
+
+/// 结束一个搜索任务（唯一写入口；handlers 不直接调 `storage`，§4.7 第 4 条）。
+///
+/// 参数顺序与 `StorageRepository::complete_search_task` 一致；写库失败静默忽略
+/// （与迁移前的 `let _ = …` 行为一致）。
+pub async fn finish_search_task(
+    storage: &dyn sousou_core::StorageRepository,
+    task_id: i64,
+    status: &str,
+    hit_count: i32,
+    elapsed_ms: i64,
+    message_id: Option<i32>,
+    reason: &str,
+) {
+    let _ = storage
+        .complete_search_task(task_id, status, hit_count, elapsed_ms, message_id, reason)
+        .await;
+}
+
+/// 写入单条漏斗事件（唯一写入口；handlers 不直接调 `storage`，§4.7 第 4 条）。
+///
+/// 写库失败静默忽略（与迁移前的 `let _ = storage.record_traffic_events(&[e])` 一致）。
+pub async fn record_event(
+    storage: &dyn sousou_core::StorageRepository,
+    event: &sousou_core::TrafficEvent,
+) {
+    let _ = storage.record_traffic_events(std::slice::from_ref(event)).await;
+}
+
+/// 写入短时查询令牌（唯一写入口；handlers 不直接调 `storage`，§4.7 第 4 条）。
+///
+/// 失败只记日志、不中断调用方（与 `execute` 里 fallback token 的既有处理一致）。
+pub async fn put_query_token(
+    storage: &dyn sousou_core::StorageRepository,
+    token: &str,
+    query: &str,
+) {
+    if let Err(e) = storage.put_query_token(token, query).await {
+        tracing::warn!("could not persist query token: {e}");
+    }
+}

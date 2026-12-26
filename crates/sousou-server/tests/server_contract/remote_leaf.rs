@@ -68,7 +68,7 @@ fn sample_peer() -> TgPeer {
 
 #[tokio::test]
 async fn root_search_fans_out_to_real_http_remote_leaf() {
-    sousou_core::ensure_tls_provider();
+    sousou_bootstrap::ensure_tls_provider();
 
     let leaf_storage = Arc::new(MemoryStorage::new());
     let leaf_engine = SearchEngine::new_in_memory(leaf_storage.clone())

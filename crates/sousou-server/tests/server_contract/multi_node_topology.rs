@@ -92,7 +92,7 @@ async fn spawn_node(engine: Arc<SearchEngine>, token: &str) -> String {
 
 #[tokio::test]
 async fn writer_remote_indexer_and_root_fanout_over_two_http_leaves() {
-    sousou_core::ensure_tls_provider();
+    sousou_bootstrap::ensure_tls_provider();
     const TOKEN: &str = "mesh-token";
 
     let leaf_a = SearchEngine::new_in_memory(Arc::new(MemoryStorage::new()))

@@ -47,7 +47,7 @@ pub(super) async fn handle_chosen_inline_result(
                 .with_surface("inline_query")
                 .with_target("doc", doc.doc_id.clone(), doc.url.clone());
             event.source_chat_id = None;
-            let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
+            crate::features::search::service::record_event(ctx.engine.storage.as_ref(), &event).await;
         }
     }
     Ok(())
@@ -169,7 +169,9 @@ pub(super) async fn handle_inline_query(
         Some(param) => param,
         None => {
             let token = query_token(query_str);
-            let _ = ctx.engine.storage.put_query_token(&token, query_str).await;
+            crate::features::search::service::put_query_token(
+                ctx.engine.storage.as_ref(), &token, query_str,
+            ).await;
             format!("q_{token}")
         }
     };

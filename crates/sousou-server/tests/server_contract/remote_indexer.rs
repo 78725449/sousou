@@ -68,7 +68,7 @@ fn sample_peer() -> TgPeer {
 
 #[tokio::test]
 async fn writer_engine_routes_ingest_and_remove_through_real_http_indexer() {
-    sousou_core::ensure_tls_provider();
+    sousou_bootstrap::ensure_tls_provider();
 
     let indexer_storage = Arc::new(MemoryStorage::new());
     indexer_storage.upsert_peer(&sample_peer()).await.expect("indexer peer");

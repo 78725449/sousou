@@ -118,7 +118,7 @@
 ## 7. 构建注意
 
 - Rust edition 2024 workspace（10 个 crate，含 `sousou-agent`）；`sousou-server` 产出 `sousou` 与 `mtproto-login` 两个 bin。
-- 所有 HTTP 客户端创建前必须先 `rustls::crypto::ring::default_provider().install_default()`（见 `crates/sousou-server/src/main.rs`）。
+- 所有 HTTP 客户端创建前必须先 `sousou_bootstrap::ensure_tls_provider()`（A-6：TLS crypto provider 初始化在 `sousou-bootstrap`，core 不持有该副作用）。
 - ONNX 为可选 feature：`sousou-index/local_onnx`，默认不启用；启用时 Docker 基础镜像需 glibc ≥ 2.38（debian trixie）。
 - 未来低配采集节点 `sousou-agent` 禁止引入 `axum / tantivy / qdrant / fastembed / ort`。
 
@@ -126,15 +126,17 @@
 
 | crate | 职责 |
 |---|---|
-| `sousou-core` | 模型（`tg_peers` / `indexed_documents` / `SearchRequest` / `ScoreBreakdown`）、配置、trait |
+| `sousou-core` | 模型（`tg_peers` / `indexed_documents` / `SearchRequest` / `ScoreBreakdown`）、配置、trait、领域纯函数（brand/bot_profile/notify_templates/body_vars/queries/search_links/token_crypto）|
 | `sousou-storage` | PostgreSQL + Redis（含内存 fallback） |
 | `sousou-algo` | 排序管线 `HomeMixerPipeline`、广告、关键词、质量、TGCred、垂类 `video_vertical.rs` |
 | `sousou-index` | Tantivy（Jieba/CJK）+ Qdrant 向量 + 引擎 |
 | `sousou-crawler` | 三通道采集（`web_mirror` / `mtproto_pool` / 驻留池）、`scheduler`、`curation`、`ai_review` |
-| `sousou-bot` | teloxide handlers + render（多 Bot 矩阵 `MultiBotOrchestrator`） |
+| `sousou-bot` | teloxide handlers + render（多 Bot 矩阵 `MultiBotOrchestrator`）；**admin 只经 `sousou_bot::admin_api` 调它**（§4.10）|
 | `sousou-admin` | axum 后台 API + 嵌入 HTML/JS 后台 + `/feed` Mini App |
 | `sousou-payments` | EPUSDT / GMPay 支付 |
 | `sousou-server` | 组合根：装配 storage / engine / crawler / bot / admin |
+| `sousou-bootstrap` | 进程级引导（`ensure_tls_provider`：rustls crypto provider 安装）；core 不持有 TLS/IO 初始化 |
+| `sousou-agent` | **独立二进制**（低配采集节点：只依赖 core + reqwest + serde + tokio，不依赖 bot/index/algo）；**不参与 crate 依赖图**（没有任何 crate 依赖它）；禁止引入 axum/tantivy/qdrant/fastembed/ort |
 
 ## 9. 改造路线（ID 追踪）
 

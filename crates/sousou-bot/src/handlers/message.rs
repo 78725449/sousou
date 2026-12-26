@@ -383,7 +383,7 @@ pub(super) async fn handle_message(
                         .with_target(&token.target_kind, token.target_ref.clone(), token.target_url.clone())
                         .with_placed(&placement, None)
                         .with_meta(serde_json::json!({ "purpose": token.purpose, "placement": placement }));
-                    let _ = ctx.engine.storage.record_traffic_events(&[event]).await;
+                    crate::features::search::service::record_event(ctx.engine.storage.as_ref(), &event).await;
 
                     // 日报按钮：/start 同时记一次日报 click（真实用户 + 精确目标），与入队时的 served 形成漏斗。
                     if let Some(click) = sousou_core::digest::digest_click_event(
@@ -392,7 +392,7 @@ pub(super) async fn handle_message(
                         &trace,
                         &placement,
                     ) {
-                        let _ = ctx.engine.storage.record_traffic_events(&[click]).await;
+                        crate::features::search::service::record_event(ctx.engine.storage.as_ref(), &click).await;
                     }
 
                     match token.purpose_enum() {
@@ -454,7 +454,7 @@ pub(super) async fn handle_message(
                                 token.target_ref.clone(),
                                 token.target_url.clone(),
                             );
-                            let _ = ctx.engine.storage.record_traffic_events(&[impression]).await;
+                            crate::features::search::service::record_event(ctx.engine.storage.as_ref(), &impression).await;
                             return Ok(());
                         }
                         Some(TrafficPurpose::GroupVerify) => {

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 sousou-core.workspace = true
+sousou-bootstrap.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -17,7 +18,6 @@ chrono.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 tokio.workspace = true
-rustls.workspace = true
 
 [dev-dependencies]
 sousou-storage.workspace = true

@@ -89,7 +89,8 @@ pub(crate) async fn send_search(
                 Ok(sent) => sent,
                 Err(e) => {
                     if let Some(t) = &task {
-                        let _ = ctx.engine.storage.complete_search_task(
+                        crate::features::search::service::finish_search_task(
+                            ctx.engine.storage.as_ref(),
                             t.id, "failed", hit_count as i32, elapsed_ms, None, &e.to_string(),
                         ).await;
                     }
@@ -97,7 +98,8 @@ pub(crate) async fn send_search(
                 }
             };
             if let Some(t) = &task {
-                let _ = ctx.engine.storage.complete_search_task(
+                crate::features::search::service::finish_search_task(
+                    ctx.engine.storage.as_ref(),
                     t.id, "done", hit_count as i32, elapsed_ms, Some(sent.id.0), "",
                 ).await;
             }
@@ -109,7 +111,8 @@ pub(crate) async fn send_search(
         }
         crate::features::search::service::SearchOutcome::SafetyBlocked { task, elapsed_ms } => {
             if let Some(t) = &task {
-                let _ = ctx.engine.storage.complete_search_task(
+                crate::features::search::service::finish_search_task(
+                    ctx.engine.storage.as_ref(),
                     t.id, "failed", 0, elapsed_ms, None, "safety_blocked",
                 ).await;
             }
@@ -117,7 +120,8 @@ pub(crate) async fn send_search(
         }
         crate::features::search::service::SearchOutcome::Error { message, task, elapsed_ms } => {
             if let Some(t) = &task {
-                let _ = ctx.engine.storage.complete_search_task(
+                crate::features::search::service::finish_search_task(
+                    ctx.engine.storage.as_ref(),
                     t.id, "failed", 0, elapsed_ms, None, &message,
                 ).await;
             }
@@ -183,7 +187,7 @@ pub(crate) async fn ensure_group_settings(
     gs.chat_title = chat.title().unwrap_or(&gs.chat_title).to_string();
     gs.chat_type = if chat.is_channel() { "channel".to_string() } else { "group".to_string() };
     if gs.owner_tg_uid != 0 {
-        let _ = ctx.engine.storage.upsert_group_settings(&gs).await;
+        crate::features::group::save_group_settings(ctx.engine.storage.as_ref(), &gs).await;
     }
     gs
 }

@@ -9,7 +9,7 @@ name = "sousou-agent"
 path = "src/main.rs"
 
 [dependencies]
-sousou-core.workspace = true
+sousou-bootstrap.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 serde.workspace = true

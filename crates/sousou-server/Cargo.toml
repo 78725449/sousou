@@ -21,6 +21,7 @@ sousou-crawler.workspace = true
 sousou-bot.workspace = true
 sousou-admin.workspace = true
 sousou-payments.workspace = true
+sousou-bootstrap.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 chrono.workspace = true
@@ -31,7 +32,6 @@ serde_json.workspace = true
 grammers-client.workspace = true
 grammers-mtsender.workspace = true
 grammers-session.workspace = true
-rustls.workspace = true
 
 [dev-dependencies]
 axum.workspace = true

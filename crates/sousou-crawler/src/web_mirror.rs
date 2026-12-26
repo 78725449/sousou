@@ -75,7 +75,7 @@ impl WebMirrorScraper {
 
     /// 允许部署时指向同协议镜像/测试服务器；默认仍是 https://t.me。
     pub fn with_base_url(base_url: impl Into<String>, max_messages: usize) -> Self {
-        sousou_core::ensure_tls_provider();
+        sousou_bootstrap::ensure_tls_provider();
         let http = reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 Chrome/128.0 Safari/537.36")
             .timeout(Duration::from_secs(15))

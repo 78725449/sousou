@@ -187,7 +187,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_peer_rejects_empty_username() {
-        sousou_core::ensure_tls_provider();
+        sousou_bootstrap::ensure_tls_provider();
         let http = reqwest::Client::new();
         assert!(resolve_peer(&http, "  ", None, "https://api.telegram.org").await.is_err());
     }

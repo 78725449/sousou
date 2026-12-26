@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 sousou-core.workspace = true
+sousou-bootstrap.workspace = true
 sousou-algo.workspace = true
 tokio.workspace = true
 async-trait.workspace = true
@@ -20,7 +21,6 @@ jieba-rs.workspace = true
 unicode-normalization.workspace = true
 fastembed = { workspace = true, optional = true }
 reqwest.workspace = true
-rustls.workspace = true
 sha2.workspace = true
 tracing.workspace = true
 

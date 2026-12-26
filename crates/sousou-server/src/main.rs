@@ -12,7 +12,7 @@ use tracing_subscriber::EnvFilter;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // reqwest uses rustls without a built-in provider; install ring once for every client.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = sousou_bootstrap::ensure_tls_provider();
 
     let config = AppConfig::from_env();
     let roles = sousou_core::NodeRoleSet::from_env();

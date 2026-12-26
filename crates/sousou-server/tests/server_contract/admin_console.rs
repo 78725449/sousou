@@ -34,7 +34,7 @@ impl Harness {
 
     async fn start_with_bot_token(bot_token: Option<&str>) -> Self {
         // reqwest is built with rustls-no-provider: install ring once for every test client.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = sousou_bootstrap::ensure_tls_provider();
         let mut config = AppConfig::from_env();
         config.bot_endpoints.clear();
         if let Some(t) = bot_token {
@@ -303,7 +303,7 @@ async fn analytics_funnel_keeps_surface_and_event_semantics_separate() {
 
 #[tokio::test]
 async fn webapp_like_records_miniapp_like_semantics_not_click() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = sousou_bootstrap::ensure_tls_provider();
     let token = "123456:TEST-bot-token";
     let mut config = AppConfig::from_env();
     config.bot_endpoints = vec![BotEndpointConfig {
@@ -1835,7 +1835,7 @@ async fn call_with_init_data(
 
 #[tokio::test]
 async fn webapp_preferences_require_init_data_and_roundtrip() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = sousou_bootstrap::ensure_tls_provider();
     let token = "123456:TEST-bot-token";
     let mut config = AppConfig::from_env();
     config.bot_endpoints = vec![BotEndpointConfig {
@@ -1913,7 +1913,7 @@ async fn webapp_preferences_require_init_data_and_roundtrip() {
 
 #[tokio::test]
 async fn discover_categories_personalizes_only_with_verified_init_data() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = sousou_bootstrap::ensure_tls_provider();
     let token = "123456:TEST-bot-token";
     let mut config = AppConfig::from_env();
     config.bot_endpoints = vec![BotEndpointConfig {
@@ -2207,7 +2207,7 @@ async fn daily_digest_goes_through_notify_jobs_and_respects_subscription() {
 
 #[tokio::test]
 async fn discovery_feedback_requires_init_data_and_feeds_metrics() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = sousou_bootstrap::ensure_tls_provider();
     let token = "123456:TEST-bot-token";
     let mut config = AppConfig::from_env();
     config.bot_endpoints = vec![BotEndpointConfig {
@@ -2662,7 +2662,7 @@ async fn trends_endpoint_exposes_versioned_demand_and_supply_metrics() {
 }
 #[tokio::test]
 async fn miniapp_result_open_is_exact_idempotent_and_not_click() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = sousou_bootstrap::ensure_tls_provider();
     let token = "123456:TEST-bot-token";
     let mut config = AppConfig::from_env();
     config.bot_endpoints = vec![BotEndpointConfig {

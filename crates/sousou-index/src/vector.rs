@@ -45,7 +45,7 @@ impl HybridVectorStore {
         collection: &str,
         dim: usize,
     ) -> Self {
-        sousou_core::ensure_tls_provider();
+        sousou_bootstrap::ensure_tls_provider();
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(3))
             .build()

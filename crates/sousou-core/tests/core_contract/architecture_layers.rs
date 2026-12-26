@@ -12,9 +12,11 @@
 
 use std::path::{Path, PathBuf};
 
-/// 内部 workspace crate 名单（固定 10 个，改名/增删需同步这里）。
-const CRATES: [&str; 10] = [
+/// 内部 workspace crate 名单（固定 11 个，改名/增删需同步这里）。
+/// `sousou-bootstrap`（2026-12-27，A-6）是纯叶子引导层：只依赖 rustls。
+const CRATES: [&str; 11] = [
     "sousou-core",
+    "sousou-bootstrap",
     "sousou-storage",
     "sousou-algo",
     "sousou-index",
@@ -38,6 +40,12 @@ const CRATES: [&str; 10] = [
 /// - `admin` 作为 HTTP 接入层不得直接依赖 `algo` / `crawler` / `payments`（V6~V8）；
 /// - `crawler` 不得依赖 `index`（V9，infra 内部夫妻共生）。
 const ALLOWED: &[(&str, &str)] = &[
+    // 引导层（A-6）：bootstrap 是叶子（只依赖 rustls，无内部 crate 依赖）
+    ("sousou-index", "sousou-bootstrap"),
+    ("sousou-crawler", "sousou-bootstrap"),
+    ("sousou-payments", "sousou-bootstrap"),
+    ("sousou-server", "sousou-bootstrap"),
+    ("sousou-agent", "sousou-bootstrap"),
     // 基础设施适配层
     ("sousou-storage", "sousou-core"),
     ("sousou-algo", "sousou-core"),
@@ -235,10 +243,15 @@ fn leaf_and_isolated_crates_stay_leaf() {
         core_deps.is_empty(),
         "sousou-core 必须是纯叶节点，但发现了依赖: {core_deps:?}"
     );
+    let boot_deps = formal_deps("sousou-bootstrap");
+    assert!(
+        boot_deps.is_empty(),
+        "sousou-bootstrap 必须是纯叶节点（只依赖 rustls），但发现了: {boot_deps:?}"
+    );
     let agent_deps = formal_deps("sousou-agent");
     assert!(
-        agent_deps.iter().all(|d| d == "sousou-core"),
-        "sousou-agent 只能依赖 core，但发现了: {agent_deps:?}"
+        agent_deps.iter().all(|d| d == "sousou-bootstrap"),
+        "sousou-agent 只能依赖 sousou-bootstrap（A-6 后不再依赖 core），但发现了: {agent_deps:?}"
     );
 }
 

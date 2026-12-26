@@ -17,7 +17,7 @@ pub struct HttpRemoteLexicalIndex {
 
 impl HttpRemoteLexicalIndex {
     pub fn new(base_url: impl Into<String>, token: impl Into<String>) -> Self {
-        let _ = sousou_core::ensure_tls_provider();
+        let _ = sousou_bootstrap::ensure_tls_provider();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()

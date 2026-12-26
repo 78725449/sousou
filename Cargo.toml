@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/sousou-core",
+    "crates/sousou-bootstrap",
     "crates/sousou-storage",
     "crates/sousou-algo",
     "crates/sousou-index",
@@ -22,6 +23,7 @@ license = "AGPL-3.0-only"
 [workspace.dependencies]
 # Internal workspace crates
 sousou-core = { path = "crates/sousou-core" }
+sousou-bootstrap = { path = "crates/sousou-bootstrap" }
 sousou-storage = { path = "crates/sousou-storage" }
 sousou-algo = { path = "crates/sousou-algo" }
 sousou-index = { path = "crates/sousou-index" }

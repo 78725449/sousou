@@ -199,7 +199,7 @@ impl SourceAdapter for KeywordSearchSource {
                 "关键词搜索引擎 URL 模板必须以 http:// 或 https:// 开头".into(),
             ));
         }
-        sousou_core::ensure_tls_provider();
+        sousou_bootstrap::ensure_tls_provider();
         let encoded: String = url::form_urlencoded::byte_serialize(keyword.as_bytes()).collect();
         let url = template.replace("{keyword}", &encoded);
         let client = reqwest::Client::builder()
