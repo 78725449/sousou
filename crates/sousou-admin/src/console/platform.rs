@@ -69,7 +69,7 @@ pub(super) async fn admin_bot_simulate(
 }
 
 pub(super) async fn admin_get_brand(State(st): State<AdminState>) -> ApiResult {
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     Ok(Json(json!({ "brand": brand })))
 }
 
@@ -88,11 +88,11 @@ pub(super) async fn admin_set_brand(
     Json(req): Json<BrandSettingsReq>,
 ) -> ApiResult {
     let pairs = [
-        (sousou_bot::brand::KEY_BRAND_NAME, req.name),
-        (sousou_bot::brand::KEY_BRAND_LATIN, req.latin),
-        (sousou_bot::brand::KEY_BRAND_CHANNEL, req.official_channel),
-        (sousou_bot::brand::KEY_BRAND_BACKUP, req.backup_bot),
-        (sousou_bot::brand::KEY_BRAND_MENU_BUTTON, req.menu_button),
+        (sousou_core::brand::KEY_BRAND_NAME, req.name),
+        (sousou_core::brand::KEY_BRAND_LATIN, req.latin),
+        (sousou_core::brand::KEY_BRAND_CHANNEL, req.official_channel),
+        (sousou_core::brand::KEY_BRAND_BACKUP, req.backup_bot),
+        (sousou_core::brand::KEY_BRAND_MENU_BUTTON, req.menu_button),
     ];
     for (key, value) in pairs {
         if let Some(v) = value {
@@ -102,6 +102,6 @@ pub(super) async fn admin_set_brand(
             st.engine.storage.put_setting(key, &stored).await?;
         }
     }
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     Ok(Json(json!({ "ok": true, "brand": brand })))
 }

@@ -16,7 +16,7 @@ fn clean_bot_name(raw: &str) -> String {
 }
 
 async fn system_bot_rows(st: &AdminState) -> Vec<Value> {
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for ep in &st.config.bot_endpoints {
@@ -137,7 +137,7 @@ pub(super) async fn admin_get_bot_menu(
         }
         _ => (Value::Null, false, json!({"ok": true, "errors": [], "warnings": []})),
     };
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     let menu_button_text = brand.menu_button_text();
     let catalog = catalog();
     Ok(Json(json!({

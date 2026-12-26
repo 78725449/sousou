@@ -38,7 +38,7 @@ pub struct BotActiveReq {
 
 fn bot_instance_json(
     i: &BotInstance,
-    brand: &sousou_bot::brand::Brand,
+    brand: &sousou_core::brand::Brand,
     active_users: i64,
     last_active_at: Option<DateTime<Utc>>,
 ) -> Value {
@@ -75,7 +75,7 @@ fn bot_instance_json(
 
 fn env_bot_json(
     ep: &BotEndpointConfig,
-    brand: &sousou_bot::brand::Brand,
+    brand: &sousou_core::brand::Brand,
     active_users: i64,
     last_active_at: Option<DateTime<Utc>>,
 ) -> Value {
@@ -103,12 +103,12 @@ fn env_bot_json(
     })
 }
 
-fn sub_bot_policy_json(brand: &sousou_bot::brand::Brand) -> Value {
+fn sub_bot_policy_json(brand: &sousou_core::brand::Brand) -> Value {
     json!({
         "brand": { "name": brand.name, "latin": brand.latin },
         "name_keywords": [brand.name, brand.latin],
-        "default_name": sousou_bot::profile::default_sub_bot_name(brand),
-        "max_per_user": sousou_bot::profile::MAX_SUB_BOTS_PER_USER,
+        "default_name": sousou_core::bot_profile::default_sub_bot_name(brand),
+        "max_per_user": sousou_core::bot_profile::MAX_SUB_BOTS_PER_USER,
         "token_encryption_configured": std::env::var(sousou_core::token_crypto::TOKEN_ENC_KEY_ENV)
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false),
@@ -155,8 +155,8 @@ async fn rename_sub_bot_instance(
     inst: &BotInstance,
     raw_name: &str,
 ) -> std::result::Result<BotInstance, ApiError> {
-    let brand = sousou_bot::brand::load(&st.engine).await;
-    let name = sousou_bot::profile::validate_sub_bot_name(raw_name, &brand)
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let name = sousou_core::bot_profile::validate_sub_bot_name(raw_name, &brand)
         .map_err(ApiError::bad_request)?;
     let mut next = inst.clone();
     next.bot_name = name.clone();
@@ -164,8 +164,8 @@ async fn rename_sub_bot_instance(
     let saved = st.engine.storage.upsert_bot_instance(&next).await?;
     let token = sousou_core::token_crypto::decrypt_token(&saved.token_cipher)
         .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e))?;
-    let global_profile = sousou_bot::profile::load(&st.engine, &brand).await;
-    let resolved = sousou_bot::profile::named_profile(&global_profile, &brand, &name);
+    let global_profile = sousou_core::bot_profile::load_from_storage(st.engine.storage.as_ref()).await;
+    let resolved = sousou_core::bot_profile::named_profile(&global_profile, &brand, &name);
     match sousou_bot::profile::push_to_token(&token, &resolved).await {
         Ok(()) => {
             let _ = st
@@ -218,7 +218,7 @@ pub(super) async fn admin_list_cloned_bots(
     State(st): State<AdminState>,
     Query(query): Query<BotInstancesQuery>,
 ) -> ApiResult {
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     let active = st
         .engine
         .storage
@@ -371,7 +371,7 @@ pub(super) async fn admin_bot_instance_growth(
         .clamp(1, 30);
     let cleaned = username.trim().trim_start_matches('@');
     let growth = st.engine.storage.bot_daily_growth(cleaned, days).await?;
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     let known = st.config.bot_endpoints.iter().any(|b| b.username.eq_ignore_ascii_case(cleaned))
         || st.engine.storage.get_bot_instance(cleaned).await.ok().flatten().is_some();
     if !known {
@@ -389,7 +389,7 @@ pub(super) async fn admin_list_bot_instances(
     State(st): State<AdminState>,
     Query(query): Query<BotInstancesQuery>,
 ) -> ApiResult {
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     // 活跃用户 = 近 7 天在该 BOT 渠道有搜索任务的去重用户数（搜索任务台账）。
     let active = st
         .engine
@@ -586,7 +586,7 @@ pub(super) async fn admin_bind_bot_instance(
     )
     .await
     .map_err(bind_error_to_api)?;
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     audit(
         &st,
         "bot_instance.bind_system",
@@ -604,7 +604,7 @@ pub(super) async fn admin_rename_bot_instance(
 ) -> ApiResult {
     let inst = owned_sub_bot(&st, &username, None).await?;
     let updated = rename_sub_bot_instance(&st, &inst, &req.name).await?;
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     audit(
         &st,
         "bot_instance.rename",
@@ -663,13 +663,13 @@ pub(super) async fn admin_sync_bot_instance_profile(
     Path(username): Path<String>,
 ) -> ApiResult {
     let inst = owned_sub_bot(&st, &username, None).await?;
-    let brand = sousou_bot::brand::load(&st.engine).await;
-    let name = sousou_bot::profile::validate_sub_bot_name(&inst.bot_name, &brand)
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let name = sousou_core::bot_profile::validate_sub_bot_name(&inst.bot_name, &brand)
         .map_err(ApiError::bad_request)?;
     let token = sousou_core::token_crypto::decrypt_token(&inst.token_cipher)
         .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e))?;
-    let global_profile = sousou_bot::profile::load(&st.engine, &brand).await;
-    let resolved = sousou_bot::profile::named_profile(&global_profile, &brand, &name);
+    let global_profile = sousou_core::bot_profile::load_from_storage(st.engine.storage.as_ref()).await;
+    let resolved = sousou_core::bot_profile::named_profile(&global_profile, &brand, &name);
     if let Err(e) = sousou_bot::profile::push_to_token(&token, &resolved).await {
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
@@ -703,7 +703,7 @@ pub async fn webapp_list_bots(headers: HeaderMap, State(st): State<AdminState>) 
             "missing or invalid Telegram initData",
         ));
     };
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     let instances = st.engine.storage.list_bot_instances().await?;
     let mine: Vec<&BotInstance> = instances
         .iter()
@@ -733,7 +733,7 @@ pub async fn webapp_rename_bot(
     };
     let inst = owned_sub_bot(&st, &username, Some(session.uid)).await?;
     let updated = rename_sub_bot_instance(&st, &inst, &req.name).await?;
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated, &brand, 0, None) })))
 }
 
@@ -788,10 +788,10 @@ pub(super) struct BotProfileReq {
 }
 
 /// Bot 资料页配置（Bot API: setMyName / setMyShortDescription / setMyDescription）。
-/// 与未来用户克隆 Bot 共用同一份 `sousou_bot::profile::BotProfile` 契约。
+/// 与未来用户克隆 Bot 共用同一份 `sousou_core::bot_profile::BotProfile` 契约。
 pub(super) async fn admin_get_bot_profile(State(st): State<AdminState>) -> ApiResult {
-    let brand = sousou_bot::brand::load(&st.engine).await;
-    let profile = sousou_bot::profile::load(&st.engine, &brand).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let profile = sousou_core::bot_profile::load_from_storage(st.engine.storage.as_ref()).await;
     let resolved = profile.resolved(&brand);
     let username = st
         .config
@@ -802,11 +802,11 @@ pub(super) async fn admin_get_bot_profile(State(st): State<AdminState>) -> ApiRe
     Ok(Json(json!({
         "profile": profile,
         "resolved": resolved,
-        "defaults": sousou_bot::profile::BotProfile::default(),
+        "defaults": sousou_core::bot_profile::BotProfile::default(),
         "limits": {
-            "name": sousou_bot::profile::NAME_MAX_CHARS,
-            "short_description": sousou_bot::profile::SHORT_DESCRIPTION_MAX_CHARS,
-            "description": sousou_bot::profile::DESCRIPTION_MAX_CHARS,
+            "name": sousou_core::bot_profile::NAME_MAX_CHARS,
+            "short_description": sousou_core::bot_profile::SHORT_DESCRIPTION_MAX_CHARS,
+            "description": sousou_core::bot_profile::DESCRIPTION_MAX_CHARS,
         },
         "username": username,
         "menu_button": brand.menu_button_text(),
@@ -819,9 +819,9 @@ pub(super) async fn admin_set_bot_profile(
     Json(req): Json<BotProfileReq>,
 ) -> ApiResult {
     let pairs = [
-        (sousou_bot::profile::KEY_PROFILE_NAME, req.name),
-        (sousou_bot::profile::KEY_PROFILE_SHORT_DESCRIPTION, req.short_description),
-        (sousou_bot::profile::KEY_PROFILE_DESCRIPTION, req.description),
+        (sousou_core::bot_profile::KEY_PROFILE_NAME, req.name),
+        (sousou_core::bot_profile::KEY_PROFILE_SHORT_DESCRIPTION, req.short_description),
+        (sousou_core::bot_profile::KEY_PROFILE_DESCRIPTION, req.description),
     ];
     for (key, value) in pairs {
         if let Some(v) = value {
@@ -830,8 +830,8 @@ pub(super) async fn admin_set_bot_profile(
             st.engine.storage.put_setting(key, &stored).await?;
         }
     }
-    let brand = sousou_bot::brand::load(&st.engine).await;
-    let profile = sousou_bot::profile::load(&st.engine, &brand).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let profile = sousou_core::bot_profile::load_from_storage(st.engine.storage.as_ref()).await;
     let resolved = profile.resolved(&brand);
     let mut synced = 0usize;
     let mut errors = Vec::new();
@@ -854,7 +854,7 @@ pub(super) async fn admin_set_bot_profile(
                 );
                 continue;
             };
-            let name = match sousou_bot::profile::validate_sub_bot_name(&inst.bot_name, &brand) {
+            let name = match sousou_core::bot_profile::validate_sub_bot_name(&inst.bot_name, &brand) {
                 Ok(name) => name,
                 Err(e) => {
                     errors.push(format!("@{}: {e}", inst.bot_username));
@@ -871,7 +871,7 @@ pub(super) async fn admin_set_bot_profile(
                     continue;
                 }
             };
-            let expected = sousou_bot::profile::named_profile(&profile, &brand, &name);
+            let expected = sousou_core::bot_profile::named_profile(&profile, &brand, &name);
             match sousou_bot::profile::push_to_token(&token, &expected).await {
                 Ok(()) => {
                     synced += 1;

@@ -13,7 +13,7 @@ use crate::AdminState;
 
 /// 公开品牌配置（Bot / MiniApp / 后台壳层共用，只读）。
 pub async fn public_brand(State(st): State<AdminState>) -> ApiResult {
-    let brand = sousou_bot::brand::load(&st.engine).await;
+    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
     Ok(Json(json!({ "brand": brand })))
 }
 
