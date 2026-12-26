@@ -282,3 +282,128 @@ fn dev_dependencies_do_not_bypass_layers() {
         "dev-dependencies 不能用于绕过分层（当前仅允许 infra crate 用 sousou-storage 做双后端测试）: {bad:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// C-1（2026-12-27）：源码级 `use` 白名单（补齐只看 Cargo.toml 的盲区）
+//
+// G-1 只解析 Cargo.toml，看不到「同 crate 内的模块越层」：例如
+// `features/*` 直接 `use crate::handlers::BotRuntimeContext`（见
+// docs/backend-layering-contract.md §4.7）。本测试扫源码文本，对已存在的
+// 越层引用登记白名单；**新出现即 fail**。白名单只减不增。
+// ---------------------------------------------------------------------------
+
+/// 已知的模块级越层引用（文件相对 `crates/sousou-bot/src/` 的路径）。
+/// 每修掉一个文件，就从这里删掉该行。
+const KNOWN_UPWARD_IMPORTS: &[&str] = &[
+    // features/* → handlers（生产路径 2 处 + 测试夹具 11 处）
+    "features/search/service.rs",
+    "features/test_support.rs",
+    "features/ads/actions.rs",
+    "features/assets/actions.rs",
+    "features/discover/actions.rs",
+    "features/earn/actions.rs",
+    "features/growth/actions.rs",
+    "features/hot/actions.rs",
+    "features/ranking/actions.rs",
+    "features/report/actions.rs",
+    "features/search/actions.rs",
+    "features/submission/actions.rs",
+    "features/wallet/actions.rs",
+    // actions/* → handlers（ActionEnv.ctx 仍是 &BotRuntimeContext）
+    "actions/mod.rs",
+    "actions/interaction.rs",
+    // menu/* → handlers（编排层拿 BotRuntimeContext）
+    "menu.rs",
+    "menu/resolver.rs",
+    "menu/v5_runtime.rs",
+];
+
+fn collect_bot_src_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_bot_src_files(&p, out);
+        } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// 任一文件里出现 `crate::handlers::` 就算「向上引用 handlers」。
+/// `result_views/*` 必须为 0（§4.7 硬禁令），其它模块只允许白名单内文件。
+#[test]
+fn bot_module_upward_imports_are_whitelisted() {
+    let root = workspace_root();
+    let src = root.join("crates").join("sousou-bot").join("src");
+    // §4.7 只约束这四个模块（features / result_views / actions / menu）：
+    // 它们不得 `use crate::handlers::*`。顶层接入模块（callbacks.rs / jobs.rs /
+    // group_modules.rs / render_frame.rs / handlers/* 等）本身属于接入层，允许引用。
+    let mut files = Vec::new();
+    for sub in ["features", "result_views", "actions", "menu"] {
+        collect_bot_src_files(&src.join(sub), &mut files);
+    }
+    // 以及顶层 menu.rs（facade 文件）
+    files.push(src.join("menu.rs"));
+
+    let mut unexpected = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        if !text.contains("crate::handlers::") {
+            continue;
+        }
+        let rel = f.strip_prefix(&src).unwrap_or(f).to_string_lossy().replace(char::from(92u8), "/");
+        // result_views 是渲染层，任何 `crate::handlers::` 引用都直接违规
+        if rel.starts_with("result_views/") {
+            unexpected.push(format!("{rel}（result_views 不得引用 handlers，§4.7）"));
+            continue;
+        }
+        if !KNOWN_UPWARD_IMPORTS.contains(&rel.as_str()) {
+            unexpected.push(rel);
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "出现新的模块级向上引用 `crate::handlers::`（违反 docs/backend-layering-contract.md §4.7）：{unexpected:?}\n\
+         修复方向：改用 `&dyn crate::context::CapabilityContext`，或把该类型挪到中性模块。\n\
+         如属既有违规，请先登记进 KNOWN_UPWARD_IMPORTS（白名单只减不增）。"
+    );
+}
+
+/// 白名单里的文件必须仍然真的含该引用（修好后要删白名单条目；防名单只增不减）。
+#[test]
+fn known_upward_imports_are_still_present() {
+    let root = workspace_root();
+    let src = root.join("crates").join("sousou-bot").join("src");
+    let mut stale = Vec::new();
+    for rel in KNOWN_UPWARD_IMPORTS {
+        let p = src.join(rel);
+        match std::fs::read_to_string(&p) {
+            Ok(t) if t.contains("crate::handlers::") => {}
+            _ => stale.push(*rel),
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "KNOWN_UPWARD_IMPORTS 里这些文件已不再引用 crate::handlers::，请从白名单删除：{stale:?}"
+    );
+}
+
+/// result_views 不得依赖 features / handlers / actions（§4.7 硬禁令，零容忍）。
+#[test]
+fn result_views_never_imports_upward() {
+    let root = workspace_root();
+    let src = root.join("crates").join("sousou-bot").join("src").join("result_views");
+    let mut hits = Vec::new();
+    let mut files = Vec::new();
+    collect_bot_src_files(&src, &mut files);
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        for needle in ["crate::features::", "crate::actions::", "crate::handlers::"] {
+            if text.contains(needle) {
+                hits.push(format!("{} contains {needle}", f.display()));
+            }
+        }
+    }
+    assert!(hits.is_empty(), "result_views 不得向上依赖: {hits:?}");
+}
