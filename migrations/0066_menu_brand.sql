@@ -54,15 +54,15 @@ DECLARE
     row_name TEXT;
 BEGIN
     IF to_regclass('public.bot_menus') IS NOT NULL THEN
-        SELECT COALESCE(NULLIF(TRIM(v #>> '{}'), ''), '搜搜')
+        SELECT COALESCE(NULLIF(TRIM(value #>> '{}'), ''), '搜搜')
           INTO base_name
           FROM app_settings WHERE key = 'brand_name';
         base_name := COALESCE(base_name, '搜搜');
-        SELECT COALESCE(v #>> '{}', '')
+        SELECT COALESCE(value #>> '{}', '')
           INTO base_channel
           FROM app_settings WHERE key = 'brand_official_channel';
         base_channel := COALESCE(base_channel, '');
-        SELECT COALESCE(v #>> '{}', '')
+        SELECT COALESCE(value #>> '{}', '')
           INTO base_button
           FROM app_settings WHERE key = 'brand_menu_button';
         base_button := COALESCE(base_button, '');
