@@ -62,22 +62,23 @@ pub struct SideEffectOutcome {
     pub deferred_failures: usize,
 }
 
+/// 副作用端口的一次调用参数（§5.3 T4：参数多到要数第几个 → 收成一个 request struct）。
+pub struct SideEffectRequest<'a> {
+    pub storage: &'a dyn StorageRepository,
+    pub req: &'a SearchRequest,
+    pub page: usize,
+    pub page_hits: &'a [RankedHit],
+    pub top_ad: Option<&'a SponsoredSlot>,
+    pub button_sponsor: Option<&'a SponsoredSlot>,
+    pub precomputed_ranked_ads: Option<&'a [RankedAdSlot]>,
+    pub total_candidates: usize,
+    pub latency_ms: u64,
+}
+
 /// SideEffect 端口：搜索管线只通过该端口提交副作用，不关心同步 / 延迟存储细节。
 #[async_trait]
 pub trait SideEffectPort: Send + Sync {
-    #[allow(clippy::too_many_arguments)]
-    async fn emit(
-        &self,
-        storage: &dyn StorageRepository,
-        req: &SearchRequest,
-        page: usize,
-        page_hits: &[RankedHit],
-        top_ad: Option<&SponsoredSlot>,
-        button_sponsor: Option<&SponsoredSlot>,
-        precomputed_ranked_ads: Option<&[RankedAdSlot]>,
-        total_candidates: usize,
-        latency_ms: u64,
-    ) -> SideEffectOutcome;
+    async fn emit(&self, input: &SideEffectRequest<'_>) -> SideEffectOutcome;
 }
 
 /// 热词分类投票所需的最小快照（请求内不读库，worker 延后聚合）。

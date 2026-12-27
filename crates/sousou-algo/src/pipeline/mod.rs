@@ -218,35 +218,9 @@ impl HomeMixerPipeline {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn run_side_effects(
-        &self,
-        storage: &dyn StorageRepository,
-        req: &SearchRequest,
-        page: usize,
-        page_hits: &[RankedHit],
-        top_ad: Option<&SponsoredSlot>,
-        button_sponsor: Option<&SponsoredSlot>,
-        precomputed_ranked_ads: Option<&[RankedAdSlot]>,
-        total_candidates: usize,
-        latency_ms: u64,
-    ) -> (SideEffectOutcome, bool) {
+    async fn run_side_effects(&self, input: &SideEffectRequest<'_>) -> (SideEffectOutcome, bool) {
         let timeout = Duration::from_millis(self.config.side_effect_timeout_ms.max(1));
-        match tokio::time::timeout(
-            timeout,
-            self.side_effects.emit(
-                storage,
-                req,
-                page,
-                page_hits,
-                top_ad,
-                button_sponsor,
-                precomputed_ranked_ads,
-                total_candidates,
-                latency_ms,
-            ),
-        )
-        .await
+        match tokio::time::timeout(timeout, self.side_effects.emit(input)).await
         {
             Ok(outcome) => (outcome, false),
             Err(_) => {
@@ -430,17 +404,17 @@ impl HomeMixerPipeline {
         let t_effects = Instant::now();
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let (effects, side_effect_timed_out) = self
-            .run_side_effects(
-                self.storage.as_ref(),
-                &req,
-                page_number,
-                &hits,
-                top_ad.as_ref(),
-                button_sponsor.as_ref(),
-                precomputed_ads,
-                pack.total_candidates,
-                elapsed_ms,
-            )
+            .run_side_effects(&SideEffectRequest {
+                storage: self.storage.as_ref(),
+                req: &req,
+                page: page_number,
+                page_hits: &hits,
+                top_ad: top_ad.as_ref(),
+                button_sponsor: button_sponsor.as_ref(),
+                precomputed_ranked_ads: precomputed_ads,
+                total_candidates: pack.total_candidates,
+                latency_ms: elapsed_ms,
+            })
             .await;
         let effects_us = t_effects.elapsed().as_micros() as u64;
 
@@ -736,17 +710,17 @@ impl HomeMixerPipeline {
         let t6 = Instant::now();
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let (effects, side_effect_timed_out) = self
-            .run_side_effects(
-                self.storage.as_ref(),
-                &req,
-                1,
-                &first_page_hits,
-                top_ad.as_ref(),
-                button_sponsor.as_ref(),
-                None,
-                slot.total_candidates,
-                elapsed_ms,
-            )
+            .run_side_effects(&SideEffectRequest {
+                storage: self.storage.as_ref(),
+                req: &req,
+                page: 1,
+                page_hits: &first_page_hits,
+                top_ad: top_ad.as_ref(),
+                button_sponsor: button_sponsor.as_ref(),
+                precomputed_ranked_ads: None,
+                total_candidates: slot.total_candidates,
+                latency_ms: elapsed_ms,
+            })
             .await;
         let effects_us = t6.elapsed().as_micros() as u64;
 

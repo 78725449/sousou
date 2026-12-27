@@ -565,19 +565,7 @@ struct SlowSideEffect;
 
 #[async_trait::async_trait]
 impl SideEffectPort for SlowSideEffect {
-    #[allow(clippy::too_many_arguments)]
-    async fn emit(
-        &self,
-        _storage: &dyn StorageRepository,
-        _req: &SearchRequest,
-        _page: usize,
-        _page_hits: &[RankedHit],
-        _top_ad: Option<&SponsoredSlot>,
-        _button_sponsor: Option<&SponsoredSlot>,
-        _precomputed_ranked_ads: Option<&[RankedAdSlot]>,
-        _total_candidates: usize,
-        _latency_ms: u64,
-    ) -> SideEffectOutcome {
+    async fn emit(&self, _input: &SideEffectRequest<'_>) -> SideEffectOutcome {
         tokio::time::sleep(Duration::from_millis(200)).await;
         SideEffectOutcome::default()
     }

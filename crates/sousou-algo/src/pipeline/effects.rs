@@ -34,43 +34,19 @@ impl Default for SideEffectSink {
 }
 
 impl SideEffectSink {
-    pub async fn emit(
-        storage: &dyn StorageRepository,
-        req: &SearchRequest,
-        page: usize,
-        page_hits: &[RankedHit],
-        top_ad: Option<&SponsoredSlot>,
-        button_sponsor: Option<&SponsoredSlot>,
-        total_candidates: usize,
-        latency_ms: u64,
-    ) -> SideEffectOutcome {
-        Self::emit_with_ranked_ads(
+    /// 游标翻页使用首页快照里固化的关键词排名广告，不再现查广告表，保持快照一致。
+    pub async fn emit_with_ranked_ads(input: &SideEffectRequest<'_>) -> SideEffectOutcome {
+        let &SideEffectRequest {
             storage,
             req,
             page,
             page_hits,
             top_ad,
             button_sponsor,
-            None,
+            precomputed_ranked_ads,
             total_candidates,
             latency_ms,
-        )
-        .await
-    }
-
-    /// 游标翻页使用首页快照里固化的关键词排名广告，不再现查广告表，保持快照一致。
-    #[allow(clippy::too_many_arguments)]
-    pub async fn emit_with_ranked_ads(
-        storage: &dyn StorageRepository,
-        req: &SearchRequest,
-        page: usize,
-        page_hits: &[RankedHit],
-        top_ad: Option<&SponsoredSlot>,
-        button_sponsor: Option<&SponsoredSlot>,
-        precomputed_ranked_ads: Option<&[RankedAdSlot]>,
-        total_candidates: usize,
-        latency_ms: u64,
-    ) -> SideEffectOutcome {
+        } = input;
         let keyword_norm = normalize_keyword(&req.raw_query);
 
         let hot_keyword = if req.record_search_log
@@ -412,30 +388,7 @@ impl SideEffectSink {
 
 #[async_trait]
 impl SideEffectPort for SideEffectSink {
-    #[allow(clippy::too_many_arguments)]
-    async fn emit(
-        &self,
-        storage: &dyn StorageRepository,
-        req: &SearchRequest,
-        page: usize,
-        page_hits: &[RankedHit],
-        top_ad: Option<&SponsoredSlot>,
-        button_sponsor: Option<&SponsoredSlot>,
-        precomputed_ranked_ads: Option<&[RankedAdSlot]>,
-        total_candidates: usize,
-        latency_ms: u64,
-    ) -> SideEffectOutcome {
-        Self::emit_with_ranked_ads(
-            storage,
-            req,
-            page,
-            page_hits,
-            top_ad,
-            button_sponsor,
-            precomputed_ranked_ads,
-            total_candidates,
-            latency_ms,
-        )
-        .await
+    async fn emit(&self, input: &SideEffectRequest<'_>) -> SideEffectOutcome {
+        Self::emit_with_ranked_ads(input).await
     }
 }
