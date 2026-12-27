@@ -61,7 +61,11 @@ sousou-core/src/
   models.rs         # 纯数据结构（derive 为主，无逻辑）
   error.rs          # 错误枚举 + Result 别名
   config.rs         # 配置结构与加载
-  traits.rs         # 全部端口 trait（按域分节）
+  traits/           # 全部端口 trait：按域分文件
+    mod.rs          # 组合 trait（StorageRepository）+ 共用类型
+    storage/
+      mod.rs        # 域 trait 的分节聚合
+      ads.rs / peers.rs / wallet.rs / ...
   <域>.rs           # 一个领域一个文件：ads / earning / traffic / annotation / ...
   <域>/             # 领域内多文件时用目录
     mod.rs
@@ -99,10 +103,10 @@ sousou-storage/src/
     ...
 ```
 
-**域目录是「按域合并」的**（`StorageRepository` 有 30 个 trait 分节，不逐一建文件）：
+**域目录是「按域合并」的**（`StorageRepository` 由按域分节的子 trait 组合而成，不逐一节建文件）：
 | 目录 | 合并了哪些 trait 分节 |
 |---|---|
-| `ads.rs` | Unified ad catalog（33 方法）+ 广告审核 / 账本 |
+| `ads.rs` | Unified ad catalog（广告位/订单/关键词排名）+ 广告审核 / 账本 |
 | `wallet.rs` | Commercial Ads & Wallets · Payment orders · Withdrawals · Earning engine · Admin console: ledger |
 | `peers.rs` | Peers & Graph · Moderation · 收录审核（admission_reviews） |
 | `catalog.rs` | Documents & Preview · 统一标注层 · Shared index catalog |
@@ -112,11 +116,11 @@ sousou-storage/src/
 
 约束：
 - **一个域一个文件**；`pg/` 与 `memory/` 的目录结构完全同构（同名、同序）。
-- 端口 trait 在 `core/traits.rs` 里按域分节；两个实现按**同样的域顺序**排列。
+- 端口 trait 在 `core/traits/` 里按域分文件（`traits/storage/<域>.rs`）；两个实现按**同样的域顺序**排列。
 - 行映射（row → model）写在所属域文件里，不跨域复用。
 - 只有本文件用的 helper 写 `fn`；同域跨文件用 `pub(super)`；不允许 `pub(crate)` 泄漏。
 - 实现里不得出现「只有这个后端才有的公开类型」。
-- **纯声明文件不设行数上限**：`core/traits.rs` 这类「只有类型 / trait 声明、没有逻辑」的文件不受 §5.3 的 600 行限制（拆它等于把接口打碎）。
+- **纯声明文件不设行数上限**：`core/traits/mod.rs` 这类「只有类型 / trait 声明、没有逻辑」的文件不受 §5.3 的 600 行限制（拆它等于把接口打碎）。
   - **判据是「有没有逻辑」，不是行数**：**最长函数体 ≤ 30 行**。超过 30 行就说明它有逻辑，按 600 行卡。
   - 例外名单是 `PURE_DECLARATION_FILES`（只减不增），守卫 `pure_declaration_files_really_are_declarations` 会验证名单里的文件确实满足判据——**想塞个大文件进豁免名单，先证明它是纯声明**。
   - 注意：`models.rs`（最长 fn 63 行）/ `traffic.rs`（119 行）**不属于**纯声明——它们有真实逻辑，按 600 行卡。
@@ -148,7 +152,7 @@ sousou-index/src/
 
 ### 3.5 阶段型：`sousou-algo`（流水线按阶段切）
 
-> 下图为**目标布局**（规定应此形态）。
+> 下图为**目标布局**（规定应此形态）。落地进度与差距见 `docs/tech-debt.md`（TD-020）。
 
 ```text
 sousou-algo/src/
@@ -193,15 +197,14 @@ sousou-bot/src/
     resolver.rs / runtime.rs
 ```
 
-约束（**能力插件的三条契约**）：
+约束（**能力插件的四条契约**）：
 - **① 声明**：一个能力 = `features/<域>/` 一个目录，实现同一个 `Capability` 形态
   （`register(registry)` + 可选 `variable_defs()`）；变量/入口/动作都在这一处声明。
   新增能力 = 建目录 + 在 `features::register_all` 加一行（**守卫** `every_feature_module_is_registered_in_register_all`）。
 - **② 窄端口**：能力只依赖自己需要的端口（`core` 里声明的 trait 或注入的端口参数），
   **不得**拿整个 `SearchEngine`。取数据走 `ctx.storage()`（= `&dyn StorageRepository` 端口）。
   `CapabilityContext::engine()` 只留给编排/接入层；能力层**新增**对它的调用即 fail
-  （守卫 `features_do_not_reach_through_engine`，白名单 2 个文件 = `search` 的 `search()` /
-  `build_peer_preview_for`，只减不增）。
+  （守卫 `features_do_not_reach_through_engine`，白名单 `ENGINE_IN_FEATURES_WHITELIST` 只减不增）。
 - **②b 声明式入口**：变量的投影走 `CAPABILITIES` 表（`Capability { id, register, variables }`），
   不再有第二张 `FEATURE_VARIABLE_PROJECTIONS` 表；`entrypoints()` 只从 `commands.rs` 来
   （能力模块里不得再放 `entrypoints()`）。
@@ -210,7 +213,6 @@ sousou-bot/src/
 - 结果返回**中性模型**（`PageView` / `Data` / `Text`）→ 投递与排版在 `handlers/`；
   不要让能力层生产 Telegram 专属形状。
 - `register()` 只注册，不写业务；`features/mod.rs::register_all()` 集中注册一行一个。
-- 变量声明必须登记进 `FEATURE_VARIABLE_PROJECTIONS` 表（表驱动，不散落）。
 - `features/` 不得 `use crate::handlers::*`（用 `crate::context::CapabilityContext`）。
 - `result_views/` 不得依赖 `features` / `handlers` / `actions`，不得直接读 storage。
 - `handlers/` 不得绕过 `features/` 直接写库。
@@ -218,7 +220,7 @@ sousou-bot/src/
 
 ### 3.7 接入层：`sousou-admin`
 
-> 下图为**目标布局**（规定应此形态）。
+> 下图为**目标布局**（规定应此形态）。落地进度与差距见 `docs/tech-debt.md`（TD-020）。
 
 ```text
 sousou-admin/src/
@@ -462,7 +464,7 @@ pub trait XxxRepository: Send + Sync {
 | 反模式 | 正解 |
 |---|---|
 | 一个文件装多个阶段 / 多个域 | 按阶段 / 按域拆文件 |
-| 端口 trait 与实现混在一个文件 | 端口进 `ports.rs` / `traits.rs`，实现各自成文件 |
+| 端口 trait 与实现混在一个文件 | 端口进 `ports.rs` / `traits/`，实现各自成文件 |
 | 编排里写算法或 SQL | 算法进阶段文件，SQL 进适配层 |
 | 视图层读 storage | 数据由 action 层查好传入 |
 | `features/` 直接 `use crate::handlers::*` | 用 `crate::context::CapabilityContext` |
