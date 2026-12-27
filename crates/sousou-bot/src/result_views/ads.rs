@@ -1,3 +1,5 @@
+//! 广告域结果视图（关键词排名、订单充值、广告下单等 PageView）。
+
 use sousou_core::view::{ButtonSpec, PageView};
 use sousou_core::*;
 use chrono::Utc;

@@ -1,3 +1,5 @@
+//! 发现页动作：分类查询、分类关键词、推荐查询。
+
 use std::collections::BTreeMap;
 
 use serde_json::Value;

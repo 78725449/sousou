@@ -1,3 +1,5 @@
+//! 视频垂类：媒体码抽取、质量评估、NSFW 推断与 SafetySentinel。
+
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use sousou_core::{DocKind, MediaMeta, Result, SousouError};

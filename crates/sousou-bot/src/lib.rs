@@ -1,3 +1,5 @@
+//! Bot crate 入口：声明模块并转出对外类型。
+
 pub mod actions;
 pub mod compose;
 pub mod admin_api;

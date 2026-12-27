@@ -1,3 +1,5 @@
+//! 搜索游标配置：版本、TTL、分页快照上限与删除宽限期。
+
 use crate::models::{RankedHit, SearchRequest};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

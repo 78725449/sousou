@@ -1,3 +1,5 @@
+//! 嵌入器（`MultiBackendEmbedder`）：多后端 + feature-hash 兜底。
+
 use async_trait::async_trait;
 #[cfg(feature = "local_onnx")]
 use parking_lot::Mutex;

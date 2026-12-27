@@ -1,3 +1,5 @@
+//! 通知策略与事件：`NotifyClass` / `NotifyPolicy` / `NotifyEvent` 及入队入口。
+
 use crate::{BotJob, Result, StorageRepository};
 use chrono::{DateTime, Duration, TimeZone, Timelike, Utc};
 

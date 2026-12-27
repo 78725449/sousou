@@ -1,3 +1,5 @@
+//! 服务端主入口：加载配置、装配各子系统并启动。
+
 use sousou_admin::{run_admin_server, AdminState};
 use sousou_bot::MultiBotOrchestrator;
 use sousou_core::AppConfig;

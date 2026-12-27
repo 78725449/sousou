@@ -1,3 +1,5 @@
+//! 价值门禁：广告/推广/诱导判定与 `GateDecision` / `GateReason`。
+
 use sousou_algo::{
     is_keyword_stuffed,
     keywords::{self, FRAUD_THRESHOLD, GAMBLING_THRESHOLD},

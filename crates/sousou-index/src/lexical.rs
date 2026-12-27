@@ -1,3 +1,5 @@
+//! Tantivy 词法索引（`TantivyLexicalIndex`）：写入、检索与快照。
+
 use crate::catalog::LocalIndexCatalog;
 use async_trait::async_trait;
 use parking_lot::Mutex;

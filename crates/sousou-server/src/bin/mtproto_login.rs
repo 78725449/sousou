@@ -1,3 +1,5 @@
+//! MTProto 登录辅助二进制：交互式导出会话 JSON。
+
 use grammers_client::{Client, SignInError};
 use grammers_mtsender::SenderPool;
 use grammers_session::storages::MemorySession;

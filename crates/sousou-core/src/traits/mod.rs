@@ -1,3 +1,5 @@
+//! 存储与搜索端口契约（Embedder / CandidateSnapshot / RemoteLeafClient / StorageRepository 等）。
+
 pub(crate) use crate::error::Result;
 pub(crate) use crate::ads::{AdOrder, AdOrderDraft, AdRevenueCandidate, AdSlot, KeywordTrafficSnapshot};
 pub(crate) use crate::traffic::{TrafficEvent, TrafficToken};

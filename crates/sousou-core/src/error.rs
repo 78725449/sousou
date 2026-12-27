@@ -1,3 +1,5 @@
+//! 统一错误类型（`SousouError`）与 `Result<T>` 别名。
+
 use thiserror::Error;
 
 #[derive(Debug, Error)]

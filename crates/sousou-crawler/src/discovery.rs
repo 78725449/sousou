@@ -1,3 +1,5 @@
+//! 发现源解析：t.me / telegraph / tgstat 链接、@mention 与雪球目标。
+
 use regex::Regex;
 use sousou_core::{
     parse_telegram_link_target, CrawlMeta, CrawlSource, CrawlTask, TelegramLinkTarget,

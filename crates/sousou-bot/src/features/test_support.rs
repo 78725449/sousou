@@ -1,3 +1,5 @@
+//! Bot 测试脚手架：构造 `BotRuntimeContext`、`NoReward` 等替代实现。
+
 use std::sync::Arc;
 
 use sousou_core::{BotEndpointConfig, BotProfileMode};

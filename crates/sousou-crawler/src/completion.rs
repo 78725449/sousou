@@ -1,3 +1,5 @@
+//! 采集完成策略（`CrawlCompletionPolicy`）。
+
 use crate::web_mirror::{AccountKind, WebMirrorCrawlOutput};
 
 /// 不同主体的 F（全量收录）完成策略。

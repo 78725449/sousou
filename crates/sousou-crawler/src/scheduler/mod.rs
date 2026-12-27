@@ -1,3 +1,5 @@
+//! 三通道调度器（`ThreeChannelCrawler`）：准入 / 公开流水线 / 复审 / worker。
+
 use crate::ai_review::AiReviewer;
 use chrono::Utc;
 use crate::article::ArticleExtractor;

@@ -1,3 +1,5 @@
+//! Bot 克隆域动作：克隆帮助、Token 输入。
+
 use sousou_core::action::{
     ActionBindingMode,
     ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract, ActionOutputKind,

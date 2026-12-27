@@ -1,3 +1,5 @@
+//! 全局配置（`AppConfig` / `RankingWeights` / 环境变量解析）。
+
 use crate::models::BotProfileMode;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};

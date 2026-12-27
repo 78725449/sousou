@@ -1,3 +1,5 @@
+//! 网页正文抽取（`ArticleExtractor`）。
+
 use chrono::Utc;
 use scraper::{Html, Selector};
 use sha2::{Digest, Sha256};

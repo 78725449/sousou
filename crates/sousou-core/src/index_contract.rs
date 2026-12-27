@@ -1,3 +1,5 @@
+//! 索引契约：lexical 索引名/映射版本/分词器、可见性策略与安全门禁口径。
+
 use crate::models::{BotProfileMode, DocKind, IndexedDocument, SearchRequest, TgPeer};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

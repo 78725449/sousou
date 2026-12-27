@@ -1,3 +1,5 @@
+//! 赚取域变量定义（`earn.*` 变量模板与绑定）。
+
 use std::collections::BTreeMap;
 
 use sousou_core::ids::ActionId;

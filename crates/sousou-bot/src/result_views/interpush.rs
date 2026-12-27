@@ -1,3 +1,5 @@
+//! 互推落地页结果视图（`render_interpush_landing`）。
+
 use sousou_core::view::{ButtonSpec, PageView};
 use sousou_core::TrafficToken;
 

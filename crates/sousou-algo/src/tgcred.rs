@@ -1,3 +1,5 @@
+//! TGCRed 信誉分与 scam 风险评分（图关系 + 账号画像）。
+
 use sousou_core::{GraphEdge, TgPeer};
 use std::collections::HashMap;
 

@@ -1,3 +1,5 @@
+//! EPUSDT 支付提供方：参数规范化、签名与验签。
+
 use crate::{
     PaymentNotification, PaymentOrderCreated, PaymentOrderRequest, PaymentProvider,
     ProviderOrderStatus,

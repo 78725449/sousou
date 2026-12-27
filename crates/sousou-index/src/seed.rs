@@ -1,3 +1,5 @@
+//! 演示生态种子数据（`seed_demo_ecosystem`）。
+
 use crate::engine::SearchEngine;
 use chrono::{Duration, Utc};
 use sousou_core::*;

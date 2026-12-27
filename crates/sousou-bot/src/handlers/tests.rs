@@ -1,4 +1,6 @@
-﻿use super::*;
+//! Bot handler 测试（菜单、回调、预览、搜索等路由行为）。
+
+use super::*;
 use serde_json::json;
 use crate::features::growth::{growth_flag, growth_state, set_growth_flag};
 use crate::result_views::ranking::{ordered_ranking_defs, rank_item_sub};

@@ -1,3 +1,5 @@
+//! 搜索引擎（`SearchEngine`）：文档索引、安全计数与管线装配。
+
 use crate::doc_processor::{
     is_cross_post_candidate, DocProcessStats, DocProcessor, ProcessDecision, RuleDocProcessor,
     CROSS_POST_MIN_PEERS,

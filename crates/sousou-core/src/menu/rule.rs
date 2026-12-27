@@ -1,4 +1,6 @@
-﻿use serde::{Deserialize, Serialize};
+//! 菜单规则引擎：`RuleFact` / `RuleOp` / `RuleCondition` 的求值。
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 

@@ -1,3 +1,5 @@
+//! Telegram Bot 更新分发（handler 模块 + 共享 `TgBot` 类型与常量）。
+
 use crate::menu::*;
 use crate::page_view::PageView;
 use crate::result_views::interpush::render_interpush_landing;

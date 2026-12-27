@@ -1,3 +1,5 @@
+//! 群组配置结果视图（群组设置页）。
+
 use sousou_core::view::{ButtonSpec, PageView};
 use sousou_core::GroupSettings;
 

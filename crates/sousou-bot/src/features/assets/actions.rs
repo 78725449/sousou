@@ -1,3 +1,5 @@
+//! 资产域动作：群组/频道列表、资产明细打开。
+
 use std::collections::BTreeMap;
 
 use serde_json::Value;

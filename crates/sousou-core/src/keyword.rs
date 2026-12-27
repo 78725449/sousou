@@ -1,3 +1,5 @@
+//! 关键词归一化与定价窗口（周窗口、日标签）。
+
 /// Canonical keyword normalisation shared by search telemetry, hot keywords,
 /// keyword-rank inventory and ad matching. Keep this as the single implementation:
 /// trim/collapse Unicode whitespace and lowercase for case-insensitive matching.

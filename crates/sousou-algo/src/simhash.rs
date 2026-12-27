@@ -1,3 +1,5 @@
+//! SimHash 近似去重（jieba 分词 + 64 位指纹 + 汉明距离）。
+
 use jieba_rs::Jieba;
 use regex::Regex;
 use sha2::{Digest, Sha256};

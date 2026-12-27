@@ -1,3 +1,5 @@
+//! 搜索域动作：搜索、主体查看、教程搜索影片（action ID 不变）。
+
 use sousou_core::action::{
     ActionBindingMode,
     ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,

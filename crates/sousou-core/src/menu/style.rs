@@ -1,4 +1,6 @@
-﻿use serde::{Deserialize, Serialize};
+//! 菜单样式模型：StyleSchema / StyleValue 与共享块样式字段。
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,3 +1,5 @@
+//! 关键词竞价广告与赞助位（sponsor carousel）选择：按 EffectiveScore 排序。
+
 use crate::query::normalize_cjk;
 use sousou_core::{AdCampaign, BotProfileMode, HydratedQuery, SponsoredSlot, StorageRepository};
 use std::sync::Arc;

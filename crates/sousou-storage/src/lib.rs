@@ -1,3 +1,5 @@
+//! 存储 crate 入口：`connect_or_fallback` 与 memory / pg 后端模块。
+
 pub mod memory;
 pub mod pg;
 

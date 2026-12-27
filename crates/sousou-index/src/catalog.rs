@@ -1,3 +1,5 @@
+//! 本地索引目录（`LocalIndexCatalog`）：内存索引表清单与元信息。
+
 use chrono::Utc;
 use parking_lot::Mutex;
 use sousou_core::*;

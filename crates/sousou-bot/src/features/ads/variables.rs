@@ -1,3 +1,5 @@
+//! 广告域变量定义（`ads.*` 变量模板与绑定）。
+
 use std::collections::BTreeMap;
 
 use sousou_core::action::{

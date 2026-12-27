@@ -1,3 +1,5 @@
+//! 混合向量库（`HybridVectorStore`）：Qdrant 读写与余弦相似度。
+
 use async_trait::async_trait;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};

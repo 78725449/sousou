@@ -1,3 +1,5 @@
+//! 核心领域模型（DocKind / VideoSubFilter / SortMode / TgPeer / MediaMeta …）。
+
 use crate::source::{CrawlMeta, CrawlSource};
 use crate::traffic::{EntryKind, IdentitySource};
 use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, TimeZone, Utc};

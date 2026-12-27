@@ -1,3 +1,5 @@
+//! 核心域入口：声明并转出各领域模型、契约与工具模块。
+
 pub mod discover;
 pub mod discovery;
 pub mod adapter_health;

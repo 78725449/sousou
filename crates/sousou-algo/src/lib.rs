@@ -1,3 +1,5 @@
+//! 算法域入口：导出各算法模块（ads / rankings / tgcred / pipeline / query / simhash …）。
+
 pub mod ads;
 pub mod annotators;
 pub mod keywords;
