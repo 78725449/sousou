@@ -987,6 +987,21 @@ impl StorageRepository for MemoryStorage {
         Ok(marked)
     }
 
+    async fn purge_crawl_sync_changes(&self, older_than_days: i64) -> Result<usize> {
+        let cutoff = Utc::now() - chrono::Duration::days(older_than_days.max(0));
+        let mut rows = self.crawl_sync_changes.write();
+        let before = rows.len();
+        rows.retain(|c| {
+            let Some(created) = c.created_at else { return true };
+            if created >= cutoff {
+                return true; // 未过期，保留
+            }
+            // 过期后只删「已应用」的：未应用变更若被删掉就会丢失事件。
+            c.applied_at.is_none()
+        });
+        Ok(before - rows.len())
+    }
+
 
     async fn acquire_publish_lock(
         &self,

@@ -65,7 +65,17 @@ pub pending_gaps: Vec<CrawlGap>, // CrawlGap { low, high }，闭区间
 
 ## 5. 已知边界与后续
 
-- MTProto 实时 `UpdateDeleteChannelMessages` / 编辑事件监听尚未接入；现有 `MtprotoAccountPool` 不消费 updates 流。本项只提供共享缓冲与回放契约，不伪造实时能力。
+- MTProto 实时 update 监听（C-1，已接入）：`MtprotoAccountPool::load_session` 把 `sender_pool.updates` 流交给
+  `client.stream_updates(...)`（`mtproto_pool.rs::spawn_update_listener`）：
+  - `Update::MessageDeleted`（`UpdateDeleteChannelMessages`）→ `crawl_sync_changes` 写删除缓冲
+    （`doc_id = msg:<peer_id>:<msg_id>`、`dedupe_key = mtproto:delete:<channel_id>:<msg_id>`），下次发布/回放时按删除墓碑隐藏；
+  - `Update::MessageEdited` → update 只带消息片段，无法重建完整 `IndexedDocument`，改为把该主体重新入队做一次刷新采集；
+  - update 只带真实 `channel_id`，用会话缓存 `PeerRef` / `resolve_peer` 反查公开用户名（私密群无公开用户名，不在增量同步范围内）；
+    同一 `channel_id` 的解析结果进程内缓存。
+- `crawl_sync_changes` TTL 清理（C-2，已接入）：`StorageRepository::purge_crawl_sync_changes(older_than_days)`
+  只删「`applied_at IS NOT NULL` 且 `created_at` 超过 TTL」的行（未应用变更绝不清理，否则事件丢失）；
+  TTL 由 `CRAWL_SYNC_CHANGES_TTL_DAYS`（默认 30 天）配置，挂在既有 `index_janitor_interval_secs` 的
+  janitor 循环里（`sousou-server` 5.0.2），无需新循环。
 - `crawl_sync_changes` 当前保留墓碑与历史变更用于防复活与审计，尚未设置 TTL 清理；后续可作为索引/数据留存 janitor 的一项配置化清理任务。
 - 单次刷新只处理一个缺口切片；超大缺口需跨多个刷新周期逐步补齐（每周期受 `CRAWLER_MAX_HISTORY_MESSAGES` 约束）。
 - 首屏内部不可见消息的永久空洞不做反复追补；这是 WebMirror 的历史/可见序列限制，不是缺失回填。

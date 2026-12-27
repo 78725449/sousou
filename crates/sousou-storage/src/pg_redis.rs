@@ -1521,6 +1521,18 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(res.rows_affected() as usize)
     }
 
+    async fn purge_crawl_sync_changes(&self, older_than_days: i64) -> Result<usize> {
+        // 只删「已应用 + 超过 TTL」的行；未应用变更绝不清理（否则事件丢失）。
+        let res = sqlx::query(
+            "DELETE FROM crawl_sync_changes              WHERE applied_at IS NOT NULL                AND created_at < NOW() - ($1::bigint * INTERVAL '1 day')",
+        )
+        .bind(older_than_days.max(0))
+        .execute(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(res.rows_affected() as usize)
+    }
+
     async fn acquire_publish_lock(
         &self,
         lock_key: &str,

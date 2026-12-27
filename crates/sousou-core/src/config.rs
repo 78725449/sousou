@@ -263,6 +263,8 @@ pub struct AppConfig {
     pub index_janitor_interval_secs: u64,
     /// B11：catalog 历史（retired split）保留上限。
     pub index_catalog_history_limit: usize,
+    /// C-2：`crawl_sync_changes` 已应用变更/墓碑的保留天数（`CRAWL_SYNC_CHANGES_TTL_DAYS`，默认 30）。
+    pub crawl_sync_changes_ttl_days: i64,
 }
 
 /// 布尔开关解析（`1/true/yes/on` 为真，其它为假；未设置走默认）。
@@ -633,6 +635,11 @@ impl AppConfig {
             leaf_api_token,
             index_janitor_interval_secs,
             index_catalog_history_limit,
+            crawl_sync_changes_ttl_days: env::var("CRAWL_SYNC_CHANGES_TTL_DAYS")
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(30),
         }
     }
 }

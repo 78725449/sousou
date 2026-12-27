@@ -181,12 +181,23 @@ async fn main() -> anyhow::Result<()> {
         let policy = sousou_core::RetentionPolicy {
             max_catalog_history: config.index_catalog_history_limit.max(1),
         };
+        let crawl_sync_ttl_days = config.crawl_sync_changes_ttl_days.max(1);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             loop {
                 tokio::select! {
                     _ = rx.changed() => break,
                     _ = ticker.tick() => {
+                        // C-2：增量同步变更缓冲的 TTL 清理（只清理已应用的过期行）。
+                        match eng.storage.purge_crawl_sync_changes(crawl_sync_ttl_days).await {
+                            Ok(n) if n > 0 => info!(
+                                purged_crawl_sync_changes = n,
+                                ttl_days = crawl_sync_ttl_days,
+                                "crawl_sync_changes TTL cleanup completed"
+                            ),
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!("crawl_sync_changes TTL cleanup failed: {e}"),
+                        }
                         match eng.run_index_janitor(&policy).await {
                             Ok(report) if report.purged_deletes > 0 || report.pruned_history > 0 => {
                                 info!(

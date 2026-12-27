@@ -221,6 +221,11 @@ pub trait StorageRepository: Send + Sync {
     /// 主体全部 delete 墓碑（含已应用），防止旧回填/重试把已删除文档复活。
     async fn list_crawl_sync_deletions(&self, subject_key: &str) -> Result<Vec<CrawlSyncChange>>;
     async fn mark_crawl_sync_changes_applied(&self, subject_key: &str, ids: &[i64]) -> Result<usize>;
+    /// C-2：清理过期的增量同步变更 / 删除墓碑（`created_at` 早于 `older_than_days` 天）。
+    ///
+    /// 只删**已应用**（`applied_at IS NOT NULL`）或超过 TTL 的行；返回值是删除行数。
+    /// 删除墓碑必须保留到文档被永久删掉之后才能清，否则旧回填会复活已删内容。
+    async fn purge_crawl_sync_changes(&self, older_than_days: i64) -> Result<usize>;
 
     // --- 发布锁、发布日志与阶段指标（P0-8 / B07）---
     /// 获取跨节点发布锁（带 TTL 租约）。已被其他 owner 占用且未过期时返回 `None`。

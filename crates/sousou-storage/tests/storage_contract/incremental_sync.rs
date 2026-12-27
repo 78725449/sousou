@@ -177,3 +177,55 @@ async fn stale_lease_cannot_advance_checkpoint_or_finalize_publish() {
         assert_eq!(saved.pending_gaps, vec![CrawlGap { low: 11, high: 20 }], "[{name}] gaps persisted");
     }
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn purge_crawl_sync_changes_only_removes_expired_applied_rows() {
+    for (name, store) in backends().await {
+        let key = format!("@purge_{}", nonce());
+
+        // ① 已应用变更：过期后应被清理。
+        let applied = store
+            .append_crawl_sync_change(&change(
+                &key,
+                CrawlSyncChangeKind::Delete,
+                &format!("purge-applied-{}", nonce()),
+            ))
+            .await
+            .unwrap();
+        store
+            .mark_crawl_sync_changes_applied(&key, &[applied.id])
+            .await
+            .unwrap();
+
+        // ② 未应用变更：即使过期也必须留着（否则事件丢失）。
+        let pending = store
+            .append_crawl_sync_change(&change(
+                &key,
+                CrawlSyncChangeKind::Edit,
+                &format!("purge-pending-{}", nonce()),
+            ))
+            .await
+            .unwrap();
+
+        // older_than_days = 0 → cutoff = now，刚创建的行也视为过期。
+        let purged = store.purge_crawl_sync_changes(0).await.unwrap();
+        assert!(purged >= 1, "[{name}] applied row was purged (got {purged})");
+
+        let still_pending = store
+            .list_pending_crawl_sync_changes(&key, 10)
+            .await
+            .unwrap();
+        assert!(
+            still_pending.iter().any(|c| c.id == pending.id),
+            "[{name}] unapplied change survives TTL cleanup"
+        );
+        let tombstones = store.list_crawl_sync_deletions(&key).await.unwrap();
+        assert!(
+            tombstones.iter().all(|c| c.id != applied.id),
+            "[{name}] expired applied tombstone is gone"
+        );
+
+        // 大 TTL 不清理任何东西。
+        let nothing = store.purge_crawl_sync_changes(3650).await.unwrap();
+        assert_eq!(nothing, 0, "[{name}] long TTL keeps rows");
+    }
+}
