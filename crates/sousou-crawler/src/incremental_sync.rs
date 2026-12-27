@@ -39,91 +39,143 @@ pub async fn replay_subject_changes(
 ) -> Result<SyncReplaySummary> {
     let mut summary = SyncReplaySummary::default();
     for _ in 0..8 {
-        let pending = engine
-            .storage()
-            .list_pending_crawl_sync_changes(subject_key, 500)
-            .await?;
-        if pending.is_empty() {
-            break;
-        }
-        let tombstones = engine
-            .storage()
-            .list_crawl_sync_deletions(subject_key)
-            .await?;
-        let deleted: HashSet<&str> = tombstones.iter().map(|c| c.doc_id.as_str()).collect();
-        let mut docs_to_publish: HashMap<String, IndexedDocument> = HashMap::new();
-        let mut applied_ids: Vec<i64> = Vec::with_capacity(pending.len());
-
-        for change in &pending {
-            match change.kind {
-                CrawlSyncChangeKind::Delete => {
-                    summary.deletes += 1;
-                    if let Some(mut doc) = engine.storage().get_document(&change.doc_id).await? {
-                        if doc.status != PEER_STATUS_HIDDEN
-                            || doc.gate_reason != SOURCE_DELETED_GATE_REASON
-                        {
-                            doc.status = PEER_STATUS_HIDDEN.to_string();
-                            doc.gate_reason = SOURCE_DELETED_GATE_REASON.to_string();
-                            docs_to_publish.insert(doc.doc_id.clone(), doc);
-                        }
-                    }
-                }
-                CrawlSyncChangeKind::Edit => {
-                    summary.edits += 1;
-                    if deleted.contains(change.doc_id.as_str()) {
-                        // 删除优先：不允许编辑把已删除/待删除内容复活。
-                    } else {
-                        let Some(payload) = &change.payload else {
-                            return Err(SousouError::Config(format!(
-                                "sync edit change {} ({}) is missing payload",
-                                change.id, change.doc_id
-                            )));
-                        };
-                        let doc: IndexedDocument = serde_json::from_value(payload.clone()).map_err(|e| {
-                            SousouError::Config(format!(
-                                "sync edit change {} ({}) payload invalid: {e}",
-                                change.id, change.doc_id
-                            ))
-                        })?;
-                        if doc.doc_id != change.doc_id {
-                            return Err(SousouError::Config(format!(
-                                "sync edit change {} doc_id mismatch: {} != {}",
-                                change.id, doc.doc_id, change.doc_id
-                            )));
-                        }
-                        let prior_deleted = engine
-                            .storage()
-                            .get_document(&doc.doc_id)
-                            .await?
-                            .is_some_and(|prior| {
-                                prior.status == PEER_STATUS_HIDDEN
-                                    && prior.gate_reason == SOURCE_DELETED_GATE_REASON
-                            });
-                        if !prior_deleted {
-                            docs_to_publish.insert(doc.doc_id.clone(), doc);
-                        }
-                    }
-                }
-            }
-            applied_ids.push(change.id);
-        }
-
-        if !docs_to_publish.is_empty() {
-            let docs: Vec<IndexedDocument> = docs_to_publish.into_values().collect();
-            engine
-                .publish_documents_with_checkpoint(docs, None, owner_node, lease)
-                .await?;
-        }
-        let marked = engine
-            .storage()
-            .mark_crawl_sync_changes_applied(subject_key, &applied_ids)
-            .await?;
-        summary.applied += marked;
-        if marked == 0 {
+        // `false` 表示已无待处理变更或本轮未确认任何变更，回放结束。
+        if !replay_pending_round(engine, subject_key, owner_node, lease, &mut summary).await? {
             break;
         }
     }
     Ok(summary)
+}
+
+/// 回放一轮未应用变更：读取同一批 pending 与墓碑，逐条收集发布稿，随后发布并确认。
+/// 返回 `false` 表示本轮应当结束整个回放（无待处理变更或没有任何变更被确认）。
+async fn replay_pending_round(
+    engine: &dyn IndexPort,
+    subject_key: &str,
+    owner_node: &str,
+    lease: Option<&TaskLease>,
+    summary: &mut SyncReplaySummary,
+) -> Result<bool> {
+    let pending = engine
+        .storage()
+        .list_pending_crawl_sync_changes(subject_key, 500)
+        .await?;
+    if pending.is_empty() {
+        return Ok(false);
+    }
+    let tombstones = engine
+        .storage()
+        .list_crawl_sync_deletions(subject_key)
+        .await?;
+    let deleted: HashSet<&str> = tombstones.iter().map(|c| c.doc_id.as_str()).collect();
+    let mut docs_to_publish: HashMap<String, IndexedDocument> = HashMap::new();
+    let mut applied_ids: Vec<i64> = Vec::with_capacity(pending.len());
+
+    for change in &pending {
+        collect_sync_change(
+            engine,
+            change,
+            &deleted,
+            summary,
+            &mut docs_to_publish,
+        )
+        .await?;
+        applied_ids.push(change.id);
+    }
+
+    if !docs_to_publish.is_empty() {
+        let docs: Vec<IndexedDocument> = docs_to_publish.into_values().collect();
+        engine
+            .publish_documents_with_checkpoint(docs, None, owner_node, lease)
+            .await?;
+    }
+    let marked = engine
+        .storage()
+        .mark_crawl_sync_changes_applied(subject_key, &applied_ids)
+        .await?;
+    summary.applied += marked;
+    Ok(marked != 0)
+}
+
+/// 处理单条待应用变更：累加 deletes/edits 计数，并把需要发布的文档写入 `docs_to_publish`。
+async fn collect_sync_change(
+    engine: &dyn IndexPort,
+    change: &CrawlSyncChange,
+    deleted: &HashSet<&str>,
+    summary: &mut SyncReplaySummary,
+    docs_to_publish: &mut HashMap<String, IndexedDocument>,
+) -> Result<()> {
+    match change.kind {
+        CrawlSyncChangeKind::Delete => {
+            summary.deletes += 1;
+            collect_deleted_document(engine, change, docs_to_publish).await?;
+        }
+        CrawlSyncChangeKind::Edit => {
+            summary.edits += 1;
+            collect_edited_document(engine, change, deleted, docs_to_publish).await?;
+        }
+    }
+    Ok(())
+}
+
+/// 删除变更：把仍未被隐藏标记为源删除的文档改成隐藏并待发布；找不到文档则忽略。
+async fn collect_deleted_document(
+    engine: &dyn IndexPort,
+    change: &CrawlSyncChange,
+    docs_to_publish: &mut HashMap<String, IndexedDocument>,
+) -> Result<()> {
+    if let Some(mut doc) = engine.storage().get_document(&change.doc_id).await?
+        && (doc.status != PEER_STATUS_HIDDEN
+            || doc.gate_reason != SOURCE_DELETED_GATE_REASON)
+    {
+        doc.status = PEER_STATUS_HIDDEN.to_string();
+        doc.gate_reason = SOURCE_DELETED_GATE_REASON.to_string();
+        docs_to_publish.insert(doc.doc_id.clone(), doc);
+    }
+    Ok(())
+}
+
+/// 编辑变更：墓碑优先于编辑；校验 payload 后按需放入待发布集合。
+async fn collect_edited_document(
+    engine: &dyn IndexPort,
+    change: &CrawlSyncChange,
+    deleted: &HashSet<&str>,
+    docs_to_publish: &mut HashMap<String, IndexedDocument>,
+) -> Result<()> {
+    if deleted.contains(change.doc_id.as_str()) {
+        // 删除优先：不允许编辑把已删除/待删除内容复活。
+        return Ok(());
+    }
+    let Some(payload) = &change.payload else {
+        return Err(SousouError::Config(format!(
+            "sync edit change {} ({}) is missing payload",
+            change.id, change.doc_id
+        )));
+    };
+    let doc: IndexedDocument = serde_json::from_value(payload.clone()).map_err(|e| {
+        SousouError::Config(format!(
+            "sync edit change {} ({}) payload invalid: {e}",
+            change.id, change.doc_id
+        ))
+    })?;
+    if doc.doc_id != change.doc_id {
+        return Err(SousouError::Config(format!(
+            "sync edit change {} doc_id mismatch: {} != {}",
+            change.id, doc.doc_id, change.doc_id
+        )));
+    }
+    let prior_deleted = engine
+        .storage()
+        .get_document(&doc.doc_id)
+        .await?
+        .is_some_and(|prior| {
+            prior.status == PEER_STATUS_HIDDEN
+                && prior.gate_reason == SOURCE_DELETED_GATE_REASON
+        });
+    if !prior_deleted {
+        docs_to_publish.insert(doc.doc_id.clone(), doc);
+    }
+    Ok(())
 }
 
 /// 便捷入口：把一次源侧删除事件写入缓冲（由未来的 MTProto/update 适配器或测试调用）。

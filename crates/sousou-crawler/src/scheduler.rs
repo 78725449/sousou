@@ -283,46 +283,16 @@ impl ThreeChannelCrawler {
         stage: &str,
         lease: Option<&TaskLease>,
     ) -> Result<CrawlOutcome> {
-        let explicit = source.is_explicit();
         let peer_id = deterministic_peer_id(uname);
         let existing = self.engine.storage().get_peer(peer_id).await.ok().flatten();
         let had_existing = existing.is_some();
         // Taken-down peers stay down: never re-ingest them through discovery.
-        if existing.as_ref().is_some_and(|p| p.status == PEER_STATUS_HIDDEN)
-            || self
-                .engine
-                .storage()
-                .is_peer_blacklisted(peer_id, Some(uname))
-                .await
-                .unwrap_or(false)
-        {
+        if self.is_blacklisted_or_taken_down(peer_id, uname, existing.as_ref()).await {
             return Ok(CrawlOutcome::Rejected("blacklisted".into()));
         }
         let is_full = stage.eq_ignore_ascii_case("full");
-        let checkpoint_key = crawl_checkpoint_key(uname);
-        let checkpoint = self
-            .engine
-            .storage()
-            .get_crawl_checkpoint(&checkpoint_key)
-            .await
-            .ok()
-            .flatten();
-        // 刷新抓取（shallow/默认）只抓比 newest_cursor 更新的内容；
-        // full 阶段必须从头补历史，不能把“最新消息 ID”当历史停止点。
-        let stop_at = if is_full {
-            0
-        } else if let Some(cursor) = checkpoint
-            .as_ref()
-            .map(|c| c.newest_cursor)
-            .filter(|c| *c > 0)
-        {
-            cursor
-        } else {
-            existing
-                .as_ref()
-                .map(|p| p.last_crawled_msg_id as i64)
-                .unwrap_or(0)
-        };
+        let (checkpoint_key, checkpoint, stop_at) =
+            self.load_public_plan(uname, is_full, existing.as_ref()).await;
 
         // Channel 1: Stateless t.me/s/ web mirror scrape (0 account cost!). The first
         // page decides; history is fetched only for chats that pass every gate.
@@ -341,130 +311,189 @@ impl ThreeChannelCrawler {
         let member_count = output.peer.member_count;
         let src_peer_id = output.peer.id;
         // Size gate before any (paid) review: automatic discovery skips tiny peers.
-        if !explicit && member_count < self.min_members_index {
-            let verdict = Verdict::Reject(
-                curation::RejectReason::TooSmall,
-                format!("{member_count} members (< {})", self.min_members_index),
-            );
-            self.apply_verdict(peer_id, had_existing, &verdict, "rules")
-                .await?;
-            return Ok(CrawlOutcome::Rejected("too_small".into()));
+        if let Some(outcome) = self
+            .reject_too_small(peer_id, had_existing, source, member_count)
+            .await?
+        {
+            return Ok(outcome);
         }
 
-        let (sample, sample_posts) = build_sample(uname, &output);
-        let CurationOutcome {
+        let curated = match self
+            .curate_public_subject(peer_id, uname, had_existing, kind, is_full, &output)
+            .await?
+        {
+            CuratedPublic::Rejected(outcome) => return Ok(outcome),
+            CuratedPublic::Proceed(curated) => curated,
+        };
+        let CuratedPublicSubject {
             verdict,
-            source: review_source,
+            review_source,
             ai_adult,
             ai_json,
-            rule_gate: rules_verdict,
-        } = self.curate(peer_id, &sample, false).await;
+            rules_verdict,
+            sample_posts,
+            approved_tier,
+            held,
+            effective_verdict,
+        } = curated;
         let stage_label = if is_full { "full" } else { "shallow" };
-        if let Verdict::Reject(reason, _) = &verdict {
-            self.apply_verdict(peer_id, had_existing, &verdict, review_source)
-                .await?;
-            self.record_admission_result(
-                peer_id,
-                uname,
-                &output.peer,
-                kind,
-                &verdict,
-                review_source,
-                &ai_json,
-                stage_label,
-                &sample_posts,
-                &rules_verdict,
-            )
-            .await;
-            return Ok(CrawlOutcome::Rejected(reason.code().into()));
-        }
-
-        // 只有 AI 初筛通过（G）或人工确认通过（F）才进入索引；规则通过但未接入 AI 时
-        // 保持待审核，不自动评级；AI/规则要求人工判断时保持待评级。
-        let approved_tier = approve_tier(&verdict, review_source, is_full);
-        let held = approved_tier.is_none();
-        let effective_verdict = if held && matches!(verdict, Verdict::Accept) {
-            Verdict::Review("规则通过，等待人工审核".to_string())
-        } else {
-            verdict.clone()
-        };
 
         // 浅收录（G）只抓首屏；人工确认后的全量收录（F）才抓历史。
-        let mut output = if is_full && !held {
-            self.fetch
-                .fetch_subject(FetchInput::public_history(
-                    uname.to_string(),
-                    output,
-                    stop_at,
-                ))
-                .await?
-        } else {
-            output
-        };
+        let mut output = self
+            .fetch_public_history(uname, output, is_full, held, stop_at)
+            .await?;
         // F 完成策略：频道需有界历史完整翻完；群组只需主体档案+活跃指标。
         // 未完成不写 F、不通知，任务记为 failed，由刷新循环按 full 重试。
-        if is_full && !held {
-            let policy = CrawlCompletionPolicy::for_kind(kind);
-            if !policy.satisfied(&output) {
-                return Err(SousouError::Crawler(format!(
-                    "full collection incomplete for @{uname}: {policy:?}"
-                )));
-            }
-        }
+        ensure_full_collection_satisfied(uname, kind, is_full, held, &output)?;
 
+        let (admission, count) = self
+            .finish_public_collection(
+                PublicCollectionInput {
+                    uname,
+                    peer_id,
+                    kind,
+                    is_full,
+                    held,
+                    approved_tier,
+                    verdict: &verdict,
+                    review_source,
+                    ai_adult,
+                    effective_verdict: &effective_verdict,
+                    ai_json: &ai_json,
+                    stage_label,
+                    sample_posts: &sample_posts,
+                    rules_verdict: &rules_verdict,
+                    checkpoint_key: &checkpoint_key,
+                    checkpoint: &checkpoint,
+                    lease,
+                },
+                &mut output,
+            )
+            .await?;
+        self.after_public_collection(
+            PostPublishInput {
+                uname,
+                src_peer_id,
+                kind,
+                member_count,
+                is_full,
+                held,
+                review_source,
+                admission: &admission,
+                count,
+            },
+            &mut output,
+        )
+        .await
+    }
+
+    /// 读取检查点与历史抓取停止点（full 阶段从头补；否则续新水位）。
+    async fn load_public_plan(
+        &self,
+        uname: &str,
+        is_full: bool,
+        existing: Option<&TgPeer>,
+    ) -> (String, Option<CrawlCheckpoint>, i64) {
+        let checkpoint_key = crawl_checkpoint_key(uname);
+        let checkpoint = self
+            .engine
+            .storage()
+            .get_crawl_checkpoint(&checkpoint_key)
+            .await
+            .ok()
+            .flatten();
+        let stop_at = public_stop_at(is_full, checkpoint.as_ref(), existing);
+        (checkpoint_key, checkpoint, stop_at)
+    }
+
+    /// 回填 → 建检查点 → 落库审核结论 → 发布；返回 `(admission, count)`。
+    async fn finish_public_collection(
+        &self,
+        input: PublicCollectionInput<'_>,
+        output: &mut WebMirrorCrawlOutput,
+    ) -> Result<(AdmissionReview, usize)> {
+        let PublicCollectionInput {
+            uname,
+            peer_id,
+            kind,
+            is_full,
+            held,
+            approved_tier,
+            verdict,
+            review_source,
+            ai_adult,
+            effective_verdict,
+            ai_json,
+            stage_label,
+            sample_posts,
+            rules_verdict,
+            checkpoint_key,
+            checkpoint,
+            lease,
+        } = input;
         let pending_gaps = self
-            .backfill_gaps_if_needed(uname, &mut output, kind, &checkpoint, is_full, held)
+            .backfill_gaps_if_needed(uname, output, kind, checkpoint, is_full, held)
             .await?;
         let checkpoint_to_commit = self.build_checkpoint(
-            &checkpoint_key,
-            &output,
+            checkpoint_key,
+            output,
             is_full,
             checkpoint.as_ref(),
             pending_gaps,
         );
-        let peer_title = output.peer.title.clone();
-
-        let stored_peer = indexed_peer_state(&output.peer, ai_adult, approved_tier);
-        self.engine.ingest_peer(stored_peer).await?;
-        if let Some(tier) = approved_tier {
-            let _ = self
-                .engine
-                .storage()
-                .set_peer_tier(peer_id, tier, Some(chrono::Utc::now()))
-                .await;
-        }
-        self.apply_verdict(peer_id, true, &effective_verdict, review_source)
-            .await?;
         let admission = self
-            .record_admission_result(
+            .store_subject_verdict(StoreSubjectInput {
                 peer_id,
                 uname,
-                &output.peer,
+                peer: &output.peer,
                 kind,
-                &verdict,
+                verdict,
                 review_source,
-                &ai_json,
+                ai_adult,
+                approved_tier,
+                effective_verdict,
+                ai_json,
                 stage_label,
-                &sample_posts,
-                &rules_verdict,
-            )
-            .await;
+                sample_posts,
+                rules_verdict,
+            })
+            .await?;
         // 浅收录 G 建卡片 + 首屏；F 全量补齐历史；刷新命中缺口时会额外并入本轮回填文档。
         let count = self
             .publish_subject(
-                &checkpoint_key,
-                &mut output,
+                checkpoint_key,
+                output,
                 approved_tier,
                 held,
                 &checkpoint_to_commit,
                 lease,
             )
             .await?;
+        Ok((admission, count))
+    }
 
+    /// 发布后处理：F 后置通知 + collector 激活 → 条件扇出（通知 / 相似频道裂变）。
+    async fn after_public_collection(
+        &self,
+        input: PostPublishInput<'_>,
+        output: &mut WebMirrorCrawlOutput,
+    ) -> Result<CrawlOutcome> {
+        let PostPublishInput {
+            uname,
+            src_peer_id,
+            kind,
+            member_count,
+            is_full,
+            held,
+            review_source,
+            admission,
+            count,
+        } = input;
+        let peer_title = output.peer.title.clone();
         // F 后置通知：只有全量/群档案完成事件发生后才通知提交人（人工通过不提前通知 F）。
         // F 完成同时激活 Bot 管理员的增量监听（仅当 Bot 当前是管理员）。
         if is_full && !held {
-            self.notify_admission_approved(&admission, &peer_title).await;
+            self.notify_admission_approved(admission, &peer_title).await;
             if sousou_core::collector::activate_subject_collection(self.engine.storage(), uname)
                 .await
             {
@@ -477,7 +506,6 @@ impl ThreeChannelCrawler {
         if review_source != "admin" && member_count < self.min_members_expand {
             return Ok(CrawlOutcome::Indexed(count));
         }
-
         self.fan_out_public_subject(
             uname,
             src_peer_id,
@@ -489,6 +517,171 @@ impl ThreeChannelCrawler {
         .await;
         Ok(CrawlOutcome::Indexed(count))
     }
+
+    /// 落库主体状态 + 审核判定 + 审核记录（拒绝分支之外的统一落库口）。
+    async fn store_subject_verdict(&self, input: StoreSubjectInput<'_>) -> Result<AdmissionReview> {
+        let StoreSubjectInput {
+            peer_id,
+            uname,
+            peer,
+            kind,
+            verdict,
+            review_source,
+            ai_adult,
+            approved_tier,
+            effective_verdict,
+            ai_json,
+            stage_label,
+            sample_posts,
+            rules_verdict,
+        } = input;
+        let stored_peer = indexed_peer_state(peer, ai_adult, approved_tier);
+        self.engine.ingest_peer(stored_peer).await?;
+        if let Some(tier) = approved_tier {
+            let _ = self
+                .engine
+                .storage()
+                .set_peer_tier(peer_id, tier, Some(chrono::Utc::now()))
+                .await;
+        }
+        self.apply_verdict(peer_id, true, effective_verdict, review_source)
+            .await?;
+        let admission = self
+            .record_admission_result(AdmissionResultInput {
+                peer_id,
+                username: uname,
+                peer,
+                kind,
+                verdict,
+                source: review_source,
+                ai_json,
+                stage: stage_label,
+                sample_posts,
+                rule_gate: rules_verdict,
+            })
+            .await;
+        Ok(admission)
+    }
+
+    /// 黑名单 / 已下线主体早退：true 表示已拒绝（调用方 `return Ok`）。
+    async fn is_blacklisted_or_taken_down(
+        &self,
+        peer_id: i64,
+        uname: &str,
+        existing: Option<&TgPeer>,
+    ) -> bool {
+        existing.is_some_and(|p| p.status == PEER_STATUS_HIDDEN)
+            || self
+                .engine
+                .storage()
+                .is_peer_blacklisted(peer_id, Some(uname))
+                .await
+                .unwrap_or(false)
+    }
+
+    /// 非人工来源（自动发现）且成员数低于门槛 → TooSmall 拒绝；返回 Some 表示已拒绝。
+    async fn reject_too_small(
+        &self,
+        peer_id: i64,
+        had_existing: bool,
+        source: &CrawlSource,
+        member_count: i32,
+    ) -> Result<Option<CrawlOutcome>> {
+        if source.is_explicit() || member_count >= self.min_members_index {
+            return Ok(None);
+        }
+        let verdict = Verdict::Reject(
+            curation::RejectReason::TooSmall,
+            format!("{member_count} members (< {})", self.min_members_index),
+        );
+        self.apply_verdict(peer_id, had_existing, &verdict, "rules")
+            .await?;
+        Ok(Some(CrawlOutcome::Rejected("too_small".into())))
+    }
+
+    /// 初筛 + 评级推导：拒绝时落审核记录并返回 `None`；
+    /// 其余返回 `CuratedPublicSubject`（含 approved_tier / held / effective_verdict）。
+    async fn curate_public_subject(
+        &self,
+        peer_id: i64,
+        uname: &str,
+        had_existing: bool,
+        kind: AccountKind,
+        is_full: bool,
+        output: &WebMirrorCrawlOutput,
+    ) -> Result<CuratedPublic> {
+        let (sample, sample_posts) = build_sample(uname, output);
+        let CurationOutcome {
+            verdict,
+            source: review_source,
+            ai_adult,
+            ai_json,
+            rule_gate: rules_verdict,
+        } = self.curate(peer_id, &sample, false).await;
+        if let Verdict::Reject(reason, _) = &verdict {
+            self.apply_verdict(peer_id, had_existing, &verdict, review_source)
+                .await?;
+            self.record_admission_result(AdmissionResultInput {
+                peer_id,
+                username: uname,
+                peer: &output.peer,
+                kind,
+                verdict: &verdict,
+                source: review_source,
+                ai_json: &ai_json,
+                stage: if is_full { "full" } else { "shallow" },
+                sample_posts: &sample_posts,
+                rule_gate: &rules_verdict,
+            })
+            .await;
+            return Ok(CuratedPublic::Rejected(CrawlOutcome::Rejected(
+                reason.code().into(),
+            )));
+        }
+        // 只有 AI 初筛通过（G）或人工确认通过（F）才进入索引；规则通过但未接入 AI 时
+        // 保持待审核，不自动评级；AI/规则要求人工判断时保持待评级。
+        let approved_tier = approve_tier(&verdict, review_source, is_full);
+        let held = approved_tier.is_none();
+        let effective_verdict = if held && matches!(verdict, Verdict::Accept) {
+            Verdict::Review("规则通过，等待人工审核".to_string())
+        } else {
+            verdict.clone()
+        };
+        Ok(CuratedPublic::Proceed(CuratedPublicSubject {
+            verdict,
+            review_source,
+            ai_adult,
+            ai_json,
+            rules_verdict,
+            sample_posts,
+            approved_tier,
+            held,
+            effective_verdict,
+        }))
+    }
+
+    /// F（全量）阶段：抓历史（浅收录 G 只抓首屏）。返回合并后的输出。
+    async fn fetch_public_history(
+        &self,
+        uname: &str,
+        output: WebMirrorCrawlOutput,
+        is_full: bool,
+        held: bool,
+        stop_at: i64,
+    ) -> Result<WebMirrorCrawlOutput> {
+        if is_full && !held {
+            return self
+                .fetch
+                .fetch_subject(FetchInput::public_history(
+                    uname.to_string(),
+                    output,
+                    stop_at,
+                ))
+                .await;
+        }
+        Ok(output)
+    }
+
 
     /// 首屏门禁：不可索引类型 / 别名句柄 / 同一聊天的另一个用户名。
     /// 命中时返回 `Some(Rejected)`，未命中返回 `None` 继续后续阶段。
@@ -664,6 +857,14 @@ impl ThreeChannelCrawler {
         forward_usernames: Vec<String>,
         snowball_targets: Vec<SnowballTarget>,
     ) {
+        self.record_forward_edges(src_peer_id, forward_usernames).await;
+        self.record_snowball_candidates(uname, &snowball_targets).await;
+        self.enqueue_snowball_targets(src_peer_id, snowball_targets).await;
+        self.fission_similar_channels(uname, src_peer_id, kind, member_count).await;
+    }
+
+    /// 转发图边：记录 src → 转发来源 的 Forward 边。
+    async fn record_forward_edges(&self, src_peer_id: i64, forward_usernames: Vec<String>) {
         // Record forward graph edges for TGCred PageRank!
         for fwd_uname in forward_usernames {
             let dst_id = deterministic_peer_id(&fwd_uname);
@@ -678,23 +879,31 @@ impl ThreeChannelCrawler {
                 })
                 .await;
         }
+    }
 
-        // D01：雪球候选统一进候选池（source=snowball_message，provider=上游 @username）。
-        // 这些候选由调度器立即转采集队列，因此直接标 queued，不等待人工 harvest。
+    /// D01：雪球候选统一进候选池（source=snowball_message，provider=上游 @username）。
+    /// 这些候选由调度器立即转采集队列，因此直接标 queued，不等待人工 harvest。
+    async fn record_snowball_candidates(&self, uname: &str, snowball_targets: &[SnowballTarget]) {
         let snowball_links = SnowballSource::links_from_targets(
             "",
             &format!("@{uname}"),
-            &snowball_targets,
+            snowball_targets,
             "queued",
         );
         if !snowball_links.is_empty() {
             let _ =
                 crate::discovery_queue::record_links(self.engine.storage(), &snowball_links).await;
         }
+    }
 
-        // Snowball: queue every channel / group / article this one links to.
-        // Private invites need a resident MTProto account; without one they would
-        // only pile up as failures, and refresh crawls rediscover them later anyway.
+    /// Snowball: queue every channel / group / article this one links to.
+    /// Private invites need a resident MTProto account; without one they would
+    /// only pile up as failures, and refresh crawls rediscover them later anyway.
+    async fn enqueue_snowball_targets(
+        &self,
+        src_peer_id: i64,
+        snowball_targets: Vec<SnowballTarget>,
+    ) {
         let can_join_private = self.join_private_invites && self.mtproto_pool.active_count() > 0;
         for sb in snowball_targets {
             if matches!(sb, SnowballTarget::PrivateInviteHash(_)) && !can_join_private {
@@ -718,10 +927,18 @@ impl ThreeChannelCrawler {
                 .enqueue_crawl_task(sb.to_crawl_task_typed(CrawlSource::Snowball, 40, None))
                 .await;
         }
+    }
 
-        // Channel 2: Official Telegram Similar Channels fission if MTProto pool is loaded
-        // Spent only on established channels: every lookup costs the account a
-        // resolveUsername plus a recommendations call against its flood budget.
+    /// Channel 2: Official Telegram Similar Channels fission if MTProto pool is loaded.
+    /// Spent only on established channels: every lookup costs the account a
+    /// resolveUsername plus a recommendations call against its flood budget.
+    async fn fission_similar_channels(
+        &self,
+        uname: &str,
+        src_peer_id: i64,
+        kind: AccountKind,
+        member_count: i32,
+    ) {
         if kind == AccountKind::Channel
             && member_count >= SIMILAR_MIN_MEMBERS
             && self.enable_similar_fission
@@ -772,6 +989,7 @@ impl ThreeChannelCrawler {
             }
         }
     }
+
 
     async fn process_private_invite(&self, hash: &str) -> Result<CrawlOutcome> {
         if !self.join_private_invites {
@@ -872,90 +1090,25 @@ impl ThreeChannelCrawler {
         }
     }
 
-    async fn record_admission_result(
-        &self,
-        peer_id: i64,
-        username: &str,
-        peer: &TgPeer,
-        kind: AccountKind,
-        verdict: &Verdict,
-        source: &str,
-        ai_json: &serde_json::Value,
-        stage: &str,
-        sample_posts: &[serde_json::Value],
-        rule_gate: &curation::RuleGate,
-    ) -> AdmissionReview {
+    async fn record_admission_result(&self, input: AdmissionResultInput<'_>) -> AdmissionReview {
+        let AdmissionResultInput { peer_id, username, peer, kind, verdict, source, ai_json, stage, sample_posts, rule_gate } = input;
         let existing = self.engine.storage().get_admission_review_by_chat(peer_id).await.ok().flatten();
         let is_full = stage.eq_ignore_ascii_case("full");
-        let is_admin_decision = source == "admin" || source == "human_approved";
-        // 已有人工确认的 F/E/D 不因重采集降级。
-        let keep_existing_approved = existing.as_ref().is_some_and(|r| {
-            r.flow_status == "approved" && matches!(r.tier.to_ascii_uppercase().as_str(), "F" | "E" | "D")
-        });
-        let (flow_status, tier) = if keep_existing_approved {
-            ("approved", existing.as_ref().map(|r| r.tier.clone()).unwrap_or_default())
-        } else {
-            match (is_full, source, verdict) {
-                (_, _, Verdict::Reject(_, _)) => {
-                    (if is_admin_decision { "human_rejected" } else { "rejected" }, String::new())
-                }
-                (_, _, Verdict::Review(_)) => ("pending_rating", String::new()),
-                (true, _, Verdict::Accept) => ("approved", "F".to_string()),
-                // AI 初筛通过只给 G（浅收录）；人工确认才给 F。
-                (false, "ai", Verdict::Accept) => ("approved", "G".to_string()),
-                // 人工直接抓取（admin 手动）或已有管理员结论：视为浅收录通过 G。
-                (false, "admin" | "human_approved", Verdict::Accept) => ("approved", "G".to_string()),
-                // 仅规则通过（未配置 AI 或 AI 不可用）：进入待审核，不自动评级。
-                (false, _, Verdict::Accept) => ("pending_review", String::new()),
-            }
-        };
-        let tier = if tier.is_empty() {
-            existing.as_ref().map(|r| r.tier.clone()).unwrap_or_default()
-        } else {
-            tier.to_string()
-        };
+        let (flow_status, tier) = admission_flow_status(existing.as_ref(), is_full, source, verdict);
         let now = chrono::Utc::now();
-        // 规则层通过但尚未接入 AI / 未人工确认：在规则门禁卡里说明为什么停在待审核。
-        let rule_verdict = &rule_gate.verdict;
-        let rule_gate_note = match (rule_verdict, flow_status) {
-            (Verdict::Accept, "pending_review") => "规则通过，未接入 AI，等待人工审核".to_string(),
-            (Verdict::Accept, "pending_rating") => "规则通过，等待人工复核".to_string(),
-            (Verdict::Accept, _) => String::new(),
-            (Verdict::Reject(_, n), _) => n.clone(),
-            (Verdict::Review(n), _) => n.clone(),
-        };
-        let snapshot = serde_json::json!({
-            "channel": existing.as_ref().map(|r| r.source_bot_username.clone()).unwrap_or_default(),
-            "kind": if kind == AccountKind::Group { "group" } else { "channel" },
-            "chat_title": peer.title,
-            "chat_username": username,
-            "about": peer.about,
-            "member_count": peer.member_count,
-            "online_count": peer.online_count,
-            "avg_views": peer.avg_views,
-            "tgcred_score": peer.tgcred_score,
-            "quality_score": peer.quality_score,
-            "stage": if is_full { "full" } else { "shallow" },
-            "sample_posts": sample_posts,
-            "rule_gate": {
-                "verdict": match rule_verdict {
-                    Verdict::Accept => "accept",
-                    Verdict::Reject(_, _) => "reject",
-                    Verdict::Review(_) => "review",
-                },
-                // 判定结论的稳定原因码（与 peer_reviews.reason_code 同一套取值）。
-                "reason_code": match rule_verdict {
-                    Verdict::Reject(r, _) => r.code(),
-                    Verdict::Review(n) if n.contains("minor-coded") || n.contains("涉未成年") => "csam_suspect",
-                    Verdict::Review(_) => "needs_human",
-                    Verdict::Accept => "",
-                },
-                "note": rule_gate_note,
-                // 逐项打分依据：每条门禁的实测值 / 阈值 / 是否命中（与结论同一次计算产出）。
-                "checks": rule_gate.checks,
+        let snapshot = admission_snapshot(
+            AdmissionSnapshotInput {
+                existing: existing.as_ref(),
+                peer,
+                username,
+                kind,
+                is_full,
+                sample_posts,
+                rule_gate,
+                flow_status,
             },
-            "captured_at": now,
-        });
+            now,
+        );
         let row = AdmissionReview {
             id: existing.as_ref().map(|r| r.id).unwrap_or(0),
             chat_id: peer_id,
@@ -994,10 +1147,10 @@ impl ThreeChannelCrawler {
         let saved = self.engine.storage().upsert_admission_review(&row).await.unwrap_or(row);
         // 审核结论（AI / 人工 / 规则）进入统一标注层；徽章 / 策略统一读 active 标注。
         let anns = sousou_algo::annotate_peer(Some(peer), None, Some(&saved));
-        if !anns.is_empty() {
-            if let Err(e) = self.engine.storage().upsert_annotations(&anns).await {
-                tracing::warn!("persist peer annotations failed for {}: {e}", saved.chat_id);
-            }
+        if !anns.is_empty()
+            && let Err(e) = self.engine.storage().upsert_annotations(&anns).await
+        {
+            tracing::warn!("persist peer annotations failed for {}: {e}", saved.chat_id);
         }
         saved
     }
@@ -1014,15 +1167,15 @@ impl ThreeChannelCrawler {
         let gate = curation::rule_gate(sample, self.language_scope);
         let rules = gate.verdict.clone();
         let prior = self.engine.storage().get_peer_review(peer_id).await.ok().flatten();
-        if let Some(p) = &prior {
-            if p.source == "admin" {
-                let (verdict, source) = match rules.clone() {
-                    Verdict::Reject(curation::RejectReason::Csam, _) => (rules.clone(), "rules"),
-                    _ if p.verdict == "accept" => (Verdict::Accept, "admin"),
-                    _ => (Verdict::Reject(curation::RejectReason::Policy, format!("admin: {}", p.note)), "admin"),
-                };
-                return CurationOutcome { verdict, source, ai_adult: false, ai_json: serde_json::json!({}), rule_gate: gate };
-            }
+        if let Some(p) = &prior
+            && p.source == "admin"
+        {
+            let (verdict, source) = match rules.clone() {
+                Verdict::Reject(curation::RejectReason::Csam, _) => (rules.clone(), "rules"),
+                _ if p.verdict == "accept" => (Verdict::Accept, "admin"),
+                _ => (Verdict::Reject(curation::RejectReason::Policy, format!("admin: {}", p.note)), "admin"),
+            };
+            return CurationOutcome { verdict, source, ai_adult: false, ai_json: serde_json::json!({}), rule_gate: gate };
         }
         if rules != Verdict::Accept {
             return CurationOutcome { verdict: rules.clone(), source: "rules", ai_adult: false, ai_json: serde_json::json!({}), rule_gate: gate };
@@ -1105,10 +1258,11 @@ impl ThreeChannelCrawler {
             }
         };
         // Admin decisions are never overwritten by automated passes.
-        if let Ok(Some(prior)) = self.engine.storage().get_peer_review(peer_id).await {
-            if prior.source == "admin" && !matches!(verdict, Verdict::Reject(curation::RejectReason::Csam, _)) {
-                return Ok(());
-            }
+        if let Ok(Some(prior)) = self.engine.storage().get_peer_review(peer_id).await
+            && prior.source == "admin"
+            && !matches!(verdict, Verdict::Reject(curation::RejectReason::Csam, _))
+        {
+            return Ok(());
         }
         self.engine
             .storage()
@@ -1135,10 +1289,10 @@ impl ThreeChannelCrawler {
                 self.engine.storage().set_peer_status(peer_id, PEER_STATUS_HIDDEN).await?;
             }
             Verdict::Accept => {
-                if let Ok(Some(p)) = self.engine.storage().get_peer(peer_id).await {
-                    if !p.is_indexed() {
-                        self.engine.storage().set_peer_status(peer_id, PEER_STATUS_INDEXED).await?;
-                    }
+                if let Ok(Some(p)) = self.engine.storage().get_peer(peer_id).await
+                    && !p.is_indexed()
+                {
+                    self.engine.storage().set_peer_status(peer_id, PEER_STATUS_INDEXED).await?;
                 }
             }
         }
@@ -1159,89 +1313,7 @@ impl ThreeChannelCrawler {
                 continue;
             }
             summary.checked += 1;
-            match self.resolve_twins(&peer).await {
-                Ok(Twins::KeepOther(keep)) => {
-                    summary.duplicates_merged += 1;
-                    retired.insert(peer.id);
-                    if let Err(e) = self.mark_duplicate(peer.id, true, &keep).await {
-                        warn!("rereview of peer {} failed: {e}", peer.id);
-                    }
-                    continue;
-                }
-                Ok(Twins::KeepThis(ids)) => {
-                    summary.duplicates_merged += ids.len();
-                    retired.extend(ids);
-                }
-                Ok(Twins::None) => {}
-                Err(e) => warn!("duplicate check of peer {} failed: {e}", peer.id),
-            }
-            // Safety first, for every live peer (admin-approved ones too): stored posts are
-            // re-checked against the current rules.
-            match self.engine.sweep_peer_documents(peer.id).await {
-                Ok(sweep) => {
-                    summary.gated_posts += sweep.gated;
-                    if sweep.unsafe_hidden > 0 {
-                        summary.unsafe_posts_hidden += sweep.unsafe_hidden;
-                        let now = self.engine.storage().get_peer(peer.id).await.ok().flatten().map(|p| p.status);
-                        if now.as_deref() == Some(PEER_STATUS_HIDDEN) {
-                            summary.held_for_review += 1;
-                            continue; // held (or taken down) by the sweep; keep that decision
-                        }
-                    }
-                }
-                Err(e) => warn!("safety sweep of peer {} failed: {e}", peer.id),
-            }
-            // Adult label from the name/description (the editable 性相关词 list): applies to
-            // every live peer, admin-approved ones included, so the iOS-safe bot hides them.
-            let card = format!("{} {}", peer.title, peer.about);
-            let mut is_adult = peer.is_nsfw;
-            if !is_adult
-                && sousou_algo::infer_nsfw_content(&card, &sousou_algo::extract_media_codes(&card))
-                && self.engine.storage().set_peer_nsfw(peer.id, true).await.unwrap_or(false)
-            {
-                is_adult = true;
-                summary.marked_adult += 1;
-            }
-            if let Ok(Some(prior)) = self.engine.storage().get_peer_review(peer.id).await {
-                if prior.source == "admin" {
-                    summary.skipped_admin_decided += 1;
-                    continue;
-                }
-            }
-            if peer.member_count < self.min_members_index
-                && self.engine.storage().get_group_settings(peer.id).await.ok().flatten().is_none()
-            {
-                let verdict = Verdict::Reject(
-                    curation::RejectReason::TooSmall,
-                    format!("{} members (< {})", peer.member_count, self.min_members_index),
-                );
-                summary.rejected += 1;
-                if let Err(e) = self.apply_verdict(peer.id, true, &verdict, "rules").await {
-                    warn!("rereview of peer {} failed: {e}", peer.id);
-                }
-                continue;
-            }
-            let docs = self.engine.storage().list_peer_top_documents(peer.id, curation::SAMPLE_MESSAGES).await.unwrap_or_default();
-            let sample = PeerSample {
-                username: peer.username.clone().unwrap_or_default(),
-                title: peer.title.clone(),
-                about: peer.about.clone(),
-                member_count: peer.member_count,
-                is_group: peer.peer_type != "channel",
-                messages: docs.into_iter().map(|d| d.body).filter(|b| !b.trim().is_empty()).collect(),
-            };
-            let CurationOutcome { verdict, source, ai_adult, .. } = self.curate(peer.id, &sample, fresh_ai).await;
-            if ai_adult && !is_adult && self.engine.storage().set_peer_nsfw(peer.id, true).await.unwrap_or(false) {
-                summary.marked_adult += 1;
-            }
-            match &verdict {
-                Verdict::Accept => summary.accepted += 1,
-                Verdict::Reject(..) => summary.rejected += 1,
-                Verdict::Review(_) => summary.held_for_review += 1,
-            }
-            if let Err(e) = self.apply_verdict(peer.id, true, &verdict, source).await {
-                warn!("rereview of peer {} failed: {e}", peer.id);
-            }
+            self.rereview_peer(&peer, fresh_ai, &mut retired, &mut summary).await;
         }
         info!("Curation pass finished: {summary:?}");
         sousou_core::heartbeat::ok(
@@ -1250,6 +1322,142 @@ impl ThreeChannelCrawler {
         );
         Ok(summary)
     }
+
+    /// 单个主体的复检：双胞胎去重 → 安全复扫 → 成人标签 → 人工结论保护 → 体积门槛 → 初筛。
+    async fn rereview_peer(
+        &self,
+        peer: &TgPeer,
+        fresh_ai: bool,
+        retired: &mut std::collections::HashSet<i64>,
+        summary: &mut RereviewSummary,
+    ) {
+        if self.rereview_peer_twins(peer, retired, summary).await {
+            return;
+        }
+        // Safety first, for every live peer (admin-approved ones too): stored posts are
+        // re-checked against the current rules.
+        if self.rereview_peer_safety_sweep(peer, summary).await {
+            return;
+        }
+        // Adult label from the name/description (the editable 性相关词 list): applies to
+        // every live peer, admin-approved ones included, so the iOS-safe bot hides them.
+        let is_adult = self.rereview_peer_adult_label(peer, summary).await;
+        if let Ok(Some(prior)) = self.engine.storage().get_peer_review(peer.id).await
+            && prior.source == "admin"
+        {
+            summary.skipped_admin_decided += 1;
+            return;
+        }
+        if self.rereview_peer_too_small(peer, summary).await {
+            return;
+        }
+        let docs = self.engine.storage().list_peer_top_documents(peer.id, curation::SAMPLE_MESSAGES).await.unwrap_or_default();
+        let sample = PeerSample {
+            username: peer.username.clone().unwrap_or_default(),
+            title: peer.title.clone(),
+            about: peer.about.clone(),
+            member_count: peer.member_count,
+            is_group: peer.peer_type != "channel",
+            messages: docs.into_iter().map(|d| d.body).filter(|b| !b.trim().is_empty()).collect(),
+        };
+        let CurationOutcome { verdict, source, ai_adult, .. } = self.curate(peer.id, &sample, fresh_ai).await;
+        if ai_adult && !is_adult && self.engine.storage().set_peer_nsfw(peer.id, true).await.unwrap_or(false) {
+            summary.marked_adult += 1;
+        }
+        match &verdict {
+            Verdict::Accept => summary.accepted += 1,
+            Verdict::Reject(..) => summary.rejected += 1,
+            Verdict::Review(_) => summary.held_for_review += 1,
+        }
+        if let Err(e) = self.apply_verdict(peer.id, true, &verdict, source).await {
+            warn!("rereview of peer {} failed: {e}", peer.id);
+        }
+    }
+
+    /// 双胞胎去重：返回 true 表示本 peer 已被合并（调用方 `return`），false 表示继续后续阶段。
+    async fn rereview_peer_twins(
+        &self,
+        peer: &TgPeer,
+        retired: &mut std::collections::HashSet<i64>,
+        summary: &mut RereviewSummary,
+    ) -> bool {
+        match self.resolve_twins(peer).await {
+            Ok(Twins::KeepOther(keep)) => {
+                summary.duplicates_merged += 1;
+                retired.insert(peer.id);
+                if let Err(e) = self.mark_duplicate(peer.id, true, &keep).await {
+                    warn!("rereview of peer {} failed: {e}", peer.id);
+                }
+                true
+            }
+            Ok(Twins::KeepThis(ids)) => {
+                summary.duplicates_merged += ids.len();
+                retired.extend(ids);
+                false
+            }
+            Ok(Twins::None) => false,
+            Err(e) => {
+                warn!("duplicate check of peer {} failed: {e}", peer.id);
+                false
+            }
+        }
+    }
+
+    /// 安全复扫：返回 true 表示被 hold / 下线（调用方 `return`），false 表示继续。
+    async fn rereview_peer_safety_sweep(&self, peer: &TgPeer, summary: &mut RereviewSummary) -> bool {
+        match self.engine.sweep_peer_documents(peer.id).await {
+            Ok(sweep) => {
+                summary.gated_posts += sweep.gated;
+                if sweep.unsafe_hidden > 0 {
+                    summary.unsafe_posts_hidden += sweep.unsafe_hidden;
+                    let now = self.engine.storage().get_peer(peer.id).await.ok().flatten().map(|p| p.status);
+                    if now.as_deref() == Some(PEER_STATUS_HIDDEN) {
+                        summary.held_for_review += 1;
+                        return true; // held (or taken down) by the sweep; keep that decision
+                    }
+                }
+                false
+            }
+            Err(e) => {
+                warn!("safety sweep of peer {} failed: {e}", peer.id);
+                false
+            }
+        }
+    }
+
+    /// 成人标签：按名称/简介重新推断并落库；返回落库后的 `is_adult`（原 `is_adult` 状态）。
+    async fn rereview_peer_adult_label(&self, peer: &TgPeer, summary: &mut RereviewSummary) -> bool {
+        let card = format!("{} {}", peer.title, peer.about);
+        let mut is_adult = peer.is_nsfw;
+        if !is_adult
+            && sousou_algo::infer_nsfw_content(&card, &sousou_algo::extract_media_codes(&card))
+            && self.engine.storage().set_peer_nsfw(peer.id, true).await.unwrap_or(false)
+        {
+            is_adult = true;
+            summary.marked_adult += 1;
+        }
+        is_adult
+    }
+
+    /// 体积门槛：自动发现且小于索引门槛、又无群组设置的主体直接拒绝。
+    /// 返回 true 表示已拒绝（调用方 `return`）。
+    async fn rereview_peer_too_small(&self, peer: &TgPeer, summary: &mut RereviewSummary) -> bool {
+        if peer.member_count < self.min_members_index
+            && self.engine.storage().get_group_settings(peer.id).await.ok().flatten().is_none()
+        {
+            let verdict = Verdict::Reject(
+                curation::RejectReason::TooSmall,
+                format!("{} members (< {})", peer.member_count, self.min_members_index),
+            );
+            summary.rejected += 1;
+            if let Err(e) = self.apply_verdict(peer.id, true, &verdict, "rules").await {
+                warn!("rereview of peer {} failed: {e}", peer.id);
+            }
+            return true;
+        }
+        false
+    }
+
 
     /// 租约续约：长采集期间按 lease/3 周期续约，任务完成后由调用方 abort。
     fn spawn_lease_renew(self: &Arc<Self>, lease: TaskLease, lease_secs: i64) -> tokio::task::JoinHandle<()> {
@@ -1274,11 +1482,21 @@ impl ThreeChannelCrawler {
     pub fn spawn_workers(
         self: &Arc<Self>,
         concurrency: usize,
-        mut shutdown: watch::Receiver<bool>,
+        shutdown: watch::Receiver<bool>,
     ) {
-        // 节点注册/心跳：主 worker 也是 CollectorNode；任务统一走租约接口领取。
+        self.spawn_node_heartbeat(shutdown.clone());
+        let lease_secs = env_i32("CRAWLER_LEASE_SECS", 300).max(15) as i64;
+        for worker_idx in 0..concurrency.max(1) {
+            self.spawn_crawl_worker(worker_idx, lease_secs, shutdown.clone());
+        }
+        self.spawn_refresh_loop(shutdown.clone());
+        self.spawn_discovery_loop(shutdown.clone());
+        self.spawn_pool_guardian(shutdown);
+    }
+
+    /// 节点注册/心跳：主 worker 也是 CollectorNode；任务统一走租约接口领取。
+    fn spawn_node_heartbeat(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let heartbeat = self.clone();
-        let mut hb_rx = shutdown.clone();
         tokio::spawn(async move {
             let caps = vec![
                 "crawler".to_string(),
@@ -1293,7 +1511,7 @@ impl ThreeChannelCrawler {
                 .await;
             loop {
                 tokio::select! {
-                    _ = hb_rx.changed() => break,
+                    _ = shutdown.changed() => break,
                     _ = sleep(Duration::from_secs(30)) => {
                         let _ = heartbeat
                             .engine
@@ -1304,53 +1522,58 @@ impl ThreeChannelCrawler {
                 }
             }
         });
+    }
 
-        let lease_secs = env_i32("CRAWLER_LEASE_SECS", 300).max(15) as i64;
-        for worker_idx in 0..concurrency.max(1) {
-            let crawler = self.clone();
-            let mut rx = shutdown.clone();
-            tokio::spawn(async move {
-                info!("Started 3-channel crawler worker #{worker_idx} on node {}", crawler.node_id);
-                loop {
-                    tokio::select! {
-                        _ = rx.changed() => break,
-                        _ = sleep(Duration::from_secs(2)) => {
-                            let claimed = crawler
-                                .engine
-                                .storage()
-                                .claim_crawl_task_for_node(&crawler.node_id, lease_secs)
-                                .await;
-                            let (lease, task) = match claimed {
-                                Ok(Some(pair)) => pair,
-                                _ => continue,
-                            };
-                            let renew = crawler.spawn_lease_renew(lease.clone(), lease_secs);
-                            let result = crawler.crawl_claimed(&lease, &task).await;
-                            renew.abort();
-                            match result {
-                                Ok(n) => {
-                                    info!("Crawler worker #{worker_idx} indexed {n} items from {}", task.target);
-                                    sousou_core::heartbeat::ok("crawler", format!("{} ({n})", task.target));
-                                }
-                                Err(e) => {
-                                    warn!("Crawler worker #{worker_idx} skipped {}: {}", task.target, e);
-                                    sousou_core::heartbeat::err("crawler", format!("{}: {e}", task.target));
-                                }
+    /// 任务 worker：每 2 秒领取一个 crawl 任务并执行（租约续约 + 结果回写）。
+    fn spawn_crawl_worker(
+        self: &Arc<Self>,
+        worker_idx: usize,
+        lease_secs: i64,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        let crawler = self.clone();
+        tokio::spawn(async move {
+            info!("Started 3-channel crawler worker #{worker_idx} on node {}", crawler.node_id);
+            loop {
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = sleep(Duration::from_secs(2)) => {
+                        let claimed = crawler
+                            .engine
+                            .storage()
+                            .claim_crawl_task_for_node(&crawler.node_id, lease_secs)
+                            .await;
+                        let (lease, task) = match claimed {
+                            Ok(Some(pair)) => pair,
+                            _ => continue,
+                        };
+                        let renew = crawler.spawn_lease_renew(lease.clone(), lease_secs);
+                        let result = crawler.crawl_claimed(&lease, &task).await;
+                        renew.abort();
+                        match result {
+                            Ok(n) => {
+                                info!("Crawler worker #{worker_idx} indexed {n} items from {}", task.target);
+                                sousou_core::heartbeat::ok("crawler", format!("{} ({n})", task.target));
+                            }
+                            Err(e) => {
+                                warn!("Crawler worker #{worker_idx} skipped {}: {}", task.target, e);
+                                sousou_core::heartbeat::err("crawler", format!("{}: {e}", task.target));
                             }
                         }
                     }
                 }
-            });
-        }
+            }
+        });
+    }
 
-        // Refresh loop: channels are re-crawled every `refresh_hours` so new posts get
-        // indexed and the link graph keeps growing; failed crawls get retried the same way.
+    /// Refresh loop: channels are re-crawled every `refresh_hours` so new posts get
+    /// indexed and the link graph keeps growing; failed crawls get retried the same way.
+    fn spawn_refresh_loop(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let refresher = self.clone();
-        let mut refresh_rx = shutdown.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
-                    _ = refresh_rx.changed() => break,
+                    _ = shutdown.changed() => break,
                     _ = sleep(Duration::from_secs(600)) => {
                         match refresher.engine.storage().requeue_stale_crawls(refresher.refresh_hours, 200).await {
                             Ok(n) => {
@@ -1368,14 +1591,15 @@ impl ThreeChannelCrawler {
                 }
             }
         });
+    }
 
-        // D01 关键词采集循环：每 30 秒检查一次配置与周期；默认配置 enabled=false 时不产生外呼。
+    /// D01 关键词采集循环：每 30 秒检查一次配置与周期；默认配置 enabled=false 时不产生外呼。
+    fn spawn_discovery_loop(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let discovery = self.clone();
-        let mut discovery_rx = shutdown.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
-                    _ = discovery_rx.changed() => break,
+                    _ = shutdown.changed() => break,
                     _ = sleep(Duration::from_secs(30)) => {
                         let config = discovery.discovery_sources_config().await;
                         if !config.enabled || config.sources.iter().all(|s| !s.enabled) {
@@ -1420,24 +1644,30 @@ impl ThreeChannelCrawler {
                 }
             }
         });
+    }
 
-        // Periodic dead private group eviction loop (<500 group cap guardian)
+    /// Periodic dead private group eviction loop (<500 group cap guardian).
+    fn spawn_pool_guardian(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let pool_guardian = self.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = shutdown.changed() => break,
                     _ = sleep(Duration::from_secs(3600)) => {
-                        if let Ok(evicted) = pool_guardian.mtproto_pool.evict_dead_resident_groups(pool_guardian.dead_group_days).await {
-                            if evicted > 0 {
-                                info!("Evicted {evicted} inactive private groups to free MTProto account slots");
-                            }
+                        if let Ok(evicted) = pool_guardian
+                            .mtproto_pool
+                            .evict_dead_resident_groups(pool_guardian.dead_group_days)
+                            .await
+                            && evicted > 0
+                        {
+                            info!("Evicted {evicted} inactive private groups to free MTProto account slots");
                         }
                     }
                 }
             }
         });
     }
+
 }
 
 /// 初筛输入：样本帖（规则/AI 共用）+ 存库用的样本摘要（后台审核抽屉「初筛依据」）。
@@ -1509,4 +1739,227 @@ fn indexed_peer_state(peer: &TgPeer, ai_adult: bool, approved_tier: Option<&str>
         }
     }
     p
+}
+
+/// 审核流程状态与评级推导：已有人工确认的 F/E/D 不因重采集降级；
+/// 其余按 (stage, source, verdict) 三态推出 flow_status / tier。
+fn admission_flow_status(
+    existing: Option<&AdmissionReview>,
+    is_full: bool,
+    source: &str,
+    verdict: &Verdict,
+) -> (&'static str, String) {
+    let is_admin_decision = source == "admin" || source == "human_approved";
+    // 已有人工确认的 F/E/D 不因重采集降级。
+    let keep_existing_approved = existing.is_some_and(|r| {
+        r.flow_status == "approved" && matches!(r.tier.to_ascii_uppercase().as_str(), "F" | "E" | "D")
+    });
+    let (flow_status, tier) = if keep_existing_approved {
+        ("approved", existing.map(|r| r.tier.clone()).unwrap_or_default())
+    } else {
+        match (is_full, source, verdict) {
+            (_, _, Verdict::Reject(_, _)) => {
+                (if is_admin_decision { "human_rejected" } else { "rejected" }, String::new())
+            }
+            (_, _, Verdict::Review(_)) => ("pending_rating", String::new()),
+            (true, _, Verdict::Accept) => ("approved", "F".to_string()),
+            // AI 初筛通过只给 G（浅收录）；人工确认才给 F。
+            (false, "ai", Verdict::Accept) => ("approved", "G".to_string()),
+            // 人工直接抓取（admin 手动）或已有管理员结论：视为浅收录通过 G。
+            (false, "admin" | "human_approved", Verdict::Accept) => ("approved", "G".to_string()),
+            // 仅规则通过（未配置 AI 或 AI 不可用）：进入待审核，不自动评级。
+            (false, _, Verdict::Accept) => ("pending_review", String::new()),
+        }
+    };
+    let tier = if tier.is_empty() {
+        existing.map(|r| r.tier.clone()).unwrap_or_default()
+    } else {
+        tier
+    };
+    (flow_status, tier)
+}
+
+/// `record_admission_result` 的输入：审核结论 + 样本摘要 + 规则门禁卡。
+struct AdmissionResultInput<'a> {
+    peer_id: i64,
+    username: &'a str,
+    peer: &'a TgPeer,
+    kind: AccountKind,
+    verdict: &'a Verdict,
+    source: &'a str,
+    ai_json: &'a serde_json::Value,
+    stage: &'a str,
+    sample_posts: &'a [serde_json::Value],
+    rule_gate: &'a curation::RuleGate,
+}
+
+/// 审核抽屉「初筛依据」快照的输入：主体信息 + 样本帖 + 规则门禁卡。
+struct AdmissionSnapshotInput<'a> {
+    existing: Option<&'a AdmissionReview>,
+    peer: &'a TgPeer,
+    username: &'a str,
+    kind: AccountKind,
+    is_full: bool,
+    sample_posts: &'a [serde_json::Value],
+    rule_gate: &'a curation::RuleGate,
+    flow_status: &'a str,
+}
+
+/// 审核抽屉「初筛依据」快照：主体信息 + 样本帖 + 规则门禁卡（verdict / reason_code / note / checks）。
+fn admission_snapshot(input: AdmissionSnapshotInput<'_>, now: chrono::DateTime<chrono::Utc>) -> serde_json::Value {
+    let AdmissionSnapshotInput {
+        existing,
+        peer,
+        username,
+        kind,
+        is_full,
+        sample_posts,
+        rule_gate,
+        flow_status,
+    } = input;
+    // 规则层通过但尚未接入 AI / 未人工确认：在规则门禁卡里说明为什么停在待审核。
+    let rule_verdict = &rule_gate.verdict;
+    let rule_gate_note = match (rule_verdict, flow_status) {
+        (Verdict::Accept, "pending_review") => "规则通过，未接入 AI，等待人工审核".to_string(),
+        (Verdict::Accept, "pending_rating") => "规则通过，等待人工复核".to_string(),
+        (Verdict::Accept, _) => String::new(),
+        (Verdict::Reject(_, n), _) => n.clone(),
+        (Verdict::Review(n), _) => n.clone(),
+    };
+    serde_json::json!({
+        "channel": existing.map(|r| r.source_bot_username.clone()).unwrap_or_default(),
+        "kind": if kind == AccountKind::Group { "group" } else { "channel" },
+        "chat_title": peer.title,
+        "chat_username": username,
+        "about": peer.about,
+        "member_count": peer.member_count,
+        "online_count": peer.online_count,
+        "avg_views": peer.avg_views,
+        "tgcred_score": peer.tgcred_score,
+        "quality_score": peer.quality_score,
+        "stage": if is_full { "full" } else { "shallow" },
+        "sample_posts": sample_posts,
+        "rule_gate": {
+            "verdict": match rule_verdict {
+                Verdict::Accept => "accept",
+                Verdict::Reject(_, _) => "reject",
+                Verdict::Review(_) => "review",
+            },
+            // 判定结论的稳定原因码（与 peer_reviews.reason_code 同一套取值）。
+            "reason_code": match rule_verdict {
+                Verdict::Reject(r, _) => r.code(),
+                Verdict::Review(n) if n.contains("minor-coded") || n.contains("涉未成年") => "csam_suspect",
+                Verdict::Review(_) => "needs_human",
+                Verdict::Accept => "",
+            },
+            "note": rule_gate_note,
+            // 逐项打分依据：每条门禁的实测值 / 阈值 / 是否命中（与结论同一次计算产出）。
+            "checks": rule_gate.checks,
+        },
+        "captured_at": now,
+    })
+}
+
+/// `curate_public_subject` 的产出：拒绝（带回原 `CrawlOutcome`）或继续后续阶段。
+enum CuratedPublic {
+    Rejected(CrawlOutcome),
+    Proceed(CuratedPublicSubject),
+}
+
+/// 初筛通过后的公开主体上下文（阶段之间传递）。
+struct CuratedPublicSubject {
+    verdict: Verdict,
+    review_source: &'static str,
+    ai_adult: bool,
+    ai_json: serde_json::Value,
+    rules_verdict: curation::RuleGate,
+    sample_posts: Vec<serde_json::Value>,
+    approved_tier: Option<&'static str>,
+    held: bool,
+    effective_verdict: Verdict,
+}
+
+/// 历史抓取的停止点：full 阶段从头补（0）；否则从 checkpoint 的新水位或已抓到的最大 msg id 续。
+fn public_stop_at(
+    is_full: bool,
+    checkpoint: Option<&CrawlCheckpoint>,
+    existing: Option<&TgPeer>,
+) -> i64 {
+    if is_full {
+        0
+    } else if let Some(cursor) = checkpoint.map(|c| c.newest_cursor).filter(|c| *c > 0) {
+        cursor
+    } else {
+        existing.map(|p| p.last_crawled_msg_id as i64).unwrap_or(0)
+    }
+}
+
+/// `store_subject_verdict` 的输入：主体/审核结论/评级 + 审核记录所需元数据。
+struct StoreSubjectInput<'a> {
+    peer_id: i64,
+    uname: &'a str,
+    peer: &'a TgPeer,
+    kind: AccountKind,
+    verdict: &'a Verdict,
+    review_source: &'a str,
+    ai_adult: bool,
+    approved_tier: Option<&'static str>,
+    effective_verdict: &'a Verdict,
+    ai_json: &'a serde_json::Value,
+    stage_label: &'a str,
+    sample_posts: &'a [serde_json::Value],
+    rules_verdict: &'a curation::RuleGate,
+}
+
+/// F（全量）完成策略校验：频道需有界历史翻完，群组只需档案 + 活跃指标。
+fn ensure_full_collection_satisfied(
+    uname: &str,
+    kind: AccountKind,
+    is_full: bool,
+    held: bool,
+    output: &WebMirrorCrawlOutput,
+) -> Result<()> {
+    if is_full && !held {
+        let policy = CrawlCompletionPolicy::for_kind(kind);
+        if !policy.satisfied(output) {
+            return Err(SousouError::Crawler(format!(
+                "full collection incomplete for @{uname}: {policy:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `finish_public_collection` 的输入：回填 / 建检查点 / 落库审核结论 + 发布所需的全部上下文。
+struct PublicCollectionInput<'a> {
+    uname: &'a str,
+    peer_id: i64,
+    kind: AccountKind,
+    is_full: bool,
+    held: bool,
+    approved_tier: Option<&'static str>,
+    verdict: &'a Verdict,
+    review_source: &'a str,
+    ai_adult: bool,
+    effective_verdict: &'a Verdict,
+    ai_json: &'a serde_json::Value,
+    stage_label: &'a str,
+    sample_posts: &'a [serde_json::Value],
+    rules_verdict: &'a curation::RuleGate,
+    checkpoint_key: &'a str,
+    checkpoint: &'a Option<CrawlCheckpoint>,
+    lease: Option<&'a TaskLease>,
+}
+
+/// `after_public_collection` 的输入：发布后的通知 / 扇出判定上下文。
+struct PostPublishInput<'a> {
+    uname: &'a str,
+    src_peer_id: i64,
+    kind: AccountKind,
+    member_count: i32,
+    is_full: bool,
+    held: bool,
+    review_source: &'a str,
+    admission: &'a AdmissionReview,
+    count: usize,
 }

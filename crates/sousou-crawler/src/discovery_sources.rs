@@ -208,7 +208,7 @@ async fn save_keyword_state(
     state.retain(|_, ts| now_ts - *ts <= KEYWORD_STATE_MAX_AGE_SECS);
     if state.len() > KEYWORD_STATE_MAX_ENTRIES {
         let mut rows: Vec<(String, i64)> = state.iter().map(|(k, v)| (k.clone(), *v)).collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
         rows.truncate(KEYWORD_STATE_MAX_ENTRIES);
         *state = rows.into_iter().collect();
     }
@@ -284,7 +284,7 @@ pub async fn run_discovery_cycle(
     config: &DiscoverySourcesConfig,
     override_keyword: Option<&str>,
 ) -> Result<DiscoveryCycleSummary> {
-    let adapters: Vec<&DiscoverySourceEntry> = config.sources.iter().filter(|e| e.enabled).collect();
+    let adapters = enabled_adapters(config);
     let keywords = select_keyword_seeds(storage, config, override_keyword).await;
     let mut summary = DiscoveryCycleSummary {
         keywords: keywords.len(),
@@ -293,60 +293,7 @@ pub async fn run_discovery_cycle(
     let now_ts = Utc::now().timestamp();
     let mut state = load_keyword_state(storage).await;
     for keyword in &keywords {
-        // 只有至少一个适配器成功返回才记冷却；全部失败（如暂无 executor）下一轮仍会重试。
-        let mut any_adapter_ok = false;
-        for entry in &adapters {
-            summary.adapters += 1;
-            let provider = if entry.provider.trim().is_empty() {
-                entry.target.clone()
-            } else {
-                entry.provider.trim().to_string()
-            };
-            let request = DiscoveryRequest {
-                query: keyword.clone(),
-                keyword: Some(keyword.clone()),
-                provider: Some(provider),
-                target: Some(entry.target.clone()),
-                options: entry.options.clone(),
-                entity_urls: Vec::new(),
-            };
-            match registry.discover_one(&entry.kind, &request).await {
-                Ok(links) => {
-                    any_adapter_ok = true;
-                    if links.is_empty() {
-                        continue;
-                    }
-                    summary.discovered += links.len();
-                    match discovery_queue::record_links(storage, &links).await {
-                        Ok(recorded) => summary.recorded += recorded,
-                        Err(e) => {
-                            summary.errors += 1;
-                            if summary.error_samples.len() < 8 {
-                                summary.error_samples.push(format!(
-                                    "{} 记录候选失败: {e}",
-                                    entry.kind.code()
-                                ));
-                            }
-                        }
-                    }
-                }
-                Err(SousouError::AdapterUnavailable(reason)) => {
-                    summary.skipped += 1;
-                    if summary.error_samples.len() < 8 {
-                        summary.error_samples
-                            .push(format!("{} skipped: {reason}", entry.kind.code()));
-                    }
-                }
-                Err(e) => {
-                    summary.errors += 1;
-                    if summary.error_samples.len() < 8 {
-                        summary.error_samples
-                            .push(format!("{} ({keyword}): {e}", entry.kind.code()));
-                    }
-                }
-            }
-        }
-        if any_adapter_ok {
+        if run_keyword_across_adapters(storage, registry, &adapters, keyword, &mut summary).await {
             state.insert(normalize_keyword(keyword), now_ts);
         }
     }
@@ -354,24 +301,110 @@ pub async fn run_discovery_cycle(
         save_keyword_state(storage, &mut state, now_ts).await;
     }
     if config.auto_harvest && !keywords.is_empty() {
-        match discovery_queue::record_and_maybe_harvest(
-            storage,
-            &[],
-            config.harvest_limit.max(1),
-            true,
-        )
-        .await
-        {
-            Ok((_, queued)) => summary.queued = queued,
+        harvest_candidates(storage, config.harvest_limit.max(1), &mut summary).await;
+    }
+    Ok(summary)
+}
+
+/// 本轮启用的适配器条目（按配置顺序）。
+fn enabled_adapters(config: &DiscoverySourcesConfig) -> Vec<&DiscoverySourceEntry> {
+    config.sources.iter().filter(|e| e.enabled).collect()
+}
+
+/// 候选记录的汇总口径：错误计数与 error_samples 上限。
+const ERROR_SAMPLE_LIMIT: usize = 8;
+
+impl DiscoveryCycleSummary {
+    /// 追加一条错误样本（最多保留 `ERROR_SAMPLE_LIMIT` 条）。
+    fn push_error_sample(&mut self, sample: String) {
+        if self.error_samples.len() < ERROR_SAMPLE_LIMIT {
+            self.error_samples.push(sample);
+        }
+    }
+}
+
+/// 对一个关键词跑完所有启用的适配器并把结果记入本轮汇总。
+/// 返回 `true` 表示至少有一个适配器成功返回 → 该关键词可以记冷却。
+async fn run_keyword_across_adapters(
+    storage: &dyn StorageRepository,
+    registry: &SourceRegistry,
+    adapters: &[&DiscoverySourceEntry],
+    keyword: &str,
+    summary: &mut DiscoveryCycleSummary,
+) -> bool {
+    // 只有至少一个适配器成功返回才记冷却；全部失败（如暂无 executor）下一轮仍会重试。
+    let mut any_adapter_ok = false;
+    for entry in adapters {
+        summary.adapters += 1;
+        let request = build_discovery_request(entry, keyword);
+        match registry.discover_one(&entry.kind, &request).await {
+            Ok(links) => {
+                any_adapter_ok = true;
+                if links.is_empty() {
+                    continue;
+                }
+                summary.discovered += links.len();
+                record_discovered_links(storage, entry, links, summary).await;
+            }
+            Err(SousouError::AdapterUnavailable(reason)) => {
+                summary.skipped += 1;
+                summary.push_error_sample(format!("{} skipped: {reason}", entry.kind.code()));
+            }
             Err(e) => {
                 summary.errors += 1;
-                if summary.error_samples.len() < 8 {
-                    summary.error_samples.push(format!("候选入队失败: {e}"));
-                }
+                summary.push_error_sample(format!("{} ({keyword}): {e}", entry.kind.code()));
             }
         }
     }
-    Ok(summary)
+    any_adapter_ok
+}
+
+/// 为一个适配器条目组装本轮的关键词发现请求（provider 缺省回落到 target）。
+fn build_discovery_request(entry: &DiscoverySourceEntry, keyword: &str) -> DiscoveryRequest {
+    let provider = if entry.provider.trim().is_empty() {
+        entry.target.clone()
+    } else {
+        entry.provider.trim().to_string()
+    };
+    DiscoveryRequest {
+        query: keyword.to_string(),
+        keyword: Some(keyword.to_string()),
+        provider: Some(provider),
+        target: Some(entry.target.clone()),
+        options: entry.options.clone(),
+        entity_urls: Vec::new(),
+    }
+}
+
+/// 把一个适配器返回的候选写入候选池，并累计记录/错误口径。
+async fn record_discovered_links(
+    storage: &dyn StorageRepository,
+    entry: &DiscoverySourceEntry,
+    links: Vec<sousou_core::DiscoveryLink>,
+    summary: &mut DiscoveryCycleSummary,
+) {
+    match discovery_queue::record_links(storage, &links).await {
+        Ok(recorded) => summary.recorded += recorded,
+        Err(e) => {
+            summary.errors += 1;
+            summary.push_error_sample(format!("{} 记录候选失败: {e}", entry.kind.code()));
+        }
+    }
+}
+
+/// 视配置把候选池里的候选转入采集任务（`auto_harvest`），失败只记账不中断本轮。
+async fn harvest_candidates(
+    storage: &dyn StorageRepository,
+    harvest_limit: usize,
+    summary: &mut DiscoveryCycleSummary,
+) {
+    match discovery_queue::record_and_maybe_harvest(storage, &[], harvest_limit, true).await {
+        Ok((_, queued)) => summary.queued = queued,
+        Err(e) => {
+            summary.errors += 1;
+            summary.push_error_sample(format!("候选入队失败: {e}"));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -494,8 +527,10 @@ mod tests {
     #[tokio::test]
     async fn config_roundtrips_through_app_settings() {
         let storage = MemoryStorage::new();
-        let mut config = DiscoverySourcesConfig::default();
-        config.enabled = true;
+        let mut config = DiscoverySourcesConfig {
+            enabled: true,
+            ..Default::default()
+        };
         config.sources.push(DiscoverySourceEntry {
             kind: CrawlSource::ThirdPartyBot,
             provider: "demo_bot".into(),

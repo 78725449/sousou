@@ -196,13 +196,14 @@ impl MtprotoAccountPool {
                 }
             }
         }
-        if config.tg_api_id > 0 && Path::new(&config.tg_sessions_dir).exists() {
-            if let Ok(entries) = std::fs::read_dir(&config.tg_sessions_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|s| s.to_str()) == Some("json") {
-                        let _ = pool.load_session_file(&path).await;
-                    }
+        if config.tg_api_id > 0
+            && Path::new(&config.tg_sessions_dir).exists()
+            && let Ok(entries) = std::fs::read_dir(&config.tg_sessions_dir)
+        {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("json") {
+                    let _ = pool.load_session_file(&path).await;
                 }
             }
         }
@@ -222,13 +223,16 @@ impl MtprotoAccountPool {
         if !parsed.dc_options.values().any(|dc| dc.auth_key.is_some()) {
             return Err(SousouError::Crawler(format!("session '{id}' has no auth key: export it again with mtproto-login")));
         }
-        let mut session_data = SessionData::default();
-        session_data.home_dc = parsed.home_dc;
-        if !parsed.dc_options.is_empty() {
-            session_data.dc_options = parsed.dc_options;
-        }
-        session_data.peer_infos = parsed.peer_infos;
-        session_data.updates_state = parsed.updates_state;
+        let session_data = SessionData {
+            home_dc: parsed.home_dc,
+            dc_options: if parsed.dc_options.is_empty() {
+                HashMap::new()
+            } else {
+                parsed.dc_options
+            },
+            peer_infos: parsed.peer_infos,
+            updates_state: parsed.updates_state,
+        };
 
         let mem_session = Arc::new(MemorySession::default());
         let _ = session_data.import_to(mem_session.as_ref()).await;
@@ -312,101 +316,24 @@ impl MtprotoAccountPool {
         }
         let now = Utc::now();
         let today = now.date_naive();
-        // 共享事实快照：其他节点写入的冷却/flood/计数必须以存储为准，不能只信本进程内存。
-        let accounts: HashMap<String, CrawlerAccount> = self
-            .storage
-            .list_crawler_accounts()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| (a.id.clone(), a))
-            .collect();
-        let budgets: HashMap<String, RateLimitBudget> = self
-            .storage
-            .list_rate_limit_budgets()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|b| (b.key.clone(), b))
-            .collect();
-        for slot_arc in &slot_arcs {
-            let mut slot = slot_arc.write();
-            let id = slot.meta.id.clone();
-            slot.roll_day();
-            if let Some(fresh) = accounts.get(&id) {
-                slot.meta.status = fresh.status.clone();
-                slot.meta.flood_wait_until = fresh.flood_wait_until;
-                slot.meta.cooldown_until = fresh.cooldown_until;
-                slot.meta.joined_groups_count = fresh.joined_groups_count;
-                slot.meta.daily_joins = fresh.daily_joins;
-                slot.meta.total_crawled = fresh.total_crawled;
-                slot.meta.roles = fresh.roles.clone();
-            }
-            if let Some(budget) = budgets.get(&account_budget_key(&id)) {
-                if !budget.status.is_empty() {
-                    slot.meta.status = budget.status.clone();
-                }
-                slot.meta.cooldown_until = budget.cooldown_until;
-                slot.meta.flood_wait_until = budget.flood_wait_until;
-                slot.similar_calls_today = if budget.window_day == Some(today) {
-                    budget.window_count.max(0) as u32
-                } else {
-                    0
-                };
-                slot.last_similar_at = budget.last_used_at;
-            }
-        }
+        self.refresh_slots_from_shared(&slot_arcs, today).await;
         let len = slot_arcs.len();
         let start = self.rr_cursor.fetch_add(1, Ordering::Relaxed);
         for role in roles {
             for offset in 0..len {
                 let slot_arc = &slot_arcs[(start + offset) % len];
+                // 单 slot 判定在写锁内完成并 clone 出 (账号 id, client)，锁在判定后即释放。
                 let Some((account_id, client)) = ({
                     let mut slot = slot_arc.write();
-                    slot.roll_day();
-                    let id = slot.meta.id.clone();
-                    if only_account.is_some_and(|only| id != only) {
-                        None
-                    } else if slot.active_lease.is_some() {
-                        None
-                    } else {
-                        if slot.meta.status == "flood_wait"
-                            && slot.meta.flood_wait_until.is_none_or(|u| now >= u)
-                        {
-                            slot.meta.status = "healthy".to_string();
-                            slot.meta.flood_wait_until = None;
-                        }
-                        if slot.meta.status != "healthy" {
-                            None
-                        } else if slot.meta.flood_wait_until.is_some_and(|u| now < u) {
-                            None
-                        } else if !interactive
-                            && slot.meta.cooldown_until.is_some_and(|u| u > now)
-                        {
-                            None
-                        } else if !account_has_role(&slot.meta, *role) {
-                            None
-                        } else {
-                            let role_ok = match role {
-                                AccountRole::Similar => {
-                                    let spaced = slot
-                                        .last_similar_at
-                                        .map(|t| {
-                                            (now - t).num_seconds()
-                                                >= SIMILAR_CALL_SPACING.as_secs() as i64
-                                        })
-                                        .unwrap_or(true);
-                                    spaced && slot.similar_calls_today < self.similar_daily_cap
-                                }
-                                AccountRole::Resident => {
-                                    slot.meta.joined_groups_count < self.private_group_limit
-                                        && slot.meta.daily_joins < 15
-                                }
-                                _ => true,
-                            };
-                            role_ok.then(|| (id.clone(), slot.client.clone()))
-                        }
-                    }
+                    slot_is_leaseable(
+                        &mut slot,
+                        *role,
+                        interactive,
+                        only_account,
+                        now,
+                        self.similar_daily_cap,
+                        self.private_group_limit,
+                    )
                 }) else {
                     continue;
                 };
@@ -435,19 +362,10 @@ impl MtprotoAccountPool {
                         .update_rate_limit_budget_usage(&budget, &self.node_id)
                         .await;
                 }
-                let mut slot = slot_arc.write();
-                slot.roll_day();
-                if *role == AccountRole::Similar {
-                    slot.similar_calls_today = budget.window_count.max(0) as u32;
-                    slot.last_similar_at = Some(now);
-                } else if *role == AccountRole::Resident {
-                    slot.meta.joined_groups_count += 1;
-                    slot.meta.daily_joins += 1;
+                {
+                    let mut slot = slot_arc.write();
+                    commit_lease(&mut slot, *role, interactive, &budget, now);
                 }
-                slot.active_lease = Some(ActiveLease {
-                    role: *role,
-                    interactive,
-                });
                 return Some(AccountLease {
                     account_id,
                     role: *role,
@@ -457,6 +375,58 @@ impl MtprotoAccountPool {
             }
         }
         None
+    }
+
+    /// 把共享存储里的账号 / 预算事实刷进各 slot 的内存副本。
+    /// 其他节点写入的冷却/flood/计数必须以存储为准，不能只信本进程内存。
+    async fn refresh_slots_from_shared(
+        &self,
+        slot_arcs: &[Arc<RwLock<ActiveMtprotoSlot>>],
+        today: chrono::NaiveDate,
+    ) {
+        let accounts: HashMap<String, CrawlerAccount> = self
+            .storage
+            .list_crawler_accounts()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| (a.id.clone(), a))
+            .collect();
+        let budgets: HashMap<String, RateLimitBudget> = self
+            .storage
+            .list_rate_limit_budgets()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|b| (b.key.clone(), b))
+            .collect();
+        for slot_arc in slot_arcs {
+            let mut slot = slot_arc.write();
+            let id = slot.meta.id.clone();
+            slot.roll_day();
+            if let Some(fresh) = accounts.get(&id) {
+                slot.meta.status = fresh.status.clone();
+                slot.meta.flood_wait_until = fresh.flood_wait_until;
+                slot.meta.cooldown_until = fresh.cooldown_until;
+                slot.meta.joined_groups_count = fresh.joined_groups_count;
+                slot.meta.daily_joins = fresh.daily_joins;
+                slot.meta.total_crawled = fresh.total_crawled;
+                slot.meta.roles = fresh.roles.clone();
+            }
+            if let Some(budget) = budgets.get(&account_budget_key(&id)) {
+                if !budget.status.is_empty() {
+                    slot.meta.status = budget.status.clone();
+                }
+                slot.meta.cooldown_until = budget.cooldown_until;
+                slot.meta.flood_wait_until = budget.flood_wait_until;
+                slot.similar_calls_today = if budget.window_day == Some(today) {
+                    budget.window_count.max(0) as u32
+                } else {
+                    0
+                };
+                slot.last_similar_at = budget.last_used_at;
+            }
+        }
     }
 
     /// 统一租约获取（共享 RateLimitBudget 版本）。
@@ -587,7 +557,6 @@ impl MtprotoAccountPool {
 
     /// Channel 2: Invokes Telegram's native `channels.getChannelRecommendations` API
     /// to discover 10~50 topically similar channels without joining.
-
     /// 后台/管理端修改账号角色（写入内存账号并持久化）。
     pub async fn set_account_roles(
         &self,
@@ -755,16 +724,83 @@ impl MtprotoAccountPool {
     }
 }
 
+/// 从 TL chat 列表里提取带 username 的频道（小写化），供 similar 频道发现去重。
 fn extract_usernames_from_tl_chats(chats: &[tl::enums::Chat]) -> Vec<String> {
     let mut out = Vec::new();
     for chat in chats {
-        if let tl::enums::Chat::Channel(c) = chat {
-            if let Some(u) = &c.username {
-                out.push(u.to_ascii_lowercase());
-            }
+        if let tl::enums::Chat::Channel(c) = chat
+            && let Some(u) = &c.username
+        {
+            out.push(u.to_ascii_lowercase());
         }
     }
     out
+}
+
+/// 单个 slot 可租判定：调用方必须已持有该 slot 的写锁。
+/// 返回可租时 clone 出的 `(账号 id, client)`；flood_wait 到期会顺带把状态恢复成 healthy。
+fn slot_is_leaseable(
+    slot: &mut ActiveMtprotoSlot,
+    role: AccountRole,
+    interactive: bool,
+    only_account: Option<&str>,
+    now: DateTime<Utc>,
+    similar_daily_cap: u32,
+    private_group_limit: i32,
+) -> Option<(String, Client)> {
+    slot.roll_day();
+    let id = slot.meta.id.clone();
+    if only_account.is_some_and(|only| id != only) {
+        return None;
+    }
+    if slot.active_lease.is_some() {
+        return None;
+    }
+    if slot.meta.status == "flood_wait" && slot.meta.flood_wait_until.is_none_or(|u| now >= u) {
+        slot.meta.status = "healthy".to_string();
+        slot.meta.flood_wait_until = None;
+    }
+    if slot.meta.status != "healthy"
+        || slot.meta.flood_wait_until.is_some_and(|u| now < u)
+        || (!interactive && slot.meta.cooldown_until.is_some_and(|u| u > now))
+        || !account_has_role(&slot.meta, role)
+    {
+        return None;
+    }
+    let role_ok = match role {
+        AccountRole::Similar => {
+            let spaced = slot
+                .last_similar_at
+                .map(|t| (now - t).num_seconds() >= SIMILAR_CALL_SPACING.as_secs() as i64)
+                .unwrap_or(true);
+            spaced && slot.similar_calls_today < similar_daily_cap
+        }
+        AccountRole::Resident => {
+            slot.meta.joined_groups_count < private_group_limit && slot.meta.daily_joins < 15
+        }
+        _ => true,
+    };
+    role_ok.then(|| (id.clone(), slot.client.clone()))
+}
+
+/// 租约领取成功后的记账：把共享预算用量（Similar 日计数）与租约占用写回 slot。
+/// 调用方必须已持有该 slot 的写锁。
+fn commit_lease(
+    slot: &mut ActiveMtprotoSlot,
+    role: AccountRole,
+    interactive: bool,
+    budget: &RateLimitBudget,
+    now: DateTime<Utc>,
+) {
+    slot.roll_day();
+    if role == AccountRole::Similar {
+        slot.similar_calls_today = budget.window_count.max(0) as u32;
+        slot.last_similar_at = Some(now);
+    } else if role == AccountRole::Resident {
+        slot.meta.joined_groups_count += 1;
+        slot.meta.daily_joins += 1;
+    }
+    slot.active_lease = Some(ActiveLease { role, interactive });
 }
 
 #[cfg(test)]

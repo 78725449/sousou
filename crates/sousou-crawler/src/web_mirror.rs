@@ -255,196 +255,50 @@ impl WebMirrorScraper {
         max_messages: usize,
     ) -> Result<WebMirrorCrawlOutput> {
         let dom = Html::parse_document(html_str);
-
-        let title_sel = Selector::parse(".tgme_channel_info_header_title, .tgme_page_title").unwrap();
-        let desc_sel = Selector::parse(".tgme_channel_info_description, .tgme_page_description").unwrap();
-        let counter_sel = Selector::parse(".tgme_channel_info_counter .counter_value, .tgme_page_extra").unwrap();
-        let msg_sel = Selector::parse(".tgme_widget_message").unwrap();
-        let text_sel = Selector::parse(".tgme_widget_message_text").unwrap();
-        let views_sel = Selector::parse(".tgme_widget_message_views").unwrap();
-        let dur_sel = Selector::parse(".tgme_widget_message_video_duration, time.message_video_duration").unwrap();
-        let video_wrap_sel = Selector::parse(".tgme_widget_message_video_player, video").unwrap();
-        let doc_title_sel = Selector::parse(".tgme_widget_message_document_title").unwrap();
-        let doc_extra_sel = Selector::parse(".tgme_widget_message_document_extra").unwrap();
-        let photo_sel = Selector::parse(".tgme_widget_message_photo_wrap").unwrap();
-        let voice_sel = Selector::parse(".tgme_widget_message_voice, .tgme_widget_message_voice_player, .tgme_widget_message_roundvideo_player").unwrap();
-        let fwd_sel = Selector::parse("a.tgme_widget_message_forwarded_from_name").unwrap();
-        let time_sel = Selector::parse("a.tgme_widget_message_date time").unwrap();
-
-        let link_sel = Selector::parse("a[href]").unwrap();
+        let sels = mirror_selectors();
 
         // `t.me/s/<name>` only renders a message feed for broadcast channels; groups,
         // bots and personal accounts redirect to the plain `t.me/<name>` card instead.
-        let channel_info_sel = Selector::parse(".tgme_channel_info").unwrap();
-        if dom.select(&channel_info_sel).next().is_none() {
+        if dom.select(&sels.channel_info).next().is_none() {
             return Self::parse_profile_card(username, &dom);
         }
 
-        let Some(title_el) = dom.select(&title_sel).next() else {
+        let Some(card) = parse_channel_card(&dom, &sels)? else {
             return Err(SousouError::NotFound(format!(
                 "public channel preview not available for @{username}"
             )));
         };
-        let peer_title = title_el.text().collect::<Vec<_>>().join(" ").trim().to_string();
-        let about = dom
-            .select(&desc_sel)
-            .next()
-            .map(|e| e.text().collect::<Vec<_>>().join(" ").trim().to_string())
-            .unwrap_or_default();
-
-        let member_count = dom
-            .select(&counter_sel)
-            .next()
-            .map(|e| parse_human_counter(&e.text().collect::<Vec<_>>().join("")))
-            .unwrap_or(0);
 
         let peer_id = deterministic_peer_id(username);
-        let mut snowball_targets = extract_snowball_targets(&about);
-        if let Some(desc_el) = dom.select(&desc_sel).next() {
-            snowball_targets.extend(link_targets(desc_el, &link_sel, username));
+        let mut snowball_targets = extract_snowball_targets(&card.about);
+        if let Some(desc_el) = dom.select(&sels.desc).next() {
+            snowball_targets.extend(link_targets(desc_el, &sels.link, username));
         }
-        let mut forward_usernames = Vec::new();
-        let mut documents = Vec::new();
-        let mut total_views = 0u64;
-        let mut max_msg_id = 0i32;
-        let mut post_username: Option<String> = None;
-
-        for msg_el in dom.select(&msg_sel).take(max_messages) {
-            let data_post = msg_el.value().attr("data-post").unwrap_or_default();
-            let msg_id: i64 = data_post
-                .split('/')
-                .nth(1)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            if msg_id <= 0 {
-                continue;
+        let mut acc = MirrorAccumulator::default();
+        for msg_el in dom.select(&sels.msg).take(max_messages) {
+            let msg = parse_message(username, &card.title, peer_id, msg_el, &sels, &mut acc);
+            if let Some(msg) = msg {
+                acc.documents.push(msg);
             }
-            max_msg_id = max_msg_id.max(msg_id as i32);
-            if post_username.is_none() {
-                post_username = data_post
-                    .split('/')
-                    .next()
-                    .filter(|u| !u.is_empty())
-                    .map(|u| u.to_ascii_lowercase());
-            }
-
-            let body = msg_el
-                .select(&text_sel)
-                .next()
-                .map(|t| t.text().collect::<Vec<_>>().join(" ").trim().to_string())
-                .unwrap_or_default();
-
-            snowball_targets.extend(extract_snowball_targets(&body));
-            // Most promotion posts hide the target behind anchor text ("点击加入") or an
-            // inline button, so the href attributes carry far more links than the text.
-            snowball_targets.extend(link_targets(msg_el, &link_sel, username));
-
-            // Track forwarded-from channel for TGCred graph edges!
-            if let Some(fwd_el) = msg_el.select(&fwd_sel).next() {
-                if let Some(href) = fwd_el.value().attr("href") {
-                    if let Some(SnowballTarget::PublicUsername(fwd_uname)) =
-                        SnowballTarget::parse_single(href)
-                    {
-                        if fwd_uname != username {
-                            forward_usernames.push(fwd_uname.clone());
-                            snowball_targets.push(SnowballTarget::PublicUsername(fwd_uname));
-                        }
-                    }
-                }
-            }
-
-            let views = msg_el
-                .select(&views_sel)
-                .next()
-                .map(|v| parse_human_counter(&v.text().collect::<Vec<_>>().join("")))
-                .unwrap_or(0);
-            total_views += views.max(0) as u64;
-
-            let published_at = msg_el
-                .select(&time_sel)
-                .next()
-                .and_then(|t| t.value().attr("datetime"))
-                .and_then(|dt| DateTime::parse_from_rfc3339(dt).ok())
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(Utc::now);
-
-            let duration_secs = msg_el
-                .select(&dur_sel)
-                .next()
-                .and_then(|d| parse_duration_str(&d.text().collect::<Vec<_>>().join("")));
-            let has_video = duration_secs.is_some() || msg_el.select(&video_wrap_sel).next().is_some();
-
-            let doc_file_name = msg_el
-                .select(&doc_title_sel)
-                .next()
-                .map(|d| d.text().collect::<Vec<_>>().join(" ").trim().to_string());
-            let doc_size_bytes = msg_el
-                .select(&doc_extra_sel)
-                .next()
-                .and_then(|d| parse_human_bytes(&d.text().collect::<Vec<_>>().join("")));
-
-            // Photo and voice posts were filed as plain text, which made picture- and
-            // voice-based channels look like they post nothing but short notes.
-            let doc_kind = if has_video {
-                DocKind::Video
-            } else if doc_file_name.is_some() {
-                DocKind::File
-            } else if msg_el.select(&voice_sel).next().is_some() {
-                DocKind::Audio
-            } else if msg_el.select(&photo_sel).next().is_some() {
-                DocKind::Photo
-            } else {
-                DocKind::Post
-            };
-
-            let title = doc_file_name
-                .clone()
-                .unwrap_or_else(|| first_line_summary(&body, &peer_title));
-
-            documents.push(IndexedDocument {
-                doc_id: format!("msg:{peer_id}:{msg_id}"),
-                doc_kind,
-                peer_id,
-                peer_username: Some(username.to_string()),
-                peer_title: peer_title.clone(),
-                message_id: Some(msg_id),
-                url: format!("https://t.me/{username}/{msg_id}"),
-                title,
-                body,
-                media_codes: Vec::new(),
-                media_meta: MediaMeta {
-                    duration_secs,
-                    file_size_bytes: doc_size_bytes,
-                    file_name: doc_file_name,
-                    has_direct_media: has_video || doc_size_bytes.is_some(),
-                    ..Default::default()
-                },
-                media_fingerprint: 0,
-                is_nsfw: false,
-                has_vector: false,
-                tier: String::new(),
-                status: PEER_STATUS_INDEXED.to_string(),
-                gate_reason: String::new(),
-                views,
-                forwards: 0,
-                replies: 0,
-                impressions: 0,
-                clicks: 0,
-                simhash: 0,
-                published_at,
-                indexed_at: Utc::now(),
-            });
         }
 
-        let _ = total_views;
+        let MirrorAccumulator {
+            documents,
+            forward_usernames,
+            snowball_targets: msg_snowball_targets,
+            max_msg_id,
+            post_username,
+        } = acc;
+        snowball_targets.extend(msg_snowball_targets);
+
         let peer = TgPeer {
             id: peer_id,
             username: Some(username.to_string()),
             invite_hash: None,
             peer_type: "channel".to_string(),
-            title: peer_title,
-            about,
-            member_count,
+            title: card.title,
+            about: card.about,
+            member_count: card.member_count,
             online_count: 0,
             avg_views: 0.0,
             active_posters_ratio: 0.0,
@@ -536,6 +390,319 @@ impl WebMirrorScraper {
         };
         finalize(&mut out);
         Ok(out)
+    }
+}
+
+/// Either a channel card (what the `t.me/s/<name>` feed header says about the chat) or a
+/// completely absent preview, which the caller reports as a not-found error.
+fn parse_channel_card(
+    dom: &Html,
+    sels: &MirrorSelectors,
+) -> Result<Option<ChannelCard>> {
+    let Some(title_el) = dom.select(&sels.title).next() else {
+        return Ok(None);
+    };
+    let title = title_el.text().collect::<Vec<_>>().join(" ").trim().to_string();
+    let about = dom
+        .select(&sels.desc)
+        .next()
+        .map(|e| e.text().collect::<Vec<_>>().join(" ").trim().to_string())
+        .unwrap_or_default();
+
+    let member_count = dom
+        .select(&sels.counter)
+        .next()
+        .map(|e| parse_human_counter(&e.text().collect::<Vec<_>>().join("")))
+        .unwrap_or(0);
+
+    Ok(Some(ChannelCard {
+        title,
+        about,
+        member_count,
+    }))
+}
+
+/// Turns one `.tgme_widget_message` into its indexed document, collecting the links,
+/// forward origins, highest message id and primary username it contributes into `acc`.
+/// Returns `None` when the message carries no usable id (no `data-post="<name>/<id>"`).
+fn parse_message(
+    username: &str,
+    peer_title: &str,
+    peer_id: i64,
+    msg_el: ElementRef<'_>,
+    sels: &MirrorSelectors,
+    acc: &mut MirrorAccumulator,
+) -> Option<IndexedDocument> {
+    let msg_id = record_message_id(msg_el, acc)?;
+    let (body, link_and_fwd_targets) = collect_message_links(username, msg_el, sels, acc);
+    acc.snowball_targets.extend(link_and_fwd_targets);
+
+    let details = parse_message_details(msg_el, sels);
+    let doc_kind = message_doc_kind(msg_el, sels, &details);
+
+    Some(indexed_message(
+        MessageContext {
+            username,
+            peer_title,
+            peer_id,
+            msg_id,
+        },
+        body,
+        details,
+        doc_kind,
+    ))
+}
+
+/// `data-post` bookkeeping: parses the message id, bumps the page's highest id and
+/// remembers the primary username. `None` when the message carries no usable id.
+fn record_message_id(msg_el: ElementRef<'_>, acc: &mut MirrorAccumulator) -> Option<i64> {
+    let data_post = msg_el.value().attr("data-post").unwrap_or_default();
+    let msg_id: i64 = data_post
+        .split('/')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if msg_id <= 0 {
+        return None;
+    }
+    acc.max_msg_id = acc.max_msg_id.max(msg_id as i32);
+    if acc.post_username.is_none() {
+        acc.post_username = data_post
+            .split('/')
+            .next()
+            .filter(|u| !u.is_empty())
+            .map(|u| u.to_ascii_lowercase());
+    }
+    Some(msg_id)
+}
+
+/// Message text plus every link it contributes: the body's own links first, then the
+/// `href` targets, then the forwarded-from channel (in that order). The forwarded-from
+/// channel is also appended to `acc.forward_usernames`, for TGCred graph edges.
+fn collect_message_links(
+    username: &str,
+    msg_el: ElementRef<'_>,
+    sels: &MirrorSelectors,
+    acc: &mut MirrorAccumulator,
+) -> (String, Vec<SnowballTarget>) {
+    let body = msg_el
+        .select(&sels.text)
+        .next()
+        .map(|t| t.text().collect::<Vec<_>>().join(" ").trim().to_string())
+        .unwrap_or_default();
+
+    let mut targets = extract_snowball_targets(&body);
+    // Most promotion posts hide the target behind anchor text ("点击加入") or an
+    // inline button, so the href attributes carry far more links than the text.
+    targets.extend(link_targets(msg_el, &sels.link, username));
+
+    // Track forwarded-from channel for TGCred graph edges!
+    if let Some(fwd_el) = msg_el.select(&sels.fwd).next()
+        && let Some(href) = fwd_el.value().attr("href")
+        && let Some(SnowballTarget::PublicUsername(fwd_uname)) = SnowballTarget::parse_single(href)
+        && fwd_uname != username
+    {
+        acc.forward_usernames.push(fwd_uname.clone());
+        targets.push(SnowballTarget::PublicUsername(fwd_uname));
+    }
+    (body, targets)
+}
+
+/// Views, publish time and media facts read off one message element.
+struct MessageDetails {
+    views: i32,
+    published_at: DateTime<Utc>,
+    duration_secs: Option<u32>,
+    has_video: bool,
+    doc_file_name: Option<String>,
+    doc_size_bytes: Option<u64>,
+}
+
+fn parse_message_details(msg_el: ElementRef<'_>, sels: &MirrorSelectors) -> MessageDetails {
+    let views = msg_el
+        .select(&sels.views)
+        .next()
+        .map(|v| parse_human_counter(&v.text().collect::<Vec<_>>().join("")))
+        .unwrap_or(0);
+
+    let published_at = msg_el
+        .select(&sels.time)
+        .next()
+        .and_then(|t| t.value().attr("datetime"))
+        .and_then(|dt| DateTime::parse_from_rfc3339(dt).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(Utc::now);
+
+    let duration_secs = msg_el
+        .select(&sels.duration)
+        .next()
+        .and_then(|d| parse_duration_str(&d.text().collect::<Vec<_>>().join("")));
+    let has_video = duration_secs.is_some() || msg_el.select(&sels.video_wrap).next().is_some();
+
+    let doc_file_name = msg_el
+        .select(&sels.doc_title)
+        .next()
+        .map(|d| d.text().collect::<Vec<_>>().join(" ").trim().to_string());
+    let doc_size_bytes = msg_el
+        .select(&sels.doc_extra)
+        .next()
+        .and_then(|d| parse_human_bytes(&d.text().collect::<Vec<_>>().join("")));
+
+    MessageDetails {
+        views,
+        published_at,
+        duration_secs,
+        has_video,
+        doc_file_name,
+        doc_size_bytes,
+    }
+}
+
+/// Photo and voice posts were filed as plain text, which made picture- and
+/// voice-based channels look like they post nothing but short notes.
+fn message_doc_kind(
+    msg_el: ElementRef<'_>,
+    sels: &MirrorSelectors,
+    details: &MessageDetails,
+) -> DocKind {
+    if details.has_video {
+        DocKind::Video
+    } else if details.doc_file_name.is_some() {
+        DocKind::File
+    } else if msg_el.select(&sels.voice).next().is_some() {
+        DocKind::Audio
+    } else if msg_el.select(&sels.photo).next().is_some() {
+        DocKind::Photo
+    } else {
+        DocKind::Post
+    }
+}
+
+/// Where a message lives, as the parsers above resolved it.
+struct MessageContext<'a> {
+    username: &'a str,
+    peer_title: &'a str,
+    peer_id: i64,
+    msg_id: i64,
+}
+
+/// Assembles the indexed document out of the parsed stages.
+fn indexed_message(
+    ctx: MessageContext<'_>,
+    body: String,
+    details: MessageDetails,
+    doc_kind: DocKind,
+) -> IndexedDocument {
+    let MessageContext {
+        username,
+        peer_title,
+        peer_id,
+        msg_id,
+    } = ctx;
+    let MessageDetails {
+        views,
+        published_at,
+        duration_secs,
+        has_video,
+        doc_file_name,
+        doc_size_bytes,
+    } = details;
+
+    let title = doc_file_name
+        .clone()
+        .unwrap_or_else(|| first_line_summary(&body, peer_title));
+
+    IndexedDocument {
+        doc_id: format!("msg:{peer_id}:{msg_id}"),
+        doc_kind,
+        peer_id,
+        peer_username: Some(username.to_string()),
+        peer_title: peer_title.to_string(),
+        message_id: Some(msg_id),
+        url: format!("https://t.me/{username}/{msg_id}"),
+        title,
+        body,
+        media_codes: Vec::new(),
+        media_meta: MediaMeta {
+            duration_secs,
+            file_size_bytes: doc_size_bytes,
+            file_name: doc_file_name,
+            has_direct_media: has_video || doc_size_bytes.is_some(),
+            ..Default::default()
+        },
+        media_fingerprint: 0,
+        is_nsfw: false,
+        has_vector: false,
+        tier: String::new(),
+        status: PEER_STATUS_INDEXED.to_string(),
+        gate_reason: String::new(),
+        views,
+        forwards: 0,
+        replies: 0,
+        impressions: 0,
+        clicks: 0,
+        simhash: 0,
+        published_at,
+        indexed_at: Utc::now(),
+    }
+}
+
+/// The chat header of a `t.me/s/<name>` page: title, "about" text and member count.
+struct ChannelCard {
+    title: String,
+    about: String,
+    member_count: i32,
+}
+
+/// Everything `parse_mirror_html` collects while walking the message feed.
+#[derive(Default)]
+struct MirrorAccumulator {
+    documents: Vec<IndexedDocument>,
+    forward_usernames: Vec<String>,
+    snowball_targets: Vec<SnowballTarget>,
+    max_msg_id: i32,
+    /// Primary username seen in the first usable `data-post="<name>/<id>"`.
+    post_username: Option<String>,
+}
+
+/// Selectors the web-mirror parsers share, compiled once per page instead of once per message.
+struct MirrorSelectors {
+    title: Selector,
+    desc: Selector,
+    counter: Selector,
+    msg: Selector,
+    text: Selector,
+    views: Selector,
+    duration: Selector,
+    video_wrap: Selector,
+    doc_title: Selector,
+    doc_extra: Selector,
+    photo: Selector,
+    voice: Selector,
+    fwd: Selector,
+    time: Selector,
+    link: Selector,
+    channel_info: Selector,
+}
+
+fn mirror_selectors() -> MirrorSelectors {
+    MirrorSelectors {
+        title: Selector::parse(".tgme_channel_info_header_title, .tgme_page_title").unwrap(),
+        desc: Selector::parse(".tgme_channel_info_description, .tgme_page_description").unwrap(),
+        counter: Selector::parse(".tgme_channel_info_counter .counter_value, .tgme_page_extra").unwrap(),
+        msg: Selector::parse(".tgme_widget_message").unwrap(),
+        text: Selector::parse(".tgme_widget_message_text").unwrap(),
+        views: Selector::parse(".tgme_widget_message_views").unwrap(),
+        duration: Selector::parse(".tgme_widget_message_video_duration, time.message_video_duration").unwrap(),
+        video_wrap: Selector::parse(".tgme_widget_message_video_player, video").unwrap(),
+        doc_title: Selector::parse(".tgme_widget_message_document_title").unwrap(),
+        doc_extra: Selector::parse(".tgme_widget_message_document_extra").unwrap(),
+        photo: Selector::parse(".tgme_widget_message_photo_wrap").unwrap(),
+        voice: Selector::parse(".tgme_widget_message_voice, .tgme_widget_message_voice_player, .tgme_widget_message_roundvideo_player").unwrap(),
+        fwd: Selector::parse("a.tgme_widget_message_forwarded_from_name").unwrap(),
+        time: Selector::parse("a.tgme_widget_message_date time").unwrap(),
+        link: Selector::parse("a[href]").unwrap(),
+        channel_info: Selector::parse(".tgme_channel_info").unwrap(),
     }
 }
 

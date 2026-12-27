@@ -79,13 +79,12 @@ async fn bot_api_get_chat(
         .get(format!("{base}/bot{token}/getChatMemberCount?chat_id={chat_id}"))
         .send()
         .await
+        && let Ok(count_body) = count_resp.json::<serde_json::Value>().await
     {
-        if let Ok(count_body) = count_resp.json::<serde_json::Value>().await {
-            member_count = count_body
-                .get("result")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0) as i32;
-        }
+        member_count = count_body
+            .get("result")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
     }
 
     Some(ResolvedPeer {
@@ -125,23 +124,23 @@ pub async fn resolve_peer(
     };
 
     // Tier 2: Bot API getChat — canonical numeric chat_id, structured fields.
-    if let Some(token) = bot_token.filter(|t| !t.trim().is_empty()) {
-        if let Some(api) = bot_api_get_chat(http, bot_api_base, token.trim(), username).await {
-            resolved = Some(match resolved {
-                Some(mut card) => {
-                    card.chat_id = api.chat_id;
-                    if card.member_count == 0 {
-                        card.member_count = api.member_count;
-                    }
-                    if card.about.is_empty() {
-                        card.about = api.about;
-                    }
-                    card.source = "tme_card+bot_api".to_string();
-                    card
+    if let Some(token) = bot_token.filter(|t| !t.trim().is_empty())
+        && let Some(api) = bot_api_get_chat(http, bot_api_base, token.trim(), username).await
+    {
+        resolved = Some(match resolved {
+            Some(mut card) => {
+                card.chat_id = api.chat_id;
+                if card.member_count == 0 {
+                    card.member_count = api.member_count;
                 }
-                None => api,
-            });
-        }
+                if card.about.is_empty() {
+                    card.about = api.about;
+                }
+                card.source = "tme_card+bot_api".to_string();
+                card
+            }
+            None => api,
+        });
     }
 
     resolved.ok_or_else(|| {

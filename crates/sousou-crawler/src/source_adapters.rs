@@ -9,7 +9,7 @@ use grammers_client::Client;
 use grammers_client::message::{InputMessage, Message as GrammersMessage};
 use grammers_client::peer::Peer as GrammersPeer;
 use grammers_mtsender::InvocationError;
-use grammers_session::types::PeerRef;
+use grammers_session::types::{PeerId, PeerRef};
 use grammers_tl_types as tl;
 use regex::Regex;
 use serde::Deserialize;
@@ -123,7 +123,7 @@ impl SourceAdapter for SimilarChannelsSource {
                 continue;
             }
             out.push(DiscoveryLink::candidate(
-                &request.keyword_attr(),
+                request.keyword_attr(),
                 CrawlSource::SimilarChannels,
                 &provider,
                 username,
@@ -286,6 +286,27 @@ impl SourceAdapter for MtprotoKeywordSource {
         if keyword.is_empty() {
             return Ok(Vec::new());
         }
+        let plan = self.plan_keyword_search(request)?;
+        let search = self.execute_keyword_search(&plan, keyword).await?;
+        Ok(keyword_search_links(
+            request,
+            keyword,
+            &self.kind,
+            &plan.target,
+            search,
+        ))
+    }
+}
+
+/// 一次关键词搜索的已校验计划：目标用户名 + 解析后的选项。
+struct KeywordSearchPlan {
+    target: String,
+    options: MtprotoSearchOptions,
+}
+
+impl MtprotoKeywordSource {
+    /// 目标与选项解析：校验目标公开用户名 → 解析 `MtprotoSearchOptions`。
+    fn plan_keyword_search(&self, request: &DiscoveryRequest) -> Result<KeywordSearchPlan> {
         let target_raw = request
             .target
             .as_deref()
@@ -298,7 +319,17 @@ impl SourceAdapter for MtprotoKeywordSource {
         } else {
             Default::default()
         };
-        let lease = match options
+        Ok(KeywordSearchPlan { target, options })
+    }
+
+    /// 租约 + 远程搜索执行：取 executor 租约 → 发关键词收结果 → 回写错误并释放租约。
+    async fn execute_keyword_search(
+        &self,
+        plan: &KeywordSearchPlan,
+        keyword: &str,
+    ) -> Result<RemoteSearch> {
+        let lease = match plan
+            .options
             .bound_account
             .as_deref()
             .map(str::trim)
@@ -317,52 +348,59 @@ impl SourceAdapter for MtprotoKeywordSource {
         let expect_bot = self.kind == CrawlSource::ThirdPartyBot;
         let remote = remote_keyword_search(
             &client,
-            &target,
+            &plan.target,
             expect_bot,
             keyword,
-            options.max_pages.unwrap_or(1),
-            options.reply_timeout_secs.unwrap_or(25),
-            options.send_start.unwrap_or(expect_bot),
+            plan.options.max_pages.unwrap_or(1),
+            plan.options.reply_timeout_secs.unwrap_or(25),
+            plan.options.send_start.unwrap_or(expect_bot),
         )
         .await;
-        if let Err(err) = &remote {
-            if let Some(invocation) = &err.invocation {
-                self.pool.handle_invocation_error(&account_id, invocation);
-            }
+        if let Err(err) = &remote
+            && let Some(invocation) = &err.invocation
+        {
+            self.pool.handle_invocation_error(&account_id, invocation);
         }
         self.pool.release_lease(lease, remote.is_ok()).await;
-        let search = match remote {
-            Ok(search) => search,
-            Err(err) => return Err(SousouError::Crawler(err.msg)),
-        };
-        let provider = request
-            .provider
-            .clone()
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or_else(|| format!("@{target}"));
-        let preview: String = search.reply_text.chars().take(120).collect();
-        tracing::debug!(
-            pages = search.pages,
-            reply = %preview,
-            target = %format!("@{target}"),
-            "mtproto keyword search finished"
-        );
-        Ok(search
-            .hits
-            .into_iter()
-            .map(|hit| {
-                DiscoveryLink::candidate(
-                    keyword,
-                    self.kind.clone(),
-                    &provider,
-                    hit.username,
-                    hit.title,
-                    0,
-                    "channel",
-                )
-            })
-            .collect())
+        remote.map_err(|err| SousouError::Crawler(err.msg))
     }
+}
+
+/// 远程搜索结果 → 统一候选：确定 provider、截断回复预览并记日志。
+fn keyword_search_links(
+    request: &DiscoveryRequest,
+    keyword: &str,
+    kind: &CrawlSource,
+    target: &str,
+    search: RemoteSearch,
+) -> Vec<DiscoveryLink> {
+    let provider = request
+        .provider
+        .clone()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| format!("@{target}"));
+    let preview: String = search.reply_text.chars().take(120).collect();
+    tracing::debug!(
+        pages = search.pages,
+        reply = %preview,
+        target = %format!("@{target}"),
+        "mtproto keyword search finished"
+    );
+    search
+        .hits
+        .into_iter()
+        .map(|hit| {
+            DiscoveryLink::candidate(
+                keyword,
+                kind.clone(),
+                &provider,
+                hit.username,
+                hit.title,
+                0,
+                "channel",
+            )
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -622,15 +660,18 @@ struct RemoteSearch {
     reply_text: String,
 }
 
-async fn remote_keyword_search(
+/// 一次远程搜索的目标上下文：解析校验后的 peer 引用 + 当前账号 id。
+struct ResolvedSearchTarget {
+    peer_ref: PeerRef,
+    me_id: PeerId,
+}
+
+/// 阶段 1：解析 `@username` → 校验目标类型（Bot / 群组）→ 取 peer 引用 → 取当前账号 id。
+async fn resolve_search_target(
     client: &Client,
     target_username: &str,
     expect_bot: bool,
-    keyword: &str,
-    max_pages: i32,
-    timeout_secs: i32,
-    send_start: bool,
-) -> std::result::Result<RemoteSearch, RemoteErr> {
+) -> std::result::Result<ResolvedSearchTarget, RemoteErr> {
     let resolved = client
         .resolve_username(target_username)
         .await
@@ -659,7 +700,21 @@ async fn remote_keyword_search(
         .await
         .map_err(|e| RemoteErr::invocation("获取当前账号失败", e))?
         .id();
+    Ok(ResolvedSearchTarget { peer_ref, me_id })
+}
 
+/// 阶段 2：可选发 /start → 发关键词 → 在 deadline 内轮询，挑出机器人回复消息。
+async fn send_keyword_and_await_reply(
+    client: &Client,
+    target: &ResolvedSearchTarget,
+    target_username: &str,
+    expect_bot: bool,
+    keyword: &str,
+    timeout_secs: i32,
+    send_start: bool,
+) -> std::result::Result<GrammersMessage, RemoteErr> {
+    let peer_ref = target.peer_ref;
+    let me_id = target.me_id;
     if send_start && expect_bot {
         client
             .send_message(peer_ref, InputMessage::new().text("/start"))
@@ -719,15 +774,26 @@ async fn remote_keyword_search(
         }
         sleep(Duration::from_millis(600)).await;
     };
+    Ok(reply)
+}
 
-    let reply_text: String = reply.text().chars().take(500).collect();
-    let mut parsed = parse_reply(&message_view(&reply), target_username);
+/// 阶段 3：首页回复 → 结果条目，并按回复里的回调按钮翻页（受 `max_pages` 约束）。
+async fn collect_search_pages(
+    client: &Client,
+    peer_ref: PeerRef,
+    first_reply: &GrammersMessage,
+    target_username: &str,
+    max_pages: i32,
+    timeout_secs: i32,
+) -> RemoteSearch {
+    let reply_text: String = first_reply.text().chars().take(500).collect();
+    let mut parsed = parse_reply(&message_view(first_reply), target_username);
     let mut seen = HashSet::new();
     let mut hits = Vec::new();
     append_hits(&mut hits, &mut seen, parsed.hits);
     let mut pages = 1i32;
-    let mut msg_id = reply.id();
-    let mut signature = message_signature(&reply);
+    let mut msg_id = first_reply.id();
+    let mut signature = message_signature(first_reply);
     let mut next_callback = parsed.next_callback.take();
     let max_pages = max_pages.max(1);
 
@@ -766,11 +832,42 @@ async fn remote_keyword_search(
         pages += 1;
     }
 
-    Ok(RemoteSearch {
+    RemoteSearch {
         hits,
         pages,
         reply_text,
-    })
+    }
+}
+
+async fn remote_keyword_search(
+    client: &Client,
+    target_username: &str,
+    expect_bot: bool,
+    keyword: &str,
+    max_pages: i32,
+    timeout_secs: i32,
+    send_start: bool,
+) -> std::result::Result<RemoteSearch, RemoteErr> {
+    let target = resolve_search_target(client, target_username, expect_bot).await?;
+    let reply = send_keyword_and_await_reply(
+        client,
+        &target,
+        target_username,
+        expect_bot,
+        keyword,
+        timeout_secs,
+        send_start,
+    )
+    .await?;
+    Ok(collect_search_pages(
+        client,
+        target.peer_ref,
+        &reply,
+        target_username,
+        max_pages,
+        timeout_secs,
+    )
+    .await)
 }
 
 async fn wait_for_next_page(
@@ -787,14 +884,13 @@ async fn wait_for_next_page(
     loop {
         sleep(Duration::from_millis(500)).await;
         round += 1;
-        if let Ok(rows) = client.get_messages_by_id(peer_ref, &[msg_id]).await {
-            if let Some(Some(m)) = rows.first() {
-                if message_signature(m) != old_signature {
-                    return Some(m.clone());
-                }
-            }
+        if let Ok(rows) = client.get_messages_by_id(peer_ref, &[msg_id]).await
+            && let Some(Some(m)) = rows.first()
+            && message_signature(m) != old_signature
+        {
+            return Some(m.clone());
         }
-        if round % 2 == 0 {
+        if round.is_multiple_of(2) {
             let mut iter = client.iter_messages(peer_ref).limit(6);
             while let Ok(Some(m)) = iter.next().await {
                 if m.id() <= msg_id {
