@@ -264,3 +264,28 @@ impl CrawlStore for PostgresRedisStorage {
     }
 
 }
+
+// --- 本域专用的行映射（§3.3：row → model 写在所属域文件里）---
+
+fn row_to_crawl_sync_change(r: &sqlx::postgres::PgRow) -> CrawlSyncChange {
+    let kind: String = r.try_get("kind").unwrap_or_default();
+    CrawlSyncChange {
+        id: r.get("id"),
+        subject_key: r.get("subject_key"),
+        doc_id: r.get("doc_id"),
+        message_id: r.try_get("message_id").ok().flatten(),
+        kind: CrawlSyncChangeKind::from_code(&kind).unwrap_or(CrawlSyncChangeKind::Delete),
+        payload: r.try_get("payload").ok().flatten(),
+        dedupe_key: r.get("dedupe_key"),
+        created_at: r.try_get("created_at").ok().flatten(),
+        applied_at: r.try_get("applied_at").ok().flatten(),
+    }
+}
+
+fn row_to_collector_node(r: &sqlx::postgres::PgRow) -> CollectorNode {
+    CollectorNode {
+        node_id: r.get("node_id"),
+        capabilities: r.get("capabilities"),
+        last_heartbeat: r.get("last_heartbeat"),
+    }
+}

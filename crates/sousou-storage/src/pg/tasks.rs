@@ -437,3 +437,39 @@ impl TasksStore for PostgresRedisStorage {
     }
 
 }
+
+// --- 本域专用的行映射（§3.3：row → model 写在所属域文件里）---
+
+impl PostgresRedisStorage {
+    fn row_to_search_task_event(r: &sqlx::postgres::PgRow) -> SearchTaskEvent {
+        SearchTaskEvent {
+            id: r.get("id"),
+            task_id: r.get("task_id"),
+            kind: r.get("kind"),
+            payload: r.try_get("payload").unwrap_or_else(|_| serde_json::json!({})),
+            created_at: r.try_get("created_at").ok().flatten(),
+        }
+    }
+
+    fn row_to_bot_job(r: &sqlx::postgres::PgRow) -> BotJob {
+        BotJob {
+            id: r.get("id"),
+            bot_username: r.try_get("bot_username").unwrap_or_default(),
+            chat_id: r.try_get("chat_id").unwrap_or(0),
+            job_kind: r.get("job_kind"),
+            dedupe_key: r.try_get("dedupe_key").ok().flatten(),
+            search_task_id: r.try_get("search_task_id").ok().flatten(),
+            payload: r.try_get("payload").unwrap_or_else(|_| serde_json::json!({})),
+            run_at: r.get("run_at"),
+            state: r.get("state"),
+            attempts: r.try_get("attempts").unwrap_or(0),
+            lease_owner: r.try_get("lease_owner").ok().flatten(),
+            lease_until: r.try_get("lease_until").ok().flatten(),
+            last_error: r.try_get("last_error").unwrap_or_default(),
+            created_at: r.try_get("created_at").ok().flatten(),
+            updated_at: r.try_get("updated_at").ok().flatten(),
+            finished_at: r.try_get("finished_at").ok().flatten(),
+        }
+    }
+
+}

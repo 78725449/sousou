@@ -106,3 +106,16 @@ impl UsersStore for PostgresRedisStorage {
     }
 
 }
+
+// --- 本域专用的行映射（§3.3：row → model 写在所属域文件里）---
+
+fn row_to_user_ban(r: &sqlx::postgres::PgRow) -> UserBan {
+    UserBan {
+        tg_user_id: r.get("tg_user_id"),
+        active: r.get("active"),
+        reason: r.try_get("reason").unwrap_or_default(),
+        banned_by: r.try_get("banned_by").unwrap_or_default(),
+        banned_at: r.try_get("banned_at").ok().flatten(),
+        updated_at: r.try_get("updated_at").ok().flatten(),
+    }
+}

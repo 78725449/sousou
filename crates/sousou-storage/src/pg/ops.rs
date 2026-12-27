@@ -526,3 +526,43 @@ impl OpsStore for PostgresRedisStorage {
     }
 
 }
+
+// --- 本域专用的行映射（§3.3：row → model 写在所属域文件里）---
+
+fn row_to_rate_limit_budget(r: &sqlx::postgres::PgRow) -> RateLimitBudget {
+    RateLimitBudget {
+        key: r.get("key"),
+        owner: r.try_get("owner").ok().flatten(),
+        lease_until: r.try_get("lease_until").ok().flatten(),
+        status: r.try_get("status").unwrap_or_else(|_| "healthy".to_string()),
+        cooldown_until: r.try_get("cooldown_until").ok().flatten(),
+        flood_wait_until: r.try_get("flood_wait_until").ok().flatten(),
+        window_day: r.try_get("window_day").ok().flatten(),
+        window_count: r.try_get::<i32, _>("window_count").unwrap_or(0),
+        last_used_at: r.try_get("last_used_at").ok().flatten(),
+        updated_at: r.try_get("updated_at").ok().flatten(),
+    }
+}
+
+fn row_to_adapter_health(r: &sqlx::postgres::PgRow) -> AdapterHealth {
+    let state: String = r.try_get("state").unwrap_or_default();
+    AdapterHealth {
+        adapter_key: r.get("adapter_key"),
+        state: AdapterHealthState::from_code(&state).unwrap_or(AdapterHealthState::Healthy),
+        consecutive_failures: r
+            .try_get::<i32, _>("consecutive_failures")
+            .unwrap_or(0)
+            .max(0) as u32,
+        total_successes: r.try_get::<i64, _>("total_successes").unwrap_or(0).max(0) as u64,
+        total_failures: r.try_get::<i64, _>("total_failures").unwrap_or(0).max(0) as u64,
+        last_error: r.try_get("last_error").unwrap_or_default(),
+        last_success_at: r.try_get("last_success_at").ok().flatten(),
+        last_failure_at: r.try_get("last_failure_at").ok().flatten(),
+        circuit_open_until: r.try_get("circuit_open_until").ok().flatten(),
+        probe_until: r.try_get("probe_until").ok().flatten(),
+        probe_owner: r.try_get("probe_owner").unwrap_or_default(),
+        last_node: r.try_get("last_node").unwrap_or_default(),
+        version: r.try_get("version").unwrap_or(0),
+        updated_at: r.try_get("updated_at").ok().flatten(),
+    }
+}

@@ -431,3 +431,48 @@ impl PaymentsStore for PostgresRedisStorage {
     }
 
 }
+
+// --- 本域专用的行映射（§3.3：row → model 写在所属域文件里）---
+
+impl PostgresRedisStorage {
+    fn row_to_withdrawal(r: &sqlx::postgres::PgRow) -> WithdrawalRequest {
+        WithdrawalRequest {
+            id: r.get("id"),
+            tg_user_id: r.get("tg_user_id"),
+            amount_cents: r.get("amount_cents"),
+            chain: r.get("chain"),
+            address: r.get("address"),
+            status: r.get("status"),
+            payout_tx_hash: r.get("payout_tx_hash"),
+            reject_reason: r.get("reject_reason"),
+            created_at: r.get("created_at"),
+            processed_at: r.get("processed_at"),
+        }
+    }
+
+    fn row_to_payment_order(r: &sqlx::postgres::PgRow) -> PaymentOrder {
+        PaymentOrder {
+            order_id: r.get("order_id"),
+            tg_user_id: r.get("tg_user_id"),
+            provider: r.get("provider"),
+            amount_cents: r.get("amount_cents"),
+            fiat_currency: r.get("fiat_currency"),
+            fiat_amount: r.get("fiat_amount"),
+            token: r.get("token"),
+            network: r.get("network"),
+            trade_id: r.get("trade_id"),
+            payment_url: r.get("payment_url"),
+            receive_address: r.get("receive_address"),
+            block_transaction_id: r.get("block_transaction_id"),
+            status: r.get("status"),
+            paid_cents: r.get("paid_cents"),
+            error: r.get("error"),
+            raw_create: r.get("raw_create"),
+            raw_callback: r.get("raw_callback"),
+            created_at: r.get("created_at"),
+            expires_at: r.get("expires_at"),
+            paid_at: r.get("paid_at"),
+        }
+    }
+
+}

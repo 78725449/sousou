@@ -520,10 +520,15 @@ fn every_migration_file_is_registered_and_included() {
         .collect();
     files.sort();
 
+    // 2026-12-28：按概念拆出 pg/migrations.rs（SQL 常量 + MIGRATIONS 表 + run_migrations）
     let src = std::fs::read_to_string(
-        root.join("crates").join("sousou-storage").join("src").join("pg").join("mod.rs"),
+        root.join("crates")
+            .join("sousou-storage")
+            .join("src")
+            .join("pg")
+            .join("migrations.rs"),
     )
-    .expect("pg/mod.rs");
+    .expect("pg/migrations.rs");
 
     let mut missing_reg = Vec::new();
     let mut missing_inc = Vec::new();
@@ -599,8 +604,6 @@ const MAX_DECLARATION_FN_LINES: usize = 30;
 /// 并在 `docs/tech-debt.md` 写明「为什么不能拆」。
 /// 修到 600 以内就删掉对应行（守卫会报 stale）；**禁止为凑行数而拆**。
 const KNOWN_OVERSIZE_FILES: &[&str] = &[
-    "crates/sousou-storage/src/pg/mod.rs",
-    "crates/sousou-storage/src/memory/mod.rs",
     "crates/sousou-algo/src/pipeline.rs",
     "crates/sousou-core/src/models.rs",
     "crates/sousou-admin/src/lib.rs",

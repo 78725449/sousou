@@ -362,3 +362,31 @@ impl TrafficStore for PostgresRedisStorage {
     }
 
 }
+
+// --- 本域专用的行映射（§3.3：row → model 写在所属域文件里）---
+
+impl PostgresRedisStorage {
+    fn row_to_traffic_token(r: &sqlx::postgres::PgRow) -> TrafficToken {
+        TrafficToken {
+            token: r.get("token"),
+            purpose: r.get("purpose"),
+            creator_tg_uid: r.try_get("creator_tg_uid").unwrap_or(0),
+            bot_id: r.try_get("bot_id").unwrap_or(0),
+            bot_username: r.try_get("bot_username").unwrap_or_default(),
+            entry_kind: r.try_get("entry_kind").unwrap_or_default(),
+            search_task_id: r.try_get("search_task_id").ok().flatten(),
+            order_id: r.try_get("order_id").ok().flatten(),
+            campaign_id: r.try_get("campaign_id").ok().flatten(),
+            source_chat_id: r.try_get("source_chat_id").ok().flatten(),
+            target_kind: r.try_get("target_kind").unwrap_or_default(),
+            target_ref: r.try_get("target_ref").unwrap_or_default(),
+            target_url: r.try_get("target_url").unwrap_or_default(),
+            meta: r.try_get("meta").unwrap_or_else(|_| serde_json::json!({})),
+            expires_at: r.try_get("expires_at").ok().flatten(),
+            single_use: r.try_get("single_use").unwrap_or(false),
+            used_at: r.try_get("used_at").ok().flatten(),
+            created_at: r.try_get("created_at").ok().flatten(),
+        }
+    }
+
+}

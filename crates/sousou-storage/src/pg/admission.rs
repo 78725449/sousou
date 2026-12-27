@@ -308,3 +308,31 @@ impl AdmissionStore for PostgresRedisStorage {
     }
 
 }
+
+// --- 本域专用的行映射（§3.3：row → model 写在所属域文件里）---
+
+fn row_to_admission_review(r: &sqlx::postgres::PgRow) -> AdmissionReview {
+    AdmissionReview {
+        id: r.get("id"),
+        chat_id: r.get("chat_id"),
+        chat_username: r.get("chat_username"),
+        chat_title: r.get("chat_title"),
+        kind: r.get("kind"),
+        origin: r.try_get("origin").unwrap_or_else(|_| "user_submit".to_string()),
+        submitted_by: r.get("submitted_by"),
+        member_count: r.get("member_count"),
+        bot_admin: r.get("bot_admin"),
+        flow_status: r.get("flow_status"),
+        tier: r.try_get("tier").unwrap_or_default(),
+        tier_since: r.try_get("tier_since").ok().flatten(),
+        review_note: r.try_get("review_note").unwrap_or_default(),
+        reviewed_by: r.try_get("reviewed_by").ok().flatten(),
+        reviewed_at: r.try_get("reviewed_at").ok().flatten(),
+        created_at: r.try_get("created_at").ok().flatten(),
+        updated_at: r.try_get("updated_at").ok().flatten(),
+        source_bot_username: r.try_get("source_bot_username").unwrap_or_default(),
+        ai_result: r.try_get("ai_result").unwrap_or_else(|_| serde_json::json!({})),
+        human_result: r.try_get("human_result").unwrap_or_else(|_| serde_json::json!({})),
+        snapshot: r.try_get("snapshot").unwrap_or_else(|_| serde_json::json!({})),
+    }
+}

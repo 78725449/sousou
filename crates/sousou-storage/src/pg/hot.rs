@@ -338,3 +338,103 @@ impl HotStore for PostgresRedisStorage {
     }
 
 }
+
+// --- 本域专用的行映射（§3.3：row → model 写在所属域文件里）---
+
+/// `VERTICAL_PROFILE@1` written on every indexed document (R-14). Storage has no
+/// algo dependency, so the env var (the same source `AppConfig` reads) is the bridge.
+fn row_to_category(r: &sqlx::postgres::PgRow) -> Category {
+    Category {
+        id: r.get("id"),
+        slug: r.get("slug"),
+        name: r.get("name"),
+        parent_id: r.get("parent_id"),
+        vertical: r.get("vertical"),
+        sort: r.get("sort"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_hot_category(r: &sqlx::postgres::PgRow) -> HotCategory {
+    let keywords: serde_json::Value = r.get("keywords");
+    HotCategory {
+        id: r.get("id"),
+        slug: r.get("slug"),
+        emoji: r.get("emoji"),
+        name: r.get("name"),
+        keywords: keywords
+            .as_array()
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default(),
+        sort: r.get("sort"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_hot_keyword_meta(r: &sqlx::postgres::PgRow) -> HotKeywordMeta {
+    HotKeywordMeta {
+        keyword: r.get("keyword"),
+        category_id: r.get("category_id"),
+        enabled: r.get("enabled"),
+        sort: r.get("sort"),
+    }
+}
+
+fn row_to_facet(r: &sqlx::postgres::PgRow) -> Facet {
+    Facet {
+        id: r.get("id"),
+        vertical: r.get("vertical"),
+        key: r.get("key"),
+        code: r.get("code"),
+        label: r.get("label"),
+        sort: r.get("sort"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_quick_filter(r: &sqlx::postgres::PgRow) -> QuickFilter {
+    QuickFilter {
+        id: r.get("id"),
+        vertical: r.get("vertical"),
+        facet_key: r.get("facet_key"),
+        code: r.get("code"),
+        label: r.get("label"),
+        sort: r.get("sort"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_keyword(r: &sqlx::postgres::PgRow) -> Keyword {
+    Keyword {
+        id: r.get("id"),
+        title: r.get("title"),
+        money_cents: r.get("money_cents"),
+        sea: r.get("sea"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_keyword_target(r: &sqlx::postgres::PgRow) -> KeywordTarget {
+    KeywordTarget {
+        id: r.get("id"),
+        keyword_id: r.get("keyword_id"),
+        peer_id: r.get("peer_id"),
+        sort: r.get("sort"),
+        paid_until: r.get("paid_until"),
+    }
+}
+
+fn row_to_discovery_link(r: &sqlx::postgres::PgRow) -> DiscoveryLink {
+    DiscoveryLink {
+        id: r.get("id"),
+        keyword: r.get("keyword"),
+        source: CrawlSource::from_code(&r.get::<String, _>("source")),
+        provider: r.try_get("provider").unwrap_or_default(),
+        username: r.get("username"),
+        title: r.get("title"),
+        member_count: r.get("member_count"),
+        kind: r.get("kind"),
+        harvest_state: r.get("harvest_state"),
+        discovered_at: r.get("discovered_at"),
+    }
+}

@@ -548,3 +548,27 @@ impl ModerationStore for PostgresRedisStorage {
     }
 
 }
+
+// --- 本域专用的行映射（§3.3：row → model 写在所属域文件里）---
+
+impl PostgresRedisStorage {
+    fn row_to_report(r: &sqlx::postgres::PgRow) -> ContentReport {
+        ContentReport {
+            id: r.get("id"),
+            reporter_uid: r.get("reporter_uid"),
+            target: r.get("target"),
+            reason: r.get("reason"),
+            status: r.get("status"),
+            resolution: r.get("resolution"),
+            created_at: r.get("created_at"),
+            resolved_at: r.get("resolved_at"),
+            event_type: r
+                .try_get::<String, _>("event_type")
+                .unwrap_or_else(|_| "report".to_string()),
+            snapshot: r
+                .try_get::<serde_json::Value, _>("snapshot")
+                .unwrap_or_else(|_| serde_json::json!({})),
+        }
+    }
+
+}

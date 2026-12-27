@@ -423,3 +423,71 @@ impl MenuStore for PostgresRedisStorage {
     }
 
 }
+
+// --- 本域专用的行映射（§3.3：row → model 写在所属域文件里）---
+
+fn row_to_menu_revision(r: &sqlx::postgres::PgRow) -> MenuRevision {
+    MenuRevision {
+        id: r.get("id"),
+        menu_id: r.get("menu_id"),
+        version_no: r.get("version_no"),
+        doc: r.try_get("doc").unwrap_or_else(|_| serde_json::json!({})),
+        created_at: r.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+        updated_at: r.try_get("updated_at").unwrap_or_else(|_| Utc::now()),
+        published_at: r.try_get("published_at").ok().flatten(),
+        published_by: r.try_get("published_by").ok().flatten(),
+        note: r.try_get("note").unwrap_or_default(),
+    }
+}
+
+/// `menus` 行 → `Menu`。`published_revision_no` / `published_doc` 只有走
+/// `LEFT JOIN menu_revisions` 的查询才有列（纯 `RETURNING *` 没有），用 `try_get` 兜底。
+fn row_to_menu(r: &sqlx::postgres::PgRow) -> Menu {
+    Menu {
+        id: r.get("id"),
+        brand_name: r.try_get("brand_name").unwrap_or_default(),
+        official_channel: r.try_get("official_channel").unwrap_or_default(),
+        menu_button: r.try_get("menu_button").unwrap_or_default(),
+        draft_doc: r.try_get("draft_doc").unwrap_or_else(|_| serde_json::json!({})),
+        published_revision_id: r.try_get("published_revision_id").ok().flatten(),
+        published_revision_no: r.try_get("published_revision_no").ok().flatten(),
+        published_doc: r.try_get("published_doc").ok().flatten(),
+        created_at: r.try_get("created_at").unwrap_or_else(|_| Utc::now()),
+        updated_by: r.try_get("updated_by").ok().flatten(),
+        updated_at: r.try_get("updated_at").unwrap_or_else(|_| Utc::now()),
+    }
+}
+
+fn row_to_ranking_def(r: &sqlx::postgres::PgRow) -> RankingDef {
+    RankingDef {
+        key: r.get("key"),
+        title: r.get("title"),
+        metric: r.get("metric"),
+        filter: r.get("filter"),
+        limit_n: r.get("limit_n"),
+        enabled: r.get("enabled"),
+    }
+}
+
+fn row_to_ranking_entry(r: &sqlx::postgres::PgRow) -> RankingEntry {
+    RankingEntry {
+        id: r.get("id"),
+        def_key: r.get("def_key"),
+        target: r.get("target"),
+        title: r.get("title"),
+        kind: r.get("kind"),
+        sort: r.get("sort"),
+        pinned: r.get("pinned"),
+        hidden: r.get("hidden"),
+        score: r.get("score"),
+        meta: r.get("meta"),
+    }
+}
+
+fn row_to_ranking_snapshot(r: &sqlx::postgres::PgRow) -> RankingSnapshot {
+    RankingSnapshot {
+        rank_key: r.get("rank_key"),
+        computed_at: r.get("computed_at"),
+        items: r.get("items"),
+    }
+}
