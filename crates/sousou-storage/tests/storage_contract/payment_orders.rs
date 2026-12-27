@@ -122,12 +122,15 @@ async fn payment_orders_summary_aggregates_all_orders() {
 
         let paid_id = format!("SUM-{user}-2");
         let trade_id = format!("sum-trade-{user}-2");
-        let paid = order(
+        // 0064 的 partial unique index 守「同 user + provider + amount 同时只有一张 open 单」，
+        // 所以第二张单必须换金额，否则 PostgreSQL 会拒绝（memory 后端没有这个索引，测不出来）。
+        let mut paid = order(
             user,
             &paid_id,
             &trade_id,
             Utc::now() + Duration::minutes(10),
         );
+        paid.amount_cents = 1500;
         store.create_payment_order(&paid).await.unwrap();
         store
             .settle_payment_order(&paid_id, &trade_id, 1000, Some("tx-sum"), "{}")
