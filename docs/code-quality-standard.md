@@ -286,7 +286,7 @@ infra 实现（storage / index / algo / crawler / payments）
 | 跨层只能走端口 | 编排调 trait，不调具体实现类型 |
 | 领域层零依赖 | `core` 不 import 任何 workspace crate |
 | 跨 crate 只走 `pub use` | **新增**跨 crate 引用走 `lib.rs` 的 `pub use`，不直接摸 `pub mod` 内部；既有 `pub mod` 深路径不做存量追溯（存量收敛属可选重构） |
-| 同层平级不互调 | `features/a` 不 import `features/b` 的内部模块 |
+| 同层平级不互调 | `features/a` 不 import `features/b` 的内部模块（守卫 `features_do_not_import_sibling_features`，白名单 `FEATURE_SIBLING_IMPORTS_WHITELIST`，只减不增） |
 | 视图层只依赖领域类型 | `result_views` 只接收已查好的数据 |
 
 `sousou-bot` 的**模块级**依赖图（`handlers/` / `menu/` / `features/` / `actions/` / `result_views/` 五者之间的具体箭头与禁令）见 `docs/backend-layering-contract.md` §4.7——那份是本文 §4 的细化，不冲突。
@@ -298,6 +298,8 @@ infra 实现（storage / index / algo / crawler / payments）
 ### 5.1 文件头
 
 每个文件第一行是 `//!` 模块说明：**一句话说清这个文件负责什么**。有对应契约文档的注明 `docs/<契约>.md`。
+
+守卫：`architecture_layers::every_source_file_starts_with_module_comment`（白名单 `MISSING_MODULE_HEADER`，只减不增）。
 
 ### 5.2 文件内顺序（固定）
 
@@ -358,7 +360,8 @@ infra 实现（storage / index / algo / crawler / payments）
 | 触发 | 检查落点 |
 |---|---|
 | T2 | `architecture_layers::test_module_is_last_in_file`（白名单 `KNOWN_TEST_MODULE_IN_MIDDLE`，只减不增） |
-| T1 / T3 / T4 / T5 / T6 | 无（目标口径，人工评审） |
+| T4 | `architecture_layers::too_many_arguments_allows_do_not_grow`（数 `#[allow(clippy::too_many_arguments)]` 出现次数；白名单 `TOO_MANY_ARGS_ALLOW_WHITELIST`，只减不增） |
+| T1 / T3 / T5 / T6 | 无（目标口径，人工评审） |
 | 拆分验收判据 1–4 | 无（目标口径，人工评审；§6 决策树与本节同一条判据） |
 
 ### 5.4 命名

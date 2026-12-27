@@ -940,3 +940,250 @@ fn always_loaded_rule_files_stay_small() {
          判据来源：AGENTS.md 开头的「本文件只写怎么干活」（2026-12-28 瘦身）。"
     );
 }
+
+// ---------------------------------------------------------------------------
+// 2026-12-28：§5.1 文件头守卫（docs/code-quality-standard.md §5.1「文件头」）
+//
+// 标准 §5.1：每个文件第一行是 `//!` 模块说明，一句话说清这个文件负责什么。
+// 下方白名单是既有缺口（只减不增）：补上 `//!` 就从名单删一行。
+// ---------------------------------------------------------------------------
+
+/// 缺 `//!` 文件头的既有文件（只减不增）。
+const MISSING_MODULE_HEADER: &[&str] = &[
+    "crates/sousou-admin/src/lib.rs",
+    "crates/sousou-algo/src/ads.rs",
+    "crates/sousou-algo/src/lib.rs",
+    "crates/sousou-algo/src/pipeline.rs",
+    "crates/sousou-algo/src/query.rs",
+    "crates/sousou-algo/src/simhash.rs",
+    "crates/sousou-algo/src/tgcred.rs",
+    "crates/sousou-algo/src/video_vertical.rs",
+    "crates/sousou-bot/src/features/ads/variables.rs",
+    "crates/sousou-bot/src/features/assets/actions.rs",
+    "crates/sousou-bot/src/features/clone/actions.rs",
+    "crates/sousou-bot/src/features/discover/actions.rs",
+    "crates/sousou-bot/src/features/earn/variables.rs",
+    "crates/sousou-bot/src/features/help/actions.rs",
+    "crates/sousou-bot/src/features/help/mod.rs",
+    "crates/sousou-bot/src/features/report/actions.rs",
+    "crates/sousou-bot/src/features/report/mod.rs",
+    "crates/sousou-bot/src/features/search/actions.rs",
+    "crates/sousou-bot/src/features/search/mod.rs",
+    "crates/sousou-bot/src/features/submission/actions.rs",
+    "crates/sousou-bot/src/features/submission/mod.rs",
+    "crates/sousou-bot/src/features/test_support.rs",
+    "crates/sousou-bot/src/handlers/mod.rs",
+    "crates/sousou-bot/src/handlers/tests.rs",
+    "crates/sousou-bot/src/lib.rs",
+    "crates/sousou-bot/src/result_views/ads.rs",
+    "crates/sousou-bot/src/result_views/discover.rs",
+    "crates/sousou-bot/src/result_views/group.rs",
+    "crates/sousou-bot/src/result_views/interpush.rs",
+    "crates/sousou-core/src/config.rs",
+    "crates/sousou-core/src/error.rs",
+    "crates/sousou-core/src/index_contract.rs",
+    "crates/sousou-core/src/keyword.rs",
+    "crates/sousou-core/src/lib.rs",
+    "crates/sousou-core/src/menu/mod.rs",
+    "crates/sousou-core/src/menu/rule.rs",
+    "crates/sousou-core/src/menu/style.rs",
+    "crates/sousou-core/src/models.rs",
+    "crates/sousou-core/src/notify.rs",
+    "crates/sousou-core/src/search_cursor.rs",
+    "crates/sousou-core/src/traits/mod.rs",
+    "crates/sousou-crawler/src/article.rs",
+    "crates/sousou-crawler/src/completion.rs",
+    "crates/sousou-crawler/src/discovery.rs",
+    "crates/sousou-crawler/src/lib.rs",
+    "crates/sousou-crawler/src/scheduler/mod.rs",
+    "crates/sousou-index/src/catalog.rs",
+    "crates/sousou-index/src/embedder.rs",
+    "crates/sousou-index/src/engine.rs",
+    "crates/sousou-index/src/gate.rs",
+    "crates/sousou-index/src/lexical.rs",
+    "crates/sousou-index/src/lib.rs",
+    "crates/sousou-index/src/seed.rs",
+    "crates/sousou-index/src/vector.rs",
+    "crates/sousou-payments/src/epusdt.rs",
+    "crates/sousou-server/src/bin/mtproto_login.rs",
+    "crates/sousou-server/src/main.rs",
+    "crates/sousou-storage/src/lib.rs",
+];
+
+#[test]
+fn every_source_file_starts_with_module_comment() {
+    let root = workspace_root();
+    let mut files: Vec<PathBuf> = Vec::new();
+    let crates_dir = root.join("crates");
+    let Ok(rd) = std::fs::read_dir(&crates_dir) else { return };
+    for entry in rd.flatten() {
+        let src = entry.path().join("src");
+        if src.is_dir() {
+            collect_rs_files(&src, &mut files);
+        }
+    }
+    let mut violations: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace(char::from(92u8), "/");
+        let has_header = text.lines().next().map(|l| l.trim_start().starts_with("//!")).unwrap_or(false);
+        let listed = MISSING_MODULE_HEADER.contains(&rel.as_str());
+        if !has_header && !listed {
+            violations.push(rel.clone());
+        }
+        if has_header && listed {
+            stale.push(rel);
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "这些文件缺少 `//!` 模块说明（docs/code-quality-standard.md §5.1）：{violations:?}\n\
+         修复：在文件第一行加 `//! 一句话说清这个文件负责什么`。"
+    );
+    assert!(
+        stale.is_empty(),
+        "MISSING_MODULE_HEADER 里这些文件已补上 `//!`，请从白名单删掉：{stale:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 2026-12-28：§4「同层平级不互调」守卫
+// （docs/code-quality-standard.md §4：「`features/a` 不 import `features/b` 的内部模块」）
+// ---------------------------------------------------------------------------
+
+/// 同层互调的既有文件（只减不增）。值是它 import 的兄弟域。
+const FEATURE_SIBLING_IMPORTS_WHITELIST: &[&str] =
+    &["crates/sousou-bot/src/features/help/actions.rs"];
+
+#[test]
+fn features_do_not_import_sibling_features() {
+    let root = workspace_root();
+    let features_dir = root.join("crates").join("sousou-bot").join("src").join("features");
+    let Ok(rd) = std::fs::read_dir(&features_dir) else { return };
+    let mut violations: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(dom) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        let mut files: Vec<PathBuf> = Vec::new();
+        collect_rs_files(&path, &mut files);
+        for f in &files {
+            let Ok(text) = std::fs::read_to_string(f) else { continue };
+            // 只看生产段（#[cfg(test)] 之前的正文；测试可以引用 test_support）
+            let body = match text.find("#[cfg(test)]") {
+                Some(i) => &text[..i],
+                None => text.as_str(),
+            };
+            let rel = f
+                .strip_prefix(&root)
+                .unwrap_or(f)
+                .to_string_lossy()
+                .replace(char::from(92u8), "/");
+            let mut sibling_hit = false;
+            for line in body.lines() {
+                let Some(pos) = line.find("crate::features::") else { continue };
+                let rest = &line[pos + "crate::features::".len()..];
+                let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                if !name.is_empty() && name != dom && name != "mod" && name != "test_support" {
+                    sibling_hit = true;
+                    break;
+                }
+            }
+            let listed = FEATURE_SIBLING_IMPORTS_WHITELIST.contains(&rel.as_str());
+            if sibling_hit && !listed {
+                violations.push(rel.clone());
+            }
+            if !sibling_hit && listed {
+                stale.push(rel);
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "features 同层平级互调（docs/code-quality-standard.md §4「同层平级不互调」）：{violations:?}\n\
+         修复：把共享逻辑抽到 features 外（端口 / actions / 上层）或用 ActionRegistry 调用同域动作。"
+    );
+    assert!(
+        stale.is_empty(),
+        "FEATURE_SIBLING_IMPORTS_WHITELIST 里这些文件已不再互调，请从白名单删掉：{stale:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 2026-12-28：§5.3 T4 参数过多用 request struct（不是 #[allow]）的计数守卫
+//
+// 标准 §5.3 T4：「参数多到需要位置参数列表（读调用点要数第几个）→ 引入 `XxxRequest` struct
+// （**不是** `#[allow]`）」。这里只数 `#[allow(clippy::too_many_arguments)]` 的出现
+// 次数（白名单 19 处 / 13 文件，只减不增）；不抢 clippy（CI 未跑 clippy）。
+// ---------------------------------------------------------------------------
+
+/// `#[allow(clippy::too_many_arguments)]` 的既有缺口（只减不增）：文件 + 允许的出现次数。
+const TOO_MANY_ARGS_ALLOW_WHITELIST: &[(&str, usize)] = &[
+    ("crates/sousou-algo/src/pipeline.rs", 4),
+    ("crates/sousou-bot/src/collector.rs", 1),
+    ("crates/sousou-bot/src/handlers/orchestrator_subbots.rs", 1),
+    ("crates/sousou-core/src/side_effect.rs", 1),
+    ("crates/sousou-core/src/traffic.rs", 2),
+    ("crates/sousou-core/src/traits/storage/annotations.rs", 1),
+    ("crates/sousou-core/src/traits/storage/payments.rs", 1),
+    ("crates/sousou-core/src/trend.rs", 1),
+    ("crates/sousou-core/src/user.rs", 1),
+    ("crates/sousou-storage/src/memory/mod.rs", 1),
+    ("crates/sousou-storage/src/memory/search_logs.rs", 3),
+    ("crates/sousou-storage/src/pg/annotations.rs", 1),
+    ("crates/sousou-storage/src/pg/mod.rs", 1),
+];
+
+#[test]
+fn too_many_arguments_allows_do_not_grow() {
+    let root = workspace_root();
+    let mut files: Vec<PathBuf> = Vec::new();
+    let crates_dir = root.join("crates");
+    let Ok(rd) = std::fs::read_dir(&crates_dir) else { return };
+    for entry in rd.flatten() {
+        let src = entry.path().join("src");
+        if src.is_dir() {
+            collect_rs_files(&src, &mut files);
+        }
+    }
+    const NEEDLE: &str = "#[allow(clippy::too_many_arguments)]";
+    let mut violations: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace(char::from(92u8), "/");
+        let n = text.matches(NEEDLE).count();
+        let allowed = TOO_MANY_ARGS_ALLOW_WHITELIST
+            .iter()
+            .find(|(p, _)| *p == rel.as_str())
+            .map(|(_, c)| *c)
+            .unwrap_or(0);
+        if n > allowed {
+            violations.push(format!("{rel}（{n} > 允许 {allowed}）"));
+        }
+        if n < allowed || (n == 0 && allowed > 0) {
+            stale.push(format!("{rel}（现在 {n}，白名单 {allowed}）"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "新增了 `#[allow(clippy::too_many_arguments)]`（docs/code-quality-standard.md §5.3 T4）：{violations:?}\n\
+         修复：引入 `XxxRequest` struct 收参数，不要用 `#[allow]` 掩盖（§7 反模式）。"
+    );
+    assert!(
+        stale.is_empty(),
+        "TOO_MANY_ARGS_ALLOW_WHITELIST 里这些文件的 allow 已减少，请同步下调或删掉白名单条目：{stale:?}"
+    );
+}
