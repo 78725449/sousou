@@ -1,5 +1,6 @@
 //! Report toggle and auto-self-recommend toggle actions.
 
+use sousou_core::{SettingsStore};
 use sousou_core::action::{
     ActionBindingMode,ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract};
 use sousou_core::ids::ActionId;
@@ -40,8 +41,7 @@ fn report_weekly_toggle<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> Acti
         let key = format!("weekly_report:{}", env.uid);
         let current = env
             .ctx
-            .engine()
-            .storage
+            .storage()
             .get_setting(&key)
             .await
             .ok()
@@ -55,8 +55,7 @@ fn report_weekly_toggle<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> Acti
         }
         let _ = env
             .ctx
-            .engine()
-            .storage
+            .storage()
             .put_setting(&key, &json!(!current))
             .await;
         ActionOutcome::Refresh { scope: crate::actions::RefreshScope::Body, inputs: std::collections::BTreeMap::new(), text: None }

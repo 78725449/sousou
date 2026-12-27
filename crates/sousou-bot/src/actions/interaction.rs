@@ -4,6 +4,7 @@
 //! `mi:<token>`. The server-side payload contains the action inputs, origin
 //! page/region, and user/chat binding; region pagination reuses the same store.
 
+use sousou_core::{AnnotationsStore};
 use std::collections::BTreeMap;
 
 use chrono::Utc;

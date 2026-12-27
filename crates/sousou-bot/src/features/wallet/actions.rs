@@ -1,6 +1,7 @@
 //! Atomic wallet actions. Handlers own validation and (optional) input flows;
 //! they do not render Telegram messages or mutate menu configuration.
 
+use sousou_core::{PaymentsStore, WalletStore};
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -347,8 +348,7 @@ async fn withdraw_outcome(
     }
     let result: SousouResult<_> = env
         .ctx
-        .engine()
-        .storage
+        .storage()
         .create_withdrawal(env.uid, amount_cents, chain, &address)
         .await;
     let reply = match result {

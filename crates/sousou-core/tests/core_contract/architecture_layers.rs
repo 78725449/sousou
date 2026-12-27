@@ -520,9 +520,9 @@ fn every_migration_file_is_registered_and_included() {
     files.sort();
 
     let src = std::fs::read_to_string(
-        root.join("crates").join("sousou-storage").join("src").join("pg_redis.rs"),
+        root.join("crates").join("sousou-storage").join("src").join("pg").join("mod.rs"),
     )
-    .expect("pg_redis.rs");
+    .expect("pg/mod.rs");
 
     let mut missing_reg = Vec::new();
     let mut missing_inc = Vec::new();
@@ -586,7 +586,7 @@ const MAX_PRODUCTION_LINES: usize = 600;
 /// 判据不是行数而是「有没有逻辑」：**最长函数体 ≤ 30 行**（见
 /// `pure_declaration_files_really_are_declarations` 守卫）。
 /// 豁免名单只减不增；新文件想进来，先证明它是纯声明。
-const PURE_DECLARATION_FILES: &[&str] = &["crates/sousou-core/src/traits.rs"];
+const PURE_DECLARATION_FILES: &[&str] = &["crates/sousou-core/src/traits/mod.rs"];
 
 /// 纯声明判据：最长函数体 ≤ 30 行（超过就是有逻辑，按 600 行卡）。
 const MAX_DECLARATION_FN_LINES: usize = 30;
@@ -594,8 +594,8 @@ const MAX_DECLARATION_FN_LINES: usize = 30;
 /// 已知超标文件（生产行数 = 总行数 − 所有 `#[cfg(test)] mod` 测试块）。**只减不增。**
 /// 修到 600 以内就删掉对应行；真需要保留时必须在标准里补条款（而不是改这里）。
 const KNOWN_OVERSIZE_FILES: &[&str] = &[
-    "crates/sousou-storage/src/pg_redis.rs",
-    "crates/sousou-storage/src/memory.rs",
+    "crates/sousou-storage/src/pg/mod.rs",
+    "crates/sousou-storage/src/memory/mod.rs",
     "crates/sousou-algo/src/pipeline.rs",
     "crates/sousou-core/src/models.rs",
     "crates/sousou-admin/src/lib.rs",
@@ -937,8 +937,8 @@ fn every_feature_module_is_registered_in_register_all() {
         if stem == "mod" || stem == "test_support" {
             continue;
         }
-        // 目录或文件都必须被 mod 声明并且 register_all 里调用 <name>::register
-        let needle = format!("{stem}::register(registry)");
+        // 目录或文件必须出现在 CAPABILITIES 表（唯一登记表）里
+        let needle = format!("id: \"{stem}\"");
         if !mod_rs.contains(&needle) {
             missing.push(stem);
         }
@@ -947,5 +947,59 @@ fn every_feature_module_is_registered_in_register_all() {
         missing.is_empty(),
         "features/ 下这些能力没在 `features::register_all` 登记（新能力加了目录但没注册）: {missing:?}\n\
          修复：在 features/mod.rs 的 register_all 里加一行 `<name>::register(registry);`。"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// C-1d（2026-12-27）：能力层不得直接拿整个 SearchEngine
+//
+// 能力插件的第②条契约（窄端口）：`features/` 只用 `ctx.storage()`（StorageRepository 端口）
+// 和 `ctx.brand()` 等**窄接口**，不得再用 `ctx.engine()` 去摸索引/流水线/权重等编排细节。
+// 例外：`search()` 与 `build_peer_preview_for` 需要引擎编排能力（白名单只减不增）。
+// ---------------------------------------------------------------------------
+
+/// 允许在 features 里继续用 `ctx.engine()` 的文件（白名单，只减不增；修好删条目）。
+const ENGINE_IN_FEATURES_WHITELIST: &[&str] = &[
+    "crates/sousou-bot/src/features/search/actions.rs",
+    "crates/sousou-bot/src/features/search/service.rs",
+];
+
+#[test]
+fn features_do_not_reach_through_engine() {
+    let root = workspace_root();
+    let src = root.join("crates").join("sousou-bot").join("src");
+    let mut files = Vec::new();
+    collect_bot_src_files(&src.join("features"), &mut files);
+    let mut violations = Vec::new();
+    let mut stale = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        // 只检查生产段（#[cfg(test)] 之前）
+        let body = match text.find("#[cfg(test)]") {
+            Some(i) => &text[..i],
+            None => text.as_str(),
+        };
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace(char::from(92u8), "/");
+        let uses_engine = body.contains(".engine()");
+        let listed = ENGINE_IN_FEATURES_WHITELIST.contains(&rel.as_str());
+        if uses_engine && !listed {
+            violations.push(rel.clone());
+        }
+        if !uses_engine && listed {
+            stale.push(rel);
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "features/ 新增了对 `ctx.engine()` 的直接使用（违反能力插件窄端口契约，§3.6）：{violations:?}\n\
+         修复：用 `ctx.storage()`（StorageRepository 端口）或把能力加进 CapabilityContext 的窄接口。"
+    );
+    assert!(
+        stale.is_empty(),
+        "ENGINE_IN_FEATURES_WHITELIST 里这些文件已不再用 ctx.engine()，请从白名单删掉：{stale:?}"
     );
 }

@@ -1,8 +1,8 @@
 pub mod memory;
-pub mod pg_redis;
+pub mod pg;
 
 pub use memory::MemoryStorage;
-pub use pg_redis::PostgresRedisStorage;
+pub use pg::PostgresRedisStorage;
 
 use sousou_core::{AppConfig, StorageRepository};
 use std::sync::Arc;

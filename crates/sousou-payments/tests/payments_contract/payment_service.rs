@@ -1,6 +1,7 @@
 //! PaymentService lifecycle tests with an in-memory store and a fake provider.
 //! No external gateway or database is needed.
 
+use sousou_core::{PaymentsStore, SettingsStore, WalletStore};
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use serde_json::json;

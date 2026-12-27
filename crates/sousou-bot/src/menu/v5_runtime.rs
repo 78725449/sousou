@@ -3,6 +3,7 @@
 //! It consumes only the frozen catalog (`ActionDef`/`VariableDef`) + MenuDoc and
 //! the single ActionRegistry. No legacy capability/module mapping is consulted.
 
+use sousou_core::{HotStore};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 

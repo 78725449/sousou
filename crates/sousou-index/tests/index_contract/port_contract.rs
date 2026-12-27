@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use sousou_core::{PeersStore};
 use parking_lot::Mutex;
 use sousou_core::{
     BotProfileMode, DocKind, DocumentProjection, IndexedDocument, MediaMeta, PublishReceipt,

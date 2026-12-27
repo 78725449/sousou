@@ -4,6 +4,7 @@
 //! - 每个启用来源只通过 SourceRegistry 调用对应适配器，产出统一候选写 discovery_links；
 //! - 关键词冷却避免每轮重复向外部搜索；候选是否自动入采集队列由 auto_harvest 决定。
 
+use sousou_core::{CrawlStore, HotStore};
 use crate::discovery_queue;
 use crate::source_adapters::{
     KeywordSearchSource, MtprotoKeywordSource, SimilarChannelsSource, SnowballSource,

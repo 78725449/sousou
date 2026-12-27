@@ -1,5 +1,6 @@
 ﻿//! Atomic `report.create` action.
 
+use sousou_core::{ModerationStore};
 use std::collections::BTreeMap;
 
 use sousou_core::action::{
@@ -82,7 +83,7 @@ async fn create_report(env: &ActionEnv<'_>, target: &str, reason: &str) -> Strin
     if env.preview() {
         return format!("预览：将提交举报对象 <code>{}</code>（未写库）", crate::view_support::html_escape(target));
     }
-    match env.ctx.engine().storage.create_report(Some(env.uid), target, reason).await {
+    match env.ctx.storage().create_report(Some(env.uid), target, reason).await {
         Ok(id) => format!("✅ 感谢反馈，举报 <code>#{id}</code> 已进入风控审核队列。"),
         Err(e) => {
             tracing::warn!("failed to store report: {e}");
