@@ -72,6 +72,7 @@
 
 ## 3. 架构约定（泛化与扩展）
 
+- **crate 内部结构与工程化硬标准见 `docs/code-quality-standard.md`（2026-12-27 冻结）**：文件 ≤600 生产行、函数 ≤120 行、参数 ≤7、端口域顺序同构、适配器四件套（端口/实现/注册/契约测试）、门禁表 G-01~G-12。**新增代码必须达标**；既有超标项见该文 §7 差距表。
 - 四类扩展契约：`VerticalProfile`（垂类）、`SourceAdapter` / `Resolver`（采集源）、`RankingStage` / `FeatureProvider`（排序阶段）、数据驱动维度（`categories` / `facets` / `quick_filters`）。
 - 插件注册用**编译期静态分派 + 配置开关**；不做动态热加载 / WASM 插件（除非明确立项）。
 - 索引文档必须写 `profile_version`；新字段走 **additive migration + 双写 + 回填**，不直接删旧列。
