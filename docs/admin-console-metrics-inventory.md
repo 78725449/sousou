@@ -1,6 +1,6 @@
 # 管理后台统计能力总账（2026-12-27）
 
-> 状态：盘点完成，**只登记不改造**。本文件是「管理后台所有统计展示 → 数据来源 → 是否真实 → 建议去向」的唯一总账。
+> 状态：盘点完成，**P1–P4 已落地**（见 §14 落地记录）。本文件是「管理后台所有统计展示 → 数据来源 → 是否真实 → 建议去向」的唯一总账。
 > 盘点基线：`main` @ `9e6ad95`（2026-12-27 09:00 前后）。盘点范围：`crates/sousou-admin/src/admin/js/**`、`console.rs` 及 `console/*.rs`、`sousou-core` 的指标结构体。
 > 关系：导航实况见 `docs/admin-navigation.md`；统计口径不得与本文件 §7 冲突。
 
@@ -225,7 +225,7 @@
 | 5 | `search_runtime.queries_total` | `overview` | 进程内计数、重启归零；`degraded_queries` 已在「过载观测」展示 | ❌ 不接 |
 | 6 | `peers/manage.summary`（5 项） | `peers/manage` | 真实聚合（total / channel / group / managed / pending） | ✅ 接（控制台「内容资产」） |
 | 7 | `discovery/metrics.runtime` | `discovery/metrics` | 同 #1 | ❌ 不接 |
-| 8 | `users.search_count` / `last_search_at` / `roles` | `/api/admin/users` | 真实数据，但缺决策场景 | 🧩 待评估（§9） |
+| 8 | `users.search_count` / `last_search_at` / `roles` | `/api/admin/users` | 真实数据，但缺决策场景 | ✅ `search_count` 已接（用户列表「搜索」列，P4）；`roles` 仍不展示 |
 | 9 | `finance.js` 的 `f.ad_spend_cents` | 不存在 | 死字段 | 🗑 删除 |
 
 ### 5.2 后端有接口但前端无入口（16 条）
@@ -272,7 +272,7 @@
 | **补展示（数据已有且达标）** | `index_catalog`（failures/last_error）、`side_effect.failed/queued`、`peers.summary` | 控制台「系统健康」/「内容资产」 |
 | **不接（不达标，见 §13）** | `discovery_runtime`、`ingest.processor`、`search_runtime.queries_total` | 保留接口不渲染 |
 | | 广告订单 dispatching / delivery_issue 计数 | 控制台待办（需后端补聚合，P2） |
-| **待评估（不达标不接线）** | 用户 search_count / roles、collector/nodes、index/facets、finance_daily | 见 §9 / §11 |
+| **待评估（不达标不接线）** | `users.roles`、collector/nodes、index/facets（`search_count` 与 `finance_daily` 已落地，见 §14） | 见 §9 / §11 |
 | **留在子页（别搬）** | 钱包 4 tile、BOT 增长抽屉、per-doc 指标、explain、广告位/订单、结算游标、用户列表数值列、频道群组行内指标 | 子页详情 |
 | **修/删** | health 假绿、collection 心跳、queries_today 口径、今日消耗文案、analytics 日桶、`ad_spend_cents` 死字段、待审频道链接、前端自算汇总 | — |
 
@@ -301,13 +301,13 @@ Zone 5  系统健康（默认折叠：心跳、适配器、搜索池、发布、
 
 ## 9. 待评估（是否真的需要）
 
-| 项 | 评估问题 | 建议 |
-|---|---|---|
-| `users.search_count` / `roles` | 用户列表已有「近期搜索」列，`search_count` 是否够用？ | 先补「搜索次数」列，`roles` 暂不展示 |
-| `collector/nodes` | 多节点部署才需要 | 单机阶段不做，接口保留 |
-| `index/facets` | 索引分面计数，运营是否需要看？ | 暂不做，控制台已有总量 |
-| 供需趋势 / 索引对账 | 低频诊断 | 控制台默认折叠，或移「运维管理」子页 |
-| 财务日序列（近 7/30 天消耗/充值） | 当前后端无此数据 | 需要先补 `finance_daily` 接口，再决定是否上图 |
+| 项 | 评估问题 | 建议 | 结论（2026-12-27 落地后） |
+|---|---|---|---|
+| `users.search_count` / `roles` | 用户列表已有「近期搜索」列，`search_count` 是否够用？ | 先补「搜索次数」列，`roles` 暂不展示 | ✅ 已补「搜索」列（P4）；`roles` 仍不展示 |
+| `collector/nodes` | 多节点部署才需要 | 单机阶段不做，接口保留 | ⏸ 不做（接口保留） |
+| `index/facets` | 索引分面计数，运营是否需要看？ | 暂不做，控制台已有总量 | ⏸ 不做 |
+| 供需趋势 / 索引对账 | 低频诊断 | 控制台默认折叠，或移「运维管理」子页 | ✅ 已折叠进控制台 Zone 5 |
+| 财务日序列（近 7/30 天消耗/充值） | 当前后端无此数据 | 需要先补 `finance_daily` 接口，再决定是否上图 | ✅ 已由 `console_daily_stats` 覆盖，无需单独接口 |
 
 ---
 
@@ -329,7 +329,7 @@ Zone 5  系统健康（默认折叠：心跳、适配器、搜索池、发布、
 2. **数据真实且口径唯一**：有真实事件/表支撑，能说清「今日 = 北京时间自然日」，不靠前端 `limit` 自算。
 3. **控制台是它唯一的聚合出口**：子页只保留列表/详情/操作，不再重复摆同一指标。
 
-按这三条，`users.roles`、`collector/nodes`、`index/facets`、`finance_daily` 四项目前**不达标**（分别缺消费场景、缺多节点、缺决策价值、缺后端数据），列在 §9 待评估，不接线。
+按这三条，`users.roles`、`collector/nodes`、`index/facets` 三项目前**不达标**（分别缺消费场景、缺多节点、缺决策价值），列在 §9 待评估，不接线。（`users.search_count` 与 `finance_daily` 已在 P4 / P2 落地，见 §14。）
 
 ---
 
@@ -359,3 +359,53 @@ Zone 5  系统健康（默认折叠：心跳、适配器、搜索池、发布、
 | `search_runtime.queries_total` | 总查询数 | 进程内计数、重启归零；`degraded_queries` 已经在「过载观测」tile 里展示；真实总量用 `analytics.total_queries`（持久化、有时间窗）。 |
 
 **判定口径**：一个「后端算了没展示」的字段，只有同时满足 §11 三条才接线；否则保留接口、不渲染，并在本表登记理由。前端不因为「后端返回了」就顺手渲染——那正是这次要收敛掉的毛病。
+
+---
+
+## 14. 落地记录（P1–P4，2026-12-27）
+
+### P1 — 信息架构重排（`fd9e3a9`）
+
+- 控制中心重排为 Zone 0–5：体检条 → 待处理 → 今日核心指标 → 搜索分析 → 资金 / 内容资产 / 内容与流量 → 系统健康（默认折叠）。
+- 漏斗改分组（自然结果 / 交互信号 / 广告 / 深链到达）。
+- 系统设置删 5 tile + 8 心跳 + 「建议扩展」占位；财务概览删 5 tile（改一句指回控制中心的说明）。
+- 时间范围（今日 / 7 天 / 30 天）上移到「搜索分析」标题右侧。
+- 「今日广告消耗」提示文案由 UTC 改为北京时间自然日。
+
+### P2 — 补关键数据（`f68ac8d`）
+
+- 新 `ConsoleDailyStat` + `StorageRepository::console_daily_stats(days)`（memory / PG 双后端）：
+  按**北京时间自然日**返回 `days` 个连续桶（缺失补零），字段 `searches / search_users / zero_results / avg_latency_ms / p95_latency_ms / ad_spend_cents / recharged_cents / new_users`。
+- `FinanceSummary` 增 `pending_ad_dispatch` / `ad_delivery_issues`（`dispatching` / `delivery_issue` 两类广告订单，此前被 `pending_ad_reviews` 吞掉）。
+- 控制中心「今日核心指标」8 个 tile + 环比 + 近 N 天 sparkline；待办收件箱按「钱 / 内容」分组。
+- `queries_today` 两侧统一为北京时间自然日（memory 原来是「进程启动以来」、PG 是「近 24 小时」）。
+
+### P3 — 增强（`ca1740e`）
+
+- `ConsoleDailyStat.p95_latency_ms`（memory：排序取 `ceil(n*0.95)-1`；PG：`percentile_disc(0.95) WITHIN GROUP (ORDER BY latency_ms)`）。
+- `/api/admin/overview?days=1|7|30`（非法值回落 7），时间范围贯通到日序列与标题。
+- 告警阈值：零结果率 >30% warn / >50% alert；P95 >1500ms warn / >3000ms alert（`tile attention is-warn|is-alert`）。
+- 自动刷新（0 / 30 / 60 秒，localStorage 记忆，不可见或离开控制中心即停）。
+
+### P4 — 遗留收敛（`8246f34`）
+
+- 控制台接 `peers/manage` 的 `summary` → 「内容资产」5 tile（收录总数 / 频道 / 群组 / 已接管 / 待索引），并删掉重复的「收录频道 / 群组」tile。
+- 控制台接 `discovery/metrics` 的 3 个 KPI → 「发现页摘要（近 7 天）」+ 明细入口。
+- 用户列表补「搜索」列（`search_count`，后端一直在返回）。
+- 充值订单 4 个 tile 不再前端对 `limit=500` 自算：新 `PaymentOrdersSummary` + `payment_orders_summary()`，`/api/payments/orders` 响应增 `summary`（保留前端回退）。
+- 提现页「共 N 笔，合计 X」改读 `overview.finance` 全量汇总（保留回退）。
+
+### 自查修复（`81c757a`）
+
+- `scheduleAuto()` 写回模块级 `autoSecs`：此前选 30s 后下一次 re-render 用初始值 0 把定时器顶掉。
+- 「今日零结果率」环比改为**比率差**（pt），不再拿 `zero_results` 次数比 rate。
+
+### 卫生（本轮）
+
+- `peer_daily_stats` / `peer_window_stats`：memory 侧补 `search_logs` 的 `searches` 统计（此前只有 PG 有 → 双后端不一致）；两侧日桶由 UTC 改北京时间（`AT TIME ZONE 'Asia/Shanghai'` / `beijing_day()`）。
+- `admin.css` 去重 `.tile.attention` 与 `a.tile.attention` 重复规则，并补 `a.tile.attention:hover` 保持告警色（`a.tile:hover` 优先级更高）。
+- 契约测试：`payment_orders_summary_aggregates_all_orders`、`peer_stats_count_searches_on_both_backends`（双后端）。
+
+### 仍未做（明确不达标，不接线）
+
+`users.roles`、`collector/nodes`、`index/facets`、`discovery_runtime`、`ingest.processor`、`search_runtime.queries_total` —— 理由见 §9 / §11 / §13。`finance_daily` 已由 `console_daily_stats` 覆盖，不再需要单独接口。

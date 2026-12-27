@@ -407,11 +407,11 @@ input[type="range"] { padding: 0; border: 0; background: none; min-height: 0; }
 .tile .hint { font-size: 12px; color: var(--text-2); }
 a.tile { text-decoration: none; }
 a.tile:hover { border-color: var(--text-2); }
-a.tile.attention { border-color: var(--warn-fg); }
-a.tile.attention .value { color: var(--warn-fg); }
-/* 控制中心告警阈值：div.tile（非链接）也能高亮；warn 用 --warn，alert 用 --bad。 */
+/* tile.attention 同时命中 a.tile 与 div.tile（控制中心告警阈值用）；warn 用 --warn，alert 用 --bad。 */
 .tile.attention { border-color: var(--warn-fg); }
 .tile.attention .value { color: var(--warn-fg); }
+/* 链接 tile 悬停时保持告警色（a.tile:hover 的优先级比 .tile.attention 高，不补这行会被覆盖）。 */
+a.tile.attention:hover { border-color: var(--warn-fg); }
 .tile.attention.is-alert { border-color: var(--bad-fg); background: var(--bad-bg); }
 .tile.attention.is-alert .value { color: var(--bad-fg); }
 .tile.attention.is-warn { border-color: var(--warn-fg); background: var(--warn-bg); }

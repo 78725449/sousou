@@ -7727,7 +7727,7 @@ impl StorageRepository for PostgresRedisStorage {
             HashMap::new();
         let rows = sqlx::query(
             r#"
-            SELECT peer_id, (published_at AT TIME ZONE 'UTC')::date AS day,
+            SELECT peer_id, (published_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
                    COUNT(*)::bigint AS posts,
                    COALESCE(SUM(views), 0)::bigint AS views,
                    COALESCE(SUM(forwards), 0)::bigint AS forwards,
@@ -7762,7 +7762,7 @@ impl StorageRepository for PostgresRedisStorage {
         }
         let rows = sqlx::query(
             r#"
-            SELECT source_group_id AS peer_id, (created_at AT TIME ZONE 'UTC')::date AS day,
+            SELECT source_group_id AS peer_id, (created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
                    COUNT(*)::bigint AS searches
             FROM search_logs
             WHERE source_group_id = ANY($1)

@@ -516,3 +516,99 @@ async fn finance_summary_counts_dispatch_and_delivery_issue_orders() {
         assert_eq!(f.ad_delivery_issues, 1, "[{name}] delivery_issue count must stay 1");
     }
 }
+
+// ---------------------------------------------------------------------------
+// peer_daily_stats / peer_window_stats：searches 双后端一致 + 日桶按北京时间
+// ---------------------------------------------------------------------------
+
+/// 这两项统计此前在 memory 侧只数了 `indexed_documents`，**完全没数 `search_logs` 的 searches**，
+/// 而 PG 侧有第二段 SQL 按 `source_group_id` 聚合 —— 同一个 peer 在内存后端 searches 永远是 0。
+/// 同时两侧的日桶都是 UTC 自然日，与全项目「今日 = 北京时间自然日」的口径不一致。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peer_stats_count_searches_on_both_backends() {
+    for (name, store) in backends().await {
+        let suffix = uid();
+        let peer_id = -(8_000_000_000i64 + (suffix % 900_000_000));
+        store
+            .upsert_peer(&peer(peer_id, &format!("Pstats{suffix}"), &format!("P统计{suffix}")))
+            .await
+            .unwrap();
+
+        // 3 条带 source_group_id 的搜索记录 → searches 应计 3。
+        for i in 0..3 {
+            store
+                .record_search_log_ext(
+                    Some(900_000_000_000i64 + suffix % 1000),
+                    Some(peer_id),
+                    "test_bot",
+                    &format!("pstats query {i}"),
+                    "all",
+                    1,
+                    10,
+                    "group",
+                    "all",
+                    "full_access",
+                    "own",
+                    "own",
+                    Some(880_000_000_000i64 + suffix % 1_000_000 + i),
+                )
+                .await
+                .unwrap();
+        }
+        // 别人的搜索记录（source_group_id = None）不得计入。
+        store
+            .record_search_log_ext(
+                Some(900_000_000_000i64 + suffix % 1000),
+                None,
+                "test_bot",
+                "pstats unrelated",
+                "all",
+                0,
+                10,
+                "private",
+                "all",
+                "full_access",
+                "own",
+                "own",
+                Some(870_000_000_000i64 + suffix % 1_000_000),
+            )
+            .await
+            .unwrap();
+
+        let win = store
+            .peer_window_stats(&[peer_id], 7)
+            .await
+            .unwrap()
+            .get(&peer_id)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            win.searches, 3,
+            "[{name}] peer_window_stats.searches must count search_logs by source_group_id"
+        );
+
+        let daily = store
+            .peer_daily_stats(&[peer_id], 7)
+            .await
+            .unwrap()
+            .remove(&peer_id)
+            .unwrap_or_default();
+        let total_searches: i64 = daily.iter().map(|d| d.searches).sum();
+        assert_eq!(
+            total_searches, 3,
+            "[{name}] peer_daily_stats must count searches into per-day buckets too"
+        );
+        // 日桶按北京时间：今天（UTC+8）那天的桶里应有这 3 条。
+        let today = beijing_day(Utc::now());
+        let today_searches: i64 = daily
+            .iter()
+            .filter(|d| d.day == today)
+            .map(|d| d.searches)
+            .sum();
+        assert_eq!(
+            today_searches, 3,
+            "[{name}] searches must land in today's Beijing-time bucket (got buckets {:?})",
+            daily.iter().map(|d| (d.day, d.searches)).collect::<Vec<_>>()
+        );
+    }
+}

@@ -5552,6 +5552,16 @@ impl StorageRepository for MemoryStorage {
             entry.forwards += doc.forwards as i64;
             entry.replies += doc.replies as i64;
         }
+        // PG 侧会按 source_group_id 从 search_logs 数 searches；memory 之前漏了这一段。
+        for l in self.search_logs.read().iter() {
+            let Some(peer_id) = l.source_group_id else { continue };
+            if !peer_ids.contains(&peer_id) || l.at < since {
+                continue;
+            }
+            out.entry(peer_id)
+                .or_insert_with(|| PeerWindowStats { peer_id, ..Default::default() })
+                .searches += 1;
+        }
         Ok(out)
     }
 
@@ -5563,11 +5573,12 @@ impl StorageRepository for MemoryStorage {
         let since = Utc::now() - chrono::Duration::days(days as i64);
         let mut out: HashMap<i64, std::collections::BTreeMap<chrono::NaiveDate, PeerDayStats>> =
             HashMap::new();
+        // 日桶按北京时间切（与 PG 的 `AT TIME ZONE 'Asia/Shanghai'` 对齐），不是 UTC 自然日。
         for doc in self.docs.iter() {
             if !peer_ids.contains(&doc.peer_id) || doc.published_at < since {
                 continue;
             }
-            let day = doc.published_at.date_naive();
+            let day = beijing_day(doc.published_at);
             let entry = out
                 .entry(doc.peer_id)
                 .or_default()
@@ -5580,6 +5591,23 @@ impl StorageRepository for MemoryStorage {
             entry.views += doc.views as i64;
             entry.forwards += doc.forwards as i64;
             entry.replies += doc.replies as i64;
+        }
+        // PG 侧还会从 search_logs 按 source_group_id 数 searches；memory 之前漏了这一段，
+        // 导致同一份数据在内存后端永远为 0（双后端结果不一致）。
+        for l in self.search_logs.read().iter() {
+            let Some(peer_id) = l.source_group_id else { continue };
+            if !peer_ids.contains(&peer_id) || l.at < since {
+                continue;
+            }
+            let day = beijing_day(l.at);
+            out.entry(peer_id)
+                .or_default()
+                .entry(day)
+                .or_insert_with(|| PeerDayStats {
+                    day,
+                    ..Default::default()
+                })
+                .searches += 1;
         }
         Ok(out
             .into_iter()
