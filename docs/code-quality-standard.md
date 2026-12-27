@@ -47,6 +47,18 @@ crates/<crate>/tests/
     <域>.rs                  # 一个域一个测试文件
 ```
 
+**模块风格统一为 `foo/mod.rs`**（唯一风格，不再使用 2018 的 `foo.rs + foo/`）：
+- 多文件域用 `<域>/mod.rs` 做门面；`<域>.rs` 只用于**单文件域**（没有同名目录）。
+- 不允许 `<域>.rs` 与 `<域>/` 并存（会产生「`mod` 声明写在哪」的歧义）。
+- 2026-12-27 已统一：`console/`、`handlers/`、`menu/` 三处由 `foo.rs` 改为 `foo/mod.rs`（commit `db171d7`）。
+
+**测试布局的例外（现状已存在，保留）**：
+| 例外 | 说明 |
+|---|---|
+| `sousou-storage/tests/pg_contract_env.rs` | PG-only 门禁（X-14 / S-1 / 0066 迁移数据搬运），与 `storage_contract` 并列的第二个测试目标 |
+| `sousou-algo/tests/golden_video.rs` | 未并入 `algo_contract` 目录，测试目标名不叫 `algo_contract` |
+| `sousou-admin` / `sousou-bot` / `sousou-bootstrap` / `sousou-agent` | 无 `tests/` 目录，测试全部内联在 `src/**` 的 `#[cfg(test)] mod tests` |
+
 ### 3.2 领域与契约层：`sousou-core`
 
 ```text
@@ -90,12 +102,24 @@ sousou-storage/src/
     ...
 ```
 
+**域目录是「按域合并」的**（`StorageRepository` 有 30 个 trait 分节，不逐一建文件）：
+| 目录 | 合并了哪些 trait 分节 |
+|---|---|
+| `ads.rs` | Unified ad catalog（33 方法）+ 广告审核 / 账本 |
+| `wallet.rs` | Commercial Ads & Wallets · Payment orders · Withdrawals · Earning engine · Admin console: ledger |
+| `peers.rs` | Peers & Graph · Moderation · 收录审核（admission_reviews） |
+| `catalog.rs` | Documents & Preview · 统一标注层 · Shared index catalog |
+| `ops.rs` | 发布锁 / 发布日志 · Adapter health · Crawl Queue & Account Pool · Collector nodes · 限流 |
+| `menu.rs` | Menu orchestration · Menu = brand · 子 Bot 实例 · 榜单管理 |
+| 其余 | 任务管理 / 热搜 / 关键词定向 / Settings · Telemetry · Data-driven dimensions 等按域单独成文件 |
+
 约束：
 - **一个域一个文件**；`pg/` 与 `memory/` 的目录结构完全同构（同名、同序）。
 - 端口 trait 在 `core/traits.rs` 里按域分节；两个实现按**同样的域顺序**排列。
 - 行映射（row → model）写在所属域文件里，不跨域复用。
 - 只有本文件用的 helper 写 `fn`；同域跨文件用 `pub(super)`；不允许 `pub(crate)` 泄漏。
 - 实现里不得出现「只有这个后端才有的公开类型」。
+- **纯数据 / 纯 trait 文件例外**：`core/models.rs`、`core/traits.rs`、`core/traffic.rs` 这类「只有类型声明、没有逻辑」的文件放宽到 1,200 行（按 §5.3 的 600 行上限会误伤）。
 
 ### 3.4 端口型：`sousou-index`（端口与实现分离）
 
@@ -153,10 +177,16 @@ sousou-bot/src/
       actions.rs        # 动作实现
       variables.rs      # 变量声明（可选）
       input.rs          # 输入态（可选）
-  handlers/             # 接入适配层：Telegram 收发、薄路由
+  handlers/             # 接入适配层：Telegram 收发、薄路由（mod.rs + 子模块）
+    mod.rs
+    message.rs / commands.rs / inline.rs / membership.rs / orchestrator.rs / preview.rs / ...
   result_views/         # 视图层：只渲染，不读 storage
+    mod.rs
   actions/              # 动作调度（ActionRegistry）
+    mod.rs
   menu/                 # 菜单编排
+    mod.rs
+    resolver.rs / v5_runtime.rs
 ```
 
 约束：
@@ -166,6 +196,7 @@ sousou-bot/src/
 - `features/` 不得 `use crate::handlers::*`（用 `crate::context::CapabilityContext`）。
 - `result_views/` 不得依赖 `features` / `handlers` / `actions`，不得直接读 storage。
 - `handlers/` 不得绕过 `features/` 直接写库。
+- `handlers/` / `menu/` / `actions/` / `features/` / `result_views/` **都是 `mod.rs` 门面**（2026-12-27 已统一）。
 
 ### 3.7 接入层：`sousou-admin`
 
@@ -204,6 +235,14 @@ crates/<crate>/tests/
 - 一个域一个测试文件，文件名与域同名。
 - 双后端（或多实现）用同一套断言 + `backends()` 工厂，不复制断言。
 - 单测写在被测文件底部的 `#[cfg(test)] mod tests`；跨模块/跨后端放 `tests/`。
+
+**已存在的例外（保留，不要求整改）**：
+
+| 例外 | 现状 |
+|---|---|
+| `sousou-storage` 有 **2 个**测试目标 | `storage_contract`（双后端契约）+ `pg_contract_env`（PG-only 门禁：X-14 / S-1 / 0066 迁移数据搬运） |
+| `sousou-algo` 的目标名是 `golden_video.rs` | 未并入 `algo_contract` 目录 |
+| `sousou-admin` / `sousou-bot` / `sousou-bootstrap` / `sousou-agent` 无 `tests/` | 测试全部内联在 `src/**` 的 `#[cfg(test)] mod tests` |
 
 ---
 
