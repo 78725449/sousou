@@ -241,8 +241,9 @@
 | 步骤 | 内容 | 状态 |
 |---|---|---|
 | ① 组合根 + 登记守卫 | 新建 `crate::compose`（`registry()`/`build_registry()`），`actions/` 不再调 `features::register_all`；守卫 `actions_never_reference_features` + `every_feature_module_is_registered_in_register_all` | ✅ 2026-12-27 |
-| ② `Capability` 契约 | 统一插件声明形态（`Capability` trait 或统一结构）+ 一张注册表；删 3 个从未被调用的 `entrypoints()`（`features/{report,submission,wallet}/mod.rs`） | ⏳ 待做 |
-| ③ 窄端口 | `CapabilityContext::engine()` 收窄：生产代码 64 处 `ctx.engine()`（其中 56 处是 `.storage`，只用到 24 个方法 / 290 个 `StorageRepository` 方法）；`&dyn StorageRepository` 不能直接强转成窄 trait（upcasting 未稳定）→ 需要包装 struct 或用泛型 | ⏳ 待做 |
+| ② `Capability` 契约 | `CAPABILITIES: &[Capability { id, register, variables }]` 一张表驱动全部登记（`register_all` 与 `variables()` 都从它来）；删 3 个 dead `entrypoints()`；守卫 `every_feature_module_is_registered_in_register_all` 改为查表 | ✅ 2026-12-27 |
+| ③ 窄端口 | `CapabilityContext::storage()` 新增为能力层唯一存储入口；features 里 `ctx.engine()` 从 64 → 2 处（只剩 `search()` / `build_peer_preview_for`）；守卫 `features_do_not_reach_through_engine`（白名单 2 文件，只减不增） | ✅ 2026-12-27 |
+| ③b 域子 trait | `StorageRepository` 已拆成 21 个域子 trait（另一窗口 `traits/storage/*`）；trait upcasting 实测可用（rustc 1.100），后续可让 `ctx.storage()` 返回具体域 trait | ⏳ 可选 |
 | ④ 中性结果 | `ActionOutcome` 12 个变体里 9 个是 Telegram 形状（生产 181 处引用）；`handlers/preview.rs` 已复制一份映射 | ⏳ 待做 |
 | ⑤ 会话字段抽象 | `ActionEnv` 的 `chat_id`(16) / `in_private_chat`(5) / `message_id` 等仍暴露给 features | ⏳ 待做 |
 

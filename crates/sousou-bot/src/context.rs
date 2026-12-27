@@ -42,6 +42,9 @@ pub struct BotRuntimeContext {
 }
 
 impl CapabilityContext for BotRuntimeContext {
+    fn storage(&self) -> &dyn sousou_core::StorageRepository {
+        self.engine.storage.as_ref()
+    }
     fn engine(&self) -> &Arc<SearchEngine> {
         &self.engine
     }
@@ -87,6 +90,12 @@ impl CapabilityContext for BotRuntimeContext {
 }
 
 pub trait CapabilityContext: Send + Sync {
+    /// 能力层唯一该用的存储入口：只暴露 `StorageRepository`（端口），
+    /// 而不是整个 `SearchEngine`（后者还带着索引/流水线/权重等编排细节）。
+    /// 新增能力不得直接 `engine()` 取实现细节；见 docs/code-quality-standard.md §3.6。
+    fn storage(&self) -> &dyn sousou_core::StorageRepository;
+    /// 编排层便利入口：**保留给编排/接入层**（`handlers` / `menu`）。
+    /// 能力层（`features/`）不得再新增对它的调用 —— 用 `storage()` 代替。
     fn engine(&self) -> &Arc<SearchEngine>;
     fn brand(&self) -> &Brand;
     fn bot_id(&self) -> i64;

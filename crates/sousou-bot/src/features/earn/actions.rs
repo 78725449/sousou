@@ -133,7 +133,7 @@ fn claim_follow<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture
 }
 
 async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
-    let rules = load_rules(env.ctx.engine().storage.as_ref()).await.unwrap_or_default();
+    let rules = load_rules(env.ctx.storage()).await.unwrap_or_default();
     let task_enabled = match kind {
         "badge" => rules.promo.enabled && rules.promo.badge_enabled,
         "bio" => rules.promo.enabled && rules.promo.bio_enabled,
@@ -185,8 +185,7 @@ async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
     }
     let prior = env
         .ctx
-        .engine()
-        .storage
+        .storage()
         .count_earning_events(env.uid, TX_KIND_PROMO_REWARD, kind)
         .await
         .unwrap_or(0);
@@ -218,7 +217,7 @@ async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
         user_lifetime_cap_cents: None,
         global_daily_cap_cents: None,
     };
-    match env.ctx.engine().storage.credit_earning(&req).await {
+    match env.ctx.storage().credit_earning(&req).await {
         Ok(EarningCreditOutcome::Credited) => {
             format!("✅ 已领取 {:.2} USDT，已计入联盟余额。", cents as f64 / 100.0)
         }

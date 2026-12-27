@@ -70,8 +70,8 @@ pub async fn execute(
     let base_token = query_token(query_text);
     let create_task = opts.create_task && !ctx.preview();
     let task = if create_task {
-        ctx.engine()
-            .storage
+        ctx.storage()
+            
             .create_search_task(&SearchTask {
                 query_token: base_token.clone(),
                 entry_kind: actor.entry_kind.as_str().to_string(),
@@ -99,13 +99,13 @@ pub async fn execute(
     };
     let qid = if let Some(t) = &task {
         let unique = t.id.to_string();
-        if let Err(e) = ctx.engine().storage.set_search_task_token(t.id, &unique).await {
+        if let Err(e) = ctx.storage().set_search_task_token(t.id, &unique).await {
             tracing::warn!("could not persist search task token: {e}");
         }
         unique
     } else {
         if !ctx.preview() {
-            if let Err(e) = ctx.engine().storage.put_query_token(&base_token, query_text).await {
+            if let Err(e) = ctx.storage().put_query_token(&base_token, query_text).await {
                 tracing::warn!("could not persist fallback query token: {e}");
             }
         }
@@ -172,8 +172,7 @@ pub async fn complete_failed(
 ) {
     if let Some(t) = task {
         let _ = ctx
-            .engine()
-            .storage
+            .storage()
             .complete_search_task(t.id, "failed", 0, elapsed_ms, None, reason)
             .await;
     }

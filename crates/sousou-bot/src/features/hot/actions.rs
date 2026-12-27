@@ -57,7 +57,7 @@ fn keywords_query_def() -> ActionDef {
 fn keywords_query<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let window = input.str("window").and_then(HotWindow::from_code).unwrap_or(HotWindow::DEFAULT);
-        let data = crate::queries::hot_keywords(env.ctx.engine().as_ref(), window, 40).await;
+        let data = sousou_core::queries::hot_keywords(env.ctx.storage(), window, 40).await;
         let rows = data.keywords.into_iter().enumerate().map(|(idx, item)| {
             BTreeMap::from([
                 ("keyword".to_string(), Value::from(item.keyword)),

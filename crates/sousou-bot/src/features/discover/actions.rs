@@ -84,7 +84,7 @@ fn categories_query<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFut
     Box::pin(async move {
         const PAGE_SIZE: usize = 27;
         let page = input.i64("page").unwrap_or(0).max(0) as usize;
-        let data = crate::queries::discover_categories(env.ctx.engine().as_ref(), HotWindow::ThreeDays, 27).await;
+        let data = sousou_core::queries::discover_categories(env.ctx.storage(), HotWindow::ThreeDays, 27).await;
         let total = data.categories.len();
         let start = page.saturating_mul(PAGE_SIZE);
         let end = (start + PAGE_SIZE).min(total);
@@ -117,7 +117,7 @@ fn category_keywords_open<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Act
         let Some(sel) = parse_category_id(input.str("category_id")) else {
             return ActionOutcome::Toast { text: "分类参数无效。".into() };
         };
-        let data = crate::queries::discover_categories(env.ctx.engine().as_ref(), HotWindow::ThreeDays, 40).await;
+        let data = sousou_core::queries::discover_categories(env.ctx.storage(), HotWindow::ThreeDays, 40).await;
         let title = match sel.and_then(|i| data.categories.get(i)) {
             Some(c) => format!("🧭 {} {}", c.emoji, c.name),
             None => "🔥 新热词".into(),

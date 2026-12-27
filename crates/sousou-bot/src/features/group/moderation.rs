@@ -67,8 +67,7 @@ async fn is_admin(env: &ActionEnv<'_>, chat_id: i64) -> bool {
 async fn audit(env: &ActionEnv<'_>, chat_id: i64, action: &str, target: Option<i64>) {
     let _ = env
         .ctx
-        .engine()
-        .storage
+        .storage()
         .append_audit_log(
             "group.moderation",
             &format!("{chat_id}:{}", target.unwrap_or(0)),
@@ -100,12 +99,12 @@ fn warn<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
         if !is_admin(env, chat_id).await { return denied(); }
         let Some(target) = target_from(env, &input) else { return missing_target("warn"); };
         let key = warn_store_key(chat_id);
-        let mut warns = env.ctx.engine().storage.get_setting(&key).await.ok().flatten()
+        let mut warns = env.ctx.storage().get_setting(&key).await.ok().flatten()
             .unwrap_or_else(|| serde_json::json!({}));
         if !warns.is_object() { warns = serde_json::json!({}); }
         let count = warns.get(target.to_string()).and_then(|v| v.as_i64()).unwrap_or(0) + 1;
         warns[target.to_string()] = serde_json::json!(count);
-        let _ = env.ctx.engine().storage.put_setting(&key, &warns).await;
+        let _ = env.ctx.storage().put_setting(&key, &warns).await;
         audit(env, chat_id, "warn", Some(target)).await;
         ActionOutcome::Text(format!("⚠️ 已警告用户 {target}（累计 {count} 次）"))
     })
@@ -117,11 +116,11 @@ fn unwarn<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
         if !is_admin(env, chat_id).await { return denied(); }
         let Some(target) = target_from(env, &input) else { return missing_target("unwarn"); };
         let key = warn_store_key(chat_id);
-        let mut warns = env.ctx.engine().storage.get_setting(&key).await.ok().flatten()
+        let mut warns = env.ctx.storage().get_setting(&key).await.ok().flatten()
             .unwrap_or_else(|| serde_json::json!({}));
         if let Some(obj) = warns.as_object_mut() {
             obj.remove(&target.to_string());
-            let _ = env.ctx.engine().storage.put_setting(&key, &warns).await;
+            let _ = env.ctx.storage().put_setting(&key, &warns).await;
         }
         audit(env, chat_id, "unwarn", Some(target)).await;
         ActionOutcome::Text(format!("✅ 已清除用户 {target} 的警告记录"))
@@ -133,7 +132,7 @@ fn warns<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
         let Some(chat_id) = env.chat_id else { return ActionOutcome::Text("当前不在群聊中。".into()); };
         let target = target_from(env, &input).unwrap_or(env.uid);
         let key = warn_store_key(chat_id);
-        let warns = env.ctx.engine().storage.get_setting(&key).await.ok().flatten()
+        let warns = env.ctx.storage().get_setting(&key).await.ok().flatten()
             .unwrap_or_else(|| serde_json::json!({}));
         let count = warns.get(target.to_string()).and_then(|v| v.as_i64()).unwrap_or(0);
         ActionOutcome::Text(format!("📋 用户 {target} 当前警告次数：{count}"))

@@ -36,7 +36,7 @@ fn verify<'a>(_env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> 
 fn mygroup<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let Some(chat_id) = env.chat_id else { return ActionOutcome::Text("当前不在群聊中。".into()); };
-        let Some(gs) = env.ctx.engine().storage.get_group_settings(chat_id).await.ok().flatten() else {
+        let Some(gs) = env.ctx.storage().get_group_settings(chat_id).await.ok().flatten() else {
             return ActionOutcome::Text("本群尚未配置群管设置。".into());
         };
         let text = format!(

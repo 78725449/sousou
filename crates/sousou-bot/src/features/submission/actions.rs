@@ -136,17 +136,17 @@ async fn submit_inspected(env: &ActionEnv<'_>, chat: &InspectedChat) -> String {
         return format!("预览：将提交收录申请 <code>@{}</code>（未写库）", crate::view_support::html_escape(username));
     }
     let peer_id = sousou_core::peer_identity::peer_id_for_username(username);
-    let full_collected = env.ctx.engine().storage.find_peer_by_username(username).await.ok().flatten()
+    let full_collected = env.ctx.storage().find_peer_by_username(username).await.ok().flatten()
         .is_some_and(|p| p.is_full_collected());
-    if let Ok(Some(mut gs)) = env.ctx.engine().storage.get_group_settings(chat.chat_id).await {
+    if let Ok(Some(mut gs)) = env.ctx.storage().get_group_settings(chat.chat_id).await {
         if !gs.bot_is_admin {
             gs.bot_is_admin = true;
             gs.collector_state = if full_collected { SubjectCollector::ACTIVE.to_string() } else { SubjectCollector::INACTIVE.to_string() };
             gs.collector_verified_at = Some(chrono::Utc::now());
-            let _ = env.ctx.engine().storage.upsert_group_settings(&gs).await;
+            let _ = env.ctx.storage().upsert_group_settings(&gs).await;
         }
     }
-    let existing = env.ctx.engine().storage.get_admission_review_by_chat(peer_id).await.ok().flatten();
+    let existing = env.ctx.storage().get_admission_review_by_chat(peer_id).await.ok().flatten();
     if let Some(existing) = existing {
         if existing.flow_status == "approved" || !existing.tier.is_empty() {
             return "ℹ️ 该群组/频道已经收录，无需重复提交。".into();
@@ -155,7 +155,7 @@ async fn submit_inspected(env: &ActionEnv<'_>, chat: &InspectedChat) -> String {
             return "⏳ 该群组/频道已提交收录申请，正在等待审核；期间请保持机器人为管理员。".into();
         }
     }
-    let review = match env.ctx.engine().storage.upsert_admission_review(&AdmissionReview {
+    let review = match env.ctx.storage().upsert_admission_review(&AdmissionReview {
         id: 0,
         chat_id: peer_id,
         chat_username: Some(username.to_string()),
@@ -180,7 +180,7 @@ async fn submit_inspected(env: &ActionEnv<'_>, chat: &InspectedChat) -> String {
         Ok(r) => r,
         Err(e) => return format!("⚠️ 写入审核队列失败：{}", crate::view_support::html_escape(&e.to_string())),
     };
-    let queued = env.ctx.engine().storage.enqueue_crawl_task(
+    let queued = env.ctx.storage().enqueue_crawl_task(
         SnowballTarget::PublicUsername(username.to_ascii_lowercase()).to_crawl_task("owner_submit", 90, Some(env.uid)),
     ).await.unwrap_or(false);
     format!(

@@ -25,24 +25,44 @@ pub(crate) mod test_support;
 use crate::actions::ActionRegistry;
 use sousou_core::action::{EntrypointSpec, OrchestrationCatalog, VariableDef};
 
+/// 能力插件表：**唯一**的登记表（声明 / 注册 / 变量投影都从这里驱动）。
+///
+/// 加一个新能力 = 在 `features/<域>/` 建目录 + 在本表加一行
+/// （守卫 `every_feature_module_is_registered_in_register_all` 会检查目录是否在册）。
+///
+/// - `register`：把自己的 `ActionDef` 注册进 `ActionRegistry`
+/// - `variables`：可选，声明本能力的动态变量（`None` = 不声明）
+pub struct Capability {
+    pub id: &'static str,
+    pub register: fn(&mut ActionRegistry),
+    pub variables: Option<fn() -> Vec<VariableDef>>,
+}
+
+/// 全部能力（顺序 = 菜单里的展示顺序）。
+pub const CAPABILITIES: &[Capability] = &[
+    Capability { id: "system", register: system::register, variables: None },
+    Capability { id: "wallet", register: wallet::register, variables: Some(wallet::variables) },
+    Capability { id: "earn", register: earn::register, variables: Some(earn::variable_defs) },
+    Capability { id: "growth", register: growth::register, variables: None },
+    Capability { id: "group", register: group::register, variables: None },
+    Capability { id: "clone", register: clone::register, variables: None },
+    Capability { id: "ads", register: ads::register, variables: Some(ads::variable_defs) },
+    Capability { id: "report", register: report::register, variables: None },
+    Capability { id: "submission", register: submission::register, variables: None },
+    Capability { id: "hot", register: hot::register, variables: Some(hot::variable_defs) },
+    Capability { id: "assets", register: assets::register, variables: Some(assets::variable_defs) },
+    Capability { id: "discover", register: discover::register, variables: Some(discover::variable_defs) },
+    Capability { id: "ranking", register: ranking::register, variables: Some(ranking::variable_defs) },
+    Capability { id: "search", register: search::register, variables: None },
+    Capability { id: "help", register: help::register, variables: None },
+];
+
 /// Startup registration entry. Unknown/duplicate action ids fail loudly in
 /// `ActionRegistry::register`; no feature may register a second dispatcher.
 pub fn register_all(registry: &mut ActionRegistry) {
-    system::register(registry);
-    wallet::register(registry);
-    earn::register(registry);
-    growth::register(registry);
-    group::register(registry);
-    clone::register(registry);
-    ads::register(registry);
-    report::register(registry);
-    submission::register(registry);
-    hot::register(registry);
-    assets::register(registry);
-    discover::register(registry);
-    ranking::register(registry);
-    search::register(registry);
-    help::register(registry);
+    for cap in CAPABILITIES {
+        (cap.register)(registry);
+    }
 }
 
 /// Project the registered handlers and feature declarations into the frozen
@@ -55,24 +75,13 @@ pub fn catalog(registry: &ActionRegistry) -> OrchestrationCatalog {
     }
 }
 
-/// 每个 feature 模块对外暴露变量声明的唯一入口（`variables()` / `variable_defs()` 二选一）。
-/// `variables()` 直接由这张表驱动，所以不存在「表里登记了却忘了 extend」的漂移；
-/// 测试 `every_feature_declaring_variables_is_listed_in_the_projection_table` 负责保证
-/// 新增 feature 声明了变量就必须在这里登记。
-const FEATURE_VARIABLE_PROJECTIONS: &[(&str, fn() -> Vec<VariableDef>)] = &[
-    ("wallet", wallet::variables),
-    ("earn", earn::variable_defs),
-    ("ads", ads::variable_defs),
-    ("hot", hot::variable_defs),
-    ("discover", discover::variable_defs),
-    ("assets", assets::variable_defs),
-    ("ranking", ranking::variable_defs),
-];
-
+/// 变量投影：由 `CAPABILITIES` 表驱动（表里登记了就会投影，不再有第二张表）。
 pub fn variables() -> Vec<VariableDef> {
     let mut out = Vec::new();
-    for (_module, projection) in FEATURE_VARIABLE_PROJECTIONS {
-        out.extend(projection());
+    for cap in CAPABILITIES {
+        if let Some(projection) = cap.variables {
+            out.extend(projection());
+        }
     }
     out
 }
@@ -90,11 +99,12 @@ mod tests {
     #[test]
     fn variables_aggregate_every_feature_projection_without_gaps() {
         let mut keys: Vec<String> = Vec::new();
-        for (module, projection) in FEATURE_VARIABLE_PROJECTIONS {
+        for cap in CAPABILITIES {
+            let Some(projection) = cap.variables else { continue };
             let defs = projection();
             assert!(
                 !defs.is_empty(),
-                "feature `{module}` is listed in FEATURE_VARIABLE_PROJECTIONS but yields no VariableDef"
+                "capability `{}` is listed in CAPABILITIES but yields no VariableDef", cap.id
             );
             keys.extend(defs.into_iter().map(|d| d.key));
         }
@@ -142,7 +152,7 @@ mod tests {
         }
         assert!(!declaring.is_empty(), "scanner found no feature module declaring variables");
         let registered: Vec<String> =
-            FEATURE_VARIABLE_PROJECTIONS.iter().map(|(m, _)| (*m).to_string()).collect();
+            CAPABILITIES.iter().filter(|c| c.variables.is_some()).map(|c| c.id.to_string()).collect();
         let missing: Vec<&String> =
             declaring.iter().filter(|m| !registered.contains(*m)).collect();
         assert!(
@@ -155,7 +165,7 @@ mod tests {
             .collect();
         assert!(
             extra.is_empty(),
-            "FEATURE_VARIABLE_PROJECTIONS lists modules that declare no variables: {extra:?}"
+            "CAPABILITIES 里登记了 variables 但该模块并不声明变量: {extra:?}"
         );
     }
 

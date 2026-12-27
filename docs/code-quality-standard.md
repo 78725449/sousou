@@ -196,8 +196,13 @@ sousou-bot/src/
   （`register(registry)` + 可选 `variable_defs()`）；变量/入口/动作都在这一处声明。
   新增能力 = 建目录 + 在 `features::register_all` 加一行（**守卫** `every_feature_module_is_registered_in_register_all`）。
 - **② 窄端口**：能力只依赖自己需要的端口（`core` 里声明的 trait 或注入的端口参数），
-  **不得**拿整个 `SearchEngine` / `StorageRepository`。`CapabilityContext` 只暴露能力必须的读接口。
-  （现状让步：`CapabilityContext::engine()` 仍在——这是待收敛项，新增能力不得再调用它。）
+  **不得**拿整个 `SearchEngine`。取数据走 `ctx.storage()`（= `&dyn StorageRepository` 端口）。
+  `CapabilityContext::engine()` 只留给编排/接入层；能力层**新增**对它的调用即 fail
+  （守卫 `features_do_not_reach_through_engine`，白名单 2 个文件 = `search` 的 `search()` /
+  `build_peer_preview_for`，只减不增）。
+- **②b 声明式入口**：变量的投影走 `CAPABILITIES` 表（`Capability { id, register, variables }`），
+  不再有第二张 `FEATURE_VARIABLE_PROJECTIONS` 表；`entrypoints()` 只从 `commands.rs` 来
+  （能力模块里不得再放 `entrypoints()`）。
 - **③ 单向装配**：装配在**组合根** `crate::compose`（`registry()` / `build_registry()`）一次做完；
   插件**不反调**注册表。`actions/` 不得引用 `crate::features::`（**守卫** `actions_never_reference_features`）。
 - 结果返回**中性模型**（`PageView` / `Data` / `Text`）→ 投递与排版在 `handlers/`；

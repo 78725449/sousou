@@ -12,11 +12,11 @@ pub fn register(registry: &mut ActionRegistry) {
 
 use std::collections::BTreeMap;
 
+use sousou_core::ids::ActionId;
 use sousou_core::action::{
-    EntryTarget, EntrypointSpec, VariableDef, VariableField, VariableInputBinding, VariableTemplate,
-    VariableTemplateLayout, VariableTemplateTarget, CommandKind, EntryScope, ValueKind,
+    VariableDef, VariableField, VariableInputBinding, VariableTemplate,
+    VariableTemplateLayout, VariableTemplateTarget, ValueKind,
 };
-use sousou_core::ids::{ActionId, PageId};
 
 /// Dynamic variable projection declared by the wallet feature. The variable is
 /// data from `wallet.recharge.options`; its template binds each item amount
@@ -63,20 +63,3 @@ pub fn variables() -> Vec<VariableDef> {
     }]
 }
 
-/// Command entry declarations owned by the wallet feature. Runtime command
-/// dispatch is migrated in a later slice; this is the catalog projection.
-pub fn entrypoints() -> Vec<EntrypointSpec> {
-    vec![EntrypointSpec {
-        command: "recharge".into(),
-        title: "💳 充值".into(),
-        scope: EntryScope::Bot,
-        kind: CommandKind::Menu,
-        admin_only: false,
-        published: true,
-        order: 90,
-        aliases: Vec::new(),
-        target: EntryTarget::Page {
-            page_id: PageId::new("cmd:bot:recharge"),
-        },
-    }]
-}
