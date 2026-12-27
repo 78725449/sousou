@@ -370,7 +370,7 @@ infra 实现（storage / index / algo / crawler / payments）
 | 编排 | `<域>Engine` / `<域>Pipeline` | `SearchEngine` / `HomeMixerPipeline` |
 | 纯函数 | 动词短语 | `normalize_keyword` / `evaluate_video_quality` |
 | 域文件 | 小写单数 | `ads.rs` / `wallet.rs` / `peers.rs` |
-| 名字 | **不复述上下文**——路径 / 模块已给的，名字里不再说 | `<域>/<角色>.rs`（不写 `<域>/<域>_<角色>.rs`）；`ads::orders()`（不写 `ads_orders()`） |
+| 文件 / 目录名 | **不复述父路径**——父目录已给的，名字里不再说 | `<域>/<角色>.rs`（不写 `<域>/<域>_<角色>.rs`） |
 | 测试 | `<行为>_<条件>` | `payment_orders_settle_idempotently_and_expire` |
 | 带版本的**数据**（schema/协议/索引映射） | 版本号只能在**数据值**里 | `schema_version: 5`、`v5p:` 回调前缀、`LEXICAL_MAPPING_VERSION = 5` |
 | 代码标识（文件 / 函数 / 类型 / 类型别名 / 测试名） | **不带版本号** | 写 `menu::runtime` 不写 `menu::v5_runtime`；写 `DocMapping::lexical()` 不写 `lexical_v5()` |
@@ -380,14 +380,16 @@ infra 实现（storage / index / algo / crawler / payments）
 **例外**：与协议/数据字面量绑定的名字（回调前缀 `v5p:`、`Uuid::new_v5`、fixture 文件名）保持原样。
 新增代码不得再起带版本号的名字；既有的一律收敛改掉（改时同步 docs 引用）。
 
-**「名字不复述上下文」**：名字只写比父上下文**多出来的那部分**。
+**「文件名不复述父路径」**：名字只写比父上下文**多出来的那部分**。
 
 - 文件：`<域>/<角色>.rs`，不是 `<域>/<域>_<角色>.rs`。
-- 标识符：同一模块里的函数 / 类型不带本模块名做前缀（`preview.rs` 里写 `rows()` 不写 `preview_rows()`）；
-  跨模块公开导出的 API 例外，允许带域前缀（如 `admin_list_*` 路由）。
 - 判据（**可机械检查**）：把 `<dir>` 与 `<file>` 各按 `_` 分词，**有交集词段** → 违规
   （`mtproto_pool/mtproto_leases.rs` 重复 `mtproto`；`web_mirror/web_mirror_parse.rs` 重复 `web`+`mirror`）。
   守卫：`architecture_layers::module_file_names_do_not_repeat_the_directory`（白名单 `NAME_REPEATS_DIR_WHITELIST`，只减不增）。
+- **标识符不以模块名做前缀作为硬规则**（2026-12-28 定）：模块路径本身就是命名空间，调用处写
+  `preview::rows()` 已经说清了「谁家的 rows」；`fn` / 类型 / 常量叫什么由它自己表达的东西决定。
+  带模块名前缀（如 `preview_rows`）**不算违规**，也不必为了去掉前缀去改既有名字。
+  跨模块公开导出的 API 允许带域前缀（如 `admin_list_*` 路由）。
 
 ### 5.5 端口 trait 的写法
 

@@ -24,7 +24,7 @@
 
 - **2026-12-27** 菜单三线（命令 / 动作 / 菜单 v5）阶段 0–9 完成；Stage 9 结果区局部刷新、`mi:` 交互令牌、命令 26 条注册。
 - **2026-12-27** 菜单 = 品牌落定（`menus` / `menu_revisions` / `bot_menu_bindings`）；解析链唯一实现 `sousou_core::menu::resolve`。
-- **2026-12-28** 存储按域拆（`storage/{pg,memory}/*`，21 域）；bot 大文件 5 个按概念拆；admin console 4 个 / crawler 4 个拆；`code-quality-standard` 补「拆分前三问」+「名字不复述上下文」。
+- **2026-12-28** 存储按域拆（`storage/{pg,memory}/*`，21 域）；bot 大文件 5 个按概念拆；admin console 4 个 / crawler 4 个拆；`code-quality-standard` 补「拆分前三问」+「文件名不复述父路径」（标识符前缀不作硬规则，2026-12-28）。
 
 ## 下一步修复目标
 
