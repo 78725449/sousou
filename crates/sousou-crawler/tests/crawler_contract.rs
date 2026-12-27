@@ -9,3 +9,6 @@ mod incremental_sync;
 
 #[path = "crawler_contract/mtproto_sessions.rs"]
 mod mtproto_sessions;
+
+#[path = "crawler_contract/scheduler.rs"]
+mod scheduler;

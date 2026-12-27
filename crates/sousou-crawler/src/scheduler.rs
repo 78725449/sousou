@@ -252,6 +252,7 @@ impl ThreeChannelCrawler {
         }
     }
 
+    /// 目标分派：按 SnowballTarget 类型交给对应通道，本身不承载阶段逻辑。
     async fn process(
         &self,
         raw_target: &str,
@@ -259,469 +260,542 @@ impl ThreeChannelCrawler {
         stage: &str,
         lease: Option<&TaskLease>,
     ) -> Result<CrawlOutcome> {
-        let explicit = source.is_explicit();
         let Some(parsed) = SnowballTarget::parse_single(raw_target) else {
             return Err(SousouError::Crawler(format!(
                 "invalid Telegram/Telegraph target: {raw_target}"
             )));
         };
-
         match parsed {
             SnowballTarget::PublicUsername(uname) => {
-                let peer_id = deterministic_peer_id(&uname);
-                let existing = self.engine.storage().get_peer(peer_id).await.ok().flatten();
-                // Taken-down peers stay down: never re-ingest them through discovery.
-                if existing.as_ref().is_some_and(|p| p.status == PEER_STATUS_HIDDEN)
-                    || self
-                        .engine
-                        .storage()
-                        .is_peer_blacklisted(peer_id, Some(&uname))
-                        .await
-                        .unwrap_or(false)
-                {
-                    return Ok(CrawlOutcome::Rejected("blacklisted".into()));
-                }
-                let is_full_stage = stage.eq_ignore_ascii_case("full");
-                let checkpoint_key = crawl_checkpoint_key(&uname);
-                let checkpoint = self
-                    .engine
-                    .storage()
-                    .get_crawl_checkpoint(&checkpoint_key)
-                    .await
-                    .ok()
-                    .flatten();
-                // 刷新抓取（shallow/默认）只抓比 newest_cursor 更新的内容；
-                // full 阶段必须从头补历史，不能把“最新消息 ID”当历史停止点。
-                let stop_at = if is_full_stage {
-                    0
-                } else if let Some(cursor) = checkpoint.as_ref().map(|c| c.newest_cursor).filter(|c| *c > 0) {
-                    cursor
-                } else {
-                    existing.as_ref().map(|p| p.last_crawled_msg_id as i64).unwrap_or(0)
-                };
+                self.process_public_username(&uname, source, stage, lease).await
+            }
+            SnowballTarget::PrivateInviteHash(hash) => self.process_private_invite(&hash).await,
+            SnowballTarget::TelegraphUrl(url) => self.process_article(&url).await,
+        }
+    }
 
-                // Channel 1: Stateless t.me/s/ web mirror scrape (0 account cost!). The first
-                // page decides; history is fetched only for chats that pass every gate.
-                let output = self
+    /// 公开用户名通道（Channel 1 首屏 + Channel 2 相似裂变）：
+    /// 门禁 → 初筛 → 入库发布 → 扇出。
+    async fn process_public_username(
+        &self,
+        uname: &str,
+        source: &CrawlSource,
+        stage: &str,
+        lease: Option<&TaskLease>,
+    ) -> Result<CrawlOutcome> {
+        let explicit = source.is_explicit();
+        let peer_id = deterministic_peer_id(uname);
+        let existing = self.engine.storage().get_peer(peer_id).await.ok().flatten();
+        let had_existing = existing.is_some();
+        // Taken-down peers stay down: never re-ingest them through discovery.
+        if existing.as_ref().is_some_and(|p| p.status == PEER_STATUS_HIDDEN)
+            || self
+                .engine
+                .storage()
+                .is_peer_blacklisted(peer_id, Some(uname))
+                .await
+                .unwrap_or(false)
+        {
+            return Ok(CrawlOutcome::Rejected("blacklisted".into()));
+        }
+        let is_full = stage.eq_ignore_ascii_case("full");
+        let checkpoint_key = crawl_checkpoint_key(uname);
+        let checkpoint = self
+            .engine
+            .storage()
+            .get_crawl_checkpoint(&checkpoint_key)
+            .await
+            .ok()
+            .flatten();
+        // 刷新抓取（shallow/默认）只抓比 newest_cursor 更新的内容；
+        // full 阶段必须从头补历史，不能把“最新消息 ID”当历史停止点。
+        let stop_at = if is_full {
+            0
+        } else if let Some(cursor) = checkpoint
+            .as_ref()
+            .map(|c| c.newest_cursor)
+            .filter(|c| *c > 0)
+        {
+            cursor
+        } else {
+            existing
+                .as_ref()
+                .map(|p| p.last_crawled_msg_id as i64)
+                .unwrap_or(0)
+        };
+
+        // Channel 1: Stateless t.me/s/ web mirror scrape (0 account cost!). The first
+        // page decides; history is fetched only for chats that pass every gate.
+        let output = self
+            .fetch
+            .fetch_subject(FetchInput::public_first_page(uname.to_string()))
+            .await?;
+        if let Some(outcome) = self
+            .reject_unindexable_first_page(peer_id, had_existing, &output)
+            .await?
+        {
+            return Ok(outcome);
+        }
+
+        let kind = output.kind;
+        let member_count = output.peer.member_count;
+        let src_peer_id = output.peer.id;
+        // Size gate before any (paid) review: automatic discovery skips tiny peers.
+        if !explicit && member_count < self.min_members_index {
+            let verdict = Verdict::Reject(
+                curation::RejectReason::TooSmall,
+                format!("{member_count} members (< {})", self.min_members_index),
+            );
+            self.apply_verdict(peer_id, had_existing, &verdict, "rules")
+                .await?;
+            return Ok(CrawlOutcome::Rejected("too_small".into()));
+        }
+
+        let (sample, sample_posts) = build_sample(uname, &output);
+        let CurationOutcome {
+            verdict,
+            source: review_source,
+            ai_adult,
+            ai_json,
+            rule_gate: rules_verdict,
+        } = self.curate(peer_id, &sample, false).await;
+        let stage_label = if is_full { "full" } else { "shallow" };
+        if let Verdict::Reject(reason, _) = &verdict {
+            self.apply_verdict(peer_id, had_existing, &verdict, review_source)
+                .await?;
+            self.record_admission_result(
+                peer_id,
+                uname,
+                &output.peer,
+                kind,
+                &verdict,
+                review_source,
+                &ai_json,
+                stage_label,
+                &sample_posts,
+                &rules_verdict,
+            )
+            .await;
+            return Ok(CrawlOutcome::Rejected(reason.code().into()));
+        }
+
+        // 只有 AI 初筛通过（G）或人工确认通过（F）才进入索引；规则通过但未接入 AI 时
+        // 保持待审核，不自动评级；AI/规则要求人工判断时保持待评级。
+        let approved_tier = approve_tier(&verdict, review_source, is_full);
+        let held = approved_tier.is_none();
+        let effective_verdict = if held && matches!(verdict, Verdict::Accept) {
+            Verdict::Review("规则通过，等待人工审核".to_string())
+        } else {
+            verdict.clone()
+        };
+
+        // 浅收录（G）只抓首屏；人工确认后的全量收录（F）才抓历史。
+        let mut output = if is_full && !held {
+            self.fetch
+                .fetch_subject(FetchInput::public_history(
+                    uname.to_string(),
+                    output,
+                    stop_at,
+                ))
+                .await?
+        } else {
+            output
+        };
+        // F 完成策略：频道需有界历史完整翻完；群组只需主体档案+活跃指标。
+        // 未完成不写 F、不通知，任务记为 failed，由刷新循环按 full 重试。
+        if is_full && !held {
+            let policy = CrawlCompletionPolicy::for_kind(kind);
+            if !policy.satisfied(&output) {
+                return Err(SousouError::Crawler(format!(
+                    "full collection incomplete for @{uname}: {policy:?}"
+                )));
+            }
+        }
+
+        let pending_gaps = self
+            .backfill_gaps_if_needed(uname, &mut output, kind, &checkpoint, is_full, held)
+            .await?;
+        let checkpoint_to_commit = self.build_checkpoint(
+            &checkpoint_key,
+            &output,
+            is_full,
+            checkpoint.as_ref(),
+            pending_gaps,
+        );
+        let peer_title = output.peer.title.clone();
+
+        let stored_peer = indexed_peer_state(&output.peer, ai_adult, approved_tier);
+        self.engine.ingest_peer(stored_peer).await?;
+        if let Some(tier) = approved_tier {
+            let _ = self
+                .engine
+                .storage()
+                .set_peer_tier(peer_id, tier, Some(chrono::Utc::now()))
+                .await;
+        }
+        self.apply_verdict(peer_id, true, &effective_verdict, review_source)
+            .await?;
+        let admission = self
+            .record_admission_result(
+                peer_id,
+                uname,
+                &output.peer,
+                kind,
+                &verdict,
+                review_source,
+                &ai_json,
+                stage_label,
+                &sample_posts,
+                &rules_verdict,
+            )
+            .await;
+        // 浅收录 G 建卡片 + 首屏；F 全量补齐历史；刷新命中缺口时会额外并入本轮回填文档。
+        let count = self
+            .publish_subject(
+                &checkpoint_key,
+                &mut output,
+                approved_tier,
+                held,
+                &checkpoint_to_commit,
+                lease,
+            )
+            .await?;
+
+        // F 后置通知：只有全量/群档案完成事件发生后才通知提交人（人工通过不提前通知 F）。
+        // F 完成同时激活 Bot 管理员的增量监听（仅当 Bot 当前是管理员）。
+        if is_full && !held {
+            self.notify_admission_approved(&admission, &peer_title).await;
+            if sousou_core::collector::activate_subject_collection(self.engine.storage(), uname)
+                .await
+            {
+                tracing::info!("collector activated for @{uname} after full collection");
+            }
+        }
+        if held || !is_full {
+            return Ok(CrawlOutcome::Indexed(count));
+        }
+        if review_source != "admin" && member_count < self.min_members_expand {
+            return Ok(CrawlOutcome::Indexed(count));
+        }
+
+        self.fan_out_public_subject(
+            uname,
+            src_peer_id,
+            kind,
+            member_count,
+            std::mem::take(&mut output.forward_usernames),
+            std::mem::take(&mut output.snowball_targets),
+        )
+        .await;
+        Ok(CrawlOutcome::Indexed(count))
+    }
+
+    /// 首屏门禁：不可索引类型 / 别名句柄 / 同一聊天的另一个用户名。
+    /// 命中时返回 `Some(Rejected)`，未命中返回 `None` 继续后续阶段。
+    async fn reject_unindexable_first_page(
+        &self,
+        peer_id: i64,
+        had_existing: bool,
+        output: &WebMirrorCrawlOutput,
+    ) -> Result<Option<CrawlOutcome>> {
+        if !output.kind.is_indexable() {
+            // Bots and personal accounts are dead ends, not searchable content.
+            if had_existing {
+                self.engine.retire_peer(peer_id).await?;
+            }
+            return Ok(Some(CrawlOutcome::Rejected(output.kind.label().into())));
+        }
+        // A secondary username of a channel we index under its primary handle.
+        if let Some(primary) = output.primary_username.clone() {
+            if had_existing {
+                self.engine.retire_peer(peer_id).await?;
+            }
+            let _ = self
+                .engine
+                .storage()
+                .enqueue_crawl_task(
+                    SnowballTarget::PublicUsername(primary.clone()).to_crawl_task(
+                        "alias", 45, None,
+                    ),
+                )
+                .await;
+            return Ok(Some(CrawlOutcome::Rejected(format!(
+                "alias_of:@{primary}"
+            ))));
+        }
+        // A group (or post-less channel) shows no alias hint, so the same chat under
+        // another username is spotted by its card instead.
+        if let Twins::KeepOther(keep) = self.resolve_twins(&output.peer).await? {
+            self.mark_duplicate(peer_id, had_existing, &keep).await?;
+            return Ok(Some(CrawlOutcome::Rejected(format!(
+                "alias_of:@{keep}"
+            ))));
+        }
+        Ok(None)
+    }
+
+    /// RI-03：刷新发现“旧水位 → 新首屏”之间的消息缺口时，做一次有界区间回填；
+    /// 剩余缺口留在 checkpoint.pending_gaps，下次刷新继续。全量阶段清空缺口。
+    async fn backfill_gaps_if_needed(
+        &self,
+        uname: &str,
+        output: &mut WebMirrorCrawlOutput,
+        kind: AccountKind,
+        checkpoint: &Option<CrawlCheckpoint>,
+        is_full: bool,
+        held: bool,
+    ) -> Result<Vec<CrawlGap>> {
+        let mut pending_gaps = if is_full {
+            Vec::new()
+        } else {
+            checkpoint
+                .as_ref()
+                .map(|c| c.pending_gaps.clone())
+                .unwrap_or_default()
+        };
+        if kind == AccountKind::Channel && !held && !is_full {
+            let watermark = checkpoint.as_ref().map(|c| c.newest_cursor).unwrap_or(0);
+            let observed: Vec<i64> = output
+                .documents
+                .iter()
+                .filter_map(|d| d.message_id)
+                .collect();
+            if let Some(gap) = detect_message_gap(watermark, &observed) {
+                pending_gaps = merge_crawl_gaps(&pending_gaps, [gap]);
+            }
+            if let Some(gap) = pending_gaps.last().copied() {
+                let backfill = self
                     .fetch
-                    .fetch_subject(FetchInput::public_first_page(uname.clone()))
+                    .fetch_subject(FetchInput::public_backfill(
+                        uname.to_string(),
+                        output.clone(),
+                        gap.high.saturating_add(1),
+                        gap.low,
+                        self.backfill_max_messages,
+                    ))
                     .await?;
-                if !output.kind.is_indexable() {
-                    // Bots and personal accounts are dead ends, not searchable content.
-                    if existing.is_some() {
-                        self.engine.retire_peer(peer_id).await?;
-                    }
-                    return Ok(CrawlOutcome::Rejected(output.kind.label().into()));
-                }
-                // A secondary username of a channel we index under its primary handle.
-                if let Some(primary) = output.primary_username.clone() {
-                    if existing.is_some() {
-                        self.engine.retire_peer(peer_id).await?;
-                    }
-                    let _ = self
-                        .engine
-                        .storage()
-                        .enqueue_crawl_task(SnowballTarget::PublicUsername(primary.clone()).to_crawl_task("alias", 45, None))
-                        .await;
-                    return Ok(CrawlOutcome::Rejected(format!("alias_of:@{primary}")));
-                }
-                // A group (or post-less channel) shows no alias hint, so the same chat under
-                // another username is spotted by its card instead.
-                if let Twins::KeepOther(keep) = self.resolve_twins(&output.peer).await? {
-                    self.mark_duplicate(peer_id, existing.is_some(), &keep).await?;
-                    return Ok(CrawlOutcome::Rejected(format!("alias_of:@{keep}")));
-                }
-
-                let kind = output.kind;
-                let member_count = output.peer.member_count;
-                let src_peer_id = output.peer.id;
-                // Size gate before any (paid) review: automatic discovery skips tiny peers.
-                if !explicit && member_count < self.min_members_index {
-                    let verdict = Verdict::Reject(
-                        curation::RejectReason::TooSmall,
-                        format!("{member_count} members (< {})", self.min_members_index),
-                    );
-                    self.apply_verdict(peer_id, existing.is_some(), &verdict, "rules").await?;
-                    return Ok(CrawlOutcome::Rejected("too_small".into()));
-                }
-                let sample = PeerSample {
-                    username: uname.clone(),
-                    title: output.peer.title.clone(),
-                    about: output.peer.about.clone(),
-                    member_count,
-                    is_group: kind == AccountKind::Group,
-                    messages: output
-                        .documents
-                        .iter()
-                        .rev()
-                        .filter(|d| !d.body.trim().is_empty())
-                        .take(curation::SAMPLE_MESSAGES)
-                        .map(|d| d.body.clone())
-                        .collect(),
-                };
-                // 初筛依据：首屏抓取的 8 条样本帖（规则与 AI 的输入），随审核记录落库供后台审查。
-                let sample_posts: Vec<serde_json::Value> = output
+                let fetched_ids: Vec<i64> = backfill
                     .documents
                     .iter()
-                    .rev()
-                    .filter(|d| !d.body.trim().is_empty())
-                    .take(curation::SAMPLE_MESSAGES)
-                    .map(|d| {
-                        serde_json::json!({
-                            "body": d.body.chars().take(200).collect::<String>(),
-                            "views": d.views,
-                            "published_at": d.published_at,
-                            "kind": d.doc_kind.as_str(),
-                        })
-                    })
+                    .filter_map(|d| d.message_id)
                     .collect();
-                let is_full = is_full_stage;
-                let CurationOutcome { verdict, source: review_source, ai_adult, ai_json, rule_gate: rules_verdict } =
-                    self.curate(peer_id, &sample, false).await;
-                if let Verdict::Reject(reason, _) = &verdict {
-                    self.apply_verdict(peer_id, existing.is_some(), &verdict, review_source).await?;
-                    self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, review_source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts, &rules_verdict).await;
-                    return Ok(CrawlOutcome::Rejected(reason.code().into()));
+                let remaining = advance_crawl_gap(gap, &fetched_ids);
+                pending_gaps.retain(|g| *g != gap);
+                if let Some(remaining) = remaining {
+                    pending_gaps = merge_crawl_gaps(&pending_gaps, [remaining]);
                 }
-                // 只有 AI 初筛通过（G）或人工确认通过（F）才进入索引；规则通过但未接入 AI 时
-                // 保持待审核，不自动评级；AI/规则要求人工判断时保持待评级。
-                let approved_tier: Option<&str> = match &verdict {
-                    Verdict::Accept if is_full => Some("F"),
-                    Verdict::Accept if review_source == "ai" => Some("G"),
-                    Verdict::Accept if review_source == "admin" || review_source == "human_approved" => {
-                        Some(if is_full { "F" } else { "G" })
-                    }
-                    _ => None,
-                };
-                let held = approved_tier.is_none();
-                let effective_verdict = if held && matches!(verdict, Verdict::Accept) {
-                    Verdict::Review("规则通过，等待人工审核".to_string())
-                } else {
-                    verdict.clone()
-                };
-                // 浅收录（G）只抓首屏；人工确认后的全量收录（F）才抓历史。
-                let mut output = if is_full && !held {
-                    self.fetch
-                        .fetch_subject(FetchInput::public_history(
-                            uname.clone(),
-                            output,
-                            stop_at,
-                        ))
-                        .await?
-                } else {
-                    output
-                };
-                // F 完成策略：频道需有界历史完整翻完；群组只需主体档案+活跃指标。
-                // 未完成不写 F、不通知，任务记为 failed，由刷新循环按 full 重试。
-                if is_full && !held {
-                    let policy = CrawlCompletionPolicy::for_kind(kind);
-                    if !policy.satisfied(&output) {
-                        return Err(SousouError::Crawler(format!(
-                            "full collection incomplete for @{uname}: {policy:?}"
-                        )));
-                    }
-                }
-                // RI-03：刷新发现“旧水位 → 新首屏”之间的消息缺口时，做一次有界区间回填；
-                // 剩余缺口留在 checkpoint.pending_gaps，下次刷新继续。全量阶段清空缺口。
-                let mut pending_gaps = if is_full {
-                    Vec::new()
-                } else {
-                    checkpoint
-                        .as_ref()
-                        .map(|c| c.pending_gaps.clone())
-                        .unwrap_or_default()
-                };
-                if kind == AccountKind::Channel && !held && !is_full {
-                    let watermark = checkpoint.as_ref().map(|c| c.newest_cursor).unwrap_or(0);
-                    let observed: Vec<i64> = output
-                        .documents
-                        .iter()
-                        .filter_map(|d| d.message_id)
-                        .collect();
-                    if let Some(gap) = detect_message_gap(watermark, &observed) {
-                        pending_gaps = merge_crawl_gaps(&pending_gaps, [gap]);
-                    }
-                    if let Some(gap) = pending_gaps.last().copied() {
-                        let backfill = self
-                            .fetch
-                            .fetch_subject(FetchInput::public_backfill(
-                                uname.clone(),
-                                output.clone(),
-                                gap.high.saturating_add(1),
-                                gap.low,
-                                self.backfill_max_messages,
-                            ))
-                            .await?;
-                        let fetched_ids: Vec<i64> = backfill
-                            .documents
-                            .iter()
-                            .filter_map(|d| d.message_id)
-                            .collect();
-                        let remaining = advance_crawl_gap(gap, &fetched_ids);
-                        pending_gaps.retain(|g| *g != gap);
-                        if let Some(remaining) = remaining {
-                            pending_gaps = merge_crawl_gaps(&pending_gaps, [remaining]);
-                        }
-                        crate::incremental_sync::merge_backfill_output(&mut output, backfill);
-                    }
-                }
-                let checkpoint_to_commit = self.build_checkpoint(
-                    &checkpoint_key,
-                    &output,
-                    is_full,
-                    checkpoint.as_ref(),
-                    pending_gaps,
-                );
-                let peer_title = output.peer.title.clone();
+                crate::incremental_sync::merge_backfill_output(output, backfill);
+            }
+        }
+        Ok(pending_gaps)
+    }
 
-                let mut peer = output.peer.clone();
-                peer.is_nsfw |= ai_adult;
-                if held {
-                    peer.status = PEER_STATUS_HIDDEN.into();
-                    peer.tier = String::new();
-                    peer.tier_since = None;
-                } else if let Some(tier) = approved_tier {
-                    peer.status = PEER_STATUS_INDEXED.into();
-                    peer.tier = tier.to_string();
-                    peer.tier_since = Some(chrono::Utc::now());
-                }
-                let stored_peer = if let Some(tier) = approved_tier {
-                    let mut p = peer.clone();
-                    p.tier = tier.to_string();
-                    p.tier_since = Some(chrono::Utc::now());
-                    p
-                } else {
-                    let mut p = peer.clone();
-                    p.tier = String::new();
-                    p.tier_since = None;
-                    p
-                };
-                self.engine.ingest_peer(stored_peer).await?;
+    /// 发布一批文档并提交检查点；待人工审核（`held`）只回写检查点、不进索引。
+    async fn publish_subject(
+        &self,
+        checkpoint_key: &str,
+        output: &mut WebMirrorCrawlOutput,
+        approved_tier: Option<&'static str>,
+        held: bool,
+        checkpoint_to_commit: &CrawlCheckpoint,
+        lease: Option<&TaskLease>,
+    ) -> Result<usize> {
+        let mut docs: Vec<IndexedDocument> = std::mem::take(&mut output.documents)
+            .into_iter()
+            .map(|mut d| {
                 if let Some(tier) = approved_tier {
-                    let _ = self.engine.storage().set_peer_tier(peer_id, tier, Some(chrono::Utc::now())).await;
+                    d.tier = tier.to_string();
                 }
-                self.apply_verdict(peer_id, true, &effective_verdict, review_source).await?;
-                let admission = self.record_admission_result(peer_id, &uname, &output.peer, kind, &verdict, review_source, &ai_json, if is_full { "full" } else { "shallow" }, &sample_posts, &rules_verdict).await;
+                d
+            })
+            .collect();
+        if held {
+            // 待人工审核的主体不入索引，但已经完成本次巡检；检查点回写同样受租约围栏保护。
+            match self
+                .engine
+                .storage()
+                .upsert_crawl_checkpoint(checkpoint_to_commit, lease)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => warn!(
+                    "crawl task lease lost; checkpoint rejected for {checkpoint_key}"
+                ),
+                Err(e) => {
+                    warn!("could not update crawl checkpoint for {checkpoint_key}: {e}");
+                }
+            }
+            return Ok(0);
+        }
+        crate::incremental_sync::apply_pending_overlay(
+            self.engine.storage(),
+            checkpoint_key,
+            &mut docs,
+        )
+        .await?;
+        let outcome = self
+            .engine
+            .publish_documents_with_checkpoint(
+                docs,
+                Some(checkpoint_to_commit),
+                &self.node_id,
+                lease,
+            )
+            .await?;
+        // 回填/发布期间积压的删除或编辑在本批次发布后按序回放；
+        // 删除墓碑优先于本批次写入，回填后的旧数据不会再复活已删内容。
+        crate::incremental_sync::replay_subject_changes(
+            self.engine.as_ref(),
+            checkpoint_key,
+            &self.node_id,
+            lease,
+        )
+        .await?;
+        Ok(1 + outcome.stored)
+    }
 
-                // 全量入库：赌场 / 诈骗等有害帖子不再在这里预丢弃，由统一门禁分类、
-                // 默认隐藏并打标，保留为后续聚类风控的数据面。
-                let mut docs: Vec<IndexedDocument> = output
-                    .documents
-                    .into_iter()
-                    .map(|mut d| {
-                        if let Some(tier) = approved_tier {
-                            d.tier = tier.to_string();
-                        }
-                        d
+    /// F 完成后的扇出：转发图边、雪球候选、相似频道裂变。
+    async fn fan_out_public_subject(
+        &self,
+        uname: &str,
+        src_peer_id: i64,
+        kind: AccountKind,
+        member_count: i32,
+        forward_usernames: Vec<String>,
+        snowball_targets: Vec<SnowballTarget>,
+    ) {
+        // Record forward graph edges for TGCred PageRank!
+        for fwd_uname in forward_usernames {
+            let dst_id = deterministic_peer_id(&fwd_uname);
+            let _ = self
+                .engine
+                .storage()
+                .record_graph_edge(&GraphEdge {
+                    src_peer_id,
+                    dst_peer_id: dst_id,
+                    edge_kind: EdgeKind::Forward,
+                    weight: 1.0,
+                })
+                .await;
+        }
+
+        // D01：雪球候选统一进候选池（source=snowball_message，provider=上游 @username）。
+        // 这些候选由调度器立即转采集队列，因此直接标 queued，不等待人工 harvest。
+        let snowball_links = SnowballSource::links_from_targets(
+            "",
+            &format!("@{uname}"),
+            &snowball_targets,
+            "queued",
+        );
+        if !snowball_links.is_empty() {
+            let _ =
+                crate::discovery_queue::record_links(self.engine.storage(), &snowball_links).await;
+        }
+
+        // Snowball: queue every channel / group / article this one links to.
+        // Private invites need a resident MTProto account; without one they would
+        // only pile up as failures, and refresh crawls rediscover them later anyway.
+        let can_join_private = self.join_private_invites && self.mtproto_pool.active_count() > 0;
+        for sb in snowball_targets {
+            if matches!(sb, SnowballTarget::PrivateInviteHash(_)) && !can_join_private {
+                continue;
+            }
+            if let SnowballTarget::PublicUsername(dst) = &sb {
+                let _ = self
+                    .engine
+                    .storage()
+                    .record_graph_edge(&GraphEdge {
+                        src_peer_id,
+                        dst_peer_id: deterministic_peer_id(dst),
+                        edge_kind: EdgeKind::Link,
+                        weight: 0.5,
                     })
-                    .collect();
-                // 浅收录 G 建卡片 + 首屏；F 全量补齐历史；刷新命中缺口时会额外并入本轮回填文档。
-                let count = if !held {
-                    crate::incremental_sync::apply_pending_overlay(
-                        self.engine.storage(),
-                        &checkpoint_key,
-                        &mut docs,
-                    )
-                    .await?;
-                    match self
-                        .engine
-                        .publish_documents_with_checkpoint(
-                            docs,
-                            Some(&checkpoint_to_commit),
-                            &self.node_id,
-                            lease,
-                        )
-                        .await
-                    {
-                        Ok(outcome) => {
-                            // 回填/发布期间积压的删除或编辑在本批次发布后按序回放；
-                            // 删除墓碑优先于本批次写入，回填后的旧数据不会再复活已删内容。
-                            crate::incremental_sync::replay_subject_changes(
-                                self.engine.as_ref(),
-                                &checkpoint_key,
-                                &self.node_id,
-                                lease,
-                            )
-                            .await?;
-                            1 + outcome.stored
-                        }
-                        Err(e) => return Err(e),
-                    }
-                } else {
-                    // 待人工审核的主体不入索引，但已经完成本次巡检；检查点回写同样受租约围栏保护。
-                    match self
-                        .engine
-                        .storage()
-                        .upsert_crawl_checkpoint(&checkpoint_to_commit, lease)
-                        .await
-                    {
-                        Ok(true) => {}
-                        Ok(false) => warn!(
-                            "crawl task lease lost; checkpoint rejected for {checkpoint_key}"
-                        ),
-                        Err(e) => {
-                            warn!("could not update crawl checkpoint for {checkpoint_key}: {e}");
-                        }
-                    }
-                    0
-                };
-                // F 后置通知：只有全量/群档案完成事件发生后才通知提交人（人工通过不提前通知 F）。
-                // F 完成同时激活 Bot 管理员的增量监听（仅当 Bot 当前是管理员）。
-                if is_full && !held {
-                    self.notify_admission_approved(&admission, &peer_title).await;
-                    if sousou_core::collector::activate_subject_collection(
-                        self.engine.storage(),
-                        &uname,
-                    )
-                    .await
-                    {
-                        tracing::info!("collector activated for @{uname} after full collection");
-                    }
-                }
-                if held || !is_full {
-                    return Ok(CrawlOutcome::Indexed(count));
-                }
-                if review_source != "admin" && member_count < self.min_members_expand {
-                    return Ok(CrawlOutcome::Indexed(count));
-                }
-
-                // Record forward graph edges for TGCred PageRank!
-                for fwd_uname in output.forward_usernames {
-                    let dst_id = deterministic_peer_id(&fwd_uname);
-                    let _ = self
-                        .engine
-                        .storage()
-                        .record_graph_edge(&GraphEdge {
-                            src_peer_id,
-                            dst_peer_id: dst_id,
-                            edge_kind: EdgeKind::Forward,
-                            weight: 1.0,
-                        })
-                        .await;
-                }
-
-                // D01：雪球候选统一进候选池（source=snowball_message，provider=上游 @username）。
-                // 这些候选由调度器立即转采集队列，因此直接标 queued，不等待人工 harvest。
-                let snowball_links = SnowballSource::links_from_targets(
-                    "",
-                    &format!("@{uname}"),
-                    &output.snowball_targets,
-                    "queued",
-                );
-                if !snowball_links.is_empty() {
-                    let _ = crate::discovery_queue::record_links(
-                        self.engine.storage(),
-                        &snowball_links,
-                    )
                     .await;
-                }
+            }
+            let _ = self
+                .engine
+                .storage()
+                .enqueue_crawl_task(sb.to_crawl_task_typed(CrawlSource::Snowball, 40, None))
+                .await;
+        }
 
-                // Snowball: queue every channel / group / article this one links to.
-                // Private invites need a resident MTProto account; without one they would
-                // only pile up as failures, and refresh crawls rediscover them later anyway.
-                let can_join_private = self.join_private_invites && self.mtproto_pool.active_count() > 0;
-                for sb in output.snowball_targets {
-                    if matches!(sb, SnowballTarget::PrivateInviteHash(_)) && !can_join_private {
-                        continue;
-                    }
-                    if let SnowballTarget::PublicUsername(dst) = &sb {
+        // Channel 2: Official Telegram Similar Channels fission if MTProto pool is loaded
+        // Spent only on established channels: every lookup costs the account a
+        // resolveUsername plus a recommendations call against its flood budget.
+        if kind == AccountKind::Channel
+            && member_count >= SIMILAR_MIN_MEMBERS
+            && self.enable_similar_fission
+            && self.mtproto_pool.active_count() > 0
+        {
+            let request = DiscoveryRequest {
+                query: uname.to_string(),
+                keyword: None,
+                provider: Some(format!("@{uname}")),
+                target: None,
+                options: serde_json::Value::Null,
+                entity_urls: Vec::new(),
+            };
+            match self
+                .sources
+                .discover_one(&CrawlSource::SimilarChannels, &request)
+                .await
+            {
+                Ok(links) => {
+                    for mut link in links {
+                        // 立即转采集队列：候选池标 queued，避免后续 harvest 再转一次。
+                        link.harvest_state = "queued".to_string();
+                        let _ = self.engine.storage().record_discovery_link(&link).await;
+                        let sim_id = deterministic_peer_id(&link.username);
                         let _ = self
                             .engine
                             .storage()
                             .record_graph_edge(&GraphEdge {
                                 src_peer_id,
-                                dst_peer_id: deterministic_peer_id(dst),
-                                edge_kind: EdgeKind::Link,
-                                weight: 0.5,
+                                dst_peer_id: sim_id,
+                                edge_kind: EdgeKind::Recommendation,
+                                weight: 0.8,
                             })
                             .await;
-                    }
-                    let _ = self
-                        .engine
-                        .storage()
-                        .enqueue_crawl_task(sb.to_crawl_task_typed(CrawlSource::Snowball, 40, None))
-                        .await;
-                }
-
-                // Channel 2: Official Telegram Similar Channels fission if MTProto pool is loaded
-                // Spent only on established channels: every lookup costs the account a
-                // resolveUsername plus a recommendations call against its flood budget.
-                if kind == AccountKind::Channel
-                    && member_count >= SIMILAR_MIN_MEMBERS
-                    && self.enable_similar_fission
-                    && self.mtproto_pool.active_count() > 0
-                {
-                    let request = DiscoveryRequest {
-                        query: uname.clone(),
-                        keyword: None,
-                        provider: Some(format!("@{uname}")),
-                        target: None,
-                        options: serde_json::Value::Null,
-                        entity_urls: Vec::new(),
-                    };
-                    match self
-                        .sources
-                        .discover_one(&CrawlSource::SimilarChannels, &request)
-                        .await
-                    {
-                        Ok(links) => {
-                            for mut link in links {
-                                // 立即转采集队列：候选池标 queued，避免后续 harvest 再转一次。
-                                link.harvest_state = "queued".to_string();
-                                let _ = self.engine.storage().record_discovery_link(&link).await;
-                                let sim_id = deterministic_peer_id(&link.username);
-                                let _ = self
-                                    .engine
-                                    .storage()
-                                    .record_graph_edge(&GraphEdge {
-                                        src_peer_id,
-                                        dst_peer_id: sim_id,
-                                        edge_kind: EdgeKind::Recommendation,
-                                        weight: 0.8,
-                                    })
-                                    .await;
-                                let target = SnowballTarget::PublicUsername(link.username);
-                                let _ = self
-                                    .engine
-                                    .storage()
-                                    .enqueue_crawl_task(target.to_crawl_task_typed(
-                                        CrawlSource::SimilarChannels,
-                                        55,
-                                        None,
-                                    ))
-                                    .await;
-                            }
-                        }
-                        Err(e) => warn!("similar channel adapter failed for @{uname}: {e}"),
+                        let target = SnowballTarget::PublicUsername(link.username);
+                        let _ = self
+                            .engine
+                            .storage()
+                            .enqueue_crawl_task(target.to_crawl_task_typed(
+                                CrawlSource::SimilarChannels,
+                                55,
+                                None,
+                            ))
+                            .await;
                     }
                 }
-
-                Ok(CrawlOutcome::Indexed(count))
-            }
-            SnowballTarget::PrivateInviteHash(hash) => {
-                if !self.join_private_invites {
-                    return Ok(CrawlOutcome::Rejected("private_invites_disabled".into()));
-                }
-                if self.mtproto_pool.active_count() == 0 {
-                    return Ok(CrawlOutcome::Rejected("needs_mtproto_account".into()));
-                }
-                // Channel 3: Gated <450 resident private group pool
-                let peer = self
-                    .fetch
-                    .fetch_peer(FetchInput::private_invite(hash.clone()))
-                    .await?;
-                self.engine.ingest_peer(peer).await?;
-                Ok(CrawlOutcome::Indexed(1))
-            }
-            SnowballTarget::TelegraphUrl(url) => {
-                let doc = self
-                    .fetch
-                    .fetch_document(FetchInput::article(url, 0, "Telegraph 专栏"))
-                    .await?;
-                self.engine.ingest_document(doc).await?;
-                Ok(CrawlOutcome::Indexed(1))
+                Err(e) => warn!("similar channel adapter failed for @{uname}: {e}"),
             }
         }
+    }
+
+    async fn process_private_invite(&self, hash: &str) -> Result<CrawlOutcome> {
+        if !self.join_private_invites {
+            return Ok(CrawlOutcome::Rejected("private_invites_disabled".into()));
+        }
+        if self.mtproto_pool.active_count() == 0 {
+            return Ok(CrawlOutcome::Rejected("needs_mtproto_account".into()));
+        }
+        // Channel 3: Gated <450 resident private group pool
+        let peer = self
+            .fetch
+            .fetch_peer(FetchInput::private_invite(hash.to_string()))
+            .await?;
+        self.engine.ingest_peer(peer).await?;
+        Ok(CrawlOutcome::Indexed(1))
+    }
+
+    async fn process_article(&self, url: &str) -> Result<CrawlOutcome> {
+        let doc = self
+            .fetch
+            .fetch_document(FetchInput::article(url.to_string(), 0, "Telegraph 专栏"))
+            .await?;
+        self.engine.ingest_document(doc).await?;
+        Ok(CrawlOutcome::Indexed(1))
     }
 
     fn build_checkpoint(
@@ -1364,4 +1438,75 @@ impl ThreeChannelCrawler {
             }
         });
     }
+}
+
+/// 初筛输入：样本帖（规则/AI 共用）+ 存库用的样本摘要（后台审核抽屉「初筛依据」）。
+fn build_sample(
+    uname: &str,
+    output: &WebMirrorCrawlOutput,
+) -> (PeerSample, Vec<serde_json::Value>) {
+    let sample = PeerSample {
+        username: uname.to_string(),
+        title: output.peer.title.clone(),
+        about: output.peer.about.clone(),
+        member_count: output.peer.member_count,
+        is_group: output.kind == AccountKind::Group,
+        messages: output
+            .documents
+            .iter()
+            .rev()
+            .filter(|d| !d.body.trim().is_empty())
+            .take(curation::SAMPLE_MESSAGES)
+            .map(|d| d.body.clone())
+            .collect(),
+    };
+    // 初筛依据：首屏抓取的 8 条样本帖（规则与 AI 的输入），随审核记录落库供后台审查。
+    let sample_posts: Vec<serde_json::Value> = output
+        .documents
+        .iter()
+        .rev()
+        .filter(|d| !d.body.trim().is_empty())
+        .take(curation::SAMPLE_MESSAGES)
+        .map(|d| {
+            serde_json::json!({
+                "body": d.body.chars().take(200).collect::<String>(),
+                "views": d.views,
+                "published_at": d.published_at,
+                "kind": d.doc_kind.as_str(),
+            })
+        })
+        .collect();
+    (sample, sample_posts)
+}
+
+/// 只有 AI 初筛通过（G）或人工确认通过（F）才进入索引；规则通过但未接入 AI 时
+/// 保持待审核，不自动评级；AI/规则要求人工判断时保持待评级。
+fn approve_tier(verdict: &Verdict, review_source: &str, is_full: bool) -> Option<&'static str> {
+    match verdict {
+        Verdict::Accept if is_full => Some("F"),
+        Verdict::Accept if review_source == "ai" => Some("G"),
+        Verdict::Accept if review_source == "admin" || review_source == "human_approved" => {
+            Some(if is_full { "F" } else { "G" })
+        }
+        _ => None,
+    }
+}
+
+/// 主体落库前的状态投影：被 hold 的隐藏、有评级的位置 indexed；`is_nsfw` 叠加 AI 判定。
+fn indexed_peer_state(peer: &TgPeer, ai_adult: bool, approved_tier: Option<&str>) -> TgPeer {
+    let mut p = peer.clone();
+    p.is_nsfw |= ai_adult;
+    match approved_tier {
+        Some(tier) => {
+            p.status = PEER_STATUS_INDEXED.into();
+            p.tier = tier.to_string();
+            p.tier_since = Some(chrono::Utc::now());
+        }
+        None => {
+            p.status = PEER_STATUS_HIDDEN.into();
+            p.tier = String::new();
+            p.tier_since = None;
+        }
+    }
+    p
 }
