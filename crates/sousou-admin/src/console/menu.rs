@@ -57,8 +57,10 @@ fn system_bot_usernames(st: &AdminState, instances: &[BotInstance]) -> BTreeSet<
 }
 
 /// 当前菜单的绑定/受影响 BOT：
+///
 /// - `bound_bots` = 直接绑定该菜单的系统 BOT（env + DB）；
 /// - `affected_bots` = `bound_bots` + 父 BOT 落在 `bound_bots` 里的克隆 BOT。
+///
 /// 两者都按用户名排序去重。
 async fn bound_and_affected_bots(st: &AdminState, menu_id: i64) -> (Vec<String>, Vec<String>) {
     let instances = st.engine.storage.list_bot_instances().await.unwrap_or_default();

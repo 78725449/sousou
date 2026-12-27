@@ -113,10 +113,10 @@ async fn candidate_menu(ctx: &BotRuntimeContext, owner_self: &str, main: &str) -
         owners.push(main.to_string());
     }
     for key in &owners {
-        if let Ok(Some(menu_id)) = ctx.engine.storage.get_bot_menu_binding(key).await {
-            if let Some(menu) = ctx.engine.storage.get_menu(menu_id).await.ok().flatten() {
-                return Some(menu);
-            }
+        if let Ok(Some(menu_id)) = ctx.engine.storage.get_bot_menu_binding(key).await
+            && let Some(menu) = ctx.engine.storage.get_menu(menu_id).await.ok().flatten()
+        {
+            return Some(menu);
         }
     }
     // 无绑定 → 最早创建的菜单（主菜单）。
@@ -130,33 +130,32 @@ pub async fn resolve_effective_menu(ctx: &BotRuntimeContext, mode: MenuMode) -> 
     let candidate = candidate_menu(ctx, &owner_self, &main).await;
 
     // a) 候选菜单按 mode 解析成功 → 直接生效。
-    if let Some(menu) = &candidate {
-        if let Some((doc, revision, brand, menu_id)) = effective_from_menu(menu, mode) {
-            return EffectiveMenu {
-                owner_system_bot: owner,
-                menu_id: Some(menu_id),
-                revision,
-                doc,
-                brand,
-                is_fallback: false,
-            };
-        }
+    if let Some(menu) = &candidate
+        && let Some((doc, revision, brand, menu_id)) = effective_from_menu(menu, mode)
+    {
+        return EffectiveMenu {
+            owner_system_bot: owner,
+            menu_id: Some(menu_id),
+            revision,
+            doc,
+            brand,
+            is_fallback: false,
+        };
     }
 
     // b) 候选 doc 无效且候选不是主菜单 → 回退主菜单（第一条）同 mode 解析。
-    if let Some(main_menu) = first_menu(ctx).await {
-        if candidate.as_ref().map(|m| m.id) != Some(main_menu.id) {
-            if let Some((doc, revision, brand, menu_id)) = effective_from_menu(&main_menu, mode) {
-                return EffectiveMenu {
-                    owner_system_bot: main,
-                    menu_id: Some(menu_id),
-                    revision,
-                    doc,
-                    brand,
-                    is_fallback: true,
-                };
-            }
-        }
+    if let Some(main_menu) = first_menu(ctx).await
+        && candidate.as_ref().map(|m| m.id) != Some(main_menu.id)
+        && let Some((doc, revision, brand, menu_id)) = effective_from_menu(&main_menu, mode)
+    {
+        return EffectiveMenu {
+            owner_system_bot: main,
+            menu_id: Some(menu_id),
+            revision,
+            doc,
+            brand,
+            is_fallback: true,
+        };
     }
 
     // c) 都没有：空 MenuDoc + 候选菜单的品牌（没有菜单则 Brand::default()）。

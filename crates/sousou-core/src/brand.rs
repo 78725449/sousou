@@ -84,23 +84,20 @@ pub async fn brand_for_bot(
     bot_username: &str,
 ) -> Brand {
     let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
-    if let Ok(Some(menu_id)) = storage.get_bot_menu_binding(&key).await {
-        if let Ok(Some(menu)) = storage.get_menu(menu_id).await {
-            return menu.brand();
-        }
+    if let Ok(Some(menu_id)) = storage.get_bot_menu_binding(&key).await
+        && let Ok(Some(menu)) = storage.get_menu(menu_id).await
+    {
+        return menu.brand();
     }
-    if let Ok(Some(inst)) = storage.get_bot_instance(&key).await {
-        if let Some(parent) = inst
+    if let Ok(Some(inst)) = storage.get_bot_instance(&key).await
+        && let Some(parent) = inst
             .parent_bot_username
             .as_deref()
             .map(|p| p.trim().trim_start_matches('@').to_ascii_lowercase())
-        {
-            if let Ok(Some(menu_id)) = storage.get_bot_menu_binding(&parent).await {
-                if let Ok(Some(menu)) = storage.get_menu(menu_id).await {
-                    return menu.brand();
-                }
-            }
-        }
+        && let Ok(Some(menu_id)) = storage.get_bot_menu_binding(&parent).await
+        && let Ok(Some(menu)) = storage.get_menu(menu_id).await
+    {
+        return menu.brand();
     }
     primary_brand(storage).await
 }

@@ -1,6 +1,8 @@
 # Bot 资料契约（Bot Profile Contract）
 
 > 2026-12-18 锁定。主 Bot 与未来用户克隆的子 Bot 共用同一份资料模型：`crates/sousou-bot/src/profile.rs`。
+>
+> **2026-12-27 更新**：品牌 = 菜单（`menus.brand_name`），`latin` / `backup_bot` 已删除；模板里 `{英文}` / `{备用}` 仅作兼容（分别展开为品牌名 / 空串）。资料按每个 BOT 自己的菜单品牌解析（`brand_for_bot`）。
 > 目的：一方面让编排工作台可点击手机顶部头像/标题查看并配置「Telegram 资料页」，另一方面为推广列表中用户自建机器人建立统一资料要求（强制名称/签名、对齐校验、收益发放与改资料后能力禁用）。
 
 ## 1. Telegram 侧能力边界（哪些能通过 Bot API 设置）
@@ -21,9 +23,9 @@
 
 ## 2. 数据模型与存储
 
-`BotProfile { name, short_description, description }` 保存**模板**（支持 `{品牌}` `{英文}` `{频道}` `{备用}` 及英文别名 `{brand}` `{latin}` `{channel}` `{backup}`），设置 key：
+`BotProfile { name, short_description, description }` 保存**模板**（支持 `{品牌}` `{频道}` 及英文别名 `{brand}` `{channel}`；`{英文}`/`{latin}` 兼容展开为品牌名、`{备用}`/`{backup}` 展开为空串），设置 key：
 
-- `bot_profile_name`（默认 `{英文}{品牌}`, 上限 64 字符）
+- `bot_profile_name`（默认 `{品牌}`, 上限 64 字符）
 - `bot_profile_short_description`（默认 `🔍 发送关键词，寻找群组、频道与视频 · {品牌}`, 上限 120 字符）
 - `bot_profile_description`（默认品牌版全网搜索说明, 上限 512 字符）
 
@@ -41,7 +43,7 @@
 
 ## 4. 克隆 Bot 的资料约束（后续推广列表 / 收益判定复用）
 
-- 用户克隆 BOT 运行同一份后端能力；名称可自定义但必须包含品牌关键词（`brand.name` 或 `brand.latin`，大小写不敏感），简介与描述由平台**强制沿用全局模板**：
+- 用户克隆 BOT 运行同一份后端能力；名称可自定义但必须包含当前菜单品牌名（`brand.name`，大小写不敏感），简介与描述由平台**强制沿用全局模板**：
   1. 名称校验：`profile::validate_sub_bot_name`；默认名 `default_sub_bot_name`（`{品牌}助手`）。不符合关键词约束直接拒绝；
   2. 期望资料：`profile::named_profile(&global_profile, &brand, &bot_name)`（名称取实例名，简介/描述取全局 `BotProfile` 模板）；
   3. 系统级 BOT 由后台手动添加 Token（受益人为品牌名），用户克隆 BOT 只在系统级 BOT 根菜单最后一行「克隆机器人」对话中接收 Token（发送者 uid 即受益人与 owner）；绑定通过 `sub_bot::bind_bot_instance` 推送 `profile::push_to_token`；

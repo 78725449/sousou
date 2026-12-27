@@ -40,22 +40,19 @@ pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
         .or_else(|| st.config.bot_endpoints.first())
         .map(|b| b.username.clone());
     let mut menu_doc = Value::Null;
-    if let Some(bot) = bot_username.as_deref() {
-        if let Some(menu_id) = st.engine.storage.get_bot_menu_binding(bot).await? {
-            if let Some(menu) = st.engine.storage.get_menu(menu_id).await? {
-                if let Some(doc) = menu.published_doc {
-                    menu_doc = doc;
-                }
-            }
-        }
+    if let Some(bot) = bot_username.as_deref()
+        && let Some(menu_id) = st.engine.storage.get_bot_menu_binding(bot).await?
+        && let Some(menu) = st.engine.storage.get_menu(menu_id).await?
+        && let Some(doc) = menu.published_doc
+    {
+        menu_doc = doc;
     }
-    if menu_doc.is_null() {
+    if menu_doc.is_null()
         // 主 BOT 未绑定（或该菜单还没发布过）：回退到最早创建的菜单（主菜单）的已发布文档。
-        if let Some(menu) = st.engine.storage.list_menus().await?.into_iter().next() {
-            if let Some(doc) = menu.published_doc {
-                menu_doc = doc;
-            }
-        }
+        && let Some(menu) = st.engine.storage.list_menus().await?.into_iter().next()
+        && let Some(doc) = menu.published_doc
+    {
+        menu_doc = doc;
     }
     Ok(Json(json!({ "menu_doc": menu_doc, "ranking_defs": defs, "bot_username": bot_username })))
 }

@@ -176,6 +176,7 @@ fn preview_bot_context(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn preview_bot_menu_root(
     engine: Arc<SearchEngine>,
     payment: Option<Arc<sousou_payments::PaymentService>>,
@@ -413,6 +414,7 @@ async fn render_preview_search(ctx: &BotRuntimeContext, req: &SearchRequest, qid
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn simulate_bot_message(
     engine: Arc<SearchEngine>,
     payment: Option<Arc<sousou_payments::PaymentService>>,
@@ -457,6 +459,7 @@ pub async fn simulate_bot_message(
     Some(preview_page_view(&page))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn simulate_bot_search_callback(
     engine: Arc<SearchEngine>,
     payment: Option<Arc<sousou_payments::PaymentService>>,

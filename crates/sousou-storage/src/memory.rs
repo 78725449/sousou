@@ -4778,7 +4778,7 @@ impl StorageRepository for MemoryStorage {
 
     async fn list_menus(&self) -> Result<Vec<Menu>> {
         let mut out = self.menus.read().clone();
-        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out.sort_by_key(|m| m.id);
         Ok(out)
     }
 

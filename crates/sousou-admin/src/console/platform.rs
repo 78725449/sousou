@@ -28,12 +28,11 @@ pub(super) struct BotSimulateReq {
 /// 手机模拟器的渲染身份：该菜单的第一个绑定 BOT，否则 env 第一个 BOT，再否则占位名。
 async fn simulate_username(st: &AdminState, menu_id: Option<i64>) -> String {
     let clean = |raw: &str| raw.trim().trim_start_matches('@').to_ascii_lowercase();
-    if let Some(id) = menu_id {
-        if let Ok(rows) = st.engine.storage.list_bot_menu_bindings().await {
-            if let Some((username, _)) = rows.into_iter().find(|(_, mid)| *mid == id) {
-                return username;
-            }
-        }
+    if let Some(id) = menu_id
+        && let Ok(rows) = st.engine.storage.list_bot_menu_bindings().await
+        && let Some((username, _)) = rows.into_iter().find(|(_, mid)| *mid == id)
+    {
+        return username;
     }
     st.config
         .bot_endpoints
