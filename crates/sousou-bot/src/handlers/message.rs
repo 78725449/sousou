@@ -84,7 +84,7 @@ pub(super) async fn handle_message(
     msg: Message,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
-    let ctx = live_ctx(ctx);
+    let ctx = live_ctx(ctx).await;
     // 用户克隆 BOT 工作中第一步：校验名称/签名/描述，违规立即停用并通知受益人。
     if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
         return Ok(());

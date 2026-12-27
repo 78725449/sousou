@@ -105,8 +105,10 @@ fn env_bot_json(
 
 fn sub_bot_policy_json(brand: &sousou_core::brand::Brand) -> Value {
     json!({
-        "brand": { "name": brand.name, "latin": brand.latin },
-        "name_keywords": [brand.name, brand.latin],
+        // 品牌只剩品牌名（§1：品牌只有 name / official_channel / menu_button），
+        // 子 BOT 名称关键词 = 品牌名。
+        "brand": { "name": brand.name },
+        "name_keywords": [brand.name],
         "default_name": sousou_core::bot_profile::default_sub_bot_name(brand),
         "max_per_user": sousou_core::bot_profile::MAX_SUB_BOTS_PER_USER,
         "token_encryption_configured": std::env::var(sousou_core::token_crypto::TOKEN_ENC_KEY_ENV)
@@ -155,7 +157,8 @@ async fn rename_sub_bot_instance(
     inst: &BotInstance,
     raw_name: &str,
 ) -> std::result::Result<BotInstance, ApiError> {
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    // 名称关键词按该 BOT 自己的品牌（BOT → 绑定 → 菜单 → 品牌）。
+    let brand = sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), &inst.bot_username).await;
     let name = sousou_core::bot_profile::validate_sub_bot_name(raw_name, &brand)
         .map_err(ApiError::bad_request)?;
     let mut next = inst.clone();
@@ -206,6 +209,111 @@ pub(super) struct BotInstancesQuery {
     pub source: Option<String>,
 }
 
+/// `bot_username` 归一化：去空白、去 @、小写（与存储层 bindings 的 key 一致）。
+fn norm_bot(username: &str) -> String {
+    username.trim().trim_start_matches('@').to_ascii_lowercase()
+}
+
+/// 主 BOT = env 第一个 BOT（§9.3，小写去 @）。
+fn main_bot_username(st: &AdminState) -> String {
+    st.config
+        .bot_endpoints
+        .first()
+        .map(|b| norm_bot(&b.username))
+        .unwrap_or_default()
+}
+
+/// 系统 BOT 用户名集合：env `bot_endpoints` + DB 系统实例（`owner_tg_uid.is_none()`）。
+fn system_bot_names(st: &AdminState, instances: &[BotInstance]) -> std::collections::BTreeSet<String> {
+    st.config
+        .bot_endpoints
+        .iter()
+        .map(|b| norm_bot(&b.username))
+        .chain(
+            instances
+                .iter()
+                .filter(|i| i.owner_tg_uid.is_none())
+                .map(|i| norm_bot(&i.bot_username)),
+        )
+        .filter(|u| !u.is_empty())
+        .collect()
+}
+
+/// 菜单列解析所需的快照（每行共用，避免逐行查库）。
+struct MenuColumns {
+    /// 全部菜单 `id → brand_name`。
+    names: HashMap<i64, String>,
+    /// 全部绑定 `bot_username → menu_id`。
+    bindings: HashMap<String, i64>,
+    /// 系统菜单：`list_menus().first()` 的 id（无菜单则 None）。
+    primary_id: Option<i64>,
+    /// 主 BOT 用户名。
+    main_bot: String,
+    /// 系统 BOT 用户名集合。
+    systems: std::collections::BTreeSet<String>,
+}
+
+impl MenuColumns {
+    async fn load(st: &AdminState, instances: &[BotInstance]) -> Self {
+        let menus = st.engine.storage.list_menus().await.unwrap_or_default();
+        let bindings = st
+            .engine
+            .storage
+            .list_bot_menu_bindings()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<HashMap<String, i64>>();
+        let names = menus.iter().map(|m| (m.id, m.brand_name.clone())).collect();
+        Self {
+            names,
+            bindings,
+            primary_id: menus.first().map(|m| m.id),
+            main_bot: main_bot_username(st),
+            systems: system_bot_names(st, instances),
+        }
+    }
+
+    fn name_of(&self, menu_id: Option<i64>) -> Option<String> {
+        menu_id.and_then(|id| self.names.get(&id).cloned())
+    }
+
+    /// (menu_id, menu_name, menu_inherited_from)，规则见契约 §9.3。
+    fn resolve(&self, instance: Option<&BotInstance>, username: &str) -> (Option<i64>, Option<String>, Option<String>) {
+        let username = norm_bot(username);
+        let is_clone = instance.is_some_and(|i| i.owner_tg_uid.is_some());
+        if is_clone {
+            let owner = instance
+                .and_then(|i| i.parent_bot_username.as_deref())
+                .map(norm_bot)
+                .filter(|p| self.systems.contains(p))
+                .unwrap_or_else(|| self.main_bot.clone());
+            let menu_id = self.bindings.get(&owner).copied().or(self.primary_id);
+            let inherited = if owner.is_empty() { None } else { Some(owner) };
+            return (menu_id, self.name_of(menu_id), inherited);
+        }
+        // 系统 BOT：有绑定用绑定，否则继承主菜单（最早创建的菜单）。
+        if let Some(menu_id) = self.bindings.get(&username).copied() {
+            return (Some(menu_id), self.name_of(Some(menu_id)), None);
+        }
+        let menu_id = self.primary_id;
+        let inherited = if self.main_bot.is_empty() || self.main_bot == username {
+            None
+        } else {
+            Some(self.main_bot.clone())
+        };
+        (menu_id, self.name_of(menu_id), inherited)
+    }
+}
+
+fn insert_menu_columns(row: &mut Value, cols: &(Option<i64>, Option<String>, Option<String>)) {
+    if let Some(obj) = row.as_object_mut() {
+        obj.insert("menu_id".to_string(), json!(cols.0));
+        obj.insert("menu_name".to_string(), json!(cols.1));
+        obj.insert("menu_inherited_from".to_string(), json!(cols.2));
+    }
+}
+
 fn bot_active_count(map: &HashMap<String, i64>, username: &str) -> i64 {
     map.get(&username.trim().trim_start_matches('@').to_ascii_lowercase())
         .copied()
@@ -218,7 +326,9 @@ pub(super) async fn admin_list_cloned_bots(
     State(st): State<AdminState>,
     Query(query): Query<BotInstancesQuery>,
 ) -> ApiResult {
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let brand = sousou_core::brand::primary_brand(st.engine.storage.as_ref()).await;
+    // 克隆 BOT 无有效父 BOT 时回退主 BOT（§9.3）。
+    let main_bot_name = main_bot_username(&st);
     let active = st
         .engine
         .storage
@@ -239,24 +349,8 @@ pub(super) async fn admin_list_cloned_bots(
     let instances = st.engine.storage.list_bot_instances().await?;
     let owners: Vec<i64> = instances.iter().filter_map(|i| i.owner_tg_uid).collect();
     let profiles = user_profiles_map(&st, &owners).await;
-    let main_bot = st
-        .config
-        .bot_endpoints
-        .first()
-        .map(|b| b.username.trim().trim_start_matches('@').to_ascii_lowercase())
-        .unwrap_or_default();
-    let system_names: std::collections::HashSet<String> = st
-        .config
-        .bot_endpoints
-        .iter()
-        .map(|b| b.username.trim().trim_start_matches('@').to_ascii_lowercase())
-        .chain(
-            instances
-                .iter()
-                .filter(|i| i.owner_tg_uid.is_none())
-                .map(|i| i.bot_username.to_ascii_lowercase()),
-        )
-        .collect();
+    let menu_cols = MenuColumns::load(&st, &instances).await;
+    let system_names = &menu_cols.systems;
 
     let source_filter = query.source.as_deref().and_then(|v| v.trim().parse::<i64>().ok());
     let needle = query
@@ -288,13 +382,14 @@ pub(super) async fn admin_list_cloned_bots(
             bot_active_count(&active, &i.bot_username),
             last_active,
         );
+        insert_menu_columns(&mut row, &menu_cols.resolve(Some(i), &i.bot_username));
         let profile = profiles.get(&owner);
         let parent = i
             .parent_bot_username
             .as_deref()
             .map(|p| p.trim().trim_start_matches('@').to_ascii_lowercase())
             .filter(|p| system_names.contains(p))
-            .unwrap_or_else(|| main_bot.clone());
+            .unwrap_or_else(|| main_bot_name.clone());
         let channel_title = instances
             .iter()
             .find(|x| x.owner_tg_uid.is_none() && x.bot_username.eq_ignore_ascii_case(&parent))
@@ -371,7 +466,7 @@ pub(super) async fn admin_bot_instance_growth(
         .clamp(1, 30);
     let cleaned = username.trim().trim_start_matches('@');
     let growth = st.engine.storage.bot_daily_growth(cleaned, days).await?;
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let brand = sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), cleaned).await;
     let known = st.config.bot_endpoints.iter().any(|b| b.username.eq_ignore_ascii_case(cleaned))
         || st.engine.storage.get_bot_instance(cleaned).await.ok().flatten().is_some();
     if !known {
@@ -389,7 +484,7 @@ pub(super) async fn admin_list_bot_instances(
     State(st): State<AdminState>,
     Query(query): Query<BotInstancesQuery>,
 ) -> ApiResult {
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let brand = sousou_core::brand::primary_brand(st.engine.storage.as_ref()).await;
     // 活跃用户 = 近 7 天在该 BOT 渠道有搜索任务的去重用户数（搜索任务台账）。
     let active = st
         .engine
@@ -409,31 +504,48 @@ pub(super) async fn admin_list_bot_instances(
             .copied()
     };
     let instances = st.engine.storage.list_bot_instances().await?;
+    let menu_cols = MenuColumns::load(&st, &instances).await;
+    // 每行按自己的 BOT 品牌（BOT → 绑定 → 菜单 → 品牌）解析受益人名。
+    let mut env_brands: HashMap<String, sousou_core::brand::Brand> = HashMap::new();
+    for ep in &st.config.bot_endpoints {
+        env_brands.insert(
+            norm_bot(&ep.username),
+            sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), &ep.username).await,
+        );
+    }
     let mut all_rows: Vec<Value> = st
         .config
         .bot_endpoints
         .iter()
         .map(|ep| {
-            env_bot_json(
+            let row_brand = env_brands
+                .get(&norm_bot(&ep.username))
+                .unwrap_or(&brand);
+            let mut row = env_bot_json(
                 ep,
-                &brand,
+                row_brand,
                 bot_active_count(&active, &ep.username),
                 last_task_for(&ep.username),
-            )
+            );
+            insert_menu_columns(&mut row, &menu_cols.resolve(None, &ep.username));
+            row
         })
         .collect();
-    all_rows.extend(instances.iter().map(|i| {
+    for i in &instances {
         let last_active = match (i.last_seen_at, last_task_for(&i.bot_username)) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
-        bot_instance_json(
+        let row_brand = sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), &i.bot_username).await;
+        let mut row = bot_instance_json(
             i,
-            &brand,
+            &row_brand,
             bot_active_count(&active, &i.bot_username),
             last_active,
-        )
-    }));
+        );
+        insert_menu_columns(&mut row, &menu_cols.resolve(Some(i), &i.bot_username));
+        all_rows.push(row);
+    }
 
     // 选项基于过滤前的全量列表，便于用户切换筛选条件。
     let mut channels: Vec<String> = Vec::new();
@@ -586,7 +698,7 @@ pub(super) async fn admin_bind_bot_instance(
     )
     .await
     .map_err(bind_error_to_api)?;
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let brand = sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), &inst.bot_username).await;
     audit(
         &st,
         "bot_instance.bind_system",
@@ -604,7 +716,7 @@ pub(super) async fn admin_rename_bot_instance(
 ) -> ApiResult {
     let inst = owned_sub_bot(&st, &username, None).await?;
     let updated = rename_sub_bot_instance(&st, &inst, &req.name).await?;
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let brand = sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), &updated.bot_username).await;
     audit(
         &st,
         "bot_instance.rename",
@@ -663,7 +775,7 @@ pub(super) async fn admin_sync_bot_instance_profile(
     Path(username): Path<String>,
 ) -> ApiResult {
     let inst = owned_sub_bot(&st, &username, None).await?;
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let brand = sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), &inst.bot_username).await;
     let name = sousou_core::bot_profile::validate_sub_bot_name(&inst.bot_name, &brand)
         .map_err(ApiError::bad_request)?;
     let token = sousou_core::token_crypto::decrypt_token(&inst.token_cipher)
@@ -703,7 +815,7 @@ pub async fn webapp_list_bots(headers: HeaderMap, State(st): State<AdminState>) 
             "missing or invalid Telegram initData",
         ));
     };
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let brand = sousou_core::brand::primary_brand(st.engine.storage.as_ref()).await;
     let instances = st.engine.storage.list_bot_instances().await?;
     let mine: Vec<&BotInstance> = instances
         .iter()
@@ -733,7 +845,7 @@ pub async fn webapp_rename_bot(
     };
     let inst = owned_sub_bot(&st, &username, Some(session.uid)).await?;
     let updated = rename_sub_bot_instance(&st, &inst, &req.name).await?;
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let brand = sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), &updated.bot_username).await;
     Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated, &brand, 0, None) })))
 }
 
@@ -790,7 +902,7 @@ pub(super) struct BotProfileReq {
 /// Bot 资料页配置（Bot API: setMyName / setMyShortDescription / setMyDescription）。
 /// 与未来用户克隆 Bot 共用同一份 `sousou_core::bot_profile::BotProfile` 契约。
 pub(super) async fn admin_get_bot_profile(State(st): State<AdminState>) -> ApiResult {
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let brand = sousou_core::brand::primary_brand(st.engine.storage.as_ref()).await;
     let profile = sousou_core::bot_profile::load_from_storage(st.engine.storage.as_ref()).await;
     let resolved = profile.resolved(&brand);
     let username = st
@@ -830,21 +942,25 @@ pub(super) async fn admin_set_bot_profile(
             st.engine.storage.put_setting(key, &stored).await?;
         }
     }
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    // 主品牌只用于响应里的默认解析结果；推送时每个 BOT 用自己的品牌。
+    let brand = sousou_core::brand::primary_brand(st.engine.storage.as_ref()).await;
     let profile = sousou_core::bot_profile::load_from_storage(st.engine.storage.as_ref()).await;
     let resolved = profile.resolved(&brand);
     let mut synced = 0usize;
     let mut errors = Vec::new();
+    // env BOT：逐个按 brand_for_bot 解析品牌再下发（BOT → 绑定 → 菜单 → 品牌）。
     for ep in &st.config.bot_endpoints {
         if ep.token.trim().is_empty() {
             continue;
         }
-        match sousou_bot::admin_api::push_to_token(&ep.token, &resolved).await {
+        let ep_brand = sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), &ep.username).await;
+        let ep_resolved = profile.resolved(&ep_brand);
+        match sousou_bot::admin_api::push_to_token(&ep.token, &ep_resolved).await {
             Ok(()) => synced += 1,
             Err(e) => errors.push(format!("@{}: {}", ep.username, e)),
         }
     }
-    // 子 Bot：名称保留各自自定义名，简介/描述强制跟随平台模板。
+    // 子 Bot：名称保留各自自定义名，简介/描述强制跟随平台模板（按各自品牌展开）。
     if let Ok(instances) = st.engine.storage.list_bot_instances().await {
         for inst in instances.into_iter().filter(|i| i.is_active) {
             let Ok(token) = sousou_core::token_crypto::decrypt_token(&inst.token_cipher) else {
@@ -854,7 +970,9 @@ pub(super) async fn admin_set_bot_profile(
                 );
                 continue;
             };
-            let name = match sousou_core::bot_profile::validate_sub_bot_name(&inst.bot_name, &brand) {
+            let inst_brand =
+                sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), &inst.bot_username).await;
+            let name = match sousou_core::bot_profile::validate_sub_bot_name(&inst.bot_name, &inst_brand) {
                 Ok(name) => name,
                 Err(e) => {
                     errors.push(format!("@{}: {e}", inst.bot_username));
@@ -871,7 +989,7 @@ pub(super) async fn admin_set_bot_profile(
                     continue;
                 }
             };
-            let expected = sousou_core::bot_profile::named_profile(&profile, &brand, &name);
+            let expected = sousou_core::bot_profile::named_profile(&profile, &inst_brand, &name);
             match sousou_bot::admin_api::push_to_token(&token, &expected).await {
                 Ok(()) => {
                     synced += 1;
@@ -898,5 +1016,68 @@ pub(super) async fn admin_set_bot_profile(
         "resolved": resolved,
         "synced": synced,
         "errors": errors,
+    })))
+}
+
+// ----------------------------------------------------------------------------
+// 菜单绑定（菜单 = 品牌）：系统 BOT 选菜单，克隆 BOT 跟随父 BOT。
+// ----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub(super) struct BotMenuBindReq {
+    #[serde(default)]
+    pub menu_id: Option<i64>,
+}
+
+/// `POST /api/admin/bot-instances/{username}/menu`：给系统 BOT 绑定菜单（`menu_id: null` = 解绑，
+/// 回退主菜单）。克隆 BOT 跟随父 BOT，不能单独绑定；主 BOT 不能解绑。
+pub(super) async fn admin_bind_bot_menu(
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+    Json(req): Json<BotMenuBindReq>,
+) -> ApiResult {
+    let username = norm_bot(&username);
+    if username.is_empty() {
+        return Err(ApiError::bad_request("缺少 BOT 用户名"));
+    }
+    let instances = st.engine.storage.list_bot_instances().await.unwrap_or_default();
+    let instance = instances
+        .iter()
+        .find(|i| norm_bot(&i.bot_username) == username);
+    if instance.is_some_and(|i| i.owner_tg_uid.is_some()) {
+        return Err(ApiError::bad_request("克隆 BOT 的菜单跟随父 BOT"));
+    }
+    let systems = system_bot_names(&st, &instances);
+    if !systems.contains(&username) {
+        return Err(ApiError::not_found(format!("bot @{username}")));
+    }
+    // 菜单必须存在（None 之外的 id 校验 404）。
+    if let Some(menu_id) = req.menu_id {
+        if st.engine.storage.get_menu(menu_id).await?.is_none() {
+            return Err(ApiError::not_found(format!("menu {menu_id}")));
+        }
+    } else if username == main_bot_username(&st) {
+        return Err(ApiError::bad_request("主 BOT 不能解绑菜单"));
+    }
+    st.engine
+        .storage
+        .set_bot_menu_binding(&username, req.menu_id)
+        .await?;
+    audit(
+        &st,
+        "bot_menu.bind",
+        &format!("bot:{username}"),
+        json!({ "menu_id": req.menu_id }),
+    )
+    .await;
+    let menu_cols = MenuColumns::load(&st, &instances).await;
+    let (menu_id, menu_name, menu_inherited_from) =
+        menu_cols.resolve(instance, &username);
+    Ok(Json(json!({
+        "ok": true,
+        "username": username,
+        "menu_id": menu_id,
+        "menu_name": menu_name,
+        "menu_inherited_from": menu_inherited_from,
     })))
 }

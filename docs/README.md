@@ -9,6 +9,7 @@
 |---|---|---|
 | [result-region-contract.md](result-region-contract.md) | 结果区局部刷新与菜单交互：`mi:` 令牌、动作绑定、变量分页 | Stage 9 现行（2026-12-27） |
 | [bot-menu-contract.md](bot-menu-contract.md) | 菜单三层边界；正文留 Stage 8 背景，冲突处让位结果区契约 | Stage 9 当前口径 |
+| [menu-brand-contract.md](menu-brand-contract.md) | 菜单 = 品牌：`menus`/`menu_revisions`/`bot_menu_bindings` 表、解析链、HTTP API、前端五屏状态机 | 契约冻结（2026-12-27） |
 | [command-registry-contract.md](command-registry-contract.md) | `commands.rs` 唯一命令声明与投影，旧能力清单命令已删 | 已实施 2026-12-27 |
 | [body-template-contract.md](body-template-contract.md) | 页面正文 token 与 `VariableDef.pagination`；来源为 `catalog.variables` | Stage 9 当前位置（2026-12-27） |
 | [architecture-target.md](architecture-target.md) | 长期架构与里程碑的唯一总纲，带 ✅/🟡/📋 实现状态图例 | 锁定 2026-12-21，后续增补 |

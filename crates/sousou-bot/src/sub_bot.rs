@@ -169,10 +169,9 @@ pub fn extract_bot_token(text: &str) -> Option<String> {
 /// 克隆机器人使用规则（随绑定结果推送；也可在页面/消息中复用，保证单一文案来源）。
 pub fn usage_rules(brand: &Brand) -> String {
     format!(
-        "📜 {} 克隆机器人使用规则\n\n1. 机器人共享平台搜索、菜单、收录与钱包能力，请勿修改平台规定的名称（必须包含「{}」或「{}」）、简介与描述。\n2. 平台会在启动与工作前校验资料；名称/签名/描述被修改或触发使用规则时，将立即停用机器人并由该机器人通知你。\n3. 你是该机器人的来源（受益人），享有该渠道的收益分成；停用期间收益暂停。\n4. 禁止将机器人用于违法、欺诈、侵权、色情或骚扰用途；平台可停用、删除违规机器人并追回违规收益。\n5. 每个用户最多创建 {} 个克隆机器人；机器人 Token 仅由你在本对话中提交，平台加密存储。\n6. 如需 Inline 搜索与选中反馈，请在 @BotFather 为你的机器人设置 `/setinline` 与 `/setinlinefeedback`（建议 100%）；平台无法代改，未开启时 Telegram 不会回传 Inline 选中事件。",
+        "📜 {} 克隆机器人使用规则\n\n1. 机器人共享平台搜索、菜单、收录与钱包能力，请勿修改平台规定的名称（必须包含「{}」）、简介与描述。\n2. 平台会在启动与工作前校验资料；名称/签名/描述被修改或触发使用规则时，将立即停用机器人并由该机器人通知你。\n3. 你是该机器人的来源（受益人），享有该渠道的收益分成；停用期间收益暂停。\n4. 禁止将机器人用于违法、欺诈、侵权、色情或骚扰用途；平台可停用、删除违规机器人并追回违规收益。\n5. 每个用户最多创建 {} 个克隆机器人；机器人 Token 仅由你在本对话中提交，平台加密存储。\n6. 如需 Inline 搜索与选中反馈，请在 @BotFather 为你的机器人设置 `/setinline` 与 `/setinlinefeedback`（建议 100%）；平台无法代改，未开启时 Telegram 不会回传 Inline 选中事件。",
         brand.name,
         brand.name,
-        brand.latin,
         profile::MAX_SUB_BOTS_PER_USER
     )
 }
@@ -192,7 +191,6 @@ pub async fn bind_bot_instance(
     system_usernames: &[String],
     parent_bot_username: Option<&str>,
 ) -> std::result::Result<BotInstance, BindBotError> {
-    let brand = crate::brand::load(engine).await;
     let token = raw_token.trim();
     if token.is_empty() {
         return Err(BindBotError::InvalidToken("Bot Token 不能为空".to_string()));
@@ -277,6 +275,16 @@ pub async fn bind_bot_instance(
             }
         }
     }
+
+    // 品牌按「BOT → 绑定 → 菜单 → 品牌」解析：系统 BOT 用主菜单品牌；
+    // 克隆 BOT 继承父系统 BOT 的菜单品牌。名称校验/默认名/资料模板都取它。
+    let brand = match (&scope, &parent) {
+        (BindScope::System, _) => sousou_core::brand::primary_brand(engine.storage.as_ref()).await,
+        (BindScope::UserClone, Some(parent)) => {
+            sousou_core::brand::brand_for_bot(engine.storage.as_ref(), parent).await
+        }
+        (BindScope::UserClone, None) => sousou_core::brand::primary_brand(engine.storage.as_ref()).await,
+    };
 
     let name = match raw_name.map(str::trim).filter(|s| !s.is_empty()) {
         Some(name) => profile::validate_sub_bot_name(name, &brand).map_err(BindBotError::InvalidName)?,
@@ -475,7 +483,8 @@ pub async fn guard_user_bot_profile(bot: &TgBot, ctx: &BotRuntimeContext, force:
         }
     }
 
-    let brand = crate::brand::load(&ctx.engine).await;
+    // 品牌取 ctx 里已解析好的值（`live_ctx` 按「BOT → 绑定 → 菜单 → 品牌」刷新）。
+    let brand = ctx.brand.clone();
     let global_profile = profile::load(&ctx.engine, &brand).await;
     let name_valid = profile::validate_sub_bot_name(&inst.bot_name, &brand);
     let expected = profile::named_profile(
@@ -567,7 +576,6 @@ mod tests {
     fn rules_include_brand_and_limit() {
         let rules = usage_rules(&Brand::default());
         assert!(rules.contains("搜搜"));
-        assert!(rules.contains("SouSou"));
         assert!(rules.contains(&profile::MAX_SUB_BOTS_PER_USER.to_string()));
         assert!(rules.contains("/setinlinefeedback"));
     }

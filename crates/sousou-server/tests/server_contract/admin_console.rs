@@ -835,7 +835,7 @@ async fn discovery_sources_config_is_validated_and_exposed_to_admin() {
 async fn menu_rankings_and_agent_roundtrip() {
     let h = Harness::start().await;
 
-    // 2) Menu orchestration v3 — one menu per system BOT, draft/publish/rollback + lint gate.
+    // 2) 菜单 = 品牌（契约 §5）：menus CRUD + BOT 绑定 + draft/publish/rollback + lint gate。
     let (status, body) = h.call("GET", "/api/menu", None, None).await;
     assert_eq!(status, 200, "{body}");
     assert!(body["menu_doc"].is_null(), "unconfigured public menu must be null, not a code default");
@@ -863,20 +863,42 @@ async fn menu_rankings_and_agent_roundtrip() {
     };
     h.storage.upsert_bot_instance(&system_bot).await.unwrap();
 
+    // 菜单 = 品牌（契约 §5）：`/api/admin/menus` 系列 + `/{username}/menu` 绑定。
+    let (status, body) = h.admin("GET", "/api/admin/menus", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["menus"].is_array(), "{body}");
+
     let (status, body) = h
-        .admin("GET", "/api/admin/bot-menu?bot=menu_test_bot", None)
+        .admin("POST", "/api/admin/menus", Some(json!({ "brand_name": "菜单测试品牌" })))
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["bot_username"], "menu_test_bot");
+    assert_eq!(body["menu"]["brand_name"], "菜单测试品牌", "{body}");
+    let menu_id = body["menu"]["id"].as_i64().expect("menu id");
+
+    // 系统 BOT 绑定菜单。
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/bot-instances/menu_test_bot/menu",
+            Some(json!({ "menu_id": menu_id })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["menu_id"], menu_id, "{body}");
+    assert_eq!(body["username"], "menu_test_bot");
+
+    let (status, body) = h
+        .admin("GET", &format!("/api/admin/menus/{menu_id}"), None)
+        .await;
+    assert_eq!(status, 200, "{body}");
     assert_eq!(body["has_menu"], false);
     assert!(body["catalog"]["actions"].as_array().unwrap().len() >= 40);
     assert_eq!(body["catalog"]["entrypoints"].as_array().unwrap().len(), 26);
-    assert!(body["system_bots"]
+    assert!(body["bound_bots"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|b| b["username"] == "menu_test_bot"));
-
+        .any(|b| b == "menu_test_bot"), "{body}");
     assert!(body.get("default_doc").is_none(), "menu API must not expose code-generated default docs");
     let mut doc = json!({
         "schema_version": 5,
@@ -893,17 +915,19 @@ async fn menu_rankings_and_agent_roundtrip() {
         }]
     });
     let (status, body) = h
-        .admin("POST", "/api/admin/bot-menu/menu_test_bot/draft", Some(json!({ "doc": doc })))
+        .admin("POST", &format!("/api/admin/menus/{menu_id}/draft"), Some(json!({ "doc": doc })))
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["lint"]["errors"].as_array().unwrap().len(), 0, "{body}");
 
-    let (_, body) = h.admin("GET", "/api/admin/bot-menu?bot=menu_test_bot", None).await;
+    let (_, body) = h
+        .admin("GET", &format!("/api/admin/menus/{menu_id}"), None)
+        .await;
     assert_eq!(body["has_menu"], true);
     assert_eq!(body["draft_doc"]["pages"]["cmd:bot:start"]["title"], "开始");
 
     let (status, body) = h
-        .admin("POST", "/api/admin/bot-menu/menu_test_bot/publish", Some(json!({ "doc": doc, "note": "首版" })))
+        .admin("POST", &format!("/api/admin/menus/{menu_id}/publish"), Some(json!({ "doc": doc, "note": "首版" })))
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["revision"]["version_no"], 1);
@@ -912,19 +936,21 @@ async fn menu_rankings_and_agent_roundtrip() {
     let v1 = doc.clone();
     doc["pages"]["cmd:bot:start"]["title"] = json!("第二版");
     let (status, body) = h
-        .admin("POST", "/api/admin/bot-menu/menu_test_bot/publish", Some(json!({ "doc": doc, "note": "第二版" })))
+        .admin("POST", &format!("/api/admin/menus/{menu_id}/publish"), Some(json!({ "doc": doc, "note": "第二版" })))
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["revision"]["version_no"], 2);
 
     let (status, body) = h
-        .admin("POST", "/api/admin/bot-menu/menu_test_bot/rollback", Some(json!({ "version_no": 1, "note": "回滚" })))
+        .admin("POST", &format!("/api/admin/menus/{menu_id}/rollback"), Some(json!({ "version_no": 1, "note": "回滚" })))
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["revision"]["version_no"], 3);
     assert_eq!(body["draft_doc"]["pages"]["cmd:bot:start"]["title"], "开始");
 
-    let (status, body) = h.admin("GET", "/api/admin/bot-menu/menu_test_bot/revisions", None).await;
+    let (status, body) = h
+        .admin("GET", &format!("/api/admin/menus/{menu_id}/revisions"), None)
+        .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["revisions"].as_array().unwrap().len(), 3);
 
@@ -932,17 +958,17 @@ async fn menu_rankings_and_agent_roundtrip() {
     let mut bad = v1.clone();
     bad["buttons"][0]["binding"] = json!({ "kind": "unbound" });
     let (status, body) = h
-        .admin("POST", "/api/admin/bot-menu/menu_test_bot/draft", Some(json!({ "doc": bad })))
+        .admin("POST", &format!("/api/admin/menus/{menu_id}/draft"), Some(json!({ "doc": bad })))
         .await;
     assert_eq!(status, 200, "{body}");
     assert!(body["lint"]["errors"].as_array().unwrap().iter().any(|e| e["code"] == "unbound_button"), "{body}");
     let (status, body) = h
-        .admin("POST", "/api/admin/bot-menu/menu_test_bot/publish", Some(json!({ "doc": bad })))
+        .admin("POST", &format!("/api/admin/menus/{menu_id}/publish"), Some(json!({ "doc": bad })))
         .await;
     assert_eq!(status, 400, "{body}");
     assert!(body["lint"]["errors"].as_array().unwrap().len() >= 1);
 
-    // Non-system bots are rejected by the menu API.
+    // 克隆 BOT 不能单独绑定菜单（跟随父 BOT）。
     let clone = BotInstance {
         bot_username: "menu_clone_bot".into(),
         owner_tg_uid: Some(42),
@@ -957,10 +983,33 @@ async fn menu_rankings_and_agent_roundtrip() {
     assert_eq!(clone_row["beneficiary"]["uid"], 42);
     assert_eq!(clone_row["bot"]["username"], "menu_clone_bot");
 
-    let (status, _) = h
-        .admin("GET", "/api/admin/bot-menu?bot=menu_clone_bot", None)
+    // 克隆 BOT 的菜单跟随父 BOT：不能单独绑定。
+    let (status, body) = h
+        .admin(
+            "POST",
+            "/api/admin/bot-instances/menu_clone_bot/menu",
+            Some(json!({ "menu_id": menu_id })),
+        )
         .await;
-    assert_eq!(status, 400);
+    assert_eq!(status, 400, "{body}");
+
+    // 主 BOT（env 第一个 BOT）不能解绑菜单（400）。`Harness::start` 会清空 env
+    // `bot_endpoints`，这里只在有主 BOT 的环境断言。
+    let (_, bot_list) = h.admin("GET", "/api/admin/bot-instances", None).await;
+    if let Some(main_bot) = bot_list["instances"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["managed_by"] == "env"))
+        .and_then(|r| r["bot_username"].as_str())
+    {
+        let (status, body) = h
+            .admin(
+                "POST",
+                &format!("/api/admin/bot-instances/{main_bot}/menu"),
+                Some(json!({ "menu_id": null })),
+            )
+            .await;
+        assert_eq!(status, 400, "主 BOT 不能解绑菜单: {body}");
+    }
 
     // 3) Ranking defs + recompute from peers + public snapshots.
     let (status, body) = h

@@ -7,7 +7,12 @@ export async function renderSubBots(params = new URLSearchParams()) {
   const status = params.get('status') || 'all';
   const q = params.get('q') || '';
   const qs = new URLSearchParams({ channel, beneficiary, status, q, tab: 'system' });
-  const data = await api('/api/admin/bot-instances?' + qs.toString());
+  // 菜单（品牌）列需要全部菜单列表作下拉，与 BOT 列表并行拉取
+  const [data, menuRes] = await Promise.all([
+    api('/api/admin/bot-instances?' + qs.toString()),
+    api('/api/admin/menus').catch(() => ({ menus: [] })),
+  ]);
+  const menus = Array.isArray(menuRes?.menus) ? menuRes.menus : [];
   const rows = Array.isArray(data.instances) ? data.instances : [];
   const channels = Array.isArray(data.channels) ? data.channels : [];
   const beneficiaries = Array.isArray(data.beneficiaries) ? data.beneficiaries : [];
@@ -105,6 +110,66 @@ export async function renderSubBots(params = new URLSearchParams()) {
     return h('b', { text: b.beneficiary || brandName });
   };
 
+  const primaryMenuName = (data.brand && data.brand.name) || menus[0]?.brand_name || brandName;
+
+  /** 把后端解析的菜单（品牌）信息拼成文本标签。 */
+  const menuLabelOf = (b) => b.menu_name || primaryMenuName;
+
+  /**
+   * 「菜单（品牌）」列：
+   * - 系统 BOT：下拉（全部菜单 + 未绑定（继承主菜单）），改选调 POST /api/admin/bot-instances/{username}/menu
+   * - 克隆 BOT：文本，继承父 BOT，不可改
+   * - 未绑定：继承主菜单 · 品牌名
+   */
+  const menuCell = (b) => {
+    const isClone = Boolean(b.owner_tg_uid) || b.kind === 'user' || Boolean(b.parent_bot_username);
+    if (isClone) {
+      const inherited = b.menu_inherited_from || b.parent_bot_username || '主 BOT';
+      return h('div', { class: 'cell-main' },
+        h('b', { text: `继承 @${inherited} · ${menuLabelOf(b)}` }),
+        h('span', { class: 'sub', text: '克隆 BOT 跟随父 BOT 的菜单，不能单独改。' }));
+    }
+    // 系统 BOT（或环境变量托管的主 BOT）
+    const sel = h('select', {
+      class: 'input menu-bot-menu-select', 'aria-label': `@${b.bot_username} 的菜单（品牌）`,
+      onchange: async (e) => {
+        const raw = e.target.value;
+        const menu_id = raw === '' ? null : Number(raw);
+        try {
+          await api(`/api/admin/bot-instances/${encodeURIComponent(b.bot_username)}/menu`, {
+            method: 'POST', body: { menu_id },
+          });
+          const picked = menu_id == null ? null : menus.find((m) => Number(m.id) === menu_id);
+          toast(menu_id == null
+            ? `@${b.bot_username} 已改为继承主菜单`
+            : `@${b.bot_username} 已绑定「${picked?.brand_name || menu_id}」`);
+          await afterMutation();
+        } catch (err) {
+          toast(`绑定失败：${err?.message || err}`, 'error');
+          await afterMutation();
+        }
+      },
+    });
+    const noneOpt = h('option', { value: '', text: '未绑定（继承主菜单）' });
+    if (b.menu_id == null) noneOpt.selected = true;
+    sel.append(noneOpt);
+    for (const m of menus) {
+      const o = h('option', { value: String(m.id), text: m.brand_name || `菜单 #${m.id}` });
+      if (Number(m.id) === Number(b.menu_id)) o.selected = true;
+      sel.append(o);
+    }
+    const bound = b.menu_id != null;
+    const inherited = b.menu_inherited_from;
+    const hint = bound
+      ? ''
+      : (inherited && String(inherited) !== String(b.bot_username)
+        ? `继承 @${inherited} · ${menuLabelOf(b)}`
+        : `继承主菜单 · ${menuLabelOf(b)}`);
+    return h('div', { class: 'cell-main menu-bot-menu-cell' },
+      sel,
+      hint ? h('span', { class: 'sub', text: hint }) : null);
+  };
+
   const table = dataTable({
     caption: 'BOT列表',
     rows,
@@ -121,6 +186,7 @@ export async function renderSubBots(params = new URLSearchParams()) {
             b.bot_id ? ` · ${b.bot_id}` : '',
             b.token_masked ? ` · ${b.token_masked}` : '')),
       },
+      { label: '菜单（品牌）', render: menuCell },
       { label: '受益人', render: beneficiaryCell },
       { label: '状态', render: (b) => h('div', { class: 'cell-main' }, statusSwitch(b)) },
       {

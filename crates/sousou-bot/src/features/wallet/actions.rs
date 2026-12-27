@@ -479,6 +479,7 @@ mod tests {
             owner_tg_uid: None,
             env_bot_usernames: vec![],
             preview,
+            pinned_menu_id: None,
         };
         (ctx, storage)
     }

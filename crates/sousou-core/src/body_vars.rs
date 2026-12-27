@@ -45,25 +45,22 @@ fn config_spec(key: &str, label: &str, description: &str, brand_field: &str, css
     }
 }
 
-/// 配置变量（系统设置 → 品牌配置；全局可用）。
+/// 配置变量（品牌 = 菜单；全局可用）。`{英文}` / `{备用}` 已随字段删除，仅保留解析兼容。
 pub fn config_vars() -> &'static [BodyVarSpec] {
     static VARS: std::sync::OnceLock<Vec<BodyVarSpec>> = std::sync::OnceLock::new();
     VARS.get_or_init(|| {
         vec![
-            config_spec("品牌", "品牌名", "系统设置 → 品牌配置：品牌名（中文）", "name", "var-brand"),
-            config_spec("英文", "英文名", "系统设置 → 品牌配置：英文名", "latin", "var-latin"),
-            config_spec("频道", "官方频道", "系统设置 → 品牌配置：官方频道", "official_channel", "var-channel"),
-            config_spec("备用", "备用机器人", "系统设置 → 品牌配置：备用机器人", "backup_bot", "var-backup"),
+            config_spec("品牌", "品牌名", "菜单编排 → 品牌：品牌名（= 菜单名）", "name", "var-brand"),
+            config_spec("频道", "官方频道", "菜单编排 → 品牌：官方频道", "official_channel", "var-channel"),
         ]
     })
 }
 
 /// 归一化配置变量 key（中文规范名或英文别名），未知 key 返回 `None`。
-/// 供 bot 侧模板校验复用。
+/// 供 bot 侧模板校验复用。历史模板里的 `英文`/`latin` 映射到品牌名、`备用`/`backup` 映射到空串。
 pub fn config_key(key: &str) -> Option<&'static str> {
     match key {
-        "品牌" | "brand" => Some("品牌"),
-        "英文" | "latin" => Some("英文"),
+        "品牌" | "brand" | "英文" | "latin" => Some("品牌"),
         "频道" | "channel" => Some("频道"),
         "备用" | "backup" => Some("备用"),
         _ => None,
@@ -73,9 +70,8 @@ pub fn config_key(key: &str) -> Option<&'static str> {
 pub(crate) fn config_value(key: &str, brand: &Brand) -> Option<String> {
     match config_key(key)? {
         "品牌" => Some(brand.name.clone()),
-        "英文" => Some(brand.latin.clone()),
         "频道" => Some(brand.official_channel.clone()),
-        "备用" => Some(brand.backup_bot.clone()),
+        "备用" => Some(String::new()),
         _ => None,
     }
 }

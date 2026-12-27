@@ -152,8 +152,8 @@ async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
                 return "无法读取 Telegram 资料，请稍后重试。".to_string();
             };
             let lower = name.to_lowercase();
+            // 只认品牌名（大小写不敏感）；品牌名不再有英文别名。
             lower.contains(&env.ctx.brand().name.to_lowercase())
-                || lower.contains(&env.ctx.brand().latin.to_lowercase())
         }
         "bio" => {
             let Some(bio) = env.reward.user_bio(env.uid).await else {
@@ -162,7 +162,6 @@ async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
             let lower = bio.to_lowercase();
             lower.contains("t.me/")
                 || lower.contains(&env.ctx.brand().name.to_lowercase())
-                || lower.contains(&env.ctx.brand().latin.to_lowercase())
         }
         "follow" => {
             let name = official_channel_username(&*env.ctx);

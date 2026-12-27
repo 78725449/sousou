@@ -3,6 +3,7 @@ import {
   editorState, pageById, buttonById, buttonsOfPage, allPages, pageLabel,
   setPageTitle, setPageBody, setButtonLabel, setButtonBinding, createPageFromButton,
   dynamicVarKeys, variableByKey, addInsertedVariable, removeInsertedVariable, deriveView,
+  brandDraftOf, setBrandDraft,
 } from './state.js';
 import { createTokenEditor, createVarBar } from './token_editor.js';
 import { attachReorderGesture } from './drag.js';
@@ -240,4 +241,72 @@ export function renderInspector(rootEl, handlers = {}) {
   renderPageSection(pagePane, pageId, handlers);
   renderButtonStrip(stripPane, handlers);
   renderButtonSection(buttonPane, handlers);
+}
+
+// ============================================================================
+// 品牌与身份（菜单 = 品牌）
+// ============================================================================
+
+/**
+ * 「品牌与身份」表单：品牌名（必填，= 菜单名 = 选择器显示名，不插变量）/ 官方频道 / 菜单按钮文案。
+ * creatingMenu 时走「新建菜单」（onCreateMenu），否则走「保存品牌」（onSaveBrand）。
+ */
+export function renderBrandSection(container, handlers = {}) {
+  container.replaceChildren();
+  const creating = Boolean(editorState.creatingMenu);
+  const draft = brandDraftOf();
+  const card = h('div', { class: 'bot-inspector-card menu-inspector-card menu-brand-card' });
+  const headTitle = creating ? '新建品牌（菜单）' : '品牌与身份';
+  const headHint = creating
+    ? '品牌名 = 菜单名 = 左上角选择器里的显示名；保存后自动选中并回到 BOT 页。'
+    : '品牌名 = 菜单名 = 左上角选择器里的显示名；不插变量。';
+
+  const nameInput = h('input', {
+    class: 'input', type: 'text', value: draft.brand_name || '', placeholder: '例如：搜搜',
+    autocomplete: 'off', 'aria-label': '品牌名',
+    oninput: (e) => {
+      setBrandDraft({ brand_name: e.target.value });
+      handlers.rerender?.({ phone: true, top: true });
+    },
+  });
+  const channelInput = h('input', {
+    class: 'input', type: 'text', value: draft.official_channel || '', placeholder: '@channel',
+    autocomplete: 'off', 'aria-label': '官方频道',
+    oninput: (e) => {
+      setBrandDraft({ official_channel: e.target.value });
+      handlers.rerender?.({ phone: true });
+    },
+  });
+  const menuButtonInput = h('input', {
+    class: 'input', type: 'text', value: draft.menu_button || '', placeholder: '{品牌}发现',
+    autocomplete: 'off', 'aria-label': '菜单按钮文案',
+    oninput: (e) => {
+      setBrandDraft({ menu_button: e.target.value });
+      handlers.rerender?.({ phone: true });
+    },
+  });
+
+  const saveBtn = h('button', {
+    type: 'button', class: 'btn btn-primary', text: creating ? '创建品牌' : '保存品牌',
+    onclick: () => {
+      const brand_name = String(nameInput.value || '').trim();
+      if (!brand_name) { toast('品牌名不能为空', 'error'); nameInput.focus(); return; }
+      if (creating) handlers.onCreateMenu?.();
+      else handlers.onSaveBrand?.();
+    },
+  });
+
+  card.append(
+    h('div', { class: 'menu-brand-form' },
+      h('div', { class: 'menu-brand-head' },
+        h('b', { class: 'menu-brand-title', text: headTitle }),
+        h('span', { class: 'menu-field-help', text: headHint })),
+      field('品牌名（必填）', nameInput, '品牌名 = 菜单名 = 选择器显示名；纯文本，不插入变量。'),
+      field('官方频道', channelInput, '每个品牌独立，关注奖励等文案会读取它。'),
+      field('菜单按钮文案', menuButtonInput, 'Telegram 左下角按钮文案，默认 {品牌}发现；{品牌} 会展开成品牌名。'),
+      h('div', { class: 'menu-brand-actions' }, saveBtn),
+    ),
+  );
+  container.append(card);
+  return container;
 }

@@ -105,6 +105,8 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
         owner_tg_uid,
         env_bot_usernames,
         preview: false,
+        // 运行中的 BOT 不做菜单固定：按自己的绑定解析（BOT → 绑定 → 菜单 → 品牌）。
+        pinned_menu_id: None,
     };
 
     if owner_tg_uid.is_some() {
@@ -275,7 +277,8 @@ impl MultiBotOrchestrator {
 
             tokio::spawn(async move {
                 let brand = if enable_ingress {
-                    crate::brand::load(&engine).await
+                    // BOT → 绑定 → 菜单 → 品牌（env 主 BOT 用自己的绑定）。
+                    sousou_core::brand::brand_for_bot(engine.storage.as_ref(), &ep.username).await
                 } else {
                     crate::brand::Brand::default()
                 };
@@ -415,14 +418,15 @@ async fn sync_sub_bot_instances(
     if active.is_empty() {
         return;
     }
-    let brand = crate::brand::load(engine).await;
-    let global_profile = crate::profile::load(engine, &brand).await;
-
     // 2) 拉起新增 / 重启后的实例；与主 Bot 共用同一套 launch_bot_runtime。
+    // 品牌按 BOT 逐个解析（BOT → 绑定 → 菜单 → 品牌），克隆 BOT 继承父系统 BOT 的菜单。
     for (key, inst) in active {
         if handles.contains_key(&key) {
             continue;
         }
+        let brand = sousou_core::brand::brand_for_bot(engine.storage.as_ref(), &inst.bot_username).await;
+        // 资料模板是全局的（`_brand` 未参与渲染），按需取一次即可。
+        let global_profile = crate::profile::load(engine, &brand).await;
         let token = match crate::token_crypto::decrypt_token(&inst.token_cipher) {
             Ok(token) => token,
             Err(e) => {
@@ -482,13 +486,14 @@ async fn sweep_sub_bot_profiles(handles: &Arc<dashmap::DashMap<String, SubBotHan
     if instances.is_empty() {
         return;
     }
-    let brand = crate::brand::load(engine).await;
-    let global_profile = crate::profile::load(engine, &brand).await;
+    // 每个实例按自己的菜单解析品牌（BOT → 绑定 → 菜单 → 品牌）。
+    let global_profile = crate::profile::load(engine, &sousou_core::brand::Brand::default()).await;
 
     for inst in instances.into_iter().filter(|i| i.is_active) {
         if !handles.contains_key(&inst.bot_username) {
             continue;
         }
+        let brand = sousou_core::brand::brand_for_bot(engine.storage.as_ref(), &inst.bot_username).await;
         let token = match crate::token_crypto::decrypt_token(&inst.token_cipher) {
             Ok(token) => token,
             Err(_) => continue,
@@ -659,7 +664,7 @@ async fn handle_managed_bot_update(
     value: serde_json::Value,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
-    let ctx = live_ctx(ctx);
+    let ctx = live_ctx(ctx).await;
     if ctx.owner_tg_uid.is_some() {
         return Ok(());
     }

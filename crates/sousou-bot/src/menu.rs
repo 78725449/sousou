@@ -15,7 +15,7 @@ use sousou_core::menu::contract::MenuDoc;
 pub mod resolver;
 pub mod v5_runtime;
 
-pub use resolver::{MenuMode, resolve_effective_menu};
+pub use resolver::{MenuMode, resolve_brand, resolve_effective_menu};
 
 pub fn action_registry() -> &'static ActionRegistry {
     crate::actions::registry()

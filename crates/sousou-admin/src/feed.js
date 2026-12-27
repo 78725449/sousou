@@ -8,8 +8,8 @@
 const tg = window.Telegram && window.Telegram.WebApp;
 const initData = (tg && tg.initData) || '';
 
-// 品牌配置：来自 /api/brand（后台「系统设置 → 品牌配置」），禁止在 MiniApp 写死品牌名。
-const BRAND = { name: '搜搜', latin: 'SouSou', official_channel: '', backup_bot: '' };
+// 品牌 = 菜单：来自 /api/brand（primary_brand），禁止在 MiniApp 写死品牌名。
+const BRAND = { name: '搜搜', official_channel: '', menu_button: '{品牌}发现' };
 async function loadBrand() {
   try {
     const res = await api('/api/brand');

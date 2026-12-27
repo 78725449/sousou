@@ -6,7 +6,7 @@ use crate::earning::{
     SearchRewardCandidate,
 };
 use crate::models::*;
-use crate::menu::{BotMenu, BotMenuRevision};
+use crate::menu::{Menu, MenuRevision};
 use crate::incremental_sync::CrawlSyncChange;
 use crate::annotation::DocumentProjection;
 use crate::index_contract::{IndexCatalog, IndexSplit, PublishReceipt};
@@ -751,29 +751,58 @@ pub trait StorageRepository: Send + Sync {
     async fn retry_bot_job(&self, id: i64, owner: &str, delay_secs: i64) -> Result<bool>;
     async fn mark_group_event_once(&self, bot_username: &str, chat_id: i64, event_key: &str) -> Result<bool>;
     // --- Menu orchestration & rankings (P3) ---
-    // --- Menu orchestration v3: one menu per system BOT, versioned ---
-    async fn get_bot_menu(&self, bot_username: &str) -> Result<Option<BotMenu>>;
-    async fn save_bot_menu_draft(
+    // --- Menu = brand (2026-12-27): menus / menu_revisions / bot_menu_bindings ---
+    /// 全部菜单（按 id ASC）。第一条是最早创建的菜单（主菜单兜底）。
+    async fn list_menus(&self) -> Result<Vec<Menu>>;
+    async fn get_menu(&self, menu_id: i64) -> Result<Option<Menu>>;
+    async fn create_menu(
         &self,
-        bot_username: &str,
+        brand_name: &str,
+        official_channel: &str,
+        menu_button: &str,
+        updated_by: Option<i64>,
+    ) -> Result<Menu>;
+    /// 改品牌三字段（品牌名唯一，重名由实现返回 Storage 错误，后台映射 400）。
+    async fn update_menu_brand(
+        &self,
+        menu_id: i64,
+        brand_name: &str,
+        official_channel: &str,
+        menu_button: &str,
+        updated_by: Option<i64>,
+    ) -> Result<Menu>;
+    async fn save_menu_draft(
+        &self,
+        menu_id: i64,
         draft_doc: &serde_json::Value,
         updated_by: Option<i64>,
-    ) -> Result<BotMenu>;
-    async fn publish_bot_menu(
+    ) -> Result<Menu>;
+    async fn publish_menu(
         &self,
-        bot_username: &str,
+        menu_id: i64,
         doc: &serde_json::Value,
         by: Option<i64>,
         note: &str,
-    ) -> Result<BotMenuRevision>;
-    async fn list_bot_menu_revisions(&self, bot_username: &str) -> Result<Vec<BotMenuRevision>>;
-    async fn rollback_bot_menu(
+    ) -> Result<MenuRevision>;
+    /// 按 version_no DESC。
+    async fn list_menu_revisions(&self, menu_id: i64) -> Result<Vec<MenuRevision>>;
+    async fn rollback_menu(
         &self,
-        bot_username: &str,
+        menu_id: i64,
         version_no: i32,
         by: Option<i64>,
         note: &str,
-    ) -> Result<BotMenuRevision>;
+    ) -> Result<MenuRevision>;
+    /// BOT 绑定的菜单 id（`bot_username` 统一 trim + 去 @ + 小写）。
+    async fn get_bot_menu_binding(&self, bot_username: &str) -> Result<Option<i64>>;
+    /// `None` = 删绑定；`Some(menu_id)` = upsert。返回是否写入成功。
+    async fn set_bot_menu_binding(
+        &self,
+        bot_username: &str,
+        menu_id: Option<i64>,
+    ) -> Result<bool>;
+    /// 全部绑定 (bot_username, menu_id)，按 bot_username ASC。
+    async fn list_bot_menu_bindings(&self) -> Result<Vec<(String, i64)>>;
     async fn set_bot_parent(
         &self,
         bot_username: &str,

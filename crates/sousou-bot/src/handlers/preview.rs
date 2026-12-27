@@ -157,8 +157,10 @@ fn preview_bot_context(
     payment: Option<Arc<sousou_payments::PaymentService>>,
     username: &str,
     public_base_url: Option<String>,
-    brand: crate::brand::Brand,
+    pinned_menu_id: Option<i64>,
 ) -> BotRuntimeContext {
+    // 品牌不在这里解析（本函数保持同步）：各 preview_*/simulate_* 拿到 ctx 后统一
+    // `ctx.brand = crate::menu::resolve_brand(&ctx).await;`（pinned 菜单优先，否则按绑定）。
     BotRuntimeContext {
         endpoint: BotEndpointConfig {
             token: "preview".to_string(),
@@ -169,7 +171,8 @@ fn preview_bot_context(
         engine, group_prefixes: vec![], public_base_url, withdraw_min_cents: 0, payment,
         action_sessions: Arc::new(crate::actions::PendingActionSessions::new()),
         group_card_seen: Arc::new(dashmap::DashMap::new()),
-        bot_id: 0, brand, owner_tg_uid: None, env_bot_usernames: Vec::new(), preview: true,
+        bot_id: 0, brand: crate::brand::Brand::default(), owner_tg_uid: None,
+        env_bot_usernames: Vec::new(), pinned_menu_id, preview: true,
     }
 }
 
@@ -181,10 +184,11 @@ pub async fn preview_bot_menu_root(
     uid: i64,
     display_name: &str,
     mode: &str,
+    menu_id: Option<i64>,
 ) -> MenuRootPreview {
-    let brand = crate::brand::load(&engine).await;
-    let menu_button = Some(brand.menu_button_text());
-    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
+    let mut ctx = preview_bot_context(engine, payment, username, public_base_url, menu_id);
+    ctx.brand = crate::menu::resolve_brand(&ctx).await;
+    let menu_button = Some(ctx.brand.menu_button_text());
     let menu_mode = if mode == "draft" { crate::menu::MenuMode::Draft } else { crate::menu::MenuMode::Published };
     let effective = crate::menu::resolve_effective_menu(&ctx, menu_mode).await;
     let page = crate::menu::preview_root_page(&ctx, uid, menu_mode).await;
@@ -216,9 +220,10 @@ pub async fn preview_bot_menu_page_outcome(
     mode: &str,
     page_key: Option<&str>,
     runtime_inputs: &std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
+    menu_id: Option<i64>,
 ) -> MenuPreviewOutcome {
-    let brand = crate::brand::load(&engine).await;
-    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
+    let mut ctx = preview_bot_context(engine, payment, username, public_base_url, menu_id);
+    ctx.brand = crate::menu::resolve_brand(&ctx).await;
     let menu_mode = if mode == "draft" { crate::menu::MenuMode::Draft } else { crate::menu::MenuMode::Published };
     let effective = crate::menu::resolve_effective_menu(&ctx, menu_mode).await;
     let Some(page_id) = page_key.filter(|s| !s.is_empty()).map(str::to_string) else {
@@ -279,9 +284,10 @@ pub async fn preview_action_outcome(
     page_id: Option<&str>,
     region_key: Option<&str>,
     extra_inputs: &std::collections::BTreeMap<String, serde_json::Value>,
+    menu_id: Option<i64>,
 ) -> MenuPreviewOutcome {
-    let brand = crate::brand::load(&engine).await;
-    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
+    let mut ctx = preview_bot_context(engine, payment, username, public_base_url, menu_id);
+    ctx.brand = crate::menu::resolve_brand(&ctx).await;
     let registry = crate::menu::action_registry();
     if !registry.contains(action_id) {
         return MenuPreviewOutcome::None { reason: Some("action_not_found".into()) };
@@ -415,11 +421,12 @@ pub async fn simulate_bot_message(
     uid: i64,
     display_name: &str,
     text: &str,
+    menu_id: Option<i64>,
 ) -> Option<MenuPreviewPage> {
     let input = text.trim();
     if input.is_empty() { return None; }
-    let brand = crate::brand::load(&engine).await;
-    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
+    let mut ctx = preview_bot_context(engine, payment, username, public_base_url, menu_id);
+    ctx.brand = crate::menu::resolve_brand(&ctx).await;
     if input.starts_with('/') {
         let name = command_head(input).trim_start_matches('/').to_ascii_lowercase();
         let spec = crate::commands::find_for_scope(&name, crate::commands::CommandScope::Private);
@@ -458,12 +465,13 @@ pub async fn simulate_bot_search_callback(
     uid: i64,
     text: &str,
     callback: &str,
+    menu_id: Option<i64>,
 ) -> Option<MenuPreviewPage> {
     let input = text.trim();
     if input.is_empty() { return None; }
     let parsed = crate::result_views::search::parse_search_callback(callback)?;
-    let brand = crate::brand::load(&engine).await;
-    let ctx = preview_bot_context(engine, payment, username, public_base_url, brand);
+    let mut ctx = preview_bot_context(engine, payment, username, public_base_url, menu_id);
+    ctx.brand = crate::menu::resolve_brand(&ctx).await;
     let req = preview_search_request(
         &ctx, uid, input, parsed.cat, parsed.vsub, parsed.sort,
         parsed.cursor.map(str::to_string), parsed.kind, parsed.minor,

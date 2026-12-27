@@ -56,8 +56,12 @@ pub struct MemoryStorage {
     keyword_targets: RwLock<Vec<KeywordTarget>>,
     discovery_links: RwLock<Vec<DiscoveryLink>>,
     collector_nodes: RwLock<Vec<CollectorNode>>,
-    bot_menus: RwLock<HashMap<String, BotMenu>>,
-    bot_menu_revisions: RwLock<Vec<BotMenuRevision>>,
+    /// Menu = brand：一个菜单 = 一个品牌（`menus` 行），按 id ASC 即创建顺序。
+    menus: RwLock<Vec<Menu>>,
+    /// `menu_revisions` 行（按 menu_id 归属，version_no 在同一 menu 内递增）。
+    menu_revisions: RwLock<Vec<MenuRevision>>,
+    /// `bot_menu_bindings` 行：归一化后的 bot_username -> menu_id。
+    bot_menu_bindings: RwLock<HashMap<String, i64>>,
     ranking_defs: RwLock<Vec<RankingDef>>,
     ranking_snapshots: RwLock<HashMap<String, RankingSnapshot>>,
     ranking_entries: RwLock<Vec<RankingEntry>>,
@@ -134,6 +138,9 @@ struct MemSearchLogExt {
 }
 
 const MEM_SEARCH_LOG_CAP: usize = 50_000;
+
+/// 0066 §9.4：品牌名撞唯一时的固定错误文本（PG 与 memory 一致，后台映射 400「品牌名已存在」）。
+const DUPLICATE_BRAND_NAME: &str = "duplicate brand_name";
 
 impl Default for MemoryStorage {
     fn default() -> Self {
@@ -219,8 +226,9 @@ impl MemoryStorage {
             keyword_targets: RwLock::new(Vec::new()),
             discovery_links: RwLock::new(Vec::new()),
             collector_nodes: RwLock::new(Vec::new()),
-            bot_menus: RwLock::new(HashMap::new()),
-            bot_menu_revisions: RwLock::new(Vec::new()),
+            menus: RwLock::new(Vec::new()),
+            menu_revisions: RwLock::new(Vec::new()),
+            bot_menu_bindings: RwLock::new(HashMap::new()),
             ranking_defs: RwLock::new(ranking_defs),
             ranking_snapshots: RwLock::new(HashMap::new()),
             ranking_entries: RwLock::new(Vec::new()),
@@ -4156,7 +4164,11 @@ impl StorageRepository for MemoryStorage {
         let mut rows = self.bot_instances.write();
         let before = rows.len();
         rows.retain(|r| r.bot_username.to_ascii_lowercase() != key);
-        Ok(rows.len() != before)
+        // 0066：实例没了，它的 `bot_menu_bindings` 行也一起清（PG 侧同语义）。
+        let deleted = rows.len() != before;
+        drop(rows);
+        self.bot_menu_bindings.write().remove(&key);
+        Ok(deleted)
     }
 
     async fn set_bot_instance_active(&self, bot_username: &str, active: bool) -> Result<bool> {
@@ -4762,57 +4774,114 @@ impl StorageRepository for MemoryStorage {
         Ok(true)
     }
 
-    async fn get_bot_menu(&self, bot_username: &str) -> Result<Option<BotMenu>> {
-        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
-        Ok(self.bot_menus.read().get(&key).cloned())
+    // --- Menu = brand (2026-12-27): menus / menu_revisions / bot_menu_bindings ---
+
+    async fn list_menus(&self) -> Result<Vec<Menu>> {
+        let mut out = self.menus.read().clone();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(out)
     }
 
-    async fn save_bot_menu_draft(
+    async fn get_menu(&self, menu_id: i64) -> Result<Option<Menu>> {
+        Ok(self.menus.read().iter().find(|m| m.id == menu_id).cloned())
+    }
+
+    async fn create_menu(
         &self,
-        bot_username: &str,
-        draft_doc: &serde_json::Value,
+        brand_name: &str,
+        official_channel: &str,
+        menu_button: &str,
         updated_by: Option<i64>,
-    ) -> Result<BotMenu> {
-        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+    ) -> Result<Menu> {
+        let brand_name = brand_name.trim();
         let now = Utc::now();
-        let mut rows = self.bot_menus.write();
-        let row = rows.entry(key.clone()).or_insert_with(|| BotMenu {
-            bot_username: key,
+        let mut rows = self.menus.write();
+        if rows.iter().any(|m| m.brand_name.trim() == brand_name) {
+            return Err(SousouError::Storage(DUPLICATE_BRAND_NAME.to_string()));
+        }
+        let menu = Menu {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            brand_name: brand_name.to_string(),
+            official_channel: official_channel.trim().to_string(),
+            menu_button: menu_button.trim().to_string(),
             draft_doc: serde_json::json!({}),
             published_revision_id: None,
             published_revision_no: None,
             published_doc: None,
             created_at: now,
-            updated_by: None,
+            updated_by,
             updated_at: now,
-        });
+        };
+        rows.push(menu.clone());
+        Ok(menu)
+    }
+
+    async fn update_menu_brand(
+        &self,
+        menu_id: i64,
+        brand_name: &str,
+        official_channel: &str,
+        menu_button: &str,
+        updated_by: Option<i64>,
+    ) -> Result<Menu> {
+        let brand_name = brand_name.trim();
+        let now = Utc::now();
+        let mut rows = self.menus.write();
+        let Some(idx) = rows.iter().position(|m| m.id == menu_id) else {
+            return Err(SousouError::NotFound(format!("menu {menu_id}")));
+        };
+        if rows
+            .iter()
+            .any(|m| m.id != menu_id && m.brand_name.trim() == brand_name)
+        {
+            return Err(SousouError::Storage(DUPLICATE_BRAND_NAME.to_string()));
+        }
+        let row = &mut rows[idx];
+        row.brand_name = brand_name.to_string();
+        row.official_channel = official_channel.trim().to_string();
+        row.menu_button = menu_button.trim().to_string();
+        row.updated_by = updated_by;
+        row.updated_at = now;
+        Ok(row.clone())
+    }
+
+    async fn save_menu_draft(
+        &self,
+        menu_id: i64,
+        draft_doc: &serde_json::Value,
+        updated_by: Option<i64>,
+    ) -> Result<Menu> {
+        let now = Utc::now();
+        let mut rows = self.menus.write();
+        let Some(row) = rows.iter_mut().find(|m| m.id == menu_id) else {
+            return Err(SousouError::NotFound(format!("menu {menu_id}")));
+        };
         row.draft_doc = draft_doc.clone();
         row.updated_by = updated_by;
         row.updated_at = now;
         Ok(row.clone())
     }
 
-    async fn publish_bot_menu(
+    async fn publish_menu(
         &self,
-        bot_username: &str,
+        menu_id: i64,
         doc: &serde_json::Value,
         by: Option<i64>,
         note: &str,
-    ) -> Result<BotMenuRevision> {
-        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+    ) -> Result<MenuRevision> {
         let now = Utc::now();
-        let mut revisions = self.bot_menu_revisions.write();
+        let mut revisions = self.menu_revisions.write();
         let version_no = revisions
             .iter()
-            .filter(|r| r.bot_username == key)
+            .filter(|r| r.menu_id == menu_id)
             .map(|r| r.version_no)
             .max()
             .unwrap_or(0)
             + 1;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let rev = BotMenuRevision {
+        let rev = MenuRevision {
             id,
-            bot_username: key.clone(),
+            menu_id,
             version_no,
             doc: doc.clone(),
             created_at: now,
@@ -4823,17 +4892,12 @@ impl StorageRepository for MemoryStorage {
         };
         revisions.push(rev.clone());
         drop(revisions);
-        let mut rows = self.bot_menus.write();
-        let row = rows.entry(key.clone()).or_insert_with(|| BotMenu {
-            bot_username: key,
-            draft_doc: serde_json::json!({}),
-            published_revision_id: None,
-            published_revision_no: None,
-            published_doc: None,
-            created_at: now,
-            updated_by: None,
-            updated_at: now,
-        });
+        let mut rows = self.menus.write();
+        let Some(row) = rows.iter_mut().find(|m| m.id == menu_id) else {
+            // 菜单不存在：撤掉刚追加的版本，返回 NotFound（与 save_menu_draft 一致）。
+            self.menu_revisions.write().retain(|r| r.id != rev.id);
+            return Err(SousouError::NotFound(format!("menu {menu_id}")));
+        };
         row.draft_doc = doc.clone();
         row.published_revision_id = Some(rev.id);
         row.published_revision_no = Some(rev.version_no);
@@ -4843,41 +4907,72 @@ impl StorageRepository for MemoryStorage {
         Ok(rev)
     }
 
-    async fn list_bot_menu_revisions(&self, bot_username: &str) -> Result<Vec<BotMenuRevision>> {
-        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
-        let mut out: Vec<BotMenuRevision> = self
-            .bot_menu_revisions
+    async fn list_menu_revisions(&self, menu_id: i64) -> Result<Vec<MenuRevision>> {
+        let mut out: Vec<MenuRevision> = self
+            .menu_revisions
             .read()
             .iter()
-            .filter(|r| r.bot_username == key)
+            .filter(|r| r.menu_id == menu_id)
             .cloned()
             .collect();
         out.sort_by(|a, b| b.version_no.cmp(&a.version_no));
         Ok(out)
     }
 
-    async fn rollback_bot_menu(
+    async fn rollback_menu(
         &self,
-        bot_username: &str,
+        menu_id: i64,
         version_no: i32,
         by: Option<i64>,
         note: &str,
-    ) -> Result<BotMenuRevision> {
-        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+    ) -> Result<MenuRevision> {
         let doc = {
-            let revisions = self.bot_menu_revisions.read();
+            let revisions = self.menu_revisions.read();
             revisions
                 .iter()
-                .find(|r| r.bot_username == key && r.version_no == version_no)
+                .find(|r| r.menu_id == menu_id && r.version_no == version_no)
                 .map(|r| r.doc.clone())
         }
-        .ok_or_else(|| SousouError::NotFound(format!("menu revision {version_no} for {key}")))?;
+        .ok_or_else(|| SousouError::NotFound(format!("menu revision {version_no} for menu {menu_id}")))?;
         let note = if note.trim().is_empty() {
             format!("回滚到 v{version_no}")
         } else {
             note.trim().to_string()
         };
-        self.publish_bot_menu(&key, &doc, by, &note).await
+        self.publish_menu(menu_id, &doc, by, &note).await
+    }
+
+    async fn get_bot_menu_binding(&self, bot_username: &str) -> Result<Option<i64>> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        Ok(self.bot_menu_bindings.read().get(&key).copied())
+    }
+
+    async fn set_bot_menu_binding(
+        &self,
+        bot_username: &str,
+        menu_id: Option<i64>,
+    ) -> Result<bool> {
+        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let Some(menu_id) = menu_id else {
+            self.bot_menu_bindings.write().remove(&key);
+            return Ok(true);
+        };
+        if !self.menus.read().iter().any(|m| m.id == menu_id) {
+            return Err(SousouError::NotFound(format!("menu {menu_id}")));
+        }
+        self.bot_menu_bindings.write().insert(key, menu_id);
+        Ok(true)
+    }
+
+    async fn list_bot_menu_bindings(&self) -> Result<Vec<(String, i64)>> {
+        let mut out: Vec<(String, i64)> = self
+            .bot_menu_bindings
+            .read()
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
     }
 
     async fn set_bot_parent(

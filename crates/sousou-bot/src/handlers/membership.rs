@@ -9,7 +9,7 @@ pub(super) async fn handle_channel_post(
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
     use crate::page_view::PageViewTelegramExt;
-    let ctx = live_ctx(ctx);
+    let ctx = live_ctx(ctx).await;
     if !msg.chat.is_channel() {
         return Ok(());
     }
@@ -50,7 +50,7 @@ pub(super) async fn handle_edited_message(
     msg: Message,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
-    let ctx = live_ctx(ctx);
+    let ctx = live_ctx(ctx).await;
     if msg.chat.is_group() || msg.chat.is_supergroup() {
         let _ = crate::collector::archive_incoming_message(&ctx, &msg).await;
     }
@@ -87,7 +87,7 @@ pub(super) async fn handle_my_chat_member(
     upd: ChatMemberUpdated,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
-    let ctx = live_ctx(ctx);
+    let ctx = live_ctx(ctx).await;
     if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
         return Ok(());
     }
@@ -232,7 +232,7 @@ pub(super) async fn handle_chat_member(
     upd: ChatMemberUpdated,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
-    let ctx = live_ctx(ctx);
+    let ctx = live_ctx(ctx).await;
     if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
         return Ok(());
     }
@@ -314,7 +314,7 @@ pub(super) async fn handle_chat_join_request(
     req: teloxide::types::ChatJoinRequest,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
-    let ctx = live_ctx(ctx);
+    let ctx = live_ctx(ctx).await;
     if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
         return Ok(());
     }

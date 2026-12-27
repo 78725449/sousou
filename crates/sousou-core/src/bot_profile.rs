@@ -24,9 +24,9 @@ pub const DESCRIPTION_MAX_CHARS: usize = 512;
 /// 每个用户（来源）最多绑定的子 Bot 数量。
 pub const MAX_SUB_BOTS_PER_USER: usize = 3;
 
-pub const DEFAULT_PROFILE_NAME: &str = "{英文}{品牌}";
+pub const DEFAULT_PROFILE_NAME: &str = "{品牌}";
 pub const DEFAULT_SHORT_DESCRIPTION: &str = "🔍 发送关键词，寻找群组、频道与视频 · {品牌}";
-pub const DEFAULT_DESCRIPTION: &str = "{品牌}（{英文}）：Telegram 全网搜索。\n\n发送关键词即可搜索群组、频道和视频；在任意聊天输入 @机器人用户名 关键词 也能直接搜。\n\n把我拉进群并设为管理员，群成员即可在群内搜索，搜索结果自动清理；群主可赚取搜索分成。\n\n官方频道：{频道} · 备用号：{备用}";
+pub const DEFAULT_DESCRIPTION: &str = "{品牌}：Telegram 全网搜索。\n\n发送关键词即可搜索群组、频道和视频；在任意聊天输入 @机器人用户名 关键词 也能直接搜。\n\n把我拉进群并设为管理员，群成员即可在群内搜索，搜索结果自动清理；群主可赚取搜索分成。\n\n官方频道：{频道}";
 
 /// 可持久化的资料模板（支持 {品牌} {英文} {频道} {备用}）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -124,16 +124,9 @@ pub fn validate_sub_bot_name(raw: &str, brand: &Brand) -> Result<String, String>
         return Err("Bot 名称不能包含控制字符".to_string());
     }
     let lower = name.to_lowercase();
-    let keywords: Vec<&str> = [brand.name.trim(), brand.latin.trim()]
-        .into_iter()
-        .filter(|k| !k.is_empty())
-        .collect();
-    if !keywords.iter().any(|k| lower.contains(&k.to_lowercase())) {
-        return Err(format!(
-            "Bot 名称必须包含品牌关键词「{}」或「{}」",
-            brand.name.trim(),
-            brand.latin.trim()
-        ));
+    let keyword = brand.name.trim();
+    if keyword.is_empty() || !lower.contains(&keyword.to_lowercase()) {
+        return Err(format!("Bot 名称必须包含品牌关键词「{keyword}」"));
     }
     Ok(name.to_string())
 }
@@ -182,17 +175,15 @@ mod tests {
     fn default_profile_resolves_with_brand_variables() {
         let brand = Brand::default();
         let resolved = BotProfile::default().resolved(&brand);
-        assert_eq!(resolved.name, "SouSou搜搜");
+        assert_eq!(resolved.name, "搜搜");
         assert!(resolved.short_description.contains("搜搜"), "{}", resolved.short_description);
         assert!(resolved.description.contains("@sousou_cn"), "{}", resolved.description);
-        assert!(resolved.description.contains("SouSou"));
     }
 
     #[test]
     fn custom_profile_expands_and_clamps_to_telegram_limits() {
         let mut brand = Brand::default();
         brand.name = "星链".into();
-        brand.latin = "StarLink".into();
         let profile = BotProfile {
             name: "{品牌}官方机器人".into(),
             short_description: "超长".repeat(120),
@@ -208,7 +199,7 @@ mod tests {
     fn sub_bot_name_must_include_brand_keyword() {
         let brand = Brand::default();
         assert!(validate_sub_bot_name("搜搜小助手", &brand).is_ok());
-        assert!(validate_sub_bot_name("My SouSou Bot", &brand).is_ok());
+        assert!(validate_sub_bot_name("my 搜搜 bot", &brand).is_ok());
         let err = validate_sub_bot_name("随便改个名字", &brand).unwrap_err();
         assert!(err.contains("品牌关键词"));
         assert!(validate_sub_bot_name("   ", &brand).is_err());

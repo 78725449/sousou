@@ -46,8 +46,33 @@ function renderTelegramHtml(container, raw) {
 }
 
 function brand() { return editorState.data?.brand || {}; }
-function brandName() { return String(brand().name || editorState.bot || 'Bot'); }
+
+/** 品牌名：新建时用表单草稿，已有菜单时用后端解析出的 brand / 菜单名。 */
+function brandName() {
+  const draft = editorState.creatingMenu ? editorState.brandDraft?.brand_name : null;
+  return String(draft || brand().name || editorState.menuName || '品牌');
+}
+
 function channelLabel() { return editorState.channelTab === 'channel' ? '频道' : (editorState.channelTab === 'group' ? '群组' : 'Bot'); }
+
+/** 主页 / 头像页显示的 @username（取绑定的 Bot 用户名，取不到用 bot）。 */
+function profileUsername() {
+  const menu = editorState.activeMenu?.menu || null;
+  const raw = menu?.bot_username || menu?.username || editorState.activeMenu?.bound_bots?.[0] || '';
+  return String(raw || 'bot').replace(/^@/, '');
+}
+
+/** 菜单按钮文案：后端解析的 menu_button_text 优先，其次按品牌字段展开，兜底「发现」。 */
+function menuButtonText() {
+  const fromData = editorState.data?.menu_button_text || editorState.data?.brand?.menu_button_text;
+  if (fromData) return String(fromData);
+  const tpl = editorState.creatingMenu
+    ? (editorState.brandDraft?.menu_button || '')
+    : (brand().menu_button || '');
+  const name = brandName();
+  const expanded = String(tpl || '').replace(/\{品牌\}|\{brand\}/g, name).trim();
+  return expanded || `${name}发现`;
+}
 
 function localBody(page) {
   let text = expandBrandText(page.body_template || '');
@@ -217,7 +242,7 @@ function buildComposer(handlers) {
     type: 'button', class: 'phone-compose-ico', title: '附件', 'aria-label': '附件',
     onclick: () => toast('附件按钮由 Telegram 客户端提供，不属于菜单编排'),
   }, '📎');
-  const menuText = editorState.data?.menu_button_text || '发现';
+  const menuText = menuButtonText();
   const menuChip = h('button', {
     type: 'button', class: 'phone-bot-chip', text: menuText, title: 'Telegram 左下角菜单按钮（客户端原生）',
     onclick: () => handlers.onOpenMenuButton?.(),
@@ -225,21 +250,74 @@ function buildComposer(handlers) {
   return h('div', { class: 'phone-compose' }, menuChip, attach, input, kbToggle);
 }
 
-export function renderPhone(rootEl, handlers = {}) {
-  rootEl.replaceChildren();
+function renderDesktopScreen(handlers) {
+  const screen = h('div', { class: 'phone-screen phone-desktop' });
+  screen.append(
+    h('div', { class: 'phone-desktop-wall' }),
+    h('div', { class: 'phone-desktop-status' },
+      h('span', { class: 'phone-desktop-time', text: '9:41' }),
+      h('span', { class: 'phone-desktop-dots', text: '•••' })),
+    h('button', {
+      type: 'button', class: 'phone-desktop-icon', title: '打开应用：选择或新建一个品牌',
+      'aria-label': '打开 Telegram',
+      onclick: () => handlers.onOpenProfile?.(),
+    }, h('span', { class: 'phone-desktop-icon-glyph', text: '🚀' })),
+    h('div', { class: 'phone-desktop-hint', text: '先在左上角选择或新建一个品牌' }),
+  );
+  return screen;
+}
+
+function renderProfileScreen(handlers) {
+  const draft = editorState.creatingMenu ? (editorState.brandDraft || {}) : {};
+  const name = brandName();
+  const channel = editorState.creatingMenu
+    ? (draft.official_channel || '')
+    : String(editorState.data?.brand?.official_channel || '');
+  const desc = editorState.brandPreview || '简介 / 描述由平台资料模板统一下发（按当前品牌展开）。';
+  const channel_ = editorState.channelTab || 'bot';
+  const screen = h('div', { class: `phone-screen phone-profile phone-theme-${channel_}` });
+  screen.append(
+    h('div', { class: 'phone-profile-top' },
+      h('button', {
+        type: 'button', class: 'phone-back phone-profile-back', text: '‹', title: '返回聊天页',
+        onclick: () => handlers.onBackToChat?.(),
+      }),
+      h('span', { class: 'phone-profile-top-title', text: editorState.creatingMenu ? '新建品牌' : '主页' })),
+    h('div', { class: 'phone-profile-scroll' },
+      h('div', { class: 'phone-profile-avatar', text: String(name).trim().slice(0, 1) || 'B' }),
+      h('div', { class: 'phone-profile-name', text: name }),
+      h('div', { class: 'phone-profile-username', text: `@${profileUsername()}` }),
+      channel ? h('div', { class: 'phone-profile-channel', text: channel }) : null,
+      h('div', { class: 'phone-profile-desc', text: desc }),
+      h('div', { class: 'phone-profile-actions' },
+        h('button', {
+          type: 'button', class: 'phone-profile-open-app', text: menuButtonText(),
+          title: 'Telegram 左下角菜单按钮（由品牌配置决定）',
+          onclick: () => handlers.onOpenMenuButton?.(),
+        })),
+    ),
+  );
+  return screen;
+}
+
+function renderChatScreen(handlers) {
   const channel = editorState.channelTab || 'bot';
   const screen = h('div', { class: `phone-screen phone-theme-${channel}` });
   const chat = h('div', { class: 'phone-chat' });
   const command = editorState.command || commandsForChannel(channel)[0]?.command || '';
 
+  // chat 屏不提供「返回主屏」按钮；点头像 / 标题进入主页（profile）
   const head = h('div', { class: 'phone-chat-head' },
     h('button', {
-      type: 'button', class: 'phone-back', text: '‹', title: '返回命令首页',
-      disabled: !command,
-      onclick: () => handlers.onPhoneBack?.(),
+      type: 'button', class: 'phone-avatar', text: brandName().trim().slice(0, 1) || 'B',
+      title: `${brandName()} · 查看主页`,
+      onclick: () => handlers.onOpenProfile?.(),
     }),
-    h('button', { type: 'button', class: 'phone-avatar', text: brandName().trim().slice(0, 1) || 'B', title: brandName() }),
-    h('div', { class: 'phone-chat-title' },
+    h('button', {
+      type: 'button', class: 'phone-chat-title',
+      title: '查看主页 / 品牌信息',
+      onclick: () => handlers.onOpenProfile?.(),
+    },
       h('b', { text: brandName() }),
       h('span', { text: `${channelLabel()} · ${String(command || '').startsWith('/') ? command : `/${command || ''}`}` })),
     h('button', { type: 'button', class: 'phone-head-ico phone-head-btn', text: '⌕', title: '搜索', onclick: () => lastFocus?.() }),
@@ -294,7 +372,6 @@ export function renderPhone(rootEl, handlers = {}) {
     else textEl.append(h('span', { class: 'phone-empty-text', text: '（空白消息）' }));
     card.append(h('div', { class: 'phone-text-area' }, textEl));
     const kb = h('div', { class: 'phone-kb' });
-    const pvRows = pv && Array.isArray(pv.rows) ? pv.rows : (editorState.preview?.pageId === pageId ? editorState.preview.rows : null);
     renderKbFromDoc(kb, page, handlers, pv && editorState.previewForPageId === pageId ? pv.rows : null);
     card.append(kb);
     card.addEventListener('contextmenu', (ev) => {
@@ -310,6 +387,23 @@ export function renderPhone(rootEl, handlers = {}) {
   }
   screen.append(chat);
   screen.append(buildComposer(handlers));
+  return screen;
+}
+
+/**
+ * 手机预览：五屏状态机 = phoneScreen(desktop | profile | chat) × channelTab(bot | channel | group)。
+ * 频道 / 群组页复用 chat 屏，只换 phone-theme-* 主题色。
+ */
+export function renderPhone(rootEl, handlers = {}) {
+  rootEl.replaceChildren();
+  const current = editorState.phoneScreen || 'desktop';
+  const hasMenu = Boolean(editorState.menuId) || Boolean(editorState.creatingMenu);
+  // 未选择菜单时永远停在桌面屏
+  const screenName = hasMenu ? current : 'desktop';
+  let screen;
+  if (screenName === 'desktop') screen = renderDesktopScreen(handlers);
+  else if (screenName === 'profile') screen = renderProfileScreen(handlers);
+  else screen = renderChatScreen(handlers);
   rootEl.append(h('div', { class: 'phone-shell' }, screen));
   return rootEl;
 }

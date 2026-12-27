@@ -45,7 +45,7 @@ pub(crate) async fn handle_callback(
     q: CallbackQuery,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
-    let ctx = crate::handlers::live_ctx(ctx);
+    let ctx = crate::handlers::live_ctx(ctx).await;
     if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
         let _ = bot.answer_callback_query(q.id).await;
         return Ok(());

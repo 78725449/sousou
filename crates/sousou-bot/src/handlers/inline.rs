@@ -11,7 +11,7 @@ pub(super) async fn handle_chosen_inline_result(
     r: ChosenInlineResult,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
-    let ctx = live_ctx(ctx);
+    let ctx = live_ctx(ctx).await;
     let mut doc_id: Option<String> = None;
     let mut trace = TrafficRef::default();
     if let Some(token_str) = r.result_id.strip_prefix("t:") {
@@ -87,7 +87,7 @@ pub(super) async fn handle_inline_query(
     q: InlineQuery,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
-    let ctx = live_ctx(ctx);
+    let ctx = live_ctx(ctx).await;
     if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, false).await {
         let _ = bot
             .answer_inline_query(q.id, Vec::<InlineQueryResult>::new())

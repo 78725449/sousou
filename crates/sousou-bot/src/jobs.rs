@@ -189,7 +189,8 @@ async fn execute_job(bot: &TgBot, engine: &Arc<SearchEngine>, job: BotJob, owner
             if template.is_empty() {
                 Err("notify payload missing template".to_string())
             } else {
-                let brand = crate::brand::load(engine).await;
+                let brand =
+                    sousou_core::brand::brand_for_bot(engine.storage.as_ref(), &job.bot_username).await;
                 let overrides = crate::notify::load_overrides(engine.storage.as_ref()).await;
                 let vars_json = job.payload.get("vars").cloned().unwrap_or(serde_json::json!({}));
                 let vars = crate::notify::vars_from_json(&vars_json);
@@ -281,7 +282,8 @@ async fn execute_job(bot: &TgBot, engine: &Arc<SearchEngine>, job: BotJob, owner
                 } else {
                     let token = crate::view_support::query_token(&keyword);
                     let _ = engine.storage.put_query_token(&token, &keyword).await;
-                    let brand = crate::brand::load(engine).await;
+                    let brand =
+                        sousou_core::brand::brand_for_bot(engine.storage.as_ref(), &job.bot_username).await;
                     let overrides = crate::notify::load_overrides(engine.storage.as_ref()).await;
                     let mut vars: std::collections::BTreeMap<&'static str, String> = std::collections::BTreeMap::new();
                     vars.insert("关键词", crate::view_support::html_escape(&keyword));

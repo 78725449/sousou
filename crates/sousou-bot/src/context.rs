@@ -36,6 +36,9 @@ pub struct BotRuntimeContext {
     pub env_bot_usernames: Vec<String>,
     /// 后台编排/测试预览：禁止签发真实 traffic token / 写事件。
     pub preview: bool,
+    /// 预览/模拟时固定渲染该菜单；None 按 BOT 绑定解析
+    /// （BOT → `bot_menu_bindings` → `menus` → 品牌，见 `crate::menu::resolve_effective_menu`）。
+    pub pinned_menu_id: Option<i64>,
 }
 
 impl CapabilityContext for BotRuntimeContext {

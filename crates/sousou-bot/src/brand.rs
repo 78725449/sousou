@@ -1,14 +1,8 @@
-//! 品牌配置（已下沉到 `sousou-core::brand`）。
+//! 品牌（已下沉到 `sousou-core::brand`）。
 //!
-//! 这里只做 re-export，并保留 `load(engine)` 包装以兼容 bot 内既有的
-//! `crate::brand::load(engine)` 调用点（core 不依赖 `sousou-index`，
-//! 因此真正读存储的是 `sousou_core::brand::load_from_storage`）。
-
-use sousou_index::SearchEngine;
+//! 这里只做 re-export。品牌不再是进程内全局快照：解析链路是
+//! **BOT → 绑定 → 菜单 → 品牌**，见 `sousou_core::brand::{primary_brand, brand_for_bot}`。
+//! 运行时上下文的 `brand` 由 `crate::menu::resolve_brand(&ctx)` 按菜单解析后写入
+//! （`handlers::runtime::live_ctx`）。
 
 pub use sousou_core::brand::*;
-
-/// 从引擎的存储层读取品牌配置并刷新进程内快照。
-pub async fn load(engine: &SearchEngine) -> sousou_core::brand::Brand {
-    load_from_storage(engine.storage.as_ref()).await
-}

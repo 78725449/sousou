@@ -85,7 +85,7 @@ use hot::{
     admin_reorder_hot_categories, admin_reorder_hot_keywords, admin_upsert_hot_category,
     admin_upsert_hot_keyword,
 };
-use platform::{admin_bot_simulate, admin_get_brand, admin_set_brand};
+use platform::{admin_bot_simulate, admin_get_brand};
 pub use moderation::{parse_takedown_target, TakedownTarget};
 use moderation::{list_peers, list_reports, resolve_report, review_peer, takedown};
 pub use agents::{
@@ -94,18 +94,19 @@ pub use agents::{
 };
 use agents::list_collector_nodes_admin;
 use menu::{
-    admin_get_bot_menu, admin_list_bot_menu_revisions, admin_preview_bot_menu,
-    admin_publish_bot_menu, admin_rollback_bot_menu, admin_save_bot_menu_draft,
+    admin_create_menu, admin_get_menu, admin_list_menu_revisions, admin_list_menus,
+    admin_preview_bot_menu, admin_publish_menu, admin_rollback_menu, admin_save_menu_draft,
+    admin_update_menu_brand,
 };
 pub use bots::{
     webapp_delete_bot, webapp_list_bots, webapp_rename_bot, webapp_set_bot_active,
     BotActiveReq, BotNameReq,
 };
 use bots::{
-    admin_bind_bot_instance, admin_bot_instance_growth, admin_delete_bot_instance,
-    admin_get_bot_profile, admin_list_bot_instances, admin_list_cloned_bots,
-    admin_rename_bot_instance, admin_set_bot_instance_active, admin_set_bot_profile,
-    admin_sync_bot_instance_profile,
+    admin_bind_bot_instance, admin_bind_bot_menu, admin_bot_instance_growth,
+    admin_delete_bot_instance, admin_get_bot_profile, admin_list_bot_instances,
+    admin_list_cloned_bots, admin_rename_bot_instance, admin_set_bot_instance_active,
+    admin_set_bot_profile, admin_sync_bot_instance_profile,
 };
 pub use rankings::{expire_newcomer_tiers, recompute_rankings, RankingRecomputeSummary};
 use rankings::{
@@ -184,12 +185,16 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/discovery/harvest", post(harvest_discovery_links_admin))
         .route("/api/admin/collector/nodes", get(list_collector_nodes_admin))
         .route("/api/admin/menu-preview", get(admin_preview_bot_menu))
-        .route("/api/admin/bot-menu", get(admin_get_bot_menu))
-        .route("/api/admin/bot-menu/{bot}/draft", post(admin_save_bot_menu_draft))
-        .route("/api/admin/bot-menu/{bot}/publish", post(admin_publish_bot_menu))
-        .route("/api/admin/bot-menu/{bot}/rollback", post(admin_rollback_bot_menu))
-        .route("/api/admin/bot-menu/{bot}/revisions", get(admin_list_bot_menu_revisions))
-        .route("/api/admin/brand", get(admin_get_brand).post(admin_set_brand))
+        // 菜单 = 品牌：一个菜单一份品牌 + 草稿/发布/回滚（契约 §5/§9.2）。
+        .route("/api/admin/menus", get(admin_list_menus).post(admin_create_menu))
+        .route("/api/admin/menus/{id}", get(admin_get_menu))
+        .route("/api/admin/menus/{id}/brand", post(admin_update_menu_brand))
+        .route("/api/admin/menus/{id}/draft", post(admin_save_menu_draft))
+        .route("/api/admin/menus/{id}/publish", post(admin_publish_menu))
+        .route("/api/admin/menus/{id}/rollback", post(admin_rollback_menu))
+        .route("/api/admin/menus/{id}/revisions", get(admin_list_menu_revisions))
+        // 品牌写入口已迁到 menus：这里只保留主品牌只读查询。
+        .route("/api/admin/brand", get(admin_get_brand))
         .route("/api/admin/notify-templates", get(admin_get_notify_templates).post(admin_set_notify_templates))
         .route("/api/admin/bot-profile", get(admin_get_bot_profile).post(admin_set_bot_profile))
         .route(
@@ -199,6 +204,7 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/bot-instances/{username}", delete(admin_delete_bot_instance))
         .route("/api/admin/bot-instances/{username}/name", post(admin_rename_bot_instance))
         .route("/api/admin/bot-instances/{username}/active", post(admin_set_bot_instance_active))
+        .route("/api/admin/bot-instances/{username}/menu", post(admin_bind_bot_menu))
         .route("/api/admin/bot-instances/{username}/sync-profile", post(admin_sync_bot_instance_profile))
         .route(
             "/api/admin/bot-instances/{username}/growth",

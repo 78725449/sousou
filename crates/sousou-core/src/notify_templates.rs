@@ -112,7 +112,8 @@ pub fn default_template(key: &str) -> Option<&'static str> {
 
 /// 模板允许的变量（配置变量全局可用 + 该模板声明的动态变量）。
 pub fn allowed_vars(key: &str) -> Vec<&'static str> {
-    let mut out: Vec<&'static str> = vec!["品牌", "英文", "频道", "备用"];
+    // 品牌 = 菜单（三字段：name / official_channel / menu_button）；`{英文}` / `{备用}` 已随字段删除。
+    let mut out: Vec<&'static str> = vec!["品牌", "频道"];
     if let Some(s) = spec(key) {
         out.extend(s.vars.iter().copied());
     }

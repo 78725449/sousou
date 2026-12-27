@@ -1,5 +1,5 @@
-//! 平台运行时接口：Bot 模拟与品牌配置。
-//! 菜单目录属于 /api/admin/bot-menu 的统一响应，不再另设重复接口。
+//! 平台运行时接口：Bot 模拟与主品牌只读查询。
+//! 菜单/品牌编排属于 `/api/admin/menus*` 系列（见 `console::menu`），这里不再重复。
 
 use super::ApiResult;
 use axum::{
@@ -20,6 +20,27 @@ pub(super) struct BotSimulateReq {
     /// 可选：真实搜索回调 `s:...`，用于编排预览里实时切换搜索结果页。
     #[serde(default)]
     pub callback: Option<String>,
+    /// 限定渲染用的菜单（= 品牌）：预览页选中的菜单，缺省按 BOT 自己的绑定解析。
+    #[serde(default)]
+    pub menu_id: Option<i64>,
+}
+
+/// 手机模拟器的渲染身份：该菜单的第一个绑定 BOT，否则 env 第一个 BOT，再否则占位名。
+async fn simulate_username(st: &AdminState, menu_id: Option<i64>) -> String {
+    let clean = |raw: &str| raw.trim().trim_start_matches('@').to_ascii_lowercase();
+    if let Some(id) = menu_id {
+        if let Ok(rows) = st.engine.storage.list_bot_menu_bindings().await {
+            if let Some((username, _)) = rows.into_iter().find(|(_, mid)| *mid == id) {
+                return username;
+            }
+        }
+    }
+    st.config
+        .bot_endpoints
+        .first()
+        .map(|b| clean(&b.username))
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| "sousou_bot".to_string())
 }
 
 /// 编排页手机模拟器：调用与线上 Bot 相同的渲染/搜索函数处理一条命令或关键词消息（只读无副作用）。
@@ -27,12 +48,7 @@ pub(super) async fn admin_bot_simulate(
     State(st): State<AdminState>,
     Json(req): Json<BotSimulateReq>,
 ) -> ApiResult {
-    let username = st
-        .config
-        .bot_endpoints
-        .first()
-        .map(|b| b.username.clone())
-        .unwrap_or_else(|| "sousou_bot".to_string());
+    let username = simulate_username(&st, req.menu_id).await;
     let uid = req.uid.unwrap_or(0);
     let name = req
         .name
@@ -49,6 +65,7 @@ pub(super) async fn admin_bot_simulate(
                 uid,
                 &req.text,
                 callback,
+                req.menu_id,
             )
             .await
         }
@@ -61,6 +78,7 @@ pub(super) async fn admin_bot_simulate(
                 uid,
                 &name,
                 &req.text,
+                req.menu_id,
             )
             .await
         }
@@ -68,40 +86,9 @@ pub(super) async fn admin_bot_simulate(
     Ok(Json(json!({ "page": page })))
 }
 
+/// `GET /api/admin/brand`：主品牌（= 最早创建的菜单的品牌，无菜单则 `Brand::default()`）。
+/// 品牌写入口已迁到 `POST /api/admin/menus` / `POST /api/admin/menus/{id}/brand`。
 pub(super) async fn admin_get_brand(State(st): State<AdminState>) -> ApiResult {
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let brand = sousou_core::brand::primary_brand(st.engine.storage.as_ref()).await;
     Ok(Json(json!({ "brand": brand })))
-}
-
-#[derive(Deserialize)]
-pub(super) struct BrandSettingsReq {
-    pub name: Option<String>,
-    pub latin: Option<String>,
-    pub official_channel: Option<String>,
-    pub backup_bot: Option<String>,
-    pub menu_button: Option<String>,
-}
-
-/// 系统设置：品牌变量（品牌名 / 英文名 / 官方频道 / 备用号）。
-pub(super) async fn admin_set_brand(
-    State(st): State<AdminState>,
-    Json(req): Json<BrandSettingsReq>,
-) -> ApiResult {
-    let pairs = [
-        (sousou_core::brand::KEY_BRAND_NAME, req.name),
-        (sousou_core::brand::KEY_BRAND_LATIN, req.latin),
-        (sousou_core::brand::KEY_BRAND_CHANNEL, req.official_channel),
-        (sousou_core::brand::KEY_BRAND_BACKUP, req.backup_bot),
-        (sousou_core::brand::KEY_BRAND_MENU_BUTTON, req.menu_button),
-    ];
-    for (key, value) in pairs {
-        if let Some(v) = value {
-            let v = v.trim().to_string();
-            // 留空即恢复默认值（存 null，读取时回退 Brand::default）。
-            let stored = if v.is_empty() { json!(null) } else { json!(v) };
-            st.engine.storage.put_setting(key, &stored).await?;
-        }
-    }
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
-    Ok(Json(json!({ "ok": true, "brand": brand })))
 }

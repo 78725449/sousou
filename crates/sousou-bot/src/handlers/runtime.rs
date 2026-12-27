@@ -19,8 +19,9 @@ impl BotRuntimeContext {
 
 pub const INPUT_FIELD_PLACEHOLDER: &str = "🔍 输入关键词搜索...";
 
-/// 每个更新入口先取当前品牌快照：后台「系统设置 → 品牌配置」保存后无需重启 Bot。
-pub(crate) fn live_ctx(mut ctx: BotRuntimeContext) -> BotRuntimeContext {
-    ctx.brand = crate::brand::current();
+/// 每个更新入口先按「BOT → 绑定 → 菜单 → 品牌」解析本 BOT 的品牌：
+/// 后台换绑菜单 / 改品牌名 / 发布后无需重启 Bot 即生效。
+pub(crate) async fn live_ctx(mut ctx: BotRuntimeContext) -> BotRuntimeContext {
+    ctx.brand = crate::menu::resolve_brand(&ctx).await;
     ctx
 }

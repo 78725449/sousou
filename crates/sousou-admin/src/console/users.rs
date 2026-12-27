@@ -385,7 +385,7 @@ pub(super) struct NotifyTemplatesReq {
 pub(super) async fn admin_get_notify_templates(State(st): State<AdminState>) -> ApiResult {
     Ok(Json(json!({
         "templates": notify_templates_view(&st).await,
-        "brand": sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await,
+        "brand": sousou_core::brand::primary_brand(st.engine.storage.as_ref()).await,
     })))
 }
 

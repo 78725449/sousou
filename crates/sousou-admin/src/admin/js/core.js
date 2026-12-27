@@ -191,9 +191,9 @@ export const auth = {
   },
 };
 
-// 品牌配置（/api/admin/brand）：后台壳层与 Bot 共用同一份可配置品牌，不硬编码品牌名。
+// 品牌 = 菜单（/api/admin/brand 返回 primary_brand）：后台壳层与 Bot 共用同一份品牌，不硬编码品牌名。
 
-export let brandState = { name: '搜搜', latin: 'SouSou', official_channel: '', backup_bot: '', menu_button: '{英文}发现' };
+export let brandState = { name: '搜搜', official_channel: '', menu_button: '{品牌}发现' };
 
 export function applyBrandChrome(brand) {
   if (!brand) return;

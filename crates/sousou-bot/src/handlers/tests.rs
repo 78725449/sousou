@@ -17,14 +17,21 @@ async fn test_ctx() -> BotRuntimeContext {
         action_sessions: Arc::new(crate::actions::PendingActionSessions::new()),
         group_card_seen: Arc::new(dashmap::DashMap::new()), bot_id: 0,
         brand: crate::brand::Brand::default(), owner_tg_uid: None,
-        env_bot_usernames: Vec::new(), preview: false,
+        env_bot_usernames: Vec::new(), pinned_menu_id: None, preview: false,
     }
 }
 
+/// 菜单 = 品牌：v5 doc 现在挂在 `menus` 行的 draft/published 上，BOT 通过
+/// `bot_menu_bindings` 绑定到菜单。测试夹具保证至少有一个菜单并把 test bot 绑上去。
 async fn publish_v5(ctx: &BotRuntimeContext, doc: &MenuDocV5) {
     let v = serde_json::to_value(doc).unwrap();
-    ctx.engine.storage.save_bot_menu_draft(&ctx.endpoint.username, &v, None).await.unwrap();
-    ctx.engine.storage.publish_bot_menu(&ctx.endpoint.username, &v, None, "test").await.unwrap();
+    let menu = match ctx.engine.storage.list_menus().await.unwrap().into_iter().next() {
+        Some(m) => m,
+        None => ctx.engine.storage.create_menu("搜搜", "", "", None).await.unwrap(),
+    };
+    ctx.engine.storage.set_bot_menu_binding(&ctx.endpoint.username, Some(menu.id)).await.unwrap();
+    ctx.engine.storage.save_menu_draft(menu.id, &v, None).await.unwrap();
+    ctx.engine.storage.publish_menu(menu.id, &v, None, "test").await.unwrap();
 }
 
 #[tokio::test]
@@ -46,7 +53,7 @@ async fn simulator_search_callback_replays_state_from_s_callback() {
     sousou_index::seed::seed_demo_ecosystem(&ctx.engine).await.unwrap();
     let page = simulate_bot_search_callback(
         ctx.engine.clone(), None, "test_bot", None, 0,
-        "Web3 链上阿尔法", "s:previewqid:all:all:new::all:1",
+        "Web3 链上阿尔法", "s:previewqid:all:all:new::all:1", None,
     ).await.expect("preview search callback");
     assert!(page.text.contains("Web3 链上阿尔法"), "{}", page.text);
     let controls = page.rows.iter().find(|r| r.iter().any(|b| b.text.contains("过滤"))).expect("controls row");

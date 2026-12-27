@@ -11,17 +11,52 @@ function randomId(prefix) {
   return out;
 }
 
+const EMPTY_LINT = { ok: true, errors: [], warnings: [] };
+
+function menuIdOf() {
+  const id = editorState.menuId;
+  if (id == null || id === '') return null;
+  const num = Number(id);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function clearSelection() {
+  editorState.activeMenu = null;
+  editorState.doc = null;
+  editorState.hasMenu = false;
+  editorState.publishedRevision = null;
+  editorState.revisions = [];
+  editorState.boundBots = [];
+  editorState.affectedBots = [];
+  editorState.lint = { ...EMPTY_LINT, errors: [], warnings: [] };
+  editorState.menuName = '';
+  editorState.currentPageId = null;
+  editorState.selectedButtonId = null;
+  editorState.expandedPaths = {};
+  editorState.searchPreview = null;
+  editorState.preview = null;
+  editorState.previewForPageId = null;
+  editorState.docVersion = 0;
+}
+
 export const editorState = {
-  data: null,
+  data: { brand: { name: '', official_channel: '', menu_button: '' }, menu_button_text: '' },
   doc: null,
   catalog: { entrypoints: [], actions: [], variables: [] },
   schema: { body_vars: { config: [] }, input_field_placeholder: '' },
-  systemBots: [],
-  bot: '',
+  // 菜单 = 品牌：一个菜单就是一个品牌；选择器显示 menus[].brand_name
+  menus: [],
+  menuId: null,
+  menuName: '',
+  activeMenu: null,
+  boundBots: [],
+  affectedBots: [],
+  phoneScreen: 'desktop',
+  creatingMenu: false,
+  brandDraft: null,
   hasMenu: false,
   publishedRevision: null,
   revisions: [],
-  followersCount: 0,
   channelTab: 'bot',
   command: 'start',
   expandedPaths: {},
@@ -465,76 +500,178 @@ export function removeInsertedVariable(pageId, key) {
 }
 
 
-export async function loadBotMenu(bot = '') {
-  const qs = new URLSearchParams();
-  if (bot) qs.set('bot', bot);
-  const res = await api(`/api/admin/bot-menu${qs.toString() ? `?${qs}` : ''}`);
-  editorState.data = res;
-  editorState.systemBots = res.system_bots || [];
-  editorState.bot = res.bot_username || '';
-  editorState.hasMenu = Boolean(res.has_menu);
-  editorState.publishedRevision = res.published_revision ?? null;
-  editorState.revisions = res.revisions || [];
-  editorState.followersCount = res.followers_count || 0;
-  editorState.catalog = res.catalog || { entrypoints: [], actions: [], variables: [] };
-  editorState.schema = res.schema || editorState.schema;
-  editorState.lint = res.lint || { ok: true, errors: [], warnings: [] };
-  editorState.doc = res.has_menu ? normalizeDoc(res.draft_doc) : null;
+export function menuById(id) {
+  const num = Number(id);
+  if (!Number.isFinite(num)) return null;
+  return (editorState.menus || []).find((m) => Number(m.id) === num) || null;
+}
+
+/**
+ * 当前品牌表单草稿。
+ * 新建菜单（creatingMenu）时取用户输入；已有菜单时取已保存的菜单品牌字段。
+ */
+export function brandDraftOf() {
+  if (editorState.creatingMenu) {
+    return {
+      brand_name: editorState.brandDraft?.brand_name || '',
+      official_channel: editorState.brandDraft?.official_channel || '',
+      menu_button: editorState.brandDraft?.menu_button || '',
+    };
+  }
+  if (editorState.brandDraft) return editorState.brandDraft;
+  const menu = editorState.activeMenu?.menu || menuById(editorState.menuId) || {};
+  const b = editorState.data?.brand || {};
+  return {
+    brand_name: menu.brand_name || b.name || editorState.menuName || '',
+    official_channel: menu.official_channel ?? b.official_channel ?? '',
+    menu_button: menu.menu_button || b.menu_button || '',
+  };
+}
+
+/** 编辑品牌表单字段（只写草稿，不发请求）。 */
+export function setBrandDraft(patch = {}) {
+  const cur = brandDraftOf();
+  editorState.brandDraft = { ...cur, ...patch };
+  return editorState.brandDraft;
+}
+
+/** 进入「新建菜单」：不弹窗，直接切到 profile 屏 + 空白品牌表单。 */
+export function startCreatingMenu() {
+  editorState.creatingMenu = true;
+  editorState.menuId = null;
+  editorState.hasMenu = false;
+  editorState.menuName = '';
+  editorState.activeMenu = null;
+  editorState.brandDraft = { brand_name: '', official_channel: '', menu_button: '' };
+  clearSelection();
+  editorState.phoneScreen = 'profile';
+}
+
+/** 清空选择：回到桌面屏（壁纸 + Telegram 图标），左树 / 右面板空态。 */
+export function clearMenuSelection() {
+  editorState.menuId = null;
+  editorState.creatingMenu = false;
+  editorState.brandDraft = null;
+  clearSelection();
+  editorState.phoneScreen = 'desktop';
+}
+
+export async function loadMenus() {
+  const res = await api('/api/admin/menus');
+  editorState.menus = Array.isArray(res?.menus) ? res.menus : [];
+  if (res?.brand) editorState.data = { ...(editorState.data || {}), brand: res.brand };
+  return editorState.menus;
+}
+
+export async function selectMenu(menuId) {
+  if (menuId == null || menuId === '') {
+    clearMenuSelection();
+    return null;
+  }
+  // 切菜单前先落盘未保存改动，避免切换后草稿丢失
+  await flushPendingSave().catch(() => {});
+  const res = await api(`/api/admin/menus/${encodeURIComponent(menuId)}`);
+  editorState.menuId = Number(menuId);
+  editorState.creatingMenu = false;
+  editorState.brandDraft = null;
+  editorState.activeMenu = res;
+  editorState.hasMenu = Boolean(res?.has_menu);
+  editorState.publishedRevision = res?.published_revision ?? res?.menu?.published_revision ?? null;
+  editorState.revisions = Array.isArray(res?.revisions) ? res.revisions : [];
+  editorState.catalog = res?.catalog || { entrypoints: [], actions: [], variables: [] };
+  editorState.schema = res?.schema || editorState.schema;
+  editorState.lint = res?.lint || { ok: true, errors: [], warnings: [] };
+  editorState.boundBots = Array.isArray(res?.bound_bots) ? res.bound_bots : [];
+  editorState.affectedBots = Array.isArray(res?.affected_bots) ? res.affected_bots : [];
+  editorState.menuName = res?.menu?.brand_name || res?.brand?.name || '';
+  editorState.data = {
+    ...(editorState.data || {}),
+    brand: res?.brand || editorState.data?.brand || { name: '', official_channel: '', menu_button: '' },
+    menu_button_text: res?.menu_button_text || '',
+    menu: res?.menu || null,
+  };
+  editorState.doc = normalizeDoc(res?.has_menu ? res.draft_doc : null);
   editorState.expandedPaths = {};
   editorState.searchPreview = null;
   editorState.preview = null;
   editorState.previewForPageId = null;
   editorState.docVersion = 0;
+  editorState.currentPageId = null;
+  editorState.selectedButtonId = null;
   const commands = commandsForChannel(editorState.channelTab);
   if (!commands.some((c) => c.command === editorState.command)) editorState.command = commands[0]?.command || '';
   selectCommandPage(editorState.command, { channel: editorState.channelTab, expand: false });
+  // 选中品牌 → 主页 / 头像页
+  editorState.phoneScreen = 'profile';
   return res;
 }
 
-export async function selectBot(bot) {
-  await loadBotMenu(bot);
-  editorState.preview = null;
+export async function loadBotMenu(menuId = null) {
+  await loadsGlobalMenusIfNeeded();
+  let id = menuId;
+  if (id == null || id === '') {
+    if (editorState.menuId == null || editorState.menuId === '') id = editorState.menus[0]?.id ?? null;
+    else id = editorState.menuId;
+  }
+  if (id == null || id === '') {
+    clearMenuSelection();
+    return null;
+  }
+  return selectMenu(id);
+}
+
+let menusLoadedOnce = false;
+async function loadsGlobalMenusIfNeeded() {
+  if (!menusLoadedOnce) {
+    try { await loadMenus(); menusLoadedOnce = true; } catch (_) { /* 加载失败留给调用方处理 */ }
+  }
+  if (!editorState.menus.length) { try { await loadMenus(); } catch (_) { /* ignore */ } }
 }
 
 export async function refreshPreview() {
   const seq = (editorState.previewSeq = (editorState.previewSeq || 0) + 1);
   const pageId = editorState.currentPageId || null;
-  if (!editorState.bot || !editorState.hasMenu || !pageId || editorState.lint?.ok === false) {
+  const menuId = menuIdOf();
+  if (!menuId || !editorState.hasMenu || !pageId || editorState.lint?.ok === false) {
     editorState.preview = null;
     editorState.previewForPageId = null;
     editorState.onPreview?.();
     return;
   }
-  const bot = editorState.bot;
   const qs = new URLSearchParams({
-    bot, mode: editorState.previewMode || 'draft', uid: String(editorState.previewUid || 0),
+    menu_id: String(menuId), mode: editorState.previewMode || 'draft', uid: String(editorState.previewUid || 0),
     name: editorState.previewName || '普通用户', page_id: pageId,
   });
   try {
     const res = await api(`/api/admin/menu-preview?${qs.toString()}`);
-    if (seq !== editorState.previewSeq || bot !== editorState.bot || editorState.currentPageId !== pageId) return;
+    if (seq !== editorState.previewSeq || menuId !== menuIdOf() || editorState.currentPageId !== pageId) return;
     editorState.preview = res.kind === 'page' ? res.page : null;
     editorState.previewForPageId = editorState.preview ? pageId : null;
   } catch {
-    if (seq !== editorState.previewSeq || bot !== editorState.bot || editorState.currentPageId !== pageId) return;
+    if (seq !== editorState.previewSeq || menuId !== menuIdOf() || editorState.currentPageId !== pageId) return;
     editorState.preview = null;
     editorState.previewForPageId = null;
   }
   editorState.onPreview?.();
 }
 
+/** 把 Telegram 富文本（<b>/<i>/<br>…）剥成纯文本：不用 innerHTML（Trusted Types 严格 CSP 下会被拦）。 */
 function previewPlainText(raw) {
   if (!raw) return '';
-  const el = document.createElement('div');
-  el.innerHTML = String(raw);
-  return (el.textContent || '').replace(/\s+/g, ' ').trim();
+  const text = String(raw)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;/g, "'").replace(/&amp;/g, '&');
+  return text.replace(/\s+/g, ' ').trim();
 }
 
 export async function previewAction(actionId, opts = {}) {
-  if (!editorState.bot) return { kind: 'none', text: '' };
+  const menuId = menuIdOf();
+  if (!menuId) return { kind: 'none', text: '' };
   const pageId = opts.pageId || editorState.currentPageId || null;
   const qs = new URLSearchParams({
-    bot: editorState.bot, mode: editorState.previewMode || 'draft',
+    menu_id: String(menuId), mode: editorState.previewMode || 'draft',
     uid: String(editorState.previewUid || 0), name: editorState.previewName || '普通用户',
     action: actionId,
   });
@@ -562,10 +699,11 @@ export async function previewAction(actionId, opts = {}) {
 
 export async function previewContinuation(regionKey, inputs) {
   const pageId = editorState.currentPageId || null;
-  if (!editorState.bot || !pageId || !regionKey) return null;
+  const menuId = menuIdOf();
+  if (!menuId || !pageId || !regionKey) return null;
   const runtimeInputs = { [regionKey]: inputs || {} };
   const qs = new URLSearchParams({
-    bot: editorState.bot, mode: editorState.previewMode || 'draft',
+    menu_id: String(menuId), mode: editorState.previewMode || 'draft',
     uid: String(editorState.previewUid || 0), name: editorState.previewName || '普通用户',
     page_id: pageId, runtime_inputs: JSON.stringify(runtimeInputs),
   });
@@ -586,7 +724,10 @@ export async function simulateSearch(text) {
   try {
     const res = await api('/api/admin/bot-simulate', {
       method: 'POST',
-      body: { text, uid: editorState.previewUid || 0, name: editorState.previewName || '普通用户' },
+      body: {
+        text, uid: editorState.previewUid || 0, name: editorState.previewName || '普通用户',
+        menu_id: menuIdOf(),
+      },
     });
     editorState.searchPreview = { text, page: res?.page || null };
     return editorState.searchPreview;
@@ -597,14 +738,18 @@ export async function simulateSearch(text) {
 }
 
 async function saveNow() {
-  if (!editorState.bot || !editorState.doc) return null;
+  const menuId = menuIdOf();
+  if (!menuId || !editorState.doc) return null;
   const sentVersion = editorState.docVersion || 0;
+  const sendingMenuId = menuId;
   const sendingDoc = editorState.doc;
   editorState.saving = true;
   try {
-    const res = await api(`/api/admin/bot-menu/${encodeURIComponent(editorState.bot)}/draft`, {
+    const res = await api(`/api/admin/menus/${encodeURIComponent(menuId)}/draft`, {
       method: 'POST', body: { doc: sendingDoc },
     });
+    // 保存期间已切走菜单：丢弃这次结果，不要污染新菜单的状态
+    if (menuIdOf() !== sendingMenuId) return res;
     editorState.hasMenu = true;
     if ((editorState.docVersion || 0) === sentVersion) {
       editorState.doc = normalizeDoc(res.draft_doc) || editorState.doc;
@@ -642,21 +787,81 @@ export async function flushPendingSave() {
 }
 
 export async function publishMenu(note = '') {
-  await flushPendingSave();
-  return api(`/api/admin/bot-menu/${encodeURIComponent(editorState.bot)}/publish`, {
+  await flushPendingSave().catch(() => {});
+  const menuId = menuIdOf();
+  if (!menuId) throw new Error('尚未选择菜单');
+  const res = await api(`/api/admin/menus/${encodeURIComponent(menuId)}/publish`, {
     method: 'POST', body: { doc: editorState.doc, note },
   });
+  editorState.boundBots = Array.isArray(res?.bound_bots) ? res.bound_bots : editorState.boundBots;
+  editorState.affectedBots = Array.isArray(res?.affected_bots) ? res.affected_bots : editorState.affectedBots;
+  editorState.lint = res?.lint || editorState.lint;
+  const versionNo = res?.revision?.version_no ?? res?.revision ?? null;
+  if (versionNo != null) editorState.publishedRevision = versionNo;
+  return res;
 }
 
 export async function rollbackMenu(versionNo, note = '') {
-  const res = await api(`/api/admin/bot-menu/${encodeURIComponent(editorState.bot)}/rollback`, {
+  const menuId = menuIdOf();
+  if (!menuId) throw new Error('尚未选择菜单');
+  const res = await api(`/api/admin/menus/${encodeURIComponent(menuId)}/rollback`, {
     method: 'POST', body: { version_no: Number(versionNo), note },
   });
-  if (res.draft_doc) editorState.doc = normalizeDoc(res.draft_doc);
+  if (res?.draft_doc) editorState.doc = normalizeDoc(res.draft_doc);
   editorState.docVersion = 0;
   editorState.preview = null;
   editorState.previewForPageId = null;
   await refreshPreview();
+  return res;
+}
+
+/** 新建菜单（= 新品牌）：成功后自动选中并回 BOT 页。 */
+export async function createMenu({ brand_name, official_channel, menu_button } = {}) {
+  const res = await api('/api/admin/menus', {
+    method: 'POST',
+    body: {
+      brand_name: String(brand_name || '').trim(),
+      official_channel: String(official_channel || '').trim(),
+      menu_button: String(menu_button || '').trim(),
+    },
+  });
+  const menu = res?.menu || null;
+  menusLoadedOnce = false;
+  await loadMenus();
+  if (menu?.id != null) {
+    await selectMenu(menu.id);
+    editorState.phoneScreen = 'chat';
+  }
+  return menu;
+}
+
+/** 保存已有菜单的品牌字段（品牌名 = 菜单名 = 选择器显示名）。 */
+export async function saveMenuBrand({ brand_name, official_channel, menu_button } = {}) {
+  const menuId = menuIdOf();
+  if (!menuId) throw new Error('尚未选择菜单');
+  const res = await api(`/api/admin/menus/${encodeURIComponent(menuId)}/brand`, {
+    method: 'POST',
+    body: {
+      brand_name: String(brand_name || '').trim(),
+      official_channel: String(official_channel || '').trim(),
+      menu_button: String(menu_button || '').trim(),
+    },
+  });
+  const brand = res?.brand || res?.menu?.brand || null;
+  if (brand) editorState.data = { ...(editorState.data || {}), brand };
+  if (res?.menu_button_text) editorState.data = { ...(editorState.data || {}), menu_button_text: res.menu_button_text };
+  if (res?.menu) {
+    editorState.activeMenu = { ...(editorState.activeMenu || {}), menu: res.menu };
+    editorState.menuName = res.menu.brand_name || editorState.menuName;
+  }
+  editorState.brandDraft = res?.menu
+    ? {
+      brand_name: res.menu.brand_name || '',
+      official_channel: res.menu.official_channel ?? '',
+      menu_button: res.menu.menu_button ?? '',
+    }
+    : null;
+  await loadMenus();
   return res;
 }
 

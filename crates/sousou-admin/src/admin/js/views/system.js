@@ -1,12 +1,7 @@
 // ???????????????
-import { afterMutation, api, applyBrandChrome, badge, button, dataTable, drawerSection, errorMessage, filterSelect, fmtNum, fmtTime, formActions, formCard, h, hashFor, kv, LABELS, openDrawer, panel, refreshButton, time, toast } from '../core.js';
+import { afterMutation, api, badge, button, dataTable, drawerSection, errorMessage, filterSelect, fmtNum, fmtTime, formActions, formCard, h, hashFor, kv, LABELS, openDrawer, panel, refreshButton, time, toast } from '../core.js';
 
-export function brandField(name, label, value, placeholder) {
-  return h('label', { class: 'field' },
-    h('span', { text: label }),
-    h('input', { type: 'text', name, value: value || '', placeholder, autocomplete: 'off' }));
-}
-
+// 品牌配置已迁移到「菜单 = 品牌」：品牌名 / 官方频道 / 菜单按钮文案在菜单编排页的「品牌与身份」面板里维护。
 // ---------------------------------------------------------------------------- withdrawals
 
 export async function renderTaskQueue(params) {
@@ -97,41 +92,8 @@ export async function renderTaskQueue(params) {
 // ----------------------------------------------------------------------------
 
 export async function renderSystemSettings() {
-  const [brandRes, notifyRes] = await Promise.all([
-    api('/api/admin/brand').catch(() => ({ brand: {} })),
-    api('/api/admin/notify-templates').catch(() => ({ templates: [] })),
-  ]);
-  const brand = brandRes.brand || {};
-  const saveBrand = async (e, form) => {
-    e.preventDefault();
-    const val = (n) => String(form.elements.namedItem(n)?.value || '').trim();
-    try {
-      const res = await api('/api/admin/brand', {
-        method: 'POST',
-        body: {
-          name: val('brand_name'),
-          latin: val('brand_latin'),
-          official_channel: val('brand_official_channel'),
-          backup_bot: val('brand_backup_bot'),
-          menu_button: val('brand_menu_button'),
-        },
-      });
-      applyBrandChrome(res?.brand);
-      toast('品牌配置已保存，Bot 立即生效');
-      await afterMutation();
-    } catch (err) {
-      toast(`保存失败：${errorMessage(err)}`);
-    }
-  };
-  const brandForm = h('form', { class: 'stack', onsubmit: (e) => saveBrand(e, brandForm) },
-    formCard('品牌变量', 'Bot 页面文案、菜单模板与后台壳层统一读取这里的配置；字段留空恢复默认值。菜单文本支持占位：{brand} 品牌名 · {latin} 英文名 · {channel} 官方频道 · {backup} 备用号。', [
-      brandField('brand_name', '品牌名（中文）', brand.name, '搜搜'),
-      brandField('brand_latin', '英文名', brand.latin, 'SouSou'),
-      brandField('brand_official_channel', '官方频道', brand.official_channel, '@channel'),
-      brandField('brand_backup_bot', '备用机器人', brand.backup_bot, '@bot'),
-      brandField('brand_menu_button', '左下角发现按钮（BotMenuButton）', brand.menu_button || '{英文}发现', '{英文}发现'),
-    ]),
-    formActions(h('button', { type: 'submit', class: 'btn btn-primary', text: '保存品牌配置' })));
+  // 品牌配置面板已移除：品牌 = 菜单，在「BOT 菜单编排」页的「品牌与身份」面板里维护（/api/admin/menus/{id}/brand）。
+  const notifyRes = await api('/api/admin/notify-templates').catch(() => ({ templates: [] }));
   // 通知模板：默认文案在代码里，覆盖值存 app_settings.notify_templates；留空 = 恢复默认。
   const notifyTemplates = Array.isArray(notifyRes.templates) ? notifyRes.templates : [];
   const notifyFields = notifyTemplates.map((t) => h('label', { class: 'field' },
@@ -141,7 +103,7 @@ export async function renderSystemSettings() {
       'data-default': t.default,
       'aria-label': t.label,
     }, t.effective || t.default),
-    h('small', { class: 'help', text: `${t.description} · 可用变量：${(t.vars || []).map((v) => `{${v}}`).join(' ')}（另可用 {品牌} {英文} {频道} {备用}）` }),
+    h('small', { class: 'help', text: `${t.description} · 可用变量：${(t.vars || []).map((v) => `{${v}}`).join(' ')}（另可用 {品牌} {频道}）` }),
   ));
   const saveNotify = async (e, form) => {
     e.preventDefault();
@@ -167,7 +129,6 @@ export async function renderSystemSettings() {
   return {
     actions: [refreshButton()],
     body: h('div', { class: 'stack' },
-      panel('品牌配置', brandForm, { hint: '保存后 Bot 下一条消息即按新品牌渲染；Telegram 个人资料与命令菜单在 Bot 重启后刷新。' }),
       panel('通知模板', notifyForm, { hint: '默认文案在代码中，修改后的覆盖值存 app_settings；保存后 Bot 下次推送即生效。' }),
       panel('配置边界', h('div', { class: 'stack' },
         h('p', { class: 'muted', text: '敏感配置由服务端环境变量管理，后台只读展示运行状态；收录规则与命中规则在「运维管理」内维护。' }),

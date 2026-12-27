@@ -11,9 +11,9 @@ use serde_json::{json, Value};
 use sousou_core::*;
 use crate::AdminState;
 
-/// 公开品牌配置（Bot / MiniApp / 后台壳层共用，只读）。
+/// 公开品牌配置（Bot / MiniApp / 后台壳层共用，只读）= 主品牌（最早创建的菜单）。
 pub async fn public_brand(State(st): State<AdminState>) -> ApiResult {
-    let brand = sousou_core::brand::load_from_storage(st.engine.storage.as_ref()).await;
+    let brand = sousou_core::brand::primary_brand(st.engine.storage.as_ref()).await;
     Ok(Json(json!({ "brand": brand })))
 }
 
@@ -29,6 +29,7 @@ pub async fn webapp_tasks(headers: HeaderMap, State(st): State<AdminState>) -> A
     Ok(Json(json!({ "tasks": tasks })))
 }
 
+/// 公开菜单（主 BOT 的菜单）：主 BOT 绑定 → 该菜单的已发布文档；未绑定回退最早创建的菜单。
 pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
     let defs = st.engine.storage.list_ranking_defs().await?;
     let bot_username = st
@@ -38,11 +39,24 @@ pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
         .find(|b| b.profile_mode == BotProfileMode::FullAccess)
         .or_else(|| st.config.bot_endpoints.first())
         .map(|b| b.username.clone());
-    let menu_doc = match bot_username.as_deref() {
-        Some(bot) => st.engine.storage.get_bot_menu(bot).await?.and_then(|m| m.published_doc),
-        None => None,
+    let mut menu_doc = Value::Null;
+    if let Some(bot) = bot_username.as_deref() {
+        if let Some(menu_id) = st.engine.storage.get_bot_menu_binding(bot).await? {
+            if let Some(menu) = st.engine.storage.get_menu(menu_id).await? {
+                if let Some(doc) = menu.published_doc {
+                    menu_doc = doc;
+                }
+            }
+        }
     }
-    .unwrap_or(Value::Null);
+    if menu_doc.is_null() {
+        // 主 BOT 未绑定（或该菜单还没发布过）：回退到最早创建的菜单（主菜单）的已发布文档。
+        if let Some(menu) = st.engine.storage.list_menus().await?.into_iter().next() {
+            if let Some(doc) = menu.published_doc {
+                menu_doc = doc;
+            }
+        }
+    }
     Ok(Json(json!({ "menu_doc": menu_doc, "ranking_defs": defs, "bot_username": bot_username })))
 }
 
