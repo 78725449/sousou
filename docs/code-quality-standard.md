@@ -50,6 +50,7 @@ crates/<crate>/tests/
 **模块风格统一为 `foo/mod.rs`**（唯一风格，不再使用 2018 的 `foo.rs + foo/`）：
 - 多文件域用 `<域>/mod.rs` 做门面；`<域>.rs` 只用于**单文件域**（没有同名目录）。
 - 不允许 `<域>.rs` 与 `<域>/` 并存（会产生「`mod` 声明写在哪」的歧义）。
+  **本条只约束 `src/` 下的域模块**：`tests/` 的 `<crate>_contract.rs` + `<crate>_contract/` 并存是 §3.8 规定的唯一测试目标形态，不是违规。
 
 **测试布局的既有豁免**见 §3.8（本节不重复）。
 
@@ -81,8 +82,8 @@ sousou-core/src/
 
 ### 3.3 域型：`sousou-storage`（端口实现按域切）
 
-> 下图为**目标布局**（规定应此形态，不是现状描述）。落地进度与差距见 `docs/tech-debt.md`（TD-020）——
-> 本文不记录现状。
+> 下图为**目标布局**（规定应此形态，不是现状描述）。落地差距见 `docs/tech-debt.md`（TD-020）——
+> 本文不记录现状。**已知未对齐**：`pg/` 与 `memory/` 文件名集合尚未完全同构（`pg/migrations.rs`、`memory/seed.rs`、`memory/search_logs.rs` 为各自独有）；广告域实际按 `ads_slots.rs` / `ads_orders.rs` / `ads_fulfill.rs` 分三个文件而非单个 `ads.rs`。
 
 ```text
 sousou-storage/src/
@@ -147,7 +148,8 @@ sousou-index/src/
 
 ### 3.5 阶段型：`sousou-algo`（流水线按阶段切）
 
-> 下图为**目标布局**（规定应此形态）。落地进度与差距见 `docs/tech-debt.md`（TD-020）。
+> 下图为**目标布局**（规定应此形态，**尚未落地**：现状是单文件 `pipeline.rs`，未拆成阶段目录）。落地差距见 `docs/tech-debt.md`（TD-020）。
+> 「尚未落地」= 图是规矩，不是现状：新增代码仍按本图落位，既有代码按 `docs/tech-debt.md` 的编号逐项收敛。
 
 ```text
 sousou-algo/src/
@@ -215,7 +217,8 @@ sousou-bot/src/
 
 ### 3.7 接入层：`sousou-admin`
 
-> 下图为**目标布局**（规定应此形态）。落地进度与差距见 `docs/tech-debt.md`（TD-020）。
+> 下图为**目标布局**（规定应此形态，**尚未落地**：现状 `routes/` 目录不存在，非 console 路由仍在 `lib.rs`）。落地差距见 `docs/tech-debt.md`（TD-020）。
+> 新增的非 console 路由仍按本图落位进 `routes/`；既有 `lib.rs` 里的 handler 按 TD-020 的编号逐项收敛。
 
 ```text
 sousou-admin/src/
@@ -355,14 +358,17 @@ infra 实现（storage / index / algo / crawler / payments）
 3. **块之间依赖单向**——不互相调用成环；共用 helper 放上一层（`mod.rs`）或抽成独立文件。
 4. **拆出来的块必须是完整概念**——有名字、自含、能独立成立（即过「拆分前三问」）；不满足 = 拆过头，并回去。
 
-**怎么验**：每条触发条件都要有检查落点（守卫测试或 CI 步骤，见 §10）；没有落点的条款按 §10 不写。
+**怎么验**：每条触发条件都要有落点（自动守卫 / CI，或写进 §9 自检的人工项，见 §10）；两条都没有的条款不写。
 
 | 触发 | 检查落点 |
 |---|---|
 | T2 | `architecture_layers::test_module_is_last_in_file`（白名单 `KNOWN_TEST_MODULE_IN_MIDDLE`，只减不增） |
 | T4 | `architecture_layers::too_many_arguments_allows_do_not_grow`（数 `#[allow(clippy::too_many_arguments)]` 出现次数；白名单 `TOO_MANY_ARGS_ALLOW_WHITELIST`，只减不增） |
-| T1 / T3 / T5 / T6 | 无（目标口径，人工评审） |
-| 拆分验收判据 1–4 | 无（目标口径，人工评审；§6 决策树与本节同一条判据） |
+| T1 | 人工：§9 自检第 3 条（这个文件里有几个概念？） |
+| T3 | 人工：§9 自检第 7 条（拆出来的阶段能各用一句话命名吗？） |
+| T5 | 人工：§9 自检第 4 条（trait 是否混了多个域？两个实现是否同构？） |
+| T6 | 人工：§9 自检第 5 条（同一段逻辑是否已在别处写过？） |
+| 拆分验收判据 1–4 | 人工：§9 自检第 7 条（四块验收判据），§6 决策树与本节同一条判据 |
 
 ### 5.4 命名
 
@@ -470,7 +476,7 @@ pub trait XxxRepository: Send + Sync {
 | 新增端口 | 改 trait → 改所有实现 → 补契约测试 → 改文档 |
 | 新增端口方法 | 同上（4 处：trait / 每个实现 / 契约测试 / 调用方） |
 | 新增适配器实现 | 新文件 + `lib.rs` 声明 + 在工厂/注册表登记 |
-| 新增能力 | `features/<domain>/` 建目录 → `register_all()` 加一行 → 变量登记进投影表 |
+| 新增能力 | `features/<domain>/` 建目录 → `CAPABILITIES` 加一行（`register` + 需要声明变量时 `variables: Some(<域>::variable_defs)`）|
 | 新增流水线阶段 | `pipeline/` 加文件 → `mod.rs` 加一行顺序 |
 | 新增数据域 | `pg/` 与 `memory/` 各加同名文件 → 契约测试加同名文件 |
 | 调整布局 | **先改本文，再改代码** |
@@ -482,11 +488,11 @@ pub trait XxxRepository: Send + Sync {
 1. 这个文件属于哪一层？（接入 / 编排 / 领域 / 适配）
 2. 属于哪个域？文件名与域一致吗？
 3. 这个文件里有几个概念？（≥2 个 → 按 §5.3 拆；只有一个概念 → 不拆，多长都不拆）
-4. 新加的端口方法：两个实现都写了吗？契约测试加了吗？**顺序一致吗？**
-5. 新加的边界有测试吗？
-6. 有没有用 `#[allow]` 代替结构解法？
-7. 如果这次拆了文件：四块验收判据（§5.3）都过了吗？每块的 `//!` 能一句话说清职责吗？
-8. `cargo check --workspace --all-targets` 与 `cargo test --workspace` 绿吗？
+4. 新加的端口方法：两个实现都写了吗？契约测试加了吗？**顺序一致吗？**（§5.3 T5：trait 混了多域吗？）
+5. 新加的边界有测试吗？**同一段逻辑是不是别处已经写过了？**（§5.3 T6）
+6. 有没有用 `#[allow]` 代替结构解法？（§5.3 T4，自动守卫 `too_many_arguments_allows_do_not_grow`）
+7. 如果这次拆了文件：四块验收判据（§5.3）都过了吗？每块的 `//!` 能一句话说清职责吗？**拆出的阶段能各用一句话命名吗？**（§5.3 T3）
+8. `cargo check --workspace --all-targets` 与 `cargo test --workspace` 绿吗？（CI `workspace` job 也跑这两条）
 
 ---
 
@@ -498,9 +504,10 @@ pub trait XxxRepository: Send + Sync {
   - 某个域的业务契约 / 数据口径 → 对应 `*_contract.md`。
   本文引用它们时只写**指向**（`见 docs/tech-debt.md`），不复制数字。
 - 目录图写的是**目标布局**（做出来的样子），不是现状描述；读者要按图落位，不要按图去 import。
-- 本文是硬标准；新增条款必须同时给出「怎么验」，给不出验法的条款不写。
-- **「怎么验」的落点**：每条可执行条款都要有一个检查落点——要么是 `crates/<crate>/tests/<crate>_contract/*` 里的
-  白名单式守卫测试（新增违规即 fail，修好删白名单条目），要么是 CI 步骤（`fmt --check` / `clippy -D warnings` 等）。
-  给不出落点的条款不写。
+- 本文是硬标准；每条可执行条款都要能回答「**违反了谁会发现**」。发现方式只有两种，写进条款的「怎么验」列：
+  1. **自动**：`crates/<crate>/tests/<crate>_contract/*` 里的白名单式守卫测试（新增违规即 fail，修好删白名单条目），
+     或 CI 步骤（`cargo check --workspace --all-targets` / `cargo test --workspace`，见 `.github/workflows/ci.yml` 的 `workspace` job）。
+  2. **人工**：写进 §9「提交前自检」的编号项，评审时逐条对照。
+  只有既不能自动、又没进 §9 自检的条款，才不允许写进本文。
 - 与 `backend-layering-contract.md` 的分工：那份管**层模型与能力插件骨架**（含 `sousou-bot` 模块级依赖图），本文管 **crate 内部的布局与拆分**。**层名以本文 §2 的四层模型为准**；两份冲突时本文优先。
 - 本文只写规则，不记录现状与差距：现状以代码为准，进度与差距登记在 `docs/tech-debt.md`。

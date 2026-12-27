@@ -5,6 +5,30 @@ on:
   pull_request:
 
 jobs:
+  # 全量编译 + 全部测试 + 架构守卫（docs/code-quality-standard.md §10「怎么验」）
+  #
+  # 此前 CI 只跑 payments / storage / node --check 三个点：574 条测试里只有 83 条在服务器上跑，
+  # 而 `crates/sousou-core/tests/core_contract` 的 32 条架构守卫（依赖方向 / 同层互调 /
+  # 视图层不读库 / 文件名不复述目录 / `//!` 文件头 / 测试块位置 / too_many_arguments 计数 /
+  # 迁移注册 / 常驻规则文件体量 / 模块名守卫）一条都没跑 —— 规则写了没人验。
+  # 这个 job 补上缺口：违规即红灯。
+  #
+  # 不接 DB：storage 的双后端测试在下面的 `storage` job 跑真 PG/Redis；这里不设
+  # TEST_DATABASE_URL / TEST_REDIS_URL，env-gated 用例会自动跳过（与本地一致）。
+  workspace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Architecture guard tests (core_contract)
+        # 先单独跑这一步，失败时它的名字直接显示在 Checks 里，一眼知道是「守规矩」没过
+        run: cargo test -p sousou-core --test core_contract
+      - name: Workspace check + all tests
+        run: |
+          cargo check --workspace --all-targets
+          cargo test --workspace
+
   payments:
     runs-on: ubuntu-latest
     steps:
