@@ -1,7 +1,8 @@
 # sousou 文档索引
 
 > 说明：本索引只解决「哪份文档还作数」。历史文档只追加不回写；新口径写新文档并在头部声明覆盖了谁。
-> 判定依据均为各文件头部 `> 状态：…` 声明；本索引不发明口径。整理时间：2026-12-27。
+> 判定依据均为各文件头部 `> 状态：…` 声明；本索引不发明口径。整理时间：2026-12-28。
+> 2026-12-28：阶段 / 迁移记录 16 份已由 `docs/` 根物理移入 `docs/archive/`（内容未改，只改位置）；`docs/` 根只剩现行契约 + 状态台账。
 
 ## 现行契约（以这些为准）
 
@@ -43,32 +44,39 @@
 | [admin-console-metrics-inventory.md](admin-console-metrics-inventory.md) | 管理后台统计能力总账：来源、真实性、重复与收敛去向 | 2026-12-27 盘点（只登记不改造） |
 | [storage-contract-testing.md](storage-contract-testing.md) | 存储契约测试双后端跑法（memory 恒跑 + env-gated PG/Redis，M-14） | 现行（2026-12-27） |
 
-## 阶段 / 迁移记录（历史事实，不代表当前口径）
+## 状态台账（活文档）
 
 | 文档 | 一句话说明 | 状态 |
 |---|---|---|
-| [stage1-action-registry-wallet-2026-12-26.md](stage1-action-registry-wallet-2026-12-26.md) | 动作运行时、features 骨架与钱包原子动作落地 | 阶段 1 完成 |
-| [stage2-progress-2026-12-26.md](stage2-progress-2026-12-26.md) | 动作迁移切片 1：earn/growth/clone 与广告 12 动作 | 阶段 2 进行中（当时） |
-| [stage3-v5-runtime-vertical-2026-12-26.md](stage3-v5-runtime-vertical-2026-12-26.md) | v5 MenuDoc 渲染内核与 discover 纵线 | 后端纵线已完成 |
-| [stage4-v5-editor-runtime-2026-12-26.md](stage4-v5-editor-runtime-2026-12-26.md) | 编排器、后台 API 与 Bot 运行时切 v5，13 条命令冻结 | 已完成 |
-| [stage5-cleanup-migration-audit-2026-12-26.md](stage5-cleanup-migration-audit-2026-12-26.md) | 旧壳清理、持久化迁移与旧符号基线归零 | 已完成 |
-| [stage6-optimization-closure-2026-12-26.md](stage6-optimization-closure-2026-12-26.md) | 动态变量数据源管理与工程门禁补齐 | 已完成 |
-| [stage7-unified-view-state-2026-12-26.md](stage7-unified-view-state-2026-12-26.md) | 三栏联动统一视图状态机 | 已完成 |
-| [stage8-contract-cleanup-2026-12-26.md](stage8-contract-cleanup-2026-12-26.md) | 41 动作 / 13 入口 / 19 变量契约冻结，旧兼容清零 | 已完成 |
-| [stage9-result-region-plan-2026-12-26.md](stage9-result-region-plan-2026-12-26.md) | Stage 9 实施目标、分步顺序与验收清单 | 已实施并通过验收 2026-12-27 |
-| [menu-contract-freeze-2026-12-26.md](menu-contract-freeze-2026-12-26.md) | 阶段 0 冻结四份可校验契约与旧到新迁移矩阵 | 阶段 0 已完成 |
-| [capability-plugin-plan-2026-12-25.md](capability-plugin-plan-2026-12-25.md) | 能力插件方向共识；§13 已在阶段 8 实施 | 定盘已落地，§13 已实施 |
-| [capability-migration-inventory-2026-12-24.md](capability-migration-inventory-2026-12-24.md) | 能力归属与迁移清单，含 12-24 快照与 §7 验收 | 一阶段迁移完成 |
-| [architecture-gap-audit-2026-12-22.md](architecture-gap-audit-2026-12-22.md) | 对照总纲排查 28 项 GAP 与修复顺序 R0–R5 | 2026-12-22 排查记录 |
-| [reference-inspiration-plan-2026-12-23.md](reference-inspiration-plan-2026-12-23.md) | 参考项目启发 RI-01~RI-08 排期与实施记录 | RI-01~RI-08 全部完成 |
 | [ads-standard-refactor-plan.md](ads-standard-refactor-plan.md) | 广告标准层证据、明确偏离与待验证事项 | 2026-12-19 修订 |
-| [pipeline-rollout-plan.md](pipeline-rollout-plan.md) | Wave A~D 与 P0-0~P0-8 的执行编排记录 | 已归档（2026-12-23） |
 | [tech-debt.md](tech-debt.md) | 未关闭的技术债条目与已关闭归档 | 最后核对 2026-12-23 |
-| [release-notes.md](release-notes.md) | 发布说明；菜单种子与模板方案已被去模板化取代 | 历史存档（2026-12-23 标注） |
+
+> 阶段 / 迁移记录（16 份）已于 2026-12-28 物理移入 `docs/archive/`，见下节「历史存档」。
 
 ## 历史存档（docs/archive/，不再作数）
 
 已归档，不再作数（仅作留档；现状以 `PROJECT_STATE.md` 与 `docs/architecture-target.md` 为准）：
+
+### 阶段 / 迁移记录（2026-12-28 由 `docs/` 根移入）
+
+| 文档 | 一句话说明 | 状态 |
+|---|---|---|
+| [stage1-action-registry-wallet-2026-12-26.md](archive/stage1-action-registry-wallet-2026-12-26.md) | 动作运行时、features 骨架与钱包原子动作落地 | 阶段 1 完成 |
+| [stage2-progress-2026-12-26.md](archive/stage2-progress-2026-12-26.md) | 动作迁移切片 1：earn/growth/clone 与广告 12 动作 | 阶段 2 进行中（当时） |
+| [stage3-v5-runtime-vertical-2026-12-26.md](archive/stage3-v5-runtime-vertical-2026-12-26.md) | v5 MenuDoc 渲染内核与 discover 纵线 | 后端纵线已完成 |
+| [stage4-v5-editor-runtime-2026-12-26.md](archive/stage4-v5-editor-runtime-2026-12-26.md) | 编排器、后台 API 与 Bot 运行时切 v5，13 条命令冻结 | 已完成 |
+| [stage5-cleanup-migration-audit-2026-12-26.md](archive/stage5-cleanup-migration-audit-2026-12-26.md) | 旧壳清理、持久化迁移与旧符号基线归零 | 已完成 |
+| [stage6-optimization-closure-2026-12-26.md](archive/stage6-optimization-closure-2026-12-26.md) | 动态变量数据源管理与工程门禁补齐 | 已完成 |
+| [stage7-unified-view-state-2026-12-26.md](archive/stage7-unified-view-state-2026-12-26.md) | 三栏联动统一视图状态机 | 已完成 |
+| [stage8-contract-cleanup-2026-12-26.md](archive/stage8-contract-cleanup-2026-12-26.md) | 41 动作 / 13 入口 / 19 变量契约冻结，旧兼容清零 | 已完成 |
+| [stage9-result-region-plan-2026-12-26.md](archive/stage9-result-region-plan-2026-12-26.md) | Stage 9 实施目标、分步顺序与验收清单 | 已实施并通过验收 2026-12-27 |
+| [menu-contract-freeze-2026-12-26.md](archive/menu-contract-freeze-2026-12-26.md) | 阶段 0 冻结四份可校验契约与旧到新迁移矩阵 | 阶段 0 已完成 |
+| [capability-plugin-plan-2026-12-25.md](archive/capability-plugin-plan-2026-12-25.md) | 能力插件方向共识；§13 已在阶段 8 实施 | 定盘已落地，§13 已实施 |
+| [capability-migration-inventory-2026-12-24.md](archive/capability-migration-inventory-2026-12-24.md) | 能力归属与迁移清单，含 12-24 快照与 §7 验收 | 一阶段迁移完成 |
+| [architecture-gap-audit-2026-12-22.md](archive/architecture-gap-audit-2026-12-22.md) | 对照总纲排查 28 项 GAP 与修复顺序 R0–R5 | 2026-12-22 排查记录 |
+| [reference-inspiration-plan-2026-12-23.md](archive/reference-inspiration-plan-2026-12-23.md) | 参考项目启发 RI-01~RI-08 排期与实施记录 | RI-01~RI-08 全部完成 |
+| [pipeline-rollout-plan.md](archive/pipeline-rollout-plan.md) | Wave A~D 与 P0-0~P0-8 的执行编排记录 | 已归档（2026-12-23） |
+| [release-notes.md](archive/release-notes.md) | 发布说明；菜单种子与模板方案已被去模板化取代 | 历史存档（2026-12-23 标注） |
 
 - 契约旧版：[bot-menu-contract-pre-stage8.md](archive/bot-menu-contract-pre-stage8.md)（Stage 8 前 v5 菜单，含旧静态分类）、[bot-menu-contract-pre-v3.md](archive/bot-menu-contract-pre-v3.md)（`menu_items` 时代）、[body-template-contract-pre-stage8.md](archive/body-template-contract-pre-stage8.md)（去模板化前旧字段）、[command-registry-contract-pre-stage8.md](archive/command-registry-contract-pre-stage8.md)（2026-12-25 定盘）。
 - 设计过程记录：[menu-orchestration-v3.md](archive/menu-orchestration-v3.md)、[menu-orchestration-v3-implementation-plan.md](archive/menu-orchestration-v3-implementation-plan.md)、[menu-orchestration-v4.md](archive/menu-orchestration-v4.md)（前端契约已被 §13.6 替代）、[menu-v5-manual-blueprint.md](archive/menu-v5-manual-blueprint.md)（人工同构与旧菜单清理收口）。
@@ -78,11 +86,11 @@
 ## 覆盖关系速查（最新口径）
 
 - `result-region-contract.md`（Stage 9, 2026-12-27）覆盖 `bot-menu-contract.md` 旧口径：`r:` 刷新 / `a:` 直拼长载荷 / 41 动作 13 入口 / 旧导航语义。
-- `stage9-result-region-plan-2026-12-26.md` 是 Stage 9 实施与验收记录，不改变契约边界。
+- `docs/archive/stage9-result-region-plan-2026-12-26.md` 是 Stage 9 实施与验收记录，不改变契约边界。
 - `command-registry-contract.md`、`body-template-contract.md` 已改标「Stage 9 当前口径」，与 `result-region-contract.md` 配套。
 - `ads-contract.md` 自述与实测有明确偏离；以 `soso-ad-standard.md` + `ads-standard-refactor-plan.md` 为准，未验证项不得猜测补齐。
 - `architecture-target.md` 是唯一总纲；`business-pipeline-coordination.md` 已登记为 `AGENTS.md` §3.1 硬约束。
-- `capability-plugin-plan-2026-12-25.md` §13 最新验收口径指向 `stage8-contract-cleanup-2026-12-26.md`；`pipeline-rollout-plan.md` 已归档，现状以总纲 / GAP 审计 / `PROJECT_STATE.md` 为准。
+- `docs/archive/capability-plugin-plan-2026-12-25.md` §13 最新验收口径指向 `docs/archive/stage8-contract-cleanup-2026-12-26.md`；`docs/archive/pipeline-rollout-plan.md` 已归档，现状以总纲 / GAP 审计 / `PROJECT_STATE.md` 为准。
 
 ## 未分类 / 待确认（无状态行或归属不明，不瞎猜）
 

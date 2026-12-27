@@ -152,7 +152,7 @@
 2. **Windows 构建**：`.cargo/config.toml` 已配 `rust-lld` + `[env] INCLUDE`（本机 BuildTools 缺 `Auxiliary\Build\vcvars64.bat`，无需再手工执行 vcvars）；debug 信息由 `Cargo.toml` 的 `[profile.dev]/[profile.test]` 控制，**不需要**再设 `CARGO_PROFILE_DEV_DEBUG=0`。只构建 `-p sousou-server`；不要 `cargo clean`（D 盘空间紧张）。
 3. **重启竞态**：服务停机时打开的后台会落到 `data:` 错误页，之后导航可能被浏览器策略拦截；关掉错误页或开新标签，不要在错误页上反复 `goto`。
 4. **`node --check` 路径**：在 SuperTG 根目录执行 `node --check sousou\crates\sousou-admin\src\admin\admin.js`；不要在 `sousou` 子目录里用相对路径。
-5. **旧文档会过期**：导航、迁移编号、权限说明变更时，同步更新 `docs/admin-navigation.md` 与 `PROJECT_STATE.md`（`docs/release-notes.md` 为 2026-12-19 历史存档，不再追加）；不要只改代码。
+5. **旧文档会过期**：导航、迁移编号、权限说明变更时，同步更新 `docs/admin-navigation.md` 与 `PROJECT_STATE.md`（`docs/archive/release-notes.md` 为 2026-12-19 历史存档，不再追加）；不要只改代码。
 5b. **文档分类与覆盖规则**：`docs/README.md` 是文档索引（现行契约 / 阶段记录 / 历史存档 三栏）。**阶段/历史文档只追加，不回写旧数字**——它们记录的是「当时的事实」，改动它们等于伪造决策轨迹；新口径写新文档，并在头部声明「与 X 冲突的以本文为准」。活文档（无日期、头部声明为当前口径）才随代码同步更新。已归档目录是 `docs/archive/`。
 6. **迁移编号**：当前最新 `0068_document_reactions.sql`，下一个从 `0069` 开始；旧文档里的 0008/0030/0040 等编号已过期。
 7. **前端路由**：新增/改名页面必须同步 `SECTIONS`、`NAV_GROUPS`、`pageHead` 面包屑与旧 hash 回落，否则会出现“页面能开但导航不亮/面包屑错位”。

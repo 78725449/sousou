@@ -7,7 +7,7 @@
 基于 **Rust 2024 Workspace (10 Crates)** 构建的高并发 Telegram 群聊 / 频道 / 视频资源 / 长文混合搜索引擎，融合 **Twitter (X) 开源 `Home-Mixer` 管线与 `Tweepcred` 图权威思想** 及针对中文 TG 视频垂类的深度自研算法。
 
 > **发布状态（2026-12-23）**：开发期内部基线，当前分支 `main`。  
-> 当前阶段与下一步见 **[PROJECT_STATE.md](PROJECT_STATE.md)**，目标架构见 **[docs/architecture-target.md](docs/architecture-target.md)**；历史发布说明存档见 **[docs/release-notes.md](docs/release-notes.md)**；后台交互与已知坑见 **[AGENTS.md](AGENTS.md)**。
+> 当前阶段与下一步见 **[PROJECT_STATE.md](PROJECT_STATE.md)**，目标架构见 **[docs/architecture-target.md](docs/architecture-target.md)**；历史发布说明存档见 **[docs/archive/release-notes.md](docs/archive/release-notes.md)**；后台交互与已知坑见 **[AGENTS.md](AGENTS.md)**。
 
 ## 核心特性
 

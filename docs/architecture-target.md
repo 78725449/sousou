@@ -1,7 +1,7 @@
 # 目标架构与里程碑决策（2026-12-21 锁定，2026-12-22 增补，2026-12-23 后续计划）
 
 > 定位：这是项目长期架构、业务目标与分阶段实施的**唯一总纲**。与旧文档、旧实现或旧注释冲突时，以本文及后续单点契约为准；实现层面坚持唯一实现，不保留平行兼容路径。
-> 版本：2026-12-21 统一定稿；2026-12-22 增补「1.2 精华借鉴方向」「2.2 统一标注层」「6 阶段 7（P0 执行包）」，并落地 E01 统一 `ProductSurface` / `ProductPipelineConfig` / `ProductPipelineReport`、D01 抓取执行通道统一为 `FetchAdapter` / `FetchRegistry`；来源审计见 `docs/archive/reference-essence-audit-2026-12-22.md`。 2026-12-22 架构偏差排查见 `docs/architecture-gap-audit-2026-12-22.md`（28 项 GAP，修复顺序 R0–R5）。2026-12-23 增补「10.1 参考项目启发后续计划」（RI-01~RI-08 全部完成，见 `docs/reference-inspiration-plan-2026-12-23.md`）。
+> 版本：2026-12-21 统一定稿；2026-12-22 增补「1.2 精华借鉴方向」「2.2 统一标注层」「6 阶段 7（P0 执行包）」，并落地 E01 统一 `ProductSurface` / `ProductPipelineConfig` / `ProductPipelineReport`、D01 抓取执行通道统一为 `FetchAdapter` / `FetchRegistry`；来源审计见 `docs/archive/reference-essence-audit-2026-12-22.md`。 2026-12-22 架构偏差排查见 `docs/archive/architecture-gap-audit-2026-12-22.md`（28 项 GAP，修复顺序 R0–R5）。2026-12-23 增补「10.1 参考项目启发后续计划」（RI-01~RI-08 全部完成，见 `docs/archive/reference-inspiration-plan-2026-12-23.md`）。
 >
 > **实现状态图例（2026-12-21 逐项核对代码后标注）**：✅ 已落地并有测试 ｜ 🟡 部分落地 / 逻辑形态（能跑，但不是最终多节点或可插拔形态）｜ 📋 仅设计位（代码中尚无对应实现）｜ ⚠️ 口径偏差（实现与本文目标不一致，待收口）
 > 状态以当前仓库 `main` 为准；每完成或调整一项，必须同步改标记，避免把设计稿当成现状。
@@ -39,7 +39,7 @@
 ## 1.1 参考项目的真正价值与采用清单
 
 > 参考的目的不是“抄功能”，而是把成熟项目解决固定问题的**领域模型、机制和接口**转成我们的长期内核。任何本期不启用的能力，都必须有领域对象/端口/配置位；不能因为暂时用不到就不设计。
-> 下表“现状”按 2026-12-23 核对；2026-12-22 的逐项偏差与修复顺序以 `docs/architecture-gap-audit-2026-12-22.md` 为准（GAP-A/B/C/D/E）。
+> 下表“现状”按 2026-12-23 核对；2026-12-22 的逐项偏差与修复顺序以 `docs/archive/architecture-gap-audit-2026-12-22.md` 为准（GAP-A/B/C/D/E）。
 
 ### Tantivy（索引内核）
 
@@ -204,7 +204,7 @@ BotInstance / CloneBotSurface / SubjectCollector
 | CandidateProvider / FeatureProvider / FilterPolicy / ScoringPolicy / SlotPolicy / SideEffect | 🟡 | 搜索侧已有同名具体结构体（非可插拔 trait）；发现页未接统一管线；E02 `SideEffectPort` 已可替换，重副作用延迟队列 |
 | BotInstance | ✅ | `models.rs` / `bot_instances` / 后台系统BOT、克隆BOT 分页与增长 |
 | CloneBotSurface | 📋 | 克隆 BOT 由后台与子 Bot 模块实现，无独立领域类型 |
-| Annotation / TaxonomyKey / Annotator / SubjectProfiler | ✅（R0 收口 2026-12-22，见 `docs/architecture-gap-audit-2026-12-22.md` §5.1） | Annotation / Taxonomy / Annotator / SubjectProfiler 已落 core+algo；五类内容适配器 + AnnotatorRegistry；审核结论入表并按 Rule/Model/Human 分源；存储层人工优先守卫；Badge 只读 active 标注；DocMapping v5 投影（`risk_tags`、category/tier/language fast field）；版本化重打 |
+| Annotation / TaxonomyKey / Annotator / SubjectProfiler | ✅（R0 收口 2026-12-22，见 `docs/archive/architecture-gap-audit-2026-12-22.md` §5.1） | Annotation / Taxonomy / Annotator / SubjectProfiler 已落 core+algo；五类内容适配器 + AnnotatorRegistry；审核结论入表并按 Rule/Model/Human 分源；存储层人工优先守卫；Badge 只读 active 标注；DocMapping v5 投影（`risk_tags`、category/tier/language fast field）；版本化重打 |
 
 ### 2.2 统一标注层（Annotation Layer，P0-0，2026-12-22 锁定）
 
@@ -380,7 +380,7 @@ Node 0（当前）
    - 广告点击仍走 `/r/<token>` 追踪；Inline Query 的 `chosen_inline_result` token 保留；自然结果的点击监控暂缺（后续再设计，不为此加中转）。
 14. **用户面只走既有交互契约**：Bot 结果消息 = 关键词搜索 + 原有分类按钮（频道/群组/视频/图片/音乐/消息/文件/机器人）用同关键词按类型重查 + 原有最新/过滤/下一页/返回；MiniApp = 输入框搜词 + 既有类型/分类切换（`facets.kind` / `branch` / `category`）。不新增筛选界面、不加与既有契约平行的过滤字段；后端增强只能让既有按钮/切换的结果更准更快，做到用户无感。
 
-> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中 Bot 管理员前提、权限快照、`channel_post`/`edited_channel_post`/群消息与编辑增量、F 后自动激活监听、失权停采与通知已实现；共享原始 Update 队列已评估（见 `docs/bot-update-queue-evaluation.md`，当前单 ingress + 独立 notifier）；第 7 条日报已接入入队 served + /start 打开/点击回写（热词搜索深链、推荐主体承接卡深链，统一 traffic_tokens/traffic_events）；E04 通知资格链已落（退订 / 去重 / 频控 / 静默时段，关键通知直达）；第 12 条 P0-0 仅首批落地，剩余缺口见 `docs/architecture-gap-audit-2026-12-22.md` GAP-A01~A07；第 13、14 条已实施。
+> 落地状态（2026-12-22）：第 1~9、11 条已实现并测试；第 10 条中 Bot 管理员前提、权限快照、`channel_post`/`edited_channel_post`/群消息与编辑增量、F 后自动激活监听、失权停采与通知已实现；共享原始 Update 队列已评估（见 `docs/bot-update-queue-evaluation.md`，当前单 ingress + 独立 notifier）；第 7 条日报已接入入队 served + /start 打开/点击回写（热词搜索深链、推荐主体承接卡深链，统一 traffic_tokens/traffic_events）；E04 通知资格链已落（退订 / 去重 / 频控 / 静默时段，关键通知直达）；第 12 条 P0-0 仅首批落地，剩余缺口见 `docs/archive/architecture-gap-audit-2026-12-22.md` GAP-A01~A07；第 13、14 条已实施。
 
 ## 6. 实施顺序
 
@@ -438,7 +438,7 @@ Node 0（当前）
 
 ### 阶段 7：P0 执行包（2026-12-22 锁定，✅ 已完成）
 
-> 来源：`docs/archive/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。现状：P0-0 已收口；P0-2 的 Node 0 本地快照/版本化游标/删除宽限期（B04）已收口；P0-4 搜索主链已落；P0-7 的 fast field / phrase / exclude / range / facet 聚合（B06）已收口；P0-8 的发布锁/原子 checkpoint/time-to-search（B07）已落；B08/B09/B12 已落真实远端 searcher leaf、lexical indexer 写路径与物理 sharded split；B10~B13 与 RI-01~RI-08 亦已完成，P0-0~P0-8 全部收口；逐项偏差、证据与修复顺序见 `docs/architecture-gap-audit-2026-12-22.md`。
+> 来源：`docs/archive/reference-essence-audit-2026-12-22.md` 第 4 节。顺序即实施顺序；P0-0 是其余各项的共同前置。现状：P0-0 已收口；P0-2 的 Node 0 本地快照/版本化游标/删除宽限期（B04）已收口；P0-4 搜索主链已落；P0-7 的 fast field / phrase / exclude / range / facet 聚合（B06）已收口；P0-8 的发布锁/原子 checkpoint/time-to-search（B07）已落；B08/B09/B12 已落真实远端 searcher leaf、lexical indexer 写路径与物理 sharded split；B10~B13 与 RI-01~RI-08 亦已完成，P0-0~P0-8 全部收口；逐项偏差、证据与修复顺序见 `docs/archive/architecture-gap-audit-2026-12-22.md`。
 
 - **P0-0 统一标注层**（见 §2.2）：Annotation 契约 + Taxonomy 注册表 + 五类 Annotator + SubjectProfiler；旧 marks 读时推导退役；验收见 §2.2。
 - **P0-1 SplitMetadata 补全 + Catalog 共享事实层**：补 time_range / tags / maturity / source_id / node_id / delete_opstamp / num_merge_ops / doc_mapping_uid；catalog 落 Postgres；查询能列出候选 split 并证明剪枝。
@@ -495,7 +495,7 @@ Node 0（当前）
 
 ## 10. 当前实现缺口（2026-12-23 更新）
 
-> 原 28 项架构 GAP 已全部收口；B08/B09/B10 已落真实 HTTP remote leaf/indexer 与多节点闭环，B11 已落索引 janitor（保留策略/历史裁剪），B12 已落可配置物理 sharded split。当前剩余项见下方列表与 `docs/architecture-gap-audit-2026-12-22.md` §5.4；设计位对象在实现前不得当作现状引用。
+> 原 28 项架构 GAP 已全部收口；B08/B09/B10 已落真实 HTTP remote leaf/indexer 与多节点闭环，B11 已落索引 janitor（保留策略/历史裁剪），B12 已落可配置物理 sharded split。当前剩余项见下方列表与 `docs/archive/architecture-gap-audit-2026-12-22.md` §5.4；设计位对象在实现前不得当作现状引用。
 
 - ~~`last_crawled_msg_id` 仅一个最新游标~~（2026-12-21 阶段 1：`CrawlCheckpoint` 双游标 newest/oldest；旧字段保留作兜底）；
 - ~~群组无历史完成路径~~（2026-12-21 阶段 1：`CrawlCompletionPolicy::GroupProfile` 不抓全量历史，主体档案+活跃指标即 F）；
@@ -523,7 +523,7 @@ Node 0（当前）
 
 ### 10.1 参考项目启发后续计划（2026-12-23 采纳；RI-01~RI-08 全部完成）
 
-> 来源：`docs/reference-inspiration-plan-2026-12-23.md`。此项不是原 28 项 GAP，不改变当前已收口结论、既有评分公式、`video` 基线、用户面交互契约与星索式直链结果卡；仅登记为后续计划，开工前需补实际影响面与验收基线。
+> 来源：`docs/archive/reference-inspiration-plan-2026-12-23.md`。此项不是原 28 项 GAP，不改变当前已收口结论、既有评分公式、`video` 基线、用户面交互契约与星索式直链结果卡；仅登记为后续计划，开工前需补实际影响面与验收基线。
 
 | ID | 后续计划 | 建议顺序 | 主要落点 |
 |---|---|---|---|

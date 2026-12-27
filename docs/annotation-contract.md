@@ -1,6 +1,6 @@
 # 标注契约 v1（Annotation Contract）
 
-> 2026-12-22，Wave A / P0-0 第一份落盘契约。对应 `docs/architecture-target.md` 2.2 节与 `docs/pipeline-rollout-plan.md` Wave A。
+> 2026-12-22，Wave A / P0-0 第一份落盘契约。对应 `docs/architecture-target.md` 2.2 节与 `docs/archive/pipeline-rollout-plan.md` Wave A。
 > 目标：把“读时推导的展示标记”升级为通用标注层；旧 `marks.rs` 只保留 Badge 投影。
 > **领域前提（2026-12-22 锁定）**：唯一主体是频道/群组（档案袋），内容是主体下的档案资料，不存在“外来的内容对象”。频道/群组链接走收录初筛（AI 通过给 G → 人工通过 → 全采 → 完成给 F）；内容链接找到所属主体、归档其下、打标分类，是否建索引完全由规则门禁决定；已收录主体的最新内容走同一条链路。两条路径最终汇入同一套内容索引。
 
@@ -106,5 +106,5 @@
 - 已落：Annotation 契约与 Taxonomy v1 注册表（sousou-core）、规则标注器（Facts/Safety/VideoQuality/Relation + annotate_peer）、迁移 0051 annotations 表 + Memory/PG upsert/list、入库同步写标注；`marks.rs` 目前只保留 Badge 投影形状，但仍读时调用 `annotate_*` 重算而非读 active 标注（GAP-A03）。
 - 已落（Wave A 中途；后续由 R0 与 B06 收口取代）：DocMapping v3 投影 5 个字段（posted_at / media_kind / has_media / risk_bits / source_peer_id，fast+indexed；字段写入与单测已通，但尚未被既有过滤 / 分面消费，GAP-A05）；后台 `GET/POST /api/admin/annotations`（人工修正；硬红线/不可人工改 key 拒绝）与 `POST /api/admin/annotations/reannotate`（全量重打；尚无来源优先级守卫与按版本选择，GAP-A01/A07）；收录审核列表返回 annotations，抽屉显示来源/版本/置信度/证据并支持布尔标注一键人工切换；
 - 2026-12-22 收口：4 个平行过滤字段（`media_kinds` / `posted_from` / `posted_to` / `exclude_risk_bits`）已撤掉；用户面一律沿用既有契约（Bot 分类按钮 / MiniApp 类型切换）；结果卡不做摘要/Snippet（只显示采集标题，直链到内容）与来源名（直链到频道/群组）；
-- 2026-12-22 R0 收口：上述 A01~A07 已实现并通过全量测试（来源优先级守卫；AI=model / 人工=human / 规则=rule 且 peer 审核结论入表；Badge 读 active 标注；事实字段移出标注表 + 单次规则计算 + 批量/事务写；DocMapping v4 `risk_tags` 与投影刷新（v5 再补 category/tier/language）；五类内容适配器 + AnnotatorRegistry + SubjectProfiler；版本化重打与 retired）。实现与验收证据见 `docs/architecture-gap-audit-2026-12-22.md` §5.1。
+- 2026-12-22 R0 收口：上述 A01~A07 已实现并通过全量测试（来源优先级守卫；AI=model / 人工=human / 规则=rule 且 peer 审核结论入表；Badge 读 active 标注；事实字段移出标注表 + 单次规则计算 + 批量/事务写；DocMapping v4 `risk_tags` 与投影刷新（v5 再补 category/tier/language）；五类内容适配器 + AnnotatorRegistry + SubjectProfiler；版本化重打与 retired）。实现与验收证据见 `docs/archive/architecture-gap-audit-2026-12-22.md` §5.1。
 - 2026-12-23 B06：`DocMapping` 升至 v5，`category` / `tier` / `language` 新增强制 fast field，`published_at` / `source_peer_id` 纳入 taxonomy fast-field 注册；`indexed_taxonomy_keys()` 暴露启用中的 Taxonomy `FastField/Facet` key 清单，并由契约测试校验与 `DocMapping` 对齐；`SearchRequest` 支持 after/before 与 category/tier/language facet，Tantivy 支持 phrase/exclude/range 与本地 fast-field facet 聚合。

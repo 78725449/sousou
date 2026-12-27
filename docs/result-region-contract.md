@@ -1,9 +1,9 @@
 # 结果区与菜单交互契约（Stage 9 当前口径）
 
 > 状态：**已实施并通过验收（2026-12-27）**；当前运行基线为 Stage 9。
-> 与 Stage 8 文档冲突的条款以本文为准；实施记录见 `stage9-result-region-plan-2026-12-26.md`。
+> 与 Stage 8 文档冲突的条款以本文为准；实施记录见 `docs/archive/stage9-result-region-plan-2026-12-26.md`。
 >
-> 配套文档：`stage9-result-region-plan-2026-12-26.md`（实施清单与验收）、`bot-menu-contract.md`、`command-registry-contract.md`、`body-template-contract.md`。
+> 配套文档：`docs/archive/stage9-result-region-plan-2026-12-26.md`（实施清单与验收）、`bot-menu-contract.md`、`command-registry-contract.md`、`body-template-contract.md`。
 
 ## 0. 保留原则（不得改坏）
 
@@ -323,4 +323,4 @@ source_region_key?（结果区来源）
 
 ## 12. 生效状态
 
-Stage 9 已按本契约实施并通过 `stage9-result-region-plan-2026-12-26.md` 的验收门禁（workspace 测试、JS 检查、后台编排 Playwright 回归均通过）；本文与当前代码一致，为当前运行口径。
+Stage 9 已按本契约实施并通过 `docs/archive/stage9-result-region-plan-2026-12-26.md` 的验收门禁（workspace 测试、JS 检查、后台编排 Playwright 回归均通过）；本文与当前代码一致，为当前运行口径。

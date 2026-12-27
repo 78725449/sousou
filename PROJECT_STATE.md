@@ -14,7 +14,7 @@
 - 全局可见性状态只有两态：`已索引 / 已隐藏`；但主体总开关与单条索引开关分离，主体开关不覆盖单条状态。
 - 管理后台是数据面：全量内容入库留痕；索引开关不锁死；四榜/质量评分本轮保持现状。
 - 菜单三线（命令/动作/菜单 v5）阶段 0–9 已全部执行完毕（2026-12-27）；新增功能只需在 `features/<domain>/` 注册原子动作与变量声明，编排器自动消费目录。
-- **Stage 9 结果区局部刷新、交互令牌与动作边界整改已完成（2026-12-27）**：结果区状态/局部刷新、`mi:` 交互令牌、动作 `binding_mode`、`Data.next_inputs` 分页、命令注册化与编辑器单一事实源已落地并通过 workspace 测试/门禁/Playwright 回归；详见 `docs/result-region-contract.md` 与 `docs/stage9-result-region-plan-2026-12-26.md`。
+- **Stage 9 结果区局部刷新、交互令牌与动作边界整改已完成（2026-12-27）**：结果区状态/局部刷新、`mi:` 交互令牌、动作 `binding_mode`、`Data.next_inputs` 分页、命令注册化与编辑器单一事实源已落地并通过 workspace 测试/门禁/Playwright 回归；详见 `docs/result-region-contract.md` 与 `docs/archive/stage9-result-region-plan-2026-12-26.md`。
 
 ## 已完成（最近）
 
@@ -64,7 +64,7 @@
 - env 主 Bot 的 `bot_name` 为空（渠道昵称列回退 `@username`）。
 - 评分体系暂保持现状：`content_quality` / 四榜使用既有算法；主体多维交叉评分待后续设计（用户 2026-12-21 明确本轮不动）。
 - 子 Bot 渠道收益分成挂起（TD-015），后续再做。
-- 架构缺口：已统一列入 `docs/architecture-gap-audit-2026-12-22.md` 的 28 项 GAP（R0–R5），本文件不再维护第二份架构缺口清单；本节只保留运行类技术债与待拍板项。
+- 架构缺口：已统一列入 `docs/archive/architecture-gap-audit-2026-12-22.md` 的 28 项 GAP（R0–R5），本文件不再维护第二份架构缺口清单；本节只保留运行类技术债与待拍板项。
 
 ## 下一步深研待核
 

@@ -493,7 +493,7 @@ pub struct RenderFrame<'a> {
 | `crates/sousou-admin/src/webapp_auth.rs` / `lib.rs` / `console.rs` | `webapp_session` → `ActorContext`（含 `identity_source=TelegramInitData`）；`/r/ad/{id}` 改为 `/r/{token}`；`/api/search/explain` 返回 `traffic_token`/open token 并校验 task 归属；`/api/search/task-event`、`/api/search/like` 写入统一事件；用户 API 不从 body 取 `tg_user_id`；admin 预览固定 uid 88888888 + Preview | MiniApp 点击可精确归因；HTTP 跳转不再记录 `tg_user_id: None`；旧跳转/事件接口移除 |
 | `crates/sousou-admin/src/feed.js` / `admin/admin.js` | `openResultLink` 改走服务端 token/`/api/traffic/open`；邀请链接不拼 `a_${id}`；搜索响应消费 `open_token`；`admin.js` 仅改预览与数据展示，预览不写事件 | MiniApp 不再依赖客户端提交目标；预览无副作用 |
 | `crates/sousou-crawler/src/mtproto_pool.rs` / `collection.rs` | 保持第三方搜索群监听只入 `keyword_collect`；清理“搜索群”歧义命名/注释；不接 `traffic_events`、不记录用户 ID | 采集域与搜索转化域边界清晰；无耦合 |
-| 测试与文档 | `crates/sousou-server/tests/*`、`crates/sousou-storage/tests/*` 补 token 过期/单次/重定向校验、chat_member/join_request、预览零事件、群聊点击身份边界；更新 `docs/ads-contract.md`、`docs/tech-debt.md`、`docs/release-notes.md`、`AGENTS.md` 指针 | 核心契约有回归；PG 迁移实测通过 |
+| 测试与文档 | `crates/sousou-server/tests/*`、`crates/sousou-storage/tests/*` 补 token 过期/单次/重定向校验、chat_member/join_request、预览零事件、群聊点击身份边界；更新 `docs/ads-contract.md`、`docs/tech-debt.md`、`docs/archive/release-notes.md`、`AGENTS.md` 指针 | 核心契约有回归；PG 迁移实测通过 |
 
 ### 10.5 端到端入口链路（统一收敛后）
 
