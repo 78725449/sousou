@@ -2,13 +2,16 @@
 //! 从 console.rs 按 MiniApp 用例纵切，公开路由继续从 console 导出。
 
 use super::{clamp_limit, ApiError, ApiResult};
+use super::bots_directory::owned_sub_bot;
+use super::bots_profile::rename_sub_bot_instance;
+use super::bots_view::{bot_instance_json, sub_bot_policy_json, BotActiveReq, BotNameReq};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use sousou_core::*;
 use crate::AdminState;
 
@@ -468,4 +471,93 @@ pub(super) async fn admin_search_task_events(
     };
     let events = st.engine.storage.list_search_task_events(id, 500).await?;
     Ok(Json(json!({ "task": task, "events": events })))
+}
+
+// ---------------------------------------------------------------------------
+// MiniApp「我的 → 我的机器人」：只读列表 + 改名/启停/解绑（Token 绑定只在 Bot 对话内）
+// ---------------------------------------------------------------------------
+
+pub async fn webapp_list_bots(headers: HeaderMap, State(st): State<AdminState>) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let brand = sousou_core::brand::primary_brand(st.engine.storage.as_ref()).await;
+    let instances = st.engine.storage.list_bot_instances().await?;
+    let mine: Vec<&BotInstance> = instances
+        .iter()
+        .filter(|i| i.owner_tg_uid == Some(session.uid))
+        .collect();
+    let mut out = sub_bot_policy_json(&brand);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "bots".to_string(),
+            Value::Array(mine.iter().map(|i| bot_instance_json(i, &brand, 0, i.last_seen_at)).collect()),
+        );
+    }
+    Ok(Json(out))
+}
+
+pub async fn webapp_set_bot_active(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+    Json(req): Json<BotActiveReq>,
+) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let inst = owned_sub_bot(&st, &username, Some(session.uid)).await?;
+    let updated = st
+        .engine
+        .storage
+        .set_bot_instance_active(&inst.bot_username, req.active)
+        .await?;
+    if !updated {
+        return Err(ApiError::not_found(format!("bot @{username}")));
+    }
+    Ok(Json(json!({ "ok": true, "active": req.active })))
+}
+
+pub async fn webapp_delete_bot(
+    headers: HeaderMap,
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let inst = owned_sub_bot(&st, &username, Some(session.uid)).await?;
+    let deleted = st.engine.storage.delete_bot_instance(&inst.bot_username).await?;
+    if !deleted {
+        return Err(ApiError::not_found(format!("bot @{username}")));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// MiniApp 改名：只允许改自己名下的克隆 BOT，改名后立即推送 Telegram 资料。
+pub async fn webapp_rename_bot(
+    headers: axum::http::HeaderMap,
+    State(st): State<AdminState>,
+    Path(username): Path<String>,
+    Json(req): Json<BotNameReq>,
+) -> ApiResult {
+    let Some(session) = crate::webapp_session(&headers, &st).await else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid Telegram initData",
+        ));
+    };
+    let inst = owned_sub_bot(&st, &username, Some(session.uid)).await?;
+    let updated = rename_sub_bot_instance(&st, &inst, &req.name).await?;
+    let brand = sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), &updated.bot_username).await;
+    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated, &brand, 0, None) })))
 }

@@ -1,6 +1,6 @@
 //! BOT 资料 / 命令推送：Bot API 资料配置、子 BOT 名称校验与 Telegram 资料下发。
 //!
-//! 只做「资料」这一纵切；实例 CRUD 在 `bots.rs`，公共投影在 `bots_shared.rs`。
+//! 只做「资料」这一纵切；实例 CRUD 在 `bots_instances.rs`，API 形状在 `bots_view.rs`。
 
 use super::{audit, ApiError, ApiResult};
 use axum::{
@@ -14,9 +14,9 @@ use serde_json::json;
 use sousou_core::*;
 use crate::AdminState;
 
-use super::bots_shared::{
-    bot_instance_json, main_bot_username, norm_bot, owned_sub_bot, sub_bot_policy_json,
-    system_bot_names, BotNameReq, MenuColumns,
+use super::bots_view::{bot_instance_json, sub_bot_policy_json};
+use super::bots_directory::{
+    main_bot_username, norm_bot, owned_sub_bot, system_bot_names, MenuColumns,
 };
 
 /// 绑定错误 → HTTP 状态码（Token 无效/名称不合法 400、冲突/超配额 409、资料同步失败 502）。
@@ -305,23 +305,4 @@ pub async fn admin_bind_bot_menu(
         "menu_name": menu_name,
         "menu_inherited_from": menu_inherited_from,
     })))
-}
-
-/// MiniApp 改名：只允许改自己名下的克隆 BOT，改名后立即推送 Telegram 资料。
-pub async fn webapp_rename_bot(
-    headers: axum::http::HeaderMap,
-    State(st): State<AdminState>,
-    Path(username): Path<String>,
-    Json(req): Json<BotNameReq>,
-) -> ApiResult {
-    let Some(session) = crate::webapp_session(&headers, &st).await else {
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "missing or invalid Telegram initData",
-        ));
-    };
-    let inst = owned_sub_bot(&st, &username, Some(session.uid)).await?;
-    let updated = rename_sub_bot_instance(&st, &inst, &req.name).await?;
-    let brand = sousou_core::brand::brand_for_bot(st.engine.storage.as_ref(), &updated.bot_username).await;
-    Ok(Json(json!({ "ok": true, "instance": bot_instance_json(&updated, &brand, 0, None) })))
 }

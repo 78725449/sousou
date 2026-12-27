@@ -1,6 +1,6 @@
 //! BOT 实例管理：系统 BOT / 克隆 BOT 的列表、绑定、改名、启停、删除与增长统计。
 //!
-//! 公共投影与菜单列解析在 `bots_shared.rs`；资料/命令推送在 `bots_profile.rs`。
+//! API 形状在 `bots_view.rs`，目录/归属解析在 `bots_directory.rs`；资料/命令推送在 `bots_profile.rs`。
 
 use super::{audit, user_profiles_map, ApiError, ApiResult};
 use axum::{
@@ -11,10 +11,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use crate::AdminState;
 
-use super::bots_shared::{
-    bot_active_count, bot_instance_json, env_bot_json, insert_menu_columns, main_bot_username,
-    norm_bot, owned_sub_bot, sub_bot_policy_json, BindBotReq, BotActiveReq, BotInstancesQuery,
-    BotNameReq, MenuColumns,
+use super::bots_view::{
+    bot_active_count, bot_instance_json, env_bot_json, insert_menu_columns, sub_bot_policy_json,
+    BindBotReq, BotActiveReq, BotNameReq,
+};
+use super::bots_directory::{
+    main_bot_username, norm_bot, owned_sub_bot, BotInstancesQuery, MenuColumns,
 };
 use super::bots_profile::{bind_error_to_api, rename_sub_bot_instance};
 

@@ -38,9 +38,10 @@ mod users;
 mod dimensions;
 mod keyword_targets;
 mod public_api;
+mod bots_directory;
 mod bots_instances;
 mod bots_profile;
-mod bots_shared;
+mod bots_view;
 mod moderation_takedown;
 mod peers_settings;
 mod ranking_recompute;
@@ -105,10 +106,10 @@ use menu::{
     admin_preview_bot_menu, admin_publish_menu, admin_rollback_menu, admin_save_menu_draft,
     admin_update_menu_brand,
 };
-pub use bots::{
+pub use webapp::{
     webapp_delete_bot, webapp_list_bots, webapp_rename_bot, webapp_set_bot_active,
-    BotActiveReq, BotNameReq,
 };
+pub use bots_view::{BotActiveReq, BotNameReq};
 use bots::{
     admin_bind_bot_instance, admin_bind_bot_menu, admin_bot_instance_growth,
     admin_delete_bot_instance, admin_get_bot_profile, admin_list_bot_instances,
