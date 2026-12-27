@@ -1,10 +1,33 @@
 // ????????????
 import { afterMutation, api, badge, button, dataTable, errorMessage, extLink, fmtCompact, fmtNum, fmtPct, fmtTime, formDialog, h, hashFor, JOBS, jobTile, LABELS, money, panel, refreshButton, run, searchChart, switchEl, tile, toast, todoTile, updateCounts } from '../core.js';
+import { renderCurrentRoute } from '../navigation.js';
+
+// 控制中心自动刷新：模块级定时器 + localStorage 记忆（重新渲染不会叠加 interval）。
+const AUTO_KEY = 'sousou.admin.overview.autorefresh';
+let autoTimer = 0;
+let autoSecs = 0;
+try { autoSecs = Number(localStorage.getItem(AUTO_KEY)) || 0; } catch { /* private mode */ }
+if (![0, 30, 60].includes(autoSecs)) autoSecs = 0;
+
+function scheduleAuto(secs) {
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = 0; }
+  const v = [0, 30, 60].includes(Number(secs)) ? Number(secs) : 0;
+  if (!v) return;
+  autoTimer = setInterval(() => {
+    // 页面不可见 / 已离开控制中心 → 停掉（离开由 hashchange 重渲染接管）。
+    if (document.visibilityState !== 'visible' || !location.hash.startsWith('#overview')) {
+      clearInterval(autoTimer);
+      autoTimer = 0;
+      return;
+    }
+    renderCurrentRoute();
+  }, v * 1000);
+}
 
 export async function renderOverview(params = new URLSearchParams()) {
   const days = [1, 7, 30].includes(Number(params.get('days'))) ? Number(params.get('days')) : 7;
   const [ov, an, health] = await Promise.all([
-    api('/api/admin/overview'),
+    api(`/api/admin/overview?days=${days}`),
     api(`/api/admin/analytics?days=${days}&top=50`),
     api('/api/health').catch(() => ({ status: 'error' })),
   ]);
@@ -55,7 +78,7 @@ export async function renderOverview(params = new URLSearchParams()) {
       tile('零结果率', `${(an.zero_result_rate * 100).toFixed(1)}%`, '越低越好')));
 
   // ---------------------------------------------------------------- Zone 2 今日核心指标
-  // 数据：overview.daily_stats（北京时间自然日，近 7 天，升序，最后一项 = 今天）。
+  // 数据：overview.daily_stats（北京时间自然日，随顶部时间范围 days=1|7|30，升序，最后一项 = 今天）。
   const dailyStats = Array.isArray(ov.daily_stats) ? ov.daily_stats : [];
   const todayStat = dailyStats.length ? dailyStats[dailyStats.length - 1] : null;
   const yesterdayStat = dailyStats.length > 1 ? dailyStats[dailyStats.length - 2] : null;
@@ -71,16 +94,36 @@ export async function renderOverview(params = new URLSearchParams()) {
     const max = Math.max(...list, 1);
     return list.map((v) => { const n = Math.max(1, Math.round((v / max) * 8)); return '▁▂▃▄▅▆▇█'[Math.min(7, n - 1)]; }).join('');
   };
+  // 告警阈值：用 status 前缀给 tile 加 attention 边框（alert 用 bad 色，warn 用 warn 色）。
+  // tile() 是 core.js 的组件，不能加 class → 这里自己包一层 div.tile 支持 attention。
+  const alertTile = (label, value, hint, level) => {
+    if (!level) return tile(label, value, hint);
+    return h('div', { class: `tile attention is-${level}` },
+      h('span', { class: 'label', text: label }),
+      h('span', { class: 'value', text: value }),
+      hint ? h('span', { class: 'hint', text: hint }) : null);
+  };
+  // 今日零结果率告警：>30% warn，>50% alert；耗时 P95 >1500ms warn，>3000ms alert。
+  const zeroRate = todayStat && todayStat.searches > 0 ? todayStat.zero_results / todayStat.searches : null;
+  const zeroRateLevel = zeroRate == null ? null : (zeroRate > 0.5 ? 'alert' : zeroRate > 0.3 ? 'warn' : null);
+  const p95 = todayStat ? Number(todayStat.p95_latency_ms || 0) : 0;
+  const p95Level = todayStat && p95 > 3000 ? 'alert' : todayStat && p95 > 1500 ? 'warn' : null;
   const todayKpis = todayStat
     ? h('div', {},
-      h('h2', { class: 'group-title', text: '今日核心指标' }),
+      h('h2', { class: 'group-title', text: `今日核心指标（近 ${days} 天）` }),
       h('div', { class: 'tiles' },
         tile('今日搜索', fmtCompact(todayStat.searches),
-          [deltaHint(todayStat.searches, yesterdayStat?.searches), `近7天 ${sparkline(dailyStats.map((d) => d.searches))}`].filter(Boolean).join(' · ')),
+          [deltaHint(todayStat.searches, yesterdayStat?.searches), `近${days}天 ${sparkline(dailyStats.map((d) => d.searches))}`].filter(Boolean).join(' · ')),
         tile('今日搜索用户', fmtCompact(todayStat.search_users), deltaHint(todayStat.search_users, yesterdayStat?.search_users)),
         tile('今日新增用户', fmtCompact(todayStat.new_users), deltaHint(todayStat.new_users, yesterdayStat?.new_users)),
-        tile('今日零结果率', todayStat.searches > 0 ? `${((todayStat.zero_results / todayStat.searches) * 100).toFixed(1)}%` : '—', '越低越好'),
+        alertTile('今日零结果率', zeroRate == null ? '—' : `${(zeroRate * 100).toFixed(1)}%`,
+          [zeroRateLevel === 'alert' ? '告警：> 50%' : zeroRateLevel === 'warn' ? '关注：> 30%' : '越低越好',
+            deltaHint(todayStat.zero_results, yesterdayStat?.zero_results)].filter(Boolean).join(' · '),
+          zeroRateLevel),
         tile('今日平均耗时', `${Math.round(todayStat.avg_latency_ms)} ms`, deltaHint(todayStat.avg_latency_ms, yesterdayStat?.avg_latency_ms)),
+        alertTile('今日 P95 耗时', todayStat.searches > 0 ? `${Math.round(p95)} ms` : '—',
+          [p95Level === 'alert' ? '告警：> 3000 ms' : p95Level === 'warn' ? '关注：> 1500 ms' : '近 95% 请求低于此值'].join(''),
+          p95Level),
         tile('今日广告消耗', money(todayStat.ad_spend_cents), deltaHint(todayStat.ad_spend_cents, yesterdayStat?.ad_spend_cents)),
         tile('今日充值', money(todayStat.recharged_cents), deltaHint(todayStat.recharged_cents, yesterdayStat?.recharged_cents))))
     : null;
@@ -277,6 +320,19 @@ export async function renderOverview(params = new URLSearchParams()) {
     ? `🔴 ${badItems.length} 项异常`
     : (healthLevel === 'warn' ? `🟡 ${warnItems.length} 项需关注` : '🟢 全部正常');
   const refreshedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  // 自动刷新：30s / 60s / 关，localStorage 记住选择；只在控制中心重新抓数据（不切路由）。
+  const autoSelect = h('select', {
+    'aria-label': '自动刷新间隔',
+    class: 'health-auto',
+    onchange: () => {
+      const v = Number(autoSelect.value) || 0;
+      try { localStorage.setItem(AUTO_KEY, String(v)); } catch { /* private mode */ }
+      scheduleAuto(v);
+    },
+  },
+    [['0', '不自动刷新'], ['30', '每 30 秒'], ['60', '每 60 秒']].map(([v, text]) =>
+      h('option', { value: v, text, selected: Number(v) === autoSecs ? true : null })));
+  scheduleAuto(autoSecs);
   const healthBar = h('div', { class: `health-bar is-${healthLevel}` },
     h('span', { class: 'health-pill', text: healthLabel }),
     h('span', { class: 'health-counts muted', text: [
@@ -288,7 +344,8 @@ export async function renderOverview(params = new URLSearchParams()) {
     badItems.length || warnItems.length
       ? h('span', { class: 'health-detail muted', text: [...badItems, ...warnItems].join('；') })
       : null,
-    h('span', { class: 'health-stamp muted', text: `数据刷新于 ${refreshedAt}` }));
+    h('span', { class: 'health-stamp muted' },
+      h('span', { text: `数据刷新于 ${refreshedAt}` }), ' ', autoSelect));
 
   // ---------------------------------------------------------------- Zone 1 待办收件箱
   const todoGroup = (title, items) => h('div', { class: 'section-gap' },

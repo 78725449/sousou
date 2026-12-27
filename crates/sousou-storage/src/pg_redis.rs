@@ -7940,7 +7940,8 @@ impl StorageRepository for PostgresRedisStorage {
                    COUNT(*)::bigint AS searches,
                    COUNT(DISTINCT tg_user_id)::bigint AS search_users,
                    COALESCE(SUM((result_count = 0)::int), 0)::bigint AS zero_results,
-                   COALESCE(AVG(latency_ms), 0)::float8 AS avg_latency
+                   COALESCE(AVG(latency_ms), 0)::float8 AS avg_latency,
+                   COALESCE(percentile_disc(0.95) WITHIN GROUP (ORDER BY latency_ms), 0)::float8 AS p95_latency
             FROM search_logs WHERE created_at >= $1
             GROUP BY 1
             "#,
@@ -8005,6 +8006,7 @@ impl StorageRepository for PostgresRedisStorage {
                 b.search_users = r.get("search_users");
                 b.zero_results = r.get("zero_results");
                 b.avg_latency_ms = r.get("avg_latency");
+                b.p95_latency_ms = r.get("p95_latency");
             }
         }
 

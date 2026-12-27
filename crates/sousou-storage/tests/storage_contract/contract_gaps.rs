@@ -429,6 +429,19 @@ async fn console_daily_stats_are_beijing_continuous_and_bucketed() {
             "[{name}] today new_users = {} (uid_a/uid_b first seen today)",
             t.new_users
         );
+        // P95：后端必须真的算出分位数（不是默认 0），且 P95 >= 平均耗时。
+        // 不断言具体区间 —— 共享 PG 库里可能有其它测试写进来的当天样本。
+        assert!(
+            t.p95_latency_ms > 0.0,
+            "[{name}] today p95_latency_ms = {} (must be populated, not default 0)",
+            t.p95_latency_ms
+        );
+        assert!(
+            t.p95_latency_ms >= t.avg_latency_ms,
+            "[{name}] p95 ({}) must be >= avg ({})",
+            t.p95_latency_ms,
+            t.avg_latency_ms
+        );
 
         // 日桶必须是北京自然日：today 是 beijing_day(Utc::now())，与后端 SQL 的
         // `(NOW() AT TIME ZONE 'Asia/Shanghai')::date` / memory 的 beijing_day 同一口径。

@@ -409,6 +409,13 @@ a.tile { text-decoration: none; }
 a.tile:hover { border-color: var(--text-2); }
 a.tile.attention { border-color: var(--warn-fg); }
 a.tile.attention .value { color: var(--warn-fg); }
+/* 控制中心告警阈值：div.tile（非链接）也能高亮；warn 用 --warn，alert 用 --bad。 */
+.tile.attention { border-color: var(--warn-fg); }
+.tile.attention .value { color: var(--warn-fg); }
+.tile.attention.is-alert { border-color: var(--bad-fg); background: var(--bad-bg); }
+.tile.attention.is-alert .value { color: var(--bad-fg); }
+.tile.attention.is-warn { border-color: var(--warn-fg); background: var(--warn-bg); }
+.tile.attention.is-warn .value { color: var(--warn-fg); }
 .group-title { font-size: 13px; font-weight: 650; color: var(--text-2); margin: 22px 0 10px; }
 .group-title:first-child { margin-top: 0; }
 
@@ -428,7 +435,9 @@ a.tile.attention .value { color: var(--warn-fg); }
 .health-bar.is-bad .health-pill { color: var(--bad-fg); }
 .health-counts { font-variant-numeric: tabular-nums; }
 .health-detail { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
-.health-stamp { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.health-stamp { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 8px; }
+.health-auto { font: inherit; font-size: 12px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); cursor: pointer; }
+.health-auto:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 .funnel-group { margin-top: 14px; }
 .funnel-group:first-of-type { margin-top: 0; }

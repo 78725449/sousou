@@ -322,15 +322,24 @@ fn status_filter(status: &Option<String>) -> Option<&str> {
 // Overview
 // ----------------------------------------------------------------------------
 
-async fn overview(State(st): State<AdminState>) -> ApiResult {
+async fn overview(
+    State(st): State<AdminState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult {
     let metrics = st.engine.storage.get_metrics().await?;
     let finance = st.engine.storage.finance_summary().await?;
-    // 控制中心「今日核心指标」：北京时间自然日近 7 天日序列（含今天，升序补零）。
+    // 控制中心「今日核心指标」：北京时间自然日日序列（含今天，升序补零）。
+    // `?days=1|7|30` 由前端时间范围切换器传；缺省/非法值回 7。
     // 失败时不拖垮整个 overview —— 日序列只是增强项。
+    let days = q
+        .get("days")
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|d| matches!(d, 1 | 7 | 30))
+        .unwrap_or(7);
     let daily_stats = st
         .engine
         .storage
-        .console_daily_stats(7)
+        .console_daily_stats(days)
         .await
         .unwrap_or_default();
     Ok(Json(json!({

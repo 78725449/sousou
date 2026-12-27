@@ -1872,6 +1872,8 @@ pub struct ConsoleDailyStat {
     pub search_users: i64,
     pub zero_results: i64,
     pub avg_latency_ms: f64,
+    /// 当天搜索耗时的 P95（毫秒）；当天无搜索时为 0。
+    pub p95_latency_ms: f64,
     /// 当天广告消耗（tx_kind='ad_spend' 的 -amount_cents 合计，单位分）
     pub ad_spend_cents: i64,
     /// 当天充值入账（tx_kind='usdt_deposit'，单位分）

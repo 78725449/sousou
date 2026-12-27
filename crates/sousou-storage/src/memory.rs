@@ -5731,6 +5731,8 @@ impl StorageRepository for MemoryStorage {
         let logs = self.search_logs.read();
         let mut day_users: HashMap<String, HashSet<i64>> = HashMap::new();
         let mut lat_sum: HashMap<String, (u64, u64)> = HashMap::new(); // (sum_ms, count)
+        // 当天耗时的原始样本，用于算 P95（口径同 dashboard.js 的 ttsP95）。
+        let mut lat_samples: HashMap<String, Vec<u64>> = HashMap::new();
         let mut first_seen: HashMap<i64, DateTime<Utc>> = HashMap::new();
         for l in logs.iter() {
             // 全历史首次搜索时间：用于 new_users（不受 window 过滤影响）。
@@ -5756,9 +5758,10 @@ impl StorageRepository for MemoryStorage {
             if let Some(uid) = l.tg_user_id {
                 day_users.entry(key.clone()).or_default().insert(uid);
             }
-            let e = lat_sum.entry(key).or_insert((0, 0));
+            let e = lat_sum.entry(key.clone()).or_insert((0, 0));
             e.0 += l.latency_ms;
             e.1 += 1;
+            lat_samples.entry(key).or_default().push(l.latency_ms);
         }
         drop(logs);
         for (key, b) in buckets.iter_mut() {
@@ -5767,6 +5770,14 @@ impl StorageRepository for MemoryStorage {
             }
             if let Some((sum, n)) = lat_sum.get(key) {
                 b.avg_latency_ms = if *n > 0 { *sum as f64 / *n as f64 } else { 0.0 };
+            }
+            // P95：当天 latency 升序排列后取 ceil(n*0.95)-1 号元素（同 dashboard.js ttsP95）。
+            if let Some(samples) = lat_samples.get_mut(key) {
+                samples.sort_unstable();
+                let n = samples.len();
+                let idx = if n == 0 { 0 } else { ((n as f64) * 0.95).ceil() as usize - 1 };
+                let idx = idx.min(n.saturating_sub(1));
+                b.p95_latency_ms = if n > 0 { samples[idx] as f64 } else { 0.0 };
             }
         }
         // 2) new_users：全历史首次搜索日期落在窗口内的用户，按首次搜索日归属。
