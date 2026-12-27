@@ -141,6 +141,11 @@ pub struct MtprotoAccountPool {
     node_id: String,
     /// 跨节点账号租约有效期（秒）；节点崩溃后其他节点到期可接管。
     account_lease_secs: i64,
+    /// 四种角色租约释放后的冷却秒数（`AppConfig.crawler_*_cooldown_secs`）。
+    cooldown_executor_secs: i64,
+    cooldown_executor_reserved_secs: i64,
+    cooldown_resident_secs: i64,
+    cooldown_similar_secs: i64,
     /// Channels whose recommendations were fetched recently (username -> when).
     similar_done: dashmap::DashMap<String, std::time::Instant>,
 }
@@ -158,20 +163,13 @@ impl MtprotoAccountPool {
             slots: RwLock::new(Vec::new()),
             rr_cursor: AtomicUsize::new(0),
             storage,
-            similar_daily_cap: std::env::var("CRAWLER_SIMILAR_DAILY_CAP")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(200),
-            node_id: std::env::var("COLLECTOR_NODE_ID")
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "node-0".to_string()),
-            account_lease_secs: std::env::var("MTPROTO_ACCOUNT_LEASE_SECS")
-                .ok()
-                .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(180)
-                .max(15),
+            similar_daily_cap: config.crawler_similar_daily_cap,
+            node_id: sousou_core::collector_node_id(),
+            account_lease_secs: config.mtproto_account_lease_secs,
+            cooldown_executor_secs: config.crawler_executor_cooldown_secs,
+            cooldown_executor_reserved_secs: config.crawler_executor_reserved_cooldown_secs,
+            cooldown_resident_secs: config.crawler_resident_cooldown_secs,
+            cooldown_similar_secs: config.crawler_similar_cooldown_secs,
             similar_done: dashmap::DashMap::new(),
         });
 
@@ -286,18 +284,13 @@ impl MtprotoAccountPool {
         self.slots.read().len()
     }
 
-    fn cooldown_secs_for(role: AccountRole) -> i64 {
-        let (key, default) = match role {
-            AccountRole::Executor => ("CRAWLER_EXECUTOR_COOLDOWN_SECS", 5),
-            AccountRole::ExecutorReserved => ("CRAWLER_EXECUTOR_RESERVED_COOLDOWN_SECS", 2),
-            AccountRole::Resident => ("CRAWLER_RESIDENT_COOLDOWN_SECS", 0),
-            AccountRole::Similar => ("CRAWLER_SIMILAR_COOLDOWN_SECS", 0),
-        };
-        std::env::var(key)
-            .ok()
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(default)
-            .max(0)
+    fn cooldown_secs_for(&self, role: AccountRole) -> i64 {
+        match role {
+            AccountRole::Executor => self.cooldown_executor_secs,
+            AccountRole::ExecutorReserved => self.cooldown_executor_reserved_secs,
+            AccountRole::Resident => self.cooldown_resident_secs,
+            AccountRole::Similar => self.cooldown_similar_secs,
+        }
     }
 
     /// 统一租约获取：按 `roles` 顺序优先匹配；同一账号跨节点同一时间最多一个租约。
@@ -479,7 +472,7 @@ impl MtprotoAccountPool {
             if success {
                 slot.meta.total_crawled += 1;
             }
-            let secs = Self::cooldown_secs_for(lease.role);
+            let secs = self.cooldown_secs_for(lease.role);
             slot.meta.cooldown_until = if secs > 0 {
                 Some(now + Duration::seconds(secs))
             } else {

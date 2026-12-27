@@ -56,17 +56,29 @@ struct AiLabels {
 }
 
 impl AiReviewer {
-    /// Built only when a model is configured; base and key fall back to the embedding API's.
-    pub fn from_env() -> Option<Self> {
-        let env = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-        let model = env("REVIEW_API_MODEL")?;
-        let base = env("REVIEW_API_BASE").or_else(|| env("EMBEDDING_API_BASE"))?;
-        let key = env("REVIEW_API_KEY").or_else(|| env("EMBEDDING_API_KEY"))?;
-        let secondary = env("REVIEW_API_MODEL_SECONDARY");
+    /// Built only when a model is configured (`REVIEW_API_MODEL`); base and key are
+    /// already resolved in [`AppConfig`] (falling back to the embedding API's).
+    pub fn from_config(config: &AppConfig) -> Option<Self> {
+        let model = config.review_api_model.trim();
+        if model.is_empty() {
+            return None;
+        }
+        let base = config.review_api_base.trim();
+        let key = config.review_api_key.trim();
+        if base.is_empty() || key.is_empty() {
+            return None;
+        }
+        let secondary = config.review_api_model_secondary.clone();
         // Reasoning models take 5-20 s per channel.
         sousou_bootstrap::ensure_tls_provider();
         let http = reqwest::Client::builder().timeout(Duration::from_secs(90)).build().ok()?;
-        Some(Self { http, base: base.trim_end_matches('/').to_string(), key, model, secondary })
+        Some(Self {
+            http,
+            base: base.trim_end_matches('/').to_string(),
+            key: key.to_string(),
+            model: model.to_string(),
+            secondary,
+        })
     }
 
     pub fn model(&self) -> &str {

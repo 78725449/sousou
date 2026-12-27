@@ -7,13 +7,6 @@
 
 use sousou_core::{DiscoveryLink, Result, StorageRepository};
 
-/// Whether recorded discovery links may be turned into crawl tasks automatically.
-pub fn harvest_enabled() -> bool {
-    std::env::var("DISCOVERY_HARVEST_ENABLED")
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-        .unwrap_or(false)
-}
-
 /// 只记录候选（不转任务）；返回新增候选行数。
 pub async fn record_links(
     storage: &dyn StorageRepository,

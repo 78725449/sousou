@@ -90,7 +90,7 @@ pub(super) async fn record_discovery_links_admin(
             discovered_at: None,
         });
     }
-    let harvest = sousou_crawler::discovery_queue::harvest_enabled();
+    let harvest = st.config.discovery_harvest_enabled;
     let (recorded, queued) = sousou_crawler::discovery_queue::record_and_maybe_harvest(
         st.engine.storage.as_ref(),
         &links,
@@ -191,7 +191,7 @@ pub(super) async fn admin_run_discovery(
 }
 
 pub(super) async fn harvest_discovery_links_admin(State(st): State<AdminState>) -> ApiResult {
-    if !sousou_crawler::discovery_queue::harvest_enabled() {
+    if !st.config.discovery_harvest_enabled {
         return Err(ApiError::bad_request(
             "DISCOVERY_HARVEST_ENABLED is off: discovery only records links",
         ));

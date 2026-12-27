@@ -67,28 +67,12 @@ impl Default for AdapterHealthPolicy {
 }
 
 impl AdapterHealthPolicy {
-    /// 环境配置：ADAPTER_HEALTH_FAILURE_THRESHOLD / ADAPTER_HEALTH_COOLDOWN_SECS /
-    /// ADAPTER_HEALTH_PROBE_LEASE_SECS；非法值回退默认并至少为 1。
-    pub fn from_env() -> Self {
-        let failure_threshold = std::env::var("ADAPTER_HEALTH_FAILURE_THRESHOLD")
-            .ok()
-            .and_then(|v| v.trim().parse::<u32>().ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(ADAPTER_HEALTH_DEFAULT_FAILURE_THRESHOLD);
-        let cooldown_secs = std::env::var("ADAPTER_HEALTH_COOLDOWN_SECS")
-            .ok()
-            .and_then(|v| v.trim().parse::<i64>().ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(ADAPTER_HEALTH_DEFAULT_COOLDOWN_SECS);
-        let probe_lease_secs = std::env::var("ADAPTER_HEALTH_PROBE_LEASE_SECS")
-            .ok()
-            .and_then(|v| v.trim().parse::<i64>().ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(ADAPTER_HEALTH_DEFAULT_PROBE_LEASE_SECS);
+    /// 从 `AppConfig`（`ADAPTER_HEALTH_*` 环境变量已由 `AppConfig::from_env` 解析）构造。
+    pub fn from_config(config: &crate::config::AppConfig) -> Self {
         Self {
-            failure_threshold,
-            cooldown_secs,
-            probe_lease_secs,
+            failure_threshold: config.adapter_health_failure_threshold,
+            cooldown_secs: config.adapter_health_cooldown_secs,
+            probe_lease_secs: config.adapter_health_probe_lease_secs,
         }
     }
 }

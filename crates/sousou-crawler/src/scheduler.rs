@@ -15,13 +15,10 @@ use tokio::sync::watch;
 use tokio::time::{sleep, Duration};
 use tracing::{info, warn};
 
-/// Orchestrates the 3-Channel Anti-Ban Crawler:
-/// - Public `@username` -> Channel 1 (`t.me/s/` zero-account web mirror) + Channel 2 (`getChannelRecommendations` fission)
-/// - Private `+invite` -> Channel 3 (`<450` watermark resident userbot pool + dead group eviction)
-/// - `telegra.ph` -> ArticleExtractor
-fn env_i32(key: &str, default: i32) -> i32 {
-    std::env::var(key).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
-}
+// Orchestrates the 3-Channel Anti-Ban Crawler:
+// - Public `@username` -> Channel 1 (`t.me/s/` zero-account web mirror) + Channel 2 (`getChannelRecommendations` fission)
+// - Private `+invite` -> Channel 3 (`<450` watermark resident userbot pool + dead group eviction)
+// - `telegra.ph` -> ArticleExtractor
 
 /// Channels smaller than this are not worth a similar-channel lookup.
 const SIMILAR_MIN_MEMBERS: i32 = 300;
@@ -76,6 +73,8 @@ pub struct ThreeChannelCrawler {
     min_members_expand: i32,
     /// RI-03：单次刷新用于缺口回填的最大消息预算（复用历史抓取上限）。
     backfill_max_messages: usize,
+    /// 采集任务租约有效期（秒；`CRAWLER_LEASE_SECS`）。
+    lease_secs: i64,
 }
 
 /// Counts from a curation pass over already-indexed peers.
@@ -110,12 +109,12 @@ impl ThreeChannelCrawler {
         // A-7：storage 从端口取一次，下面注入给 MTProto 池与健康上下文（原先直接 clone 字段）。
         let storage = engine.storage_arc();
         let mtproto_pool = MtprotoAccountPool::initialize(config, storage.clone()).await;
-        let node_id = std::env::var("COLLECTOR_NODE_ID")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "node-0".to_string());
-        let adapter_policy = AdapterHealthPolicy::from_env();
+        let node_id = sousou_core::collector_node_id();
+        let adapter_policy = AdapterHealthPolicy {
+            failure_threshold: config.adapter_health_failure_threshold,
+            cooldown_secs: config.adapter_health_cooldown_secs,
+            probe_lease_secs: config.adapter_health_probe_lease_secs,
+        };
         let sources = Arc::new(
             crate::discovery_sources::builtin_registry(mtproto_pool.clone())
                 .with_health(storage.clone(), node_id.clone(), adapter_policy),
@@ -142,13 +141,12 @@ impl ThreeChannelCrawler {
             join_private_invites: config.crawler_join_private_invites,
             dead_group_days: config.crawler_dead_group_days,
             refresh_hours: config.crawler_refresh_hours,
-            language_scope: LanguageScope::from_env_value(
-                &std::env::var("CRAWLER_LANGUAGES").unwrap_or_else(|_| "zh".into()),
-            ),
-            min_members_index: env_i32("CRAWLER_MIN_MEMBERS", 100),
-            min_members_expand: env_i32("CRAWLER_EXPAND_MIN_MEMBERS", 500),
+            language_scope: LanguageScope::from_env_value(&config.crawler_languages),
+            min_members_index: config.crawler_min_members,
+            min_members_expand: config.crawler_expand_min_members,
             backfill_max_messages: config.crawler_max_history_messages.max(1),
-            reviewer: AiReviewer::from_env().map(|r| {
+            lease_secs: config.crawler_lease_secs,
+            reviewer: AiReviewer::from_config(config).map(|r| {
                 info!("AI curation enabled (model {})", r.model());
                 Arc::new(r)
             }),
@@ -1485,7 +1483,7 @@ impl ThreeChannelCrawler {
         shutdown: watch::Receiver<bool>,
     ) {
         self.spawn_node_heartbeat(shutdown.clone());
-        let lease_secs = env_i32("CRAWLER_LEASE_SECS", 300).max(15) as i64;
+        let lease_secs = self.lease_secs;
         for worker_idx in 0..concurrency.max(1) {
             self.spawn_crawl_worker(worker_idx, lease_secs, shutdown.clone());
         }

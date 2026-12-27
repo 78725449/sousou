@@ -170,6 +170,37 @@ pub struct AppConfig {
     /// Let MTProto accounts join private `+invite` groups found while crawling. Off by
     /// default: joins land in the account's chat list and draw spam reports.
     pub crawler_join_private_invites: bool,
+    /// 自动发现低于此成员数的频道/群不收录（`CRAWLER_MIN_MEMBERS`，默认 100）。
+    pub crawler_min_members: i32,
+    /// 链接只从成员数 ≥ 此值的主体继续扇出（`CRAWLER_EXPAND_MIN_MEMBERS`，默认 500）。
+    pub crawler_expand_min_members: i32,
+    /// 采集任务租约有效期（秒，`CRAWLER_LEASE_SECS`，默认 300，最小 15）。
+    pub crawler_lease_secs: i64,
+    /// 内容语言范围（`CRAWLER_LANGUAGES`，空/any = 不限；默认 zh 仅中文）。
+    pub crawler_languages: String,
+    /// AI 初筛模型（`REVIEW_API_MODEL`；空 = 不启用 AI 初筛）。
+    pub review_api_model: String,
+    /// AI 初筛 API 地址（`REVIEW_API_BASE`；空则回退 `embedding_api_base`）。
+    pub review_api_base: String,
+    /// AI 初筛 API key（`REVIEW_API_KEY`；空则回退 `embedding_api_key`）。
+    pub review_api_key: String,
+    /// 复核用第二模型（`REVIEW_API_MODEL_SECONDARY`）。
+    pub review_api_model_secondary: Option<String>,
+    /// 是否把候选池的候选自动转成采集任务（`DISCOVERY_HARVEST_ENABLED`，默认 false）。
+    pub discovery_harvest_enabled: bool,
+    /// 协议号 Similar 角色每日调用上限（`CRAWLER_SIMILAR_DAILY_CAP`，默认 200）。
+    pub crawler_similar_daily_cap: u32,
+    /// 协议号租约有效期（秒，`MTPROTO_ACCOUNT_LEASE_SECS`，默认 180，最小 15）。
+    pub mtproto_account_lease_secs: i64,
+    /// 四种角色租约释放后的冷却秒数（各自 env，默认 5/2/0/0）。
+    pub crawler_executor_cooldown_secs: i64,
+    pub crawler_executor_reserved_cooldown_secs: i64,
+    pub crawler_resident_cooldown_secs: i64,
+    pub crawler_similar_cooldown_secs: i64,
+    /// 适配器健康熔断阈值（`ADAPTER_HEALTH_*`，默认 3 次 / 60 秒 / 30 秒）。
+    pub adapter_health_failure_threshold: u32,
+    pub adapter_health_cooldown_secs: i64,
+    pub adapter_health_probe_lease_secs: i64,
     /// MTProto session(s) exported by `mtproto-login`, as JSON (one object or an array),
     /// loaded in addition to files in `tg_sessions_dir`. Lets a session live in an
     /// encrypted platform variable instead of a file on a volume.
@@ -232,6 +263,24 @@ pub struct AppConfig {
     pub index_janitor_interval_secs: u64,
     /// B11：catalog 历史（retired split）保留上限。
     pub index_catalog_history_limit: usize,
+}
+
+/// 布尔开关解析（`1/true/yes/on` 为真，其它为假；未设置走默认）。
+pub fn parse_env_bool(raw: &str) -> bool {
+    matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
+/// 带最小下限的秒数解析（非法值用 `default`，再与 `min` 取大）。
+pub fn parse_secs_at_least(raw: Option<&str>, default: i64, min: i64) -> i64 {
+    raw.and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(default)
+        .max(min)
+}
+
+/// 可选字符串（去空白、空串视为未设置）。
+pub fn parse_non_empty(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 impl AppConfig {
@@ -510,6 +559,74 @@ impl AppConfig {
                 .and_then(|v| v.parse().ok())
                 .filter(|v: &f64| *v > 0.0)
                 .unwrap_or(1.0),
+            crawler_min_members: env::var("CRAWLER_MIN_MEMBERS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(100),
+            crawler_expand_min_members: env::var("CRAWLER_EXPAND_MIN_MEMBERS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(500),
+            crawler_lease_secs: parse_secs_at_least(env::var("CRAWLER_LEASE_SECS").ok().as_deref(), 300, 15),
+            crawler_languages: env::var("CRAWLER_LANGUAGES").unwrap_or_else(|_| "zh".to_string()),
+            review_api_model: env::var("REVIEW_API_MODEL").unwrap_or_default(),
+            review_api_base: env::var("REVIEW_API_BASE").unwrap_or_else(|_| {
+                env::var("EMBEDDING_API_BASE")
+                    .unwrap_or_else(|_| "https://api.siliconflow.cn/v1".to_string())
+            }),
+            review_api_key: env::var("REVIEW_API_KEY").unwrap_or_else(|_| {
+                env::var("EMBEDDING_API_KEY").unwrap_or_default()
+            }),
+            review_api_model_secondary: env::var("REVIEW_API_MODEL_SECONDARY")
+                .ok()
+                .and_then(|v| parse_non_empty(&v)),
+            discovery_harvest_enabled: env::var("DISCOVERY_HARVEST_ENABLED")
+                .map(|v| parse_env_bool(&v))
+                .unwrap_or(false),
+            crawler_similar_daily_cap: env::var("CRAWLER_SIMILAR_DAILY_CAP")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(200),
+            mtproto_account_lease_secs: parse_secs_at_least(
+                env::var("MTPROTO_ACCOUNT_LEASE_SECS").ok().as_deref(),
+                180,
+                15,
+            ),
+            crawler_executor_cooldown_secs: env::var("CRAWLER_EXECUTOR_COOLDOWN_SECS")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(5)
+                .max(0),
+            crawler_executor_reserved_cooldown_secs: env::var("CRAWLER_EXECUTOR_RESERVED_COOLDOWN_SECS")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(2)
+                .max(0),
+            crawler_resident_cooldown_secs: env::var("CRAWLER_RESIDENT_COOLDOWN_SECS")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0)
+                .max(0),
+            crawler_similar_cooldown_secs: env::var("CRAWLER_SIMILAR_COOLDOWN_SECS")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0)
+                .max(0),
+            adapter_health_failure_threshold: env::var("ADAPTER_HEALTH_FAILURE_THRESHOLD")
+                .ok()
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(crate::adapter_health::ADAPTER_HEALTH_DEFAULT_FAILURE_THRESHOLD),
+            adapter_health_cooldown_secs: env::var("ADAPTER_HEALTH_COOLDOWN_SECS")
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(crate::adapter_health::ADAPTER_HEALTH_DEFAULT_COOLDOWN_SECS),
+            adapter_health_probe_lease_secs: env::var("ADAPTER_HEALTH_PROBE_LEASE_SECS")
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(crate::adapter_health::ADAPTER_HEALTH_DEFAULT_PROBE_LEASE_SECS),
             weights: Arc::new(RwLock::new(weights)),
             remote_indexer_url,
             remote_leaves,
@@ -531,5 +648,35 @@ mod remote_leaf_config_tests {
         assert_eq!(peers[0].node_id, "node-1");
         assert_eq!(peers[0].base_url, "http://127.0.0.1:18089");
         assert_eq!(peers[1].base_url, "https://leaf.example");
+    }
+}
+
+#[cfg(test)]
+mod env_config_parse_tests {
+    use super::*;
+
+    #[test]
+    fn env_bool_accepts_truthy_forms() {
+        for raw in ["1", "true", "TRUE", " yes ", "on"] {
+            assert!(parse_env_bool(raw), "{raw} should be true");
+        }
+        for raw in ["0", "false", "", "no", "off", "maybe"] {
+            assert!(!parse_env_bool(raw), "{raw} should be false");
+        }
+    }
+
+    #[test]
+    fn secs_parse_defaults_and_clamps_to_min() {
+        assert_eq!(parse_secs_at_least(None, 300, 15), 300);
+        assert_eq!(parse_secs_at_least(Some("120"), 300, 15), 120);
+        assert_eq!(parse_secs_at_least(Some("3"), 300, 15), 15, "below min is clamped");
+        assert_eq!(parse_secs_at_least(Some("junk"), 300, 15), 300, "invalid falls back");
+    }
+
+    #[test]
+    fn non_empty_trims_and_rejects_blank() {
+        assert_eq!(parse_non_empty("  gpt-4o  ").as_deref(), Some("gpt-4o"));
+        assert_eq!(parse_non_empty("   "), None);
+        assert_eq!(parse_non_empty(""), None);
     }
 }
