@@ -950,7 +950,6 @@ fn always_loaded_rule_files_stay_small() {
 
 /// 缺 `//!` 文件头的既有文件（只减不增）。
 const MISSING_MODULE_HEADER: &[&str] = &[
-    "crates/sousou-admin/src/lib.rs",
     "crates/sousou-algo/src/ads.rs",
     "crates/sousou-algo/src/lib.rs",
     "crates/sousou-algo/src/query.rs",
