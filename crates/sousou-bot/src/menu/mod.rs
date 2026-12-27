@@ -14,6 +14,7 @@ use sousou_core::menu::contract::MenuDoc;
 
 pub mod resolver;
 pub mod v5_runtime;
+pub(crate) mod v5_vars;
 
 pub use resolver::{MenuMode, resolve_brand, resolve_effective_menu};
 

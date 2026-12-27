@@ -2,6 +2,10 @@
 //! multi-step flows are migrated in the next ads slice.
 
 pub mod actions;
+pub mod ads_keywords;
+pub mod ads_orders;
+pub mod ads_slots;
+pub mod draft;
 pub mod variables;
 
 use crate::actions::ActionRegistry;

@@ -608,18 +608,13 @@ const KNOWN_OVERSIZE_FILES: &[&str] = &[
     "crates/sousou-crawler/src/source_adapters.rs",
     "crates/sousou-crawler/src/scheduler/public_pipeline.rs",
     "crates/sousou-crawler/src/web_mirror.rs",
-    "crates/sousou-bot/src/features/ads/actions.rs",
-    "crates/sousou-bot/src/handlers/action_runtime.rs",
     "crates/sousou-admin/src/console/moderation.rs",
-    "crates/sousou-bot/src/handlers/orchestrator.rs",
     "crates/sousou-admin/src/console/peers.rs",
     "crates/sousou-core/src/earning.rs",
-    "crates/sousou-bot/src/handlers/message.rs",
     "crates/sousou-core/src/source.rs",
     "crates/sousou-core/src/index_contract.rs",
     "crates/sousou-core/src/config.rs",
     "crates/sousou-admin/src/console/mod.rs",
-    "crates/sousou-bot/src/menu/v5_runtime.rs",
 ];
 
 /// 生产行数 = 总行数 − 所有 `#[cfg(test)] mod` 测试块（标准 §5.3 的口径：不含测试模块）。

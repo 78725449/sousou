@@ -393,6 +393,8 @@ fn prompt_withdraw_error(
 
 #[cfg(test)]
 mod tests {
+    use sousou_core::WalletStore;
+    use sousou_core::PaymentsStore;
     use super::*;
     use std::sync::Arc;
 

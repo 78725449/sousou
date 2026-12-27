@@ -324,6 +324,7 @@ pub fn peer_id_of_chat_username(username: Option<&str>) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use sousou_core::CatalogStore;
     use super::*;
 
     fn subject(tier: &str, admin: bool, state: &str) -> ActiveSubject {

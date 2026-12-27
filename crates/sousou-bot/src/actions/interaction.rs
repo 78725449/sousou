@@ -181,6 +181,7 @@ pub async fn load(
 
 #[cfg(test)]
 mod tests {
+    use sousou_core::AnnotationsStore;
     use super::*;
     use crate::features::test_support::test_ctx;
 

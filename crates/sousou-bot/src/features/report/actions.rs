@@ -93,6 +93,7 @@ async fn create_report(env: &ActionEnv<'_>, target: &str, reason: &str) -> Strin
 
 #[cfg(test)]
 mod tests {
+    use sousou_core::ModerationStore;
     use super::*;
     use crate::actions::RewardCheckPort;
     use crate::features::test_support::{test_ctx, NoReward};

@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use sousou_core::action::{
-    ActionEffect, ContractViolation, OrchestrationCatalog, VariableDef, VariableInputBinding,
-    VariableTemplate, VariableTemplateTarget,
+    ActionEffect, ContractViolation, OrchestrationCatalog, VariableDef, VariableTemplate,
+    VariableTemplateTarget,
 };
 use sousou_core::ids::{PageId};
 use sousou_core::menu::contract::{ButtonBinding, MenuDoc};
@@ -51,66 +51,14 @@ pub fn resolve_page_callback(doc: &MenuDoc, data: &str) -> Option<PageId> {
         .cloned()
 }
 
-fn value_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
+// 变量/输入解析与交互令牌铸造已拆到 `v5_vars`；这里导回原路径，
+// 使 `v5_runtime::value_text` 等既有路径（以及本文件的 `mod tests`）继续可用。
+pub(crate) use crate::menu::v5_vars::{
+    merged_inputs, pending_token, resolve_binding, validate_inputs, value_text,
+};
 
-fn resolve_binding(row: &BTreeMap<String, Value>, binding: &VariableInputBinding) -> Option<Value> {
-    match binding {
-        VariableInputBinding::ItemField { key } => row.get(key).cloned(),
-        VariableInputBinding::Literal { value } => Some(value.clone()),
-    }
-}
-
-fn validate_inputs(def: &sousou_core::action::ActionDef, inputs: &BTreeMap<String, Value>) -> Result<(), String> {
-    for (key, value) in inputs {
-        let Some(field) = def.input.fields.iter().find(|f| f.key == *key) else {
-            return Err(format!("动作 `{}` 不接受输入字段 `{key}`", def.id));
-        };
-        let ok = match &field.kind {
-            sousou_core::action::ValueKind::Text => value.is_string(),
-            sousou_core::action::ValueKind::Number => {
-                value.is_number() || value.as_str().is_some_and(|v| v.parse::<i64>().is_ok())
-            }
-            sousou_core::action::ValueKind::Bool => {
-                value.is_boolean() || value.as_str().is_some_and(|v| v.parse::<bool>().is_ok())
-            }
-            sousou_core::action::ValueKind::Select { options } => value
-                .as_str()
-                .is_some_and(|v| options.iter().any(|o| o.value == v)),
-        };
-        if !ok {
-            return Err(format!("动作 `{}` 输入 `{key}` 类型不匹配", def.id));
-        }
-    }
-    Ok(())
-}
-
-/// Tokens minted while rendering one page. Nothing is written to storage until
-/// the whole page is built, so one render costs one write pass (`join_all`)
-/// instead of one storage round-trip per button interleaved with the build.
-type PendingInteractions = Vec<interaction::PendingInteraction>;
-
-fn pending_token(
-    pending: &mut PendingInteractions,
-    preview: bool,
-    payload: InteractionPayload,
-) -> String {
-    let ttl = if preview {
-        interaction::PREVIEW_INTERACTION_TOKEN_TTL_MS
-    } else {
-        interaction::INTERACTION_TOKEN_TTL_MS
-    };
-    let item = interaction::mint_pending_with_ttl(payload, ttl);
-    let token = item.token.clone();
-    pending.push(item);
-    token
-}
+/// Tokens minted while rendering one page (re-exported from `v5_vars`).
+type PendingInteractions = crate::menu::v5_vars::PendingInteractions;
 
 async fn template_button(
     ctx: &BotRuntimeContext,
@@ -173,16 +121,6 @@ async fn template_button(
             doc.pages.contains_key(&target).then(|| source(ButtonSpec::callback(label, page_callback(&target))))
         }
     }
-}
-
-fn merged_inputs(variable: &VariableDef, override_inputs: Option<&BTreeMap<String, Value>>) -> BTreeMap<String, Value> {
-    let mut inputs = variable.producer_inputs.clone();
-    if let Some(overrides) = override_inputs {
-        for (k, v) in overrides {
-            inputs.insert(k.clone(), v.clone());
-        }
-    }
-    inputs
 }
 
 /// 生产动作返回的结果行（`ActionOutcome::Data { rows, .. }` 里的 `rows`）。
@@ -609,6 +547,7 @@ pub async fn render_page_with_state(
 
 #[cfg(test)]
 mod tests {
+    use sousou_core::HotStore;
     use super::*;
     use crate::features::test_support::test_ctx;
     use sousou_core::ids::{ButtonId, PageId};

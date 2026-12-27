@@ -1,83 +1,7 @@
 //! 消息处理：搜索、命令、私聊流程与群管入口。
 use super::*;
-use dashmap::DashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::LazyLock;
-// `Duration` 已由 `handlers.rs` 的 `use tokio::time::Duration` 经 `use super::*` 带入，
-// 这里只取 `Instant`，避免同名类型重复导入（E0252）。
-use std::time::Instant;
-
-/// 每条消息固定 2-3 次 PG 中的两次写入/读取的本地节流：同一 uid 的
-/// `tg_users` 展示资料（昵称 / @username）相同内容在窗口内只写一次。
-/// 昵称/用户名在 Telegram 侧变化时内容指纹变化，会立刻突破窗口重新落库，
-/// 因此不存在「昵称变更被延迟 60s 覆盖」的问题。
-const PROFILE_WRITE_TTL: Duration = Duration::from_secs(60);
-static PROFILE_WRITE_LAST: LazyLock<DashMap<i64, (u64, Instant)>> =
-    LazyLock::new(DashMap::new);
-
-/// 封禁拦截读取的短 TTL 缓存：同一 uid 30s 内复用上一次的封禁判定结果。
-/// 封禁生效到拦截之间最多 30s 窗口，与 `sub_bot.rs` 的 30s 缓存同量级；
-/// `callbacks.rs` / MiniApp 入口仍是独立实时读取，不受此缓存影响。
-const BAN_READ_TTL: Duration = Duration::from_secs(30);
-static BAN_READ_CACHE: LazyLock<DashMap<i64, (Instant, Option<sousou_core::UserBan>)>> =
-    LazyLock::new(DashMap::new);
-
-/// 与 `sub_bot.rs::token_fingerprint` 同口径的内容指纹。
-fn profile_fingerprint(tg_user_id: i64, username: &str, nickname: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    tg_user_id.hash(&mut hasher);
-    username.hash(&mut hasher);
-    nickname.hash(&mut hasher);
-    hasher.finish()
-}
-
-/// 用户展示资料缓存（昵称 / @username）：每条消息顺手刷新，但相同内容在
-/// 60s 窗口内只写一次库，避免每条消息都产生一次 PG 写。
-async fn maybe_write_user_profile(
-    storage: &dyn sousou_core::StorageRepository,
-    tg_user_id: i64,
-    username: &str,
-    nickname: &str,
-) {
-    let fp = profile_fingerprint(tg_user_id, username, nickname);
-    let now = Instant::now();
-    let mut skip = false;
-    {
-        if let Some(last) = PROFILE_WRITE_LAST.get(&tg_user_id) {
-            if last.0 == fp && now.duration_since(last.1) < PROFILE_WRITE_TTL {
-                skip = true;
-            }
-        }
-    }
-    if skip {
-        return;
-    }
-    PROFILE_WRITE_LAST.insert(tg_user_id, (fp, now));
-    let _ = storage.upsert_user_profile(&sousou_core::TgUserProfile {
-        tg_user_id,
-        username: username.to_string(),
-        nickname: nickname.to_string(),
-    })
-    .await;
-}
-
-/// 读取用户封禁记录，带 30s 本地缓存（缓存的是「上一次读到的结果」，含
-/// `None`，因此解封后同样最多 30s 内恢复放行）。
-async fn get_user_ban_cached(
-    storage: &dyn sousou_core::StorageRepository,
-    tg_user_id: i64,
-) -> Result<Option<sousou_core::UserBan>> {
-    let now = Instant::now();
-    if let Some(entry) = BAN_READ_CACHE.get(&tg_user_id) {
-        let (at, cached) = entry.value();
-        if now.duration_since(*at) < BAN_READ_TTL {
-            return Ok(cached.clone());
-        }
-    }
-    let result = storage.get_user_ban(tg_user_id).await?;
-    BAN_READ_CACHE.insert(tg_user_id, (now, result.clone()));
-    Ok(result)
-}
+use super::message_group::{group_search_allowed, refresh_group_card};
+use super::message_profile::{get_user_ban_cached, maybe_write_user_profile};
 
 pub(super) async fn handle_message(
     bot: TgBot,
@@ -198,70 +122,12 @@ pub(super) async fn handle_message(
 
     let group_search_cmd = is_group && crate::commands::is_group_search_command(trimmed);
 
-    // 群内搜索门禁（/s /so 命令与普通消息共用同一套门禁）。
+    // 群内搜索门禁（/s /so 命令与普通消息共用同一套门禁），细节见 `message_group`。
     if is_group && (!trimmed.starts_with('/') || group_search_cmd) {
         let Some(uid_value) = uid else {
             return Ok(());
         };
-        let gs = ctx
-            .engine
-            .storage
-            .get_group_settings(msg.chat.id.0)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        if !gs.search_enabled {
-            if group_search_cmd {
-                bot.send_message(msg.chat.id, "🔒 群内搜索未开启，群主或管理员可发送 /config 开启。").await?;
-            }
-            return Ok(());
-        }
-        let candidate = if group_search_cmd {
-            command_args(trimmed, command_head(trimmed)).unwrap_or("").to_string()
-        } else if gs.trigger_mode == "prefix" {
-            match ctx
-                .group_prefixes
-                .iter()
-                .find_map(|p| trimmed.strip_prefix(p))
-            {
-                Some(rest) if !rest.trim().is_empty() => rest.trim().to_string(),
-                _ => return Ok(()),
-            }
-        } else if gs.trigger_mode == "off" {
-            return Ok(());
-        } else {
-            trimmed.to_string()
-        };
-        if gs.search_max_units > 0 && search_text_units(&candidate) > gs.search_max_units as usize {
-            let exempt = gs.admin_exempt && is_chat_admin(&bot, msg.chat.id, uid_value).await;
-            if !exempt {
-                // 超长关键词：能删就删原消息，否则静默忽略。
-                let _ = bot.delete_message(msg.chat.id, msg.id).await;
-                return Ok(());
-            }
-        }
-        let user_recent = ctx
-            .engine
-            .storage
-            .count_recent_search_tasks_by_user(uid_value, Some(msg.chat.id.0), 60)
-            .await
-            .unwrap_or(0);
-        if gs.search_rate_per_user_min > 0
-            && user_recent >= gs.search_rate_per_user_min as i64
-        {
-            let exempt = gs.admin_exempt && is_chat_admin(&bot, msg.chat.id, uid_value).await;
-            if !exempt {
-                return Ok(());
-            }
-        }
-        let chat_recent = ctx
-            .engine
-            .storage
-            .count_recent_search_tasks_by_chat(msg.chat.id.0, 60)
-            .await
-            .unwrap_or(0);
-        if gs.search_rate_per_chat_min > 0 && chat_recent >= gs.search_rate_per_chat_min as i64 {
+        if !group_search_allowed(&bot, &ctx, &msg, trimmed, group_search_cmd, uid_value).await {
             return Ok(());
         }
     }
@@ -279,72 +145,9 @@ pub(super) async fn handle_message(
             }
         }
     }
-    // Opportunistically index a public group's card while the bot is active in it, at most
-    // once per GROUP_CARD_REFRESH per group (privacy-off bots see every message) and only
-    // if the group allows it. The member count comes from the API, not a placeholder.
+    // 公开群卡片顺手刷新（每群最多每 GROUP_CARD_REFRESH 一次），细节见 `message_group`。
     if is_group {
-        if let Some(uname) = msg.chat.username() {
-            let due = ctx
-                .group_card_seen
-                .get(&msg.chat.id.0)
-                .map(|t| t.elapsed() >= GROUP_CARD_REFRESH)
-                .unwrap_or(true);
-            if due {
-                ctx.group_card_seen.insert(msg.chat.id.0, std::time::Instant::now());
-                let allowed = ctx
-                    .engine
-                    .storage
-                    .get_group_settings(msg.chat.id.0)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|g| g.allow_public_index)
-                    .unwrap_or(true);
-                if allowed {
-                    let members = bot.get_chat_member_count(msg.chat.id).await.unwrap_or(0);
-                    // 主体规范 ID：与 Web 镜像 / MTProto 抓取同一派生规则，不按 Telegram 会话 ID 另建一条。
-                    let peer_id = sousou_core::peer_identity::peer_id_for_username(uname);
-                    let existing = ctx.engine.storage.get_peer(peer_id).await.ok().flatten();
-                    let peer = if let Some(mut peer) = existing {
-                        // 同一主体已由采集侧建立：只刷新活跃字段，不覆盖已有评级/状态。
-                        peer.member_count = members.min(i32::MAX as u32) as i32;
-                        if let Some(title) = msg.chat.title() {
-                            peer.title = title.to_string();
-                        }
-                        peer.last_message_at = Some(Utc::now());
-                        peer.updated_at = Utc::now();
-                        peer
-                    } else {
-                        TgPeer {
-                            id: peer_id,
-                            username: Some(uname.to_ascii_lowercase()),
-                            invite_hash: None,
-                            peer_type: "group".to_string(),
-                            title: msg.chat.title().unwrap_or(uname).to_string(),
-                            about: String::new(),
-                            member_count: members.min(i32::MAX as u32) as i32,
-                            online_count: 0,
-                            avg_views: 0.0,
-                            active_posters_ratio: 0.1,
-                            tgcred_score: 0.25,
-                            impersonation_risk: false,
-                            is_nsfw: false,
-                            simhash: 0,
-                            status: PEER_STATUS_INDEXED.to_string(),
-                            // 未走初筛/收录流程：不预置评级（评级由收录管线决定）。
-                            tier: String::new(),
-                            tier_since: None,
-                            quality_score: 0.5,
-                            resident_account_id: None,
-                            last_crawled_msg_id: msg.id.0,
-                            last_message_at: Some(Utc::now()),
-                            updated_at: Utc::now(),
-                        }
-                    };
-                    let _ = ctx.engine.ingest_peer(peer).await;
-                }
-            }
-        }
+        refresh_group_card(&bot, &ctx, &msg).await;
     }
 
     // /start payload hook: keep deep-link/referral/group-verify handling only;

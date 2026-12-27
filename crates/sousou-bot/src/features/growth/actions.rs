@@ -102,6 +102,7 @@ fn auto_self_toggle<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFu
 
 #[cfg(test)]
 mod tests {
+    use sousou_core::SettingsStore;
     use super::*;
     use crate::features::test_support::{test_ctx, NoReward};
 

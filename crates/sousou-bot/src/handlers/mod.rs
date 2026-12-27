@@ -8,13 +8,18 @@ use sousou_core::*;
 use sousou_index::SearchEngine;
 use std::sync::Arc;
 pub(crate) mod action_runtime;
+pub(crate) mod action_delivery;
+pub(crate) mod action_prompts;
 mod preview;
 mod membership;
 mod reactions;
 mod commands;
 mod inline;
 mod orchestrator;
+mod orchestrator_subbots;
 mod message;
+mod message_group;
+mod message_profile;
 mod runtime;
 #[cfg(test)]
 mod tests;
