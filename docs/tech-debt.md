@@ -126,7 +126,20 @@
   admin `lib.rs` 拆路由（1,540 生产行 / 35 handler）、函数体量守卫（>120 行）、端口域顺序守卫。
 - **已确认不需要/不建议**：全量 `cargo fmt`（基线非 clean，会污染 diff）、`cargo clippy -D warnings` 全量
   收敛（现有 `#[allow]` 24 处 / 11 文件，可留作技术债逐文件处理）。
-- **关联**：`docs/code-quality-standard.md` §5.3「现状说明」、`docs/architecture-target.md` §10。
+- **2026-12-27 实测的「标准里尚无机器检查的条款」（从标准里搬过来，避免标准记现状）**：
+  | 标准条款 | 闸门 | 现状快照（2026-12-27） |
+  |---|---|---|
+  | §5.3 单文件 600 生产行 | ✅ `architecture_layers::no_production_file_over_600_lines`（白名单 `KNOWN_OVERSIZE_FILES`，只减不增；3 个纯数据文件按 §3.3 走 1,200 上限的 `PURE_DATA_FILES`）| 22 个白名单文件超标；3 个纯数据豁免（models 704 / traits 1,070 / traffic 1,098）；最大 `sousou-storage/src/pg_redis.rs` 8,312 / `memory.rs` 6,007 生产行 |
+  | §5.3 单函数 120 行 | ❌ 无 | 53 个函数 >120 行（最大 `list_group_settings_by_owner` 633；`handle_message` 619）|
+  | §5.3 参数 ≤7 | ❌ 无（`clippy::too_many_arguments` 未入 CI）| `#[allow(clippy::too_many_arguments)]` 24 处 / 11 文件；trait 里 `record_search_log` 9 参、`record_search_log_ext` 14 参 |
+  | §5.3 单 trait 50 方法 | ❌ 无 | `StorageRepository` 284 方法（`traits.rs` 1,070 生产行）；纯 trait 豁免上限 1,200 |
+  | §5.3 单文件 `pub` 导出 ≤40 | ❌ 无 | — |
+  | §3.3 storage 按域拆 `pg/*.rs` + `memory/*.rs` | ❌ 无（目标态）| 仍为 `pg_redis.rs` / `memory.rs` 两个单文件 |
+  | §3.5 algo `pipeline/` 按阶段拆 | ❌ 无（目标态）| 仍为 `pipeline.rs` 2,336 生产行 |
+  | §3.7 admin `routes/` 拆出 | ❌ 无（目标态）| `lib.rs` 1,540 生产行，含 35 个 `async fn`（payments / dashboard handler）|
+  | §4 跨 crate 只走 `pub use` | ❌ 无 | `pub mod`：core 43 / bot 24 / algo 15 / crawler 15 / index 15 / admin 4；跨 crate 深路径引用 12 处 |
+  | §3.8 例外：`golden_video.rs` / 4 crate 无 `tests/` | — | 仍在（标准 §3.8 已按「既有豁免」登记）|
+- **关联**：`docs/code-quality-standard.md` §5.3 / §10、`docs/architecture-target.md` §10。
 
 ## 二、挂起 / 待外部条件
 

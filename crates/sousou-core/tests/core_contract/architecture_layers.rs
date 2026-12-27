@@ -578,9 +578,19 @@ fn every_migration_file_is_registered_and_included() {
 //   * 白名单里的文件若已降到 600 以内，也必须删条目（防名单只增不减）。
 // ---------------------------------------------------------------------------
 
-/// §5.3 的单文件生产代码上限。纯数据/纯 trait 文件在标准里有 1,200 行的豁免，
-/// 但本测试的名单按「当前仍然超 600」的实况登记（models.rs 实测 704 因此仍列入）。
+/// §5.3 的单文件生产代码上限。
 const MAX_PRODUCTION_LINES: usize = 600;
+
+/// §3.3：纯数据 / 纯 trait 文件（只有声明、没有逻辑）的放宽上限。
+const MAX_PURE_DATA_LINES: usize = 1_200;
+
+/// §3.3 的纯数据 / 纯 trait 豁免名单（放宽到 `MAX_PURE_DATA_LINES`）。
+/// 只有「纯类型声明、无逻辑」的文件才可列入；超出 1,200 仍然 fail。
+const PURE_DATA_FILES: &[&str] = &[
+    "crates/sousou-core/src/models.rs",
+    "crates/sousou-core/src/traits.rs",
+    "crates/sousou-core/src/traffic.rs",
+];
 
 /// 已知超标文件（生产行数按 `#[cfg(test)]` 之前计）。**只减不增。**
 /// 修到 600 以内就删掉对应行；真需要保留时必须在标准里补条款（而不是改这里）。
@@ -591,9 +601,7 @@ const KNOWN_OVERSIZE_FILES: &[&str] = &[
     "crates/sousou-admin/src/lib.rs",
     "crates/sousou-index/src/engine.rs",
     "crates/sousou-admin/src/console/rankings.rs",
-    "crates/sousou-core/src/traffic.rs",
     "crates/sousou-admin/src/console/bots.rs",
-    "crates/sousou-core/src/traits.rs",
     "crates/sousou-crawler/src/mtproto_pool.rs",
     "crates/sousou-crawler/src/source_adapters.rs",
     "crates/sousou-crawler/src/scheduler/public_pipeline.rs",
@@ -603,7 +611,6 @@ const KNOWN_OVERSIZE_FILES: &[&str] = &[
     "crates/sousou-bot/src/handlers/orchestrator.rs",
     "crates/sousou-admin/src/console/peers.rs",
     "crates/sousou-core/src/earning.rs",
-    "crates/sousou-core/src/models.rs",
     "crates/sousou-bot/src/handlers/message.rs",
     "crates/sousou-core/src/source.rs",
     "crates/sousou-core/src/index_contract.rs",
@@ -644,10 +651,15 @@ fn no_production_file_over_600_lines() {
             .to_string_lossy()
             .replace(char::from(92u8), "/");
         let listed = KNOWN_OVERSIZE_FILES.contains(&rel.as_str());
-        if n > MAX_PRODUCTION_LINES && !listed {
-            violations.push(format!("{rel}（{n} 行 > {MAX_PRODUCTION_LINES}）"));
+        let limit = if PURE_DATA_FILES.contains(&rel.as_str()) {
+            MAX_PURE_DATA_LINES
+        } else {
+            MAX_PRODUCTION_LINES
+        };
+        if n > limit && !listed {
+            violations.push(format!("{rel}（{n} 行 > {limit}）"));
         }
-        if n <= MAX_PRODUCTION_LINES && listed {
+        if n <= limit && listed {
             stale.push(format!("{rel}（已降到 {n} 行）"));
         }
     }
