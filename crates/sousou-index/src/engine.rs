@@ -420,7 +420,7 @@ impl SearchEngine {
             views: peer.avg_views as i32,
             forwards: 0,
             replies: 0,
-            impressions: 0,
+            reactions: 0,            impressions: 0,
             clicks: 0,
             simhash: peer.simhash,
             published_at: peer.updated_at,

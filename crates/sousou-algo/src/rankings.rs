@@ -350,7 +350,7 @@ mod tests {
             views,
             forwards,
             replies: 0,
-            impressions: 0,
+            reactions: 0,            impressions: 0,
             clicks,
             simhash: 0,
             published_at: Utc::now() - Duration::hours(2),

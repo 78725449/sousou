@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub(crate) mod action_runtime;
 mod preview;
 mod membership;
+mod reactions;
 mod commands;
 mod inline;
 mod orchestrator;
@@ -34,6 +35,7 @@ use membership::{
     handle_channel_post, handle_chat_join_request, handle_chat_member, handle_edited_message,
     handle_my_chat_member,
 };
+use reactions::{handle_reaction, handle_reaction_count};
 pub use preview::{
     preview_action_outcome, preview_bot_menu_page_outcome, preview_bot_menu_root,
     simulate_bot_message, simulate_bot_search_callback,

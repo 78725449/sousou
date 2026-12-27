@@ -202,6 +202,12 @@ pub trait StorageRepository: Send + Sync {
     async fn list_peer_top_documents(&self, peer_id: i64, limit: usize) -> Result<Vec<IndexedDocument>>;
     async fn record_click(&self, doc_id: &str, tg_user_id: Option<i64>, kind: DocKind) -> Result<()>;
     async fn record_impressions(&self, doc_ids: &[String]) -> Result<()>;
+    /// C-3：写入一条消息文档的 reaction 总数（Bot API `message_reaction_count` 的绝对值）。
+    /// 返回 false = 文档不存在（未收录的消息不建新行）。
+    async fn set_document_reactions(&self, doc_id: &str, total: i32) -> Result<bool>;
+    /// C-3：按增量调整 reaction 总数（Bot API `message_reaction` 单用户增删；下限 0）。
+    /// 返回 false = 文档不存在。
+    async fn add_document_reactions(&self, doc_id: &str, delta: i32) -> Result<bool>;
     async fn get_user_category_affinity(&self, tg_user_id: i64) -> Result<HashMap<DocKind, f64>>;
     /// Counts one sign of a user's taste: an adult search or adult click (`adult`), or a
     /// click on something non-adult. Old signals fade (totals are halved past 200).

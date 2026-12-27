@@ -40,7 +40,7 @@ fn doc(
         views: 0,
         forwards: 0,
         replies: 0,
-        impressions: 0,
+        reactions: 0,        impressions: 0,
         clicks: 0,
         simhash: 0,
         published_at,

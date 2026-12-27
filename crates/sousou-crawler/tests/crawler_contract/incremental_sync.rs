@@ -34,7 +34,7 @@ fn doc(peer_id: i64, msg_id: i64, body: String) -> IndexedDocument {
         views: 0,
         forwards: 0,
         replies: 0,
-        impressions: 0,
+        reactions: 0,        impressions: 0,
         clicks: 0,
         simhash: 0,
         published_at: Utc::now(),

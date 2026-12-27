@@ -111,7 +111,7 @@ Tantivy Segment/Searcher  → IndexSplit 内部实现 / IndexSnapshot
 | `FeatureProvider` / `CandidateProvider` | 规则/已有行为事件 | 表示学习、社区聚类、图候选 | 🟡 搜索侧已组件化（具体结构体 + `CandidateSource` trait）；发现页是函数；表示学习/图候选 📋 |
 | `SurfaceRenderer` | Bot / MiniApp / 日报 / 后台 | 新展示面 | 🟡 Bot 侧已收为中性 `PageView` + `capabilities/*` 插件与 `capabilities/dispatch.rs`（2026-12-25），接入层仅做 Telegram 落地（`callbacks.rs`/`render_frame.rs`）；MiniApp（`feed.js`）、后台（`admin.js`）仍各自渲染 |
 | `NotificationAdapter` | `notify.rs` + `bot_jobs` | 其他推送渠道 | 🟡 `notify.rs` + `bot_jobs(kind=notify)` + 可编辑 `notify_templates` 已运行；单一实现，未抽 trait |
-| `BotCollector` | Bot API admin updates | 更多群管/事件源 | ✅ `sousou-bot::collector`：权限快照 + `channel_post`/编辑/群消息增量；reaction 等更多事件源后续扩展 |
+| `BotCollector` | Bot API admin updates | 更多群管/事件源 | ✅ `sousou-bot::collector`：权限快照 + `channel_post`/编辑/群消息增量；reaction 计数已接（C-3，`handlers/reactions.rs` → `indexed_documents.reactions`）；poll / boost 等事件源后续扩展 |
 
 ### 1.2 精华借鉴方向（2026-12-22 三遍审计后锁定）
 
@@ -506,7 +506,11 @@ Node 0（当前）
 - ~~克隆 BOT 没有独立子导航 / 用户列表三链接 / 每日增长抽屉~~（2026-12-21 阶段 5 已完成）；
 - **多节点进展**：B08 已落真实 HTTP 远端 searcher leaf；B09 已落真实远端 lexical indexer 写路径；B12 已落可配置物理 sharded split（`SOUSOU_LEXICAL_SHARDS`，每 shard 独立目录/IndexSplit）；仍待对象存储/外部独立进程部署。共享 catalog、SearchPlan 剪枝、root partial top-K 合并与 Node 0 本地 fan-out 已落并可通过 Memory/PG 与 stub 验证（采集侧已有节点心跳、租约独占、过期接管与租约围栏回写）；MiniApp 发现页曝光/点击已接统一事件流；日报 served/打开/点击已接；通知资格链（退订 / 去重 / 频控 / 静默）已由 E04 落地；
 - `hot_keyword_meta.category_id` 由首条结果分类决定，分类关联过脆；
-- 频道帖 / 群消息 / 编辑消息的增量采集统一由 `sousou-bot::collector` 接管（只归档，不改变群内搜索与群管行为）；reaction 等活跃聚合事件尚未接入。
+- 频道帖 / 群消息 / 编辑消息的增量采集统一由 `sousou-bot::collector` 接管（只归档，不改变群内搜索与群管行为）；
+  reaction 事件已接入（C-3，2026-12-27）：`handlers/reactions.rs` 消费 `message_reaction_count`（匿名总数 →
+  `set_document_reactions` 绝对值）与 `message_reaction`（单用户增删 → `add_document_reactions` 增量），
+  写 `indexed_documents.reactions`（迁移 0068）；只更新已收录文档（`doc_id = msg:<peer_id>:<msg_id>`），
+  未收录的消息不建行。其它活跃聚合事件（如 poll / boost）仍未接入。
 - **文档中尚无代码对象的领域/端口（📋）**：`SurfaceRenderer`、`NotificationAdapter`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`DiversityPolicy` / `Rescorer` 已由 B13 落地，`RetentionPolicy` / `IndexJanitorReport` / `run_janitor` 已由 B11 落地。
 - **可插拔度继续收口**：B13 已为 `HomeMixerPipeline` 提供 `FeatureHydrator` / `DiversityPolicy` / `Rescorer` 注入点；`FilterPolicy` / `ScoringPolicy` / `SlotPolicy` 本体仍是具体结构体；发现页 Provider 是函数、展示适配器/通知适配器仍未抽端口。
 - ~~**展示/用例层耦合**~~（E03 已收口，2026-12-23）：`console.rs` 约 525 行入口 + `console/*`、`handlers.rs` 91 行入口 + `handlers/*`、`admin.js` 4 行入口 + `admin/js/views/*.js` 已按用例与视图拆开；后续新增页面/用例按同一约定落模块，不再回写大文件。

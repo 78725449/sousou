@@ -399,6 +399,10 @@ pub struct IndexedDocument {
     pub views: i32,
     pub forwards: i32,
     pub replies: i32,
+    /// C-3：消息 reactions 的当前总数（Bot API `message_reaction_count` / `message_reaction` 更新）。
+    /// 0 = 未接入或没有 reaction（匿名计数事件才带精确总数；普通反应事件按增量累加）。
+    #[serde(default)]
+    pub reactions: i32,
     pub impressions: u64,
     pub clicks: u64,
     pub simhash: u64,

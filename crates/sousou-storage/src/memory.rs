@@ -798,7 +798,7 @@ impl StorageRepository for MemoryStorage {
         //   tier      = CASE WHEN old.tier='F' THEN 'F' ELSE new END   ← 'F' 粘滞
         //   views     = GREATEST(old, new)
         //   forwards  = GREATEST(old, new)
-        //   replies / impressions / clicks 在 DO UPDATE 的 SET 清单里没有，故保留旧值
+        //   replies / reactions / impressions / clicks 在 DO UPDATE 的 SET 清单里没有，故保留旧值
         // 其余在 SET 清单里的列（title/body/media_codes/media_meta/entity_keys/
         // profile_version/media_fingerprint/is_nsfw/has_vector/simhash/status/
         // gate_reason/indexed_at）按新值覆盖。
@@ -810,6 +810,7 @@ impl StorageRepository for MemoryStorage {
             d.views = existing.views.max(d.views);
             d.forwards = existing.forwards.max(d.forwards);
             d.replies = existing.replies;
+            d.reactions = existing.reactions;
             d.impressions = existing.impressions;
             d.clicks = existing.clicks;
             *existing = d;
@@ -878,6 +879,26 @@ impl StorageRepository for MemoryStorage {
             }
         }
         Ok(())
+    }
+
+    async fn set_document_reactions(&self, doc_id: &str, total: i32) -> Result<bool> {
+        match self.docs.get_mut(doc_id) {
+            Some(mut d) => {
+                d.reactions = total.max(0);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    async fn add_document_reactions(&self, doc_id: &str, delta: i32) -> Result<bool> {
+        match self.docs.get_mut(doc_id) {
+            Some(mut d) => {
+                d.reactions = (d.reactions + delta).max(0);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 
     async fn get_user_category_affinity(&self, tg_user_id: i64) -> Result<HashMap<DocKind, f64>> {

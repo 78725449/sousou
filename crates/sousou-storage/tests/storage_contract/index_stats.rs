@@ -87,7 +87,7 @@ fn doc_fixture(
         views: 0,
         forwards: 0,
         replies: 0,
-        impressions: 0,
+        reactions: 0,        impressions: 0,
         clicks: 0,
         simhash: 0,
         published_at,
@@ -165,5 +165,60 @@ async fn peer_document_stats_counts_visibility_and_latest_content() {
         assert_eq!(only_a.len(), 1, "[{name}] peer filter");
         assert!(only_a.contains_key(&peer_a));
         assert!(store.peer_document_stats(Some(&[])).await.unwrap().is_empty());
+    }
+}
+// ---------------------------------------------------------------------------
+// C-3：消息 reaction 计数（`set_document_reactions` / `add_document_reactions`）
+// ---------------------------------------------------------------------------
+
+/// 绝对值写入（匿名计数）与增量累加（单用户增删）双后端一致；未收录文档返回 false 不建行；
+/// 重抓（upsert）不会把已有 reaction 计数重置为 0。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn document_reactions_set_add_and_survive_reupsert() {
+    for (name, store) in backends().await {
+        let peer_id = -(nonce() + 1);
+        let doc_id = format!("msg:{peer_id}:1001");
+        let peer = peer_fixture(peer_id);
+        store.upsert_peer(&peer).await.unwrap();
+        let mut doc = doc_fixture(&doc_id, peer_id, DocKind::Post, Some(1001), at(1_760_000_100), "indexed");
+        doc.reactions = 0;
+        store.upsert_document(&doc).await.unwrap();
+
+        // 绝对值：匿名计数事件给的是总数。
+        assert!(store.set_document_reactions(&doc_id, 7).await.unwrap(), "[{name}] doc exists");
+        assert_eq!(
+            store.get_document(&doc_id).await.unwrap().unwrap().reactions,
+            7,
+            "[{name}] absolute total stored"
+        );
+
+        // 增量：普通 reaction 事件的单用户增删。
+        assert!(store.add_document_reactions(&doc_id, 2).await.unwrap());
+        assert_eq!(
+            store.get_document(&doc_id).await.unwrap().unwrap().reactions,
+            9,
+            "[{name}] delta applied"
+        );
+        // 下限 0：负数 delta 不会把计数压成负值。
+        assert!(store.add_document_reactions(&doc_id, -50).await.unwrap());
+        assert_eq!(
+            store.get_document(&doc_id).await.unwrap().unwrap().reactions,
+            0,
+            "[{name}] clamped at zero"
+        );
+
+        // 重抓：upsert 走 DO UPDATE 不清 reactions（否则每次重抓都会把计数清零）。
+        assert!(store.set_document_reactions(&doc_id, 5).await.unwrap());
+        let mut refetched = doc.clone();
+        refetched.title = "refetched title".into();
+        store.upsert_document(&refetched).await.unwrap();
+        let after = store.get_document(&doc_id).await.unwrap().unwrap();
+        assert_eq!(after.reactions, 5, "[{name}] upsert preserves reactions");
+        assert_eq!(after.title, "refetched title", "[{name}] upsert still updates title");
+
+        // 未收录的消息：不建新行，返回 false。
+        assert!(!store.set_document_reactions("msg:-1:999999", 3).await.unwrap());
+        assert!(!store.add_document_reactions("msg:-1:999999", 1).await.unwrap());
+        assert!(store.get_document("msg:-1:999999").await.unwrap().is_none());
     }
 }

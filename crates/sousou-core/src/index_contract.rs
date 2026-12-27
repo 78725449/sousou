@@ -794,7 +794,7 @@ mod visibility_tests {
             doc_id: "doc:1".into(), doc_kind: DocKind::Post, peer_id: -1, peer_username: None, peer_title: "p".into(),
             message_id: None, url: "https://t.me/p/1".into(), title: "t".into(), body: "b".into(), media_codes: vec![],
             media_meta: Default::default(), media_fingerprint: 0, is_nsfw: nsfw, has_vector: false, tier: String::new(),
-            views: 0, forwards: 0, replies: 0, impressions: 0, clicks: 0, simhash: 0, status: "indexed".into(),
+            views: 0, forwards: 0, replies: 0, reactions: 0, impressions: 0, clicks: 0, simhash: 0, status: "indexed".into(),
             gate_reason: String::new(), published_at: Utc::now(), indexed_at: Utc::now(),
         }
     }

@@ -80,6 +80,8 @@ const MENU_BRAND_SQL: &str = include_str!("../../../migrations/0066_menu_brand.s
 const GROUP_EVENT_DAILY_INDEX_SQL: &str =
     include_str!("../../../migrations/0067_group_event_daily_index.sql");
 
+const DOCUMENT_REACTIONS_SQL: &str = include_str!("../../../migrations/0068_document_reactions.sql");
+
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past. 自然日口径是北京时间（UTC+8），不是 DB 时区的
 /// `CURRENT_DATE`（见 docs/earning-contract.md:18）。
@@ -608,6 +610,7 @@ impl PostgresRedisStorage {
             ("0065_keyword_title_case_unique", KEYWORD_TITLE_CASE_UNIQUE_SQL),
             ("0066_menu_brand", MENU_BRAND_SQL),
             ("0067_group_event_daily_index", GROUP_EVENT_DAILY_INDEX_SQL),
+            ("0068_document_reactions", DOCUMENT_REACTIONS_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -1064,6 +1067,7 @@ impl PostgresRedisStorage {
             views: row.get("views"),
             forwards: row.get("forwards"),
             replies: row.get("replies"),
+            reactions: row.try_get("reactions").unwrap_or(0),
             impressions: row.get::<i64, _>("impressions") as u64,
             clicks: row.get::<i64, _>("clicks") as u64,
             simhash: row.get::<i64, _>("simhash") as u64,
@@ -1262,9 +1266,9 @@ impl StorageRepository for PostgresRedisStorage {
             INSERT INTO indexed_documents (
                 doc_id, doc_kind, peer_id, peer_username, peer_title, message_id, url, title, body,
                 media_codes, media_meta, media_fingerprint, is_nsfw, has_vector, tier, views, forwards,
-                replies, impressions, clicks, simhash, status, gate_reason, published_at, entity_keys, profile_version,
+                replies, reactions, impressions, clicks, simhash, status, gate_reason, published_at, entity_keys, profile_version,
                 indexed_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,NOW())
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,NOW())
             ON CONFLICT (doc_id) DO UPDATE SET
                 title = EXCLUDED.title,
                 body = EXCLUDED.body,
@@ -1302,6 +1306,7 @@ impl StorageRepository for PostgresRedisStorage {
         .bind(doc.views)
         .bind(doc.forwards)
         .bind(doc.replies)
+        .bind(doc.reactions)
         .bind(doc.impressions as i64)
         .bind(doc.clicks as i64)
         .bind(doc.simhash as i64)
@@ -1388,6 +1393,28 @@ impl StorageRepository for PostgresRedisStorage {
             .await
             .map_err(|e| SousouError::Storage(e.to_string()))?;
         Ok(())
+    }
+
+    async fn set_document_reactions(&self, doc_id: &str, total: i32) -> Result<bool> {
+        let res = sqlx::query("UPDATE indexed_documents SET reactions = $2 WHERE doc_id = $1")
+            .bind(doc_id)
+            .bind(total.max(0))
+            .execute(&self.pg)
+            .await
+            .map_err(|e| SousouError::Storage(e.to_string()))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn add_document_reactions(&self, doc_id: &str, delta: i32) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE indexed_documents SET reactions = GREATEST(reactions + $2, 0) WHERE doc_id = $1",
+        )
+        .bind(doc_id)
+        .bind(delta)
+        .execute(&self.pg)
+        .await
+        .map_err(|e| SousouError::Storage(e.to_string()))?;
+        Ok(res.rows_affected() > 0)
     }
 
     async fn get_user_category_affinity(&self, tg_user_id: i64) -> Result<HashMap<DocKind, f64>> {

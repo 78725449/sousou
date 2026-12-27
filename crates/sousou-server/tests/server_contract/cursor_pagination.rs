@@ -52,7 +52,7 @@ fn cursor_doc(peer_id: i64, n: i64) -> IndexedDocument {
         views: 100 + n as i32,
         forwards: n as i32,
         replies: 0,
-        impressions: 0,
+        reactions: 0,        impressions: 0,
         clicks: 0,
         simhash: 0,
         published_at: chrono::Utc::now(),

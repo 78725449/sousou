@@ -149,6 +149,9 @@ async fn launch_bot_runtime(spec: BotLaunchSpec) {
         .branch(Update::filter_edited_message().endpoint(handle_edited_message))
         .branch(Update::filter_channel_post().endpoint(handle_channel_post))
         .branch(Update::filter_edited_channel_post().endpoint(handle_channel_post))
+        // C-3：reaction 事件（匿名总数 / 单用户增删）→ 更新文档 reactions 计数。
+        .branch(Update::filter_message_reaction_count_updated().endpoint(handle_reaction_count))
+        .branch(Update::filter_message_reaction_updated().endpoint(handle_reaction))
         .branch(Update::filter_callback_query().endpoint(crate::callbacks::handle_callback))
         .branch(Update::filter_inline_query().endpoint(handle_inline_query))
         .branch(Update::filter_chosen_inline_result().endpoint(handle_chosen_inline_result))

@@ -53,7 +53,7 @@ fn doc(peer_id: i64, msg: i64, title: &str, body: &str, views: i32, forwards: i3
         views,
         forwards,
         replies: 0,
-        impressions,
+        reactions: 0,        impressions,
         clicks,
         simhash: 0,
         published_at: Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0).unwrap(),
