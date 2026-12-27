@@ -1079,3 +1079,42 @@ fn module_file_names_do_not_repeat_the_directory() {
         "NAME_REPEATS_DIR_WHITELIST 里这些文件已不再重复目录名，请从白名单删掉：{stale:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// 文档体量守卫：常驻每轮上下文的规则文件不许长回流水账
+// ---------------------------------------------------------------------------
+
+/// 常驻每轮上下文的规则文件上限（字节）。按 UTF-8 字节数，中文 3 字节/字。
+///
+/// 判据：这两个文件每轮开工都要读，膨胀会直接拖慢每一轮。
+/// 超限 → 把「历史已完成的流水 / 已收口的计划」迁到 `docs/archive/`，这里只留当前状态与规则。
+const ALWAYS_LOADED_RULE_BUDGETS: &[(&str, usize)] = &[
+    ("AGENTS.md", 20_000),
+    ("PROJECT_STATE.md", 10_000),
+];
+
+#[test]
+fn always_loaded_rule_files_stay_small() {
+    let root = workspace_root();
+    let mut over: Vec<String> = Vec::new();
+    for (rel, budget) in ALWAYS_LOADED_RULE_BUDGETS {
+        let path = root.join(rel);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            over.push(format!("{rel} 读不到（路径变了？请同步 ALWAYS_LOADED_RULE_BUDGETS）"));
+            continue;
+        };
+        let bytes = text.len();
+        if bytes > *budget {
+            over.push(format!(
+                "{rel}: {bytes} B > {budget} B（超 {} B）",
+                bytes - budget
+            ));
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "常驻规则文件超预算：{over:?}\n\
+         修复：把「已完成流水 / 已收口计划」迁到 docs/archive/，这里只留当前状态与规则。\n\
+         判据来源：AGENTS.md 开头的「本文件只写怎么干活」（2026-12-28 瘦身）。"
+    );
+}

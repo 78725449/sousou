@@ -73,6 +73,7 @@
 - 契约旧版：[bot-menu-contract-pre-stage8.md](archive/bot-menu-contract-pre-stage8.md)（Stage 8 前 v5 菜单，含旧静态分类）、[bot-menu-contract-pre-v3.md](archive/bot-menu-contract-pre-v3.md)（`menu_items` 时代）、[body-template-contract-pre-stage8.md](archive/body-template-contract-pre-stage8.md)（去模板化前旧字段）、[command-registry-contract-pre-stage8.md](archive/command-registry-contract-pre-stage8.md)（2026-12-25 定盘）。
 - 设计过程记录：[menu-orchestration-v3.md](archive/menu-orchestration-v3.md)、[menu-orchestration-v3-implementation-plan.md](archive/menu-orchestration-v3-implementation-plan.md)、[menu-orchestration-v4.md](archive/menu-orchestration-v4.md)（前端契约已被 §13.6 替代）、[menu-v5-manual-blueprint.md](archive/menu-v5-manual-blueprint.md)（人工同构与旧菜单清理收口）。
 - 审计/蓝图：[drift-review-2026-12-22.md](archive/drift-review-2026-12-22.md)（防漂移复盘）、[reference-essence-audit-2026-12-22.md](archive/reference-essence-audit-2026-12-22.md)（三遍参考项目审计）、[search-evolution-vision.md](archive/search-evolution-vision.md)（长期演进蓝图，非实施承诺）。
+- 2026-12-28 规则/状态板瘦身（逐字迁出，只读留档）：[agents-contracts-2026-12-28.md](archive/agents-contracts-2026-12-28.md)（`AGENTS.md` 原 §11–§18 契约正文）、[project-state-done-2026-12-28.md](archive/project-state-done-2026-12-28.md)（`PROJECT_STATE.md` 原「已完成（最近）」159 行流水）、[project-state-plans-2026-12-28.md](archive/project-state-plans-2026-12-28.md)（原「下一步修复目标」与「已确认架构方向」两节）。
 
 ## 覆盖关系速查（最新口径）
 
