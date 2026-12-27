@@ -38,6 +38,7 @@
 | [submission-review-flow.md](submission-review-flow.md) | 收录审核与评级；唯一事实源 `admission_reviews` | 现行（0047） |
 | [me-chain.md](me-chain.md) | Bot「我的」七屏链路与 Miniapp「增长」页定位 | 现行（无日期声明） |
 | [admin-navigation.md](admin-navigation.md) | 后台一级导航实况，已删采集队列等旧页面 | 2026-12-23 核对 |
+| [admin-console-metrics-inventory.md](admin-console-metrics-inventory.md) | 管理后台统计能力总账：来源、真实性、重复与收敛去向 | 2026-12-27 盘点（只登记不改造） |
 | [storage-contract-testing.md](storage-contract-testing.md) | 存储契约测试双后端跑法（memory 恒跑 + env-gated PG/Redis，M-14） | 现行（2026-12-27） |
 
 ## 阶段 / 迁移记录（历史事实，不代表当前口径）
