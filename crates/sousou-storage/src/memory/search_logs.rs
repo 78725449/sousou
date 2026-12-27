@@ -114,7 +114,7 @@ impl MemoryStorage {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn push_memory_search_log_at(
+    fn push_memory_search_log_at(
         &self,
         tg_user_id: Option<i64>,
         bot_username: &str,
@@ -137,7 +137,7 @@ impl MemoryStorage {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn push_memory_search_log_with_ext(
+    fn push_memory_search_log_with_ext(
         &self,
         tg_user_id: Option<i64>,
         bot_username: &str,
