@@ -32,7 +32,7 @@ cargo nextest run -p sousou-storage --test pg_contract_env
 `skipped: TEST_DATABASE_URL/TEST_REDIS_URL not set (M-14 ... gate)` 后直接返回）。
 **env 设了但连不上 → `expect` panic**（这是故意的：不许「静默跳过」冒充真跑过，正是 M-14 要堵的洞）。
 
-CI 的 `storage-contract` job（`.github/workflows/ci.yml`）已经起 Postgres 15 + Redis 7 并设了这两个 env，
+CI 的 `storage-contract` job（`.github/workflows/ci.yml`）已经起 Postgres 16 + Redis 7 并设了这两个 env，
 所以 **CI 上走的就是 PG 分支**；本机（env 未设）走 memory 分支。
 
 ## 文件组织

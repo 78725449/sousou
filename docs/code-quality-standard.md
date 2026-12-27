@@ -83,6 +83,10 @@ sousou-core/src/
 
 ### 3.3 域型：`sousou-storage`（端口实现按域切）
 
+> 📋 **目标态**（2026-12-27 现状：`pg_redis.rs` 8,312 生产行 / `memory.rs` 6,007 生产行，
+> 两个单文件；按域拆文件是待办，见 `KNOWN_OVERSIZE_FILES` 白名单）。下面的目录图是**收敛方向**，
+> 不要当成已经存在的文件去 import。
+
 ```text
 sousou-storage/src/
   lib.rs            # connect_or_fallback（装配）
@@ -119,7 +123,7 @@ sousou-storage/src/
 - 行映射（row → model）写在所属域文件里，不跨域复用。
 - 只有本文件用的 helper 写 `fn`；同域跨文件用 `pub(super)`；不允许 `pub(crate)` 泄漏。
 - 实现里不得出现「只有这个后端才有的公开类型」。
-- **纯数据 / 纯 trait 文件例外**：`core/models.rs`、`core/traits.rs`、`core/traffic.rs` 这类「只有类型声明、没有逻辑」的文件放宽到 1,200 行（按 §5.3 的 600 行上限会误伤）。
+- **纯数据 / 纯 trait 文件例外**：`core/traits.rs`（实测 1,070 生产行）这类「只有 trait 声明、没有逻辑」的文件放宽到 1,200 行（按 §5.3 的 600 行上限会误伤）。同类的 `core/models.rs`（704）与 `core/traffic.rs`（1,098）也按同一豁免口径，但**豁免不等于可以继续长大**——§5.3 的 `no_production_file_over_600_lines` 白名单仍把它们按实际行数登记，超 1,200 一样要拆。
 
 ### 3.4 端口型：`sousou-index`（端口与实现分离）
 
@@ -145,6 +149,8 @@ sousou-index/src/
 - 新增实现 = 新增一个文件 + 在 `lib.rs` 声明，不改 `engine.rs`。
 
 ### 3.5 阶段型：`sousou-algo`（流水线按阶段切）
+
+> 📋 **目标态**（现状：`pipeline.rs` 2,336 生产行的单文件；拆成 `pipeline/` 是待办）。
 
 ```text
 sousou-algo/src/
@@ -200,6 +206,9 @@ sousou-bot/src/
 
 ### 3.7 接入层：`sousou-admin`
 
+> 📋 **目标态**（现状：`lib.rs` 1,540 生产行，里面还有 35 个 `async fn` 的 payments / dashboard
+> 路由 handler；`routes/` 目录尚不存在，拆出它是待办）。
+
 ```text
 sousou-admin/src/
   lib.rs            # 只装配：build_admin_router + 启动
@@ -236,13 +245,14 @@ crates/<crate>/tests/
 - 双后端（或多实现）用同一套断言 + `backends()` 工厂，不复制断言。
 - 单测写在被测文件底部的 `#[cfg(test)] mod tests`；跨模块/跨后端放 `tests/`。
 
-**已存在的例外（保留，不要求整改）**：
+**已存在的例外**（两类：**有意例外** = 设计上就该这样，保留；**允许拖欠** = 历史遗留，收敛方向是
+`<crate>_contract/`，新增测试不要再照抄这个形态）：
 
-| 例外 | 现状 |
-|---|---|
-| `sousou-storage` 有 **2 个**测试目标 | `storage_contract`（双后端契约）+ `pg_contract_env`（PG-only 门禁：X-14 / S-1 / 0066 迁移数据搬运） |
-| `sousou-algo` 的目标名是 `golden_video.rs` | 未并入 `algo_contract` 目录 |
-| `sousou-admin` / `sousou-bot` / `sousou-bootstrap` / `sousou-agent` 无 `tests/` | 测试全部内联在 `src/**` 的 `#[cfg(test)] mod tests` |
+| 例外 | 现状 | 性质 |
+|---|---|---|
+| `sousou-storage` 有 **2 个**测试目标 | `storage_contract`（双后端契约）+ `pg_contract_env`（PG-only 门禁：X-14 / S-1 / 0066 迁移数据搬运） | ✅ 有意例外（PG-only 门禁确实需要独立启动） |
+| `sousou-algo` 的目标名是 `golden_video.rs` | 未并入 `algo_contract` 目录 | ⏳ 允许拖欠（收敛方向 = `algo_contract/`） |
+| `sousou-admin` / `sousou-bot` / `sousou-bootstrap` / `sousou-agent` 无 `tests/` | 测试全部内联在 `src/**` 的 `#[cfg(test)] mod tests` | ⏳ 允许拖欠（新测试优先内联；要跨模块断言时再建 `<crate>_contract/`） |
 
 ---
 
@@ -267,7 +277,7 @@ infra 实现（storage / index / algo / crawler / payments）
 | 只能向下 import | 下层不得 import 上层 |
 | 跨层只能走端口 | 编排调 trait，不调具体实现类型 |
 | 领域层零依赖 | `core` 不 import 任何 workspace crate |
-| 跨 crate 只走 `pub use` | 通过 `lib.rs` 的公开导出，不直接摸 `pub mod` 内部 |
+| 跨 crate 只走 `pub use`（**新增**要求；既有 `pub mod` 不做追溯） | 新增跨 crate 引用走 `lib.rs` 的 `pub use`，不直接摸 `pub mod` 内部。**现状**：`pub mod` 数量很多（core 43 / bot 24 / algo 15 / crawler 15 / index 15 / admin 4），跨 crate 深路径引用尚有 12 处（`sousou_core::peer_identity::…` 等）；本规则只约束新增，不做存量追溯（存量收敛 = 可选重构） |
 | 同层平级不互调 | `features/a` 不 import `features/b` 的内部模块 |
 | 视图层只依赖领域类型 | `result_views` 只接收已查好的数据 |
 
@@ -293,19 +303,28 @@ infra 实现（storage / index / algo / crawler / payments）
 
 ### 5.3 体量
 
-| 对象 | 上限 |
-|---|---|
-| 单文件（生产代码，不含 `#[cfg(test)]`） | 600 行 |
-| 单函数 | 120 行 |
-| 单函数参数 | 7 个 |
-| 单 trait 方法 | 50 个 |
-| 单文件 `pub` 导出 | 40 个 |
+| 对象 | 上限 | 机器检查 |
+|---|---|---|
+| 单文件（生产代码，不含 `#[cfg(test)]`） | 600 行 | ✅ `architecture_layers::no_production_file_over_600_lines`（白名单 `KNOWN_OVERSIZE_FILES`，**只减不增**） |
+| 单函数 | 120 行 | ❌ 无（clippy 的 `too_many_lines` 未开启） |
+| 单函数参数 | 7 个 | ❌ 无（clippy 默认报 `too_many_arguments`，但 CI 未跑 clippy，且仓内 11 个文件用 `#[allow]` 压掉 → 见 §7 反模式） |
+| 单 trait 方法 | 50 个 | ❌ 无（`StorageRepository` 实测 **284** 方法，是已知超限，见下方说明） |
+| 单文件 `pub` 导出 | 40 个 | ❌ 无 |
 
 超限的处理：
 - 文件超 600 行 → 按域 / 按阶段拆文件。
 - 函数超 120 行 → 拆阶段函数（多阶段流水）。
 - 参数超 7 个 → 引入 `XxxRequest` struct，**不是** `#[allow]`。
 - trait 超 50 方法 → 先按域拆**文件**，再评估是否拆 trait。
+
+**现状说明（2026-12-27，避免把「目标」当「现状」）**：
+- 只有「单文件 600 行」这一条有机器检查（`no_production_file_over_600_lines`）；其余 4 条目前是
+  **目标 / 评审口径**，没有闸门。**不要把它们当成"已经生效"去引用**。
+- 现有 25 个超标文件（生产行 > 600）在白名单 `KNOWN_OVERSIZE_FILES` 里；最大两个是
+  `sousou-storage/src/pg_redis.rs`（8,312 行）与 `memory.rs`（6,007 行）——§3.3 的按域拆分是它们的收敛方向。
+- `StorageRepository` 的 284 个方法 = §3.3「30 个 trait 分节合并成 6 个域目录」的前提；
+  「单 trait 50 方法」这条**不适用于它**（要么按域拆 trait，要么承认它是已知豁免）。
+- `#[allow(clippy::too_many_arguments)]` 现存 24 处 / 11 个文件 —— 按 §7 反模式表应逐步换成 `XxxRequest` struct。
 
 ### 5.4 命名
 
@@ -410,5 +429,11 @@ pub trait XxxRepository: Send + Sync {
 ## 10. 维护
 
 - 本文是硬标准；新增条款必须同时给出「怎么验」，给不出验法的条款不写。
+- **「怎么验」的落点**：要么是一条 `crates/<crate>/tests/<crate>_contract/*` 里的守卫测试（白名单式，
+  新增违规即 fail —— 现有 `architecture_layers.rs` 的 `no_production_file_over_600_lines`、
+  `bot_module_upward_imports_are_whitelisted`、`every_migration_file_is_registered_and_included` 就是这个模式），
+  要么是 CI 步骤（`cargo fmt --check` / `clippy -D warnings` 之类）。**文字条款没有检查 = 尚未生效**，
+  引用时请按本条判断它到底是「已生效」还是「目标」。
 - 与 `backend-layering-contract.md` 的分工：那份管 **crate 之间**（谁依赖谁、能力插件骨架），本文管 **crate 内部**（文件怎么放、每层怎么设计）。
 - 本文不记录现状与差距；现状以代码为准，改动以本文为准。
+  （**例外**：§5.3 的现状说明与 §3.3/§3.5/§3.7 的 📋 目标态标注保留最小事实引用，是防止「把目标当现状」读错。）

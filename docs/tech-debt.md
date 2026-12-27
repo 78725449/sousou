@@ -6,7 +6,7 @@
 
 | 分类 | 条目 |
 | --- | --- |
-| 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019 |
+| 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-020 |
 | 挂起 / 待外部条件 | TD-008、TD-009、TD-014、TD-015 |
 | 已知边界（不修） | TD-011、TD-016 |
 | 已关闭归档 | TD-002、TD-003、TD-007、TD-010、TD-013 |
@@ -105,6 +105,28 @@
   - 创意：已复用 `ad_orders.title/target_url/content` 落盘字段，并补上 `update_ad_order_creative` 与 Bot 订单页「编辑创意」入口；Bot 外链经 `/r/{token}` 只可按 `token_bound`（私聊）或 `unknown`（群聊/转发）记录，不能冒充真实点击者；MiniApp 经 `initData` 精确归因。
   - 其余 SOSO 指标（近7日定价有效量、预计月展现、需求保护价/低搜索量限价、分类潜力/购买热度）的公式待样本校准，未验证前不写死。
 - **处理方向**：继续以 `docs/soso-ad-standard.md` 实测样本为主证据，先补样本再在唯一 `quote_keyword_rank` 函数内接入模型；不新建平行流量表/定价表/投放路径。
+
+## TD-020 代码质量门禁在标准重写中失去落点（G-01..G-12 / 差距表）
+
+- **状态**：待适配（2026-12-27，标准重写后发现）
+- **位置**：`docs/code-quality-standard.md`（旧版 §6 门禁表 / §7 差距表已在该文重写为「后端架构标准」时被移除）
+- **现状**：旧版标准曾登记 12 条门禁（G-01 crate 依赖 / G-02 bot 向上引用 / G-03 端口方法覆盖 / G-04 CI 扩面 /
+  G-05 全量测试 / G-06 fmt / G-07 clippy / G-08 JS 语法 / G-09 文件体量 / G-10 函数体量 / G-11 端口域顺序 /
+  G-12 工具链固定）与一张差距表。重写后的标准按「不记录现状与差距」原则删了这两节，但**其余项从未被别处接住**：
+  - 2026-12-27 实测仍然是「未做」的状态：CI 只有 `payments` / `storage` / `frontend` 三个 job（6 个 crate 不在 CI 编译）、
+    CI 只查 2/21 个 JS 文件、没有 `rust-toolchain.toml`、CI 不跑 clippy、仓库不是 rustfmt-clean。
+  - 唯一新落地的是 G-09 的**文件体量守卫**（`architecture_layers::no_production_file_over_600_lines`，白名单 `KNOWN_OVERSIZE_FILES`）。
+- **影响**：这些缺口从「有编号可追踪」变成「口头存在」——没有编号就没法在工单/提交里引用，也容易在下一轮
+  优先度排序时被漏掉。
+- **处理方向**：二选一。① 把仍然有效的项搬进本文（按 TD 编号）或 `docs/code-quality-standard.md` 之外的
+  一份「门禁与差距」小节，保留编号可引用；② 明确宣告这几条**不做**（例如「本项目不做全量 rustfmt/clippy 门禁」），
+  从标准里删掉对应措辞。**不要**让「标准里有要求、没人检查、也没有编号追踪」的状态继续。
+- **已确认仍待做（供参考）**：CI 扩面（workspace job）、`rust-toolchain.toml` 固定工具链、JS 全量 `node --check`、
+  storage 按域拆（`pg_redis.rs` 8,312 / `memory.rs` 6,007 生产行）、algo `pipeline.rs` 拆阶段（2,336 生产行）、
+  admin `lib.rs` 拆路由（1,540 生产行 / 35 handler）、函数体量守卫（>120 行）、端口域顺序守卫。
+- **已确认不需要/不建议**：全量 `cargo fmt`（基线非 clean，会污染 diff）、`cargo clippy -D warnings` 全量
+  收敛（现有 `#[allow]` 24 处 / 11 文件，可留作技术债逐文件处理）。
+- **关联**：`docs/code-quality-standard.md` §5.3「现状说明」、`docs/architecture-target.md` §10。
 
 ## 二、挂起 / 待外部条件
 

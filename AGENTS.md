@@ -55,8 +55,11 @@
 
 ### 测试文件组织（**新增测试务必遵守**）
 
+> 权威口径是 **`docs/code-quality-standard.md` §3.8「测试布局」**（含例外表）。本节只留速查。
+
 - 集成测试按 crate **每 crate 只有一个测试目标**，形如 `crates/<crate>/tests/<crate>_contract.rs`：
-  - `sousou-storage` → `storage_contract`；`sousou-server` → `server_contract`；`sousou-core` → `core_contract`；`sousou-index` → `index_contract`；`sousou-crawler` → `crawler_contract`；`sousou-payments` → `payments_contract`；`sousou-algo` → `golden_video`（仅 1 个文件，未合并）。
+  - `sousou-storage` → `storage_contract`（**例外**：另有 `pg_contract_env.rs` PG-only 门禁）；`sousou-server` → `server_contract`；`sousou-core` → `core_contract`；`sousou-index` → `index_contract`；`sousou-crawler` → `crawler_contract`；`sousou-payments` → `payments_contract`；`sousou-algo` → `golden_video`（仅 1 个文件，⏳ 未合并，收敛方向 `algo_contract/`）。
+  - `sousou-admin` / `sousou-bot` / `sousou-bootstrap` / `sousou-agent` 目前没有 `tests/`（测试内联在 `src/**` 的 `#[cfg(test)] mod tests`）。
 - **新增测试请加进对应 `tests/<crate>_contract/<name>.rs`，并在 `tests/<crate>_contract.rs` 里追加 `#[path = "..."] mod <name>;`**，不要再新建 `tests/xxx.rs` —— 每个 `tests/*.rs` 都会各自链接一份完整依赖树（20 个文件 = 20 次链接、~2.3GB 产物）。
 - 子模块内 `include_str!` / `include_bytes!` 是相对**源文件自身目录**解析的；`sousou-core/tests/fixtures/` 是多个 crate 共用的（`sousou-bot/src/features/mod.rs` 与 docs 都按 `sousou-core/tests/fixtures/...` 引用），**不要移动它**，子模块里用 `../fixtures/...` 引用。
 - CI 的存储双后端作业跑 `cargo test -p sousou-storage --test storage_contract`（带 PG + Redis，覆盖全部 20 个契约测试）。

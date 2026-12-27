@@ -567,3 +567,97 @@ fn every_migration_file_is_registered_and_included() {
     }
     assert!(bom.is_empty(), "这些迁移文件带 UTF-8 BOM（PostgreSQL 会报 syntax error）: {bom:?}");
 }
+
+// ---------------------------------------------------------------------------
+// 2026-12-27：§5.3 体量阈值的机器检查（docs/code-quality-standard.md §5.3）
+//
+// 标准 §1 第 6 条：「边界必须可执行 —— 写了边界就要有测试证明它被守住」。
+// §5.3 的文件体量阈值此前只有文字没有检查，这个测试把它变成闸门：
+//   * 白名单 = 目前已知的超标文件（只减不增，修好一条删一条）；
+//   * 新文件超 600 生产行（按 `#[cfg(test)]` 之前计）直接 fail；
+//   * 白名单里的文件若已降到 600 以内，也必须删条目（防名单只增不减）。
+// ---------------------------------------------------------------------------
+
+/// §5.3 的单文件生产代码上限。纯数据/纯 trait 文件在标准里有 1,200 行的豁免，
+/// 但本测试的名单按「当前仍然超 600」的实况登记（models.rs 实测 704 因此仍列入）。
+const MAX_PRODUCTION_LINES: usize = 600;
+
+/// 已知超标文件（生产行数按 `#[cfg(test)]` 之前计）。**只减不增。**
+/// 修到 600 以内就删掉对应行；真需要保留时必须在标准里补条款（而不是改这里）。
+const KNOWN_OVERSIZE_FILES: &[&str] = &[
+    "crates/sousou-storage/src/pg_redis.rs",
+    "crates/sousou-storage/src/memory.rs",
+    "crates/sousou-algo/src/pipeline.rs",
+    "crates/sousou-admin/src/lib.rs",
+    "crates/sousou-index/src/engine.rs",
+    "crates/sousou-admin/src/console/rankings.rs",
+    "crates/sousou-core/src/traffic.rs",
+    "crates/sousou-admin/src/console/bots.rs",
+    "crates/sousou-core/src/traits.rs",
+    "crates/sousou-crawler/src/mtproto_pool.rs",
+    "crates/sousou-crawler/src/source_adapters.rs",
+    "crates/sousou-crawler/src/scheduler/public_pipeline.rs",
+    "crates/sousou-bot/src/features/ads/actions.rs",
+    "crates/sousou-bot/src/handlers/action_runtime.rs",
+    "crates/sousou-admin/src/console/moderation.rs",
+    "crates/sousou-bot/src/handlers/orchestrator.rs",
+    "crates/sousou-admin/src/console/peers.rs",
+    "crates/sousou-core/src/earning.rs",
+    "crates/sousou-core/src/models.rs",
+    "crates/sousou-bot/src/handlers/message.rs",
+    "crates/sousou-core/src/source.rs",
+    "crates/sousou-core/src/index_contract.rs",
+    "crates/sousou-core/src/config.rs",
+    "crates/sousou-admin/src/console/mod.rs",
+    "crates/sousou-bot/src/menu/v5_runtime.rs",
+];
+
+/// 生产行数 = `#[cfg(test)]` 之前的行数（标准 §5.3 的口径：不含 `#[cfg(test)]`）。
+fn production_line_count(lines: &[&str]) -> usize {
+    lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("#[cfg(test)]"))
+        .unwrap_or(lines.len())
+}
+
+#[test]
+fn no_production_file_over_600_lines() {
+    let root = workspace_root();
+    let crates_dir = root.join("crates");
+    let Ok(rd) = std::fs::read_dir(&crates_dir) else { return };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in rd.flatten() {
+        let src = entry.path().join("src");
+        if src.is_dir() {
+            collect_rs_files(&src, &mut files);
+        }
+    }
+    let mut violations: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let lines: Vec<&str> = text.lines().collect();
+        let n = production_line_count(&lines);
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace(char::from(92u8), "/");
+        let listed = KNOWN_OVERSIZE_FILES.contains(&rel.as_str());
+        if n > MAX_PRODUCTION_LINES && !listed {
+            violations.push(format!("{rel}（{n} 行 > {MAX_PRODUCTION_LINES}）"));
+        }
+        if n <= MAX_PRODUCTION_LINES && listed {
+            stale.push(format!("{rel}（已降到 {n} 行）"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "新增了超过 {MAX_PRODUCTION_LINES} 生产行的文件（docs/code-quality-standard.md §5.3）：{violations:?}\n\
+         修复：按域/按阶段拆文件；或在标准未修订前不要把它塞进白名单。"
+    );
+    assert!(
+        stale.is_empty(),
+        "KNOWN_OVERSIZE_FILES 里这些文件已降到 {MAX_PRODUCTION_LINES} 行以内，请从白名单删掉：{stale:?}"
+    );
+}
