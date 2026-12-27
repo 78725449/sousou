@@ -2,27 +2,27 @@
 //!
 //! 每个文件一个域 trait；组合 trait 与 blanket impl 在 `traits.rs`。
 
-pub mod admission;
-pub mod ads_fulfill;
-pub mod ads_orders;
-pub mod ads_slots;
-pub mod annotations;
-pub mod bots;
-pub mod catalog;
-pub mod crawl;
-pub mod earning;
-pub mod hot;
-pub mod menu;
-pub mod moderation;
-pub mod ops;
-pub mod payments;
-pub mod peers;
-pub mod safety;
-pub mod settings;
-pub mod tasks;
-pub mod traffic;
-pub mod users;
-pub mod wallet;
+mod admission;
+mod ads_fulfill;
+mod ads_orders;
+mod ads_slots;
+mod annotations;
+mod bots;
+mod catalog;
+mod crawl;
+mod earning;
+mod hot;
+mod menu;
+mod moderation;
+mod ops;
+mod payments;
+mod peers;
+mod safety;
+mod settings;
+mod tasks;
+mod traffic;
+mod users;
+mod wallet;
 
 pub use admission::AdmissionStore;
 pub use ads_fulfill::AdsFulfillStore;

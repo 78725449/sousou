@@ -400,16 +400,3 @@ pub(super) fn order_pay<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Actio
         pay_ad_order_outcome(env, order_id).await
     })
 }
-
-fn keyword_buy<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
-    Box::pin(async move {
-        let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Toast { text: "订单参数无效。".into() }; };
-        let Some(order) = env.ctx.storage().get_ad_order(order_id).await.ok().flatten() else {
-            return ActionOutcome::Toast { text: "订单不存在或无权查看。".into() };
-        };
-        if order.owner_tg_uid != env.uid || order.kind != AD_KIND_KEYWORD_RANK {
-            return ActionOutcome::Toast { text: "关键词订单不存在或无权查看。".into() };
-        }
-        pay_ad_order_outcome(env, order_id).await
-    })
-}

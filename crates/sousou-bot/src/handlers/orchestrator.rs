@@ -313,7 +313,7 @@ impl MultiBotOrchestrator {
 
     fn spawn_sub_bot_supervisor(
         &self,
-        mut shutdown: watch::Receiver<bool>,
+        shutdown: watch::Receiver<bool>,
         enable_ingress: bool,
         enable_jobs: bool,
     ) {
