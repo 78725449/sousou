@@ -1,7 +1,7 @@
 # BOT 与克隆机器人契约（父子 Bot Contract）
 
 > 2026-12-18 锁定，2026-12-19 按「系统级多 BOT / 用户克隆 BOT」重新收敛。
-> 实现：`migrations/0038_sub_bot_instances.sql`、`0039_bot_clone_menu.sql`、`crates/sousou-bot/src/sub_bot.rs`、`profile.rs`、`token_crypto.rs`、`handlers.rs`、`crates/sousou-admin/src/console.rs`。
+> 实现：`migrations/0038_sub_bot_instances.sql`、`0039_bot_clone_menu.sql`、`crates/sousou-bot/src/sub_bot.rs`、`profile.rs`、`token_crypto.rs`、`handlers/mod.rs`、`crates/sousou-admin/src/console/`。
 
 ## 1. 两类 BOT 与口径
 
@@ -16,7 +16,7 @@
 
 ## 2. 共用与独立（唯一实现）
 
-**共用**：同一棵 `menu_items`、同一 `PageView`/`pages.rs`、同一 `MultiBotOrchestrator::launch_bot_runtime`、同一 `SearchEngine`、命令/能力/钱包/收录审核；不复制菜单或业务表。
+**共用**：同一棵 `menu_items`、同一 `PageView` / `result_views/`、同一 `handlers/bot_launch.rs::launch_bot_runtime`、同一 `SearchEngine`、命令/能力/钱包/收录审核；不复制菜单或业务表。
 
 **独立**：`bot_username` / `bot_id`、`owner_tg_uid`、加密 Token、自定义 `bot_name`、`is_active`、`profile_aligned / profile_drift / revenue_enabled`。
 

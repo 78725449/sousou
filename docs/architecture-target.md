@@ -277,7 +277,7 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 
 | 层 | 状态 | 实情 |
 |---|---|---|
-| 展示适配器 | 🟡 | Bot / MiniApp / 日报 / 后台都可用；未抽统一 `SurfaceRenderer`；E03 已收口：`console.rs` 约 525 行入口 + `console/*`，`handlers.rs` 91 行入口 + `handlers/*`，`admin.js` 4 行入口 + `admin/js/core.js`、`navigation.js`、`shell.js`、`views/*.js`（10 个视图）；业务页面/用例已按视图与用例分模块 |
+| 展示适配器 | 🟡 | Bot / MiniApp / 日报 / 后台都可用；未抽统一 `SurfaceRenderer`；E03 已收口：`console/mod.rs` 入口 + `console/*`，`handlers/mod.rs` 入口 + `handlers/*`，`admin.js` 4 行入口 + `admin/js/core.js`、`navigation.js`、`shell.js`、`views/*.js`（10 个视图）；业务页面/用例已按视图与用例分模块 |
 | 产品用例 | 🟡 | Search / Discovery / DailyDigest 在 `sousou-index` / `sousou-core` 有对应用例函数；未统一成产品用例层，部分仍直接在 HTTP/Bot 入口编排 |
 | Pipeline 内核 | 🟡 | 搜索：`HomeMixerPipeline` 七阶段组件化 + golden；发现页：`sousou-core::discovery` 函数集（打分/槽位/游标），未共用同一 `PipelineConfig` |
 | 领域契约 | ✅ | `sousou-core`：Subject/Content/Visibility/IndexPolicy/User*/Discovery*/Traffic |
@@ -456,17 +456,17 @@ Node 0（当前）
 
 | 契约/改造 | 主要受影响代码/数据 | 影响类型 | 验收关注 |
 |---|---|---|---|
-| Node/TaskLease/分布式采集 | `sousou-core/src/models.rs`、`traits.rs`、`sousou-storage/{memory,pg_redis}.rs`、`sousou-crawler/src/scheduler.rs`、`sousou-admin/src/console.rs`、迁移 | 数据模型、任务调度、接口 | 节点注册/心跳、租约接管、幂等、限速共享、双节点测试 |
-| CrawlCheckpoint/CompletionPolicy/F | `web_mirror.rs`、`scheduler.rs`、`console.rs`、`admission_reviews`、`sousou-server/tests/server_contract/curation.rs`、`docs/submission-review-flow.md` | 采集行为、审核状态、通知 | G→F 真能补历史；群组 F 不抓全量；F 仅在完成后写/通知；失败可恢复 |
-| Visibility/Risk/IndexPolicy | `sousou-core/src/models.rs`、`sousou-index/{gate,engine,lexical,vector}.rs`、`sousou-admin/src/console.rs`、storage、迁移、`admin.js` | 状态语义、索引开关、内容标记 | 主体开关不覆盖单条；全量入库保留；管理员可手动开关；前后端字段一致 |
+| Node/TaskLease/分布式采集 | `sousou-core/src/models.rs`、`traits/`、`sousou-storage/{memory,pg}/`、`sousou-crawler/src/scheduler/`、`sousou-admin/src/console/`、迁移 | 数据模型、任务调度、接口 | 节点注册/心跳、租约接管、幂等、限速共享、双节点测试 |
+| CrawlCheckpoint/CompletionPolicy/F | `web_mirror/`、`scheduler/`、`console/`、`admission_reviews`、`sousou-server/tests/server_contract/curation.rs`、`docs/submission-review-flow.md` | 采集行为、审核状态、通知 | G→F 真能补历史；群组 F 不抓全量；F 仅在完成后写/通知；失败可恢复 |
+| Visibility/Risk/IndexPolicy | `sousou-core/src/models.rs`、`sousou-index/{gate,engine,lexical,vector}.rs`、`sousou-admin/src/console/`、storage、迁移、`admin.js` | 状态语义、索引开关、内容标记 | 主体开关不覆盖单条；全量入库保留；管理员可手动开关；前后端字段一致 |
 | 统一标注层 / Annotation | `sousou-core`（annotation 契约）、`sousou-algo`（marks→annotators）、`sousou-crawler`（入库同步抽取）、`sousou-index`（DocMapping 投影）、`sousou-admin`（审核抽屉/指标）、storage/迁移 | 领域模型、索引字段、审核与策略、展示 | 标注带 value/confidence/source/version/evidence；旧 marks 读时推导删除；关键 key 入索引；人工修正与重打有测试 |
 | DocMapping/批索引/fast field | `sousou-index/{lexical,engine,vector}.rs`、新 `IndexCatalog/Split`、`sousou-algo/src/pipeline.rs` | 索引结构、性能、查询 | 批提交、快照读、预过滤、隐藏不占候选、索引可重建 |
 | SearchPipeline 抽取 | `sousou-algo/src/{pipeline,query}.rs`、`sousou-core/src/models.rs`、`sousou-index` 调用、测试 | 排序编排、接口 | golden 对比结果一致；组件独立；fail-open；副作用不阻塞 |
 | UserSignal/Preference | `sousou-core/src/{traffic,models,traits}.rs`、storage、admin/bot API、迁移 | 用户数据、隐私、身份 | 显式/推断分层；MiniApp initData；可编辑清空；不建平行事件流 |
-| DiscoveryEngine/Surfaces | `sousou-bot/src/{discover_more,pages,queries,handlers,callbacks}.rs`、`sousou-admin/src/{console.rs,feed.js,admin.js}`、`docs/discover-more-slot-contract.md` | 推荐、展示、回调、协议 | Bot 实体推荐+D4E3F2G1；MiniApp 仅关键词；换一批不重复；个性化可解释 |
-| Daily Digest | `sousou-bot/src/{notify,jobs}.rs`、`sousou-admin/src/console.rs`、通知模板、迁移 | 通知、订阅、调度 | 复用 bot_jobs/notify；频控/退订/模板；日报指标 |
+| DiscoveryEngine/Surfaces | `sousou-bot/src/{discover_more,queries,callbacks}.rs`、`sousou-bot/src/handlers/`、`sousou-admin/src/{console/,feed.js,admin/js/}`、`docs/discover-more-slot-contract.md` | 推荐、展示、回调、协议 | Bot 实体推荐+D4E3F2G1；MiniApp 仅关键词；换一批不重复；个性化可解释 |
+| Daily Digest | `sousou-bot/src/{notify,jobs}.rs`、`sousou-admin/src/console/`、通知模板、迁移 | 通知、订阅、调度 | 复用 bot_jobs/notify；频控/退订/模板；日报指标 |
 | Bot 管理员采集/增量 | `sousou-bot/src/{handlers,group_modules}.rs`、`sousou-crawler`、`group_settings`、`traffic_events`、`search_tasks` | 权限快照、更新处理、指标 | channel_post/群消息分支、权限降级停采、增量幂等、A/B 边界 |
-| 克隆 BOT 后台管理 | `sousou-admin/src/{admin.js,console.rs}`、`sousou-core/src/models.rs`、`sousou-storage`、`docs/sub-bot-contract.md` | 导航、列表列、抽屉、渠道归因 | 系统/克隆分页；x/x/x 三链接；每日增长；Bot 进入渠道选项 |
+| 克隆 BOT 后台管理 | `sousou-admin/src/{admin/js/,console/}`、`sousou-core/src/models.rs`、`sousou-storage`、`docs/sub-bot-contract.md` | 导航、列表列、抽屉、渠道归因 | 系统/克隆分页；x/x/x 三链接；每日增长；Bot 进入渠道选项 |
 | 规则/文档 | `AGENTS.md`、`PROJECT_STATE.md`、`docs/*`、测试脚本 | 规则、契约、验收 | 契约与代码一致；过期规则清理；影响面不遗漏 |
 
 ## 8. 验收基线与检查清单
@@ -514,7 +514,7 @@ Node 0（当前）
   未收录的消息不建行。其它活跃聚合事件（如 poll / boost）仍未接入。
 - **文档中尚无代码对象的领域/端口（📋）**：`SurfaceRenderer`、`NotificationAdapter`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`DiversityPolicy` / `Rescorer` 已由 B13 落地，`RetentionPolicy` / `IndexJanitorReport` / `run_janitor` 已由 B11 落地。
 - **可插拔度继续收口**：B13 已为 `HomeMixerPipeline` 提供 `FeatureHydrator` / `DiversityPolicy` / `Rescorer` 注入点；`FilterPolicy` / `ScoringPolicy` / `SlotPolicy` 本体仍是具体结构体；发现页 Provider 是函数、展示适配器/通知适配器仍未抽端口。
-- ~~**展示/用例层耦合**~~（E03 已收口，2026-12-23）：`console.rs` 约 525 行入口 + `console/*`、`handlers.rs` 91 行入口 + `handlers/*`、`admin.js` 4 行入口 + `admin/js/views/*.js` 已按用例与视图拆开；后续新增页面/用例按同一约定落模块，不再回写大文件。
+- ~~**展示/用例层耦合**~~（E03 已收口，2026-12-23）：`console/mod.rs` 入口 + `console/*`、`handlers/mod.rs` 入口 + `handlers/*`、`admin/js/` 与 `admin/js/views/*.js` 已按用例与视图拆开；后续新增页面/用例按同一约定落模块，不再回写大文件。
 - **角色配置化已落（D03）**：`NodeRoleSet` / `NodeStartPlan` 按 `SOUSOU_NODE_ROLES` 启停阶段；独立 indexer 可经 `SOUSOU_REMOTE_INDEXER_URL` 接入（B09）。C-5 起 crawler / curator / indexer 已拆成三个独立启动单元（见 §10 首条），notifier 独立进程拆分仍后续。
 - ~~**IndexSplit 元数据不足**~~（B01 已收口：time_range / tags / node_id / mapping_uid / delete_opstamp 已写入，本地 catalog + 共享 catalog 双适配器、按元数据剪枝与持久化失败可观测已落；`source_id` 预留未写）。
 - ~~**搜索管线副作用同步执行**~~（E02 已收口：`SideEffectPort` + Sync/Deferred 分类 + `bot_jobs` 持久化队列 worker + 超时降级 + `SystemMetrics.side_effect` 可观测）。

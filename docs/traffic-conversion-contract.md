@@ -308,7 +308,7 @@ search_observed / issued
 | 基座 | 位置 | 统一架构中的职责 |
 | --- | --- | --- |
 | `PageView` / `ButtonSpec` / `into_telegram()` | `crates/sousou-bot/src/page_view.rs` | 唯一页面契约；Telegram / MiniApp / 后台编排共用；保持纯展示，不在此处取身份 |
-| `BotRuntimeContext` | `crates/sousou-bot/src/handlers.rs` | Bot 运行环境（`bot_id`、`endpoint`、`public_base_url`、`brand` 等）；承载 `RenderFrame` |
+| `BotRuntimeContext` | `crates/sousou-bot/src/context.rs` | Bot 运行环境（`bot_id`、`endpoint`、`public_base_url`、`brand` 等）；承载 `RenderFrame` |
 | `WebAppSession` / `verify_init_data` | `crates/sousou-admin/src/webapp_auth.rs`、`lib.rs` | MiniApp 已验证身份来源；升级为 `ActorContext` 构造器 |
 | `SearchTask` / `search_tasks` / `search_logs` | `models.rs`、`0031_task_queue_and_group_jobs.sql`、`0044_keyword_traffic.sql` | 搜索任务台账与搜索意图事实；作为搜索任务的唯一上下文 |
 | `ad_orders` / `ad_slots` / `quote_keyword_rank` | `core/ads.rs`、`core/keyword_rank.rs` | 广告交易、库存与报价；事件只关联订单/活动，不另建广告点击清单 |
@@ -318,13 +318,13 @@ search_observed / issued
 
 #### 必须替换/收敛的现状
 
-1. **身份入口分散且不完整**：`handlers.rs`、`callbacks.rs` 各自从 `msg.from` / `q.from` 取用户；`ad_click_redirect`（`crates/sousou-admin/src/lib.rs`）写点击时 `tg_user_id: None`；`webapp_session` 仅返回 `uid + bot_username`；`inline_query`、`chosen_inline_result` 仍是独立入口，没有统一 `ActorContext`。
-2. **token 多套并存**：`render.rs::query_token` 是关键词确定性哈希，跨用户复用、无归属、无过期；深链存在 `q_`、`a_`、`join_`、`cap|` 多种前缀；广告使用专用 `ad_click_url` + `/r/ad/{order_id}`；`feed.js` 在客户端直接拼 `start=a_${user.id}`。这些都需要收敛为 `traffic_tokens`。
-3. **外链/跳转仍在渲染处裸拼**：`render.rs::render_search_page` 自然结果直接 `<a href=d.url>`、`top_ad` 直接 `ad.target_url`、`render_peer_preview_card` 直接 `https://t.me/{u}`；`pages.rs` 多处 `ButtonSpec::url`、`start=q_...`、`me_url`；`menu.rs` 的 `url` / `webapp` / `add_to_group` 节点直接生成 URL；`group_modules.rs` 欢迎按钮直接 `InlineKeyboardButton::url`；`feed.js::openResultLink` 先写 `task-event` 再 `openLink(raw)`；`admin.js` 预览直接 `window.open`。没有统一的链接策略，就无法保证“每个对外入口都带身份与追踪”。
+1. **身份入口分散且不完整**：`handlers/mod.rs`、`callbacks.rs` 各自从 `msg.from` / `q.from` 取用户；`ad_click_redirect`（`crates/sousou-admin/src/lib.rs`）写点击时 `tg_user_id: None`；`webapp_session` 仅返回 `uid + bot_username`；`inline_query`、`chosen_inline_result` 仍是独立入口，没有统一 `ActorContext`。
+2. **token 多套并存**：`view_support.rs::query_token` 是关键词确定性哈希，跨用户复用、无归属、无过期；深链存在 `q_`、`a_`、`join_`、`cap|` 多种前缀；广告使用专用 `ad_click_url` + `/r/ad/{order_id}`；`feed.js` 在客户端直接拼 `start=a_${user.id}`。这些都需要收敛为 `traffic_tokens`。
+3. **外链/跳转仍在渲染处裸拼**：`result_views/search.rs::render_search_page` 自然结果直接 `<a href=d.url>`、`top_ad` 直接 `ad.target_url`、`render_peer_preview_card` 直接 `https://t.me/{u}`；`result_views/` 多处 `ButtonSpec::url`、`start=q_...`、`me_url`；`menu.rs` 的 `url` / `webapp` / `add_to_group` 节点直接生成 URL；`group_modules.rs` 欢迎按钮直接 `InlineKeyboardButton::url`；`feed.js::openResultLink` 先写 `task-event` 再 `openLink(raw)`；`admin.js` 预览直接 `window.open`。没有统一的链接策略，就无法保证“每个对外入口都带身份与追踪”。
 4. **事件流分叉**：当前并行存在 `search_logs`、`ad_events`（仅广告曝光/点击）、`search_task_events`（回调/打开结果）、`record_click` / `record_impressions`（排序信号）。`ad_events` 缺少 `traffic_token`、`identity_source`、`entry_kind`、`attribution_level`；`/api/search/task-event` 接收客户端提交的 `kind/target`；`webapp_like_result` 仅写 `record_click`。这使漏斗、广告点击、任务交互无法共用一条主干。
 5. **群/频道加入与验证链路缺失**：Bot dispatcher 只绑定 `my_chat_member`（维护 Bot 是否管理员），未绑定 `chat_member` / `chat_join_request`；`group_modules.rs` 的验证按钮 `cap|chat|user` 不是 token、未写 `verified` 事件；欢迎按钮是裸 URL；没有邀请链接归因/Join Request 处理；`my_chat_member` 只记录了加群结果，未把 `from.id` 记入链路事件。
 6. **搜索入口分类重复**：`search_tasks.source_kind` 仅允许 `bot_private|bot_group|miniapp`（DB CHECK），`SearchRequest` 中 `tg_user_id/source_group_id/bot_username/search_task_id` 与事件字段重复；`SearchResponse` 的 `top_ad`/`button_sponsor`/`ranked_ads` 对渲染层的身份字段不统一，导致只有 `keyword_rank` 走了跳转、其他广告仍是裸链。
-7. **第三方监听已正确隔离，但容易混淆**：`mtproto_pool.rs::run_listener_stream` 仅从外部搜索群提取文本关键词，调用 `enqueue_keyword_task_storage(..., "group_listen", ...)`；`collection.rs` 的 `search_group` 是采集渠道配置。这条链路必须继续只写采集任务，不写 `traffic_events`、不计用户转化；文档和 UI 应称“第三方采集渠道”，把“搜索群”专指含我们 Bot 的自有搜索群。
+7. **第三方监听已正确隔离，但容易混淆**：`mtproto_pool/mod.rs::run_listener_stream` 仅从外部搜索群提取文本关键词，调用 `enqueue_keyword_task_storage(..., "group_listen", ...)`；`source_adapters/` 的 `search_group` 是采集渠道配置。这条链路必须继续只写采集任务，不写 `traffic_events`、不计用户转化；文档和 UI 应称“第三方采集渠道”，把“搜索群”专指含我们 Bot 的自有搜索群。
 
 ### 10.2 目标架构：四件套 + 一个 RenderFrame
 
@@ -471,7 +471,7 @@ pub struct RenderFrame<'a> {
 1. `ADD COLUMN IF NOT EXISTS query_norm` 等幂等补列：若某环境已跑过旧版 `0044`，0045 必须自带补列（不改已发布的 0044）。
 2. 创建 `traffic_tokens`（含索引：`purpose`、`search_task_id`、`expires_at` 部分索引）。
 3. 创建 `traffic_events`；从现有 `ad_events` 回填（`event_type`、`order_id`、`campaign_id`、`slot_id`、`keyword_norm`、`query_norm`、`placement`、`rank_position`、`surface`、`tg_user_id`、`bot_username`、`source_group_id`、`search_task_id`、`created_at`），缺失 `identity_source` 标 `legacy`、`attribution_level='unknown'`；若 `search_task_events` 有历史数据，按 `meta.legacy_source='search_task_events'` 回填，不虚构 actor；然后停止旧写入路径并删除/归档旧表（过渡期最多保留只读视图，不作为写入源）。
-4. `search_tasks` 增加 `traffic_token`，并把 `source_kind` 迁移为统一 `entry_kind`（回填 `bot_private` → 私聊、`bot_group` → 自有搜索群、`miniapp` → MiniApp；随后删除旧 CHECK/旧列，更新 `memory.rs` / `pg_redis.rs` / `admin.js` / `console.rs` 的查询与展示）。新增 `entry_kind` 值（如 `own_search_group`、`deep_link`、`interpush`、`inline_query`），采用 Rust 枚举单一来源。
+4. `search_tasks` 增加 `traffic_token`，并把 `source_kind` 迁移为统一 `entry_kind`（回填 `bot_private` → 私聊、`bot_group` → 自有搜索群、`miniapp` → MiniApp；随后删除旧 CHECK/旧列，更新 `memory/` / `pg/` / `admin/js/` / `console/` 的查询与展示）。新增 `entry_kind` 值（如 `own_search_group`、`deep_link`、`interpush`、`inline_query`），采用 Rust 枚举单一来源。
 5. 索引：`(event_type, created_at)`、`(search_task_id, event_type)`、`(order_id, event_type)`、`(tg_user_id, created_at)`、`(traffic_token)`、`(target_kind, target_ref)`、`(bot_username, created_at)`；`dedupe_key` 唯一部分索引。
 6. `StorageRepository` 收敛：`record_ad_events` → `record_traffic_events`；新增 `create_traffic_tokens` / `get_traffic_token` / `consume_traffic_token`（原子）/ `list_traffic_events`；`record_search_task_event` 删除或仅作为 `record_traffic_events` 的同义内部调用，不再有独立表；`keyword_traffic_snapshot` 从 `traffic_events` 读取广告曝光/点击与关联展现；`record_click` / `record_impressions` 与事件流对齐或改为派生。
 7. PG 与 memory 双端同契约测试；跑真实 PG 的 `TEST_DATABASE_URL` 迁移测试，覆盖 0044 已应用/未应用两种情况。
@@ -482,17 +482,17 @@ pub struct RenderFrame<'a> {
 | --- | --- | --- |
 | `crates/sousou-core/src/traffic.rs`（新增）+ `lib.rs` | `ActorContext`、`IdentitySource`、`EntryKind`、`TrafficPurpose`、`TrafficToken`、`TrafficRef`、`TrafficEvent`、`AttributionLevel`、`RenderMode`、`LinkIntent`；纯类型与校验，放 core | 无 Telegram 依赖；所有入口复用同一枚举 |
 | `crates/sousou-core/src/models.rs` | `SearchRequest` 增加 `entry_kind` / `traffic_token` / `identity_source`；`SearchTask` 对齐 `entry_kind`/`traffic_token`；保证 `SearchResponse` 的每种广告都带 `order_id`（或 `campaign_id`）与 `doc_id`；`RankedAdSlot` 统一引用 | 事件可定位到具体 result/ad；不靠标题猜 |
-| `crates/sousou-core/src/traits.rs` | 替换/新增 10.3 的 storage 方法；去掉 `record_ad_events` 旧接口 | 编译失败会暴露所有旧调用点，彻底清理 |
+| `crates/sousou-core/src/traits/` | 替换/新增 10.3 的 storage 方法；去掉 `record_ad_events` 旧接口 | 编译失败会暴露所有旧调用点，彻底清理 |
 | `crates/sousou-algo/src/pipeline.rs` | 搜索写入 `search_logs`（统一入口）+ `traffic_events` 的 `impression`；所有广告（含 `top_ad`/`button_sponsor`/`ranked_ads`）走统一事件写入；不在这里拼 URL/token；`search_task_id` 幂等 | 重跑聚合不重复写曝光；自然与广告同一事件格式 |
-| `crates/sousou-bot/src/handlers.rs` | 边界构造 `ActorContext`；`/start` 统一 token dispatcher（search/interpush/verify/referral）；dispatcher 新增 `filter_chat_member`、`filter_chat_join_request`；`send_search` 接受 `RenderFrame`；`handle_inline_query` / `handle_chosen_inline_result` 纳入同一身份/事件；`handle_my_chat_member` 写 `bot_added` | 所有消息/callback/deep-link 入口都有统一 actor；无 token 时显式 unknown |
+| `crates/sousou-bot/src/handlers/` | 边界构造 `ActorContext`；`/start` 统一 token dispatcher（search/interpush/verify/referral）；dispatcher 新增 `filter_chat_member`、`filter_chat_join_request`；`send_search` 接受 `RenderFrame`；`handle_inline_query` / `handle_chosen_inline_result` 纳入同一身份/事件；`handle_my_chat_member` 写 `bot_added` | 所有消息/callback/deep-link 入口都有统一 actor；无 token 时显式 unknown |
 | `crates/sousou-bot/src/callbacks.rs` | 顶部 `handle_callback` 构造 ActorContext；`s:` 改用 `search_task_id`；`cap\|` 替换为 token challenge；需要追踪的点击写 `traffic_events`；删除旧前缀解析 | 群内他人点击记录真实点击者；翻页/筛选不再靠全局 query token |
 | `crates/sousou-bot/src/page_view.rs` + 新 `render_frame.rs` | `RenderFrame`、`TrafficLinkBuilder`；`PageView` 保持纯展示；`ButtonSpec::url` 限制为 builder / `untracked(reason)`；`into_telegram()` 不变 | 编排预览与真实渲染同源；预览零写库 |
-| `crates/sousou-bot/src/render.rs` | 删除 `ad_click_url`；`render_search_page` 的自然结果、`ranked_ads`、`top_ad`、`button_sponsor` 全部经 `RenderFrame.links`；`render_peer_preview_card` 链接同样处理；`query_token` 从用户搜索链路移除 | 渲染代码搜不到裸 `d.url` / `target_url` 外链 |
-| `crates/sousou-bot/src/pages.rs` / `menu.rs` / `capabilities.rs` / `discover_more.rs` | 所有 `ButtonSpec::url`、`start=q_...`、`me_url`、热点/发现关键词深链、邀请链接、菜单 `url`/`webapp`/`add_to_group` 全部经 builder；邀请链接只能由服务端签发（MiniApp 调 API 获取，不在 JS 拼 `a_`） | 无裸外链入口；`add_to_group` 由 `my_chat_member` 补记身份 |
+| `crates/sousou-bot/src/result_views/` | 删除 `ad_click_url`；`render_search_page` 的自然结果、`ranked_ads`、`top_ad`、`button_sponsor` 全部经 `RenderFrame.links`；`render_peer_preview_card` 链接同样处理；`query_token` 从用户搜索链路移除 | 渲染代码搜不到裸 `d.url` / `target_url` 外链 |
+| `crates/sousou-bot/src/menu/` / `result_views/` / `features/` / `discover_more.rs` | 所有 `ButtonSpec::url`、`start=q_...`、`me_url`、热点/发现关键词深链、邀请链接、菜单 `url`/`webapp`/`add_to_group` 全部经 builder；邀请链接只能由服务端签发（MiniApp 调 API 获取，不在 JS 拼 `a_`） | 无裸外链入口；`add_to_group` 由 `my_chat_member` 补记身份 |
 | `crates/sousou-bot/src/group_modules.rs` | 欢迎语按钮经 builder；验证挑战使用 `traffic_tokens`（purpose=group_verify, single_use）替代 `cap\|chat\|user`；验证成功写 `verified`；入群/验证/解除限制的状态仍由现有 `group_settings` 控制 | 可选开关不影响默认体验；video 基线与 SafetySentinel 不动 |
-| `crates/sousou-admin/src/webapp_auth.rs` / `lib.rs` / `console.rs` | `webapp_session` → `ActorContext`（含 `identity_source=TelegramInitData`）；`/r/ad/{id}` 改为 `/r/{token}`；`/api/search/explain` 返回 `traffic_token`/open token 并校验 task 归属；`/api/search/task-event`、`/api/search/like` 写入统一事件；用户 API 不从 body 取 `tg_user_id`；admin 预览固定 uid 88888888 + Preview | MiniApp 点击可精确归因；HTTP 跳转不再记录 `tg_user_id: None`；旧跳转/事件接口移除 |
+| `crates/sousou-admin/src/webapp_auth.rs` / `lib.rs` / `console/` | `webapp_session` → `ActorContext`（含 `identity_source=TelegramInitData`）；`/r/ad/{id}` 改为 `/r/{token}`；`/api/search/explain` 返回 `traffic_token`/open token 并校验 task 归属；`/api/search/task-event`、`/api/search/like` 写入统一事件；用户 API 不从 body 取 `tg_user_id`；admin 预览固定 uid 88888888 + Preview | MiniApp 点击可精确归因；HTTP 跳转不再记录 `tg_user_id: None`；旧跳转/事件接口移除 |
 | `crates/sousou-admin/src/feed.js` / `admin/admin.js` | `openResultLink` 改走服务端 token/`/api/traffic/open`；邀请链接不拼 `a_${id}`；搜索响应消费 `open_token`；`admin.js` 仅改预览与数据展示，预览不写事件 | MiniApp 不再依赖客户端提交目标；预览无副作用 |
-| `crates/sousou-crawler/src/mtproto_pool.rs` / `collection.rs` | 保持第三方搜索群监听只入 `keyword_collect`；清理“搜索群”歧义命名/注释；不接 `traffic_events`、不记录用户 ID | 采集域与搜索转化域边界清晰；无耦合 |
+| `crates/sousou-crawler/src/mtproto_pool/` / `source_adapters/` | 保持第三方搜索群监听只入 `keyword_collect`；清理“搜索群”歧义命名/注释；不接 `traffic_events`、不记录用户 ID | 采集域与搜索转化域边界清晰；无耦合 |
 | 测试与文档 | `crates/sousou-server/tests/*`、`crates/sousou-storage/tests/*` 补 token 过期/单次/重定向校验、chat_member/join_request、预览零事件、群聊点击身份边界；更新 `docs/ads-contract.md`、`docs/tech-debt.md`、`docs/archive/release-notes.md`、`AGENTS.md` 指针 | 核心契约有回归；PG 迁移实测通过 |
 
 ### 10.5 端到端入口链路（统一收敛后）
@@ -513,7 +513,7 @@ pub struct RenderFrame<'a> {
    - 新增 `sousou-core/src/traffic.rs`、`migrations/0045_traffic_unified.sql`；PG/memory 双端实现 `traffic_tokens` / `traffic_events` 与迁移测试（含 0044 已应用场景）。
    - 验收：`cargo check --workspace`、`cargo test --workspace`、`TEST_DATABASE_URL=... cargo test -p sousou-storage`；旧 `ad_events` 写入点编译报错并全部迁移。
 2. **批次 B：身份与链接闭环**
-   - `ActorContext` 接入 Bot 消息/回调/深链/MiniApp；`/start` 统一 dispatcher；`/r/{token}`；`RenderFrame` + `TrafficLinkBuilder`；`render_search_page`/`pages.rs`/`menu.rs`/`discover_more.rs`/`feed.js` 全部改走 builder；移除 `q_`/`a_`/`join_`/`cap|`/`/r/ad` 的签发与旧分支（只留迁移读取窗口或直接删除）。
+   - `ActorContext` 接入 Bot 消息/回调/深链/MiniApp；`/start` 统一 dispatcher；`/r/{token}`；`RenderFrame` + `TrafficLinkBuilder`；`result_views/search.rs::render_search_page`/`result_views/`/`menu/`/`discover_more.rs`/`feed.js` 全部改走 builder；移除 `q_`/`a_`/`join_`/`cap|`/`/r/ad` 的签发与旧分支（只留迁移读取窗口或直接删除）。
    - 验收：任何渲染外链都有 token（或有明确的 `untracked` 豁免）；广告/自然结果点击按身份边界写入事件；预览零写库；现有搜索/视频基线回归通过。
 3. **批次 C：群/频道观测、验证与互推**
    - dispatcher 增加 `chat_member`、`chat_join_request`；邀请链接/审批/验证 token；`group_settings` 开关；互推承接卡；自有搜索群 `entry_kind` 全链路。

@@ -110,7 +110,7 @@
 | `AGENT_NODE_ID` | `sousou-agent/src/main.rs:23` | 远端采集节点自报身份 |
 | `AGENT_CAPABILITIES` | `sousou-agent/src/main.rs:24` | 远端采集节点能力列表 |
 | `TG_API_ID` / `TG_API_HASH`（另见 `sousou-server/src/bin/mtproto_login.rs`） | CLI 登录工具自读 | 一次性登录工具，不走 AppConfig |
-| `DATABASE_MAX_CONNECTIONS` / `VERTICAL_PROFILE`（`sousou-storage/src/pg_redis.rs` 另有读取） | 存储层兜底 | 建池时直读，非启动配置 |
+| `DATABASE_MAX_CONNECTIONS` / `VERTICAL_PROFILE`（`sousou-storage/src/pg/mod.rs` 另有读取） | 存储层兜底 | 建池时直读，非启动配置 |
 
 ## 接下来是否要收口？
 

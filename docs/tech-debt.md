@@ -17,7 +17,7 @@
 
 - **状态**：待适配（后期补齐）；当前「收益功能」列先复用 `submission_capabilities()` 并按 key 临时筛选 5 项（自荐/定时广告/置顶广告/互推/助力）
 - **发现时间**：2026-12-16
-- **位置**：运维管理 → 收录审核 BOT 能力（`console.rs::submission_capabilities`）；榜单管理 → 四榜「BOT 列」与「收益功能列」（`crates/sousou-admin/src/admin/js/`）
+- **位置**：运维管理 → 收录审核 BOT 能力（`console/mod.rs::submission_capabilities`）；榜单管理 → 四榜「BOT 列」与「收益功能列」（`crates/sousou-admin/src/admin/js/`）
 - **现状**：
   - 收录审核详情/操作中使用的机器人能力（当前 8 项：群内搜索、自荐、定时广告、欢迎语、入群验证、置顶广告、互推、助力），来源 `group_settings.capabilities` + `self_promo_enabled` + `timed_ads` + `welcome_config` + `captcha_enabled`。
   - 榜单管理的 BOT 列沿用同一能力展示，同时新增「收益功能」列，需要列出所有能为其带来收入的功能开启情况。
@@ -56,7 +56,7 @@
 ## TD-006 视频榜候选为最近 2000 条视频文档的有界窗口
 
 - **状态**：待适配（可接受的有界实现）
-- **位置**：`console.rs::recompute_rankings`（`VIDEO_CANDIDATE_WINDOW = 2000`）
+- **位置**：`console/ranking_recompute.rs::recompute_rankings`（`VIDEO_CANDIDATE_WINDOW = 2000`）
 - **现状**：通过 `list_documents_admin(&[DocKind::Video], 2000, 0)` 取最近入库的 2000 条视频评分；更早的视频若未进入窗口不会出现在算法榜（人工条目不受影响）。
 - **处理方向**：后续需要时可加 SQL 聚合/预筛（按 views/forwards 排名取候选）再交给评分函数；保持纯函数评分不变。
 
@@ -72,7 +72,7 @@
 
 - **状态**：部分完成（2026-12-19 统一广告系统已落地，其余待接）
 - **发现时间**：2026-12-19
-- **位置**：`docs/ads-contract.md`、`migrations/0041_ad_slots_orders.sql`、`crates/sousou-core/src/ads.rs`、`crates/sousou-storage/src/{pg_redis,memory}.rs`、`crates/sousou-admin/src/{console.rs,admin/admin.js}`、`referrals` 与钱包账本
+- **位置**：`docs/ads-contract.md`、`migrations/0041_ad_slots_orders.sql`、`crates/sousou-core/src/ads.rs`、`crates/sousou-storage/src/{pg,memory}/*.rs`、`crates/sousou-admin/src/{console/*.rs,admin/js/**}`、`referrals` 与钱包账本
 - **已完成**：六类广告位目录 `ad_slots`（`keyword_rank / brand_cert / search_top_carousel / search_bottom_button / group_pinned_carousel / channel_ad`）+ 订单状态机 `ad_orders`（请求幂等、价格/规则快照、容量、审核、到期、驳回/幂等退款）；搜索类订单自动生成预付费 `ad_campaigns` 影子；外部群组/频道订单自动投递 + `delivery_issue` 人工接管；频道/群组广告按 `revenue_share_bps` 经统一收益引擎写 `channel_revenue`；后台「广告位 / 广告订单」与 Bot 营销中心下单向导；见 `docs/ads-contract.md`。
 - **剩余**：邀请排行榜 / 下级列表 / 佣金账单 / 红利计划 UI；小程序提现页、提现手续费与自动出款；违规收益反冲（`earning_clawback` 已预留类型但无入口）；`Botgram 变现`；搜索顶部多卡轮播渲染（当前沿用单 `SponsoredSlot` 竞价胜者）；广告订单状态通知与子 Bot 渠道归属（订单尚无 `bot_username` 字段）。
 - **处理方向**：邀请下游数据直接从 `referrals` + 账本衍生查询，不建平行结算表；违规回收只追加 `earning_clawback` 反冲流水；广告扩展继续扩充 `ad_slots`/`ad_orders` 字段，不新增平行表。
@@ -96,7 +96,7 @@
 ## TD-019 关键词排名统一流量特征与动态定价尚未校准
 
 - **状态**：底座已落地，模型待证据（2026-12-19：0044）
-- **位置**：`crates/sousou-core/src/{keyword.rs,ads.rs,keyword_rank.rs}`、`crates/sousou-storage/src/{pg_redis,memory}.rs`、`migrations/0044_keyword_traffic.sql`、`docs/ads-standard-refactor-plan.md` §4.1.2/§4.1.6
+- **位置**：`crates/sousou-core/src/{keyword.rs,ads.rs,keyword_rank.rs}`、`crates/sousou-storage/src/{pg,memory}/*.rs`、`migrations/0044_keyword_traffic.sql`、`docs/ads-standard-refactor-plan.md` §4.1.2/§4.1.6
 - **已完成**：统一 `normalize_keyword`；`search_logs` 按 `search_task_id` 幂等并增加 `query_norm`；`traffic_events` 统一记录自然结果/广告曝光与点击（0045 已取代 `ad_events`）；`KeywordTrafficSnapshot` 统一从 `search_logs / traffic_events / ad_orders / ad_inventory_reminders` 聚合；`quote_keyword_rank` 以统一入口产出 `quote_snapshot` 并固化到订单；`keyword_rank` 有效订单以固定名次直投到精确关键词首屏并写曝光；`/r/{token}` 统一记录点击后跳转（0045 已取代 `/r/ad/{order_id}`）。
 - **仍待补证/实现**：
   - `keyword_rank` 仍使用后台 10 档 `rank_prices_cents` 台架；动态模型与支付时重报价（24h 只降不涨）待在样本校准后接入 `quote_keyword_rank`。报价窗口已固定为“当日之前完整 7 日”（不含当天），页面有 `pricing_week_*` 快照字段。
@@ -122,7 +122,7 @@
   一份「门禁与差距」小节，保留编号可引用；② 明确宣告这几条**不做**（例如「本项目不做全量 rustfmt/clippy 门禁」），
   从标准里删掉对应措辞。**不要**让「标准里有要求、没人检查、也没有编号追踪」的状态继续。
 - **已确认仍待做（供参考）**：CI 扩面（workspace job）、`rust-toolchain.toml` 固定工具链、JS 全量 `node --check`、
-  storage 按域拆（`pg_redis.rs` 8,312 / `memory.rs` 6,007 生产行）、algo `pipeline.rs` 拆阶段（2,336 生产行）、
+  storage 按域拆（`pg/*.rs` / `memory/*.rs`，原 `pg_redis.rs` 8,312 / `memory.rs` 6,007 生产行）、algo `pipeline.rs` 拆阶段（2,336 生产行）、
   admin `lib.rs` 拆路由（1,540 生产行 / 35 handler）、端口域顺序守卫。
 - **已确认不需要/不建议**：全量 `cargo fmt`（基线非 clean，会污染 diff）、`cargo clippy -D warnings` 全量
   收敛（现有 `#[allow]` 24 处 / 11 文件，可留作技术债逐文件处理）。
@@ -130,7 +130,7 @@
   | 标准条款 | 闸门 | 现状快照（2026-12-27） |
   |---|---|---|
   | §5.3 行数/函数/参数/导出上限 | —（2026-12-28 已删）| 标准不再有数字阈值：§5.3 改为纯概念判定（拆分三问 + T1–T6）。原 600 行守卫与白名单已删。状态快照留在此处供对齐阶段参考：11 个文件 >600 生产行、53 个函数 >120 行、`#[allow(clippy::too_many_arguments)]` 24 处、`StorageRepository` 284 方法 |
-  | §3.3 storage 按域拆 `pg/*.rs` + `memory/*.rs` | ❌ 无（目标态）| 仍为 `pg_redis.rs` / `memory.rs` 两个单文件 |
+  | §3.3 storage 按域拆 `pg/*.rs` + `memory/*.rs` | ❌ 无（目标态）| 已按域拆为 `pg/*.rs` + `memory/*.rs` |
   | §3.5 algo `pipeline/` 按阶段拆 | ❌ 无（目标态）| 仍为 `pipeline.rs` 2,336 生产行 |
   | §3.7 admin `routes/` 拆出 | ❌ 无（目标态）| `lib.rs` 1,540 生产行，含 35 个 `async fn`（payments / dashboard handler）|
   | §4 跨 crate 只走 `pub use` | ❌ 无 | `pub mod`：core 43 / bot 24 / algo 15 / crawler 15 / index 15 / admin 4；跨 crate 深路径引用 12 处 |
@@ -149,7 +149,7 @@
 ## TD-009 第三方搜索协议号执行器（已接入，待真实账号联调）
 
 - **状态**：实现已落地（2026-12-17），待真实 TG 协议号与目标搜索群/Bot 联调
-- **位置**：`crates/sousou-crawler/src/collection.rs`、`mtproto_pool.rs`
+- **位置**：`crates/sousou-crawler/src/source_adapters/source_mtproto.rs`、`mtproto_pool/`
 - **已实现**：
   - `keyword_collect` 真实执行：executor 租约（支持渠道 `bound_account` 绑定）→ `resolve_username` → 发关键词 → 轮询机器人回复 → 解析 URL/WebView 按钮与文本 `t.me` 链接 → 解析回调按钮并通过 `messages.GetBotCallbackAnswer` 递归翻页到 `max_pages` → 去重落 G 档；超时/失败记录来源 `last_error` 并保留任务重试；FloodWait 回写账号状态。
   - `listener` 账号通过 `stream_updates` 监听已启用搜索群，仅提取非 bot 用户文本关键词入队 `group_listen`（60s 同词去重）。
@@ -186,7 +186,7 @@
 
 - **状态**：已知边界（安全设计）
 - **发现时间**：2026-12-18
-- **位置**：`crates/sousou-admin/src/lib.rs::webapp_session`、`crates/sousou-bot/src/handlers.rs::launch_bot_runtime`
+- **位置**：`crates/sousou-admin/src/lib.rs::webapp_session`、`crates/sousou-bot/src/handlers/bot_launch.rs::launch_bot_runtime`
 - **现状**：Telegram `initData` 由打开 MiniApp 的 Bot Token 签名。用户自建子 Bot 的 Token 由用户掌握，若用其验证平台 `/api/webapp/*`，绑定人可伪造任意用户身份访问钱包/订单；因此当前只信任平台自营 Bot Token，且子 Bot 不下发 MiniApp 菜单按钮，MiniApp「我的机器人」由主 Bot 提供。
 - **处理方向**：如未来需要子 Bot 内使用 MiniApp，必须增加独立于 Bot Token 的平台账号绑定/会话签发机制（例如主 Bot 登录确认后签发短期会话），绝不可直接加入子 Bot Token 验签集合。
 
@@ -203,7 +203,7 @@
 ## TD-003 四榜算法/指标口径（已落地）
 
 - **状态**：已落地（2026-12-16）
-- **位置**：`crates/sousou-algo/src/rankings.rs`；`console.rs::recompute_rankings`；`sousou-server/src/main.rs` 600s 调度
+- **位置**：`crates/sousou-algo/src/rankings.rs`；`console/ranking_recompute.rs::recompute_rankings`；`sousou-server/src/main.rs` 600s 调度
 - **现状**：四榜公式与硬门槛按 `docs/ranking-algorithms-design.md` 实现，权重/门槛读取 `ranking_weights`；重算同步 `ranking_entries`（人工条目优先）并写 `ranking_snapshots`；算法条目下架为软隐藏持久化，重算不复活。
 - **剩余**：见 TD-006（视频候选窗口 2000 条）；TD-005 群组活跃 `daily_posts` 已用 Bot 群管真实消息数（2026-12-27 C-4）。
 

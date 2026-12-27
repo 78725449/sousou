@@ -1,6 +1,6 @@
 # 统一收益引擎契约（2026-12-19 锁定）
 
-> 实现：`migrations/0040_earning_engine.sql`、`crates/sousou-core/src/earning.rs`、`StorageRepository::{credit_earning, bind_referral, ...}`、`crates/sousou-admin/src/console.rs`（`/api/admin/earning-rules`、`/api/admin/earnings/settle`）、后台「财务管理 → 收益规则」。
+> 实现：`migrations/0040_earning_engine.sql`、`crates/sousou-core/src/earning.rs`、`StorageRepository::{credit_earning, bind_referral, ...}`、`crates/sousou-admin/src/console/mod.rs`（`/api/admin/earning-rules`、`/api/admin/earnings/settle`）、后台「财务管理 → 收益规则」。
 > 目标：用**一套账本 + 一套规则 + 多个事件源**承载 SOSO 采集到的全部用户收益，不再按收益源各写一套发放逻辑。
 
 ## 1. 核心原则（不可破坏）

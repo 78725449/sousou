@@ -108,7 +108,7 @@ pub struct MenuRevision {
 }
 ```
 
-`crates/sousou-core/src/traits.rs`（替换原 5 个 `*_bot_menu*` 方法）：
+`crates/sousou-core/src/traits/`（替换原 5 个 `*_bot_menu*` 方法）：
 
 ```rust
 async fn list_menus(&self) -> Result<Vec<Menu>>;
@@ -191,10 +191,10 @@ async fn list_bot_menu_bindings(&self) -> Result<Vec<(String, i64)>>;
 
 | 工作线 | 允许改的文件 |
 |---|---|
-| ① core 契约 | `crates/sousou-core/src/brand.rs`、`crates/sousou-core/src/menu/store.rs`、`crates/sousou-core/src/traits.rs`、`crates/sousou-core/src/body_vars.rs`、`crates/sousou-core/src/bot_profile.rs`、`crates/sousou-core/src/notify_templates.rs` |
-| ② 存储 | `migrations/0066_menu_brand.sql`、`crates/sousou-storage/src/memory.rs`、`crates/sousou-storage/src/pg_redis.rs`、`crates/sousou-storage/tests/storage_contract/bot_menu.rs` |
+| ① core 契约 | `crates/sousou-core/src/brand.rs`、`crates/sousou-core/src/menu/store.rs`、`crates/sousou-core/src/traits/`、`crates/sousou-core/src/body_vars.rs`、`crates/sousou-core/src/bot_profile.rs`、`crates/sousou-core/src/notify_templates.rs` |
+| ② 存储 | `migrations/0066_menu_brand.sql`、`crates/sousou-storage/src/memory/`、`crates/sousou-storage/src/pg/`、`crates/sousou-storage/tests/storage_contract/bot_menu.rs` |
 | ③ bot 运行时 | `crates/sousou-bot/src/{brand.rs,context.rs,lib.rs,menu.rs,jobs.rs,sub_bot.rs,profile.rs,commands.rs,view_support.rs}`、`crates/sousou-bot/src/menu/resolver.rs`、`crates/sousou-bot/src/handlers/{runtime.rs,orchestrator.rs,preview.rs,message.rs,inline.rs,membership.rs,tests.rs}`、`crates/sousou-bot/src/callbacks.rs`、`crates/sousou-bot/src/features/earn/actions.rs`、`crates/sousou-bot/src/features/test_support.rs`、`crates/sousou-bot/src/features/wallet/actions.rs` |
-| ④ admin 后端 | `crates/sousou-admin/src/console/menu.rs`、`crates/sousou-admin/src/console/bots.rs`、`crates/sousou-admin/src/console/platform.rs`、`crates/sousou-admin/src/console/public_api.rs`、`crates/sousou-admin/src/console/users.rs`、`crates/sousou-admin/src/console.rs`、`crates/sousou-server/tests/server_contract/admin_console.rs` |
+| ④ admin 后端 | `crates/sousou-admin/src/console/menu.rs`、`crates/sousou-admin/src/console/bots.rs`、`crates/sousou-admin/src/console/platform.rs`、`crates/sousou-admin/src/console/public_api.rs`、`crates/sousou-admin/src/console/users.rs`、`crates/sousou-admin/src/console/mod.rs`、`crates/sousou-server/tests/server_contract/admin_console.rs` |
 | ⑤ 前端 | `crates/sousou-admin/src/admin/js/views/bot_menu.js`、`.../views/menu_editor/{state.js,phone.js,inspector.js,token_editor.js}`、`.../views/bots.js`、`.../views/system.js`、`crates/sousou-admin/src/admin/js/core.js`、`crates/sousou-admin/src/feed.js`、`crates/sousou-admin/src/admin/admin.css` |
 
 ## 9. 补充契约（实现对齐用）
@@ -240,9 +240,9 @@ pub async fn simulate_bot_search_callback(req: PreviewRequest, text: &str, callb
 pub(super) struct BotMenuBindReq { #[serde(default)] pub menu_id: Option<i64> }
 pub(super) async fn admin_bind_bot_menu(State(st): State<AdminState>, Path(username): Path<String>, Json(req): Json<BotMenuBindReq>) -> ApiResult
 ```
-`console.rs` 路由：`use bots::{..., admin_bind_bot_menu};` + `.route("/api/admin/bot-instances/{username}/menu", post(admin_bind_bot_menu))`（放在 `/{username}/active` 附近）。
+`console/mod.rs` 路由：`use bots::{..., admin_bind_bot_menu};` + `.route("/api/admin/bot-instances/{username}/menu", post(admin_bind_bot_menu))`（放在 `/{username}/active` 附近）。
 
-`console.rs` 路由替换：删 `/api/admin/bot-menu`、`/api/admin/bot-menu/{bot}/…`、`POST /api/admin/brand`（`admin_set_brand` 从 platform.rs 删除）。
+`console/mod.rs` 路由替换：删 `/api/admin/bot-menu`、`/api/admin/bot-menu/{bot}/…`、`POST /api/admin/brand`（`admin_set_brand` 从 platform.rs 删除）。
 新增：
 ```
 GET  /api/admin/menus                      -> admin_list_menus

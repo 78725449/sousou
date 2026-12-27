@@ -1,7 +1,7 @@
 # 管理后台统计能力总账（2026-12-27）
 
 > 状态：盘点完成，**P1–P4 已落地**（见 §14 落地记录）。本文件是「管理后台所有统计展示 → 数据来源 → 是否真实 → 建议去向」的唯一总账。
-> 盘点基线：`main` @ `9e6ad95`（2026-12-27 09:00 前后）。盘点范围：`crates/sousou-admin/src/admin/js/**`、`console.rs` 及 `console/*.rs`、`sousou-core` 的指标结构体。
+> 盘点基线：`main` @ `9e6ad95`（2026-12-27 09:00 前后）。盘点范围：`crates/sousou-admin/src/admin/js/**`、`console/mod.rs` 及 `console/*.rs`、`sousou-core` 的指标结构体。
 > 关系：导航实况见 `docs/admin-navigation.md`；统计口径不得与本文件 §7 冲突。
 
 ## 0. 一页结论
@@ -28,9 +28,9 @@
 
 | 来源 | 产出 | 当前消费者 |
 |---|---|---|
-| `console.rs::overview` | `metrics` + `finance` + `search_runtime` + `discovery_runtime` + `index_catalog` + `jobs` + `bots` | 控制中心、系统设置、财务概览 |
-| `console.rs::analytics` | 搜索 KPI、日趋势、热词、零结果词、按机器人、漏斗 8 项 | 控制中心 |
-| `console.rs::trends` / `index_reconcile` | 供需趋势、索引对账 | 控制中心（按需运行） |
+| `console/mod.rs::overview` | `metrics` + `finance` + `search_runtime` + `discovery_runtime` + `index_catalog` + `jobs` + `bots` | 控制中心、系统设置、财务概览 |
+| `console/mod.rs::analytics` | 搜索 KPI、日趋势、热词、零结果词、按机器人、漏斗 8 项 | 控制中心 |
+| `console/mod.rs::trends` / `index_reconcile` | 供需趋势、索引对账 | 控制中心（按需运行） |
 | `console/peers.rs` | `summary`：total / channel / group / managed / pending | **前端未使用** |
 | `console/discovery.rs` | 发现页曝光 / 点击 / 不感兴趣 + `runtime` | 发现页指标（`runtime` 未用） |
 | `console/bots.rs` | BOT 活跃用户、最后活跃、7 天增长 | 系统BOT / 克隆BOT |
@@ -242,9 +242,9 @@
 |---|---|---|---|
 | 1 | `/api/health` 永远返回 `{status:"ok"}` → 「服务状态」假绿 | `sousou-admin/src/lib.rs:959` | 接真实健康检查（DB/索引/心跳任一异常即非 ok）或删该 tile |
 | 2 | `collection` 心跳无任何生产者 → 永远「尚未运行」标红 | `admin/js/core.js:608` + 全仓无 `heartbeat::ok("collection")` | 补生产者或删该条 |
-| 3 | `queries_today`：PG 算「近 24h」，memory 算「进程启动至今」 | `pg_redis.rs:4503` / `memory.rs:642` | 统一为北京时间自然日 |
+| 3 | `queries_today`：PG 算「近 24h」，memory 算「进程启动至今」 | `pg/annotations.rs` / `memory/annotations.rs`（基线行号已随按域拆分失效） | 统一为北京时间自然日 |
 | 4 | 「今日广告消耗」提示写 UTC，实际按北京日算 | `dashboard.js:206`、`finance.js:529` | 改文案 |
-| 5 | 搜索分析 `daily` 按 UTC 日切，全站其他按北京日 | `pg_redis.rs:7831`、`memory.rs:5629` | 统一北京日 |
+| 5 | 搜索分析 `daily` 按 UTC 日切，全站其他按北京日 | `pg/annotations.rs`、`memory/search_logs.rs`（基线行号已随按域拆分失效） | 统一北京日 |
 | 6 | `pending_ad_reviews` 只算 `pending_review`，`dispatching` / `delivery_issue` 需人工处理但没进待办 | `finance_summary` | 加 `ad_orders_actionable` |
 | 7 | 「待审频道」todo 跳转 `status=all`，没过滤 | `dashboard.js:197` | 改为 `status=pending_review`（或新增 pending 组合） |
 | 8 | 订单详情 4 项是前端对 500 条自算 | `finance.js:420-427` | 后端聚合或删 |
