@@ -3,6 +3,7 @@ pub mod article;
 pub mod completion;
 pub mod curation;
 pub mod discovery;
+pub mod discovery_config;
 pub mod discovery_queue;
 pub mod discovery_sources;
 pub mod fetch_adapter;
