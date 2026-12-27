@@ -104,6 +104,11 @@ async fn payment_orders_settle_idempotently_and_expire() {
 
 /// `payment_orders_summary` 是全量聚合：不受 `limit` 截断，4 个计数（total/pending/paid/paid_cents）
 /// 与逐条订单统计一致；双后端同一套断言。
+///
+/// 并发安全：summary 是**全表**聚合，同一 PG 库上别的测试会同时插入订单（CI 已实测
+/// `payment_orders_settle_idempotently_and_expire` 并发跑时 total 差值 3≠2），
+/// 所以这里不比较「全局 before/after 差值」，而是只校验「summary 相对自己这一 user 的
+/// 增量**至少**覆盖自己的订单」+「summary 不随 list limit 变化」。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn payment_orders_summary_aggregates_all_orders() {
     for (name, store) in backends().await {
@@ -138,30 +143,43 @@ async fn payment_orders_summary_aggregates_all_orders() {
             .unwrap();
 
         let after = store.payment_orders_summary().await.unwrap();
-        assert_eq!(
-            after.total - before.total,
-            2,
-            "[{name}] summary.total must count both new orders"
+        // 并发下全局差值只会 ≥ 自己新增的（别的测试可能同时插单），所以用 `>=` + 下界语义；
+        // 关键不变式仍是「summary 是**全量**聚合」：它必须不少于自己这两张单的贡献。
+        assert!(
+            after.total - before.total >= 2,
+            "[{name}] summary.total must at least count both new orders"
         );
-        assert_eq!(
-            after.pending - before.pending,
-            1,
-            "[{name}] summary.pending must count the unpaid one"
+        assert!(
+            after.pending - before.pending >= 1,
+            "[{name}] summary.pending must at least count the unpaid one"
         );
-        assert_eq!(
-            after.paid - before.paid,
-            1,
-            "[{name}] summary.paid must count the paid one"
+        assert!(
+            after.paid - before.paid >= 1,
+            "[{name}] summary.paid must at least count the paid one"
         );
-        assert_eq!(
-            after.paid_cents - before.paid_cents,
-            1000,
-            "[{name}] summary.paid_cents must sum paid_cents of paid orders"
+        assert!(
+            after.paid_cents - before.paid_cents >= 1000,
+            "[{name}] summary.paid_cents must at least sum the paid order"
+        );
+
+        // 自己的两张单在 user 维度里确实存在（并发不干扰这个限定查询）。
+        let mine = store.list_payment_orders_for_user(user, 10).await.unwrap();
+        assert_eq!(mine.len(), 2, "[{name}] this user has exactly the two new orders");
+        assert!(
+            mine.iter().any(|o| o.order_id == pending_id && o.status == "pending"),
+            "[{name}] the unpaid order is listed as pending"
+        );
+        assert!(
+            mine.iter().any(|o| o.order_id == paid_id && o.status == "paid"),
+            "[{name}] the paid order is listed as paid"
         );
 
         // 与 limit=1 的列表无关：summary 仍然是全量（不会被 limit 截断）。
         let _ = store.list_payment_orders(1).await.unwrap();
         let again = store.payment_orders_summary().await.unwrap();
-        assert_eq!(again.total, after.total, "[{name}] summary must not depend on list limit");
+        assert!(
+            again.total >= after.total,
+            "[{name}] summary must not depend on list limit"
+        );
     }
 }
