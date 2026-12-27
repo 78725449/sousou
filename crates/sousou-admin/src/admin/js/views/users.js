@@ -197,7 +197,13 @@ export async function renderUserList(params) {
         : h('span', { class: 'chip good', text: '正常' })),
     },
     {
-      label: '近期搜索',
+      label: '搜索',
+      num: true,
+      class: 'hide-md',
+      render: (u) => fmtNum(u.search_count || 0),
+    },
+    {
+      label: '近期搜索词',
       render: (u) => (u.recent_queries || []).length
         ? u.recent_queries.map((query) => h('span', { class: 'chip', text: query }))
         : h('span', { class: 'muted', text: '—' }),

@@ -2758,6 +2758,28 @@ impl StorageRepository for PostgresRedisStorage {
         Ok(rows.iter().map(Self::row_to_payment_order).collect())
     }
 
+    /// 全量充值订单汇总（不受 limit 截断）：一条聚合 SQL 出四列。
+    async fn payment_orders_summary(&self) -> Result<PaymentOrdersSummary> {
+        let row = sqlx::query(
+            r#"
+            SELECT COUNT(*)::bigint AS total,
+                   COUNT(*) FILTER (WHERE status = 'pending')::bigint AS pending,
+                   COUNT(*) FILTER (WHERE status = 'paid')::bigint AS paid,
+                   COALESCE(SUM(paid_cents) FILTER (WHERE status = 'paid'), 0)::bigint AS paid_cents
+            FROM payment_orders
+            "#,
+        )
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        Ok(PaymentOrdersSummary {
+            total: row.get("total"),
+            pending: row.get("pending"),
+            paid: row.get("paid"),
+            paid_cents: row.get("paid_cents"),
+        })
+    }
+
     async fn get_wallet(&self, tg_user_id: i64) -> Result<WalletAccount> {
         let row = sqlx::query("SELECT * FROM wallets WHERE tg_user_id = $1")
             .bind(tg_user_id)

@@ -3059,6 +3059,21 @@ impl StorageRepository for MemoryStorage {
         Ok(orders)
     }
 
+    /// 全量充值订单汇总（不受 limit 截断）：订单数 / 待支付 / 已支付 / 已支付实收合计。
+    async fn payment_orders_summary(&self) -> Result<PaymentOrdersSummary> {
+        let mut out = PaymentOrdersSummary::default();
+        for o in self.payment_orders.iter() {
+            out.total += 1;
+            if o.status == "pending" {
+                out.pending += 1;
+            } else if o.status == "paid" {
+                out.paid += 1;
+                out.paid_cents += o.paid_cents;
+            }
+        }
+        Ok(out)
+    }
+
     async fn adjust_wallet(
         &self,
         tg_user_id: i64,

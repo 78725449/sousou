@@ -271,7 +271,20 @@ async fn list_payment_orders(
 ) -> impl IntoResponse {
     let limit = params.limit.unwrap_or(50).clamp(1, 500);
     match st.engine.storage.list_payment_orders(limit).await {
-        Ok(orders) => (StatusCode::OK, Json(json!({ "orders": orders }))),
+        Ok(orders) => {
+            // 汇总走全量聚合（不受 limit 截断）；订单数少的场景下与前端自算一致，
+            // 超过 limit 时不再少算 —— 「订单数/待支付/已支付/累计入账」4 个 tile 都读它。
+            let summary = st
+                .engine
+                .storage
+                .payment_orders_summary()
+                .await
+                .unwrap_or_default();
+            (
+                StatusCode::OK,
+                Json(json!({ "orders": orders, "summary": summary })),
+            )
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),

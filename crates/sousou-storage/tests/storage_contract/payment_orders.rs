@@ -101,3 +101,64 @@ async fn payment_orders_settle_idempotently_and_expire() {
         assert_eq!(got.status, "expired", "[{name}]");
     }
 }
+
+/// `payment_orders_summary` 是全量聚合：不受 `limit` 截断，4 个计数（total/pending/paid/paid_cents）
+/// 与逐条订单统计一致；双后端同一套断言。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn payment_orders_summary_aggregates_all_orders() {
+    for (name, store) in backends().await {
+        let user = uid();
+        let before = store.payment_orders_summary().await.unwrap();
+
+        // 1 单 pending（未支付）+ 1 单 paid（实收 1000）。
+        let pending_id = format!("SUM-{user}-1");
+        let pending = order(
+            user,
+            &pending_id,
+            &format!("sum-trade-{user}-1"),
+            Utc::now() + Duration::minutes(10),
+        );
+        store.create_payment_order(&pending).await.unwrap();
+
+        let paid_id = format!("SUM-{user}-2");
+        let trade_id = format!("sum-trade-{user}-2");
+        let paid = order(
+            user,
+            &paid_id,
+            &trade_id,
+            Utc::now() + Duration::minutes(10),
+        );
+        store.create_payment_order(&paid).await.unwrap();
+        store
+            .settle_payment_order(&paid_id, &trade_id, 1000, Some("tx-sum"), "{}")
+            .await
+            .unwrap();
+
+        let after = store.payment_orders_summary().await.unwrap();
+        assert_eq!(
+            after.total - before.total,
+            2,
+            "[{name}] summary.total must count both new orders"
+        );
+        assert_eq!(
+            after.pending - before.pending,
+            1,
+            "[{name}] summary.pending must count the unpaid one"
+        );
+        assert_eq!(
+            after.paid - before.paid,
+            1,
+            "[{name}] summary.paid must count the paid one"
+        );
+        assert_eq!(
+            after.paid_cents - before.paid_cents,
+            1000,
+            "[{name}] summary.paid_cents must sum paid_cents of paid orders"
+        );
+
+        // 与 limit=1 的列表无关：summary 仍然是全量（不会被 limit 截断）。
+        let _ = store.list_payment_orders(1).await.unwrap();
+        let again = store.payment_orders_summary().await.unwrap();
+        assert_eq!(again.total, after.total, "[{name}] summary must not depend on list limit");
+    }
+}

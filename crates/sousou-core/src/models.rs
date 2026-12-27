@@ -1651,6 +1651,19 @@ pub struct PaymentOrder {
     pub paid_at: Option<DateTime<Utc>>,
 }
 
+/// 充值订单的全量汇总（不随分页/limit 截断失真）。
+///
+/// 后台「订单详情」页原来对 `limit=500` 的列表在浏览器里 `filter/reduce` 算 4 个 tile，
+/// 订单超过 500 笔就会少算。改为后端全量聚合：`total` 全部订单数、`pending` 待支付数、
+/// `paid` 已支付数、`paid_cents` 已支付订单的实收合计（单位分）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PaymentOrdersSummary {
+    pub total: i64,
+    pub pending: i64,
+    pub paid: i64,
+    pub paid_cents: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContentReport {
     pub id: i64,

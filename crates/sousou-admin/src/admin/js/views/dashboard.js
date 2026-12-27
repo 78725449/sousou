@@ -26,10 +26,14 @@ function scheduleAuto(secs) {
 
 export async function renderOverview(params = new URLSearchParams()) {
   const days = [1, 7, 30].includes(Number(params.get('days'))) ? Number(params.get('days')) : 7;
-  const [ov, an, health] = await Promise.all([
+  const [ov, an, health, peerSummary, discovery] = await Promise.all([
     api(`/api/admin/overview?days=${days}`),
     api(`/api/admin/analytics?days=${days}&top=50`),
     api('/api/health').catch(() => ({ status: 'error' })),
+    // 收录主体分布（频道 / 群组 / 已接管 / 待索引）；summary 不受筛选影响。
+    api('/api/admin/peers/manage?limit=1').catch(() => null),
+    // 发现页反馈闭环摘要：接口只认 1..90 天，这里固定近 7 天。
+    api('/api/admin/discovery/metrics?days=7').catch(() => null),
   ]);
   updateCounts(ov.finance);
   const f = ov.finance;
@@ -414,6 +418,31 @@ export async function renderOverview(params = new URLSearchParams()) {
       indexReconcile,
       trendPanel));
 
+  // 收录主体分布：peers/manage 的 summary（全量，不受筛选影响）；取不到时整块不渲染。
+  const assetSummary = peerSummary && peerSummary.summary ? peerSummary.summary : null;
+  const assetBlock = assetSummary
+    ? h('div', {},
+      h('h2', { class: 'group-title', text: '内容资产' }),
+      h('div', { class: 'tiles' },
+        tile('收录总数', fmtCompact(assetSummary.total || 0)),
+        tile('频道', fmtCompact(assetSummary.channel || 0)),
+        tile('群组', fmtCompact(assetSummary.group || 0)),
+        tile('已接管', fmtCompact(assetSummary.managed || 0), '已写群设置的群'),
+        tile('待索引', fmtCompact(assetSummary.pending || 0), '未索引主体')))
+    : null;
+
+  // 发现页反馈闭环摘要（近 7 天）：接口失败则整块不渲染。
+  const discoverySummary = discovery
+    ? h('div', { class: 'section-gap' },
+      h('h2', { class: 'group-title', text: '发现页摘要（近 7 天）' }),
+      h('div', { class: 'tiles' },
+        tile('曝光', fmtNum(discovery.impressions || 0), '推荐与分类页曝光'),
+        tile('点击', fmtNum(discovery.clicks || 0), '推荐深链点击 / 打开内容'),
+        tile('不感兴趣', fmtNum(discovery.not_interested || 0), '已从该用户发现页过滤')),
+      h('p', { class: 'muted' },
+        h('a', { href: '#discovery-metrics', text: '查看明细 →' })))
+    : null;
+
   const body = h('div', {},
     healthBar,
     todoInbox,
@@ -430,15 +459,16 @@ export async function renderOverview(params = new URLSearchParams()) {
       tile('群主收益余额', money(f.total_earning_balance_cents), '可提现或兑换，属于应付款'),
       tile('累计充值', money(f.total_recharged_cents)),
       tile('今日广告消耗', money(f.ad_spend_today_cents), '按北京时间自然日')),
+    assetBlock,
     h('h2', { class: 'group-title', text: '内容与流量' }),
     h('div', { class: 'tiles' },
-      tile('收录频道 / 群组', fmtCompact(m.total_peers)),
       tile('索引内容', fmtCompact(m.total_documents), `其中视频 ${fmtCompact(m.total_videos)}`),
       tile('待采集任务', fmtCompact(m.queued_crawl_tasks)),
       tile('可用协议号', fmtNum(m.healthy_crawler_accounts)),
       tile('投放中广告', fmtNum(m.active_ad_campaigns))),
     funnelSummary,
     analyticsDetails,
+    discoverySummary,
     h('div', { class: 'section-gap' },
       panel('机器人', ov.bots.length
         ? h('ul', { class: 'ranked' }, ov.bots.map((b) => h('li', {},

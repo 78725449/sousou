@@ -538,6 +538,8 @@ pub trait StorageRepository: Send + Sync {
     ) -> Result<PaymentOrder>;
     async fn fail_payment_order(&self, order_id: &str, error: &str) -> Result<()>;
     async fn list_payment_orders(&self, limit: usize) -> Result<Vec<PaymentOrder>>;
+    /// 全部充值订单的汇总（不受分页/limit 截断）：总数、待支付、已支付、已支付实收合计（分）。
+    async fn payment_orders_summary(&self) -> Result<PaymentOrdersSummary>;
     async fn list_payment_orders_for_user(&self, tg_user_id: i64, limit: usize) -> Result<Vec<PaymentOrder>>;
     /// Newest still-payable order for this user/provider (created within 15 minutes).
     async fn find_open_payment_order(&self, tg_user_id: i64, provider: &str) -> Result<Option<PaymentOrder>>;

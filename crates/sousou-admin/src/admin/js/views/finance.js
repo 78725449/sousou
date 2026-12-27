@@ -4,7 +4,12 @@ import { renderCurrentRoute } from '../navigation.js';
 
 export async function renderWithdrawals(params) {
   const status = params.get('status') || 'pending';
-  const list = await api(`/api/admin/withdrawals?status=${encodeURIComponent(status)}&limit=200`);
+  // 待打款页的「共 N 笔，合计 X」读 overview.finance 的服务端全量汇总（不受 limit=200 截断）；
+  // 其它状态不显示该行，也就不用拉 overview。
+  const [list, ov] = await Promise.all([
+    api(`/api/admin/withdrawals?status=${encodeURIComponent(status)}&limit=200`),
+    status === 'pending' ? api('/api/admin/overview').catch(() => null) : Promise.resolve(null),
+  ]);
 
   const copy = (text) => button('复制', async () => {
     await navigator.clipboard.writeText(text);
@@ -53,13 +58,16 @@ export async function renderWithdrawals(params) {
       if (done) { toast(`提现 #${w.id} 已驳回，${money(w.amount_cents)} 已退回`); await afterMutation(); }
     })));
 
-  const total = list.filter((w) => w.status === 'pending').reduce((acc, w) => acc + w.amount_cents, 0);
+  // 服务端全量汇总优先；overview 取不到时回退列表自算（只影响显示，不影响操作）。
+  const pendingCount = ov ? Number(ov.finance?.pending_withdrawals || 0) : list.length;
+  const total = ov ? Number(ov.finance?.pending_withdrawal_cents || 0)
+    : list.filter((w) => w.status === 'pending').reduce((acc, w) => acc + w.amount_cents, 0);
   return {
     actions: [refreshButton()],
     body: h('div', { class: 'stack' },
       h('div', { class: 'row' },
         filterTabs('withdrawals', status, [['pending', '待打款'], ['paid', '已打款'], ['rejected', '已驳回'], ['all', '全部']], '按状态筛选'),
-        status === 'pending' && list.length ? h('span', { class: 'muted', text: `共 ${list.length} 笔，合计 ${money(total)}` }) : null),
+        status === 'pending' && pendingCount > 0 ? h('span', { class: 'muted', text: `共 ${fmtNum(pendingCount)} 笔，合计 ${money(total)}` }) : null),
       dataTable({
         caption: '提现申请',
         rows: list,
@@ -412,6 +420,8 @@ export async function renderPayments(params) {
   }
   const data = await api('/api/payments/orders?limit=500');
   const allOrders = data.orders || [];
+  // 汇总走服务端全量聚合（不受 limit=500 截断）；接口老版本无 summary 时回退到前端自算。
+  const sum = data.summary || null;
   const status = params.get('status') || 'all';
   const page = Math.max(1, Number(params.get('page')) || 1);
   const pageSize = 20;
@@ -420,8 +430,8 @@ export async function renderPayments(params) {
   const current = Math.min(page, pages);
   const orders = filtered.slice((current - 1) * pageSize, current * pageSize);
   const paid = allOrders.filter((o) => o.status === 'paid');
-  const paidCents = paid.reduce((sum, o) => sum + Number(o.paid_cents || 0), 0);
-  const pending = allOrders.filter((o) => o.status === 'pending').length;
+  const paidCents = sum ? Number(sum.paid_cents || 0) : paid.reduce((acc, o) => acc + Number(o.paid_cents || 0), 0);
+  const pending = sum ? Number(sum.pending || 0) : allOrders.filter((o) => o.status === 'pending').length;
 
   const create = provider ? button('建充值订单', async () => {
     const r = await formDialog({
@@ -483,9 +493,9 @@ export async function renderPayments(params) {
     actions: [create, exportCsv, refreshButton()].filter(Boolean),
     body: h('div', {},
       h('div', { class: 'tiles section-gap' },
-        tile('订单数', fmtNum(allOrders.length)),
+        tile('订单数', fmtNum(sum ? Number(sum.total || 0) : allOrders.length)),
         tile('待支付', fmtNum(pending)),
-        tile('已支付', fmtNum(paid.length)),
+        tile('已支付', fmtNum(sum ? Number(sum.paid || 0) : paid.length)),
         tile('累计入账', money(paidCents))),
       h('div', { class: 'section-gap' }, providerPanel),
       panel('充值订单', h('div', {},
