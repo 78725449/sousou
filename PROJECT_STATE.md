@@ -68,14 +68,13 @@
 
 ## 下一步深研待核
 
-- **菜单编排 v5 收口已完成（2026-12-25）**：后续新增业务功能只按“能力 manifest 声明变量/依赖/动作 → `menu_data` 按页面 inserted_variables 提供纯数据 → 菜单编辑器/人工同构 MenuDoc 消费”的契约扩展；不再新增页面对按钮的硬编码构造器，也不再回填任何旧 PageDoc 字段。新功能上线前用 `lint_menu` + 人工同构快照/当前草稿预览 + `probe-menu` 验收；应用代码严禁再引入默认页面或正文模板。
+- **菜单编排（Stage 9 现状）**：新增业务功能只在 `features/<domain>/` 注册动作与变量声明（`ActionRegistry` + `VariableDef`）；`MenuDoc::validate(catalog)` 是唯一校验入口（publish 必须零违约）；`menu/runtime` 只消费 `MenuDoc + OrchestrationCatalog + ActionRegistry`。应用代码严禁引入默认页面或正文模板。
 - **四榜两套消费口径核对**：后台四榜 = 频道群组 / 内容索引数据面直读（`peers/manage`、`collection-items`），Bot/MiniApp = `ranking_snapshots` 算法快照；深研榜单链路时核对状态过滤、只读列与排序定义不漂移，并补一致性验证。
-- **大文件拆分候选（非紧急）**：`sousou-storage/src/pg_redis.rs`、`sousou-storage/src/memory.rs`、`sousou-algo/src/pipeline.rs`、`sousou-bot/src/callbacks.rs`。
+- **大文件拆分候选**：白名单以 `architecture_layers.rs::KNOWN_OVERSIZE_FILES`（11 条）为唯一清单；先按 `docs/code-quality-standard.md` §5.3 拆分前三问判断，**无概念可拆的登记白名单 + `docs/tech-debt.md` 写理由**（600 行是闸门不是依据）。
 
 ## 验证入口
 
 ```bash
-# Windows：先 vcvars64，再 CARGO_PROFILE_DEV_DEBUG=0
 cargo check --workspace
 cargo test --workspace
 node --check crates/sousou-admin/src/admin/admin.js
