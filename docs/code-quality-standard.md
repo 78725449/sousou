@@ -116,7 +116,10 @@ sousou-storage/src/
 - 行映射（row → model）写在所属域文件里，不跨域复用。
 - 只有本文件用的 helper 写 `fn`；同域跨文件用 `pub(super)`；不允许 `pub(crate)` 泄漏。
 - 实现里不得出现「只有这个后端才有的公开类型」。
-- **纯数据 / 纯 trait 文件例外**：`core/traits.rs` 这类「只有 trait 声明、没有逻辑」的文件放宽到 1,200 行（按 §5.3 的 600 行上限会误伤）；同类纯数据文件（`models.rs` / `traffic.rs` 等）适用同一豁免。豁免只改上限，不改守卫：仍受 §5.3 的文件体量守卫约束。
+- **纯声明文件不设行数上限**：`core/traits.rs` 这类「只有类型 / trait 声明、没有逻辑」的文件不受 §5.3 的 600 行限制（拆它等于把接口打碎）。
+  - **判据是「有没有逻辑」，不是行数**：**最长函数体 ≤ 30 行**。超过 30 行就说明它有逻辑，按 600 行卡。
+  - 例外名单是 `PURE_DECLARATION_FILES`（只减不增），守卫 `pure_declaration_files_really_are_declarations` 会验证名单里的文件确实满足判据——**想塞个大文件进豁免名单，先证明它是纯声明**。
+  - 注意：`models.rs`（最长 fn 63 行）/ `traffic.rs`（119 行）**不属于**纯声明——它们有真实逻辑，按 600 行卡。
 
 ### 3.4 端口型：`sousou-index`（端口与实现分离）
 
@@ -321,7 +324,7 @@ infra 实现（storage / index / algo / crawler / payments）
 
 | 触发 | 检查落点 |
 |---|---|
-| T1 | `architecture_layers::no_production_file_over_600_lines`（白名单 `KNOWN_OVERSIZE_FILES`，只减不增） |
+| T1 | `architecture_layers::no_production_file_over_600_lines`（白名单 `KNOWN_OVERSIZE_FILES`，只减不增）；纯声明豁免另由 `pure_declaration_files_really_are_declarations` 守住 |
 | T3 | `architecture_layers::test_module_is_last_in_file`（白名单 `KNOWN_TEST_MODULE_IN_MIDDLE`，只减不增） |
 | T2 / T4 / T5 / T6 / T7 | 无（目标口径，人工评审） |
 

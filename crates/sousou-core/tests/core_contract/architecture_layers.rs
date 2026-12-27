@@ -581,30 +581,33 @@ fn every_migration_file_is_registered_and_included() {
 /// §5.3 的单文件生产代码上限。
 const MAX_PRODUCTION_LINES: usize = 600;
 
-/// §3.3：纯数据 / 纯 trait 文件（只有声明、没有逻辑）的放宽上限。
-const MAX_PURE_DATA_LINES: usize = 1_200;
+/// §3.3：纯声明文件（只有类型 / trait 声明，没有逻辑）**不设行数上限**。
+///
+/// 判据不是行数而是「有没有逻辑」：**最长函数体 ≤ 30 行**（见
+/// `pure_declaration_files_really_are_declarations` 守卫）。
+/// 豁免名单只减不增；新文件想进来，先证明它是纯声明。
+const PURE_DECLARATION_FILES: &[&str] = &["crates/sousou-core/src/traits.rs"];
 
-/// §3.3 的纯数据 / 纯 trait 豁免名单（放宽到 `MAX_PURE_DATA_LINES`）。
-/// 只有「纯类型声明、无逻辑」的文件才可列入；超出 1,200 仍然 fail。
-const PURE_DATA_FILES: &[&str] = &[
-    "crates/sousou-core/src/models.rs",
-    "crates/sousou-core/src/traits.rs",
-    "crates/sousou-core/src/traffic.rs",
-];
+/// 纯声明判据：最长函数体 ≤ 30 行（超过就是有逻辑，按 600 行卡）。
+const MAX_DECLARATION_FN_LINES: usize = 30;
 
-/// 已知超标文件（生产行数按 `#[cfg(test)]` 之前计）。**只减不增。**
+/// 已知超标文件（生产行数 = 总行数 − 所有 `#[cfg(test)] mod` 测试块）。**只减不增。**
 /// 修到 600 以内就删掉对应行；真需要保留时必须在标准里补条款（而不是改这里）。
 const KNOWN_OVERSIZE_FILES: &[&str] = &[
     "crates/sousou-storage/src/pg_redis.rs",
     "crates/sousou-storage/src/memory.rs",
     "crates/sousou-algo/src/pipeline.rs",
+    "crates/sousou-core/src/models.rs",
     "crates/sousou-admin/src/lib.rs",
     "crates/sousou-index/src/engine.rs",
     "crates/sousou-admin/src/console/rankings.rs",
+    "crates/sousou-core/src/traffic.rs",
     "crates/sousou-admin/src/console/bots.rs",
+    "crates/sousou-index/src/lexical.rs",
     "crates/sousou-crawler/src/mtproto_pool.rs",
     "crates/sousou-crawler/src/source_adapters.rs",
     "crates/sousou-crawler/src/scheduler/public_pipeline.rs",
+    "crates/sousou-crawler/src/web_mirror.rs",
     "crates/sousou-bot/src/features/ads/actions.rs",
     "crates/sousou-bot/src/handlers/action_runtime.rs",
     "crates/sousou-admin/src/console/moderation.rs",
@@ -619,12 +622,19 @@ const KNOWN_OVERSIZE_FILES: &[&str] = &[
     "crates/sousou-bot/src/menu/v5_runtime.rs",
 ];
 
-/// 生产行数 = `#[cfg(test)]` 之前的行数（标准 §5.3 的口径：不含 `#[cfg(test)]`）。
+/// 生产行数 = 总行数 − 所有 `#[cfg(test)] mod` 测试块（标准 §5.3 的口径：不含测试模块）。
+///
+/// 2026-12-27 修口径：旧实现「遇到第一个 `#[cfg(test)]` 就截断」会被**测试专用
+/// 函数/常量**上的 `#[cfg(test)]` 误伤（`lexical.rs` 第 64 行 `#[cfg(test)] fn
+/// open_with_grace` → 算成 63 行、实际 970 行；`web_mirror.rs` 第 55 行
+/// `#[cfg(test)] const PAGE_DELAY` → 算成 54 行、实际 859 行）。
+/// 现在只扣 `test_module_blocks` 认出的测试模块块，其余行都算生产。
 fn production_line_count(lines: &[&str]) -> usize {
-    lines
+    let test_lines: usize = test_module_blocks(lines)
         .iter()
-        .position(|l| l.trim_start().starts_with("#[cfg(test)]"))
-        .unwrap_or(lines.len())
+        .map(|(s, e)| e - s + 1)
+        .sum();
+    lines.len().saturating_sub(test_lines)
 }
 
 #[test]
@@ -651,15 +661,14 @@ fn no_production_file_over_600_lines() {
             .to_string_lossy()
             .replace(char::from(92u8), "/");
         let listed = KNOWN_OVERSIZE_FILES.contains(&rel.as_str());
-        let limit = if PURE_DATA_FILES.contains(&rel.as_str()) {
-            MAX_PURE_DATA_LINES
-        } else {
-            MAX_PRODUCTION_LINES
-        };
-        if n > limit && !listed {
-            violations.push(format!("{rel}（{n} 行 > {limit}）"));
+        // §3.3：纯声明文件不设行数上限（判据由 pure_declaration_files_really_are_declarations 守卫）
+        if PURE_DECLARATION_FILES.contains(&rel.as_str()) {
+            continue;
         }
-        if n <= limit && listed {
+        if n > MAX_PRODUCTION_LINES && !listed {
+            violations.push(format!("{rel}（{n} 行 > {MAX_PRODUCTION_LINES}）"));
+        }
+        if n <= MAX_PRODUCTION_LINES && listed {
             stale.push(format!("{rel}（已降到 {n} 行）"));
         }
     }
@@ -672,6 +681,76 @@ fn no_production_file_over_600_lines() {
         stale.is_empty(),
         "KNOWN_OVERSIZE_FILES 里这些文件已降到 {MAX_PRODUCTION_LINES} 行以内，请从白名单删掉：{stale:?}"
     );
+}
+
+/// §3.3：纯声明豁免必须真的「没有逻辑」——最长函数体 ≤ 30 行。
+///
+/// 防止有人把有逻辑的大文件塞进 `PURE_DECLARATION_FILES` 逃避 600 行上限。
+#[test]
+fn pure_declaration_files_really_are_declarations() {
+    let root = workspace_root();
+    for rel in PURE_DECLARATION_FILES {
+        let path = root.join(rel);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            panic!("PURE_DECLARATION_FILES 里的文件不存在: {rel}");
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let longest = longest_fn_body_lines(&lines);
+        assert!(
+            longest <= MAX_DECLARATION_FN_LINES,
+            "PURE_DECLARATION_FILES 里的 {rel} 最长函数体 {longest} 行 > {MAX_DECLARATION_FN_LINES} —— \
+             它有逻辑，不是纯声明；请从豁免名单删掉（按 600 行卡）。"
+        );
+    }
+}
+
+/// 最长函数体行数（跳过 `;` 结尾的 trait 声明；只算有 `{ … }` 体的 fn）。
+fn longest_fn_body_lines(lines: &[&str]) -> usize {
+    let mut longest = 0usize;
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        // fn / pub fn / pub(crate) fn / async fn 等
+        let is_fn = t.starts_with("fn ")
+            || t.starts_with("pub fn ")
+            || t.starts_with("pub(crate) fn ")
+            || t.starts_with("pub(super) fn ")
+            || t.starts_with("async fn ")
+            || t.starts_with("pub async fn ")
+            || t.starts_with("pub(crate) async fn ")
+            || t.starts_with("pub(super) async fn ");
+        if !is_fn {
+            continue;
+        }
+        let mut depth = 0i32;
+        let mut started = false;
+        let mut end = i;
+        for j in i..lines.len() {
+            let mut stop = false;
+            for ch in lines[j].chars() {
+                if !started && ch == ';' {
+                    stop = true;
+                    break;
+                }
+                if ch == '{' {
+                    depth += 1;
+                    started = true;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+            if stop && !started {
+                break;
+            }
+            if started && depth == 0 {
+                end = j;
+                break;
+            }
+        }
+        if started {
+            longest = longest.max(end - i + 1);
+        }
+    }
+    longest
 }
 
 // ---------------------------------------------------------------------------
