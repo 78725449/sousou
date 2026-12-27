@@ -9,7 +9,6 @@ use super::ranking_weights::{
     clamp01, load_algorithm_weights, ranking_weights_from_value,
 };
 use super::audit;
-use super::rankings::today_group_message_counts;
 use super::{ApiResult};
 use axum::extract::State;
 use axum::Json;
@@ -19,6 +18,56 @@ use std::collections::{HashMap, HashSet};
 use sousou_algo::rankings as rank_algo;
 use sousou_core::*;
 use crate::AdminState;
+/// C-4（TD-005）：Bot 群管 `group_events` 里的「今日真实群消息数」。
+///
+/// 返回 `(peer_id → 真实 chat_id, chat_id → 今日消息数)`：只有接了 Bot 群管、
+/// 且看得到 `msg:*` 事件的群才有计数；调用方缺键时回退旧的 3 天 `indexed_documents`
+/// 日均代理（不把「未接入」误当成 0 条消息）。
+pub(super) async fn today_group_message_counts(
+    st: &AdminState,
+    peers: &[&TgPeer],
+    now: DateTime<Utc>,
+) -> (HashMap<i64, i64>, HashMap<i64, i64>) {
+    let settings = st.engine.storage.list_group_settings().await.unwrap_or_default();
+    let mut by_username: HashMap<String, i64> = HashMap::new();
+    let mut known_chats: HashSet<i64> = HashSet::new();
+    for gs in &settings {
+        known_chats.insert(gs.chat_id);
+        if let Some(u) = gs.chat_username.as_deref() {
+            let key = sousou_core::peer_identity::normalize_public_username(u);
+            if !key.is_empty() {
+                by_username.entry(key).or_insert(gs.chat_id);
+            }
+        }
+    }
+    let mut peer_chat: HashMap<i64, i64> = HashMap::new();
+    for p in peers {
+        let by_name = p
+            .username
+            .as_deref()
+            .map(sousou_core::peer_identity::normalize_public_username)
+            .and_then(|k| by_username.get(&k).copied());
+        // 兼容历史行：`chat_id == peer_id`（group_settings_for_peer 的同款兜底）。
+        let chat_id = by_name.or_else(|| known_chats.contains(&p.id).then_some(p.id));
+        if let Some(cid) = chat_id {
+            peer_chat.insert(p.id, cid);
+        }
+    }
+    if peer_chat.is_empty() {
+        return (peer_chat, HashMap::new());
+    }
+    let chat_ids: Vec<i64> = peer_chat.values().copied().collect::<HashSet<_>>().into_iter().collect();
+    let (day_start, _) = sousou_core::beijing_day_bounds(sousou_core::beijing_day(now));
+    let counts = st
+        .engine
+        .storage
+        .count_group_messages_since(&chat_ids, day_start)
+        .await
+        .unwrap_or_default();
+    (peer_chat, counts)
+}
+
+
 
 // ---------------------------------------------------------------------------
 // 四榜算法重算（频道 / 群组 / 视频 / 新秀）

@@ -10,7 +10,7 @@ use sousou_core::*;
 
 use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome};
 
-use super::actions::{
+use super::{
     number_input, text_input, ORDER_CREATE_ID, ORDER_EDIT_ID, ORDER_PAY_ID, ORDER_RECHARGE_ID,
     ORDER_VIEW_ID,
 };

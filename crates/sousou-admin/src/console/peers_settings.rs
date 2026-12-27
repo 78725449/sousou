@@ -2,7 +2,7 @@
 //! 从 peers.rs 拆出，仅在本模块内可见（`pub(super)`），
 //! 对外路径仍由 `console::peers` 与 `console::*` 转出。
 
-use super::peers::group_settings_for_peer;
+use super::group_settings_for_peer;
 use super::{audit, ApiError, ApiResult};
 use axum::{
     extract::{Path, State},

@@ -10,7 +10,7 @@ use sousou_core::*;
 
 use crate::actions::{ActionEnv, ActionPrompt};
 
-use super::actions::{ORDER_CREATE_ID, ORDER_EDIT_ID};
+use super::{ORDER_CREATE_ID, ORDER_EDIT_ID};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct ActionAdFlowState {

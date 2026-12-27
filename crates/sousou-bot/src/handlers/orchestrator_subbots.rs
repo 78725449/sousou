@@ -1,8 +1,8 @@
 //! 子 Bot 监管：定时同步实例、资料巡检、托管 BOT 更新与克隆成功回执。
-//! 与 `orchestrator.rs` 共用唯一启动器 `launch_bot_runtime`（主 Bot / 子 Bot 同一套运行时）。
+//! 启动器 `launch_bot_runtime` 在 `bot_launch.rs`（主 Bot / 子 Bot 同一套运行时）。
 //! 从 handlers.rs 按编排用例纵切。
 
-use super::orchestrator::{launch_bot_runtime, BotLaunchSpec};
+use super::bot_launch::{launch_bot_runtime, BotLaunchSpec};
 use super::*;
 
 /// 子 Bot 同步周期：定时从 `bot_instances` 读取启用实例，动态拉起/停止 polling。
@@ -264,97 +264,4 @@ async fn notify_sub_bot_drift(
         )
         .await;
     }
-}
-
-/// 克隆成功回执 + 使用规则推送（手动转发 Token 与 Telegram Managed Bots 快捷创建共用唯一实现）。
-pub(super) async fn send_clone_success(
-    bot: &TgBot,
-    ctx: &BotRuntimeContext,
-    chat_id: teloxide::types::ChatId,
-    user_id: i64,
-    token: &str,
-    inst: &BotInstance,
-) -> std::result::Result<(), teloxide::RequestError> {
-    let rules = crate::sub_bot::usage_rules(&ctx.brand);
-    let child_bot = crate::profile::bot_for_token(token);
-    let pushed = child_bot
-        .send_message(UserId(user_id as u64), &rules)
-        .await
-        .is_ok();
-    let reply = crate::sub_bot::clone_success_text(&ctx.brand, inst, pushed);
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
-    if let Ok(url) = format!("https://t.me/{}", inst.bot_username).parse() {
-        rows.push(vec![InlineKeyboardButton::url("🤖 打开机器人", url)]);
-    }
-    bot.send_message(chat_id, reply)
-        .parse_mode(ParseMode::Html)
-        .disable_link_preview(true)
-        .reply_markup(InlineKeyboardMarkup::new(rows))
-        .await?;
-    if !pushed {
-        bot.send_message(chat_id, rules).await?;
-    }
-    Ok(())
-}
-
-/// Telegram Managed Bots：用户通过「点击此处」创建受管 BOT 后，系统 BOT 收到 `managed_bot` 更新。
-/// 用 manager 令牌调 `getManagedBotToken` 取 Token 并自动走同一套用户克隆绑定流程。
-pub(super) async fn handle_managed_bot_update(
-    bot: TgBot,
-    value: serde_json::Value,
-    ctx: BotRuntimeContext,
-) -> std::result::Result<(), teloxide::RequestError> {
-    let ctx = live_ctx(ctx).await;
-    if ctx.owner_tg_uid.is_some() {
-        return Ok(());
-    }
-    let Some(ev) = crate::managed_bots::parse_managed_bot_update(&value) else {
-        return Ok(());
-    };
-    let chat_id = teloxide::types::ChatId(ev.creator_uid);
-    let token = match crate::managed_bots::fetch_managed_bot_token(&ctx.endpoint.token, ev.bot_id)
-        .await
-    {
-        Ok(token) => token,
-        Err(e) => {
-            warn!("managed bot @{} token fetch failed: {e}", ev.bot_username);
-            let _ = bot
-                .send_message(
-                    chat_id,
-                    format!(
-                        "❌ 机器人 @{} 创建成功，但平台获取 Token 失败：{e}
-请改用手动方式：把 @BotFather 的 Token 消息转发给我。",
-                        ev.bot_username
-                    ),
-                )
-                .await;
-            return Ok(());
-        }
-    };
-    let system_usernames = ctx.platform_bot_directory().await.system_usernames;
-    match crate::sub_bot::bind_bot_instance(
-        &ctx.engine,
-        crate::sub_bot::BindScope::UserClone,
-        &token,
-        None,
-        Some(ev.creator_uid),
-        &system_usernames,
-        Some(&ctx.endpoint.username),
-    )
-    .await
-    {
-        Ok(inst) => {
-            let _ = send_clone_success(&bot, &ctx, chat_id, ev.creator_uid, &token, &inst).await;
-        }
-        Err(e) => {
-            warn!("managed bot @{} bind failed: {e}", ev.bot_username);
-            let _ = bot
-                .send_message(
-                    chat_id,
-                    format!("❌ 机器人 @{} 绑定失败：{e}", ev.bot_username),
-                )
-                .await;
-        }
-    }
-    Ok(())
 }

@@ -1,10 +1,6 @@
-//! 频道 / 群组主体管理：运营列表、设置、认领与快速处置。
+//! 频道 / 群组主体管理：运营列表与主体快照。
 //! 从 console.rs 按主体管理用例纵切，路由继续由 console::console_routes 挂载。
-//! 设置/认领/快速处置三个 handler 已搬到 `peers_settings.rs`，此处转出保持对外路径不变。
-
-pub(super) use super::peers_settings::{
-    admin_claim_peer, admin_quick_peer, admin_update_peer_settings,
-};
+//! 设置/认领/快速处置三个 handler 在 `peers_settings.rs`。
 
 use super::{
     channel_names_map, doc_kinds_for_collection, peer_lifecycle_status, profile_json,
@@ -387,59 +383,4 @@ pub(super) async fn admin_list_peers(
         "channels": channels_set.into_iter().collect::<Vec<_>>(),
         "sources": sources_set.into_iter().map(|u| u.to_string()).collect::<Vec<_>>(),
     })))
-}
-
-
-/// 以主体（TgPeer.id）解析对应的 Bot 群设置：公开用户名是规范 join key，
-/// 找不到时再退回按会话 ID 直查（兼容尚无用户名的历史行）。
-pub(super) async fn group_settings_for_peer(
-    storage: &dyn sousou_core::StorageRepository,
-    peer_id: i64,
-) -> Option<GroupSettings> {
-    if let Some(peer) = storage.get_peer(peer_id).await.ok().flatten() {
-        if let Some(uname) = peer.username.as_deref() {
-            if let Some(gs) = storage
-                .find_group_settings_by_username(uname)
-                .await
-                .ok()
-                .flatten()
-            {
-                return Some(gs);
-            }
-        }
-    }
-    storage.get_group_settings(peer_id).await.ok().flatten()
-}
-
-pub(super) fn submission_capabilities(gs: Option<&GroupSettings>) -> Vec<Value> {
-    let flag = |key: &str, label: &str, on: bool| json!({ "key": key, "label": label, "on": on });
-    match gs {
-        Some(g) => {
-            let cap = |key: &str| g.capabilities.get(key).and_then(Value::as_bool);
-            vec![
-                flag("group_search", "群内搜索", cap("group_search").unwrap_or(g.search_enabled && g.trigger_mode != "off")),
-                flag("self_promo", "自荐", cap("self_promo").unwrap_or(g.self_promo_enabled)),
-                flag("timed_ads", "定时广告", g.timed_ads.is_some()),
-                flag("welcome", "欢迎语", g.welcome_config.is_some()),
-                flag("captcha", "入群验证", g.captcha_enabled),
-                flag("ad_top", "置顶广告", cap("ad_top").unwrap_or(false)),
-                flag("cross_promo", "互推", cap("cross_promo").unwrap_or(false)),
-                flag("boost", "助力", cap("boost").unwrap_or(false)),
-            ]
-        }
-        None => Vec::new(),
-    }
-}
-
-pub(super) fn merge_submission_snapshot(existing: &Value, fallback: Value) -> Value {
-    let mut out = match existing {
-        Value::Object(map) => map.clone(),
-        _ => serde_json::Map::new(),
-    };
-    if let Value::Object(fb) = fallback {
-        for (k, v) in fb {
-            out.entry(k).or_insert(v);
-        }
-    }
-    Value::Object(out)
 }

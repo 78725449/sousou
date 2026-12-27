@@ -1,8 +1,6 @@
 //! Atomic ad actions. Handlers own validation and data access; Telegram
 //! delivery and session storage remain in `handlers/action_runtime.rs`.
 
-use sousou_core::action::{ActionInputField, InputSource, ValueKind};
-
 use crate::actions::ActionRegistry;
 
 use super::ads_keywords::{
@@ -15,19 +13,6 @@ use super::ads_orders::{
     order_pay, order_pay_def, order_recharge, order_recharge_def, order_view, order_view_def,
 };
 use super::ads_slots::{slots_query, slots_query_def};
-
-pub const SLOTS_QUERY_ID: &str = "ads.slots.query";
-pub const ORDER_CREATE_ID: &str = "ads.order.create";
-pub const ORDER_EDIT_ID: &str = "ads.order.edit_creative";
-pub const ORDER_VIEW_ID: &str = "ads.order.view";
-pub const ORDER_PAY_ID: &str = "ads.order.pay";
-pub const ORDER_RECHARGE_ID: &str = "ads.order.recharge";
-pub const KEYWORD_HOT_QUERY_ID: &str = "ads.keyword.hot.query";
-pub const KEYWORD_EXPIRING_QUERY_ID: &str = "ads.keyword.expiring.query";
-pub const KEYWORD_VIEW_ID: &str = "ads.keyword.view";
-pub const KEYWORD_QUOTE_ID: &str = "ads.keyword.quote";
-pub const KEYWORD_BUY_ID: &str = "ads.keyword.buy";
-pub const KEYWORD_REMINDER_SET_ID: &str = "ads.keyword.reminder.set";
 
 pub fn register(registry: &mut ActionRegistry) {
     registry.register(slots_query_def(), slots_query);
@@ -44,23 +29,12 @@ pub fn register(registry: &mut ActionRegistry) {
     registry.register(keyword_reminder_set_def(), keyword_reminder_set);
 }
 
-pub(super) fn number_input(key: &str, label: &str, required: bool, sources: &[InputSource]) -> ActionInputField {
-    ActionInputField {
-        key: key.into(), label: label.into(), kind: ValueKind::Number, required,
-        allowed_sources: sources.to_vec(),
-    }
-}
-
-pub(super) fn text_input(key: &str, label: &str, required: bool, sources: &[InputSource]) -> ActionInputField {
-    ActionInputField {
-        key: key.into(), label: label.into(), kind: ValueKind::Text, required,
-        allowed_sources: sources.to_vec(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::{
+        KEYWORD_HOT_QUERY_ID, KEYWORD_QUOTE_ID, KEYWORD_REMINDER_SET_ID, KEYWORD_VIEW_ID,
+        ORDER_CREATE_ID, ORDER_EDIT_ID, ORDER_PAY_ID, SLOTS_QUERY_ID,
+    };
     use crate::actions::{ActionEnv, ActionInput, ActionOutcome};
     use sousou_core::*;
     use sousou_core::AdsSlotsStore;

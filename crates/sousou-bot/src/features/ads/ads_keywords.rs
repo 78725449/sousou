@@ -13,7 +13,7 @@ use sousou_core::*;
 
 use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome};
 
-use super::actions::{
+use super::{
     number_input, text_input, KEYWORD_BUY_ID, KEYWORD_EXPIRING_QUERY_ID, KEYWORD_HOT_QUERY_ID,
     KEYWORD_QUOTE_ID, KEYWORD_REMINDER_SET_ID, KEYWORD_VIEW_ID,
 };

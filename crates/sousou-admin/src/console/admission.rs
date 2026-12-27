@@ -5,7 +5,7 @@ use super::{
     audit, channel_names_map, enqueue_notify, profile_json, review_lifecycle_status,
     user_profiles_map, ApiError, ApiResult,
 };
-use super::peers::{merge_submission_snapshot, submission_capabilities};
+use super::{merge_submission_snapshot, submission_capabilities};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},

@@ -12,7 +12,7 @@ pub fn definitions() -> Vec<VariableDef> {
             key: "广告位".into(),
             title: "广告位".into(),
             description: String::new(),
-            producer_action: ActionId::new(super::actions::SLOTS_QUERY_ID),
+            producer_action: ActionId::new(super::SLOTS_QUERY_ID),
             producer_inputs: BTreeMap::new(),
             pagination: false,
             fields: vec![
@@ -25,7 +25,7 @@ pub fn definitions() -> Vec<VariableDef> {
                 layout: VariableTemplateLayout { columns: Some(1), max_items: Some(20), max_rows: Some(20) },
                 label_field: Some("title".into()),
                 target: VariableTemplateTarget::Action {
-                    action_id: ActionId::new(super::actions::ORDER_CREATE_ID),
+                    action_id: ActionId::new(super::ORDER_CREATE_ID),
                     input_bindings: BTreeMap::from([(
                         "slot_id".into(),
                         VariableInputBinding::ItemField { key: "slot_id".into() },
@@ -37,7 +37,7 @@ pub fn definitions() -> Vec<VariableDef> {
             key: "广告关键词".into(),
             title: "广告关键词".into(),
             description: String::new(),
-            producer_action: ActionId::new(super::actions::KEYWORD_HOT_QUERY_ID),
+            producer_action: ActionId::new(super::KEYWORD_HOT_QUERY_ID),
             producer_inputs: BTreeMap::new(),
             pagination: false,
             fields: vec![
@@ -49,7 +49,7 @@ pub fn definitions() -> Vec<VariableDef> {
                 layout: VariableTemplateLayout { columns: Some(2), max_items: Some(10), max_rows: Some(5) },
                 label_field: Some("keyword".into()),
                 target: VariableTemplateTarget::Action {
-                    action_id: ActionId::new(super::actions::KEYWORD_VIEW_ID),
+                    action_id: ActionId::new(super::KEYWORD_VIEW_ID),
                     input_bindings: BTreeMap::from([(
                         "keyword".into(),
                         VariableInputBinding::ItemField { key: "keyword".into() },
@@ -61,7 +61,7 @@ pub fn definitions() -> Vec<VariableDef> {
             key: "到期关键词".into(),
             title: "到期关键词".into(),
             description: String::new(),
-            producer_action: ActionId::new(super::actions::KEYWORD_EXPIRING_QUERY_ID),
+            producer_action: ActionId::new(super::KEYWORD_EXPIRING_QUERY_ID),
             producer_inputs: BTreeMap::new(),
             pagination: false,
             fields: vec![
@@ -74,7 +74,7 @@ pub fn definitions() -> Vec<VariableDef> {
                 layout: VariableTemplateLayout { columns: Some(2), max_items: Some(6), max_rows: Some(3) },
                 label_field: Some("keyword".into()),
                 target: VariableTemplateTarget::Action {
-                    action_id: ActionId::new(super::actions::KEYWORD_VIEW_ID),
+                    action_id: ActionId::new(super::KEYWORD_VIEW_ID),
                     input_bindings: BTreeMap::from([(
                         "keyword".into(),
                         VariableInputBinding::ItemField { key: "keyword".into() },

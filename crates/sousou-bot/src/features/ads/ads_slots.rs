@@ -11,7 +11,7 @@ use sousou_core::ids::ActionId;
 
 use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome};
 
-use super::actions::SLOTS_QUERY_ID;
+use super::SLOTS_QUERY_ID;
 
 pub(super) fn slots_query_def() -> ActionDef {
     ActionDef {
