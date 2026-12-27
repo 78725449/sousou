@@ -1,7 +1,7 @@
 //! Channel 1：`https://t.me/s/{username}` 的无状态 HTTP 抓取器（`WebMirrorScraper`）与
 //! 翻页主流程（首屏 / 历史翻页 / 定向回填）。
 //!
-//! 2026-12-27 按概念拆分（docs/code-quality-standard.md §5.3 的 600 生产行上限）：
+//! 2026-12-27 按概念拆分（docs/code-quality-standard.md §5.3 T1：HTML 解析是一个独立概念）：
 //! - `web_mirror_parse`：HTML 解析（频道卡片 / 单条消息 / 选择器 / 计数与容量换算）。
 //!
 //! 解析层的项在下面 `pub use` 转出，**对外路径保持不变**

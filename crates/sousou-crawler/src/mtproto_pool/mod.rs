@@ -1,7 +1,7 @@
 //! MTProto 账号池本体：`MtprotoAccountPool`（Channel 2 相似频道裂变 + Channel 3 私密群 resident 池）
 //! 与租约编排（`acquire_lease*` / `release_lease` / 租约记账 helper）。
 //!
-//! 2026-12-27 按概念拆分（docs/code-quality-standard.md §5.3 的 600 生产行上限）：
+//! 2026-12-27 按概念拆分（docs/code-quality-standard.md §5.3 T1：一个文件里多个可独立命名的概念）：
 //! - `mtproto_roles`：角色概念（`ROLE_*` / `AccountRole` / `normalize_account_roles` / `account_has_role`）；
 //! - `mtproto_leases`：租约数据结构（`AccountLease` / `ActiveMtprotoSlot` / `ActiveLease`）；
 //! - `mtproto_update`：C-1 实时 update 消费链路（删除/编辑 → 增量同步缓冲）。

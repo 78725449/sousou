@@ -3,7 +3,7 @@
 //! 适配器只产出统一候选（DiscoveryLink），不直接入库、不建索引、不影响搜索展示；
 //! 第三方执行全部经 `MtprotoAccountPool` 的 executor 租约，失败释放租约并回写账号状态。
 //!
-//! 2026-12-27 按来源拆分（docs/code-quality-standard.md §5.3 的 600 生产行上限）：
+//! 2026-12-27 按来源拆分（docs/code-quality-standard.md §5.3 T1：一个文件里多个可独立命名的概念）：
 //! - `source_snowball`：`SnowballSource`（已抓取内容的公开用户名 → 候选）；
 //! - `source_similar`：`SimilarChannelsSource`（MTProto 官方推荐 → 候选）；
 //! - `source_keyword`：`KeywordSearchSource`（HTTP URL 模板 → 候选）；

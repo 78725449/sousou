@@ -2,8 +2,8 @@
 //! 解析成 `WebMirrorCrawlOutput` / `IndexedDocument`（选择器、消息阶段函数、计数与容量换算）。
 //!
 //! 由 `web_mirror.rs`（父模块）`mod web_mirror_parse;` 挂载，再把用到的项转出到本模块。
-//! 拆分理由（docs/code-quality-standard.md §5.3）：父文件超过 600 生产行上限，
-//! 「解析」这一概念独立成文件后，父文件只剩 `WebMirrorScraper` 与取页/翻页主流程。
+//! 拆分理由（docs/code-quality-standard.md §5.3 T1）：「解析」是一个可独立命名的概念，
+//! 独立成文件后父文件只剩 `WebMirrorScraper` 与取页/翻页主流程。
 
 use std::collections::HashSet;
 

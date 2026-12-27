@@ -1,6 +1,6 @@
 //! 内存后端的搜索日志：`MemSearchLog` / `MemSearchLogExt` 结构 + 5 个 `push_memory_search_log*` 写入函数。
 //!
-//! §3.3 / §5.3 T2：与「内存存储核心」不是一个概念，单独成文件。
+//! §3.3 / §5.3 T1：与「内存存储核心」不是一个概念，单独成文件。
 
 use super::*;
 

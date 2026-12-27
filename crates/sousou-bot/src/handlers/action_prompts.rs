@@ -1,6 +1,6 @@
 //! 通用 `PendingActionSession` 的生命周期：保存提示、发送提示、消费用户下一条输入。
 //!
-//! 从 `handlers/action_runtime.rs` 按职责纵切（§5.3 T1/T2）：这里只回答
+//! 从 `handlers/action_runtime.rs` 按概念拆分（§5.3 T1）：这里只回答
 //! 「动作等待用户输入时怎么存、怎么发、怎么续」，不构造 `ActionEnv`、不做投递分支
 //! （投递在 `handlers/action_delivery.rs`）。
 

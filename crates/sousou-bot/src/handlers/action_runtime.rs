@@ -4,7 +4,7 @@
 //! place that turns them into Telegram edits/sends and that stores generic
 //! `PendingActionSession`s. It contains no business/domain branches.
 //!
-//! 按职责纵切（§5.3 T1/T2）：本文件只做「派发」（回调/消息 → `ActionEnv` → 执行动作）
+//! 按概念拆分（§5.3 T1）：本文件只做「派发」（回调/消息 → `ActionEnv` → 执行动作）
 //! 与领域端口的 Telegram 实现；投递在 `handlers/action_delivery.rs`，提示会话在
 //! `handlers/action_prompts.rs`，两者的 `pub(crate)` 入口由本文件原路径转出
 //! （`handlers::action_runtime::XXX` 调用点不变）。

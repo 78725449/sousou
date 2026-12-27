@@ -1,6 +1,6 @@
 //! `ActionOutcome` → Telegram 投递：把中性结果渲染成 edit / send / 弹窗 / 页面。
 //!
-//! 从 `handlers/action_runtime.rs` 按职责纵切（§5.3 T1/T2）：这里只回答
+//! 从 `handlers/action_runtime.rs` 按概念拆分（§5.3 T1）：这里只回答
 //! 「结果怎么送到 Telegram」，不构造 `ActionEnv`、不跑动作、不存会话。
 //! `deliver_callback` 与 `deliver_message` 共用 `cancel_markup`。
 

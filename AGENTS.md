@@ -62,7 +62,7 @@
 
 ## 3. 架构约定（泛化与扩展）
 
-- **crate 内部布局与设计规范见 `docs/code-quality-standard.md`（2026-12-27 冻结）**：四层模型、标准目录布局（域型 / 端口型 / 阶段型 / 插件型）、依赖与导入规则、文件内部顺序、体量上限（文件 600 行 / 函数 120 行 / 参数 7）、新代码落位决策、禁止事项。**新增代码按该文落位**。
+- **crate 内部布局与设计规范见 `docs/code-quality-standard.md`（2026-12-27 冻结）**：四层模型、标准目录布局（域型 / 端口型 / 阶段型 / 插件型）、依赖与导入规则、文件内部顺序、按概念拆分（不按行数）、新代码落位决策、禁止事项。**新增代码按该文落位**。
 - 四类扩展契约：`VerticalProfile`（垂类）、`SourceAdapter` / `Resolver`（采集源）、`RankingStage` / `FeatureProvider`（排序阶段）、数据驱动维度（`categories` / `facets` / `quick_filters`）。
 - 插件注册用**编译期静态分派 + 配置开关**；不做动态热加载 / WASM 插件（除非明确立项）。
 - 索引文档必须写 `profile_version`；新字段走 **additive migration + 双写 + 回填**，不直接删旧列。

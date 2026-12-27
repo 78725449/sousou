@@ -13,7 +13,7 @@ pub(crate) use sqlx::{Connection, PgPool, Row};
 pub(crate) use std::collections::HashMap;
 pub(crate) use std::time::Duration;
 
-// 按概念拆出的子模块（§5.3 T2）：迁移 / 跨域共享行映射
+// 按概念拆出的子模块（§5.3 T1）：迁移 / 跨域共享行映射
 mod migrations;
 mod rows;
 use rows::*;

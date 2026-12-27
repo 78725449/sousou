@@ -152,7 +152,7 @@ fn preview_var_list(values: &std::collections::BTreeMap<String, String>) -> Vec<
     out
 }
 
-/// 预览/模拟请求（§5.3 T5：参数超 7 个用 `XxxRequest` struct，不用 `#[allow]`）。
+/// 预览/模拟请求（§5.3 T4：位置参数过多用 `XxxRequest` struct，不用 `#[allow]`）。
 ///
 /// 同一份请求喂给 5 个入口：`preview_bot_menu_root` / `preview_bot_menu_page_outcome` /
 /// `preview_action_outcome` / `simulate_bot_message` / `simulate_bot_search_callback`。

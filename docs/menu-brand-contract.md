@@ -202,7 +202,7 @@ async fn list_bot_menu_bindings(&self) -> Result<Vec<(String, i64)>>;
 ### 9.1 bot `admin_api` 预览/模拟函数签名（2026-12-28：统一收进 `PreviewRequest`）
 
 > 原先 5 个函数各带 8~13 个位置参数，靠 `#[allow(clippy::too_many_arguments)]` 掩盖
-> （`docs/code-quality-standard.md` §5.3 T5 / §7 反模式）。现在公共参数收进 `PreviewRequest`，
+> （`docs/code-quality-standard.md` §5.3 T4 / §7 反模式）。现在公共参数收进 `PreviewRequest`，
 > 5 个 `#[allow]` 全部删除；`PreviewRequest` 经 `admin_api` 导出（`admin_api` 符号 16 个）。
 
 ```rust

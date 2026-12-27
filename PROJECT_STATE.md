@@ -70,7 +70,7 @@
 
 - **菜单编排（Stage 9 现状）**：新增业务功能只在 `features/<domain>/` 注册动作与变量声明（`ActionRegistry` + `VariableDef`）；`MenuDoc::validate(catalog)` 是唯一校验入口（publish 必须零违约）；`menu/runtime` 只消费 `MenuDoc + OrchestrationCatalog + ActionRegistry`。应用代码严禁引入默认页面或正文模板。
 - **四榜两套消费口径核对**：后台四榜 = 频道群组 / 内容索引数据面直读（`peers/manage`、`collection-items`），Bot/MiniApp = `ranking_snapshots` 算法快照；深研榜单链路时核对状态过滤、只读列与排序定义不漂移，并补一致性验证。
-- **大文件拆分候选**：白名单以 `architecture_layers.rs::KNOWN_OVERSIZE_FILES`（11 条）为唯一清单；先按 `docs/code-quality-standard.md` §5.3 拆分前三问判断，**无概念可拆的登记白名单 + `docs/tech-debt.md` 写理由**（600 行是闸门不是依据）。
+- **拆分**：按 `docs/code-quality-standard.md` §5.3 拆分三问判断（≥2 个可独立命名的概念才拆；**行数不是拆分依据**）。大文件候选见 `docs/tech-debt.md`。
 
 ## 验证入口
 

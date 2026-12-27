@@ -115,7 +115,7 @@
   G-12 工具链固定）与一张差距表。重写后的标准按「不记录现状与差距」原则删了这两节，但**其余项从未被别处接住**：
   - 2026-12-27 实测仍然是「未做」的状态：CI 只有 `payments` / `storage` / `frontend` 三个 job（6 个 crate 不在 CI 编译）、
     CI 只查 2/21 个 JS 文件、没有 `rust-toolchain.toml`、CI 不跑 clippy、仓库不是 rustfmt-clean。
-  - 唯一新落地的是 G-09 的**文件体量守卫**（`architecture_layers::no_production_file_over_600_lines`，白名单 `KNOWN_OVERSIZE_FILES`）。
+  - 2026-12-28：G-09 文件体量守卫（`no_production_file_over_600_lines` + `KNOWN_OVERSIZE_FILES` 白名单 + `PURE_DECLARATION_FILES` 纯声明豁免）已随「标准去掉行数阈值」一并删除；§5.3 改为纯概念判定（拆分三问 T1–T6），不再有体量上限。
 - **影响**：这些缺口从「有编号可追踪」变成「口头存在」——没有编号就没法在工单/提交里引用，也容易在下一轮
   优先度排序时被漏掉。
 - **处理方向**：二选一。① 把仍然有效的项搬进本文（按 TD 编号）或 `docs/code-quality-standard.md` 之外的
@@ -123,23 +123,19 @@
   从标准里删掉对应措辞。**不要**让「标准里有要求、没人检查、也没有编号追踪」的状态继续。
 - **已确认仍待做（供参考）**：CI 扩面（workspace job）、`rust-toolchain.toml` 固定工具链、JS 全量 `node --check`、
   storage 按域拆（`pg_redis.rs` 8,312 / `memory.rs` 6,007 生产行）、algo `pipeline.rs` 拆阶段（2,336 生产行）、
-  admin `lib.rs` 拆路由（1,540 生产行 / 35 handler）、函数体量守卫（>120 行）、端口域顺序守卫。
+  admin `lib.rs` 拆路由（1,540 生产行 / 35 handler）、端口域顺序守卫。
 - **已确认不需要/不建议**：全量 `cargo fmt`（基线非 clean，会污染 diff）、`cargo clippy -D warnings` 全量
   收敛（现有 `#[allow]` 24 处 / 11 文件，可留作技术债逐文件处理）。
 - **2026-12-27 实测的「标准里尚无机器检查的条款」（从标准里搬过来，避免标准记现状）**：
   | 标准条款 | 闸门 | 现状快照（2026-12-27） |
   |---|---|---|
-  | §5.3 单文件 600 生产行 | ✅ `architecture_layers::no_production_file_over_600_lines`（白名单 `KNOWN_OVERSIZE_FILES`，只减不增）| **2026-12-28 快照：11 个白名单文件超标**（上一轮 22 → 拆掉 `admin/console/{bots,rankings,moderation,peers}` 4 个 + `crawler/{mtproto_pool,source_adapters,web_mirror,scheduler/public_pipeline}` 4 个后清零 9 条；本轮再按 §5.3 T2 拆 `storage/pg/mod.rs` 1,108 → `migrations.rs` 205 + `rows.rs` 259 + `mod.rs` 293（25 个单域 `row_to_*` 回各域）+ `storage/memory/mod.rs` 732 → `seed.rs` 179 + `search_logs.rs` 197 + `mod.rs` 378（生产行），清零 2 条；`sousou-index/src/lexical.rs` 仍 1,303 未拆）。剩余 11 个按新 §5.3 逐条写明「为什么不能拆」或按概念拆：`algo/pipeline.rs` 2,336、`core/{models 704,traffic 1,098,earning 718,source 691,index_contract 660,config 653}`、`admin/lib.rs` 1,540、`admin/console/mod.rs` 622、`index/{engine 1,357,lexical 1,303}` |
-  | §5.3 单函数 120 行 | ❌ 无 | 53 个函数 >120 行（最大 `list_group_settings_by_owner` 633；`handle_message` 619）|
-  | §5.3 参数 ≤7 | ❌ 无（`clippy::too_many_arguments` 未入 CI）| `#[allow(clippy::too_many_arguments)]` 24 处 / 11 文件；trait 里 `record_search_log` 9 参、`record_search_log_ext` 14 参 |
-  | §5.3 单 trait 50 方法 | ❌ 无 | `StorageRepository` 284 方法（`traits.rs` 1,070 生产行）；纯 trait 豁免上限 1,200 |
-  | §5.3 单文件 `pub` 导出 ≤40 | ❌ 无 | — |
+  | §5.3 行数/函数/参数/导出上限 | —（2026-12-28 已删）| 标准不再有数字阈值：§5.3 改为纯概念判定（拆分三问 + T1–T6）。原 600 行守卫与白名单已删。状态快照留在此处供对齐阶段参考：11 个文件 >600 生产行、53 个函数 >120 行、`#[allow(clippy::too_many_arguments)]` 24 处、`StorageRepository` 284 方法 |
   | §3.3 storage 按域拆 `pg/*.rs` + `memory/*.rs` | ❌ 无（目标态）| 仍为 `pg_redis.rs` / `memory.rs` 两个单文件 |
   | §3.5 algo `pipeline/` 按阶段拆 | ❌ 无（目标态）| 仍为 `pipeline.rs` 2,336 生产行 |
   | §3.7 admin `routes/` 拆出 | ❌ 无（目标态）| `lib.rs` 1,540 生产行，含 35 个 `async fn`（payments / dashboard handler）|
   | §4 跨 crate 只走 `pub use` | ❌ 无 | `pub mod`：core 43 / bot 24 / algo 15 / crawler 15 / index 15 / admin 4；跨 crate 深路径引用 12 处 |
   | §3.8 例外：`golden_video.rs` / 4 crate 无 `tests/` | — | 仍在（标准 §3.8 已按「既有豁免」登记）|
-- **关联**：`docs/code-quality-standard.md` §5.3 / §10、`docs/architecture-target.md` §10。
+- **关联**：`docs/code-quality-standard.md` §5.3 / §10、`docs/architecture-target.md` §10；2026-12-28 标准删除体量数字阈值（见上方「已删」行）。
 
 ## 二、挂起 / 待外部条件
 

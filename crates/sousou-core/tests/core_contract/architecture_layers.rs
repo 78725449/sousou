@@ -575,196 +575,18 @@ fn every_migration_file_is_registered_and_included() {
 }
 
 // ---------------------------------------------------------------------------
-// 2026-12-27：§5.3 体量阈值的机器检查（docs/code-quality-standard.md §5.3）
-//
-// 标准 §1 第 6 条：「边界必须可执行 —— 写了边界就要有测试证明它被守住」。
-// §5.3 的文件体量阈值此前只有文字没有检查，这个测试把它变成闸门：
-//   * 白名单 = 目前已知的超标文件（只减不增，修好一条删一条）；
-//   * 新文件超 600 生产行（按 `#[cfg(test)]` 之前计）直接 fail；
-//   * 白名单里的文件若已降到 600 以内，也必须删条目（防名单只增不减）。
-// ---------------------------------------------------------------------------
-
-/// §5.3 的单文件生产代码上限。
-const MAX_PRODUCTION_LINES: usize = 600;
-
-/// §3.3：纯声明文件（只有类型 / trait 声明，没有逻辑）**不设行数上限**。
-///
-/// 判据不是行数而是「有没有逻辑」：**最长函数体 ≤ 30 行**（见
-/// `pure_declaration_files_really_are_declarations` 守卫）。
-/// 豁免名单只减不增；新文件想进来，先证明它是纯声明。
-const PURE_DECLARATION_FILES: &[&str] = &["crates/sousou-core/src/traits/mod.rs"];
-
-/// 纯声明判据：最长函数体 ≤ 30 行（超过就是有逻辑，按 600 行卡）。
-const MAX_DECLARATION_FN_LINES: usize = 30;
-
-/// 已知超标文件（生产行数 = 总行数 − 所有 `#[cfg(test)] mod` 测试块）。
-///
-/// §5.3：**600 行是上限（闸门），不是拆分依据**。超限先按 T2 找「可独立命名的概念」——
-/// 有概念 → 按概念拆；没有（单一职责的大文件）→ 可以保留在名单里，
-/// 并在 `docs/tech-debt.md` 写明「为什么不能拆」。
-/// 修到 600 以内就删掉对应行（守卫会报 stale）；**禁止为凑行数而拆**。
-const KNOWN_OVERSIZE_FILES: &[&str] = &[
-    "crates/sousou-algo/src/pipeline.rs",
-    "crates/sousou-core/src/models.rs",
-    "crates/sousou-admin/src/lib.rs",
-    "crates/sousou-index/src/engine.rs",
-    "crates/sousou-index/src/lexical.rs",
-    "crates/sousou-core/src/traffic.rs",
-    "crates/sousou-core/src/earning.rs",
-    "crates/sousou-core/src/source.rs",
-    "crates/sousou-core/src/index_contract.rs",
-    "crates/sousou-core/src/config.rs",
-    "crates/sousou-admin/src/console/mod.rs",
-];
-
-/// 生产行数 = 总行数 − 所有 `#[cfg(test)] mod` 测试块（标准 §5.3 的口径：不含测试模块）。
-///
-/// 2026-12-27 修口径：旧实现「遇到第一个 `#[cfg(test)]` 就截断」会被**测试专用
-/// 函数/常量**上的 `#[cfg(test)]` 误伤（`lexical.rs` 第 64 行 `#[cfg(test)] fn
-/// open_with_grace` → 算成 63 行、实际 970 行；`web_mirror.rs` 第 55 行
-/// `#[cfg(test)] const PAGE_DELAY` → 算成 54 行、实际 859 行）。
-/// 现在只扣 `test_module_blocks` 认出的测试模块块，其余行都算生产。
-fn production_line_count(lines: &[&str]) -> usize {
-    let test_lines: usize = test_module_blocks(lines)
-        .iter()
-        .map(|(s, e)| e - s + 1)
-        .sum();
-    lines.len().saturating_sub(test_lines)
-}
-
-#[test]
-fn no_production_file_over_600_lines() {
-    let root = workspace_root();
-    let crates_dir = root.join("crates");
-    let Ok(rd) = std::fs::read_dir(&crates_dir) else { return };
-    let mut files: Vec<PathBuf> = Vec::new();
-    for entry in rd.flatten() {
-        let src = entry.path().join("src");
-        if src.is_dir() {
-            collect_rs_files(&src, &mut files);
-        }
-    }
-    let mut violations: Vec<String> = Vec::new();
-    let mut stale: Vec<String> = Vec::new();
-    for f in &files {
-        let Ok(text) = std::fs::read_to_string(f) else { continue };
-        let lines: Vec<&str> = text.lines().collect();
-        let n = production_line_count(&lines);
-        let rel = f
-            .strip_prefix(&root)
-            .unwrap_or(f)
-            .to_string_lossy()
-            .replace(char::from(92u8), "/");
-        let listed = KNOWN_OVERSIZE_FILES.contains(&rel.as_str());
-        // §3.3：纯声明文件不设行数上限（判据由 pure_declaration_files_really_are_declarations 守卫）
-        if PURE_DECLARATION_FILES.contains(&rel.as_str()) {
-            continue;
-        }
-        if n > MAX_PRODUCTION_LINES && !listed {
-            violations.push(format!("{rel}（{n} 行 > {MAX_PRODUCTION_LINES}）"));
-        }
-        if n <= MAX_PRODUCTION_LINES && listed {
-            stale.push(format!("{rel}（已降到 {n} 行）"));
-        }
-    }
-    assert!(
-        violations.is_empty(),
-        "新增了超过 {MAX_PRODUCTION_LINES} 生产行的文件（docs/code-quality-standard.md §5.3）：{violations:?}\n\
-         修复：先按 T2 找「可独立命名的概念」——有概念就按概念拆；\n\
-         没有概念（单一职责的大文件）→ 登记进 KNOWN_OVERSIZE_FILES，并在 docs/tech-debt.md 写明「为什么不能拆」。\n\
-         禁止为凑行数而拆（按行号切 / 按函数个数均分 / 拆出「其余部分」）。"
-    );
-    assert!(
-        stale.is_empty(),
-        "KNOWN_OVERSIZE_FILES 里这些文件已降到 {MAX_PRODUCTION_LINES} 行以内，请从白名单删掉：{stale:?}"
-    );
-}
-
-/// §3.3：纯声明豁免必须真的「没有逻辑」——最长函数体 ≤ 30 行。
-///
-/// 防止有人把有逻辑的大文件塞进 `PURE_DECLARATION_FILES` 逃避 600 行上限。
-#[test]
-fn pure_declaration_files_really_are_declarations() {
-    let root = workspace_root();
-    for rel in PURE_DECLARATION_FILES {
-        let path = root.join(rel);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            panic!("PURE_DECLARATION_FILES 里的文件不存在: {rel}");
-        };
-        let lines: Vec<&str> = text.lines().collect();
-        let longest = longest_fn_body_lines(&lines);
-        assert!(
-            longest <= MAX_DECLARATION_FN_LINES,
-            "PURE_DECLARATION_FILES 里的 {rel} 最长函数体 {longest} 行 > {MAX_DECLARATION_FN_LINES} —— \
-             它有逻辑，不是纯声明；请从豁免名单删掉（按 600 行卡）。"
-        );
-    }
-}
-
-/// 最长函数体行数（跳过 `;` 结尾的 trait 声明；只算有 `{ … }` 体的 fn）。
-fn longest_fn_body_lines(lines: &[&str]) -> usize {
-    let mut longest = 0usize;
-    for (i, l) in lines.iter().enumerate() {
-        let t = l.trim_start();
-        // fn / pub fn / pub(crate) fn / async fn 等
-        let is_fn = t.starts_with("fn ")
-            || t.starts_with("pub fn ")
-            || t.starts_with("pub(crate) fn ")
-            || t.starts_with("pub(super) fn ")
-            || t.starts_with("async fn ")
-            || t.starts_with("pub async fn ")
-            || t.starts_with("pub(crate) async fn ")
-            || t.starts_with("pub(super) async fn ");
-        if !is_fn {
-            continue;
-        }
-        let mut depth = 0i32;
-        let mut started = false;
-        let mut end = i;
-        for j in i..lines.len() {
-            let mut stop = false;
-            for ch in lines[j].chars() {
-                if !started && ch == ';' {
-                    stop = true;
-                    break;
-                }
-                if ch == '{' {
-                    depth += 1;
-                    started = true;
-                } else if ch == '}' {
-                    depth -= 1;
-                }
-            }
-            if stop && !started {
-                break;
-            }
-            if started && depth == 0 {
-                end = j;
-                break;
-            }
-        }
-        if started {
-            longest = longest.max(end - i + 1);
-        }
-    }
-    longest
-}
-
-// ---------------------------------------------------------------------------
-// 2026-12-27：§5.3 T3 的机器检查（docs/code-quality-standard.md §5.3「必须拆的触发条件」）
+// 2026-12-27：§5.3 T2 的机器检查（docs/code-quality-standard.md §5.3「必须拆的触发条件」）
 //
 // §5.2 规定文件内顺序：`… 6. 私有 helper → 7. #[cfg(test)] mod tests` ——
 // 测试模块必须是**文件最后一个块**。但实测有 7 个文件把 `#[cfg(test)] mod` 夹在
 // 生产代码中间（例如 models.rs 第 705 行是测试模块、后面还有 1,471 行生产代码）。
 //
-// 后果不只是丑：600 行守卫的 `production_line_count` 按「第一个 #[cfg(test)]」截断，
-// 遇到「测试专用函数/常量上的 #[cfg(test)]」会**低估**（lexical.rs 算成 63 行、
-// 实际 970 行）。T3 守卫保证「测试模块必须在最后」，也就把这个截断口径变成安全的。
+// 测试块夹在中间 = 文件顺序坏了（§5.2 文件内顺序第 7 位：测试在最后）。
 //
 // 白名单只减不增：把测试块挪到文件末尾就删一条。
 // ---------------------------------------------------------------------------
 
-/// T3 违规（`#[cfg(test)] mod` 后面还有生产代码）的已知文件。**只减不增。**
+/// T2 违规（`#[cfg(test)] mod` 后面还有生产代码）的已知文件。**只减不增。**
 const KNOWN_TEST_MODULE_IN_MIDDLE: &[&str] = &[
     "crates/sousou-admin/src/console/mod.rs",
     "crates/sousou-algo/src/video_vertical.rs",
@@ -812,7 +634,7 @@ fn test_module_blocks(lines: &[&str]) -> Vec<(usize, usize)> {
     blocks
 }
 
-/// T3 违规：最后一个测试模块之后还有非空非注释行。
+/// T2 违规：最后一个测试模块之后还有非空非注释行。
 fn test_module_is_not_last(lines: &[&str]) -> bool {
     let blocks = test_module_blocks(lines);
     let Some(&(_, last_end)) = blocks.last() else { return false };
@@ -858,7 +680,7 @@ fn test_module_is_last_in_file() {
     }
     assert!(
         violations.is_empty(),
-        "这些文件的 `#[cfg(test)] mod` 不在文件最后（docs/code-quality-standard.md §5.3 T3）：{violations:?}\n\
+        "这些文件的 `#[cfg(test)] mod` 不在文件最后（docs/code-quality-standard.md §5.3 T2）：{violations:?}\n\
          修复：把测试块挪到文件末尾（§5.2 文件内顺序第 7 位）；挪不动就按域拆文件。"
     );
     assert!(

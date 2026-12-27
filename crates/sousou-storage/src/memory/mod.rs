@@ -11,7 +11,7 @@ pub(crate) use sousou_core::*;
 pub(crate) use std::collections::{HashMap, HashSet};
 pub(crate) use std::sync::atomic::{AtomicI64, Ordering};
 
-// 按概念拆出的子模块（§5.3 T2）：demo 播种 / 搜索日志
+// 按概念拆出的子模块（§5.3 T1）：demo 播种 / 搜索日志
 mod search_logs;
 mod seed;
 use search_logs::{MemSearchLog, MemSearchLogExt};
