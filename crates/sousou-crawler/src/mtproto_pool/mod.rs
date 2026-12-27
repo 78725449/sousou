@@ -1,17 +1,43 @@
-use chrono::{DateTime, Duration, Utc};
-use grammers_client::update::Update;
+//! MTProto 账号池本体：`MtprotoAccountPool`（Channel 2 相似频道裂变 + Channel 3 私密群 resident 池）
+//! 与租约编排（`acquire_lease*` / `release_lease` / 租约记账 helper）。
+//!
+//! 2026-12-27 按概念拆分（docs/code-quality-standard.md §5.3 的 600 生产行上限）：
+//! - `mtproto_roles`：角色概念（`ROLE_*` / `AccountRole` / `normalize_account_roles` / `account_has_role`）；
+//! - `mtproto_leases`：租约数据结构（`AccountLease` / `ActiveMtprotoSlot` / `ActiveLease`）；
+//! - `mtproto_update`：C-1 实时 update 消费链路（删除/编辑 → 增量同步缓冲）。
+//!
+//! 三个子模块的 `pub` 项都在下面 `pub use` 转出，**对外路径保持不变**
+//! （`sousou_crawler::mtproto_pool::*` 与 `sousou_crawler::*` 的 re-export 都不用改）。
+// 注意：这里只写 `pub use`，不要再写同名私有 `use`（私有 use 会遮蔽 pub use → E0603）。
+
+mod mtproto_leases;
+mod mtproto_roles;
+mod mtproto_update;
+
+pub use mtproto_leases::{AccountLease, ActiveMtprotoSlot};
+pub use mtproto_roles::{ROLE_EXECUTOR, ROLE_EXECUTOR_RESERVED, ROLE_RESIDENT, ROLE_SIMILAR, AccountRole, normalize_account_roles};
+
+use chrono::{Duration, Utc};
 use grammers_client::Client;
-use grammers_mtsender::{InvocationError, SenderPool, UpdatesConfiguration};
+use grammers_mtsender::{InvocationError, SenderPool};
 use grammers_session::storages::MemorySession;
 use grammers_session::types::{DcOption, PeerId, PeerInfo, UpdatesState};
-use grammers_session::updates::UpdatesLike;
-use grammers_session::{Session, SessionData};
+use grammers_session::SessionData;
 use grammers_tl_types as tl;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sousou_core::*;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tracing::{info, warn};
+
+// 子模块的私有 helper：注意 `AccountLease` / `ActiveMtprotoSlot` / `AccountRole` /
+// `normalize_account_roles` 已经由上面的 `pub use` 引入本模块作用域，这里**不能**再
+// 用同名私有 `use`（会遮蔽 pub use → E0603）。
+use mtproto_leases::{commit_lease, extract_usernames_from_tl_chats, slot_is_leaseable};
+use mtproto_update::spawn_update_listener;
 
 #[derive(Serialize, Deserialize)]
 struct PersistedSessionJson {
@@ -23,111 +49,9 @@ struct PersistedSessionJson {
     #[serde(default)]
     updates_state: UpdatesState,
 }
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use tracing::{info, warn};
 
-pub const ROLE_RESIDENT: &str = "resident";
-pub const ROLE_SIMILAR: &str = "similar";
-pub const ROLE_EXECUTOR: &str = "executor";
-pub const ROLE_EXECUTOR_RESERVED: &str = "executor_reserved";
-
-/// 协议号角色：同一账号池按角色与租约分派，同一时刻最多持有一个租约。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AccountRole {
-    Resident,
-    Similar,
-    Executor,
-    ExecutorReserved,
-}
-
-impl AccountRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Resident => ROLE_RESIDENT,
-            Self::Similar => ROLE_SIMILAR,
-            Self::Executor => ROLE_EXECUTOR,
-            Self::ExecutorReserved => ROLE_EXECUTOR_RESERVED,
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            ROLE_RESIDENT => Some(Self::Resident),
-            ROLE_SIMILAR => Some(Self::Similar),
-            ROLE_EXECUTOR => Some(Self::Executor),
-            ROLE_EXECUTOR_RESERVED => Some(Self::ExecutorReserved),
-            _ => None,
-        }
-    }
-}
-
-pub fn normalize_account_roles(raw_roles: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for raw in raw_roles {
-        if let Some(role) = AccountRole::parse(raw) {
-            let s = role.as_str().to_string();
-            if !out.contains(&s) {
-                out.push(s);
-            }
-        }
-    }
-    if out.is_empty() {
-        default_crawler_roles()
-    } else {
-        out
-    }
-}
-fn account_has_role(account: &CrawlerAccount, role: AccountRole) -> bool {
-    if account.roles.is_empty() {
-        // 历史账号默认只服务采集/相似频道，不影响旧视频采集链路。
-        return matches!(role, AccountRole::Resident | AccountRole::Similar);
-    }
-    account
-        .roles
-        .iter()
-        .any(|r| r.eq_ignore_ascii_case(role.as_str()))
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
-struct ActiveLease {
-    role: AccountRole,
-    interactive: bool,
-}
-
-/// 一次协议号租约：调用方持有时该账号不会再被分配给其他任务；调用结束必须 release_lease。
-pub struct AccountLease {
-    pub account_id: String,
-    pub role: AccountRole,
-    pub interactive: bool,
-    pub client: Client,
-}
-
-pub struct ActiveMtprotoSlot {
-    pub meta: CrawlerAccount,
-    pub client: Client,
-    /// UTC day the daily counters below belong to; they reset when the day changes.
-    counters_day: chrono::NaiveDate,
-    similar_calls_today: u32,
-    last_similar_at: Option<DateTime<Utc>>,
-    active_lease: Option<ActiveLease>,
-}
-
-impl ActiveMtprotoSlot {
-    fn roll_day(&mut self) {
-        let today = Utc::now().date_naive();
-        if self.counters_day != today {
-            self.counters_day = today;
-            self.similar_calls_today = 0;
-            self.meta.daily_joins = 0;
-        }
-    }
-}
-
-/// Minimum spacing between two similar-channel lookups on one account.
-const SIMILAR_CALL_SPACING: std::time::Duration = std::time::Duration::from_secs(20);
 /// A channel's recommendations are looked up at most once per this window.
+/// （`SIMILAR_CALL_SPACING` 只给 slot 判定用，已随 `slot_is_leaseable` 搬去 `mtproto_leases`。）
 const SIMILAR_REFRESH: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// Manages Channel 2 (MTProto joinless public enrichment + `getChannelRecommendations` fission)
@@ -174,7 +98,6 @@ impl MtprotoAccountPool {
             cooldown_similar_secs: config.crawler_similar_cooldown_secs,
             similar_done: dashmap::DashMap::new(),
         });
-
         if config.tg_api_id > 0 && !config.tg_sessions_json.trim().is_empty() {
             // One exported session object, or an array of them.
             let parsed: Vec<serde_json::Value> = match serde_json::from_str::<serde_json::Value>(&config.tg_sessions_json) {
@@ -209,7 +132,6 @@ impl MtprotoAccountPool {
         }
         pool
     }
-
     pub async fn load_session_file(&self, path: &Path) -> Result<()> {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| SousouError::Crawler(format!("read session json failed: {e}")))?;
@@ -218,7 +140,6 @@ impl MtprotoAccountPool {
         let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("mtproto_0").to_string();
         self.load_session(parsed, id, path.display().to_string()).await
     }
-
     async fn load_session(&self, parsed: PersistedSessionJson, id: String, source: String) -> Result<()> {
         if !parsed.dc_options.values().any(|dc| dc.auth_key.is_some()) {
             return Err(SousouError::Crawler(format!("session '{id}' has no auth key: export it again with mtproto-login")));
@@ -233,18 +154,16 @@ impl MtprotoAccountPool {
             peer_infos: parsed.peer_infos,
             updates_state: parsed.updates_state,
         };
-
         let mem_session = Arc::new(MemorySession::default());
         let _ = session_data.import_to(mem_session.as_ref()).await;
-
         let session_handle = mem_session.clone();
         let sender_pool = SenderPool::new(mem_session, self.api_id);
         let client = Client::new(sender_pool.handle);
         let updates_rx = sender_pool.updates;
         tokio::spawn(sender_pool.runner.run());
         // C-1：消费 MTProto 实时 update 流（删除 → 增量同步删除缓冲；编辑 → 该主体刷新入队）。
+        // 链路本体在 `mtproto_update`（子模块），这里只挂一次任务。
         spawn_update_listener(client.clone(), session_handle, self.storage.clone(), updates_rx);
-
         let mut meta = self
             .storage
             .list_crawler_accounts()
@@ -284,11 +203,9 @@ impl MtprotoAccountPool {
         info!("Loaded MTProto crawler session '{}'", id);
         Ok(())
     }
-
     pub fn active_count(&self) -> usize {
         self.slots.read().len()
     }
-
     fn cooldown_secs_for(&self, role: AccountRole) -> i64 {
         match role {
             AccountRole::Executor => self.cooldown_executor_secs,
@@ -509,7 +426,6 @@ impl MtprotoAccountPool {
             .await;
         let _ = self.storage.upsert_crawler_account(&meta).await;
     }
-
     pub(crate) fn handle_invocation_error(&self, account_id: &str, err: &InvocationError) {
         let slots = self.slots.read();
         for slot_arc in slots.iter() {
@@ -564,14 +480,7 @@ impl MtprotoAccountPool {
         let roles = normalize_account_roles(raw_roles);
         let slot_arc = {
             let slots = self.slots.read();
-            let mut found = None;
-            for s in slots.iter() {
-                if s.read().meta.id == account_id {
-                    found = Some(s.clone());
-                    break;
-                }
-            }
-            found
+            slots.iter().find(|s| s.read().meta.id == account_id).cloned()
         }?;
         let meta = {
             let mut slot = slot_arc.write();
@@ -581,24 +490,18 @@ impl MtprotoAccountPool {
         let _ = self.storage.upsert_crawler_account(&meta).await;
         Some(meta)
     }
-
     pub async fn fetch_similar_channel_usernames(&self, username: &str) -> Vec<String> {
         let key = username.to_ascii_lowercase();
-        if self
-            .similar_done
-            .get(&key)
-            .map(|t| t.elapsed() < SIMILAR_REFRESH)
-            .unwrap_or(false)
-        {
+        if self.similar_done.get(&key).is_some_and(|t| t.elapsed() < SIMILAR_REFRESH) {
             return Vec::new();
         }
         let Some(lease) = self.acquire_lease(&[AccountRole::Similar], false).await else {
             return Vec::new();
         };
         self.similar_done.insert(key, std::time::Instant::now());
-
         let acc_id = lease.account_id.clone();
         let client = lease.client.clone();
+        // 上面两行先 clone 出来：`release_lease(lease, ..)` 要在用完之后才拿走 lease。
         let (out, ok) = async {
             let resolved = match client.resolve_username(username).await {
                 Ok(Some(peer)) => peer,
@@ -608,23 +511,14 @@ impl MtprotoAccountPool {
                     return (Vec::new(), false);
                 }
             };
-            let grammers_client::peer::Peer::Channel(chan) = resolved else {
-                return (Vec::new(), true);
-            };
-            let input_channel = tl::enums::InputChannel::Channel(tl::types::InputChannel {
-                channel_id: chan.raw.id,
-                access_hash: chan.raw.access_hash.unwrap_or(0),
-            });
-            let req = tl::functions::channels::GetChannelRecommendations {
-                channel: Some(input_channel),
-            };
+            let grammers_client::peer::Peer::Channel(chan) = resolved else { return (Vec::new(), true); };
+            let input_channel = tl::enums::InputChannel::Channel(tl::types::InputChannel { channel_id: chan.raw.id, access_hash: chan.raw.access_hash.unwrap_or(0) });
+            let req = tl::functions::channels::GetChannelRecommendations { channel: Some(input_channel) };
             match client.invoke(&req).await {
                 Ok(tl::enums::messages::Chats::Chats(chats)) => {
                     (extract_usernames_from_tl_chats(&chats.chats), true)
                 }
-                Ok(tl::enums::messages::Chats::Slice(slice)) => {
-                    (extract_usernames_from_tl_chats(&slice.chats), true)
-                }
+                Ok(tl::enums::messages::Chats::Slice(slice)) => (extract_usernames_from_tl_chats(&slice.chats), true),
                 Err(e) => {
                     self.handle_invocation_error(&acc_id, &e);
                     (Vec::new(), false)
@@ -646,48 +540,19 @@ impl MtprotoAccountPool {
         let (out, ok) = match client.accept_invite_link(&invite_link).await {
             Ok(Some(peer)) => {
                 let (id, title, ptype) = match &peer {
-                    grammers_client::peer::Peer::Channel(c) => {
-                        (c.raw.id, c.title().to_string(), "group".to_string())
-                    }
-                    grammers_client::peer::Peer::Group(g) => (
-                        g.id().bare_id().unwrap_or(0),
-                        g.title().unwrap_or("Private Group").to_string(),
-                        "group".to_string(),
-                    ),
-                    grammers_client::peer::Peer::User(u) => (
-                        u.id().bare_id().unwrap_or(0),
-                        u.full_name(),
-                        "channel".to_string(),
-                    ),
-                    other => (
-                        other.id().bare_id().unwrap_or(0),
-                        other.name().unwrap_or("Community").to_string(),
-                        "forum".to_string(),
-                    ),
+                    grammers_client::peer::Peer::Channel(c) => (c.raw.id, c.title().to_string(), "group".to_string()),
+                    grammers_client::peer::Peer::Group(g) => (g.id().bare_id().unwrap_or(0), g.title().unwrap_or("Private Group").to_string(), "group".to_string()),
+                    grammers_client::peer::Peer::User(u) => (u.id().bare_id().unwrap_or(0), u.full_name(), "channel".to_string()),
+                    other => (other.id().bare_id().unwrap_or(0), other.name().unwrap_or("Community").to_string(), "forum".to_string()),
                 };
                 let tg_peer = TgPeer {
-                    id: -id.abs(),
-                    username: None,
-                    invite_hash: Some(invite_hash.to_string()),
-                    peer_type: ptype,
-                    title,
-                    about: String::new(),
-                    member_count: 0,
-                    online_count: 0,
-                    avg_views: 0.0,
-                    active_posters_ratio: 0.0,
-                    tgcred_score: 0.15,
-                    quality_score: 0.5,
-                    impersonation_risk: false,
-                    is_nsfw: false,
-                    simhash: 0,
-                    status: PEER_STATUS_INDEXED.to_string(),
-                    tier: "E".to_string(),
-                    tier_since: Some(chrono::Utc::now()),
-                    resident_account_id: Some(acc_id.clone()),
-                    last_crawled_msg_id: 0,
-                    last_message_at: Some(Utc::now()),
-                    updated_at: Utc::now(),
+                    id: -id.abs(), username: None, invite_hash: Some(invite_hash.to_string()),
+                    peer_type: ptype, title, about: String::new(),
+                    member_count: 0, online_count: 0, avg_views: 0.0, active_posters_ratio: 0.0,
+                    tgcred_score: 0.15, quality_score: 0.5, impersonation_risk: false, is_nsfw: false, simhash: 0,
+                    status: PEER_STATUS_INDEXED.to_string(), tier: "E".to_string(), tier_since: Some(chrono::Utc::now()),
+                    resident_account_id: Some(acc_id.clone()), last_crawled_msg_id: 0,
+                    last_message_at: Some(Utc::now()), updated_at: Utc::now(),
                 };
                 (Ok(Some((acc_id.clone(), tg_peer))), true)
             }
@@ -719,279 +584,5 @@ impl MtprotoAccountPool {
             }
         }
         Ok(evicted)
-    }
-}
-
-/// 从 TL chat 列表里提取带 username 的频道（小写化），供 similar 频道发现去重。
-fn extract_usernames_from_tl_chats(chats: &[tl::enums::Chat]) -> Vec<String> {
-    let mut out = Vec::new();
-    for chat in chats {
-        if let tl::enums::Chat::Channel(c) = chat
-            && let Some(u) = &c.username
-        {
-            out.push(u.to_ascii_lowercase());
-        }
-    }
-    out
-}
-
-/// 单个 slot 可租判定：调用方必须已持有该 slot 的写锁。
-/// 返回可租时 clone 出的 `(账号 id, client)`；flood_wait 到期会顺带把状态恢复成 healthy。
-fn slot_is_leaseable(
-    slot: &mut ActiveMtprotoSlot,
-    role: AccountRole,
-    interactive: bool,
-    only_account: Option<&str>,
-    now: DateTime<Utc>,
-    similar_daily_cap: u32,
-    private_group_limit: i32,
-) -> Option<(String, Client)> {
-    slot.roll_day();
-    let id = slot.meta.id.clone();
-    if only_account.is_some_and(|only| id != only) {
-        return None;
-    }
-    if slot.active_lease.is_some() {
-        return None;
-    }
-    if slot.meta.status == "flood_wait" && slot.meta.flood_wait_until.is_none_or(|u| now >= u) {
-        slot.meta.status = "healthy".to_string();
-        slot.meta.flood_wait_until = None;
-    }
-    if slot.meta.status != "healthy"
-        || slot.meta.flood_wait_until.is_some_and(|u| now < u)
-        || (!interactive && slot.meta.cooldown_until.is_some_and(|u| u > now))
-        || !account_has_role(&slot.meta, role)
-    {
-        return None;
-    }
-    let role_ok = match role {
-        AccountRole::Similar => {
-            let spaced = slot
-                .last_similar_at
-                .map(|t| (now - t).num_seconds() >= SIMILAR_CALL_SPACING.as_secs() as i64)
-                .unwrap_or(true);
-            spaced && slot.similar_calls_today < similar_daily_cap
-        }
-        AccountRole::Resident => {
-            slot.meta.joined_groups_count < private_group_limit && slot.meta.daily_joins < 15
-        }
-        _ => true,
-    };
-    role_ok.then(|| (id.clone(), slot.client.clone()))
-}
-
-/// 租约领取成功后的记账：把共享预算用量（Similar 日计数）与租约占用写回 slot。
-/// 调用方必须已持有该 slot 的写锁。
-fn commit_lease(
-    slot: &mut ActiveMtprotoSlot,
-    role: AccountRole,
-    interactive: bool,
-    budget: &RateLimitBudget,
-    now: DateTime<Utc>,
-) {
-    slot.roll_day();
-    if role == AccountRole::Similar {
-        slot.similar_calls_today = budget.window_count.max(0) as u32;
-        slot.last_similar_at = Some(now);
-    } else if role == AccountRole::Resident {
-        slot.meta.joined_groups_count += 1;
-        slot.meta.daily_joins += 1;
-    }
-    slot.active_lease = Some(ActiveLease { role, interactive });
-}
-
-/// C-1：MTProto 实时 update 监听（`sender_pool.updates` 流不再丢弃）。
-///
-/// - `Update::MessageDeleted`（频道/群消息删除）→ 写 `crawl_sync_changes` 删除缓冲
-///   （`doc_id = msg:<peer_id>:<msg_id>`），下次发布/回放时按删除墓碑隐藏对应文档；
-/// - `Update::MessageEdited` → update 里只有消息片段，无法重建完整 `IndexedDocument`，
-///   因此把该主体重新入队做一次刷新采集（刷新首屏会带上被编辑的消息）。
-///
-/// 映射：update 只带真实 `channel_id`，用会话缓存/`resolve_peer` 反查 `username`
-/// （本函数只处理有公开用户名的频道；无用户名的私密群不在增量同步范围内）。
-fn spawn_update_listener(
-    client: Client,
-    session: Arc<MemorySession>,
-    storage: Arc<dyn StorageRepository>,
-    updates_rx: tokio::sync::mpsc::Receiver<UpdatesLike>,
-) {
-    tokio::spawn(async move {
-        let mut stream = match client
-            .stream_updates(updates_rx, UpdatesConfiguration { catch_up: false })
-            .await
-        {
-            Ok(stream) => stream,
-            Err(e) => {
-                warn!("mtproto update stream unavailable: {e}");
-                return;
-            }
-        };
-        let mut channel_usernames: HashMap<i64, String> = HashMap::new();
-        loop {
-            match stream.next().await {
-                Ok(Update::MessageDeleted(deleted)) => {
-                    let Some(channel_id) = deleted.channel_id() else {
-                        continue;
-                    };
-                    let username = match channel_usernames.get(&channel_id) {
-                        Some(u) => Some(u.clone()),
-                        None => {
-                            let found = resolve_channel_username(&client, &session, channel_id).await;
-                            if let Some(u) = &found {
-                                channel_usernames.insert(channel_id, u.clone());
-                            }
-                            found
-                        }
-                    };
-                    let Some(username) = username else { continue };
-                    for (subject_key, doc_id, msg_id, dedupe_key) in
-                        delete_buffer_entries(&username, channel_id, deleted.messages())
-                    {
-                        if let Err(e) = crate::incremental_sync::buffer_subject_delete(
-                            storage.as_ref(),
-                            &subject_key,
-                            &doc_id,
-                            Some(msg_id),
-                            &dedupe_key,
-                        )
-                        .await
-                        {
-                            warn!("could not buffer mtproto delete {doc_id}: {e}");
-                        }
-                    }
-                }
-                Ok(Update::MessageEdited(edited)) => {
-                    let Some(channel_id) = edited.peer_id().bare_id() else {
-                        continue;
-                    };
-                    let username = match channel_usernames.get(&channel_id) {
-                        Some(u) => Some(u.clone()),
-                        None => {
-                            let found = resolve_channel_username(&client, &session, channel_id).await;
-                            if let Some(u) = &found {
-                                channel_usernames.insert(channel_id, u.clone());
-                            }
-                            found
-                        }
-                    };
-                    if let Some(username) = username {
-                        let task = crate::discovery::SnowballTarget::PublicUsername(username)
-                            .to_crawl_task_typed(CrawlSource::Snowball, 40, None);
-                        let _ = storage.enqueue_crawl_task(task).await;
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    warn!("mtproto update stream ended: {e}");
-                    break;
-                }
-            }
-        }
-    });
-}
-
-/// 删除 update → 增量同步缓冲条目的纯映射：
-/// `subject_key`（`@username`）/ `doc_id`（`msg:<peer_id>:<msg_id>`）/ `msg_id` / `dedupe_key`。
-/// 抽成纯函数便于单测（真实链路只做 IO 与调用）。
-fn delete_buffer_entries(
-    username: &str,
-    channel_id: i64,
-    message_ids: &[i32],
-) -> Vec<(String, String, i64, String)> {
-    let subject_key = format!("@{}", username.to_ascii_lowercase());
-    let peer_id = crate::web_mirror::deterministic_peer_id(username);
-    message_ids
-        .iter()
-        .map(|msg_id| {
-            (
-                subject_key.clone(),
-                format!("msg:{peer_id}:{msg_id}"),
-                *msg_id as i64,
-                format!("mtproto:delete:{channel_id}:{msg_id}"),
-            )
-        })
-        .collect()
-}
-
-/// 把 update 里的真实 `channel_id` 反查成公开用户名（先查会话缓存的 `PeerRef`，没有就 ambient 引用）。
-async fn resolve_channel_username(
-    client: &Client,
-    session: &MemorySession,
-    channel_id: i64,
-) -> Option<String> {
-    let peer_id = PeerId::channel(channel_id)?;
-    let peer_ref = session
-        .peer_ref(peer_id)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| peer_id.to_ambient_ref());
-    let peer = client.resolve_peer(peer_ref).await.ok()?;
-    peer.username().map(|u| u.to_string())
-}
-
-#[cfg(test)]
-mod pool_role_tests {
-    use super::*;
-
-    fn account(roles: Vec<&str>) -> CrawlerAccount {
-        CrawlerAccount {
-            id: "acc".into(),
-            phone_masked: "mask".into(),
-            session_path: "session".into(),
-            proxy_url: None,
-            status: "healthy".into(),
-            flood_wait_until: None,
-            joined_groups_count: 0,
-            daily_joins: 0,
-            total_crawled: 0,
-            health_score: 100.0,
-            roles: roles.into_iter().map(str::to_string).collect(),
-            cooldown_until: None,
-        }
-    }
-
-    #[test]
-    fn parses_and_normalizes_known_roles() {
-        assert_eq!(AccountRole::parse("EXECUTOR_RESERVED"), Some(AccountRole::ExecutorReserved));
-        let roles = normalize_account_roles(&[
-            "executor_reserved".into(),
-            "executor".into(),
-            "executor_reserved".into(),
-            "gone".into(),
-        ]);
-        assert_eq!(roles, vec!["executor_reserved", "executor"]);
-    }
-
-    #[test]
-    fn empty_roles_fall_back_to_legacy_resident_similar() {
-        let legacy = account(vec![]);
-        assert!(account_has_role(&legacy, AccountRole::Resident));
-        assert!(account_has_role(&legacy, AccountRole::Similar));
-        assert!(!account_has_role(&legacy, AccountRole::Executor));
-    }
-
-    #[test]
-    fn explicit_roles_are_isolated() {
-        let reserved = account(vec!["executor_reserved"]);
-        assert!(account_has_role(&reserved, AccountRole::ExecutorReserved));
-        assert!(!account_has_role(&reserved, AccountRole::Resident));
-    }
-
-    #[test]
-    fn delete_updates_map_to_incremental_sync_buffer_entries() {
-        let entries = delete_buffer_entries("My_Chan", 1234567890, &[7, 9]);
-        assert_eq!(entries.len(), 2);
-        let (subject, doc_id, msg_id, dedupe) = &entries[0];
-        assert_eq!(subject, "@my_chan", "subject key is lowercase @username");
-        assert_eq!(*msg_id, 7);
-        assert!(doc_id.starts_with("msg:"), "doc id follows msg:<peer_id>:<msg_id>: {doc_id}");
-        assert!(doc_id.ends_with(":7"), "{doc_id}");
-        assert_eq!(dedupe, "mtproto:delete:1234567890:7");
-        assert_eq!(entries[1].3, "mtproto:delete:1234567890:9");
-        // 同一 chat 的 peer_id 必须与 WebMirror 路径一致（同一 doc_id 才能命中同一文档）。
-        let peer_id = crate::web_mirror::deterministic_peer_id("My_Chan");
-        assert_eq!(doc_id, &format!("msg:{peer_id}:7"));
     }
 }
