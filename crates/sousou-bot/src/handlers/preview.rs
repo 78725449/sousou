@@ -238,7 +238,7 @@ pub async fn preview_bot_menu_page_outcome(
     if !issues.is_empty() {
         return MenuPreviewOutcome::None { reason: Some("draft_invalid".into()) };
     }
-    match crate::menu::v5_runtime::render_page_with_state(
+    match crate::menu::runtime::render_page_with_state(
         &ctx, &effective.doc, catalog, crate::menu::action_registry(), &page_id, uid, display_name,
         Some(uid), runtime_inputs,
     ).await {
@@ -329,7 +329,7 @@ pub async fn preview_action_outcome(
                 allowed = true;
             }
         } else if let Some(pid) = page_id {
-            runtime_inputs = crate::menu::v5_runtime::body_refresh_inputs(
+            runtime_inputs = crate::menu::runtime::body_refresh_inputs(
                 &ctx, pid, &inputs, menu_mode,
             ).await;
             allowed = inputs.is_empty() || !runtime_inputs.is_empty();
@@ -338,7 +338,7 @@ pub async fn preview_action_outcome(
             Some(pid) if allowed => {
                 let effective = crate::menu::resolve_effective_menu(&ctx, menu_mode).await;
                 let catalog = crate::menu::catalog();
-                crate::menu::v5_runtime::render_page_with_state(
+                crate::menu::runtime::render_page_with_state(
                     &ctx, &effective.doc, catalog, registry, pid, uid, display_name, Some(uid), &runtime_inputs,
                 ).await.ok().map(|p| preview_page_view(&p))
             }

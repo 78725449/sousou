@@ -188,7 +188,7 @@ sousou-bot/src/
     mod.rs
   menu/                 # 菜单编排
     mod.rs
-    resolver.rs / v5_runtime.rs
+    resolver.rs / runtime.rs
 ```
 
 约束（**能力插件的三条契约**）：
@@ -352,6 +352,13 @@ infra 实现（storage / index / algo / crawler / payments）
 | 纯函数 | 动词短语 | `normalize_keyword` / `evaluate_video_quality` |
 | 域文件 | 小写单数 | `ads.rs` / `wallet.rs` / `peers.rs` |
 | 测试 | `<行为>_<条件>` | `payment_orders_settle_idempotently_and_expire` |
+| 带版本的**数据**（schema/协议/索引映射） | 版本号只能在**数据值**里 | `schema_version: 5`、`v5p:` 回调前缀、`LEXICAL_MAPPING_VERSION = 5` |
+| 代码标识（文件 / 函数 / 类型 / 类型别名 / 测试名） | **不带版本号** | 写 `menu::runtime` 不写 `menu::v5_runtime`；写 `DocMapping::lexical()` 不写 `lexical_v5()` |
+
+**「版本号不许进代码名」**（2026-12-28 定）：`v3_runtime` / `lexical_v5` / `MenuDocV5` 这类名字是历史包袱——
+版本在数据里（`schema_version` / 回调协议前缀），代码名应描述「它是什么」（`menu::runtime` / `DocMapping::lexical()`）。
+**例外**：与协议/数据字面量绑定的名字（回调前缀 `v5p:`、`Uuid::new_v5`、fixture 文件名）保持原样。
+新增代码不得再起带版本号的名字；既有的一律收敛改掉（改时同步 docs 引用）。
 
 ### 5.5 端口 trait 的写法
 

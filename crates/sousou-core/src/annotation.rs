@@ -429,13 +429,13 @@ fn build_taxonomy() -> Vec<TaxonomyKey> {
 }
 
 /// Taxonomy v1 注册表（进程内唯一）。
-pub fn taxonomy_v1() -> &'static [TaxonomyKey] {
+pub fn taxonomy() -> &'static [TaxonomyKey] {
     static TAXONOMY: OnceLock<Vec<TaxonomyKey>> = OnceLock::new();
     TAXONOMY.get_or_init(build_taxonomy).as_slice()
 }
 
 pub fn taxonomy_key(key: &str) -> Option<&'static TaxonomyKey> {
-    taxonomy_v1().iter().find(|k| k.key == key)
+    taxonomy().iter().find(|k| k.key == key)
 }
 
 pub fn is_hard_redline(key: &str) -> bool {
@@ -589,8 +589,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn taxonomy_v1_has_unique_keys_and_valid_policies() {
-        let keys = taxonomy_v1();
+    fn taxonomy_has_unique_keys_and_valid_policies() {
+        let keys = taxonomy();
         assert!(keys.len() >= 20, "taxonomy v1 should cover the first batch");
         let mut seen = std::collections::HashSet::new();
         for k in keys {

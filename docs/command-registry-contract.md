@@ -34,7 +34,7 @@
 
 ## 3. 参数与落地
 
-- 页面型命令：查表 → `MenuDoc` 页面 → `v5_runtime` 渲染（群/频道调用传入真实 `chat_id`，交互令牌绑定聊天）。
+- 页面型命令：查表 → `MenuDoc` 页面 → `runtime` 渲染（群/频道调用传入真实 `chat_id`，交互令牌绑定聊天）。
 - 动作型命令：参数写入 `ActionInput["command_args"]`，由动作自己的 handler/input handler 解析；不在 `message.rs` 写业务参数分支。
 - 群内普通消息与 `/s /so /search` 共用同一套搜索门禁（命令判定由注册表反查 `search.query`，不再硬编码前缀）。
 - 后台左列只读取 `catalog.entrypoints(kind=menu)`；命令本身不能在编排器里创建/删除；Flow/Utility 不进左树。

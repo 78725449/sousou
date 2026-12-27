@@ -162,7 +162,7 @@ pub(crate) async fn deliver_callback(
             let target_page: Option<String> = match (scope, origin_page_id) {
                 (_, None) => None,
                 (actions::RefreshScope::Body, Some(page_id)) => {
-                    let body_inputs = crate::menu::v5_runtime::body_refresh_inputs(
+                    let body_inputs = crate::menu::runtime::body_refresh_inputs(
                         ctx, &page_id, &inputs, crate::menu::MenuMode::Published,
                     ).await;
                     if inputs.is_empty() || !body_inputs.is_empty() {

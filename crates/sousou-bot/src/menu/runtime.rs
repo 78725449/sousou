@@ -1,4 +1,4 @@
-//! V5 MenuDoc runtime renderer.
+//! MenuDoc runtime renderer.
 //!
 //! It consumes only the frozen catalog (`ActionDef`/`VariableDef`) + MenuDoc and
 //! the single ActionRegistry. No legacy capability/module mapping is consulted.
@@ -51,14 +51,14 @@ pub fn resolve_page_callback(doc: &MenuDoc, data: &str) -> Option<PageId> {
         .cloned()
 }
 
-// 变量/输入解析与交互令牌铸造已拆到 `v5_vars`；这里导回原路径，
-// 使 `v5_runtime::value_text` 等既有路径（以及本文件的 `mod tests`）继续可用。
-pub(crate) use crate::menu::v5_vars::{
+// 变量/输入解析与交互令牌铸造已拆到 `vars`；这里导回原路径，
+// 使 `runtime::value_text` 等既有路径（以及本文件的 `mod tests`）继续可用。
+pub(crate) use crate::menu::vars::{
     merged_inputs, pending_token, resolve_binding, validate_inputs, value_text,
 };
 
-/// Tokens minted while rendering one page (re-exported from `v5_vars`).
-type PendingInteractions = crate::menu::v5_vars::PendingInteractions;
+/// Tokens minted while rendering one page (re-exported from `vars`).
+type PendingInteractions = crate::menu::vars::PendingInteractions;
 
 async fn template_button(
     ctx: &BotRuntimeContext,

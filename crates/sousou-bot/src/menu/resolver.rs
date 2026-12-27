@@ -1,4 +1,4 @@
-//! Resolve the effective v5 MenuDoc + brand for a BOT instance.
+//! Resolve the effective MenuDoc + brand for a BOT instance.
 //!
 //! 「一个菜单 = 一个品牌」。解析链：**BOT → 绑定 → 菜单 → 品牌**
 //! - 系统 BOT：`bot_menu_bindings[自己的 username]` → 该菜单；
@@ -180,7 +180,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_v5_docs_are_accepted() {
+    fn only_schema_5_docs_are_accepted() {
         assert!(parse_doc(Some(&serde_json::json!({"schema_version": 4, "pages": {}, "nodes": []}))).is_none());
         assert!(parse_doc(Some(&serde_json::json!({"schema_version": 5, "pages": {}, "buttons": []}))).is_some());
     }
@@ -195,13 +195,13 @@ mod tests {
     #[test]
     fn published_mode_never_reads_draft_doc() {
         let now = chrono::Utc::now();
-        let v5 = serde_json::json!({"schema_version": 5, "pages": {}, "buttons": []});
+        let doc = serde_json::json!({"schema_version": 5, "pages": {}, "buttons": []});
         let menu = Menu {
             id: 7,
             brand_name: "星链".into(),
             official_channel: "@x".into(),
             menu_button: "{品牌}发现".into(),
-            draft_doc: v5.clone(),
+            draft_doc: doc.clone(),
             published_revision_id: None,
             published_revision_no: None,
             published_doc: None,

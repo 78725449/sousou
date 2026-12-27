@@ -15,7 +15,7 @@ pub mod sharded;
 pub mod seed;
 pub mod vector;
 
-pub use analyzer::{analyzer_for, tokenize_jieba_v1, tokenize_multilingual_v1, AnalyzedToken, AnalyzerAdapter, TantivyAnalyzer};
+pub use analyzer::{analyzer_for, tokenize_jieba, tokenize_multilingual, AnalyzedToken, AnalyzerAdapter, TantivyAnalyzer};
 pub use analyzer_bench::{fixed_corpus, fixed_queries, run_profile_benchmark, ProfileBenchReport, QueryBenchResult};
 pub use catalog::LocalIndexCatalog;
 pub use doc_processor::{DocProcessStats, DocProcessor, ProcessDecision, ProcessedDocument, RuleDocProcessor};

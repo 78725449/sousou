@@ -61,6 +61,7 @@ pub(super) fn text_input(key: &str, label: &str, required: bool, sources: &[Inpu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::{ActionEnv, ActionInput, ActionOutcome};
     use sousou_core::*;
     use sousou_core::AdsSlotsStore;
     use crate::features::test_support::{test_ctx, NoReward};

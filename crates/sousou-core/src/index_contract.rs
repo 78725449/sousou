@@ -9,7 +9,7 @@ pub const LEXICAL_MAPPING_VERSION: u32 = 5;
 /// 中文/番号搜索分词器名。
 pub const LEXICAL_TOKENIZER: &str = "sousou_jieba";
 
-/// 默认分析器 profile（保持既有中文 Jieba 行为与 mapping v5 不变）。
+/// 默认分析器 profile（保持既有中文 Jieba 行为与 mapping 版本不变）。
 pub const ANALYZER_PROFILE_JIEBA_V1: &str = "jieba_v1";
 /// 可选实验 profile（纯 Rust NFKD/去变音符/Unicode 词切分 + CJK bigram/unigram）。
 pub const ANALYZER_PROFILE_MULTILINGUAL_V1: &str = "multilingual_v1";
@@ -159,10 +159,10 @@ pub struct DocMapping {
 }
 
 impl DocMapping {
-    /// v5：在 v1 文本字段与 v2 `is_indexed` 的基础上，补齐 B06 的 fast field：
+    /// 在 v1 文本字段与 v2 `is_indexed` 的基础上，补齐 B06 的 fast field：
     /// `doc_kind` / `posted_at` / `category` / `tier` / `language` / `media_kind` /
     /// `has_media` / `risk_bits` / `risk_tags` / `source_peer_id`，供过滤、分面与剪枝。
-    pub fn lexical_v5() -> Self {
+    pub fn lexical() -> Self {
         Self::for_analyzer(&AnalyzerProfileSpec::jieba_v1())
     }
 
@@ -234,7 +234,7 @@ pub fn detect_document_language(text: &str) -> &'static str {
 
 /// Enabled Taxonomy keys that require a fast-field or facet projection.
 pub fn indexed_taxonomy_keys() -> Vec<&'static str> {
-    crate::annotation::taxonomy_v1()
+    crate::annotation::taxonomy()
         .iter()
         .filter(|k| {
             k.enabled
@@ -841,8 +841,8 @@ mod visibility_tests {
         assert!(downrank.reason_codes.contains(&"impersonation_risk".to_string()));
     }
     #[test]
-    fn doc_mapping_v5_uses_taxonomy_fast_field_registry() {
-        let mapping = DocMapping::lexical_v5();
+    fn doc_mapping_uses_taxonomy_fast_field_registry() {
+        let mapping = DocMapping::lexical();
         for name in ["category", "tier", "language"] {
             let field = mapping.field(name).expect("mapped fast field");
             assert!(field.fast, "{name} must be fast");
@@ -887,7 +887,7 @@ mod visibility_tests {
         let (unknown, fallback) = resolve_analyzer_profile(Some("unknown_profile"));
         assert!(fallback, "unknown profile must fall back to default");
         assert_eq!(unknown.id, ANALYZER_PROFILE_JIEBA_V1);
-        let legacy = DocMapping::lexical_v5();
+        let legacy = DocMapping::lexical();
         assert_eq!(legacy.version, LEXICAL_MAPPING_VERSION);
         assert_eq!(legacy.analyzer_profile, ANALYZER_PROFILE_JIEBA_V1);
     }

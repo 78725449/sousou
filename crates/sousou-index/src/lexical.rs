@@ -1005,7 +1005,7 @@ mod tests {
     #[test]
     fn tantivy_schema_matches_doc_mapping_contract() {
         let idx = TantivyLexicalIndex::open_or_in_ram(None).unwrap();
-        let mapping = DocMapping::lexical_v5();
+        let mapping = DocMapping::lexical();
         let schema = idx.index.schema();
         for spec in &mapping.fields {
             let field = schema.get_field(&spec.name).unwrap_or_else(|_| panic!("missing field {}", spec.name));

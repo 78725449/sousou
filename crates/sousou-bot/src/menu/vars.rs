@@ -1,9 +1,9 @@
-//! V5 menu runtime：变量/输入解析与交互令牌铸造（`v5_runtime` 的数据层）。
+//! Menu runtime：变量/输入解析与交互令牌铸造（`runtime` 的数据层）。
 //!
-//! 从 `v5_runtime.rs` 拆出：这里只做「绑定取值 → 输入校验 → 令牌铸造」这类纯
-//! 数据变换，不持有渲染状态，也不决定布局。渲染主链仍在 `v5_runtime`。
+//! 从 `runtime.rs` 拆出：这里只做「绑定取值 → 输入校验 → 令牌铸造」这类纯
+//! 数据变换，不持有渲染状态，也不决定布局。渲染主链仍在 `runtime`。
 //!
-//! 这些项全部是 `pub(crate)`：`v5_runtime` 用 `pub use` 把它原本的 `mod tests`
+//! 这些项全部是 `pub(crate)`：`runtime` 用 `pub use` 把它原本的 `mod tests`
 //! 需要的名字（`value_text` / `pending_token` / `resolve_binding` /
 //! `validate_inputs` / `merged_inputs`）导回原路径，所以 `use super::*` 行为不变。
 

@@ -6,7 +6,7 @@
 
 | 分类 | 条目 |
 | --- | --- |
-| 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-020、TD-021 |
+| 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-020、TD-021、TD-022 |
 | 挂起 / 待外部条件 | TD-008、TD-009、TD-014、TD-015 |
 | 已知边界（不修） | TD-011、TD-016 |
 | 已关闭归档 | TD-002、TD-003、TD-007、TD-010、TD-013 |
@@ -248,3 +248,18 @@
 | ⑤ 会话字段抽象 | `ActionEnv` 的 `chat_id`(16) / `in_private_chat`(5) / `message_id` 等仍暴露给 features | ⏳ 待做 |
 
 - **关联**：`docs/code-quality-standard.md` §3.6（能力插件三契约）、`docs/backend-layering-contract.md` §4.7。
+
+## TD-022 代码名里的版本号（v5_runtime / lexical_v5 / MenuDocV5 …）
+
+- **状态**：已清（2026-12-28）；**守卫未加**
+- **依据**：`docs/code-quality-standard.md` §5.4「版本号不许进代码名」——版本只在数据里
+  （`schema_version` / 回调前缀 `v5p:` / `LEXICAL_MAPPING_VERSION`），代码名描述「是什么」。
+- **已改**：`menu/v5_runtime.rs`→`menu/runtime.rs`、`menu/v5_vars.rs`→`menu/vars.rs`、
+  `handle_v5_page`→`handle_menu_page`、`MenuDocV5` 别名→`MenuDoc`、`publish_v5`→`publish_menu_doc`、
+  `DocMapping::lexical_v5()`→`lexical()`、`taxonomy_v1()`→`taxonomy()`、
+  `tokenize_jieba_v1`/`tokenize_multilingual_v1`→`tokenize_jieba`/`tokenize_multilingual`；
+  相关测试名/注释/doc 引用同步。
+- **保留（协议/数据字面量）**：`v5p:` 回调前缀、`Uuid::new_v5`、`schema_version: 5`、
+  fixture `manual-menu-v5.json`、`LEXICAL_MAPPING_VERSION = 5`、analyzer profile 名（`jieba_v1` 等，数据值）。
+- **待办**：可以加一条守卫（扫 `crates/**/*.rs` 的文件名与标识符，`_v[0-9]+` 只允许白名单里的
+  数据常量/fixture）——本轮未加。

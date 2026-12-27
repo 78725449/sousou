@@ -199,7 +199,7 @@ pub(crate) fn env<'a>(
     }
 }
 
-/// Parse a direct v5 action callback (`a:<action_id>[:key=value...]`) against
+/// Parse a direct action callback (`a:<action_id>[:key=value...]`) against
 /// the registered action input schema. Unknown actions/fields are rejected so
 /// callbacks never silently fall through to a dead alias path.
 pub(crate) fn resolve_action_callback(action_id: &str, args: &[&str]) -> Option<(String, ActionInput)> {

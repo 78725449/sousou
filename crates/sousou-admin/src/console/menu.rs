@@ -1,4 +1,4 @@
-//! Admin menu orchestration API for the v5 MenuDoc contract (菜单 = 品牌).
+//! Admin menu orchestration API for the MenuDoc contract (菜单 = 品牌).
 //!
 //! 一个菜单 = 一个品牌：`menus` 表是唯一事实源，`brand_name` 既是菜单名也是
 //! 选择器显示名与 `{品牌}` 展开值。草稿/发布/回滚/预览都按 OrchestrationCatalog
@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::AdminState;
 use sousou_core::action::OrchestrationCatalog;
 use sousou_core::models::BotInstance;
-use sousou_core::menu::contract::MenuDoc as MenuDocV5;
+use sousou_core::menu::contract::MenuDoc;
 
 /// 菜单行的列表投影（`GET /api/admin/menus` 与各处 `menu` 字段统一用这一形状）。
 fn menu_row_json(menu: &sousou_core::menu::Menu) -> Value {
@@ -31,7 +31,7 @@ fn menu_row_json(menu: &sousou_core::menu::Menu) -> Value {
     })
 }
 
-/// 草稿是否算「有菜单」：非空对象即算（v5 也要求 object）。
+/// 草稿是否算「有菜单」：非空对象即算（MenuDoc 也要求 object）。
 fn has_menu_doc(doc: &Value) -> bool {
     doc.is_object() && !doc.as_object().is_some_and(|m| m.is_empty())
 }
@@ -96,7 +96,7 @@ fn catalog() -> OrchestrationCatalog {
     sousou_bot::admin_api::feature_catalog(sousou_bot::admin_api::action_registry())
 }
 
-fn parse_menu_doc(value: &Value) -> std::result::Result<MenuDocV5, ApiError> {
+fn parse_menu_doc(value: &Value) -> std::result::Result<MenuDoc, ApiError> {
     if !value.is_object() {
         return Err(ApiError::bad_request("菜单内容格式不正确，需要是一个对象"));
     }
@@ -105,11 +105,11 @@ fn parse_menu_doc(value: &Value) -> std::result::Result<MenuDocV5, ApiError> {
             "菜单内容格式不正确：仅接受 schema_version=5 的菜单文档",
         ));
     }
-    serde_json::from_value::<MenuDocV5>(value.clone())
+    serde_json::from_value::<MenuDoc>(value.clone())
         .map_err(|e| ApiError::bad_request(format!("菜单内容格式不正确：{e}")))
 }
 
-fn validate_templates(doc: &MenuDocV5) -> std::result::Result<(), ApiError> {
+fn validate_templates(doc: &MenuDoc) -> std::result::Result<(), ApiError> {
     fn check(tpl: &str, label: &str) -> std::result::Result<(), ApiError> {
         if tpl.trim().is_empty() {
             return Ok(());
@@ -130,7 +130,7 @@ fn validate_templates(doc: &MenuDocV5) -> std::result::Result<(), ApiError> {
     Ok(())
 }
 
-fn lint_json(doc: &MenuDocV5) -> Value {
+fn lint_json(doc: &MenuDoc) -> Value {
     let issues = doc.validate(&catalog());
     json!({
         "ok": issues.is_empty(),
@@ -247,7 +247,7 @@ pub(super) async fn admin_get_menu(
                 false,
                 json!({
                     "ok": false,
-                    "errors": [{"code": "legacy_schema", "message": "检测到旧版菜单，必须通过 v4→v5 迁移后使用"}],
+                    "errors": [{"code": "legacy_schema", "message": "检测到旧版菜单，必须通过迁移后使用"}],
                     "warnings": [],
                 }),
             )

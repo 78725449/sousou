@@ -53,7 +53,7 @@ impl AnalyzerAdapter for JiebaV1Analyzer {
     }
 
     fn tokenize(&self, text: &str) -> Vec<AnalyzedToken> {
-        tokenize_jieba_v1(text)
+        tokenize_jieba(text)
     }
 }
 
@@ -82,7 +82,7 @@ impl AnalyzerAdapter for MultilingualV1Analyzer {
     }
 
     fn tokenize(&self, text: &str) -> Vec<AnalyzedToken> {
-        tokenize_multilingual_v1(text)
+        tokenize_multilingual(text)
     }
 }
 
@@ -96,7 +96,7 @@ pub fn analyzer_for(spec: &AnalyzerProfileSpec) -> Arc<dyn AnalyzerAdapter> {
 }
 
 /// 默认 profile：与旧 `SousouJiebaTokenizer` 逐 token 等价（默认基线不可变）。
-pub fn tokenize_jieba_v1(text: &str) -> Vec<AnalyzedToken> {
+pub fn tokenize_jieba(text: &str) -> Vec<AnalyzedToken> {
     let normalized = normalize_cjk(text);
     let words = GLOBAL_JIEBA.cut_for_search(&normalized, true);
     let mut tokens = Vec::with_capacity(words.len());
@@ -123,7 +123,7 @@ pub fn tokenize_jieba_v1(text: &str) -> Vec<AnalyzedToken> {
 
 /// 实验 profile：NFKD + 去组合变音符 + 小写 + 繁简归一；CJK 走 unigram+bigram 双路，
 /// 其他脚本按 Unicode 字母/数字连续段切词，并保留归一化文本中的字节偏移。
-pub fn tokenize_multilingual_v1(text: &str) -> Vec<AnalyzedToken> {
+pub fn tokenize_multilingual(text: &str) -> Vec<AnalyzedToken> {
     let decomposed: String = text.nfkd().collect();
     let folded: String = decomposed
         .chars()
@@ -202,8 +202,8 @@ pub fn tokenize_multilingual_v1(text: &str) -> Vec<AnalyzedToken> {
 
 pub fn tokenize_with_profile(profile: &AnalyzerProfileSpec, text: &str) -> Vec<AnalyzedToken> {
     match profile.id.as_str() {
-        ANALYZER_PROFILE_MULTILINGUAL_V1 => tokenize_multilingual_v1(text),
-        _ => tokenize_jieba_v1(text),
+        ANALYZER_PROFILE_MULTILINGUAL_V1 => tokenize_multilingual(text),
+        _ => tokenize_jieba(text),
     }
 }
 
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn default_profile_keeps_legacy_jieba_token_stream() {
-        let tokens = tokenize_jieba_v1("人工智能 SSNI-888");
+        let tokens = tokenize_jieba("人工智能 SSNI-888");
         let texts: Vec<&str> = tokens.iter().map(|t| t.text.as_str()).collect();
         assert!(texts.contains(&"人工智能") || texts.contains(&"人工"), "{texts:?}");
         assert!(texts.iter().any(|t| t.to_ascii_uppercase().contains("SSNI")), "{texts:?}");
@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn multilingual_profile_folds_diacritics_and_emits_cjk_unigram_bigram() {
-        let tokens = tokenize_multilingual_v1("Café 人工智能 Привет");
+        let tokens = tokenize_multilingual("Café 人工智能 Привет");
         let texts: Vec<&str> = tokens.iter().map(|t| t.text.as_str()).collect();
         assert!(texts.contains(&"cafe"), "diacritics folded: {texts:?}");
         assert!(texts.contains(&"人工"), "bigram present: {texts:?}");

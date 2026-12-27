@@ -3,7 +3,7 @@ use serde_json::json;
 use crate::features::growth::{growth_flag, growth_state, set_growth_flag};
 use crate::result_views::ranking::{ordered_ranking_defs, rank_item_sub};
 use sousou_core::ids::{ButtonId, PageId};
-use sousou_core::menu::contract::{ButtonBinding, ButtonDoc, MenuDoc as MenuDocV5, PageDoc};
+use sousou_core::menu::contract::{ButtonBinding, ButtonDoc, MenuDoc, PageDoc};
 
 async fn test_ctx() -> BotRuntimeContext {
     let storage = Arc::new(sousou_storage::MemoryStorage::new());
@@ -21,9 +21,9 @@ async fn test_ctx() -> BotRuntimeContext {
     }
 }
 
-/// 菜单 = 品牌：v5 doc 现在挂在 `menus` 行的 draft/published 上，BOT 通过
+/// 菜单 = 品牌：menu doc 现在挂在 `menus` 行的 draft/published 上，BOT 通过
 /// `bot_menu_bindings` 绑定到菜单。测试夹具保证至少有一个菜单并把 test bot 绑上去。
-async fn publish_v5(ctx: &BotRuntimeContext, doc: &MenuDocV5) {
+async fn publish_menu_doc(ctx: &BotRuntimeContext, doc: &MenuDoc) {
     let v = serde_json::to_value(doc).unwrap();
     let menu = match ctx.engine.storage.list_menus().await.unwrap().into_iter().next() {
         Some(m) => m,
@@ -61,11 +61,11 @@ async fn simulator_search_callback_replays_state_from_s_callback() {
 }
 
 #[tokio::test]
-async fn start_hint_reads_v5_doc_and_ignores_legacy_setting() {
+async fn start_hint_reads_menu_doc_and_ignores_legacy_setting() {
     let ctx = test_ctx().await;
-    let mut doc = MenuDocV5::default();
+    let mut doc = MenuDoc::default();
     doc.start_hint_text = "请输入 {品牌} 关键词".into();
-    publish_v5(&ctx, &doc).await;
+    publish_menu_doc(&ctx, &doc).await;
     ctx.engine.storage.put_setting("bot_menu_start_hint", &serde_json::json!("旧提示")).await.unwrap();
     let hint = crate::menu::start_hint_text(&ctx).await;
     assert_eq!(hint, format!("请输入 {} 关键词", ctx.brand.name));
@@ -81,10 +81,10 @@ async fn empty_storage_never_synthesizes_menu_pages() {
 }
 
 #[tokio::test]
-async fn manual_v5_page_renders_dynamic_variables_from_inserted_list() {
+async fn manual_menu_page_renders_dynamic_variables_from_inserted_list() {
     let ctx = test_ctx().await;
     ctx.engine.storage.record_search_log(None, None, "test_bot", "星际穿越", "all", 1, 10, "private").await.unwrap();
-    let mut doc = MenuDocV5::default();
+    let mut doc = MenuDoc::default();
     let page_id = PageId::new("cmd:bot:hotkeys");
     doc.pages.insert(page_id.clone(), PageDoc {
         title: "热搜".into(), body_template: "{热搜词列表}".into(),
@@ -94,8 +94,8 @@ async fn manual_v5_page_renders_dynamic_variables_from_inserted_list() {
         ButtonId::new("btn:hot-words"), page_id.clone(), "关键词列表",
         ButtonBinding::Variable { variable_key: "热搜词列表".into(), template_key: "keyword_list".into() },
     ));
-    publish_v5(&ctx, &doc).await;
-    let page = crate::menu::render_menu_page(&ctx, 0, "tester", page_id.as_str(), None).await.expect("v5 page");
+    publish_menu_doc(&ctx, &doc).await;
+    let page = crate::menu::render_menu_page(&ctx, 0, "tester", page_id.as_str(), None).await.expect("menu page");
     assert!(page.text().contains("星际穿越"), "{}", page.text());
     assert!(!page.rows.is_empty());
 }

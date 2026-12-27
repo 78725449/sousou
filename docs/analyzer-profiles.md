@@ -13,7 +13,7 @@
 | `tokenizer` | `sousou_jieba` | `sousou_multilingual_v1` |
 | `experimental` | false | true |
 
-- `AnalyzerProfileSpec` 与 `DocMapping::for_analyzer(profile)` 绑定：mapping 的 `version`、`tokenizer`、`analyzer_profile` 随 profile 一起变化；`DocMapping::lexical_v5()` 仍对应默认 `jieba_v1`。
+- `AnalyzerProfileSpec` 与 `DocMapping::for_analyzer(profile)` 绑定：mapping 的 `version`、`tokenizer`、`analyzer_profile` 随 profile 一起变化；`DocMapping::lexical()` 仍对应默认 `jieba_v1`。
 - `AnalyzerAdapter` 适配器接口：`spec()` 返回 profile 描述符，`tokenize(text)` 返回带归一化偏移与位置的 token。`analyzer_for(spec)` 是编译期注册表入口，未知 id 回退 `jieba_v1`。
 - `TantivyAnalyzer` 是 Tantivy `Tokenizer` 适配器；同一 `TantivyLexicalIndex` / `ShardedLexicalIndex` 通过 profile 选择 tokenizer、mapping 版本和索引目录。
 

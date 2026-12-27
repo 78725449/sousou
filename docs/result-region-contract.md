@@ -296,7 +296,7 @@ source_region_key?（结果区来源）
 - `MenuPreviewButton` 增加稳定来源标识：`button_id`；变量展开按钮附带 `region_key`、`template_key`、`row_index/item_key`（有需要时）；
 - 手机端直接按服务端预览 rows 渲染，不再通过 callback 反推按钮；
 - `MenuPreviewOutcome` 增加区域刷新结果：预览 `Refresh` 时，手机只更新对应结果区，页面上下文、选中按钮、左树位置不变；
-- 预览与 Bot 继续共用 `v5_runtime` + `ActionRegistry`，预览只允许零副作用读。
+- 预览与 Bot 继续共用 `runtime` + `ActionRegistry`，预览只允许零副作用读。
 
 ### 9.3 渲染与控件
 

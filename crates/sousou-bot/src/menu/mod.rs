@@ -1,4 +1,4 @@
-//! Menu orchestration v5 runtime facade.
+//! Menu orchestration runtime facade.
 //!
 //! Only one rendering path exists: persisted MenuDoc + OrchestrationCatalog +
 //! ActionRegistry -> PageView. No module/capability mapping is consulted here.
@@ -13,8 +13,8 @@ use sousou_core::action::{EntryTarget, OrchestrationCatalog};
 use sousou_core::menu::contract::MenuDoc;
 
 pub mod resolver;
-pub mod v5_runtime;
-pub(crate) mod v5_vars;
+pub mod runtime;
+pub(crate) mod vars;
 
 pub use resolver::{MenuMode, resolve_brand, resolve_effective_menu};
 
@@ -59,7 +59,7 @@ async fn render_doc_page_with_state(
     runtime_inputs: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 ) -> Option<PageView> {
     let catalog = catalog();
-    v5_runtime::render_page_with_state(
+    runtime::render_page_with_state(
         ctx, doc, catalog, action_registry(), page_id, uid, display_name, chat_id, runtime_inputs,
     )
     .await
@@ -71,7 +71,7 @@ pub(crate) async fn start_hint_text(ctx: &BotRuntimeContext) -> String {
     crate::body_vars::resolve_template_owned(&effective.doc.start_hint_text, &ctx.brand, &BTreeMap::new())
 }
 
-/// `/start` root menu: persisted page `cmd:bot:start`, rendered by v5 runtime.
+/// `/start` root menu: persisted page `cmd:bot:start`, rendered by menu runtime.
 pub(crate) async fn start_page_for(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let effective = resolve_effective_menu(ctx, MenuMode::Published).await;
     let Some(page_id) = start_page_id() else { return PageView::new("", "菜单尚未配置。"); };
@@ -80,7 +80,7 @@ pub(crate) async fn start_page_for(ctx: &BotRuntimeContext, uid: i64) -> PageVie
         .unwrap_or_else(|| PageView::new("", "菜单尚未配置。"))
 }
 
-/// 渲染一页编排页面（页面必须是已保存的 v5 PageDoc）。
+/// 渲染一页编排页面（页面必须是已保存的 MenuDoc）。
 pub async fn render_menu_page(
     ctx: &BotRuntimeContext,
     uid: i64,
@@ -103,7 +103,7 @@ pub async fn render_menu_page_result(
 ) -> Result<PageView, String> {
     let effective = resolve_effective_menu(ctx, MenuMode::Published).await;
     let catalog = catalog();
-    v5_runtime::render_page_with_state(
+    runtime::render_page_with_state(
         ctx, &effective.doc, catalog, action_registry(), page_id, uid, display_name, chat_id, runtime_inputs,
     ).await
 }

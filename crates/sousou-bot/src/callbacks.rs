@@ -1,4 +1,4 @@
-//! Bot 回调分发器：只认当前 v5 回调协议。
+//! Bot 回调分发器：只认当前 MenuDoc 回调协议。
 //!
 //! - `v5p:<hash>`：MenuDoc 页面回调
 //! - `r:<hash>`：MenuDoc 当前页刷新（重新渲染同一页面）
@@ -89,7 +89,7 @@ pub(crate) async fn handle_callback(
         return Ok(());
     };
     if let Some(rest) = data.strip_prefix("v5p:") {
-        return handle_v5_page(bot, q, ctx, rest).await;
+        return handle_menu_page(bot, q, ctx, rest).await;
     }
     if let Some(rest) = data.strip_prefix("mi:") {
         return crate::handlers::action_runtime::execute_interaction_callback(&bot, &q, &ctx, rest).await;
@@ -157,7 +157,7 @@ async fn handle_traffic_token_callback(
     Ok(())
 }
 
-async fn handle_v5_page(
+async fn handle_menu_page(
     bot: TgBot,
     q: CallbackQuery,
     ctx: BotRuntimeContext,
@@ -167,12 +167,12 @@ async fn handle_v5_page(
     let name = tg_display_name(&q.from);
     let effective = crate::menu::resolve_effective_menu(&ctx, MenuMode::Published).await;
     let data = format!("v5p:{rest}");
-    let Some(page_id) = crate::menu::v5_runtime::resolve_page_callback(&effective.doc, &data) else {
+    let Some(page_id) = crate::menu::runtime::resolve_page_callback(&effective.doc, &data) else {
         alert(&bot, &q, "页面已更新，请返回 /start 重试。").await;
         return Ok(());
     };
     let chat_id = q.regular_message().map(|m| m.chat.id.0).unwrap_or(uid);
-    match crate::menu::v5_runtime::render_page_with_state(
+    match crate::menu::runtime::render_page_with_state(
         &ctx, &effective.doc, crate::menu::catalog(), crate::menu::action_registry(),
         page_id.as_str(), uid, &name, Some(chat_id), &std::collections::BTreeMap::new(),
     ).await {
@@ -181,7 +181,7 @@ async fn handle_v5_page(
             show_page(&bot, &q, &ctx, page).await;
         }
         Err(err) => {
-            warn!("v5 page render failed: {err}");
+            warn!("menu page render failed: {err}");
             alert(&bot, &q, "页面暂时无法显示，请返回 /start 重试。").await;
         }
     }

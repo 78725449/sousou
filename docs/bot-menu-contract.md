@@ -38,6 +38,6 @@
 
 ## 4. 页面数据与运行
 
-- `v5_runtime` 只读 `MenuDoc + catalog + ActionRegistry`；变量 producer 结果在一次渲染内按动作+输入缓存；只允许 `Read` 动作作为 producer。
-- 后台菜单 API：`GET /api/admin/menus`（列表）与 `GET /api/admin/menus/{id}` 返回 v5 draft/published/revisions + `catalog` + `schema.body_vars` + lint；`POST /api/admin/menus/{id}/draft|publish|rollback`；预览走 `/api/admin/menu-preview?menu_id=…` 的 `page/toast/prompt/refresh/none`；不存在重复的 orchestration-catalog 接口。
+- `runtime` 只读 `MenuDoc + catalog + ActionRegistry`；变量 producer 结果在一次渲染内按动作+输入缓存；只允许 `Read` 动作作为 producer。
+- 后台菜单 API：`GET /api/admin/menus`（列表）与 `GET /api/admin/menus/{id}` 返回 draft/published/revisions + `catalog` + `schema.body_vars` + lint；`POST /api/admin/menus/{id}/draft|publish|rollback`；预览走 `/api/admin/menu-preview?menu_id=…` 的 `page/toast/prompt/refresh/none`；不存在重复的 orchestration-catalog 接口。
 - 应用代码无默认菜单、无默认页面、无默认正文模板、无代码生成菜单；当前菜单仅来自持久化文档或显式导入发布。
