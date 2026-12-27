@@ -673,3 +673,120 @@ fn no_production_file_over_600_lines() {
         "KNOWN_OVERSIZE_FILES 里这些文件已降到 {MAX_PRODUCTION_LINES} 行以内，请从白名单删掉：{stale:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// 2026-12-27：§5.3 T3 的机器检查（docs/code-quality-standard.md §5.3「必须拆的触发条件」）
+//
+// §5.2 规定文件内顺序：`… 6. 私有 helper → 7. #[cfg(test)] mod tests` ——
+// 测试模块必须是**文件最后一个块**。但实测有 7 个文件把 `#[cfg(test)] mod` 夹在
+// 生产代码中间（例如 models.rs 第 705 行是测试模块、后面还有 1,471 行生产代码）。
+//
+// 后果不只是丑：600 行守卫的 `production_line_count` 按「第一个 #[cfg(test)]」截断，
+// 遇到「测试专用函数/常量上的 #[cfg(test)]」会**低估**（lexical.rs 算成 63 行、
+// 实际 970 行）。T3 守卫保证「测试模块必须在最后」，也就把这个截断口径变成安全的。
+//
+// 白名单只减不增：把测试块挪到文件末尾就删一条。
+// ---------------------------------------------------------------------------
+
+/// T3 违规（`#[cfg(test)] mod` 后面还有生产代码）的已知文件。**只减不增。**
+const KNOWN_TEST_MODULE_IN_MIDDLE: &[&str] = &[
+    "crates/sousou-admin/src/console/mod.rs",
+    "crates/sousou-algo/src/video_vertical.rs",
+    "crates/sousou-bot/src/features/system.rs",
+    "crates/sousou-bot/src/handlers/mod.rs",
+    "crates/sousou-core/src/ads.rs",
+    "crates/sousou-core/src/models.rs",
+    "crates/sousou-index/src/lexical.rs",
+];
+
+/// 找 `#[cfg(test)]` 测试模块块；返回 (起始行, 结束行) 0-based。
+///
+/// 支持两种形态：
+/// - 内联 `mod tests { … }`（以列 0 的 `}` 结束）；
+/// - 声明 `mod tests;`（单行结束）。
+fn test_module_blocks(lines: &[&str]) -> Vec<(usize, usize)> {
+    let mut blocks = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim_start().starts_with("#[cfg(test)]") {
+            // 找紧随其后的 mod 声明（最多看 3 行，允许中间有注释）
+            let mut mod_at = None;
+            for j in (i + 1)..=std::cmp::min(i + 3, lines.len().saturating_sub(1)) {
+                let t = lines[j].trim_start();
+                if t.starts_with("mod ") || t.starts_with("pub mod ") || t.starts_with("pub(crate) mod ") {
+                    mod_at = Some(j);
+                    break;
+                }
+            }
+            if let Some(m) = mod_at {
+                if lines[m].trim_end().ends_with(';') {
+                    blocks.push((i, m));
+                    i = m + 1;
+                    continue;
+                }
+                if let Some(end) = (m + 1..lines.len()).find(|&j| lines[j].trim_end() == "}") {
+                    blocks.push((i, end));
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    blocks
+}
+
+/// T3 违规：最后一个测试模块之后还有非空非注释行。
+fn test_module_is_not_last(lines: &[&str]) -> bool {
+    let blocks = test_module_blocks(lines);
+    let Some(&(_, last_end)) = blocks.last() else { return false };
+    lines
+        .iter()
+        .skip(last_end + 1)
+        .any(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with("//")
+        })
+}
+
+#[test]
+fn test_module_is_last_in_file() {
+    let root = workspace_root();
+    let crates_dir = root.join("crates");
+    let Ok(rd) = std::fs::read_dir(&crates_dir) else { return };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in rd.flatten() {
+        let src = entry.path().join("src");
+        if src.is_dir() {
+            collect_rs_files(&src, &mut files);
+        }
+    }
+    let mut violations: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let lines: Vec<&str> = text.lines().collect();
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace(char::from(92u8), "/");
+        let bad = test_module_is_not_last(&lines);
+        let listed = KNOWN_TEST_MODULE_IN_MIDDLE.contains(&rel.as_str());
+        if bad && !listed {
+            violations.push(rel.clone());
+        }
+        if !bad && listed {
+            stale.push(rel);
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "这些文件的 `#[cfg(test)] mod` 不在文件最后（docs/code-quality-standard.md §5.3 T3）：{violations:?}\n\
+         修复：把测试块挪到文件末尾（§5.2 文件内顺序第 7 位）；挪不动就按域拆文件。"
+    );
+    assert!(
+        stale.is_empty(),
+        "KNOWN_TEST_MODULE_IN_MIDDLE 里这些文件已把测试块挪到最后，请从白名单删掉：{stale:?}"
+    );
+}
