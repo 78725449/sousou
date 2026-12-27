@@ -12,6 +12,9 @@ if (![0, 30, 60].includes(autoSecs)) autoSecs = 0;
 function scheduleAuto(secs) {
   if (autoTimer) { clearInterval(autoTimer); autoTimer = 0; }
   const v = [0, 30, 60].includes(Number(secs)) ? Number(secs) : 0;
+  // 记住当前选择：下一次 re-render（自动刷新/手动刷新/切时间范围）要用它，
+  // 否则新渲染会拿模块初始值把刚设好的定时器顶掉。
+  autoSecs = v;
   if (!v) return;
   autoTimer = setInterval(() => {
     // 页面不可见 / 已离开控制中心 → 停掉（离开由 hashchange 重渲染接管）。
@@ -110,6 +113,12 @@ export async function renderOverview(params = new URLSearchParams()) {
   // 今日零结果率告警：>30% warn，>50% alert；耗时 P95 >1500ms warn，>3000ms alert。
   const zeroRate = todayStat && todayStat.searches > 0 ? todayStat.zero_results / todayStat.searches : null;
   const zeroRateLevel = zeroRate == null ? null : (zeroRate > 0.5 ? 'alert' : zeroRate > 0.3 ? 'warn' : null);
+  // 昨日零结果率（同口径 = zero_results / searches），用于比率环比；避免拿「次数」比「率」。
+  const yesterdayZeroRate = yesterdayStat && yesterdayStat.searches > 0
+    ? yesterdayStat.zero_results / yesterdayStat.searches : null;
+  const zeroRateDelta = (zeroRate != null && yesterdayZeroRate != null && yesterdayZeroRate > 0)
+    ? `较昨日 ${zeroRate >= yesterdayZeroRate ? '↑' : '↓'} ${Math.abs((zeroRate - yesterdayZeroRate) * 100).toFixed(1)} pt`
+    : null;
   const p95 = todayStat ? Number(todayStat.p95_latency_ms || 0) : 0;
   const p95Level = todayStat && p95 > 3000 ? 'alert' : todayStat && p95 > 1500 ? 'warn' : null;
   const todayKpis = todayStat
@@ -122,7 +131,7 @@ export async function renderOverview(params = new URLSearchParams()) {
         tile('今日新增用户', fmtCompact(todayStat.new_users), deltaHint(todayStat.new_users, yesterdayStat?.new_users)),
         alertTile('今日零结果率', zeroRate == null ? '—' : `${(zeroRate * 100).toFixed(1)}%`,
           [zeroRateLevel === 'alert' ? '告警：> 50%' : zeroRateLevel === 'warn' ? '关注：> 30%' : '越低越好',
-            deltaHint(todayStat.zero_results, yesterdayStat?.zero_results)].filter(Boolean).join(' · '),
+            zeroRateDelta].filter(Boolean).join(' · '),
           zeroRateLevel),
         tile('今日平均耗时', `${Math.round(todayStat.avg_latency_ms)} ms`, deltaHint(todayStat.avg_latency_ms, yesterdayStat?.avg_latency_ms)),
         alertTile('今日 P95 耗时', todayStat.searches > 0 ? `${Math.round(p95)} ms` : '—',
