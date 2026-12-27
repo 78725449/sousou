@@ -8,11 +8,14 @@
 //!   * 已在 `storage_contract/*` 覆盖、且已双后端跑过的：X-14 幂等（`payment_orders.rs`、
 //!     含「同一 order_id 写两次」的幂等语义）、M-2 / M-3 / M-6（`contract_gaps.rs`）、
 //!     U-3 单次消费（`traffic.rs`）。
-//!   * 本文件只补**两处没有双后端覆盖**的 PG-only 语义：
+//!   * 本文件补**三处没有双后端覆盖**的 PG-only 语义：
 //!       1. **X-14** —— `create_payment_order` 同 `order_id` 两次都必须 `Ok`（PG 侧靠
 //!          `ON CONFLICT (order_id) DO UPDATE`；若哪天被删，第二次写入会撞主键报 23505）。
 //!       2. **S-1** —— `consume_traffic_token` 单次消费（PG 侧靠 `UPDATE ... WHERE
 //!          used_at IS NULL RETURNING *` 的原子性；并发下只能有一个成功）。
+//!       3. **0066** —— 旧 `bot_menus` 数据搬运（`pg_0066_migrates_legacy_bot_menus_and_keeps_published_pointer`）：
+//!          CI 是全新库，0066 跑时 `bot_menus` 是空的，数据搬运分支从没在真 PG 上验证过；
+//!          该用例在 scratch 库里重建 0061 旧表 + 数据再执行 0066，断言菜单/revision/绑定/published 指针。
 //!   * 断言口径直接取自 `storage_contract/payment_orders.rs` 与 `storage_contract/traffic.rs`
 //!     的既有断言语义（下文逐条注明来源），只是**改成只跑 postgres 后端**。
 //!
@@ -20,7 +23,7 @@
 //! ```bash
 //! # 未设 → 每个 #[tokio::test] 打印一行 skip 并直接通过（不 panic）
 //! cargo nextest run -p sousou-storage
-//! # 设了 → 真连 PG/Redis 跑下面两个卡口
+//! # 设了 → 真连 PG/Redis 跑下面三个卡口
 //! TEST_DATABASE_URL=postgres://user@127.0.0.1:5432/sousou_test \
 //! TEST_REDIS_URL=redis://127.0.0.1:6379 \
 //! cargo nextest run -p sousou-storage --test pg_contract_env
@@ -259,3 +262,209 @@ async fn pg_gate_reports_skip_when_env_absent() {
         eprintln!("skipped: TEST_DATABASE_URL/TEST_REDIS_URL not set (M-14 PG gate)");
     }
 }
+
+// ---------------------------------------------------------------------------
+// 0066 menu = brand：旧 bot_menus 数据搬运（PG-only）
+// ---------------------------------------------------------------------------
+
+/// **0066**：旧 `bot_menus` → `menus` / `menu_revisions` / `bot_menu_bindings` 的数据搬运。
+///
+/// 为什么必须 PG-only：CI 的 storage job 是全新库，跑 0066 时 `bot_menus` 是空的 ——
+/// 数据搬运分支从没在真 PG 上跑过。这个用例在独立 scratch 库里重建 0061 旧表 + 数据，
+/// 再执行 `0066_menu_brand.sql`，断言：
+/// 1. 每个旧 bot 菜单 → 一条 menu，品牌名按 created_at 顺序唯一化；
+/// 2. published 指针保留（旧表按 revision id 指 → 新表按 (menu_id, version_no) 重新定位）；
+/// 3. revisions 全部复制、version_no 不丢；
+/// 4. 绑定 key 归一（`@Main_Bot` → `main_bot`），且指向对应 menu；
+/// 5. 旧表被 DROP、旧品牌 setting 被清。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_0066_migrates_legacy_bot_menus_and_keeps_published_pointer() {
+    let (Ok(raw_url), Ok(_redis)) = (
+        std::env::var("TEST_DATABASE_URL"),
+        std::env::var("TEST_REDIS_URL"),
+    ) else {
+        eprintln!("skipped: TEST_DATABASE_URL/TEST_REDIS_URL not set (0066 migration gate)");
+        return;
+    };
+
+    // 去掉 query string 后把库名换成 postgres，用来 CREATE/DROP scratch 库。
+    let base = raw_url.split('?').next().unwrap_or(&raw_url);
+    let Some(slash) = base.rfind('/') else {
+        eprintln!("skipped: TEST_DATABASE_URL has no database path (0066 migration gate)");
+        return;
+    };
+    let admin_url = format!("{}/postgres", &base[..slash]);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = format!("sousou_mig66_{}", nanos % 1_000_000_000);
+    let scratch_url = format!("{}/{}", &base[..slash], scratch);
+
+    let admin = sqlx::PgPool::connect(&admin_url)
+        .await
+        .expect("0066 gate: connect admin db failed (env set but unreachable)");
+    // scratch 名由纳秒派生、只含 [a-z0-9_]，无注入面。
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {scratch}")))
+        .execute(&admin)
+        .await
+        .expect("0066 gate: create scratch db failed");
+
+    let result = pg_0066_scratch_assertions(&scratch_url).await;
+
+    // 无论断言成败都清掉 scratch 库（先踢连接，避免 DROP 被占）。
+    let _ = sqlx::query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+    )
+    .bind(&scratch)
+    .execute(&admin)
+    .await;
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE IF EXISTS {scratch}")))
+        .execute(&admin)
+        .await;
+    admin.close().await;
+
+    result.unwrap_or_else(|e| panic!("[0066] migration assertions failed: {e}"));
+}
+
+async fn pg_0066_scratch_assertions(scratch_url: &str) -> std::result::Result<(), String> {
+    let pool = sqlx::PgPool::connect(scratch_url)
+        .await
+        .map_err(|e| format!("connect scratch: {e}"))?;
+
+    // 0061 的旧表结构（只建 0066 会读写的部分）。
+    sqlx::raw_sql(
+        r#"
+        CREATE TABLE app_settings (key TEXT PRIMARY KEY, value JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE TABLE bot_menus (
+            bot_username TEXT PRIMARY KEY,
+            draft_doc JSONB NOT NULL DEFAULT '{}'::jsonb,
+            published_revision_id BIGINT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_by BIGINT,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE bot_menu_revisions (
+            id BIGSERIAL PRIMARY KEY,
+            bot_username TEXT NOT NULL,
+            version_no INT NOT NULL,
+            doc JSONB NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            published_at TIMESTAMPTZ,
+            published_by BIGINT,
+            note TEXT NOT NULL DEFAULT '',
+            UNIQUE (bot_username, version_no)
+        );
+        INSERT INTO app_settings (key, value) VALUES
+            ('brand_name', '"BrandA"'::jsonb),
+            ('brand_official_channel', '"@brand_channel"'::jsonb),
+            ('brand_menu_button', '"{品牌}发现"'::jsonb);
+        INSERT INTO bot_menus (bot_username, draft_doc, updated_by) VALUES
+            ('@Main_Bot', '{"schema_version":5,"draft":1}'::jsonb, 7),
+            ('second_bot', '{"schema_version":5,"draft":2}'::jsonb, 8);
+        INSERT INTO bot_menu_revisions (bot_username, version_no, doc, published_by, note) VALUES
+            ('@Main_Bot', 1, '{"schema_version":5,"v":1}'::jsonb, 7, 'first'),
+            ('@Main_Bot', 2, '{"schema_version":5,"v":2}'::jsonb, 7, 'second'),
+            ('second_bot', 1, '{"schema_version":5,"s":1}'::jsonb, 8, 'only');
+        UPDATE bot_menus SET published_revision_id = (
+            SELECT id FROM bot_menu_revisions WHERE bot_username = '@Main_Bot' AND version_no = 2
+        ) WHERE bot_username = '@Main_Bot';
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .map_err(|e| format!("seed legacy schema: {e}"))?;
+
+    // 真跑 0066。
+    sqlx::raw_sql(include_str!("../../../migrations/0066_menu_brand.sql"))
+        .execute(&pool)
+        .await
+        .map_err(|e| format!("apply 0066: {e}"))?;
+
+    // 1) 两条 menu：第一条用原品牌名，第二条加 " · @bot"（key 归一后小写）。
+    let names: Vec<String> = sqlx::query_scalar("SELECT brand_name FROM menus ORDER BY id ASC")
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| format!("select menus: {e}"))?;
+    if names != vec!["BrandA".to_string(), "BrandA · @second_bot".to_string()] {
+        return Err(format!("brand_name 不符合预期: {names:?}"));
+    }
+
+    // 2) published 指针保留：第一条 menu 指向 v2（旧表 published_revision_id = v2 的 id）。
+    let (pub_id, pub_no, pub_doc): (Option<i64>, Option<i32>, Option<serde_json::Value>) =
+        sqlx::query_as(
+            "SELECT m.published_revision_id, r.version_no, r.doc
+               FROM menus m LEFT JOIN menu_revisions r ON r.id = m.published_revision_id
+              WHERE m.brand_name = 'BrandA'",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(|e| format!("select published: {e}"))?;
+    if pub_id.is_none() {
+        return Err("published_revision_id 丢失（应为 v2 的 revision id）".into());
+    }
+    if pub_no != Some(2) {
+        return Err(format!("published version_no 应为 2，实际 {pub_no:?}"));
+    }
+    if pub_doc.as_ref().and_then(|d| d.get("v")).and_then(|v| v.as_i64()) != Some(2) {
+        return Err(format!("published_doc 应为 v2 文档，实际 {pub_doc:?}"));
+    }
+    // 未发布的第二条仍是 NULL（不凭空造发布）。
+    let other_pub: Option<i64> = sqlx::query_scalar(
+        "SELECT published_revision_id FROM menus WHERE brand_name = 'BrandA · @second_bot'",
+    )
+    .fetch_one(&pool)
+    .await
+    .map_err(|e| format!("select other published: {e}"))?;
+    if other_pub.is_some() {
+        return Err(format!("未发布的菜单不该有 published 指针，实际 {other_pub:?}"));
+    }
+
+    // 3) revisions 复制完整（2 + 1 = 3 条，version_no 不丢）。
+    let revs: Vec<(i32, i32)> = sqlx::query_as(
+        "SELECT menu_id::int, version_no FROM menu_revisions ORDER BY menu_id ASC, version_no ASC",
+    )
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| format!("select revisions: {e}"))?;
+    if revs.len() != 3 {
+        return Err(format!("menu_revisions 应有 3 条，实际 {revs:?}"));
+    }
+
+    // 4) 绑定 key 归一（@Main_Bot → main_bot），两条都在。
+    let bindings: Vec<(String, i64)> =
+        sqlx::query_as("SELECT bot_username, menu_id FROM bot_menu_bindings ORDER BY bot_username ASC")
+            .fetch_all(&pool)
+            .await
+            .map_err(|e| format!("select bindings: {e}"))?;
+    let keys: Vec<&str> = bindings.iter().map(|(u, _)| u.as_str()).collect();
+    if keys != vec!["main_bot", "second_bot"] {
+        return Err(format!("bot_menu_bindings key 未归一或有缺失: {keys:?}"));
+    }
+
+    // 5) 旧表已 DROP、旧品牌 setting 已清。
+    let old_tables: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname IN ('bot_menus', 'bot_menu_revisions')",
+    )
+    .fetch_one(&pool)
+    .await
+    .map_err(|e| format!("check old tables: {e}"))?;
+    if old_tables != 0 {
+        return Err(format!("旧表应被 DROP，仍存在 {old_tables} 张"));
+    }
+    let old_settings: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app_settings WHERE key LIKE 'brand_%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .map_err(|e| format!("check old settings: {e}"))?;
+    if old_settings != 0 {
+        return Err(format!("旧品牌 setting 应被清，仍有 {old_settings} 行"));
+    }
+
+    pool.close().await;
+    Ok(())
+}
+

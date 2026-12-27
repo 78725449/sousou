@@ -23,7 +23,7 @@ cargo test -p sousou-storage --test storage_contract
 TEST_DATABASE_URL=... TEST_REDIS_URL=... \
 cargo nextest run -p sousou-storage
 
-# 4) 只跑 PG-only 卡口（X-14 / S-1，见下）
+# 4) 只跑 PG-only 卡口（X-14 / S-1 / 0066 迁移数据搬运，见下；CI storage job 也跑）
 TEST_DATABASE_URL=... TEST_REDIS_URL=... \
 cargo nextest run -p sousou-storage --test pg_contract_env
 ```
@@ -42,7 +42,7 @@ CI 的 `storage-contract` job（`.github/workflows/ci.yml`）已经起 Postgres 
 | `crates/sousou-storage/tests/storage_contract.rs` | 唯一测试目标（20 个子模块合并，只链接 1 次），用 `#[path]` 挂子模块 |
 | `crates/sousou-storage/tests/storage_contract/backends.rs` | **双后端工厂**（M-14 新增）：`backends()` = memory + env-gated postgres；`backends_with(only_pg)`；`postgres_env_present()` |
 | `crates/sousou-storage/tests/storage_contract/contract_gaps.rs` | **M-14 新增**：补上本轮审计点名、此前只在 PG 上编译验证过的三个方法的双后端契约（M-2 / M-3 / M-6） |
-| `crates/sousou-storage/tests/pg_contract_env.rs` | **M-14 新增**：PG-only 卡口（X-14 幂等 / S-1 单次消费），未设 env 整文件 skip |
+| `crates/sousou-storage/tests/pg_contract_env.rs` | **M-14 新增**：PG-only 卡口（X-14 幂等 / S-1 单次消费 / **0066 迁移数据搬运**），未设 env 整文件 skip |
 | `crates/sousou-storage/tests/storage_contract/*.rs` | 其余既有契约模块（账本 / 广告 / 流量 / 爬取队列 …），后端工厂内联在各文件里 |
 
 ## 后端工厂（`storage_contract/backends.rs`）
@@ -70,6 +70,7 @@ pub fn postgres_env_present() -> bool
 | M-6 | `bot_daily_growth`：按**北京时间自然日**分桶，桶升序终点是今天；30 小时前的任务落到「昨天」桶；`bot_username` 大小写/`@` 前缀归一化 | `contract_gaps.rs::bot_daily_growth_aligns_to_beijing_calendar_days` |
 | X-14 | `create_payment_order` 同 `order_id` 写两次都 `Ok`（PG 靠 `ON CONFLICT (order_id) DO UPDATE`），且不会变成两行 open 单 | `pg_contract_env.rs::pg_x14_create_payment_order_same_order_id_twice_is_ok` |
 | S-1 / U-3 | `consume_traffic_token` 单次消费：第一个 `Some`、之后（含 4 线程并发抢同一 token）恒 `None`；过期 token 不可消费 | `pg_contract_env.rs::pg_s1_consume_traffic_token_is_single_use` |
+| 0066 | `0066_menu_brand.sql` 数据搬运：scratch 库重建 0061 旧表 + 数据后执行 0066 → 菜单/品牌唯一化、**保留 published 指针**、revisions 不丢、绑定 key 归一（`@Main_Bot`→`main_bot`）、旧表 DROP、旧品牌 setting 清理 | `pg_contract_env.rs::pg_0066_migrates_legacy_bot_menus_and_keeps_published_pointer` |
 
 其余已在既有模块里双后端覆盖、本轮**不重复写**：X-14 的账本幂等（`payment_orders.rs`）、
 S-1 单次消费的 memory/PG 双后端版（`traffic.rs`）。

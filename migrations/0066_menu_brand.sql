@@ -76,7 +76,7 @@ BEGIN
             IF seq = 1 THEN
                 row_name := base_name;
             ELSE
-                row_name := base_name || ' · @' || rec.bot_username;
+                row_name := base_name || ' · @' || LOWER(LTRIM(BTRIM(rec.bot_username), '@'));
             END IF;
             INSERT INTO menus (brand_name, official_channel, menu_button, draft_doc, created_at, updated_by, updated_at)
             VALUES (row_name, base_channel, base_button, COALESCE(rec.draft_doc, '{}'::jsonb),
@@ -87,12 +87,25 @@ BEGIN
                 INSERT INTO menu_revisions (menu_id, version_no, doc, created_at, updated_at, published_at, published_by, note)
                 SELECT new_menu_id, r.version_no, r.doc, r.created_at, r.updated_at, r.published_at, r.published_by, r.note
                   FROM bot_menu_revisions r
-                 WHERE r.bot_username = rec.bot_username
+                 WHERE LOWER(r.bot_username) = LOWER(rec.bot_username)
                 ON CONFLICT (menu_id, version_no) DO NOTHING;
+
+                -- 保留 published 指针：旧表按 revision id 指，新表按 (menu_id, version_no) 重新定位；
+                -- 不搬这个指针，已发布的旧菜单迁移后会变成「未发布」，Published 模式解析为空菜单。
+                UPDATE menus m
+                   SET published_revision_id = nr.id
+                  FROM bot_menu_revisions old_r
+                  JOIN menu_revisions nr
+                    ON nr.menu_id = new_menu_id
+                   AND nr.version_no = old_r.version_no
+                 WHERE old_r.id = rec.published_revision_id
+                   AND m.id = new_menu_id;
             END IF;
 
+            -- 绑定 key 归一（trim / 去前导 @ / 小写），与存储层 get/set_bot_menu_binding 同口径。
             INSERT INTO bot_menu_bindings (bot_username, menu_id, created_at, updated_at)
-            VALUES (rec.bot_username, new_menu_id, COALESCE(rec.updated_at, NOW()), COALESCE(rec.updated_at, NOW()))
+            VALUES (LOWER(LTRIM(BTRIM(rec.bot_username), '@')), new_menu_id,
+                    COALESCE(rec.updated_at, NOW()), COALESCE(rec.updated_at, NOW()))
             ON CONFLICT (bot_username) DO UPDATE SET menu_id = EXCLUDED.menu_id, updated_at = NOW();
         END LOOP;
     END IF;

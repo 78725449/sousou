@@ -6803,10 +6803,14 @@ impl StorageRepository for PostgresRedisStorage {
         .fetch_optional(&self.pg)
         .await
         .map_err(menu_write_err)?;
-        let Some(row) = row else {
+        if row.is_none() {
             return Err(SousouError::NotFound(format!("menu {menu_id}")));
-        };
-        Ok(row_to_menu(&row))
+        }
+        // `RETURNING` 不带 LEFT JOIN 的 published_revision_no / published_doc；
+        // 走读路径补齐，与 memory 侧返回完整 Menu 的语义一致。
+        self.get_menu(menu_id)
+            .await?
+            .ok_or_else(|| SousouError::NotFound(format!("menu {menu_id}")))
     }
 
     async fn save_menu_draft(

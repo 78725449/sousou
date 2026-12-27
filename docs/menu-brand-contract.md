@@ -47,7 +47,9 @@ CREATE TABLE IF NOT EXISTS bot_menu_bindings (
 );
 ```
 
-迁移：每个 `bot_menus` 行 → 一条 `menus`（`brand_name` 取 `app_settings.brand_name` 或 `'搜搜'`；按 created_at 排序第一条用原名，其余加 ` · @{bot_username}` 保唯一；`official_channel` / `menu_button` 取 `brand_official_channel` / `brand_menu_button` setting，缺省空串）；`bot_menu_revisions` 复制进 `menu_revisions`；每条原 bot 写一行 `bot_menu_bindings`。末尾 `DROP TABLE bot_menu_revisions; DROP TABLE bot_menus;`。
+迁移：每个 `bot_menus` 行 → 一条 `menus`（`brand_name` 取 `app_settings.brand_name` 或 `'搜搜'`；按 created_at 排序第一条用原名，其余加 ` · @{bot_username}`（key 归一后小写）保唯一；`official_channel` / `menu_button` 取 `brand_official_channel` / `brand_menu_button` setting，缺省空串）；`bot_menu_revisions` 复制进 `menu_revisions` 并**保留 `menus.published_revision_id` 指针**（旧表按 revision id 指 → 按 `(menu_id, version_no)` 重新定位到新行；不搬则已发布菜单迁移后变成未发布）；每条原 bot 写一行 `bot_menu_bindings`（`bot_username` trim / 去 `@` / 小写归一，与存储层同口径）。末尾 `DROP TABLE bot_menu_revisions; DROP TABLE bot_menus;`。
+
+> 迁移的数据搬运分支由 PG-only 用例 `pg_contract_env::pg_0066_migrates_legacy_bot_menus_and_keeps_published_pointer` 守护（CI storage job 跑）：scratch 库重建 0061 旧表 + 数据 → 执行 0066 → 断言菜单/版本/绑定/published 指针/旧表清理。
 
 ## 3. Rust 类型（`sousou-core`）
 

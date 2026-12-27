@@ -48,6 +48,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Storage contract tests (memory + PostgreSQL + Redis)
         run: cargo test -p sousou-storage --test storage_contract
+      - name: PG-only contract gates (X-14 / S-1 / 0066 migration)
+        run: cargo test -p sousou-storage --test pg_contract_env
 
   frontend:
     runs-on: ubuntu-latest
