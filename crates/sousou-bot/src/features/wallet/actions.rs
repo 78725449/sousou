@@ -1,7 +1,6 @@
 //! Atomic wallet actions. Handlers own validation and (optional) input flows;
 //! they do not render Telegram messages or mutate menu configuration.
 
-use sousou_core::{PaymentsStore, WalletStore};
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -398,7 +397,7 @@ mod tests {
     use std::sync::Arc;
 
     use chrono::Duration as ChronoDuration;
-    use sousou_core::{BalanceKind, BotEndpointConfig, BotProfileMode, StorageRepository};
+    use sousou_core::{BalanceKind, BotEndpointConfig, BotProfileMode};
     use sousou_index::SearchEngine;
     use sousou_payments::{
         PaymentNotification, PaymentOrderCreated, PaymentOrderRequest, PaymentProvider,

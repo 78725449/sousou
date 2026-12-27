@@ -5,7 +5,6 @@
 //! - 转任务时保留来源身份（CrawlSource）与元数据（keyword / provider / link_id），
 //!   不再统一改写成 "discovery" 而丢失来源。
 
-use sousou_core::{CrawlStore};
 use sousou_core::{DiscoveryLink, Result, StorageRepository};
 
 /// 只记录候选（不转任务）；返回新增候选行数。
@@ -47,7 +46,7 @@ pub async fn record_and_maybe_harvest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sousou_core::{extract_link_candidates, CrawlSource};
+    use sousou_core::{CrawlStore, extract_link_candidates, CrawlSource};
     use sousou_storage::MemoryStorage;
 
     #[tokio::test]

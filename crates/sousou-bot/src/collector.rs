@@ -6,7 +6,6 @@
 //!
 //! 门禁：Bot 当前是管理员 + 主体已全量收录（F/E/D）且未被隐藏 + 未标记失权。
 
-use sousou_core::{CatalogStore};
 use chrono::{DateTime, Utc};
 use sousou_core::peer_identity::{normalize_public_username, peer_id_for_username};
 use sousou_core::{
@@ -455,7 +454,6 @@ mod tests {
     #[tokio::test]
     async fn incremental_ingest_is_idempotent_on_same_peer_message() {
         use std::sync::Arc;
-        use sousou_core::StorageRepository;
         use sousou_index::SearchEngine;
         use sousou_storage::MemoryStorage;
 

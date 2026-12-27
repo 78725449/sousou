@@ -1,6 +1,5 @@
 //! Report toggle and auto-self-recommend toggle actions.
 
-use sousou_core::{SettingsStore};
 use sousou_core::action::{
     ActionBindingMode,ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract};
 use sousou_core::ids::ActionId;
@@ -104,7 +103,6 @@ fn auto_self_toggle<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sousou_core::StorageRepository;
     use crate::features::test_support::{test_ctx, NoReward};
 
     fn env<'a>(ctx: &'a crate::context::BotRuntimeContext, reward: &'a dyn crate::actions::RewardCheckPort) -> ActionEnv<'a> {

@@ -4,7 +4,6 @@
 //! `mi:<token>`. The server-side payload contains the action inputs, origin
 //! page/region, and user/chat binding; region pagination reuses the same store.
 
-use sousou_core::{AnnotationsStore};
 use std::collections::BTreeMap;
 
 use chrono::Utc;
@@ -184,7 +183,6 @@ pub async fn load(
 mod tests {
     use super::*;
     use crate::features::test_support::test_ctx;
-    use sousou_core::StorageRepository;
 
     #[tokio::test]
     async fn interaction_token_round_trip_and_binding_check() {

@@ -3,7 +3,7 @@ use sousou_core::{PeersStore};
 use parking_lot::Mutex;
 use sousou_core::{
     BotProfileMode, DocKind, DocumentProjection, IndexedDocument, MediaMeta, PublishReceipt,
-    RankingWeights, StorageRepository, TgPeer,
+    RankingWeights, TgPeer,
 };
 use sousou_index::{IndexStatsPort, LexicalIndex, MultiBackendEmbedder, SearchEngine, VectorIndex};
 use sousou_storage::MemoryStorage;

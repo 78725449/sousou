@@ -3,7 +3,6 @@
 //! 调度器只解析目标并决定阶段策略，“怎么取”由 FetchAdapter 负责；
 //! 所有通道使用同一输入/输出契约，输出统一为领域对象（主体、Peer、内容），不直接建索引。
 
-use sousou_core::{OpsStore};
 use crate::article::ArticleExtractor;
 use crate::mtproto_pool::MtprotoAccountPool;
 use crate::web_mirror::{WebMirrorCrawlOutput, WebMirrorScraper};
@@ -451,7 +450,7 @@ pub fn crawler_registry(
 mod tests {
     use super::*;
     use chrono::Utc;
-    use sousou_core::{DocKind, MediaMeta, PEER_STATUS_INDEXED};
+    use sousou_core::{DocKind, MediaMeta, OpsStore, PEER_STATUS_INDEXED};
 
     fn sample_document() -> IndexedDocument {
         IndexedDocument {

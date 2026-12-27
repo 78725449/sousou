@@ -7,7 +7,7 @@ use chrono::{Duration, Utc};
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
-use sousou_core::{PaymentOrder, Result, SousouError, StorageRepository};
+use sousou_core::{PaymentOrder, Result, SousouError};
 use sousou_payments::{
     CreditMode, PaymentNotification, PaymentOrderCreated, PaymentOrderRequest, PaymentProvider, PaymentService,
     PaymentSettings, ProviderOrderStatus,
