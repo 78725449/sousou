@@ -1,5 +1,5 @@
 // ???????????????
-import { $, afterMutation, api, applyBrandChrome, auth, badge, button, dataTable, drawerSection, errorMessage, filterSelect, fmtCompact, fmtNum, fmtTime, formActions, formCard, h, hashFor, JOBS, jobTile, kv, LABELS, openDrawer, panel, refreshButton, tile, time, toast } from '../core.js';
+import { afterMutation, api, applyBrandChrome, badge, button, dataTable, drawerSection, errorMessage, filterSelect, fmtNum, fmtTime, formActions, formCard, h, hashFor, kv, LABELS, openDrawer, panel, refreshButton, time, toast } from '../core.js';
 
 export function brandField(name, label, value, placeholder) {
   return h('label', { class: 'field' },
@@ -97,13 +97,10 @@ export async function renderTaskQueue(params) {
 // ----------------------------------------------------------------------------
 
 export async function renderSystemSettings() {
-  const [health, ov, brandRes, notifyRes] = await Promise.all([
-    api('/api/health').catch(() => ({ status: 'error' })),
-    api('/api/admin/overview'),
+  const [brandRes, notifyRes] = await Promise.all([
     api('/api/admin/brand').catch(() => ({ brand: {} })),
     api('/api/admin/notify-templates').catch(() => ({ templates: [] })),
   ]);
-  const m = ov.metrics || {};
   const brand = brandRes.brand || {};
   const saveBrand = async (e, form) => {
     e.preventDefault();
@@ -170,26 +167,19 @@ export async function renderSystemSettings() {
   return {
     actions: [refreshButton()],
     body: h('div', { class: 'stack' },
-      h('div', { class: 'tiles' },
-        tile('服务状态', health.status === 'ok' ? '✅ 正常' : '⚠️ 异常', health.service || ''),
-        tile('索引文档', fmtCompact(m.total_documents), `其中视频 ${fmtCompact(m.total_videos)}`),
-        tile('收录频道 / 群组', fmtCompact(m.total_peers)),
-        tile('待采集任务', fmtCompact(m.queued_crawl_tasks)),
-        tile('今日搜索', fmtCompact(m.queries_today))),
       panel('品牌配置', brandForm, { hint: '保存后 Bot 下一条消息即按新品牌渲染；Telegram 个人资料与命令菜单在 Bot 重启后刷新。' }),
       panel('通知模板', notifyForm, { hint: '默认文案在代码中，修改后的覆盖值存 app_settings；保存后 Bot 下次推送即生效。' }),
-      h('h2', { class: 'group-title', text: '后台任务' }),
-      h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, (ov.jobs || {})[key], staleMin))),
       panel('配置边界', h('div', { class: 'stack' },
         h('p', { class: 'muted', text: '敏感配置由服务端环境变量管理，后台只读展示运行状态；收录规则与命中规则在「运维管理」内维护。' }),
         h('div', { class: 'row' },
           h('a', { class: 'btn', href: '#algorithm-weights', text: '收录规则' }),
           h('a', { class: 'btn', href: '#keywords', text: '命中规则' }),
-          h('a', { class: 'btn', href: '#ranking', text: '排序调试' }))),
-        { hint: '不在页面暴露 Token、支付密钥或数据库连接串。' }),
-      panel('建议扩展', h('ul', { class: 'ranked' },
-        ['API 密钥与 Webhook', '通知与告警', '备份与恢复', '数据字典 / 维度管理', '定时任务调度', '版本与发布记录'].map((x) => h('li', { text: x }))),
-        { hint: '这些能力后续可继续收敛到系统管理，但仍应复用现有 app_settings / audit 架构。' })),
+          h('a', { class: 'btn', href: '#ranking', text: '排序调试' })),
+        h('p', { class: 'muted' },
+          h('span', { text: '运行指标与后台任务状态已收敛到 ' }),
+          h('a', { href: '#overview', text: '控制中心' }),
+          h('span', { text: '。' }))),
+        { hint: '不在页面暴露 Token、支付密钥或数据库连接串。' })),
   };
 }
 

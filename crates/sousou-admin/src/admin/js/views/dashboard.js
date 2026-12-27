@@ -1,11 +1,12 @@
 // ????????????
-import { $, afterMutation, api, badge, button, dataTable, errorMessage, extLink, fmtCompact, fmtNum, fmtPct, fmtTime, formDialog, h, hashFor, JOBS, jobTile, LABELS, money, panel, refreshButton, run, searchChart, switchEl, tile, toast, todoTile, updateCounts } from '../core.js';
+import { afterMutation, api, badge, button, dataTable, errorMessage, extLink, fmtCompact, fmtNum, fmtPct, fmtTime, formDialog, h, hashFor, JOBS, jobTile, LABELS, money, panel, refreshButton, run, searchChart, switchEl, tile, toast, todoTile, updateCounts } from '../core.js';
 
 export async function renderOverview(params = new URLSearchParams()) {
   const days = [1, 7, 30].includes(Number(params.get('days'))) ? Number(params.get('days')) : 7;
-  const [ov, an] = await Promise.all([
+  const [ov, an, health] = await Promise.all([
     api('/api/admin/overview'),
     api(`/api/admin/analytics?days=${days}&top=50`),
+    api('/api/health').catch(() => ({ status: 'error' })),
   ]);
   updateCounts(ov.finance);
   const f = ov.finance;
@@ -45,7 +46,8 @@ export async function renderOverview(params = new URLSearchParams()) {
   ].filter(Boolean);
 
   const analyticsSummary = h('div', {},
-    h('h2', { class: 'group-title', text: '搜索分析' }),
+    h('div', { class: 'section-head' },
+      h('h2', { class: 'group-title', text: '搜索分析' }), rangeTabs),
     h('div', { class: 'tiles' },
       tile('搜索次数', fmtCompact(an.total_queries)),
       tile('搜索用户', fmtCompact(an.unique_users)),
@@ -58,19 +60,33 @@ export async function renderOverview(params = new URLSearchParams()) {
   const adSub = ads.click_rate == null
     ? `广告曝光 ${fmtCompact(ads.impressions || 0)}`
     : `广告点击率 ${(Number(ads.click_rate) * 100).toFixed(1)}% · 曝光 ${fmtCompact(ads.impressions || 0)}`;
+  // 漏斗分组：一组一个小标题 + 该组 tile 行，避免 8 个 tile 平铺时看不出层次。
+  const funnelGroup = (title, tiles) => h('div', { class: 'funnel-group' },
+    h('h3', { class: 'group-title', text: title }),
+    h('div', { class: 'tiles' }, tiles));
   const funnelSummary = h('div', {},
     h('h2', { class: 'group-title', text: '搜索漏斗（按可观测口径）' }),
-    h('div', { class: 'tiles' },
+    funnelGroup('自然结果', [
       tile('自然结果下发', fmtCompact(funnel.served || 0), 'surface=search_results'),
       tile('首屏曝光', fmtCompact(funnel.impression || 0), `曝光/下发 ${(Number(funnel.impression_rate || 0) * 100).toFixed(1)}%`),
       tile('自然结果点击', clickObs ? fmtCompact(funnel.click || 0) : '不可观测', clickObs ? `点击/曝光 ${(Number(funnel.click_rate || 0) * 100).toFixed(1)}%` : 'Bot 原帖不可观测；MiniApp 结果打开单列'),
+    ]),
+    funnelGroup('交互信号', [
       tile('Inline 选中', fmtCompact(funnel.inline_chosen || 0), 'chosen_inline_result · 非结果点击'),
       tile('MiniApp 点赞', fmtCompact(funnel.miniapp_like || 0), '显式点赞 · 非结果点击'),
       tile('MiniApp 结果打开', fmtCompact(funnel.miniapp_result_open || 0), '直开前上报 · 独立语义 · 按用户+任务+doc 幂等'),
+    ]),
+    funnelGroup('广告', [
+      tile('广告曝光', fmtCompact(ads.impressions || 0), 'ads.impressions'),
       tile('广告点击', fmtCompact(funnel.ad_click || 0), adSub),
-      tile('深链到达', fmtCompact(funnel.deep_link_click || 0), 'bot_start · surface=deep_link')));  const analyticsDetails = h('div', {},
+      tile('广告点击率', ads.click_rate == null ? '—' : `${(Number(ads.click_rate) * 100).toFixed(1)}%`, 'ads.click_rate · 点击/曝光'),
+    ]),
+    funnelGroup('深链到达', [
+      tile('深链到达', fmtCompact(funnel.deep_link_click || 0), 'bot_start · surface=deep_link'),
+    ]));
+  const analyticsDetails = h('div', {},
     h('div', { class: 'cols section-gap' },
-      panel(`近 ${days} 天搜索量`, h('div', { class: 'chart-box' }, searchChart(an.daily, days)), { actions: [rangeTabs] }),
+      panel(`近 ${days} 天搜索量`, h('div', { class: 'chart-box' }, searchChart(an.daily, days)), { hint: '时间范围在「搜索分析」标题右侧切换' }),
       panel('零结果搜索词', dataTable({
         caption: '零结果搜索词', rows: an.zero_result_queries, columns: qCols(false), empty: '没有零结果搜索。', selectable: false,
       }), { hint: '有需求但索引里没有：优先采集相关频道' })),
@@ -182,28 +198,147 @@ export async function renderOverview(params = new URLSearchParams()) {
       hint: '只读比较 DB 可索引行与词法索引可检索条数；不扫描 stored document，不修复漂移。',
     }));
 
+  // ---------------------------------------------------------------- Zone 0 顶部体检条
+  const healthStatus = health?.status === 'ok' ? 'ok' : 'error';
+  const catalog = ov.index_catalog || null;
+  const catalogFailures = Number(catalog?.failures || 0);
+  const sideEffect = m.side_effect || {};
+  const sideEffectFailed = Number(sideEffect.failed || 0);
+  const jobsState = ov.jobs || {};
+  // 心跳判定与 core.js 的 jobTile 完全一致（failing = 最近错误晚于最近成功；stale = 超过 staleMin 没有成功）。
+  const jobIssues = JOBS.map(([key, label, staleMin]) => {
+    const b = jobsState[key] || {};
+    const lastOk = b.last_ok ? new Date(b.last_ok).getTime() : 0;
+    const lastErr = b.last_error_at ? new Date(b.last_error_at).getTime() : 0;
+    const failing = lastErr > lastOk;
+    const stale = staleMin != null && (!lastOk || Date.now() - lastOk > staleMin * 60000);
+    return { label, failing, stale };
+  });
+  const failingJobs = jobIssues.filter((j) => j.failing);
+  const staleJobs = jobIssues.filter((j) => !j.failing && j.stale);
+  const adapterIssues = adapterRows.filter((a) => a.state !== 'healthy');
+  const openAdapters = adapterRows.filter((a) => a.state === 'open');
+  const todos = [
+    ['待审广告', f.pending_ad_reviews || 0, hashFor('ads-list', { status: 'pending_review' })],
+    ['待处理提现', f.pending_withdrawals || 0, hashFor('withdrawals', { status: 'pending' }),
+      f.pending_withdrawals > 0 ? `合计 ${money(f.pending_withdrawal_cents)}` : null],
+    ['待处理风险', f.open_reports || 0, hashFor('reports', { status: 'open' })],
+    ['待审频道', f.pending_peer_reviews || 0, hashFor('submission-queue', { status: 'pending_review' })],
+  ];
+  const todoTotal = todos.reduce((sum, [, count]) => sum + count, 0);
+  const badItems = [
+    healthStatus !== 'ok' ? `健康检查 ${health?.status || 'error'}` : null,
+    Number(ingest.failed_batches || 0) > 0 ? `发布批次失败 ${fmtNum(ingest.failed_batches)}` : null,
+    catalogFailures > 0 ? `索引目录失败 ${fmtNum(catalogFailures)}` : null,
+    sideEffectFailed > 0 ? `副作用失败 ${fmtNum(sideEffectFailed)}` : null,
+    openAdapters.length ? `适配器熔断 ${openAdapters.length}` : null,
+  ].filter(Boolean);
+  const warnItems = [
+    failingJobs.length ? `心跳出错 ${failingJobs.length}（${failingJobs.map((j) => j.label).join('、')}）` : null,
+    staleJobs.length ? `心跳超时 ${staleJobs.length}（${staleJobs.map((j) => j.label).join('、')}）` : null,
+    todoTotal > 0 ? `待办 ${fmtNum(todoTotal)}` : null,
+    m.active_publish_lock ? `发布锁：${m.active_publish_lock.owner}` : null,
+  ].filter(Boolean);
+  const healthLevel = badItems.length ? 'bad' : (warnItems.length ? 'warn' : 'good');
+  const healthLabel = healthLevel === 'bad'
+    ? `🔴 ${badItems.length} 项异常`
+    : (healthLevel === 'warn' ? `🟡 ${warnItems.length} 项需关注` : '🟢 全部正常');
+  const refreshedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  const healthBar = h('div', { class: `health-bar is-${healthLevel}` },
+    h('span', { class: 'health-pill', text: healthLabel }),
+    h('span', { class: 'health-counts muted', text: [
+      `待办 ${fmtNum(todoTotal)}`,
+      `心跳异常 ${fmtNum(failingJobs.length + staleJobs.length)}`,
+      `熔断适配器 ${fmtNum(openAdapters.length)}`,
+      `文档 ${fmtCompact(m.total_documents)}`,
+    ].join(' · ') }),
+    badItems.length || warnItems.length
+      ? h('span', { class: 'health-detail muted', text: [...badItems, ...warnItems].join('；') })
+      : null,
+    h('span', { class: 'health-stamp muted', text: `数据刷新于 ${refreshedAt}` }));
+
+  // ---------------------------------------------------------------- Zone 1 待办收件箱
+  const todoGroup = (title, items) => h('div', { class: 'section-gap' },
+    h('h3', { class: 'group-title', text: title }),
+    h('div', { class: 'tiles' }, items));
+  const adapterTodoNav = h('div', { class: 'section-gap' },
+    h('h3', { class: 'group-title', text: '系统' }),
+    h('a', { class: `tile${adapterIssues.length ? ' attention' : ''}`, href: '#overview' },
+      h('span', { class: 'label', text: '熔断适配器' }),
+      h('span', { class: 'value', text: fmtNum(adapterIssues.length) }),
+      h('span', { class: 'hint', text: adapterIssues.length ? '在下方「系统健康」里重置' : '没有待处理' })));
+  const todoInbox = h('div', {},
+    h('h2', { class: 'group-title', text: '待处理' }),
+    todoTotal === 0
+      ? h('p', { class: 'muted', text: '没有待办 ✓' })
+      : h('div', {},
+        todoGroup('钱', todos.slice(0, 2).map(([label, count, href, hint]) => todoTile(label, count, href, hint))),
+        todoGroup('内容', todos.slice(2).map(([label, count, href]) => todoTile(label, count, href))),
+        adapterTodoNav));
+
+  // ---------------------------------------------------------------- Zone 5 系统健康（默认折叠）
+  const indexCatalogRow = h('p', { class: catalogFailures > 0 ? 'attention' : 'muted' },
+    h('strong', { text: '索引目录：' }),
+    catalogFailures === 0
+      ? h('span', { text: '正常' })
+      : h('span', { text: `失败 ${fmtNum(catalogFailures)} 次${catalog?.last_error ? ` · 最近错误 ${catalog.last_error}` : ''}` }));
+  const sideEffectRow = h('p', { class: sideEffectFailed > 0 ? 'attention' : 'muted' },
+    h('strong', { text: '搜索副作用队列：' }),
+    h('span', { text: `失败 ${fmtNum(sideEffectFailed)} · 排队 ${fmtNum(sideEffect.queued || 0)}` }),
+    sideEffectFailed > 0 && sideEffect.last_error
+      ? h('span', { class: 'muted', text: ` · 最近错误 ${sideEffect.last_error}` })
+      : null);
+  const healthSummaryText = [
+    `心跳 ${JOBS.length} 项`,
+    `适配器 ${adapterRows.length} 项`,
+    `目录失败 ${fmtNum(catalogFailures)}`,
+    `副作用失败 ${fmtNum(sideEffectFailed)}`,
+    `待办 ${fmtNum(todoTotal)}`,
+  ].join(' · ');
+  const healthFold = h('details', { class: 'health-fold' },
+    h('summary', {}, h('span', { text: '系统健康' }), h('span', { class: 'muted health-fold-sum', text: healthSummaryText })),
+    h('div', { class: 'health-fold-body' },
+      h('h2', { class: 'group-title', text: '采集与发布' }),
+      h('div', { class: 'tiles' },
+        tile('到达文档', fmtCompact(ingest.docs_received || 0), `已入库 ${fmtCompact(ingest.docs_stored || 0)} · 隐藏 ${fmtCompact(ingest.docs_hidden || 0)}`),
+        tile('可搜索文档', fmtCompact(ingest.docs_searchable || 0), `平均耗时 ${msLabel(ttsAvg)} · P95 ${msLabel(ttsP95)}`),
+        tile('发布批次', fmtNum(ingest.batches || 0), `失败 ${fmtNum(ingest.failed_batches || 0)} · 进行中 ${fmtNum(ingest.pending_batches || 0)}`),
+        tile('最近发布', ingest.last_publish_at ? fmtTime(ingest.last_publish_at) : '—', `世代 #${ingest.last_generation || 0} · ${publishLockText}`),
+        tile('采集任务终态', `${fmtNum(m.crawl_indexed || 0)} / ${fmtNum(m.crawl_rejected || 0)} / ${fmtNum(m.crawl_failed || 0)}`, '已收录 / 已拒绝 / 失败')),
+      h('h2', { class: 'group-title', text: '后台任务' }),
+      h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, jobsState[key], staleMin))),
+      adapterHealth,
+      searchRuntime,
+      h('div', { class: 'section-gap' }, indexCatalogRow, sideEffectRow),
+      recentPublishes.length ? h('div', { class: 'section-gap' }, panel('最近发布记录', dataTable({
+        caption: '最近发布记录', rows: recentPublishes, selectable: false,
+        columns: [
+          { label: '时间', render: (r) => fmtTime(r.finished_at || r.started_at) },
+          { label: '节点', render: (r) => r.owner_node || '—' },
+          { label: '世代', num: true, render: (r) => (r.generation ? `#${r.generation}` : '—') },
+          { label: '可搜 / 入库', num: true, render: (r) => `${fmtNum(r.searchable_docs || 0)} / ${fmtNum(r.stored_docs || 0)}` },
+          { label: '耗时', num: true, render: (r) => msLabel(r.time_to_search_max_ms) },
+          { label: '状态', render: (r) => (r.status === 'published' ? '已发布' : r.status === 'preparing' ? '发布中' : '失败') },
+        ],
+      }), { hint: '采集 → 入库 → 可搜最近几次发布；失败时先看这里再看采集队列。' })) : null,
+      indexReconcile,
+      trendPanel));
+
   const body = h('div', {},
+    healthBar,
+    todoInbox,
     m.total_documents === 0
-      ? h('div', { class: 'callout' },
+      ? h('div', { class: 'callout section-gap' },
         h('span', { text: '索引是空的：用户现在搜不到任何内容。先配置渠道或在采集队列添加任务。' }),
         h('a', { class: 'btn btn-primary', href: '#submission-queue', text: '去审核' }))
       : null,
-    h('h2', { class: 'group-title', text: '待处理' }),
-    h('div', { class: 'tiles' },
-      todoTile('待审广告', f.pending_ad_reviews, hashFor('ads-list', { status: 'pending_review' })),
-      todoTile('待处理提现', f.pending_withdrawals, hashFor('withdrawals', { status: 'pending' }),
-        f.pending_withdrawals > 0 ? `合计 ${money(f.pending_withdrawal_cents)}` : null),
-      todoTile('待处理风险', f.open_reports, hashFor('reports', { status: 'open' })),
-      todoTile('待审频道', f.pending_peer_reviews || 0, hashFor('submission-queue', { status: 'all' }))),
     analyticsSummary,
-    trendPanel,
-    funnelSummary,
     h('h2', { class: 'group-title', text: '资金' }),
     h('div', { class: 'tiles' },
       tile('推广金余额', money(f.total_ad_balance_cents), '广告主尚未消耗的预付款'),
       tile('群主收益余额', money(f.total_earning_balance_cents), '可提现或兑换，属于应付款'),
       tile('累计充值', money(f.total_recharged_cents)),
-      tile('今日广告消耗', money(f.ad_spend_today_cents), '按 UTC 自然日')),
+      tile('今日广告消耗', money(f.ad_spend_today_cents), '按北京时间自然日')),
     h('h2', { class: 'group-title', text: '内容与流量' }),
     h('div', { class: 'tiles' },
       tile('收录频道 / 群组', fmtCompact(m.total_peers)),
@@ -211,35 +346,14 @@ export async function renderOverview(params = new URLSearchParams()) {
       tile('待采集任务', fmtCompact(m.queued_crawl_tasks)),
       tile('可用协议号', fmtNum(m.healthy_crawler_accounts)),
       tile('投放中广告', fmtNum(m.active_ad_campaigns))),
-    h('h2', { class: 'group-title', text: '采集与发布' }),
-    h('div', { class: 'tiles' },
-      tile('到达文档', fmtCompact(ingest.docs_received || 0), `已入库 ${fmtCompact(ingest.docs_stored || 0)} · 隐藏 ${fmtCompact(ingest.docs_hidden || 0)}`),
-      tile('可搜索文档', fmtCompact(ingest.docs_searchable || 0), `平均耗时 ${msLabel(ttsAvg)} · P95 ${msLabel(ttsP95)}`),
-      tile('发布批次', fmtNum(ingest.batches || 0), `失败 ${fmtNum(ingest.failed_batches || 0)} · 进行中 ${fmtNum(ingest.pending_batches || 0)}`),
-      tile('最近发布', ingest.last_publish_at ? fmtTime(ingest.last_publish_at) : '—', `世代 #${ingest.last_generation || 0} · ${publishLockText}`),
-      tile('采集任务终态', `${fmtNum(m.crawl_indexed || 0)} / ${fmtNum(m.crawl_rejected || 0)} / ${fmtNum(m.crawl_failed || 0)}`, '已收录 / 已拒绝 / 失败')),
-    adapterHealth,
-    recentPublishes.length ? h('div', { class: 'section-gap' }, panel('最近发布记录', dataTable({
-      caption: '最近发布记录', rows: recentPublishes, selectable: false,
-      columns: [
-        { label: '时间', render: (r) => fmtTime(r.finished_at || r.started_at) },
-        { label: '节点', render: (r) => r.owner_node || '—' },
-        { label: '世代', num: true, render: (r) => (r.generation ? `#${r.generation}` : '—') },
-        { label: '可搜 / 入库', num: true, render: (r) => `${fmtNum(r.searchable_docs || 0)} / ${fmtNum(r.stored_docs || 0)}` },
-        { label: '耗时', num: true, render: (r) => msLabel(r.time_to_search_max_ms) },
-        { label: '状态', render: (r) => (r.status === 'published' ? '已发布' : r.status === 'preparing' ? '发布中' : '失败') },
-      ],
-    }), { hint: '采集 → 入库 → 可搜最近几次发布；失败时先看这里再看采集队列。' })) : null,
-    searchRuntime,
-    indexReconcile,
-    h('h2', { class: 'group-title', text: '后台任务' }),
-    h('div', { class: 'tiles' }, JOBS.map(([key, label, staleMin]) => jobTile(label, (ov.jobs || {})[key], staleMin))),
+    funnelSummary,
     analyticsDetails,
     h('div', { class: 'section-gap' },
       panel('机器人', ov.bots.length
         ? h('ul', { class: 'ranked' }, ov.bots.map((b) => h('li', {},
           extLink(`https://t.me/${b.username}`, `@${b.username}`), h('span', { class: 'muted', text: LABELS.mode[b.mode] || b.mode }))))
-        : h('p', { class: 'empty', text: '没有配置机器人 Token。' }))));
+        : h('p', { class: 'empty', text: '没有配置机器人 Token。' }))),
+    healthFold);
 
   return { body, actions: [refreshButton()] };
 }

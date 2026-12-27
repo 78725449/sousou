@@ -412,6 +412,43 @@ a.tile.attention .value { color: var(--warn-fg); }
 .group-title { font-size: 13px; font-weight: 650; color: var(--text-2); margin: 22px 0 10px; }
 .group-title:first-child { margin-top: 0; }
 
+/* ---------- 控制中心：顶部体检条 / 漏斗分组 / 系统健康折叠 ---------- */
+/* 状态色只用已有的 --good / --warn / --bad 变量，不新增颜色常量。 */
+.health-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px;
+  background: var(--surface); font-size: 13px;
+}
+.health-bar.is-good { border-color: var(--good-fg); background: var(--good-bg); }
+.health-bar.is-warn { border-color: var(--warn-fg); background: var(--warn-bg); }
+.health-bar.is-bad { border-color: var(--bad-fg); background: var(--bad-bg); }
+.health-pill { font-weight: 650; color: var(--text); }
+.health-bar.is-good .health-pill { color: var(--good-fg); }
+.health-bar.is-warn .health-pill { color: var(--warn-fg); }
+.health-bar.is-bad .health-pill { color: var(--bad-fg); }
+.health-counts { font-variant-numeric: tabular-nums; }
+.health-detail { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.health-stamp { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.funnel-group { margin-top: 14px; }
+.funnel-group:first-of-type { margin-top: 0; }
+.funnel-group .group-title { margin: 0 0 8px; font-size: 12.5px; }
+
+.health-fold { margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--border); }
+.health-fold > summary {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  cursor: pointer; font-size: 13px; font-weight: 650; color: var(--text-2);
+  padding: 4px 0; list-style: none;
+}
+.health-fold > summary::-webkit-details-marker { display: none; }
+.health-fold > summary::before { content: '▸ '; color: var(--text-2); }
+.health-fold[open] > summary::before { content: '▾ '; }
+.health-fold-sum { font-weight: 500; font-size: 12px; }
+.health-fold-body { margin-top: 10px; }
+.health-fold-body > .group-title { margin-top: 18px; }
+.health-fold-body > .group-title:first-child { margin-top: 0; }
+.health-fold-body .attention { color: var(--warn-fg); }
+
 /* tabs (filters) */
 .tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 8px; background: var(--surface-2); flex-wrap: wrap; }
 .tabs a {

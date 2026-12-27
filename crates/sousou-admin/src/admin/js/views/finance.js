@@ -514,20 +514,14 @@ export async function renderPayments(params) {
 // ============================================================================
 
 export async function renderFinanceOverview() {
-  const [ov, txs] = await Promise.all([
-    api('/api/admin/overview'),
-    api('/api/admin/transactions?limit=20').catch(() => []),
-  ]);
-  const f = ov.finance || {};
+  const txs = await api('/api/admin/transactions?limit=20').catch(() => []);
   return {
     actions: [refreshButton()],
     body: h('div', { class: 'stack' },
-      h('div', { class: 'tiles' },
-        tile('推广金余额', money(f.total_ad_balance_cents), '广告主尚未消耗的预付款'),
-        tile('群主收益余额', money(f.total_earning_balance_cents), '可提现或兑换，属于应付款'),
-        tile('累计充值', money(f.total_recharged_cents)),
-        tile('今日广告消耗', money(f.ad_spend_cents || f.ad_spend_today_cents), '按 UTC 自然日'),
-        tile('待打款提现', fmtNum(f.pending_withdrawals), f.pending_withdrawals ? `合计 ${money(f.pending_withdrawal_cents)}` : '没有待处理')),
+      h('p', { class: 'muted' },
+        h('span', { text: '余额与今日消耗等汇总指标见 ' }),
+        h('a', { href: '#overview', text: '控制中心' }),
+        h('span', { text: '；本页只保留资金入口与最近流水。' })),
       h('h2', { class: 'group-title', text: '资金入口' }),
       h('div', { class: 'row' },
         h('a', { class: 'btn', href: hashFor('withdrawals', { status: 'pending' }), text: '提现管理' }),

@@ -605,7 +605,6 @@ export function tile(label, value, hint) {
 export const JOBS = [
   ['tgcred', 'TGCred 与质量分', 90],
   ['crawler', '采集', 60],
-  ['collection', '采集任务调度', 15],
   ['refresh', '定时刷新', 30],
   ['ai_review', 'AI 审核', null],
   ['embedding', '语义向量', null],
