@@ -750,6 +750,15 @@ pub trait StorageRepository: Send + Sync {
     /// S-1：同 `finish_bot_job`，`owner` 用于租约围栏。
     async fn retry_bot_job(&self, id: i64, owner: &str, delay_secs: i64) -> Result<bool>;
     async fn mark_group_event_once(&self, bot_username: &str, chat_id: i64, event_key: &str) -> Result<bool>;
+    /// C-4（TD-005）：按会话统计 `since` 之后的真实群消息数（`group_events` 里 `msg:*` 事件）。
+    ///
+    /// 只有接入 Bot 群管的会话才有记录：返回 `HashMap<chat_id, 计数>`，缺键 = 没有记录
+    /// （调用方回退旧的 `indexed_documents` 代理值，不把「没接入」当成 0 条消息）。
+    async fn count_group_messages_since(
+        &self,
+        chat_ids: &[i64],
+        since: DateTime<Utc>,
+    ) -> Result<HashMap<i64, i64>>;
     // --- Menu orchestration & rankings (P3) ---
     // --- Menu = brand (2026-12-27): menus / menu_revisions / bot_menu_bindings ---
     /// 全部菜单（按 id ASC）。第一条是最早创建的菜单（主菜单兜底）。

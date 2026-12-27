@@ -612,3 +612,65 @@ async fn peer_stats_count_searches_on_both_backends() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// C-4（TD-005）：群组榜「今日消息数」真实计数（group_events 的 msg:* 事件）
+// ---------------------------------------------------------------------------
+
+/// 只数 `msg:*` 事件；`since` 之前的事件、未给出的 chat、其它种类 event_key 都不算。
+/// 双后端同一套断言（PG 侧 `event_key LIKE 'msg:%' AND created_at >= $2`）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn count_group_messages_since_counts_only_msg_events_after_cutoff() {
+    for (name, store) in backends().await {
+        let chat_a = -uid();
+        let chat_b = -uid();
+        let since = Utc::now() - Duration::minutes(1);
+
+        // 去重语义：同一条消息只记一次（重复投递不会把计数抬高）。
+        assert!(store.mark_group_event_once("bot", chat_a, "msg:1").await.unwrap());
+        assert!(!store.mark_group_event_once("bot", chat_a, "msg:1").await.unwrap());
+
+        // chat_a 消息 + 一个非消息事件（欢迎/验证）；chat_b 一条消息。
+        assert!(store.mark_group_event_once("bot", chat_a, "msg:2").await.unwrap());
+        assert!(store.mark_group_event_once("bot", chat_a, "msg:3").await.unwrap());
+        assert!(store.mark_group_event_once("bot", chat_a, "welcome:1").await.unwrap());
+        assert!(store.mark_group_event_once("bot", chat_b, "msg:9").await.unwrap());
+        // 别的 chat 的 msg 事件（不在查询列表里）不算进来。
+        let chat_c = -uid();
+        assert!(store.mark_group_event_once("bot", chat_c, "msg:7").await.unwrap());
+
+        let counts = store
+            .count_group_messages_since(&[chat_a, chat_b], since)
+            .await
+            .unwrap();
+        // 三条 msg 事件都落在 cutoff 之后（插入即 now）；非 msg 事件被排除、无关 chat 不在结果里。
+        assert_eq!(
+            counts.get(&chat_a).copied().unwrap_or(0),
+            3,
+            "[{name}] chat_a counts msg events only (msg:1..3), excludes welcome:1"
+        );
+        assert_eq!(
+            counts.get(&chat_b).copied().unwrap_or(0),
+            1,
+            "[{name}] chat_b has exactly one msg event"
+        );
+        assert!(
+            !counts.contains_key(&chat_c),
+            "[{name}] chat outside the requested list is not returned"
+        );
+
+        // 未来 cutoff → 一律 0（没有事件晚于未来时间）。
+        let future = Utc::now() + Duration::hours(1);
+        let none = store
+            .count_group_messages_since(&[chat_a, chat_b], future)
+            .await
+            .unwrap();
+        assert_eq!(
+            none.get(&chat_a).copied().unwrap_or(0),
+            0,
+            "[{name}] cutoff in the future yields no messages"
+        );
+        // 空列表不查询、返回空。
+        assert!(store.count_group_messages_since(&[], since).await.unwrap().is_empty());
+    }
+}

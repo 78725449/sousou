@@ -77,6 +77,9 @@ const KEYWORD_TITLE_CASE_UNIQUE_SQL: &str =
     include_str!("../../../migrations/0065_keyword_title_case_unique.sql");
 const MENU_BRAND_SQL: &str = include_str!("../../../migrations/0066_menu_brand.sql");
 
+const GROUP_EVENT_DAILY_INDEX_SQL: &str =
+    include_str!("../../../migrations/0067_group_event_daily_index.sql");
+
 /// Columns of `ad_campaigns` as `AdCampaign` expects them; `spent_today_cents` reads as 0
 /// once the stored spend day is in the past. 自然日口径是北京时间（UTC+8），不是 DB 时区的
 /// `CURRENT_DATE`（见 docs/earning-contract.md:18）。
@@ -604,6 +607,7 @@ impl PostgresRedisStorage {
             ("0064_payment_open_order_unique", PAYMENT_OPEN_ORDER_UNIQUE_SQL),
             ("0065_keyword_title_case_unique", KEYWORD_TITLE_CASE_UNIQUE_SQL),
             ("0066_menu_brand", MENU_BRAND_SQL),
+            ("0067_group_event_daily_index", GROUP_EVENT_DAILY_INDEX_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 
@@ -7517,6 +7521,37 @@ impl StorageRepository for PostgresRedisStorage {
         .await
         .map_err(db_err)?;
         Ok(res.rows_affected() > 0)
+    }
+
+    async fn count_group_messages_since(
+        &self,
+        chat_ids: &[i64],
+        since: DateTime<Utc>,
+    ) -> Result<HashMap<i64, i64>> {
+        if chat_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // 只数群消息事件（`msg:<id>`）：欢迎/验证等其它 event_key 不算消息数。
+        let rows = sqlx::query(
+            r#"
+            SELECT chat_id, COUNT(*)::bigint AS messages
+              FROM group_events
+             WHERE chat_id = ANY($1)
+               AND event_key LIKE 'msg:%'
+               AND created_at >= $2
+             GROUP BY chat_id
+            "#,
+        )
+        .bind(chat_ids)
+        .bind(since)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+        let mut out = HashMap::new();
+        for r in &rows {
+            out.insert(r.get::<i64, _>("chat_id"), r.get::<i64, _>("messages"));
+        }
+        Ok(out)
     }
 
     async fn upsert_admission_review(&self, review: &AdmissionReview) -> Result<AdmissionReview> {

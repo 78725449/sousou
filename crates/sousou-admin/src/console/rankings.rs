@@ -17,6 +17,55 @@ use sousou_algo::rankings as rank_algo;
 use sousou_core::*;
 use crate::AdminState;
 
+/// C-4（TD-005）：Bot 群管 `group_events` 里的「今日真实群消息数」。
+///
+/// 返回 `(peer_id → 真实 chat_id, chat_id → 今日消息数)`：只有接了 Bot 群管、
+/// 且看得到 `msg:*` 事件的群才有计数；调用方缺键时回退旧的 3 天 `indexed_documents`
+/// 日均代理（不把「未接入」误当成 0 条消息）。
+async fn today_group_message_counts(
+    st: &AdminState,
+    peers: &[&TgPeer],
+    now: DateTime<Utc>,
+) -> (HashMap<i64, i64>, HashMap<i64, i64>) {
+    let settings = st.engine.storage.list_group_settings().await.unwrap_or_default();
+    let mut by_username: HashMap<String, i64> = HashMap::new();
+    let mut known_chats: HashSet<i64> = HashSet::new();
+    for gs in &settings {
+        known_chats.insert(gs.chat_id);
+        if let Some(u) = gs.chat_username.as_deref() {
+            let key = sousou_core::peer_identity::normalize_public_username(u);
+            if !key.is_empty() {
+                by_username.entry(key).or_insert(gs.chat_id);
+            }
+        }
+    }
+    let mut peer_chat: HashMap<i64, i64> = HashMap::new();
+    for p in peers {
+        let by_name = p
+            .username
+            .as_deref()
+            .map(sousou_core::peer_identity::normalize_public_username)
+            .and_then(|k| by_username.get(&k).copied());
+        // 兼容历史行：`chat_id == peer_id`（group_settings_for_peer 的同款兜底）。
+        let chat_id = by_name.or_else(|| known_chats.contains(&p.id).then_some(p.id));
+        if let Some(cid) = chat_id {
+            peer_chat.insert(p.id, cid);
+        }
+    }
+    if peer_chat.is_empty() {
+        return (peer_chat, HashMap::new());
+    }
+    let chat_ids: Vec<i64> = peer_chat.values().copied().collect::<HashSet<_>>().into_iter().collect();
+    let (day_start, _) = sousou_core::beijing_day_bounds(sousou_core::beijing_day(now));
+    let counts = st
+        .engine
+        .storage
+        .count_group_messages_since(&chat_ids, day_start)
+        .await
+        .unwrap_or_default();
+    (peer_chat, counts)
+}
+
 // ---------------------------------------------------------------------------
 // 榜单管理（后台）：四个榜单的人工条目 / 排序 / 删除（算法后置写 score）
 // ---------------------------------------------------------------------------
@@ -150,6 +199,9 @@ pub(super) async fn admin_list_ranking_entries(
     } else {
         st.engine.storage.peer_window_stats(&peer_ids, 3).await.unwrap_or_default()
     };
+    let group_peers: Vec<&TgPeer> = resolved.iter().filter_map(|r| r.peer.as_ref()).collect();
+    let (group_chat_ids, today_group_messages) =
+        today_group_message_counts(&st, &group_peers, now).await;
     let peer_categories = if peer_ids.is_empty() {
         HashMap::new()
     } else {
@@ -202,7 +254,14 @@ pub(super) async fn admin_list_ranking_entries(
                 ("质量", ev.score)
             }),
             "group" => peer.as_ref().map(|p| {
-                let daily = window.get(&p.id).map(|w| w.posts as f64 / 3.0);
+                // C-4：优先 Bot 群管记录的真实今日消息数；没有记录才回退 3 天文档日均代理。
+                let real_today = group_chat_ids
+                    .get(&p.id)
+                    .and_then(|cid| today_group_messages.get(cid))
+                    .copied();
+                let daily = real_today
+                    .map(|c| c as f64)
+                    .or_else(|| window.get(&p.id).map(|w| w.posts as f64 / 3.0));
                 let ev = rank_algo::evaluate_group(p, stats.get(&p.id), daily, now, &weights);
                 ("活跃", ev.score)
             }),
@@ -1000,6 +1059,9 @@ pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSumma
     } else {
         st.engine.storage.peer_window_stats(&peer_ids, 3).await.unwrap_or_default()
     };
+    let all_peer_refs: Vec<&TgPeer> = peers_all.iter().collect();
+    let (group_chat_ids, today_group_messages) =
+        today_group_message_counts(st, &all_peer_refs, now).await;
     let peers_by_id: HashMap<i64, &TgPeer> = peers_all.iter().map(|p| (p.id, p)).collect();
     let mut peers_by_name: HashMap<String, &TgPeer> = HashMap::new();
     for p in &peers_all {
@@ -1029,7 +1091,14 @@ pub async fn recompute_rankings(st: &AdminState) -> Result<RankingRecomputeSumma
                 meta: json!({ "peer_id": p.id }),
             });
         }
-        let daily = window.get(&p.id).map(|w| w.posts as f64 / 3.0);
+        // C-4：群组榜用 Bot 群管的真实今日消息数；没有记录回退 3 天文档日均代理。
+        let real_today = group_chat_ids
+            .get(&p.id)
+            .and_then(|cid| today_group_messages.get(cid))
+            .copied();
+        let daily = real_today
+            .map(|c| c as f64)
+            .or_else(|| window.get(&p.id).map(|w| w.posts as f64 / 3.0));
         let gr = rank_algo::evaluate_group(p, ps, daily, now, &weights);
         if gr.qualified {
             group_cands.push(RankCandidate {

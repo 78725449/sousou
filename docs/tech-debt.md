@@ -6,7 +6,7 @@
 
 | 分类 | 条目 |
 | --- | --- |
-| 待适配 / 待开发 | TD-001、TD-004、TD-005、TD-006、TD-012、TD-017、TD-018、TD-019 |
+| 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019 |
 | 挂起 / 待外部条件 | TD-008、TD-009、TD-014、TD-015 |
 | 已知边界（不修） | TD-011、TD-016 |
 | 已关闭归档 | TD-002、TD-003、TD-007、TD-010、TD-013 |
@@ -38,10 +38,20 @@
 
 ## TD-005 群组榜「今日消息数」暂无真实群消息聚合源
 
-- **状态**：待适配
-- **位置**：`console.rs::recompute_rankings`（`daily_posts = peer_window_stats.posts / 3`）、`rankings.rs::evaluate_group`
-- **现状**：群组榜活跃公式的 `M = clamp(daily_posts / members / 0.05)` 当前用最近 3 天 `indexed_documents` 的日均帖数代理，不是群内真实消息数；Bot 群管模块尚未落 `today_messages / today_active` 日表。
-- **处理方向**：Bot 群管按日聚合去重活跃用户与消息数写入日表后，换成真实 `today_messages`；权重公式不变。
+- **状态**：✅ 已适配（2026-12-27，C-4）
+- **位置**：`console/rankings.rs::today_group_message_counts`（榜单列表 + `recompute_rankings` 两处）、
+  `StorageRepository::count_group_messages_since`
+- **做法**：Bot 群管在 `handlers/message.rs` 已经按 `group_events(bot_username, chat_id, 'msg:<id>')`
+  去重记录了每条群消息 → 现在按 `chat_id + created_at`（北京时间自然日）统计当日真实消息数，
+  作为群组榜 `daily_posts`（`daily = clamp(M)` 的分子）代替原先「最近 3 天 `indexed_documents`
+  日均帖数」的代理值。
+- **回退**：只有接了 Bot 群管、能看见 `msg:*` 事件的群才有计数；缺键的群继续用旧的 3 天文档日均
+  代理（不把「未接入」当成 0 条消息，排序不会突然掉底）。
+- **配套**：迁移 0067 给 `group_events (chat_id, created_at)` 加索引（避免全表扫描）；
+  存储契约测试 `contract_gaps::count_group_messages_since_counts_only_msg_events_after_cutoff`
+  （memory + PG 同断言：只数 `msg:*`、无关 chat 不返回、未来 cutoff 为 0、空列表返回空）。
+- **仍待后续（可选）**：`today_active`（去重活跃用户数）没有记；群内「活跃用户」仍用
+  `peer.active_posters_ratio` 的采集值。权重公式未动。
 
 ## TD-006 视频榜候选为最近 2000 条视频文档的有界窗口
 
@@ -164,7 +174,7 @@
 - **状态**：已落地（2026-12-16）
 - **位置**：`crates/sousou-algo/src/rankings.rs`；`console.rs::recompute_rankings`；`sousou-server/src/main.rs` 600s 调度
 - **现状**：四榜公式与硬门槛按 `docs/ranking-algorithms-design.md` 实现，权重/门槛读取 `ranking_weights`；重算同步 `ranking_entries`（人工条目优先）并写 `ranking_snapshots`；算法条目下架为软隐藏持久化，重算不复活。
-- **剩余**：见 TD-005（群活跃 `daily_posts` 为 3 天文档数代理）与 TD-006（视频候选窗口 2000 条）。
+- **剩余**：见 TD-006（视频候选窗口 2000 条）；TD-005 群组活跃 `daily_posts` 已用 Bot 群管真实消息数（2026-12-27 C-4）。
 
 ## TD-007 新秀榜「首次收录时间」（已关闭：改由 F 档 tier_since 起算）
 

@@ -71,7 +71,8 @@ pub struct MemoryStorage {
     traffic_tokens: RwLock<HashMap<String, TrafficToken>>,
     traffic_events: RwLock<Vec<TrafficEvent>>,
     bot_jobs: RwLock<Vec<BotJob>>,
-    group_events: RwLock<HashSet<(String, i64, String)>>,
+    /// (bot_username, chat_id, event_key) → 首次记录时间（`created_at` 对齐 PG 侧）。
+    group_events: RwLock<HashMap<(String, i64, String), DateTime<Utc>>>,
     bot_instances: RwLock<Vec<BotInstance>>,
     referrals: RwLock<HashMap<i64, Referral>>,
     ad_slots: RwLock<Vec<AdSlot>>,
@@ -238,7 +239,7 @@ impl MemoryStorage {
             traffic_tokens: RwLock::new(HashMap::new()),
             traffic_events: RwLock::new(Vec::new()),
             bot_jobs: RwLock::new(Vec::new()),
-            group_events: RwLock::new(HashSet::new()),
+            group_events: RwLock::new(HashMap::new()),
             bot_instances: RwLock::new(Vec::new()),
             referrals: RwLock::new(HashMap::new()),
             ad_slots: RwLock::new(default_ad_slots()),
@@ -5419,10 +5420,33 @@ impl StorageRepository for MemoryStorage {
     }
 
     async fn mark_group_event_once(&self, bot_username: &str, chat_id: i64, event_key: &str) -> Result<bool> {
-        Ok(self
-            .group_events
-            .write()
-            .insert((bot_username.to_string(), chat_id, event_key.to_string())))
+        let mut rows = self.group_events.write();
+        let key = (bot_username.to_string(), chat_id, event_key.to_string());
+        if rows.contains_key(&key) {
+            return Ok(false);
+        }
+        rows.insert(key, Utc::now());
+        Ok(true)
+    }
+
+    async fn count_group_messages_since(
+        &self,
+        chat_ids: &[i64],
+        since: DateTime<Utc>,
+    ) -> Result<HashMap<i64, i64>> {
+        if chat_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = self.group_events.read();
+        let mut out: HashMap<i64, i64> = HashMap::new();
+        for ((_, chat_id, event_key), at) in rows.iter() {
+            // 只数群消息事件（`msg:<id>`），其它 event_key（欢迎/验证等）不算消息。
+            if !event_key.starts_with("msg:") || *at < since || !chat_ids.contains(chat_id) {
+                continue;
+            }
+            *out.entry(*chat_id).or_insert(0) += 1;
+        }
+        Ok(out)
     }
 
     async fn upsert_admission_review(&self, review: &AdmissionReview) -> Result<AdmissionReview> {
