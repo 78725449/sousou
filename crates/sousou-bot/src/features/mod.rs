@@ -10,7 +10,6 @@ pub mod discover;
 pub mod earn;
 pub mod growth;
 pub mod group;
-pub mod help;
 pub mod hot;
 pub mod ranking;
 pub mod report;
@@ -54,7 +53,6 @@ pub const CAPABILITIES: &[Capability] = &[
     Capability { id: "discover", register: discover::register, variables: Some(discover::variable_defs) },
     Capability { id: "ranking", register: ranking::register, variables: Some(ranking::variable_defs) },
     Capability { id: "search", register: search::register, variables: None },
-    Capability { id: "help", register: help::register, variables: None },
 ];
 
 /// Startup registration entry. Unknown/duplicate action ids fail loudly in

@@ -10,10 +10,13 @@ use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome, Action
 
 pub const SEARCH_QUERY_ID: &str = "search.query";
 pub const PEER_VIEW_ID: &str = "search.peer.view";
+/// 搜索教程：固定关键词「电影」的搜索（原 `features/help`，见 §5.3 T1：与 search 同一概念）。
+pub const TUTORIAL_SEARCH_MOVIE_ID: &str = "help.tutorial.search_movie";
 
 pub fn register(registry: &mut ActionRegistry) {
     registry.register(def(), search_query);
     registry.register(peer_def(), peer_view);
+    registry.register(tutorial_def(), tutorial_search_movie);
 }
 
 fn def() -> ActionDef {
@@ -102,6 +105,20 @@ fn search_query<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<
             .unwrap_or("");
         search_page_outcome(env, keyword).await
     })
+}
+
+fn tutorial_def() -> ActionDef {
+    ActionDef {
+        id: ActionId::new(TUTORIAL_SEARCH_MOVIE_ID), title: "搜索教程：电影".into(), description: String::new(),
+        input: ActionInputSchema::default(),
+        output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
+        effect: ActionEffect::Read,
+        binding_mode: ActionBindingMode::Direct,
+    }
+}
+
+fn tutorial_search_movie<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
+    Box::pin(async move { search_page_outcome(env, "电影").await })
 }
 
 #[cfg(test)]

@@ -3,13 +3,13 @@
 //! §3.3 域型布局：按域的 trait 实现各自在 `memory/<域>.rs`（与 `pg/` 同名、同序、同构）；
 //! demo 播种在 `memory/seed.rs`，搜索日志在 `memory/search_logs.rs`。
 
-pub(crate) use async_trait::async_trait;
-pub(crate) use chrono::{DateTime, Duration, NaiveDate, Utc};
-pub(crate) use dashmap::DashMap;
-pub(crate) use parking_lot::RwLock;
-pub(crate) use sousou_core::*;
-pub(crate) use std::collections::{HashMap, HashSet};
-pub(crate) use std::sync::atomic::{AtomicI64, Ordering};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use dashmap::DashMap;
+use parking_lot::RwLock;
+use sousou_core::*;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 // 按概念拆出的子模块（§5.3 T1）：demo 播种 / 搜索日志
 mod search_logs;

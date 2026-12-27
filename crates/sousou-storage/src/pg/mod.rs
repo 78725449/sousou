@@ -3,15 +3,15 @@
 //! §3.3 域型布局：按域的 trait 实现各自在 `pg/<域>.rs`；
 //! 迁移在 `pg/migrations.rs`，跨域共享行映射在 `pg/rows.rs`。
 
-pub(crate) use async_trait::async_trait;
-pub(crate) use chrono::{DateTime, NaiveDate, Utc};
-pub(crate) use redis::AsyncCommands;
-pub(crate) use redis::aio::ConnectionManager;
-pub(crate) use sousou_core::*;
-pub(crate) use sqlx::postgres::PgPoolOptions;
-pub(crate) use sqlx::{Connection, PgPool, Row};
-pub(crate) use std::collections::HashMap;
-pub(crate) use std::time::Duration;
+use async_trait::async_trait;
+use chrono::{DateTime, NaiveDate, Utc};
+use redis::AsyncCommands;
+use redis::aio::ConnectionManager;
+use sousou_core::*;
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{Connection, PgPool, Row};
+use std::collections::HashMap;
+use std::time::Duration;
 
 // 按概念拆出的子模块（§5.3 T1）：迁移 / 跨域共享行映射
 mod migrations;

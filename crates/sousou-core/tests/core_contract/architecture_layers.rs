@@ -590,7 +590,7 @@ fn every_migration_file_is_registered_and_included() {
 const KNOWN_TEST_MODULE_IN_MIDDLE: &[&str] = &[
     "crates/sousou-admin/src/console/mod.rs",
     "crates/sousou-algo/src/video_vertical.rs",
-    "crates/sousou-bot/src/features/system.rs",
+    "crates/sousou-bot/src/features/system/mod.rs",
     "crates/sousou-bot/src/handlers/mod.rs",
     "crates/sousou-core/src/ads.rs",
     "crates/sousou-core/src/models.rs",
@@ -963,8 +963,6 @@ const MISSING_MODULE_HEADER: &[&str] = &[
     "crates/sousou-bot/src/features/clone/actions.rs",
     "crates/sousou-bot/src/features/discover/actions.rs",
     "crates/sousou-bot/src/features/earn/variables.rs",
-    "crates/sousou-bot/src/features/help/actions.rs",
-    "crates/sousou-bot/src/features/help/mod.rs",
     "crates/sousou-bot/src/features/report/actions.rs",
     "crates/sousou-bot/src/features/report/mod.rs",
     "crates/sousou-bot/src/features/search/actions.rs",
@@ -1057,8 +1055,7 @@ fn every_source_file_starts_with_module_comment() {
 // ---------------------------------------------------------------------------
 
 /// 同层互调的既有文件（只减不增）。值是它 import 的兄弟域。
-const FEATURE_SIBLING_IMPORTS_WHITELIST: &[&str] =
-    &["crates/sousou-bot/src/features/help/actions.rs"];
+const FEATURE_SIBLING_IMPORTS_WHITELIST: &[&str] = &[];
 
 #[test]
 fn features_do_not_import_sibling_features() {
