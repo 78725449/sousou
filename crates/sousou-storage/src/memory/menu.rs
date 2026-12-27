@@ -171,7 +171,7 @@ impl MenuStore for MemoryStorage {
     }
 
     async fn get_bot_menu_binding(&self, bot_username: &str) -> Result<Option<i64>> {
-        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let key = normalize_public_username(bot_username);
         Ok(self.bot_menu_bindings.read().get(&key).copied())
     }
 
@@ -180,7 +180,7 @@ impl MenuStore for MemoryStorage {
         bot_username: &str,
         menu_id: Option<i64>,
     ) -> Result<bool> {
-        let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let key = normalize_public_username(bot_username);
         let Some(menu_id) = menu_id else {
             self.bot_menu_bindings.write().remove(&key);
             return Ok(true);

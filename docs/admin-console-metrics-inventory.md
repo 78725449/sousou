@@ -35,7 +35,7 @@
 | `console/discovery.rs` | 发现页曝光 / 点击 / 不感兴趣 + `runtime` | 发现页指标（`runtime` 未用） |
 | `console/bots.rs` | BOT 活跃用户、最后活跃、7 天增长 | 系统BOT / 克隆BOT |
 | `console/hot.rs` | 热搜词 + 分类 | 热搜榜单 |
-| `console/menu.rs` | `followers_count`、revisions、lint | 菜单编排 |
+| `console/menu.rs` | `bound_bots` / `affected_bots`、revisions、lint | 菜单编排（菜单 = 品牌） |
 | `console/users.rs` | 每用户 channel/group/bot 计数、`search_count`、`roles`、余额 | 用户列表（部分未用） |
 | `console/webapp.rs` | 搜索任务台账 | 任务队列 |
 | `console/rankings.rs` | 重算摘要 | 排序调试（toast） |
@@ -177,7 +177,7 @@
 
 | 统计项 | 来源 | 真实性 | 去向 |
 |---|---|---|---|
-| `followers_count`：发布后影响多少个克隆 BOT | `/api/admin/bot-menu` | ✅ | 📄 |
+| `affected_bots`：发布后受影响 BOT（`bound_bots` + 其克隆 BOT） | `/api/admin/menus/{id}` / `POST .../publish` | ✅ | 📄 |
 
 ### 3.14 排序调试 `#ranking`（ranking.js）
 

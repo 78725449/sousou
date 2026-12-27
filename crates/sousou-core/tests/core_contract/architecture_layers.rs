@@ -476,6 +476,7 @@ fn admin_api_module_exists_and_exports_expected_symbols() {
     let expected = [
         "action_registry",
         "feature_catalog",
+        "PreviewRequest",
         "preview_action_outcome",
         "preview_bot_menu_page_outcome",
         "preview_bot_menu_root",

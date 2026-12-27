@@ -28,7 +28,7 @@ pub const DEFAULT_PROFILE_NAME: &str = "{品牌}";
 pub const DEFAULT_SHORT_DESCRIPTION: &str = "🔍 发送关键词，寻找群组、频道与视频 · {品牌}";
 pub const DEFAULT_DESCRIPTION: &str = "{品牌}：Telegram 全网搜索。\n\n发送关键词即可搜索群组、频道和视频；在任意聊天输入 @机器人用户名 关键词 也能直接搜。\n\n把我拉进群并设为管理员，群成员即可在群内搜索，搜索结果自动清理；群主可赚取搜索分成。\n\n官方频道：{频道}";
 
-/// 可持久化的资料模板（支持 {品牌} {英文} {频道} {备用}）。
+/// 可持久化的资料模板（支持 `{品牌}` `{频道}`；`{英文}` `{备用}` 仅作历史文案兼容展开）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BotProfile {
     #[serde(default)]
@@ -111,7 +111,7 @@ pub fn default_sub_bot_name(brand: &Brand) -> String {
     clamp_chars(&format!("{}助手", brand.name.trim()), NAME_MAX_CHARS)
 }
 
-/// 子 Bot 名称校验：可改，但必须包含当前品牌名或英文品牌名（大小写不敏感）。
+/// 子 Bot 名称校验：可改，但必须包含当前品牌名（大小写不敏感）。
 pub fn validate_sub_bot_name(raw: &str, brand: &Brand) -> Result<String, String> {
     let name = raw.trim();
     if name.is_empty() {

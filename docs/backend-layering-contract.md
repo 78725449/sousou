@@ -93,12 +93,12 @@
    - `result_views/*` **不得** 依赖 `features`/`handlers`/`actions`，**不得** 直接调 `ctx.engine().storage.*`（数据由 action 层查好传入，视图只做呈现）。
    - `actions/mod.rs` 的 `ActionEnv.ctx` 必须是 `&dyn CapabilityContext`（不得写具体 `&BotRuntimeContext`）。
    - `handlers/*` 不得绕过 `features/*` 直接写库（`upsert_group_settings`、`record_traffic_events` 等写路径只能在 features 或 features 调用的存储层）。
-   - `menu/*` 不得直接读 storage（`list_system_bots`/`get_bot_menu` 等应走注入的只读端口）。
+   - `menu/*` 不得直接读 storage（`list_system_bots`/`get_bot_menu_binding` 等应走注入的只读端口；2026-12-28 起解析链统一在 `sousou_core::menu::resolve`，bot 的 `menu/resolver.rs` 已不含 storage 读取）。
    - `BotRuntimeContext` 定义在 `crate::context`（`crates/sousou-bot/src/context.rs`，2026-12-27 A-2 已迁走）；`handlers::BotRuntimeContext` 只是 re-export，**不要在别处复制一份**。
 8. **模块级双向依赖**：`handlers↔features`、`handlers↔actions`、`handlers↔menu`、`handlers↔sub_bot` 这 4 组双向依赖是 `Rust` 编译器允许的「隐形环」，任何新代码都不得新增双向边；整改时按 §9 源码级护栏收敛。
 9. **共享只读层归属**：`queries.rs`（`hot_keywords`/`discover_categories`/`owner_growth`）、`notify.rs` 的模板目录、`brand.rs`、`token_crypto.rs` 等「bot 与 admin 共用」的纯逻辑应下沉 `sousou-core`（或独立 contract crate），**不得**让 admin 通过 `sousou_bot::*` 反向拿。
 10. **admin → bot 的唯一契约面（2026-12-27 方案 B）**：`admin → bot` 的 Cargo 边仍存在（bot 的预览/绑定/推送/投递确实需要 bot 运行时，无法下沉 core），但**全部收敛为 `sousou_bot::admin_api`**——
-    - `crates/sousou-bot/src/admin_api.rs` 逐个列出允许 admin 使用的符号（15 个：编排 catalog/registry、菜单预览/模拟、模板校验、bot 资料推送、子 Bot 绑定、管理模式、广告投递）；
+    - `crates/sousou-bot/src/admin_api.rs` 逐个列出允许 admin 使用的符号（16 个：编排 catalog/registry、菜单预览/模拟（含 `PreviewRequest`）、模板校验、bot 资料推送、子 Bot 绑定、管理模式、广告投递）；
     - admin 侧**只许** `sousou_bot::admin_api::*`，其他任何 `sousou_bot::*` 路径都 fail（守卫：`crates/sousou-core/tests/core_contract/architecture_layers.rs::admin_talks_to_bot_only_through_admin_api` + `admin_api_module_exists_and_exports_expected_symbols`）；
     - 新增/删除符号要同步改 `admin_api.rs` + 该守卫的 `expected` 列表；能下沉 core 的一律先下沉并从这里删掉；
     - 等 `admin_api` 清空后，才能删 `KNOWN_VIOLATIONS` 里的 `("sousou-admin","sousou-bot")` 与 `sousou-admin/Cargo.toml` 的 `sousou-bot` 依赖。

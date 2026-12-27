@@ -47,13 +47,28 @@ async fn growth_flags_round_trip_in_settings() {
     assert!(!growth_flag(&ctx, 777, "self_recommend").await);
 }
 
+/// 预览/模拟请求夹具（`PreviewRequest` 的测试构造）。
+fn preview_request(ctx: &BotRuntimeContext) -> PreviewRequest {
+    PreviewRequest {
+        engine: ctx.engine.clone(),
+        payment: None,
+        username: ctx.endpoint.username.clone(),
+        public_base_url: None,
+        uid: 0,
+        display_name: "超级管理员".into(),
+        mode: "published".into(),
+        menu_id: None,
+    }
+}
+
 #[tokio::test]
 async fn simulator_search_callback_replays_state_from_s_callback() {
     let ctx = test_ctx().await;
     sousou_index::seed::seed_demo_ecosystem(&ctx.engine).await.unwrap();
     let page = simulate_bot_search_callback(
-        ctx.engine.clone(), None, "test_bot", None, 0,
-        "Web3 链上阿尔法", "s:previewqid:all:all:new::all:1", None,
+        preview_request(&ctx),
+        "Web3 链上阿尔法",
+        "s:previewqid:all:all:new::all:1",
     ).await.expect("preview search callback");
     assert!(page.text.contains("Web3 链上阿尔法"), "{}", page.text);
     let controls = page.rows.iter().find(|r| r.iter().any(|b| b.text.contains("过滤"))).expect("controls row");

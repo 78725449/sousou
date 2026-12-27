@@ -500,7 +500,7 @@ export function removeInsertedVariable(pageId, key) {
 }
 
 
-export function menuById(id) {
+function menuById(id) {
   const num = Number(id);
   if (!Number.isFinite(num)) return null;
   return (editorState.menus || []).find((m) => Number(m.id) === num) || null;

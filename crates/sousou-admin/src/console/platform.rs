@@ -25,9 +25,9 @@ pub(super) struct BotSimulateReq {
     pub menu_id: Option<i64>,
 }
 
-/// 手机模拟器的渲染身份：该菜单的第一个绑定 BOT，否则 env 第一个 BOT，再否则占位名。
-async fn simulate_username(st: &AdminState, menu_id: Option<i64>) -> String {
-    let clean = |raw: &str| raw.trim().trim_start_matches('@').to_ascii_lowercase();
+/// 编排预览与手机模拟共用的渲染身份：该菜单的第一个绑定 BOT，否则 env 第一个 BOT，
+/// 再否则占位名 `sousou_bot`。`console::menu::admin_preview_bot_menu` 也走这里。
+pub(super) async fn simulate_username(st: &AdminState, menu_id: Option<i64>) -> String {
     if let Some(id) = menu_id
         && let Ok(rows) = st.engine.storage.list_bot_menu_bindings().await
         && let Some((username, _)) = rows.into_iter().find(|(_, mid)| *mid == id)
@@ -37,9 +37,30 @@ async fn simulate_username(st: &AdminState, menu_id: Option<i64>) -> String {
     st.config
         .bot_endpoints
         .first()
-        .map(|b| clean(&b.username))
+        .map(|b| sousou_core::peer_identity::normalize_public_username(&b.username))
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| "sousou_bot".to_string())
+}
+
+/// 构造预览/模拟请求（5 个 admin_api 预览入口共用一份请求结构）。
+pub(super) fn preview_request(
+    st: &AdminState,
+    username: String,
+    uid: i64,
+    display_name: String,
+    mode: &str,
+    menu_id: Option<i64>,
+) -> sousou_bot::admin_api::PreviewRequest {
+    sousou_bot::admin_api::PreviewRequest {
+        engine: st.engine.clone(),
+        payment: st.payment.clone(),
+        username,
+        public_base_url: st.config.public_base_url.clone(),
+        uid,
+        display_name,
+        mode: mode.to_string(),
+        menu_id,
+    }
 }
 
 /// 编排页手机模拟器：调用与线上 Bot 相同的渲染/搜索函数处理一条命令或关键词消息（只读无副作用）。
@@ -54,33 +75,12 @@ pub(super) async fn admin_bot_simulate(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "超级管理员".to_string());
+    let request = preview_request(&st, username, uid, name, "published", req.menu_id);
     let page = match req.callback.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(callback) => {
-            sousou_bot::admin_api::simulate_bot_search_callback(
-                st.engine.clone(),
-                st.payment.clone(),
-                &username,
-                st.config.public_base_url.clone(),
-                uid,
-                &req.text,
-                callback,
-                req.menu_id,
-            )
-            .await
+            sousou_bot::admin_api::simulate_bot_search_callback(request, &req.text, callback).await
         }
-        None => {
-            sousou_bot::admin_api::simulate_bot_message(
-                st.engine.clone(),
-                st.payment.clone(),
-                &username,
-                st.config.public_base_url.clone(),
-                uid,
-                &name,
-                &req.text,
-                req.menu_id,
-            )
-            .await
-        }
+        None => sousou_bot::admin_api::simulate_bot_message(request, &req.text).await,
     };
     Ok(Json(json!({ "page": page })))
 }

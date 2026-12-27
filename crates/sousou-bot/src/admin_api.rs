@@ -20,6 +20,7 @@ pub use crate::handlers::preview_bot_menu_page_outcome;
 pub use crate::handlers::preview_bot_menu_root;
 pub use crate::handlers::simulate_bot_message;
 pub use crate::handlers::simulate_bot_search_callback;
+pub use crate::handlers::PreviewRequest;
 pub use crate::handlers::INPUT_FIELD_PLACEHOLDER;
 
 // --- 模板校验（依赖 bot 的 features::variables）---

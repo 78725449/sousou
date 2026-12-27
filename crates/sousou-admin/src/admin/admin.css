@@ -44,9 +44,7 @@
   --series-1: var(--series-1-l); --series-2: var(--series-2-l); --grid: var(--grid-l);
   /* shared token editor / variable chip accents */
   --tok-brand: #7dd3fc; --tok-brand-bg: rgba(125, 211, 252, .12); --tok-brand-bd: rgba(125, 211, 252, .35);
-  --tok-latin: #c4b5fd; --tok-latin-bg: rgba(196, 181, 253, .12); --tok-latin-bd: rgba(196, 181, 253, .35);
   --tok-channel: #6ee7b7; --tok-channel-bg: rgba(110, 231, 183, .12); --tok-channel-bd: rgba(110, 231, 183, .35);
-  --tok-backup: #fcd34d; --tok-backup-bg: rgba(252, 211, 77, .12); --tok-backup-bd: rgba(252, 211, 77, .35);
   --tok-config: #cbd5e1; --tok-config-bg: rgba(148, 163, 184, .12); --tok-config-bd: rgba(148, 163, 184, .35);
   --tok-dynamic: #f0abfc; --tok-dynamic-bg: rgba(240, 171, 252, .13); --tok-dynamic-bd: rgba(240, 171, 252, .62);
 
@@ -96,15 +94,9 @@
     --tok-brand: light-dark(#075985, #7dd3fc);
     --tok-brand-bg: light-dark(rgba(14, 165, 233, .10), rgba(125, 211, 252, .12));
     --tok-brand-bd: light-dark(rgba(14, 165, 233, .35), rgba(125, 211, 252, .35));
-    --tok-latin: light-dark(#5b21b6, #c4b5fd);
-    --tok-latin-bg: light-dark(rgba(139, 92, 246, .10), rgba(196, 181, 253, .12));
-    --tok-latin-bd: light-dark(rgba(139, 92, 246, .35), rgba(196, 181, 253, .35));
     --tok-channel: light-dark(#065f46, #6ee7b7);
     --tok-channel-bg: light-dark(rgba(16, 185, 129, .10), rgba(110, 231, 183, .12));
     --tok-channel-bd: light-dark(rgba(16, 185, 129, .35), rgba(110, 231, 183, .35));
-    --tok-backup: light-dark(#854d0e, #fcd34d);
-    --tok-backup-bg: light-dark(rgba(234, 179, 8, .14), rgba(252, 211, 77, .12));
-    --tok-backup-bd: light-dark(rgba(234, 179, 8, .40), rgba(252, 211, 77, .35));
     --tok-config: light-dark(#334155, #cbd5e1);
     --tok-config-bg: light-dark(rgba(100, 116, 139, .10), rgba(148, 163, 184, .12));
     --tok-config-bd: light-dark(rgba(100, 116, 139, .30), rgba(148, 163, 184, .35));
@@ -1151,13 +1143,9 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .bot-body-input::placeholder { color: #7f93a6; }
 .bot-body-input::selection { background: rgba(62, 166, 232, .35); color: transparent; }
 .var-token.var-brand, .bot-var-chip.var-brand { color: var(--tok-brand); }
-.var-token.var-latin, .bot-var-chip.var-latin { color: var(--tok-latin); }
 .var-token.var-channel, .bot-var-chip.var-channel { color: var(--tok-channel); }
-.var-token.var-backup, .bot-var-chip.var-backup { color: var(--tok-backup); }
 .bot-var-chip.var-brand { border-color: var(--tok-brand-bd); }
-.bot-var-chip.var-latin { border-color: var(--tok-latin-bd); }
 .bot-var-chip.var-channel { border-color: var(--tok-channel-bd); }
-.bot-var-chip.var-backup { border-color: var(--tok-backup-bd); }
 .bot-var-chips { margin: 5px 0 0; }
 .bot-target-extras { margin-top: 8px; gap: 8px; }
 .bot-target-meta { padding: 6px 9px; gap: 0; }
@@ -1267,9 +1255,7 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .bot-token::before { content: '{'; opacity: .55; margin-right: 1px; }
 .bot-token::after { content: '}'; opacity: .55; margin-left: 1px; }
 .bot-token.var-brand { color: var(--tok-brand); background: var(--tok-brand-bg); border-color: var(--tok-brand-bd); }
-.bot-token.var-latin { color: var(--tok-latin); background: var(--tok-latin-bg); border-color: var(--tok-latin-bd); }
 .bot-token.var-channel { color: var(--tok-channel); background: var(--tok-channel-bg); border-color: var(--tok-channel-bd); }
-.bot-token.var-backup { color: var(--tok-backup); background: var(--tok-backup-bg); border-color: var(--tok-backup-bd); }
 .bot-token.var-config { color: var(--tok-config); background: var(--tok-config-bg); border-color: var(--tok-config-bd); }
 .bot-token.var-dynamic { color: var(--tok-dynamic); background: var(--tok-dynamic-bg); border: 1px dashed var(--tok-dynamic-bd); }
 .bot-var-bar { position: relative; }

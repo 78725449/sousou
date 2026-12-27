@@ -1,3 +1,5 @@
+//! 菜单存储行类型（`menus` / `menu_revisions`）与 `Menu::brand()` 投影：一个菜单 = 一个品牌。
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -75,31 +75,20 @@ pub async fn primary_brand(storage: &dyn crate::traits::StorageRepository) -> Br
         .unwrap_or_default()
 }
 
-/// 按 BOT 解析品牌（BOT → 绑定 → 菜单 → 品牌）：
-/// 1. 该 BOT 的菜单绑定 → 该菜单的品牌；
-/// 2. 否则若是 DB 克隆 BOT 且父 BOT 有绑定 → 父 BOT 菜单的品牌；
-/// 3. 否则 `primary_brand`。
+/// 按 BOT 解析品牌（BOT → 绑定 → 菜单 → 品牌）。
+///
+/// 唯一实现在 [`crate::menu::resolve::resolve_bot_menu`]：系统 BOT 查自己的绑定；
+/// 克隆 BOT 继承父系统 BOT 的绑定；未绑定回退最早创建的菜单（主菜单）。
+/// 这里只是「无 ctx 调用方」的薄封装（`env_bot_usernames` 为空，主 BOT 从 DB 系统 BOT 里取）。
 pub async fn brand_for_bot(
     storage: &dyn crate::traits::StorageRepository,
     bot_username: &str,
 ) -> Brand {
-    let key = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
-    if let Ok(Some(menu_id)) = storage.get_bot_menu_binding(&key).await
-        && let Ok(Some(menu)) = storage.get_menu(menu_id).await
-    {
-        return menu.brand();
-    }
-    if let Ok(Some(inst)) = storage.get_bot_instance(&key).await
-        && let Some(parent) = inst
-            .parent_bot_username
-            .as_deref()
-            .map(|p| p.trim().trim_start_matches('@').to_ascii_lowercase())
-        && let Ok(Some(menu_id)) = storage.get_bot_menu_binding(&parent).await
-        && let Ok(Some(menu)) = storage.get_menu(menu_id).await
-    {
-        return menu.brand();
-    }
-    primary_brand(storage).await
+    crate::menu::resolve::resolve_bot_menu_by_storage(storage, bot_username, &[])
+        .await
+        .menu
+        .map(|menu| menu.brand())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

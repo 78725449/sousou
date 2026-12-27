@@ -195,16 +195,6 @@ export const auth = {
 
 export let brandState = { name: '搜搜', official_channel: '', menu_button: '{品牌}发现' };
 
-export function applyBrandChrome(brand) {
-  if (!brand) return;
-  brandState = { ...brandState, ...brand };
-  const label = $('.brand-text b');
-  if (label) label.textContent = brandState.name;
-  const route = currentRoute();
-  const section = route && route.section;
-  if (section) document.title = `${section.label} · ${brandState.name}运营后台`;
-}
-
 export function currentBrandState() { return brandState; }
 
 export function setBrandState(patch) { brandState = { ...brandState, ...patch }; }

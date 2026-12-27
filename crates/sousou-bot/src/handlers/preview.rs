@@ -152,51 +152,67 @@ fn preview_var_list(values: &std::collections::BTreeMap<String, String>) -> Vec<
     out
 }
 
-fn preview_bot_context(
-    engine: Arc<SearchEngine>,
-    payment: Option<Arc<sousou_payments::PaymentService>>,
-    username: &str,
-    public_base_url: Option<String>,
-    pinned_menu_id: Option<i64>,
-) -> BotRuntimeContext {
-    // 品牌不在这里解析（本函数保持同步）：各 preview_*/simulate_* 拿到 ctx 后统一
-    // `ctx.brand = crate::menu::resolve_brand(&ctx).await;`（pinned 菜单优先，否则按绑定）。
-    BotRuntimeContext {
-        endpoint: BotEndpointConfig {
-            token: "preview".to_string(),
-            username: username.to_string(),
-            profile_mode: BotProfileMode::FullAccess,
-            companion_bot_username: None,
-        },
-        engine, group_prefixes: vec![], public_base_url, withdraw_min_cents: 0, payment,
-        action_sessions: Arc::new(crate::actions::PendingActionSessions::new()),
-        group_card_seen: Arc::new(dashmap::DashMap::new()),
-        bot_id: 0, brand: crate::brand::Brand::default(), owner_tg_uid: None,
-        env_bot_usernames: Vec::new(), pinned_menu_id, preview: true,
+/// 预览/模拟请求（§5.3 T5：参数超 7 个用 `XxxRequest` struct，不用 `#[allow]`）。
+///
+/// 同一份请求喂给 5 个入口：`preview_bot_menu_root` / `preview_bot_menu_page_outcome` /
+/// `preview_action_outcome` / `simulate_bot_message` / `simulate_bot_search_callback`。
+#[derive(Clone)]
+pub struct PreviewRequest {
+    pub engine: Arc<SearchEngine>,
+    pub payment: Option<Arc<sousou_payments::PaymentService>>,
+    /// 渲染身份：该菜单的第一个绑定 BOT，否则 env 首个 BOT，再否则占位名。
+    pub username: String,
+    pub public_base_url: Option<String>,
+    pub uid: i64,
+    pub display_name: String,
+    /// `"draft"` | `"published"`（其余一律按 published）。
+    pub mode: String,
+    /// 固定渲染的菜单（= 品牌）；`None` 按该 BOT 的绑定解析。
+    pub menu_id: Option<i64>,
+}
+
+impl PreviewRequest {
+    fn menu_mode(&self) -> MenuMode {
+        if self.mode == "draft" { MenuMode::Draft } else { MenuMode::Published }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn preview_bot_menu_root(
-    engine: Arc<SearchEngine>,
-    payment: Option<Arc<sousou_payments::PaymentService>>,
-    username: &str,
-    public_base_url: Option<String>,
-    uid: i64,
-    display_name: &str,
-    mode: &str,
-    menu_id: Option<i64>,
-) -> MenuRootPreview {
-    let mut ctx = preview_bot_context(engine, payment, username, public_base_url, menu_id);
-    ctx.brand = crate::menu::resolve_brand(&ctx).await;
+/// 预览上下文（同步）：品牌不在这里解析，由 [`preview_ctx`] 解析一次写入。
+fn preview_context(req: &PreviewRequest) -> BotRuntimeContext {
+    BotRuntimeContext {
+        endpoint: BotEndpointConfig {
+            token: "preview".to_string(),
+            username: req.username.clone(),
+            profile_mode: BotProfileMode::FullAccess,
+            companion_bot_username: None,
+        },
+        engine: req.engine.clone(), group_prefixes: vec![],
+        public_base_url: req.public_base_url.clone(), withdraw_min_cents: 0,
+        payment: req.payment.clone(),
+        action_sessions: Arc::new(crate::actions::PendingActionSessions::new()),
+        group_card_seen: Arc::new(dashmap::DashMap::new()),
+        bot_id: 0, brand: crate::brand::Brand::default(), owner_tg_uid: None,
+        env_bot_usernames: Vec::new(), pinned_menu_id: req.menu_id, preview: true,
+    }
+}
+
+/// 解析一次生效菜单并同步品牌：预览/模拟整条链路只用这一份 `EffectiveMenu`，
+/// 不再为「取品牌」和「取 doc」各解析一次（也避免两者口径漂移）。
+async fn preview_ctx(req: &PreviewRequest, mode: MenuMode) -> (BotRuntimeContext, crate::menu::EffectiveMenu) {
+    let mut ctx = preview_context(req);
+    let effective = crate::menu::resolve_effective_menu(&ctx, mode).await;
+    ctx.brand = effective.brand.clone();
+    (ctx, effective)
+}
+
+pub async fn preview_bot_menu_root(req: PreviewRequest) -> MenuRootPreview {
+    let mode = req.menu_mode();
+    let (ctx, effective) = preview_ctx(&req, mode).await;
     let menu_button = Some(ctx.brand.menu_button_text());
-    let menu_mode = if mode == "draft" { crate::menu::MenuMode::Draft } else { crate::menu::MenuMode::Published };
-    let effective = crate::menu::resolve_effective_menu(&ctx, menu_mode).await;
-    let page = crate::menu::preview_root_page(&ctx, uid, menu_mode).await;
+    let page = crate::menu::render_root_page(&ctx, &effective.doc, req.uid).await;
     let hint_text = crate::body_vars::resolve_template_owned(
         &effective.doc.start_hint_text, &ctx.brand, &std::collections::BTreeMap::new(),
     );
-    let _ = display_name;
     MenuRootPreview {
         text: page.body.clone(),
         fixed_rows: Vec::new(),
@@ -210,23 +226,13 @@ pub async fn preview_bot_menu_root(
 
 /// Standard dry-run page preview outcome (always returns a tagged protocol value,
 /// never an HTTP 404 for an unfinished draft).
-#[allow(clippy::too_many_arguments)]
 pub async fn preview_bot_menu_page_outcome(
-    engine: Arc<SearchEngine>,
-    payment: Option<Arc<sousou_payments::PaymentService>>,
-    username: &str,
-    public_base_url: Option<String>,
-    uid: i64,
-    display_name: &str,
-    mode: &str,
+    req: PreviewRequest,
     page_key: Option<&str>,
     runtime_inputs: &std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
-    menu_id: Option<i64>,
 ) -> MenuPreviewOutcome {
-    let mut ctx = preview_bot_context(engine, payment, username, public_base_url, menu_id);
-    ctx.brand = crate::menu::resolve_brand(&ctx).await;
-    let menu_mode = if mode == "draft" { crate::menu::MenuMode::Draft } else { crate::menu::MenuMode::Published };
-    let effective = crate::menu::resolve_effective_menu(&ctx, menu_mode).await;
+    let mode = req.menu_mode();
+    let (ctx, effective) = preview_ctx(&req, mode).await;
     let Some(page_id) = page_key.filter(|s| !s.is_empty()).map(str::to_string) else {
         return MenuPreviewOutcome::None { reason: Some("page_not_selected".into()) };
     };
@@ -239,8 +245,8 @@ pub async fn preview_bot_menu_page_outcome(
         return MenuPreviewOutcome::None { reason: Some("draft_invalid".into()) };
     }
     match crate::menu::runtime::render_page_with_state(
-        &ctx, &effective.doc, catalog, crate::menu::action_registry(), &page_id, uid, display_name,
-        Some(uid), runtime_inputs,
+        &ctx, &effective.doc, catalog, crate::menu::action_registry(), &page_id, req.uid,
+        &req.display_name, Some(req.uid), runtime_inputs,
     ).await {
         Ok(page) => MenuPreviewOutcome::Page { page: preview_page_view(&page), toast: None },
         Err(_) => MenuPreviewOutcome::None { reason: Some("page_unavailable".into()) },
@@ -271,28 +277,20 @@ fn preview_action_outcome_from(outcome: crate::actions::ActionOutcome) -> MenuPr
 
 /// Unified dry-run action preview: executes the registered action with its own
 /// input defaults in preview mode and maps the neutral outcome to a page, if any.
-#[allow(clippy::too_many_arguments)]
 pub async fn preview_action_outcome(
-    engine: Arc<SearchEngine>,
-    payment: Option<Arc<sousou_payments::PaymentService>>,
-    username: &str,
-    public_base_url: Option<String>,
-    uid: i64,
-    display_name: &str,
-    mode: &str,
+    req: PreviewRequest,
     action_id: &str,
     args: &str,
     page_id: Option<&str>,
     region_key: Option<&str>,
     extra_inputs: &std::collections::BTreeMap<String, serde_json::Value>,
-    menu_id: Option<i64>,
 ) -> MenuPreviewOutcome {
-    let mut ctx = preview_bot_context(engine, payment, username, public_base_url, menu_id);
-    ctx.brand = crate::menu::resolve_brand(&ctx).await;
     let registry = crate::menu::action_registry();
     if !registry.contains(action_id) {
         return MenuPreviewOutcome::None { reason: Some("action_not_found".into()) };
     }
+    let mode = req.menu_mode();
+    let (ctx, effective) = preview_ctx(&req, mode).await;
     let mut input = crate::actions::ActionInput::empty();
     if !args.trim().is_empty() {
         for pair in args.split('&') {
@@ -308,7 +306,7 @@ pub async fn preview_action_outcome(
     }
     let reward = PreviewReward;
     let env = crate::actions::ActionEnv {
-        ctx: &ctx, uid, display_name, chat_id: Some(uid), in_private_chat: true,
+        ctx: &ctx, uid: req.uid, display_name: &req.display_name, chat_id: Some(req.uid), in_private_chat: true,
         page_id, button_id: None, origin_page_id: page_id, origin_region_key: region_key,
         message_id: None, reply_to_message_id: None, reply_to_user_id: None,
         moderation: None, reward: &reward, channel_ops: None,
@@ -320,7 +318,6 @@ pub async fn preview_action_outcome(
             crate::actions::RefreshScope::Region(key) => ("region", key.clone()),
         };
         let target_key = explicit_key.or_else(|| region_key.map(str::to_string));
-        let menu_mode = if mode == "draft" { crate::menu::MenuMode::Draft } else { crate::menu::MenuMode::Published };
         let mut runtime_inputs = std::collections::BTreeMap::new();
         let mut allowed = false;
         if scope_name == "region" {
@@ -329,17 +326,17 @@ pub async fn preview_action_outcome(
                 allowed = true;
             }
         } else if let Some(pid) = page_id {
-            runtime_inputs = crate::menu::runtime::body_refresh_inputs(
-                &ctx, pid, &inputs, menu_mode,
-            ).await;
+            runtime_inputs = crate::menu::runtime::body_refresh_inputs_for_doc(
+                &effective.doc, pid, &inputs,
+            );
             allowed = inputs.is_empty() || !runtime_inputs.is_empty();
         }
         let page = match page_id {
             Some(pid) if allowed => {
-                let effective = crate::menu::resolve_effective_menu(&ctx, menu_mode).await;
                 let catalog = crate::menu::catalog();
                 crate::menu::runtime::render_page_with_state(
-                    &ctx, &effective.doc, catalog, registry, pid, uid, display_name, Some(uid), &runtime_inputs,
+                    &ctx, &effective.doc, catalog, registry, pid, req.uid, &req.display_name,
+                    Some(req.uid), &runtime_inputs,
                 ).await.ok().map(|p| preview_page_view(&p))
             }
             _ => None,
@@ -414,72 +411,55 @@ async fn render_preview_search(ctx: &BotRuntimeContext, req: &SearchRequest, qid
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn simulate_bot_message(
-    engine: Arc<SearchEngine>,
-    payment: Option<Arc<sousou_payments::PaymentService>>,
-    username: &str,
-    public_base_url: Option<String>,
-    uid: i64,
-    display_name: &str,
-    text: &str,
-    menu_id: Option<i64>,
-) -> Option<MenuPreviewPage> {
+pub async fn simulate_bot_message(req: PreviewRequest, text: &str) -> Option<MenuPreviewPage> {
     let input = text.trim();
     if input.is_empty() { return None; }
-    let mut ctx = preview_bot_context(engine, payment, username, public_base_url, menu_id);
-    ctx.brand = crate::menu::resolve_brand(&ctx).await;
+    let (ctx, effective) = preview_ctx(&req, MenuMode::Published).await;
     if input.starts_with('/') {
         let name = command_head(input).trim_start_matches('/').to_ascii_lowercase();
         let spec = crate::commands::find_for_scope(&name, crate::commands::CommandScope::Private);
         let page = match spec.map(|s| s.target()) {
             Some(sousou_core::action::EntryTarget::Page { page_id }) => {
-                crate::menu::render_menu_page(&ctx, uid, display_name, page_id.as_str(), None).await
+                crate::menu::render_doc_page(&ctx, &effective.doc, page_id.as_str(), req.uid, &req.display_name)
+                    .await
                     .unwrap_or_else(|| PageView::new("", "该命令还没有配置页面。"))
             }
             Some(sousou_core::action::EntryTarget::Action { action_id }) => {
                 match crate::compose::registry().execute(
                     action_id.as_str(),
                     &crate::actions::ActionEnv {
-                        ctx: &ctx, uid, display_name, chat_id: Some(uid), in_private_chat: true,
+                        ctx: &ctx, uid: req.uid, display_name: &req.display_name, chat_id: Some(req.uid), in_private_chat: true,
                         page_id: None, button_id: None, origin_page_id: None, origin_region_key: None, message_id: None, reply_to_message_id: None, reply_to_user_id: None, moderation: None, reward: &PreviewReward, channel_ops: None,
                     },
                     crate::actions::ActionInput::empty(),
                 ).await {
                     crate::actions::ActionOutcome::Page(p) => p,
-                    _ => crate::menu::start_page_for(&ctx, uid).await,
+                    _ => crate::menu::render_root_page(&ctx, &effective.doc, req.uid).await,
                 }
             }
-            None => crate::menu::start_page_for(&ctx, uid).await,
+            None => crate::menu::render_root_page(&ctx, &effective.doc, req.uid).await,
         };
         return Some(preview_page_view(&page));
     }
-    let req = preview_search_request(&ctx, uid, input, "all", "all", "rel", None, "all", false);
-    let page = render_preview_search(&ctx, &req, &query_token(input)).await;
+    let search = preview_search_request(&ctx, req.uid, input, "all", "all", "rel", None, "all", false);
+    let page = render_preview_search(&ctx, &search, &query_token(input)).await;
     Some(preview_page_view(&page))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn simulate_bot_search_callback(
-    engine: Arc<SearchEngine>,
-    payment: Option<Arc<sousou_payments::PaymentService>>,
-    username: &str,
-    public_base_url: Option<String>,
-    uid: i64,
+    req: PreviewRequest,
     text: &str,
     callback: &str,
-    menu_id: Option<i64>,
 ) -> Option<MenuPreviewPage> {
     let input = text.trim();
     if input.is_empty() { return None; }
     let parsed = crate::result_views::search::parse_search_callback(callback)?;
-    let mut ctx = preview_bot_context(engine, payment, username, public_base_url, menu_id);
-    ctx.brand = crate::menu::resolve_brand(&ctx).await;
-    let req = preview_search_request(
-        &ctx, uid, input, parsed.cat, parsed.vsub, parsed.sort,
+    let (ctx, _effective) = preview_ctx(&req, MenuMode::Published).await;
+    let search = preview_search_request(
+        &ctx, req.uid, input, parsed.cat, parsed.vsub, parsed.sort,
         parsed.cursor.map(str::to_string), parsed.kind, parsed.minor,
     );
-    let page = render_preview_search(&ctx, &req, parsed.qid).await;
+    let page = render_preview_search(&ctx, &search, parsed.qid).await;
     Some(preview_page_view(&page))
 }
 

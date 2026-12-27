@@ -27,7 +27,7 @@ pub struct BotRuntimeContext {
     pub group_card_seen: Arc<dashmap::DashMap<i64, std::time::Instant>>,
     /// Bot 自身数字 ID（启动时 getMe 缓存），写入搜索任务台账。
     pub bot_id: i64,
-    /// 品牌配置（品牌名、官方频道、备用号），所有页面文案统一取这里。
+    /// 品牌（品牌名、官方频道、菜单按钮文案）：来自该 BOT 的菜单，所有页面文案统一取这里。
     pub brand: Brand,
     /// 用户克隆 BOT 的受益人/所有者；系统级 BOT 与环境变量主 BOT 为 None。
     pub owner_tg_uid: Option<i64>,

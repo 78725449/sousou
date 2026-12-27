@@ -223,7 +223,7 @@ impl MenuStore for PostgresRedisStorage {
     }
 
     async fn get_bot_menu_binding(&self, bot_username: &str) -> Result<Option<i64>> {
-        let cleaned = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let cleaned = normalize_public_username(bot_username);
         let menu_id: Option<i64> = sqlx::query_scalar(
             "SELECT menu_id FROM bot_menu_bindings WHERE LOWER(bot_username) = LOWER($1) LIMIT 1",
         )
@@ -239,7 +239,7 @@ impl MenuStore for PostgresRedisStorage {
         bot_username: &str,
         menu_id: Option<i64>,
     ) -> Result<bool> {
-        let cleaned = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let cleaned = normalize_public_username(bot_username);
         let Some(menu_id) = menu_id else {
             sqlx::query(
                 "DELETE FROM bot_menu_bindings WHERE LOWER(bot_username) = LOWER($1)",

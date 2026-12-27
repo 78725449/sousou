@@ -37,7 +37,7 @@ fn has_menu_doc(doc: &Value) -> bool {
 }
 
 fn clean_bot_name(raw: &str) -> String {
-    raw.trim().trim_start_matches('@').to_ascii_lowercase()
+    sousou_core::peer_identity::normalize_public_username(raw)
 }
 
 /// 系统 BOT（env + DB 系统实例）用户名集合；克隆 BOT 的 `owner_tg_uid` 是 Some。
@@ -469,24 +469,8 @@ pub(super) async fn admin_preview_bot_menu(
         .map(|v| v.trim())
         .filter(|v| !v.is_empty())
         .and_then(|v| v.parse::<i64>().ok());
-    // 渲染身份：该菜单的第一个绑定 BOT，否则 env 第一个 BOT，再否则占位名。
-    let selected = match menu_id {
-        Some(id) => {
-            let bound = match st.engine.storage.list_bot_menu_bindings().await {
-                Ok(rows) => rows.into_iter().find(|(_, mid)| *mid == id).map(|(u, _)| u),
-                Err(_) => None,
-            };
-            bound
-                .or_else(|| st.config.bot_endpoints.first().map(|b| clean_bot_name(&b.username)))
-                .unwrap_or_else(|| "sousou_bot".into())
-        }
-        None => st
-            .config
-            .bot_endpoints
-            .first()
-            .map(|b| clean_bot_name(&b.username))
-            .unwrap_or_else(|| "sousou_bot".into()),
-    };
+    // 渲染身份：与手机模拟器（`console::platform::simulate_username`）共用同一实现。
+    let selected = super::platform::simulate_username(&st, menu_id).await;
     let mode = q.get("mode").map(String::as_str).unwrap_or("draft");
     let uid = q.get("uid").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
     let name = q
@@ -494,7 +478,7 @@ pub(super) async fn admin_preview_bot_menu(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "超级管理员".into());
-    let public_base_url = st.config.public_base_url.clone();
+    let request = super::platform::preview_request(&st, selected, uid, name, mode, menu_id);
     if let Some(action) = q.get("action").map(|s| s.trim()).filter(|s| !s.is_empty()) {
         let args = q.get("args").map(String::as_str).unwrap_or("");
         let page_id = q.get("page_id").or_else(|| q.get("page_key")).map(String::as_str).filter(|s| !s.is_empty());
@@ -505,8 +489,7 @@ pub(super) async fn admin_preview_bot_menu(
             _ => std::collections::BTreeMap::new(),
         };
         let outcome = sousou_bot::admin_api::preview_action_outcome(
-            st.engine.clone(), st.payment.clone(), &selected, public_base_url, uid, &name,
-            mode, action, args, page_id, region_key, &extra_inputs, menu_id,
+            request, action, args, page_id, region_key, &extra_inputs,
         ).await;
         return Ok(Json(json!(outcome)));
     }
@@ -518,14 +501,11 @@ pub(super) async fn admin_preview_bot_menu(
             _ => std::collections::BTreeMap::new(),
         };
         let outcome = sousou_bot::admin_api::preview_bot_menu_page_outcome(
-            st.engine.clone(), st.payment.clone(), &selected, public_base_url,
-            uid, &name, mode, Some(page_id), &runtime_inputs, menu_id,
+            request, Some(page_id), &runtime_inputs,
         ).await;
         Ok(Json(json!(outcome)))
     } else {
-        let root = sousou_bot::admin_api::preview_bot_menu_root(
-            st.engine.clone(), st.payment.clone(), &selected, public_base_url, uid, &name, mode, menu_id,
-        ).await;
+        let root = sousou_bot::admin_api::preview_bot_menu_root(request).await;
         Ok(Json(json!({ "kind": "root", "root": root })))
     }
 }

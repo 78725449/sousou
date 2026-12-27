@@ -16,7 +16,7 @@ pub mod resolver;
 pub mod runtime;
 pub(crate) mod vars;
 
-pub use resolver::{MenuMode, resolve_brand, resolve_effective_menu};
+pub use resolver::{EffectiveMenu, MenuMode, resolve_brand, resolve_effective_menu};
 
 pub fn action_registry() -> &'static ActionRegistry {
     crate::compose::registry()
@@ -39,7 +39,7 @@ fn start_page_id() -> Option<String> {
     }
 }
 
-async fn render_doc_page(
+pub(crate) async fn render_doc_page(
     ctx: &BotRuntimeContext,
     doc: &MenuDoc,
     page_id: &str,
@@ -47,6 +47,14 @@ async fn render_doc_page(
     display_name: &str,
 ) -> Option<PageView> {
     render_doc_page_with_state(ctx, doc, page_id, uid, display_name, None, &BTreeMap::new()).await
+}
+
+/// 用给定 doc 渲染 `/start` 根页（预览/模拟已自行解析菜单，避免重复解析）。
+pub(crate) async fn render_root_page(ctx: &BotRuntimeContext, doc: &MenuDoc, uid: i64) -> PageView {
+    let Some(page_id) = start_page_id() else { return PageView::new("", "菜单尚未配置。"); };
+    render_doc_page(ctx, doc, &page_id, uid, "")
+        .await
+        .unwrap_or_else(|| PageView::new("", "菜单尚未配置。"))
 }
 
 async fn render_doc_page_with_state(
@@ -74,10 +82,7 @@ pub(crate) async fn start_hint_text(ctx: &BotRuntimeContext) -> String {
 /// `/start` root menu: persisted page `cmd:bot:start`, rendered by menu runtime.
 pub(crate) async fn start_page_for(ctx: &BotRuntimeContext, uid: i64) -> PageView {
     let effective = resolve_effective_menu(ctx, MenuMode::Published).await;
-    let Some(page_id) = start_page_id() else { return PageView::new("", "菜单尚未配置。"); };
-    render_doc_page(ctx, &effective.doc, &page_id, uid, "")
-        .await
-        .unwrap_or_else(|| PageView::new("", "菜单尚未配置。"))
+    render_root_page(ctx, &effective.doc, uid).await
 }
 
 /// 渲染一页编排页面（页面必须是已保存的 MenuDoc）。
@@ -130,16 +135,5 @@ pub async fn render_menu_command_page(
     let EntryTarget::Page { page_id } = spec.target() else { return None; };
     let effective = resolve_effective_menu(ctx, MenuMode::Published).await;
     render_doc_page(ctx, &effective.doc, page_id.as_str(), uid, display_name).await
-}
-
-pub async fn preview_root_page(
-    ctx: &BotRuntimeContext,
-    uid: i64,
-    mode: MenuMode,
-) -> PageView {
-    let effective = resolve_effective_menu(ctx, mode).await;
-    let Some(page_id) = start_page_id() else { return PageView::new("", "菜单尚未配置。"); };
-    render_doc_page(ctx, &effective.doc, &page_id, uid, "").await
-        .unwrap_or_else(|| PageView::new("", "菜单尚未配置。"))
 }
 

@@ -342,14 +342,26 @@ pub async fn body_refresh_inputs(
     inputs: &BTreeMap<String, Value>,
     mode: crate::menu::MenuMode,
 ) -> BTreeMap<String, BTreeMap<String, Value>> {
+    if inputs.is_empty() {
+        return BTreeMap::new();
+    }
+    let effective = crate::menu::resolve_effective_menu(ctx, mode).await;
+    body_refresh_inputs_for_doc(&effective.doc, page_id, inputs)
+}
+
+/// [`body_refresh_inputs`] 的 doc 直给版：调用方已解析好菜单时用，避免二次解析。
+pub fn body_refresh_inputs_for_doc(
+    doc: &MenuDoc,
+    page_id: &str,
+    inputs: &BTreeMap<String, Value>,
+) -> BTreeMap<String, BTreeMap<String, Value>> {
     let mut out = BTreeMap::new();
     if inputs.is_empty() {
         return out;
     }
-    let effective = crate::menu::resolve_effective_menu(ctx, mode).await;
     let catalog = crate::menu::catalog();
     let pid = PageId::new(page_id);
-    let Some(page) = effective.doc.page(&pid) else { return out; };
+    let Some(page) = doc.page(&pid) else { return out; };
     for key in &page.inserted_variables {
         let Some(variable) = catalog.variable(key) else { continue; };
         let Some(def) = catalog.action(&variable.producer_action) else { continue; };

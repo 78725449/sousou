@@ -126,15 +126,21 @@ async fn list_bot_menu_bindings(&self) -> Result<Vec<(String, i64)>>;
 
 语义：`list_menus` 按 id ASC；`list_menu_revisions` 按 version_no DESC；`save_menu_draft` / `update_menu_brand` / `publish_menu` 菜单不存在 → `SousouError::NotFound`；`rollback_menu` 找不到 revision → `NotFound`；`set_bot_menu_binding(username, None)` 删绑定、`Some(id)` upsert，返回写入是否成功；`bot_username` 统一 trim + 去 @ + 小写。
 
-## 4. 运行时解析（`sousou-bot`）
+## 4. 运行时解析（唯一实现：`sousou_core::menu::resolve`）
+
+> 2026-12-28 收口：解析链只保留**一份实现**（`crates/sousou-core/src/menu/resolve.rs`）。
+> `brand_for_bot`、bot 运行时 `menu/resolver.rs`、后台 BOT 列表的菜单列全部走它；
+> 之前 resolver 里多出来的「回退主 BOT 的绑定」步骤已删（契约 §1 是「未绑定回退最早创建的菜单」）。
 
 - `BotRuntimeContext` 新增 `pub pinned_menu_id: Option<i64>`（预览/模拟渲染指定菜单；5 个构造点补 `pinned_menu_id: None`，preview 传 `Some(menu_id)`）。
-- `EffectiveMenu { owner_system_bot: String, menu_id: Option<i64>, revision: Option<i32>, doc: MenuDoc, brand: Brand, is_fallback: bool }`。
-- `resolve_effective_menu(ctx, mode)`：`ctx.pinned_menu_id = Some(id)` → `get_menu(id)` 取该菜单；否则 owner = 自己（系统 BOT）/ 父（克隆 BOT）/ 主 BOT，取 `get_bot_menu_binding(owner)` → `get_menu`；无绑定回退 `list_menus().first()`（`is_fallback=true`）。doc 解析规则不变（draft 优先，draft 无效回退 published，再回退主菜单），`brand = menu.brand()`。
-- `pub async fn resolve_brand(ctx: &BotRuntimeContext) -> Brand` = `resolve_effective_menu(ctx, Published).brand`。
+- `MenuMode { Draft, Published }`、`EffectiveMenu { doc: MenuDoc, brand: Brand }`（只留消费者用到的字段：`owner_system_bot` / `menu_id` / `revision` / `is_fallback` 无人读，已删）。
+- 解析链（`resolve_bot_menu`）：`pinned_menu_id` → `get_menu(id)`；否则 owner = 自己（系统 BOT）/ 父（克隆 BOT，仅当父是系统 BOT）/ 主 BOT，取 `get_bot_menu_binding(owner)` → `get_menu`；无绑定回退 `list_menus().first()`（主菜单）。`BotMenuResolution { owner_system_bot, bound, inherited_from, menu }`。
+- `resolve_effective_menu(..)`：候选菜单按 `mode` 解析 doc（`Published` 只认 `published_doc`；`Draft` 认 `draft_doc`，无效回退 `published_doc`）；候选 doc 无效且候选不是主菜单 → 回退主菜单同 mode 的 doc；都没有 → 空 `MenuDoc`。**`brand` 始终取候选菜单的 `menu.brand()`**（绑定链），与 doc 是否回退无关。
+- `resolve_brand(..)` = 候选菜单品牌（`resolve_effective_menu(..).brand` 与它同值，但不解析 doc）。
 - `handlers/runtime.rs::live_ctx` 改 **async**：`pub(crate) async fn live_ctx(mut ctx: BotRuntimeContext) -> BotRuntimeContext { ctx.brand = crate::menu::resolve_brand(&ctx).await; ctx }`；11 个调用点改 `live_ctx(ctx).await`。
 - `crates/sousou-bot/src/brand.rs`：删 `load(engine)`，只保留 `pub use sousou_core::brand::*;`（不要再写私有 `use ...::Brand`，会 E0603 遮蔽）。
-- 13 处 `brand::load(engine)` → `sousou_core::brand::brand_for_bot(storage, username)` 或 pinned menu 的 brand：orchestrator 启动/子 BOT 监管/巡检、jobs（按 `job.bot_username`）、sub_bot（bind/guard）、preview（按 `menu.brand()`）。
+- 13 处 `brand::load(engine)` → `sousou_core::brand::brand_for_bot(storage, username)` 或 pinned menu 的 brand：orchestrator 启动/子 BOT 监管/巡检、jobs（按 `job.bot_username`）、sub_bot（bind/guard）、preview（按 `menu.brand()`）。`brand_for_bot` 现为 `resolve_bot_menu_by_storage(.., &[])` 的薄封装。
+- 后台 BOT 列表菜单列（§9.3）走 `BotMenuDirectory`（同一套纯规则，一次加载快照、逐行纯内存解析）。
 
 ## 5. 后台 HTTP API（`sousou-admin`）
 
@@ -193,19 +199,35 @@ async fn list_bot_menu_bindings(&self) -> Result<Vec<(String, i64)>>;
 
 ## 9. 补充契约（实现对齐用）
 
-### 9.1 bot `admin_api` 预览/模拟函数签名（末尾新增 `menu_id: Option<i64>`）
+### 9.1 bot `admin_api` 预览/模拟函数签名（2026-12-28：统一收进 `PreviewRequest`）
+
+> 原先 5 个函数各带 8~13 个位置参数，靠 `#[allow(clippy::too_many_arguments)]` 掩盖
+> （`docs/code-quality-standard.md` §5.3 T5 / §7 反模式）。现在公共参数收进 `PreviewRequest`，
+> 5 个 `#[allow]` 全部删除；`PreviewRequest` 经 `admin_api` 导出（`admin_api` 符号 16 个）。
 
 ```rust
 // crates/sousou-bot/src/handlers/preview.rs（re-export 路径不变）
-pub async fn preview_bot_menu_root(engine, payment, username, public_base_url, uid, display_name, mode, menu_id: Option<i64>) -> MenuRootPreview
-pub async fn preview_bot_menu_page_outcome(engine, payment, username, public_base_url, uid, display_name, mode, page_key, runtime_inputs, menu_id: Option<i64>) -> MenuPreviewOutcome
-pub async fn preview_action_outcome(engine, payment, username, public_base_url, uid, display_name, mode, action_id, args, page_id, region_key, extra_inputs, menu_id: Option<i64>) -> MenuPreviewOutcome
-pub async fn simulate_bot_message(engine, payment, username, public_base_url, uid, display_name, text, menu_id: Option<i64>) -> Option<MenuPreviewPage>
-pub async fn simulate_bot_search_callback(engine, payment, username, public_base_url, uid, text, callback, menu_id: Option<i64>) -> Option<MenuPreviewPage>
+pub struct PreviewRequest {
+    pub engine: Arc<SearchEngine>,
+    pub payment: Option<Arc<sousou_payments::PaymentService>>,
+    pub username: String,            // 渲染身份（见 §9.3 的 BOT 选择）
+    pub public_base_url: Option<String>,
+    pub uid: i64,
+    pub display_name: String,
+    pub mode: String,                // "draft" | "published"
+    pub menu_id: Option<i64>,        // pinned 菜单（= 品牌）
+}
+
+pub async fn preview_bot_menu_root(req: PreviewRequest) -> MenuRootPreview
+pub async fn preview_bot_menu_page_outcome(req: PreviewRequest, page_key: Option<&str>, runtime_inputs: &BTreeMap<..>) -> MenuPreviewOutcome
+pub async fn preview_action_outcome(req: PreviewRequest, action_id: &str, args: &str, page_id: Option<&str>, region_key: Option<&str>, extra_inputs: &BTreeMap<String, Value>) -> MenuPreviewOutcome
+pub async fn simulate_bot_message(req: PreviewRequest, text: &str) -> Option<MenuPreviewPage>
+pub async fn simulate_bot_search_callback(req: PreviewRequest, text: &str, callback: &str) -> Option<MenuPreviewPage>
 ```
 
-- `preview_bot_context(...)` 增加参数 `pinned_menu_id: Option<i64>`，字段写 `pinned_menu_id`；`brand` 先放 `Brand::default()`，构建完 ctx 后统一 `ctx.brand = crate::menu::resolve_brand(&ctx).await;`（pinned 优先；否则按 username 绑定）。
-- `preview_bot_menu_root` 里 `menu_button` 取 `ctx.brand.menu_button_text()`，`hint_text` 用 `ctx.brand` 展开。
+- `preview_context(&req)` 构建 `BotRuntimeContext`（`pinned_menu_id = req.menu_id`，`preview = true`）；`preview_ctx(&req, mode)` **只解析一次** `resolve_effective_menu`，并把 `effective.brand` 写入 `ctx.brand`（不再为取品牌再解析一遍）。
+- `preview_bot_menu_root` 里 `menu_button` 取 `ctx.brand.menu_button_text()`，`hint_text` 用 `ctx.brand` 展开，根页用 `menu::render_root_page(&ctx, &effective.doc, uid)` 渲染。
+- admin 侧 `console::platform::simulate_username` + `preview_request` 是 `admin_preview_bot_menu` 与 `admin_bot_simulate` 的共用构造（渲染身份同一实现）。
 
 ### 9.2 后台 handler / 结构体命名（cross-file 对齐）
 
