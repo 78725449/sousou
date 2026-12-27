@@ -953,7 +953,6 @@ const MISSING_MODULE_HEADER: &[&str] = &[
     "crates/sousou-admin/src/lib.rs",
     "crates/sousou-algo/src/ads.rs",
     "crates/sousou-algo/src/lib.rs",
-    "crates/sousou-algo/src/pipeline.rs",
     "crates/sousou-algo/src/query.rs",
     "crates/sousou-algo/src/simhash.rs",
     "crates/sousou-algo/src/tgcred.rs",
@@ -1118,7 +1117,9 @@ fn features_do_not_import_sibling_features() {
 
 /// `#[allow(clippy::too_many_arguments)]` 的既有缺口（只减不增）：文件 + 允许的出现次数。
 const TOO_MANY_ARGS_ALLOW_WHITELIST: &[(&str, usize)] = &[
-    ("crates/sousou-algo/src/pipeline.rs", 4),
+    ("crates/sousou-algo/src/pipeline/effects.rs", 2),
+    ("crates/sousou-algo/src/pipeline/mod.rs", 1),
+    ("crates/sousou-algo/src/pipeline/tests.rs", 1),
     ("crates/sousou-bot/src/collector.rs", 1),
     ("crates/sousou-bot/src/handlers/orchestrator_subbots.rs", 1),
     ("crates/sousou-core/src/side_effect.rs", 1),
