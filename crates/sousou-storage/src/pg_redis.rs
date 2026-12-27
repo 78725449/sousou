@@ -5143,6 +5143,8 @@ impl StorageRepository for PostgresRedisStorage {
                 (SELECT COUNT(*) FROM withdrawal_requests WHERE status = 'pending') AS wd_count,
                 (SELECT COALESCE(SUM(amount_cents), 0)::bigint FROM withdrawal_requests WHERE status = 'pending') AS wd_cents,
                 (SELECT COUNT(*) FROM ad_orders WHERE status = 'pending_review') AS ads_pending,
+                (SELECT COUNT(*) FROM ad_orders WHERE status = 'dispatching') AS ads_dispatching,
+                (SELECT COUNT(*) FROM ad_orders WHERE status = 'delivery_issue') AS ads_delivery_issues,
                 (SELECT COUNT(*) FROM content_reports WHERE status = 'open') AS reports_open,
                 (SELECT COUNT(*) FROM admission_reviews WHERE flow_status IN ('pending_review','pending_rating')) AS peers_pending
             "#,
@@ -5158,6 +5160,8 @@ impl StorageRepository for PostgresRedisStorage {
             pending_withdrawals: row.get("wd_count"),
             pending_withdrawal_cents: row.get("wd_cents"),
             pending_ad_reviews: row.get("ads_pending"),
+            pending_ad_dispatch: row.get("ads_dispatching"),
+            ad_delivery_issues: row.get("ads_delivery_issues"),
             open_reports: row.get("reports_open"),
             pending_peer_reviews: row.get("peers_pending"),
         })
@@ -7905,6 +7909,121 @@ impl StorageRepository for PostgresRedisStorage {
             zero_result_queries,
             by_bot,
         })
+    }
+
+    // ------------------------------------------------------------------
+    // Console daily stats (控制中心「今日核心指标」日序列)
+    // ------------------------------------------------------------------
+
+    /// 返回 `days` 个北京时间自然日（含今天）的日序列：升序、连续、缺失补零。
+    /// 只读现算 `search_logs` / `wallet_transactions`，不落快照、不新建表。
+    async fn console_daily_stats(&self, days: u32) -> Result<Vec<ConsoleDailyStat>> {
+        let days = days.clamp(1, 90) as i64;
+        // 窗口起点 = 北京今天 00:00 往前推 (days-1) 天，再转回 timestamptz 作为比较基准。
+        let win_start: DateTime<Utc> = sqlx::query_scalar(
+            "SELECT (date_trunc('day', NOW() AT TIME ZONE 'Asia/Shanghai') - ($1::int - 1) * INTERVAL '1 day') AT TIME ZONE 'Asia/Shanghai'",
+        )
+        .bind(days as i32)
+        .fetch_one(&self.pg)
+        .await
+        .map_err(db_err)?;
+        let today: NaiveDate =
+            sqlx::query_scalar("SELECT (NOW() AT TIME ZONE 'Asia/Shanghai')::date")
+                .fetch_one(&self.pg)
+                .await
+                .map_err(db_err)?;
+
+        // 1) 搜索按日聚合
+        let search_rows = sqlx::query(
+            r#"
+            SELECT to_char((created_at AT TIME ZONE 'Asia/Shanghai')::date, 'YYYY-MM-DD') AS day,
+                   COUNT(*)::bigint AS searches,
+                   COUNT(DISTINCT tg_user_id)::bigint AS search_users,
+                   COALESCE(SUM((result_count = 0)::int), 0)::bigint AS zero_results,
+                   COALESCE(AVG(latency_ms), 0)::float8 AS avg_latency
+            FROM search_logs WHERE created_at >= $1
+            GROUP BY 1
+            "#,
+        )
+        .bind(win_start)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+
+        // 2) 新用户：全历史首次搜索日期落在窗口内的用户数
+        let new_user_rows = sqlx::query(
+            r#"
+            SELECT to_char((first_at AT TIME ZONE 'Asia/Shanghai')::date, 'YYYY-MM-DD') AS day,
+                   COUNT(*)::bigint AS n
+            FROM (SELECT tg_user_id, MIN(created_at) AS first_at
+                  FROM search_logs WHERE tg_user_id IS NOT NULL GROUP BY 1) f
+            WHERE first_at >= $1
+            GROUP BY 1
+            "#,
+        )
+        .bind(win_start)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+
+        // 3) 资金按日聚合
+        let money_rows = sqlx::query(
+            r#"
+            SELECT to_char((created_at AT TIME ZONE 'Asia/Shanghai')::date, 'YYYY-MM-DD') AS day,
+                   COALESCE(SUM(CASE WHEN tx_kind = 'ad_spend' THEN -amount_cents ELSE 0 END), 0)::bigint AS ad_spend,
+                   COALESCE(SUM(CASE WHEN tx_kind = 'usdt_deposit' THEN amount_cents ELSE 0 END), 0)::bigint AS recharged
+            FROM wallet_transactions WHERE created_at >= $1
+            GROUP BY 1
+            "#,
+        )
+        .bind(win_start)
+        .fetch_all(&self.pg)
+        .await
+        .map_err(db_err)?;
+
+        // 合并：从 today-(days-1) 到 today 连续预填零值桶（key 与 SQL 的 to_char 输出完全一致），
+        // BTreeMap 按 day 字符串升序迭代，天然满足「升序、连续」。
+        let mut buckets: std::collections::BTreeMap<String, ConsoleDailyStat> =
+            std::collections::BTreeMap::new();
+        let mut cursor = today - chrono::Duration::days(days - 1);
+        while cursor <= today {
+            let key = cursor.format("%Y-%m-%d").to_string();
+            buckets.insert(
+                key.clone(),
+                ConsoleDailyStat {
+                    day: key,
+                    ..Default::default()
+                },
+            );
+            cursor += chrono::Duration::days(1);
+        }
+
+        for r in &search_rows {
+            let day: String = r.get("day");
+            if let Some(b) = buckets.get_mut(&day) {
+                b.searches = r.get("searches");
+                b.search_users = r.get("search_users");
+                b.zero_results = r.get("zero_results");
+                b.avg_latency_ms = r.get("avg_latency");
+            }
+        }
+
+        for r in &new_user_rows {
+            let day: String = r.get("day");
+            if let Some(b) = buckets.get_mut(&day) {
+                b.new_users = r.get("n");
+            }
+        }
+
+        for r in &money_rows {
+            let day: String = r.get("day");
+            if let Some(b) = buckets.get_mut(&day) {
+                b.ad_spend_cents = r.get("ad_spend");
+                b.recharged_cents = r.get("recharged");
+            }
+        }
+
+        Ok(buckets.into_values().collect())
     }
 }
 

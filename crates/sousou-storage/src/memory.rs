@@ -3494,6 +3494,18 @@ impl StorageRepository for MemoryStorage {
             .iter()
             .filter(|o| o.status == AD_ORDER_PENDING_REVIEW)
             .count() as i64;
+        out.pending_ad_dispatch = self
+            .ad_orders
+            .read()
+            .iter()
+            .filter(|o| o.status == AD_ORDER_DISPATCHING)
+            .count() as i64;
+        out.ad_delivery_issues = self
+            .ad_orders
+            .read()
+            .iter()
+            .filter(|o| o.status == AD_ORDER_DELIVERY_ISSUE)
+            .count() as i64;
         out.open_reports = self.reports.read().iter().filter(|r| r.status == "open").count() as i64;
         out.pending_peer_reviews = self
             .admission_reviews
@@ -5700,6 +5712,87 @@ impl StorageRepository for MemoryStorage {
             zero_result_queries,
             by_bot,
         })
+    }
+
+    async fn console_daily_stats(&self, days: u32) -> Result<Vec<ConsoleDailyStat>> {
+        let days = days.clamp(1, 90);
+        let today = Self::today();
+        let first_day = today - Duration::days(days as i64 - 1);
+        let (window_start, _) = sousou_core::earning::beijing_day_bounds(first_day);
+        // 按 day 字符串 (YYYY-MM-DD) 聚合；BTreeMap 保证输出按日升序、且长度恰为 days。
+        use std::collections::BTreeMap;
+        let mut buckets: BTreeMap<String, ConsoleDailyStat> = BTreeMap::new();
+        for i in 0..days {
+            let day = (first_day + Duration::days(i as i64)).format("%Y-%m-%d").to_string();
+            buckets.insert(day.clone(), ConsoleDailyStat { day, ..Default::default() });
+        }
+        // 1) 搜索日志：searches / search_users / zero_results / avg_latency
+        //    一天内去重用户用临时 HashSet<i64>（不进 ConsoleDailyStat）。
+        let logs = self.search_logs.read();
+        let mut day_users: HashMap<String, HashSet<i64>> = HashMap::new();
+        let mut lat_sum: HashMap<String, (u64, u64)> = HashMap::new(); // (sum_ms, count)
+        let mut first_seen: HashMap<i64, DateTime<Utc>> = HashMap::new();
+        for l in logs.iter() {
+            // 全历史首次搜索时间：用于 new_users（不受 window 过滤影响）。
+            if let Some(uid) = l.tg_user_id {
+                first_seen
+                    .entry(uid)
+                    .and_modify(|t| {
+                        if l.at < *t {
+                            *t = l.at;
+                        }
+                    })
+                    .or_insert(l.at);
+            }
+            if l.at < window_start {
+                continue;
+            }
+            let key = beijing_day(l.at).format("%Y-%m-%d").to_string();
+            let Some(b) = buckets.get_mut(&key) else { continue };
+            b.searches += 1;
+            if l.result_count == 0 {
+                b.zero_results += 1;
+            }
+            if let Some(uid) = l.tg_user_id {
+                day_users.entry(key.clone()).or_default().insert(uid);
+            }
+            let e = lat_sum.entry(key).or_insert((0, 0));
+            e.0 += l.latency_ms;
+            e.1 += 1;
+        }
+        drop(logs);
+        for (key, b) in buckets.iter_mut() {
+            if let Some(us) = day_users.get(key) {
+                b.search_users = us.len() as i64;
+            }
+            if let Some((sum, n)) = lat_sum.get(key) {
+                b.avg_latency_ms = if *n > 0 { *sum as f64 / *n as f64 } else { 0.0 };
+            }
+        }
+        // 2) new_users：全历史首次搜索日期落在窗口内的用户，按首次搜索日归属。
+        for (_uid, t) in first_seen.iter() {
+            if *t < window_start {
+                continue;
+            }
+            let key = beijing_day(*t).format("%Y-%m-%d").to_string();
+            if let Some(b) = buckets.get_mut(&key) {
+                b.new_users += 1;
+            }
+        }
+        // 3) 资金流水：ad_spend / usdt_deposit。
+        for t in self.ledger.read().iter() {
+            if t.created_at < window_start {
+                continue;
+            }
+            let key = beijing_day(t.created_at).format("%Y-%m-%d").to_string();
+            let Some(b) = buckets.get_mut(&key) else { continue };
+            if t.tx_kind == "ad_spend" {
+                b.ad_spend_cents += -t.amount_cents;
+            } else if t.tx_kind == "usdt_deposit" {
+                b.recharged_cents += t.amount_cents;
+            }
+        }
+        Ok(buckets.into_values().collect())
     }
 }
 

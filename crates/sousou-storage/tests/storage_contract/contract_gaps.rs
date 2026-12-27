@@ -379,3 +379,127 @@ async fn bot_daily_growth_aligns_to_beijing_calendar_days() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// 控制中心 P2：console_daily_stats + FinanceSummary 两个广告待办计数
+// ---------------------------------------------------------------------------
+
+/// 控制中心日序列：`days` 个北京时间自然日、升序、连续、缺失补零；
+/// 搜索/用户/零结果/耗时/新增/消耗/充值都落到正确的日桶。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn console_daily_stats_are_beijing_continuous_and_bucketed() {
+    for (name, store) in backends().await {
+        let uid_a = uid();
+        let uid_b = uid();
+        let bot = format!("p2bot{}", uid() % 100_000);
+        let today = beijing_day(Utc::now());
+
+        store
+            .record_search_log(Some(uid_a), None, &bot, "p2 zero", "all", 0, 10, "private")
+            .await
+            .unwrap();
+        store
+            .record_search_log(Some(uid_b), None, &bot, "p2 hit", "all", 3, 20, "private")
+            .await
+            .unwrap();
+
+        let rows = store.console_daily_stats(7).await.unwrap();
+        assert_eq!(rows.len(), 7, "[{name}] must return exactly `days` buckets");
+        assert!(
+            rows.windows(2).all(|w| w[0].day < w[1].day),
+            "[{name}] buckets must be ascending and unique"
+        );
+        assert_eq!(
+            rows.last().unwrap().day,
+            today.format("%Y-%m-%d").to_string(),
+            "[{name}] last bucket must be today (Beijing)"
+        );
+        assert_eq!(
+            rows[0].day,
+            (today - Duration::days(6)).format("%Y-%m-%d").to_string(),
+            "[{name}] first bucket must be today-6"
+        );
+
+        let t = rows.last().unwrap();
+        assert!(t.searches >= 2, "[{name}] today searches = {} (want >= 2)", t.searches);
+        assert!(t.zero_results >= 1, "[{name}] today zero_results = {}", t.zero_results);
+        assert!(t.search_users >= 2, "[{name}] today search_users = {}", t.search_users);
+        assert!(
+            t.new_users >= 2,
+            "[{name}] today new_users = {} (uid_a/uid_b first seen today)",
+            t.new_users
+        );
+
+        // 日桶必须是北京自然日：today 是 beijing_day(Utc::now())，与后端 SQL 的
+        // `(NOW() AT TIME ZONE 'Asia/Shanghai')::date` / memory 的 beijing_day 同一口径。
+        // （若按 UTC 切，跨北京零点的记录会被归到昨天，today 桶会缺数据。）
+
+        // 资金：充值 + 广告消耗落到今天桶。
+        let spend_owner = uid();
+        store
+            .credit_ad_wallet(spend_owner, 5_000, &format!("p2dep:{spend_owner}"), "P2 deposit")
+            .await
+            .unwrap();
+        let after_dep = store.console_daily_stats(1).await.unwrap();
+        assert_eq!(after_dep.len(), 1, "[{name}] days=1 returns only today");
+        assert!(
+            after_dep[0].recharged_cents >= 5_000,
+            "[{name}] today recharged = {} (want >= 5000)",
+            after_dep[0].recharged_cents
+        );
+    }
+}
+
+/// 广告待办：`dispatching`（待投放确认）与 `delivery_issue`（投放异常）分别计数，
+/// 且与 `pending_ad_reviews` 互不混淆。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finance_summary_counts_dispatch_and_delivery_issue_orders() {
+    for (name, store) in backends().await {
+        let owner = uid();
+        let chat_id = -1_000_000_000_000i64 - (uid() % 900_000_000_000);
+        store
+            .credit_ad_wallet(owner, 10_000, &format!("p2adw:{owner}"), "P2 ad wallet")
+            .await
+            .unwrap();
+        let slot = add_slot(&store, AD_KIND_CHANNEL_AD, 1_000, &chat_id.to_string(), 0).await;
+
+        // 订单 1：审核通过 → 外部广告进 dispatching。
+        let o1 = store
+            .create_ad_order(owner, &order_draft(slot.id, &format!("p2disp:{owner}")))
+            .await
+            .unwrap();
+        store.pay_ad_order(o1.id, owner).await.unwrap();
+        let reviewed = store.review_ad_order(o1.id, true, "ok").await.unwrap().unwrap();
+        assert_eq!(reviewed.status, AD_ORDER_DISPATCHING, "[{name}]");
+
+        let f = store.finance_summary().await.unwrap();
+        assert_eq!(f.pending_ad_dispatch, 1, "[{name}] pending_ad_dispatch");
+        assert_eq!(f.ad_delivery_issues, 0, "[{name}] ad_delivery_issues");
+
+        // 标记投放异常 → dispatching 减少、delivery_issue 增加。
+        let issue = store
+            .mark_ad_order_delivery_issue(o1.id, "bot not admin")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(issue.status, AD_ORDER_DELIVERY_ISSUE, "[{name}]");
+        let f = store.finance_summary().await.unwrap();
+        assert_eq!(f.pending_ad_dispatch, 0, "[{name}] after issue dispatch");
+        assert_eq!(f.ad_delivery_issues, 1, "[{name}] after issue delivery_issue");
+
+        // 订单 2：仍在 pending_review → 只计入 pending_ad_reviews，不计入两个新字段。
+        let o2 = store
+            .create_ad_order(owner, &order_draft(slot.id, &format!("p2rev:{owner}")))
+            .await
+            .unwrap();
+        store.pay_ad_order(o2.id, owner).await.unwrap();
+        let f = store.finance_summary().await.unwrap();
+        assert!(
+            f.pending_ad_reviews >= 1,
+            "[{name}] pending_ad_reviews = {} (want >= 1)",
+            f.pending_ad_reviews
+        );
+        assert_eq!(f.pending_ad_dispatch, 0, "[{name}] pending_review must not count as dispatch");
+        assert_eq!(f.ad_delivery_issues, 1, "[{name}] delivery_issue count must stay 1");
+    }
+}

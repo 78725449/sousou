@@ -325,12 +325,21 @@ fn status_filter(status: &Option<String>) -> Option<&str> {
 async fn overview(State(st): State<AdminState>) -> ApiResult {
     let metrics = st.engine.storage.get_metrics().await?;
     let finance = st.engine.storage.finance_summary().await?;
+    // 控制中心「今日核心指标」：北京时间自然日近 7 天日序列（含今天，升序补零）。
+    // 失败时不拖垮整个 overview —— 日序列只是增强项。
+    let daily_stats = st
+        .engine
+        .storage
+        .console_daily_stats(7)
+        .await
+        .unwrap_or_default();
     Ok(Json(json!({
         "metrics": metrics,
         "search_runtime": st.engine.search_runtime_metrics(),
         "discovery_runtime": sousou_core::discovery_runtime_metrics(),
         "index_catalog": st.engine.catalog_persist_stats().await,
         "finance": finance,
+        "daily_stats": daily_stats,
         "jobs": sousou_core::heartbeat::snapshot(),
         "bots": st.config.bot_endpoints.iter().map(|b| json!({
             "username": b.username,

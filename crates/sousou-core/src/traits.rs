@@ -872,6 +872,9 @@ pub trait StorageRepository: Send + Sync {
     async fn append_audit_log(&self, action: &str, target: &str, detail: &serde_json::Value) -> Result<()>;
     async fn list_audit_log(&self, limit: usize) -> Result<Vec<AdminAuditEntry>>;
     async fn query_analytics(&self, days: u32, top_n: usize) -> Result<QueryAnalytics>;
+    /// 控制中心日序列：返回 `days` 个北京时间自然日的 `ConsoleDailyStat`（含今天，升序，
+    /// 缺失日补零）。事实源只有 `search_logs` 与 `wallet_transactions`，只读现算。
+    async fn console_daily_stats(&self, days: u32) -> Result<Vec<ConsoleDailyStat>>;
 
     // --- Telemetry ---
     async fn record_search_log(

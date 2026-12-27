@@ -54,6 +54,37 @@ export async function renderOverview(params = new URLSearchParams()) {
       tile('平均耗时', `${Math.round(an.avg_latency_ms)} ms`),
       tile('零结果率', `${(an.zero_result_rate * 100).toFixed(1)}%`, '越低越好')));
 
+  // ---------------------------------------------------------------- Zone 2 今日核心指标
+  // 数据：overview.daily_stats（北京时间自然日，近 7 天，升序，最后一项 = 今天）。
+  const dailyStats = Array.isArray(ov.daily_stats) ? ov.daily_stats : [];
+  const todayStat = dailyStats.length ? dailyStats[dailyStats.length - 1] : null;
+  const yesterdayStat = dailyStats.length > 1 ? dailyStats[dailyStats.length - 2] : null;
+  // 环比：昨日为 0 或无昨日数据时不显示（避免 "∞%" / 误导）。
+  const deltaHint = (cur, prev) => {
+    if (prev == null || Number(prev) === 0 || cur == null) return null;
+    const d = ((Number(cur) - Number(prev)) / Number(prev)) * 100;
+    const arrow = d > 0 ? '↑' : d < 0 ? '↓' : '→';
+    return `较昨日 ${arrow} ${Math.abs(d).toFixed(0)}%`;
+  };
+  const sparkline = (vals) => {
+    const list = vals.map((v) => Number(v) || 0);
+    const max = Math.max(...list, 1);
+    return list.map((v) => { const n = Math.max(1, Math.round((v / max) * 8)); return '▁▂▃▄▅▆▇█'[Math.min(7, n - 1)]; }).join('');
+  };
+  const todayKpis = todayStat
+    ? h('div', {},
+      h('h2', { class: 'group-title', text: '今日核心指标' }),
+      h('div', { class: 'tiles' },
+        tile('今日搜索', fmtCompact(todayStat.searches),
+          [deltaHint(todayStat.searches, yesterdayStat?.searches), `近7天 ${sparkline(dailyStats.map((d) => d.searches))}`].filter(Boolean).join(' · ')),
+        tile('今日搜索用户', fmtCompact(todayStat.search_users), deltaHint(todayStat.search_users, yesterdayStat?.search_users)),
+        tile('今日新增用户', fmtCompact(todayStat.new_users), deltaHint(todayStat.new_users, yesterdayStat?.new_users)),
+        tile('今日零结果率', todayStat.searches > 0 ? `${((todayStat.zero_results / todayStat.searches) * 100).toFixed(1)}%` : '—', '越低越好'),
+        tile('今日平均耗时', `${Math.round(todayStat.avg_latency_ms)} ms`, deltaHint(todayStat.avg_latency_ms, yesterdayStat?.avg_latency_ms)),
+        tile('今日广告消耗', money(todayStat.ad_spend_cents), deltaHint(todayStat.ad_spend_cents, yesterdayStat?.ad_spend_cents)),
+        tile('今日充值', money(todayStat.recharged_cents), deltaHint(todayStat.recharged_cents, yesterdayStat?.recharged_cents))))
+    : null;
+
   const funnel = an.funnel || {};
   const ads = funnel.ads || {};
   const clickObs = funnel.click_observable !== false;
@@ -220,6 +251,8 @@ export async function renderOverview(params = new URLSearchParams()) {
   const openAdapters = adapterRows.filter((a) => a.state === 'open');
   const todos = [
     ['待审广告', f.pending_ad_reviews || 0, hashFor('ads-list', { status: 'pending_review' })],
+    ['待投放广告', f.pending_ad_dispatch || 0, hashFor('ads-list', { status: 'dispatching' })],
+    ['投放异常', f.ad_delivery_issues || 0, hashFor('ads-list', { status: 'delivery_issue' })],
     ['待处理提现', f.pending_withdrawals || 0, hashFor('withdrawals', { status: 'pending' }),
       f.pending_withdrawals > 0 ? `合计 ${money(f.pending_withdrawal_cents)}` : null],
     ['待处理风险', f.open_reports || 0, hashFor('reports', { status: 'open' })],
@@ -272,8 +305,8 @@ export async function renderOverview(params = new URLSearchParams()) {
     todoTotal === 0
       ? h('p', { class: 'muted', text: '没有待办 ✓' })
       : h('div', {},
-        todoGroup('钱', todos.slice(0, 2).map(([label, count, href, hint]) => todoTile(label, count, href, hint))),
-        todoGroup('内容', todos.slice(2).map(([label, count, href]) => todoTile(label, count, href))),
+        todoGroup('钱', todos.slice(0, 4).map(([label, count, href, hint]) => todoTile(label, count, href, hint))),
+        todoGroup('内容', todos.slice(4).map(([label, count, href]) => todoTile(label, count, href))),
         adapterTodoNav));
 
   // ---------------------------------------------------------------- Zone 5 系统健康（默认折叠）
@@ -332,6 +365,7 @@ export async function renderOverview(params = new URLSearchParams()) {
         h('span', { text: '索引是空的：用户现在搜不到任何内容。先配置渠道或在采集队列添加任务。' }),
         h('a', { class: 'btn btn-primary', href: '#submission-queue', text: '去审核' }))
       : null,
+    todayKpis,
     analyticsSummary,
     h('h2', { class: 'group-title', text: '资金' }),
     h('div', { class: 'tiles' },

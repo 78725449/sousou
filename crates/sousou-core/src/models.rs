@@ -1851,6 +1851,33 @@ pub struct FinanceSummary {
     /// Channels held by curation for a human decision.
     #[serde(default)]
     pub pending_peer_reviews: i64,
+    /// 待投放确认的外部广告订单（`dispatching`）：审核已过，等人工确认已发出。
+    #[serde(default)]
+    pub pending_ad_dispatch: i64,
+    /// 投放异常（`delivery_issue`）：需要人工介入（重试投放或退款）。
+    #[serde(default)]
+    pub ad_delivery_issues: i64,
+}
+
+/// 控制中心「今日核心指标」日序列（北京时间自然日，含今天，按日期升序、连续、缺失补零）。
+///
+/// 一个结构承载「搜索 + 资金」的逐日事实：控制台用它算今日值、环比昨日与近 7 天
+/// sparkline。只读现算（`search_logs` / `wallet_transactions`），不新建表、不落快照。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ConsoleDailyStat {
+    /// YYYY-MM-DD（北京时间自然日）
+    pub day: String,
+    pub searches: i64,
+    /// 当天有搜索记录的去重 tg_user_id 数
+    pub search_users: i64,
+    pub zero_results: i64,
+    pub avg_latency_ms: f64,
+    /// 当天广告消耗（tx_kind='ad_spend' 的 -amount_cents 合计，单位分）
+    pub ad_spend_cents: i64,
+    /// 当天充值入账（tx_kind='usdt_deposit'，单位分）
+    pub recharged_cents: i64,
+    /// 当天首次出现搜索记录的用户数（按全历史首次搜索日期归属）
+    pub new_users: i64,
 }
 
 
