@@ -116,7 +116,7 @@ mod tests {
         let (ctx, _) = test_ctx(true).await;
         let reward = NoReward;
         let environment = env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
         assert!(matches!(registry.execute(SEARCH_QUERY_ID, &environment, ActionInput::empty()).await, ActionOutcome::Toast { .. }));
         let out = registry.execute(SEARCH_QUERY_ID, &environment, ActionInput::empty().with("keyword", "测试")).await;
         assert!(matches!(out, ActionOutcome::Page(_)), "{out:?}");

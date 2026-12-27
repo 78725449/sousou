@@ -18,7 +18,7 @@ pub mod v5_runtime;
 pub use resolver::{MenuMode, resolve_brand, resolve_effective_menu};
 
 pub fn action_registry() -> &'static ActionRegistry {
-    crate::actions::registry()
+    crate::compose::registry()
 }
 
 /// Cached process-wide orchestration catalog.

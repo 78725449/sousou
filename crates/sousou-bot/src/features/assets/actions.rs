@@ -131,7 +131,7 @@ mod tests {
         let (ctx, _) = test_ctx(false).await;
         let reward = NoReward;
         let environment = env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
         assert!(matches!(registry.execute(GROUP_LIST_ID, &environment, ActionInput::empty()).await, ActionOutcome::Data { .. }));
         assert!(matches!(registry.execute(CHANNEL_LIST_ID, &environment, ActionInput::empty()).await, ActionOutcome::Data { .. }));
         assert!(matches!(registry.execute(ASSET_OPEN_ID, &environment, ActionInput::empty().with("chat_id", 999_i64)).await, ActionOutcome::Toast { .. }));

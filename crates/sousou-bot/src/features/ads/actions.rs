@@ -868,7 +868,7 @@ mod tests {
         storage.upsert_ad_slot(&slot).await.unwrap();
         let reward = NoReward;
         let environment = env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
         let out = registry.execute(SLOTS_QUERY_ID, &environment, ActionInput::empty()).await;
         let ActionOutcome::Data { rows, .. } = out else { panic!("expected slots data, got {out:?}"); };
         assert!(!rows.is_empty());
@@ -897,7 +897,7 @@ mod tests {
         };
         let order = storage.create_ad_order(42, &draft).await.unwrap();
         let before = storage.get_ad_order(order.id).await.unwrap().unwrap();
-        let out = crate::actions::registry().execute(ORDER_PAY_ID, &environment, ActionInput::empty().with("order_id", order.id)).await;
+        let out = crate::compose::registry().execute(ORDER_PAY_ID, &environment, ActionInput::empty().with("order_id", order.id)).await;
         assert!(matches!(out, ActionOutcome::Toast { .. }));
         let after = storage.get_ad_order(order.id).await.unwrap().unwrap();
         assert_eq!(before.status, after.status);
@@ -908,10 +908,10 @@ mod tests {
         let (ctx, storage) = test_ctx(true).await;
         let reward = NoReward;
         let environment = env(&ctx, &reward);
-        let out = crate::actions::registry().execute(KEYWORD_QUOTE_ID, &environment, ActionInput::empty().with("keyword", "测试").with("rank", 1_i64)).await;
+        let out = crate::compose::registry().execute(KEYWORD_QUOTE_ID, &environment, ActionInput::empty().with("keyword", "测试").with("rank", 1_i64)).await;
         assert!(matches!(out, ActionOutcome::Toast { .. }));
         assert!(storage.list_ad_orders(None, Some(42), 10).await.unwrap().is_empty());
-        let out = crate::actions::registry().execute(KEYWORD_REMINDER_SET_ID, &environment, ActionInput::empty().with("keyword", "测试").with("rank", 1_i64).with("enabled", true)).await;
+        let out = crate::compose::registry().execute(KEYWORD_REMINDER_SET_ID, &environment, ActionInput::empty().with("keyword", "测试").with("rank", 1_i64).with("enabled", true)).await;
         assert!(matches!(out, ActionOutcome::Toast { .. }));
     }
     async fn enabled_brand_slot(storage: &sousou_storage::MemoryStorage) -> AdSlot {
@@ -932,7 +932,7 @@ mod tests {
         let slot = enabled_brand_slot(&storage).await;
         let reward = NoReward;
         let real_env = env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
 
         let out = registry
             .execute(ORDER_CREATE_ID, &real_env, ActionInput::empty().with("slot_id", slot.id))
@@ -985,7 +985,7 @@ mod tests {
         let order = storage.create_ad_order(42, &draft).await.unwrap();
         let reward = NoReward;
         let environment = env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
 
         let out = registry
             .execute(ORDER_EDIT_ID, &environment, ActionInput::empty().with("order_id", order.id))

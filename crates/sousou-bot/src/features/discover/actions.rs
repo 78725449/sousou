@@ -182,7 +182,7 @@ mod tests {
         let (ctx, _) = test_ctx(false).await;
         let reward = NoReward;
         let environment = env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
         assert!(matches!(registry.execute(CATEGORIES_QUERY_ID, &environment, ActionInput::empty()).await, ActionOutcome::Data { .. }));
         assert!(matches!(registry.execute(RECOMMENDATIONS_QUERY_ID, &environment, ActionInput::empty()).await, ActionOutcome::Data { .. }));
         assert!(matches!(registry.execute(RANDOM_REFRESH_ID, &environment, ActionInput::empty()).await, ActionOutcome::Refresh { scope: RefreshScope::Region(None), .. }));

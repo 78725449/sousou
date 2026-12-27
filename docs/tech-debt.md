@@ -6,7 +6,7 @@
 
 | 分类 | 条目 |
 | --- | --- |
-| 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-020 |
+| 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-020、TD-021 |
 | 挂起 / 待外部条件 | TD-008、TD-009、TD-014、TD-015 |
 | 已知边界（不修） | TD-011、TD-016 |
 | 已关闭归档 | TD-002、TD-003、TD-007、TD-010、TD-013 |
@@ -231,3 +231,19 @@
 - **位置**：`user_bans`（迁移 0032）、`admin_set_user_ban`、用户列表「封禁」
 - **现状**：后台可记录封禁原因与状态并在用户列表显示；Bot 搜索、MiniApp 入口、广告投放等链路尚未读取 `user_bans` 做拦截。
 - **处理方向**：在统一鉴权/搜索入口读取有效封禁记录；复用同一状态，不另建黑名单副本。
+
+## TD-021 能力插件三契约的差距（①声明 / ②窄端口 / ③单向装配）
+
+- **状态**：进行中（2026-12-27）
+- **位置**：`crates/sousou-bot/src/features/`、`crates/sousou-bot/src/context.rs`、`crates/sousou-bot/src/actions/`
+- **背景**：`docs/code-quality-standard.md` §3.6 新增「能力插件三契约」。目标形态：能力 = 声明 + 窄端口 + 中性结果。
+
+| 步骤 | 内容 | 状态 |
+|---|---|---|
+| ① 组合根 + 登记守卫 | 新建 `crate::compose`（`registry()`/`build_registry()`），`actions/` 不再调 `features::register_all`；守卫 `actions_never_reference_features` + `every_feature_module_is_registered_in_register_all` | ✅ 2026-12-27 |
+| ② `Capability` 契约 | 统一插件声明形态（`Capability` trait 或统一结构）+ 一张注册表；删 3 个从未被调用的 `entrypoints()`（`features/{report,submission,wallet}/mod.rs`） | ⏳ 待做 |
+| ③ 窄端口 | `CapabilityContext::engine()` 收窄：生产代码 64 处 `ctx.engine()`（其中 56 处是 `.storage`，只用到 24 个方法 / 290 个 `StorageRepository` 方法）；`&dyn StorageRepository` 不能直接强转成窄 trait（upcasting 未稳定）→ 需要包装 struct 或用泛型 | ⏳ 待做 |
+| ④ 中性结果 | `ActionOutcome` 12 个变体里 9 个是 Telegram 形状（生产 181 处引用）；`handlers/preview.rs` 已复制一份映射 | ⏳ 待做 |
+| ⑤ 会话字段抽象 | `ActionEnv` 的 `chat_id`(16) / `in_private_chat`(5) / `message_id` 等仍暴露给 features | ⏳ 待做 |
+
+- **关联**：`docs/code-quality-standard.md` §3.6（能力插件三契约）、`docs/backend-layering-contract.md` §4.7。

@@ -82,7 +82,7 @@ mod tests {
         let (ctx, _) = test_ctx(false).await;
         let reward = NoReward;
         let environment = env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
         for window in ["today", "3d", "7d", "30d", "90d"] {
             let out = registry.execute(KEYWORDS_QUERY_ID, &environment, ActionInput::empty().with("window", window)).await;
             assert!(matches!(out, ActionOutcome::Data { .. }), "{window}: {out:?}");

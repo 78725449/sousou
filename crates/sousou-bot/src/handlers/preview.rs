@@ -438,7 +438,7 @@ pub async fn simulate_bot_message(
                     .unwrap_or_else(|| PageView::new("", "该命令还没有配置页面。"))
             }
             Some(sousou_core::action::EntryTarget::Action { action_id }) => {
-                match crate::actions::registry().execute(
+                match crate::compose::registry().execute(
                     action_id.as_str(),
                     &crate::actions::ActionEnv {
                         ctx: &ctx, uid, display_name, chat_id: Some(uid), in_private_chat: true,

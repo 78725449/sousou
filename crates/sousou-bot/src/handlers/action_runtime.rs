@@ -194,7 +194,7 @@ fn env<'a>(
 /// the registered action input schema. Unknown actions/fields are rejected so
 /// callbacks never silently fall through to a dead alias path.
 pub(crate) fn resolve_action_callback(action_id: &str, args: &[&str]) -> Option<(String, ActionInput)> {
-    let entry = actions::registry().get(action_id)?;
+    let entry = crate::compose::registry().get(action_id)?;
     let mut input = ActionInput::empty();
     for raw in args {
         let (key, value) = raw.split_once('=')?;
@@ -247,7 +247,7 @@ pub(crate) async fn execute_action_callback(
         None,
         Some(&moderation),
     );
-    let outcome = actions::registry().execute(action_id, &env, input).await;
+    let outcome = crate::compose::registry().execute(action_id, &env, input).await;
     deliver_callback(bot, q, ctx, action_id, outcome, None, None).await
 }
 
@@ -301,7 +301,7 @@ pub(crate) async fn execute_interaction_callback(
                 None,
                 Some(&moderation),
             );
-            let outcome = actions::registry().execute(&action_id, &env, input).await;
+            let outcome = crate::compose::registry().execute(&action_id, &env, input).await;
             deliver_callback(
                 bot, q, ctx, &action_id, outcome,
                 origin_page_id.as_deref(), origin_region_key.as_deref(),
@@ -361,7 +361,7 @@ pub(crate) async fn execute_action_message(
     env.reply_to_user_id = msg.reply_to_message()
         .and_then(|m| m.from.as_ref())
         .map(|u| u.id.0 as i64);
-    let outcome = actions::registry().execute(action_id, &env, input).await;
+    let outcome = crate::compose::registry().execute(action_id, &env, input).await;
     deliver_message(bot, ctx, msg.chat.id, uid, action_id, outcome, edit_prompt_id).await
 }
 
@@ -414,7 +414,7 @@ pub(crate) async fn try_handle_pending_input(
         Some(&moderation),
     );
     let action_id = stored.session.action_id.to_string();
-    let outcome = actions::registry()
+    let outcome = crate::compose::registry()
         .handle_input(&env, &mut stored.session, text)
         .await;
     deliver_message(

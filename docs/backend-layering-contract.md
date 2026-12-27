@@ -83,8 +83,12 @@
    ```
    允许的边：`handlers → menu / actions / features / result_views`；`menu → actions / features`；
    `features → actions`（用 `ActionRegistry` / `ActionEnv` / `ActionOutcome` 类型注册自己的动作）；
-   `actions → features` 仅限 `features::register_all()`（自注册回调，**唯一允许的同层双向边**）；
+   `compose → features`（**组合根** `crate::compose::registry()` 一次性装配，唯一装配点）；
+   `actions → features` **已移除**（原来 `actions::registry()` 里调 `register_all` 的自注册已搬到 compose）；
    `result_views` 不 import 上面任何一层。未列出的边一律不允许。
+   - **守卫**：`actions_never_reference_features`（`actions/` 正文不得出现 `crate::features::`）、
+     `every_feature_module_is_registered_in_register_all`（`features/` 下每个能力目录都必须在
+     `features::register_all` 登记）、`bot_module_upward_imports_are_whitelisted`（不得 `crate::handlers::`）。
    - `features/*` **不得** `use crate::handlers::*`（不得引用 `BotRuntimeContext`）；需要上下文时用 `crate::context::CapabilityContext`（`&dyn`）。
    - `result_views/*` **不得** 依赖 `features`/`handlers`/`actions`，**不得** 直接调 `ctx.engine().storage.*`（数据由 action 层查好传入，视图只做呈现）。
    - `actions/mod.rs` 的 `ActionEnv.ctx` 必须是 `&dyn CapabilityContext`（不得写具体 `&BotRuntimeContext`）。

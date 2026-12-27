@@ -191,8 +191,17 @@ sousou-bot/src/
     resolver.rs / v5_runtime.rs
 ```
 
-约束：
-- 一个能力 = 一个目录；目录内文件角色固定（`mod.rs` / `actions.rs` / `variables.rs` / `input.rs`）。
+约束（**能力插件的三条契约**）：
+- **① 声明**：一个能力 = `features/<域>/` 一个目录，实现同一个 `Capability` 形态
+  （`register(registry)` + 可选 `variable_defs()`）；变量/入口/动作都在这一处声明。
+  新增能力 = 建目录 + 在 `features::register_all` 加一行（**守卫** `every_feature_module_is_registered_in_register_all`）。
+- **② 窄端口**：能力只依赖自己需要的端口（`core` 里声明的 trait 或注入的端口参数），
+  **不得**拿整个 `SearchEngine` / `StorageRepository`。`CapabilityContext` 只暴露能力必须的读接口。
+  （现状让步：`CapabilityContext::engine()` 仍在——这是待收敛项，新增能力不得再调用它。）
+- **③ 单向装配**：装配在**组合根** `crate::compose`（`registry()` / `build_registry()`）一次做完；
+  插件**不反调**注册表。`actions/` 不得引用 `crate::features::`（**守卫** `actions_never_reference_features`）。
+- 结果返回**中性模型**（`PageView` / `Data` / `Text`）→ 投递与排版在 `handlers/`；
+  不要让能力层生产 Telegram 专属形状。
 - `register()` 只注册，不写业务；`features/mod.rs::register_all()` 集中注册一行一个。
 - 变量声明必须登记进 `FEATURE_VARIABLE_PROJECTIONS` 表（表驱动，不散落）。
 - `features/` 不得 `use crate::handlers::*`（用 `crate::context::CapabilityContext`）。
@@ -269,7 +278,7 @@ infra 实现（storage / index / algo / crawler / payments）
 | 规则 | 说明 |
 |---|---|
 | 只能向下 import | 下层不得 import 上层 |
-| `features` ↔ `actions` 是**注册表 ↔ 插件**的合法双向（唯一允许的同层双向边） | `features/*` 用 `actions::{ActionRegistry, ActionEnv, ActionInput, ActionOutcome}` 类型注册动作；`actions::registry()` 调 `features::register_all()` 自注册。两者同属「能力插件 + 动作注册表」这一层，不算越层；不要照此再复制别的同层双向边 |
+| `features` → `actions` 单向（**不再有同层双向边**） | `features/*` 用 `actions::{ActionRegistry, ActionEnv, ActionInput, ActionOutcome}` 类型注册自己的动作；装配在组合根 `crate::compose`（`compose → features`）。`actions/` 不得回引 `crate::features::`（守卫 `actions_never_reference_features`）。新增能力不要再引入别的同层双向边 |
 | 跨层只能走端口 | 编排调 trait，不调具体实现类型 |
 | 领域层零依赖 | `core` 不 import 任何 workspace crate |
 | 跨 crate 只走 `pub use` | **新增**跨 crate 引用走 `lib.rs` 的 `pub use`，不直接摸 `pub mod` 内部；既有 `pub mod` 深路径不做存量追溯（存量收敛属可选重构） |

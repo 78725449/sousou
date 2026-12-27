@@ -112,7 +112,7 @@ mod tests {
         let (ctx, _) = test_ctx(false).await;
         let reward = NoReward;
         let environment = env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
         for board in ["newcomer", "channel", "group", "video"] {
             let out = registry.execute(ENTRIES_QUERY_ID, &environment,
                 ActionInput::empty().with("board", board).with("page", 1_i64)).await;

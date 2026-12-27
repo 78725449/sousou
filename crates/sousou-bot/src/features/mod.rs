@@ -165,7 +165,7 @@ mod tests {
             "../../../sousou-core/tests/fixtures/stage0/orchestration-catalog.json"
         ))
         .expect("stage0 catalog fixture");
-        let registry = crate::actions::build_registry();
+        let registry = crate::compose::build_registry();
         let missing: Vec<_> = catalog
             .actions
             .iter()
@@ -185,7 +185,7 @@ mod tests {
             "../../../sousou-core/tests/fixtures/stage0/orchestration-catalog.json"
         ))
         .expect("stage0 catalog fixture");
-        let registry = crate::actions::build_registry();
+        let registry = crate::compose::build_registry();
         let runtime = catalog(&registry);
         let missing: Vec<_> = fixture
             .variables
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn runtime_catalog_validates_against_registered_actions() {
-        let registry = crate::actions::build_registry();
+        let registry = crate::compose::build_registry();
         let catalog = catalog(&registry);
         assert!(catalog.variables.iter().any(|v| v.key == "充值金额"));
         assert!(catalog.entrypoints.iter().any(|e| e.command == "recharge"));

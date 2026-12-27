@@ -509,7 +509,7 @@ mod tests {
         assert!(recharge_options_def().validate().is_empty());
         assert!(recharge_create_order_def().validate().is_empty());
         assert!(withdraw_request_def().validate().is_empty());
-        let registry = crate::actions::build_registry();
+        let registry = crate::compose::build_registry();
         for id in [RECHARGE_OPTIONS_ID, RECHARGE_CREATE_ORDER_ID, WITHDRAW_REQUEST_ID] {
             assert!(registry.contains(id), "missing registered action {id}");
         }
@@ -520,7 +520,7 @@ mod tests {
         let (ctx, storage) = test_ctx(false, true).await;
         let reward = NoReward;
         let env = test_env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
 
         let first = registry.execute(RECHARGE_CREATE_ORDER_ID, &env, ActionInput::empty()).await;
         let ActionOutcome::Prompt(prompt) = first else {
@@ -556,7 +556,7 @@ mod tests {
         let (ctx, _) = test_ctx(false, true).await;
         let reward = NoReward;
         let env = test_env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
         let mut session = sousou_core::action::PendingActionSession {
             action_id: ActionId::new(RECHARGE_CREATE_ORDER_ID),
             step: "recharge_amount".into(),
@@ -585,7 +585,7 @@ mod tests {
             .unwrap();
         let reward = NoReward;
         let env = test_env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
 
         let first = registry.execute(WITHDRAW_REQUEST_ID, &env, ActionInput::empty()).await;
         let ActionOutcome::Prompt(prompt) = first else {

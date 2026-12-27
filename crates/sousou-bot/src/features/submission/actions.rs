@@ -218,7 +218,7 @@ mod tests {
         let reward = NoReward;
         let channels = FakeChannels { admin: true };
         let environment = env(&ctx, &reward, &channels);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
         let out = registry.execute(SUBMIT_CREATE_ID, &environment, ActionInput::empty()).await;
         let ActionOutcome::Prompt(prompt) = out else { panic!("expected prompt, got {out:?}"); };
         let mut session = prompt.session;

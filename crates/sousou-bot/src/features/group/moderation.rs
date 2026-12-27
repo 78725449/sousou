@@ -253,12 +253,12 @@ mod tests {
             reply_to_message_id: Some(9), reply_to_user_id: Some(77),
             reward: &reward, channel_ops: None, moderation: Some(&non_admin),
         };
-        let out = crate::actions::registry().execute(WARN_ID, &env, ActionInput::empty()).await;
+        let out = crate::compose::registry().execute(WARN_ID, &env, ActionInput::empty()).await;
         assert!(matches!(out, ActionOutcome::Text(ref t) if t.contains("只有群主")), "{out:?}");
 
         let admin = MockMod { admin: true, muted: std::sync::Mutex::new(None) };
         let env = ActionEnv { moderation: Some(&admin), ..env };
-        let out = crate::actions::registry().execute(MUTE_ID, &env, ActionInput::empty()).await;
+        let out = crate::compose::registry().execute(MUTE_ID, &env, ActionInput::empty()).await;
         assert!(matches!(out, ActionOutcome::Text(ref t) if t.contains("已禁言用户 77")), "{out:?}");
         assert_eq!(*admin.muted.lock().unwrap(), Some((-100, 77)));
     }

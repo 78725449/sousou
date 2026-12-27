@@ -106,7 +106,7 @@ mod tests {
         let (ctx, storage) = test_ctx(false).await;
         let reward = NoReward;
         let environment = env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
         let out = registry.execute(REPORT_CREATE_ID, &environment, ActionInput::empty()).await;
         let ActionOutcome::Prompt(prompt) = out else { panic!("expected prompt, got {out:?}"); };
         let mut session = prompt.session;

@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -332,23 +331,6 @@ impl Default for ActionRegistry {
     }
 }
 
-/// 进程内唯一动作注册表。启动初始化时由各 feature 注册，重复 id 立即报错。
-pub fn registry() -> &'static Arc<ActionRegistry> {
-    static REGISTRY: OnceLock<Arc<ActionRegistry>> = OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        let mut reg = ActionRegistry::new();
-        crate::features::register_all(&mut reg);
-        Arc::new(reg)
-    })
-}
-
-/// 供测试/工具使用：不依赖 OnceLock 的新注册表。
-pub fn build_registry() -> ActionRegistry {
-    let mut reg = ActionRegistry::new();
-    crate::features::register_all(&mut reg);
-    reg
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,7 +367,7 @@ mod tests {
 
     #[test]
     fn built_registry_contains_wallet_and_system_actions() {
-        let registry = build_registry();
+        let registry = crate::compose::build_registry();
         for id in [
             "wallet.recharge.options",
             "wallet.recharge.create_order",

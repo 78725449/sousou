@@ -90,14 +90,14 @@ mod tests {
         let (ctx, _) = test_ctx(false).await;
         let reward = NoReward;
         let env = ActionEnv { ctx: &ctx, uid: 42, display_name: "t", chat_id: Some(42), in_private_chat: true, page_id: None, button_id: None, origin_page_id: None, origin_region_key: None, message_id: None, reply_to_message_id: None, reply_to_user_id: None, moderation: None, reward: &reward, channel_ops: None };
-        let out = crate::actions::registry().execute(CLONE_HELP_ID, &env, ActionInput::empty()).await;
+        let out = crate::compose::registry().execute(CLONE_HELP_ID, &env, ActionInput::empty()).await;
         let ActionOutcome::Text(text) = out else { panic!("expected text, got {out:?}"); };
         assert!(text.contains("BotFather"));
 
         let mut child_ctx = ctx.clone();
         child_ctx.owner_tg_uid = Some(42);
         let child_env = ActionEnv { ctx: &child_ctx, uid: 42, display_name: "t", chat_id: Some(42), in_private_chat: true, page_id: None, button_id: None, origin_page_id: None, origin_region_key: None, message_id: None, reply_to_message_id: None, reply_to_user_id: None, moderation: None, reward: &reward, channel_ops: None };
-        let out = crate::actions::registry().execute(CLONE_HELP_ID, &child_env, ActionInput::empty()).await;
+        let out = crate::compose::registry().execute(CLONE_HELP_ID, &child_env, ActionInput::empty()).await;
         let ActionOutcome::Text(text) = out else { panic!("expected text, got {out:?}"); };
         assert!(text.contains("仅系统级"));
     }

@@ -869,3 +869,83 @@ fn test_module_is_last_in_file() {
         "KNOWN_TEST_MODULE_IN_MIDDLE 里这些文件已把测试块挪到最后，请从白名单删掉：{stale:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// C-1c（2026-12-27）：能力插件登记守卫 + 组合根单向
+//
+// 第①步把「注册表 → 插件」的自注册（`actions::registry()` 里调
+// `features::register_all`）搬到**组合根** `crate::compose`，于是：
+//   * `actions/` 不得再引用 `crate::features::`（依赖转成单向：compose → features）；
+//   * `features/` 下每个能力目录都必须在 `features::register_all` 里登记
+//     （否则新能力「写了但没注册」不报错——变量表有守卫，action 表此前没有）。
+// ---------------------------------------------------------------------------
+
+/// 扫源码：`actions/` 里出现 `crate::features::` 的次数（`#[cfg(test)]` 模块内的引用不计）。
+fn count_actions_to_features_refs(src: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    collect_bot_src_files(&src.join("actions"), &mut files);
+    let mut hits = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        // 只取 #[cfg(test)] 之前的正文段（测试可以引用 test_support）
+        let body = match text.find("#[cfg(test)]") {
+            Some(i) => &text[..i],
+            None => text.as_str(),
+        };
+        if body.contains("crate::features::") {
+            hits.push(f.display().to_string());
+        }
+    }
+    hits
+}
+
+/// 组合根存在且是唯一装配点：`actions/` 只提供注册表机制，不再认识 `features`。
+#[test]
+fn actions_never_reference_features() {
+    let root = workspace_root();
+    let src = root.join("crates").join("sousou-bot").join("src");
+    let hits = count_actions_to_features_refs(&src);
+    assert!(
+        hits.is_empty(),
+        "`actions/` 仍在引用 `crate::features::`（依赖应由组合根 `crate::compose` 承担）：{hits:?}\n\
+         修复：把装配调用挪到 compose.rs；actions 只保留注册表机制。"
+    );
+    // 组合根必须存在并暴露 registry()/build_registry()
+    let compose = src.join("compose.rs");
+    let text = std::fs::read_to_string(&compose)
+        .unwrap_or_else(|e| panic!("缺少组合根 crates/sousou-bot/src/compose.rs：{e}"));
+    for needle in ["pub fn registry()", "pub fn build_registry()"] {
+        assert!(text.contains(needle), "compose.rs 缺少 {needle}");
+    }
+}
+
+/// `features/` 下每个能力目录都必须在 `features::register_all` 里登记。
+/// （变量投影表已有守卫 `every_feature_declaring_variables_is_listed_in_the_projection_table`；
+///   这条补上「动作注册」这一侧的缺口。）
+#[test]
+fn every_feature_module_is_registered_in_register_all() {
+    let root = workspace_root();
+    let features_dir = root.join("crates").join("sousou-bot").join("src").join("features");
+    let mod_rs = std::fs::read_to_string(features_dir.join("mod.rs")).expect("features/mod.rs");
+    let Ok(rd) = std::fs::read_dir(&features_dir) else { return };
+    let mut missing = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_dir = p.is_dir();
+        let stem = if is_dir { name.clone() } else { name.trim_end_matches(".rs").to_string() };
+        if stem == "mod" || stem == "test_support" {
+            continue;
+        }
+        // 目录或文件都必须被 mod 声明并且 register_all 里调用 <name>::register
+        let needle = format!("{stem}::register(registry)");
+        if !mod_rs.contains(&needle) {
+            missing.push(stem);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "features/ 下这些能力没在 `features::register_all` 登记（新能力加了目录但没注册）: {missing:?}\n\
+         修复：在 features/mod.rs 的 register_all 里加一行 `<name>::register(registry);`。"
+    );
+}

@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod compose;
 pub mod admin_api;
 pub mod features;
 pub mod ads_delivery;

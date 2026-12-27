@@ -670,7 +670,7 @@ mod tests {
     async fn discover_vertical_renders_variable_and_executes_category_action() {
         let (ctx, storage) = test_ctx(false).await;
         seed_categories(&storage).await;
-        let registry = crate::actions::build_registry();
+        let registry = crate::compose::build_registry();
         let catalog = crate::features::catalog(&registry);
         let doc = discover_doc();
         assert!(doc.validate(&catalog).is_empty());

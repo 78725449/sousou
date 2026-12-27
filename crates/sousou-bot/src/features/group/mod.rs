@@ -152,7 +152,7 @@ mod tests {
     use super::*;
     #[test]
     fn group_setting_actions_are_registered() {
-        let registry = crate::actions::build_registry();
+        let registry = crate::compose::build_registry();
         assert!(registry.contains(SETTINGS_OPEN_ID));
         assert!(registry.contains(SETTINGS_TOGGLE_ID));
     }

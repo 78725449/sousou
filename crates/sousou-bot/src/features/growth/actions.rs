@@ -117,13 +117,13 @@ mod tests {
         let (ctx, storage) = test_ctx(false).await;
         let reward = NoReward;
         let real_env = env(&ctx, &reward);
-        let out = crate::actions::registry().execute(REPORT_WEEKLY_TOGGLE_ID, &real_env, ActionInput::empty()).await;
+        let out = crate::compose::registry().execute(REPORT_WEEKLY_TOGGLE_ID, &real_env, ActionInput::empty()).await;
         assert!(matches!(out, ActionOutcome::Refresh { .. }));
         assert_eq!(storage.get_setting("weekly_report:42").await.unwrap(), Some(json!(false)));
 
         let (preview_ctx, preview_storage) = test_ctx(true).await;
         let preview_env = env(&preview_ctx, &reward);
-        let out = crate::actions::registry().execute(REPORT_WEEKLY_TOGGLE_ID, &preview_env, ActionInput::empty()).await;
+        let out = crate::compose::registry().execute(REPORT_WEEKLY_TOGGLE_ID, &preview_env, ActionInput::empty()).await;
         assert!(matches!(out, ActionOutcome::Toast { .. }));
         assert_eq!(preview_storage.get_setting("weekly_report:42").await.unwrap(), None);
     }
@@ -133,7 +133,7 @@ mod tests {
         let (ctx, _) = test_ctx(false).await;
         let reward = NoReward;
         let real_env = env(&ctx, &reward);
-        let out = crate::actions::registry().execute(AUTO_SELF_TOGGLE_ID, &real_env, ActionInput::empty()).await;
+        let out = crate::compose::registry().execute(AUTO_SELF_TOGGLE_ID, &real_env, ActionInput::empty()).await;
         assert!(matches!(out, ActionOutcome::Toast { .. }));
     }
 }

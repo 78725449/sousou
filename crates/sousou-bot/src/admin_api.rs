@@ -13,7 +13,7 @@
 //! （G-1 白名单 `KNOWN_VIOLATIONS` 的 `admin → bot` 边只有当本文件为空时才能删）。
 
 // --- 菜单编排 / 预览（bot 的编排器与预览模拟）---
-pub use crate::actions::registry as action_registry;
+pub use crate::compose::registry as action_registry;
 pub use crate::features::catalog as feature_catalog;
 pub use crate::handlers::preview_action_outcome;
 pub use crate::handlers::preview_bot_menu_page_outcome;

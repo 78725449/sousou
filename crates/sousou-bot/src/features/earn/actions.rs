@@ -251,7 +251,7 @@ mod tests {
         let (ctx, _) = test_ctx(false).await;
         let reward = NoReward;
         let environment = env(&ctx, &reward);
-        let registry = crate::actions::registry();
+        let registry = crate::compose::registry();
         let out = registry.execute(SHARE_LINKS_QUERY_ID, &environment, ActionInput::empty()).await;
         let ActionOutcome::Data { rows, .. } = out else { panic!("expected data, got {out:?}"); };
         assert_eq!(rows.len(), 2);
@@ -273,7 +273,7 @@ mod tests {
         let reward = EligibleReward;
         preview_ctx.engine.storage.put_setting("earning_rules", &serde_json::to_value(&rules).unwrap()).await.unwrap();
         let preview_env = env(&preview_ctx, &reward);
-        let out = crate::actions::registry().execute(BADGE_CLAIM_ID, &preview_env, ActionInput::empty()).await;
+        let out = crate::compose::registry().execute(BADGE_CLAIM_ID, &preview_env, ActionInput::empty()).await;
         let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("预览"), "{text}");
         let totals = preview_ctx.engine.storage.list_wallet_transactions(Some(42), 10).await.unwrap();
@@ -282,7 +282,7 @@ mod tests {
         let (real_ctx, _) = test_ctx(false).await;
         real_ctx.engine.storage.put_setting("earning_rules", &serde_json::to_value(&rules).unwrap()).await.unwrap();
         let real_env = env(&real_ctx, &reward);
-        let out = crate::actions::registry().execute(BADGE_CLAIM_ID, &real_env, ActionInput::empty()).await;
+        let out = crate::compose::registry().execute(BADGE_CLAIM_ID, &real_env, ActionInput::empty()).await;
         let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("已领取") || text.contains("暂未"), "{text}");
     }
