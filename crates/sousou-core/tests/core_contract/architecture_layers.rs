@@ -1000,3 +1000,82 @@ fn features_do_not_reach_through_engine() {
         "ENGINE_IN_FEATURES_WHITELIST 里这些文件已不再用 ctx.engine()，请从白名单删掉：{stale:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// §5.4「名字不复述上下文」：<dir>/<file>.rs 的 file 不能以 <dir>_ 开头
+// ---------------------------------------------------------------------------
+
+/// 白名单（既有违规，只减不增）：`<dir>` 目录名出现在同目录文件名里。
+const NAME_REPEATS_DIR_WHITELIST: &[&str] = &[
+    "crates/sousou-bot/src/features/ads/ads_keywords.rs",
+    "crates/sousou-bot/src/features/ads/ads_orders.rs",
+    "crates/sousou-bot/src/features/ads/ads_slots.rs",
+    "crates/sousou-crawler/src/mtproto_pool/mtproto_leases.rs",
+    "crates/sousou-crawler/src/mtproto_pool/mtproto_roles.rs",
+    "crates/sousou-crawler/src/mtproto_pool/mtproto_update.rs",
+    "crates/sousou-crawler/src/scheduler/public_pipeline/public_pipeline_fanout.rs",
+    "crates/sousou-crawler/src/scheduler/public_pipeline/public_pipeline_publish.rs",
+    "crates/sousou-crawler/src/source_adapters/source_keyword.rs",
+    "crates/sousou-crawler/src/source_adapters/source_mtproto.rs",
+    "crates/sousou-crawler/src/source_adapters/source_reply_parse.rs",
+    "crates/sousou-crawler/src/source_adapters/source_similar.rs",
+    "crates/sousou-crawler/src/source_adapters/source_snowball.rs",
+    "crates/sousou-crawler/src/web_mirror/web_mirror_parse.rs",
+];
+
+/// 文件名是否复述了父目录名（任意一个词段相同）→ 返回共享的词段。
+fn name_repeats_dir(dir: &str, file_stem: &str) -> Vec<String> {
+    let dir_tokens: Vec<&str> = dir.split('_').filter(|s| !s.is_empty()).collect();
+    let file_tokens: Vec<&str> = file_stem.split('_').filter(|s| !s.is_empty()).collect();
+    dir_tokens
+        .iter()
+        .filter(|t| file_tokens.contains(t))
+        .map(|t| t.to_string())
+        .collect()
+}
+
+#[test]
+fn module_file_names_do_not_repeat_the_directory() {
+    let root = workspace_root();
+    let mut files: Vec<PathBuf> = Vec::new();
+    let crates_dir = root.join("crates");
+    let Ok(rd) = std::fs::read_dir(&crates_dir) else { return };
+    for entry in rd.flatten() {
+        let src = entry.path().join("src");
+        if src.is_dir() {
+            collect_rs_files(&src, &mut files);
+        }
+    }
+    let mut violations: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    for f in &files {
+        let Some(dir) = f.parent().and_then(|p| p.file_name()) else { continue };
+        let Some(stem) = f.file_stem().and_then(|s| s.to_str()) else { continue };
+        if stem == "mod" || stem == "lib" || stem == "main" {
+            continue;
+        }
+        let dir = dir.to_string_lossy().to_string();
+        let shared = name_repeats_dir(&dir, stem);
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace(char::from(92u8), "/");
+        let listed = NAME_REPEATS_DIR_WHITELIST.contains(&rel.as_str());
+        if !shared.is_empty() && !listed {
+            violations.push(format!("{rel}（重复词段: {shared:?}）"));
+        }
+        if shared.is_empty() && listed {
+            stale.push(rel);
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "文件名复述了父目录名（docs/code-quality-standard.md §5.4「名字不复述上下文」）：{violations:?}\n\
+         修复：去掉重复的词段（`mtproto_pool/mtproto_roles.rs` → `mtproto_pool/roles.rs`）。"
+    );
+    assert!(
+        stale.is_empty(),
+        "NAME_REPEATS_DIR_WHITELIST 里这些文件已不再重复目录名，请从白名单删掉：{stale:?}"
+    );
+}
