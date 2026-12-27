@@ -284,7 +284,8 @@ Pipeline 内核     CandidateProvider → FeatureProvider → FilterPolicy
 | 索引与存储适配器 | 🟡 | 本地 Tantivy + Postgres/Memory 存储 + Embedder trait + B08/B09 HTTP remote leaf/indexer 适配器；含 B12 本地物理 sharded split；无对象存储；共享 catalog 已落，本地 `catalog.json` 仍为本地持久化 |
 | 采集适配器 | 🟢 | 候选发现：`CrawlSource` + `SourceAdapter` 注册表（文本导入 / 雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot）已接，配置默认关闭；抓取执行（WebMirror / MTProto / 文章 / Bot 增量）保留调度器通道 |
 
-- 「第一节点运行全部角色」：✅ 可运行；✅「角色是配置」：`NodeRoleSet` / `NodeStartPlan`（`SOUSOU_NODE_ROLES`，默认全角色）按 ingress / crawler / curator / indexer / searcher / scheduler / notifier 决定启动单元；当前 curator/indexer 共用采集 worker、ingress/notifier 可在同一 Bot 运行时内分别开关。
+- 「第一节点运行全部角色」：✅ 可运行；✅「角色是配置」：`NodeRoleSet` / `NodeStartPlan`（`SOUSOU_NODE_ROLES`，默认全角色）按 ingress / crawler / curator / indexer / searcher / scheduler / notifier 决定启动单元。
+  **C-5（2026-12-27）起 crawler / curator / indexer 已是三个独立启动单元**：`crawler` 起采集 worker（crawl + 刷新 + 关键词发现 + 协议号清扫 + 节点心跳）、`curator` 起周期复检循环（`rereview_all`，`CURATION_REREVIEW_INTERVAL_SECS`）、`indexer` 起索引 janitor（物理删除回收 / catalog 历史裁剪 / `crawl_sync_changes` TTL）；节点心跳上报的 `collector_nodes.capabilities` 也只列本节点真正启动的角色。`ingress`/`notifier` 仍可在同一 Bot 运行时内分别开关。
 - ✅「所有持久化事实在 Postgres/Redis/对象存储」：任务、会话、事件、偏好、画像都在存储层（Postgres 或测试内存实现）；索引 catalog 已有本地 `catalog.json` + 共享事实层（Memory/Postgres）双写（B01），B12 已落本地物理 shard 目录/多 active split；对象存储未做。
 
 ## 4. 分布式与多节点
@@ -514,7 +515,7 @@ Node 0（当前）
 - **文档中尚无代码对象的领域/端口（📋）**：`SurfaceRenderer`、`NotificationAdapter`、`InterestCluster`、`RepresentationProvider`、`CloneBotSurface`；`DiversityPolicy` / `Rescorer` 已由 B13 落地，`RetentionPolicy` / `IndexJanitorReport` / `run_janitor` 已由 B11 落地。
 - **可插拔度继续收口**：B13 已为 `HomeMixerPipeline` 提供 `FeatureHydrator` / `DiversityPolicy` / `Rescorer` 注入点；`FilterPolicy` / `ScoringPolicy` / `SlotPolicy` 本体仍是具体结构体；发现页 Provider 是函数、展示适配器/通知适配器仍未抽端口。
 - ~~**展示/用例层耦合**~~（E03 已收口，2026-12-23）：`console.rs` 约 525 行入口 + `console/*`、`handlers.rs` 91 行入口 + `handlers/*`、`admin.js` 4 行入口 + `admin/js/views/*.js` 已按用例与视图拆开；后续新增页面/用例按同一约定落模块，不再回写大文件。
-- **角色配置化已落（D03）**：`NodeRoleSet` / `NodeStartPlan` 按 `SOUSOU_NODE_ROLES` 启停阶段；独立 indexer 可经 `SOUSOU_REMOTE_INDEXER_URL` 接入（B09），notifier 独立进程拆分仍后续。
+- **角色配置化已落（D03）**：`NodeRoleSet` / `NodeStartPlan` 按 `SOUSOU_NODE_ROLES` 启停阶段；独立 indexer 可经 `SOUSOU_REMOTE_INDEXER_URL` 接入（B09）。C-5 起 crawler / curator / indexer 已拆成三个独立启动单元（见 §10 首条），notifier 独立进程拆分仍后续。
 - ~~**IndexSplit 元数据不足**~~（B01 已收口：time_range / tags / node_id / mapping_uid / delete_opstamp 已写入，本地 catalog + 共享 catalog 双适配器、按元数据剪枝与持久化失败可观测已落；`source_id` 预留未写）。
 - ~~**搜索管线副作用同步执行**~~（E02 已收口：`SideEffectPort` + Sync/Deferred 分类 + `bot_jobs` 持久化队列 worker + 超时降级 + `SystemMetrics.side_effect` 可观测）。
 - **测试缺口**：B10 已覆盖 writer→remote indexer→root 双 HTTP leaf 闭环与并发重复写入幂等；B12 已覆盖物理 sharded split 发布/路由（`sharded_split.rs`）；📋 双节点并发共享 session/已看并发仍缺；split catalog 聚合、剪枝预算、remote leaf（B08）与 remote indexer（B09）鉴权/写入测试与 stub fail-open 已有测试。

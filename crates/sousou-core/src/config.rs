@@ -265,6 +265,9 @@ pub struct AppConfig {
     pub index_catalog_history_limit: usize,
     /// C-2：`crawl_sync_changes` 已应用变更/墓碑的保留天数（`CRAWL_SYNC_CHANGES_TTL_DAYS`，默认 30）。
     pub crawl_sync_changes_ttl_days: i64,
+    /// C-5：`curator` 角色周期复检（`rereview_all`）间隔秒数（`CURATION_REREVIEW_INTERVAL_SECS`）。
+    /// 0 = 关闭周期复检（只保留后台手动触发）；默认 6 小时。
+    pub curation_rereview_interval_secs: u64,
 }
 
 /// 布尔开关解析（`1/true/yes/on` 为真，其它为假；未设置走默认）。
@@ -640,6 +643,10 @@ impl AppConfig {
                 .and_then(|v| v.trim().parse::<i64>().ok())
                 .filter(|v| *v > 0)
                 .unwrap_or(30),
+            curation_rereview_interval_secs: env::var("CURATION_REREVIEW_INTERVAL_SECS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(6 * 3600),
         }
     }
 }

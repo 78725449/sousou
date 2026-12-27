@@ -75,6 +75,8 @@ pub struct ThreeChannelCrawler {
     backfill_max_messages: usize,
     /// 采集任务租约有效期（秒；`CRAWLER_LEASE_SECS`）。
     lease_secs: i64,
+    /// C-5：`curator` 角色周期复检间隔（秒；0 = 关闭周期复检）。
+    curation_rereview_interval_secs: u64,
 }
 
 /// Counts from a curation pass over already-indexed peers.
@@ -151,6 +153,7 @@ impl ThreeChannelCrawler {
             min_members_expand: config.crawler_expand_min_members,
             backfill_max_messages: config.crawler_max_history_messages.max(1),
             lease_secs: config.crawler_lease_secs,
+            curation_rereview_interval_secs: config.curation_rereview_interval_secs,
             reviewer: AiReviewer::from_config(config).map(|r| {
                 info!("AI curation enabled (model {})", r.model());
                 Arc::new(r)

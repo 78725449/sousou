@@ -70,12 +70,17 @@ async fn main() -> anyhow::Result<()> {
     let crawler = ThreeChannelCrawler::new(&config, index).await;
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    if config.crawler_enabled && plan.crawler_workers {
-        crawler.spawn_workers(config.crawler_concurrency, shutdown_rx.clone());
+    // C-5：采集侧三个角色分开起——`crawler` 起采集 worker、`curator` 起复检循环、`indexer` 起索引维护。
+    let collector_caps = plan.collector_capabilities();
+    if config.crawler_enabled && !collector_caps.is_empty() {
+        crawler.spawn_workers_for(config.crawler_concurrency, shutdown_rx.clone(), &collector_caps);
+        info!(caps = ?collector_caps, "Crawler-side roles started on this node");
     } else {
         info!(
             crawler_enabled = config.crawler_enabled,
-            crawler_role = plan.crawler_workers,
+            crawl_workers = plan.crawl_workers,
+            curator_loop = plan.curator_loop,
+            index_janitor = plan.index_janitor,
             "Crawler paused on this node"
         );
         sousou_core::heartbeat::ok(
@@ -173,8 +178,9 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // 5.0.2 B11 索引 janitor：物理删除宽限期到期回收 + catalog 历史裁剪。
-    if plan.scheduler {
+    // 5.0.2 B11 索引 janitor：物理删除宽限期到期回收 + catalog 历史裁剪 + 增量同步 TTL。
+    // C-5：归 `indexer` 角色（以前挂在 `scheduler` 下，只跑 indexer 的节点不会做索引维护）。
+    if plan.index_janitor {
         let eng = engine.clone();
         let mut rx = shutdown_rx.clone();
         let interval = Duration::from_secs(config.index_janitor_interval_secs.max(10));

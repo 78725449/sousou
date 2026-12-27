@@ -25,32 +25,78 @@ impl ThreeChannelCrawler {
     }
 
 
-    pub fn spawn_workers(
+    /// C-5：按节点角色启动采集侧 worker。
+    ///
+    /// `caps` 是本节点实际承担的角色名（`NodeStartPlan::collector_capabilities()`，空 = 全角色）。
+    /// 只启该角色对应的循环：`curator` 起复检循环、`indexer` 起索引维护（由 server 侧挂 janitor），
+    /// `crawler` 起 crawl/refresh/discovery/guardian 与节点心跳。
+    pub fn spawn_workers_for(
         self: &Arc<Self>,
         concurrency: usize,
         shutdown: watch::Receiver<bool>,
+        caps: &[String],
     ) {
-        self.spawn_node_heartbeat(shutdown.clone());
-        let lease_secs = self.lease_secs;
-        for worker_idx in 0..concurrency.max(1) {
-            self.spawn_crawl_worker(worker_idx, lease_secs, shutdown.clone());
+        let all = caps.is_empty();
+        let has = |role: &str| all || caps.iter().any(|c| c == role);
+        if has("crawler") || has("curator") || has("indexer") {
+            self.spawn_node_heartbeat(shutdown.clone(), caps.to_vec());
         }
-        self.spawn_refresh_loop(shutdown.clone());
-        self.spawn_discovery_loop(shutdown.clone());
-        self.spawn_pool_guardian(shutdown);
+        let lease_secs = self.lease_secs;
+        if has("crawler") {
+            for worker_idx in 0..concurrency.max(1) {
+                self.spawn_crawl_worker(worker_idx, lease_secs, shutdown.clone());
+            }
+            self.spawn_refresh_loop(shutdown.clone());
+            self.spawn_discovery_loop(shutdown.clone());
+            self.spawn_pool_guardian(shutdown.clone());
+        }
+        if has("curator") {
+            self.spawn_curator_loop(shutdown);
+        }
+    }
+
+    /// C-5：`curator` 角色的周期复检循环（`rereview_all`）。
+    ///
+    /// 间隔来自 `CURATION_REREVIEW_INTERVAL_SECS`（0 = 关闭；只保留后台手动触发）。
+    /// 复检是重活（逐 peer 规则门禁 + 可能调 AI），所以首轮先等一个完整间隔，避免启动即打满。
+    fn spawn_curator_loop(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+        let interval_secs = self.curation_rereview_interval_secs;
+        if interval_secs == 0 {
+            info!("Curator loop disabled (CURATION_REREVIEW_INTERVAL_SECS=0)");
+            return;
+        }
+        let curator = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = sleep(Duration::from_secs(interval_secs)) => {
+                        match curator.rereview_all(false).await {
+                            Ok(summary) => {
+                                info!(
+                                    checked = summary.checked,
+                                    accepted = summary.accepted,
+                                    rejected = summary.rejected,
+                                    held = summary.held_for_review,
+                                    "Curator cycle finished"
+                                );
+                            }
+                            Err(e) => warn!("Curator cycle failed: {e}"),
+                        }
+                    }
+                }
+            }
+        });
     }
 
 
     /// 节点注册/心跳：主 worker 也是 CollectorNode；任务统一走租约接口领取。
-    fn spawn_node_heartbeat(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+    ///
+    /// C-5：`caps` 由调用方按真实角色传入（`NodeStartPlan::collector_capabilities()`），
+    /// 不再写死 4 个角色——只跑 searcher 的节点不该在后台节点列表里谎报采集能力。
+    fn spawn_node_heartbeat(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>, caps: Vec<String>) {
         let heartbeat = self.clone();
         tokio::spawn(async move {
-            let caps = vec![
-                "crawler".to_string(),
-                "curator".to_string(),
-                "indexer".to_string(),
-                "scheduler".to_string(),
-            ];
             let _ = heartbeat
                 .engine
                 .storage()
