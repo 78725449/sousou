@@ -956,8 +956,31 @@ async fn traffic_redirect(
     (StatusCode::FOUND, headers).into_response()
 }
 
-async fn health_check() -> impl IntoResponse {
-    Json(json!({ "status": "ok", "service": "sousou-hybrid-search" }))
+/// 真实健康检查：探一次存储可用性（`get_metrics`），存储不可用时返回 503。
+///
+/// 此前这里是写死的 `{"status":"ok"}`，后台「服务状态」是一条假绿灯 —— 存储/DB 挂了
+/// 仍然显示正常。现在失败分支回 503 + `status: "error"`，前端 `api()` 会抛 ApiError，
+/// `renderSystemSettings` 里的 `.catch(() => ({ status: 'error' }))` 兜底成 ⚠️ 异常。
+/// `service` 字段名与取值保持不变（外部部署脚本/文档依赖）。
+async fn health_check(State(st): State<AdminState>) -> (StatusCode, Json<serde_json::Value>) {
+    match st.engine.storage.get_metrics().await {
+        Ok(m) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "ok",
+                "service": "sousou-hybrid-search",
+                "documents": m.total_documents,
+            })),
+        ),
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "status": "error",
+                "service": "sousou-hybrid-search",
+                "error": e.to_string(),
+            })),
+        ),
+    }
 }
 
 /// 公开指标只暴露健康状态，不暴露原始错误、节点名或探针归属（这些只在受保护的管理端可见）。

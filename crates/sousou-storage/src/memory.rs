@@ -4,7 +4,7 @@ use dashmap::DashMap;
 use parking_lot::RwLock;
 use sousou_core::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 pub struct MemoryStorage {
     user_adult: DashMap<i64, (u64, u64)>,
@@ -31,7 +31,8 @@ pub struct MemoryStorage {
     wallets: DashMap<i64, WalletAccount>,
     seen_txs: DashMap<String, bool>,
     next_id: AtomicI64,
-    queries_today: AtomicU64,
+    /// 北京自然日（UTC+8）的搜索数：`(日期, 当日计数)`，跨天自动归零。
+    queries_today: parking_lot::Mutex<(NaiveDate, u64)>,
     // --- admin console state ---
     /// Serializes every multi-step balance mutation (no awaits are held across it).
     money_lock: parking_lot::Mutex<()>,
@@ -197,7 +198,7 @@ impl MemoryStorage {
             wallets: DashMap::new(),
             seen_txs: DashMap::new(),
             next_id: AtomicI64::new(1),
-            queries_today: AtomicU64::new(0),
+            queries_today: parking_lot::Mutex::new((Self::today(), 0)),
             money_lock: parking_lot::Mutex::new(()),
             ad_billing: DashMap::new(),
             ledger: RwLock::new(Vec::new()),
@@ -639,7 +640,15 @@ impl MemoryStorage {
                 return;
             }
         }
-        self.queries_today.fetch_add(1, Ordering::Relaxed);
+        // 按北京自然日计数：跨天自动归零，与 PG 侧 `(NOW() AT TIME ZONE 'Asia/Shanghai')` 口径一致。
+        let today = beijing_day(Utc::now());
+        {
+            let mut q = self.queries_today.lock();
+            if q.0 != today {
+                *q = (today, 0);
+            }
+            q.1 += 1;
+        }
         if logs.len() >= MEM_SEARCH_LOG_CAP {
             logs.drain(..MEM_SEARCH_LOG_CAP / 10);
         }
@@ -2791,7 +2800,15 @@ impl StorageRepository for MemoryStorage {
             queued_crawl_tasks: queued,
             healthy_crawler_accounts: healthy_accounts,
             active_ad_campaigns: active_ads,
-            queries_today: self.queries_today.load(Ordering::Relaxed),
+            queries_today: {
+                // 北京自然日当天计数；日期不是今天就当作 0（跨天未重置时）。
+                let q = self.queries_today.lock();
+                if q.0 == beijing_day(Utc::now()) {
+                    q.1
+                } else {
+                    0
+                }
+            },
             crawl_indexed,
             crawl_rejected,
             crawl_failed,
@@ -5626,7 +5643,10 @@ impl StorageRepository for MemoryStorage {
         let mut per_zero: HashMap<String, i64> = HashMap::new();
         let mut per_bot: HashMap<String, i64> = HashMap::new();
         for l in &logs {
-            let d = daily.entry(l.at.format("%Y-%m-%d").to_string()).or_default();
+            // 日桶按北京时间（UTC+8）切，与全站口径一致（`since` 仍是滚动窗口）。
+            let d = daily
+                .entry(beijing_day(l.at).format("%Y-%m-%d").to_string())
+                .or_default();
             d.0 += 1;
             if let Some(u) = l.tg_user_id {
                 d.1.insert(u);

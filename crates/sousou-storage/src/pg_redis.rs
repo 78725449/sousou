@@ -4499,8 +4499,10 @@ impl StorageRepository for PostgresRedisStorage {
                 .fetch_one(&self.pg)
                 .await
                 .unwrap_or(0);
+        // 北京时间自然日（UTC+8）当天零点起算，与 memory 侧口径一致。
         let queries: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM search_logs WHERE created_at > NOW() - INTERVAL '24 hours'",
+            "SELECT COUNT(*) FROM search_logs \
+             WHERE created_at >= (date_trunc('day', NOW() AT TIME ZONE 'Asia/Shanghai')) AT TIME ZONE 'Asia/Shanghai'",
         )
         .fetch_one(&self.pg)
         .await
@@ -7828,7 +7830,7 @@ impl StorageRepository for PostgresRedisStorage {
 
         let daily = sqlx::query(
             r#"
-            SELECT to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+            SELECT to_char(date_trunc('day', created_at AT TIME ZONE 'Asia/Shanghai'), 'YYYY-MM-DD') AS day,
                    COUNT(*) AS queries,
                    COUNT(DISTINCT tg_user_id) AS users,
                    COALESCE(SUM((result_count = 0)::int), 0)::bigint AS zero_result
