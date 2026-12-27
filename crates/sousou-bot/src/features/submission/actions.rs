@@ -1,4 +1,4 @@
-﻿//! Atomic `submit.create` action. Telegram admin checks go through the
+//! Atomic `submit.create` action. Telegram admin checks go through the
 //! `ChannelOpsPort` injected into `ActionEnv`.
 
 use sousou_core::action::{

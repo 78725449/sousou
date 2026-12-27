@@ -1,4 +1,4 @@
-﻿//! Atomic `report.create` action.
+//! Atomic `report.create` action.
 
 use std::collections::BTreeMap;
 

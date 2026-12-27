@@ -1,4 +1,4 @@
-﻿//! Menu contract domain: MenuDoc + storage row types + presentation primitives.
+//! Menu contract domain: MenuDoc + storage row types + presentation primitives.
 pub mod contract;
 pub mod resolve;
 pub mod rule;

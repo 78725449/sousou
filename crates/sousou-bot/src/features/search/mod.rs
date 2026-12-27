@@ -1,4 +1,4 @@
-﻿//! Search domain: keyword search action and shared page rendering.
+//! Search domain: keyword search action and shared page rendering.
 
 pub mod actions;
 pub mod service;

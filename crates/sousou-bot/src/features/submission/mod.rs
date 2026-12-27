@@ -1,4 +1,4 @@
-﻿//! Submission domain: `/submit` collection requests.
+//! Submission domain: `/submit` collection requests.
 
 pub mod actions;
 

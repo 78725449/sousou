@@ -1,4 +1,4 @@
-﻿//! Report domain: `/report` content reports.
+//! Report domain: `/report` content reports.
 
 pub mod actions;
 
