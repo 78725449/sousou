@@ -169,7 +169,7 @@ sousou-algo/src/
 
 ```text
 sousou-bot/src/
-  features/             # 能力插件层（同级插件）
+  features/             # 能力插件切面（同级插件）
     mod.rs              # register_all() + catalog()
     <domain>/
       mod.rs            # register(registry) 声明
@@ -252,13 +252,13 @@ crates/<crate>/tests/
 **同 crate 内（严格向下）**：
 
 ```text
-handlers / routes / console   （接入）
+handlers / routes / console     （接入）
         ↓
-menu / actions / engine       （编排）
+menu / engine                   （编排）
         ↓
-features / domain             （能力 / 领域）
+features / actions / domain     （能力插件 + 动作注册表 / 领域）
         ↓
-core 的类型与端口              （契约）
+core 的类型与端口                （契约）
         ↑
 infra 实现（storage / index / algo / crawler / payments）
 ```
@@ -266,11 +266,14 @@ infra 实现（storage / index / algo / crawler / payments）
 | 规则 | 说明 |
 |---|---|
 | 只能向下 import | 下层不得 import 上层 |
+| `features` ↔ `actions` 是**注册表 ↔ 插件**的合法双向（唯一允许的同层双向边） | `features/*` 用 `actions::{ActionRegistry, ActionEnv, ActionInput, ActionOutcome}` 类型注册动作；`actions::registry()` 调 `features::register_all()` 自注册。两者同属「能力插件 + 动作注册表」这一层，不算越层；不要照此再复制别的同层双向边 |
 | 跨层只能走端口 | 编排调 trait，不调具体实现类型 |
 | 领域层零依赖 | `core` 不 import 任何 workspace crate |
 | 跨 crate 只走 `pub use` | **新增**跨 crate 引用走 `lib.rs` 的 `pub use`，不直接摸 `pub mod` 内部；既有 `pub mod` 深路径不做存量追溯（存量收敛属可选重构） |
 | 同层平级不互调 | `features/a` 不 import `features/b` 的内部模块 |
 | 视图层只依赖领域类型 | `result_views` 只接收已查好的数据 |
+
+`sousou-bot` 的**模块级**依赖图（`handlers/` / `menu/` / `features/` / `actions/` / `result_views/` 五者之间的具体箭头与禁令）见 `docs/backend-layering-contract.md` §4.7——那份是本文 §4 的细化，不冲突。
 
 ---
 
@@ -422,5 +425,5 @@ pub trait XxxRepository: Send + Sync {
 - **「怎么验」的落点**：每条可执行条款都要有一个检查落点——要么是 `crates/<crate>/tests/<crate>_contract/*` 里的
   白名单式守卫测试（新增违规即 fail，修好删白名单条目），要么是 CI 步骤（`fmt --check` / `clippy -D warnings` 等）。
   给不出落点的条款不写。
-- 与 `backend-layering-contract.md` 的分工：那份管 **crate 之间**（谁依赖谁、能力插件骨架），本文管 **crate 内部**（文件怎么放、每层怎么设计）。
+- 与 `backend-layering-contract.md` 的分工：那份管**层模型与能力插件骨架**（含 `sousou-bot` 模块级依赖图），本文管 **crate 内部的布局与体量**。**层名以本文 §2 的四层模型为准**；两份冲突时本文优先。
 - 本文只写规则，不记录现状与差距：现状以代码为准，进度与差距登记在 `docs/tech-debt.md`。

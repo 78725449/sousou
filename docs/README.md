@@ -13,7 +13,7 @@
 | [command-registry-contract.md](command-registry-contract.md) | `commands.rs` 唯一命令声明与投影，旧能力清单命令已删 | 已实施 2026-12-27 |
 | [body-template-contract.md](body-template-contract.md) | 页面正文 token 与 `VariableDef.pagination`；来源为 `catalog.variables` | Stage 9 当前位置（2026-12-27） |
 | [architecture-target.md](architecture-target.md) | 长期架构与里程碑的唯一总纲，带 ✅/🟡/📋 实现状态图例 | 锁定 2026-12-21，后续增补 |
-| [backend-layering-contract.md](backend-layering-contract.md) | 后端分层职责、依赖方向、能力声明与插件骨架 | 设计冻结，一阶段迁移完成 |
+| [backend-layering-contract.md](backend-layering-contract.md) | 分层职责（层名同 code-quality-standard 的四层；能力插件是 `features/` 切面）、依赖方向、能力声明与插件骨架、bot 模块级依赖图 | 设计冻结，一阶段迁移完成；层名 2026-12-27 对齐 |
 | [code-quality-standard.md](code-quality-standard.md) | **后端架构标准（代码布局与设计规范）**：四层模型、标准目录布局、依赖与导入规则、文件内部顺序、体量上限（只有「文件 600 行」有守卫测试 `no_production_file_over_600_lines`，其余为目标口径）、新代码落位决策、禁止事项 | 硬性标准（2026-12-27 冻结） |
 | [business-pipeline-coordination.md](business-pipeline-coordination.md) | 业务流水线统一骨架，新增/重构/验收的统一检查尺 | 2026-12-23 锁定（AGENTS §3.1） |
 | [annotation-contract.md](annotation-contract.md) | 通用标注层，`marks.rs` 只保留 Badge 投影 | 2026-12-22 落盘契约 |

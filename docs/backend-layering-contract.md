@@ -4,13 +4,14 @@
 > 范围：约束 `sousou` 后端的分层职责、依赖方向、能力声明、插件骨架、新功能接入方式和架构校验规则。
 > 关系：服从 `docs/architecture-target.md` 的长期总纲；菜单交互与按钮契约以 `docs/menu-orchestration-v3.md`、`docs/bot-menu-contract.md`、`docs/body-template-contract.md` 为准。本文只解决后端如何按能力分层、如何让新功能同级生长。
 > 说明：本文中的层名与角色名是架构描述，不作为最终代码标识或文档命名的依据；实现时优先复用项目已有术语。
+> **与 `docs/code-quality-standard.md` 的关系（2026-12-27 对齐）**：本文管 **层模型 + 能力插件**（含 `sousou-bot` 的模块级分层）；那份管 **crate 内部的布局与体量**。**层名以那份的「四层模型」为准**（接入 / 编排 / 领域与契约 / 基础设施）；本文的「能力插件层」是 `features/` 这一层的**业务能力切面**，归属「编排之下、领域之上」，不是第五个抽象层。两份文档冲突时：`code-quality-standard.md` > 本文。
 
 ## 1. 目标
 
 把当前分散在页面、回调、能力清单、变量表和预览器中的能力实现，收敛成：
 
 ```text
-接入适配层 → 应用编排层 → 能力插件层 → 领域与契约层 → 基础设施适配层
+接入适配层 → 应用编排层 → 能力插件切面（features/） → 领域与契约层 → 基础设施适配层
 ```
 
 做到：
@@ -34,13 +35,17 @@
 - 按业务功能新增一套全局按钮类型；
 - 在页面或回调中继续堆积模块级 `match` 分支。
 
-## 3. 五层职责
+## 3. 层职责（四层 + 能力插件切面）
+
+> 层名与 `docs/code-quality-standard.md` §2 的四层模型一致。能力插件（`features/`）不是独立抽象层，
+> 是**编排之下、领域之上**的业务能力切面：它消费领域契约（`ActionDef` / 变量 / 视图模型），
+> 由 `actions` 注册表与 `menu` 编排调用。
 
 | 层 | 负责 | 不负责 |
 |---|---|---|
 | **接入适配层** | 接收 Telegram 更新、后台 HTTP 请求、MiniApp 请求；把输入转成中性动作调用；把中性视图模型渲染为当前界面的消息、按钮、JSON 或手机预览 | 业务规则、数据查询、菜单编排、能力清单、直接拼 Telegram callback 字符串 |
 | **应用编排层** | 命令入口聚合、菜单/页面/回复树解析、动态变量绑定、按钮触发路由、统一动作调度、预览、校验、能力目录聚合 | 具体业务数据、页面文案、模块级业务分支 |
-| **能力插件层** | 每个业务能力一个同级插件：声明、数据适配、动作、视图适配、预览样例、测试 | 依赖 Telegram/HTTP 类型；直接 import 另一个插件的内部实现；维护第二份全局注册表 |
+| **能力插件切面**（`features/`，属编排之下 / 领域之上） | 每个业务能力一个同级插件：声明、数据适配、动作、视图适配、预览样例、测试 | 依赖 Telegram/HTTP 类型；直接 import 另一个插件的内部实现；维护第二份全局注册表 |
 | **领域与契约层** | 实体、值对象、规则、菜单文档、动态变量描述、按钮能力/模板、动作与绑定契约、中性视图模型 | IO、存储实现、Telegram/HTTP 细节、页面 HTML/键盘拼装 |
 | **基础设施适配层** | 存储、索引、搜索算法、采集、支付、配置等端口实现 | 感知菜单、按钮、Telegram、后台页面 |
 
@@ -53,7 +58,7 @@
    ↓
 应用编排层
    ↓
-能力插件层
+能力插件切面（features/）
    ↓
 领域与契约层
    ↑（实现领域端口）
@@ -72,16 +77,20 @@
    ```text
    handlers/（接入适配：Telegram 收发、薄路由）
       ↓ 只允许向下
-   menu/（编排） ── features/（动作注册） ── actions/（动作调度）
-      ↓                 ↓
+   menu/（编排） ──── actions/（动作注册表，同层）──── features/（能力插件）
+      ↓                                                 ↓
    result_views/（视图渲染，PageView 构造）  ← 禁止向上依赖 features/handlers/actions；禁止直读 storage
    ```
+   允许的边：`handlers → menu / actions / features / result_views`；`menu → actions / features`；
+   `features → actions`（用 `ActionRegistry` / `ActionEnv` / `ActionOutcome` 类型注册自己的动作）；
+   `actions → features` 仅限 `features::register_all()`（自注册回调，**唯一允许的同层双向边**）；
+   `result_views` 不 import 上面任何一层。未列出的边一律不允许。
    - `features/*` **不得** `use crate::handlers::*`（不得引用 `BotRuntimeContext`）；需要上下文时用 `crate::context::CapabilityContext`（`&dyn`）。
    - `result_views/*` **不得** 依赖 `features`/`handlers`/`actions`，**不得** 直接调 `ctx.engine().storage.*`（数据由 action 层查好传入，视图只做呈现）。
    - `actions/mod.rs` 的 `ActionEnv.ctx` 必须是 `&dyn CapabilityContext`（不得写具体 `&BotRuntimeContext`）。
    - `handlers/*` 不得绕过 `features/*` 直接写库（`upsert_group_settings`、`record_traffic_events` 等写路径只能在 features 或 features 调用的存储层）。
    - `menu/*` 不得直接读 storage（`list_system_bots`/`get_bot_menu` 等应走注入的只读端口）。
-   - `BotRuntimeContext` 定义在 `handlers/runtime.rs` 是现状；整改方向是把它挪到 `context.rs`（或只留 trait），**不要在别处复制一份**。
+   - `BotRuntimeContext` 定义在 `crate::context`（`crates/sousou-bot/src/context.rs`，2026-12-27 A-2 已迁走）；`handlers::BotRuntimeContext` 只是 re-export，**不要在别处复制一份**。
 8. **模块级双向依赖**：`handlers↔features`、`handlers↔actions`、`handlers↔menu`、`handlers↔sub_bot` 这 4 组双向依赖是 `Rust` 编译器允许的「隐形环」，任何新代码都不得新增双向边；整改时按 §9 源码级护栏收敛。
 9. **共享只读层归属**：`queries.rs`（`hot_keywords`/`discover_categories`/`owner_growth`）、`notify.rs` 的模板目录、`brand.rs`、`token_crypto.rs` 等「bot 与 admin 共用」的纯逻辑应下沉 `sousou-core`（或独立 contract crate），**不得**让 admin 通过 `sousou_bot::*` 反向拿。
 10. **admin → bot 的唯一契约面（2026-12-27 方案 B）**：`admin → bot` 的 Cargo 边仍存在（bot 的预览/绑定/推送/投递确实需要 bot 运行时，无法下沉 core），但**全部收敛为 `sousou_bot::admin_api`**——
@@ -101,19 +110,21 @@
 
 ## 5. 能力插件统一骨架
 
-每个能力插件采用同一目录结构；没有实际内容的分层文件不强行创建：
+能力插件位于 `sousou-bot/src/features/<域>/`（**目录名以 `docs/code-quality-standard.md` §3.6 为准**；
+`capabilities/` 是旧称，已不存在的目录不要照着建）。每个能力一个目录，文件角色固定：
 
 ```text
-capabilities/<能力标识>/
-  manifest    声明：名称、入口、动态变量、按钮模板、动作
-  data        数据查询与适配（通过领域服务/端口）
-  view        返回中性视图模型（标题、正文、变量、按钮/控件描述）
-  actions     业务动作、参数校验、权限、确认、幂等
-  preview     预览样例数据与降级样例
-  tests       契约、动作、视图、黄金对比
+features/<域>/
+  mod.rs         register(registry) 声明（必需）
+  actions.rs     业务动作实现（必需）
+  variables.rs   变量声明（可选）
+  input.rs       输入态（可选）
 ```
 
-`sousou-bot/src/menu/modules/*` 是各能力在菜单树上的注册壳（页面/动作/默认布局）；能力实现本身位于 `sousou-bot/src/capabilities/*` 同级插件（manifest + 视图 + 动作 + 测试）。
+- 注册入口：`features/mod.rs::register_all()`（集中注册一行一个）；动作统一进 `actions::ActionRegistry`。
+- 没有实际内容的分层文件不强行创建；「manifest / data / view / preview / tests」这些切分是**可选的**
+  （有内容再拆），不是必需文件。
+- 能力声明与动态变量投影一起登记（见 §7 / `docs/code-quality-standard.md` §3.6）。
 
 ## 6. 最小能力声明
 
@@ -176,7 +187,7 @@ capabilities/<能力标识>/
    - 改动分层时：先改本文 §4，再同步 `ALLOWED` / `KNOWN_VIOLATIONS`。
    - 当前违规清单与工单映射见 `.alma/audit/sousou-2026-12-26/00-merged-work-orders.md`（G-1 / A-4 等）。
 
-1. **单一目录**：能力、动作、动态变量、按钮模板、命令入口不得在页面函数、接入层、`body_vars.rs`、后台 JS 各自维护第二份清单（现状：命令/动态变量由 manifest 聚合，页面/动作由 `capabilities/dispatch.rs` 统一分发）。
+1. **单一目录**：能力、动作、动态变量、按钮模板、命令入口不得在页面函数、接入层、`body_vars.rs`、后台 JS 各自维护第二份清单（现状：`features/mod.rs::register_all()` 集中注册 + `actions::registry()` 是唯一动作注册表；命令入口在 `commands.rs`，动态变量在 `FEATURE_VARIABLE_PROJECTIONS`）。
 2. **未知引用拦截**：变量、字段、动作、触发、插件不存在时，保存/发布/运行时均报错。
 3. **上下文校验**：动态变量/动作声明上下文要求；缺失时给出明确空态/禁用/提示，不静默失败。
 4. **依赖检查**：能力层禁止依赖接入层；基础设施层禁止依赖菜单/能力；适配层禁止出现模块级业务 `switch`。
