@@ -591,8 +591,12 @@ const PURE_DECLARATION_FILES: &[&str] = &["crates/sousou-core/src/traits/mod.rs"
 /// 纯声明判据：最长函数体 ≤ 30 行（超过就是有逻辑，按 600 行卡）。
 const MAX_DECLARATION_FN_LINES: usize = 30;
 
-/// 已知超标文件（生产行数 = 总行数 − 所有 `#[cfg(test)] mod` 测试块）。**只减不增。**
-/// 修到 600 以内就删掉对应行；真需要保留时必须在标准里补条款（而不是改这里）。
+/// 已知超标文件（生产行数 = 总行数 − 所有 `#[cfg(test)] mod` 测试块）。
+///
+/// §5.3：**600 行是上限（闸门），不是拆分依据**。超限先按 T2 找「可独立命名的概念」——
+/// 有概念 → 按概念拆；没有（单一职责的大文件）→ 可以保留在名单里，
+/// 并在 `docs/tech-debt.md` 写明「为什么不能拆」。
+/// 修到 600 以内就删掉对应行（守卫会报 stale）；**禁止为凑行数而拆**。
 const KNOWN_OVERSIZE_FILES: &[&str] = &[
     "crates/sousou-storage/src/pg/mod.rs",
     "crates/sousou-storage/src/memory/mod.rs",
@@ -670,7 +674,9 @@ fn no_production_file_over_600_lines() {
     assert!(
         violations.is_empty(),
         "新增了超过 {MAX_PRODUCTION_LINES} 生产行的文件（docs/code-quality-standard.md §5.3）：{violations:?}\n\
-         修复：按域/按阶段拆文件；或在标准未修订前不要把它塞进白名单。"
+         修复：先按 T2 找「可独立命名的概念」——有概念就按概念拆；\n\
+         没有概念（单一职责的大文件）→ 登记进 KNOWN_OVERSIZE_FILES，并在 docs/tech-debt.md 写明「为什么不能拆」。\n\
+         禁止为凑行数而拆（按行号切 / 按函数个数均分 / 拆出「其余部分」）。"
     );
     assert!(
         stale.is_empty(),
