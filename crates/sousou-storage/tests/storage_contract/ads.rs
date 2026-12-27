@@ -748,60 +748,30 @@ async fn keyword_traffic_snapshot_dedupes_task_logs_and_feeds_rank_quotes() {
         let now = Utc::now();
         let task_a = uid();
         let task_b = uid();
-        let log_args = |uid: i64, task: i64| {
-            (
-                Some(uid),
-                None,
-                "test_bot".to_string(),
-                keyword.clone(),
-                "all".to_string(),
-                1usize,
-                10u64,
-                "private".to_string(),
-                "all".to_string(),
-                "full_access".to_string(),
-                "own".to_string(),
-                "own".to_string(),
-                Some(task),
-            )
-        };
-        let (uid, group, bot, kw, cat, count, latency, chat, branch, profile, section, source, task) =
-            log_args(owner, task_a);
-        store
-            .record_search_log_ext(
-                uid, group, &bot, &kw, &cat, count, latency, &chat, &branch, &profile,
-                &section, &source, task,
-            )
-            .await
-            .unwrap();
+        fn log_args<'a>(uid: i64, task: i64, query: &'a str) -> SearchLogRecordExt<'a> {
+            SearchLogRecordExt {
+                tg_user_id: Some(uid),
+                source_group_id: None,
+                bot_username: "test_bot",
+                query,
+                category: "all",
+                result_count: 1,
+                latency_ms: 10,
+                chat_type: "private",
+                branch: "all",
+                bot_profile: "full_access",
+                section: "own",
+                result_source: "own",
+                search_task_id: Some(task),
+            }
+        }
+        let first = log_args(owner, task_a, &keyword);
+        store.record_search_log_ext(&first).await.unwrap();
         // 同一首屏搜索任务因聚合重跑再次写入时必须幂等。
-        store
-            .record_search_log_ext(
-                uid, group, &bot, &kw, &cat, count, latency, &chat, &branch, &profile,
-                &section, &source, task,
-            )
-            .await
-            .unwrap();
-        let (uid2, group2, bot2, kw2, cat2, count2, latency2, chat2, branch2, profile2, section2, source2, task2) =
-            log_args(owner + 1, task_b);
-        store
-            .record_search_log_ext(
-                uid2,
-                group2,
-                &bot2,
-                &format!("  {}  ", kw2.to_uppercase()),
-                &cat2,
-                count2,
-                latency2,
-                &chat2,
-                &branch2,
-                &profile2,
-                &section2,
-                &source2,
-                task2,
-            )
-            .await
-            .unwrap();
+        store.record_search_log_ext(&first).await.unwrap();
+        let upper = format!("  {}  ", keyword.to_uppercase());
+        let second = log_args(owner + 1, task_b, &upper);
+        store.record_search_log_ext(&second).await.unwrap();
 
         let (from7, to7) = HotWindow::SevenDays.range(now);
         assert_eq!(

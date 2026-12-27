@@ -537,41 +537,41 @@ async fn peer_stats_count_searches_on_both_backends() {
         // 3 条带 source_group_id 的搜索记录 → searches 应计 3。
         for i in 0..3 {
             store
-                .record_search_log_ext(
-                    Some(900_000_000_000i64 + suffix % 1000),
-                    Some(peer_id),
-                    "test_bot",
-                    &format!("pstats query {i}"),
-                    "all",
-                    1,
-                    10,
-                    "group",
-                    "all",
-                    "full_access",
-                    "own",
-                    "own",
-                    Some(880_000_000_000i64 + suffix % 1_000_000 + i),
-                )
+                .record_search_log_ext(&SearchLogRecordExt {
+                    tg_user_id: Some(900_000_000_000i64 + suffix % 1000),
+                    source_group_id: Some(peer_id),
+                    bot_username: "test_bot",
+                    query: &format!("pstats query {i}"),
+                    category: "all",
+                    result_count: 1,
+                    latency_ms: 10,
+                    chat_type: "group",
+                    branch: "all",
+                    bot_profile: "full_access",
+                    section: "own",
+                    result_source: "own",
+                    search_task_id: Some(880_000_000_000i64 + suffix % 1_000_000 + i),
+                })
                 .await
                 .unwrap();
         }
         // 别人的搜索记录（source_group_id = None）不得计入。
         store
-            .record_search_log_ext(
-                Some(900_000_000_000i64 + suffix % 1000),
-                None,
-                "test_bot",
-                "pstats unrelated",
-                "all",
-                0,
-                10,
-                "private",
-                "all",
-                "full_access",
-                "own",
-                "own",
-                Some(870_000_000_000i64 + suffix % 1_000_000),
-            )
+            .record_search_log_ext(&SearchLogRecordExt {
+                tg_user_id: Some(900_000_000_000i64 + suffix % 1000),
+                source_group_id: None,
+                bot_username: "test_bot",
+                query: "pstats unrelated",
+                category: "all",
+                result_count: 0,
+                latency_ms: 10,
+                chat_type: "private",
+                branch: "all",
+                bot_profile: "full_access",
+                section: "own",
+                result_source: "own",
+                search_task_id: Some(870_000_000_000i64 + suffix % 1_000_000),
+            })
             .await
             .unwrap();
 

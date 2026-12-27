@@ -323,25 +323,26 @@ impl SideEffectSink {
                 telemetry_bot
             };
             let timeout = side_effect_sync_timeout();
-            let write = storage.record_search_log_ext(
-                req.tg_user_id,
-                req.source_group_id,
-                telemetry_bot,
-                &req.raw_query,
-                cat_label,
-                total_candidates,
+            let record = SearchLogRecordExt {
+                tg_user_id: req.tg_user_id,
+                source_group_id: req.source_group_id,
+                bot_username: telemetry_bot,
+                query: &req.raw_query,
+                category: cat_label,
+                result_count: total_candidates,
                 latency_ms,
-                if req.source_group_id.is_some() {
+                chat_type: if req.source_group_id.is_some() {
                     "group"
                 } else {
                     "private"
                 },
-                branch_label,
-                bot_profile_label,
-                "own",
-                "own",
-                req.search_task_id,
-            );
+                branch: branch_label,
+                bot_profile: bot_profile_label,
+                section: "own",
+                result_source: "own",
+                search_task_id: req.search_task_id,
+            };
+            let write = storage.record_search_log_ext(&record);
             match tokio::time::timeout(timeout, write).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {

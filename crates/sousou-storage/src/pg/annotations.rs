@@ -4,41 +4,25 @@ use super::*;
 
 #[async_trait]
 impl AnnotationsStore for PostgresRedisStorage {
-    #[allow(clippy::too_many_arguments)]
-    async fn record_search_log_ext(
-        &self,
-        tg_user_id: Option<i64>,
-        source_group_id: Option<i64>,
-        bot_username: &str,
-        query: &str,
-        category: &str,
-        result_count: usize,
-        latency_ms: u64,
-        chat_type: &str,
-        branch: &str,
-        bot_profile: &str,
-        section: &str,
-        result_source: &str,
-        search_task_id: Option<i64>,
-    ) -> Result<()> {
-        let query_norm = normalize_keyword(query);
+    async fn record_search_log_ext(&self, record: &SearchLogRecordExt<'_>) -> Result<()> {
+        let query_norm = normalize_keyword(record.query);
         let _ = sqlx::query(
             "INSERT INTO search_logs (tg_user_id, source_group_id, bot_username, query_raw, query_norm, category, result_count, latency_ms, source_chat_type, branch, bot_profile, section, result_source, search_task_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING",
         )
-        .bind(tg_user_id)
-        .bind(source_group_id)
-        .bind(bot_username)
-        .bind(query)
+        .bind(record.tg_user_id)
+        .bind(record.source_group_id)
+        .bind(record.bot_username)
+        .bind(record.query)
         .bind(&query_norm)
-        .bind(category)
-        .bind(result_count as i32)
-        .bind(latency_ms as i32)
-        .bind(chat_type)
-        .bind(branch)
-        .bind(bot_profile)
-        .bind(section)
-        .bind(result_source)
-        .bind(search_task_id)
+        .bind(record.category)
+        .bind(record.result_count as i32)
+        .bind(record.latency_ms as i32)
+        .bind(record.chat_type)
+        .bind(record.branch)
+        .bind(record.bot_profile)
+        .bind(record.section)
+        .bind(record.result_source)
+        .bind(record.search_task_id)
         .execute(&self.pg)
         .await;
         Ok(())

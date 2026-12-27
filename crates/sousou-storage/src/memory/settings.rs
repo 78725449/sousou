@@ -15,14 +15,16 @@ impl SettingsStore for MemoryStorage {
         latency_ms: u64,
         _chat_type: &str,
     ) -> Result<()> {
-        self.push_memory_search_log(
+        self.push_memory_search_log(MemorySearchLogRow {
             tg_user_id,
             bot_username,
             query,
             result_count,
             latency_ms,
-            None,
-        );
+            search_task_id: None,
+            at: Utc::now(),
+            ext: MemSearchLogExt::default(),
+        });
         Ok(())
     }
 

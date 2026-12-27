@@ -1070,13 +1070,10 @@ const TOO_MANY_ARGS_ALLOW_WHITELIST: &[(&str, usize)] = &[
     ("crates/sousou-bot/src/collector.rs", 1),
     ("crates/sousou-bot/src/handlers/orchestrator_subbots.rs", 1),
     ("crates/sousou-core/src/traffic.rs", 2),
-    ("crates/sousou-core/src/traits/storage/annotations.rs", 1),
     ("crates/sousou-core/src/traits/storage/payments.rs", 1),
     ("crates/sousou-core/src/trend.rs", 1),
     ("crates/sousou-core/src/user.rs", 1),
     ("crates/sousou-storage/src/memory/mod.rs", 1),
-    ("crates/sousou-storage/src/memory/search_logs.rs", 3),
-    ("crates/sousou-storage/src/pg/annotations.rs", 1),
     ("crates/sousou-storage/src/pg/mod.rs", 1),
 ];
 

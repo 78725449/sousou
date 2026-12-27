@@ -4,40 +4,26 @@ use super::*;
 
 #[async_trait]
 impl AnnotationsStore for MemoryStorage {
-    async fn record_search_log_ext(
-        &self,
-        tg_user_id: Option<i64>,
-        source_group_id: Option<i64>,
-        bot_username: &str,
-        query: &str,
-        category: &str,
-        result_count: usize,
-        latency_ms: u64,
-        chat_type: &str,
-        branch: &str,
-        bot_profile: &str,
-        section: &str,
-        result_source: &str,
-        search_task_id: Option<i64>,
-    ) -> Result<()> {
+    async fn record_search_log_ext(&self, record: &SearchLogRecordExt<'_>) -> Result<()> {
         // M-9：这 7 个字段曾经全部被 `_` 前缀丢掉（memory 后端静默丢列），现在真正写入。
-        self.push_memory_search_log_ext(
-            tg_user_id,
-            bot_username,
-            query,
-            result_count,
-            latency_ms,
-            search_task_id,
-            MemSearchLogExt {
-                source_group_id,
-                category: category.to_string(),
-                chat_type: chat_type.to_string(),
-                branch: branch.to_string(),
-                bot_profile: bot_profile.to_string(),
-                section: section.to_string(),
-                result_source: result_source.to_string(),
+        self.push_memory_search_log_ext(MemorySearchLogRow {
+            tg_user_id: record.tg_user_id,
+            bot_username: record.bot_username,
+            query: record.query,
+            result_count: record.result_count,
+            latency_ms: record.latency_ms,
+            search_task_id: record.search_task_id,
+            at: Utc::now(),
+            ext: MemSearchLogExt {
+                source_group_id: record.source_group_id,
+                category: record.category.to_string(),
+                chat_type: record.chat_type.to_string(),
+                branch: record.branch.to_string(),
+                bot_profile: record.bot_profile.to_string(),
+                section: record.section.to_string(),
+                result_source: record.result_source.to_string(),
             },
-        );
+        });
         Ok(())
     }
 

@@ -42,6 +42,18 @@ pub(super) struct MemSearchLogExt {
     pub(super) result_source: String,
 }
 
+/// 写入一条内存搜索日志所需的全部字段（§5.3 T4：4 个 `push_memory_search_log*` 共用）。
+pub(super) struct MemorySearchLogRow<'a> {
+    pub(super) tg_user_id: Option<i64>,
+    pub(super) bot_username: &'a str,
+    pub(super) query: &'a str,
+    pub(super) result_count: usize,
+    pub(super) latency_ms: u64,
+    pub(super) search_task_id: Option<i64>,
+    pub(super) at: DateTime<Utc>,
+    pub(super) ext: MemSearchLogExt,
+}
+
 const MEM_SEARCH_LOG_CAP: usize = 50_000;
 
 impl MemoryStorage {
@@ -56,75 +68,30 @@ impl MemoryStorage {
         latency_ms: u64,
         at: DateTime<Utc>,
     ) {
-        self.push_memory_search_log_at(
+        self.push_memory_search_log_with_ext(MemorySearchLogRow {
             tg_user_id,
             bot_username,
             query,
             result_count,
             latency_ms,
-            None,
+            search_task_id: None,
             at,
-        );
+            ext: MemSearchLogExt::default(),
+        });
     }
 
-    pub(super) fn push_memory_search_log(
-        &self,
-        tg_user_id: Option<i64>,
-        bot_username: &str,
-        query: &str,
-        result_count: usize,
-        latency_ms: u64,
-        search_task_id: Option<i64>,
-    ) {
+    pub(super) fn push_memory_search_log(&self, row: MemorySearchLogRow<'_>) {
         // 普通路径没有 R-25 扩展列，全部落空值（与 pg_redis 的 `record_search_log` 一致）。
-        self.push_memory_search_log_with_ext(
-            tg_user_id,
-            bot_username,
-            query,
-            result_count,
-            latency_ms,
-            search_task_id,
-            Utc::now(),
-            MemSearchLogExt::default(),
-        );
+        self.push_memory_search_log_with_ext(row);
     }
 
     /// R-25：带扩展列的写入（`record_search_log_ext` 走这里，不再丢列）。
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn push_memory_search_log_ext(
-        &self,
-        tg_user_id: Option<i64>,
-        bot_username: &str,
-        query: &str,
-        result_count: usize,
-        latency_ms: u64,
-        search_task_id: Option<i64>,
-        ext: MemSearchLogExt,
-    ) {
-        self.push_memory_search_log_with_ext(
-            tg_user_id,
-            bot_username,
-            query,
-            result_count,
-            latency_ms,
-            search_task_id,
-            Utc::now(),
-            ext,
-        );
+    pub(super) fn push_memory_search_log_ext(&self, row: MemorySearchLogRow<'_>) {
+        self.push_memory_search_log_with_ext(row);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn push_memory_search_log_at(
-        &self,
-        tg_user_id: Option<i64>,
-        bot_username: &str,
-        query: &str,
-        result_count: usize,
-        latency_ms: u64,
-        search_task_id: Option<i64>,
-        at: DateTime<Utc>,
-    ) {
-        self.push_memory_search_log_with_ext(
+    fn push_memory_search_log_with_ext(&self, row: MemorySearchLogRow<'_>) {
+        let MemorySearchLogRow {
             tg_user_id,
             bot_username,
             query,
@@ -132,22 +99,8 @@ impl MemoryStorage {
             latency_ms,
             search_task_id,
             at,
-            MemSearchLogExt::default(),
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_memory_search_log_with_ext(
-        &self,
-        tg_user_id: Option<i64>,
-        bot_username: &str,
-        query: &str,
-        result_count: usize,
-        latency_ms: u64,
-        search_task_id: Option<i64>,
-        at: DateTime<Utc>,
-        ext: MemSearchLogExt,
-    ) {
+            ext,
+        } = row;
         let mut logs = self.search_logs.write();
         if let Some(task_id) = search_task_id {
             if logs.iter().any(|log| log.search_task_id == Some(task_id)) {

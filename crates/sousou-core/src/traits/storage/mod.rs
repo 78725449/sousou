@@ -28,7 +28,7 @@ pub use admission::AdmissionStore;
 pub use ads_fulfill::AdsFulfillStore;
 pub use ads_orders::AdsOrdersStore;
 pub use ads_slots::AdsSlotsStore;
-pub use annotations::AnnotationsStore;
+pub use annotations::{AnnotationsStore, SearchLogRecordExt};
 pub use bots::BotsStore;
 pub use catalog::CatalogStore;
 pub use crawl::CrawlStore;

@@ -5,6 +5,23 @@
 use super::super::*;
 use async_trait::async_trait;
 
+/// `record_search_log_ext` 的一行搜索日志（R-25 扩展列版，§5.3 T4 收参）。
+pub struct SearchLogRecordExt<'a> {
+    pub tg_user_id: Option<i64>,
+    pub source_group_id: Option<i64>,
+    pub bot_username: &'a str,
+    pub query: &'a str,
+    pub category: &'a str,
+    pub result_count: usize,
+    pub latency_ms: u64,
+    pub chat_type: &'a str,
+    pub branch: &'a str,
+    pub bot_profile: &'a str,
+    pub section: &'a str,
+    pub result_source: &'a str,
+    pub search_task_id: Option<i64>,
+}
+
 #[async_trait]
 pub trait AnnotationsStore: Send + Sync {
     // --- 统一标注层（Annotation Layer，P0-0） ---
@@ -71,23 +88,9 @@ pub trait AnnotationsStore: Send + Sync {
     /// branch / bot_profile / section / result_source / search_task_id 五个列
     /// （会重演 `retire_annotations_except` 的 `Ok(0)` 教训）。现在要求每个存储后端
     /// 显式实现（memory 与 pg_redis 均已实现）。
-    #[allow(clippy::too_many_arguments)]
-    async fn record_search_log_ext(
-        &self,
-        tg_user_id: Option<i64>,
-        source_group_id: Option<i64>,
-        bot_username: &str,
-        query: &str,
-        category: &str,
-        result_count: usize,
-        latency_ms: u64,
-        chat_type: &str,
-        branch: &str,
-        bot_profile: &str,
-        section: &str,
-        result_source: &str,
-        search_task_id: Option<i64>,
-    ) -> Result<()>;
+    ///
+    /// §5.3 T4：13 个参数收成 [`SearchLogRecordExt`]。
+    async fn record_search_log_ext(&self, record: &SearchLogRecordExt<'_>) -> Result<()>;
     /// Short-lived token -> query text map backing bot pagination buttons and deep links
     /// (callback_data and start parameters are capped at 64 bytes).
     async fn put_query_token(&self, token: &str, query: &str) -> Result<()>;
