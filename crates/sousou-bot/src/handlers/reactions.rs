@@ -48,7 +48,7 @@ pub(super) async fn handle_reaction_count(
     };
     let doc_id = format!("msg:{peer_id}:{}", update.message_id.0);
     let total = reaction_total(&update.reactions);
-    let _ = ctx.engine.storage.set_document_reactions(&doc_id, total).await;
+    let _ = crate::features::system::set_document_reactions(ctx.engine.storage.as_ref(), &doc_id, total).await;
     Ok(())
 }
 
@@ -64,7 +64,7 @@ pub(super) async fn handle_reaction(
         return Ok(());
     }
     let doc_id = format!("msg:{peer_id}:{}", update.message_id.0);
-    let _ = ctx.engine.storage.add_document_reactions(&doc_id, delta).await;
+    let _ = crate::features::system::add_document_reactions(ctx.engine.storage.as_ref(), &doc_id, delta).await;
     Ok(())
 }
 

@@ -5,7 +5,6 @@ use sousou_core::*;
 use chrono::Utc;
 
 use crate::view_support::{html_escape, truncate_chars};
-use crate::view_support::query_token;
 use crate::view_support::{fmt_usdt2, view};
 
 
@@ -29,7 +28,7 @@ fn beijing_time(dt: chrono::DateTime<Utc>) -> String {
     dt.with_timezone(&offset).format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-/// 关键词按钮令牌：action 层用 `store_keyword_tokens` 预先写好 `query_tokens`，
+/// 关键词按钮令牌：`features::ads::keywords::store_keyword_tokens` 预先写好 `query_tokens`，
 /// 视图层只消费结果（视图层不读 storage，见 §4.7）。
 pub(crate) struct KeywordButtonTokens {
     /// `board.keyword` 对应的令牌。
@@ -38,24 +37,6 @@ pub(crate) struct KeywordButtonTokens {
     pub(crate) related: Vec<Option<String>>,
 }
 
-/// action 层调用：为主关键词与同分类热搜词逐个写入 `query_tokens`。
-pub(crate) async fn store_keyword_tokens(
-    storage: &dyn StorageRepository,
-    board: &KeywordRankBoard,
-) -> KeywordButtonTokens {
-    let mut keyword_token = None;
-    let token = query_token(&board.keyword);
-    if storage.put_query_token(&token, &board.keyword).await.is_ok() {
-        keyword_token = Some(token);
-    }
-    let mut related = Vec::with_capacity(board.related.len());
-    for (kw, _) in &board.related {
-        let token = query_token(kw);
-        let ok = storage.put_query_token(&token, kw).await.is_ok();
-        related.push(if ok { Some(token) } else { None });
-    }
-    KeywordButtonTokens { keyword: keyword_token, related }
-}
 
 fn keyword_rank_unavailable_view(message: &str) -> PageView {
     view(message.to_string(), vec![])

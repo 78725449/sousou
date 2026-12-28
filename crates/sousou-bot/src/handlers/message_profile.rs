@@ -58,12 +58,14 @@ pub(super) async fn maybe_write_user_profile(
         return;
     }
     PROFILE_WRITE_LAST.insert(tg_user_id, (fp, now));
-    let _ = storage.upsert_user_profile(&sousou_core::TgUserProfile {
-        tg_user_id,
-        username: username.to_string(),
-        nickname: nickname.to_string(),
-    })
-    .await;
+    crate::features::system::upsert_user_profile(
+        storage,
+        &sousou_core::TgUserProfile {
+            tg_user_id,
+            username: username.to_string(),
+            nickname: nickname.to_string(),
+        },
+    ).await;
 }
 
 /// 读取用户封禁记录，带 30s 本地缓存（缓存的是「上一次读到的结果」，含

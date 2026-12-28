@@ -1,13 +1,33 @@
 //! System-level actions that operate on generic runtime state.
+//!
+//! 也收通用 runtime 状态的写入口（§4.7 A-4）：handlers 写库只经 features。
 
 use sousou_core::action::{
     ActionBindingMode,ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract};
 use sousou_core::ids::ActionId;
+use sousou_core::traits::StorageRepository;
 
 use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome, ActionRegistry};
 
 pub const CANCEL_INPUT_ID: &str = "system.cancel_input";
 pub const VIEW_REFRESH_ID: &str = "view.refresh";
+
+/// 写用户展示资料（昵称 / @username）（唯一写入口；handlers 不直接调 `storage`，§4.7 A-4）。
+///
+/// 写库失败静默忽略（与迁移前 `let _ = storage.upsert_user_profile(..)` 一致）。
+pub async fn upsert_user_profile(storage: &dyn StorageRepository, profile: &sousou_core::TgUserProfile) {
+    let _ = storage.upsert_user_profile(profile).await;
+}
+
+/// 设文档 reaction 绝对总数（唯一写入口；handlers 不直接调 `storage`，§4.7 A-4）。
+pub async fn set_document_reactions(storage: &dyn StorageRepository, doc_id: &str, total: i32) {
+    let _ = storage.set_document_reactions(doc_id, total).await;
+}
+
+/// 累加文档 reaction 增量（唯一写入口；handlers 不直接调 `storage`，§4.7 A-4）。
+pub async fn add_document_reactions(storage: &dyn StorageRepository, doc_id: &str, delta: i32) {
+    let _ = storage.add_document_reactions(doc_id, delta).await;
+}
 
 pub fn register(registry: &mut ActionRegistry) {
     registry.register(cancel_input_def(), cancel_input);

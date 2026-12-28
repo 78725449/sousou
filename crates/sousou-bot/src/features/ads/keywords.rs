@@ -136,6 +136,27 @@ async fn keyword_from_input(env: &ActionEnv<'_>, input: &ActionInput) -> Option<
     env.ctx.storage().get_query_token(token).await.ok().flatten()
 }
 
+
+/// 写关键词按钮令牌：为主关键词与同分类热搜词逐个写入 `query_tokens`（action 层写入口，
+/// 视图层不碰 storage，见 §4.7）。2026-12-28 从 `result_views::ads` 挪到动作层。
+pub(crate) async fn store_keyword_tokens(
+    storage: &dyn StorageRepository,
+    board: &KeywordRankBoard,
+) -> crate::result_views::ads::KeywordButtonTokens {
+    let mut keyword_token = None;
+    let token = crate::view_support::query_token(&board.keyword);
+    if storage.put_query_token(&token, &board.keyword).await.is_ok() {
+        keyword_token = Some(token);
+    }
+    let mut related = Vec::with_capacity(board.related.len());
+    for (kw, _) in &board.related {
+        let token = crate::view_support::query_token(kw);
+        let ok = storage.put_query_token(&token, kw).await.is_ok();
+        related.push(if ok { Some(token) } else { None });
+    }
+    crate::result_views::ads::KeywordButtonTokens { keyword: keyword_token, related }
+}
+
 /// 关键词排名页的数据准备：action 层查好 slot / board / 按钮令牌，
 /// `result_views::ads::keyword_rank_*_view` 只做纯呈现（§4.7）。
 async fn keyword_rank_page_inputs(
@@ -157,7 +178,7 @@ async fn keyword_rank_page_inputs(
         None => Err(String::new()),
     };
     let tokens = match &board {
-        Ok(board) => crate::result_views::ads::store_keyword_tokens(env.ctx.storage(), board).await,
+        Ok(board) => store_keyword_tokens(env.ctx.storage(), board).await,
         Err(_) => crate::result_views::ads::KeywordButtonTokens { keyword: None, related: Vec::new() },
     };
     (slot, board, tokens)
