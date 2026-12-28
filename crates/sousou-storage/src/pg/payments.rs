@@ -83,29 +83,19 @@ impl PaymentsStore for PostgresRedisStorage {
         Ok(row.as_ref().map(Self::row_to_payment_order))
     }
 
-    async fn update_payment_order_created(
-        &self,
-        order_id: &str,
-        trade_id: &str,
-        payment_url: &str,
-        receive_address: Option<&str>,
-        actual_amount_usdt: Option<f64>,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
-        raw: &serde_json::Value,
-    ) -> Result<()> {
-        let _ = actual_amount_usdt;
+    async fn update_payment_order_created(&self, created: &PaymentOrderCreation<'_>) -> Result<()> {
         sqlx::query(
             r#"UPDATE payment_orders SET
                  trade_id = $2, payment_url = $3, receive_address = $4,
                  status = 'pending', raw_create = $5, expires_at = $6
                WHERE order_id = $1"#,
         )
-        .bind(order_id)
-        .bind(trade_id)
-        .bind(payment_url)
-        .bind(receive_address)
-        .bind(raw.clone())
-        .bind(expires_at)
+        .bind(created.order_id)
+        .bind(created.trade_id)
+        .bind(created.payment_url)
+        .bind(created.receive_address)
+        .bind(created.raw.clone())
+        .bind(created.expires_at)
         .execute(&self.pg)
         .await
         .map_err(|e| {

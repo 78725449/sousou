@@ -5,22 +5,23 @@
 use super::super::*;
 use async_trait::async_trait;
 
+/// `update_payment_order_created` 的回填字段（§5.3 T4：7 参收成 1 个 request）。
+pub struct PaymentOrderCreation<'a> {
+    pub order_id: &'a str,
+    pub trade_id: &'a str,
+    pub payment_url: &'a str,
+    pub receive_address: Option<&'a str>,
+    pub actual_amount_usdt: Option<f64>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub raw: &'a serde_json::Value,
+}
+
 #[async_trait]
 pub trait PaymentsStore: Send + Sync {
     // --- Payment orders (provider-agnostic recharge) ---
     async fn create_payment_order(&self, order: &PaymentOrder) -> Result<()>;
     async fn get_payment_order_by_order_id(&self, order_id: &str) -> Result<Option<PaymentOrder>>;
-    #[allow(clippy::too_many_arguments)]
-    async fn update_payment_order_created(
-        &self,
-        order_id: &str,
-        trade_id: &str,
-        payment_url: &str,
-        receive_address: Option<&str>,
-        actual_amount_usdt: Option<f64>,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
-        raw: &serde_json::Value,
-    ) -> Result<()>;
+    async fn update_payment_order_created(&self, created: &PaymentOrderCreation<'_>) -> Result<()>;
     /// Atomically credits the ad wallet and marks the order paid. Idempotent on trade_id.
     async fn settle_payment_order(
         &self,

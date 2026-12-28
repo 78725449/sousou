@@ -268,15 +268,15 @@ impl PaymentService {
             Ok(created) => {
                 if let Err(e) = self
                     .storage
-                    .update_payment_order_created(
-                        &order_id,
-                        &created.trade_id,
-                        &created.payment_url,
-                        created.receive_address.as_deref(),
-                        created.actual_amount_usdt,
-                        created.expires_at,
-                        &created.raw,
-                    )
+                    .update_payment_order_created(&sousou_core::PaymentOrderCreation {
+                        order_id: &order_id,
+                        trade_id: &created.trade_id,
+                        payment_url: &created.payment_url,
+                        receive_address: created.receive_address.as_deref(),
+                        actual_amount_usdt: created.actual_amount_usdt,
+                        expires_at: created.expires_at,
+                        raw: &created.raw,
+                    })
                     .await
                 {
                     // X-14：回填 payment_url 时撞上 0064 的 partial unique index（另一个并发

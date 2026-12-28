@@ -37,7 +37,7 @@ pub use hot::HotStore;
 pub use menu::MenuStore;
 pub use moderation::ModerationStore;
 pub use ops::OpsStore;
-pub use payments::PaymentsStore;
+pub use payments::{PaymentOrderCreation, PaymentsStore};
 pub use peers::PeersStore;
 pub use safety::SafetyStore;
 pub use settings::SettingsStore;

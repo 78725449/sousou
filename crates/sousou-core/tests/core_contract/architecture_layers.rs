@@ -1054,7 +1054,6 @@ fn features_do_not_import_sibling_features() {
 const TOO_MANY_ARGS_ALLOW_WHITELIST: &[(&str, usize)] = &[
     ("crates/sousou-bot/src/collector.rs", 1),
     ("crates/sousou-bot/src/handlers/orchestrator_subbots.rs", 1),
-    ("crates/sousou-core/src/traits/storage/payments.rs", 1),
     ("crates/sousou-core/src/trend.rs", 1),
     ("crates/sousou-core/src/user.rs", 1),
     ("crates/sousou-storage/src/memory/mod.rs", 1),

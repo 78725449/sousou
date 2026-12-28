@@ -23,24 +23,14 @@ impl PaymentsStore for MemoryStorage {
         Ok(self.payment_orders.get(order_id).map(|o| o.clone()))
     }
 
-    async fn update_payment_order_created(
-        &self,
-        order_id: &str,
-        trade_id: &str,
-        payment_url: &str,
-        receive_address: Option<&str>,
-        actual_amount_usdt: Option<f64>,
-        expires_at: Option<DateTime<Utc>>,
-        raw: &serde_json::Value,
-    ) -> Result<()> {
-        let _ = actual_amount_usdt;
-        if let Some(mut order) = self.payment_orders.get_mut(order_id) {
-            order.trade_id = Some(trade_id.to_string());
-            order.payment_url = Some(payment_url.to_string());
-            order.receive_address = receive_address.map(str::to_string);
+    async fn update_payment_order_created(&self, created: &PaymentOrderCreation<'_>) -> Result<()> {
+        if let Some(mut order) = self.payment_orders.get_mut(created.order_id) {
+            order.trade_id = Some(created.trade_id.to_string());
+            order.payment_url = Some(created.payment_url.to_string());
+            order.receive_address = created.receive_address.map(str::to_string);
             order.status = "pending".to_string();
-            order.raw_create = Some(raw.clone());
-            order.expires_at = expires_at;
+            order.raw_create = Some(created.raw.clone());
+            order.expires_at = created.expires_at;
         }
         Ok(())
     }
