@@ -134,6 +134,9 @@
 
 ## 10. 协作规则
 
+- **对齐类工作先读清单**：`docs/alignment-checklist.md` 是「标准要求了、代码还没做到」的对账台账。做「按标准对齐 / 规范整改」前先看它，**不要临时扫代码库**；改完一行就把状态改掉。**台账不是标准**——它不新增约束，条目可以缓、可以不做。
+- **分清「标准改」还是「代码补」**：发现标准说 X、代码做 Y 时，先判断哪边对——标准对 → 列进台账改代码；代码对 → 直接改标准并在台账留一行。两者不许混在同一次重构里当理由。**标准只写真正必须守的，不为对齐而加规则**。
+- **多窗口并行**：`git add` 前先看 `git status` 有没有**别人的**未暂存改动；只 add 自己的路径（不要 `git add -A`）；提交前 `git pull --rebase` 再推。
 - 功能开发从 `main` 开 `feat/...` 或 `refactor/...`；`main` 只接受已验证提交。
 - commit：`<type>(<scope>): <summary>`，scope 用 crate 名或 `R-xx`，例如 `refactor(algo): R-10 introduce VerticalProfile trait`。
 - 不改写已推送历史；禁止 `git push --force` 到 `main`。

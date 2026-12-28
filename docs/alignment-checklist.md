@@ -1,0 +1,120 @@
+# 对齐清单（标准 ↔ 代码）
+
+> **状态**：现行（2026-12-28 建）。**这是台账，不是标准。**
+> 它**只记录** `docs/code-quality-standard.md` 里已经写明的条款与当前代码的差距：
+> **不新增任何约束，不扩大标准的适用范围，不作「必须做到」的承诺。**
+> 条目可以缓、可以不做（写清理由标 `❌`）；标准本身才是约束，本表只是它的对账记录。
+> **作用**：`docs/code-quality-standard.md` 里「要求了、但代码还没做到」的每一件事的**唯一清单**。
+> 做对齐类工作前先读本文，**不要临时扫描代码库**。
+> 改完一行就把状态改成 ✅（或删行）；新发现的缺口加一行，**不要只在提交说明里写**。
+
+## 怎么用
+
+- 每行 = 一个可验收的缺口；`状态` 用四个：`⏳ 待做` / `✅ 已做` / `⏸️ 建议不做（待拍板）` / `❌ 不做（写明理由）`。
+- **`谁做` 列**：两窗口并行时避免撞车（`任意` / `窗口 A` / `窗口 B`）。
+- 改完勾 ✅ 后**不删行**（保留痕迹），下次复核看 ✅ 的行是否还成立。
+- 来源优先写**标准条款号**（§x.y）或 **TD 编号**，不写「我觉得」。
+
+## 一、守卫白名单的剩余缺口（`architecture_layers.rs`）
+
+白名单「只减不增」的机制：每条守卫都断言「名单里的违规仍存在」（`stale` 检查），
+修好一项忘删就红。**当前未清零的只有两张**：
+
+| # | 条款 | 白名单（文件） | 剩余 | 状态 | 谁做 |
+|---|---|---|---|---|---|
+| A-01 | §5.3 T2 测试块不在文件末尾 | `KNOWN_TEST_MODULE_IN_MIDDLE` | **7** | ⏳ | 任意 |
+| A-02 | §3.6 能力层只用窄端口（不拿 `ctx.engine()`） | `ENGINE_IN_FEATURES_WHITELIST` | **2** | ⏳ | 任意 |
+
+**已清零（`&[]`，仅留作记录，不要回填）**：`MISSING_MODULE_HEADER`（§5.1）、
+`NAME_REPEATS_DIR_WHITELIST`（§5.4）、`KNOWN_UPWARD_IMPORTS`、`FEATURE_SIBLING_IMPORTS_WHITELIST`（§4）、
+`TOO_MANY_ARGS_ALLOW_WHITELIST`（§5.3 T4）。
+
+### A-01 明细：7 个 T2 文件（`#[cfg(test)] mod` 后面还有生产代码）
+
+| 文件 | 总行 | 测试块起始 | 备注 |
+|---|---|---|---|
+| `crates/sousou-bot/src/handlers/mod.rs` | 80 | 27 | 小，挪到末尾即可 |
+| `crates/sousou-bot/src/features/system/mod.rs` | 77 | 48 | 小，挪到末尾即可 |
+| `crates/sousou-algo/src/video_vertical.rs` | 400 | 320 | 挪到末尾即可 |
+| `crates/sousou-admin/src/console/mod.rs` | 774 | 678 | 挪到末尾即可 |
+| `crates/sousou-core/src/ads.rs` | 710 | 524 | 挪到末尾即可 |
+| `crates/sousou-core/src/models.rs` | 2443 | 707 | 测试后有 1700 行生产代码 → 大概率要**按域拆**（§5.3 T2「挪不动就按域拆」） |
+| `crates/sousou-index/src/lexical.rs` | 1306 | 66 | 测试块在 66 行、后面 1200 行生产 → 要按域拆 |
+
+### A-02 明细：2 个还在用 `ctx.engine()` 的能力文件
+
+| 文件:行 | 调用 | 应改为 |
+|---|---|---|
+| `crates/sousou-bot/src/features/search/actions.rs:95` | `env.ctx.engine().build_peer_preview_for(...)` | `CapabilityContext` 加窄口方法 |
+| `crates/sousou-bot/src/features/search/service.rs:135` | `ctx.engine().search(req.clone())` | `CapabilityContext` 加窄口方法（`search()`） |
+
+> 这是**代码补**（标准对、代码没做到），不是标准改。
+
+## 二、TD-020 / TD-022 的收尾项（**候选，非必须**）
+
+> ⚠️ **这一节的每一项都是「加约束」的选项，不是义务。**
+> 标准只写真正必须守的；**不为「对齐」而给每条规则都配守卫**——守卫少而准 > 守卫多而弱。
+> 下面的 `⏳` 是「还没决定要不要做」，不是「已承诺要做」。
+
+| # | 条款 / TD | 现状 | 判断 | 状态 |
+|---|---|---|---|---|
+| B-01 | §5.4「版本号不许进代码名」 | 名字已改完；**守卫未加** | 收益有限（改名已完成）；建议不做——一年后没人会再写 `_v5` | ⏸️ 建议不做 |
+| B-02 | §3.3「端口域顺序一致」 | 无守卫（四处 mod 顺序无断言） | 纯可读性、不改行为；建议不做——守卫只能报「顺序不对」，收益太低 | ⏸️ 建议不做 |
+| B-03 | TD-020 | `rust-toolchain.toml` 不存在 | 只在多机协作时有用（本地已有固定 rustc）；**可选** | ⏳ 候选 |
+| B-04 | TD-020 | CI 只 `node --check` 2/21 个 JS 文件 | 建议做：一行 `find` 覆盖其余 19 个，零新概念 | ⏳ 待做（小） |
+| B-05 | TD-020 | 没有白名单「总览」 | 本表 + `core_contract` 输出已够看；建议不做 | ⏸️ 建议不做 |
+
+> 判据一句话：**守卫要减少真实的出错概率**。只报「风格不对」的守卫不加——
+> 那类事用 review 和本清单管，不要写成测试。
+
+**已关闭（2026-12-28）**：CI 扩面（`workspace` job：`cargo check --workspace --all-targets`
++ `cargo test --workspace` + `core_contract` 32 条守卫）、storage 按域拆、algo `pipeline/` 拆、
+admin `routes/` 拆、§3.3 广告域 `ads/` 目录。
+
+## 三、业务技术债（`docs/tech-debt.md` 的 TD 条目，不重复展开）
+
+只列**状态不是「已关闭」**的，详情回 `docs/tech-debt.md`：
+
+| TD | 一句话 | 状态 |
+|---|---|---|
+| TD-001 | 收录审核 BOT 能力 vs 榜单「收益功能」能力未统一 | ⏳ |
+| TD-004 | 榜单「受益人」的收益归属映射未完整实现 | ⏳ |
+| TD-006 | 视频榜候选 2000 条有界窗口 | ⏳ |
+| TD-012 | itboy 式完整群管能力未接入执行层 | ⏳ |
+| TD-017 | SOSO 剩余收益源与广告变现链路 | ⏳ |
+| TD-018 | 广告产品模型与 SOSO 实测标准层偏离 | ⏳ |
+| TD-019 | 关键词排名统一流量特征与动态定价未校准 | ⏳ |
+| TD-021 | 能力插件三契约的 ④中性结果 / ⑤会话字段 两项 | ⏳ |
+| TD-008 / 009 / 014 / 015 | 挂起（需外部条件或用户拍板） | ⏸️ 挂起 |
+
+## 四、标准改 vs 代码补（改对齐时先问这一个问题）
+
+发现「标准说 X、代码做 Y」时，**先判断是哪边对**，再动：
+
+| 判断 | 动作 | 例 |
+|---|---|---|
+| **标准对，代码没做到** | 列入上面 A / B 表（⏳），**改代码** | A-01（T2 7 文件）、A-02（engine 2 文件） |
+| **代码对，标准写错了/过时** | 直接改标准 + 在本表留一行「标准改」痕迹 | 2026-12-28 改的 5 处：`models.rs` 无逻辑 / core 不读 env / `engine.rs` 不改 / 行映射不跨域 / §3.3 域粒度 |
+| **两边都不对** | 先写一页方案，**问用户**，不开工 | — |
+
+**不许**把「标准改」混进代码重构里当理由（反之亦然）——两种都写清是哪一种。
+
+## 五、复核方式（每次对齐类工作开始/结束各跑一次）
+
+```bash
+# 白名单当前剩余条数（应只降不升）
+cargo nextest run --offline -p sousou-core --test core_contract
+# A-01 / A-02 / B-01 / B-02 的现状
+grep -n "const KNOWN_TEST_MODULE_IN_MIDDLE" -A 10 crates/sousou-core/tests/core_contract/architecture_layers.rs
+grep -n "const ENGINE_IN_FEATURES_WHITELIST" -A 4 crates/sousou-core/tests/core_contract/architecture_layers.rs
+```
+
+## 六、这份清单**不做什么**
+
+- **不加标准**：清单里的一切都必须能在 `code-quality-standard.md` 找到对应条款；找不到的写进 `docs/tech-debt.md`，不在这里发明规矩。
+- **不催活**：`⏳` 意思是「还可以做」，不是「今天要做」。没有被指派就不动。
+- **不筛人**：没有优先级排序，也没有「必须完成」的总量承诺——做不做由当时的需要和用户拍板决定。
+
+## 最后更新
+
+2026-12-28（建表；A-01 7 / A-02 2；B 节改成「候选，非必须」）
