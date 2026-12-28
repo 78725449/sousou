@@ -43,7 +43,17 @@ pub async fn cached_query_vector(emb: Arc<dyn Embedder>, text: &str) -> Option<V
         }
     };
     if spawn {
+        // 守卫：spawn 出去的任务可能整个被取消 / 运行时被销毁（测试、进程退出），
+        // 那样任务里的 `remove` 永远不会执行 —— 这个 key 会永远留在 inflight 里，
+        // 之后同文本查询每次都等满超时拿 None（丢向量分项）。Drop 兜底保证一定清掉。
+        struct InflightGuard(String);
+        impl Drop for InflightGuard {
+            fn drop(&mut self) {
+                QUERY_VECTORS_INFLIGHT.lock().remove(&self.0);
+            }
+        }
         let bg_key = key.clone();
+        let guard = InflightGuard(bg_key.clone());
         tokio::spawn(async move {
             let result = QUERY_EMBED_POOL.run(emb.embed_query(&bg_key)).await.ok();
             if let Some(v) = result {
@@ -53,7 +63,7 @@ pub async fn cached_query_vector(emb: Arc<dyn Embedder>, text: &str) -> Option<V
                 }
                 cache.insert(bg_key.clone(), Arc::new(v));
             }
-            QUERY_VECTORS_INFLIGHT.lock().remove(&bg_key);
+            drop(guard);
         });
     }
     let deadline = Instant::now() + QUERY_VECTOR_TIMEOUT;
@@ -230,5 +240,33 @@ mod query_vector_tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(cached_query_vector(slowish.clone(), "迟到测试 三").await.is_some(), "cached when it arrived");
         assert_eq!(slowish.calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// 回归：正在飞行的 key 若随运行时一起被取消（测试 runtime 销毁 / 任务 abort），
+    /// 不能永久留在 inflight 里 —— 否则此后同文本查询每次都等满 1.5s 超时、拿不到向量。
+    #[test]
+    fn cancelled_inflight_query_is_released_and_a_later_call_re_embeds() {
+        let stalled = Arc::new(Slow { delay: Duration::from_secs(30), calls: AtomicUsize::new(0) });
+        // 起一个独立运行时，让后台嵌入任务随它一起被销毁（模拟另一条测试结束）。
+        let stalled_for_rt = stalled.clone();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            // 超时返回 None；此时后台任务仍在跑（key 在 inflight 里）。
+            assert!(cached_query_vector(stalled_for_rt, "取消测试 四").await.is_none());
+        });
+        // runtime 被销毁 → spawn 的任务被取消 → Drop guard 必须清掉 inflight key。
+        drop(rt);
+        // 新运行时里再查同文本：必须重新发起嵌入，而不是被永久 inflight 卡住到超时。
+        let fast = Arc::new(Slow { delay: Duration::from_millis(1), calls: AtomicUsize::new(0) });
+        let rt2 = tokio::runtime::Runtime::new().unwrap();
+        rt2.block_on(async {
+            let started = std::time::Instant::now();
+            assert!(cached_query_vector(fast.clone(), "取消测试 四").await.is_some());
+            assert!(
+                started.elapsed() < Duration::from_millis(500),
+                "no 1.5s stall: inflight key was released"
+            );
+            assert_eq!(fast.calls.load(Ordering::SeqCst), 1);
+        });
     }
 }
