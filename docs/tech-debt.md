@@ -270,3 +270,27 @@
   fixture `manual-menu-v5.json`、`LEXICAL_MAPPING_VERSION = 5`、analyzer profile 名（`jieba_v1` 等，数据值）。
 - **待办**：可以加一条守卫（扫 `crates/**/*.rs` 的文件名与标识符，`_v[0-9]+` 只允许白名单里的
   数据常量/fixture）——本轮未加。
+
+## TD-023 安全词表 / `SafetySentinel` 双份实现（已关闭：2026-12-28 唯一实现）
+
+- **状态**：已解决（2026-12-28）
+- **位置**：原 `crates/sousou-algo/src/keywords.rs`、`crates/sousou-algo/src/video_vertical.rs`、
+  `crates/sousou-core/src/queries.rs`
+- **背景**：安全策略曾是「algo 一份实现 + core 一份**手写等价副本**」：
+  - `sousou-algo::keywords`（`KeywordSets` 词表 + `gambling_score`/`fraud_hits`/`find_term` …）
+  - `sousou-algo::video_vertical`（`SafetySentinel` / `explicit_minor_age` / `infer_nsfw_content`）
+  - `sousou-core::queries` 手写拷贝 `explicit_minor_age` / `infer_nsfw_content` / `is_safe_keyword`
+    + 硬编码词表常量 —— **后台改词表（`admin/console/keywords.rs` 写 `app_settings`、
+    `sousou-server/src/main.rs` 启动 `replace`）后，core 这份仍读默认值**（热搜/发现过滤用旧词表）。
+    这违反了「唯一实现」，且是安全策略分叉。
+- **处理（2026-12-28）**：全部统一到 `crates/sousou-core/src/safety.rs`
+  （词表 + `SafetySentinel` + `explicit_minor_age` + `infer_nsfw_content` + `is_safe_keyword`；
+  `explicit_minor_age` 改为手写扫描以让 core 不依赖 regex，语义与 algo 原实现等价）。
+  删除 `sousou-algo/src/keywords.rs`，`video_vertical.rs` 去掉安全实现与转出；
+  `admin`/`crawler`/`index`/`server`/`bot` 的引用全部改指 `sousou_core::safety`。
+- **守卫**：`stage5_governance::safety_wordlists_and_sentinel_have_a_single_implementation`
+  （这些定义只许出现在 core/src/safety.rs）。
+- **顺带（A-4）**：handlers 直接写 storage 的 3 处收进 features 写入口
+  （`features::system::upsert_user_profile` / `set_document_reactions` / `add_document_reactions`），
+  视图层写 helper `result_views::ads::store_keyword_tokens` 挪到 `features::ads::keywords`；
+  新增守卫 `handlers_do_not_write_storage_directly`。明细见 `docs/alignment-checklist.md` A-04 / A-05。

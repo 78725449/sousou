@@ -484,6 +484,8 @@ pub trait XxxRepository: Send + Sync {
 | 端口 trait 与实现混在一个文件 | 端口进 `ports.rs` / `traits/`，实现各自成文件 |
 | 编排里写算法或 SQL | 算法进阶段文件，SQL 进适配层 |
 | 视图层读 storage | 数据由 action 层查好传入 |
+| 视图层写 storage（写 helper 放错层） | 写方法收进 `features` 写入口（§4.7 A-4） |
+| 同一安全规则两份声明（词表/`SafetySentinel`） | 唯一实现 `sousou_core::safety`，其它 crate 只 `use` |
 | `features/` 直接 `use crate::handlers::*` | 用 `crate::context::CapabilityContext` |
 | 用 `#[allow]` 掩盖结构问题 | 结构性问题用结构解法（request struct / 拆文件） |
 | 两个后端不同构（同域不同名 / 不同序） | 同名、同序、同构 |
@@ -546,6 +548,7 @@ pub trait XxxRepository: Send + Sync {
 | 文件名不复述父目录 | `module_file_names_do_not_repeat_the_directory`（§5.4） |
 | 每个源文件有 `//!` 文件头 | `every_source_file_starts_with_module_comment`（§5.1） |
 | `features/a` 不 import `features/b` 内部 | `features_do_not_import_sibling_features`（§4） |
+| `handlers/` 不直接写 storage（§4 A-4） | `handlers_do_not_write_storage_directly` |
 | 不用 `#[allow(clippy::too_many_arguments)]` 掩盖 | `too_many_arguments_allows_do_not_grow`（§5.3 T4） |
 | 参数不超 7 个（含裸写，不看 `#[allow]`） | CI `workspace` job：`cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::too_many_arguments`（§5.3 T4） |
 | `AGENTS.md` / `PROJECT_STATE.md` 保持常驻小体量 | `always_loaded_rule_files_stay_small` |

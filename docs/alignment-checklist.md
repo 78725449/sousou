@@ -25,6 +25,8 @@
 | A-01 | §5.3 T2 测试块不在文件末尾 | `KNOWN_TEST_MODULE_IN_MIDDLE` | **0** | ✅ 2026-12-28 | — |
 | A-02 | §3.6 能力层只用窄端口（不拿 `ctx.engine()`） | `ENGINE_IN_FEATURES_WHITELIST` | **0** | ✅ 2026-12-28 | — |
 | A-03 | §5.3 T4 参数 >7（**裸写**，不看 `#[allow]`） | clippy `too_many_arguments` | **0**（原 19） | ✅ 2026-12-28 | — |
+| A-04 | §4 A-4 handlers 不直接写 storage | `handlers_do_not_write_storage_directly`（新守卫） | **0**（原 3 处 + 视图层 1 个写 helper） | ✅ 2026-12-28 | — |
+| A-05 | 「唯一实现」安全词表 / `SafetySentinel` | `safety_wordlists_and_sentinel_have_a_single_implementation`（新守卫） | **0**（原 2 份：algo + core 副本） | ✅ 2026-12-28 | — |
 
 **已清零（`&[]`，仅留作记录，不要回填）**：`MISSING_MODULE_HEADER`（§5.1）、
 `KNOWN_TEST_MODULE_IN_MIDDLE`（§5.3 T2）、`NAME_REPEATS_DIR_WHITELIST`（§5.4）、
@@ -70,6 +72,39 @@
 并补上真正的检查落点：CI `workspace` job 加一条**单 lint** 步骤
 `cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::too_many_arguments`
 （不是全量 clippy——仓库基线还有数百条风格警告，已宣告不做）。
+
+### A-04 明细（✅ 2026-12-28，handlers 写库收口到 features）
+
+`docs/backend-layering-contract.md` §4.7 第 12 条（2026-12-27 立的 A-4）写着 handlers 不得直接写 storage，
+但代码有 3 处没跟上、且没守卫：
+
+- `handlers/message_profile.rs` 的 `storage.upsert_user_profile` → `features::system::upsert_user_profile`
+- `handlers/reactions.rs` 的两处 `set_document_reactions` / `add_document_reactions`
+  → `features::system::set_document_reactions` / `add_document_reactions`
+- 顺带把放在视图层的写 helper `result_views::ads::store_keyword_tokens`（写 `query_tokens`）
+  挪到 `features::ads::keywords::store_keyword_tokens`（视图层不写 storage）
+
+补守卫 `handlers_do_not_write_storage_directly`：扫 `handlers/` 生产代码里的 `storage.<写动词>`
+（`put_`/`upsert_`/`record_`/`save_`/`delete_`/`insert_`/`set_`/`update_`/`create_`/`remove_`/
+`add_`/`incr_`/`complete_`/`finish_`/`replace_` 前缀）；读方法不受限；`tests.rs` 等测试文件排除。
+
+### A-05 明细（✅ 2026-12-28，安全词表 / `SafetySentinel` 唯一实现）
+
+原来是「algo 一份实现 + core 一份**手写等价副本**」：
+
+- `sousou-algo::keywords`（`KeywordSets` 词表、`gambling_score`、`fraud_hits`、`find_term` …）
+- `sousou-algo::video_vertical`（`SafetySentinel`、`explicit_minor_age`、`infer_nsfw_content`）
+- `sousou-core::queries` 手写拷贝了一份 `explicit_minor_age` / `infer_nsfw_content` / `is_safe_keyword`
+  和硬编码词表 —— **管理员在后台改词表后，core 这份还读默认值**（热搜/发现过滤用旧词表）。
+
+2026-12-28 统一到 `crates/sousou-core/src/safety.rs`（唯一实现）：
+
+- 词表 + 风险评分 + `SafetySentinel` + `explicit_minor_age` + `infer_nsfw_content` + `is_safe_keyword`
+  全部收进 `sousou_core::safety`；`explicit_minor_age` 改为手写扫描（core 不依赖 regex，语义等价）。
+- 删除 `sousou-algo/src/keywords.rs` 与 `video_vertical` 的安全实现，`algo` 不再转出安全符号；
+  `admin` / `crawler` / `index` / `server` / `bot` 的引用全部改指 `sousou_core::safety`。
+- 守卫 `safety_wordlists_and_sentinel_have_a_single_implementation`（`stage5_governance.rs`）：
+  这些定义只许出现在 `core/src/safety.rs`，其它 crate 出现同名 `pub struct/fn/const` 即红。
 
 > ⚠️ **这一节的每一项都是「加约束」的选项，不是义务。**
 > 框架是软的；**不为「对齐」而给每条规则都配守卫**——守卫少而准 > 守卫多而弱。
@@ -128,6 +163,9 @@ grep -n "const KNOWN_TEST_MODULE_IN_MIDDLE" -A 10 crates/sousou-core/tests/core_
 grep -n "const ENGINE_IN_FEATURES_WHITELIST" -A 4 crates/sousou-core/tests/core_contract/architecture_layers.rs
 # A-03：裸写超参的检查（应 0 命中；CI workspace job 也跑这条）
 cargo clippy --offline --workspace --all-targets -- -A clippy::all -D clippy::too_many_arguments
+# A-04 / A-05：两条新守卫在 core_contract 里（同上面的守卫跑法即可）
+cargo nextest run --offline -p sousou-core --test core_contract handlers_do_not_write_storage_directly
+cargo nextest run --offline -p sousou-core --test core_contract safety_wordlists_and_sentinel_have_a_single_implementation
 ```
 
 ## 六、这份清单**不做什么**

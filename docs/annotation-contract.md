@@ -71,7 +71,7 @@
 - 契约：`Annotator { id, version, keys(), annotate(ctx) -> Vec<Annotation> }`，纯函数、可批量；`ctx` 含内容（`IndexedDocument`）或主体 + 上下文（如 `duplicate`）。
 - 第一批规则标注器（全部 source=rule）：
   - **Facts**：doc_kind / media_kind / published_at / has_media / media_codes / source_peer_id；
-  - **Safety**：读 `gate_reason`（safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad·promotion·cross_posted_ad / policy）+ 文本阈值（keywords::gambling_score / fraud_hits / is_keyword_stuffed）+ `is_nsfw`；
+  - **Safety**：读 `gate_reason`（safety_redline / csam / gambling / fraud / keyword_stuffing / low_value_noise / lure_ad·promotion·cross_posted_ad / policy）+ 文本阈值（`sousou_core::safety` 的 gambling_score / fraud_hits；`is_keyword_stuffed` 在 algo 的 quality）+ `is_nsfw`；
   - **VideoQuality**：`video_vertical::evaluate_video_quality` → lure / short_preview（仅 Video）；
   - **Relation**：`duplicate`（调用方传入跨频道重复判定）；`content_cluster_id` 由 simhash 生成（非 0 时）；
   - **Peer**：is_nsfw → adult；impersonation_risk → impersonation；门禁/审核 reason → 对应 safety 标注。

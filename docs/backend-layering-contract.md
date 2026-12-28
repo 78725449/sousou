@@ -110,7 +110,13 @@
     - `features::search::service::finish_search_task(storage, ...)`（complete search task）
     - `features::search::service::record_event(storage, event)`（record traffic event）
     - `features::search::service::put_query_token(storage, token, query)`
+    - `features::system::upsert_user_profile(storage, profile)`（写用户展示资料，2026-12-28 补齐）
+    - `features::system::set_document_reactions(storage, doc_id, total)` / `add_document_reactions(storage, doc_id, delta)`（reaction 计数，2026-12-28 补齐）
     - 新增业务写路径时先在 features 层留 pub helper，再让 handler 调它。
+    - **守卫**：`architecture_layers::handlers_do_not_write_storage_directly`（2026-12-28 补）——
+      扫 `handlers/` 生产代码里 `storage.<写动词>`（`put_`/`upsert_`/`record_`/`save_`/`delete_`/
+      `insert_`/`set_`/`update_`/`create_`/`remove_`/`add_`/`incr_`/`complete_`/`finish_`/`replace_` 前缀）；
+      读方法不受限（handlers 读库正常）。
 
 ## 5. 能力插件统一骨架
 
