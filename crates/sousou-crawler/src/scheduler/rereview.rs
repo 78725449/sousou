@@ -138,7 +138,7 @@ impl ThreeChannelCrawler {
         let card = format!("{} {}", peer.title, peer.about);
         let mut is_adult = peer.is_nsfw;
         if !is_adult
-            && sousou_algo::infer_nsfw_content(&card, &sousou_algo::extract_media_codes(&card))
+            && sousou_core::safety::infer_nsfw_content(&card, &sousou_algo::extract_media_codes(&card))
             && self.engine.storage().set_peer_nsfw(peer.id, true).await.unwrap_or(false)
         {
             is_adult = true;

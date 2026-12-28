@@ -9,7 +9,10 @@
 //! Stage 2 is an optional LLM review (`ai_review`) for whatever stage 1 lets through.
 
 use regex::Regex;
-use sousou_algo::{keywords, SafetySentinel};
+use sousou_core::safety::{
+    current, find_term, fraud_hits, gambling_score, SafetySentinel,
+    FRAUD_THRESHOLD, GAMBLING_THRESHOLD,
+};
 use std::sync::LazyLock;
 
 /// Phone numbers and messenger ids in a description: "电话微信 19870051683", "vx: abc_123".
@@ -146,11 +149,6 @@ impl LanguageScope {
         }
     }
 }
-
-// 内容风险评分统一由 `sousou_algo::keywords` 提供；这里保留 re-export 供审核后台与既有调用。
-pub use sousou_algo::keywords::{
-    fraud_hits, gambling_score, is_harmful_ad, FRAUD_THRESHOLD, GAMBLING_THRESHOLD,
-};
 
 /// Directory-style names are only treated as link farms below this size.
 pub const SPAM_DIRECTORY_MAX_MEMBERS: i32 = 2000;
@@ -334,7 +332,7 @@ fn gate_gray_industry(title: &str) -> GateStep {
     // name counts: whole networks paste one cross-promotion block ("求职甩人 @x …") into
     // every description, and an ad in the description no more makes a channel 灰产 than a
     // casino ad makes a news channel a casino. Descriptions are left to the AI reviewers.
-    let gray_term = keywords::find_term(&title.to_lowercase(), &keywords::current().gray_industry).map(str::to_string);
+    let gray_term = find_term(&title.to_lowercase(), &current().gray_industry).map(str::to_string);
     let check = rule_check(
         "gray_industry",
         "灰产名称",
@@ -350,7 +348,7 @@ fn gate_gray_industry(title: &str) -> GateStep {
 
 /// 门禁 6：名称/简介里的禁词。
 fn gate_name_block(card: &str) -> GateStep {
-    let name_block_term = keywords::find_term(&card.to_lowercase(), &keywords::current().name_block).map(str::to_string);
+    let name_block_term = find_term(&card.to_lowercase(), &current().name_block).map(str::to_string);
     let check = rule_check(
         "name_block",
         "名称禁词",
@@ -435,8 +433,8 @@ fn gate_spam_directory(sample: &PeerSample, card: &str) -> Option<GateStep> {
     if sample.member_count >= SPAM_DIRECTORY_MAX_MEMBERS {
         return None;
     }
-    let k = keywords::current();
-    let spam_term = keywords::find_term(&card.to_lowercase(), &k.spam_directory).map(str::to_string);
+    let k = current();
+    let spam_term = find_term(&card.to_lowercase(), &k.spam_directory).map(str::to_string);
     let spam_hit = spam_term.is_some();
     let check = rule_check(
         "spam_directory",
@@ -576,6 +574,7 @@ pub fn username_rank(p: &sousou_core::TgPeer) -> (bool, usize, usize, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sousou_core::safety::is_harmful_ad;
     use sousou_core::PEER_STATUS_INDEXED;
 
     fn sample(title: &str, about: &str, msgs: &[&str]) -> PeerSample {

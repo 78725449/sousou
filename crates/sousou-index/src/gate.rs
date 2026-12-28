@@ -1,10 +1,7 @@
 //! 价值门禁：广告/推广/诱导判定与 `GateDecision` / `GateReason`。
 
-use sousou_algo::{
-    is_keyword_stuffed,
-    keywords::{self, FRAUD_THRESHOLD, GAMBLING_THRESHOLD},
-    SafetySentinel,
-};
+use sousou_algo::is_keyword_stuffed;
+use sousou_core::safety::{self, SafetySentinel, FRAUD_THRESHOLD, GAMBLING_THRESHOLD};
 use sousou_core::{DocKind, IndexedDocument, Result, SousouError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,10 +121,10 @@ impl ValueGate {
         let text = format!("{} {}", doc.title, doc.body);
 
         // 2. 有害内容只分类 + 默认隐藏，始终保留数据行供后续特征聚类与人工翻开关。
-        if keywords::gambling_score(&text) >= GAMBLING_THRESHOLD {
+        if safety::gambling_score(&text) >= GAMBLING_THRESHOLD {
             return GateDecision::Hidden(GateReason::Gambling);
         }
-        if keywords::fraud_hits(&text) >= FRAUD_THRESHOLD {
+        if safety::fraud_hits(&text) >= FRAUD_THRESHOLD {
             return GateDecision::Hidden(GateReason::Fraud);
         }
         if is_keyword_stuffed(&doc.body) || is_keyword_stuffed(&text) {
@@ -197,7 +194,7 @@ fn safety_hit(doc: &IndexedDocument) -> Option<(GateReason, String)> {
 pub fn is_lure_ad(text: &str) -> bool {
     let lower = text.to_lowercase();
     let has_join = lower.contains("t.me/+") || lower.contains("t.me/joinchat") || ["加群", "进群", "入群"].iter().any(|w| lower.contains(w));
-    if !has_join || keywords::find_term(&lower, &keywords::current().ad_lure).is_none() {
+    if !has_join || safety::find_term(&lower, &safety::current().ad_lure).is_none() {
         return false;
     }
     let own_text: usize = lower
@@ -213,7 +210,7 @@ pub fn is_lure_ad(text: &str) -> bool {
 /// do not count.
 pub fn is_promotion(text: &str, own_username: Option<&str>) -> bool {
     let lower = text.to_lowercase();
-    if keywords::find_term(&lower, &keywords::current().ad_marker).is_some() {
+    if safety::find_term(&lower, &safety::current().ad_marker).is_some() {
         return true;
     }
     let targets = external_targets(&lower, own_username);

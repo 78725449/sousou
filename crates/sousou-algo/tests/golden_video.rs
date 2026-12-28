@@ -4,11 +4,9 @@
 //! generalization (R-10..R-13). If a refactor changes any value here, the
 //! `VERTICAL_PROFILE=video` baseline has been broken.
 
-use sousou_algo::{
-    compute_media_fingerprint, evaluate_video_quality, extract_media_codes, infer_nsfw_content,
-    SafetySentinel,
-};
+use sousou_algo::{compute_media_fingerprint, evaluate_video_quality, extract_media_codes};
 use sousou_core::{DocKind, MediaMeta};
+use sousou_core::safety::{infer_nsfw_content, SafetySentinel};
 
 fn meta(
     duration_secs: Option<u32>,

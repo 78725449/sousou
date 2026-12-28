@@ -47,8 +47,8 @@ impl FilterPolicy {
                 .filter(|c| !c.is_whitespace())
                 .collect();
             let minor_age_signal =
-                crate::video_vertical::explicit_minor_age(&compact).is_some()
-                    || crate::video_vertical::SafetySentinel::needs_age_review(&age_text).is_some();
+                sousou_core::safety::explicit_minor_age(&compact).is_some()
+                    || sousou_core::safety::SafetySentinel::needs_age_review(&age_text).is_some();
             let decision = VisibilityPolicy::evaluate(&VisibilityInput {
                 surface: "search",
                 doc,

@@ -8,7 +8,7 @@ use sousou_core::action::{
 };
 use sousou_core::ids::ActionId;
 use sousou_core::*;
-use sousou_algo::SafetySentinel;
+use sousou_core::safety::SafetySentinel;
 use sousou_crawler::SnowballTarget;
 
 use crate::actions::{

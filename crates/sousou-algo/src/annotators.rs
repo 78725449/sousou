@@ -11,7 +11,7 @@
 //! - 主体审核结论来源必须可区分：规则 = Rule，AI = Model，人工 = Human；
 //!   同一批输出中高优先级（人工 > 规则 > 模型）覆盖低优先级。
 
-use crate::keywords::{self, FRAUD_THRESHOLD, GAMBLING_THRESHOLD};
+use sousou_core::safety::{self, FRAUD_THRESHOLD, GAMBLING_THRESHOLD};
 use crate::quality::{is_keyword_stuffed, QualityTier};
 use crate::video_vertical::evaluate_video_quality;
 use serde_json::{json, Value};
@@ -129,7 +129,7 @@ impl Annotator for SafetyAnnotator {
         }
         if !matches!(doc.doc_kind, DocKind::Channel | DocKind::Group | DocKind::Bot) {
             let text = format!("{} {}", doc.title, doc.body);
-            if keywords::gambling_score(&text) >= GAMBLING_THRESHOLD {
+            if safety::gambling_score(&text) >= GAMBLING_THRESHOLD {
                 push_doc(
                     &mut out,
                     &doc.doc_id,
@@ -138,7 +138,7 @@ impl Annotator for SafetyAnnotator {
                     json!({"rule": "keywords.gambling_score", "threshold": GAMBLING_THRESHOLD}),
                 );
             }
-            if keywords::fraud_hits(&text) >= FRAUD_THRESHOLD {
+            if safety::fraud_hits(&text) >= FRAUD_THRESHOLD {
                 push_doc(
                     &mut out,
                     &doc.doc_id,

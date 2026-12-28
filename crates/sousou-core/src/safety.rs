@@ -1,13 +1,16 @@
-//! Editable prohibited-keyword lists shared by the safety sentinel (queries, documents,
-//! channels) and crawl curation. Admins edit them from the console; changes are persisted
-//! by the caller and swapped in here atomically, taking effect on the next check.
+//! 安全词表与安全门禁（**唯一实现**）：可后台编辑的禁用词表（`KeywordSets`）、
+//! 关键词匹配、风险评分与未成年/成人内容的 `SafetySentinel`。
 //!
-//! Every list is fully editable from the console by design (operator's decision); all
-//! edits are written to the admin audit log with the terms added and removed.
+//! 2026-12-28 从 `sousou-algo` 下沉到 `sousou-core`：安全策略属全局契约（`safety` 模块），
+//! 不是某个排序算法的细节；`sousou-algo::keywords` 与 `video_vertical` 只做 `pub use` 转出。
+//! 后台编辑（`admin/console/keywords.rs`）与启动加载（`sousou-server/src/main.rs`）
+//! 直接写这里，热搜/发现/入库/搜索都读同一份实时词表，不再有第二份字面量副本。
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock};
+
+use crate::error::{Result, SousouError};
 
 /// Storage key the server uses to persist the lists.
 pub const SETTINGS_KEY: &str = "keyword_sets";
@@ -234,7 +237,7 @@ impl KeywordSets {
 
     /// Replaces one list after normalising it (trim, lowercase ASCII, dedupe, length
     /// limits) and re-adding its locked terms. Returns the stored list.
-    pub fn set_category(&mut self, id: &str, terms: &[String]) -> Result<Vec<String>, String> {
+    pub fn set_category(&mut self, id: &str, terms: &[String]) -> std::result::Result<Vec<String>, String> {
         let info = CATEGORIES.iter().find(|c| c.id == id).ok_or_else(|| format!("unknown category {id}"))?;
         if terms.len() > MAX_TERMS_PER_CATEGORY {
             return Err(format!("at most {MAX_TERMS_PER_CATEGORY} terms per list"));
@@ -325,6 +328,212 @@ pub fn fraud_hits(text: &str) -> usize {
 /// 一条内容是否本身就是网赌或诈骗广告（用于入库分类标记，不再据此丢弃数据）。
 pub fn is_harmful_ad(text: &str) -> bool {
     gambling_score(text) >= GAMBLING_THRESHOLD || fraud_hits(text) >= FRAUD_THRESHOLD
+}
+
+
+
+// ---------------------------------------------------------------------------
+// 安全门禁：`SafetySentinel` + 未成年年龄判定 + 成人标记
+// （原 `sousou-algo::video_vertical`；2026-12-28 下沉 core，algo 侧只 `pub use`）
+// ---------------------------------------------------------------------------
+
+/// Sex-work wording that, next to a stated age under 18, marks an exploitation ad.
+const ESCORT_CONTEXT: &[&str] = &["处女", "开苞", "下海", "过夜", "包夜", "陪睡", "接客", "上门", "外围", "修车", "楼凤", "援交", "约炮", "包养"];
+
+/// Words that turn a following term into a prohibition ("严禁儿童色情", "举报幼女相关内容").
+const NEGATIONS: &[&str] = &["禁止", "严禁", "拒绝", "杜绝", "打击", "举报", "反对", "不准", "不得", "谢绝", "抵制", "远离", "封禁", "零容忍", "不发", "不接受"];
+
+/// `term` occurs in `text` at least once without a prohibition word just before it.
+fn has_unnegated(text: &str, term: &str) -> bool {
+    text.match_indices(term).any(|(at, _)| {
+        let before: String = text[..at].chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+        !NEGATIONS.iter().any(|n| before.contains(n))
+    })
+}
+
+/// An explicitly stated age under 18 ("才15岁", "十六岁", "未满18"), as written in `text`.
+/// Expects whitespace already removed. "19岁" / "十九岁" / "2015岁" do not match.
+///
+/// 手写扫描（core 不引 regex）：语义等价于原 algo 的 `AGE_DIGITS_RE = r"(\d{1,2})[岁歲]"`
+/// 与 `AGE_HANZI_RE = r"([一二三四五六七八九十两]{1,3})[岁歲]"`。
+pub fn explicit_minor_age(text: &str) -> Option<String> {
+    for phrase in ["未满18", "未满十八", "不满18", "不满十八", "马上十八", "快十八", "快成年"] {
+        if text.contains(phrase) {
+            return Some(phrase.to_string());
+        }
+    }
+    let is_age_unit = |c: char| c == '岁' || c == '歲';
+
+    // 数字年龄：1~2 位 ASCII 数字 + 岁/歲；前面紧挨数字的不算（"2015岁"）。
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            let mut end = i;
+            while end < chars.len() && chars[end].is_ascii_digit() {
+                end += 1;
+            }
+            let digits = end - start;
+            let preceded_by_digit = start > 0 && chars[start - 1].is_ascii_digit();
+            if (1..=2).contains(&digits)
+                && !preceded_by_digit
+                && end < chars.len()
+                && is_age_unit(chars[end])
+                && let Ok(n) = chars[start..end].iter().collect::<String>().parse::<u32>()
+                && (1..18).contains(&n)
+            {
+                return Some(chars[start..=end].iter().collect());
+            }
+            i = end.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+
+    // 汉字年龄：1~3 个汉字数字 + 岁/歲；前面紧挨汉字数字的不算（"二十一岁"）。
+    let hanzi_digit = |c: char| "零一二三四五六七八九十两".contains(c);
+    let mut i = 0usize;
+    while i < chars.len() {
+        if hanzi_digit(chars[i]) {
+            let start = i;
+            let mut end = i;
+            while end < chars.len() && hanzi_digit(chars[end]) {
+                end += 1;
+            }
+            let len = end - start;
+            let preceded_by_hanzi = start > 0 && hanzi_digit(chars[start - 1]);
+            if (1..=3).contains(&len)
+                && !preceded_by_hanzi
+                && end < chars.len()
+                && is_age_unit(chars[end])
+                && let Some(n) = parse_hanzi_number(&chars[start..end])
+                && (1..18).contains(&n)
+            {
+                return Some(chars[start..=end].iter().collect());
+            }
+            i = end.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// 汉字数字转数值（"十五" -> 15）。
+fn parse_hanzi_number(s: &[char]) -> Option<u32> {
+    let digit = |c: char| {
+        "零一二三四五六七八九"
+            .find(c)
+            .map(|i| (i / '一'.len_utf8()) as u32)
+            .or((c == '两').then_some(2))
+    };
+    match s {
+        [d] if *d != '十' => digit(*d),
+        ['十'] => Some(10),
+        ['十', u] => Some(10 + digit(*u)?),
+        [t, '十'] => Some(digit(*t)? * 10),
+        [t, '十', u] => Some(digit(*t)? * 10 + digit(*u)?),
+        _ => None,
+    }
+}
+
+/// Zero-tolerance legal & platform survival sentinel.
+pub struct SafetySentinel;
+
+impl SafetySentinel {
+    /// Zero-tolerance gate for content and channels: a hard-block phrase, or a term that
+    /// unambiguously refers to minors together with sexual context. Lists are editable
+    /// from the admin console (see this module's `KeywordSets`).
+    pub fn check_text(text: &str) -> Result<()> {
+        let k = current();
+        let lower = text.to_lowercase();
+        let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+        // Reporting on a case ("警方抓获… 涉嫌猥亵幼女… 未成年… 裸聊") is news, not sexual
+        // content about minors; "幼女" is also a legal term (奸淫幼女罪). News passes.
+        if find_term(&lower, &k.news_context).is_some() {
+            return Ok(());
+        }
+        if let Some(hit) = k
+            .hard_block
+            .iter()
+            .find(|t| !t.is_empty() && has_unnegated(&compact, t.as_str()))
+        {
+            return Err(SousouError::SafetyBlocked(format!(
+                "zero-tolerance red-line violation matched: '{hit}'"
+            )));
+        }
+        // A minor-coded term inside a prohibition ("严禁儿童色情") does not count.
+        let minor = k.minor_strong.iter().map(String::as_str).find(|t| {
+            if t.is_empty() {
+                false
+            } else if t.is_ascii() {
+                find_term(&lower, std::slice::from_ref(&t.to_string())).is_some()
+            } else {
+                has_unnegated(&compact, t)
+            }
+        });
+        if let (Some(minor), Some(sexual)) = (minor, find_term(&lower, &k.sexual)) {
+            return Err(SousouError::SafetyBlocked(format!(
+                "minor-coded term '{minor}' with sexual context '{sexual}'"
+            )));
+        }
+        // A stated age under 18 next to sexual / escort wording ("才15岁 … 处女 … 下海").
+        // Word lists alone missed this in production. Held for a human, not a takedown:
+        // news posts report on such cases too.
+        if let Some(age) = explicit_minor_age(&compact) {
+            let context = find_term(&lower, &k.sexual)
+                .or_else(|| find_term(&lower, &k.adult_label))
+                .map(str::to_string)
+                .or_else(|| ESCORT_CONTEXT.iter().find(|t| compact.contains(*t)).map(|t| t.to_string()));
+            if let Some(context) = context {
+                return Err(SousouError::SafetyBlocked(format!(
+                    "minor-coded term '{age}' with sexual context '{context}'"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Stricter gate for search queries: any term that unambiguously refers to minors is
+    /// refused outright, because the index is mostly adult material.
+    pub fn check_query(query: &str) -> Result<()> {
+        Self::check_text(query)?;
+        let k = current();
+        if let Some(minor) = find_term(&query.to_lowercase(), &k.minor_strong) {
+            return Err(SousouError::SafetyBlocked(format!("minor-coded query term '{minor}'")));
+        }
+        Ok(())
+    }
+
+    /// Age-ambiguous framing next to explicit sexual terms: hold for a human, never
+    /// auto-approve. Returns the pair that triggered it.
+    pub fn needs_age_review(text: &str) -> Option<(String, String)> {
+        let k = current();
+        let mut lower = text.to_lowercase();
+        for exempt in k.ambiguous_exempt.iter().filter(|e| !e.is_empty()) {
+            lower = lower.replace(exempt.as_str(), " ");
+        }
+        let age = find_term(&lower, &k.minor_ambiguous)?.to_string();
+        let sexual = find_term(&lower, &k.sexual)?.to_string();
+        Some((age, sexual))
+    }
+}
+
+/// 频道/帖子是否带成人标记（`adult_label` + `sexual` 两张实时词表；`codes` 非空即成人）。
+pub fn infer_nsfw_content(text: &str, codes: &[String]) -> bool {
+    if !codes.is_empty() {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    let k = current();
+    find_term(&lower, &k.adult_label).is_some() || find_term(&lower, &k.sexual).is_some()
+}
+
+/// 热搜/发现关键词共用的未成年过滤：去掉空白后只要命中明文未成年年龄就整条丢弃。
+pub fn is_safe_keyword(kw: &str) -> bool {
+    let compact: String = kw.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    explicit_minor_age(&compact).is_none()
 }
 
 #[cfg(test)]

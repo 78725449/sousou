@@ -1,7 +1,7 @@
 //! 阶段 1 查询水合（QueryHydrator）：归一化、向量化、主体画像与查询缓存。
 
 use crate::resource_pool::ResourcePool;
-use crate::video_vertical::{infer_nsfw_content, SafetySentinel};
+use sousou_core::safety::{infer_nsfw_content, SafetySentinel};
 use sousou_core::{Embedder, HydratedQuery, Result, SearchRequest, StorageRepository};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};

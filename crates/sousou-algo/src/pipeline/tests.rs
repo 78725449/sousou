@@ -8,7 +8,8 @@ use std::collections::HashSet;
 use crate::simhash::hamming_distance;
 use crate::simhash::compute_simhash;
 use crate::tgcred::compute_tgcred_and_scam_risk;
-use crate::video_vertical::{compute_media_fingerprint, extract_media_codes, SafetySentinel};
+use crate::video_vertical::{compute_media_fingerprint, extract_media_codes};
+use sousou_core::safety::SafetySentinel;
 
 #[test]
 fn test_media_code_bidirectional_extraction() {

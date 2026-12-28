@@ -2,7 +2,6 @@
 
 pub mod ads;
 pub mod annotators;
-pub mod keywords;
 pub mod marks;
 pub mod pipeline;
 pub mod search_snapshot;
@@ -31,8 +30,7 @@ pub use marks::badges_from_annotations;
 pub use tgcred::{compute_tgcred_and_scam_risk, PeerScoreOutput};
 pub use vertical::{current as current_vertical_profile, GenericProfile, VerticalProfile, VideoProfile};
 pub use video_vertical::{
-    compute_media_fingerprint, evaluate_video_quality, extract_media_codes, infer_nsfw_content,
-    SafetySentinel, VideoQualityEval,
+    compute_media_fingerprint, evaluate_video_quality, extract_media_codes, VideoQualityEval,
 };
 pub use resource_pool::ResourcePool;
 pub use scoring_experiment::*;

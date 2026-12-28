@@ -7,7 +7,8 @@
 //! 这样规则 / 门禁 / 标注 / 索引决策可独立替换与测试，SearchEngine 保持编排 + 索引适配器调用。
 
 use crate::gate::{GateDecision, GateReason, ValueGate};
-use sousou_algo::{compute_simhash, infer_nsfw_content, vertical};
+use sousou_algo::{compute_simhash, vertical};
+use sousou_core::safety::infer_nsfw_content;
 use sousou_core::*;
 
 /// Distinct channels carrying one promotional text before it counts as a placed ad.

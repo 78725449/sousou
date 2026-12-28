@@ -43,10 +43,10 @@ async fn main() -> anyhow::Result<()> {
 
     // 2. Hybrid Search Engine (Tantivy Jieba/CJK/Code Index + Local ONNX / API Embedder + Qdrant + Home-Mixer)
     let engine = SearchEngine::initialize(&config, storage).await?;
-    match engine.storage.get_setting(sousou_algo::keywords::SETTINGS_KEY).await {
-        Ok(Some(value)) => match serde_json::from_value::<sousou_algo::keywords::KeywordSets>(value) {
+    match engine.storage.get_setting(sousou_core::safety::SETTINGS_KEY).await {
+        Ok(Some(value)) => match serde_json::from_value::<sousou_core::safety::KeywordSets>(value) {
             Ok(sets) => {
-                sousou_algo::keywords::replace(sets);
+                sousou_core::safety::replace(sets);
                 info!("Restored prohibited-keyword lists edited in the admin console");
             }
             Err(e) => tracing::warn!("Ignoring unreadable keyword lists: {e}"),

@@ -9,7 +9,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sousou_algo::{keywords, SafetySentinel};
+use sousou_core::safety::{self, SafetySentinel};
 use crate::AdminState;
 
 // ----------------------------------------------------------------------------
@@ -17,9 +17,9 @@ use crate::AdminState;
 // ----------------------------------------------------------------------------
 
 fn keywords_payload() -> Value {
-    let k = keywords::current();
+    let k = safety::current();
     json!({
-        "categories": keywords::CATEGORIES.iter().map(|c| json!({
+        "categories": safety::CATEGORIES.iter().map(|c| json!({
             "id": c.id,
             "label": c.label,
             "description": c.description,
@@ -34,11 +34,11 @@ pub(super) async fn list_keywords() -> ApiResult {
 }
 
 /// Persists `next`, swaps it in, and audits the diff for one category.
-async fn save_keywords(st: &AdminState, id: &str, before: &[String], next: keywords::KeywordSets, action: &str) -> ApiResult {
+async fn save_keywords(st: &AdminState, id: &str, before: &[String], next: safety::KeywordSets, action: &str) -> ApiResult {
     let value = serde_json::to_value(&next).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    st.engine.storage.put_setting(keywords::SETTINGS_KEY, &value).await?;
+    st.engine.storage.put_setting(safety::SETTINGS_KEY, &value).await?;
     let after = next.get(id).cloned().unwrap_or_default();
-    keywords::replace(next);
+    safety::replace(next);
     let added: Vec<&String> = after.iter().filter(|t| !before.contains(t)).collect();
     let removed: Vec<&String> = before.iter().filter(|t| !after.contains(t)).collect();
     audit(st, action, &format!("keywords:{id}"), json!({ "added": added, "removed": removed })).await;
@@ -55,7 +55,7 @@ pub(super) async fn update_keywords(
     Path(id): Path<String>,
     Json(body): Json<UpdateKeywordsReq>,
 ) -> ApiResult {
-    let current = keywords::current();
+    let current = safety::current();
     let before = current.get(&id).cloned().ok_or_else(|| ApiError::not_found(format!("keyword list {id}")))?;
     let mut next = (*current).clone();
     next.set_category(&id, &body.terms).map_err(ApiError::bad_request)?;
@@ -63,9 +63,9 @@ pub(super) async fn update_keywords(
 }
 
 pub(super) async fn reset_keywords(State(st): State<AdminState>, Path(id): Path<String>) -> ApiResult {
-    let current = keywords::current();
+    let current = safety::current();
     let before = current.get(&id).cloned().ok_or_else(|| ApiError::not_found(format!("keyword list {id}")))?;
-    let defaults = keywords::KeywordSets::default();
+    let defaults = safety::KeywordSets::default();
     let mut next = (*current).clone();
     next.set_category(&id, defaults.get(&id).expect("known list")).map_err(ApiError::bad_request)?;
     save_keywords(&st, &id, &before, next, "keywords.reset").await
@@ -94,8 +94,8 @@ pub(super) async fn test_keywords(Json(body): Json<TestKeywordsReq>) -> ApiResul
         "content": as_block(SafetySentinel::check_text(&text)),
         "query": as_block(SafetySentinel::check_query(&text)),
         "age_review": SafetySentinel::needs_age_review(&text),
-        "gambling_score": curation::gambling_score(&text),
-        "fraud_hits": curation::fraud_hits(&text),
+        "gambling_score": sousou_core::safety::gambling_score(&text),
+        "fraud_hits": sousou_core::safety::fraud_hits(&text),
         "channel_verdict": verdict,
     })))
 }

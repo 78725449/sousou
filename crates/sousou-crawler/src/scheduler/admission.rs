@@ -104,7 +104,7 @@ impl ThreeChannelCrawler {
         // (and those posts are never indexed), so the model judges the channel's own
         // content: a news channel that sells ad slots to casinos is not a casino.
         let mut own = sample.clone();
-        own.messages.retain(|m| !curation::is_harmful_ad(m));
+        own.messages.retain(|m| !sousou_core::safety::is_harmful_ad(m));
         match reviewer.review(&own).await {
             Ok(r) => {
                 sousou_core::heartbeat::ok("ai_review", Some(format!("@{}", sample.username)));

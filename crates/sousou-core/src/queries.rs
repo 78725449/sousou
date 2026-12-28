@@ -20,154 +20,6 @@ use crate::product_pipeline::PipelineDegradation;
 use crate::traits::StorageRepository;
 
 // ---------------------------------------------------------------------------
-// 安全过滤：与 `sousou-algo::video_vertical::{explicit_minor_age, infer_nsfw_content}`
-// 语义等价的两份纯函数（core 不能依赖 algo，也不能为此新增 regex 依赖）。
-//
-// ⚠️ algo 侧仍是原实现；这边是**手写等价的副本**：改一处必须同步另一处。
-// 后续建议：把 algo 的实现挪到 core、algo 侧只 `pub use`，届时删除本段。
-// ---------------------------------------------------------------------------
-
-/// 明文未满 18 岁的表述（"才15岁" / "十六岁" / "未满18"），返回命中的原文。
-/// 调用方需先去掉空白。`"19岁"` / `"十九岁"` / `"2015岁"` 不命中。
-///
-/// 对应 algo 的 `AGE_DIGITS_RE = r"(\d{1,2})[岁歲]"` 与
-/// `AGE_HANZI_RE = r"([一二三四五六七八九十两]{1,3})[岁歲]"`，改为按字符手写扫描。
-fn explicit_minor_age(text: &str) -> Option<String> {
-    for phrase in ["未满18", "未满十八", "不满18", "不满十八", "马上十八", "快十八", "快成年"] {
-        if text.contains(phrase) {
-            return Some(phrase.to_string());
-        }
-    }
-    let is_age_unit = |c: char| c == '岁' || c == '歲';
-
-    // 数字年龄：1~2 位 ASCII 数字 + 岁/歲；前面紧挨数字的不算（"2015岁"）。
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i].is_ascii_digit() {
-            let start = i;
-            let mut end = i;
-            while end < chars.len() && chars[end].is_ascii_digit() {
-                end += 1;
-            }
-            let digits = end - start;
-            let preceded_by_digit = start > 0 && chars[start - 1].is_ascii_digit();
-            if (1..=2).contains(&digits)
-                && !preceded_by_digit
-                && end < chars.len()
-                && is_age_unit(chars[end])
-            {
-                if let Ok(n) = chars[start..end].iter().collect::<String>().parse::<u32>() {
-                    if (1..18).contains(&n) {
-                        return Some(chars[start..=end].iter().collect());
-                    }
-                }
-            }
-            i = end.max(i + 1);
-        } else {
-            i += 1;
-        }
-    }
-
-    // 汉字年龄：1~3 个汉字数字 + 岁/歲；前面紧挨汉字数字的不算（"二十一岁"）。
-    let hanzi_digit = |c: char| "零一二三四五六七八九十两".contains(c);
-    let mut i = 0usize;
-    while i < chars.len() {
-        if hanzi_digit(chars[i]) {
-            let start = i;
-            let mut end = i;
-            while end < chars.len() && hanzi_digit(chars[end]) {
-                end += 1;
-            }
-            let len = end - start;
-            let preceded_by_hanzi = start > 0 && hanzi_digit(chars[start - 1]);
-            if (1..=3).contains(&len)
-                && !preceded_by_hanzi
-                && end < chars.len()
-                && is_age_unit(chars[end])
-            {
-                if let Some(n) = parse_hanzi_number(&chars[start..end]) {
-                    if (1..18).contains(&n) {
-                        return Some(chars[start..=end].iter().collect());
-                    }
-                }
-            }
-            i = end.max(i + 1);
-        } else {
-            i += 1;
-        }
-    }
-    None
-}
-
-/// 汉字数字转数值（"十五" -> 15）。与 algo 的 `parse_hanzi_number` 同构。
-fn parse_hanzi_number(s: &[char]) -> Option<u32> {
-    let digit = |c: char| {
-        "零一二三四五六七八九"
-            .find(c)
-            .map(|i| (i / '一'.len_utf8()) as u32)
-            .or((c == '两').then_some(2))
-    };
-    match s {
-        [d] if *d != '十' => digit(*d),
-        ['十'] => Some(10),
-        ['十', u] => Some(10 + digit(*u)?),
-        [t, '十'] => Some(digit(*t)? * 10),
-        [t, '十', u] => Some(digit(*t)? * 10 + digit(*u)?),
-        _ => None,
-    }
-}
-
-/// 除「成人标记词」外，**性相关词**同样给频道/帖子打成人标记（keyword_sets 里的 `sexual`）。
-/// 这里是 `KeywordSets::default()` 里 `adult_label` + `sexual` 两个列表的副本（与 algo 一致）。
-const ADULT_LABEL_TERMS: &[&str] = &[
-    "番号", "有码", "中文字幕", "步兵", "骑兵", "巨乳", "人妻", "黑丝", "自拍偷", "国产剧情", "91大神",
-    "麻豆", "探花", "fc2", "流出", "合集福利", "成人", "r18", "h动漫", "成人动画", "本子", "媚黑",
-    "绿帽", "母狗", "抖m", "外围", "修车", "楼凤", "嫖", "淫", "反差", "黄文", "涩图", "色图",
-    "真人投稿", "onlyfans", "伪娘",
-];
-
-const SEXUAL_TERMS: &[&str] = &[
-    "色情", "色色", "涩涩", "裸体", "裸照", "裸聊", "全裸", "性爱", "做爱", "啪啪", "约炮", "援交",
-    "破处", "白虎", "无码", "有码", "调教", "偷拍", "自慰", "露出", "私拍", "情色", "肉便器", "黄片",
-    "黄色视频", "成人视频", "福利姬", "反差婊", "反差女", "里番", "肉番", "黄漫", "h漫", "工口",
-    "成人动漫", "🔞", "av", "porn", "nsfw", "sex", "nude", "nudes", "xxx", "hentai",
-];
-
-/// 与 algo 的 `keywords::find_term` 等价的匹配：非 ASCII 词按子串，ASCII 词按整词。
-fn find_term<'a>(haystack: &str, terms: &'a [&str]) -> Option<&'a str> {
-    terms.iter().copied().find(|t| {
-        if t.is_empty() {
-            return false;
-        }
-        if !t.is_ascii() {
-            return haystack.contains(t);
-        }
-        haystack.match_indices(t).any(|(i, _)| {
-            let before = haystack[..i].chars().next_back();
-            let after = haystack[i + t.len()..].chars().next();
-            let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
-            !is_word(before) && !is_word(after)
-        })
-    })
-}
-
-/// 频道/帖子是否带成人标记。`codes` 非空即成人（与 algo 版一致，本模块只传 `&[]`）。
-fn infer_nsfw_content(text: &str, codes: &[String]) -> bool {
-    if !codes.is_empty() {
-        return true;
-    }
-    let lower = text.to_lowercase();
-    find_term(&lower, ADULT_LABEL_TERMS).is_some() || find_term(&lower, SEXUAL_TERMS).is_some()
-}
-
-/// 热搜/发现关键词共用的未成年过滤：去掉空白后只要命中明文未成年年龄就整条丢弃。
-fn is_safe_keyword(kw: &str) -> bool {
-    let compact: String = kw.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
-    explicit_minor_age(&compact).is_none()
-}
-
-// ---------------------------------------------------------------------------
 // 任务中心 / 搜索台账
 // ---------------------------------------------------------------------------
 
@@ -267,11 +119,11 @@ pub async fn hot_keywords(
         }
     };
     let sanitized: Vec<(String, i64)> =
-        rows.into_iter().filter(|(kw, _)| is_safe_keyword(kw)).collect();
+        rows.into_iter().filter(|(kw, _)| crate::safety::is_safe_keyword(kw)).collect();
     let total = sanitized.len();
     let mut keywords = compute_hot_trends(sanitized, &previous);
     for row in keywords.iter_mut() {
-        row.adult = infer_nsfw_content(&row.keyword, &[]);
+        row.adult = crate::safety::infer_nsfw_content(&row.keyword, &[]);
     }
     keywords.truncate(limit);
     let degradation = if failed {
@@ -317,7 +169,7 @@ pub async fn discover_categories(
         }
     };
     let sanitized: Vec<(String, i64)> =
-        rows.into_iter().filter(|(kw, _)| is_safe_keyword(kw)).collect();
+        rows.into_iter().filter(|(kw, _)| crate::safety::is_safe_keyword(kw)).collect();
     let total = sanitized.len();
     // Categories are admin-managed; only a storage failure falls back to built-in names.
     let stored = match storage.list_hot_categories().await {

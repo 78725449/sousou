@@ -36,6 +36,7 @@ pub mod traits;
 pub mod resilience;
 pub mod product_pipeline;
 pub mod queries;
+pub mod safety;
 pub mod search_cursor;
 pub mod search_links;
 pub mod side_effect;

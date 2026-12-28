@@ -1,12 +1,14 @@
-//! 视频垂类：媒体码抽取、质量评估、NSFW 推断与 SafetySentinel。
+//! 视频垂类：媒体码抽取、质量评估、同义词扩展。
+//!
+//! 2026-12-28：安全门禁（`SafetySentinel` / `explicit_minor_age` / `infer_nsfw_content`）、
+//! 词表与风险评分已下沉 `sousou_core::safety`（唯一实现）；本文件只保留视频垂类的
+//! 媒体码 / 质量评估 / 同义词扩展。
 
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use sousou_core::{DocKind, MediaMeta, Result, SousouError};
+use sousou_core::{DocKind, MediaMeta};
 use std::collections::HashSet;
 use std::sync::LazyLock;
-
-use crate::keywords;
 
 static FC2_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bfc2[\s\-_]*(?:ppv[\s\-_]*)?(\d{5,8})\b").expect("valid fc2 regex")
@@ -31,152 +33,6 @@ const VIP_BAIT_KEYWORDS: &[&str] = &[
     "私聊机器人进门槛",
 ];
 
-
-/// Sex-work wording that, next to a stated age under 18, marks an exploitation ad.
-const ESCORT_CONTEXT: &[&str] = &["处女", "开苞", "下海", "过夜", "包夜", "陪睡", "接客", "上门", "外围", "修车", "楼凤", "援交", "约炮", "包养"];
-
-static AGE_DIGITS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,2})[岁歲]").unwrap());
-static AGE_HANZI_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([一二三四五六七八九十两]{1,3})[岁歲]").unwrap());
-
-/// An explicitly stated age under 18 ("才15岁", "十六岁", "未满18"), as written in `text`.
-/// Expects whitespace already removed. "19岁" / "十九岁" / "2015岁" do not match.
-pub fn explicit_minor_age(text: &str) -> Option<String> {
-    for phrase in ["未满18", "未满十八", "不满18", "不满十八", "马上十八", "快十八", "快成年"] {
-        if text.contains(phrase) {
-            return Some(phrase.to_string());
-        }
-    }
-    let preceded_by = |m: &regex::Match, chars: &str| text[..m.start()].chars().next_back().is_some_and(|c| chars.contains(c));
-    for cap in AGE_DIGITS_RE.captures_iter(text) {
-        let num = cap.get(1).unwrap();
-        if preceded_by(&num, "0123456789") {
-            continue;
-        }
-        if let Ok(n) = num.as_str().parse::<u32>() {
-            if (1..18).contains(&n) {
-                return Some(cap[0].to_string());
-            }
-        }
-    }
-    for cap in AGE_HANZI_RE.captures_iter(text) {
-        let num = cap.get(1).unwrap();
-        if preceded_by(&num, "零一二三四五六七八九十百两") {
-            continue;
-        }
-        if let Some(n) = parse_hanzi_number(num.as_str()) {
-            if (1..18).contains(&n) {
-                return Some(cap[0].to_string());
-            }
-        }
-    }
-    None
-}
-
-fn parse_hanzi_number(s: &str) -> Option<u32> {
-    let digit = |c: char| "零一二三四五六七八九".find(c).map(|i| (i / '一'.len_utf8()) as u32).or((c == '两').then_some(2));
-    let chars: Vec<char> = s.chars().collect();
-    match chars.as_slice() {
-        [d] if *d != '十' => digit(*d),
-        ['十'] => Some(10),
-        ['十', u] => Some(10 + digit(*u)?),
-        [t, '十'] => Some(digit(*t)? * 10),
-        [t, '十', u] => Some(digit(*t)? * 10 + digit(*u)?),
-        _ => None,
-    }
-}
-
-/// Words that turn a following term into a prohibition ("严禁儿童色情", "举报幼女相关内容").
-const NEGATIONS: &[&str] = &["禁止", "严禁", "拒绝", "杜绝", "打击", "举报", "反对", "不准", "不得", "谢绝", "抵制", "远离", "封禁", "零容忍", "不发", "不接受"];
-
-/// `term` occurs in `text` at least once without a prohibition word just before it.
-fn has_unnegated(text: &str, term: &str) -> bool {
-    text.match_indices(term).any(|(at, _)| {
-        let before: String = text[..at].chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
-        !NEGATIONS.iter().any(|n| before.contains(n))
-    })
-}
-
-/// Zero-tolerance legal & platform survival sentinel.
-pub struct SafetySentinel;
-
-impl SafetySentinel {
-    /// Zero-tolerance gate for content and channels: a hard-block phrase, or a term that
-    /// unambiguously refers to minors together with sexual context. Lists are editable
-    /// from the admin console (see `keywords`).
-    pub fn check_text(text: &str) -> Result<()> {
-        let k = keywords::current();
-        let lower = text.to_lowercase();
-        let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
-        // Reporting on a case ("警方抓获… 涉嫌猥亵幼女… 未成年… 裸聊") is news, not sexual
-        // content about minors; "幼女" is also a legal term (奸淫幼女罪). News passes.
-        if keywords::find_term(&lower, &k.news_context).is_some() {
-            return Ok(());
-        }
-        if let Some(hit) = k
-            .hard_block
-            .iter()
-            .find(|t| !t.is_empty() && has_unnegated(&compact, t.as_str()))
-        {
-            return Err(SousouError::SafetyBlocked(format!(
-                "zero-tolerance red-line violation matched: '{hit}'"
-            )));
-        }
-        // A minor-coded term inside a prohibition ("严禁儿童色情") does not count.
-        let minor = k.minor_strong.iter().map(String::as_str).find(|t| {
-            if t.is_empty() {
-                false
-            } else if t.is_ascii() {
-                keywords::find_term(&lower, std::slice::from_ref(&t.to_string())).is_some()
-            } else {
-                has_unnegated(&compact, t)
-            }
-        });
-        if let (Some(minor), Some(sexual)) = (minor, keywords::find_term(&lower, &k.sexual)) {
-            return Err(SousouError::SafetyBlocked(format!(
-                "minor-coded term '{minor}' with sexual context '{sexual}'"
-            )));
-        }
-        // A stated age under 18 next to sexual / escort wording ("才15岁 … 处女 … 下海").
-        // Word lists alone missed this in production. Held for a human, not a takedown:
-        // news posts report on such cases too.
-        if let Some(age) = explicit_minor_age(&compact) {
-            let context = keywords::find_term(&lower, &k.sexual)
-                .or_else(|| keywords::find_term(&lower, &k.adult_label))
-                .map(str::to_string)
-                .or_else(|| ESCORT_CONTEXT.iter().find(|t| compact.contains(*t)).map(|t| t.to_string()));
-            if let Some(context) = context {
-                return Err(SousouError::SafetyBlocked(format!(
-                    "minor-coded term '{age}' with sexual context '{context}'"
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// Stricter gate for search queries: any term that unambiguously refers to minors is
-    /// refused outright, because the index is mostly adult material.
-    pub fn check_query(query: &str) -> Result<()> {
-        Self::check_text(query)?;
-        let k = keywords::current();
-        if let Some(minor) = keywords::find_term(&query.to_lowercase(), &k.minor_strong) {
-            return Err(SousouError::SafetyBlocked(format!("minor-coded query term '{minor}'")));
-        }
-        Ok(())
-    }
-
-    /// Age-ambiguous framing next to explicit sexual terms: hold for a human, never
-    /// auto-approve. Returns the pair that triggered it.
-    pub fn needs_age_review(text: &str) -> Option<(String, String)> {
-        let k = keywords::current();
-        let mut lower = text.to_lowercase();
-        for exempt in k.ambiguous_exempt.iter().filter(|e| !e.is_empty()) {
-            lower = lower.replace(exempt.as_str(), " ");
-        }
-        let age = keywords::find_term(&lower, &k.minor_ambiguous)?.to_string();
-        let sexual = keywords::find_term(&lower, &k.sexual)?.to_string();
-        Some((age, sexual))
-    }
-}
 
 /// Extracts and normalizes media/AV/resource codes bidirectionally.
 /// Example: `"最新 ssni888 与 FC2 PPV 3192841"` -> `["FC2-PPV-3192841", "FC23192841", "SSNI-888", "SSNI888"]`
@@ -308,15 +164,6 @@ pub fn evaluate_video_quality(kind: DocKind, title: &str, body: &str, meta: &Med
     }
 }
 
-pub fn infer_nsfw_content(text: &str, codes: &[String]) -> bool {
-    if !codes.is_empty() {
-        return true;
-    }
-    let lower = text.to_lowercase();
-    let k = keywords::current();
-    keywords::find_term(&lower, &k.adult_label).is_some() || keywords::find_term(&lower, &k.sexual).is_some()
-}
-
 /// Expands video vertical & general Chinese TG synonyms.
 pub fn expand_synonyms(normalized_query: &str) -> Vec<String> {
     let mut extras = Vec::new();
@@ -343,7 +190,7 @@ pub fn expand_synonyms(normalized_query: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod minor_age_tests {
-    use super::{explicit_minor_age, SafetySentinel};
+    use sousou_core::safety::{explicit_minor_age, SafetySentinel};
 
     #[test]
     fn stated_ages_under_18_are_found_and_adult_ages_are_not() {
@@ -376,7 +223,7 @@ mod minor_age_tests {
 
 #[cfg(test)]
 mod adult_label_tests {
-    use super::infer_nsfw_content;
+    use sousou_core::safety::infer_nsfw_content;
 
     #[test]
     fn adult_channels_from_production_are_labelled() {

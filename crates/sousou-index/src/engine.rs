@@ -9,10 +9,10 @@ use crate::gate::{GateReason, ValueGate};
 use crate::lexical::TantivyLexicalIndex;
 use crate::vector::HybridVectorStore;
 use sousou_algo::{
-    compute_simhash, compute_tgcred_and_scam_risk, infer_nsfw_content, vertical, HomeMixerPipeline,
-    SafetySentinel,
+    compute_simhash, compute_tgcred_and_scam_risk, vertical, HomeMixerPipeline,
 };
 use sousou_core::*;
+use sousou_core::safety::{self, infer_nsfw_content, SafetySentinel};
 use std::sync::Arc;
 use tracing::{info, warn};
 
@@ -1245,7 +1245,7 @@ impl SearchEngine {
                 .filter(|c| !c.is_whitespace())
                 .collect();
             let minor_age_signal =
-                sousou_algo::video_vertical::explicit_minor_age(&compact).is_some()
+                safety::explicit_minor_age(&compact).is_some()
                     || SafetySentinel::needs_age_review(&text).is_some();
             let decision = VisibilityPolicy::evaluate(&VisibilityInput {
                 surface: "detail",

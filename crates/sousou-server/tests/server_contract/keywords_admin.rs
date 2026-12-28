@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use sousou_admin::{build_admin_router, AdminState};
-use sousou_algo::SafetySentinel;
+use sousou_core::safety::SafetySentinel;
 use sousou_core::*;
 use sousou_crawler::ThreeChannelCrawler;
 use sousou_index::SearchEngine;
@@ -55,7 +55,7 @@ async fn keyword_lists_are_editable_live_and_persisted() {
     let (status, after) = call(reqwest::Method::PUT, "/api/admin/keywords/hard_block", Some(json!({ "terms": hard })), true).await;
     assert_eq!(status, 200, "{after}");
     assert!(SafetySentinel::check_text("某某违禁暗语测试").is_err(), "new term takes effect at once");
-    assert!(storage.get_setting(sousou_algo::keywords::SETTINGS_KEY).await.unwrap().is_some(), "persisted");
+    assert!(storage.get_setting(sousou_core::safety::SETTINGS_KEY).await.unwrap().is_some(), "persisted");
 
     // Every list is editable: removing a minor term turns that part of the gate off.
     let (status, after) = call(reqwest::Method::PUT, "/api/admin/keywords/minor_strong", Some(json!({ "terms": ["幼女"] })), true).await;
