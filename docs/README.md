@@ -57,6 +57,7 @@
 | [ads-standard-refactor-plan.md](ads-standard-refactor-plan.md) | 广告标准层证据、明确偏离与待验证事项 | 2026-12-19 修订 |
 | [tech-debt.md](tech-debt.md) | 未关闭的技术债条目与已关闭归档 | 最后核对 2026-12-28 |
 | [alignment-checklist.md](alignment-checklist.md) | 标准 ↔ 代码的对齐清单：A 表（守卫白名单缺口）、B 表（TD-020 收尾项）、业务 TD 索引与「标准改 vs 代码补」判据 | 2026-12-28 建（现行） |
+| [bot-api-capability-gaps.md](bot-api-capability-gaps.md) | Bot API 9.4–10.5 能力缺口台账：fork 待补（Rich / Ephemeral / Widget 等）+ 我方接入面（ButtonSpec 缺 style/emoji/disabled、投递出口分散等） | 2026-12-29 建（现行） |
 
 > 阶段 / 迁移记录（16 份）已于 2026-12-28 物理移入 `docs/archive/`，见下节「历史存档」。
 
