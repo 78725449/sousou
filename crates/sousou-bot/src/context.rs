@@ -41,6 +41,7 @@ pub struct BotRuntimeContext {
     pub pinned_menu_id: Option<i64>,
 }
 
+#[async_trait::async_trait]
 impl CapabilityContext for BotRuntimeContext {
     fn storage(&self) -> &dyn sousou_core::StorageRepository {
         self.engine.storage.as_ref()
@@ -87,13 +88,32 @@ impl CapabilityContext for BotRuntimeContext {
     fn preview(&self) -> bool {
         self.preview
     }
+    async fn search(&self, req: sousou_core::SearchRequest) -> sousou_core::Result<sousou_core::SearchResponse> {
+        self.engine.search(req).await
+    }
+    async fn build_peer_preview_for(
+        &self,
+        peer_id: i64,
+        bot_profile: BotProfileMode,
+    ) -> sousou_core::Result<sousou_core::PeerPreviewCard> {
+        self.engine.build_peer_preview_for(peer_id, bot_profile).await
+    }
 }
 
+#[async_trait::async_trait]
 pub trait CapabilityContext: Send + Sync {
     /// 能力层唯一该用的存储入口：只暴露 `StorageRepository`（端口），
     /// 而不是整个 `SearchEngine`（后者还带着索引/流水线/权重等编排细节）。
     /// 新增能力不得直接 `engine()` 取实现细节；见 docs/code-quality-standard.md §3.6。
     fn storage(&self) -> &dyn sousou_core::StorageRepository;
+    /// 窄端口：能力层执行搜索走这里，不直接拿 `SearchEngine`。
+    async fn search(&self, req: sousou_core::SearchRequest) -> sousou_core::Result<sousou_core::SearchResponse>;
+    /// 窄端口：能力层取主体详情卡走这里，不直接拿 `SearchEngine`。
+    async fn build_peer_preview_for(
+        &self,
+        peer_id: i64,
+        bot_profile: BotProfileMode,
+    ) -> sousou_core::Result<sousou_core::PeerPreviewCard>;
     /// 编排层便利入口：**保留给编排/接入层**（`handlers` / `menu`）。
     /// 能力层（`features/`）不得再新增对它的调用 —— 用 `storage()` 代替。
     fn engine(&self) -> &Arc<SearchEngine>;

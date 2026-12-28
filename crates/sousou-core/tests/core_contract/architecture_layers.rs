@@ -771,10 +771,8 @@ fn every_feature_module_is_registered_in_register_all() {
 // ---------------------------------------------------------------------------
 
 /// 允许在 features 里继续用 `ctx.engine()` 的文件（白名单，只减不增；修好删条目）。
-const ENGINE_IN_FEATURES_WHITELIST: &[&str] = &[
-    "crates/sousou-bot/src/features/search/actions.rs",
-    "crates/sousou-bot/src/features/search/service.rs",
-];
+/// 2026-12-28：2 条全部清零 —— 两个能力文件改走 `CapabilityContext::{search, build_peer_preview_for}` 窄端口。
+const ENGINE_IN_FEATURES_WHITELIST: &[&str] = &[];
 
 #[test]
 fn features_do_not_reach_through_engine() {

@@ -91,8 +91,8 @@ fn peer_view<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a>
     Box::pin(async move {
         let Some(peer_id) = input.i64("peer_id") else { return ActionOutcome::Toast { text: "主体参数无效。".into() }; };
         let qid = input.str("qid").unwrap_or("");
-        // A-3：数据在 action 层取（call 方拿 engine），视图只做呈现。
-        let Ok(card) = env.ctx.engine().build_peer_preview_for(peer_id, env.ctx.profile_mode()).await else {
+        // A-3：数据在 action 层取（经 CapabilityContext 窄端口），视图只做呈现。
+        let Ok(card) = env.ctx.build_peer_preview_for(peer_id, env.ctx.profile_mode()).await else {
             return ActionOutcome::Toast { text: "该主体详情暂不可用。".into() };
         };
         ActionOutcome::Page(crate::result_views::search::render_peer_view(&card, &qid))

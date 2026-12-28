@@ -3,7 +3,7 @@
 > **状态**：现行（2026-12-28 建）。**这是台账，不是标准。**
 > 它**只记录** `docs/code-quality-standard.md` 这套框架与当前代码之间的差距：
 > **不新增任何约束，不扩大框架的适用范围，不作「必须做到」的承诺。**
-> 条目可以缓、可以不做（写清理由标 `❌`）；**其中只有被守卫 / CI 卡住的两张白名单（A-01 / A-02）是硬约束**，其余都是参考。
+> 条目可以缓、可以不做（写清理由标 `❌`）；**其中只有被守卫 / CI 卡住的白名单（A-01 / A-02，2026-12-28 已全部清零）是硬约束**，其余都是参考。
 > **作用**：`docs/code-quality-standard.md` 里「要求了、但代码还没做到」的每一件事的**唯一清单**。
 > 做对齐类工作前先读本文，**不要临时扫描代码库**。
 > 改完一行就把状态改成 ✅（或删行）；新发现的缺口加一行，**不要只在提交说明里写**。
@@ -18,16 +18,17 @@
 ## 一、守卫白名单的剩余缺口（`architecture_layers.rs`）
 
 白名单「只减不增」的机制：每条守卫都断言「名单里的违规仍存在」（`stale` 检查），
-修好一项忘删就红。**当前未清零的只剩一张**：
+修好一项忘删就红。**当前全部清零**：
 
 | # | 条款 | 白名单（文件） | 剩余 | 状态 | 谁做 |
 |---|---|---|---|---|---|
 | A-01 | §5.3 T2 测试块不在文件末尾 | `KNOWN_TEST_MODULE_IN_MIDDLE` | **0** | ✅ 2026-12-28 | — |
-| A-02 | §3.6 能力层只用窄端口（不拿 `ctx.engine()`） | `ENGINE_IN_FEATURES_WHITELIST` | **2** | ⏳ | 任意 |
+| A-02 | §3.6 能力层只用窄端口（不拿 `ctx.engine()`） | `ENGINE_IN_FEATURES_WHITELIST` | **0** | ✅ 2026-12-28 | — |
 
 **已清零（`&[]`，仅留作记录，不要回填）**：`MISSING_MODULE_HEADER`（§5.1）、
 `KNOWN_TEST_MODULE_IN_MIDDLE`（§5.3 T2）、`NAME_REPEATS_DIR_WHITELIST`（§5.4）、
-`KNOWN_UPWARD_IMPORTS`、`FEATURE_SIBLING_IMPORTS_WHITELIST`（§4）、`TOO_MANY_ARGS_ALLOW_WHITELIST`（§5.3 T4）。
+`KNOWN_UPWARD_IMPORTS`、`FEATURE_SIBLING_IMPORTS_WHITELIST`（§4）、`TOO_MANY_ARGS_ALLOW_WHITELIST`（§5.3 T4）、
+`ENGINE_IN_FEATURES_WHITELIST`（§3.6）。
 
 ### A-01 明细（✅ 2026-12-28 已清零，白名单 `&[]`）
 
@@ -35,14 +36,18 @@
 `video_vertical.rs`、`console/mod.rs`、`ads.rs`、`models.rs`、`lexical.rs`。
 `KNOWN_TEST_MODULE_IN_MIDDLE` 现为空数组。**不要回填白名单**。
 
-### A-02 明细：2 个还在用 `ctx.engine()` 的能力文件
+### A-02 明细（✅ 2026-12-28 已清零，白名单 `&[]`）
 
-| 文件:行 | 调用 | 应改为 |
+`CapabilityContext` 加两个窄端口方法（`context.rs`，`#[async_trait]`）：
+`search(SearchRequest) -> Result<SearchResponse>`、`build_peer_preview_for(peer_id, BotProfileMode) -> Result<PeerPreviewCard>`，
+`BotRuntimeContext` 转发到 `self.engine`。两个能力文件改走窄端口：
+
+| 文件:行 | 原调用 | 现调用 |
 |---|---|---|
-| `crates/sousou-bot/src/features/search/actions.rs:95` | `env.ctx.engine().build_peer_preview_for(...)` | `CapabilityContext` 加窄口方法 |
-| `crates/sousou-bot/src/features/search/service.rs:135` | `ctx.engine().search(req.clone())` | `CapabilityContext` 加窄口方法（`search()`） |
+| `crates/sousou-bot/src/features/search/actions.rs:95` | `env.ctx.engine().build_peer_preview_for(...)` | `env.ctx.build_peer_preview_for(...)` |
+| `crates/sousou-bot/src/features/search/service.rs:135` | `ctx.engine().search(req.clone())` | `ctx.search(req.clone())` |
 
-> 这是**代码补**（标准对、代码没做到），不是标准改。
+> 这是**代码补**（框架对、代码没做到），不是规则改。
 
 ## 二、TD-020 / TD-022 的收尾项（**候选，非必须**）
 
@@ -55,7 +60,7 @@
 | B-01 | §5.4「版本号不许进代码名」 | 名字已改完；**守卫未加** | 收益有限（改名已完成）；建议不做——一年后没人会再写 `_v5` | ⏸️ 建议不做 |
 | B-02 | §3.3「端口域顺序一致」 | 无守卫（四处 mod 顺序无断言） | 纯可读性、不改行为；建议不做——守卫只能报「顺序不对」，收益太低 | ⏸️ 建议不做 |
 | B-03 | TD-020 | `rust-toolchain.toml` 不存在 | 只在多机协作时有用（本地已有固定 rustc）；**可选** | ⏳ 候选 |
-| B-04 | TD-020 | CI 只 `node --check` 2/21 个 JS 文件 | 建议做：一行 `find` 覆盖其余 19 个，零新概念 | ⏳ 待做（小） |
+| B-04 | TD-020 | CI 只 `node --check` 2/21 个 JS 文件 | 建议做：一行 `find` 覆盖其余 19 个，零新概念 | ✅ 2026-12-28（`frontend` job 全量 `find … node --check`，21 个） |
 | B-05 | TD-020 | 没有白名单「总览」 | 本表 + `core_contract` 输出已够看；建议不做 | ⏸️ 建议不做 |
 
 > 判据一句话：**守卫要减少真实的出错概率**。只报「风格不对」的守卫不加——
@@ -111,4 +116,4 @@ grep -n "const ENGINE_IN_FEATURES_WHITELIST" -A 4 crates/sousou-core/tests/core_
 
 ## 最后更新
 
-2026-12-28（建表；A-01 已清零 / A-02 剩 2；B 节「候选，非必须」；标准转软成框架）
+2026-12-28（建表；A-01 ✅ / A-02 ✅ 两张白名单全部清零；B 节「候选，非必须」；标准转软成框架）

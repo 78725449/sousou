@@ -132,7 +132,7 @@ pub async fn execute(
         search_task_id: task.as_ref().map(|t| t.id),
         ..Default::default()
     };
-    match ctx.engine().search(req.clone()).await {
+    match ctx.search(req.clone()).await {
         Ok(resp) => {
             let builder = crate::render_frame::live_link_builder(ctx);
             let tracked = build_search_tracked_links(&resp, &req, actor, &trace, &builder).await;
