@@ -1,6 +1,6 @@
 //! 雪球来源适配器：把已抓取内容里解析出的公开用户名转成统一候选（`DiscoveryLink`）。
 //!
-//! 由 `source_adapters.rs`（父模块）`mod source_snowball;` 挂载并转出 `pub` 项
+//! 由 `source_adapters.rs`（父模块）`mod snowball;` 挂载并转出 `pub` 项
 //! （对外路径仍是 `sousou_crawler::source_adapters::SnowballSource`）。
 //! 只产出候选，不直接入库、不建索引、不影响搜索展示。
 

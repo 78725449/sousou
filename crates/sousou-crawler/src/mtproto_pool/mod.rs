@@ -2,20 +2,20 @@
 //! 与租约编排（`acquire_lease*` / `release_lease` / 租约记账 helper）。
 //!
 //! 2026-12-27 按概念拆分（docs/code-quality-standard.md §5.3 T1：一个文件里多个可独立命名的概念）：
-//! - `mtproto_roles`：角色概念（`ROLE_*` / `AccountRole` / `normalize_account_roles` / `account_has_role`）；
-//! - `mtproto_leases`：租约数据结构（`AccountLease` / `ActiveMtprotoSlot` / `ActiveLease`）；
-//! - `mtproto_update`：C-1 实时 update 消费链路（删除/编辑 → 增量同步缓冲）。
+//! - `roles`：角色概念（`ROLE_*` / `AccountRole` / `normalize_account_roles` / `account_has_role`）；
+//! - `leases`：租约数据结构（`AccountLease` / `ActiveMtprotoSlot` / `ActiveLease`）；
+//! - `update`：C-1 实时 update 消费链路（删除/编辑 → 增量同步缓冲）。
 //!
 //! 三个子模块的 `pub` 项都在下面 `pub use` 转出，**对外路径保持不变**
 //! （`sousou_crawler::mtproto_pool::*` 与 `sousou_crawler::*` 的 re-export 都不用改）。
 // 注意：这里只写 `pub use`，不要再写同名私有 `use`（私有 use 会遮蔽 pub use → E0603）。
 
-mod mtproto_leases;
-mod mtproto_roles;
-mod mtproto_update;
+mod leases;
+mod roles;
+mod update;
 
-pub use mtproto_leases::{AccountLease, ActiveMtprotoSlot};
-pub use mtproto_roles::{ROLE_EXECUTOR, ROLE_EXECUTOR_RESERVED, ROLE_RESIDENT, ROLE_SIMILAR, AccountRole, normalize_account_roles};
+pub use leases::{AccountLease, ActiveMtprotoSlot};
+pub use roles::{ROLE_EXECUTOR, ROLE_EXECUTOR_RESERVED, ROLE_RESIDENT, ROLE_SIMILAR, AccountRole, normalize_account_roles};
 
 use chrono::{Duration, Utc};
 use grammers_client::Client;
@@ -36,8 +36,8 @@ use tracing::{info, warn};
 // 子模块的私有 helper：注意 `AccountLease` / `ActiveMtprotoSlot` / `AccountRole` /
 // `normalize_account_roles` 已经由上面的 `pub use` 引入本模块作用域，这里**不能**再
 // 用同名私有 `use`（会遮蔽 pub use → E0603）。
-use mtproto_leases::{commit_lease, extract_usernames_from_tl_chats, slot_is_leaseable};
-use mtproto_update::spawn_update_listener;
+use leases::{commit_lease, extract_usernames_from_tl_chats, slot_is_leaseable};
+use update::spawn_update_listener;
 
 #[derive(Serialize, Deserialize)]
 struct PersistedSessionJson {
@@ -51,7 +51,7 @@ struct PersistedSessionJson {
 }
 
 /// A channel's recommendations are looked up at most once per this window.
-/// （`SIMILAR_CALL_SPACING` 只给 slot 判定用，已随 `slot_is_leaseable` 搬去 `mtproto_leases`。）
+/// （`SIMILAR_CALL_SPACING` 只给 slot 判定用，已随 `slot_is_leaseable` 搬去 `leases`。）
 const SIMILAR_REFRESH: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// Manages Channel 2 (MTProto joinless public enrichment + `getChannelRecommendations` fission)
@@ -162,7 +162,7 @@ impl MtprotoAccountPool {
         let updates_rx = sender_pool.updates;
         tokio::spawn(sender_pool.runner.run());
         // C-1：消费 MTProto 实时 update 流（删除 → 增量同步删除缓冲；编辑 → 该主体刷新入队）。
-        // 链路本体在 `mtproto_update`（子模块），这里只挂一次任务。
+        // 链路本体在 `update`（子模块），这里只挂一次任务。
         spawn_update_listener(client.clone(), session_handle, self.storage.clone(), updates_rx);
         let mut meta = self
             .storage

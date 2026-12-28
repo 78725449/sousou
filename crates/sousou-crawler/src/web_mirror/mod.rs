@@ -2,15 +2,15 @@
 //! 翻页主流程（首屏 / 历史翻页 / 定向回填）。
 //!
 //! 2026-12-27 按概念拆分（docs/code-quality-standard.md §5.3 T1：HTML 解析是一个独立概念）：
-//! - `web_mirror_parse`：HTML 解析（频道卡片 / 单条消息 / 选择器 / 计数与容量换算）。
+//! - `parse`：HTML 解析（频道卡片 / 单条消息 / 选择器 / 计数与容量换算）。
 //!
 //! 解析层的项在下面 `pub use` 转出，**对外路径保持不变**
 //! （`sousou_crawler::web_mirror::*` 与 `sousou_crawler::*` 的 re-export 都不用改）。
 // 注意：这里只写 `pub use`，不要再写同名私有 `use`（私有 use 会遮蔽 pub use → E0603）。
 
-mod web_mirror_parse;
+mod parse;
 
-use web_mirror_parse::*;
+use parse::*;
 
 use crate::discovery::{extract_snowball_targets, SnowballTarget};
 use chrono::Utc;

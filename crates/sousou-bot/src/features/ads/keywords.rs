@@ -17,7 +17,7 @@ use super::{
     number_input, text_input, KEYWORD_BUY_ID, KEYWORD_EXPIRING_QUERY_ID, KEYWORD_HOT_QUERY_ID,
     KEYWORD_QUOTE_ID, KEYWORD_REMINDER_SET_ID, KEYWORD_VIEW_ID,
 };
-use super::ads_orders::pay_ad_order_outcome;
+use super::orders::pay_ad_order_outcome;
 
 pub(super) fn keyword_hot_query_def() -> ActionDef {
     ActionDef {

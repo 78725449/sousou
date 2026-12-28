@@ -393,7 +393,7 @@ infra 实现（storage / index / algo / crawler / payments）
 
 - 文件：`<域>/<角色>.rs`，不是 `<域>/<域>_<角色>.rs`。
 - 判据（**可机械检查**）：把 `<dir>` 与 `<file>` 各按 `_` 分词，**有交集词段** → 违规
-  （`mtproto_pool/mtproto_leases.rs` 重复 `mtproto`；`web_mirror/web_mirror_parse.rs` 重复 `web`+`mirror`）。
+  （`mtproto_pool/mtproto_leases.rs` 重复 `mtproto`；`web_mirror/web_mirror_parse.rs` 重复 `web`+`mirror`——两个 2026-12-28 已改名成 `leases.rs` / `parse.rs`，这里保留旧名只因它们是最好的反例）。
   守卫：`architecture_layers::module_file_names_do_not_repeat_the_directory`（白名单 `NAME_REPEATS_DIR_WHITELIST`，只减不增）。
 - **标识符不以模块名做前缀作为硬规则**（2026-12-28 定）：模块路径本身就是命名空间，调用处写
   `preview::rows()` 已经说清了「谁家的 rows」；`fn` / 类型 / 常量叫什么由它自己表达的东西决定。
@@ -465,7 +465,7 @@ pub trait XxxRepository: Send + Sync {
 | **为凑行数而拆**（按行号切 / 按函数个数均分 / 拆出一块「其余部分」） | 按概念拆（§5.3 T1）；行数不参与判断 |
 | 拆出只有一个函数的空壳文件 | 拆过头了，并回去 |
 | 拆出「其余 / 共享 / 公共」文件 | 不拆，并回原文件（§5.3 三问） |
-| 名字重复上下文（`mtproto_pool/mtproto_roles.rs`） | 不复述：`mtproto_pool/roles.rs`（§5.4） |
+| 名字重复上下文（`mtproto_pool/mtproto_roles.rs`） | 不复述：`mtproto_pool/roles.rs`（§5.4；2026-12-28 已改） |
 
 ---
 

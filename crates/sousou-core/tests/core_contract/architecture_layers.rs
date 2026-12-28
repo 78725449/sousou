@@ -828,22 +828,7 @@ fn features_do_not_reach_through_engine() {
 // ---------------------------------------------------------------------------
 
 /// 白名单（既有违规，只减不增）：`<dir>` 目录名出现在同目录文件名里。
-const NAME_REPEATS_DIR_WHITELIST: &[&str] = &[
-    "crates/sousou-bot/src/features/ads/ads_keywords.rs",
-    "crates/sousou-bot/src/features/ads/ads_orders.rs",
-    "crates/sousou-bot/src/features/ads/ads_slots.rs",
-    "crates/sousou-crawler/src/mtproto_pool/mtproto_leases.rs",
-    "crates/sousou-crawler/src/mtproto_pool/mtproto_roles.rs",
-    "crates/sousou-crawler/src/mtproto_pool/mtproto_update.rs",
-    "crates/sousou-crawler/src/scheduler/public_pipeline/public_pipeline_fanout.rs",
-    "crates/sousou-crawler/src/scheduler/public_pipeline/public_pipeline_publish.rs",
-    "crates/sousou-crawler/src/source_adapters/source_keyword.rs",
-    "crates/sousou-crawler/src/source_adapters/source_mtproto.rs",
-    "crates/sousou-crawler/src/source_adapters/source_reply_parse.rs",
-    "crates/sousou-crawler/src/source_adapters/source_similar.rs",
-    "crates/sousou-crawler/src/source_adapters/source_snowball.rs",
-    "crates/sousou-crawler/src/web_mirror/web_mirror_parse.rs",
-];
+const NAME_REPEATS_DIR_WHITELIST: &[&str] = &[];
 
 /// 文件名是否复述了父目录名（任意一个词段相同）→ 返回共享的词段。
 fn name_repeats_dir(dir: &str, file_stem: &str) -> Vec<String> {
@@ -1069,7 +1054,6 @@ fn features_do_not_import_sibling_features() {
 const TOO_MANY_ARGS_ALLOW_WHITELIST: &[(&str, usize)] = &[
     ("crates/sousou-bot/src/collector.rs", 1),
     ("crates/sousou-bot/src/handlers/orchestrator_subbots.rs", 1),
-    ("crates/sousou-core/src/traffic.rs", 2),
     ("crates/sousou-core/src/traits/storage/payments.rs", 1),
     ("crates/sousou-core/src/trend.rs", 1),
     ("crates/sousou-core/src/user.rs", 1),

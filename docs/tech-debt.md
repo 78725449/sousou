@@ -149,7 +149,7 @@
 ## TD-009 第三方搜索协议号执行器（已接入，待真实账号联调）
 
 - **状态**：实现已落地（2026-12-17），待真实 TG 协议号与目标搜索群/Bot 联调
-- **位置**：`crates/sousou-crawler/src/source_adapters/source_mtproto.rs`、`mtproto_pool/`
+- **位置**：`crates/sousou-crawler/src/source_adapters/mtproto.rs`、`mtproto_pool/`
 - **已实现**：
   - `keyword_collect` 真实执行：executor 租约（支持渠道 `bound_account` 绑定）→ `resolve_username` → 发关键词 → 轮询机器人回复 → 解析 URL/WebView 按钮与文本 `t.me` 链接 → 解析回调按钮并通过 `messages.GetBotCallbackAnswer` 递归翻页到 `max_pages` → 去重落 G 档；超时/失败记录来源 `last_error` 并保留任务重试；FloodWait 回写账号状态。
   - `listener` 账号通过 `stream_updates` 监听已启用搜索群，仅提取非 bot 用户文本关键词入队 `group_listen`（60s 同词去重）。

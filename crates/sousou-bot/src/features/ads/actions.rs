@@ -3,16 +3,16 @@
 
 use crate::actions::ActionRegistry;
 
-use super::ads_keywords::{
+use super::keywords::{
     keyword_buy, keyword_buy_def, keyword_expiring_query, keyword_expiring_query_def,
     keyword_hot_query, keyword_hot_query_def, keyword_quote, keyword_quote_def,
     keyword_reminder_set, keyword_reminder_set_def, keyword_view, keyword_view_def,
 };
-use super::ads_orders::{
+use super::orders::{
     order_create, order_create_def, order_create_input, order_edit, order_edit_def, order_edit_input,
     order_pay, order_pay_def, order_recharge, order_recharge_def, order_view, order_view_def,
 };
-use super::ads_slots::{slots_query, slots_query_def};
+use super::slots::{slots_query, slots_query_def};
 
 pub fn register(registry: &mut ActionRegistry) {
     registry.register(slots_query_def(), slots_query);

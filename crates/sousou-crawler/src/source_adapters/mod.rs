@@ -4,29 +4,29 @@
 //! 第三方执行全部经 `MtprotoAccountPool` 的 executor 租约，失败释放租约并回写账号状态。
 //!
 //! 2026-12-27 按来源拆分（docs/code-quality-standard.md §5.3 T1：一个文件里多个可独立命名的概念）：
-//! - `source_snowball`：`SnowballSource`（已抓取内容的公开用户名 → 候选）；
-//! - `source_similar`：`SimilarChannelsSource`（MTProto 官方推荐 → 候选）；
-//! - `source_keyword`：`KeywordSearchSource`（HTTP URL 模板 → 候选）；
-//! - `source_reply_parse`：机器人回复的纯解析层（`ReplyView` / `parse_reply` 等）；
-//! - `source_mtproto`：MTProto 远程搜索执行链路（发关键词 / 轮询 / 翻页）。
+//! - `snowball`：`SnowballSource`（已抓取内容的公开用户名 → 候选）；
+//! - `similar`：`SimilarChannelsSource`（MTProto 官方推荐 → 候选）；
+//! - `keyword`：`KeywordSearchSource`（HTTP URL 模板 → 候选）；
+//! - `reply_parse`：机器人回复的纯解析层（`ReplyView` / `parse_reply` 等）；
+//! - `mtproto`：MTProto 远程搜索执行链路（发关键词 / 轮询 / 翻页）。
 //!
 //! 四个适配器的 `pub` 项都在下面 `pub use` 转出，**对外路径保持不变**
 //! （`sousou_crawler::source_adapters::*` 不用改）。
 // 注意：这里只写 `pub use`，不要再写同名私有 `use`（私有 use 会遮蔽 pub use → E0603）。
 
-mod source_keyword;
-mod source_mtproto;
-mod source_reply_parse;
-mod source_similar;
-mod source_snowball;
+mod keyword;
+mod mtproto;
+mod reply_parse;
+mod similar;
+mod snowball;
 
-pub use source_keyword::KeywordSearchSource;
-pub use source_similar::SimilarChannelsSource;
-pub use source_snowball::SnowballSource;
+pub use keyword::KeywordSearchSource;
+pub use similar::SimilarChannelsSource;
+pub use snowball::SnowballSource;
 
 use crate::mtproto_pool::MtprotoAccountPool;
-use self::source_mtproto::{remote_keyword_search, RemoteSearch};
-use self::source_reply_parse::parse_target_username;
+use self::mtproto::{remote_keyword_search, RemoteSearch};
+use self::reply_parse::parse_target_username;
 use serde::Deserialize;
 use sousou_core::{
     CrawlSource, DiscoveryLink, DiscoveryRequest, Result, SourceAdapter, SousouError,
@@ -200,7 +200,7 @@ fn keyword_search_links(
 mod tests {
     use super::*;
     use crate::discovery::extract_snowball_targets;
-    use super::source_reply_parse::{
+    use super::reply_parse::{
         is_next_page_label, parse_reply, reply_has_result_content, ReplyButton, ReplyView,
     };
     use sousou_core::CrawlSource;

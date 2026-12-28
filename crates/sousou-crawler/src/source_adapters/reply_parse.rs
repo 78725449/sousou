@@ -1,8 +1,8 @@
 //! MTProto 搜索回复的解析层（纯函数 + 消息视图）：把机器人回复（文本 / 内联按钮）
 //! 归一成 `ReplyView`，再解析出公开用户名候选（`SearchHit`）与「下一页」回调。
 //!
-//! 由 `source_adapters.rs`（父模块）`mod source_reply_parse;` 挂载；执行链路（发关键词 /
-//! 轮询 / 翻页）在 `source_mtproto.rs`，两边通过本模块的 `ReplyView` / `parse_reply`
+//! 由 `source_adapters.rs`（父模块）`mod reply_parse;` 挂载；执行链路（发关键词 /
+//! 轮询 / 翻页）在 `mtproto.rs`，两边通过本模块的 `ReplyView` / `parse_reply`
 //! 与 `reply_signature` / `reply_has_result_content` 衔接。
 //!
 //! 纯解析部分可单测（`source_adapters.rs` 的 `#[cfg(test)] mod tests` 直接用它）。

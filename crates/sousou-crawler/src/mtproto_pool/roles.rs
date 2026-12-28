@@ -1,6 +1,6 @@
 //! MTProto 账号池的**角色**概念：`ROLE_*` 常量、`AccountRole` 枚举与角色归一化。
 //!
-//! 由 `mtproto_pool.rs`（父模块）`mod mtproto_roles;` 挂载，再把 `pub` 项转出到
+//! 由 `mtproto_pool.rs`（父模块）`mod roles;` 挂载，再把 `pub` 项转出到
 //! `sousou_crawler::mtproto_pool::*`——对外路径保持不变（`lib.rs` 不需要知道这个子模块）。
 //!
 //! 拆分理由（docs/code-quality-standard.md §5.3 T1）：「角色」是一个可独立命名的概念，

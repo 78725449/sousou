@@ -1,6 +1,6 @@
 //! MTProto 账号池的**租约数据结构**：`ActiveLease` / `AccountLease` / `ActiveMtprotoSlot`。
 //!
-//! 由 `mtproto_pool.rs`（父模块）`mod mtproto_leases;` 挂载并转出 `pub` 项
+//! 由 `mtproto_pool.rs`（父模块）`mod leases;` 挂载并转出 `pub` 项
 //! （对外路径仍是 `sousou_crawler::mtproto_pool::{AccountLease, ActiveMtprotoSlot}`）。
 //! 池本体的编排逻辑（`acquire_lease_filtered` / `commit_lease` / `release_lease`）留在父文件。
 
@@ -9,7 +9,7 @@ use grammers_client::Client;
 use grammers_tl_types as tl;
 use sousou_core::*;
 
-use super::mtproto_roles::{AccountRole, account_has_role};
+use super::roles::{AccountRole, account_has_role};
 
 /// 槽位上的租约占用标记（谁持有、是否交互式）。
 #[allow(dead_code)]

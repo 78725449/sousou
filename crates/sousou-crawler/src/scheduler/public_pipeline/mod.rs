@@ -3,11 +3,11 @@
 //! 覆盖 `ThreeChannelCrawler` 的公开频道/群主链，以及私有邀请与 Telegraph 文章两个分支。
 //!
 //! 发布/落库与扇出两段分别拆到子模块（都是同一个类型的续写 `impl` 块）：
-//! - [`public_pipeline_publish`]：审核判定落库 + 文档发布/检查点提交；
-//! - [`public_pipeline_fanout`]：F 完成后的转发图边 / 雪球 / 相似频道裂变。
+//! - [`publish`]：审核判定落库 + 文档发布/检查点提交；
+//! - [`fanout`]：F 完成后的转发图边 / 雪球 / 相似频道裂变。
 
-mod public_pipeline_fanout;
-mod public_pipeline_publish;
+mod fanout;
+mod publish;
 
 use super::*;
 
