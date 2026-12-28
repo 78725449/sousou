@@ -60,65 +60,83 @@ pub(crate) use crate::menu::vars::{
 /// Tokens minted while rendering one page (re-exported from `vars`).
 type PendingInteractions = crate::menu::vars::PendingInteractions;
 
-async fn template_button(
-    ctx: &BotRuntimeContext,
-    doc: &MenuDoc,
-    page_id: &str,
-    variable_key: &str,
-    button_id: &str,
-    button_label: &str,
+/// 一次页面渲染的固定输入 + 两个渲染期累加器（§5.3 T4）。
+///
+/// `template_button` / `next_page_button` / `variable_rows` /
+/// `collect_body_variables` 共用同一组参数（ctx / doc / catalog / registry /
+/// page_id / uid / chat_id / display_name）；收进这个作用域后，每个 helper 只带
+/// 自己特有的参数。
+struct RenderScope<'a> {
+    ctx: &'a BotRuntimeContext,
+    doc: &'a MenuDoc,
+    catalog: &'a OrchestrationCatalog,
+    registry: &'a ActionRegistry,
+    page_id: &'a str,
     uid: i64,
     chat_id: i64,
-    template: &VariableTemplate,
-    row: &BTreeMap<String, Value>,
-    row_index: u32,
-    pending: &mut PendingInteractions,
-) -> Option<ButtonSpec> {
-    // The write itself happens once per render (see `store_pending`); `ctx` is
-    // still needed for the preview TTL.
-    let preview = ctx.preview;
-    let label = template
-        .label_field
-        .as_deref()
-        .and_then(|field| row.get(field))
-        .and_then(value_text)
-        .unwrap_or_else(|| button_label.to_string());
-    let source = |b: ButtonSpec| b.with_menu_source(Some(button_id), Some(variable_key), Some(&template.key), Some(row_index));
-    match &template.target {
-        VariableTemplateTarget::Action { action_id, input_bindings } => {
-            let mut inputs = BTreeMap::new();
-            for (input_key, binding) in input_bindings {
-                let value = resolve_binding(row, binding)?;
-                inputs.insert(input_key.clone(), value);
+    display_name: &'a str,
+    /// 本页铸造的交互令牌（渲染完统一 `store_pending`）。
+    pending: PendingInteractions,
+    /// 本页生产结果缓存。
+    cache: ProducerOutcomeCache,
+}
+
+impl RenderScope<'_> {
+    async fn template_button(
+        &mut self,
+        variable_key: &str,
+        button_id: &str,
+        button_label: &str,
+        template: &VariableTemplate,
+        row: &BTreeMap<String, Value>,
+        row_index: u32,
+    ) -> Option<ButtonSpec> {
+        // The write itself happens once per render (see `store_pending`); `ctx` is
+        // still needed for the preview TTL.
+        let preview = self.ctx.preview;
+        let label = template
+            .label_field
+            .as_deref()
+            .and_then(|field| row.get(field))
+            .and_then(value_text)
+            .unwrap_or_else(|| button_label.to_string());
+        let source = |b: ButtonSpec| b.with_menu_source(Some(button_id), Some(variable_key), Some(&template.key), Some(row_index));
+        match &template.target {
+            VariableTemplateTarget::Action { action_id, input_bindings } => {
+                let mut inputs = BTreeMap::new();
+                for (input_key, binding) in input_bindings {
+                    let value = resolve_binding(row, binding)?;
+                    inputs.insert(input_key.clone(), value);
+                }
+                let preview_inputs = inputs.clone();
+                let token = pending_token(
+                    &mut self.pending,
+                    preview,
+                    InteractionPayload::ActionInvocation {
+                        action_id: action_id.to_string(),
+                        inputs,
+                        origin_page_id: Some(self.page_id.to_string()),
+                        origin_region_key: Some(variable_key.to_string()),
+                        origin_button_id: Some(button_id.to_string()),
+                        uid: self.uid,
+                        chat_id: self.chat_id,
+                        expires_at_unix_ms: 0,
+                    },
+                );
+                Some(source(
+                    ButtonSpec::callback(label, format!("mi:{token}"))
+                        .with_preview_action(action_id.to_string(), preview_inputs),
+                ))
             }
-            let preview_inputs = inputs.clone();
-            let token = pending_token(
-                pending,
-                preview,
-                InteractionPayload::ActionInvocation {
-                    action_id: action_id.to_string(),
-                    inputs,
-                    origin_page_id: Some(page_id.to_string()),
-                    origin_region_key: Some(variable_key.to_string()),
-                    origin_button_id: Some(button_id.to_string()),
-                    uid,
-                    chat_id,
-                    expires_at_unix_ms: 0,
-                },
-            );
-            Some(source(
-                ButtonSpec::callback(label, format!("mi:{token}"))
-                    .with_preview_action(action_id.to_string(), preview_inputs),
-            ))
-        }
-        VariableTemplateTarget::Url { url } => {
-            let raw = resolve_binding(row, url).and_then(|v| value_text(&v))?;
-            Url::parse(&raw).ok().map(|url| source(ButtonSpec::url(label, url.to_string())))
-        }
-        VariableTemplateTarget::Page { page_id: target } => {
-            let raw = resolve_binding(row, target).and_then(|v| value_text(&v))?;
-            let target = PageId::new(raw);
-            doc.pages.contains_key(&target).then(|| source(ButtonSpec::callback(label, page_callback(&target))))
+            VariableTemplateTarget::Url { url } => {
+                let raw = resolve_binding(row, url).and_then(|v| value_text(&v))?;
+                Url::parse(&raw).ok().map(|url| source(ButtonSpec::url(label, url.to_string())))
+            }
+            VariableTemplateTarget::Page { page_id: target } => {
+                let raw = resolve_binding(row, target).and_then(|v| value_text(&v))?;
+                let target = PageId::new(raw);
+                self.doc.pages.contains_key(&target).then(|| source(ButtonSpec::callback(label, page_callback(&target))))
+            }
         }
     }
 }
@@ -181,32 +199,30 @@ async fn producer_outcome(
     }
 }
 
-async fn next_page_button(
-    ctx: &BotRuntimeContext,
-    page_id: &str,
-    variable_key: &str,
-    template_key: Option<&str>,
-    next_inputs: &BTreeMap<String, Value>,
-    uid: i64,
-    chat_id: i64,
-    pending: &mut PendingInteractions,
-) -> ButtonSpec {
-    let preview = ctx.preview;
-    let token = pending_token(
-        pending,
-        preview,
-        InteractionPayload::RegionContinuation {
-            page_id: page_id.to_string(),
-            region_key: variable_key.to_string(),
-            next_inputs: next_inputs.clone(),
-            uid,
-            chat_id,
-            expires_at_unix_ms: 0,
-        },
-    );
-    ButtonSpec::callback("下一页", format!("mi:{token}"))
-        .with_menu_source(None, Some(variable_key), template_key, None)
-        .with_preview_inputs(next_inputs.clone())
+impl RenderScope<'_> {
+    fn next_page_button(
+        &mut self,
+        variable_key: &str,
+        template_key: Option<&str>,
+        next_inputs: &BTreeMap<String, Value>,
+    ) -> ButtonSpec {
+        let preview = self.ctx.preview;
+        let token = pending_token(
+            &mut self.pending,
+            preview,
+            InteractionPayload::RegionContinuation {
+                page_id: self.page_id.to_string(),
+                region_key: variable_key.to_string(),
+                next_inputs: next_inputs.clone(),
+                uid: self.uid,
+                chat_id: self.chat_id,
+                expires_at_unix_ms: 0,
+            },
+        );
+        ButtonSpec::callback("下一页", format!("mi:{token}"))
+            .with_menu_source(None, Some(variable_key), template_key, None)
+            .with_preview_inputs(next_inputs.clone())
+    }
 }
 
 fn region_env<'a>(
@@ -237,104 +253,92 @@ fn region_env<'a>(
     }
 }
 
-async fn variable_rows(
-    ctx: &BotRuntimeContext,
-    doc: &MenuDoc,
-    catalog: &OrchestrationCatalog,
-    registry: &ActionRegistry,
-    page_id: &str,
-    button_id: &str,
-    button_label: &str,
-    uid: i64,
-    chat_id: i64,
-    display_name: &str,
-    variable: &VariableDef,
-    template: &VariableTemplate,
-    runtime_inputs: Option<&BTreeMap<String, Value>>,
-    cache: &mut ProducerOutcomeCache,
-    pending: &mut PendingInteractions,
-) -> Result<(Vec<Vec<ButtonSpec>>, Option<BTreeMap<String, Value>>), String> {
-    let reward = NoReward;
-    let env = region_env(ctx, uid, chat_id, display_name, page_id, &variable.key, &reward);
-    let outcome = producer_outcome(ctx, catalog, registry, variable, &env, runtime_inputs, cache).await?;
-    let (mut rows, next_inputs) = match outcome {
-        Some(ActionOutcome::Data { rows, next_inputs }) => (rows, next_inputs),
-        _ => (Vec::new(), None),
-    };
-    // A template whose action has no per-item input bindings is a single static
-    // button (e.g. 推荐位 -> 换一批). Producer rows feed the body text; they are
-    // not repeated as identical buttons and must not trip template capacity.
-    let is_static = matches!(
-        &template.target,
-        VariableTemplateTarget::Action { input_bindings, .. } if input_bindings.is_empty()
-    );
-    if is_static {
-        rows = vec![BTreeMap::new()];
-    }
-    let columns = template.layout.columns.unwrap_or(1).max(1) as usize;
-    let max_rows = template.layout.max_rows.unwrap_or(u8::MAX) as usize;
-    let max_items = template.layout.max_items.map(|v| v as usize).unwrap_or(usize::MAX);
-    let capacity = max_items.min(columns.saturating_mul(max_rows));
-    if rows.len() > capacity {
-        return Err(format!(
-            "结果区 `{}` 返回 {} 项，超过模板 `{}` 容量 {}；生产者必须分页或提升模板容量，禁止静默截断",
-            variable.key, rows.len(), template.key, capacity
-        ));
-    }
-    let mut out = Vec::new();
-    let mut source_index = 0u32;
-    for chunk in rows.chunks(columns) {
-        let mut line = Vec::new();
-        for row in chunk {
-            if let Some(button) = template_button(
-                ctx, doc, page_id, &variable.key, button_id, button_label, uid, chat_id, template, row, source_index,
-                pending,
-            ).await {
-                line.push(button);
+impl RenderScope<'_> {
+    async fn variable_rows(
+        &mut self,
+        button_id: &str,
+        button_label: &str,
+        variable: &VariableDef,
+        template: &VariableTemplate,
+        runtime_inputs: Option<&BTreeMap<String, Value>>,
+    ) -> Result<(Vec<Vec<ButtonSpec>>, Option<BTreeMap<String, Value>>), String> {
+        let reward = NoReward;
+        let env = region_env(self.ctx, self.uid, self.chat_id, self.display_name, self.page_id, &variable.key, &reward);
+        let outcome = producer_outcome(
+            self.ctx, self.catalog, self.registry, variable, &env, runtime_inputs, &mut self.cache,
+        ).await?;
+        let (mut rows, next_inputs) = match outcome {
+            Some(ActionOutcome::Data { rows, next_inputs }) => (rows, next_inputs),
+            _ => (Vec::new(), None),
+        };
+        // A template whose action has no per-item input bindings is a single static
+        // button (e.g. 推荐位 -> 换一批). Producer rows feed the body text; they are
+        // not repeated as identical buttons and must not trip template capacity.
+        let is_static = matches!(
+            &template.target,
+            VariableTemplateTarget::Action { input_bindings, .. } if input_bindings.is_empty()
+        );
+        if is_static {
+            rows = vec![BTreeMap::new()];
+        }
+        let columns = template.layout.columns.unwrap_or(1).max(1) as usize;
+        let max_rows = template.layout.max_rows.unwrap_or(u8::MAX) as usize;
+        let max_items = template.layout.max_items.map(|v| v as usize).unwrap_or(usize::MAX);
+        let capacity = max_items.min(columns.saturating_mul(max_rows));
+        if rows.len() > capacity {
+            return Err(format!(
+                "结果区 `{}` 返回 {} 项，超过模板 `{}` 容量 {}；生产者必须分页或提升模板容量，禁止静默截断",
+                variable.key, rows.len(), template.key, capacity
+            ));
+        }
+        let mut out = Vec::new();
+        let mut source_index = 0u32;
+        for chunk in rows.chunks(columns) {
+            let mut line = Vec::new();
+            for row in chunk {
+                if let Some(button) = self.template_button(
+                    &variable.key, button_id, button_label, template, row, source_index,
+                ).await {
+                    line.push(button);
+                }
+                source_index = source_index.saturating_add(1);
             }
-            source_index = source_index.saturating_add(1);
+            if !line.is_empty() {
+                out.push(line);
+            }
         }
-        if !line.is_empty() {
-            out.push(line);
-        }
+        Ok((out, next_inputs))
     }
-    Ok((out, next_inputs))
+
+    async fn collect_body_variables(
+        &mut self,
+        page: &sousou_core::menu::contract::PageDoc,
+        runtime_inputs: &BTreeMap<String, BTreeMap<String, Value>>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let mut out = BTreeMap::new();
+        for key in &page.inserted_variables {
+            let Some(var) = self.catalog.variable(key) else { continue; };
+            let reward = NoReward;
+            let env = region_env(self.ctx, self.uid, self.chat_id, self.display_name, self.page_id, &var.key, &reward);
+            let overrides = runtime_inputs.get(key);
+            let Some(ActionOutcome::Data { rows, .. }) = producer_outcome(
+                self.ctx, self.catalog, self.registry, var, &env, overrides, &mut self.cache,
+            ).await? else { continue; };
+            if rows.is_empty() { continue; }
+            let lines: Vec<String> = rows.iter().map(|row| {
+                let label = var.templates.first().and_then(|t| t.label_field.as_deref())
+                    .and_then(|f| row.get(f)).and_then(value_text);
+                match label {
+                    Some(text) => text,
+                    None => row.values().filter_map(value_text).collect::<Vec<_>>().join(" · "),
+                }
+            }).filter(|s| !s.trim().is_empty()).collect();
+            if !lines.is_empty() { out.insert(key.clone(), lines.join("\n")); }
+        }
+        Ok(out)
+    }
 }
 
-async fn collect_body_variables(
-    ctx: &BotRuntimeContext,
-    catalog: &OrchestrationCatalog,
-    registry: &ActionRegistry,
-    page: &sousou_core::menu::contract::PageDoc,
-    page_id: &str,
-    uid: i64,
-    chat_id: i64,
-    display_name: &str,
-    runtime_inputs: &BTreeMap<String, BTreeMap<String, Value>>,
-    cache: &mut ProducerOutcomeCache,
-) -> Result<BTreeMap<String, String>, String> {
-    let mut out = BTreeMap::new();
-    for key in &page.inserted_variables {
-        let Some(var) = catalog.variable(key) else { continue; };
-        let reward = NoReward;
-        let env = region_env(ctx, uid, chat_id, display_name, page_id, &var.key, &reward);
-        let overrides = runtime_inputs.get(key);
-        let Some(ActionOutcome::Data { rows, .. }) = producer_outcome(
-            ctx, catalog, registry, var, &env, overrides, cache,
-        ).await? else { continue; };
-        if rows.is_empty() { continue; }
-        let lines: Vec<String> = rows.iter().map(|row| {
-            let label = var.templates.first().and_then(|t| t.label_field.as_deref())
-                .and_then(|f| row.get(f)).and_then(value_text);
-            match label {
-                Some(text) => text,
-                None => row.values().filter_map(value_text).collect::<Vec<_>>().join(" · "),
-            }
-        }).filter(|s| !s.trim().is_empty()).collect();
-        if !lines.is_empty() { out.insert(key.clone(), lines.join("\n")); }
-    }
-    Ok(out)
-}
 /// Body 刷新时，把调用方给出的 inputs 只应用于声明了这些字段的正文结果区。
 pub async fn body_refresh_inputs(
     ctx: &BotRuntimeContext,
@@ -413,6 +417,20 @@ fn validate_doc_cached(doc: &MenuDoc, catalog: &OrchestrationCatalog) -> Result<
     }
 }
 
+/// `render_page_with_state` 的输入（§5.3 T4：参数多到一个 list 时收 struct）。
+pub struct RenderPageRequest<'a> {
+    pub ctx: &'a BotRuntimeContext,
+    pub doc: &'a MenuDoc,
+    pub catalog: &'a OrchestrationCatalog,
+    pub registry: &'a ActionRegistry,
+    pub page_id: &'a str,
+    pub uid: i64,
+    pub display_name: &'a str,
+    /// 私聊缺省 `uid`；群/频道调用方传真实 chat id，交互令牌才会绑到该聊天。
+    pub chat_id: Option<i64>,
+    pub runtime_inputs: &'a BTreeMap<String, BTreeMap<String, Value>>,
+}
+
 /// Render one persisted MenuDoc page (no runtime region overrides).
 pub async fn render_page(
     ctx: &BotRuntimeContext,
@@ -423,32 +441,25 @@ pub async fn render_page(
     uid: i64,
     display_name: &str,
 ) -> Result<PageView, String> {
-    render_page_with_state(ctx, doc, catalog, registry, page_id, uid, display_name, None, &BTreeMap::new()).await
+    let empty = BTreeMap::new();
+    render_page_with_state(RenderPageRequest {
+        ctx, doc, catalog, registry, page_id, uid, display_name, chat_id: None, runtime_inputs: &empty,
+    }).await
 }
 
 /// Render one persisted MenuDoc page with per-region runtime input overrides.
-/// `chat_id` defaults to `uid` for private chats; group/channel callers pass the
-/// actual chat id so interaction tokens are chat-bound.
-pub async fn render_page_with_state(
-    ctx: &BotRuntimeContext,
-    doc: &MenuDoc,
-    catalog: &OrchestrationCatalog,
-    registry: &ActionRegistry,
-    page_id: &str,
-    uid: i64,
-    display_name: &str,
-    chat_id: Option<i64>,
-    runtime_inputs: &BTreeMap<String, BTreeMap<String, Value>>,
-) -> Result<PageView, String> {
+pub async fn render_page_with_state(req: RenderPageRequest<'_>) -> Result<PageView, String> {
+    let RenderPageRequest { ctx, doc, catalog, registry, page_id, uid, display_name, chat_id, runtime_inputs } = req;
     validate_doc_cached(doc, catalog)?;
     let chat_id = chat_id.unwrap_or(uid);
     let pid = PageId::new(page_id);
     let page = doc.page(&pid).ok_or_else(|| format!("page not found: {page_id}"))?;
-    let mut producer_cache: ProducerOutcomeCache = BTreeMap::new();
-    let mut pending: PendingInteractions = Vec::new();
-    let body_vars = collect_body_variables(
-        ctx, catalog, registry, page, page_id, uid, chat_id, display_name, runtime_inputs, &mut producer_cache,
-    ).await?;
+    let mut scope = RenderScope {
+        ctx, doc, catalog, registry, page_id, uid, chat_id, display_name,
+        pending: PendingInteractions::new(),
+        cache: ProducerOutcomeCache::new(),
+    };
+    let body_vars = scope.collect_body_variables(page, runtime_inputs).await?;
     let body = crate::body_vars::resolve_template_owned(
         &page.body_template,
         &ctx.brand,
@@ -475,7 +486,7 @@ pub async fn render_page_with_state(
                 }
                 ButtonBinding::Action { action_id } => {
                     let token = pending_token(
-                        &mut pending,
+                        &mut scope.pending,
                         ctx.preview,
                         InteractionPayload::ActionInvocation {
                             action_id: action_id.to_string(),
@@ -510,19 +521,17 @@ pub async fn render_page_with_state(
                     let Some(variable) = catalog.variable(variable_key) else { continue; };
                     let Some(template) = variable.templates.iter().find(|t| &t.key == template_key) else { continue; };
                     let overrides = runtime_inputs.get(variable_key);
-                    let (region_rows, next_inputs) = variable_rows(
-                        ctx, doc, catalog, registry, page_id, button.id.as_str(), &button.label, uid, chat_id, display_name,
-                        variable, template, overrides, &mut producer_cache, &mut pending,
+                    let (region_rows, next_inputs) = scope.variable_rows(
+                        button.id.as_str(), &button.label, variable, template, overrides,
                     ).await?;
                     rows.extend(region_rows);
                     if variable.pagination && emitted_controls.insert(variable_key.clone()) {
                         if let Some(next) = next_inputs {
                             let mut merged = overrides.cloned().unwrap_or_default();
                             merged.extend(next);
-                            rows.push(vec![next_page_button(
-                                ctx, page_id, variable_key, Some(template.key.as_str()), &merged, uid, chat_id,
-                                &mut pending,
-                            ).await]);
+                            rows.push(vec![scope.next_page_button(
+                                variable_key, Some(template.key.as_str()), &merged,
+                            )]);
                         }
                     }
                 }
@@ -541,16 +550,16 @@ pub async fn render_page_with_state(
         let reward = NoReward;
         let env = region_env(ctx, uid, chat_id, display_name, page_id, key, &reward);
         if let Some(ActionOutcome::Data { next_inputs: Some(next), .. }) = producer_outcome(
-            ctx, catalog, registry, variable, &env, runtime_inputs.get(key), &mut producer_cache,
+            ctx, catalog, registry, variable, &env, runtime_inputs.get(key), &mut scope.cache,
         ).await? {
             let mut merged = runtime_inputs.get(key).cloned().unwrap_or_default();
             merged.extend(next);
-            rows.push(vec![next_page_button(ctx, page_id, key, None, &merged, uid, chat_id, &mut pending).await]);
+            rows.push(vec![scope.next_page_button(key, None, &merged)]);
             emitted_controls.insert(key.clone());
         }
     }
     // One write pass for every interaction token this page minted.
-    interaction::store_pending(ctx, pending).await;
+    interaction::store_pending(ctx, scope.pending).await;
     let title = if page.title.trim().is_empty() { page_id.to_string() } else { page.title.clone() };
     let body = if body.trim().is_empty() { title.clone() } else { body };
     Ok(PageView::new(title, body).with_rows(rows))
@@ -686,9 +695,10 @@ mod tests {
 
         let mut overrides = BTreeMap::new();
         overrides.insert("分类".to_string(), next_inputs);
-        let second_page = render_page_with_state(
-            &ctx, &doc, &catalog, &registry, "cmd:bot:discover", 42, "tester", Some(42), &overrides,
-        ).await.unwrap();
+        let second_page = render_page_with_state(RenderPageRequest {
+            ctx: &ctx, doc: &doc, catalog: &catalog, registry: &registry, page_id: "cmd:bot:discover",
+            uid: 42, display_name: "tester", chat_id: Some(42), runtime_inputs: &overrides,
+        }).await.unwrap();
         let second_first = second_page.rows.iter().flatten().next().unwrap();
         assert_ne!(second_first.text, first.text, "second page should start at category 28");
         assert!(second_first.target.starts_with("mi:"));

@@ -244,10 +244,11 @@ pub async fn preview_bot_menu_page_outcome(
     if !issues.is_empty() {
         return MenuPreviewOutcome::None { reason: Some("draft_invalid".into()) };
     }
-    match crate::menu::runtime::render_page_with_state(
-        &ctx, &effective.doc, catalog, crate::menu::action_registry(), &page_id, req.uid,
-        &req.display_name, Some(req.uid), runtime_inputs,
-    ).await {
+    match crate::menu::runtime::render_page_with_state(crate::menu::runtime::RenderPageRequest {
+        ctx: &ctx, doc: &effective.doc, catalog, registry: crate::menu::action_registry(),
+        page_id: &page_id, uid: req.uid, display_name: &req.display_name,
+        chat_id: Some(req.uid), runtime_inputs,
+    }).await {
         Ok(page) => MenuPreviewOutcome::Page { page: preview_page_view(&page), toast: None },
         Err(_) => MenuPreviewOutcome::None { reason: Some("page_unavailable".into()) },
     }
@@ -334,10 +335,11 @@ pub async fn preview_action_outcome(
         let page = match page_id {
             Some(pid) if allowed => {
                 let catalog = crate::menu::catalog();
-                crate::menu::runtime::render_page_with_state(
-                    &ctx, &effective.doc, catalog, registry, pid, req.uid, &req.display_name,
-                    Some(req.uid), &runtime_inputs,
-                ).await.ok().map(|p| preview_page_view(&p))
+                crate::menu::runtime::render_page_with_state(crate::menu::runtime::RenderPageRequest {
+                    ctx: &ctx, doc: &effective.doc, catalog, registry, page_id: pid,
+                    uid: req.uid, display_name: &req.display_name, chat_id: Some(req.uid),
+                    runtime_inputs: &runtime_inputs,
+                }).await.ok().map(|p| preview_page_view(&p))
             }
             _ => None,
         };

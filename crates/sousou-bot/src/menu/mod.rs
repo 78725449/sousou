@@ -67,9 +67,9 @@ async fn render_doc_page_with_state(
     runtime_inputs: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 ) -> Option<PageView> {
     let catalog = catalog();
-    runtime::render_page_with_state(
-        ctx, doc, catalog, action_registry(), page_id, uid, display_name, chat_id, runtime_inputs,
-    )
+    runtime::render_page_with_state(runtime::RenderPageRequest {
+        ctx, doc, catalog, registry: action_registry(), page_id, uid, display_name, chat_id, runtime_inputs,
+    })
     .await
     .ok()
 }
@@ -108,9 +108,9 @@ pub async fn render_menu_page_result(
 ) -> Result<PageView, String> {
     let effective = resolve_effective_menu(ctx, MenuMode::Published).await;
     let catalog = catalog();
-    runtime::render_page_with_state(
-        ctx, &effective.doc, catalog, action_registry(), page_id, uid, display_name, chat_id, runtime_inputs,
-    ).await
+    runtime::render_page_with_state(runtime::RenderPageRequest {
+        ctx, doc: &effective.doc, catalog, registry: action_registry(), page_id, uid, display_name, chat_id, runtime_inputs,
+    }).await
 }
 
 /// 按斜杠命令名找到其 Page 入口并渲染。

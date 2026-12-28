@@ -172,10 +172,11 @@ async fn handle_menu_page(
         return Ok(());
     };
     let chat_id = q.regular_message().map(|m| m.chat.id.0).unwrap_or(uid);
-    match crate::menu::runtime::render_page_with_state(
-        &ctx, &effective.doc, crate::menu::catalog(), crate::menu::action_registry(),
-        page_id.as_str(), uid, &name, Some(chat_id), &std::collections::BTreeMap::new(),
-    ).await {
+    match crate::menu::runtime::render_page_with_state(crate::menu::runtime::RenderPageRequest {
+        ctx: &ctx, doc: &effective.doc, catalog: crate::menu::catalog(), registry: crate::menu::action_registry(),
+        page_id: page_id.as_str(), uid, display_name: &name, chat_id: Some(chat_id),
+        runtime_inputs: &std::collections::BTreeMap::new(),
+    }).await {
         Ok(page) => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             show_page(&bot, &q, &ctx, page).await;
