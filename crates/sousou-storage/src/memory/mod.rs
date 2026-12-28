@@ -364,9 +364,7 @@ impl MemoryStorage {
 
 // 按域拆分的子 trait 实现（§3.3 域型布局）
 mod admission;
-mod ads_fulfill;
-mod ads_orders;
-mod ads_slots;
+mod ads;
 mod annotations;
 mod bots;
 mod catalog;

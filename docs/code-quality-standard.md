@@ -93,32 +93,49 @@ sousou-storage/src/
   lib.rs            # connect_or_fallback（装配）
   pg/
     mod.rs          # connect + 行映射 helper（跨域复用的 row_to_*）
-    ads_slots.rs    # 与 ads_orders.rs / ads_fulfill.rs 构成广告域（一 trait 一文件）
-    wallet.rs       # 与 payments.rs / earning.rs 构成钱包域
-    peers.rs        # 与 moderation.rs / admission.rs 构成主体域
-    catalog.rs      # 与 annotations.rs 分别成文件（文档 / 共享 catalog / 标注）
+    ads/            # 广告域 = 三个 trait 一个业务域 → 目录（§3.1「多文件域用 <域>/mod.rs」）
+      mod.rs        # 声明 slots/orders/fulfill
+      slots.rs      # AdsSlotsStore（广告位 / 活动 / 曝光）
+      orders.rs     # AdsOrdersStore（订单状态机）
+      fulfill.rs    # AdsFulfillStore（投放 / 分成）
+    wallet.rs       # 钱包域（wallet / payments / earning 各一个 trait 一个文件）
+    payments.rs
+    earning.rs
+    peers.rs        # 主体域（peers / moderation / admission）
+    moderation.rs
+    admission.rs
+    catalog.rs      # 文档 / 共享 catalog（annotations 另成文件）
+    annotations.rs
     ops.rs          # 适配器健康 / 发布锁 / 检查点 / 限流域
     menu.rs         # 菜单 / 品牌域（与 bots.rs / hot.rs / settings.rs / tasks.rs / traffic.rs 等并列）
     ...
   memory/
     mod.rs
-    ads_slots.rs    # 与 pg/ 同名、同序、同构
+    ads/            # 与 pg/ 同名、同序、同构
+      mod.rs
+      slots.rs
+      orders.rs
+      fulfill.rs
     wallet.rs
     ...
 ```
 
-**域文件按域 trait 一一对应**（**规则**：一个域一个文件，三处同名同序）：
+**一个 trait 一个文件；同名同序三处对齐**（**规则**）：
 
-- 一个域 = `StorageRepository` 的一个域子 trait（`AdsSlotsStore` / `AdsOrdersStore` / `AdsFulfillStore` /
-  `WalletStore` / `PaymentsStore` / `EarningStore` …）；**不是**句子层面的业务词。
-  所以 `ads` 按 trait 分成 `ads_slots` / `ads_orders` / `ads_fulfill` 三个域文件，
-  `wallet` / `payments` / `earning` 三件也各自成文件。
-- 一个域对应三处同名同序的文件：`core/traits/storage/<域>.rs` ↔ `pg/<域>.rs` ↔ `memory/<域>.rs`。
-- 加一个域 = 这三处各加一个同名文件，外加契约测试 `tests/storage_contract/<域>.rs`。
+- 一 `StorageRepository` 域子 trait = 一个文件（`AdsSlotsStore` → `slots.rs` / `AdsOrdersStore` → `orders.rs` …）。
+  **不要**把多个 trait 塞回一个 `ads.rs`。
+- 一个业务域有**多个** trait 时（如广告域 3 个：slots / orders / fulfill），收进 `<域>/` 子目录
+  （`<域>/mod.rs` 声明 + `<角色>.rs`），文件名**不带**域前缀（§5.4「名字不复述父路径」：
+  父目录已给 `ads`，写 `slots.rs` 而不是 `ads_slots.rs`）。
+- 一个业务域只有**一个** trait 时就是平铺的 `<域>.rs`（`wallet.rs` / `payments.rs` / `earning.rs` …）。
+- 三处同名同构同序：`core/traits/storage/<域>[/<角色>].rs` ↔ `pg/<域>[/<角色>].rs` ↔ `memory/<域>[/<角色>].rs`。
+- 加一个 trait = 这三处各加一份（多 trait 时进 `<域>/`），外加契约测试 `tests/storage_contract/<域>.rs`。
 
 约束：
-- **一个域一个文件**；`pg/` 与 `memory/` 的域文件完全同构（同名、同序）。后端独有的基础设施件不进同构要求（目前：`pg/migrations.rs`、`memory/seed.rs`，见本节图头豁免）。
-- 端口 trait 在 `core/traits/` 里按域分文件（`traits/storage/<域>.rs`）；两个实现按**同样的域顺序**排列。
+- **一个 trait 一个文件**（多 trait 的业务域收进 `<域>/` 子目录）；`pg/` 与 `memory/` 的文件集合完全同构（同名、同序）。
+  后端独有的基础设施件不进同构要求（目前：`pg/migrations.rs`、`memory/seed.rs`，见本节图头豁免）。
+- 端口 trait 在 `core/traits/` 里按域分文件（`traits/storage/<域>.rs` 或 `traits/storage/<域>/<角色>.rs`）；
+  两个实现按**同样的域顺序**排列。
 - 行映射（row → model）：**只在本域用**的写在该域文件里（`pg/<域>.rs`）；**跨域共用**的放上一层
   （`pg/mod.rs`）。不要为行映射另开文件（如 `rows.rs` / `*_shared.rs`）。
 - 只有本文件用的 helper 写 `fn`；同域跨文件用 `pub(super)`；不允许 `pub(crate)` 泄漏。

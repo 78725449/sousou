@@ -1,8 +1,8 @@
-//! `ads_slots` 域存储端口（从 `StorageRepository` 按域拆出，2026-12-27）。
+//! `ads::slots` 域存储端口（`AdsSlotsStore`）（从 `StorageRepository` 按域拆出，2026-12-27）。
 //!
 //! 组合见 `traits.rs`：`StorageRepository: ... + AdsSlotsStore + ...`。
 
-use super::super::*;
+use super::super::super::*;
 use async_trait::async_trait;
 
 #[async_trait]

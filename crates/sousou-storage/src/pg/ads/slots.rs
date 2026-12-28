@@ -1,6 +1,6 @@
-//! `ads_slots` 域（PostgresRedisStorage）—— 从 pg_redis.rs 按域拆出，机械切分未改方法体。
+//! `ads::slots` 域（PostgresRedisStorage）—— 从 pg_redis.rs 按域拆出，机械切分未改方法体。
 
-use super::*;
+use super::super::*;
 
 #[async_trait]
 impl AdsSlotsStore for PostgresRedisStorage {

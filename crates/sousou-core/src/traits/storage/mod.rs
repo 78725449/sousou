@@ -3,9 +3,7 @@
 //! 每个文件一个域 trait；组合 trait 与 blanket impl 在 `traits.rs`。
 
 mod admission;
-mod ads_fulfill;
-mod ads_orders;
-mod ads_slots;
+mod ads;
 mod annotations;
 mod bots;
 mod catalog;
@@ -25,9 +23,7 @@ mod users;
 mod wallet;
 
 pub use admission::AdmissionStore;
-pub use ads_fulfill::AdsFulfillStore;
-pub use ads_orders::AdsOrdersStore;
-pub use ads_slots::AdsSlotsStore;
+pub use ads::{AdsFulfillStore, AdsOrdersStore, AdsSlotsStore};
 pub use annotations::{AnnotationsStore, SearchLogRecordExt};
 pub use bots::BotsStore;
 pub use catalog::CatalogStore;

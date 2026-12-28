@@ -1,6 +1,6 @@
-//! `ads_slots` 域（MemoryStorage）—— 从 memory.rs 按域拆出，机械切分未改方法体。
+//! `ads::slots` 域（MemoryStorage）—— 从 memory.rs 按域拆出，机械切分未改方法体。
 
-use super::*;
+use super::super::*;
 
 #[async_trait]
 impl AdsSlotsStore for MemoryStorage {
