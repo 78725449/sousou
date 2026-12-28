@@ -83,19 +83,6 @@ pub struct PendingInteraction {
     pub payload: InteractionPayload,
 }
 
-#[allow(dead_code)]
-pub async fn store(ctx: &BotRuntimeContext, payload: InteractionPayload) -> String {
-    let pending = mint_pending(ctx, payload);
-    if let Ok(raw) = serde_json::to_string(&pending.payload) {
-        let _ = ctx
-            .engine
-            .storage
-            .put_interaction_token(&pending.token, &raw)
-            .await;
-    }
-    pending.token
-}
-
 /// Allocate a token + stamped payload without touching storage yet.
 pub fn mint_pending(ctx: &BotRuntimeContext, payload: InteractionPayload) -> PendingInteraction {
     let ttl = if ctx.preview {
@@ -185,10 +172,18 @@ mod tests {
     use super::*;
     use crate::features::test_support::test_ctx;
 
+    /// 测试专用：走生产路径（`mint_pending` + `store_pending`）落一枚令牌并返回 token。
+    async fn store_for_test(ctx: &BotRuntimeContext, payload: InteractionPayload) -> String {
+        let pending = mint_pending(ctx, payload);
+        let token = pending.token.clone();
+        store_pending(ctx, vec![pending]).await;
+        token
+    }
+
     #[tokio::test]
     async fn interaction_token_round_trip_and_binding_check() {
         let (ctx, _) = test_ctx(false).await;
-        let token = store(
+        let token = store_for_test(
             &ctx,
             InteractionPayload::ActionInvocation {
                 action_id: "view.refresh".into(),
@@ -212,7 +207,7 @@ mod tests {
     #[tokio::test]
     async fn action_invocation_token_is_single_use() {
         let (ctx, storage) = test_ctx(false).await;
-        let token = store(
+        let token = store_for_test(
             &ctx,
             InteractionPayload::ActionInvocation {
                 action_id: "wallet.buy".into(),
@@ -241,7 +236,7 @@ mod tests {
     #[tokio::test]
     async fn region_continuation_token_stays_replayable() {
         let (ctx, storage) = test_ctx(false).await;
-        let token = store(
+        let token = store_for_test(
             &ctx,
             InteractionPayload::RegionContinuation {
                 page_id: "cmd:bot:discover".into(),
