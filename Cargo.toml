@@ -73,7 +73,7 @@ fastembed = { version = "7.8", default-features = false, features = ["onnx", "or
 # 我们用自维护 fork（78725449/Rust-TGBot-API = 上游 master + PR #1470 的合并，含
 # ManagedBot / AllowedUpdate::ManagedBot / filter_managed_bot / get_managed_bot_token）。
 # 上游合并发版后改回 crates.io 的版本号即可（见 docs/tech-debt.md TD-024）。
-teloxide = { git = "https://github.com/78725449/Rust-TGBot-API.git", rev = "0bacfcaaaad250426eb5a3988f8f1bff1cc02771", default-features = false, features = ["macros", "throttle", "rustls", "ctrlc_handler"] }
+teloxide = { git = "https://github.com/78725449/Rust-TGBot-API.git", rev = "4ef364bd23d2b699d0de697070bdbdf14c036e9c", default-features = false, features = ["macros", "throttle", "rustls", "ctrlc_handler"] }
 grammers-client = { version = "0.12", features = ["parse_invite_link", "proxy"] }
 grammers-session = { version = "0.12", default-features = false, features = ["serde"] }
 grammers-mtsender = "0.12"

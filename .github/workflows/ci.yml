@@ -17,12 +17,20 @@ jobs:
   # TEST_DATABASE_URL / TEST_REDIS_URL，env-gated 用例会自动跳过（与本地一致）。
   workspace:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # 拉私有 git 依赖（78725449/Rust-TGBot-API，teloxide）：仓库设为私有后，
+      # cargo 无法匿名拉取，用 GITHUB_TOKEN 配置 git 凭据，只对 github.com 生效。
+      - name: Configure private git deps
+        run: |
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+          echo "已配置私有 git 依赖拉取凭据（github.com）"
       - name: Architecture guard tests (core_contract)
         # 先单独跑这一步，失败时它的名字直接显示在 Checks 里，一眼知道是「守规矩」没过
         run: cargo test -p sousou-core --test core_contract
@@ -38,10 +46,15 @@ jobs:
 
   payments:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
+      - name: Configure private git deps
+        run: |
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
       - name: Payment unit tests (EPUSDT signing)
         run: cargo test -p sousou-payments
 
@@ -73,10 +86,15 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://sousou:sousou_secret@127.0.0.1:5432/sousou_test
       TEST_REDIS_URL: redis://127.0.0.1:6379
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
+      - name: Configure private git deps
+        run: |
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
       - name: Storage contract tests (memory + PostgreSQL + Redis)
         run: cargo test -p sousou-storage --test storage_contract
       - name: PG-only contract gates (X-14 / S-1 / 0066 migration)
