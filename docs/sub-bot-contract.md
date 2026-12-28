@@ -39,8 +39,8 @@
   - 动态链接变量（`sub_bot::clone_bot_page_vars`，模板中引用）：`{快捷创建}` = `https://t.me/newbot/<当前Bot>/bot`（Telegram Managed Bots 快捷创建）；`{BotFather链接}` = `https://t.me/BotFather`；`{新建机器人命令}` = `https://t.me/BotFather?start=newbot`；`{当前Bot链接}` = `https://t.me/<当前Bot>`（可见文本 `@<当前Bot>`）；`{头像命令}` = `https://t.me/BotFather?start=setuserpic`。全部以 HTML 内嵌链接渲染，后台编排编辑器中显示变量对应的可读文本。
   - 快捷创建属于 Telegram Managed Bots 能力，已全自动兜底：
   - **自动开启 Bot Management Mode**：Bot API 10.5（2026-11-22）新增 `setMySettings { can_manage_bots: true }`，系统级 BOT 在初始化（`configure_bot_profile`）和后台添加系统 BOT（`bind_bot_instance(System)` / 同步资料）时用自身 Token 自动开启，无需再进 @BotFather MiniApp 手动设置。
-  - **自动接收 `managed_bot`**：`crates/sousou-bot/src/managed_bots.rs::ManagedBotPolling` 为系统级 BOT 提供原始长轮询监听器，显式 `allowed_updates` 包含 `managed_bot`（teloxide 0.17 的 `AllowedUpdate` 尚无该类型），其它更新仍复用同一 dispatcher 与 teloxide 解析（未知更新落入 `UpdateKind::Error(Value)` 保留原始 JSON）；旧 Bot API 不支持时自动退回不含 `managed_bot` 的列表。
-  - **自动绑定**：`handle_managed_bot_update` 解析 `ManagedBotUpdated{user,bot}` → `getManagedBotToken(user_id=bot.id)` 取 Token → `bind_bot_instance(BindScope::UserClone, owner=创建者 uid)` → `send_clone_success` 发送回执/使用规则（与手动转发共用同一实现）；手动转发 BotFather Token 消息的兜底流程保持有效。
+  - **自动接收 `managed_bot`**：系统 BOT 与克隆 BOT 走同一条 teloxide 标准轮询路径（`Dispatcher::dispatch`）。`managed_bot` 是 teloxide 的标准更新类型 `UpdateKind::ManagedBot(ManagedBotUpdated)`，由 `Update::filter_managed_bot()` 分支匹配，dispatcher 按 dptree handler description 自动把 `AllowedUpdate::ManagedBot` 加入 `allowed_updates`。依赖的 teloxide 版本是支持 Bot API 10.0+ 的上游 PR `teloxide/teloxide#1470`（`Cargo.toml` 以 git rev 固定，上游发版后改回 crates.io 版本号）。没有自写轮询器、没有原始 JSON 逃逸。
+  - **自动绑定**：`handle_managed_bot_update` 用强类型 `ManagedBotUpdated{user,bot}` → `Requester::get_managed_bot_token(user_id=bot.id)` 取 Token → `bind_bot_instance(BindScope::UserClone, owner=创建者 uid)` → `send_clone_success` 发送回执/使用规则（与手动转发共用同一实现）；手动转发 BotFather Token 消息的兜底流程保持有效。
 - 流程：
   1. 用户点 `🤖 克隆机器人`（系统级 BOT 直接打开克隆页；用户克隆 BOT 先经 `clone_bot` 深链回主 BOT `/start` 直达克隆页）；
   2. 用户按页面指引创建机器人，将 @BotFather 的 Token 消息**转发**给当前系统 BOT（或直接粘贴纯 Token / 复制整段 BotFather 文本）；

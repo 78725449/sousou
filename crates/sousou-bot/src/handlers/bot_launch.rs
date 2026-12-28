@@ -148,14 +148,9 @@ pub(super) async fn launch_bot_runtime(spec: BotLaunchSpec) {
         .branch(Update::filter_my_chat_member().endpoint(handle_my_chat_member))
         .branch(Update::filter_chat_member().endpoint(handle_chat_member))
         .branch(Update::filter_chat_join_request().endpoint(handle_chat_join_request))
-        // Bot API 10.5 managed_bot：teloxide 0.17 未识别该类型，以原始 JSON 保留在 Error(Value) 中。
-        .branch(
-            dptree::filter_map(|update: teloxide::types::Update| match update.kind {
-                teloxide::types::UpdateKind::Error(v) if v.get("managed_bot").is_some() => Some(v),
-                _ => None,
-            })
-            .endpoint(handle_managed_bot_update),
-        );
+        // Bot API 10.5 managed_bot：teloxide 标准类型 `UpdateKind::ManagedBot(ManagedBotUpdated)`；
+        // dispatcher 会把它加进 allowed_updates（由 dptree handler description 推导）。
+        .branch(Update::filter_managed_bot().endpoint(handle_managed_bot_update));
 
     // ---------------------------------------------------------------------------------
     // S-8：同一 bot **token** 只能有**一个** getUpdates 消费方。
@@ -188,18 +183,10 @@ pub(super) async fn launch_bot_runtime(spec: BotLaunchSpec) {
         let _ = token.shutdown();
     });
 
-    if owner_tg_uid.is_none() {
-        // 系统级 BOT：用原始长轮询监听器显式订阅 managed_bot，其余行为与 teloxide 默认轮询一致。
-        let _ = bot.delete_webhook().await;
-        let raw_bot = crate::profile::bot_for_token(&endpoint.token);
-        let listener = crate::managed_bots::ManagedBotPolling::new(raw_bot);
-        let error_handler = teloxide::error_handlers::LoggingErrorHandler::with_custom_text(
-            "An error from the update listener",
-        );
-        dispatcher.dispatch_with_listener(listener, error_handler).await;
-    } else {
-        dispatcher.dispatch().await;
-    }
+    // 系统级 BOT 与克隆 BOT 走同一条 teloxide 标准轮询路径：`dispatch()` 内部用
+    // `polling_default`（先 `delete_webhook_if_setup`，再由 handler description 推导
+    // `allowed_updates`）。`managed_bot` 由 `Update::filter_managed_bot()` 分支自动带上。
+    dispatcher.dispatch().await;
     // S-8 提醒（只记录、不修复）：`dispatch*()` 正常路径只在 `shutdown` 触发后才返回。
     // 若它**提前**返回，最常见的原因是同一 token 被另一个节点/进程同时 `getUpdates`
     // （Telegram 回 409 Conflict）。代码没有单实例栅栏，所以这里只能靠日志暴露：
@@ -242,32 +229,42 @@ pub(super) async fn send_clone_success(
 
 /// Telegram Managed Bots：用户通过「点击此处」创建受管 BOT 后，系统 BOT 收到 `managed_bot` 更新。
 /// 用 manager 令牌调 `getManagedBotToken` 取 Token 并自动走同一套用户克隆绑定流程。
+///
+/// `ev.user` = 创建者，`ev.bot` = 被托管 Bot（`username` 必有：Bot 必有用户名）。
 pub(super) async fn handle_managed_bot_update(
     bot: TgBot,
-    value: serde_json::Value,
+    ev: teloxide::types::ManagedBotUpdated,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
     let ctx = live_ctx(ctx).await;
     if ctx.owner_tg_uid.is_some() {
         return Ok(());
     }
-    let Some(ev) = crate::managed_bots::parse_managed_bot_update(&value) else {
+    let creator_uid = ev.user.id.0 as i64;
+    let bot_id = ev.bot.id.0 as i64;
+    let bot_username = ev
+        .bot
+        .username
+        .clone()
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('@')
+        .to_string();
+    if creator_uid <= 0 || bot_id <= 0 || bot_username.is_empty() {
         return Ok(());
-    };
-    let chat_id = teloxide::types::ChatId(ev.creator_uid);
-    let token = match crate::managed_bots::fetch_managed_bot_token(&ctx.endpoint.token, ev.bot_id)
-        .await
+    }
+    let chat_id = teloxide::types::ChatId(creator_uid);
+    let token = match crate::managed_bots::fetch_managed_bot_token(&ctx.endpoint.token, bot_id).await
     {
         Ok(token) => token,
         Err(e) => {
-            warn!("managed bot @{} token fetch failed: {e}", ev.bot_username);
+            warn!("managed bot @{bot_username} token fetch failed: {e}");
             let _ = bot
                 .send_message(
                     chat_id,
                     format!(
-                        "❌ 机器人 @{} 创建成功，但平台获取 Token 失败：{e}
-请改用手动方式：把 @BotFather 的 Token 消息转发给我。",
-                        ev.bot_username
+                        "❌ 机器人 @{bot_username} 创建成功，但平台获取 Token 失败：{e}
+请改用手动方式：把 @BotFather 的 Token 消息转发给我。"
                     ),
                 )
                 .await;
@@ -280,21 +277,21 @@ pub(super) async fn handle_managed_bot_update(
         crate::sub_bot::BindScope::UserClone,
         &token,
         None,
-        Some(ev.creator_uid),
+        Some(creator_uid),
         &system_usernames,
         Some(&ctx.endpoint.username),
     )
     .await
     {
         Ok(inst) => {
-            let _ = send_clone_success(&bot, &ctx, chat_id, ev.creator_uid, &token, &inst).await;
+            let _ = send_clone_success(&bot, &ctx, chat_id, creator_uid, &token, &inst).await;
         }
         Err(e) => {
-            warn!("managed bot @{} bind failed: {e}", ev.bot_username);
+            warn!("managed bot @{bot_username} bind failed: {e}");
             let _ = bot
                 .send_message(
                     chat_id,
-                    format!("❌ 机器人 @{} 绑定失败：{e}", ev.bot_username),
+                    format!("❌ 机器人 @{bot_username} 绑定失败：{e}"),
                 )
                 .await;
         }

@@ -69,7 +69,11 @@ fastembed = { version = "7.8", default-features = false, features = ["onnx", "or
 
 
 # Telegram Bot & MTProto Crawler
-teloxide = { version = "0.17", default-features = false, features = ["macros", "throttle", "rustls", "ctrlc_handler"] }
+# teloxide 0.17（crates.io）只支持到 Bot API 9.x，不认识 `managed_bot` 更新类型。
+# 上游 PR teloxide/teloxide#1470（Bot API 10.0+，含 ManagedBot/AllowedUpdate::ManagedBot/
+# filter_managed_bot/get_managed_bot_token）尚未合并发布，先按 git revision 依赖它；
+# 上游发版后改回 crates.io 的版本号即可（PR: lapismyt/teloxide#bot-api-10-0 / 9fc3a64b）。
+teloxide = { git = "https://github.com/lapismyt/teloxide.git", rev = "9fc3a64b6d9afba142e753e528285a9d7b2aabfd", default-features = false, features = ["macros", "throttle", "rustls", "ctrlc_handler"] }
 grammers-client = { version = "0.12", features = ["parse_invite_link", "proxy"] }
 grammers-session = { version = "0.12", default-features = false, features = ["serde"] }
 grammers-mtsender = "0.12"
