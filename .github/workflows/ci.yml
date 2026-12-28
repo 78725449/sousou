@@ -20,10 +20,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Architecture guard tests (core_contract)
         # 先单独跑这一步，失败时它的名字直接显示在 Checks 里，一眼知道是「守规矩」没过
         run: cargo test -p sousou-core --test core_contract
+      - name: No over-long parameter lists (§5.3 T4)
+        # 只开 too_many_arguments 这一条 lint（不是全量 clippy：仓库基线还有数百条风格警告）。
+        # 守卫 `too_many_arguments_allows_do_not_grow` 只数 `#[allow]` 源码串 —— 裸写的
+        # 超参函数它看不见；这条 clippy 把它补上（2026-12-28 清到 0 后才开）。
+        run: cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::too_many_arguments
       - name: Workspace check + all tests
         run: |
           cargo check --workspace --all-targets

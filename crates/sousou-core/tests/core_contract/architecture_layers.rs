@@ -1038,7 +1038,11 @@ fn features_do_not_import_sibling_features() {
 //
 // 标准 §5.3 T4：「参数多到需要位置参数列表（读调用点要数第几个）→ 引入 `XxxRequest` struct
 // （**不是** `#[allow]`）」。这里只数 `#[allow(clippy::too_many_arguments)]` 的出现
-// 次数（白名单 19 处 / 13 文件，只减不增）；不抢 clippy（CI 未跑 clippy）。
+// 次数（白名单 19 处 / 13 文件，只减不增）。
+//
+// 2026-12-28：19 → 0 之后 CI 已补一条单 lint 步骤
+// （`cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::too_many_arguments`），
+// 它管「裸写的超参函数」——本守卫只数 `#[allow]` 源码串，看不见裸写。
 // ---------------------------------------------------------------------------
 
 /// `#[allow(clippy::too_many_arguments)]` 的既有缺口（只减不增）：文件 + 允许的出现次数。

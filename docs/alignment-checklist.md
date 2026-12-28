@@ -24,6 +24,7 @@
 |---|---|---|---|---|---|
 | A-01 | §5.3 T2 测试块不在文件末尾 | `KNOWN_TEST_MODULE_IN_MIDDLE` | **0** | ✅ 2026-12-28 | — |
 | A-02 | §3.6 能力层只用窄端口（不拿 `ctx.engine()`） | `ENGINE_IN_FEATURES_WHITELIST` | **0** | ✅ 2026-12-28 | — |
+| A-03 | §5.3 T4 参数 >7（**裸写**，不看 `#[allow]`） | clippy `too_many_arguments` | **0**（原 19） | ✅ 2026-12-28 | — |
 
 **已清零（`&[]`，仅留作记录，不要回填）**：`MISSING_MODULE_HEADER`（§5.1）、
 `KNOWN_TEST_MODULE_IN_MIDDLE`（§5.3 T2）、`NAME_REPEATS_DIR_WHITELIST`（§5.4）、
@@ -49,7 +50,26 @@
 
 > 这是**代码补**（框架对、代码没做到），不是规则改。
 
-## 二、TD-020 / TD-022 的收尾项（**候选，非必须**）
+### A-03 明细（✅ 2026-12-28 已清零，clippy 计数 0）
+
+原本 `too_many_arguments_allows_do_not_grow` 只数 `#[allow(clippy::too_many_arguments)]`
+源码串 —— 把 allow 清零后仍有 19 个**裸写**的超参函数（8~15 个参数）它看不见。
+2026-12-28 把这 19 个全部收成 struct / 直接结构体字面量：
+
+- `menu/runtime.rs` 的 5 个渲染 helper → 一个 `RenderScope` 上下文 + `RenderPageRequest`
+- `action_env::env`(13) → `EnvArgs`；`execute_action_message`(8) → `ActionMessageInvocation`
+- `send_search`(8) → `SendSearchRequest`；`preview_search_request`(9) → `PreviewSearchArgs`
+- `run_sub_bot_supervisor`(10) → `SubBotSupervisorArgs`
+- `ActorContext::new`(8) 删掉 → 22 处改结构体字面量
+- `ScoringPolicy::rank`(8) → `ScoringRequest`；`SlotPolicy::materialize_with_diversity`(10) → `SlotRequest`
+  （顺带删掉 0 调用者的死 wrapper `SlotPolicy::materialize`）；`response_from_pack`(10) → `ResponsePage`
+- `ep_aliases`(8) → 收已构造的 `EntrypointSpec`
+- `SettingsStore::record_search_log`(8) → `SearchLogRecord`（双后端 + 11 调用点）
+- `pipeline_golden.rs` 的 2 个测试夹具（peer/doc）→ `PeerMetrics` / `DocStats`
+
+并补上真正的检查落点：CI `workspace` job 加一条**单 lint** 步骤
+`cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::too_many_arguments`
+（不是全量 clippy——仓库基线还有数百条风格警告，已宣告不做）。
 
 > ⚠️ **这一节的每一项都是「加约束」的选项，不是义务。**
 > 框架是软的；**不为「对齐」而给每条规则都配守卫**——守卫少而准 > 守卫多而弱。
@@ -106,6 +126,8 @@ cargo nextest run --offline -p sousou-core --test core_contract
 # A-01 / A-02 / B-01 / B-02 的现状
 grep -n "const KNOWN_TEST_MODULE_IN_MIDDLE" -A 10 crates/sousou-core/tests/core_contract/architecture_layers.rs
 grep -n "const ENGINE_IN_FEATURES_WHITELIST" -A 4 crates/sousou-core/tests/core_contract/architecture_layers.rs
+# A-03：裸写超参的检查（应 0 命中；CI workspace job 也跑这条）
+cargo clippy --offline --workspace --all-targets -- -A clippy::all -D clippy::too_many_arguments
 ```
 
 ## 六、这份清单**不做什么**

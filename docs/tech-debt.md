@@ -134,7 +134,9 @@
   storage 按域拆（`pg/*.rs` / `memory/*.rs`）、algo `pipeline/` 按阶段拆（`7f2ed30`）、
   admin `lib.rs` 拆路由（`ad8ac89`，`routes/` 8 文件，`lib.rs` 227 行）。
 - **已确认不需要/不建议**：全量 `cargo fmt`（基线非 clean，会污染 diff）、`cargo clippy -D warnings` 全量
-  收敛（现有 `#[allow]` 24 处 / 11 文件，可留作技术债逐文件处理）。
+  收敛（**例外的单条已入 CI**：§5.3 T4 的 `too_many_arguments` 一条 lint 已由 `workspace` job 卡住，
+  2026-12-28 把 19 个裸写的超参函数都收成 struct 后清零；`#[allow(clippy::too_many_arguments)]`
+  也从 24 处清到 0）。
 - **2026-12-27 实测的「标准里尚无机器检查的条款」（从标准里搬过来，避免标准记现状）**：
   | 标准条款 | 闸门 | 现状快照（2026-12-27） |
   |---|---|---|

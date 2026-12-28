@@ -392,7 +392,7 @@ infra 实现（storage / index / algo / crawler / payments）
 | 触发 | 检查落点 |
 |---|---|
 | T2 | `architecture_layers::test_module_is_last_in_file`（白名单 `KNOWN_TEST_MODULE_IN_MIDDLE`，只减不增） |
-| T4 | `architecture_layers::too_many_arguments_allows_do_not_grow`（数 `#[allow(clippy::too_many_arguments)]` 出现次数；白名单 `TOO_MANY_ARGS_ALLOW_WHITELIST`，只减不增） |
+| T4 | `architecture_layers::too_many_arguments_allows_do_not_grow`（数 `#[allow(clippy::too_many_arguments)]` 出现次数；白名单 `TOO_MANY_ARGS_ALLOW_WHITELIST`，只减不增）+ CI `workspace` job 的单 lint 步骤 `cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::too_many_arguments`（管**裸写**的超参函数——只数 `#[allow]` 的守卫看不见它） |
 | T1 | 人工：§9 自检第 3 条（这个文件里有几个概念？） |
 | T3 | 人工：§9 自检第 7 条（拆出来的阶段能各用一句话命名吗？） |
 | T5 | 人工：§9 自检第 4 条（trait 是否混了多个域？两个实现是否同构？） |
@@ -547,6 +547,7 @@ pub trait XxxRepository: Send + Sync {
 | 每个源文件有 `//!` 文件头 | `every_source_file_starts_with_module_comment`（§5.1） |
 | `features/a` 不 import `features/b` 内部 | `features_do_not_import_sibling_features`（§4） |
 | 不用 `#[allow(clippy::too_many_arguments)]` 掩盖 | `too_many_arguments_allows_do_not_grow`（§5.3 T4） |
+| 参数不超 7 个（含裸写，不看 `#[allow]`） | CI `workspace` job：`cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::too_many_arguments`（§5.3 T4） |
 | `AGENTS.md` / `PROJECT_STATE.md` 保持常驻小体量 | `always_loaded_rule_files_stay_small` |
 | 全量 check + 测试 | CI `workspace` job（`cargo check --workspace --all-targets`、`cargo test --workspace`） |
 
