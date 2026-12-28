@@ -93,7 +93,7 @@
    - `result_views/*` **不得** 依赖 `features`/`handlers`/`actions`，**不得** 直接调 `ctx.engine().storage.*`（数据由 action 层查好传入，视图只做呈现）。
    - `actions/mod.rs` 的 `ActionEnv.ctx` 必须是 `&dyn CapabilityContext`（不得写具体 `&BotRuntimeContext`）。
    - `handlers/*` 不得绕过 `features/*` 直接写库（`upsert_group_settings`、`record_traffic_events` 等写路径只能在 features 或 features 调用的存储层）。
-   - `menu/*` 不得直接读 storage（`list_system_bots`/`get_bot_menu_binding` 等应走注入的只读端口；2026-12-28 起解析链统一在 `sousou_core::menu::resolve`，bot 的 `menu/resolver.rs` 已不含 storage 读取）。
+   - `menu/*` 不得自己实现解析链读 storage：解析唯一实现在 `sousou_core::menu::resolve`，bot 的 `menu/resolver.rs` 只是把 `&dyn StorageRepository` 转交给它（`ctx.engine.storage.as_ref()` 仅作参数透传，不再读/解任何菜单数据）。
    - `BotRuntimeContext` 定义在 `crate::context`（`crates/sousou-bot/src/context.rs`，2026-12-27 A-2 已迁走）；`handlers::BotRuntimeContext` 只是 re-export，**不要在别处复制一份**。
 8. **模块级双向依赖**：`handlers↔features`、`handlers↔actions`、`handlers↔menu`、`handlers↔sub_bot` 这 4 组双向依赖是 `Rust` 编译器允许的「隐形环」，任何新代码都不得新增双向边；整改时按 §9 源码级护栏收敛。
 9. **共享只读层归属**：`queries.rs`（`hot_keywords`/`discover_categories`/`owner_growth`）、`notify.rs` 的模板目录、`brand.rs`、`token_crypto.rs` 等「bot 与 admin 共用」的纯逻辑应下沉 `sousou-core`（或独立 contract crate），**不得**让 admin 通过 `sousou_bot::*` 反向拿。
