@@ -86,7 +86,7 @@
 `EPUSDT_*`（8 个）、`ADMIN_API_TOKEN`、`ADMIN_BIND_ADDR`、`PORT`、`PUBLIC_BASE_URL`、
 `RAILWAY_PUBLIC_DOMAIN`、`TGCRED_RECOMPUTE_INTERVAL_SECS`、`BOT_MATRIX_CONFIG`。
 
-## 尚未收进 `AppConfig` 的 18 个（仍在各处 `env::var`）
+## 尚未收进 `AppConfig` 的 16 个（仍在各处 `env::var`）
 
 这些不是遗漏，而是**故意留在调用点**（启动期一次性、进程级身份、或属于其它 crate 的局部配置）。
 若后续要全部统一，可按下表逐项迁移（工作量小，但需确认语义）。
@@ -95,8 +95,6 @@
 |---|---|---|
 | `COLLECTOR_NODE_ID` | `sousou-core/src/node_roles.rs:28` | 多节点共享 lease 的节点标识（也是 `collector_node_id()` 的源） |
 | `SOUSOU_NODE_ROLES` | `sousou-core/src/node_roles.rs:71` | 本进程启用的节点角色（`NodeRoleSet::from_env`） |
-| `BOT_API_BASE` | `sousou-bot/src/profile.rs:24` | Telegram Bot API 中继地址（主 Bot / 子 Bot 共用） |
-| `TELOXIDE_API_URL` | `sousou-bot/src/profile.rs:25` | 同上，`BOT_API_BASE` 的兼容别名 |
 | `SOUSOU_DISABLE_DISPATCH` | `sousou-bot/src/handlers/orchestrator.rs:49` | 调试开关：禁用消息派发 |
 | `SEARCH_CURSOR_MAX_PACKS` | `sousou-core/src/search_cursor.rs:44` | 搜索游标打包上限 |
 | `SEARCH_QUALITY_FACTOR_ENABLED` | `sousou-core/src/resilience.rs:94` | 质量因子开关 |
@@ -115,7 +113,7 @@
 ## 接下来是否要收口？
 
 - 采集/审核/协议号/熔断这 16 个**已经全部收进 `AppConfig`**，crawler 侧 `env::var` 为 **0**。
-- 剩下 18 个里有 6 个是**进程级身份**（`COLLECTOR_NODE_ID`、`SOUSOU_NODE_ROLES`、`AGENT_*`、`COORDINATOR_URL`），
+- 剩下 16 个里有 6 个是**进程级身份**（`COLLECTOR_NODE_ID`、`SOUSOU_NODE_ROLES`、`AGENT_*`、`COORDINATOR_URL`），
   建议保持「函数直接读」而非进配置结构（它们是部署事实，不是可热改的参数）。
 - 若要更进一步，可把 `SIDE_EFFECT_*`、`SEARCH_QUALITY_*`、`SEARCH_CURSOR_MAX_PACKS`、
   `SAFETY_HOLD_AFTER_POST_HITS` 这几个**运行调参**收进 `AppConfig`（与 `adapter_health_*` 同款式）。

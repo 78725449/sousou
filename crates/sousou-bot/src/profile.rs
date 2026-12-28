@@ -13,29 +13,17 @@ use teloxide::payloads::{SetMyDescriptionSetters, SetMyNameSetters, SetMyShortDe
 use teloxide::requests::Requester;
 use teloxide::types::Me;
 use teloxide::Bot;
-use url::Url;
 
 pub use sousou_core::bot_profile::*;
 
-/// 构造指向配置的 Telegram Bot API 中继（兼容 BOT_API_BASE / TELOXIDE_API_URL）的 Bot 客户端。
-/// 主 Bot、后台推送、子 Bot 校验与资料巡检共用这一处，避免各自直连 api.telegram.org。
+/// 构造 Bot 客户端：一律直连官方 `api.telegram.org`。
+///
+/// 2026-12-29：原先读 `BOT_API_BASE` / `TELOXIDE_API_URL` 走 Cloudflare Worker 中继
+/// （服务器不能出外网时的适配）。服务器现已能直连 TG，中继已从 Cloudflare 删除，
+/// 代码里不再保留这套旁路——不要重新加回环境变量开关。
+/// 主 Bot、后台推送、子 Bot 校验与资料巡检共用这一处。
 pub fn bot_for_token(token: &str) -> Bot {
-    let bot = Bot::new(token.trim());
-    let base = std::env::var("BOT_API_BASE")
-        .or_else(|_| std::env::var("TELOXIDE_API_URL"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    match base {
-        Some(base) => match Url::parse(&base) {
-            Ok(url) => bot.set_api_url(url),
-            Err(e) => {
-                tracing::warn!("Ignoring invalid BOT_API_BASE/TELOXIDE_API_URL: {e}");
-                bot
-            }
-        },
-        None => bot,
-    }
+    Bot::new(token.trim())
 }
 
 /// `getMe` 校验结果：绑定子 Bot 时确定唯一渠道身份。

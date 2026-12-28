@@ -98,7 +98,7 @@
 
 - 运行时产物（`data/`、Tantivy 索引、session、日志、测试输出）不入库；本地调试输出放 `../scripts/runtime/<task>/`。
 - `.env` 不入库，只维护 `.env.example`。
-- 禁止把 token / session / `BOT_API_BASE` 等密钥写进代码、日志与 commit。
+- 禁止把 token / session 等密钥写进代码、日志与 commit。
 - `ADMIN_API_TOKEN`、`PAYMENT_WEBHOOK_SECRET` 必须为随机长串。
 
 ## 7. 构建注意

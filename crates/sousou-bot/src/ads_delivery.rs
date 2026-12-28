@@ -1,4 +1,4 @@
-//! 外部频道/群组广告投放适配器：与主 Bot 共用 BOT_API_BASE，不绕过统一 Bot 通道。
+//! 外部频道/群组广告投放适配器：与主 Bot 共用 `bot_for_token`，不绕过统一 Bot 通道。
 
 use teloxide::prelude::*;
 use teloxide::sugar::request::RequestLinkPreviewExt;

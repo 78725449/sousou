@@ -83,7 +83,7 @@ pending_review ──approve(search)──▶ active ──ends_at 到期──�
 
 ## 6. 外部投放适配器
 
-- `sousou-bot::ads_delivery::deliver_ad_message`：与主 Bot 共用 `BOT_API_BASE` 与系统级 BOT Token；发送带「广告」标记的消息，`group_pinned_carousel` 发送后再置顶。
+- `sousou-bot::ads_delivery::deliver_ad_message`：与主 Bot 共用 `bot_for_token` 与系统级 BOT Token；发送带「广告」标记的消息，`group_pinned_carousel` 发送后再置顶。
 - 审核通过后后台 API 会尝试自动投递主 Bot Token（取 `config.bot_endpoints.first()`）；无 Token 或失败时订单不丢：留在 `dispatching` / 转 `delivery_issue`，后台可人工「确认投放（可填消息 ID）」「标记异常」「退款」。
 - 自动投递需要主 Bot 已在目标群/频道且具备发言/置顶权限；权限缺失属于运营配置问题，不伪造成功。
 

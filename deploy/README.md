@@ -81,17 +81,16 @@ Keep the PID and secret key only in `/opt/pjbl/deploy/.env` (mode `600`).
   `docker-compose.server.yml`.
 ## Telegram Bot
 
-`api.telegram.org` is blocked from this VPS. Set the relay base URL in
-`deploy/.env`; the relay path is a shared secret and must never be committed:
+The VPS reaches `api.telegram.org` directly (2026-12-29: the Cloudflare Worker
+relay `tg-relay.ioi.net.cn` was deleted). Set the token in `deploy/.env`:
 
 ```env
-BOT_API_BASE=https://your-relay.example/your-path
 TELOXIDE_TOKEN=<BotFather token>
 BOT_USERNAME=<bot username without @>
 BOT_MATRIX_CONFIG=
 ```
 
-Restart the app after changing it. PJBL uses the relay for all Bot API calls,
+Restart the app after changing it. The bot calls `api.telegram.org` directly,
 including long polling and the Mini App menu button. The bot sets its menu
 button to `PUBLIC_BASE_URL/feed` automatically; no webhook is needed.
 
