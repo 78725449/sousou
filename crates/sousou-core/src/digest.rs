@@ -11,7 +11,7 @@ use crate::product_pipeline::{ProductPipelineConfig, ProductPipelineReport, Prod
 use crate::notify::{enqueue_notify_event_at, NotifyDecision, NotifyEvent};
 use crate::traits::StorageRepository;
 use crate::traffic::{
-    ActorContext, AttributionLevel, ChatKind, EntryKind, IdentitySource, TrafficEvent,
+    ActorContext, AttributionLevel, ChatKind, EntryKind, IdentitySource, MintRequest, TrafficEvent,
     TrafficLinkBuilder, TrafficPurpose, TrafficRef, TRAFFIC_EVENT_CLICK, TRAFFIC_EVENT_SERVED,
 };
 use chrono::{DateTime, Datelike, Timelike, Utc};
@@ -247,16 +247,16 @@ async fn build_digest_buttons(
             "keyword": keyword,
         });
         let Ok(token) = builder
-            .mint_token(
-                &actor,
-                &trace,
-                TrafficPurpose::SearchIntent,
-                "digest_keyword",
-                keyword,
-                keyword,
-                EntryKind::DeepLink,
+            .mint_token(&MintRequest {
+                actor: &actor,
+                trace: &trace,
+                purpose: TrafficPurpose::SearchIntent,
+                target_kind: "digest_keyword",
+                target_ref: keyword,
+                target_url: keyword,
+                entry_kind: EntryKind::DeepLink,
                 meta,
-            )
+            })
             .await
         else {
             continue;
@@ -307,16 +307,16 @@ async fn build_digest_buttons(
             .map(|id| id.to_string())
             .unwrap_or_else(|| username.to_string());
         let Ok(token) = builder
-            .mint_token(
-                &actor,
-                &trace,
-                TrafficPurpose::DailyDigest,
-                "digest_peer",
-                &target_ref,
-                &target_url,
-                EntryKind::DeepLink,
+            .mint_token(&MintRequest {
+                actor: &actor,
+                trace: &trace,
+                purpose: TrafficPurpose::DailyDigest,
+                target_kind: "digest_peer",
+                target_ref: &target_ref,
+                target_url: &target_url,
+                entry_kind: EntryKind::DeepLink,
                 meta,
-            )
+            })
             .await
         else {
             continue;

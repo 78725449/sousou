@@ -718,6 +718,18 @@ pub enum RenderMode {
     Preview,
 }
 
+/// `mint_token` / `tracked_redirect` 的一次调用参数（§5.3 T4：8 参收成 1 个 request）。
+pub struct MintRequest<'a> {
+    pub actor: &'a ActorContext,
+    pub trace: &'a TrafficRef,
+    pub purpose: TrafficPurpose,
+    pub target_kind: &'a str,
+    pub target_ref: &'a str,
+    pub target_url: &'a str,
+    pub entry_kind: EntryKind,
+    pub meta: Value,
+}
+
 /// 唯一链接构建器：Bot / MiniApp / 后续互推均经此签发 token。
 /// 网页端负责把 `PageView` 的原始 URL 交给 `wrap_url`，不各自拼 token。
 pub struct TrafficLinkBuilder<'a> {
@@ -793,29 +805,29 @@ impl<'a> TrafficLinkBuilder<'a> {
             && url.path().starts_with("/r/")
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn mint_token(
-        &self,
-        actor: &ActorContext,
-        trace: &TrafficRef,
-        purpose: TrafficPurpose,
-        target_kind: &str,
-        target_ref: &str,
-        target_url: &str,
-        entry_kind: EntryKind,
-        meta: Value,
-    ) -> Result<TrafficToken> {
+    pub async fn mint_token(&self, req: &MintRequest<'_>) -> Result<TrafficToken> {
+        let MintRequest {
+            actor,
+            trace,
+            purpose,
+            target_kind,
+            target_ref,
+            target_url,
+            entry_kind,
+            meta,
+        } = req;
+        let mut meta = if meta.is_null() { json!({}) } else { meta.clone() };
         if self.mode == RenderMode::Preview {
             return Err(SousouError::Storage(
                 "traffic token minting is disabled in preview mode".into(),
             ));
         }
         let mut token = TrafficToken::new(
-            purpose,
+            *purpose,
             actor.tg_user_id.unwrap_or(0),
             self.bot_id,
             &self.bot_username,
-            entry_kind,
+            *entry_kind,
         );
         token.search_task_id = trace.search_task_id;
         token.order_id = trace.order_id;
@@ -824,7 +836,6 @@ impl<'a> TrafficLinkBuilder<'a> {
         token.target_kind = target_kind.to_string();
         token.target_ref = target_ref.to_string();
         token.target_url = target_url.to_string();
-        let mut meta = if meta.is_null() { json!({}) } else { meta };
         // 保留上游令牌引用，形成可回溯的链路（同一 search_task_id/order_id 之外的第二层血缘）。
         if let (Some(parent), Some(obj)) = (
             trace
@@ -844,36 +855,14 @@ impl<'a> TrafficLinkBuilder<'a> {
         Ok(token)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn tracked_redirect(
-        &self,
-        actor: &ActorContext,
-        trace: &TrafficRef,
-        purpose: TrafficPurpose,
-        target_kind: &str,
-        target_ref: &str,
-        target_url: &str,
-        entry_kind: EntryKind,
-        meta: Value,
-    ) -> Result<Option<String>> {
+    pub async fn tracked_redirect(&self, req: &MintRequest<'_>) -> Result<Option<String>> {
         if !self.is_live() {
             return Ok(None);
         }
         let Some(origin) = self.public_origin() else {
             return Ok(None);
         };
-        let token = self
-            .mint_token(
-                actor,
-                trace,
-                purpose,
-                target_kind,
-                target_ref,
-                target_url,
-                entry_kind,
-                meta,
-            )
-            .await?;
+        let token = self.mint_token(req).await?;
         Ok(Some(format!("{origin}/r/{}", token.token)))
     }
 
@@ -893,16 +882,16 @@ impl<'a> TrafficLinkBuilder<'a> {
             return Ok(None);
         }
         let token = self
-            .mint_token(
+            .mint_token(&MintRequest {
                 actor,
                 trace,
-                TrafficPurpose::SearchIntent,
-                "search_keyword",
-                keyword,
-                keyword,
+                purpose: TrafficPurpose::SearchIntent,
+                target_kind: "search_keyword",
+                target_ref: keyword,
+                target_url: keyword,
                 entry_kind,
-                json!({ "keyword": keyword, "placement": placement }),
-            )
+                meta: json!({ "keyword": keyword, "placement": placement }),
+            })
             .await?;
         Ok(self.telegram_start_link(&token.token))
     }
@@ -926,16 +915,16 @@ impl<'a> TrafficLinkBuilder<'a> {
             String::new(),
         );
         let token = self
-            .mint_token(
-                &actor,
-                &TrafficRef::default(),
-                TrafficPurpose::Referral,
-                "referral_uid",
-                &inviter_uid.to_string(),
-                &inviter_uid.to_string(),
+            .mint_token(&MintRequest {
+                actor: &actor,
+                trace: &TrafficRef::default(),
+                purpose: TrafficPurpose::Referral,
+                target_kind: "referral_uid",
+                target_ref: &inviter_uid.to_string(),
+                target_url: &inviter_uid.to_string(),
                 entry_kind,
-                json!({ "inviter_uid": inviter_uid }),
-            )
+                meta: json!({ "inviter_uid": inviter_uid }),
+            })
             .await?;
         Ok(self.telegram_start_link(&token.token))
     }
@@ -957,16 +946,16 @@ impl<'a> TrafficLinkBuilder<'a> {
             return Ok(None);
         }
         let token = self
-            .mint_token(
+            .mint_token(&MintRequest {
                 actor,
                 trace,
-                TrafficPurpose::CloneBot,
-                "bot_clone",
-                target,
-                &format!("https://t.me/{target}"),
+                purpose: TrafficPurpose::CloneBot,
+                target_kind: "bot_clone",
+                target_ref: target,
+                target_url: &format!("https://t.me/{target}"),
                 entry_kind,
-                json!({ "target_bot": target, "page": page_key }),
-            )
+                meta: json!({ "target_bot": target, "page": page_key }),
+            })
             .await?;
         Ok(Some(format!("https://t.me/{target}?start={}", token.token)))
     }
@@ -1061,16 +1050,16 @@ impl<'a> TrafficLinkBuilder<'a> {
             }
             // 其他 t.me 目标（频道/群组/帖子/分享等）：统一 HTTP 跳转（若配置了 public base）。
             if let Some(redirect) = self
-                .tracked_redirect(
+                .tracked_redirect(&MintRequest {
                     actor,
                     trace,
-                    TrafficPurpose::MenuLink,
-                    "telegram_url",
-                    raw,
-                    raw,
+                    purpose: TrafficPurpose::MenuLink,
+                    target_kind: "telegram_url",
+                    target_ref: raw,
+                    target_url: raw,
                     entry_kind,
-                    json!({ "origin_surface": "page_link" }),
-                )
+                    meta: json!({ "origin_surface": "page_link" }),
+                })
                 .await?
             {
                 return Ok(redirect);
@@ -1078,16 +1067,16 @@ impl<'a> TrafficLinkBuilder<'a> {
             return Ok(raw_url.to_string());
         }
         if let Some(redirect) = self
-            .tracked_redirect(
+            .tracked_redirect(&MintRequest {
                 actor,
                 trace,
-                TrafficPurpose::MenuLink,
-                "external_url",
-                raw,
-                raw,
+                purpose: TrafficPurpose::MenuLink,
+                target_kind: "external_url",
+                target_ref: raw,
+                target_url: raw,
                 entry_kind,
-                json!({ "origin_surface": "page_link" }),
-            )
+                meta: json!({ "origin_surface": "page_link" }),
+            })
             .await?
         {
             return Ok(redirect);

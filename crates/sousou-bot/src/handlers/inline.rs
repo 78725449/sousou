@@ -144,16 +144,16 @@ pub(super) async fn handle_inline_query(
     for hit in &resp.hits {
         let d = &hit.document;
         if let Ok(token) = builder
-            .mint_token(
-                &actor,
-                &TrafficRef::default(),
-                TrafficPurpose::ResultOpen,
-                "doc",
-                &d.doc_id,
-                &d.url,
-                EntryKind::InlineQuery,
-                serde_json::json!({ "query_norm": query_norm, "surface": "inline_query" }),
-            )
+            .mint_token(&MintRequest {
+                actor: &actor,
+                trace: &TrafficRef::default(),
+                purpose: TrafficPurpose::ResultOpen,
+                target_kind: "doc",
+                target_ref: &d.doc_id,
+                target_url: &d.url,
+                entry_kind: EntryKind::InlineQuery,
+                meta: serde_json::json!({ "query_norm": query_norm, "surface": "inline_query" }),
+            })
             .await
         {
             result_tokens.insert(d.doc_id.clone(), token.token);

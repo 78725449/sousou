@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use crate::ads::AD_KIND_KEYWORD_RANK;
 use crate::keyword::normalize_keyword;
 use crate::models::{SearchRequest, SearchResponse};
-use crate::traffic::{ActorContext, TrafficLinkBuilder, TrafficPurpose, TrafficRef};
+use crate::traffic::{ActorContext, MintRequest, TrafficLinkBuilder, TrafficPurpose, TrafficRef};
 
 /// 搜索页每条结果/广告的唯一跳转 URL（由 TrafficLinkBuilder 签发，渲染层不自行拼 token）。
 #[derive(Debug, Default, Clone)]
@@ -40,21 +40,21 @@ pub async fn build_search_tracked_links(
         trace.order_id = Some(ad.order_id);
         trace.campaign_id = None;
         let Ok(token) = builder
-            .mint_token(
+            .mint_token(&MintRequest {
                 actor,
-                &trace,
-                TrafficPurpose::AdClick,
-                "ad_order",
-                &ad.order_id.to_string(),
-                &ad.target_url,
-                actor.entry_kind,
-                serde_json::json!({
+                trace: &trace,
+                purpose: TrafficPurpose::AdClick,
+                target_kind: "ad_order",
+                target_ref: &ad.order_id.to_string(),
+                target_url: &ad.target_url,
+                entry_kind: actor.entry_kind,
+                meta: serde_json::json!({
                     "placement": AD_KIND_KEYWORD_RANK,
                     "rank": ad.rank,
                     "query_norm": query_norm,
                     "keyword_norm": if ad.keyword_norm.is_empty() { query_norm.clone() } else { ad.keyword_norm.clone() },
                 }),
-            )
+            })
             .await
         else {
             continue;
@@ -76,19 +76,19 @@ pub async fn build_search_tracked_links(
         let mut trace = base_trace.clone();
         trace.campaign_id = Some(ad.campaign_id);
         let Ok(token) = builder
-            .mint_token(
+            .mint_token(&MintRequest {
                 actor,
-                &trace,
-                TrafficPurpose::AdClick,
-                "ad_campaign",
-                &ad.campaign_id.to_string(),
-                &ad.target_url,
-                actor.entry_kind,
-                serde_json::json!({
+                trace: &trace,
+                purpose: TrafficPurpose::AdClick,
+                target_kind: "ad_campaign",
+                target_ref: &ad.campaign_id.to_string(),
+                target_url: &ad.target_url,
+                entry_kind: actor.entry_kind,
+                meta: serde_json::json!({
                     "placement": placement,
                     "query_norm": query_norm,
                 }),
-            )
+            })
             .await
         else {
             continue;

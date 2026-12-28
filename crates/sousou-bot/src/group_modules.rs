@@ -5,7 +5,7 @@ use crate::handlers::{is_chat_admin, BotRuntimeContext, TgBot};
 use chrono::Utc;
 use dashmap::DashMap;
 use sousou_core::{
-    ActorContext, AttributionLevel, ChatKind, EntryKind, IdentitySource, TrafficEvent,
+    ActorContext, AttributionLevel, ChatKind, EntryKind, IdentitySource, MintRequest, TrafficEvent,
     TrafficPurpose, TrafficRef, TrafficToken, TRAFFIC_EVENT_VERIFIED,
 };
 use std::sync::OnceLock;
@@ -105,16 +105,16 @@ pub async fn handle_group_message(
                 );
                 let builder = crate::render_frame::live_link_builder(ctx);
                 let callback_data = match builder
-                    .mint_token(
-                        &actor,
-                        &TrafficRef::default(),
-                        TrafficPurpose::GroupVerify,
-                        "chat_verify",
-                        &chat_id.to_string(),
-                        "",
-                        EntryKind::GroupModule,
-                        serde_json::json!({ "chat_id": chat_id, "via": "captcha" }),
-                    )
+                    .mint_token(&MintRequest {
+                        actor: &actor,
+                        trace: &TrafficRef::default(),
+                        purpose: TrafficPurpose::GroupVerify,
+                        target_kind: "chat_verify",
+                        target_ref: &chat_id.to_string(),
+                        target_url: "",
+                        entry_kind: EntryKind::GroupModule,
+                        meta: serde_json::json!({ "chat_id": chat_id, "via": "captcha" }),
+                    })
                     .await
                 {
                     Ok(token) => format!("t:{}", token.token),
@@ -295,16 +295,16 @@ pub async fn mint_group_join_token(
     }
     let builder = crate::render_frame::live_link_builder(ctx);
     builder
-        .mint_token(
+        .mint_token(&MintRequest {
             actor,
-            &TrafficRef::default(),
-            TrafficPurpose::GroupJoin,
-            "telegram_invite",
-            invite_link_url,
-            invite_link_url,
-            EntryKind::GroupModule,
+            trace: &TrafficRef::default(),
+            purpose: TrafficPurpose::GroupJoin,
+            target_kind: "telegram_invite",
+            target_ref: invite_link_url,
+            target_url: invite_link_url,
+            entry_kind: EntryKind::GroupModule,
             meta,
-        )
+        })
         .await
         .ok()
 }

@@ -182,16 +182,16 @@ async fn wrap_webapp_url(
         return raw_url.to_string();
     }
     let wrapped = match builder
-        .mint_token(
+        .mint_token(&MintRequest {
             actor,
             trace,
-            TrafficPurpose::MenuLink,
-            "webapp",
-            raw_url,
-            raw_url,
+            purpose: TrafficPurpose::MenuLink,
+            target_kind: "webapp",
+            target_ref: raw_url,
+            target_url: raw_url,
             entry_kind,
-            serde_json::json!({ "origin_surface": "webapp_button" }),
-        )
+            meta: serde_json::json!({ "origin_surface": "webapp_button" }),
+        })
         .await
     {
         Ok(token) => {
