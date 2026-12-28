@@ -59,7 +59,7 @@ crates/<crate>/tests/
 ```text
 sousou-core/src/
   lib.rs            # 模块声明 + 导出
-  models.rs         # 纯数据结构（derive 为主，无逻辑）
+  models.rs         # 数据模型（derive 为主的纯数据 + 少量模型自身的纯方法：格式化/判定）
   error.rs          # 错误枚举 + Result 别名
   config.rs         # 配置结构与加载
   traits/           # 全部端口 trait：按域分文件
@@ -77,49 +77,50 @@ sousou-core/src/
 - **不依赖任何 workspace crate**（纯叶子）。
 - **不出现 IO**：不 `use std::fs` / `reqwest` / `sqlx` / `tokio::net`。
 - 模型是纯数据；规则是纯函数（输入 → 输出，不读环境）。
+  **例外**：读取环境变量只允许用于「取配置默认值」的 tunable 函数（如 `search_cursor::search_cursor_ttl_secs`、
+  `resilience` / `node_roles` 的开关），且必须 `env::var(...).ok()…unwrap_or(默认值)` 兜底、
+  不得把 env 读值嵌进业务判定里。业务规则函数一律纯函数。
 - 端口 trait 只引用 core 自己的类型，不出现任何实现层的类型。
 - 一个领域一个文件；文件内按 §5.2 的顺序排。
 
 ### 3.3 域型：`sousou-storage`（端口实现按域切）
 
 > 下图为**目标布局**（规定应此形态，不是现状描述）。落地差距见 `docs/tech-debt.md`（TD-020）——
-> 本文不记录现状。**已知未对齐**：广告域实际按 `ads_slots.rs` / `ads_orders.rs` / `ads_fulfill.rs` 分三个文件而非单个 `ads.rs`。
-> **同构豁免**（后端独有，不算违例）：`pg/migrations.rs`（迁移 SQL 注册表，只 PG 有）、`memory/seed.rs`（demo 播种，只 memory 有）。
+> 本文不记录现状。**同构豁免**（后端独有，不算违例）：`pg/migrations.rs`（迁移 SQL 注册表，只 PG 有）、`memory/seed.rs`（demo 播种，只 memory 有）。
 
 ```text
 sousou-storage/src/
   lib.rs            # connect_or_fallback（装配）
   pg/
-    mod.rs          # connect + 行映射 helper
-    ads.rs          # 广告域
-    wallet.rs       # 钱包 / 提现 / 支付订单域
-    peers.rs        # 主体 / 审核域
-    catalog.rs      # 文档 / 共享 catalog / 标注域
+    mod.rs          # connect + 行映射 helper（跨域复用的 row_to_*）
+    ads_slots.rs    # 与 ads_orders.rs / ads_fulfill.rs 构成广告域（一 trait 一文件）
+    wallet.rs       # 与 payments.rs / earning.rs 构成钱包域
+    peers.rs        # 与 moderation.rs / admission.rs 构成主体域
+    catalog.rs      # 与 annotations.rs 分别成文件（文档 / 共享 catalog / 标注）
     ops.rs          # 适配器健康 / 发布锁 / 检查点 / 限流域
-    menu.rs         # 菜单 / 品牌域
+    menu.rs         # 菜单 / 品牌域（与 bots.rs / hot.rs / settings.rs / tasks.rs / traffic.rs 等并列）
     ...
   memory/
     mod.rs
-    ads.rs          # 与 pg/ 同名、同序、同构
+    ads_slots.rs    # 与 pg/ 同名、同序、同构
     wallet.rs
     ...
 ```
 
-**域目录是「按域合并」的**（`StorageRepository` 由按域分节的子 trait 组合而成，不逐一节建文件）：
-| 目录 | 合并了哪些 trait 分节 |
-|---|---|
-| `ads.rs` | Unified ad catalog（广告位/订单/关键词排名）+ 广告审核 / 账本 |
-| `wallet.rs` | Commercial Ads & Wallets · Payment orders · Withdrawals · Earning engine · Admin console: ledger |
-| `peers.rs` | Peers & Graph · Moderation · 收录审核（admission_reviews） |
-| `catalog.rs` | Documents & Preview · 统一标注层 · Shared index catalog |
-| `ops.rs` | 发布锁 / 发布日志 · Adapter health · Crawl Queue & Account Pool · Collector nodes · 限流 |
-| `menu.rs` | Menu orchestration · Menu = brand · 子 Bot 实例 · 榜单管理 |
-| 其余 | 任务管理 / 热搜 / 关键词定向 / Settings · Telemetry · Data-driven dimensions 等按域单独成文件 |
+**域文件按域 trait 一一对应**（**规则**：一个域一个文件，三处同名同序）：
+
+- 一个域 = `StorageRepository` 的一个域子 trait（`AdsSlotsStore` / `AdsOrdersStore` / `AdsFulfillStore` /
+  `WalletStore` / `PaymentsStore` / `EarningStore` …）；**不是**句子层面的业务词。
+  所以 `ads` 按 trait 分成 `ads_slots` / `ads_orders` / `ads_fulfill` 三个域文件，
+  `wallet` / `payments` / `earning` 三件也各自成文件。
+- 一个域对应三处同名同序的文件：`core/traits/storage/<域>.rs` ↔ `pg/<域>.rs` ↔ `memory/<域>.rs`。
+- 加一个域 = 这三处各加一个同名文件，外加契约测试 `tests/storage_contract/<域>.rs`。
 
 约束：
 - **一个域一个文件**；`pg/` 与 `memory/` 的域文件完全同构（同名、同序）。后端独有的基础设施件不进同构要求（目前：`pg/migrations.rs`、`memory/seed.rs`，见本节图头豁免）。
 - 端口 trait 在 `core/traits/` 里按域分文件（`traits/storage/<域>.rs`）；两个实现按**同样的域顺序**排列。
-- 行映射（row → model）写在所属域文件里，不跨域复用。
+- 行映射（row → model）：**只在本域用**的写在该域文件里（`pg/<域>.rs`）；**跨域共用**的放上一层
+  （`pg/mod.rs`）。不要为行映射另开文件（如 `rows.rs` / `*_shared.rs`）。
 - 只有本文件用的 helper 写 `fn`；同域跨文件用 `pub(super)`；不允许 `pub(crate)` 泄漏。
 - 实现里不得出现「只有这个后端才有的公开类型」。
 - **纯声明文件不因「只有声明」被拆**：`core/traits/mod.rs` 这类「只有类型 / trait 声明、没有逻辑」的文件，拆它等于把接口打碎——它会自然很长但那是它该有的样子，不是问题（判断标准见 §5.3：先问概念，不问行数）。
@@ -145,7 +146,8 @@ sousou-index/src/
 - `ports.rs` 里**只有 trait**，不写实现。
 - 每个 `impl Trait for X` 写在**实现自己的文件**里，不集中到 `mod.rs`。
 - `engine.rs` 只做编排（取数 → 调端口 → 组装返回），不写算法、不写 SQL。
-- 新增实现 = 新增一个文件 + 在 `lib.rs` 声明，不改 `engine.rs`。
+- 新增实现 = 新增一个文件（`impl Trait for X` 写在实现自己的文件里）+ `lib.rs` 声明 + `engine.rs` 的
+  构造处（选哪一种实现）加一行。**不要**把实现体写进 `engine.rs`——它只编排，不写算法。
 
 ### 3.5 阶段型：`sousou-algo`（流水线按阶段切）
 
