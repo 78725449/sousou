@@ -185,11 +185,17 @@ async fn raw_get_updates(
     let mut out = Vec::with_capacity(arr.len());
     for v in arr {
         let id = v.get("update_id").and_then(Value::as_i64).unwrap_or(0).max(0) as u32;
-        match serde_json::from_value::<Update>(v.clone()) {
-            Ok(u) => out.push(u),
+        match decode_update(&v) {
+            Ok(u) => {
+                if let UpdateKind::Error(err) = &u.kind {
+                    // teloxide 认不出类型或字段不全（managed_bot / 新更新类型）→ 保留原始 JSON，
+                    // 交给 dptree 的 Error(Value) 分支处理（managed_bot 就走这条路）。
+                    tracing::debug!("managed bot polling: update {id} falls through to Error: {err:?}");
+                }
+                out.push(u);
+            }
             Err(e) => {
                 tracing::warn!("managed bot polling: raw update {id} decode failed: {e}");
-                // 保留原始 JSON，交由 dptree 的 Error(Value) 分支处理（如 managed_bot）。
                 out.push(Update {
                     id: UpdateId(id),
                     kind: UpdateKind::Error(v),
@@ -198,6 +204,20 @@ async fn raw_get_updates(
         }
     }
     Ok(out)
+}
+
+/// 把一条原始 update JSON 解成 teloxide `Update`。
+///
+/// **必须走 `from_str`，不能用 `from_value`**：teloxide-core 0.13 的 `UpdateKind` 自定义
+/// 反序列化先试 `next_key::<&str>()`（借用 key），`from_value` 拿不到借用字符串，
+/// 会把**每一条** update 静默降成 `UpdateKind::Error(Object {})`（实测：from_value → Error {},
+/// from_str → 正常 Message）。2026-12-28 修复「机器人收到 /start 不回」时发现。
+///
+/// `managed_bot` 这类 teloxide 不认识的类型会得到 `Ok(Update { kind: Error(raw) })`。
+fn decode_update(value: &Value) -> Result<Update, String> {
+    let id = value.get("update_id").and_then(Value::as_i64).unwrap_or(0).max(0) as u32;
+    let text = serde_json::to_string(value).map_err(|e| format!("re-encode update {id}: {e}"))?;
+    serde_json::from_str::<Update>(&text).map_err(|e| format!("decode update {id}: {e}"))
 }
 
 /// 系统级 BOT 专用长轮询监听器：显式带 `managed_bot` 的 allowed_updates，其余行为与 teloxide 默认轮询一致
@@ -343,5 +363,40 @@ mod tests {
         assert!(ALLOWED_UPDATES.contains(&"managed_bot"));
         assert!(ALLOWED_UPDATES.contains(&"chat_member"));
         assert!(ALLOWED_UPDATES.contains(&"callback_query"));
+    }
+
+    /// 回归：`decode_update` 必须把普通私聊 `/start` 解成 `UpdateKind::Message`。
+    ///
+    /// 旧实现用 `serde_json::from_value::<Update>`，teloxide-core 0.13 的 `UpdateKind`
+    /// 自定义反序列化拿不到借用 key，把每条 update 静默变成 `UpdateKind::Error(Object {})`
+    /// → `dispatcher` 只打一条 "Cannot parse an update" 就丢弃（机器人看起来「收到 /start 不回」）。
+    #[test]
+    fn decode_update_parses_plain_private_start_message() {
+        let value = json!({
+            "update_id": 100,
+            "message": {
+                "message_id": 1,
+                "from": {"id": 123, "is_bot": false, "first_name": "U", "username": "u", "language_code": "zh-hans"},
+                "chat": {"id": 123, "first_name": "U", "username": "u", "type": "private"},
+                "date": 1767000000,
+                "text": "/start",
+                "entities": [{"type": "bot_command", "offset": 0, "length": 6}]
+            }
+        });
+        let parsed = decode_update(&value).expect("update must decode");
+        assert!(
+            matches!(parsed.kind, UpdateKind::Message(_)),
+            "普通 /start 应解成 Message，实际 {:?}",
+            std::mem::discriminant(&parsed.kind)
+        );
+
+        // `managed_bot` 仍应落入 Error(Value) 保留原始 JSON（dptree 专用分支依赖它）
+        let managed = json!({
+            "update_id": 101,
+            "managed_bot": {"user": {"id": 42, "is_bot": false, "first_name": "A"},
+                            "bot": {"id": 9, "is_bot": true, "first_name": "B", "username": "b"}}
+        });
+        let parsed = decode_update(&managed).expect("managed_bot must decode");
+        assert!(matches!(parsed.kind, UpdateKind::Error(_)));
     }
 }
