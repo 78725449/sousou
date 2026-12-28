@@ -32,14 +32,12 @@ impl SnowballSource {
             if username.is_empty() || !seen.insert(username.clone()) {
                 continue;
             }
-            let mut link = DiscoveryLink::candidate(
+            let mut link = DiscoveryLink::channel_candidate(
                 keyword,
                 CrawlSource::Snowball,
                 provider,
                 username,
                 "",
-                0,
-                "channel",
             );
             link.harvest_state = harvest_state.to_string();
             out.push(link);

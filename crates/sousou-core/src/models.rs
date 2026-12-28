@@ -2011,6 +2011,20 @@ impl DiscoveryLink {
         }
     }
 
+    /// 频道候选简写：`member_count = 0`、`kind = "channel"`。
+    ///
+    /// 来源适配器（关键词 / 搜索群 / 第三方 Bot / 相似频道 / 雪球）此刻只知道公开用户名，
+    /// 成员数与类型都要等抓取后才确定，因此统一走这里，不再各写一遍 `0, "channel"`。
+    pub fn channel_candidate(
+        keyword: impl Into<String>,
+        source: CrawlSource,
+        provider: impl Into<String>,
+        username: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Self {
+        Self::candidate(keyword, source, provider, username, title, 0, "channel")
+    }
+
     /// 候选转采集目标：公开用户名 → @username；私密邀请 → https://t.me/+hash。
     pub fn crawl_target(&self) -> String {
         let u = self.username.trim();

@@ -101,14 +101,12 @@ impl SourceAdapter for KeywordSearchSource {
         Ok(Self::parse_response(&body)
             .into_iter()
             .map(|(username, title)| {
-                DiscoveryLink::candidate(
+                DiscoveryLink::channel_candidate(
                     keyword,
                     CrawlSource::KeywordCollect,
                     &provider,
                     username,
                     title,
-                    0,
-                    "channel",
                 )
             })
             .collect())

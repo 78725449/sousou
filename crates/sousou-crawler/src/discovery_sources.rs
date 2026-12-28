@@ -294,14 +294,12 @@ mod tests {
         }
         async fn discover(&self, request: &DiscoveryRequest) -> Result<Vec<DiscoveryLink>> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(vec![DiscoveryLink::candidate(
+            Ok(vec![DiscoveryLink::channel_candidate(
                 request.query.clone(),
                 CrawlSource::KeywordCollect,
                 request.provider_or("fake"),
                 "found_chan",
                 "Found Channel",
-                0,
-                "channel",
             )])
         }
     }

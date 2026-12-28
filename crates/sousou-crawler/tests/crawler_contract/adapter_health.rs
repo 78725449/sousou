@@ -40,14 +40,12 @@ impl SourceAdapter for ToggleSource {
                 self.kind.code()
             )));
         }
-        Ok(vec![DiscoveryLink::candidate(
+        Ok(vec![DiscoveryLink::channel_candidate(
             request.query.clone(),
             self.kind.clone(),
             request.provider_or("fake"),
             "found_chan",
             "Found Channel",
-            0,
-            "channel",
         )])
     }
 }

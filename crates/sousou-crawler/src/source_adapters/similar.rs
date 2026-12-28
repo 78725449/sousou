@@ -50,14 +50,12 @@ impl SourceAdapter for SimilarChannelsSource {
             if username.is_empty() || !seen.insert(username.clone()) {
                 continue;
             }
-            out.push(DiscoveryLink::candidate(
+            out.push(DiscoveryLink::channel_candidate(
                 request.keyword_attr(),
                 CrawlSource::SimilarChannels,
                 &provider,
                 username,
                 "",
-                0,
-                "channel",
             ));
         }
         Ok(out)

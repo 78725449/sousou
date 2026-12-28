@@ -183,14 +183,12 @@ fn keyword_search_links(
         .hits
         .into_iter()
         .map(|hit| {
-            DiscoveryLink::candidate(
+            DiscoveryLink::channel_candidate(
                 keyword,
                 kind.clone(),
                 &provider,
                 hit.username,
                 hit.title,
-                0,
-                "channel",
             )
         })
         .collect()
