@@ -18,8 +18,8 @@ pub use coordinator::{
 pub use effects::SideEffectSink;
 pub use feature::{DefaultFeatureHydrator, FeatureBundle, FeatureHydrator, FeatureProvider};
 pub use filter::FilterPolicy;
-pub use scoring::{RescoreContext, Rescorer, ScoringOutcome, ScoringPolicy};
-pub use slot::{DefaultDiversityPolicy, DiversityPolicy, SlotPlan, SlotPolicy};
+pub use scoring::{RescoreContext, Rescorer, ScoringOutcome, ScoringPolicy, ScoringRequest};
+pub use slot::{DefaultDiversityPolicy, DiversityPolicy, SlotPlan, SlotPolicy, SlotRequest};
 
 use crate::ads::AdAuctionEngine;
 use crate::query::QueryHydrator;
@@ -69,6 +69,18 @@ pub struct PipelineMetrics {
     pub quality_factor: f64,
     /// B05: whether this query ran under an active shrink factor.
     pub overloaded: bool,
+}
+
+/// 一次响应页的可变部分（§5.3 T4：`response_from_pack` 的 9 个位置参数收 struct）。
+struct ResponsePage {
+    page_number: usize,
+    hits: Vec<RankedHit>,
+    ranked_ads: Vec<RankedAdSlot>,
+    top_ad: Option<SponsoredSlot>,
+    button_sponsor: Option<SponsoredSlot>,
+    next_cursor: Option<String>,
+    previous_cursor: Option<String>,
+    latency_ms: u64,
 }
 
 /// Twitter `Home-Mixer` inspired search pipeline（7 阶段）：
@@ -333,18 +345,17 @@ impl HomeMixerPipeline {
         req.page_size.clamp(1, self.config.max_page_size)
     }
 
-    fn response_from_pack(
-        &self,
-        pack: &SearchSnapshotPack,
-        page_number: usize,
-        hits: Vec<RankedHit>,
-        ranked_ads: Vec<RankedAdSlot>,
-        top_ad: Option<SponsoredSlot>,
-        button_sponsor: Option<SponsoredSlot>,
-        next_cursor: Option<String>,
-        previous_cursor: Option<String>,
-        latency_ms: u64,
-    ) -> SearchResponse {
+    fn response_from_pack(&self, pack: &SearchSnapshotPack, page: ResponsePage) -> SearchResponse {
+        let ResponsePage {
+            page_number,
+            hits,
+            ranked_ads,
+            top_ad,
+            button_sponsor,
+            next_cursor,
+            previous_cursor,
+            latency_ms,
+        } = page;
         SearchResponse {
             query: pack.query.clone(),
             normalized_query: pack.normalized_query.clone(),
@@ -433,18 +444,20 @@ impl HomeMixerPipeline {
         let latency_ms = started.elapsed().as_millis() as u64;
         let response = self.response_from_pack(
             &pack,
-            page_number,
-            hits,
-            if is_first {
-                effects.ranked_ads
-            } else {
-                Vec::new()
+            ResponsePage {
+                page_number,
+                hits,
+                ranked_ads: if is_first {
+                    effects.ranked_ads
+                } else {
+                    Vec::new()
+                },
+                top_ad,
+                button_sponsor,
+                next_cursor,
+                previous_cursor,
+                latency_ms,
             },
-            top_ad,
-            button_sponsor,
-            next_cursor,
-            previous_cursor,
-            latency_ms,
         );
         let metrics = PipelineMetrics {
             candidates: 0,
@@ -565,29 +578,29 @@ impl HomeMixerPipeline {
         let (visible, safe_ios_filtered_count) =
             FilterPolicy::filter(&req, &hydrated, &features, merged);
         let w = self.weights.read().clone();
-        let scored = ScoringPolicy::rank(
-            self.storage.as_ref(),
-            &w,
-            &req,
-            &hydrated,
-            &features,
-            visible,
-            &self.config,
-            &self.rescorers,
-        )
+        let scored = ScoringPolicy::rank(ScoringRequest {
+            storage: self.storage.as_ref(),
+            weights: &w,
+            req: &req,
+            hydrated: &hydrated,
+            features: &features,
+            visible_candidates: visible,
+            config: &self.config,
+            rescorers: &self.rescorers,
+        })
         .await;
-        let slot = SlotPolicy::materialize_with_diversity(
-            self.storage.as_ref(),
-            &w,
+        let slot = SlotPolicy::materialize_with_diversity(SlotRequest {
+            storage: self.storage.as_ref(),
+            weights: &w,
             page_size,
-            &hydrated,
-            &req,
-            scored.scored_hits,
-            &scored.tier_by_doc,
-            self.config.tier_quotas,
-            false,
-            self.diversity.as_ref(),
-        )
+            hydrated: &hydrated,
+            req: &req,
+            scored_hits: scored.scored_hits,
+            tier_by_doc: &scored.tier_by_doc,
+            tier_quotas_base: self.config.tier_quotas,
+            has_top_ad: false,
+            diversity: self.diversity.as_ref(),
+        })
         .await;
 
         let pack = Arc::new(SearchSnapshotPack {
@@ -611,14 +624,16 @@ impl HomeMixerPipeline {
         let hits = pack.page_hits(1).to_vec();
         Ok(self.response_from_pack(
             &pack,
-            1,
-            hits,
-            Vec::new(),
-            None,
-            None,
-            next_cursor,
-            None,
-            started.elapsed().as_millis() as u64,
+            ResponsePage {
+                page_number: 1,
+                hits,
+                ranked_ads: Vec::new(),
+                top_ad: None,
+                button_sponsor: None,
+                next_cursor,
+                previous_cursor: None,
+                latency_ms: started.elapsed().as_millis() as u64,
+            },
         ))
     }
 
@@ -673,16 +688,16 @@ impl HomeMixerPipeline {
         // Stage 5: White-box ranking
         let w = self.weights.read().clone();
         let t4 = Instant::now();
-        let scored = ScoringPolicy::rank(
-            self.storage.as_ref(),
-            &w,
-            &req,
-            &hydrated,
-            &features,
+        let scored = ScoringPolicy::rank(ScoringRequest {
+            storage: self.storage.as_ref(),
+            weights: &w,
+            req: &req,
+            hydrated: &hydrated,
+            features: &features,
             visible_candidates,
-            &self.config,
-            &self.rescorers,
-        )
+            config: &self.config,
+            rescorers: &self.rescorers,
+        })
         .await;
         let score_us = t4.elapsed().as_micros() as u64;
 
@@ -690,18 +705,18 @@ impl HomeMixerPipeline {
 
         // Stage 6: Diversity / quota / complete snapshot pagination
         let t5 = Instant::now();
-        let slot = SlotPolicy::materialize_with_diversity(
-            self.storage.as_ref(),
-            &w,
+        let slot = SlotPolicy::materialize_with_diversity(SlotRequest {
+            storage: self.storage.as_ref(),
+            weights: &w,
             page_size,
-            &hydrated,
-            &req,
-            scored.scored_hits,
-            &scored.tier_by_doc,
-            self.config.tier_quotas,
-            top_ad.is_some(),
-            self.diversity.as_ref(),
-        )
+            hydrated: &hydrated,
+            req: &req,
+            scored_hits: scored.scored_hits,
+            tier_by_doc: &scored.tier_by_doc,
+            tier_quotas_base: self.config.tier_quotas,
+            has_top_ad: top_ad.is_some(),
+            diversity: self.diversity.as_ref(),
+        })
         .await;
         let slot_us = t5.elapsed().as_micros() as u64;
         let first_page_hits = slot.pages.first().cloned().unwrap_or_default();
@@ -745,14 +760,16 @@ impl HomeMixerPipeline {
         let latency_ms = started.elapsed().as_millis() as u64;
         let response = self.response_from_pack(
             &pack,
-            1,
-            first_page_hits,
-            effects.ranked_ads,
-            top_ad,
-            button_sponsor,
-            next_cursor,
-            None,
-            latency_ms,
+            ResponsePage {
+                page_number: 1,
+                hits: first_page_hits,
+                ranked_ads: effects.ranked_ads,
+                top_ad,
+                button_sponsor,
+                next_cursor,
+                previous_cursor: None,
+                latency_ms,
+            },
         );
 
         let metrics = PipelineMetrics {

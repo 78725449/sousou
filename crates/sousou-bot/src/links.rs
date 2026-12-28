@@ -22,16 +22,16 @@ pub(crate) async fn search_intent_link(
             query_token(keyword)
         ));
     }
-    let actor = ActorContext::new(
-        None,
-        IdentitySource::BotApi,
-        ctx.bot_id(),
-        ctx.bot_username().to_string(),
-        None,
-        ChatKind::Private,
-        EntryKind::DeepLink,
-        String::new(),
-    );
+    let actor = ActorContext {
+        tg_user_id: None,
+        identity_source: IdentitySource::BotApi,
+        bot_id: ctx.bot_id(),
+        bot_username: ctx.bot_username().to_string(),
+        chat_id: None,
+        chat_type: ChatKind::Private,
+        entry_kind: EntryKind::DeepLink,
+        display_name: String::new(),
+    };
     let builder = crate::render_frame::live_link_builder(ctx);
     builder
         .search_deep_link(&actor, &TrafficRef::default(), keyword, EntryKind::DeepLink, placement)

@@ -107,23 +107,27 @@ impl DiversityPolicy for DefaultDiversityPolicy {
         debunch_page(page);
     }
 }
+/// `SlotPolicy::materialize_with_diversity` 的输入（§5.3 T4：10 个位置参数收 struct）。
+pub struct SlotRequest<'a> {
+    pub storage: &'a dyn StorageRepository,
+    pub weights: &'a RankingWeights,
+    pub page_size: usize,
+    pub hydrated: &'a HydratedQuery,
+    pub req: &'a SearchRequest,
+    pub scored_hits: Vec<RankedHit>,
+    pub tier_by_doc: &'a HashMap<String, u8>,
+    pub tier_quotas_base: [usize; 4],
+    pub has_top_ad: bool,
+    pub diversity: &'a dyn DiversityPolicy,
+}
+
 /// SlotPolicy：DiversitySelector（SimHash / 视频指纹折叠 + 同主体每页上限）
 /// + 广告位扣减 + D/E/F/G 分层配额。一次性物化完整分页快照，之后翻页只读快照。
 pub struct SlotPolicy;
 
 impl SlotPolicy {
-    pub async fn materialize(
-        storage: &dyn StorageRepository,
-        weights: &RankingWeights,
-        page_size: usize,
-        hydrated: &HydratedQuery,
-        req: &SearchRequest,
-        scored_hits: Vec<RankedHit>,
-        tier_by_doc: &HashMap<String, u8>,
-        tier_quotas_base: [usize; 4],
-        has_top_ad: bool,
-    ) -> SlotPlan {
-        Self::materialize_with_diversity(
+    pub async fn materialize_with_diversity(req: SlotRequest<'_>) -> SlotPlan {
+        let SlotRequest {
             storage,
             weights,
             page_size,
@@ -133,23 +137,8 @@ impl SlotPolicy {
             tier_by_doc,
             tier_quotas_base,
             has_top_ad,
-            &DefaultDiversityPolicy,
-        )
-        .await
-    }
-
-    pub async fn materialize_with_diversity(
-        storage: &dyn StorageRepository,
-        weights: &RankingWeights,
-        page_size: usize,
-        hydrated: &HydratedQuery,
-        req: &SearchRequest,
-        scored_hits: Vec<RankedHit>,
-        tier_by_doc: &HashMap<String, u8>,
-        tier_quotas_base: [usize; 4],
-        has_top_ad: bool,
-        diversity: &dyn DiversityPolicy,
-    ) -> SlotPlan {
+            diversity,
+        } = req;
         let w = weights;
         let page_size = page_size.max(1);
         let mut selected: Vec<RankedHit> = Vec::new();

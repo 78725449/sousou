@@ -32,16 +32,16 @@ pub(super) async fn handle_chosen_inline_result(
                 .storage
                 .record_click(&doc.doc_id, Some(r.from.id.0 as i64), doc.doc_kind)
                 .await;
-            let actor = ActorContext::new(
-                Some(r.from.id.0 as i64),
-                IdentitySource::TelegramChosenInlineResult,
-                ctx.bot_id,
-                ctx.endpoint.username.clone(),
-                None,
-                ChatKind::Unknown,
-                EntryKind::InlineQuery,
-                r.from.full_name(),
-            );
+            let actor = ActorContext {
+                tg_user_id: Some(r.from.id.0 as i64),
+                identity_source: IdentitySource::TelegramChosenInlineResult,
+                bot_id: ctx.bot_id,
+                bot_username: ctx.endpoint.username.clone(),
+                chat_id: None,
+                chat_type: ChatKind::Unknown,
+                entry_kind: EntryKind::InlineQuery,
+                display_name: r.from.full_name(),
+            };
             let mut event = TrafficEvent::new(TRAFFIC_EVENT_INLINE_CHOSEN, &actor, &trace)
                 .with_attribution(AttributionLevel::Direct)
                 .with_surface("inline_query")
@@ -114,16 +114,16 @@ pub(super) async fn handle_inline_query(
     } else {
         Some(q.offset.clone())
     };
-    let actor = ActorContext::new(
-        Some(q.from.id.0 as i64),
-        IdentitySource::TelegramInlineQuery,
-        ctx.bot_id,
-        ctx.endpoint.username.clone(),
-        None,
-        ChatKind::Unknown,
-        EntryKind::InlineQuery,
-        q.from.full_name(),
-    );
+    let actor = ActorContext {
+        tg_user_id: Some(q.from.id.0 as i64),
+        identity_source: IdentitySource::TelegramInlineQuery,
+        bot_id: ctx.bot_id,
+        bot_username: ctx.endpoint.username.clone(),
+        chat_id: None,
+        chat_type: ChatKind::Unknown,
+        entry_kind: EntryKind::InlineQuery,
+        display_name: q.from.full_name(),
+    };
     // U-9：page_size / 入口类型 / 身份来源 / record_search_log 由 for_inline 统一给出。
     let req = SearchRequest {
         cursor,

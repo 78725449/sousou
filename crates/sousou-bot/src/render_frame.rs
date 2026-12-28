@@ -40,16 +40,16 @@ pub fn actor_from_message(msg: &Message, ctx: &BotRuntimeContext, entry_kind: En
         .as_ref()
         .map(|u| u.full_name())
         .unwrap_or_default();
-    ActorContext::new(
-        msg.from.as_ref().map(|u| u.id.0 as i64),
-        IdentitySource::TelegramMessage,
-        ctx.bot_id,
-        ctx.endpoint.username.clone(),
-        Some(msg.chat.id.0),
+    ActorContext {
+        tg_user_id: msg.from.as_ref().map(|u| u.id.0 as i64),
+        identity_source: IdentitySource::TelegramMessage,
+        bot_id: ctx.bot_id,
+        bot_username: ctx.endpoint.username.clone(),
+        chat_id: Some(msg.chat.id.0),
         chat_type,
         entry_kind,
         display_name,
-    )
+    }
 }
 
 pub fn actor_from_callback(q: &CallbackQuery, ctx: &BotRuntimeContext) -> ActorContext {
@@ -71,16 +71,16 @@ pub fn actor_from_callback(q: &CallbackQuery, ctx: &BotRuntimeContext) -> ActorC
         })
         .unwrap_or(ChatKind::Private);
     let entry_kind = chat.map(entry_kind_for_chat).unwrap_or(EntryKind::BotPrivate);
-    ActorContext::new(
-        Some(q.from.id.0 as i64),
-        IdentitySource::TelegramCallback,
-        ctx.bot_id,
-        ctx.endpoint.username.clone(),
-        chat.map(|c| c.id.0),
+    ActorContext {
+        tg_user_id: Some(q.from.id.0 as i64),
+        identity_source: IdentitySource::TelegramCallback,
+        bot_id: ctx.bot_id,
+        bot_username: ctx.endpoint.username.clone(),
+        chat_id: chat.map(|c| c.id.0),
         chat_type,
         entry_kind,
-        q.from.full_name(),
-    )
+        display_name: q.from.full_name(),
+    }
 }
 
 /// 回调里若带 `s:<search_task_id>:...`，自动恢复搜索任务追踪。
@@ -422,16 +422,16 @@ mod tests {
         let storage = MemoryStorage::new();
         storage.put_query_token("qid", "星际穿越").await.unwrap();
         let builder = TrafficLinkBuilder::live(&storage, 1, "test_bot", Some("https://s.example"));
-        let actor = ActorContext::new(
-            Some(42),
-            IdentitySource::TelegramMessage,
-            1,
-            "test_bot",
-            Some(42),
-            ChatKind::Private,
-            EntryKind::BotPrivate,
-            "tester",
-        );
+        let actor = ActorContext {
+            tg_user_id: Some(42),
+            identity_source: IdentitySource::TelegramMessage,
+            bot_id: 1,
+            bot_username: "test_bot".to_string(),
+            chat_id: Some(42),
+            chat_type: ChatKind::Private,
+            entry_kind: EntryKind::BotPrivate,
+            display_name: "tester".to_string(),
+        };
         let trace = TrafficRef::default();
 
         let search_link = builder
@@ -491,16 +491,16 @@ mod tests {
         let storage = MemoryStorage::new();
         storage.put_query_token("qid", "电影").await.unwrap();
         let builder = TrafficLinkBuilder::live(&storage, 1, "test_bot", Some("https://s.example"));
-        let actor = ActorContext::new(
-            Some(42),
-            IdentitySource::TelegramMessage,
-            1,
-            "test_bot",
-            Some(42),
-            ChatKind::Private,
-            EntryKind::BotPrivate,
-            "tester",
-        );
+        let actor = ActorContext {
+            tg_user_id: Some(42),
+            identity_source: IdentitySource::TelegramMessage,
+            bot_id: 1,
+            bot_username: "test_bot".to_string(),
+            chat_id: Some(42),
+            chat_type: ChatKind::Private,
+            entry_kind: EntryKind::BotPrivate,
+            display_name: "tester".to_string(),
+        };
         let page = PageView::new(
             "",
             "<a href=\"https://t.me/test_bot?start=q_qid\">搜索</a>",
@@ -540,16 +540,16 @@ mod tests {
     async fn botfather_and_managed_newbot_links_stay_direct() {
         let storage = MemoryStorage::new();
         let builder = TrafficLinkBuilder::live(&storage, 1, "test_bot", Some("https://s.example"));
-        let actor = ActorContext::new(
-            Some(42),
-            IdentitySource::TelegramMessage,
-            1,
-            "test_bot",
-            Some(42),
-            ChatKind::Private,
-            EntryKind::BotPrivate,
-            "tester",
-        );
+        let actor = ActorContext {
+            tg_user_id: Some(42),
+            identity_source: IdentitySource::TelegramMessage,
+            bot_id: 1,
+            bot_username: "test_bot".to_string(),
+            chat_id: Some(42),
+            chat_type: ChatKind::Private,
+            entry_kind: EntryKind::BotPrivate,
+            display_name: "tester".to_string(),
+        };
         for link in [
             "https://t.me/newbot/test_bot/bot",
             "https://t.me/BotFather",

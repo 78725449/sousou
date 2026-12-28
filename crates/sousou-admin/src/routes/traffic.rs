@@ -38,16 +38,16 @@ pub(crate) async fn traffic_redirect(
     } else {
         (None, IdentitySource::Unknown, AttributionLevel::Unknown)
     };
-    let actor = ActorContext::new(
-        uid,
-        identity,
-        row.bot_id,
-        row.bot_username.clone(),
-        row.source_chat_id,
-        ChatKind::Unknown,
-        row.entry_kind_enum(),
-        String::new(),
-    );
+    let actor = ActorContext {
+        tg_user_id: uid,
+        identity_source: identity,
+        bot_id: row.bot_id,
+        bot_username: row.bot_username.clone(),
+        chat_id: row.source_chat_id,
+        chat_type: ChatKind::Unknown,
+        entry_kind: row.entry_kind_enum(),
+        display_name: String::new(),
+    };
     let trace = TrafficRef::from_token(&row);
     // 广告点击与菜单/普通跳转共用 token 表，但事件语义必须分开，不能都混成 click。
     let event_type = if row.purpose_enum() == Some(TrafficPurpose::AdClick) {

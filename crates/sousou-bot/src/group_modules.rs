@@ -93,16 +93,16 @@ pub async fn handle_group_message(
                 let _ = bot
                     .restrict_chat_member(msg.chat.id, user.id, ChatPermissions::empty())
                     .await;
-                let actor = ActorContext::new(
-                    Some(user.id.0 as i64),
-                    IdentitySource::TelegramMessage,
-                    ctx.bot_id,
-                    ctx.endpoint.username.clone(),
-                    Some(chat_id),
-                    if msg.chat.is_supergroup() { ChatKind::Supergroup } else { ChatKind::Group },
-                    EntryKind::GroupModule,
-                    user.full_name(),
-                );
+                let actor = ActorContext {
+                    tg_user_id: Some(user.id.0 as i64),
+                    identity_source: IdentitySource::TelegramMessage,
+                    bot_id: ctx.bot_id,
+                    bot_username: ctx.endpoint.username.clone(),
+                    chat_id: Some(chat_id),
+                    chat_type: if msg.chat.is_supergroup() { ChatKind::Supergroup } else { ChatKind::Group },
+                    entry_kind: EntryKind::GroupModule,
+                    display_name: user.full_name(),
+                };
                 let builder = crate::render_frame::live_link_builder(ctx);
                 let callback_data = match builder
                     .mint_token(&MintRequest {
@@ -149,16 +149,16 @@ pub async fn handle_group_message(
                     cfg.get("button_url").and_then(|v| v.as_str()),
                 ) {
                     // 群公告/欢迎语面向所有成员，不绑定个人：使用匿名 Actor（uid=None）签公开 token。
-                    let group_actor = ActorContext::new(
-                        None,
-                        IdentitySource::BotApi,
-                        ctx.bot_id,
-                        ctx.endpoint.username.clone(),
-                        Some(chat_id),
-                        if msg.chat.is_supergroup() { ChatKind::Supergroup } else { ChatKind::Group },
-                        EntryKind::GroupModule,
-                        String::new(),
-                    );
+                    let group_actor = ActorContext {
+                        tg_user_id: None,
+                        identity_source: IdentitySource::BotApi,
+                        bot_id: ctx.bot_id,
+                        bot_username: ctx.endpoint.username.clone(),
+                        chat_id: Some(chat_id),
+                        chat_type: if msg.chat.is_supergroup() { ChatKind::Supergroup } else { ChatKind::Group },
+                        entry_kind: EntryKind::GroupModule,
+                        display_name: String::new(),
+                    };
                     let builder = crate::render_frame::live_link_builder(ctx);
                     let tracked = builder
                         .wrap_url(&group_actor, &TrafficRef::default(), bu, EntryKind::GroupModule)

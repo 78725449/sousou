@@ -319,16 +319,16 @@ pub async fn recommendations_round(
 
     // 曝光回写：本轮实际展示的实体逐条记 impression（统一 traffic_events，预览/无真实用户不写）。
     if !ctx.preview() && uid > 0 {
-        let actor = ActorContext::new(
-            Some(uid),
-            IdentitySource::BotApi,
-            ctx.bot_id(),
-            ctx.bot_username().to_string(),
-            None,
-            ChatKind::Private,
-            EntryKind::BotPrivate,
-            String::new(),
-        );
+        let actor = ActorContext {
+            tg_user_id: Some(uid),
+            identity_source: IdentitySource::BotApi,
+            bot_id: ctx.bot_id(),
+            bot_username: ctx.bot_username().to_string(),
+            chat_id: None,
+            chat_type: ChatKind::Private,
+            entry_kind: EntryKind::BotPrivate,
+            display_name: String::new(),
+        };
         let mut rank = 0i32;
         let mut events = Vec::new();
         for c in picked.iter().filter(|c| c.kind == "entity") {

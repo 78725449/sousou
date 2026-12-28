@@ -312,16 +312,16 @@ async fn bot_daily_growth_aligns_to_beijing_calendar_days() {
 
         // 一条曝光事件，同样落在昨天（occurred_at 由 TrafficEvent::new 置为 now，
         // 这里显式覆写以便归属到昨天的桶）。
-        let actor = ActorContext::new(
-            Some(user),
-            IdentitySource::TelegramCallback,
-            1,
-            bot.clone(),
-            Some(-100),
-            ChatKind::Supergroup,
-            EntryKind::BotPrivate,
-            "m14",
-        );
+        let actor = ActorContext {
+            tg_user_id: Some(user),
+            identity_source: IdentitySource::TelegramCallback,
+            bot_id: 1,
+            bot_username: bot.clone(),
+            chat_id: Some(-100),
+            chat_type: ChatKind::Supergroup,
+            entry_kind: EntryKind::BotPrivate,
+            display_name: "m14".to_string(),
+        };
         let trace = TrafficRef {
             traffic_token: None,
             search_task_id: None,

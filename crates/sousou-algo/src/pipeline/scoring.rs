@@ -27,21 +27,35 @@ pub struct RescoreContext<'a> {
 pub trait Rescorer: Send + Sync {
     async fn rescore(&self, ctx: &RescoreContext<'_>, hit: &mut RankedHit);
 }
+/// `ScoringPolicy::rank` 的输入（§5.3 T4：8 个位置参数收 struct）。
+pub struct ScoringRequest<'a> {
+    pub storage: &'a dyn StorageRepository,
+    pub weights: &'a RankingWeights,
+    pub req: &'a SearchRequest,
+    pub hydrated: &'a HydratedQuery,
+    pub features: &'a FeatureBundle,
+    pub visible_candidates: Vec<RecalledCandidate>,
+    pub config: &'a ProductPipelineConfig,
+    pub rescorers: &'a [Arc<dyn Rescorer>],
+}
+
 /// ScoringPolicy：相关性门禁 + 白盒 HeavyRanker（RRF / BM25 / 向量 / TGCred / 质量 /
 /// 互动 / 新鲜度 / 贝叶斯 CTR / 亲和 / 关键词目标 / 惩罚）+ 分层排序。
 pub struct ScoringPolicy;
 
 impl ScoringPolicy {
-    pub async fn rank(
-        storage: &dyn StorageRepository,
-        weights: &RankingWeights,
-        req: &SearchRequest,
-        hydrated: &HydratedQuery,
-        features: &FeatureBundle,
-        mut visible_candidates: Vec<RecalledCandidate>,
-        config: &ProductPipelineConfig,
-        rescorers: &[Arc<dyn Rescorer>],
-    ) -> ScoringOutcome {
+    pub async fn rank(args: ScoringRequest<'_>) -> ScoringOutcome {
+        let ScoringRequest {
+            storage,
+            weights,
+            req,
+            hydrated,
+            features,
+            visible_candidates,
+            config,
+            rescorers,
+        } = args;
+        let mut visible_candidates = visible_candidates;
         let max_bm25 = visible_candidates
             .iter()
             .map(|c| c.lexical_score)

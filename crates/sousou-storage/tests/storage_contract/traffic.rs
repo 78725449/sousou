@@ -126,16 +126,16 @@ async fn traffic_events_dedupe_and_task_timeline_projection() {
         let uid = unique_uid();
         let task_id = 9_000_000_000i64 + (uid % 1_000_000_000);
         let keyword = format!("traffic_test_{uid}");
-        let actor = ActorContext::new(
-            Some(uid),
-            IdentitySource::TelegramCallback,
-            0,
-            "test_bot",
-            Some(-100),
-            ChatKind::Supergroup,
-            EntryKind::OwnSearchGroup,
-            "tester",
-        );
+        let actor = ActorContext {
+            tg_user_id: Some(uid),
+            identity_source: IdentitySource::TelegramCallback,
+            bot_id: 0,
+            bot_username: "test_bot".to_string(),
+            chat_id: Some(-100),
+            chat_type: ChatKind::Supergroup,
+            entry_kind: EntryKind::OwnSearchGroup,
+            display_name: "tester".to_string(),
+        };
         let trace = TrafficRef {
             traffic_token: Some(format!("ttoken_{uid}")),
             search_task_id: Some(task_id),

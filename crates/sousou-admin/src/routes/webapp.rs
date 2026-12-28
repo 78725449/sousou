@@ -35,20 +35,20 @@ pub(super) fn webapp_actor(
         .and_then(|s| s.bot_username.clone())
         .or_else(|| default_bot_username(&st.config))
         .unwrap_or_default();
-    ActorContext::new(
-        uid,
-        if uid.is_some() {
+    ActorContext {
+        tg_user_id: uid,
+        identity_source: if uid.is_some() {
             IdentitySource::TelegramInitData
         } else {
             IdentitySource::Unknown
         },
-        0,
-        bot,
-        None,
-        ChatKind::Private,
+        bot_id: 0,
+        bot_username: bot,
+        chat_id: None,
+        chat_type: ChatKind::Private,
         entry_kind,
-        String::new(),
-    )
+        display_name: String::new(),
+    }
 }
 
 /// MiniApp 邀请中心：服务端签发 referral token 深链（不在前端拼 inviter uid）。

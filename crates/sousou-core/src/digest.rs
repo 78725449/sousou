@@ -220,16 +220,16 @@ async fn build_digest_buttons(
     digest: &DailyDigest,
 ) -> Option<serde_json::Value> {
     let builder = TrafficLinkBuilder::live(storage, bot_id, bot_username, None);
-    let actor = ActorContext::new(
-        Some(uid),
-        IdentitySource::BotApi,
+    let actor = ActorContext {
+        tg_user_id: Some(uid),
+        identity_source: IdentitySource::BotApi,
         bot_id,
-        bot_username,
-        None,
-        ChatKind::Private,
-        EntryKind::DeepLink,
-        String::new(),
-    );
+        bot_username: bot_username.to_string(),
+        chat_id: None,
+        chat_type: ChatKind::Private,
+        entry_kind: EntryKind::DeepLink,
+        display_name: String::new(),
+    };
     let trace = TrafficRef::default();
     let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut row: Vec<serde_json::Value> = Vec::new();
@@ -486,16 +486,16 @@ mod tests {
         token.target_ref = "rust 搜索".into();
         token.target_url = "rust 搜索".into();
         token.meta = serde_json::json!({"surface": "daily_digest"});
-        let actor = ActorContext::new(
-            Some(1),
-            IdentitySource::TelegramMessage,
-            1,
-            "sousou_bot",
-            None,
-            ChatKind::Private,
-            EntryKind::DeepLink,
-            "tester",
-        );
+        let actor = ActorContext {
+            tg_user_id: Some(1),
+            identity_source: IdentitySource::TelegramMessage,
+            bot_id: 1,
+            bot_username: "sousou_bot".to_string(),
+            chat_id: None,
+            chat_type: ChatKind::Private,
+            entry_kind: EntryKind::DeepLink,
+            display_name: "tester".to_string(),
+        };
         let trace = TrafficRef {
             traffic_token: Some(token.token.clone()),
             ..Default::default()

@@ -703,16 +703,16 @@ async fn scoring_applies_seen_fatigue_penalty() {
         seen_peer_ids: HashSet::new(),
     };
     features.seen_doc_ids.insert("seen-doc".into());
-    let scored = ScoringPolicy::rank(
-        storage.as_ref(),
-        &weights,
-        &req,
-        &hydrated,
-        &features,
-        vec![candidate("seen-doc"), candidate("fresh-doc")],
-        &config,
-        &[],
-    )
+    let scored = ScoringPolicy::rank(super::ScoringRequest {
+        storage: storage.as_ref(),
+        weights: &weights,
+        req: &req,
+        hydrated: &hydrated,
+        features: &features,
+        visible_candidates: vec![candidate("seen-doc"), candidate("fresh-doc")],
+        config: &config,
+        rescorers: &[],
+    })
     .await;
     let score = |id: &str| {
         scored

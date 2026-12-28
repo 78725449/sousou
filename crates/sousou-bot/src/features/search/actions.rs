@@ -37,16 +37,16 @@ fn def() -> ActionDef {
 pub(crate) async fn search_page_outcome(env: &ActionEnv<'_>, keyword: &str) -> ActionOutcome {
     let keyword = keyword.trim();
     if keyword.is_empty() { return ActionOutcome::Toast { text: "请输入关键词。".into() }; }
-    let actor = ActorContext::new(
-        Some(env.uid),
-        if env.preview() { IdentitySource::SystemPreview } else { IdentitySource::BotApi },
-        env.ctx.bot_id(),
-        env.ctx.bot_username().to_string(),
-        env.chat_id,
-        if env.in_private_chat { ChatKind::Private } else { ChatKind::Group },
-        if env.preview() { EntryKind::AdminPreview } else { EntryKind::Menu },
-        env.display_name.to_string(),
-    );
+    let actor = ActorContext {
+        tg_user_id: Some(env.uid),
+        identity_source: if env.preview() { IdentitySource::SystemPreview } else { IdentitySource::BotApi },
+        bot_id: env.ctx.bot_id(),
+        bot_username: env.ctx.bot_username().to_string(),
+        chat_id: env.chat_id,
+        chat_type: if env.in_private_chat { ChatKind::Private } else { ChatKind::Group },
+        entry_kind: if env.preview() { EntryKind::AdminPreview } else { EntryKind::Menu },
+        display_name: env.display_name.to_string(),
+    };
     let opts = crate::features::search::service::SearchOptions {
         chat_id: env.chat_id,
         chat_title: if env.in_private_chat { "私聊".into() } else { env.display_name.to_string() },

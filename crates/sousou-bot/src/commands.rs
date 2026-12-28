@@ -23,8 +23,7 @@ impl CommandSpec {
 fn ep(command: &str, title: &str, scope: EntryScope, kind: CommandKind, admin_only: bool, order: u32, target: EntryTarget) -> EntrypointSpec {
     EntrypointSpec { command: command.into(), title: title.into(), scope, kind, admin_only, published: true, order, aliases: Vec::new(), target }
 }
-fn ep_aliases(command: &str, title: &str, scope: EntryScope, kind: CommandKind, admin_only: bool, order: u32, target: EntryTarget, aliases: &[&str]) -> EntrypointSpec {
-    let mut spec = ep(command, title, scope, kind, admin_only, order, target);
+fn ep_aliases(mut spec: EntrypointSpec, aliases: &[&str]) -> EntrypointSpec {
     spec.aliases = aliases.iter().map(|a| (*a).to_string()).collect();
     spec
 }
@@ -57,7 +56,7 @@ pub fn entrypoints() -> Vec<EntrypointSpec> {
         ep("cancel", "取消当前输入", EntryScope::Group, CommandKind::Utility, false, 29, action("system.cancel_input")),
         ep("verify", "群内验证", EntryScope::Group, CommandKind::Utility, false, 30, action("group.member.verify")),
         ep("mygroup", "本群资料", EntryScope::Group, CommandKind::Utility, false, 31, action("group.member.mygroup")),
-        ep_aliases("search", "群内搜索", EntryScope::Group, CommandKind::Utility, false, 32, action("search.query"), &["s", "so"]),
+        ep_aliases(ep("search", "群内搜索", EntryScope::Group, CommandKind::Utility, false, 32, action("search.query")), &["s", "so"]),
         ep("config", "频道设置", EntryScope::Channel, CommandKind::Menu, false, 10, page("cmd:channel:config")),
     ]
 }

@@ -129,22 +129,22 @@ pub(super) async fn handle_my_chat_member(
     }
     let adder = upd.from.id.0 as i64;
     if joined {
-        let actor = ActorContext::new(
-            Some(adder),
-            IdentitySource::ChatMemberUpdate,
-            ctx.bot_id,
-            ctx.endpoint.username.clone(),
-            Some(chat.id.0),
-            if is_channel {
+        let actor = ActorContext {
+            tg_user_id: Some(adder),
+            identity_source: IdentitySource::ChatMemberUpdate,
+            bot_id: ctx.bot_id,
+            bot_username: ctx.endpoint.username.clone(),
+            chat_id: Some(chat.id.0),
+            chat_type: if is_channel {
                 ChatKind::Channel
             } else if chat.is_supergroup() {
                 ChatKind::Supergroup
             } else {
                 ChatKind::Group
             },
-            EntryKind::GroupModule,
-            upd.from.full_name(),
-        );
+            entry_kind: EntryKind::GroupModule,
+            display_name: upd.from.full_name(),
+        };
         let mut event = TrafficEvent::new(TRAFFIC_EVENT_BOT_ADDED, &actor, &TrafficRef::default())
             .with_attribution(AttributionLevel::Direct)
             .with_surface("my_chat_member")
@@ -251,22 +251,22 @@ pub(super) async fn handle_chat_member(
         return Ok(());
     }
     let uid = user.id.0 as i64;
-    let actor = ActorContext::new(
-        Some(uid),
-        IdentitySource::ChatMemberUpdate,
-        ctx.bot_id,
-        ctx.endpoint.username.clone(),
-        Some(chat.id.0),
-        if chat.is_channel() {
+    let actor = ActorContext {
+        tg_user_id: Some(uid),
+        identity_source: IdentitySource::ChatMemberUpdate,
+        bot_id: ctx.bot_id,
+        bot_username: ctx.endpoint.username.clone(),
+        chat_id: Some(chat.id.0),
+        chat_type: if chat.is_channel() {
             ChatKind::Channel
         } else if chat.is_supergroup() {
             ChatKind::Supergroup
         } else {
             ChatKind::Group
         },
-        EntryKind::GroupModule,
-        user.full_name(),
-    );
+        entry_kind: EntryKind::GroupModule,
+        display_name: user.full_name(),
+    };
     let mut trace = TrafficRef::default();
     let mut meta = serde_json::json!({
         "via_join_request": upd.via_join_request,
@@ -323,22 +323,22 @@ pub(super) async fn handle_chat_join_request(
     if !(chat.is_group() || chat.is_supergroup() || chat.is_channel()) || req.from.is_bot {
         return Ok(());
     }
-    let actor = ActorContext::new(
-        Some(req.from.id.0 as i64),
-        IdentitySource::ChatJoinRequest,
-        ctx.bot_id,
-        ctx.endpoint.username.clone(),
-        Some(chat.id.0),
-        if chat.is_channel() {
+    let actor = ActorContext {
+        tg_user_id: Some(req.from.id.0 as i64),
+        identity_source: IdentitySource::ChatJoinRequest,
+        bot_id: ctx.bot_id,
+        bot_username: ctx.endpoint.username.clone(),
+        chat_id: Some(chat.id.0),
+        chat_type: if chat.is_channel() {
             ChatKind::Channel
         } else if chat.is_supergroup() {
             ChatKind::Supergroup
         } else {
             ChatKind::Group
         },
-        EntryKind::GroupModule,
-        req.from.full_name(),
-    );
+        entry_kind: EntryKind::GroupModule,
+        display_name: req.from.full_name(),
+    };
     let mut trace = TrafficRef::default();
     let mut meta = serde_json::json!({ "bio": req.bio });
     if let Some(link) = &req.invite_link {

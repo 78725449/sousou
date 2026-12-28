@@ -249,27 +249,6 @@ pub struct ActorContext {
 }
 
 impl ActorContext {
-    pub fn new(
-        tg_user_id: Option<i64>,
-        identity_source: IdentitySource,
-        bot_id: i64,
-        bot_username: impl Into<String>,
-        chat_id: Option<i64>,
-        chat_type: ChatKind,
-        entry_kind: EntryKind,
-        display_name: impl Into<String>,
-    ) -> Self {
-        Self {
-            tg_user_id,
-            identity_source,
-            bot_id,
-            bot_username: bot_username.into(),
-            chat_id,
-            chat_type,
-            entry_kind,
-            display_name: display_name.into(),
-        }
-    }
 
     pub fn preview() -> Self {
         Self {
@@ -904,16 +883,16 @@ impl<'a> TrafficLinkBuilder<'a> {
         if !self.is_live() || self.bot_username.trim().is_empty() || inviter_uid <= 0 {
             return Ok(None);
         }
-        let actor = ActorContext::new(
-            Some(inviter_uid),
-            IdentitySource::BotApi,
-            self.bot_id,
-            &self.bot_username,
-            None,
-            ChatKind::Private,
+        let actor = ActorContext {
+            tg_user_id: Some(inviter_uid),
+            identity_source: IdentitySource::BotApi,
+            bot_id: self.bot_id,
+            bot_username: self.bot_username.clone(),
+            chat_id: None,
+            chat_type: ChatKind::Private,
             entry_kind,
-            String::new(),
-        );
+            display_name: String::new(),
+        };
         let token = self
             .mint_token(&MintRequest {
                 actor: &actor,
