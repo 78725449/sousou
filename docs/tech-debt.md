@@ -6,10 +6,10 @@
 
 | 分类 | 条目 |
 | --- | --- |
-| 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-020、TD-021、TD-022 |
+| 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-021、TD-022 |
 | 挂起 / 待外部条件 | TD-008、TD-009、TD-014、TD-015 |
 | 已知边界（不修） | TD-011、TD-016 |
-| 已关闭归档 | TD-002、TD-003、TD-007、TD-010、TD-013、TD-023 |
+| 已关闭归档 | TD-002、TD-003、TD-005、TD-007、TD-010、TD-013、TD-020、TD-023 |
 
 ## 一、待适配 / 待开发
 
@@ -36,23 +36,6 @@
 - **现状**：频道主/群主字段存在（`owner_tg_uid`），但收益归属（如提交人、群主、互推受益人）在不同榜单类型下口径尚未最终确认；视频榜需通过来源频道/群组映射受益人。
 - **处理方向**：确认受益人优先级（频道主/群主 > 提交人？）并在榜单 enrichment 中统一输出。
 
-## TD-005 群组榜「今日消息数」暂无真实群消息聚合源
-
-- **状态**：✅ 已适配（2026-12-27，C-4）
-- **位置**：`console/rankings.rs::today_group_message_counts`（榜单列表 + `recompute_rankings` 两处）、
-  `StorageRepository::count_group_messages_since`
-- **做法**：Bot 群管在 `handlers/message.rs` 已经按 `group_events(bot_username, chat_id, 'msg:<id>')`
-  去重记录了每条群消息 → 现在按 `chat_id + created_at`（北京时间自然日）统计当日真实消息数，
-  作为群组榜 `daily_posts`（`daily = clamp(M)` 的分子）代替原先「最近 3 天 `indexed_documents`
-  日均帖数」的代理值。
-- **回退**：只有接了 Bot 群管、能看见 `msg:*` 事件的群才有计数；缺键的群继续用旧的 3 天文档日均
-  代理（不把「未接入」当成 0 条消息，排序不会突然掉底）。
-- **配套**：迁移 0067 给 `group_events (chat_id, created_at)` 加索引（避免全表扫描）；
-  存储契约测试 `contract_gaps::count_group_messages_since_counts_only_msg_events_after_cutoff`
-  （memory + PG 同断言：只数 `msg:*`、无关 chat 不返回、未来 cutoff 为 0、空列表返回空）。
-- **仍待后续（可选）**：`today_active`（去重活跃用户数）没有记；群内「活跃用户」仍用
-  `peer.active_posters_ratio` 的采集值。权重公式未动。
-
 ## TD-006 视频榜候选为最近 2000 条视频文档的有界窗口
 
 - **状态**：待适配（可接受的有界实现）
@@ -65,7 +48,7 @@
 - **状态**：待适配（本次仅落 `bot_jobs` / `group_events` 骨架与搜索门禁）
 - **发现时间**：2026-12-17
 - **位置**：`crates/sousou-bot/src/group_modules.rs`、`group_settings`
-- **现状**：已执行：屏蔽词删消息、欢迎文本+按钮、简易按钮入群提示、搜索门禁/限速/长度/去重、搜索消息延迟删除（`bot_jobs`）。未执行：完整入群验证状态机（私聊深链/超时/离群重入/人工接管）、搜索验证码 6 题型、欢迎模板变量与自动清理、广告链接白名单/关键词拦截/转发媒体拦截/刷屏、定时群发、关键词回复、频道 `channel_post` 自动收录与权限核验、定时/置顶广告与增长执行。
+- **现状**：已执行：屏蔽词删消息、欢迎文本+按钮、简易按钮入群提示、搜索门禁/限速/长度/去重、搜索消息延迟删除（`bot_jobs`）、入群验证（`group_verify` single-use token：入群禁言 → 「我不是机器人」按钮 → `complete_group_verify` 原子消费令牌解禁并写 `verified`；支持 callback 与 `/start <verify_token>` 两种入口，2026-12-27 加）。未执行：搜索验证码 6 题型、欢迎模板变量与自动清理、广告链接白名单/关键词拦截/转发媒体拦截/刷屏、定时群发、关键词回复、频道 `channel_post` 自动收录与权限核验、定时/置顶广告与增长执行。
 - **处理方向**：后续群管迭代直接复用 `bot_jobs` + `group_events` 租约/去重主干；`channel_post` 收录复用统一收录审核与 `CrawlTask`（权限核验后入队），不新起平行机制。
 
 ## TD-017 SOSO 剩余收益源与广告变现链路
@@ -106,47 +89,37 @@
   - 其余 SOSO 指标（近7日定价有效量、预计月展现、需求保护价/低搜索量限价、分类潜力/购买热度）的公式待样本校准，未验证前不写死。
 - **处理方向**：继续以 `docs/soso-ad-standard.md` 实测样本为主证据，先补样本再在唯一 `quote_keyword_rank` 函数内接入模型；不新建平行流量表/定价表/投放路径。
 
-## TD-020 代码质量门禁在标准重写中失去落点（G-01..G-12 / 差距表）
+## TD-021 能力插件三契约的差距（①声明 / ②窄端口 / ③单向装配）
 
-- **状态**：待适配（2026-12-27，标准重写后发现）
-- **位置**：`docs/code-quality-standard.md`（旧版 §6 门禁表 / §7 差距表已在该文重写为「后端架构标准」时被移除）
-- **现状**：旧版标准曾登记 12 条门禁（G-01 crate 依赖 / G-02 bot 向上引用 / G-03 端口方法覆盖 / G-04 CI 扩面 /
-  G-05 全量测试 / G-06 fmt / G-07 clippy / G-08 JS 语法 / G-09 文件体量 / G-10 函数体量 / G-11 端口域顺序 /
-  G-12 工具链固定）与一张差距表。重写后的标准按「不记录现状与差距」原则删了这两节，但**其余项从未被别处接住**：
-  - **2026-12-28 收口**：G-04 CI 扩面 ✅（`workspace` job）、G-05 全量测试 ✅、G-08 JS 语法 ✅（全量 21 个）、
-    G-12 工具链固定 ✅（`rust-toolchain.toml` 1.100.1 + CI + Docker）；G-06/G-07（fmt/clippy）已宣告不做；
-    G-11（端口域顺序）判不做（`docs/alignment-checklist.md` B-02）；G-09/G-10 体量阈值已删（§5.3 改纯概念判定）。
-  - 2026-12-27 实测的状态：CI 只有 `payments` / `storage` / `frontend` 三个 job（6 个 crate 不在 CI 编译）、
-    CI 只查 2/21 个 JS 文件、没有 `rust-toolchain.toml`、CI 不跑 clippy、仓库不是 rustfmt-clean。
-  - 2026-12-28 对账：前两项已补（`.github/workflows/ci.yml` 新增 `workspace` job：`cargo check --workspace --all-targets`
-    + `cargo test --workspace` + `core_contract` 34 条架构守卫）。仍缺：`rust-toolchain.toml`、JS 全量 `node --check`、
-    clippy / rustfmt 门禁（已宣告不做，见「已确认不需要/不建议」）。
-  - 2026-12-28：G-09 文件体量守卫（`no_production_file_over_600_lines` + `KNOWN_OVERSIZE_FILES` 白名单 + `PURE_DECLARATION_FILES` 纯声明豁免）已随「标准去掉行数阈值」一并删除；§5.3 改为纯概念判定（拆分三问 T1–T6），不再有体量上限。
-- **影响**：这些缺口从「有编号可追踪」变成「口头存在」——没有编号就没法在工单/提交里引用，也容易在下一轮
-  优先度排序时被漏掉。
-- **处理方向**：二选一。① 把仍然有效的项搬进本文（按 TD 编号）或 `docs/code-quality-standard.md` 之外的
-  一份「门禁与差距」小节，保留编号可引用；② 明确宣告这几条**不做**（例如「本项目不做全量 rustfmt/clippy 门禁」），
-  从标准里删掉对应措辞。**不要**让「标准里有要求、没人检查、也没有编号追踪」的状态继续。
-- **仍待做（2026-12-28 对账）**：端口域顺序守卫（已判不做，见 `docs/alignment-checklist.md` B-02）。
-  **2026-12-28 已补**：`rust-toolchain.toml` 固定 1.100.1 + `ci.yml` 3 处 `dtolnay/rust-toolchain@1.100.1`
-  + `Dockerfile` `rust:1.100.1-trixie`；`frontend` job 全量 `node --check`（21 个 JS）。
-  **已完成**（同日）：CI 扩面（`.github/workflows/ci.yml` 新增 `workspace` job，见 `0ed9a88`）、
-  storage 按域拆（`pg/*.rs` / `memory/*.rs`）、algo `pipeline/` 按阶段拆（`7f2ed30`）、
-  admin `lib.rs` 拆路由（`ad8ac89`，`routes/` 8 文件，`lib.rs` 227 行）。
-- **已确认不需要/不建议**：全量 `cargo fmt`（基线非 clean，会污染 diff）、`cargo clippy -D warnings` 全量
-  收敛（**例外的单条已入 CI**：§5.3 T4 的 `too_many_arguments` 一条 lint 已由 `workspace` job 卡住，
-  2026-12-28 把 19 个裸写的超参函数都收成 struct 后清零；`#[allow(clippy::too_many_arguments)]`
-  也从 24 处清到 0）。
-- **2026-12-27 实测的「标准里尚无机器检查的条款」（从标准里搬过来，避免标准记现状）**：
-  | 标准条款 | 闸门 | 现状快照（2026-12-27） |
-  |---|---|---|
-  | §5.3 行数/函数/参数/导出上限 | —（2026-12-28 已删）| 标准不再有数字阈值：§5.3 改为纯概念判定（拆分三问 + T1–T6）。原 600 行守卫与白名单已删。状态快照留在此处供对齐阶段参考：11 个文件 >600 生产行、53 个函数 >120 行、`#[allow(clippy::too_many_arguments)]` 24 处、`StorageRepository` 284 方法 |
-  | §3.3 storage 按域拆 `pg/*.rs` + `memory/*.rs` | ❌ 无（目标态）| 已按域拆为 `pg/*.rs` + `memory/*.rs` |
-  | §3.5 algo `pipeline/` 按阶段拆 | ❌ 无（目标态）| ✅ 2026-12-28 已拆（`7f2ed30`：`pipeline/` 8 文件）|
-  | §3.7 admin `routes/` 拆出 | ❌ 无（目标态）| ✅ 2026-12-28 已拆（`ad8ac89`：`routes/` 8 文件，`lib.rs` 227 行）|
-  | §4 跨 crate 只走 `pub use` | ❌ 无 | `pub mod`：core 43 / bot 24 / algo 15 / crawler 15 / index 15 / admin 4；跨 crate 深路径引用 12 处 |
-  | §3.8 例外：`golden_video.rs` / 4 crate 无 `tests/` | — | 仍在（标准 §3.8 已按「既有豁免」登记）|
-- **关联**：`docs/code-quality-standard.md` §5.3 / §10、`docs/architecture-target.md` §10；2026-12-28 标准删除体量数字阈值（见上方「已删」行）。
+- **状态**：进行中（2026-12-27）
+- **位置**：`crates/sousou-bot/src/features/`、`crates/sousou-bot/src/context.rs`、`crates/sousou-bot/src/actions/`
+- **背景**：`docs/code-quality-standard.md` §3.6 新增「能力插件三契约」。目标形态：能力 = 声明 + 窄端口 + 中性结果。
+
+| 步骤 | 内容 | 状态 |
+|---|---|---|
+| ① 组合根 + 登记守卫 | 新建 `crate::compose`（`registry()`/`build_registry()`），`actions/` 不再调 `features::register_all`；守卫 `actions_never_reference_features` + `every_feature_module_is_registered_in_register_all` | ✅ 2026-12-27 |
+| ② `Capability` 契约 | `CAPABILITIES: &[Capability { id, register, variables }]` 一张表驱动全部登记（`register_all` 与 `variables()` 都从它来）；删 3 个 dead `entrypoints()`；守卫 `every_feature_module_is_registered_in_register_all` 改为查表 | ✅ 2026-12-27 |
+| ③ 窄端口 | `CapabilityContext::storage()` 新增为能力层唯一存储入口；features 里 `ctx.engine()` 从 64 → 2 处（只剩 `search()` / `build_peer_preview_for`）；守卫 `features_do_not_reach_through_engine`（白名单 2 文件，只减不增） | ✅ 2026-12-27 |
+| ③b 域子 trait | `StorageRepository` 已拆成 21 个域子 trait（另一窗口 `traits/storage/*`）；trait upcasting 实测可用（rustc 1.100），后续可让 `ctx.storage()` 返回具体域 trait | ⏳ 可选 |
+| ④ 中性结果 | `ActionOutcome` 12 个变体里 9 个是 Telegram 形状（生产 220 处引用，2026-12-28 实测）；`handlers/preview.rs` 已复制一份映射 | ⏳ 待做 |
+| ⑤ 会话字段抽象 | `ActionEnv` 的 `chat_id`(16) / `in_private_chat`(5) / `message_id` 等仍暴露给 features | ⏳ 待做 |
+
+- **关联**：`docs/code-quality-standard.md` §3.6（能力插件三契约）、`docs/backend-layering-contract.md` §4.7。
+
+## TD-022 代码名里的版本号（v5_runtime / lexical_v5 / MenuDocV5 …）
+
+- **状态**：已清（2026-12-28）；**守卫未加**
+- **依据**：`docs/code-quality-standard.md` §5.4「版本号不许进代码名」——版本只在数据里
+  （`schema_version` / 回调前缀 `v5p:` / `LEXICAL_MAPPING_VERSION`），代码名描述「是什么」。
+- **已改**：`menu/v5_runtime.rs`→`menu/runtime.rs`、`menu/v5_vars.rs`→`menu/vars.rs`、
+  `handle_v5_page`→`handle_menu_page`、`MenuDocV5` 别名→`MenuDoc`、`publish_v5`→`publish_menu_doc`、
+  `DocMapping::lexical_v5()`→`lexical()`、`taxonomy_v1()`→`taxonomy()`、
+  `tokenize_jieba_v1`/`tokenize_multilingual_v1`→`tokenize_jieba`/`tokenize_multilingual`；
+  相关测试名/注释/doc 引用同步。
+- **保留（协议/数据字面量）**：`v5p:` 回调前缀、`Uuid::new_v5`、`schema_version: 5`、
+  fixture `manual-menu-v5.json`、`LEXICAL_MAPPING_VERSION = 5`、analyzer profile 名（`jieba_v1` 等，数据值）。
+- **待办**：可以加一条守卫（扫 `crates/**/*.rs` 的文件名与标识符，`_v[0-9]+` 只允许白名单里的
+  数据常量/fixture）——本轮未加。
 
 ## 二、挂起 / 待外部条件
 
@@ -203,6 +176,65 @@
 
 ## 四、已关闭归档
 
+## TD-020 代码质量门禁在标准重写中失去落点（G-01..G-12 / 差距表）（已关闭：2026-12-28 全部有落点或判不做）
+
+- **状态**：已关闭（2026-12-28：G-01~G-12 全部有落点或判不做；G-01/G-02 由 `core_contract` 守卫覆盖；G-03「端口方法覆盖」无机器守卫，归 §9 人工自检项——`code-quality-standard.md` §5.3 T5「一个方法至少一条契约测试 / 新增方法四处同改」）
+- **位置**：`docs/code-quality-standard.md`（旧版 §6 门禁表 / §7 差距表已在该文重写为「后端架构标准」时被移除）
+- **现状**：旧版标准曾登记 12 条门禁（G-01 crate 依赖 / G-02 bot 向上引用 / G-03 端口方法覆盖 / G-04 CI 扩面 /
+  G-05 全量测试 / G-06 fmt / G-07 clippy / G-08 JS 语法 / G-09 文件体量 / G-10 函数体量 / G-11 端口域顺序 /
+  G-12 工具链固定）与一张差距表。重写后的标准按「不记录现状与差距」原则删了这两节，但**其余项从未被别处接住**：
+  - **2026-12-28 收口**：G-04 CI 扩面 ✅（`workspace` job）、G-05 全量测试 ✅、G-08 JS 语法 ✅（全量 21 个）、
+    G-12 工具链固定 ✅（`rust-toolchain.toml` 1.100.1 + CI + Docker）；G-06/G-07（fmt/clippy）已宣告不做；
+    G-11（端口域顺序）判不做（`docs/alignment-checklist.md` B-02）；G-09/G-10 体量阈值已删（§5.3 改纯概念判定）。
+  - 2026-12-27 实测的状态：CI 只有 `payments` / `storage` / `frontend` 三个 job（6 个 crate 不在 CI 编译）、
+    CI 只查 2/21 个 JS 文件、没有 `rust-toolchain.toml`、CI 不跑 clippy、仓库不是 rustfmt-clean。
+  - 2026-12-28 对账：前两项已补（`.github/workflows/ci.yml` 新增 `workspace` job：`cargo check --workspace --all-targets`
+    + `cargo test --workspace` + `core_contract` 34 条架构守卫）。**同日也已补**：`rust-toolchain.toml`（1.100.1）、
+    JS 全量 `node --check`（21 个）；clippy 仅保留 §5.3 T4 单 lint 门禁（全量已宣告不做，见「已确认不需要/不建议」）。
+  - 2026-12-28：G-09 文件体量守卫（`no_production_file_over_600_lines` + `KNOWN_OVERSIZE_FILES` 白名单 + `PURE_DECLARATION_FILES` 纯声明豁免）已随「标准去掉行数阈值」一并删除；§5.3 改为纯概念判定（拆分三问 T1–T6），不再有体量上限。
+- **影响**：这些缺口从「有编号可追踪」变成「口头存在」——没有编号就没法在工单/提交里引用，也容易在下一轮
+  优先度排序时被漏掉。
+- **处理方向**：二选一。① 把仍然有效的项搬进本文（按 TD 编号）或 `docs/code-quality-standard.md` 之外的
+  一份「门禁与差距」小节，保留编号可引用；② 明确宣告这几条**不做**（例如「本项目不做全量 rustfmt/clippy 门禁」），
+  从标准里删掉对应措辞。**不要**让「标准里有要求、没人检查、也没有编号追踪」的状态继续。
+- **仍待做（2026-12-28 对账）**：端口域顺序守卫（已判不做，见 `docs/alignment-checklist.md` B-02）。
+  **2026-12-28 已补**：`rust-toolchain.toml` 固定 1.100.1 + `ci.yml` 3 处 `dtolnay/rust-toolchain@1.100.1`
+  + `Dockerfile` `rust:1.100.1-trixie`；`frontend` job 全量 `node --check`（21 个 JS）。
+  **已完成**（同日）：CI 扩面（`.github/workflows/ci.yml` 新增 `workspace` job，见 `0ed9a88`）、
+  storage 按域拆（`pg/*.rs` / `memory/*.rs`）、algo `pipeline/` 按阶段拆（`7f2ed30`）、
+  admin `lib.rs` 拆路由（`ad8ac89`，`routes/` 8 文件，`lib.rs` 227 行）。
+- **已确认不需要/不建议**：全量 `cargo fmt`（基线非 clean，会污染 diff）、`cargo clippy -D warnings` 全量
+  收敛（**例外的单条已入 CI**：§5.3 T4 的 `too_many_arguments` 一条 lint 已由 `workspace` job 卡住，
+  2026-12-28 把 19 个裸写的超参函数都收成 struct 后清零；`#[allow(clippy::too_many_arguments)]`
+  也从 24 处清到 0）。
+- **2026-12-27 实测的「标准里尚无机器检查的条款」（从标准里搬过来，避免标准记现状）**：
+  | 标准条款 | 闸门 | 现状快照（2026-12-27） |
+  |---|---|---|
+  | §5.3 行数/函数/参数/导出上限 | —（2026-12-28 已删）| 标准不再有数字阈值：§5.3 改为纯概念判定（拆分三问 + T1–T6）。原 600 行守卫与白名单已删。状态快照留在此处供对齐阶段参考：11 个文件 >600 生产行、53 个函数 >120 行、`#[allow(clippy::too_many_arguments)]` 24 处、`StorageRepository` 284 方法 |
+  | §3.3 storage 按域拆 `pg/*.rs` + `memory/*.rs` | ❌ 无（目标态）| 已按域拆为 `pg/*.rs` + `memory/*.rs` |
+  | §3.5 algo `pipeline/` 按阶段拆 | ❌ 无（目标态）| ✅ 2026-12-28 已拆（`7f2ed30`：`pipeline/` 8 文件）|
+  | §3.7 admin `routes/` 拆出 | ❌ 无（目标态）| ✅ 2026-12-28 已拆（`ad8ac89`：`routes/` 8 文件，`lib.rs` 227 行）|
+  | §4 跨 crate 只走 `pub use` | ❌ 无 | `pub mod`：core 43 / bot 24 / algo 15 / crawler 15 / index 15 / admin 4；跨 crate 深路径引用 12 处 |
+  | §3.8 例外：`golden_video.rs` / 4 crate 无 `tests/` | — | 仍在（标准 §3.8 已按「既有豁免」登记）|
+- **关联**：`docs/code-quality-standard.md` §5.3 / §10、`docs/architecture-target.md` §10；2026-12-28 标准删除体量数字阈值（见上方「已删」行）。
+
+## TD-005 群组榜「今日消息数」暂无真实群消息聚合源（已关闭：2026-12-27 C-4 已适配）
+
+- **状态**：✅ 已适配（2026-12-27，C-4）
+- **位置**：`console/rankings.rs::today_group_message_counts`（榜单列表 + `recompute_rankings` 两处）、
+  `StorageRepository::count_group_messages_since`
+- **做法**：Bot 群管在 `handlers/message.rs` 已经按 `group_events(bot_username, chat_id, 'msg:<id>')`
+  去重记录了每条群消息 → 现在按 `chat_id + created_at`（北京时间自然日）统计当日真实消息数，
+  作为群组榜 `daily_posts`（`daily = clamp(M)` 的分子）代替原先「最近 3 天 `indexed_documents`
+  日均帖数」的代理值。
+- **回退**：只有接了 Bot 群管、能看见 `msg:*` 事件的群才有计数；缺键的群继续用旧的 3 天文档日均
+  代理（不把「未接入」当成 0 条消息，排序不会突然掉底）。
+- **配套**：迁移 0067 给 `group_events (chat_id, created_at)` 加索引（避免全表扫描）；
+  存储契约测试 `contract_gaps::count_group_messages_since_counts_only_msg_events_after_cutoff`
+  （memory + PG 同断言：只数 `msg:*`、无关 chat 不返回、未来 cutoff 为 0、空列表返回空）。
+- **仍待后续（可选）**：`today_active`（去重活跃用户数）没有记；群内「活跃用户」仍用
+  `peer.active_posters_ratio` 的采集值。权重公式未动。
+
 ## TD-002 `ranking_entries` 四榜新列数据字段/聚合查询（已缓解）
 
 - **状态**：已适配（2026-12-16：`admin_list_ranking_entries` 实时 enrich；四榜算法重算已把 `score/title/meta` 固化进 `ranking_entries` 与 `ranking_snapshots`，BOT/人数/受益人/收益功能仍按 target 实时回查）
@@ -238,38 +270,6 @@
 - **位置**：`user_bans`（迁移 0032）、`admin_set_user_ban`、用户列表「封禁」
 - **现状**：后台可记录封禁原因与状态并在用户列表显示；Bot 搜索、MiniApp 入口、广告投放等链路尚未读取 `user_bans` 做拦截。
 - **处理方向**：在统一鉴权/搜索入口读取有效封禁记录；复用同一状态，不另建黑名单副本。
-
-## TD-021 能力插件三契约的差距（①声明 / ②窄端口 / ③单向装配）
-
-- **状态**：进行中（2026-12-27）
-- **位置**：`crates/sousou-bot/src/features/`、`crates/sousou-bot/src/context.rs`、`crates/sousou-bot/src/actions/`
-- **背景**：`docs/code-quality-standard.md` §3.6 新增「能力插件三契约」。目标形态：能力 = 声明 + 窄端口 + 中性结果。
-
-| 步骤 | 内容 | 状态 |
-|---|---|---|
-| ① 组合根 + 登记守卫 | 新建 `crate::compose`（`registry()`/`build_registry()`），`actions/` 不再调 `features::register_all`；守卫 `actions_never_reference_features` + `every_feature_module_is_registered_in_register_all` | ✅ 2026-12-27 |
-| ② `Capability` 契约 | `CAPABILITIES: &[Capability { id, register, variables }]` 一张表驱动全部登记（`register_all` 与 `variables()` 都从它来）；删 3 个 dead `entrypoints()`；守卫 `every_feature_module_is_registered_in_register_all` 改为查表 | ✅ 2026-12-27 |
-| ③ 窄端口 | `CapabilityContext::storage()` 新增为能力层唯一存储入口；features 里 `ctx.engine()` 从 64 → 2 处（只剩 `search()` / `build_peer_preview_for`）；守卫 `features_do_not_reach_through_engine`（白名单 2 文件，只减不增） | ✅ 2026-12-27 |
-| ③b 域子 trait | `StorageRepository` 已拆成 21 个域子 trait（另一窗口 `traits/storage/*`）；trait upcasting 实测可用（rustc 1.100），后续可让 `ctx.storage()` 返回具体域 trait | ⏳ 可选 |
-| ④ 中性结果 | `ActionOutcome` 12 个变体里 9 个是 Telegram 形状（生产 181 处引用）；`handlers/preview.rs` 已复制一份映射 | ⏳ 待做 |
-| ⑤ 会话字段抽象 | `ActionEnv` 的 `chat_id`(16) / `in_private_chat`(5) / `message_id` 等仍暴露给 features | ⏳ 待做 |
-
-- **关联**：`docs/code-quality-standard.md` §3.6（能力插件三契约）、`docs/backend-layering-contract.md` §4.7。
-
-## TD-022 代码名里的版本号（v5_runtime / lexical_v5 / MenuDocV5 …）
-
-- **状态**：已清（2026-12-28）；**守卫未加**
-- **依据**：`docs/code-quality-standard.md` §5.4「版本号不许进代码名」——版本只在数据里
-  （`schema_version` / 回调前缀 `v5p:` / `LEXICAL_MAPPING_VERSION`），代码名描述「是什么」。
-- **已改**：`menu/v5_runtime.rs`→`menu/runtime.rs`、`menu/v5_vars.rs`→`menu/vars.rs`、
-  `handle_v5_page`→`handle_menu_page`、`MenuDocV5` 别名→`MenuDoc`、`publish_v5`→`publish_menu_doc`、
-  `DocMapping::lexical_v5()`→`lexical()`、`taxonomy_v1()`→`taxonomy()`、
-  `tokenize_jieba_v1`/`tokenize_multilingual_v1`→`tokenize_jieba`/`tokenize_multilingual`；
-  相关测试名/注释/doc 引用同步。
-- **保留（协议/数据字面量）**：`v5p:` 回调前缀、`Uuid::new_v5`、`schema_version: 5`、
-  fixture `manual-menu-v5.json`、`LEXICAL_MAPPING_VERSION = 5`、analyzer profile 名（`jieba_v1` 等，数据值）。
-- **待办**：可以加一条守卫（扫 `crates/**/*.rs` 的文件名与标识符，`_v[0-9]+` 只允许白名单里的
-  数据常量/fixture）——本轮未加。
 
 ## TD-023 安全词表 / `SafetySentinel` 双份实现（已关闭：2026-12-28 唯一实现）
 

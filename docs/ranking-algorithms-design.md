@@ -169,7 +169,7 @@ score = 0.40 * T + 0.60 * R
   - 群组：`O` 在线率对数归一，`P` 活跃发言占比对数归一，`M=daily_posts/members/0.05`，`A=0.6P+0.4M`，`score=online*O+activity*A+freshness*U`；gate：group|forum / active / 非高仿 / 成员 ≥ `group_min_members` / 非僵尸群（成员≥5000 且在线<0.3% 且活跃发言<0.2%）/ 综合 ≥0.20。
   - 视频：`V=evaluate_video_quality`，`E=(ln(views+1)/12+ln(forwards+1)/10+ln(clicks+1)/8)/3`，`score=quality*V+engagement*E`；`is_short_preview`（<90s）综合分 ×0.7；gate：video / 非 `is_bait_clip` / 来源 peer active 非高仿且内容质量 ≥0.20 / 综合 ≥0.20。
   - 新秀：`T=clamp(1-age_days/window_days)`（从进入 F 档的 `tier_since` 起算），`R=(1-tgcred_share)*content_quality+tgcred_share*tgcred`，`score=recency*T+quality*R`；gate：F 档且在窗口内 / channel|group|forum / 已索引 / 非高仿 / 成员 ≥ `newcomer_min_members` / `content_quality≥0.20` / 综合 ≥0.20。
-  - 群组 `daily_posts` 当前用最近 3 天 `peer_window_stats.posts / 3` 作为有界活跃代理（见 `docs/tech-debt.md` TD-005）。
+  - 群组 `daily_posts` 用 Bot 群管 `group_events` 的「今日真实消息数」（`count_group_messages_since`，C-4）；未接入群管/无计数时回退最近 3 天 `peer_window_stats.posts / 3` 的代理。
   - 频道/群组/视频榜只允许已评级档（G/F/E/D）；空评级（未收录）不进入任何算法榜单。新秀榜只收 F 档且在 30 天窗口内。
 - **重算与落盘**：`sousou-admin::console::recompute_rankings(&AdminState)`
   1. 先执行 `expire_newcomer_tiers`（F 满 30 天自动 E）；读取 `tg_peers`、`peer_content_stats`、`peer_window_stats(3d)`、最近 2000 条视频文档（有界候选窗口，TD-006）。新秀不再读取 `peer_first_indexed`。

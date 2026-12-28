@@ -90,7 +90,7 @@ sousou-core/src/
 
 ### 3.3 域型：`sousou-storage`（端口实现按域切）
 
-> 下图为**目标布局**（规定应此形态，不是现状描述）。落地差距见 `docs/tech-debt.md`（TD-020）——
+> 下图为**目标布局**（规定应此形态，不是现状描述）。storage 已按此拆分（`pg/*.rs` + `memory/*.rs`，21 域）——
 > 本文不记录现状。**同构豁免**（后端独有，不算违例）：`pg/migrations.rs`（迁移 SQL 注册表，只 PG 有）、`memory/seed.rs`（demo 播种，只 memory 有）。
 
 ```text
