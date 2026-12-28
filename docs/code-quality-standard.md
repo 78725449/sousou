@@ -83,7 +83,8 @@ sousou-core/src/
 ### 3.3 域型：`sousou-storage`（端口实现按域切）
 
 > 下图为**目标布局**（规定应此形态，不是现状描述）。落地差距见 `docs/tech-debt.md`（TD-020）——
-> 本文不记录现状。**已知未对齐**：`pg/` 与 `memory/` 文件名集合尚未完全同构（`pg/migrations.rs`、`memory/seed.rs`、`memory/search_logs.rs` 为各自独有）；广告域实际按 `ads_slots.rs` / `ads_orders.rs` / `ads_fulfill.rs` 分三个文件而非单个 `ads.rs`。
+> 本文不记录现状。**已知未对齐**：广告域实际按 `ads_slots.rs` / `ads_orders.rs` / `ads_fulfill.rs` 分三个文件而非单个 `ads.rs`。
+> **同构豁免**（后端独有，不算违例）：`pg/migrations.rs`（迁移 SQL 注册表，只 PG 有）、`memory/seed.rs`（demo 播种，只 memory 有）。
 
 ```text
 sousou-storage/src/
@@ -116,7 +117,7 @@ sousou-storage/src/
 | 其余 | 任务管理 / 热搜 / 关键词定向 / Settings · Telemetry · Data-driven dimensions 等按域单独成文件 |
 
 约束：
-- **一个域一个文件**；`pg/` 与 `memory/` 的目录结构完全同构（同名、同序）。
+- **一个域一个文件**；`pg/` 与 `memory/` 的域文件完全同构（同名、同序）。后端独有的基础设施件不进同构要求（目前：`pg/migrations.rs`、`memory/seed.rs`，见本节图头豁免）。
 - 端口 trait 在 `core/traits/` 里按域分文件（`traits/storage/<域>.rs`）；两个实现按**同样的域顺序**排列。
 - 行映射（row → model）写在所属域文件里，不跨域复用。
 - 只有本文件用的 helper 写 `fn`；同域跨文件用 `pub(super)`；不允许 `pub(crate)` 泄漏。

@@ -1,6 +1,7 @@
 //! `annotations` 域（MemoryStorage）—— 从 memory.rs 按域拆出，机械切分未改方法体。
 
 use super::*;
+use super::settings::{MemSearchLogExt, MemorySearchLogRow};
 
 #[async_trait]
 impl AnnotationsStore for MemoryStorage {

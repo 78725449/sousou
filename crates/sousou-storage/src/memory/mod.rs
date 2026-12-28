@@ -1,7 +1,7 @@
 //! 内存存储后端：结构体、构造与通用 helper（测试 / 无 PG 环境用）。
 //!
 //! §3.3 域型布局：按域的 trait 实现各自在 `memory/<域>.rs`（与 `pg/` 同名、同序、同构）；
-//! demo 播种在 `memory/seed.rs`，搜索日志在 `memory/search_logs.rs`。
+//! demo 播种在 `memory/seed.rs`，搜索日志在 `memory/settings.rs`。
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
@@ -11,10 +11,10 @@ use sousou_core::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
 
-// 按概念拆出的子模块（§5.3 T1）：demo 播种 / 搜索日志
-mod search_logs;
+// 按概念拆出的子模块（§5.3 T1）：demo 播种
 mod seed;
-use search_logs::{MemSearchLog, MemSearchLogExt, MemorySearchLogRow};
+
+use settings::MemSearchLog;
 
 pub struct MemoryStorage {
     user_adult: DashMap<i64, (u64, u64)>,
