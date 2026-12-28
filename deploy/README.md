@@ -81,8 +81,7 @@ Keep the PID and secret key only in `/opt/pjbl/deploy/.env` (mode `600`).
   `docker-compose.server.yml`.
 ## Telegram Bot
 
-The VPS reaches `api.telegram.org` directly (2026-12-29: the Cloudflare Worker
-relay `tg-relay.ioi.net.cn` was deleted). Set the token in `deploy/.env`:
+The VPS reaches `api.telegram.org` directly. Set the token in `deploy/.env`:
 
 ```env
 TELOXIDE_TOKEN=<BotFather token>

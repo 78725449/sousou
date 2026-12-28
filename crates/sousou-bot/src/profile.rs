@@ -17,11 +17,9 @@ use teloxide::Bot;
 pub use sousou_core::bot_profile::*;
 
 /// 构造 Bot 客户端：一律直连官方 `api.telegram.org`。
-///
-/// 2026-12-29：原先读 `BOT_API_BASE` / `TELOXIDE_API_URL` 走 Cloudflare Worker 中继
-/// （服务器不能出外网时的适配）。服务器现已能直连 TG，中继已从 Cloudflare 删除，
-/// 代码里不再保留这套旁路——不要重新加回环境变量开关。
 /// 主 Bot、后台推送、子 Bot 校验与资料巡检共用这一处。
+/// 原先的 Bot API 中继（Cloudflare Worker `tg-relay` / `BOT_API_BASE`）已删除，
+/// 不要再为中继加回环境变量开关。
 pub fn bot_for_token(token: &str) -> Bot {
     Bot::new(token.trim())
 }
