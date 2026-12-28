@@ -1,0 +1,18 @@
+# 固定 Rust 工具链版本（B-03 / TD-020）。
+#
+# 作用：在这台仓库里跑 cargo / rustc 时，rustup 自动切到这个版本；CI 也按同一版本跑
+# （`.github/workflows/ci.yml` 的 `dtolnay/rust-toolchain` 已同步固定成 1.100.1）。
+#
+# 为什么不写 `stable`：`stable` 随时间飘。今天绿的检查，半年后换了 rustc 可能红，
+# 到时候分不清是代码的问题还是编译器的问题。锁死版本，排查少一个变量。
+#
+# 升级方法：把下面的 channel 改成新版本号，同时把 `ci.yml` 里 3 处
+# `dtolnay/rust-toolchain@1.100.1` 改成同一个版本号，再本地跑一遍
+# `cargo check --workspace --all-targets` 与 `cargo test --workspace`。
+# 国内网络装具名工具链可用镜像：
+#   RUSTUP_DIST_SERVER=https://rsproxy.cn RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup \
+#     rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

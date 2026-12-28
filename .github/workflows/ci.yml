@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
       - name: Architecture guard tests (core_contract)
         # 先单独跑这一步，失败时它的名字直接显示在 Checks 里，一眼知道是「守规矩」没过
@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
       - name: Payment unit tests (EPUSDT signing)
         run: cargo test -p sousou-payments
@@ -68,7 +68,7 @@ jobs:
       TEST_REDIS_URL: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
       - name: Storage contract tests (memory + PostgreSQL + Redis)
         run: cargo test -p sousou-storage --test storage_contract

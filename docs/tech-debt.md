@@ -113,6 +113,9 @@
 - **现状**：旧版标准曾登记 12 条门禁（G-01 crate 依赖 / G-02 bot 向上引用 / G-03 端口方法覆盖 / G-04 CI 扩面 /
   G-05 全量测试 / G-06 fmt / G-07 clippy / G-08 JS 语法 / G-09 文件体量 / G-10 函数体量 / G-11 端口域顺序 /
   G-12 工具链固定）与一张差距表。重写后的标准按「不记录现状与差距」原则删了这两节，但**其余项从未被别处接住**：
+  - **2026-12-28 收口**：G-04 CI 扩面 ✅（`workspace` job）、G-05 全量测试 ✅、G-08 JS 语法 ✅（全量 21 个）、
+    G-12 工具链固定 ✅（`rust-toolchain.toml` 1.100.1 + CI + Docker）；G-06/G-07（fmt/clippy）已宣告不做；
+    G-11（端口域顺序）判不做（`docs/alignment-checklist.md` B-02）；G-09/G-10 体量阈值已删（§5.3 改纯概念判定）。
   - 2026-12-27 实测的状态：CI 只有 `payments` / `storage` / `frontend` 三个 job（6 个 crate 不在 CI 编译）、
     CI 只查 2/21 个 JS 文件、没有 `rust-toolchain.toml`、CI 不跑 clippy、仓库不是 rustfmt-clean。
   - 2026-12-28 对账：前两项已补（`.github/workflows/ci.yml` 新增 `workspace` job：`cargo check --workspace --all-targets`
@@ -124,7 +127,9 @@
 - **处理方向**：二选一。① 把仍然有效的项搬进本文（按 TD 编号）或 `docs/code-quality-standard.md` 之外的
   一份「门禁与差距」小节，保留编号可引用；② 明确宣告这几条**不做**（例如「本项目不做全量 rustfmt/clippy 门禁」），
   从标准里删掉对应措辞。**不要**让「标准里有要求、没人检查、也没有编号追踪」的状态继续。
-- **仍待做（2026-12-28 对账）**：`rust-toolchain.toml` 固定工具链、JS 全量 `node --check`、端口域顺序守卫。
+- **仍待做（2026-12-28 对账）**：端口域顺序守卫（已判不做，见 `docs/alignment-checklist.md` B-02）。
+  **2026-12-28 已补**：`rust-toolchain.toml` 固定 1.100.1 + `ci.yml` 3 处 `dtolnay/rust-toolchain@1.100.1`
+  + `Dockerfile` `rust:1.100.1-trixie`；`frontend` job 全量 `node --check`（21 个 JS）。
   **已完成**（同日）：CI 扩面（`.github/workflows/ci.yml` 新增 `workspace` job，见 `0ed9a88`）、
   storage 按域拆（`pg/*.rs` / `memory/*.rs`）、algo `pipeline/` 按阶段拆（`7f2ed30`）、
   admin `lib.rs` 拆路由（`ad8ac89`，`routes/` 8 文件，`lib.rs` 227 行）。

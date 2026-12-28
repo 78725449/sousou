@@ -4,7 +4,7 @@
 # trixie (glibc 2.41 / GCC 14): the prebuilt ONNX Runtime static libs pulled by
 # `ort` reference glibc 2.38+ (__isoc23_strtol) and GCC 13+ libstdc++ symbols,
 # which fail to link on bookworm (glibc 2.36 / GCC 12).
-FROM rust:1-trixie AS builder
+FROM rust:1.100.1-trixie AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
