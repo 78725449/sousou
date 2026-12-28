@@ -317,6 +317,30 @@ pub fn infer_nsfw_content(text: &str, codes: &[String]) -> bool {
     keywords::find_term(&lower, &k.adult_label).is_some() || keywords::find_term(&lower, &k.sexual).is_some()
 }
 
+/// Expands video vertical & general Chinese TG synonyms.
+pub fn expand_synonyms(normalized_query: &str) -> Vec<String> {
+    let mut extras = Vec::new();
+    let synonym_groups: &[&[&str]] = &[
+        &["中字", "中文字幕", "字幕"],
+        &["高清", "1080p", "4k", "蓝光"],
+        &["无码", "步兵", "流出"],
+        &["合集", "打包", "全集"],
+        &["量化", "网格策略", "高频交易"],
+        &["rust", "tokio", "系统编程"],
+    ];
+
+    for group in synonym_groups {
+        if group.iter().any(|term| normalized_query.contains(term)) {
+            for &term in *group {
+                if !normalized_query.contains(term) {
+                    extras.push(term.to_string());
+                }
+            }
+        }
+    }
+    extras
+}
+
 #[cfg(test)]
 mod minor_age_tests {
     use super::{explicit_minor_age, SafetySentinel};
@@ -372,28 +396,4 @@ mod adult_label_tests {
             assert!(!infer_nsfw_content(t, &[]), "{t}");
         }
     }
-}
-
-/// Expands video vertical & general Chinese TG synonyms.
-pub fn expand_synonyms(normalized_query: &str) -> Vec<String> {
-    let mut extras = Vec::new();
-    let synonym_groups: &[&[&str]] = &[
-        &["中字", "中文字幕", "字幕"],
-        &["高清", "1080p", "4k", "蓝光"],
-        &["无码", "步兵", "流出"],
-        &["合集", "打包", "全集"],
-        &["量化", "网格策略", "高频交易"],
-        &["rust", "tokio", "系统编程"],
-    ];
-
-    for group in synonym_groups {
-        if group.iter().any(|term| normalized_query.contains(term)) {
-            for &term in *group {
-                if !normalized_query.contains(term) {
-                    extras.push(term.to_string());
-                }
-            }
-        }
-    }
-    extras
 }

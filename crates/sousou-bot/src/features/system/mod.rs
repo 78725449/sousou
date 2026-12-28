@@ -45,20 +45,6 @@ fn cancel_input<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cancel_action_def_is_valid() {
-        let def = cancel_input_def();
-        assert!(def.validate().is_empty());
-        assert_eq!(def.id.as_str(), CANCEL_INPUT_ID);
-    }
-}
-
-
-
 fn view_refresh_def() -> ActionDef {
     ActionDef {
         id: ActionId::new(VIEW_REFRESH_ID), title: "刷新当前页".into(), description: String::new(),
@@ -73,4 +59,16 @@ fn view_refresh<'a>(_env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFutur
     Box::pin(async move {
         ActionOutcome::Refresh { scope: crate::actions::RefreshScope::Body, inputs: std::collections::BTreeMap::new(), text: None }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_action_def_is_valid() {
+        let def = cancel_input_def();
+        assert!(def.validate().is_empty());
+        assert_eq!(def.id.as_str(), CANCEL_INPUT_ID);
+    }
 }

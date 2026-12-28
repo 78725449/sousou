@@ -24,8 +24,6 @@ mod message;
 mod message_group;
 mod message_profile;
 mod runtime;
-#[cfg(test)]
-mod tests;
 pub use runtime::{BotRuntimeContext, INPUT_FIELD_PLACEHOLDER};
 pub(crate) use runtime::live_ctx;
 pub use orchestrator::MultiBotOrchestrator;
@@ -77,3 +75,6 @@ use url::Url;
 use tokio::sync::watch;
 use tokio::time::Duration;
 use tracing::{info, warn};
+
+#[cfg(test)]
+mod tests;

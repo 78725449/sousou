@@ -587,15 +587,8 @@ fn every_migration_file_is_registered_and_included() {
 // ---------------------------------------------------------------------------
 
 /// T2 违规（`#[cfg(test)] mod` 后面还有生产代码）的已知文件。**只减不增。**
-const KNOWN_TEST_MODULE_IN_MIDDLE: &[&str] = &[
-    "crates/sousou-admin/src/console/mod.rs",
-    "crates/sousou-algo/src/video_vertical.rs",
-    "crates/sousou-bot/src/features/system/mod.rs",
-    "crates/sousou-bot/src/handlers/mod.rs",
-    "crates/sousou-core/src/ads.rs",
-    "crates/sousou-core/src/models.rs",
-    "crates/sousou-index/src/lexical.rs",
-];
+/// 2026-12-28：7 条全部清零（测试块移到文件末尾）。
+const KNOWN_TEST_MODULE_IN_MIDDLE: &[&str] = &[];
 
 /// 找 `#[cfg(test)]` 测试模块块；返回 (起始行, 结束行) 0-based。
 ///

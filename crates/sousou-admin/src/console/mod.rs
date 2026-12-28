@@ -675,32 +675,6 @@ pub(super) fn merge_submission_snapshot(existing: &Value, fallback: Value) -> Va
     Value::Object(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_takedown_targets() {
-        assert_eq!(parse_takedown_target("-1001234"), Some(TakedownTarget::PeerId(-1001234)));
-        assert_eq!(parse_takedown_target("@spam_chan"), Some(TakedownTarget::Username("spam_chan".into())));
-        assert_eq!(
-            parse_takedown_target("https://t.me/spam_chan"),
-            Some(TakedownTarget::Username("spam_chan".into()))
-        );
-        assert_eq!(
-            parse_takedown_target("t.me/s/spam_chan/"),
-            Some(TakedownTarget::Username("spam_chan".into()))
-        );
-        assert_eq!(
-            parse_takedown_target("https://t.me/spam_chan/42?single"),
-            Some(TakedownTarget::Message { username: "spam_chan".into(), message_id: 42 })
-        );
-        assert_eq!(parse_takedown_target("not a target!"), None);
-        assert_eq!(parse_takedown_target(""), None);
-    }
-}
-
-
 // ----------------------------------------------------------------------------
 // 统一收益引擎：规则配置与结算触发（唯一账本，见 docs/earning-contract.md）
 // ----------------------------------------------------------------------------
@@ -770,4 +744,29 @@ pub async fn admin_settle_earnings(
         "ad_revenue_orders": ad_revenue_orders,
         "ad_revenue_cents": ad_revenue_cents,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_takedown_targets() {
+        assert_eq!(parse_takedown_target("-1001234"), Some(TakedownTarget::PeerId(-1001234)));
+        assert_eq!(parse_takedown_target("@spam_chan"), Some(TakedownTarget::Username("spam_chan".into())));
+        assert_eq!(
+            parse_takedown_target("https://t.me/spam_chan"),
+            Some(TakedownTarget::Username("spam_chan".into()))
+        );
+        assert_eq!(
+            parse_takedown_target("t.me/s/spam_chan/"),
+            Some(TakedownTarget::Username("spam_chan".into()))
+        );
+        assert_eq!(
+            parse_takedown_target("https://t.me/spam_chan/42?single"),
+            Some(TakedownTarget::Message { username: "spam_chan".into(), message_id: 42 })
+        );
+        assert_eq!(parse_takedown_target("not a target!"), None);
+        assert_eq!(parse_takedown_target(""), None);
+    }
 }

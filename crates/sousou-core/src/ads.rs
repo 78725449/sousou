@@ -521,6 +521,83 @@ pub fn ad_order_status_label(status: &str) -> &'static str {
         .unwrap_or("未知状态")
 }
 
+/// 与迁移 0041 初始种子一致的 6 类默认广告位（MemoryStorage 启动时使用；初始关闭）。
+pub fn default_ad_slots() -> Vec<AdSlot> {
+    let rows: [(&str, &str, &str, &str, i64, i32, i32); 6] = [
+        (
+            "keyword_rank",
+            "关键词排名广告",
+            AD_KIND_KEYWORD_RANK,
+            "按关键词排名展示的搜索广告",
+            1000,
+            30,
+            20,
+        ),
+        (
+            "brand_cert",
+            "品牌认证广告",
+            AD_KIND_BRAND_CERT,
+            "品牌词泛匹配展示的认证广告",
+            50000,
+            90,
+            5,
+        ),
+        (
+            "search_top_carousel",
+            "搜索结果顶部轮播广告",
+            AD_KIND_SEARCH_TOP_CAROUSEL,
+            "搜索结果顶部轮播展示",
+            5000,
+            7,
+            3,
+        ),
+        (
+            "search_bottom_button",
+            "搜索结果底部按钮广告",
+            AD_KIND_SEARCH_BOTTOM_BUTTON,
+            "搜索结果底部按钮展示",
+            3000,
+            7,
+            3,
+        ),
+        (
+            "group_pinned_carousel",
+            "群组置顶轮播广告",
+            AD_KIND_GROUP_PINNED_CAROUSEL,
+            "在目标群组置顶展示，群主按比例分成",
+            2000,
+            7,
+            1,
+        ),
+        (
+            "channel_ad",
+            "频道广告",
+            AD_KIND_CHANNEL_AD,
+            "在目标频道投放展示，频道主按比例分成",
+            2000,
+            7,
+            3,
+        ),
+    ];
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, (key, name, kind, desc, price, days, cap))| AdSlot {
+            id: (i + 1) as i64,
+            slot_key: key.into(),
+            name: name.into(),
+            kind: kind.into(),
+            description: desc.into(),
+            price_cents: price,
+            duration_days: days,
+            capacity: cap,
+            target_chat: String::new(),
+            revenue_share_bps: 0,
+            rank_prices_cents: Vec::new(),
+            enabled: false,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -629,81 +706,4 @@ mod tests {
         };
         assert_eq!(c.revenue_cents(), 332);
     }
-}
-
-/// 与迁移 0041 初始种子一致的 6 类默认广告位（MemoryStorage 启动时使用；初始关闭）。
-pub fn default_ad_slots() -> Vec<AdSlot> {
-    let rows: [(&str, &str, &str, &str, i64, i32, i32); 6] = [
-        (
-            "keyword_rank",
-            "关键词排名广告",
-            AD_KIND_KEYWORD_RANK,
-            "按关键词排名展示的搜索广告",
-            1000,
-            30,
-            20,
-        ),
-        (
-            "brand_cert",
-            "品牌认证广告",
-            AD_KIND_BRAND_CERT,
-            "品牌词泛匹配展示的认证广告",
-            50000,
-            90,
-            5,
-        ),
-        (
-            "search_top_carousel",
-            "搜索结果顶部轮播广告",
-            AD_KIND_SEARCH_TOP_CAROUSEL,
-            "搜索结果顶部轮播展示",
-            5000,
-            7,
-            3,
-        ),
-        (
-            "search_bottom_button",
-            "搜索结果底部按钮广告",
-            AD_KIND_SEARCH_BOTTOM_BUTTON,
-            "搜索结果底部按钮展示",
-            3000,
-            7,
-            3,
-        ),
-        (
-            "group_pinned_carousel",
-            "群组置顶轮播广告",
-            AD_KIND_GROUP_PINNED_CAROUSEL,
-            "在目标群组置顶展示，群主按比例分成",
-            2000,
-            7,
-            1,
-        ),
-        (
-            "channel_ad",
-            "频道广告",
-            AD_KIND_CHANNEL_AD,
-            "在目标频道投放展示，频道主按比例分成",
-            2000,
-            7,
-            3,
-        ),
-    ];
-    rows.into_iter()
-        .enumerate()
-        .map(|(i, (key, name, kind, desc, price, days, cap))| AdSlot {
-            id: (i + 1) as i64,
-            slot_key: key.into(),
-            name: name.into(),
-            kind: kind.into(),
-            description: desc.into(),
-            price_cents: price,
-            duration_days: days,
-            capacity: cap,
-            target_chat: String::new(),
-            revenue_share_bps: 0,
-            rank_prices_cents: Vec::new(),
-            enabled: false,
-        })
-        .collect()
 }

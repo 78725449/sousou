@@ -970,6 +970,55 @@ fn retrieve_blocking(
     Ok(out)
 }
 
+#[async_trait]
+impl crate::ports::IndexStatsPort for TantivyLexicalIndex {
+    async fn peer_index_stats(&self, peer_ids: Option<&[i64]>) -> Result<Vec<PeerIndexStats>> {
+        self.collect_peer_index_stats(peer_ids)
+    }
+}
+
+#[async_trait]
+impl crate::ports::LexicalIndex for TantivyLexicalIndex {
+    async fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>> {
+        TantivyLexicalIndex::upsert_document(self, doc)
+    }
+    async fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<Option<PublishReceipt>> {
+        TantivyLexicalIndex::upsert_documents(self, docs)
+    }
+    async fn upsert_document_projected(
+        &self,
+        doc: &IndexedDocument,
+        projection: &sousou_core::DocumentProjection,
+    ) -> Result<Option<PublishReceipt>> {
+        TantivyLexicalIndex::upsert_document_projected(self, doc, projection)
+    }
+    async fn upsert_documents_projected(
+        &self,
+        docs: &[(&IndexedDocument, &sousou_core::DocumentProjection)],
+    ) -> Result<Option<PublishReceipt>> {
+        TantivyLexicalIndex::upsert_documents_projected(self, docs)
+    }
+    async fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {
+        TantivyLexicalIndex::remove_documents(self, doc_ids)
+    }
+    async fn run_janitor(&self, policy: &sousou_core::RetentionPolicy) -> Result<IndexJanitorReport> {
+        TantivyLexicalIndex::run_janitor(self, policy)
+    }    async fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
+        TantivyLexicalIndex::facet_counts(self, field)
+    }
+
+    async fn catalog_snapshot(&self) -> Option<IndexCatalog> {
+        Some(self.catalog.snapshot())
+    }
+
+    async fn catalog_persist_stats(&self) -> Option<CatalogPersistStats> {
+        Some(CatalogPersistStats {
+            failures: self.catalog.persist_failures(),
+            last_error: self.catalog.last_persist_error(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1253,53 +1302,5 @@ mod tests {
         let categories = idx.facet_counts("category").unwrap();
         assert!(categories.iter().any(|(k, n)| k == "content" && *n == 3));
         assert!(categories.iter().any(|(k, n)| k == "channel" && *n == 1));
-    }
-}
-#[async_trait]
-impl crate::ports::IndexStatsPort for TantivyLexicalIndex {
-    async fn peer_index_stats(&self, peer_ids: Option<&[i64]>) -> Result<Vec<PeerIndexStats>> {
-        self.collect_peer_index_stats(peer_ids)
-    }
-}
-
-#[async_trait]
-impl crate::ports::LexicalIndex for TantivyLexicalIndex {
-    async fn upsert_document(&self, doc: &IndexedDocument) -> Result<Option<PublishReceipt>> {
-        TantivyLexicalIndex::upsert_document(self, doc)
-    }
-    async fn upsert_documents(&self, docs: &[IndexedDocument]) -> Result<Option<PublishReceipt>> {
-        TantivyLexicalIndex::upsert_documents(self, docs)
-    }
-    async fn upsert_document_projected(
-        &self,
-        doc: &IndexedDocument,
-        projection: &sousou_core::DocumentProjection,
-    ) -> Result<Option<PublishReceipt>> {
-        TantivyLexicalIndex::upsert_document_projected(self, doc, projection)
-    }
-    async fn upsert_documents_projected(
-        &self,
-        docs: &[(&IndexedDocument, &sousou_core::DocumentProjection)],
-    ) -> Result<Option<PublishReceipt>> {
-        TantivyLexicalIndex::upsert_documents_projected(self, docs)
-    }
-    async fn remove_documents(&self, doc_ids: &[String]) -> Result<()> {
-        TantivyLexicalIndex::remove_documents(self, doc_ids)
-    }
-    async fn run_janitor(&self, policy: &sousou_core::RetentionPolicy) -> Result<IndexJanitorReport> {
-        TantivyLexicalIndex::run_janitor(self, policy)
-    }    async fn facet_counts(&self, field: &str) -> Result<Vec<(String, usize)>> {
-        TantivyLexicalIndex::facet_counts(self, field)
-    }
-
-    async fn catalog_snapshot(&self) -> Option<IndexCatalog> {
-        Some(self.catalog.snapshot())
-    }
-
-    async fn catalog_persist_stats(&self) -> Option<CatalogPersistStats> {
-        Some(CatalogPersistStats {
-            failures: self.catalog.persist_failures(),
-            last_error: self.catalog.last_persist_error(),
-        })
     }
 }
