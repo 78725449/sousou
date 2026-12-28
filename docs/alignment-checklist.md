@@ -122,7 +122,7 @@
 > 那类事用 review 和本清单管，不要写成测试。
 
 **已关闭（2026-12-28）**：CI 扩面（`workspace` job：`cargo check --workspace --all-targets`
-+ `cargo test --workspace` + `core_contract` 32 条守卫）、storage 按域拆、algo `pipeline/` 拆、
++ `cargo test --workspace` + `core_contract` 34 条守卫）、storage 按域拆、algo `pipeline/` 拆、
 admin `routes/` 拆、§3.3 广告域 `ads/` 目录。
 
 ## 三、业务技术债（`docs/tech-debt.md` 的 TD 条目，不重复展开）
@@ -176,4 +176,4 @@ cargo nextest run --offline -p sousou-core --test core_contract safety_wordlists
 
 ## 最后更新
 
-2026-12-28（建表；A-01 ✅ / A-02 ✅ 两张白名单全部清零；B 节「候选，非必须」；标准转软成框架）
+2026-12-28（建表；A-01..A-05 ✅ —— 4 张白名单清零 + 2 条新守卫；B 节「候选，非必须」；标准转软成框架）

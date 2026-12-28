@@ -49,7 +49,7 @@
 | 文档 | 一句话说明 | 状态 |
 |---|---|---|
 | [ads-standard-refactor-plan.md](ads-standard-refactor-plan.md) | 广告标准层证据、明确偏离与待验证事项 | 2026-12-19 修订 |
-| [tech-debt.md](tech-debt.md) | 未关闭的技术债条目与已关闭归档 | 最后核对 2026-12-23 |
+| [tech-debt.md](tech-debt.md) | 未关闭的技术债条目与已关闭归档 | 最后核对 2026-12-28 |
 | [alignment-checklist.md](alignment-checklist.md) | 标准 ↔ 代码的对齐清单：白名单剩余缺口、TD-020/022 未做项、「标准改 vs 代码补」判据 | 2026-12-28 建（现行） |
 
 > 阶段 / 迁移记录（16 份）已于 2026-12-28 物理移入 `docs/archive/`，见下节「历史存档」。

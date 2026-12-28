@@ -1,6 +1,6 @@
 # 技术债清单（Tech Debt Register）
 
-> 记录尚未关闭的适配项、挂起项与已知边界；已解决项归入文末「已关闭归档」。最后核对：2026-12-23。
+> 记录尚未关闭的适配项、挂起项与已知边界；已解决项归入文末「已关闭归档」。最后核对：2026-12-28。
 
 ## 状态总览
 
@@ -9,7 +9,7 @@
 | 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-020、TD-021、TD-022 |
 | 挂起 / 待外部条件 | TD-008、TD-009、TD-014、TD-015 |
 | 已知边界（不修） | TD-011、TD-016 |
-| 已关闭归档 | TD-002、TD-003、TD-007、TD-010、TD-013 |
+| 已关闭归档 | TD-002、TD-003、TD-007、TD-010、TD-013、TD-023 |
 
 ## 一、待适配 / 待开发
 
@@ -119,7 +119,7 @@
   - 2026-12-27 实测的状态：CI 只有 `payments` / `storage` / `frontend` 三个 job（6 个 crate 不在 CI 编译）、
     CI 只查 2/21 个 JS 文件、没有 `rust-toolchain.toml`、CI 不跑 clippy、仓库不是 rustfmt-clean。
   - 2026-12-28 对账：前两项已补（`.github/workflows/ci.yml` 新增 `workspace` job：`cargo check --workspace --all-targets`
-    + `cargo test --workspace` + `core_contract` 32 条架构守卫）。仍缺：`rust-toolchain.toml`、JS 全量 `node --check`、
+    + `cargo test --workspace` + `core_contract` 34 条架构守卫）。仍缺：`rust-toolchain.toml`、JS 全量 `node --check`、
     clippy / rustfmt 门禁（已宣告不做，见「已确认不需要/不建议」）。
   - 2026-12-28：G-09 文件体量守卫（`no_production_file_over_600_lines` + `KNOWN_OVERSIZE_FILES` 白名单 + `PURE_DECLARATION_FILES` 纯声明豁免）已随「标准去掉行数阈值」一并删除；§5.3 改为纯概念判定（拆分三问 T1–T6），不再有体量上限。
 - **影响**：这些缺口从「有编号可追踪」变成「口头存在」——没有编号就没法在工单/提交里引用，也容易在下一轮
