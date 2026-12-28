@@ -221,7 +221,11 @@ async fn sweep_sub_bot_profiles(handles: &Arc<dashmap::DashMap<String, SubBotHan
             Ok(token) => token,
             Err(_) => continue,
         };
-        let name_valid = crate::profile::validate_sub_bot_name(&inst.bot_name, &brand);
+        // 名字必须含品牌关键词这条只约束用户克隆 BOT（§5 资料守卫；guard_user_bot_profile
+        // 对 owner=None 的系统级 BOT 直接放行）。系统 BOT 的名字由后台设定（可含旧品牌拉丁名），
+        // 巡检若套同一规则会把正常系统 BOT 误判成 name 漂移（2026-12-28：aiosoubot 名 SouSou、
+        // 品牌「搜搜」→ 被误钉成 profile_aligned=false / revenue_enabled=false）。
+        let name_valid = sweep_bot_name_valid(&inst, &brand);
         let expected = crate::profile::named_profile(
             &global_profile,
             &brand,
@@ -294,5 +298,65 @@ async fn notify_sub_bot_drift(
             None,
         )
         .await;
+    }
+}
+
+/// 巡检时判断一个实例的 `bot_name` 是否有效（名字必须含品牌关键词这条只约束用户克隆 BOT）。
+///
+/// 依据 `docs/sub-bot-contract.md` §5：`guard_user_bot_profile` 只对 `owner_tg_uid.is_some()`
+/// 的克隆 BOT 生效，系统级 BOT 直接放行；巡检用同一口径，否则系统 BOT 的合法名字
+/// （可含旧品牌拉丁名，如 `SouSou`）在品牌改成中文名后会被误判成 `name` 漂移。
+fn sweep_bot_name_valid(
+    inst: &BotInstance,
+    brand: &sousou_core::brand::Brand,
+) -> std::result::Result<String, String> {
+    if inst.owner_tg_uid.is_some() {
+        crate::profile::validate_sub_bot_name(&inst.bot_name, brand)
+    } else {
+        Ok(inst.bot_name.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inst(owner: Option<i64>, name: &str) -> BotInstance {
+        let now = chrono::Utc::now();
+        BotInstance {
+            bot_username: "aiosoubot".into(),
+            bot_id: None,
+            owner_tg_uid: owner,
+            bot_name: name.into(),
+            token_cipher: String::new(),
+            token_masked: String::new(),
+            profile_mode: BotProfileMode::FullAccess,
+            companion_bot_username: None,
+            parent_bot_username: None,
+            is_active: true,
+            profile_aligned: true,
+            profile_drift: Vec::new(),
+            revenue_enabled: true,
+            last_profile_check_at: None,
+            last_seen_at: None,
+            total_queries: 0,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    /// 系统级 BOT（owner=None）的合法名字（旧品牌拉丁名）不应被巡检判成 name 漂移。
+    #[test]
+    fn system_bot_name_is_not_keyword_validated() {
+        let brand = sousou_core::brand::Brand::default();
+        assert!(sweep_bot_name_valid(&inst(None, "SouSou"), &brand).is_ok());
+    }
+
+    /// 用户克隆 BOT 仍必须含品牌关键词（与 guard_user_bot_profile 同口径）。
+    #[test]
+    fn clone_bot_name_still_requires_brand_keyword() {
+        let brand = sousou_core::brand::Brand::default();
+        assert!(sweep_bot_name_valid(&inst(Some(42), "SouSou"), &brand).is_err());
+        assert!(sweep_bot_name_valid(&inst(Some(42), "搜搜助手"), &brand).is_ok());
     }
 }
