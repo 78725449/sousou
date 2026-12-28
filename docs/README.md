@@ -1,8 +1,11 @@
 # sousou 文档索引
 
 > 说明：本索引只解决「哪份文档还作数」。历史文档只追加不回写；新口径写新文档并在头部声明覆盖了谁。
-> 判定依据均为各文件头部 `> 状态：…` 声明；本索引不发明口径。整理时间：2026-12-28。
+> 判定依据均为各文件头部 `> 状态：…` 声明；本索引不发明口径。整理时间：2026-12-29。
 > 2026-12-28：阶段 / 迁移记录 16 份已由 `docs/` 根物理移入 `docs/archive/`（内容未改，只改位置）；`docs/` 根只剩现行契约 + 状态台账。
+> 2026-12-29：原「未分类 / 待确认」5 份定类 —— 3 份补状态行后并入现行契约（`ranking-algorithms-design` /
+> `hot-to-category` / `bot-update-queue-evaluation`），2 份移入 `docs/archive/`（`collaboration-protocol` /
+> `rankings-todo`）。「未分类」一节删除。
 
 ## 现行契约（以这些为准）
 
@@ -31,7 +34,10 @@
 | [pipeline-ports.md](pipeline-ports.md) | 搜索管线可插拔端口，默认实现与既有 golden 一致 | 2026-12-23 |
 | [discover-more-slot-contract.md](discover-more-slot-contract.md) | 发现页推荐位：D4E3F2G1 实体槽位，换一批仅 Bot | 2026-12-19 定义，2026-12-21 更新 |
 | [hot-ranking-contract.md](hot-ranking-contract.md) | 热搜榜＝自然热度＋人工干预层，含分类口径 | 已落地（迁移 0027） |
+| [hot-to-category.md](hot-to-category.md) | 热搜池 → 分类命中关键词链路与「新热词」桶（补充 `hot-ranking-contract`） | 现行补充（2026-12-29 补状态行） |
 | [ranking-board-contract.md](ranking-board-contract.md) | 四榜后台复用运维列表组件与同源字段 | 已落地（2026-12-23 修订） |
+| [ranking-algorithms-design.md](ranking-algorithms-design.md) | 四榜公式与门槛口径（第 2 节设计 / 第 7 节已落地实现） | 现行口径（2026-12-29 补状态行） |
+| [bot-update-queue-evaluation.md](bot-update-queue-evaluation.md) | Bot 入站更新是否要共享队列的评估（结论：暂不造表，记录触发条件） | 现行决策记录（2026-12-29 补状态行） |
 | [earning-contract.md](earning-contract.md) | 单一账本 `wallet_transactions` ＋ `credit_earning` 唯一入口 | 2026-12-19 锁定 |
 | [traffic-conversion-contract.md](traffic-conversion-contract.md) | 归因与漏斗事件语义；自然结果星索式直链豁免 token | 硬契约已确认，已落地 |
 | [ads-contract.md](ads-contract.md) | 统一订单内核 v1；已声明实测与 SOSO 页面有偏离 | 已知偏离，见 soso-ad-standard |
@@ -82,6 +88,7 @@
 - 契约旧版：[bot-menu-contract-pre-stage8.md](archive/bot-menu-contract-pre-stage8.md)（Stage 8 前 v5 菜单，含旧静态分类）、[bot-menu-contract-pre-v3.md](archive/bot-menu-contract-pre-v3.md)（`menu_items` 时代）、[body-template-contract-pre-stage8.md](archive/body-template-contract-pre-stage8.md)（去模板化前旧字段）、[command-registry-contract-pre-stage8.md](archive/command-registry-contract-pre-stage8.md)（2026-12-25 定盘）。
 - 设计过程记录：[menu-orchestration-v3.md](archive/menu-orchestration-v3.md)、[menu-orchestration-v3-implementation-plan.md](archive/menu-orchestration-v3-implementation-plan.md)、[menu-orchestration-v4.md](archive/menu-orchestration-v4.md)（前端契约已被 §13.6 替代）、[menu-v5-manual-blueprint.md](archive/menu-v5-manual-blueprint.md)（人工同构与旧菜单清理收口）。
 - 审计/蓝图：[drift-review-2026-12-22.md](archive/drift-review-2026-12-22.md)（防漂移复盘）、[reference-essence-audit-2026-12-22.md](archive/reference-essence-audit-2026-12-22.md)（三遍参考项目审计）、[search-evolution-vision.md](archive/search-evolution-vision.md)（长期演进蓝图，非实施承诺）。
+- 2026-12-29 由「未分类」定类后归档：[collaboration-protocol.md](archive/collaboration-protocol.md)（协作协议原文，2026-12-23 已标历史存档）、[rankings-todo.md](archive/rankings-todo.md)（首页排行榜 TODO 记账；待办已全部 `[x]`，TD-002/TD-003 已关闭）。
 - 2026-12-28 规则/状态板瘦身（逐字迁出，只读留档）：[agents-contracts-2026-12-28.md](archive/agents-contracts-2026-12-28.md)（`AGENTS.md` 原 §11–§18 契约正文）、[project-state-done-2026-12-28.md](archive/project-state-done-2026-12-28.md)（`PROJECT_STATE.md` 原「已完成（最近）」159 行流水）、[project-state-plans-2026-12-28.md](archive/project-state-plans-2026-12-28.md)（原「下一步修复目标」与「已确认架构方向」两节）。
 
 ## 覆盖关系速查（最新口径）
@@ -92,13 +99,3 @@
 - `ads-contract.md` 自述与实测有明确偏离；以 `soso-ad-standard.md` + `ads-standard-refactor-plan.md` 为准，未验证项不得猜测补齐。
 - `architecture-target.md` 是唯一总纲；`business-pipeline-coordination.md` 已登记为 `AGENTS.md` §3.1 硬约束。
 - `docs/archive/capability-plugin-plan-2026-12-25.md` §13 最新验收口径指向 `docs/archive/stage8-contract-cleanup-2026-12-26.md`；`docs/archive/pipeline-rollout-plan.md` 已归档，现状以总纲 / GAP 审计 / `PROJECT_STATE.md` 为准。
-
-## 未分类 / 待确认（无状态行或归属不明，不瞎猜）
-
-| 文档 | 判断依据 |
-|---|---|
-| [collaboration-protocol.md](collaboration-protocol.md) | 头部明写「历史原文存档（2026-12-23）」，但文件仍在 `docs/` 根不在 `archive/`；按内容属历史存档，按位置不属。 |
-| [ranking-algorithms-design.md](ranking-algorithms-design.md) | 只声明「只做口径与公式设计，算法实现后置」，无状态行无日期，无法判定四榜公式是否已按此落地。 |
-| [hot-to-category.md](hot-to-category.md) | 只有「唯一口径」式原则，无状态声明无日期，不确定是否已被 `hot-ranking-contract.md` 收编。 |
-| [bot-update-queue-evaluation.md](bot-update-queue-evaluation.md) | 结论是「当前阶段不引入 Update 共享队列」，属评估结论而非契约，无状态行，不确定是否仍有效。 |
-| [rankings-todo.md](rankings-todo.md) | 首页排行榜入口 TODO 记账，无状态行，无法判断哪些项已完成、5 个入口是否仍现行。 |

@@ -1,5 +1,9 @@
 # 首页排行榜（记账 / TODO）
 
+> 状态：**历史存档（2026-12-29 由 `docs/` 根移入）**。本文是 2026-12-16 的首页排行榜 TODO 记账；
+> 待办已全部 `[x]`，TD-002 / TD-003 已关闭。现行口径见 `docs/ranking-board-contract.md` 与
+> `docs/ranking-algorithms-design.md`。
+
 ## 首页容器
 
 搜索框下方容器恢复为 5 个入口，顺序与标题：
@@ -31,7 +35,7 @@
 
 ## 算法口径（已设计，待实现）
 
-四榜的指标口径、参考项目对照与可落地公式见 [`ranking-algorithms-design.md`](./ranking-algorithms-design.md)：
+四榜的指标口径、参考项目对照与可落地公式见 [`ranking-algorithms-design.md`](../ranking-algorithms-design.md)：
 频道榜（更新+质量）、群组榜（活跃+在线）、视频榜（内容质量+互动）、新秀榜（收录时间窗+评级）。
 
 ## 待办（挂起）
@@ -50,6 +54,6 @@
 - 现有指标占位：`most_active`、`hot_updating`、`new_quality`，仅基于 `tg_peers` 的简单排序，尚未实现达标评级与视频榜。
 ## 四榜后台列表列契约（2026-12-16 设计锁定）
 
-见 [`ranking-board-contract.md`](./ranking-board-contract.md)：通用列为 资源 / BOT / 人数 / 质量（频道）或活跃（群组）/ 受益人 / 收益功能；新秀榜资源后增加类型（频道/群组），视频榜资源后增加来源频道/群组。
+见 [`ranking-board-contract.md`](../ranking-board-contract.md)：通用列为 资源 / BOT / 人数 / 质量（频道）或活跃（群组）/ 受益人 / 收益功能；新秀榜资源后增加类型（频道/群组），视频榜资源后增加来源频道/群组。
 
-相关能力适配技术债见 [`tech-debt.md`](./tech-debt.md)（TD-001 审核队列 BOT 能力与榜单收益功能未统一；TD-002 榜单新列缺少 enrich；TD-003 四榜算法未落地；TD-004 受益人映射待确认）。
+相关能力适配技术债见 [`tech-debt.md`](../tech-debt.md)（TD-001 审核队列 BOT 能力与榜单收益功能未统一；TD-002 榜单新列缺少 enrich；TD-003 四榜算法未落地；TD-004 受益人映射待确认）。

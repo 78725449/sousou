@@ -1,5 +1,7 @@
 # Bot 更新共享队列评估（D03）
 
+> 状态：**现行决策记录（评估结论仍有效）**，2026-12-29 补状态行。结论「当前阶段不引入原始 Update 共享队列」
+> 仍是现行口径（`docs/architecture-target.md` 与 `bot_launch.rs` 的 S-8 注释都引用本文）；触发条件满足时再实施方案 B。
 > 范围：Telegram Bot 入站更新（Update）在多节点下是否需要统一共享队列；与出站通知队列 `bot_jobs`、采集任务队列 `crawl_submissions` 区分。
 > 结论：**当前阶段不引入原始 Update 共享队列，保持每个 Bot Token 单一 ingress 直连 teloxide Dispatcher；`notifier` 角色已可独立为共享 `bot_jobs` 消费者。** 记录触发条件，后续需要时再落表。
 
