@@ -386,6 +386,48 @@ fn known_upward_imports_are_still_present() {
     );
 }
 
+/// handlers 不得直接写 storage（§4.7 A-4，2026-12-28 守卫）：写库只经 features 写入口。
+///
+/// 只查 `handlers/` 生产代码（`#[cfg(test)]` 之后的测试段不算）；只认 `storage.<写动词>`
+/// 的调用形状 —— 读方法不受限（handlers 读库是正常的）。写动词用前缀表，避免漏掉新写的
+/// `upsert_*` / `record_*` / `set_*` / `add_*` 等。
+#[test]
+fn handlers_do_not_write_storage_directly() {
+    const WRITE_VERBS: &[&str] = &[
+        "put_", "upsert_", "record_", "save_", "delete_", "insert_", "set_", "update_",
+        "create_", "remove_", "add_", "incr_", "complete_", "finish_", "replace_",
+    ];
+    let root = workspace_root();
+    let src = root.join("crates").join("sousou-bot").join("src").join("handlers");
+    let mut hits = Vec::new();
+    let mut files = Vec::new();
+    collect_bot_src_files(&src, &mut files);
+    for f in &files {
+        // `tests.rs` / `*_tests.rs` 本身就是测试文件（由 `#[cfg(test)] mod tests;` 挂上），
+        // 里面 `#[cfg(test)]` 标记在内嵌 mod 上而不是文件级，按文件名排除。
+        let name = f.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name == "tests.rs" || name.ends_with("_tests.rs") || name.starts_with("test_") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        // 只看测试段之前的生产代码（文件里若没有 #[cfg(test)] 就是全文）。
+        let prod = text.split("#[cfg(test)]").next().unwrap_or("");
+        for (ln, line) in prod.lines().enumerate() {
+            let Some(at) = line.find("storage.") else { continue };
+            let rest = &line[at + "storage.".len()..];
+            let Some(name) = rest.split('(').next() else { continue };
+            let name = name.trim();
+            if WRITE_VERBS.iter().any(|v| name.starts_with(v)) {
+                hits.push(format!("{}:{} {name}", f.display(), ln + 1));
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "handlers 不得直接调 storage 写方法（§4.7 A-4）：改走 features 写入口，见 docs/backend-layering-contract.md：{hits:?}"
+    );
+}
+
 /// result_views 不得依赖 features / handlers / actions（§4.7 硬禁令，零容忍）。
 #[test]
 fn result_views_never_imports_upward() {
