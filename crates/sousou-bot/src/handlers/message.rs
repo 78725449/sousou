@@ -212,16 +212,16 @@ pub(super) async fn handle_message(
                             };
                             if !keyword.is_empty() {
                                 let search_actor = actor.clone().with_entry(EntryKind::DeepLink);
-                                send_search(
-                                    &bot,
-                                    &ctx,
-                                    &search_actor,
-                                    Some(token.token.clone()),
-                                    msg.chat.id,
-                                    &keyword,
-                                    &user_label(&msg),
-                                    None,
-                                )
+                                send_search(SendSearchRequest {
+                                    bot: &bot,
+                                    ctx: &ctx,
+                                    actor: &search_actor,
+                                    initial_token: Some(token.token.clone()),
+                                    chat_id: msg.chat.id,
+                                    query_text: &keyword,
+                                    user_name: &user_label(&msg),
+                                    group: None,
+                                })
                                 .await?;
                                 return Ok(());
                             }
@@ -368,16 +368,16 @@ pub(super) async fn handle_message(
         if let Some(qt) = payload.strip_prefix("q_") {
             if let Some(query) = ctx.engine.storage.get_query_token(qt).await.ok().flatten() {
                 let deep_actor = actor.clone().with_entry(EntryKind::DeepLink);
-                send_search(
-                    &bot,
-                    &ctx,
-                    &deep_actor,
-                    None,
-                    msg.chat.id,
-                    &query,
-                    &user_label(&msg),
-                    None,
-                )
+                send_search(SendSearchRequest {
+                    bot: &bot,
+                    ctx: &ctx,
+                    actor: &deep_actor,
+                    initial_token: None,
+                    chat_id: msg.chat.id,
+                    query_text: &query,
+                    user_name: &user_label(&msg),
+                    group: None,
+                })
                 .await?;
                 return Ok(());
             }
@@ -451,8 +451,10 @@ pub(super) async fn handle_message(
                 let args = command_args(trimmed, &format!("/{name}")).unwrap_or("");
                 let input = crate::actions::ActionInput::empty().with("command_args", args.to_string());
                 crate::handlers::action_runtime::execute_action_message(
-                    &bot, &ctx, &msg, user_id, &user_label(&msg), action_id.as_str(),
-                    input, None,
+                    crate::handlers::action_runtime::ActionMessageInvocation {
+                        bot: &bot, ctx: &ctx, msg: &msg, uid: user_id, display_name: &user_label(&msg),
+                        action_id: action_id.as_str(), input, edit_prompt_id: None,
+                    },
                 ).await?;
             }
         }
@@ -498,6 +500,9 @@ pub(super) async fn handle_message(
     }
 
     let group = is_group.then_some((msg.chat.id.0, msg.id, auto_delete_secs));
-    send_search(&bot, &ctx, &actor, None, msg.chat.id, &query_text, &user_label(&msg), group).await?;
+    send_search(SendSearchRequest {
+        bot: &bot, ctx: &ctx, actor: &actor, initial_token: None, chat_id: msg.chat.id,
+        query_text: &query_text, user_name: &user_label(&msg), group,
+    }).await?;
     Ok(())
 }

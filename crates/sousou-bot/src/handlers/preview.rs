@@ -362,17 +362,20 @@ impl crate::actions::RewardCheckPort for PreviewReward {
     async fn channel_member(&self, _channel: &str, _uid: i64) -> Option<bool> { None }
 }
 
-fn preview_search_request(
-    ctx: &BotRuntimeContext,
+/// `preview_search_request` 的筛选入参（§5.3 T4：9 个位置参数收 struct）。
+struct PreviewSearchArgs<'a> {
     uid: i64,
-    raw_query: &str,
-    cat: &str,
-    vsub: &str,
-    sort: &str,
+    raw_query: &'a str,
+    cat: &'a str,
+    vsub: &'a str,
+    sort: &'a str,
     cursor: Option<String>,
-    kind: &str,
+    kind: &'a str,
     minor: bool,
-) -> SearchRequest {
+}
+
+fn preview_search_request(ctx: &BotRuntimeContext, args: PreviewSearchArgs<'_>) -> SearchRequest {
+    let PreviewSearchArgs { uid, raw_query, cat, vsub, sort, cursor, kind, minor } = args;
     let (branch_filter, kind_from_legacy) = match cat {
         "" | "all" => (None, None),
         "video" => (Some("content".to_string()), Some("video")),
@@ -443,7 +446,10 @@ pub async fn simulate_bot_message(req: PreviewRequest, text: &str) -> Option<Men
         };
         return Some(preview_page_view(&page));
     }
-    let search = preview_search_request(&ctx, req.uid, input, "all", "all", "rel", None, "all", false);
+    let search = preview_search_request(&ctx, PreviewSearchArgs {
+        uid: req.uid, raw_query: input, cat: "all", vsub: "all", sort: "rel", cursor: None,
+        kind: "all", minor: false,
+    });
     let page = render_preview_search(&ctx, &search, &query_token(input)).await;
     Some(preview_page_view(&page))
 }
@@ -457,10 +463,10 @@ pub async fn simulate_bot_search_callback(
     if input.is_empty() { return None; }
     let parsed = crate::result_views::search::parse_search_callback(callback)?;
     let (ctx, _effective) = preview_ctx(&req, MenuMode::Published).await;
-    let search = preview_search_request(
-        &ctx, req.uid, input, parsed.cat, parsed.vsub, parsed.sort,
-        parsed.cursor.map(str::to_string), parsed.kind, parsed.minor,
-    );
+    let search = preview_search_request(&ctx, PreviewSearchArgs {
+        uid: req.uid, raw_query: input, cat: parsed.cat, vsub: parsed.vsub, sort: parsed.sort,
+        cursor: parsed.cursor.map(str::to_string), kind: parsed.kind, minor: parsed.minor,
+    });
     let page = render_preview_search(&ctx, &search, parsed.qid).await;
     Some(preview_page_view(&page))
 }

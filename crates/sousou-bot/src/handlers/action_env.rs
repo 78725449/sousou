@@ -149,36 +149,43 @@ impl actions::GroupModerationPort for TgModeration<'_> {
     }
 }
 
+/// [`env`] 的入参（§5.3 T4：13 个位置参数收 struct）。
+///
+/// 只有 `ctx` / `reward` 与下面这些“这一次动作的上下文”：
+pub(crate) struct EnvArgs<'a> {
+    pub uid: i64,
+    pub display_name: &'a str,
+    pub chat_id: Option<i64>,
+    pub in_private_chat: bool,
+    pub channel_ops: Option<&'a dyn actions::ChannelOpsPort>,
+    pub origin_page_id: Option<&'a str>,
+    pub origin_region_key: Option<&'a str>,
+    pub origin_button_id: Option<&'a str>,
+    pub message_id: Option<i32>,
+    pub reply_to_message_id: Option<i32>,
+    pub moderation: Option<&'a dyn actions::GroupModerationPort>,
+}
+
 pub(crate) fn env<'a>(
     ctx: &'a BotRuntimeContext,
     reward: &'a dyn actions::RewardCheckPort,
-    uid: i64,
-    display_name: &'a str,
-    chat_id: Option<i64>,
-    in_private_chat: bool,
-    channel_ops: Option<&'a dyn actions::ChannelOpsPort>,
-    origin_page_id: Option<&'a str>,
-    origin_region_key: Option<&'a str>,
-    origin_button_id: Option<&'a str>,
-    message_id: Option<i32>,
-    reply_to_message_id: Option<i32>,
-    moderation: Option<&'a dyn actions::GroupModerationPort>,
+    args: EnvArgs<'a>,
 ) -> ActionEnv<'a> {
     ActionEnv {
         ctx,
-        uid,
-        display_name,
-        chat_id,
-        in_private_chat,
-        page_id: origin_page_id,
-        button_id: origin_button_id,
-        origin_page_id,
-        origin_region_key,
-        message_id,
-        reply_to_message_id,
+        uid: args.uid,
+        display_name: args.display_name,
+        chat_id: args.chat_id,
+        in_private_chat: args.in_private_chat,
+        page_id: args.origin_page_id,
+        button_id: args.origin_button_id,
+        origin_page_id: args.origin_page_id,
+        origin_region_key: args.origin_region_key,
+        message_id: args.message_id,
+        reply_to_message_id: args.reply_to_message_id,
         reply_to_user_id: None,
         reward,
-        channel_ops,
-        moderation,
+        channel_ops: args.channel_ops,
+        moderation: args.moderation,
     }
 }

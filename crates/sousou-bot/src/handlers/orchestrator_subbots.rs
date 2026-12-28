@@ -17,19 +17,36 @@ pub(crate) struct SubBotHandle {
     pub(super) fingerprint: String,
 }
 
+/// `run_sub_bot_supervisor` 的启动参数（§5.3 T4：10 个位置参数收 struct）。
+pub(super) struct SubBotSupervisorArgs {
+    pub handles: Arc<dashmap::DashMap<String, SubBotHandle>>,
+    pub engine: Arc<SearchEngine>,
+    pub payment: Option<Arc<sousou_payments::PaymentService>>,
+    pub group_prefixes: Vec<String>,
+    pub public_base_url: Option<String>,
+    pub withdraw_min_cents: i64,
+    pub env_usernames: Vec<String>,
+    pub enable_ingress: bool,
+    pub enable_jobs: bool,
+    pub shutdown: watch::Receiver<bool>,
+}
+
 /// 子 Bot 监管循环：每 20s 同步 `bot_instances`（拉起/停止），每 10min 巡检资料漂移。
-pub(super) async fn run_sub_bot_supervisor(
-    handles: Arc<dashmap::DashMap<String, SubBotHandle>>,
-    engine: Arc<SearchEngine>,
-    payment: Option<Arc<sousou_payments::PaymentService>>,
-    group_prefixes: Vec<String>,
-    public_base_url: Option<String>,
-    withdraw_min_cents: i64,
-    env_usernames: Vec<String>,
-    enable_ingress: bool,
-    enable_jobs: bool,
-    mut shutdown: watch::Receiver<bool>,
-) {
+///
+/// 启动参数收进 [`SubBotSupervisorArgs`]（§5.3 T4：10 个位置参数收 struct）。
+pub(super) async fn run_sub_bot_supervisor(args: SubBotSupervisorArgs) {
+    let SubBotSupervisorArgs {
+        handles,
+        engine,
+        payment,
+        group_prefixes,
+        public_base_url,
+        withdraw_min_cents,
+        env_usernames,
+        enable_ingress,
+        enable_jobs,
+        mut shutdown,
+    } = args;
     let mut sync_ticker = tokio::time::interval(SUB_BOT_SYNC_INTERVAL);
     sync_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let sweep_start = tokio::time::Instant::now() + SUB_BOT_PROFILE_SWEEP_INTERVAL;

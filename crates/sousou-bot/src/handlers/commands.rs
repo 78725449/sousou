@@ -40,16 +40,20 @@ pub(crate) fn search_text_units(text: &str) -> usize {
 /// Runs a search and posts the first result page. In groups the reply quotes the
 /// question, is sent silently and is removed after `auto_delete_secs`.
 /// 结果/广告链接通过唯一 TrafficLinkBuilder 签发，渲染层不自行拼跳转 URL。
-pub(crate) async fn send_search(
-    bot: &TgBot,
-    ctx: &BotRuntimeContext,
-    actor: &ActorContext,
-    initial_token: Option<String>,
-    chat_id: ChatId,
-    query_text: &str,
-    user_name: &str,
-    group: Option<(i64, MessageId, u32)>,
-) -> std::result::Result<(), teloxide::RequestError> {
+pub(crate) struct SendSearchRequest<'a> {
+    pub bot: &'a TgBot,
+    pub ctx: &'a BotRuntimeContext,
+    pub actor: &'a ActorContext,
+    pub initial_token: Option<String>,
+    pub chat_id: ChatId,
+    pub query_text: &'a str,
+    pub user_name: &'a str,
+    /// `Some((chat_id, message_id, auto_delete_secs))` 表示群内问答回复。
+    pub group: Option<(i64, MessageId, u32)>,
+}
+
+pub(crate) async fn send_search(req: SendSearchRequest<'_>) -> std::result::Result<(), teloxide::RequestError> {
+    let SendSearchRequest { bot, ctx, actor, initial_token, chat_id, query_text, user_name, group } = req;
     let chat_title = if group.is_some() {
         ctx.engine
             .storage

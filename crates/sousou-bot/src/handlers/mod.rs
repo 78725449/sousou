@@ -34,7 +34,7 @@ use inline::{
 };
 pub(crate) use commands::{
     command_args, command_head, ensure_group_settings,
-    is_chat_admin, search_text_units, send_search, user_label,
+    is_chat_admin, search_text_units, send_search, user_label, SendSearchRequest,
 };
 pub(crate) use crate::view_support::html_escape;
 use membership::{

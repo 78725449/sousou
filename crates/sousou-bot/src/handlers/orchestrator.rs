@@ -126,16 +126,18 @@ impl MultiBotOrchestrator {
 
         let handles: Arc<dashmap::DashMap<String, SubBotHandle>> = Arc::new(dashmap::DashMap::new());
         tokio::spawn(run_sub_bot_supervisor(
-            handles,
-            engine,
-            payment,
-            group_prefixes,
-            public_base_url,
-            withdraw_min_cents,
-            env_usernames,
-            enable_ingress,
-            enable_jobs,
-            shutdown,
+            super::orchestrator_subbots::SubBotSupervisorArgs {
+                handles,
+                engine,
+                payment,
+                group_prefixes,
+                public_base_url,
+                withdraw_min_cents,
+                env_usernames,
+                enable_ingress,
+                enable_jobs,
+                shutdown,
+            },
         ));
     }
 }

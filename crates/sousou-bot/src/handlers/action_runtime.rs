@@ -18,7 +18,7 @@ use crate::actions::{self, ActionInput};
 use crate::handlers::{BotRuntimeContext, TgBot};
 use crate::telegram_ui::tg_display_name;
 
-use super::action_env::{env, TgChannelOps, TgModeration, TgRewardCheck};
+use super::action_env::{env, EnvArgs, TgChannelOps, TgModeration, TgRewardCheck};
 
 // 投递与提示会话的入口：原路径转出，`handlers::action_runtime::XXX` 保持不变。
 pub(crate) use super::action_delivery::{
@@ -72,17 +72,19 @@ pub(crate) async fn execute_action_callback(
     let env = env(
         ctx,
         &port,
-        uid,
-        &name,
-        Some(chat_id.0),
-        in_private_chat,
-        Some(&channel_ops),
-        None,
-        None,
-        None,
-        message.map(|m| m.id.0),
-        None,
-        Some(&moderation),
+        EnvArgs {
+            uid,
+            display_name: &name,
+            chat_id: Some(chat_id.0),
+            in_private_chat,
+            channel_ops: Some(&channel_ops),
+            origin_page_id: None,
+            origin_region_key: None,
+            origin_button_id: None,
+            message_id: message.map(|m| m.id.0),
+            reply_to_message_id: None,
+            moderation: Some(&moderation),
+        },
     );
     let outcome = crate::compose::registry().execute(action_id, &env, input).await;
     deliver_callback(bot, q, ctx, action_id, outcome, None, None).await
@@ -126,17 +128,19 @@ pub(crate) async fn execute_interaction_callback(
             let env = env(
                 ctx,
                 &port,
-                uid,
-                &name,
-                Some(chat_id.0),
-                in_private_chat,
-                Some(&channel_ops),
-                origin_page_id.as_deref(),
-                origin_region_key.as_deref(),
-                origin_button_id.as_deref(),
-                message.map(|m| m.id.0),
-                None,
-                Some(&moderation),
+                EnvArgs {
+                    uid,
+                    display_name: &name,
+                    chat_id: Some(chat_id.0),
+                    in_private_chat,
+                    channel_ops: Some(&channel_ops),
+                    origin_page_id: origin_page_id.as_deref(),
+                    origin_region_key: origin_region_key.as_deref(),
+                    origin_button_id: origin_button_id.as_deref(),
+                    message_id: message.map(|m| m.id.0),
+                    reply_to_message_id: None,
+                    moderation: Some(&moderation),
+                },
             );
             let outcome = crate::compose::registry().execute(&action_id, &env, input).await;
             deliver_callback(
@@ -166,33 +170,42 @@ pub(crate) async fn execute_interaction_callback(
     }
 }
 
+/// `execute_action_message` 的输入（§5.3 T4）。
+pub(crate) struct ActionMessageInvocation<'a> {
+    pub bot: &'a TgBot,
+    pub ctx: &'a BotRuntimeContext,
+    pub msg: &'a Message,
+    pub uid: i64,
+    pub display_name: &'a str,
+    pub action_id: &'a str,
+    pub input: ActionInput,
+    /// 若有待续提示卡片，执行完回流到该 prompt 消息上。
+    pub edit_prompt_id: Option<MessageId>,
+}
+
 pub(crate) async fn execute_action_message(
-    bot: &TgBot,
-    ctx: &BotRuntimeContext,
-    msg: &Message,
-    uid: i64,
-    display_name: &str,
-    action_id: &str,
-    input: ActionInput,
-    edit_prompt_id: Option<MessageId>,
+    req: ActionMessageInvocation<'_>,
 ) -> Result<(), teloxide::RequestError> {
+    let ActionMessageInvocation { bot, ctx, msg, uid, display_name, action_id, input, edit_prompt_id } = req;
     let port = TgRewardCheck { bot };
     let channel_ops = TgChannelOps { bot };
     let moderation = TgModeration { bot };
     let env = env(
         ctx,
         &port,
-        uid,
-        display_name,
-        Some(msg.chat.id.0),
-        msg.chat.is_private(),
-        Some(&channel_ops),
-        None,
-        None,
-        None,
-        Some(msg.id.0),
-        msg.reply_to_message().map(|m| m.id.0),
-        Some(&moderation),
+        EnvArgs {
+            uid,
+            display_name,
+            chat_id: Some(msg.chat.id.0),
+            in_private_chat: msg.chat.is_private(),
+            channel_ops: Some(&channel_ops),
+            origin_page_id: None,
+            origin_region_key: None,
+            origin_button_id: None,
+            message_id: Some(msg.id.0),
+            reply_to_message_id: msg.reply_to_message().map(|m| m.id.0),
+            moderation: Some(&moderation),
+        },
     );
     let mut env = env;
     env.reply_to_user_id = msg.reply_to_message()

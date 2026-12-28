@@ -17,7 +17,7 @@ use crate::actions::{self, ActionOutcome, ActionPrompt, SESSION_TTL};
 use crate::handlers::{BotRuntimeContext, TgBot};
 use crate::telegram_ui::{show_callback_page, tg_display_name};
 
-use super::action_env::{env, TgChannelOps, TgModeration, TgRewardCheck};
+use super::action_env::{env, EnvArgs, TgChannelOps, TgModeration, TgRewardCheck};
 
 /// 「取消输入」按钮：通用 pending session 的退出入口。
 pub(crate) fn cancel_markup(label: Option<&str>) -> InlineKeyboardMarkup {
@@ -382,17 +382,19 @@ pub(crate) async fn try_handle_pending_input(
     let env = env(
         ctx,
         &port,
-        uid,
-        &name,
-        Some(msg.chat.id.0),
-        msg.chat.is_private(),
-        Some(&channel_ops),
-        None,
-        None,
-        None,
-        Some(msg.id.0),
-        msg.reply_to_message().map(|m| m.id.0),
-        Some(&moderation),
+        EnvArgs {
+            uid,
+            display_name: &name,
+            chat_id: Some(msg.chat.id.0),
+            in_private_chat: msg.chat.is_private(),
+            channel_ops: Some(&channel_ops),
+            origin_page_id: None,
+            origin_region_key: None,
+            origin_button_id: None,
+            message_id: Some(msg.id.0),
+            reply_to_message_id: msg.reply_to_message().map(|m| m.id.0),
+            moderation: Some(&moderation),
+        },
     );
     let action_id = stored.session.action_id.to_string();
     let outcome = crate::compose::registry()
