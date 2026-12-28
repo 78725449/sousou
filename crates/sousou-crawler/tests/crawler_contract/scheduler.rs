@@ -154,7 +154,7 @@ async fn fixture(peer_id: i64, members: i32, primary: Option<&str>) -> Fixture {
     });
     let mut registry = FetchRegistry::new();
     registry.register(mirror.clone());
-    Arc::get_mut(&mut crawler).expect("unique crawler").fetch = Arc::new(registry);
+    Arc::get_mut(&mut crawler).expect("unique crawler").set_fetch_registry(registry);
     Fixture {
         storage,
         engine,

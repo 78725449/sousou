@@ -78,14 +78,14 @@ pub(super) struct TestKeywordsReq {
 
 /// Shows which rules a piece of text would trigger, for tuning the lists.
 pub(super) async fn test_keywords(Json(body): Json<TestKeywordsReq>) -> ApiResult {
-    use sousou_crawler::curation::{self, LanguageScope, PeerSample, Verdict};
+    use sousou_crawler::{LanguageScope, PeerSample, Verdict};
     let text = body.text.chars().take(4000).collect::<String>();
     let as_block = |r: sousou_core::Result<()>| match r {
         Ok(()) => json!({ "blocked": false }),
         Err(e) => json!({ "blocked": true, "reason": e.to_string() }),
     };
     let sample = PeerSample { title: text.clone(), ..Default::default() };
-    let verdict = match curation::rule_verdict(&sample, LanguageScope::Any) {
+    let verdict = match sousou_crawler::rule_verdict(&sample, LanguageScope::Any) {
         Verdict::Accept => json!({ "decision": "accept" }),
         Verdict::Reject(reason, note) => json!({ "decision": "reject", "reason": reason.code(), "note": note }),
         Verdict::Review(note) => json!({ "decision": "review", "note": note }),

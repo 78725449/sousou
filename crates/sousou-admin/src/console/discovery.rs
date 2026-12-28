@@ -91,7 +91,7 @@ pub(super) async fn record_discovery_links_admin(
         });
     }
     let harvest = st.config.discovery_harvest_enabled;
-    let (recorded, queued) = sousou_crawler::discovery_queue::record_and_maybe_harvest(
+    let (recorded, queued) = sousou_crawler::record_and_maybe_harvest(
         st.engine.storage.as_ref(),
         &links,
         50,
@@ -111,16 +111,9 @@ pub(super) async fn record_discovery_links_admin(
 fn discovery_sources_payload(st: &AdminState, config: &sousou_crawler::DiscoverySourcesConfig) -> Value {
     let available: Vec<Value> = st
         .crawler
-        .sources
-        .kinds()
+        .discovery_source_kinds()
         .into_iter()
-        .map(|kind| {
-            let keyword_driven = st
-                .crawler
-                .sources
-                .get(&kind)
-                .map(|a| a.keyword_driven())
-                .unwrap_or(false);
+        .map(|(kind, keyword_driven)| {
             json!({
                 "kind": kind.code(),
                 "label": kind.label(),
@@ -140,7 +133,8 @@ pub(super) async fn admin_set_discovery_sources(
     State(st): State<AdminState>,
     Json(config): Json<sousou_crawler::DiscoverySourcesConfig>,
 ) -> ApiResult {
-    sousou_crawler::discovery_sources::validate_config(&st.crawler.sources, &config)
+    st.crawler
+        .validate_discovery_sources_config(&config)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     st.crawler
         .save_discovery_sources_config(&config)
@@ -196,7 +190,7 @@ pub(super) async fn harvest_discovery_links_admin(State(st): State<AdminState>) 
             "DISCOVERY_HARVEST_ENABLED is off: discovery only records links",
         ));
     }
-    let (recorded, queued) = sousou_crawler::discovery_queue::record_and_maybe_harvest(
+    let (recorded, queued) = sousou_crawler::record_and_maybe_harvest(
         st.engine.storage.as_ref(),
         &[],
         50,

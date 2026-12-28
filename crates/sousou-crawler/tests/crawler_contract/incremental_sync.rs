@@ -176,7 +176,7 @@ async fn gap_backfill_replays_delete_from_buffer_and_stale_republish_stays_hidde
     });
     let mut registry = FetchRegistry::new();
     registry.register(fake.clone());
-    Arc::get_mut(&mut crawler).expect("unique crawler").fetch = Arc::new(registry);
+    Arc::get_mut(&mut crawler).expect("unique crawler").set_fetch_registry(registry);
 
     let task = CrawlTask {
         target: "@gap_chan".into(),

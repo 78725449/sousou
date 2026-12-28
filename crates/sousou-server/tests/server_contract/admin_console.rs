@@ -732,7 +732,7 @@ async fn discovery_links_are_recorded_without_harvesting_by_default() {
 
     // With harvest explicitly on, pending links are moved into the crawl queue.
     let (recorded, queued) =
-        sousou_crawler::discovery_queue::record_and_maybe_harvest(&*h.storage, &[], 50, true)
+        sousou_crawler::record_and_maybe_harvest(&*h.storage, &[], 50, true)
             .await
             .unwrap();
     assert_eq!(recorded, 0);
@@ -751,7 +751,7 @@ async fn discovery_links_are_recorded_without_harvesting_by_default() {
 
     // Once queued, a second harvest finds nothing pending.
     let (_, queued_again) =
-        sousou_crawler::discovery_queue::record_and_maybe_harvest(&*h.storage, &[], 50, true)
+        sousou_crawler::record_and_maybe_harvest(&*h.storage, &[], 50, true)
             .await
             .unwrap();
     assert_eq!(queued_again, 0);

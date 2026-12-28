@@ -32,3 +32,8 @@ pub use discovery_sources::{
 pub use mtproto_pool::{normalize_account_roles, AccountLease, AccountRole, MtprotoAccountPool};
 pub use scheduler::ThreeChannelCrawler;
 pub use web_mirror::WebMirrorScraper;
+
+// —— 外部（admin / bot / server）直接用到的入口，一律从 crate 根取 ——
+pub use curation::{rule_verdict, LanguageScope, PeerSample, Verdict};
+pub use discovery_queue::{record_and_maybe_harvest, record_links};
+pub use discovery_sources::validate_config as validate_discovery_sources_config;

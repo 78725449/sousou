@@ -50,12 +50,15 @@ struct CurationOutcome {
 
 pub struct ThreeChannelCrawler {
     /// A-7：索引端口（`sousou-index::SearchEngine` 实现），采集侧不再依赖 `sousou-index`。
-    pub engine: Arc<dyn IndexPort>,
-    pub mtproto_pool: Arc<MtprotoAccountPool>,
+    /// 外部不直接摸字段；采集侧一律经门面方法访问。
+    engine: Arc<dyn IndexPort>,
+    /// 协议号池：外部不直接摸字段，改用 `set_account_roles` 门面方法。
+    mtproto_pool: Arc<MtprotoAccountPool>,
     /// D01 来源适配器注册表（雪球 / 相似频道 / 关键词搜索引擎 / 搜索群 / 第三方 Bot）。
-    pub sources: Arc<SourceRegistry>,
+    /// 外部不直接摸字段，改用 `validate_discovery_sources_config` 门面方法。
+    sources: Arc<SourceRegistry>,
     /// D01 抓取通道注册表（WebMirror / MTProto 邀请 / 文章抽取 / Bot 增量）。
-    pub fetch: Arc<FetchRegistry>,
+    fetch: Arc<FetchRegistry>,
     /// 上一轮自动关键词采集时间（unix 秒；0 = 尚未运行）。
     last_discovery_cycle_at: AtomicU64,
     /// 多节点采集节点身份（主 worker 也注册为 CollectorNode）。
@@ -179,6 +182,48 @@ impl ThreeChannelCrawler {
         crate::discovery_sources::save_config(self.engine.storage(), config).await
     }
 
+
+    /// 后台修改某个协议号的账号角色（统一门面，外部不直接摸 `mtproto_pool` 字段）。
+    pub async fn set_account_roles(
+        &self,
+        account_id: &str,
+        raw_roles: &[String],
+    ) -> Option<sousou_core::CrawlerAccount> {
+        self.mtproto_pool.set_account_roles(account_id, raw_roles).await
+    }
+
+    /// 测试用：替换抓取通道注册表（生产代码只在 `new` 里装配一次）。
+    ///
+    /// 之所以开这个口子：集成测试要在构造后注入脚本化的 `FetchAdapter`，
+    /// 而 `fetch` 字段已收为私有，不让外部直接改。
+    #[doc(hidden)]
+    pub fn set_fetch_registry(&mut self, registry: FetchRegistry) {
+        self.fetch = Arc::new(registry);
+    }
+
+    /// 已注册的来源适配器及其是否接受关键词输入（后台「可用来源」列表用）。
+    pub fn discovery_source_kinds(&self) -> Vec<(sousou_core::CrawlSource, bool)> {
+        self.sources
+            .kinds()
+            .into_iter()
+            .map(|kind| {
+                let keyword_driven = self
+                    .sources
+                    .get(&kind)
+                    .map(|a| a.keyword_driven())
+                    .unwrap_or(false);
+                (kind, keyword_driven)
+            })
+            .collect()
+    }
+
+    /// 校验数据源配置（后台保存前预校验；`save_discovery_sources_config` 内部也会再校验一次）。
+    pub fn validate_discovery_sources_config(
+        &self,
+        config: &crate::discovery_sources::DiscoverySourcesConfig,
+    ) -> Result<()> {
+        crate::discovery_sources::validate_config(&self.sources, config)
+    }
 
     /// 立即跑一轮关键词采集（可用于后台“立即执行”或单关键词验证）。
     pub async fn run_discovery_now(

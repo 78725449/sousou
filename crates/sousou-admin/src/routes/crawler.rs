@@ -67,7 +67,7 @@ pub(crate) async fn set_crawler_account_roles(
             Json(json!({ "error": "roles cannot be empty" })),
         );
     }
-    match st.crawler.mtproto_pool.set_account_roles(&id, &normalized).await {
+    match st.crawler.set_account_roles(&id, &normalized).await {
         Some(account) => (
             StatusCode::OK,
             Json(json!({ "ok": true, "account": account })),
