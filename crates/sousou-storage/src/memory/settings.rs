@@ -151,23 +151,13 @@ impl MemoryStorage {
 
 #[async_trait]
 impl SettingsStore for MemoryStorage {
-    async fn record_search_log(
-        &self,
-        tg_user_id: Option<i64>,
-        _source_group_id: Option<i64>,
-        bot_username: &str,
-        query: &str,
-        _category: &str,
-        result_count: usize,
-        latency_ms: u64,
-        _chat_type: &str,
-    ) -> Result<()> {
+    async fn record_search_log(&self, record: &SearchLogRecord<'_>) -> Result<()> {
         self.push_memory_search_log(MemorySearchLogRow {
-            tg_user_id,
-            bot_username,
-            query,
-            result_count,
-            latency_ms,
+            tg_user_id: record.tg_user_id,
+            bot_username: record.bot_username,
+            query: record.query,
+            result_count: record.result_count,
+            latency_ms: record.latency_ms,
             search_task_id: None,
             at: Utc::now(),
             ext: MemSearchLogExt::default(),

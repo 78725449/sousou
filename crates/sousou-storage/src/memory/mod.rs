@@ -509,12 +509,12 @@ mod hot_window_storage_tests {
         let storage = MemoryStorage::new();
         for (q, uid) in [("rust", 42i64), ("web3", 42i64), ("python", 7i64)] {
             storage
-                .record_search_log(Some(uid), None, "bot", q, "all", 1, 1, "private")
+                .record_search_log(&SearchLogRecord { tg_user_id: Some(uid), source_group_id: None, bot_username: "bot", query: q, category: "all", result_count: 1, latency_ms: 1, chat_type: "private" })
                 .await
                 .unwrap();
         }
         storage
-            .record_search_log(None, None, "bot", "anonymous", "all", 1, 1, "private")
+            .record_search_log(&SearchLogRecord { tg_user_id: None, source_group_id: None, bot_username: "bot", query: "anonymous", category: "all", result_count: 1, latency_ms: 1, chat_type: "private" })
             .await
             .unwrap();
         let rows = storage.list_search_users(10).await.unwrap();

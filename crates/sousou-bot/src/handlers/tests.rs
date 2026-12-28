@@ -100,7 +100,7 @@ async fn empty_storage_never_synthesizes_menu_pages() {
 #[tokio::test]
 async fn manual_menu_page_renders_dynamic_variables_from_inserted_list() {
     let ctx = test_ctx().await;
-    ctx.engine.storage.record_search_log(None, None, "test_bot", "星际穿越", "all", 1, 10, "private").await.unwrap();
+    ctx.engine.storage.record_search_log(&SearchLogRecord { tg_user_id: None, source_group_id: None, bot_username: "test_bot", query: "星际穿越", category: "all", result_count: 1, latency_ms: 10, chat_type: "private" }).await.unwrap();
     let mut doc = MenuDoc::default();
     let page_id = PageId::new("cmd:bot:hotkeys");
     doc.pages.insert(page_id.clone(), PageDoc {

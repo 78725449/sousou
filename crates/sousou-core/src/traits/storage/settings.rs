@@ -5,6 +5,19 @@
 use super::super::*;
 use async_trait::async_trait;
 
+/// `record_search_log` 的一条搜索日志（§5.3 T4：8 个位置参数收 struct；
+/// 扩展字段见 [`SearchLogRecordExt`](crate::traits::SearchLogRecordExt)）。
+pub struct SearchLogRecord<'a> {
+    pub tg_user_id: Option<i64>,
+    pub source_group_id: Option<i64>,
+    pub bot_username: &'a str,
+    pub query: &'a str,
+    pub category: &'a str,
+    pub result_count: usize,
+    pub latency_ms: u64,
+    pub chat_type: &'a str,
+}
+
 #[async_trait]
 pub trait SettingsStore: Send + Sync {
     // --- Settings, audit trail, analytics ---
@@ -18,17 +31,8 @@ pub trait SettingsStore: Send + Sync {
     async fn console_daily_stats(&self, days: u32) -> Result<Vec<ConsoleDailyStat>>;
 
     // --- Telemetry ---
-    async fn record_search_log(
-        &self,
-        tg_user_id: Option<i64>,
-        source_group_id: Option<i64>,
-        bot_username: &str,
-        query: &str,
-        category: &str,
-        result_count: usize,
-        latency_ms: u64,
-        chat_type: &str,
-    ) -> Result<()>;
+    /// §5.3 T4：8 个参数收成 [`SearchLogRecord`]。
+    async fn record_search_log(&self, record: &SearchLogRecord<'_>) -> Result<()>;
     async fn get_user_recent_queries(&self, tg_user_id: i64, limit: usize) -> Result<Vec<String>>;
     /// 用户维度统一事件投影（读 `traffic_events`，按用户与时间窗口过滤；不新建事件流）。
     async fn list_user_traffic_events(

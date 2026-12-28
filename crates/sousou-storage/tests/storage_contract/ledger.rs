@@ -253,7 +253,7 @@ async fn reports_settings_and_analytics_round_trip() {
         let miss = format!("nothing-here-{reporter}");
         let hit = format!("popular-{reporter}");
         for (q, n) in [(&miss, 0usize), (&miss, 0), (&hit, 5)] {
-            store.record_search_log(Some(reporter), None, "test_bot", q, "all", n, 12, "private").await.unwrap();
+            store.record_search_log(&SearchLogRecord { tg_user_id: Some(reporter), source_group_id: None, bot_username: "test_bot", query: q, category: "all", result_count: n, latency_ms: 12, chat_type: "private" }).await.unwrap();
         }
         let a = store.query_analytics(1, 10_000).await.unwrap();
         let zero = a.zero_result_queries.iter().find(|q| q.query == miss).expect("zero-result query listed");

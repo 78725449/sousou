@@ -2675,11 +2675,11 @@ async fn trends_endpoint_exposes_versioned_demand_and_supply_metrics() {
     };
     h.engine.ingest_document(doc).await.expect("ingest trend fixture");
     h.storage
-        .record_search_log(None, None, "ri06bot", "中文字幕 高清", "test", 2, 0, "private")
+        .record_search_log(&SearchLogRecord { tg_user_id: None, source_group_id: None, bot_username: "ri06bot", query: "中文字幕 高清", category: "test", result_count: 2, latency_ms: 0, chat_type: "private" })
         .await
         .unwrap();
     h.storage
-        .record_search_log(None, None, "ri06bot", "中文字幕", "test", 0, 0, "private")
+        .record_search_log(&SearchLogRecord { tg_user_id: None, source_group_id: None, bot_username: "ri06bot", query: "中文字幕", category: "test", result_count: 0, latency_ms: 0, chat_type: "private" })
         .await
         .unwrap();
 

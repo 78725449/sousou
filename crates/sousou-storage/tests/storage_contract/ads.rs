@@ -425,7 +425,7 @@ async fn keyword_rank_inventory_quotes_rank_price_occupancy_and_reminders() {
         let (from, to) = HotWindow::Today.range(Utc::now());
         for _ in 0..2 {
             store
-                .record_search_log(None, None, "test_bot", &keyword, "all", 1, 10, "private")
+                .record_search_log(&SearchLogRecord { tg_user_id: None, source_group_id: None, bot_username: "test_bot", query: &keyword, category: "all", result_count: 1, latency_ms: 10, chat_type: "private" })
                 .await
                 .unwrap();
         }

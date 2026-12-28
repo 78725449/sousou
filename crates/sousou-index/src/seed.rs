@@ -481,7 +481,7 @@ async fn seed_demo_console(engine: &SearchEngine) -> Result<()> {
         ("fc2 3192841", 0), ("fc2 3192841", 0), ("中文字幕 合集", 0), ("网格交易", 1),
     ];
     for (i, (q, n)) in searches.iter().enumerate() {
-        st.record_search_log(Some(7_400_000 + i as i64 % 3), None, "sousou_bot", q, "all", *n, 18 + i as u64 * 3, "private")
+        st.record_search_log(&SearchLogRecord { tg_user_id: Some(7_400_000 + i as i64 % 3), source_group_id: None, bot_username: "sousou_bot", query: q, category: "all", result_count: *n, latency_ms: 18 + i as u64 * 3, chat_type: "private" })
             .await?;
     }
     Ok(())

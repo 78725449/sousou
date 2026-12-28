@@ -395,11 +395,11 @@ async fn console_daily_stats_are_beijing_continuous_and_bucketed() {
         let today = beijing_day(Utc::now());
 
         store
-            .record_search_log(Some(uid_a), None, &bot, "p2 zero", "all", 0, 10, "private")
+            .record_search_log(&SearchLogRecord { tg_user_id: Some(uid_a), source_group_id: None, bot_username: &bot, query: "p2 zero", category: "all", result_count: 0, latency_ms: 10, chat_type: "private" })
             .await
             .unwrap();
         store
-            .record_search_log(Some(uid_b), None, &bot, "p2 hit", "all", 3, 20, "private")
+            .record_search_log(&SearchLogRecord { tg_user_id: Some(uid_b), source_group_id: None, bot_username: &bot, query: "p2 hit", category: "all", result_count: 3, latency_ms: 20, chat_type: "private" })
             .await
             .unwrap();
 

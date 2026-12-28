@@ -116,7 +116,7 @@ async fn trend_queries_use_true_window_denominators_for_demand_and_supply() {
             (t_other.as_str(), 1),
         ] {
             store
-                .record_search_log(None, None, "ri06bot", query, "test", result_count, 0, "private")
+                .record_search_log(&SearchLogRecord { tg_user_id: None, source_group_id: None, bot_username: "ri06bot", query: query, category: "test", result_count: result_count, latency_ms: 0, chat_type: "private" })
                 .await
                 .unwrap();
         }

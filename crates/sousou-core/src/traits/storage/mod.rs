@@ -36,7 +36,7 @@ pub use ops::OpsStore;
 pub use payments::{PaymentOrderCreation, PaymentsStore};
 pub use peers::PeersStore;
 pub use safety::SafetyStore;
-pub use settings::SettingsStore;
+pub use settings::{SearchLogRecord, SettingsStore};
 pub use tasks::TasksStore;
 pub use traffic::TrafficStore;
 pub use users::UsersStore;
