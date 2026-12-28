@@ -244,7 +244,7 @@
 | 2 | `collection` 心跳无任何生产者 → 永远「尚未运行」标红 | `admin/js/core.js:608` + 全仓无 `heartbeat::ok("collection")` | 补生产者或删该条 |
 | 3 | `queries_today`：PG 算「近 24h」，memory 算「进程启动至今」 | `pg/annotations.rs` / `memory/annotations.rs`（基线行号已随按域拆分失效） | 统一为北京时间自然日 |
 | 4 | 「今日广告消耗」提示写 UTC，实际按北京日算 | `dashboard.js:206`、`finance.js:529` | 改文案 |
-| 5 | 搜索分析 `daily` 按 UTC 日切，全站其他按北京日 | `pg/annotations.rs`、`memory/search_logs.rs`（基线行号已随按域拆分失效） | 统一北京日 |
+| 5 | 搜索分析 `daily` 按 UTC 日切，全站其他按北京日 | `pg/annotations.rs`、`memory/settings.rs`（基线行号已随按域拆分失效） | 统一北京日 |
 | 6 | `pending_ad_reviews` 只算 `pending_review`，`dispatching` / `delivery_issue` 需人工处理但没进待办 | `finance_summary` | 加 `ad_orders_actionable` |
 | 7 | 「待审频道」todo 跳转 `status=all`，没过滤 | `dashboard.js:197` | 改为 `status=pending_review`（或新增 pending 组合） |
 | 8 | 订单详情 4 项是前端对 500 条自算 | `finance.js:420-427` | 后端聚合或删 |

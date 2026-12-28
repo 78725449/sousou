@@ -460,7 +460,7 @@ Node 0（当前）
 | CrawlCheckpoint/CompletionPolicy/F | `web_mirror/`、`scheduler/`、`console/`、`admission_reviews`、`sousou-server/tests/server_contract/curation.rs`、`docs/submission-review-flow.md` | 采集行为、审核状态、通知 | G→F 真能补历史；群组 F 不抓全量；F 仅在完成后写/通知；失败可恢复 |
 | Visibility/Risk/IndexPolicy | `sousou-core/src/models.rs`、`sousou-index/{gate,engine,lexical,vector}.rs`、`sousou-admin/src/console/`、storage、迁移、`admin.js` | 状态语义、索引开关、内容标记 | 主体开关不覆盖单条；全量入库保留；管理员可手动开关；前后端字段一致 |
 | 统一标注层 / Annotation | `sousou-core`（annotation 契约）、`sousou-algo`（marks→annotators）、`sousou-crawler`（入库同步抽取）、`sousou-index`（DocMapping 投影）、`sousou-admin`（审核抽屉/指标）、storage/迁移 | 领域模型、索引字段、审核与策略、展示 | 标注带 value/confidence/source/version/evidence；旧 marks 读时推导删除；关键 key 入索引；人工修正与重打有测试 |
-| DocMapping/批索引/fast field | `sousou-index/{lexical,engine,vector}.rs`、新 `IndexCatalog/Split`、`sousou-algo/src/pipeline.rs` | 索引结构、性能、查询 | 批提交、快照读、预过滤、隐藏不占候选、索引可重建 |
+| DocMapping/批索引/fast field | `sousou-index/{lexical,engine,vector}.rs`、新 `IndexCatalog/Split`、`sousou-algo/src/pipeline/` | 索引结构、性能、查询 | 批提交、快照读、预过滤、隐藏不占候选、索引可重建 |
 | SearchPipeline 抽取 | `sousou-algo/src/{pipeline,query}.rs`、`sousou-core/src/models.rs`、`sousou-index` 调用、测试 | 排序编排、接口 | golden 对比结果一致；组件独立；fail-open；副作用不阻塞 |
 | UserSignal/Preference | `sousou-core/src/{traffic,models,traits}.rs`、storage、admin/bot API、迁移 | 用户数据、隐私、身份 | 显式/推断分层；MiniApp initData；可编辑清空；不建平行事件流 |
 | DiscoveryEngine/Surfaces | `sousou-bot/src/{discover_more,queries,callbacks}.rs`、`sousou-bot/src/handlers/`、`sousou-admin/src/{console/,feed.js,admin/js/}`、`docs/discover-more-slot-contract.md` | 推荐、展示、回调、协议 | Bot 实体推荐+D4E3F2G1；MiniApp 仅关键词；换一批不重复；个性化可解释 |

@@ -149,25 +149,26 @@ sousou-index/src/
 
 ### 3.5 阶段型：`sousou-algo`（流水线按阶段切）
 
-> 下图为**目标布局**（规定应此形态，**尚未落地**：现状是单文件 `pipeline.rs`，未拆成阶段目录）。落地差距见 `docs/tech-debt.md`（TD-020）。
-> 「尚未落地」= 图是规矩，不是现状：新增代码仍按本图落位，既有代码按 `docs/tech-debt.md` 的编号逐项收敛。
+> 下图为**目标布局**（规定应此形态）；2026-12-28 已落地（`pipeline/` 目录：`mod.rs` 编排 + 6 个阶段文件 + `effects.rs` 副作用）。
+> 新增代码继续按本图落位。
 
 ```text
 sousou-algo/src/
   lib.rs
   pipeline/
     mod.rs          # HomeMixerPipeline：七阶段顺序 + 计时 + fail-open
-    hydrator.rs     # 阶段 1 查询水合
-    coordinator.rs  # 阶段 2 多路召回（SearchCoordinator / LeafSearcher）
+    coordinator.rs  # 阶段 2 多路召回（SearchCoordinator / LeafSearcher / PinnedSearchCoordinator）
     feature.rs      # 阶段 3 特征水合
     filter.rs       # 阶段 4 可见性过滤
     scoring.rs      # 阶段 5 白盒排序
     slot.rs         # 阶段 6 配额与分页
+    effects.rs      # 阶段 7 副作用（SideEffectSink）
   <算法域>.rs       # ads / quality / tgcred / rankings / vertical ...
 ```
 
 约束：
-- **一个阶段一个文件**，阶段策略是独立 struct，可单独测试。
+- **一个阶段一个文件**，阶段策略是独立 struct，可单独测试（阶段 1「查询水合」`QueryHydrator` 在
+  `sousou-algo/src/query.rs`，与其它算法域文件同级，不属 `pipeline/`）。
 - `mod.rs` 只写「阶段顺序 + 计时 + 降级」，**不写阶段内部逻辑**。
 - 新增阶段 = 新增文件 + `mod.rs` 里加一行顺序。
 - 阶段之间只通过 `mod.rs` 传递数据，不互相直接调用。
@@ -218,8 +219,8 @@ sousou-bot/src/
 
 ### 3.7 接入层：`sousou-admin`
 
-> 下图为**目标布局**（规定应此形态，**尚未落地**：现状 `routes/` 目录不存在，非 console 路由仍在 `lib.rs`）。落地差距见 `docs/tech-debt.md`（TD-020）。
-> 新增的非 console 路由仍按本图落位进 `routes/`；既有 `lib.rs` 里的 handler 按 TD-020 的编号逐项收敛。
+> 下图为**目标布局**（规定应此形态）；2026-12-28 已落地（`routes/` 8 个文件，`lib.rs` 只剩 227 行装配）。
+> 新增的非 console 路由继续按本图落位进 `routes/`。
 
 ```text
 sousou-admin/src/
@@ -230,6 +231,9 @@ sousou-admin/src/
     dashboard.rs
     index.rs
     webapp.rs
+    traffic.rs
+    observability.rs
+    crawler.rs
   console/          # 后台用例（一个用例一个文件）
     mod.rs          # console_routes + 共享 helper
     ads.rs / peers.rs / users.rs / finance.rs / ...

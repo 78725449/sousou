@@ -101,8 +101,8 @@
 | `SEARCH_CURSOR_MAX_PACKS` | `sousou-core/src/search_cursor.rs:44` | 搜索游标打包上限 |
 | `SEARCH_QUALITY_FACTOR_ENABLED` | `sousou-core/src/resilience.rs:94` | 质量因子开关 |
 | `SEARCH_QUALITY_TARGET_MS` | `sousou-core/src/resilience.rs:97` | 质量目标延迟（毫秒） |
-| `SIDE_EFFECT_ENQUEUE_TIMEOUT_MS` | `sousou-algo/src/pipeline.rs:1149` | 副作用入队超时 |
-| `SIDE_EFFECT_SYNC_TIMEOUT_MS` | `sousou-algo/src/pipeline.rs:1140` | 副作用同步超时 |
+| `SIDE_EFFECT_ENQUEUE_TIMEOUT_MS` | `sousou-algo/src/pipeline/effects.rs` | 副作用入队超时 |
+| `SIDE_EFFECT_SYNC_TIMEOUT_MS` | `sousou-algo/src/pipeline/effects.rs` | 副作用同步超时 |
 | `SIDE_EFFECT_TIMEOUT_MS` | `sousou-core/src/product_pipeline.rs:122` | 副作用总超时 |
 | `SAFETY_HOLD_AFTER_POST_HITS` | `sousou-index/src/engine.rs:20` | 安全命中阈值（自动 hold） |
 | `SOUSOU_ANALYZER_PROFILE` | `sousou-core/src/index_contract.rs:84` | 分析器 profile（索引契约） |

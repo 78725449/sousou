@@ -1,6 +1,6 @@
 # 搜索管线可插拔端口（B13）
 
-> 更新时间：2026-12-23。实现：`crates/sousou-algo/src/pipeline.rs`。
+> 更新时间：2026-12-23。实现：`crates/sousou-algo/src/pipeline/`（2026-12-28 按 §3.5 拆成 7 阶段目录）。
 
 ## 原则
 
