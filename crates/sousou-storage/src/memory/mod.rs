@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use dashmap::DashMap;
 use parking_lot::RwLock;
+use crate::LedgerSrcRow;
 use sousou_core::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -256,33 +257,41 @@ impl MemoryStorage {
         amount_cents: i64,
         memo: &str,
     ) -> bool {
-        self.push_ledger_src(tx_id, tg_user_id, tx_kind, balance, amount_cents, memo, "", None)
+        self.push_ledger_src(&LedgerSrcRow {
+            tx_id,
+            tg_user_id,
+            tx_kind,
+            balance,
+            amount_cents,
+            memo,
+            source_ref: "",
+            earning_day: None,
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn push_ledger_src(
-        &self,
-        tx_id: &str,
-        tg_user_id: i64,
-        tx_kind: &str,
-        balance: BalanceKind,
-        amount_cents: i64,
-        memo: &str,
-        source_ref: &str,
-        earning_day: Option<NaiveDate>,
-    ) -> bool {
+    fn push_ledger_src(&self, row: &crate::LedgerSrcRow<'_>) -> bool {
+        let LedgerSrcRow {
+            tx_id,
+            tg_user_id,
+            tx_kind,
+            balance,
+            amount_cents,
+            memo,
+            source_ref,
+            earning_day,
+        } = row;
         if self.seen_txs.insert(tx_id.to_string(), true).is_some() {
             return false;
         }
         self.ledger.write().push(WalletTransaction {
             tx_id: tx_id.to_string(),
-            tg_user_id,
+            tg_user_id: *tg_user_id,
             tx_kind: tx_kind.to_string(),
-            amount_cents,
+            amount_cents: *amount_cents,
             balance_kind: balance.as_str().to_string(),
             memo: memo.to_string(),
             source_ref: source_ref.to_string(),
-            earning_day,
+            earning_day: *earning_day,
             created_at: Utc::now(),
         });
         true

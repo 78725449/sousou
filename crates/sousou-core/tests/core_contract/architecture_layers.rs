@@ -1051,14 +1051,7 @@ fn features_do_not_import_sibling_features() {
 // ---------------------------------------------------------------------------
 
 /// `#[allow(clippy::too_many_arguments)]` 的既有缺口（只减不增）：文件 + 允许的出现次数。
-const TOO_MANY_ARGS_ALLOW_WHITELIST: &[(&str, usize)] = &[
-    ("crates/sousou-bot/src/collector.rs", 1),
-    ("crates/sousou-bot/src/handlers/orchestrator_subbots.rs", 1),
-    ("crates/sousou-core/src/trend.rs", 1),
-    ("crates/sousou-core/src/user.rs", 1),
-    ("crates/sousou-storage/src/memory/mod.rs", 1),
-    ("crates/sousou-storage/src/pg/mod.rs", 1),
-];
+const TOO_MANY_ARGS_ALLOW_WHITELIST: &[(&str, usize)] = &[];
 
 #[test]
 fn too_many_arguments_allows_do_not_grow() {

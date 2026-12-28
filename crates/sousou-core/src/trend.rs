@@ -262,29 +262,42 @@ pub struct TrendMetric {
     pub formula_version: String,
 }
 
+/// `TrendMetric::new` 的入参（§5.3 T4：6 参收成 1 个 request）。
+pub struct TrendMetricInput<'a> {
+    pub name: &'a str,
+    pub side: TrendSide,
+    pub numerator: u64,
+    pub denominator: u64,
+    pub window: &'a TrendWindow,
+    pub sources: &'a [&'a str],
+}
+
 impl TrendMetric {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        name: impl Into<String>,
-        side: TrendSide,
-        numerator: u64,
-        denominator: u64,
-        window: &TrendWindow,
-        sources: &[&str],
-    ) -> Self {
+    pub fn new(input: &TrendMetricInput<'_>) -> Self {
+        let TrendMetricInput {
+            name,
+            side,
+            numerator,
+            denominator,
+            window,
+            sources,
+        } = input;
+        let numerator = *numerator;
+        let denominator = *denominator;
+        let side = *side;
         let value = if denominator == 0 {
             None
         } else {
             Some(numerator as f64 / denominator as f64)
         };
         Self {
-            name: name.into(),
+            name: name.to_string(),
             side,
             value,
             numerator,
             denominator,
             sample_size: denominator,
-            window: window.clone(),
+            window: (*window).clone(),
             sources: sources.iter().map(|s| s.to_string()).collect(),
             formula_version: TREND_ALGORITHM_VERSION.to_string(),
         }
@@ -366,22 +379,22 @@ pub fn build_demand_trend_section(
             matched_searches = matched_searches.saturating_add(count.searches);
             zero_searches = zero_searches.saturating_add(count.zero_results);
         }
-        let share = TrendMetric::new(
-            "demand_search_share",
-            TrendSide::Demand,
-            matched_searches,
-            total_searches,
+        let share = TrendMetric::new(&TrendMetricInput {
+            name: "demand_search_share",
+            side: TrendSide::Demand,
+            numerator: matched_searches,
+            denominator: total_searches,
             window,
-            &[DEMAND_TREND_SOURCE],
-        );
-        let zero_rate = TrendMetric::new(
-            "demand_zero_result_rate",
-            TrendSide::Demand,
-            zero_searches,
-            matched_searches,
+            sources: &[DEMAND_TREND_SOURCE],
+        });
+        let zero_rate = TrendMetric::new(&TrendMetricInput {
+            name: "demand_zero_result_rate",
+            side: TrendSide::Demand,
+            numerator: zero_searches,
+            denominator: matched_searches,
             window,
-            &[DEMAND_TREND_SOURCE],
-        );
+            sources: &[DEMAND_TREND_SOURCE],
+        });
         rows.push(row_for_group(group, vec![share, zero_rate]));
     }
     rows.sort_by(|a, b| {
@@ -413,22 +426,22 @@ pub fn build_supply_trend_section(
         let matched = by_group.get(group.id.as_str()).copied();
         let matched_docs = matched.map(|m| m.matched_docs).unwrap_or(0);
         let matched_peers = matched.map(|m| m.matched_peers).unwrap_or(0);
-        let doc_share = TrendMetric::new(
-            "supply_document_share",
-            TrendSide::Supply,
-            matched_docs,
-            counts.total_docs,
+        let doc_share = TrendMetric::new(&TrendMetricInput {
+            name: "supply_document_share",
+            side: TrendSide::Supply,
+            numerator: matched_docs,
+            denominator: counts.total_docs,
             window,
-            &[SUPPLY_TREND_SOURCE],
-        );
-        let publisher_share = TrendMetric::new(
-            "supply_publisher_share",
-            TrendSide::Supply,
-            matched_peers,
-            counts.total_peers,
+            sources: &[SUPPLY_TREND_SOURCE],
+        });
+        let publisher_share = TrendMetric::new(&TrendMetricInput {
+            name: "supply_publisher_share",
+            side: TrendSide::Supply,
+            numerator: matched_peers,
+            denominator: counts.total_peers,
             window,
-            &[SUPPLY_TREND_SOURCE],
-        );
+            sources: &[SUPPLY_TREND_SOURCE],
+        });
         rows.push(row_for_group(group, vec![doc_share, publisher_share]));
     }
     rows.sort_by(|a, b| {

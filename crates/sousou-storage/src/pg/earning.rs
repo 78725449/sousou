@@ -156,14 +156,16 @@ impl EarningStore for PostgresRedisStorage {
         }
         let fresh = Self::insert_ledger_src(
             &mut tx,
-            &req.tx_id,
-            req.beneficiary_uid,
-            &req.tx_kind,
-            BalanceKind::Earning,
-            req.amount_cents,
-            &req.memo,
-            &req.source_ref,
-            req.earning_day,
+            &crate::LedgerSrcRow {
+                tx_id: &req.tx_id,
+                tg_user_id: req.beneficiary_uid,
+                tx_kind: &req.tx_kind,
+                balance: BalanceKind::Earning,
+                amount_cents: req.amount_cents,
+                memo: &req.memo,
+                source_ref: &req.source_ref,
+                earning_day: req.earning_day,
+            },
         )
         .await?;
         if !fresh {

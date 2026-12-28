@@ -182,34 +182,46 @@ impl PostgresRedisStorage {
         amount_cents: i64,
         memo: &str,
     ) -> Result<bool> {
-        Self::insert_ledger_src(conn, tx_id, tg_user_id, tx_kind, balance, amount_cents, memo, "", None).await
+        Self::insert_ledger_src(
+            conn,
+            &crate::LedgerSrcRow {
+                tx_id,
+                tg_user_id,
+                tx_kind,
+                balance,
+                amount_cents,
+                memo,
+                source_ref: "",
+                earning_day: None,
+            },
+        )
+        .await
     }
 
     /// Inserts a ledger row with a source reference (group/bot/invitee/task key).
-    #[allow(clippy::too_many_arguments)]
-    async fn insert_ledger_src(
-        conn: &mut sqlx::PgConnection,
-        tx_id: &str,
-        tg_user_id: i64,
-        tx_kind: &str,
-        balance: BalanceKind,
-        amount_cents: i64,
-        memo: &str,
-        source_ref: &str,
-        earning_day: Option<NaiveDate>,
-    ) -> Result<bool> {
+    async fn insert_ledger_src(conn: &mut sqlx::PgConnection, row: &crate::LedgerSrcRow<'_>) -> Result<bool> {
+        let crate::LedgerSrcRow {
+            tx_id,
+            tg_user_id,
+            tx_kind,
+            balance,
+            amount_cents,
+            memo,
+            source_ref,
+            earning_day,
+        } = row;
         let res = sqlx::query(
             "INSERT INTO wallet_transactions (tx_id, tg_user_id, tx_kind, amount_cents, balance_kind, memo, source_ref, earning_day) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (tx_id) DO NOTHING",
         )
-        .bind(tx_id)
-        .bind(tg_user_id)
-        .bind(tx_kind)
-        .bind(amount_cents)
+        .bind(*tx_id)
+        .bind(*tg_user_id)
+        .bind(*tx_kind)
+        .bind(*amount_cents)
         .bind(balance.as_str())
-        .bind(memo)
-        .bind(source_ref)
-        .bind(earning_day)
+        .bind(*memo)
+        .bind(*source_ref)
+        .bind(*earning_day)
         .execute(conn)
         .await
         .map_err(db_err)?;

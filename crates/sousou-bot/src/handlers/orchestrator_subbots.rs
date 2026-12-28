@@ -40,17 +40,18 @@ pub(super) async fn run_sub_bot_supervisor(
         tokio::select! {
             _ = shutdown.changed() => break,
             _ = sync_ticker.tick() => {
-                sync_sub_bot_instances(
-                    &handles,
-                    &engine,
-                    &payment,
-                    &group_prefixes,
-                    &public_base_url,
+                sync_sub_bot_instances(&SubBotSyncContext {
+                    handles: &handles,
+                    engine: &engine,
+                    payment: &payment,
+                    group_prefixes: &group_prefixes,
+                    public_base_url: &public_base_url,
                     withdraw_min_cents,
-                    &env_usernames,
+                    env_usernames: &env_usernames,
                     enable_ingress,
                     enable_jobs,
-                ).await;
+                })
+                .await;
             }
             _ = sweep_ticker.tick() => {
                 if enable_ingress {
@@ -64,18 +65,31 @@ pub(super) async fn run_sub_bot_supervisor(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn sync_sub_bot_instances(
-    handles: &Arc<dashmap::DashMap<String, SubBotHandle>>,
-    engine: &Arc<SearchEngine>,
-    payment: &Option<Arc<sousou_payments::PaymentService>>,
-    group_prefixes: &[String],
-    public_base_url: &Option<String>,
+/// `sync_sub_bot_instances` 的一次同步上下文（§5.3 T4：9 参收成 1 个 request）。
+struct SubBotSyncContext<'a> {
+    handles: &'a Arc<dashmap::DashMap<String, SubBotHandle>>,
+    engine: &'a Arc<SearchEngine>,
+    payment: &'a Option<Arc<sousou_payments::PaymentService>>,
+    group_prefixes: &'a [String],
+    public_base_url: &'a Option<String>,
     withdraw_min_cents: i64,
-    env_usernames: &[String],
+    env_usernames: &'a [String],
     enable_ingress: bool,
     enable_jobs: bool,
-) {
+}
+
+async fn sync_sub_bot_instances(ctx: &SubBotSyncContext<'_>) {
+    let &SubBotSyncContext {
+        handles,
+        engine,
+        payment,
+        group_prefixes,
+        public_base_url,
+        withdraw_min_cents,
+        env_usernames,
+        enable_ingress,
+        enable_jobs,
+    } = ctx;
     let instances = match engine.storage.list_bot_instances().await {
         Ok(rows) => rows,
         Err(e) => {

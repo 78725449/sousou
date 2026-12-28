@@ -119,16 +119,16 @@ impl EarningStore for MemoryStorage {
             w.earning_balance_cents += req.amount_cents;
             w.total_earned_cents += req.amount_cents;
         }
-        if !self.push_ledger_src(
-            &req.tx_id,
-            req.beneficiary_uid,
-            &req.tx_kind,
-            BalanceKind::Earning,
-            req.amount_cents,
-            &req.memo,
-            &req.source_ref,
-            req.earning_day,
-        ) {
+        if !self.push_ledger_src(&crate::LedgerSrcRow {
+            tx_id: &req.tx_id,
+            tg_user_id: req.beneficiary_uid,
+            tx_kind: &req.tx_kind,
+            balance: BalanceKind::Earning,
+            amount_cents: req.amount_cents,
+            memo: &req.memo,
+            source_ref: &req.source_ref,
+            earning_day: req.earning_day,
+        }) {
             // Should be unreachable under money_lock; keep the wallet untouched if it happens.
             let mut w = self.wallet_mut(req.beneficiary_uid);
             w.earning_balance_cents -= req.amount_cents;

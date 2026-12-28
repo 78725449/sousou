@@ -252,18 +252,30 @@ fn top_normalized<K: Ord + Clone>(map: HashMap<K, f64>, limit: usize) -> Vec<(K,
     rows
 }
 
+/// `build_user_behavior_profile` 的入参（§5.3 T4：8 参收成 1 个 request）。
+pub struct UserBehaviorProfileInput<'a> {
+    pub tg_user_id: i64,
+    pub tasks: &'a [SearchTask],
+    pub events: &'a [TrafficEvent],
+    pub docs: &'a HashMap<String, IndexedDocument>,
+    pub adult_affinity: f64,
+    pub window_days: i64,
+    pub half_life_days: f64,
+    pub now: DateTime<Utc>,
+}
+
 /// 纯函数：由任务、事件、文档元数据构造行为推断画像（无 I/O，便于测试与回放）。
-#[allow(clippy::too_many_arguments)]
-pub fn build_user_behavior_profile(
-    tg_user_id: i64,
-    tasks: &[SearchTask],
-    events: &[TrafficEvent],
-    docs: &HashMap<String, IndexedDocument>,
-    adult_affinity: f64,
-    window_days: i64,
-    half_life_days: f64,
-    now: DateTime<Utc>,
-) -> UserBehaviorProfile {
+pub fn build_user_behavior_profile(input: &UserBehaviorProfileInput<'_>) -> UserBehaviorProfile {
+    let &UserBehaviorProfileInput {
+        tg_user_id,
+        tasks,
+        events,
+        ref docs,
+        adult_affinity,
+        window_days,
+        half_life_days,
+        now,
+    } = input;
     let window_days = window_days.max(1);
     let half_life_days = half_life_days.max(0.5);
     let decay = |at: DateTime<Utc>| -> f64 {
@@ -389,16 +401,16 @@ pub async fn load_user_behavior_profile(
         storage.get_documents_batch(&doc_ids).await.unwrap_or_default()
     };
     let adult_affinity = storage.get_adult_affinity(tg_user_id).await.unwrap_or(0.5);
-    build_user_behavior_profile(
+    build_user_behavior_profile(&UserBehaviorProfileInput {
         tg_user_id,
-        &tasks,
-        &events,
-        &docs,
+        tasks: &tasks,
+        events: &events,
+        docs: &docs,
         adult_affinity,
         window_days,
         half_life_days,
         now,
-    )
+    })
 }
 
 /// 纯函数：由统一事件与文档元数据构造已看基础。
@@ -572,16 +584,16 @@ mod tests {
             event(42, TRAFFIC_EVENT_IMPRESSION, "d-photo", "", recent),
             event(42, TRAFFIC_EVENT_CLICK, "d-video", "量子计算", old),
         ];
-        let profile = build_user_behavior_profile(
-            42,
-            &tasks,
-            &events,
-            &docs,
-            0.7,
-            30,
-            14.0,
+        let profile = build_user_behavior_profile(&UserBehaviorProfileInput {
+            tg_user_id: 42,
+            tasks: &tasks,
+            events: &events,
+            docs: &docs,
+            adult_affinity: 0.7,
+            window_days: 30,
+            half_life_days: 14.0,
             now,
-        );
+        });
         assert_eq!(profile.adult_affinity, 0.7);
         // 只有 video 有正向互动；photo 只有曝光不计入分类亲和
         assert_eq!(profile.category_affinity.get("video").copied(), Some(1.0));

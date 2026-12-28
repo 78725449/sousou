@@ -101,18 +101,34 @@ fn has_media(msg: &Message) -> bool {
         || msg.document().is_some()
 }
 
+/// `build_message_document` 的入参（§5.3 T4：8 参收成 1 个 request）。
+pub struct MessageDocumentRequest<'a> {
+    pub peer_id: i64,
+    pub username: &'a str,
+    pub peer_title: &'a str,
+    pub tier: &'a str,
+    pub msg_id: i64,
+    pub published_at: DateTime<Utc>,
+    pub doc_kind: DocKind,
+    pub text: &'a str,
+}
+
 /// 把消息字段组装为统一内容文档（纯函数，便于单测与跨入口复用）。
-#[allow(clippy::too_many_arguments)]
-pub fn build_message_document(
-    peer_id: i64,
-    username: &str,
-    peer_title: &str,
-    tier: &str,
-    msg_id: i64,
-    published_at: DateTime<Utc>,
-    doc_kind: DocKind,
-    text: &str,
-) -> IndexedDocument {
+pub fn build_message_document(req: &MessageDocumentRequest<'_>) -> IndexedDocument {
+    let MessageDocumentRequest {
+        peer_id,
+        username,
+        peer_title,
+        tier,
+        msg_id,
+        published_at,
+        doc_kind,
+        text,
+    } = req;
+    let peer_id = *peer_id;
+    let msg_id = *msg_id;
+    let published_at = *published_at;
+    let doc_kind = *doc_kind;
     let username = normalize_public_username(username);
     let text = text.trim();
     let first_line = text.lines().next().unwrap_or("").trim();
@@ -167,16 +183,16 @@ pub fn message_to_document(subject: &ActiveSubject, msg: &Message) -> Option<Ind
     } else {
         subject.peer.title.clone()
     };
-    Some(build_message_document(
-        subject.peer.id,
-        &username,
-        &peer_title,
-        &subject.peer.tier,
-        msg.id.0 as i64,
-        msg.date,
-        message_kind(msg),
-        &text,
-    ))
+    Some(build_message_document(&MessageDocumentRequest {
+        peer_id: subject.peer.id,
+        username: &username,
+        peer_title: &peer_title,
+        tier: &subject.peer.tier,
+        msg_id: msg.id.0 as i64,
+        published_at: msg.date,
+        doc_kind: message_kind(msg),
+        text: &text,
+    }))
 }
 
 /// 群内搜索触发词不是群内容：命中搜索触发规则的消息不进入内容库。
@@ -367,16 +383,16 @@ mod tests {
     #[test]
     fn document_uses_canonical_peer_id_and_tier() {
         let s = subject("F", true, "active");
-        let doc = build_message_document(
-            s.peer.id,
-            "Demo_Chan",
-            "演示频道",
-            "F",
-            42,
-            Utc::now(),
-            DocKind::Post,
-            "  第一行标题\n第二行正文  ",
-        );
+        let doc = build_message_document(&MessageDocumentRequest {
+            peer_id: s.peer.id,
+            username: "Demo_Chan",
+            peer_title: "演示频道",
+            tier: "F",
+            msg_id: 42,
+            published_at: Utc::now(),
+            doc_kind: DocKind::Post,
+            text: "  第一行标题\n第二行正文  ",
+        });
         assert_eq!(doc.doc_id, format!("msg:{}:42", s.peer.id));
         assert_eq!(doc.peer_id, s.peer.id);
         assert_eq!(doc.url, "https://t.me/demo_chan/42");
@@ -388,16 +404,16 @@ mod tests {
 
     #[test]
     fn empty_message_title_falls_back_to_peer_and_msg_id() {
-        let doc = build_message_document(
-            -5,
-            "demo_chan",
-            "演示频道",
-            "E",
-            7,
-            Utc::now(),
-            DocKind::Photo,
-            "",
-        );
+        let doc = build_message_document(&MessageDocumentRequest {
+            peer_id: -5,
+            username: "demo_chan",
+            peer_title: "演示频道",
+            tier: "E",
+            msg_id: 7,
+            published_at: Utc::now(),
+            doc_kind: DocKind::Photo,
+            text: "",
+        });
         assert_eq!(doc.title, "演示频道 · 7");
         assert_eq!(doc.doc_id, "msg:-5:7");
     }
@@ -429,16 +445,16 @@ mod tests {
 
     #[tokio::test]
     async fn bot_incremental_fetch_adapter_uses_unified_document_contract() {
-        let doc = build_message_document(
-            1,
-            "sample",
-            "Sample",
-            "F",
-            42,
-            chrono::Utc::now(),
-            DocKind::Post,
-            "hello",
-        );
+        let doc = build_message_document(&MessageDocumentRequest {
+            peer_id: 1,
+            username: "sample",
+            peer_title: "Sample",
+            tier: "F",
+            msg_id: 42,
+            published_at: chrono::Utc::now(),
+            doc_kind: DocKind::Post,
+            text: "hello",
+        });
         let output = BotIncrementalFetchAdapter
             .fetch(FetchInput::bot_incremental(doc))
             .await
@@ -464,28 +480,28 @@ mod tests {
         let peer_id = sample.peer.id;
         engine.ingest_peer(sample.peer.clone()).await.unwrap();
 
-        let first = build_message_document(
-            peer_id,
-            "demo_chan",
-            "演示频道",
-            "F",
-            42,
-            Utc::now(),
-            DocKind::Post,
-            "第一次抓取到的标题",
-        );
+        let first = build_message_document(&MessageDocumentRequest {
+            peer_id: peer_id,
+            username: "demo_chan",
+            peer_title: "演示频道",
+            tier: "F",
+            msg_id: 42,
+            published_at: Utc::now(),
+            doc_kind: DocKind::Post,
+            text: "第一次抓取到的标题",
+        });
         engine.ingest_document(first).await.unwrap();
         // 编辑帖：同一 peer_id + msg_id → 同一 doc_id，覆盖而不是新建第二条。
-        let edited = build_message_document(
-            peer_id,
-            "demo_chan",
-            "演示频道",
-            "F",
-            42,
-            Utc::now(),
-            DocKind::Post,
-            "编辑后的标题",
-        );
+        let edited = build_message_document(&MessageDocumentRequest {
+            peer_id: peer_id,
+            username: "demo_chan",
+            peer_title: "演示频道",
+            tier: "F",
+            msg_id: 42,
+            published_at: Utc::now(),
+            doc_kind: DocKind::Post,
+            text: "编辑后的标题",
+        });
         engine.ingest_document(edited).await.unwrap();
 
         let docs = storage.list_peer_top_documents(peer_id, 100).await.unwrap();
