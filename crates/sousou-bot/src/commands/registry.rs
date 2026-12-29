@@ -13,18 +13,25 @@ use crate::flows::{CommandCopy, CommandSpec, FlowDef};
 
 /// 新模型的命令声明（§1 ②）。§11 步骤 3 起一条一条加。
 pub fn commands() -> Vec<CommandSpec> {
-    vec![crate::commands::help::command()]
+    vec![
+        crate::commands::help::command(),
+        crate::commands::report::command(),
+    ]
 }
 
 /// 新模型的流程骨架（§1 ③）。
 pub fn flows() -> Vec<FlowDef> {
-    vec![crate::commands::help::flow()]
+    vec![
+        crate::commands::help::flow(),
+        crate::commands::report::flow(),
+    ]
 }
 
 /// 新模型的话术默认值（§3）。
 pub fn copies() -> BTreeMap<String, CommandCopy> {
     let mut out = BTreeMap::new();
     out.insert("help".to_string(), crate::commands::help::copy());
+    out.insert("report".to_string(), crate::commands::report::copy());
     out
 }
 
@@ -43,8 +50,9 @@ mod tests {
     #[test]
     fn registry_builds_with_the_first_command() {
         let e = engine().expect("注册表必须能构建");
-        assert_eq!(e.commands().count(), 1);
+        assert_eq!(e.commands().count(), 2);
         assert!(e.first_outcome("help").is_some());
+        assert!(e.first_outcome("report").is_some());
     }
 
     #[test]

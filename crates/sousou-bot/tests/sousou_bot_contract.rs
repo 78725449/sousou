@@ -10,3 +10,6 @@ mod command_flow_start_flow;
 
 #[path = "sousou_bot_contract/command_flow_help.rs"]
 mod command_flow_help;
+
+#[path = "sousou_bot_contract/command_flow_report.rs"]
+mod command_flow_report;

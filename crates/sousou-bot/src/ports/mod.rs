@@ -3,10 +3,12 @@
 //! 流程只通过这些中性端口拿依赖：**拿不到 Telegram 对象**（没有 `Message` /
 //! `CallbackQuery` / `chat_id` / `message_id`）。
 //!
-//! 地基阶段只放**假端口**（测试用）+ 端口 trait 的最小形状。
+//! 真端口（storage / search / payment）在后续步骤接入；测试用 `FakePort`。
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use async_trait::async_trait;
 use serde_json::Value;
 
 /// 动作执行结果（中性）：只表达「做了什么」，不表达「发什么消息」。
@@ -14,21 +16,64 @@ use serde_json::Value;
 pub struct PortResult {
     /// 结果数据（读类动作的返回值；写给 render 层去展示）。
     pub data: BTreeMap<String, Value>,
+    /// 是否失败（失败原因不入数据，只做流程分支用）。
+    pub failed: bool,
+}
+
+impl PortResult {
+    pub fn ok(data: BTreeMap<String, Value>) -> Self {
+        Self { data, failed: false }
+    }
+
+    pub fn failed() -> Self {
+        Self { data: BTreeMap::new(), failed: true }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.data.get(key)
+    }
 }
 
 /// 一个可被流程 `Call` 调用的动作端口。
-///
-/// 真实实现（storage / search / payment）在后续步骤接入；地基阶段用 `FakePort`。
+#[async_trait]
 pub trait ActionPort: Send + Sync {
     /// 动作 id（`ActionId` 字符串，如 `search.query`）。
     fn action_id(&self) -> &str;
     /// 副作用等级（§6 编译期约束 3）。
     fn effect(&self) -> sousou_core::flow::FlowEffect;
     /// 执行（中性入参 → 中性结果）。
-    fn call(&self, inputs: &BTreeMap<String, Value>) -> PortResult;
+    async fn call(&self, inputs: &BTreeMap<String, Value>) -> PortResult;
 }
 
-/// 假端口：记录调用、返回预置结果；不碰任何 IO。
+/// 端口注册表：按 `action_id` 找端口（流程 `Call` 步用）。
+#[derive(Default, Clone)]
+pub struct PortRegistry {
+    ports: BTreeMap<String, Arc<dyn ActionPort>>,
+}
+
+impl PortRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, port: Arc<dyn ActionPort>) {
+        self.ports.insert(port.action_id().to_string(), port);
+    }
+
+    pub fn get(&self, action_id: &str) -> Option<&Arc<dyn ActionPort>> {
+        self.ports.get(action_id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.ports.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ports.is_empty()
+    }
+}
+
+/// 假端口：返回预置结果；不碰任何 IO。
 #[derive(Debug)]
 pub struct FakePort {
     action: String,
@@ -49,8 +94,14 @@ impl FakePort {
         self.result.data.insert(key.to_string(), value);
         self
     }
+
+    pub fn failing(mut self) -> Self {
+        self.result.failed = true;
+        self
+    }
 }
 
+#[async_trait]
 impl ActionPort for FakePort {
     fn action_id(&self) -> &str {
         &self.action
@@ -60,7 +111,7 @@ impl ActionPort for FakePort {
         self.effect
     }
 
-    fn call(&self, _inputs: &BTreeMap<String, Value>) -> PortResult {
+    async fn call(&self, _inputs: &BTreeMap<String, Value>) -> PortResult {
         self.result.clone()
     }
 }
@@ -70,12 +121,22 @@ mod tests {
     use super::*;
     use sousou_core::flow::FlowEffect;
 
-    #[test]
-    fn fake_port_returns_its_data() {
+    #[tokio::test]
+    async fn fake_port_returns_its_data() {
         let port = FakePort::new("search.query", FlowEffect::Read).with_data("hits", Value::from(3));
         assert_eq!(port.action_id(), "search.query");
         assert_eq!(port.effect(), FlowEffect::Read);
-        let out = port.call(&BTreeMap::new());
-        assert_eq!(out.data.get("hits"), Some(&Value::from(3)));
+        let out = port.call(&BTreeMap::new()).await;
+        assert_eq!(out.get("hits"), Some(&Value::from(3)));
+        assert!(!out.failed);
+    }
+
+    #[tokio::test]
+    async fn port_registry_finds_by_action_id() {
+        let mut reg = PortRegistry::new();
+        reg.register(Arc::new(FakePort::new("report.create", FlowEffect::Write)));
+        assert!(reg.get("report.create").is_some());
+        assert!(reg.get("nope").is_none());
+        assert_eq!(reg.len(), 1);
     }
 }

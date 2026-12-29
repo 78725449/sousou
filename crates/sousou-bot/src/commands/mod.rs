@@ -6,6 +6,7 @@
 // 新模型（「命令是主体」）的命令注册表：一条一条加（§11 步骤 3 起）。
 pub mod registry;
 pub mod help;
+pub mod report;
 
 use std::sync::OnceLock;
 use sousou_core::action::{CommandKind, EntryScope, EntryTarget, EntrypointSpec};
