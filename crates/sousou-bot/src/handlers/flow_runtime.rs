@@ -63,7 +63,7 @@ fn scope_for_chat(chat: &Chat) -> EntryScope {
 ///
 /// 一次命令 = 一条 session（§13.2）：开头 `start`，每步 `update`。
 /// `Show` 直接发屏；`Call` 调真端口（`handlers::action_ports`）直到 `Done` 或
-/// 落在 `Ask` / `Choose`（等用户下一条输入，见 `advance_with_input`）。
+/// 落在 `Ask` / `Choose`（等用户下一条输入，见 `try_advance_with_input`）。
 pub async fn try_handle_command(
     bot: &TgBot,
     ctx: &Ctx,
@@ -72,6 +72,19 @@ pub async fn try_handle_command(
     name: &str,
 ) -> Result<bool, teloxide::RequestError> {
     let scope = scope_for_chat(&msg.chat);
+    run_command(bot, ctx, msg.chat.id, scope, msg.chat.is_group(), uid, name).await
+}
+
+/// 在指定 chat/scope 里跑一条命令（`c:` 回调与 `/xxx` 共用）。
+pub async fn run_command(
+    bot: &TgBot,
+    ctx: &Ctx,
+    chat_id: ChatId,
+    scope: EntryScope,
+    is_group: bool,
+    uid: i64,
+    name: &str,
+) -> Result<bool, teloxide::RequestError> {
     if !handles(scope, name) {
         return Ok(false);
     }
@@ -80,10 +93,10 @@ pub async fn try_handle_command(
     };
     // 别名路由到正名（`/s` → `search`），后面的 flow 查找与 session.command 都用正名。
     let name = spec.name.clone();
-    if msg.chat.is_group() && spec.admin_only {
+    if is_group && spec.admin_only {
         // 管理员判定沿用旧实现（`is_chat_admin`），不在新引擎重复实现。
-        if !crate::handlers::is_chat_admin(bot, msg.chat.id, uid).await {
-            bot.send_message(msg.chat.id, "🔒 只有群主或管理员可以使用该命令。").await?;
+        if !crate::handlers::is_chat_admin(bot, chat_id, uid).await {
+            bot.send_message(chat_id, "🔒 只有群主或管理员可以使用该命令。").await?;
             return Ok(true);
         }
     }
@@ -93,7 +106,7 @@ pub async fn try_handle_command(
 
     let store = session_store(ctx);
     let menu_id = ctx.pinned_menu_id.unwrap_or(0);
-    let mut session = match store.start(menu_id, 0, uid, msg.chat.id.0, &name).await {
+    let mut session = match store.start(menu_id, 0, uid, chat_id.0, &name).await {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("flow session start failed: {e}");
@@ -106,8 +119,29 @@ pub async fn try_handle_command(
     };
     apply_run(&mut session, &run);
     let _ = store.update(&session).await;
-    drive(bot, ctx, msg.chat.id, &store, &mut session, run).await?;
+    drive(bot, ctx, chat_id, &store, &mut session, run).await?;
     Ok(true)
+}
+
+/// 按钮 `c:<command>` 回调：点按钮 = 触发那条命令的流程（§2）。
+///
+/// scope 判定：chat 是私聊 → `Bot`；群/频道用 `bot.get_chat` 的 `is_channel` 分。
+pub async fn handle_command_callback(
+    bot: &TgBot,
+    ctx: &Ctx,
+    chat_id: ChatId,
+    uid: i64,
+    command: &str,
+) -> Result<bool, teloxide::RequestError> {
+    let scope = if chat_id.0 > 0 {
+        EntryScope::Bot
+    } else if let Ok(chat) = bot.get_chat(chat_id).await {
+        if chat.is_channel() { EntryScope::Channel } else { EntryScope::Group }
+    } else {
+        EntryScope::Group
+    };
+    let is_group = chat_id.0 < 0;
+    run_command(bot, ctx, chat_id, scope, is_group, uid, command).await
 }
 
 /// 从当前 outcome 继续推进：`Show` 发屏；`Call` 调端口再推进；

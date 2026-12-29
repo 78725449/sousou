@@ -91,6 +91,17 @@ pub(crate) async fn handle_callback(
     if let Some(rest) = data.strip_prefix("v5p:") {
         return handle_menu_page(bot, q, ctx, rest).await;
     }
+    if let Some(rest) = data.strip_prefix("c:") {
+        // 新引擎按钮：点按钮 = 触发那条命令的流程（§2 ButtonBinding::Command）。
+        let chat_id = q
+            .regular_message()
+            .map(|m| m.chat.id)
+            .unwrap_or(ChatId(q.from.id.0 as i64));
+        let uid = q.from.id.0 as i64;
+        crate::handlers::flow_runtime::handle_command_callback(&bot, &ctx, chat_id, uid, rest).await?;
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    }
     if let Some(rest) = data.strip_prefix("mi:") {
         return crate::handlers::action_runtime::execute_interaction_callback(&bot, &q, &ctx, rest).await;
     }

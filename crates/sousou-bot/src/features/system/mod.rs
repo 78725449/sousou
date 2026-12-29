@@ -46,21 +46,29 @@ fn cancel_input_def() -> ActionDef {
     }
 }
 
+/// `/cancel`：取消当前 `(user_id, chat_id)` 的 active flow 会话（§13.2）。
+///
+/// 旧模型里这里清的是 `PendingActionSessions`（内存态 + KV 镜像）；新模型
+/// 会话只在 `session` 表（`FlowSessionStore`），取消 = 把 active 置 `cancelled`。
 fn cancel_input<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        // S-2：内存 miss 时回源 storage KV，否则重启/换节点后取消拿不到 prompt 消息 id。
-        let storage = env.ctx.action_sessions().storage().cloned();
-        let prompt_id = env.ctx.action_sessions().get_or_load(storage.as_deref(), env.uid).await
-            .map(|s| s.session.prompt_message_id)
-            .filter(|id| *id > 0);
-        env.ctx.action_sessions().remove_persisted(env.uid).await;
         if env.preview() {
             return ActionOutcome::Ack;
         }
-        let text = "已取消当前输入。".to_string();
-        match prompt_id {
-            Some(prompt_id) => ActionOutcome::EditPromptText { prompt_id, text },
-            None => ActionOutcome::Text("当前没有待取消的输入。".into()),
+        let Some(chat_id) = env.chat_id else {
+            return ActionOutcome::Text("当前没有待取消的输入。".into());
+        };
+        match env
+            .ctx
+            .storage()
+            .cancel_active_flow_sessions(env.uid, chat_id)
+            .await
+        {
+            Ok(()) => ActionOutcome::Toast { text: "已取消当前输入。".into() },
+            Err(e) => {
+                tracing::warn!("cancel flow session failed: {e}");
+                ActionOutcome::Toast { text: "⚠️ 取消失败，请稍后重试。".into() }
+            }
         }
     })
 }
