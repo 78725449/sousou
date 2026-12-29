@@ -132,6 +132,19 @@ pub(super) async fn handle_message(
         }
     }
 
+    // 新引擎：若该用户有一条 active 的 flow 会话正停在 Ask/Choose，这条消息就是输入。
+    if !trimmed.starts_with('/') {
+        if let Some(user_id) = uid {
+            if crate::handlers::flow_runtime::try_advance_with_input(
+                &bot, &ctx, &msg, user_id, trimmed,
+            )
+            .await?
+            {
+                return Ok(());
+            }
+        }
+    }
+
     // 统一输入态（ActionPrompt）：等待用户下一条消息完成输入。
     if !is_group {
         if let Some(user_id) = uid {
@@ -406,6 +419,13 @@ pub(super) async fn handle_message(
 
     if trimmed.starts_with('/') {
         let name = command_head(trimmed).trim_start_matches('/').to_ascii_lowercase();
+        // 新引擎（docs/command-subject-contract.md §11 步骤 6 前的地基）：
+        // 注册表能查到的命令先交给 flow 引擎；查不到再回落到旧分发。
+        if let Some(user_id) = uid {
+            if crate::handlers::flow_runtime::try_handle_command(&bot, &ctx, &msg, user_id, &name).await? {
+                return Ok(());
+            }
+        }
         let spec = if is_group {
             crate::commands::find_for_scope(&name, crate::commands::CommandScope::GroupAdmin)
                 .or_else(|| crate::commands::find_for_scope(&name, crate::commands::CommandScope::GroupMember))

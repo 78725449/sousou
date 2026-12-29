@@ -254,3 +254,40 @@ fn merged_inputs_flattens_session_steps_for_call() {
     assert_eq!(m.get("amount"), Some(&serde_json::json!(100)), "对象值要展开到顶层");
     assert_eq!(m.get("confirm"), Some(&serde_json::json!(true)));
 }
+
+/// S4：别名路由（§1「别名只参与路由」）——`/s`、`/so` 解析到 `search`。
+#[test]
+fn alias_resolves_to_the_canonical_command_in_scope() {
+    let e = engine();
+    let by_alias = e
+        .resolve_in_scope(EntryScope::Group, "s")
+        .expect("别名 s 应解析到 search");
+    assert_eq!(by_alias.name, "search");
+    let by_alias2 = e
+        .resolve_in_scope(EntryScope::Group, "so")
+        .expect("别名 so 应解析到 search");
+    assert_eq!(by_alias2.name, "search");
+    // 正名照旧
+    assert_eq!(
+        e.resolve_in_scope(EntryScope::Group, "search").map(|c| c.name.as_str()),
+        Some("search")
+    );
+    // 别名只在它注册的那个 scope 生效；别的 scope 查不到。
+    assert!(e.resolve_in_scope(EntryScope::Bot, "s").is_none());
+    // 未知名 → None
+    assert!(e.resolve_in_scope(EntryScope::Bot, "nope").is_none());
+}
+
+/// S4：`flow_runtime::handles` 的分发判据——只有注册表里查得到的命令才归新引擎。
+#[test]
+fn flow_runtime_handles_only_registered_commands() {
+    use sousou_bot::handlers::flow_runtime::handles;
+    assert!(handles(EntryScope::Bot, "help"));
+    assert!(handles(EntryScope::Bot, "report"));
+    assert!(handles(EntryScope::Group, "warn"));
+    assert!(handles(EntryScope::Group, "config"));
+    assert!(handles(EntryScope::Channel, "config"));
+    assert!(handles(EntryScope::Group, "s"), "别名也算接管");
+    assert!(!handles(EntryScope::Bot, "warn"), "群命令不该在私聊接管");
+    assert!(!handles(EntryScope::Bot, "nope"));
+}

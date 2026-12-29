@@ -72,6 +72,34 @@ pub fn render_welcome(text: &str, rows: &[NavButton]) -> Screen {
     welcome_screen(text, &welcome_buttons(rows))
 }
 
+/// `Screen` → Telegram 内联键盘（**唯一**把屏幕按钮变成 teloxide 对象的地方）。
+///
+/// 绑定只有两种（§2）：`Command` 生成回调数据 `c:<command>`（由 entry 层解回命令名），
+/// `Url` 直接发外链按钮；没有按钮 → `None`（不挂 reply_markup）。
+pub fn screen_buttons(screen: &Screen) -> Option<teloxide::types::InlineKeyboardMarkup> {
+    use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
+    if screen.buttons.is_empty() {
+        return None;
+    }
+    let mut row: Vec<InlineKeyboardButton> = Vec::new();
+    for b in &screen.buttons {
+        match &b.binding {
+            ButtonBinding::Url { url } => {
+                if let Ok(parsed) = url.parse() {
+                    row.push(InlineKeyboardButton::url(b.label.clone(), parsed));
+                }
+            }
+            ButtonBinding::Command { command } => {
+                row.push(InlineKeyboardButton::callback(b.label.clone(), format!("c:{command}")));
+            }
+        }
+    }
+    if row.is_empty() {
+        return None;
+    }
+    Some(InlineKeyboardMarkup::new(vec![row]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

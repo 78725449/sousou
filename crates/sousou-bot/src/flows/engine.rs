@@ -73,6 +73,25 @@ impl FlowEngine {
         self.commands.get(&(scope_key(scope), name.to_string()))
     }
 
+    /// 按 `(scope, name-or-alias)` 查（§1：「别名只参与路由」）。
+    ///
+    /// 先按 name 精确命中；未命中再扫描该 scope 下每条命令的 `aliases`。
+    pub fn resolve_in_scope(
+        &self,
+        scope: sousou_core::flow::EntryScope,
+        name: &str,
+    ) -> Option<&CommandSpec> {
+        if let Some(c) = self.command_in_scope(scope, name) {
+            return Some(c);
+        }
+        let key = scope_key(scope);
+        self.commands
+            .iter()
+            .filter(|((s, _), _)| *s == key)
+            .map(|(_, c)| c)
+            .find(|c| c.aliases.iter().any(|a| a == name))
+    }
+
     /// 某个 scope 的全部命令（编排页左列按 scope 过滤用，§10）。
     pub fn commands_in_scope(
         &self,
