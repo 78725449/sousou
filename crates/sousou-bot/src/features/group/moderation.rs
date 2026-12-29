@@ -247,8 +247,8 @@ mod tests {
         let non_admin = MockMod { admin: false, muted: std::sync::Mutex::new(None) };
         let env = ActionEnv {
             ctx: &ctx, uid: 42, display_name: "tester", chat_id: Some(-100),
-            in_private_chat: false, page_id: None, button_id: None,
-            origin_page_id: None, origin_region_key: None, message_id: Some(10),
+            in_private_chat: false,
+            message_id: Some(10),
             reply_to_message_id: Some(9), reply_to_user_id: Some(77),
             reward: &reward, channel_ops: None, moderation: Some(&non_admin),
         };

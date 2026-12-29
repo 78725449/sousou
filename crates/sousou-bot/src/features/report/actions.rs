@@ -72,7 +72,7 @@ mod tests {
     use crate::actions::RewardCheckPort;
     use crate::features::test_support::{test_ctx, NoReward};
     fn env<'a>(ctx: &'a crate::context::BotRuntimeContext, reward: &'a dyn RewardCheckPort) -> ActionEnv<'a> {
-        ActionEnv { ctx, uid: 42, display_name: "tester", chat_id: Some(42), in_private_chat: true, page_id: None, button_id: None, origin_page_id: None, origin_region_key: None, message_id: None, reply_to_message_id: None, reply_to_user_id: None, moderation: None, reward, channel_ops: None }
+        ActionEnv { ctx, uid: 42, display_name: "tester", chat_id: Some(42), in_private_chat: true, message_id: None, reply_to_message_id: None, reply_to_user_id: None, moderation: None, reward, channel_ops: None }
     }
 
     #[tokio::test]

@@ -77,16 +77,13 @@ pub(crate) async fn execute_action_callback(
             chat_id: Some(chat_id.0),
             in_private_chat,
             channel_ops: Some(&channel_ops),
-            origin_page_id: None,
-            origin_region_key: None,
-            origin_button_id: None,
             message_id: message.map(|m| m.id.0),
             reply_to_message_id: None,
             moderation: Some(&moderation),
         },
     );
     let outcome = crate::compose::registry().execute(action_id, &env, input).await;
-    deliver_callback(bot, q, ctx, action_id, outcome, None, None).await
+    deliver_callback(bot, q, ctx, action_id, outcome).await
 }
 
 /// Execute a MenuDoc `mi:<token>` interaction (action invocation or region continuation).
@@ -111,9 +108,6 @@ pub(crate) async fn execute_interaction_callback(
         actions::InteractionPayload::ActionInvocation {
             action_id,
             inputs,
-            origin_page_id,
-            origin_region_key,
-            origin_button_id,
             ..
         } => {
             let mut input = ActionInput::empty();
@@ -133,19 +127,13 @@ pub(crate) async fn execute_interaction_callback(
                     chat_id: Some(chat_id.0),
                     in_private_chat,
                     channel_ops: Some(&channel_ops),
-                    origin_page_id: origin_page_id.as_deref(),
-                    origin_region_key: origin_region_key.as_deref(),
-                    origin_button_id: origin_button_id.as_deref(),
                     message_id: message.map(|m| m.id.0),
                     reply_to_message_id: None,
                     moderation: Some(&moderation),
                 },
             );
             let outcome = crate::compose::registry().execute(&action_id, &env, input).await;
-            deliver_callback(
-                bot, q, ctx, &action_id, outcome,
-                origin_page_id.as_deref(), origin_region_key.as_deref(),
-            ).await
+            deliver_callback(bot, q, ctx, &action_id, outcome).await
         }
         actions::InteractionPayload::RegionContinuation { .. } => {
             // 旧模型：按 `page_id` 重渲分区（`menu::runtime`）；页面已删（§11 步骤 6）。
@@ -188,9 +176,6 @@ pub(crate) async fn execute_action_message(
             chat_id: Some(msg.chat.id.0),
             in_private_chat: msg.chat.is_private(),
             channel_ops: Some(&channel_ops),
-            origin_page_id: None,
-            origin_region_key: None,
-            origin_button_id: None,
             message_id: Some(msg.id.0),
             reply_to_message_id: msg.reply_to_message().map(|m| m.id.0),
             moderation: Some(&moderation),

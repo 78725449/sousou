@@ -320,7 +320,6 @@ pub async fn preview_action_outcome(
     let reward = PreviewReward;
     let env = crate::actions::ActionEnv {
         ctx: &ctx, uid: req.uid, display_name: &req.display_name, chat_id: Some(req.uid), in_private_chat: true,
-        page_id, button_id: None, origin_page_id: page_id, origin_region_key: region_key,
         message_id: None, reply_to_message_id: None, reply_to_user_id: None,
         moderation: None, reward: &reward, channel_ops: None,
     };

@@ -21,12 +21,6 @@ pub enum InteractionPayload {
         action_id: String,
         #[serde(default)]
         inputs: BTreeMap<String, Value>,
-        #[serde(default)]
-        origin_page_id: Option<String>,
-        #[serde(default)]
-        origin_region_key: Option<String>,
-        #[serde(default)]
-        origin_button_id: Option<String>,
         uid: i64,
         chat_id: i64,
         expires_at_unix_ms: u64,
@@ -188,9 +182,6 @@ mod tests {
             InteractionPayload::ActionInvocation {
                 action_id: "view.refresh".into(),
                 inputs: BTreeMap::new(),
-                origin_page_id: Some("cmd:bot:start".into()),
-                origin_region_key: None,
-                origin_button_id: Some("btn:a".into()),
                 uid: 42,
                 chat_id: 99,
                 expires_at_unix_ms: 0,
@@ -212,9 +203,6 @@ mod tests {
             InteractionPayload::ActionInvocation {
                 action_id: "wallet.buy".into(),
                 inputs: BTreeMap::new(),
-                origin_page_id: Some("cmd:bot:wallet".into()),
-                origin_region_key: None,
-                origin_button_id: Some("btn:buy".into()),
                 uid: 7,
                 chat_id: 8,
                 expires_at_unix_ms: 0,

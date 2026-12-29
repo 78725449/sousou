@@ -393,10 +393,10 @@ mod tests {
             display_name: "tester",
             chat_id: Some(42),
             in_private_chat: true,
-            page_id: None,
-            button_id: None,
-            origin_page_id: None,
-            origin_region_key: None,
+           
+           
+           
+           
             message_id: None,
             reply_to_message_id: None,
             reply_to_user_id: None,

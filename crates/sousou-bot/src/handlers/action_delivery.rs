@@ -53,8 +53,6 @@ pub(crate) async fn deliver_callback(
     ctx: &BotRuntimeContext,
     action_id: &str,
     outcome: ActionOutcome,
-    origin_page_id: Option<&str>,
-    origin_region_key: Option<&str>,
 ) -> Result<(), teloxide::RequestError> {
     let chat_id = q.regular_message().map(|m| m.chat.id).unwrap_or(ChatId(q.from.id.0 as i64));
     let uid = q.from.id.0 as i64;
