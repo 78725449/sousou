@@ -40,7 +40,7 @@ pub trait ActionPort: Send + Sync {
     /// 动作 id（`ActionId` 字符串，如 `search.query`）。
     fn action_id(&self) -> &str;
     /// 副作用等级（§6 编译期约束 3）。
-    fn effect(&self) -> sousou_core::flow::FlowEffect;
+    fn effect(&self) -> sousou_core::flow::ActionEffect;
     /// 执行（中性入参 → 中性结果）。
     async fn call(&self, inputs: &BTreeMap<String, Value>) -> PortResult;
 }
@@ -77,12 +77,12 @@ impl PortRegistry {
 #[derive(Debug)]
 pub struct FakePort {
     action: String,
-    effect: sousou_core::flow::FlowEffect,
+    effect: sousou_core::flow::ActionEffect,
     result: PortResult,
 }
 
 impl FakePort {
-    pub fn new(action: &str, effect: sousou_core::flow::FlowEffect) -> Self {
+    pub fn new(action: &str, effect: sousou_core::flow::ActionEffect) -> Self {
         Self {
             action: action.to_string(),
             effect,
@@ -107,7 +107,7 @@ impl ActionPort for FakePort {
         &self.action
     }
 
-    fn effect(&self) -> sousou_core::flow::FlowEffect {
+    fn effect(&self) -> sousou_core::flow::ActionEffect {
         self.effect
     }
 
@@ -119,13 +119,13 @@ impl ActionPort for FakePort {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sousou_core::flow::FlowEffect;
+    use sousou_core::flow::ActionEffect;
 
     #[tokio::test]
     async fn fake_port_returns_its_data() {
-        let port = FakePort::new("search.query", FlowEffect::Read).with_data("hits", Value::from(3));
+        let port = FakePort::new("search.query", ActionEffect::Read).with_data("hits", Value::from(3));
         assert_eq!(port.action_id(), "search.query");
-        assert_eq!(port.effect(), FlowEffect::Read);
+        assert_eq!(port.effect(), ActionEffect::Read);
         let out = port.call(&BTreeMap::new()).await;
         assert_eq!(out.get("hits"), Some(&Value::from(3)));
         assert!(!out.failed);
@@ -134,7 +134,7 @@ mod tests {
     #[tokio::test]
     async fn port_registry_finds_by_action_id() {
         let mut reg = PortRegistry::new();
-        reg.register(Arc::new(FakePort::new("report.create", FlowEffect::Write)));
+        reg.register(Arc::new(FakePort::new("report.create", ActionEffect::Write)));
         assert!(reg.get("report.create").is_some());
         assert!(reg.get("nope").is_none());
         assert_eq!(reg.len(), 1);

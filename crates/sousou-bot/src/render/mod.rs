@@ -4,7 +4,7 @@
 //! teloxide 调用在后续步骤接入）。`flows` 不知道本模块存在。
 
 use sousou_core::flow::store::NavButton;
-use sousou_core::flow::ButtonBinding;
+use sousou_core::flow::{ButtonBinding, OwnerKind};
 
 /// 一屏：纯文本 + 一行按钮（单层，没有子页）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -32,12 +32,18 @@ pub fn screen_button_from_row(row: &NavButton) -> ScreenButton {
 
 /// 主页按钮：只取 `owner_kind = home` 的行（`command_step` 的按钮不属于主页）。
 pub fn home_buttons(rows: &[NavButton]) -> Vec<NavButton> {
-    rows.iter().filter(|b| b.owner_kind == "home").cloned().collect()
+    rows.iter()
+        .filter(|b| OwnerKind::parse(&b.owner_kind) == Some(OwnerKind::Home))
+        .cloned()
+        .collect()
 }
 
 /// 欢迎按钮：只取 `owner_kind = start_welcome` 的行。
 pub fn welcome_buttons(rows: &[NavButton]) -> Vec<NavButton> {
-    rows.iter().filter(|b| b.owner_kind == "start_welcome").cloned().collect()
+    rows.iter()
+        .filter(|b| OwnerKind::parse(&b.owner_kind) == Some(OwnerKind::StartWelcome))
+        .cloned()
+        .collect()
 }
 
 /// 主页屏幕：单层按钮列表（`owner_kind = home` 的 `nav_button` 行，已按 sort 排好）。

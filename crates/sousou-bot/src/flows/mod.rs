@@ -14,7 +14,7 @@ pub use engine::{explicit_next, step_outcome, FlowEngine};
 pub use runner::{advance_after_input, apply_run, call_inputs, call_port, is_waiting_step, run_first, run_from, step_copy, FlowRun};
 pub use sousou_core::flow::{
     AskStep, ButtonBinding, CallStep, ChooseStep, CommandCopy, CommandSpec, DoneStep, EntryKind,
-    FlowDef, FlowEffect, FlowOutcome, FlowScope, FlowStep, OverrideField, OverrideTarget, OwnerKind,
+    FlowDef, ActionEffect, FlowOutcome, EntryScope, FlowStep, OverrideField, OverrideTarget, OwnerKind,
     SessionStatus, ShowStep, StartStep, StepCopy,
 };
 pub use sousou_core::flow::store::{CommandFlowStore, FlowSession};

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use sousou_core::flow::{
-    AskStep, CallStep, CommandCopy, CommandSpec, DoneStep, FlowDef, FlowScope, FlowStep, StepCopy,
+    AskStep, CallStep, CommandCopy, CommandSpec, DoneStep, FlowDef, EntryScope, FlowStep, StepCopy,
 };
 
 pub const REPORT_CREATE_ACTION: &str = "report.create";
@@ -17,7 +17,7 @@ pub fn command() -> CommandSpec {
     CommandSpec {
         name: "report".into(),
         aliases: vec![],
-        scope: FlowScope::Bot,
+        scope: EntryScope::Bot,
         admin_only: false,
         description: "举报".into(),
         flow: "report.create".into(),

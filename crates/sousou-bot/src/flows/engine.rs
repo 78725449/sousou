@@ -26,6 +26,10 @@ impl FlowEngine {
     ) -> Result<Self, String> {
         let mut flow_map: BTreeMap<String, FlowDef> = BTreeMap::new();
         for f in flows {
+            // 启动期自检（§6）：step id 唯一、next 指向存在、Call 有 action。
+            if let Err(errors) = sousou_core::flow::validate_flow(&f) {
+                return Err(format!("flow `{}` 结构非法：{}", f.id, errors.join("；")));
+            }
             flow_map.insert(f.id.clone(), f);
         }
         let mut cmd_map: BTreeMap<String, CommandSpec> = BTreeMap::new();
@@ -112,7 +116,7 @@ pub fn explicit_next(step: &FlowStep) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sousou_core::flow::{FlowScope, ShowStep};
+    use sousou_core::flow::{EntryScope, ShowStep};
 
     fn help_flow() -> FlowDef {
         FlowDef {
@@ -125,7 +129,7 @@ mod tests {
         CommandSpec {
             name: "help".into(),
             aliases: vec![],
-            scope: FlowScope::Bot,
+            scope: EntryScope::Bot,
             admin_only: false,
             description: "帮助".into(),
             flow: "help.show".into(),
@@ -174,7 +178,7 @@ mod tests {
         let cmd = CommandSpec {
             name: "multi".into(),
             aliases: vec![],
-            scope: FlowScope::Bot,
+            scope: EntryScope::Bot,
             admin_only: false,
             description: "多步".into(),
             flow: "multi".into(),

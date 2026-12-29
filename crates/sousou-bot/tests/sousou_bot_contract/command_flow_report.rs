@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use sousou_bot::commands::registry;
 use sousou_bot::flows::runner::{
-    advance_after_input, call_port, run_first, step_copy,
+    advance_after_input, call_inputs, call_port, run_first, step_copy,
 };
 use sousou_bot::flows::FlowOutcome;
 use sousou_bot::ports::{FakePort, PortRegistry};
-use sousou_core::flow::FlowEffect;
+use sousou_core::flow::ActionEffect;
 use sousou_core::flow::FlowStep;
 use serde_json::Value;
 
@@ -29,7 +29,7 @@ fn report_flow_is_ask_call_done() {
     let engine = registry::engine().unwrap();
     let spec = engine.command("report").expect("/report 已注册");
     assert_eq!(spec.flow, "report.create");
-    assert_eq!(spec.scope, sousou_core::flow::FlowScope::Bot);
+    assert_eq!(spec.scope, sousou_core::flow::EntryScope::Bot);
 
     let flow = engine.flow_for_command("report").expect("report 的 flow 存在");
     assert_eq!(flow.steps.len(), 3);
@@ -50,24 +50,62 @@ fn scenario_report_asks_for_target() {
     assert!(!run.finished);
 }
 
-/// scenario 第 2 步：用户回输入 → 推进到 `Call { action: "report.create" }`。
+/// scenario 第 2 步：用户回输入 → 输入真的写进 `session.data` + 推进到 `Call`。
 #[test]
 fn scenario_report_advances_to_call_after_input() {
     let engine = registry::engine().unwrap();
-    let run = advance_after_input(&engine, "report", "ask_target").expect("有下一步");
+    let mut session = sousou_core::flow::store::FlowSession {
+        id: 1,
+        menu_id: 1,
+        revision_id: 1,
+        user_id: 42,
+        chat_id: 42,
+        command: "report".into(),
+        step_id: "ask_target".into(),
+        data: serde_json::json!({}),
+        status: "active".into(),
+        expires_at: chrono::Utc::now(),
+    };
+    let input = serde_json::json!({"target": "@badchan", "reason": "刷屏"});
+    let run = advance_after_input(&engine, &mut session, "ask_target", input.clone())
+        .expect("有下一步");
     assert_eq!(
         run.outcome,
         FlowOutcome::Call { action: "report.create".into() }
     );
     assert_eq!(run.step_id, "create");
     assert!(!run.finished);
+
+    // ★ 输入跨步：用户输入真的进了 session.data（按 step_id 存）。
+    assert_eq!(session.data.get("ask_target"), Some(&input));
+    let inputs = call_inputs(&session, "ask_target");
+    assert_eq!(inputs.get("target"), Some(&serde_json::json!("@badchan")));
+    assert_eq!(inputs.get("reason"), Some(&serde_json::json!("刷屏")));
+}
+
+/// 失败分支：没输入时 `call_inputs` 是空的（不会拿脏数据去调端口）。
+#[test]
+fn scenario_report_call_inputs_empty_without_input() {
+    let session = sousou_core::flow::store::FlowSession {
+        id: 1,
+        menu_id: 1,
+        revision_id: 1,
+        user_id: 42,
+        chat_id: 42,
+        command: "report".into(),
+        step_id: "create".into(),
+        data: serde_json::json!({}),
+        status: "active".into(),
+        expires_at: chrono::Utc::now(),
+    };
+    assert!(call_inputs(&session, "ask_target").is_empty());
 }
 
 /// scenario 第 3 步：调端口 → 推进到 `Done`；成功后流程结束。
 #[tokio::test]
 async fn scenario_report_call_port_then_done() {
     let engine = registry::engine().unwrap();
-    let ports = ports_with(FakePort::new("report.create", FlowEffect::Write).with_data("id", Value::from(7)));
+    let ports = ports_with(FakePort::new("report.create", ActionEffect::Write).with_data("id", Value::from(7)));
     let inputs = BTreeMap::new();
     let (run, result) = call_port(&engine, &ports, "report", "create", &inputs)
         .await
@@ -82,7 +120,7 @@ async fn scenario_report_call_port_then_done() {
 #[tokio::test]
 async fn failure_branch_port_failure_ends_at_the_call_step() {
     let engine = registry::engine().unwrap();
-    let ports = ports_with(FakePort::new("report.create", FlowEffect::Write).failing());
+    let ports = ports_with(FakePort::new("report.create", ActionEffect::Write).failing());
     let (run, result) = call_port(&engine, &ports, "report", "create", &BTreeMap::new())
         .await
         .expect("端口已注册");

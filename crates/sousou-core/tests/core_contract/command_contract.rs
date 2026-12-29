@@ -113,7 +113,7 @@ fn every_command_has_a_flow() {
 #[test]
 fn start_flow_steps_are_valid() {
     use sousou_core::flow::start::{validate_start_commands, validate_start_steps};
-    use sousou_core::flow::{CommandSpec, FlowScope, StartStep};
+    use sousou_core::flow::{CommandSpec, EntryScope, StartStep};
 
     // 结构规则：welcome 最前且唯一、home 最多一次、command 非空。
     assert!(validate_start_steps(&[StartStep::Welcome, StartStep::Home]).is_ok());
@@ -147,7 +147,7 @@ fn start_flow_steps_are_valid() {
     let bot = CommandSpec {
         name: "rank".into(),
         aliases: vec![],
-        scope: FlowScope::Bot,
+        scope: EntryScope::Bot,
         admin_only: false,
         description: "x".into(),
         flow: "rank.flow".into(),
@@ -157,7 +157,7 @@ fn start_flow_steps_are_valid() {
 
     let mut group = bot.clone();
     group.name = "warn".into();
-    group.scope = FlowScope::Group;
+    group.scope = EntryScope::Group;
     assert!(validate_start_commands(
         &[StartStep::Command { command: "warn".into() }],
         &[group]
@@ -275,4 +275,48 @@ fn every_flow_has_a_scenario() {
         missing.is_empty(),
         "这些 flow 在 tests/sousou_bot_contract 里没有 scenario（§6 约束 6：每条 flow 至少 1 条 scenario）：{missing:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// 流程骨架自检（`sousou_core::flow::validate::validate_flow`）
+// ---------------------------------------------------------------------------
+
+/// `validate_flow` 是 flow 结构的唯一自检实现：step id 唯一、`next` 指向存在、
+/// `Call` 有 action、`steps` 非空。`FlowEngine::new` 在启动期调它。
+#[test]
+fn validate_flow_catches_broken_skeletons() {
+    use sousou_core::flow::validate::validate_flow;
+    use sousou_core::flow::{AskStep, CallStep, FlowDef, FlowStep, ShowStep};
+
+    let ok = FlowDef {
+        id: "ok.flow".into(),
+        steps: vec![
+            FlowStep::Ask(AskStep { id: "a".into(), next: Some("b".into()) }),
+            FlowStep::Show(ShowStep { id: "b".into(), next: None }),
+        ],
+    };
+    assert!(validate_flow(&ok).is_ok());
+
+    let dup = FlowDef {
+        id: "dup.flow".into(),
+        steps: vec![
+            FlowStep::Show(ShowStep { id: "a".into(), next: None }),
+            FlowStep::Show(ShowStep { id: "a".into(), next: None }),
+        ],
+    };
+    assert!(validate_flow(&dup).is_err(), "step id 重复必须被拒");
+
+    let dangling = FlowDef {
+        id: "dangling.flow".into(),
+        steps: vec![FlowStep::Show(ShowStep { id: "a".into(), next: Some("nope".into()) })],
+    };
+    assert!(validate_flow(&dangling).is_err(), "next 指向不存在的 step 必须被拒");
+
+    let no_action = FlowDef {
+        id: "no_action.flow".into(),
+        steps: vec![FlowStep::Call(CallStep { id: "c".into(), action: String::new(), next: None })],
+    };
+    assert!(validate_flow(&no_action).is_err(), "Call 没有 action 必须被拒");
+
+    assert!(validate_flow(&FlowDef { id: "empty.flow".into(), steps: vec![] }).is_err());
 }

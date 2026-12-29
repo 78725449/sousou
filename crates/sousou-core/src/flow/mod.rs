@@ -9,22 +9,20 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+
 pub mod start;
 pub mod store;
+pub mod validate;
 
 pub use store::{
     CommandFlowStore, CopyOverride, FlowEntry, FlowRevision, FlowSession, NavButton,
 };
 pub use start::{bare_start_uses_start_flow, validate_start_commands, validate_start_steps};
+pub use validate::{is_terminal, validate_flow};
 
-/// 命令作用域（与旧 `EntryScope` 同义；新契约只认这三个）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FlowScope {
-    Bot,
-    Channel,
-    Group,
-}
+/// 唯一实现来自 `crate::action` / `crate::action::EntryScope`（不在这里再造一份）。
+pub use crate::action::{ActionEffect, EntryScope};
+
 
 /// 命令声明（§1「命令」）。
 ///
@@ -37,7 +35,7 @@ pub struct CommandSpec {
     /// 别名（只参与路由，不进菜单/命令投影）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
-    pub scope: FlowScope,
+    pub scope: EntryScope,
     /// 仅群/频道管理员可用。
     #[serde(default)]
     pub admin_only: bool,
@@ -160,16 +158,6 @@ pub struct StepCopy {
     pub hint: String,
 }
 
-/// 动作副作用等级（§6 编译期约束 3）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FlowEffect {
-    Read,
-    Write,
-    Payment,
-    External,
-}
-
 /// 中性结果（§6 编译期约束 4）：**不能**返回「我要发什么消息」这种形状。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -205,6 +193,25 @@ pub enum OwnerKind {
     CommandStep,
 }
 
+impl OwnerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OwnerKind::Home => "home",
+            OwnerKind::StartWelcome => "start_welcome",
+            OwnerKind::CommandStep => "command_step",
+        }
+    }
+    /// DB 文本 → 枚举；不认识返回 None（**不接受**未知字符串）。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "home" => Some(OwnerKind::Home),
+            "start_welcome" => Some(OwnerKind::StartWelcome),
+            "command_step" => Some(OwnerKind::CommandStep),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryKind {
@@ -212,6 +219,26 @@ pub enum EntryKind {
     ChatMenuButton,
     DeepLink,
     StartFlow,
+}
+
+impl EntryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EntryKind::CommandMenu => "command_menu",
+            EntryKind::ChatMenuButton => "chat_menu_button",
+            EntryKind::DeepLink => "deep_link",
+            EntryKind::StartFlow => "start_flow",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "command_menu" => Some(EntryKind::CommandMenu),
+            "chat_menu_button" => Some(EntryKind::ChatMenuButton),
+            "deep_link" => Some(EntryKind::DeepLink),
+            "start_flow" => Some(EntryKind::StartFlow),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -244,6 +271,24 @@ pub enum OverrideTarget {
     Button,
 }
 
+impl OverrideTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OverrideTarget::Command => "command",
+            OverrideTarget::Step => "step",
+            OverrideTarget::Button => "button",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "command" => Some(OverrideTarget::Command),
+            "step" => Some(OverrideTarget::Step),
+            "button" => Some(OverrideTarget::Button),
+            _ => None,
+        }
+    }
+}
+
 /// `copy_override.field`（§13.1）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -255,6 +300,32 @@ pub enum OverrideField {
     Placeholder,
     Hint,
     Label,
+}
+
+impl OverrideField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OverrideField::Description => "description",
+            OverrideField::EntryHint => "entry_hint",
+            OverrideField::Title => "title",
+            OverrideField::Prompt => "prompt",
+            OverrideField::Placeholder => "placeholder",
+            OverrideField::Hint => "hint",
+            OverrideField::Label => "label",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "description" => Some(OverrideField::Description),
+            "entry_hint" => Some(OverrideField::EntryHint),
+            "title" => Some(OverrideField::Title),
+            "prompt" => Some(OverrideField::Prompt),
+            "placeholder" => Some(OverrideField::Placeholder),
+            "hint" => Some(OverrideField::Hint),
+            "label" => Some(OverrideField::Label),
+            _ => None,
+        }
+    }
 }
 
 /// 启动编排的一个 step（§5.1）：welcome / command / home。

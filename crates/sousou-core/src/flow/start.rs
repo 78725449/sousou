@@ -4,7 +4,7 @@
 //! `scope=bot` 且非 `admin_only`），所以放在 core，`core_contract` 的守卫 11/16
 //! 可以直接测它们。
 
-use super::{CommandSpec, FlowScope, StartStep};
+use super::{CommandSpec, EntryScope, StartStep};
 
 /// 结构规则（§5.1 规则 1、§6 约束 11 前半）：
 /// - `welcome` 最多一条且必须在最前；
@@ -52,7 +52,7 @@ pub fn validate_start_commands(
         match commands.iter().find(|c| c.name == *command) {
             None => errors.push(format!("start_flow: 命令 `{command}` 不存在")),
             Some(spec) => {
-                if spec.scope != FlowScope::Bot {
+                if spec.scope != EntryScope::Bot {
                     errors.push(format!(
                         "start_flow: 命令 `{command}` 的 scope 是 {:?}，启动是私聊触发，必须 bot",
                         spec.scope

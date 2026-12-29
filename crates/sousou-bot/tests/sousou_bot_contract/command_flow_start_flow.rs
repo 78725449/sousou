@@ -20,7 +20,7 @@ use sousou_bot::entry::{
 use sousou_bot::render::{render_home, render_welcome};
 use sousou_bot::session::FlowSessionStore;
 use sousou_core::flow::store::{CommandFlowStore, FlowEntry, NavButton};
-use sousou_core::flow::{CommandSpec, FlowScope, StartStep};
+use sousou_core::flow::{CommandSpec, EntryScope, StartStep};
 use sousou_core::flow::start::bare_start_uses_start_flow;
 use sousou_storage::MemoryStorage;
 
@@ -28,7 +28,7 @@ fn bot_cmd(name: &str) -> CommandSpec {
     CommandSpec {
         name: name.into(),
         aliases: vec![],
-        scope: FlowScope::Bot,
+        scope: EntryScope::Bot,
         admin_only: false,
         description: "x".into(),
         flow: format!("{name}.flow"),
@@ -115,7 +115,7 @@ fn rule5_publish_validation() {
     assert!(errs.iter().any(|e| e.contains("不存在")), "{errs:?}");
 
     let mut group = bot_cmd("warn");
-    group.scope = FlowScope::Group;
+    group.scope = EntryScope::Group;
     let warn_plan = StartPlan::from_steps(vec![StartStep::Command { command: "warn".into() }]).unwrap();
     let errs = validate_start_flow(&warn_plan, &[group]).unwrap_err();
     assert!(errs.iter().any(|e| e.contains("scope")), "{errs:?}");

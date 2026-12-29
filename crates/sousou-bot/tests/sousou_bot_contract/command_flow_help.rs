@@ -14,7 +14,7 @@ fn help_is_registered_and_resolves() {
     let engine = registry::engine().expect("注册表可构建");
     let spec = engine.command("help").expect("/help 已注册");
     assert_eq!(spec.flow, "help.show");
-    assert_eq!(spec.scope, sousou_core::flow::FlowScope::Bot);
+    assert_eq!(spec.scope, sousou_core::flow::EntryScope::Bot);
     assert!(!spec.admin_only);
 
     let flow = engine.flow_for_command("help").expect("help 的 flow 存在");

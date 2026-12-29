@@ -47,17 +47,32 @@ pub fn run_first(engine: &FlowEngine, command: &str) -> Option<FlowRun> {
     Some(FlowRun { outcome, step_id, finished })
 }
 
-/// 把用户输入写进 `session.data`（按当前 step id 存）。
+/// 把用户输入写进 `session.data`（按当前 step id 存），再推进到下一步。
 ///
-/// 然后推进到下一步：返回「下一步的 outcome」。
-/// 如果当前步没有下一步 → `Finished`。
+/// `session.data` 形状：`{ "<step_id>": <输入> }`（多步各自一份，互不覆盖）。
+/// 返回「下一步的 outcome」；当前步没有下一步 → `None`。
 pub fn advance_after_input(
     engine: &FlowEngine,
-    command: &str,
+    session: &mut FlowSession,
     step_id: &str,
+    input: Value,
 ) -> Option<FlowRun> {
-    let next = engine.next_step_id(command, step_id)?;
-    run_from(engine, command, &next)
+    store_step_input(session, step_id, input);
+    let command = session.command.clone();
+    let next = engine.next_step_id(&command, step_id)?;
+    run_from(engine, &command, &next)
+}
+
+/// 把某一步的输入写进 `session.data`：`{ "<step_id>": <input> }`。
+///
+/// `data` 不是 object（脏数据）→ 重置成 object 再写。
+pub fn store_step_input(session: &mut FlowSession, step_id: &str, input: Value) {
+    if !session.data.is_object() {
+        session.data = serde_json::json!({});
+    }
+    if let Some(obj) = session.data.as_object_mut() {
+        obj.insert(step_id.to_string(), input);
+    }
 }
 
 /// 执行一个 `Call` 步：从 `PortRegistry` 找端口 → 调它 → 返回中性结果。
@@ -118,13 +133,22 @@ pub fn apply_run(session: &mut FlowSession, run: &FlowRun) {
     }
 }
 
-/// 给 `Call` 步准备输入：session.data 里的值（同名 key）优先。
-pub fn call_inputs(session: &FlowSession) -> BTreeMap<String, Value> {
+/// 给 `Call` 步准备输入：`session.data` 里「上一步存的输入」展平。
+///
+/// `data` 是 `{ "<step_id>": <input> }`；`Call` 需要的入参就是最近一步输入的
+/// 那份 object（若是 object），否则空。
+pub fn call_inputs(session: &FlowSession, step_id: &str) -> BTreeMap<String, Value> {
     session
         .data
-        .as_object()
+        .get(step_id)
+        .and_then(|v| v.as_object())
         .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default()
+}
+
+/// 上一步（`step_id` 之前那步）存的输入——`Call` 常要读它。
+pub fn previous_step_input(session: &FlowSession, step_id: &str) -> Option<Value> {
+    session.data.get(step_id).cloned()
 }
 
 /// 让 `FlowStep` 的显式 next 优先（供调用方决定分支）。

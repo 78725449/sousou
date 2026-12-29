@@ -324,21 +324,31 @@ start_flow[menu_id] = [ Step, Step, ... ]
 **依赖要分层**（单向、不许跳级）；**目录按域/命令垂直切**（feature-first）。
 
 ```
+crates/sousou-core/src/flow/       类型面（代码真源，纯数据）
+  mod.rs                CommandSpec / FlowDef / FlowStep / CommandCopy / FlowOutcome /
+                        ButtonBinding / OwnerKind / EntryKind / SessionStatus /
+                        OverrideTarget / OverrideField / StartStep
+                        （ActionEffect / EntryScope 复用 crate::action 的，不另造）
+  store.rs              五张表的行类型 + CommandFlowStore 端口
+  start.rs              start_flow 规则（welcome 最前唯一 / home 最多一次 / scope=bot）
+  validate.rs           validate_flow：step id 唯一、next 指向存在、Call 有 action
+
 crates/sousou-bot/src/
   entry/                 收 Telegram update → 解析成（命令 / 回调 / 输入）
+    mod.rs               StartPlan（启动编排校验）
+    start_flow.rs        start_flow 展开 / 读写 / 发布校验
   commands/
     mod.rs               唯一注册表：一张表列全 25 条（名字/别名/scope/flow；`/start` 不在内）
-    privacy.rs           小命令：单文件（一条命令 = 一个概念）
-    ads/                 复杂命令：目录
-      mod.rs             CommandSpec + 默认文案
-      flow.rs            步骤骨架 + 每步纯函数
-      tests.rs           scenario 测试（事件序列 → 效果序列）
+    help/                一条命令 = 一个目录
+      mod.rs             command() + flow() + copy()
+    report/              多步命令（Ask → Call → Done）
+      mod.rs             command() + flow() + copy()
   flows/                 通用引擎（不含任何具体命令）
-    engine.rs            跑 FlowDef、管 session、产 ActionOutcome
-    types.rs             FlowDef / FlowStep / ActionOutcome / ActionEffect
-  session/               会话存取（trait + 实现）
+    engine.rs            FlowEngine：命令→flow→outcome、next 推进
+    runner.rs            多步推进：run_first / advance_after_input / call_port
+  session/               会话存取（FlowSessionStore，TTL 600s）
   render/                唯一碰 Telegram 消息/键盘的地方
-  ports/                 窄端口 trait（storage / search / payment）
+  ports/                 窄端口 trait（ActionPort）+ PortRegistry + FakePort
 ```
 
 依赖方向：`entry → commands → flows → ports`；`render` 由 `entry` 调用来发消息；

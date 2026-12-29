@@ -86,7 +86,9 @@ pub async fn load_start_flow(
     menu_id: i64,
 ) -> sousou_core::Result<Option<Vec<StartStep>>> {
     let entries = store.list_entries(menu_id).await?;
-    let row = entries.iter().find(|e| e.kind == "start_flow");
+    let row = entries
+        .iter()
+        .find(|e| sousou_core::flow::EntryKind::parse(&e.kind) == Some(sousou_core::flow::EntryKind::StartFlow));
     let Some(row) = row else { return Ok(None) };
     let steps: Vec<StartStep> = serde_json::from_str(&row.ref_id)
         .map_err(|e| sousou_core::SousouError::Storage(format!("start_flow payload 无效：{e}")))?;
@@ -103,7 +105,7 @@ pub async fn save_start_flow(
         .map_err(|e| sousou_core::SousouError::Storage(format!("start_flow 序列化失败：{e}")))?;
     let row = sousou_core::flow::FlowEntry {
         menu_id,
-        kind: "start_flow".into(),
+        kind: sousou_core::flow::EntryKind::StartFlow.as_str().into(),
         ref_id: payload,
         published: true,
         sort: 0,
@@ -114,13 +116,13 @@ pub async fn save_start_flow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sousou_core::flow::{CommandSpec, FlowScope};
+    use sousou_core::flow::{CommandSpec, EntryScope};
 
     fn bot_cmd(name: &str) -> CommandSpec {
         CommandSpec {
             name: name.into(),
             aliases: vec![],
-            scope: FlowScope::Bot,
+            scope: EntryScope::Bot,
             admin_only: false,
             description: "x".into(),
             flow: format!("{name}.flow"),
@@ -158,7 +160,7 @@ mod tests {
         assert!(errs.iter().any(|e| e.contains("不存在")), "{errs:?}");
 
         let mut group = bot_cmd("warn");
-        group.scope = FlowScope::Group;
+        group.scope = EntryScope::Group;
         let plan = StartPlan::from_steps(vec![StartStep::Command { command: "warn".into() }]).unwrap();
         let errs = validate_start_flow(&plan, &[group]).unwrap_err();
         assert!(errs.iter().any(|e| e.contains("scope")), "{errs:?}");

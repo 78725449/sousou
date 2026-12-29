@@ -12,7 +12,7 @@ use sousou_bot::flows::FlowOutcome;
 use sousou_bot::render::{home_screen, welcome_screen};
 use sousou_bot::session::{FlowSessionStore, FLOW_SESSION_TTL_SECS};
 use sousou_core::flow::store::CommandFlowStore;
-use sousou_core::flow::{FlowDef, FlowScope, FlowStep, StartStep};
+use sousou_core::flow::{FlowDef, EntryScope, FlowStep, StartStep};
 use sousou_storage::MemoryStorage;
 
 /// 空库启动：内存存储（空库）能当 `CommandFlowStore` 用（地基阶段的最小验证）。
@@ -46,7 +46,7 @@ fn start_flow_with_placeholder_command() {
     let cmd = sousou_core::flow::CommandSpec {
         name: "placeholder".into(),
         aliases: vec![],
-        scope: FlowScope::Bot,
+        scope: EntryScope::Bot,
         admin_only: false,
         description: "占位".into(),
         flow: "placeholder.show".into(),

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use sousou_core::flow::{
-    CommandCopy, CommandSpec, FlowDef, FlowScope, FlowStep, ShowStep, StepCopy,
+    CommandCopy, CommandSpec, FlowDef, EntryScope, FlowStep, ShowStep, StepCopy,
 };
 
 /// 命令声明（§7 第 1 步）：只声明「我是谁、谁能用、我的流程是哪条」。
@@ -14,7 +14,7 @@ pub fn command() -> CommandSpec {
     CommandSpec {
         name: "help".into(),
         aliases: vec![],
-        scope: FlowScope::Bot,
+        scope: EntryScope::Bot,
         admin_only: false,
         description: "帮助".into(),
         flow: "help.show".into(),
