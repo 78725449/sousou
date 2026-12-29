@@ -312,19 +312,6 @@ pub(crate) fn valid_field_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
 }
 
-/// Runtime session contract for actions that must collect follow-up user
-/// messages. Only the action runtime and its own input handler interpret `step`
-/// and `partial_inputs`; no flow DSL is exposed to menu configuration.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PendingActionSession {
-    pub action_id: ActionId,
-    #[serde(default)]
-    pub step: String,
-    #[serde(default)]
-    pub partial_inputs: BTreeMap<String, Value>,
-    pub prompt_message_id: i32,
-    pub expires_at_unix_ms: u64,
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,19 +366,4 @@ mod tests {
         assert!(codes.contains(&"data_output_without_fields".to_string()));
     }
 
-    #[test]
-    fn pending_session_roundtrip() {
-        let session = PendingActionSession {
-            action_id: ActionId::new("wallet.withdraw.request"),
-            step: "collect_amount".into(),
-            partial_inputs: BTreeMap::from([("amount".into(), serde_json::json!(12.5))]),
-            prompt_message_id: 42,
-            expires_at_unix_ms: 1_800_000_000_000,
-        };
-        let raw = serde_json::to_string(&session).unwrap();
-        assert_eq!(
-            serde_json::from_str::<PendingActionSession>(&raw).unwrap(),
-            session
-        );
-    }
 }

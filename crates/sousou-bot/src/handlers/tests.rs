@@ -16,7 +16,6 @@ async fn test_ctx() -> BotRuntimeContext {
             profile_mode: BotProfileMode::FullAccess, companion_bot_username: None,
         },
         engine, group_prefixes: vec![], public_base_url: None, withdraw_min_cents: 0, payment: None,
-        action_sessions: Arc::new(crate::actions::PendingActionSessions::new()),
         group_card_seen: Arc::new(dashmap::DashMap::new()), bot_id: 0,
         brand: crate::brand::Brand::default(), owner_tg_uid: None,
         env_bot_usernames: Vec::new(), pinned_menu_id: None, preview: false,

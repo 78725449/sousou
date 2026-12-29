@@ -9,15 +9,15 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use serde_json::Value;
-use sousou_core::action::{ActionDef, ContractViolation, PendingActionSession};
+use sousou_core::action::{ActionDef, ContractViolation};
 use sousou_core::view::PageView;
 use sousou_core::ActionId;
 
 pub mod interaction;
-pub mod session;
+
 
 pub use interaction::{InteractionPayload, INTERACTION_TOKEN_TTL_MS};
-pub use session::{PendingActionSessions, StoredActionSession};
+
 
 pub const SESSION_TTL: Duration = Duration::from_secs(600);
 
@@ -125,48 +125,6 @@ impl ActionEnv<'_> {
     }
 }
 
-/// 需要用户补充输入时返回的通用提示；流程状态归动作自己的 handler。
-#[derive(Debug, Clone)]
-pub struct ActionPrompt {
-    pub text: String,
-    pub session: PendingActionSession,
-    pub cancel_label: Option<String>,
-}
-
-impl ActionPrompt {
-    pub fn new(
-        text: impl Into<String>,
-        action_id: impl Into<ActionId>,
-        step: impl Into<String>,
-        partial_inputs: BTreeMap<String, Value>,
-    ) -> Self {
-        Self {
-            text: text.into(),
-            session: PendingActionSession {
-                action_id: action_id.into(),
-                step: step.into(),
-                partial_inputs,
-                prompt_message_id: 0,
-                expires_at_unix_ms: 0,
-            },
-            cancel_label: Some("取消".into()),
-        }
-    }
-
-    pub fn without_cancel(mut self) -> Self {
-        self.cancel_label = None;
-        self
-    }
-
-    pub fn with_partial_input(
-        mut self,
-        key: impl Into<String>,
-        value: impl Into<Value>,
-    ) -> Self {
-        self.session.partial_inputs.insert(key.into(), value.into());
-        self
-    }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RefreshScope {
@@ -200,7 +158,6 @@ pub enum ActionOutcome {
     EditPromptText { prompt_id: i32, text: String },
     /// Send text to a private user; if Telegram refuses, send fallback to the current chat.
     PrivateText { user_id: i64, text: String, fallback: String },
-    Prompt(ActionPrompt),
     /// Refresh a result region or the body of the origin MenuDoc page.
     Refresh {
         scope: RefreshScope,
@@ -212,13 +169,9 @@ pub enum ActionOutcome {
 
 pub type ActionFuture<'a> = Pin<Box<dyn Future<Output = ActionOutcome> + Send + 'a>>;
 pub type ExecuteFn = for<'a> fn(&'a ActionEnv<'a>, ActionInput) -> ActionFuture<'a>;
-pub type InputFn =
-    for<'a> fn(&'a ActionEnv<'a>, &'a mut PendingActionSession, &'a str) -> ActionFuture<'a>;
-
 pub struct ActionEntry {
     pub def: ActionDef,
     pub execute: ExecuteFn,
-    pub input: Option<InputFn>,
 }
 
 pub struct ActionRegistry {
@@ -232,15 +185,6 @@ impl ActionRegistry {
     }
 
     pub fn register(&mut self, def: ActionDef, execute: ExecuteFn) {
-        self.register_with_input(def, execute, None);
-    }
-
-    pub fn register_with_input(
-        &mut self,
-        def: ActionDef,
-        execute: ExecuteFn,
-        input: Option<InputFn>,
-    ) {
         let issues = def.validate();
         self.violations.extend(issues.clone());
         if !issues.is_empty() {
@@ -254,7 +198,7 @@ impl ActionRegistry {
         }
         self.entries.insert(
             def.id.as_str().to_string(),
-            ActionEntry { def, execute, input },
+            ActionEntry { def, execute },
         );
     }
 
@@ -292,25 +236,6 @@ impl ActionRegistry {
         (entry.execute)(env, input).await
     }
 
-    pub async fn handle_input(
-        &self,
-        env: &ActionEnv<'_>,
-        session: &mut PendingActionSession,
-        text: &str,
-    ) -> ActionOutcome {
-        let Some(entry) = self.entries.get(session.action_id.as_str()) else {
-            return ActionOutcome::Toast {
-                text: "该输入流程已失效，请重新点击按钮。".into(),
-            };
-        };
-        if let Some(handler) = entry.input {
-            handler(env, session, text).await
-        } else if env.preview() {
-            ActionOutcome::Toast { text: format!("预览：动作 {} 不接受输入", session.action_id) }
-        } else {
-            ActionOutcome::Toast { text: "该动作不支持继续输入。".into() }
-        }
-    }
 }
 
 impl Default for ActionRegistry {

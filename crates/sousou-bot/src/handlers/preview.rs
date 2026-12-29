@@ -189,7 +189,6 @@ fn preview_context(req: &PreviewRequest) -> BotRuntimeContext {
         engine: req.engine.clone(), group_prefixes: vec![],
         public_base_url: req.public_base_url.clone(), withdraw_min_cents: 0,
         payment: req.payment.clone(),
-        action_sessions: Arc::new(crate::actions::PendingActionSessions::new()),
         group_card_seen: Arc::new(dashmap::DashMap::new()),
         bot_id: 0, brand: crate::brand::Brand::default(), owner_tg_uid: None,
         env_bot_usernames: Vec::new(), pinned_menu_id: req.menu_id, preview: true,
@@ -264,7 +263,6 @@ fn preview_action_outcome_from(outcome: crate::actions::ActionOutcome) -> MenuPr
         O::EditPromptText { text, .. } | O::PrivateText { text, .. } => MenuPreviewOutcome::Toast { text },
         O::Url { url, message } => MenuPreviewOutcome::Toast { text: message.unwrap_or_else(|| format!("预览：将打开 {url}")) },
         O::Data { rows, .. } => MenuPreviewOutcome::Toast { text: format!("查询完成：{} 条结果。", rows.len()) },
-        O::Prompt(prompt) => MenuPreviewOutcome::Prompt { text: prompt.text, cancel_label: prompt.cancel_label },
         O::Refresh { text, scope, inputs, .. } => {
             let (scope_name, region_key) = match scope {
                 crate::actions::RefreshScope::Body => ("body".to_string(), None),
@@ -481,17 +479,6 @@ mod preview_contract_tests {
         let toast = preview_action_outcome_from(crate::actions::ActionOutcome::Toast { text: "ok".into() });
         let v = serde_json::to_value(toast).unwrap();
         assert_eq!(v["kind"], "toast");
-        let prompt = preview_action_outcome_from(crate::actions::ActionOutcome::Prompt(crate::actions::ActionPrompt {
-            text: "请输入".into(),
-            cancel_label: Some("取消".into()),
-            session: sousou_core::action::PendingActionSession {
-                action_id: sousou_core::ids::ActionId::new("wallet.withdraw.request"),
-                step: "amount".into(), partial_inputs: Default::default(), prompt_message_id: 0, expires_at_unix_ms: 0,
-            },
-        }));
-        let v = serde_json::to_value(prompt).unwrap();
-        assert_eq!(v["kind"], "prompt");
-        assert_eq!(v["text"], "请输入");
         let refresh = preview_action_outcome_from(crate::actions::ActionOutcome::Refresh { scope: crate::actions::RefreshScope::Body, inputs: Default::default(), text: None });
         let refresh_json = serde_json::to_value(refresh).unwrap();
         assert_eq!(refresh_json["kind"], "refresh");

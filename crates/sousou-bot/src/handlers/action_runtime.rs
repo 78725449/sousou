@@ -22,8 +22,7 @@ use super::action_env::{env, EnvArgs, TgChannelOps, TgModeration, TgRewardCheck}
 
 // 投递与提示会话的入口：原路径转出，`handlers::action_runtime::XXX` 保持不变。
 pub(crate) use super::action_delivery::{
-    deliver_callback, deliver_message, send_prompt_for_message,
-    show_callback_action_page, try_handle_pending_input,
+    deliver_callback, deliver_message, show_callback_action_page,
 };
 
 

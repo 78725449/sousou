@@ -96,10 +96,6 @@ fn outcome_to_result(out: ActionOutcome) -> PortResult {
             data.insert("fallback".into(), Value::from(fallback));
             PortResult::ok(data)
         }
-        ActionOutcome::Prompt(p) => {
-            data.insert("prompt".into(), Value::from(p.text));
-            PortResult::ok(data)
-        }
         ActionOutcome::Refresh { scope, inputs, text } => {
             let scope_text = match &scope {
                 crate::actions::RefreshScope::Body => "body",

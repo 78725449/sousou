@@ -145,19 +145,6 @@ pub(super) async fn handle_message(
         }
     }
 
-    // 统一输入态（ActionPrompt）：等待用户下一条消息完成输入。
-    if !is_group {
-        if let Some(user_id) = uid {
-            if !trimmed.starts_with('/')
-                && crate::handlers::action_runtime::try_handle_pending_input(
-                    &bot, &ctx, &msg, user_id, trimmed,
-                )
-                .await?
-            {
-                return Ok(());
-            }
-        }
-    }
     // 公开群卡片顺手刷新（每群最多每 GROUP_CARD_REFRESH 一次），细节见 `message_group`。
     if is_group {
         refresh_group_card(&bot, &ctx, &msg).await;

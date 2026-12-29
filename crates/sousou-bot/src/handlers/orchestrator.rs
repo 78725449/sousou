@@ -157,15 +157,8 @@ pub(super) async fn clone_bot_flow(
     // 安全：先删除含 Token 的用户消息（失败不阻塞流程）。
     let _ = bot.delete_message(msg.chat.id, msg.id).await;
     let Some(token) = crate::sub_bot::extract_bot_token(raw_text) else {
-        let prompt = crate::actions::ActionPrompt::new(
-            crate::sub_bot::clone_prompt_text(&ctx.brand, &ctx.endpoint.username),
-            crate::features::clone::actions::CLONE_TOKEN_INPUT_ID,
-            "token",
-            std::collections::BTreeMap::new(),
-        );
-        let _ = crate::handlers::action_runtime::send_prompt_for_message(
-            bot, ctx, msg.chat.id, user_id, prompt,
-        ).await;
+        let text = crate::sub_bot::clone_prompt_text(&ctx.brand, &ctx.endpoint.username);
+        let _ = bot.send_message(msg.chat.id, text).await;
         return Ok(());
     };
 
@@ -182,22 +175,13 @@ pub(super) async fn clone_bot_flow(
     .await
     {
         Ok(inst) => {
-            ctx.action_sessions.remove_persisted(user_id).await;
             send_clone_success(&bot, &ctx, msg.chat.id, user_id, &token, &inst).await?;
         }
         Err(err) => {
             let fail = format!(
                 "❌ 克隆失败：{err}\n\n请重新发送有效的 Bot Token，或发送 /cancel 取消。"
             );
-            let prompt = crate::actions::ActionPrompt::new(
-                fail,
-                crate::features::clone::actions::CLONE_TOKEN_INPUT_ID,
-                "token",
-                std::collections::BTreeMap::new(),
-            );
-            let _ = crate::handlers::action_runtime::send_prompt_for_message(
-                bot, ctx, msg.chat.id, user_id, prompt,
-            ).await;
+            let _ = bot.send_message(msg.chat.id, fail).await;
         }
     }
     Ok(())

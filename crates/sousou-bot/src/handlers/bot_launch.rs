@@ -84,11 +84,6 @@ pub(super) async fn launch_bot_runtime(spec: BotLaunchSpec) {
         public_base_url: public_base_url.clone(),
         withdraw_min_cents,
         payment,
-        // S-2：运行时上下文绑定 storage，待续会话的内存快路径外再镜像到 KV
-        // （`action_session:{uid}`），进程重启后可恢复、多节点可共享。
-        action_sessions: Arc::new(crate::actions::PendingActionSessions::with_storage(
-            engine.storage.clone(),
-        )),
         group_card_seen: Arc::new(dashmap::DashMap::new()),
         bot_id,
         brand: brand.clone(),

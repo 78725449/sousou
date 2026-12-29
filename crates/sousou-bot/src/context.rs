@@ -21,8 +21,6 @@ pub struct BotRuntimeContext {
     pub public_base_url: Option<String>,
     pub withdraw_min_cents: i64,
     pub payment: Option<Arc<sousou_payments::PaymentService>>,
-    /// 通用动作待续输入会话：提现/充值等动作自身输入流程的状态。
-    pub action_sessions: Arc<crate::actions::PendingActionSessions>,
     /// Last time each public group's card was refreshed from live chat activity.
     pub group_card_seen: Arc<dashmap::DashMap<i64, std::time::Instant>>,
     /// Bot 自身数字 ID（启动时 getMe 缓存），写入搜索任务台账。
@@ -66,9 +64,6 @@ impl CapabilityContext for BotRuntimeContext {
     }
     fn owner_tg_uid(&self) -> Option<i64> {
         self.owner_tg_uid
-    }
-    fn action_sessions(&self) -> &Arc<crate::actions::PendingActionSessions> {
-        &self.action_sessions
     }
     fn group_prefixes(&self) -> &[String] {
         &self.group_prefixes
@@ -125,8 +120,6 @@ pub trait CapabilityContext: Send + Sync {
     fn companion_bot_username(&self) -> Option<&str>;
     /// 用户克隆 BOT 的受益人/所有者；系统级 BOT 为 None。
     fn owner_tg_uid(&self) -> Option<i64>;
-    /// 通用动作待续输入会话（提现/充值等输入流程）。
-    fn action_sessions(&self) -> &Arc<crate::actions::PendingActionSessions>;
     /// 群搜索触发前缀列表。
     fn group_prefixes(&self) -> &[String];
     /// 每个公开群最近一次卡片刷新时间。

@@ -375,7 +375,6 @@ mod tests {
             public_base_url: None,
             withdraw_min_cents: 1000,
             payment,
-            action_sessions: Arc::new(crate::actions::PendingActionSessions::new()),
             group_card_seen: Arc::new(dashmap::DashMap::new()),
             bot_id: 0,
             brand: crate::brand::Brand::default(),

@@ -23,7 +23,6 @@ pub(crate) async fn test_ctx(preview: bool) -> (BotRuntimeContext, Arc<MemorySto
         public_base_url: None,
         withdraw_min_cents: 0,
         payment: None,
-        action_sessions: Arc::new(crate::actions::PendingActionSessions::new()),
         group_card_seen: Arc::new(dashmap::DashMap::new()),
         bot_id: 0,
         brand: crate::brand::Brand::default(),
