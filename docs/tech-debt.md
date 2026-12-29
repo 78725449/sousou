@@ -102,7 +102,7 @@
 | ③ 窄端口 | `CapabilityContext::storage()` 新增为能力层唯一存储入口；features 里 `ctx.engine()` 从 64 → 2 处（只剩 `search()` / `build_peer_preview_for`）；守卫 `features_do_not_reach_through_engine`（白名单 2 文件，只减不增） | ✅ 2026-12-27 |
 | ③b 域子 trait | `StorageRepository` 已拆成 21 个域子 trait（另一窗口 `traits/storage/*`）；trait upcasting 实测可用（rustc 1.100），后续可让 `ctx.storage()` 返回具体域 trait | ⏳ 可选 |
 | ④ 中性结果 | `ActionOutcome` 12 个变体里 9 个是 Telegram 形状（生产 220 处引用，2026-12-28 实测）；`handlers/preview.rs` 已复制一份映射 | ⏳ 待做 |
-| ⑤ 会话字段抽象 | `ActionEnv` 的 `chat_id`(16) / `in_private_chat`(5) / `message_id` 等仍暴露给 features | ⏳ 待做 |
+| ⑤ 会话字段抽象 | 2026-12-30 已删旧页面字段（`page_id` / `button_id` / `origin_page_id` / `origin_region_key` + `InteractionPayload` 的 3 个 origin 字段，零读取）；剩 `chat_id` / `in_private_chat` / `message_id` / `reply_to_*` 仍暴露给 features | 🟡 部分（旧页面字段已清） |
 
 - **关联**：`docs/code-quality-standard.md` §3.6（能力插件三契约）、`docs/backend-layering-contract.md` §4.7。
 
