@@ -12,3 +12,6 @@ mod stage9_contract;
 
 #[path = "core_contract/architecture_layers.rs"]
 mod architecture_layers;
+
+#[path = "core_contract/command_contract.rs"]
+mod command_contract;
