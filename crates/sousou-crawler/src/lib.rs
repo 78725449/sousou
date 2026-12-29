@@ -14,7 +14,6 @@ mod discovery_sources;
 mod fetch_adapter;
 mod incremental_sync;
 mod mtproto_pool;
-mod resolver;
 mod scheduler;
 mod source_adapters;
 mod web_mirror;

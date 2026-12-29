@@ -128,7 +128,7 @@
 
 - **P0 基线保护**：R-01 golden tests · R-02 `VERTICAL_PROFILE` 默认 video · R-03 分支 `refactor/generalize`
 - **P1 泛化契约（行为不变）**：R-10 `VerticalProfile` trait · R-11 `SearchRequest` 去 `video_filter` 改 `facets` · R-12 管线阶段化 · R-13 索引入口 · R-14 `0008_generalize.sql` · R-15 `categories/facets` · R-16 bot 快捷筛选配置化
-- **P2 极搜业务模型**：R-20 `keywords/keyword_targets` · R-21 关键词权重进排序 · R-22 后台关键词/菜单/群管页面 · R-23 群内运营模块 · R-24 统一 `resolve_peer()`（t.me 卡片 → Bot API getChat → MTProto）· R-25 `search_logs` 扩列
+- **P2 极搜业务模型**：R-20 `keywords/keyword_targets` · R-21 关键词权重进排序 · R-22 后台关键词/菜单/群管页面 · R-23 群内运营模块 · R-24 ~~统一 `resolve_peer()`~~（2026-12-29 已删：与 `web_mirror` 卡片解析重复、无生产调用者）· R-25 `search_logs` 扩列
 - **P3 采集与分布式节点**：R-33 `tasks` 租约 + `collector_nodes` · R-34 `sousou-agent`；第三方搜索仅采集适配器，搜索时聚合已停用。
 - **P4 预留扩展缝**：R-40 outbox 事件 · R-41 `profile_version` · R-42 `resource_owner` + 能力权限 · R-43 指标/API 版本化 · R-44 `bot_instances.profile`
 
