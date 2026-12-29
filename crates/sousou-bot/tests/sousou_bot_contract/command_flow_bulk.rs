@@ -1,0 +1,167 @@
+//! §11 步骤 7 批量迁入的 23 条命令 scenario（群管 / 群成员 / 私聊杂项 / 原页面型）。
+//!
+//! 每条 flow 至少 1 条断言（守卫 6 扫本文件的 flow id 字面量）；不启动 bot、不连 Telegram。
+
+use sousou_bot::commands::registry;
+use sousou_bot::flows::engine::FlowEngine;
+use sousou_bot::flows::FlowOutcome;
+use sousou_core::flow::EntryScope;
+
+fn engine() -> FlowEngine {
+    registry::engine().expect("注册表可构建")
+}
+
+/// 23 条新 flow 的 id（与 `commands/` 表里的 `flow:` 字面量一一对应）。
+const FLOW_IDS: &[&str] = &[
+    // 群管 9
+    "group.moderation.warn",
+    "group.moderation.unwarn",
+    "group.moderation.warns",
+    "group.moderation.mute",
+    "group.moderation.unmute",
+    "group.moderation.ban",
+    "group.moderation.unban",
+    "group.moderation.kick",
+    "group.moderation.delete",
+    // 群成员 3
+    "group.member.verify.flow",
+    "group.member.mygroup.flow",
+    "search.query.flow",
+    // 私聊/群杂项 3
+    "bot.submit.create.flow",
+    "bot.system.cancel_input.flow",
+    "group.system.cancel_input.flow",
+    // 原页面型 8
+    "bot.hotkeys.show",
+    "bot.rank.show",
+    "bot.key.show",
+    "bot.invite.show",
+    "bot.recharge.show",
+    "bot.privacy.show",
+    "group.config.show",
+    "channel.config.show",
+];
+
+/// 每条 flow 都能在引擎里查到，且第一步产出一个非 Done 的 outcome。
+#[test]
+fn every_bulk_flow_resolves_to_a_first_outcome() {
+    let e = engine();
+    for id in FLOW_IDS {
+        let flow = e.flow(id).unwrap_or_else(|| panic!("flow `{id}` 不在引擎里"));
+        assert!(!flow.steps.is_empty(), "flow `{id}` 没有步骤");
+        assert!(
+            !matches!(sousou_bot::flows::engine::step_outcome(&flow.steps[0]), FlowOutcome::Done),
+            "flow `{id}` 第一步不该是 Done"
+        );
+    }
+}
+
+/// 群管 9 条：scope=Group、全部是 Call（群管动作）+ Done；admin_only 与旧表一致。
+#[test]
+fn group_moderation_commands_are_call_flows() {
+    let e = engine();
+    let cases = [
+        ("warn", true),
+        ("unwarn", true),
+        ("warns", false),
+        ("mute", true),
+        ("unmute", true),
+        ("ban", true),
+        ("unban", true),
+        ("kick", true),
+        ("del", true),
+    ];
+    for (name, admin_only) in cases {
+        let spec = e
+            .command_in_scope(EntryScope::Group, name)
+            .unwrap_or_else(|| panic!("群管命令 `{name}` 未注册"));
+        assert_eq!(spec.admin_only, admin_only, "{name}.admin_only");
+        let flow = e.flow_for_command_in_scope(EntryScope::Group, name).unwrap();
+        assert!(
+            matches!(
+                sousou_bot::flows::engine::step_outcome(&flow.steps[0]),
+                FlowOutcome::Call { .. }
+            ),
+            "{name} 第一步应为 Call"
+        );
+    }
+}
+
+/// 群成员 3 条：verify / mygroup 无别名；search 带别名 s / so。
+#[test]
+fn group_member_commands_and_search_aliases() {
+    let e = engine();
+    let search = e
+        .command_in_scope(EntryScope::Group, "search")
+        .expect("search 已注册");
+    assert_eq!(search.aliases, vec!["s".to_string(), "so".to_string()]);
+    assert!(e.command_in_scope(EntryScope::Group, "verify").is_some());
+    assert!(e.command_in_scope(EntryScope::Group, "mygroup").is_some());
+}
+
+/// 同名不同 scope：config（群 admin_only=true / 频道 false），cancel（私聊 / 群）各两条。
+#[test]
+fn same_name_different_scope_commands_both_exist() {
+    let e = engine();
+    let group_cfg = e.command_in_scope(EntryScope::Group, "config").unwrap();
+    let channel_cfg = e.command_in_scope(EntryScope::Channel, "config").unwrap();
+    assert!(group_cfg.admin_only);
+    assert!(!channel_cfg.admin_only);
+
+    assert!(e.command_in_scope(EntryScope::Bot, "cancel").is_some());
+    assert!(e.command_in_scope(EntryScope::Group, "cancel").is_some());
+    // 两条 cancel 的 flow 不同（bot.system.* vs group.system.*）
+    assert_ne!(
+        e.flow_for_command_in_scope(EntryScope::Bot, "cancel").unwrap().id,
+        e.flow_for_command_in_scope(EntryScope::Group, "cancel").unwrap().id
+    );
+}
+
+/// 原页面型 8 条：全部是 Show（一屏静态内容）+ Done，且每步有默认文案。
+#[test]
+fn page_derived_commands_are_show_flows_with_copy() {
+    let e = engine();
+    let cases: &[(EntryScope, &str)] = &[
+        (EntryScope::Bot, "hotkeys"),
+        (EntryScope::Bot, "rank"),
+        (EntryScope::Bot, "key"),
+        (EntryScope::Bot, "invite"),
+        (EntryScope::Bot, "recharge"),
+        (EntryScope::Bot, "privacy"),
+        (EntryScope::Group, "config"),
+        (EntryScope::Channel, "config"),
+    ];
+    for (scope, name) in cases {
+        let flow = e
+            .flow_for_command_in_scope(*scope, name)
+            .unwrap_or_else(|| panic!("{scope:?}/{name} 无 flow"));
+        assert!(
+            matches!(
+                sousou_bot::flows::engine::step_outcome(&flow.steps[0]),
+                FlowOutcome::Show { .. }
+            ),
+            "{name} 第一步应为 Show"
+        );
+        let copy = e
+            .copy_for_in_scope(*scope, name)
+            .unwrap_or_else(|| panic!("{scope:?}/{name} 无默认文案"));
+        let step = copy.steps.get("show").expect("show 步有默认文案");
+        assert!(!step.prompt.trim().is_empty(), "{name}.show.prompt 非空");
+    }
+}
+
+/// 23 条新命令都有默认文案（步进文案 key 用 `scope:name`）。
+#[test]
+fn every_bulk_flow_has_default_copy() {
+    let e = engine();
+    for id in FLOW_IDS {
+        assert!(e.flow(id).is_some(), "flow `{id}` 不在引擎里");
+        // 找到指向该 flow 的命令，检查它的 copy 存在。
+        let cmd = e.commands().find(|c| c.flow == *id).expect("flow 有命令");
+        assert!(
+            e.copy_for(&cmd.name).is_some(),
+            "`{}` 的 flow `{id}` 缺默认文案",
+            cmd.name
+        );
+    }
+}

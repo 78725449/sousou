@@ -11,9 +11,19 @@ use sousou_core::flow::{CommandCopy, CommandSpec, FlowDef, FlowOutcome, FlowStep
 /// 全部来自**代码**（`commands/flow_registry.rs`），不从 DB 读。
 #[derive(Debug, Default, Clone)]
 pub struct FlowEngine {
-    commands: BTreeMap<String, CommandSpec>,
+    /// `(scope, name) -> CommandSpec`（同一 name 可在不同 scope 各有一条：`config` 群/频道）。
+    commands: BTreeMap<(String, String), CommandSpec>,
     flows: BTreeMap<String, FlowDef>,
     copies: BTreeMap<String, CommandCopy>,
+}
+
+/// `EntryScope` 的稳定文本键（DB / map key 用）。
+fn scope_key(scope: sousou_core::flow::EntryScope) -> String {
+    match scope {
+        sousou_core::flow::EntryScope::Bot => "bot".into(),
+        sousou_core::flow::EntryScope::Group => "group".into(),
+        sousou_core::flow::EntryScope::Channel => "channel".into(),
+    }
 }
 
 impl FlowEngine {
@@ -32,18 +42,47 @@ impl FlowEngine {
             }
             flow_map.insert(f.id.clone(), f);
         }
-        let mut cmd_map: BTreeMap<String, CommandSpec> = BTreeMap::new();
+        let mut cmd_map: BTreeMap<(String, String), CommandSpec> = BTreeMap::new();
         for c in commands {
             if !flow_map.contains_key(&c.flow) {
                 return Err(format!("command `{}` 指向不存在的 flow `{}`", c.name, c.flow));
             }
-            cmd_map.insert(c.name.clone(), c);
+            let key = (scope_key(c.scope), c.name.clone());
+            if cmd_map.contains_key(&key) {
+                return Err(format!(
+                    "重复命令 `{}`（scope {} 各一条）",
+                    c.name,
+                    scope_key(c.scope)
+                ));
+            }
+            cmd_map.insert(key, c);
         }
         Ok(Self { commands: cmd_map, flows: flow_map, copies })
     }
 
+    /// 按名字查（`scope` 不限 —— 只在不重名时用；要按 scope 查用 `command_in_scope`）。
     pub fn command(&self, name: &str) -> Option<&CommandSpec> {
-        self.commands.get(name)
+        self.commands
+            .iter()
+            .find(|((_scope, n), _)| n == name)
+            .map(|(_, c)| c)
+    }
+
+    /// 按 `(scope, name)` 精确查（同名不同 scope 的正解：`config` 群 vs 频道）。
+    pub fn command_in_scope(&self, scope: sousou_core::flow::EntryScope, name: &str) -> Option<&CommandSpec> {
+        self.commands.get(&(scope_key(scope), name.to_string()))
+    }
+
+    /// 某个 scope 的全部命令（编排页左列按 scope 过滤用，§10）。
+    pub fn commands_in_scope(
+        &self,
+        scope: sousou_core::flow::EntryScope,
+    ) -> impl Iterator<Item = &CommandSpec> {
+        let key = scope_key(scope);
+        self.commands
+            .iter()
+            .filter(move |((s, _), _)| *s == key)
+            .map(|(_, c)| c)
     }
 
     pub fn commands(&self) -> impl Iterator<Item = &CommandSpec> {
@@ -51,7 +90,16 @@ impl FlowEngine {
     }
 
     pub fn flow_for_command(&self, name: &str) -> Option<&FlowDef> {
-        let spec = self.commands.get(name)?;
+        let spec = self.command(name)?;
+        self.flows.get(&spec.flow)
+    }
+
+    pub fn flow_for_command_in_scope(
+        &self,
+        scope: sousou_core::flow::EntryScope,
+        name: &str,
+    ) -> Option<&FlowDef> {
+        let spec = self.command_in_scope(scope, name)?;
         self.flows.get(&spec.flow)
     }
 
@@ -59,8 +107,18 @@ impl FlowEngine {
         self.flows.get(id)
     }
 
+    /// 某条命令的默认话术。key 是 `scope:name`（同 name 不同 scope 不冲突）。
     pub fn copy_for(&self, name: &str) -> Option<&CommandCopy> {
-        self.copies.get(name)
+        let spec = self.command(name)?;
+        self.copy_for_in_scope(spec.scope, name)
+    }
+
+    pub fn copy_for_in_scope(
+        &self,
+        scope: sousou_core::flow::EntryScope,
+        name: &str,
+    ) -> Option<&CommandCopy> {
+        self.copies.get(&format!("{}:{}", scope_key(scope), name))
     }
 
     /// 该命令第一步产出的中性结果。命令不存在 → `None`。

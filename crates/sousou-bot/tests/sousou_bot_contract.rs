@@ -16,3 +16,6 @@ mod command_flow_report;
 
 #[path = "sousou_bot_contract/command_flow_ads_order.rs"]
 mod command_flow_ads_order;
+
+#[path = "sousou_bot_contract/command_flow_bulk.rs"]
+mod command_flow_bulk;

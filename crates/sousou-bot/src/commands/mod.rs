@@ -8,6 +8,10 @@ pub mod registry;
 pub mod help;
 pub mod report;
 pub mod ads_order;
+pub mod group_moderation;
+pub mod group_member;
+pub mod bot_misc;
+pub mod bot_pages;
 
 use std::sync::OnceLock;
 use sousou_core::action::{CommandKind, EntryScope, EntryTarget, EntrypointSpec};

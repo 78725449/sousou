@@ -13,28 +13,43 @@ use crate::flows::{CommandCopy, CommandSpec, FlowDef};
 
 /// 新模型的命令声明（§1 ②）。§11 步骤 3 起一条一条加。
 pub fn commands() -> Vec<CommandSpec> {
-    vec![
+    let mut out = vec![
         crate::commands::help::command(),
         crate::commands::report::command(),
         crate::commands::ads_order::command(),
-    ]
+    ];
+    out.extend(crate::commands::group_moderation::commands());
+    out.extend(crate::commands::group_member::commands());
+    out.extend(crate::commands::bot_misc::commands());
+    out.extend(crate::commands::bot_pages::commands());
+    out
 }
 
 /// 新模型的流程骨架（§1 ③）。
 pub fn flows() -> Vec<FlowDef> {
-    vec![
+    let mut out = vec![
         crate::commands::help::flow(),
         crate::commands::report::flow(),
         crate::commands::ads_order::flow(),
-    ]
+    ];
+    out.extend(crate::commands::group_moderation::flows());
+    out.extend(crate::commands::group_member::flows());
+    out.extend(crate::commands::bot_misc::flows());
+    out.extend(crate::commands::bot_pages::flows());
+    out
 }
 
 /// 新模型的话术默认值（§3）。
 pub fn copies() -> BTreeMap<String, CommandCopy> {
     let mut out = BTreeMap::new();
-    out.insert("help".to_string(), crate::commands::help::copy());
-    out.insert("report".to_string(), crate::commands::report::copy());
-    out.insert("adsorder".to_string(), crate::commands::ads_order::copy());
+    // 话术 key 统一 `scope:name`（同 name 不同 scope 不冲突）。
+    out.insert("bot:help".to_string(), crate::commands::help::copy());
+    out.insert("bot:report".to_string(), crate::commands::report::copy());
+    out.insert("bot:adsorder".to_string(), crate::commands::ads_order::copy());
+    out.extend(crate::commands::group_moderation::copies());
+    out.extend(crate::commands::group_member::copies());
+    out.extend(crate::commands::bot_misc::copies());
+    out.extend(crate::commands::bot_pages::copies());
     out
 }
 
@@ -51,11 +66,27 @@ mod tests {
     use sousou_core::flow::StartStep;
 
     #[test]
-    fn registry_builds_with_the_first_command() {
+    fn registry_builds_with_all_commands() {
         let e = engine().expect("注册表必须能构建");
-        assert_eq!(e.commands().count(), 3);
+        // 26 条旧命令：3 条已迁（help/report/adsorder）+ 23 条步骤 7 迁入。
+        // 注意同名不同 scope 的：config（群+频道）、cancel（私聊+群）各算两条。
+        assert_eq!(e.commands().count(), 26);
         assert!(e.first_outcome("help").is_some());
         assert!(e.first_outcome("report").is_some());
+        assert!(e.first_outcome("adsorder").is_some());
+        // 同名不同 scope：两条都注册、且 scope 分开查。
+        assert!(e
+            .command_in_scope(sousou_core::flow::EntryScope::Group, "config")
+            .is_some());
+        assert!(e
+            .command_in_scope(sousou_core::flow::EntryScope::Channel, "config")
+            .is_some());
+        assert!(e
+            .command_in_scope(sousou_core::flow::EntryScope::Group, "cancel")
+            .is_some());
+        assert!(e
+            .command_in_scope(sousou_core::flow::EntryScope::Bot, "cancel")
+            .is_some());
     }
 
     #[test]

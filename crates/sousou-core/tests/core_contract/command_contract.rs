@@ -73,11 +73,15 @@ fn every_command_has_a_flow() {
     let mut referenced: Vec<String> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     for (_path, text) in &sources {
-        // 只把「flow 定义处」的 id 当声明：`FlowDef { id: "..." }` 与命令声明里的 `flow:`。
         for id in literals(text, "id") {
             declared.insert(id);
         }
         for flow in literals(text, "flow") {
+            // 表驱动模块（`flow: "x"` 表项 + `id: m.flow.into()`）：flow 字面量本身
+            // 就是声明（FlowDef 的 id 来自它，不是字面量），既引用也声明。
+            if text.contains("id: m.flow.into()") {
+                declared.insert(flow.clone());
+            }
             referenced.push(flow);
         }
         for name in literals(text, "name") {
