@@ -418,64 +418,15 @@ pub(super) async fn handle_message(
                 }
             }
         }
-        // 新引擎（docs/command-subject-contract.md §11 步骤 6 前的地基）：
-        // 注册表能查到的命令先交给 flow 引擎；查不到再回落到旧分发。
+        // 命令分发唯一走新引擎（docs/command-subject-contract.md §11 步骤 6）：
+        // `/xxx` → FlowEngine（按 scope + 别名查）→ flow 引擎跑 → render 发屏。
         if let Some(user_id) = uid {
             if crate::handlers::flow_runtime::try_handle_command(&bot, &ctx, &msg, user_id, &name).await? {
                 return Ok(());
             }
         }
-        let spec = if is_group {
-            crate::commands::find_for_scope(&name, crate::commands::CommandScope::GroupAdmin)
-                .or_else(|| crate::commands::find_for_scope(&name, crate::commands::CommandScope::GroupMember))
-        } else {
-            crate::commands::find_for_scope(&name, crate::commands::CommandScope::Private)
-        };
-        let Some(spec) = spec else {
-            if !is_group {
-                bot.send_message(msg.chat.id, "未识别的命令，发送 /start 查看菜单或直接发送关键词搜索。").await?;
-            }
-            return Ok(());
-        };
-        if is_group && spec.spec.admin_only {
-            let allowed = match uid {
-                Some(u) => is_chat_admin(&bot, msg.chat.id, u).await,
-                None => false,
-            };
-            if !allowed {
-                bot.send_message(msg.chat.id, "🔒 只有群主或管理员可以使用该命令。").await?;
-                return Ok(());
-            }
-        }
-        match spec.target() {
-            sousou_core::action::EntryTarget::Page { page_id } => {
-                let page = crate::menu::render_menu_page_in_chat(
-                    &ctx, uid.unwrap_or(0), &user_label(&msg), page_id.as_str(),
-                    Some(msg.chat.id.0), &std::collections::BTreeMap::new(),
-                ).await.unwrap_or_else(|| PageView::new("", "该命令还没有配置页面。"));
-                let (text, kb) = crate::render_frame::page_parts_tracked(&ctx, &actor, actor.entry_kind, &TrafficRef::default(), page).await;
-                bot.send_message(msg.chat.id, text)
-                    .parse_mode(ParseMode::Html)
-                    .reply_markup(kb)
-                    .await?;
-                if name == "start" && !is_group {
-                    let hint = crate::menu::start_hint_text(&ctx).await;
-                    if !hint.trim().is_empty() {
-                        bot.send_message(msg.chat.id, hint).await?;
-                    }
-                }
-            }
-            sousou_core::action::EntryTarget::Action { action_id } => {
-                let Some(user_id) = uid else { return Ok(()); };
-                let args = command_args(trimmed, &format!("/{name}")).unwrap_or("");
-                let input = crate::actions::ActionInput::empty().with("command_args", args.to_string());
-                crate::handlers::action_runtime::execute_action_message(
-                    crate::handlers::action_runtime::ActionMessageInvocation {
-                        bot: &bot, ctx: &ctx, msg: &msg, uid: user_id, display_name: &user_label(&msg),
-                        action_id: action_id.as_str(), input, edit_prompt_id: None,
-                    },
-                ).await?;
-            }
+        if !is_group {
+            bot.send_message(msg.chat.id, "未识别的命令，发送 /start 查看菜单或直接发送关键词搜索。").await?;
         }
         return Ok(());
     }
