@@ -70,3 +70,10 @@ mod trends;
 
 #[path = "storage_contract/user_profile.rs"]
 mod user_profile;
+
+/// 跨测试的 crawl 队列表锁（`crawl_queue` / `crawl_lease` 共用，TD-025）。
+///
+/// `requeue_stale_crawls` 是**全局**批处理（`UPDATE crawl_submissions ... WHERE processed_at <
+/// NOW() - interval`），会把其它测试刚 `finish` 的行也重新排队 —— 两个测试并发跑同一个 PG
+/// 库就会互抢。锁放在**根模块**（子模块用 `crate::CRAWL_QUEUE_LOCK`），全 crate 一份。
+pub static CRAWL_QUEUE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

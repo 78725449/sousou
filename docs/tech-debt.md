@@ -8,9 +8,8 @@
 | --- | --- |
 | 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-021、TD-022 |
 | 挂起 / 待外部条件 | TD-008、TD-009、TD-014、TD-015、TD-024 |
-| 偶发测试（见 §5.3） | TD-025 |
 | 已知边界（不修） | TD-011、TD-016 |
-| 已关闭归档 | TD-002、TD-003、TD-005、TD-007、TD-010、TD-013、TD-020、TD-023 |
+| 已关闭归档 | TD-002、TD-003、TD-005、TD-007、TD-010、TD-013、TD-020、TD-023、TD-025 |
 
 ## 一、待适配 / 待开发
 
@@ -193,9 +192,9 @@
 
 ## 四、偶发测试（见 verification-norm §5.3）
 
-## TD-025 两条 CI 偶发测试（crawl_queue / pipeline_golden）
+## TD-025 两条 CI 偶发测试（crawl_queue / pipeline_golden）（已修：2026-12-30）
 
-- **状态**：偶发（2026-12-30 登记，按 `docs/verification-norm.md` §5.3「偶发测试发现即记一行」）
+- **状态**：✅ 已修（2026-12-30）—— 两条都改了确定性根因，不是加容差/重跑
 - **位置**：
   - `crates/sousou-storage/tests/storage_contract/crawl_queue.rs::crawled_channels_are_refreshed_but_dead_ends_are_not`（第 69 行 `requeue_stale_crawls(0, 10_000) >= 1`，postgres 后端）
   - `crates/sousou-server/tests/server_contract/pipeline_golden.rs::golden_search_pipeline_safe_ios_and_next_page`（第 156 行浮点比较）
@@ -207,7 +206,10 @@
 - **可能原因**：
   - crawl_queue：`requeue_stale_crawls` 是**全局** `UPDATE crawl_submissions ... WHERE processed_at < NOW() - interval` 查询；storage_contract 的其它测试（`crawl_lease.rs`）也在同一 PG 库上并发跑 `requeue_stale_crawls(0, …)` → 抢先将测试刚 finish 的行 requeue 掉，令断言不满足。
   - pipeline_golden：浮点就近比较（无容差）。
-- **处理方向**：crawl_queue 给该测试的 `raw_target` 加唯一前缀隔离查询（或 `requeue_stale_crawls` 增加 target 过滤参数）；pipeline_golden 用容差断言。**本轮未修。**
+- **已修（2026-12-30）**：
+  - crawl_queue：在 `storage_contract.rs` 根模块加进程级 `CRAWL_QUEUE_LOCK: tokio::sync::Mutex<()>`，`crawl_queue::crawled_channels_are_refreshed_but_dead_ends_are_not` 与 `crawl_lease::refresh_requeue_resets_indexed_to_shallow_but_retries_failed_full_as_full` 各自 `lock().await` 串行（两测试都跑全局 `requeue_stale_crawls`，同库并发互抢行）。
+  - pipeline_golden：真根因是 `sousou-index/src/vector.rs` 的 fallback 余弦排序 `scored.sort_by(|a,b| b.0.total_cmp(&a.0))` 没有 tie-break——`fallback_mem` 是 `DashMap`（遍历顺序不定），**文本完全相同的转载文档** `msg:-3101:1` 与 `msg:-3104:1` 向量分数相等 → `vector_rank` 4/5 互换 → `rrf_base` 差 15×(1/64−1/65)=0.0036058，正好等于 CI 的 `0.920115−0.916509`。已加 `.then_with(|| a.1.doc_id.cmp(&b.1.doc_id))` 确定 tie-break。
+  - 验证：本地 `cargo test`/`nextest` 多次（fresh 进程）通过；**修前本地 12 次未复现**，按差值精确匹配判根因。
 
 
 

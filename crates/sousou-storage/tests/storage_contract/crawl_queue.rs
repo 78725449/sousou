@@ -46,6 +46,8 @@ async fn state_of(store: &Store, target: &str) -> Option<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn crawled_channels_are_refreshed_but_dead_ends_are_not() {
+    // `requeue_stale_crawls` 是全局批处理：与 crawl_lease 的同类用例串行（TD-025）。
+    let _cq = crate::CRAWL_QUEUE_LOCK.lock().await;
     for (name, store) in backends().await {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() % 1_000_000_000;
         let chan = format!("@refresh_chan_{nonce}");

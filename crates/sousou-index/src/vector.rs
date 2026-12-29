@@ -250,7 +250,13 @@ impl CandidateSource for HybridVectorStore {
             .filter(|(cos, _)| *cos > 0.25)
             .collect();
 
-        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // 确定性排序：先按相似度降序，**平分时按 doc_id 升序**。
+        // `fallback_mem` 是 DashMap（遍历顺序随进程哈希种子变），只比分数会让平分
+        // 候选的 `vector_rank` 跨进程漂移（TD-025：pipeline_golden 0.916509 vs 0.920115）。
+        scored.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| a.1.doc_id.cmp(&b.1.doc_id))
+        });
         scored.truncate(limit);
 
         Ok(scored

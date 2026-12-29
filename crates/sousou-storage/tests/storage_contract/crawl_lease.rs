@@ -101,6 +101,8 @@ async fn two_nodes_claim_with_lease_expiry_takeover_and_stage_roundtrip() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refresh_requeue_resets_indexed_to_shallow_but_retries_failed_full_as_full() {
+    // `requeue_stale_crawls` 是全局批处理：与 crawl_queue 的同类用例串行（TD-025）。
+    let _cq = crate::CRAWL_QUEUE_LOCK.lock().await;
     for (name, store) in backends().await {
         let indexed = format!("@rq_indexed_{}", nonce());
         assert!(store.enqueue_crawl_task(task(&indexed, "full", "human_approved")).await.unwrap(), "[{name}]");
