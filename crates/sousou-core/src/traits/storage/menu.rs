@@ -27,28 +27,6 @@ pub trait MenuStore: Send + Sync {
         menu_button: &str,
         updated_by: Option<i64>,
     ) -> Result<Menu>;
-    async fn save_menu_draft(
-        &self,
-        menu_id: i64,
-        draft_doc: &serde_json::Value,
-        updated_by: Option<i64>,
-    ) -> Result<Menu>;
-    async fn publish_menu(
-        &self,
-        menu_id: i64,
-        doc: &serde_json::Value,
-        by: Option<i64>,
-        note: &str,
-    ) -> Result<MenuRevision>;
-    /// 按 version_no DESC。
-    async fn list_menu_revisions(&self, menu_id: i64) -> Result<Vec<MenuRevision>>;
-    async fn rollback_menu(
-        &self,
-        menu_id: i64,
-        version_no: i32,
-        by: Option<i64>,
-        note: &str,
-    ) -> Result<MenuRevision>;
     /// BOT 绑定的菜单 id（`bot_username` 统一 trim + 去 @ + 小写）。
     async fn get_bot_menu_binding(&self, bot_username: &str) -> Result<Option<i64>>;
     /// `None` = 删绑定；`Some(menu_id)` = upsert。返回是否写入成功。

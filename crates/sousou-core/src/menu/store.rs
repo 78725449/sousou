@@ -1,8 +1,11 @@
-//! 菜单存储行类型（`menus` / `menu_revisions`）与 `Menu::brand()` 投影：一个菜单 = 一个品牌。
+//! 菜单存储行类型（`menus`）与 `Menu::brand()` 投影：一个菜单 = 一个品牌。
+//!
+//! 旧的 MenuDoc 页面树快照（`menus.draft_doc` / `published_doc` / `menu_revisions`）
+//! 已按 §11 步骤 9 删除：发布快照改走 `revision` 表（`FlowRevision`），
+//! 菜单行只保留品牌三字段。
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::brand::Brand;
 
@@ -15,14 +18,6 @@ pub struct Menu {
     pub official_channel: String,
     #[serde(default)]
     pub menu_button: String,
-    #[serde(default)]
-    pub draft_doc: Value,
-    #[serde(default)]
-    pub published_revision_id: Option<i64>,
-    #[serde(default)]
-    pub published_revision_no: Option<i32>,
-    #[serde(default)]
-    pub published_doc: Option<Value>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub updated_by: Option<i64>,
@@ -38,21 +33,4 @@ impl Menu {
             menu_button: self.menu_button.clone(),
         }
     }
-}
-
-/// 已发布菜单版本（不可变）；回滚追加一条新版本。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MenuRevision {
-    pub id: i64,
-    pub menu_id: i64,
-    pub version_no: i32,
-    pub doc: Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    #[serde(default)]
-    pub published_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub published_by: Option<i64>,
-    #[serde(default)]
-    pub note: String,
 }

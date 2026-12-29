@@ -8,7 +8,7 @@ pub(crate) use crate::earning::{
     SearchRewardCandidate,
 };
 pub(crate) use crate::models::*;
-pub(crate) use crate::menu::{Menu, MenuRevision};
+pub(crate) use crate::menu::Menu;
 pub(crate) use crate::incremental_sync::CrawlSyncChange;
 pub(crate) use crate::annotation::DocumentProjection;
 pub(crate) use crate::index_contract::{IndexCatalog, IndexSplit, PublishReceipt};

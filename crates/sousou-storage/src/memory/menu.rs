@@ -32,10 +32,6 @@ impl MenuStore for MemoryStorage {
             brand_name: brand_name.to_string(),
             official_channel: official_channel.trim().to_string(),
             menu_button: menu_button.trim().to_string(),
-            draft_doc: serde_json::json!({}),
-            published_revision_id: None,
-            published_revision_no: None,
-            published_doc: None,
             created_at: now,
             updated_by,
             updated_at: now,
@@ -71,103 +67,6 @@ impl MenuStore for MemoryStorage {
         row.updated_by = updated_by;
         row.updated_at = now;
         Ok(row.clone())
-    }
-
-    async fn save_menu_draft(
-        &self,
-        menu_id: i64,
-        draft_doc: &serde_json::Value,
-        updated_by: Option<i64>,
-    ) -> Result<Menu> {
-        let now = Utc::now();
-        let mut rows = self.menus.write();
-        let Some(row) = rows.iter_mut().find(|m| m.id == menu_id) else {
-            return Err(SousouError::NotFound(format!("menu {menu_id}")));
-        };
-        row.draft_doc = draft_doc.clone();
-        row.updated_by = updated_by;
-        row.updated_at = now;
-        Ok(row.clone())
-    }
-
-    async fn publish_menu(
-        &self,
-        menu_id: i64,
-        doc: &serde_json::Value,
-        by: Option<i64>,
-        note: &str,
-    ) -> Result<MenuRevision> {
-        let now = Utc::now();
-        let mut revisions = self.menu_revisions.write();
-        let version_no = revisions
-            .iter()
-            .filter(|r| r.menu_id == menu_id)
-            .map(|r| r.version_no)
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let rev = MenuRevision {
-            id,
-            menu_id,
-            version_no,
-            doc: doc.clone(),
-            created_at: now,
-            updated_at: now,
-            published_at: Some(now),
-            published_by: by,
-            note: note.trim().to_string(),
-        };
-        revisions.push(rev.clone());
-        drop(revisions);
-        let mut rows = self.menus.write();
-        let Some(row) = rows.iter_mut().find(|m| m.id == menu_id) else {
-            // 菜单不存在：撤掉刚追加的版本，返回 NotFound（与 save_menu_draft 一致）。
-            self.menu_revisions.write().retain(|r| r.id != rev.id);
-            return Err(SousouError::NotFound(format!("menu {menu_id}")));
-        };
-        row.draft_doc = doc.clone();
-        row.published_revision_id = Some(rev.id);
-        row.published_revision_no = Some(rev.version_no);
-        row.published_doc = Some(doc.clone());
-        row.updated_by = by;
-        row.updated_at = now;
-        Ok(rev)
-    }
-
-    async fn list_menu_revisions(&self, menu_id: i64) -> Result<Vec<MenuRevision>> {
-        let mut out: Vec<MenuRevision> = self
-            .menu_revisions
-            .read()
-            .iter()
-            .filter(|r| r.menu_id == menu_id)
-            .cloned()
-            .collect();
-        out.sort_by(|a, b| b.version_no.cmp(&a.version_no));
-        Ok(out)
-    }
-
-    async fn rollback_menu(
-        &self,
-        menu_id: i64,
-        version_no: i32,
-        by: Option<i64>,
-        note: &str,
-    ) -> Result<MenuRevision> {
-        let doc = {
-            let revisions = self.menu_revisions.read();
-            revisions
-                .iter()
-                .find(|r| r.menu_id == menu_id && r.version_no == version_no)
-                .map(|r| r.doc.clone())
-        }
-        .ok_or_else(|| SousouError::NotFound(format!("menu revision {version_no} for menu {menu_id}")))?;
-        let note = if note.trim().is_empty() {
-            format!("回滚到 v{version_no}")
-        } else {
-            note.trim().to_string()
-        };
-        self.publish_menu(menu_id, &doc, by, &note).await
     }
 
     async fn get_bot_menu_binding(&self, bot_username: &str) -> Result<Option<i64>> {

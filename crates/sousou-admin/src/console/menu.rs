@@ -22,13 +22,16 @@ use sousou_core::flow::{OverrideField, OverrideTarget};
 use sousou_core::models::BotInstance;
 
 /// 菜单行的列表投影（`GET /api/admin/menus` 与各处 `menu` 字段统一用这一形状）。
-fn menu_row_json(menu: &sousou_core::menu::Menu) -> Value {
+///
+/// `published_revision` = 该菜单已发布快照的条数（新模型快照在 `revision` 表，
+/// 不再有 `menus.published_revision_no`；0 = 还没发布过）。
+fn menu_row_json(menu: &sousou_core::menu::Menu, published_revision: i64) -> Value {
     json!({
         "id": menu.id,
         "brand_name": menu.brand_name,
         "official_channel": menu.official_channel,
         "menu_button": menu.menu_button,
-        "published_revision": menu.published_revision_no,
+        "published_revision": (published_revision > 0).then_some(published_revision),
         "updated_at": menu.updated_at,
     })
 }
@@ -93,6 +96,16 @@ async fn bound_and_affected_bots(st: &AdminState, menu_id: i64) -> (Vec<String>,
 // 读：命令目录 / 菜单快照 / 历史版本
 // ---------------------------------------------------------------------------
 
+/// 该菜单已发布快照条数（= 前台「已发布 vN」的 N；0 = 未发布）。
+async fn published_revision_count(st: &AdminState, menu_id: i64) -> i64 {
+    st.engine
+        .storage
+        .list_flow_revisions(menu_id)
+        .await
+        .map(|rows| rows.len() as i64)
+        .unwrap_or(0)
+}
+
 /// `GET /api/admin/commands`：代码注册表的只读投影（§13.3 左列）。
 pub(super) async fn admin_list_commands() -> ApiResult {
     Ok(Json(json!(sousou_bot::admin_api::command_catalog())))
@@ -102,8 +115,13 @@ pub(super) async fn admin_list_commands() -> ApiResult {
 pub(super) async fn admin_list_menus(State(st): State<AdminState>) -> ApiResult {
     let menus = st.engine.storage.list_menus().await?;
     let brand = sousou_core::brand::primary_brand(st.engine.storage.as_ref()).await;
+    let mut rows = Vec::with_capacity(menus.len());
+    for m in &menus {
+        let published = published_revision_count(&st, m.id).await;
+        rows.push(menu_row_json(m, published));
+    }
     Ok(Json(json!({
-        "menus": menus.iter().map(menu_row_json).collect::<Vec<_>>(),
+        "menus": rows,
         "brand": brand,
     })))
 }
@@ -129,15 +147,16 @@ pub(super) async fn admin_get_menu(
     let revisions = store.list_flow_revisions(id).await.unwrap_or_default();
     let (bound_bots, affected_bots) = bound_and_affected_bots(&st, id).await;
     let start_flow = start_flow_of(&entries);
+    let published = revisions.len() as i64;
     Ok(Json(json!({
-        "menu": menu_row_json(&menu),
+        "menu": menu_row_json(&menu, published),
         "brand": menu.brand(),
         "overrides": overrides,
         "nav_buttons": nav_buttons,
         "entries": entries,
         "start_flow": start_flow,
         "revisions": revisions.iter().map(revision_json).collect::<Vec<_>>(),
-        "published_revision": menu.published_revision_no,
+        "published_revision": (published > 0).then_some(published),
         "bound_bots": bound_bots,
         "affected_bots": affected_bots,
     })))
@@ -222,7 +241,7 @@ pub(super) async fn admin_create_menu(
         }),
     )
     .await;
-    Ok(Json(json!({ "ok": true, "menu": menu_row_json(&menu) })))
+    Ok(Json(json!({ "ok": true, "menu": menu_row_json(&menu, 0) })))
 }
 
 /// `POST /api/admin/menus/{id}/brand`：改品牌三字段（品牌名 / 官方频道 / 菜单按钮文案）。
@@ -282,7 +301,7 @@ pub(super) async fn admin_update_menu_brand(
     let menu_button_text = brand.menu_button_text();
     Ok(Json(json!({
         "ok": true,
-        "menu": menu_row_json(&menu),
+        "menu": menu_row_json(&menu, published_revision_count(&st, id).await),
         "brand": brand,
         "menu_button_text": menu_button_text,
     })))
@@ -686,12 +705,7 @@ pub(super) async fn admin_publish_menu(
     Path(id): Path<i64>,
     Json(req): Json<PublishReq>,
 ) -> ApiResult {
-    let menu = st
-        .engine
-        .storage
-        .get_menu(id)
-        .await?
-        .ok_or_else(|| ApiError::not_found(format!("menu {id}")))?;
+    ensure_menu_exists(&st, id).await?;
     let store = st.engine.storage.as_ref();
     let overrides = store.list_copy_overrides(id).await.unwrap_or_default();
     let nav_buttons = store.list_nav_buttons(id).await.unwrap_or_default();
@@ -731,23 +745,12 @@ pub(super) async fn admin_publish_menu(
         "note": req.note,
     });
     let rev = store.insert_flow_revision(id, &payload, None).await?;
-    // `menus.published_revision_no` 仍记录快照号（品牌解析链用得到 `revision_id`）。
+    // 「已发布 vN」= 该菜单的快照条数（新模型快照在 `revision` 表）。
     let version_no = store
         .list_flow_revisions(id)
         .await
         .unwrap_or_default()
         .len() as i32;
-    let _ = st
-        .engine
-        .storage
-        .update_menu_brand(
-            id,
-            &menu.brand_name,
-            &menu.official_channel,
-            &menu.menu_button,
-            None,
-        )
-        .await;
     audit(
         &st,
         "menu.publish",

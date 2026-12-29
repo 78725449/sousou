@@ -69,8 +69,6 @@ pub struct MemoryStorage {
     collector_nodes: RwLock<Vec<CollectorNode>>,
     /// Menu = brand：一个菜单 = 一个品牌（`menus` 行），按 id ASC 即创建顺序。
     menus: RwLock<Vec<Menu>>,
-    /// `menu_revisions` 行（按 menu_id 归属，version_no 在同一 menu 内递增）。
-    menu_revisions: RwLock<Vec<MenuRevision>>,
     /// `bot_menu_bindings` 行：归一化后的 bot_username -> menu_id。
     bot_menu_bindings: RwLock<HashMap<String, i64>>,
     /// 「命令是主体」五张表（docs/command-subject-contract.md §5）。
@@ -205,7 +203,6 @@ impl MemoryStorage {
             discovery_links: RwLock::new(Vec::new()),
             collector_nodes: RwLock::new(Vec::new()),
             menus: RwLock::new(Vec::new()),
-            menu_revisions: RwLock::new(Vec::new()),
             bot_menu_bindings: RwLock::new(HashMap::new()),
             copy_overrides: RwLock::new(Vec::new()),
             nav_buttons: RwLock::new(Vec::new()),

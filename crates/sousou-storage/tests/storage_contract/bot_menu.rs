@@ -72,10 +72,6 @@ async fn menu_create_list_and_brand_update() {
         assert_eq!(a.brand_name, brand_a, "[{name}] brand_name trim");
         assert_eq!(a.official_channel, "@sousou_cn", "[{name}] 频道 trim");
         assert_eq!(a.menu_button, "{品牌}发现", "[{name}] 按钮 trim");
-        assert_eq!(a.draft_doc, serde_json::json!({}), "[{name}] 新菜单 draft 为空对象");
-        assert_eq!(a.published_revision_id, None, "[{name}]");
-        assert_eq!(a.published_revision_no, None, "[{name}]");
-        assert_eq!(a.published_doc, None, "[{name}]");
         assert_eq!(a.updated_by, Some(7), "[{name}]");
 
         let b = store.create_menu(&brand_b, "", "", None).await.unwrap();
@@ -144,102 +140,6 @@ async fn menu_create_list_and_brand_update() {
             is_not_found(&missing),
             "[{name}] 改不存在的菜单应 NotFound，实际 {missing:?}"
         );
-    }
-}
-
-#[tokio::test]
-async fn menu_draft_publish_rollback_is_versioned() {
-    for (name, store) in backends().await {
-        let brand = format!("搜搜_{}", uniq("p"));
-        let menu = store.create_menu(&brand, "@sousou_cn", "{品牌}发现", Some(7)).await.unwrap();
-        let menu_id = menu.id;
-
-        // draft 落库。
-        let draft = json!({"schema_version":3,"nodes":[],"actions":{},"pages":{}});
-        let saved = store.save_menu_draft(menu_id, &draft, Some(7)).await.unwrap();
-        assert_eq!(saved.draft_doc, draft, "[{name}] draft 落库");
-        assert_eq!(saved.published_revision_no, None, "[{name}] 只存 draft 不影响已发布版本");
-
-        // publish v1。
-        let v1 = json!({"schema_version":3,"nodes":[{"label":"v1"}],"actions":{},"pages":{}});
-        let r1 = store.publish_menu(menu_id, &v1, Some(7), "first").await.unwrap();
-        assert_eq!(r1.version_no, 1, "[{name}]");
-        assert_eq!(r1.menu_id, menu_id, "[{name}]");
-        assert_eq!(r1.note, "first", "[{name}]");
-        assert_eq!(r1.published_by, Some(7), "[{name}]");
-        let cur = store.get_menu(menu_id).await.unwrap().unwrap();
-        assert_eq!(cur.published_revision_id, Some(r1.id), "[{name}] 指针指向 v1 行");
-        assert_eq!(cur.published_revision_no, Some(1), "[{name}]");
-        assert_eq!(cur.draft_doc, v1, "[{name}] 发布同时把 draft_doc 同步成该版本");
-        assert_eq!(cur.published_doc.as_ref().unwrap()["nodes"][0]["label"], "v1", "[{name}]");
-
-        // publish v2。
-        let v2 = json!({"schema_version":3,"nodes":[{"label":"v2"}],"actions":{},"pages":{}});
-        let r2 = store.publish_menu(menu_id, &v2, Some(7), "second").await.unwrap();
-        assert_eq!(r2.version_no, 2, "[{name}]");
-        assert!(r2.id > r1.id, "[{name}] 版本 id 单调递增（同一 id 序列）");
-        assert_eq!(
-            store.get_menu(menu_id).await.unwrap().unwrap().published_revision_no,
-            Some(2),
-            "[{name}]"
-        );
-
-        // rollback 到 v1 → 追加 v3，doc 回到 v1，draft_doc 同步成 v1。
-        let r3 = store.rollback_menu(menu_id, 1, Some(7), "rollback").await.unwrap();
-        assert_eq!(r3.version_no, 3, "[{name}]");
-        assert_eq!(r3.doc["nodes"][0]["label"], "v1", "[{name}]");
-        let after = store.get_menu(menu_id).await.unwrap().unwrap();
-        assert_eq!(after.published_revision_no, Some(3), "[{name}]");
-        assert_eq!(after.draft_doc["nodes"][0]["label"], "v1", "[{name}] 回滚后 draft_doc == v1");
-        assert_eq!(after.draft_doc, v1, "[{name}]");
-        assert_eq!(after.published_doc.as_ref().unwrap(), &v1, "[{name}] published_doc 同步回滚");
-
-        // note 为空时默认 "回滚到 v{version_no}"。
-        let r4 = store.rollback_menu(menu_id, 2, Some(7), "").await.unwrap();
-        assert_eq!(r4.version_no, 4, "[{name}]");
-        assert_eq!(r4.note, "回滚到 v2", "[{name}]");
-        assert_eq!(r4.doc["nodes"][0]["label"], "v2", "[{name}]");
-
-        // list_menu_revisions 按 version_no DESC，共 4 条。
-        let revisions = store.list_menu_revisions(menu_id).await.unwrap();
-        assert_eq!(revisions.len(), 4, "[{name}]");
-        assert_eq!(
-            revisions.iter().map(|r| r.version_no).collect::<Vec<_>>(),
-            vec![4, 3, 2, 1],
-            "[{name}] revisions DESC"
-        );
-        assert!(revisions.iter().all(|r| r.menu_id == menu_id), "[{name}] 版本归属");
-
-        // 另一个菜单看不到这些版本（版本按 menu_id 隔离）。
-        let other = store.create_menu(&format!("另一个_{}", uniq("o")), "", "", None).await.unwrap();
-        assert!(store.list_menu_revisions(other.id).await.unwrap().is_empty(), "[{name}]");
-        let other_r1 = store.publish_menu(other.id, &v1, None, "first").await.unwrap();
-        assert_eq!(other_r1.version_no, 1, "[{name}] version_no 在 menu 内独立递增");
-
-        // 改名（update_menu_brand）不能把已发布的版本字段冲掉：两后端都返回完整 Menu。
-        let renamed = store
-            .update_menu_brand(menu_id, &format!("改名_{}", uniq("rn")), "@c2", "", None)
-            .await
-            .unwrap();
-        assert_eq!(renamed.published_revision_no, Some(4), "[{name}] 改名后保留已发布版本号");
-        assert_eq!(
-            renamed.published_doc.as_ref().and_then(|d| d["nodes"][0]["label"].as_str()),
-            Some("v2"),
-            "[{name}] 改名后保留 published_doc"
-        );
-        assert_eq!(
-            renamed.published_revision_id,
-            store.get_menu(menu_id).await.unwrap().unwrap().published_revision_id,
-            "[{name}] 改名后 published_revision_id 一致"
-        );
-
-        // 不存在的菜单 / 不存在的版本 → NotFound。
-        let e = store.save_menu_draft(9_999_999, &draft, None).await.unwrap_err();
-        assert!(is_not_found(&e), "[{name}] save_menu_draft 不存在菜单应 NotFound，实际 {e:?}");
-        let e = store.publish_menu(9_999_999, &v1, None, "x").await.unwrap_err();
-        assert!(is_not_found(&e), "[{name}] publish_menu 不存在菜单应 NotFound，实际 {e:?}");
-        let e = store.rollback_menu(menu_id, 99, None, "x").await.unwrap_err();
-        assert!(is_not_found(&e), "[{name}] rollback 不存在版本应 NotFound，实际 {e:?}");
     }
 }
 

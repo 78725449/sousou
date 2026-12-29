@@ -6,11 +6,9 @@ use super::*;
 impl MenuStore for PostgresRedisStorage {
     async fn list_menus(&self) -> Result<Vec<Menu>> {
         let rows = sqlx::query(
-            r#"SELECT m.id, m.brand_name, m.official_channel, m.menu_button, m.draft_doc,
-                      m.published_revision_id, m.created_at, m.updated_by, m.updated_at,
-                      r.version_no AS published_revision_no, r.doc AS published_doc
+            r#"SELECT m.id, m.brand_name, m.official_channel, m.menu_button,
+                      m.created_at, m.updated_by, m.updated_at
                FROM menus m
-               LEFT JOIN menu_revisions r ON r.id = m.published_revision_id
                ORDER BY m.id ASC"#,
         )
         .fetch_all(&self.pg)
@@ -21,11 +19,9 @@ impl MenuStore for PostgresRedisStorage {
 
     async fn get_menu(&self, menu_id: i64) -> Result<Option<Menu>> {
         let row = sqlx::query(
-            r#"SELECT m.id, m.brand_name, m.official_channel, m.menu_button, m.draft_doc,
-                      m.published_revision_id, m.created_at, m.updated_by, m.updated_at,
-                      r.version_no AS published_revision_no, r.doc AS published_doc
+            r#"SELECT m.id, m.brand_name, m.official_channel, m.menu_button,
+                      m.created_at, m.updated_by, m.updated_at
                FROM menus m
-               LEFT JOIN menu_revisions r ON r.id = m.published_revision_id
                WHERE m.id = $1 LIMIT 1"#,
         )
         .bind(menu_id)
@@ -47,8 +43,8 @@ impl MenuStore for PostgresRedisStorage {
             r#"INSERT INTO menus (brand_name, official_channel, menu_button, updated_by)
                VALUES ($1, $2, $3, $4)
                ON CONFLICT (brand_name) DO NOTHING
-               RETURNING id, brand_name, official_channel, menu_button, draft_doc,
-                         published_revision_id, created_at, updated_by, updated_at"#,
+               RETURNING id, brand_name, official_channel, menu_button,
+                         created_at, updated_by, updated_at"#,
         )
         .bind(brand_name.trim())
         .bind(official_channel.trim())
@@ -60,7 +56,6 @@ impl MenuStore for PostgresRedisStorage {
         let Some(row) = row else {
             return Err(SousouError::Storage("duplicate brand_name".into()));
         };
-        // `RETURNING` 没有 published_revision_no / published_doc 列（新菜单恒为 None）。
         Ok(row_to_menu(&row))
     }
 
@@ -77,8 +72,8 @@ impl MenuStore for PostgresRedisStorage {
                   SET brand_name = $2, official_channel = $3, menu_button = $4,
                       updated_by = $5, updated_at = NOW()
                 WHERE id = $1
-                RETURNING id, brand_name, official_channel, menu_button, draft_doc,
-                          published_revision_id, created_at, updated_by, updated_at"#,
+                RETURNING id, brand_name, official_channel, menu_button,
+                          created_at, updated_by, updated_at"#,
         )
         .bind(menu_id)
         .bind(brand_name.trim())
@@ -88,138 +83,10 @@ impl MenuStore for PostgresRedisStorage {
         .fetch_optional(&self.pg)
         .await
         .map_err(menu_write_err)?;
-        if row.is_none() {
+        let Some(row) = row else {
             return Err(SousouError::NotFound(format!("menu {menu_id}")));
-        }
-        // `RETURNING` 不带 LEFT JOIN 的 published_revision_no / published_doc；
-        // 走读路径补齐，与 memory 侧返回完整 Menu 的语义一致。
-        self.get_menu(menu_id)
-            .await?
-            .ok_or_else(|| SousouError::NotFound(format!("menu {menu_id}")))
-    }
-
-    async fn save_menu_draft(
-        &self,
-        menu_id: i64,
-        draft_doc: &serde_json::Value,
-        updated_by: Option<i64>,
-    ) -> Result<Menu> {
-        let res = sqlx::query(
-            r#"UPDATE menus
-                  SET draft_doc = $2, updated_by = $3, updated_at = NOW()
-                WHERE id = $1"#,
-        )
-        .bind(menu_id)
-        .bind(draft_doc)
-        .bind(updated_by)
-        .execute(&self.pg)
-        .await
-        .map_err(db_err)?;
-        if res.rows_affected() == 0 {
-            return Err(SousouError::NotFound(format!("menu {menu_id}")));
-        }
-        // 走既有读路径补齐 `published_revision_no` / `published_doc`（LEFT JOIN）。
-        // 同 `self.get_wallet(...)` / `self.get_ad_campaign(...)` 的写法。
-        self.get_menu(menu_id)
-            .await?
-            .ok_or_else(|| SousouError::NotFound(format!("menu {menu_id}")))
-    }
-
-    async fn publish_menu(
-        &self,
-        menu_id: i64,
-        doc: &serde_json::Value,
-        by: Option<i64>,
-        note: &str,
-    ) -> Result<MenuRevision> {
-        let mut tx = self.pg.begin().await.map_err(db_err)?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('menu:' || $1::text)::bigint)")
-            .bind(menu_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM menus WHERE id = $1")
-            .bind(menu_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        if exists.is_none() {
-            return Err(SousouError::NotFound(format!("menu {menu_id}")));
-        }
-        let version_no: i32 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(version_no), 0) + 1 FROM menu_revisions WHERE menu_id = $1",
-        )
-        .bind(menu_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        let rev_row = sqlx::query(
-            r#"INSERT INTO menu_revisions
-                   (menu_id, version_no, doc, created_at, updated_at, published_at, published_by, note)
-               VALUES ($1, $2, $3, NOW(), NOW(), NOW(), $4, $5)
-               RETURNING *"#,
-        )
-        .bind(menu_id)
-        .bind(version_no)
-        .bind(doc)
-        .bind(by)
-        .bind(note.trim())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        let revision = row_to_menu_revision(&rev_row);
-        sqlx::query(
-            r#"UPDATE menus
-                  SET draft_doc = $2, published_revision_id = $3,
-                      updated_by = $4, updated_at = NOW()
-                WHERE id = $1"#,
-        )
-        .bind(menu_id)
-        .bind(doc)
-        .bind(revision.id)
-        .bind(by)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        tx.commit().await.map_err(db_err)?;
-        Ok(revision)
-    }
-
-    async fn list_menu_revisions(&self, menu_id: i64) -> Result<Vec<MenuRevision>> {
-        let rows = sqlx::query(
-            "SELECT * FROM menu_revisions WHERE menu_id = $1 ORDER BY version_no DESC",
-        )
-        .bind(menu_id)
-        .fetch_all(&self.pg)
-        .await
-        .map_err(db_err)?;
-        Ok(rows.iter().map(row_to_menu_revision).collect())
-    }
-
-    async fn rollback_menu(
-        &self,
-        menu_id: i64,
-        version_no: i32,
-        by: Option<i64>,
-        note: &str,
-    ) -> Result<MenuRevision> {
-        let doc: Option<serde_json::Value> = sqlx::query_scalar(
-            "SELECT doc FROM menu_revisions WHERE menu_id = $1 AND version_no = $2 LIMIT 1",
-        )
-        .bind(menu_id)
-        .bind(version_no)
-        .fetch_optional(&self.pg)
-        .await
-        .map_err(db_err)?;
-        let doc = doc.ok_or_else(|| {
-            SousouError::NotFound(format!("menu revision {version_no} for menu {menu_id}"))
-        })?;
-        let note = if note.trim().is_empty() {
-            format!("回滚到 v{version_no}")
-        } else {
-            note.trim().to_string()
         };
-        self.publish_menu(menu_id, &doc, by, &note).await
+        Ok(row_to_menu(&row))
     }
 
     async fn get_bot_menu_binding(&self, bot_username: &str) -> Result<Option<i64>> {
@@ -426,32 +293,13 @@ impl MenuStore for PostgresRedisStorage {
 
 // --- 本域专用的行映射（§3.3：row → model 写在所属域文件里）---
 
-fn row_to_menu_revision(r: &sqlx::postgres::PgRow) -> MenuRevision {
-    MenuRevision {
-        id: r.get("id"),
-        menu_id: r.get("menu_id"),
-        version_no: r.get("version_no"),
-        doc: r.try_get("doc").unwrap_or_else(|_| serde_json::json!({})),
-        created_at: r.try_get("created_at").unwrap_or_else(|_| Utc::now()),
-        updated_at: r.try_get("updated_at").unwrap_or_else(|_| Utc::now()),
-        published_at: r.try_get("published_at").ok().flatten(),
-        published_by: r.try_get("published_by").ok().flatten(),
-        note: r.try_get("note").unwrap_or_default(),
-    }
-}
-
-/// `menus` 行 → `Menu`。`published_revision_no` / `published_doc` 只有走
-/// `LEFT JOIN menu_revisions` 的查询才有列（纯 `RETURNING *` 没有），用 `try_get` 兜底。
+/// `menus` 行 → `Menu`（品牌三字段 + 审计列）。
 fn row_to_menu(r: &sqlx::postgres::PgRow) -> Menu {
     Menu {
         id: r.get("id"),
         brand_name: r.try_get("brand_name").unwrap_or_default(),
         official_channel: r.try_get("official_channel").unwrap_or_default(),
         menu_button: r.try_get("menu_button").unwrap_or_default(),
-        draft_doc: r.try_get("draft_doc").unwrap_or_else(|_| serde_json::json!({})),
-        published_revision_id: r.try_get("published_revision_id").ok().flatten(),
-        published_revision_no: r.try_get("published_revision_no").ok().flatten(),
-        published_doc: r.try_get("published_doc").ok().flatten(),
         created_at: r.try_get("created_at").unwrap_or_else(|_| Utc::now()),
         updated_by: r.try_get("updated_by").ok().flatten(),
         updated_at: r.try_get("updated_at").unwrap_or_else(|_| Utc::now()),
