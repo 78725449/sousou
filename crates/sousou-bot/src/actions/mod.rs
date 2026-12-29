@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use serde_json::Value;
-use sousou_core::action::{ActionBindingMode, ActionDef, ContractViolation, PendingActionSession};
+use sousou_core::action::{ActionDef, ContractViolation, PendingActionSession};
 use sousou_core::view::PageView;
 use sousou_core::ActionId;
 
@@ -323,7 +323,7 @@ impl Default for ActionRegistry {
 mod tests {
     use super::*;
     use sousou_core::action::{
-        ActionEffect, ActionInputSchema, ActionOutputContract,
+        ActionBindingMode, ActionEffect, ActionInputSchema, ActionOutputContract,
     };
 
     fn noop<'a>(_env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {

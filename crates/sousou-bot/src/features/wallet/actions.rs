@@ -12,9 +12,9 @@ use sousou_core::action::{
 use sousou_core::ids::ActionId;
 use sousou_core::{Result as SousouResult, SousouError};
 
-use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome, ActionPrompt, ActionRegistry};
+use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome, ActionRegistry};
 
-use super::input::{parse_recharge_amount, parse_withdraw_input, withdrawal_chain_for_address};
+use super::input::withdrawal_chain_for_address;
 
 pub const RECHARGE_OPTIONS_ID: &str = "wallet.recharge.options";
 pub const RECHARGE_CREATE_ORDER_ID: &str = "wallet.recharge.create_order";
@@ -22,8 +22,8 @@ pub const WITHDRAW_REQUEST_ID: &str = "wallet.withdraw.request";
 
 pub fn register(registry: &mut ActionRegistry) {
     registry.register(recharge_options_def(), recharge_options);
-    registry.register_with_input(recharge_create_order_def(), recharge_create_order, Some(recharge_create_order_input));
-    registry.register_with_input(withdraw_request_def(), withdraw_request, Some(withdraw_request_input));
+    registry.register(recharge_create_order_def(), recharge_create_order);
+    registry.register(withdraw_request_def(), withdraw_request);
 }
 
 fn recharge_options_def() -> ActionDef {
@@ -152,37 +152,16 @@ fn recharge_create_order<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Acti
     Box::pin(async move {
         let method = input.str("method").map(str::to_string);
         let amount = input.i64("amount");
-        create_recharge_outcome(env, amount, method, None).await
+        create_recharge_outcome(env, amount, method).await
     })
 }
 
-fn recharge_create_order_input<'a>(
-    env: &'a ActionEnv<'a>,
-    session: &'a mut sousou_core::action::PendingActionSession,
-    text: &'a str,
-) -> ActionFuture<'a> {
-    Box::pin(async move {
-        let Some(cents) = parse_recharge_amount(text) else {
-            return ActionOutcome::Prompt(prompt_recharge_error(
-                env,
-                "⚠️ 金额格式不正确，请输入数字，例如 <code>12.5</code>；发送 /cancel 取消。",
-                session,
-            ));
-        };
-        let method = session
-            .partial_inputs
-            .get("method")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        create_recharge_outcome(env, Some(cents), method, Some(session)).await
-    })
-}
-
+/// 充值下单：`amount` / `method` 由 flow 的 `Ask` / `Choose` 步送进来
+/// （旧模型这里会返回 `ActionPrompt` 让动作自收金额，新模型输入归 flow）。
 async fn create_recharge_outcome(
     env: &ActionEnv<'_>,
     amount: Option<i64>,
     method: Option<String>,
-    session: Option<&sousou_core::action::PendingActionSession>,
 ) -> ActionOutcome {
         let Some(payment) = env.ctx.payment() else {
         return ActionOutcome::Toast {
@@ -200,25 +179,19 @@ async fn create_recharge_outcome(
     let min_usdt = settings.min_cents as f64 / 100.0;
     let max_usdt = settings.max_cents as f64 / 100.0;
     let Some(cents) = amount else {
-        return ActionOutcome::Prompt(ActionPrompt::new(
-            format!(
-                "✏️ <b>请输入要充值的金额（USDT）</b>\n\n直接发送数字即可，例如 <code>12.5</code> 或 <code>$20</code>。\n范围：<code>${:.2} – ${:.2}</code>。\n发送 /cancel 取消。",
+        return ActionOutcome::Toast {
+            text: format!(
+                "⚠️ 缺少充值金额：请输入数字，例如 <code>12.5</code>（范围 ${:.2} – ${:.2}）。",
                 min_usdt, max_usdt
             ),
-            RECHARGE_CREATE_ORDER_ID,
-            "recharge_amount",
-            session.map(|s| s.partial_inputs.clone()).unwrap_or_default(),
-        ));
+        };
     };
     if cents < settings.min_cents || cents > settings.max_cents {
         let message = format!(
             "⚠️ 单笔充值金额需在 ${:.2} – ${:.2} 之间，请重新输入或发送 /cancel 取消。",
             min_usdt, max_usdt
         );
-        return match session {
-            Some(session) => ActionOutcome::Prompt(prompt_recharge_error(env, &message, session)),
-            None => ActionOutcome::Toast { text: message },
-        };
+        return ActionOutcome::Toast { text: message };
     }
     if env.preview() {
         return ActionOutcome::Toast {
@@ -253,49 +226,19 @@ async fn create_recharge_outcome(
     }
 }
 
-fn prompt_recharge_error(
-    _env: &ActionEnv<'_>,
-    message: &str,
-    session: &sousou_core::action::PendingActionSession,
-) -> ActionPrompt {
-    ActionPrompt::new(
-        message,
-        RECHARGE_CREATE_ORDER_ID,
-        "recharge_amount",
-        session.partial_inputs.clone(),
-    )
-}
-
 fn withdraw_request<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let amount = input.i64("amount");
         let address = input.str("address").map(str::to_string);
-        withdraw_outcome(env, amount, address, None).await
+        withdraw_outcome(env, amount, address).await
     })
 }
 
-fn withdraw_request_input<'a>(
-    env: &'a ActionEnv<'a>,
-    session: &'a mut sousou_core::action::PendingActionSession,
-    text: &'a str,
-) -> ActionFuture<'a> {
-    Box::pin(async move {
-        let Some((amount, address)) = parse_withdraw_input(text) else {
-            return ActionOutcome::Prompt(prompt_withdraw_error(
-                env,
-                "⚠️ 请按「金额 收款地址」发送，例如 <code>10 T...</code>；发送 /cancel 取消。",
-                session,
-            ));
-        };
-        withdraw_outcome(env, Some(amount), Some(address), Some(session)).await
-    })
-}
-
+/// 提现下单：`amount` / `address` 由 flow 的 `Ask` 步送进来。
 async fn withdraw_outcome(
     env: &ActionEnv<'_>,
     amount: Option<i64>,
     address: Option<String>,
-    session: Option<&sousou_core::action::PendingActionSession>,
 ) -> ActionOutcome {
     let min_usdt = env.ctx.withdraw_min_cents() as f64 / 100.0;
     let usage = format!(
@@ -303,38 +246,18 @@ async fn withdraw_outcome(
         min_usdt
     );
     let (Some(amount_cents), Some(address)) = (amount, address) else {
-        return ActionOutcome::Prompt(ActionPrompt::new(
-            usage,
-            WITHDRAW_REQUEST_ID,
-            "withdraw_request",
-            session.map(|s| s.partial_inputs.clone()).unwrap_or_default(),
-        ));
+        return ActionOutcome::Toast { text: usage };
     };
     if address.trim().is_empty() {
-        let prompt = match session {
-            Some(session) => prompt_withdraw_error(env, &usage, session),
-            None => ActionPrompt::new(
-                usage,
-                WITHDRAW_REQUEST_ID,
-                "withdraw_request",
-                BTreeMap::new(),
-            ),
-        };
-        return ActionOutcome::Prompt(prompt);
+        return ActionOutcome::Toast { text: usage };
     }
     if amount_cents < env.ctx.withdraw_min_cents() {
-        let message = format!("⚠️ 单笔最低提现 <code>${:.2}</code>，请重新输入或发送 /cancel 取消。", min_usdt);
-        return match session {
-            Some(session) => ActionOutcome::Prompt(prompt_withdraw_error(env, &message, session)),
-            None => ActionOutcome::Toast { text: message },
-        };
+        let message = format!("⚠️ 单笔最低提现 <code>${:.2}</code>。", min_usdt);
+        return ActionOutcome::Toast { text: message };
     }
     let Some(chain) = withdrawal_chain_for_address(&address) else {
         let message = "⚠️ 收款地址格式无法识别：请填写 USDT-TRC20（T 开头 34 位）或 TON 地址。".to_string();
-        return match session {
-            Some(session) => ActionOutcome::Prompt(prompt_withdraw_error(env, &message, session)),
-            None => ActionOutcome::Toast { text: message },
-        };
+        return ActionOutcome::Toast { text: message };
     };
     if env.preview() {
         return ActionOutcome::Toast {
@@ -367,28 +290,7 @@ async fn withdraw_outcome(
             "⚠️ 提现申请提交失败，请稍后重试。".to_string()
         }
     };
-    if let Some(session) = session {
-        if session.prompt_message_id > 0 {
-            return ActionOutcome::EditPromptText {
-                prompt_id: session.prompt_message_id,
-                text: reply,
-            };
-        }
-    }
     ActionOutcome::Toast { text: reply }
-}
-
-fn prompt_withdraw_error(
-    _env: &ActionEnv<'_>,
-    message: &str,
-    session: &sousou_core::action::PendingActionSession,
-) -> ActionPrompt {
-    ActionPrompt::new(
-        message,
-        WITHDRAW_REQUEST_ID,
-        "withdraw_request",
-        session.partial_inputs.clone(),
-    )
 }
 
 #[cfg(test)]
@@ -517,25 +419,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recharge_prompts_then_creates_order_and_preview_is_side_effect_free() {
+    async fn recharge_uses_flow_inputs_and_preview_is_side_effect_free() {
         let (ctx, storage) = test_ctx(false, true).await;
         let reward = NoReward;
         let env = test_env(&ctx, &reward);
         let registry = crate::compose::registry();
 
-        let first = registry.execute(RECHARGE_CREATE_ORDER_ID, &env, ActionInput::empty()).await;
-        let ActionOutcome::Prompt(prompt) = first else {
-            panic!("expected prompt, got {first:?}");
-        };
-        assert_eq!(prompt.session.action_id.as_str(), RECHARGE_CREATE_ORDER_ID);
-        assert_eq!(prompt.session.step, "recharge_amount");
+        // 缺 amount → 报缺参（不再 Prompt 自收）
+        let missing = registry.execute(RECHARGE_CREATE_ORDER_ID, &env, ActionInput::empty()).await;
+        let ActionOutcome::Toast { text } = missing else { panic!("expected toast, got {missing:?}"); };
+        assert!(text.contains("缺少充值金额"), "{text}");
 
-        let mut session = prompt.session;
-        let second = registry
-            .handle_input(&env, &mut session, "12.5")
+        // flow 的 Ask 步送来的 amount 直接下单
+        let ok = registry
+            .execute(RECHARGE_CREATE_ORDER_ID, &env, ActionInput::empty().with("amount", 1250_i64))
             .await;
-        let ActionOutcome::Url { url, message } = second else {
-            panic!("expected URL outcome, got {second:?}");
+        let ActionOutcome::Url { url, message } = ok else {
+            panic!("expected URL outcome, got {ok:?}");
         };
         assert_eq!(url, "https://pay.example/checkout");
         assert!(message.unwrap_or_default().contains("支付订单已创建"));
@@ -553,32 +453,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recharge_invalid_input_keeps_prompting_and_missing_payment_is_reported() {
+    async fn recharge_out_of_range_amount_and_missing_payment_are_reported() {
         let (ctx, _) = test_ctx(false, true).await;
         let reward = NoReward;
         let env = test_env(&ctx, &reward);
         let registry = crate::compose::registry();
-        let mut session = sousou_core::action::PendingActionSession {
-            action_id: ActionId::new(RECHARGE_CREATE_ORDER_ID),
-            step: "recharge_amount".into(),
-            partial_inputs: BTreeMap::new(),
-            prompt_message_id: 7,
-            expires_at_unix_ms: 0,
-        };
-        let out = registry.handle_input(&env, &mut session, "abc").await;
-        let ActionOutcome::Prompt(prompt) = out else {
-            panic!("invalid amount should keep prompting, got {out:?}");
-        };
-        assert!(prompt.text.contains("格式不正确"));
+
+        let out = registry
+            .execute(RECHARGE_CREATE_ORDER_ID, &env, ActionInput::empty().with("amount", 1_i64))
+            .await;
+        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        assert!(text.contains("单笔充值金额需在"), "{text}");
 
         let (no_pay_ctx, _) = test_ctx(false, false).await;
         let no_pay_env = test_env(&no_pay_ctx, &reward);
-        let out = registry.execute(RECHARGE_CREATE_ORDER_ID, &no_pay_env, ActionInput::empty()).await;
+        let out = registry
+            .execute(RECHARGE_CREATE_ORDER_ID, &no_pay_env, ActionInput::empty().with("amount", 1250_i64))
+            .await;
         assert!(matches!(out, ActionOutcome::Toast { .. }));
     }
 
     #[tokio::test]
-    async fn withdraw_checks_input_then_freezes_balance_only_in_real_run() {
+    async fn withdraw_checks_inputs_then_freezes_balance_only_in_real_run() {
         let (ctx, storage) = test_ctx(false, false).await;
         storage
             .adjust_wallet(42, BalanceKind::Earning, 10000, "test:withdraw:fund", "test fund")
@@ -588,20 +484,23 @@ mod tests {
         let env = test_env(&ctx, &reward);
         let registry = crate::compose::registry();
 
-        let first = registry.execute(WITHDRAW_REQUEST_ID, &env, ActionInput::empty()).await;
-        let ActionOutcome::Prompt(prompt) = first else {
-            panic!("expected withdrawal prompt, got {first:?}");
-        };
-        assert_eq!(prompt.session.action_id.as_str(), WITHDRAW_REQUEST_ID);
-        let mut session = prompt.session;
-        session.prompt_message_id = 99;
+        // 缺参 → Toast（旧模型是 Prompt 自收「金额 地址」）
+        let out = registry.execute(WITHDRAW_REQUEST_ID, &env, ActionInput::empty()).await;
+        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        assert!(text.contains("申请提现"), "{text}");
 
-        let invalid = registry.handle_input(&env, &mut session, "10").await;
-        assert!(matches!(invalid, ActionOutcome::Prompt(_)));
+        let address = format!("T{}", "1".repeat(33));
 
+        // 地址格式不合法 → Toast
+        let bad = registry
+            .execute(WITHDRAW_REQUEST_ID, &env, ActionInput::empty().with("amount", 2500_i64).with("address", "bad"))
+            .await;
+        let ActionOutcome::Toast { text } = bad else { panic!("expected toast, got {bad:?}"); };
+        assert!(text.contains("无法识别"), "{text}");
+
+        // 预览不写库
         let (preview_ctx, _) = test_ctx(true, false).await;
         let preview_env = test_env(&preview_ctx, &reward);
-        let address = format!("T{}", "1".repeat(33));
         let preview = registry
             .execute(
                 WITHDRAW_REQUEST_ID,
@@ -611,14 +510,16 @@ mod tests {
             .await;
         assert!(matches!(preview, ActionOutcome::Toast { .. }));
 
+        // 正常提交：余额冻结 2500
         let ok = registry
-            .handle_input(&env, &mut session, &format!("25 {}", address))
+            .execute(
+                WITHDRAW_REQUEST_ID,
+                &env,
+                ActionInput::empty().with("amount", 2500_i64).with("address", address.clone()),
+            )
             .await;
-        let ActionOutcome::EditPromptText { prompt_id, text } = ok else {
-            panic!("expected edit prompt result, got {ok:?}");
-        };
-        assert_eq!(prompt_id, 99);
-        assert!(text.contains("提现申请"));
+        let ActionOutcome::Toast { text } = ok else { panic!("expected toast, got {ok:?}"); };
+        assert!(text.contains("提现申请"), "{text}");
         let wallet = storage.get_wallet(42).await.unwrap();
         assert_eq!(wallet.earning_balance_cents, 7500);
         let rows = storage.list_withdrawals(Some("pending"), Some(42), 10).await.unwrap();
