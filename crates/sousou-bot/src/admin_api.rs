@@ -12,6 +12,9 @@
 //! 后续若某个符号能下沉 core（例如纯函数），就从这里删掉并改 admin 引用
 //! （G-1 白名单 `KNOWN_VIOLATIONS` 的 `admin → bot` 边只有当本文件为空时才能删）。
 
+// --- 命令目录（§13.3 左列：代码注册表的只读投影）---
+pub use crate::handlers::flow_catalog::command_catalog;
+
 // --- 菜单编排 / 预览（bot 的编排器与预览模拟）---
 pub use crate::compose::registry as action_registry;
 pub use crate::features::catalog as feature_catalog;

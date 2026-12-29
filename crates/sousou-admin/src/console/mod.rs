@@ -9,7 +9,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -102,9 +102,10 @@ pub use agents::{
 };
 use agents::list_collector_nodes_admin;
 use menu::{
-    admin_create_menu, admin_get_menu, admin_list_menu_revisions, admin_list_menus,
-    admin_preview_bot_menu, admin_publish_menu, admin_rollback_menu, admin_save_menu_draft,
-    admin_update_menu_brand,
+    admin_add_nav_button, admin_create_menu, admin_delete_entry, admin_delete_nav_button,
+    admin_get_menu, admin_list_commands, admin_list_menu_revisions, admin_list_menus,
+    admin_patch_nav_button, admin_preview_bot_menu, admin_publish_menu, admin_put_entry,
+    admin_put_override, admin_rollback_menu, admin_update_menu_brand,
 };
 pub use webapp::{
     webapp_delete_bot, webapp_list_bots, webapp_rename_bot, webapp_set_bot_active,
@@ -193,11 +194,22 @@ pub fn console_routes(state: AdminState) -> Router<AdminState> {
         .route("/api/admin/discovery/harvest", post(harvest_discovery_links_admin))
         .route("/api/admin/collector/nodes", get(list_collector_nodes_admin))
         .route("/api/admin/menu-preview", get(admin_preview_bot_menu))
-        // 菜单 = 品牌：一个菜单一份品牌 + 草稿/发布/回滚（契约 §5/§9.2）。
+        // 命令目录（§13.3 左列）：代码注册表的只读投影。
+        .route("/api/admin/commands", get(admin_list_commands))
+        // 菜单 = 品牌：品牌配置 + 覆盖 / 按钮 / 入口 + 发布快照（§13.3）。
         .route("/api/admin/menus", get(admin_list_menus).post(admin_create_menu))
         .route("/api/admin/menus/{id}", get(admin_get_menu))
         .route("/api/admin/menus/{id}/brand", post(admin_update_menu_brand))
-        .route("/api/admin/menus/{id}/draft", post(admin_save_menu_draft))
+        .route("/api/admin/menus/{id}/overrides", put(admin_put_override))
+        .route("/api/admin/menus/{id}/nav-buttons", post(admin_add_nav_button))
+        .route(
+            "/api/admin/menus/{id}/nav-buttons/{button_id}",
+            patch(admin_patch_nav_button).delete(admin_delete_nav_button),
+        )
+        .route(
+            "/api/admin/menus/{id}/entries/{kind}",
+            put(admin_put_entry).delete(admin_delete_entry),
+        )
         .route("/api/admin/menus/{id}/publish", post(admin_publish_menu))
         .route("/api/admin/menus/{id}/rollback", post(admin_rollback_menu))
         .route("/api/admin/menus/{id}/revisions", get(admin_list_menu_revisions))

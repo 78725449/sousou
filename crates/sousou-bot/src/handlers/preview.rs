@@ -171,12 +171,6 @@ pub struct PreviewRequest {
     pub menu_id: Option<i64>,
 }
 
-impl PreviewRequest {
-    fn menu_mode(&self) -> MenuMode {
-        if self.mode == "draft" { MenuMode::Draft } else { MenuMode::Published }
-    }
-}
-
 /// 预览上下文（同步）：品牌不在这里解析，由 [`preview_ctx`] 解析一次写入。
 fn preview_context(req: &PreviewRequest) -> BotRuntimeContext {
     BotRuntimeContext {

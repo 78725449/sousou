@@ -1,9 +1,12 @@
-//! Admin menu orchestration API for the MenuDoc contract (菜单 = 品牌).
+//! 菜单（品牌）编排 API —— §13.3 新语义（命令是主体）。
 //!
-//! 一个菜单 = 一个品牌：`menus` 表是唯一事实源，`brand_name` 既是菜单名也是
-//! 选择器显示名与 `{品牌}` 展开值。草稿/发布/回滚/预览都按 OrchestrationCatalog
-//! （由 ActionRegistry + 命令注册表投影）校验。系统 BOT 通过
-//! `bot_menu_bindings` 绑定菜单（见 `console::bots::admin_bind_bot_menu`）。
+//! 一个菜单 = 一个品牌：`menus` 表是唯一事实源（品牌名 / 官方频道 / 菜单按钮），
+//! 草稿与发布 = 三张编排表（`copy_override` / `nav_button` / `entry`）的当前值与
+//! `revision.payload` 快照。
+//!
+//! **命令清单、流程骨架、默认文案在代码里**（`sousou_bot::admin_api::command_catalog`），
+//! 编排只能改「哪句话被改了 / 加了哪些按钮 / 给了哪些入口 / 启动编排」。
+//! 旧的 MenuDoc 页面树编辑器（draft/publish 整包 doc、lint）已按 §11 步骤 8 删除。
 
 use super::{audit, ApiError, ApiResult};
 use axum::{
@@ -14,9 +17,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use crate::AdminState;
-use sousou_core::action::OrchestrationCatalog;
+use sousou_core::flow::store::{CopyOverride, FlowEntry, NavButton};
+use sousou_core::flow::{OverrideField, OverrideTarget};
 use sousou_core::models::BotInstance;
-use sousou_core::menu::contract::MenuDoc;
 
 /// 菜单行的列表投影（`GET /api/admin/menus` 与各处 `menu` 字段统一用这一形状）。
 fn menu_row_json(menu: &sousou_core::menu::Menu) -> Value {
@@ -25,15 +28,9 @@ fn menu_row_json(menu: &sousou_core::menu::Menu) -> Value {
         "brand_name": menu.brand_name,
         "official_channel": menu.official_channel,
         "menu_button": menu.menu_button,
-        "has_menu": has_menu_doc(&menu.draft_doc),
         "published_revision": menu.published_revision_no,
         "updated_at": menu.updated_at,
     })
-}
-
-/// 草稿是否算「有菜单」：非空对象即算（MenuDoc 也要求 object）。
-fn has_menu_doc(doc: &Value) -> bool {
-    doc.is_object() && !doc.as_object().is_some_and(|m| m.is_empty())
 }
 
 fn clean_bot_name(raw: &str) -> String {
@@ -92,78 +89,13 @@ async fn bound_and_affected_bots(st: &AdminState, menu_id: i64) -> (Vec<String>,
     )
 }
 
-fn catalog() -> OrchestrationCatalog {
-    sousou_bot::admin_api::feature_catalog(sousou_bot::admin_api::action_registry())
-}
+// ---------------------------------------------------------------------------
+// 读：命令目录 / 菜单快照 / 历史版本
+// ---------------------------------------------------------------------------
 
-fn parse_menu_doc(value: &Value) -> std::result::Result<MenuDoc, ApiError> {
-    if !value.is_object() {
-        return Err(ApiError::bad_request("菜单内容格式不正确，需要是一个对象"));
-    }
-    if value.get("schema_version").and_then(Value::as_u64) != Some(5) {
-        return Err(ApiError::bad_request(
-            "菜单内容格式不正确：仅接受 schema_version=5 的菜单文档",
-        ));
-    }
-    serde_json::from_value::<MenuDoc>(value.clone())
-        .map_err(|e| ApiError::bad_request(format!("菜单内容格式不正确：{e}")))
-}
-
-fn validate_templates(doc: &MenuDoc) -> std::result::Result<(), ApiError> {
-    fn check(tpl: &str, label: &str) -> std::result::Result<(), ApiError> {
-        if tpl.trim().is_empty() {
-            return Ok(());
-        }
-        sousou_bot::admin_api::validate_page_template(tpl, "", None)
-            .map_err(|e| ApiError::bad_request(format!("{label}：{e}")))
-    }
-    check(&doc.start_hint_text, "输入框提示")?;
-    for (pk, page) in &doc.pages {
-        check(
-            &page.body_template,
-            &format!(
-                "页面「{}」正文",
-                if page.title.trim().is_empty() { pk.as_str() } else { page.title.as_str() }
-            ),
-        )?;
-    }
-    Ok(())
-}
-
-fn lint_json(doc: &MenuDoc) -> Value {
-    let issues = doc.validate(&catalog());
-    json!({
-        "ok": issues.is_empty(),
-        "errors": issues.iter().map(|v| json!({
-            "code": v.code, "field": v.path, "message": v.message,
-        })).collect::<Vec<_>>(),
-        "warnings": [],
-    })
-}
-
-fn revision_json(rev: &sousou_core::menu::MenuRevision) -> Value {
-    json!({
-        "id": rev.id, "menu_id": rev.menu_id, "version_no": rev.version_no, "note": rev.note,
-        "created_at": rev.created_at, "published_at": rev.published_at, "published_by": rev.published_by,
-    })
-}
-
-fn menu_schema_json() -> Value {
-    json!({
-        // 品牌只剩 name / official_channel / menu_button 三个配置变量（§1）。
-        "body_vars": { "config": sousou_core::body_vars::config_vars() },
-        "input_field_placeholder": sousou_bot::admin_api::INPUT_FIELD_PLACEHOLDER,
-    })
-}
-
-/// `POST /api/admin/menus`：新建菜单（= 新品牌）。
-#[derive(Deserialize)]
-pub(super) struct MenuCreateReq {
-    pub brand_name: String,
-    #[serde(default)]
-    pub official_channel: Option<String>,
-    #[serde(default)]
-    pub menu_button: Option<String>,
+/// `GET /api/admin/commands`：代码注册表的只读投影（§13.3 左列）。
+pub(super) async fn admin_list_commands() -> ApiResult {
+    Ok(Json(json!(sousou_bot::admin_api::command_catalog())))
 }
 
 /// `GET /api/admin/menus`：全部菜单（id ASC 由存储保证）+ 主品牌。
@@ -174,6 +106,86 @@ pub(super) async fn admin_list_menus(State(st): State<AdminState>) -> ApiResult 
         "menus": menus.iter().map(menu_row_json).collect::<Vec<_>>(),
         "brand": brand,
     })))
+}
+
+/// `GET /api/admin/menus/{id}`：编辑页快照（§13.3）。
+///
+/// `overrides` / `nav_buttons` / `entries` 来自三张编排表；`start_flow` 从
+/// `entry(kind = start_flow)` 的 `ref` 解出 step 列表（无则 `[]`）。
+pub(super) async fn admin_get_menu(
+    State(st): State<AdminState>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let menu = st
+        .engine
+        .storage
+        .get_menu(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("menu {id}")))?;
+    let store = st.engine.storage.as_ref();
+    let overrides = store.list_copy_overrides(id).await.unwrap_or_default();
+    let nav_buttons = store.list_nav_buttons(id).await.unwrap_or_default();
+    let entries = store.list_entries(id).await.unwrap_or_default();
+    let revisions = store.list_flow_revisions(id).await.unwrap_or_default();
+    let (bound_bots, affected_bots) = bound_and_affected_bots(&st, id).await;
+    let start_flow = start_flow_of(&entries);
+    Ok(Json(json!({
+        "menu": menu_row_json(&menu),
+        "brand": menu.brand(),
+        "overrides": overrides,
+        "nav_buttons": nav_buttons,
+        "entries": entries,
+        "start_flow": start_flow,
+        "revisions": revisions.iter().map(revision_json).collect::<Vec<_>>(),
+        "published_revision": menu.published_revision_no,
+        "bound_bots": bound_bots,
+        "affected_bots": affected_bots,
+    })))
+}
+
+/// 从 `entry` 行里取 `start_flow` 的 step 列表（`ref` 是 JSON 数组）。
+fn start_flow_of(entries: &[FlowEntry]) -> Vec<Value> {
+    entries
+        .iter()
+        .find(|e| e.kind == "start_flow")
+        .and_then(|e| serde_json::from_str::<Vec<Value>>(&e.ref_id).ok())
+        .unwrap_or_default()
+}
+
+fn revision_json(rev: &sousou_core::flow::store::FlowRevision) -> Value {
+    json!({
+        "id": rev.id,
+        "menu_id": rev.menu_id,
+        "payload": rev.payload,
+        "published_at": rev.published_at,
+        "published_by": rev.published_by,
+    })
+}
+
+/// `GET /api/admin/menus/{id}/revisions`：发布快照（id DESC 由存储保证）。
+pub(super) async fn admin_list_menu_revisions(
+    State(st): State<AdminState>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let revisions = st.engine.storage.list_flow_revisions(id).await?;
+    Ok(Json(json!({
+        "menu_id": id,
+        "revisions": revisions.iter().map(revision_json).collect::<Vec<_>>(),
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// 写：覆盖 / 导航按钮 / 入口
+// ---------------------------------------------------------------------------
+
+/// `POST /api/admin/menus`：新建菜单（= 新品牌）。
+#[derive(Deserialize)]
+pub(super) struct MenuCreateReq {
+    pub brand_name: String,
+    #[serde(default)]
+    pub official_channel: Option<String>,
+    #[serde(default)]
+    pub menu_button: Option<String>,
 }
 
 /// `POST /api/admin/menus` → `{ok, menu}`。
@@ -211,68 +223,6 @@ pub(super) async fn admin_create_menu(
     )
     .await;
     Ok(Json(json!({ "ok": true, "menu": menu_row_json(&menu) })))
-}
-
-/// `GET /api/admin/menus/{id}`：编辑页完整快照。
-pub(super) async fn admin_get_menu(
-    State(st): State<AdminState>,
-    Path(id): Path<i64>,
-) -> ApiResult {
-    let menu = st
-        .engine
-        .storage
-        .get_menu(id)
-        .await?
-        .ok_or_else(|| ApiError::not_found(format!("menu {id}")))?;
-    let revisions = st.engine.storage.list_menu_revisions(id).await.unwrap_or_default();
-    let (bound_bots, affected_bots) = bound_and_affected_bots(&st, id).await;
-    let outline = menu.draft_doc.clone();
-    let (draft_doc, has_menu, lint) = if has_menu_doc(&outline) {
-        if outline.get("schema_version").and_then(Value::as_u64) == Some(5) {
-            let lint = match parse_menu_doc(&outline) {
-                Ok(doc) => lint_json(&doc),
-                Err(e) => json!({
-                    "ok": false,
-                    "errors": [{
-                        "code": "parse",
-                        "message": e.body.get("error").cloned().unwrap_or(json!("菜单内容格式不正确")),
-                    }],
-                    "warnings": [],
-                }),
-            };
-            (outline, true, lint)
-        } else {
-            (
-                Value::Null,
-                false,
-                json!({
-                    "ok": false,
-                    "errors": [{"code": "legacy_schema", "message": "检测到旧版菜单，必须通过迁移后使用"}],
-                    "warnings": [],
-                }),
-            )
-        }
-    } else {
-        (Value::Null, false, json!({ "ok": true, "errors": [], "warnings": [] }))
-    };
-    let brand = menu.brand();
-    let menu_button_text = brand.menu_button_text();
-    Ok(Json(json!({
-        "menu": menu_row_json(&menu),
-        "has_menu": has_menu,
-        "draft_doc": draft_doc,
-        "published_revision_id": menu.published_revision_id,
-        "published_revision": menu.published_revision_no,
-        "published_doc": menu.published_doc,
-        "revisions": revisions.iter().map(revision_json).collect::<Vec<_>>(),
-        "schema": menu_schema_json(),
-        "catalog": catalog(),
-        "brand": brand,
-        "menu_button_text": menu_button_text,
-        "lint": lint,
-        "bound_bots": bound_bots,
-        "affected_bots": affected_bots,
-    })))
 }
 
 /// `POST /api/admin/menus/{id}/brand`：改品牌三字段（品牌名 / 官方频道 / 菜单按钮文案）。
@@ -338,49 +288,403 @@ pub(super) async fn admin_update_menu_brand(
     })))
 }
 
-/// `POST /api/admin/menus/{id}/draft`：保存草稿（允许 lint 不通过的 WIP）。
+/// `PUT /api/admin/menus/{id}/overrides`：upsert 一条覆盖；`value` 为空 = 撤销（删行）。
 #[derive(Deserialize)]
-pub(super) struct BotMenuDraftReq {
-    doc: Value,
+pub(super) struct OverrideReq {
+    pub target_kind: String,
+    pub target_id: String,
+    pub field: String,
+    #[serde(default)]
+    pub value: String,
 }
 
-pub(super) async fn admin_save_menu_draft(
+pub(super) async fn admin_put_override(
     State(st): State<AdminState>,
     Path(id): Path<i64>,
-    Json(req): Json<BotMenuDraftReq>,
+    Json(req): Json<OverrideReq>,
 ) -> ApiResult {
-    if st.engine.storage.get_menu(id).await?.is_none() {
-        return Err(ApiError::not_found(format!("menu {id}")));
+    ensure_menu_exists(&st, id).await?;
+    let kind = OverrideTarget::parse(req.target_kind.trim())
+        .ok_or_else(|| ApiError::bad_request("target_kind 只能是 command / step / button"))?;
+    let field = OverrideField::parse(req.field.trim())
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "field 只能是 description / entry_hint / title / prompt / placeholder / hint / label",
+            )
+        })?;
+    let target_id = req.target_id.trim().to_string();
+    if target_id.is_empty() {
+        return Err(ApiError::bad_request("target_id 不能为空"));
     }
-    let doc = parse_menu_doc(&req.doc)?;
-    validate_templates(&doc)?;
-    let lint = lint_json(&doc);
-    let normalized = serde_json::to_value(&doc)
-        .map_err(|e| ApiError::bad_request(format!("菜单序列化失败：{e}")))?;
-    let saved = st.engine.storage.save_menu_draft(id, &normalized, None).await?;
-    audit(&st, "menu.draft.save", &format!("menu:{id}"), json!({ "ok": lint.get("ok").and_then(Value::as_bool).unwrap_or(false) })).await;
-    Ok(Json(json!({
-        "ok": true,
-        "menu_id": id,
-        "draft_doc": saved.draft_doc,
-        "updated_at": saved.updated_at,
-        "lint": lint,
-    })))
+    // §6 约束 15：覆盖键必须命中代码里声明的 step / button；对不上 → 拒绝。
+    let key_error = validate_override_key(&st, kind, &target_id, field);
+    if let Some(message) = key_error {
+        return Err(ApiError::bad_request(message));
+    }
+    let store = st.engine.storage.as_ref();
+    let value = req.value.trim().to_string();
+    if value.is_empty() {
+        store
+            .delete_copy_override(id, kind.as_str(), &target_id, field.as_str())
+            .await?;
+    } else {
+        store
+            .upsert_copy_override(&CopyOverride {
+                menu_id: id,
+                target_kind: kind.as_str().into(),
+                target_id,
+                field: field.as_str().into(),
+                value,
+            })
+            .await?;
+    }
+    audit(
+        &st,
+        "menu.override.put",
+        &format!("menu:{id}"),
+        json!({ "target_kind": kind.as_str(), "field": field.as_str() }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
 }
 
-/// `POST /api/admin/menus/{id}/publish`：发布（doc 缺省取该菜单草稿）。
+/// 覆盖键校验（§6 约束 15）：`button/<id>.label` 必须是注册表里某条 flow 的
+/// 按钮（或选择项）id；`step/<id>.*` 必须是某条 flow 的 step id；
+/// `command/<name>.{description,entry_hint}` 必须是注册表里的命令名。
+fn validate_override_key(
+    _st: &AdminState,
+    kind: OverrideTarget,
+    target_id: &str,
+    field: OverrideField,
+) -> Option<String> {
+    let catalog = sousou_bot::admin_api::command_catalog();
+    match kind {
+        OverrideTarget::Command => {
+            // command 只能覆盖 description / entry_hint；名字必须在注册表里。
+            if !matches!(field, OverrideField::Description | OverrideField::EntryHint) {
+                return Some(format!("命令级覆盖只支持 description / entry_hint，不接受 {}", field.as_str()));
+            }
+            if !catalog.commands.iter().any(|c| c.name == target_id) {
+                return Some(format!("命令 `{target_id}` 不在注册表里"));
+            }
+            None
+        }
+        OverrideTarget::Step => {
+            if matches!(field, OverrideField::Description | OverrideField::EntryHint | OverrideField::Label)
+                && matches!(field, OverrideField::Label)
+            {
+                return Some("按钮 label 请用 target_kind=button".into());
+            }
+            let found = catalog
+                .commands
+                .iter()
+                .flat_map(|c| c.steps.iter())
+                .any(|s| s.id == target_id);
+            if found {
+                None
+            } else {
+                Some(format!("step `{target_id}` 不在任何 flow 里"))
+            }
+        }
+        OverrideTarget::Button => {
+            if !matches!(field, OverrideField::Label) {
+                return Some("按钮级覆盖只支持 label".into());
+            }
+            let found = catalog
+                .commands
+                .iter()
+                .flat_map(|c| c.steps.iter())
+                .flat_map(|s| s.buttons.iter().map(move |b| (s, b)))
+                .any(|(_, b)| b.id == target_id)
+                || catalog
+                    .commands
+                    .iter()
+                    .flat_map(|c| c.steps.iter())
+                    .flat_map(|s| s.options.iter())
+                    .any(|o| o.id == target_id);
+            if found {
+                None
+            } else {
+                Some(format!("button `{target_id}` 不在任何 flow 的 step / 选项里"))
+            }
+        }
+    }
+}
+
+/// `POST /api/admin/menus/{id}/nav-buttons`：新增编排按钮（`owner_kind` +
+/// `binding_kind` + `binding_ref` + `label`）。
 #[derive(Deserialize)]
-pub(super) struct BotMenuPublishReq {
+pub(super) struct NavButtonReq {
+    pub owner_kind: String,
     #[serde(default)]
-    doc: Option<Value>,
+    pub owner_id: Option<String>,
+    pub binding_kind: String,
+    pub binding_ref: String,
+    pub label: String,
     #[serde(default)]
-    note: String,
+    pub sort: Option<i32>,
+}
+
+pub(super) async fn admin_add_nav_button(
+    State(st): State<AdminState>,
+    Path(id): Path<i64>,
+    Json(req): Json<NavButtonReq>,
+) -> ApiResult {
+    ensure_menu_exists(&st, id).await?;
+    let row = nav_button_from_req(id, 0, req)?;
+    let new_id = st.engine.storage.upsert_nav_button(&row).await?;
+    audit(
+        &st,
+        "menu.nav_button.add",
+        &format!("menu:{id}"),
+        json!({ "id": new_id, "owner_kind": row.owner_kind, "label": row.label }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "id": new_id })))
+}
+
+fn nav_button_from_req(menu_id: i64, id: i64, req: NavButtonReq) -> Result<NavButton, ApiError> {
+    let owner_kind = req.owner_kind.trim();
+    if !matches!(owner_kind, "home" | "start_welcome" | "command_step") {
+        return Err(ApiError::bad_request(
+            "owner_kind 只能是 home / start_welcome / command_step",
+        ));
+    }
+    let binding_kind = req.binding_kind.trim();
+    if !matches!(binding_kind, "command" | "url") {
+        return Err(ApiError::bad_request("binding_kind 只能是 command / url"));
+    }
+    let binding_ref = req.binding_ref.trim().to_string();
+    if binding_ref.is_empty() {
+        return Err(ApiError::bad_request("binding_ref 不能为空"));
+    }
+    let label = req.label.trim().to_string();
+    if label.is_empty() {
+        return Err(ApiError::bad_request("label 不能为空"));
+    }
+    Ok(NavButton {
+        id,
+        menu_id,
+        owner_kind: owner_kind.into(),
+        owner_id: req.owner_id.unwrap_or_default(),
+        binding_kind: binding_kind.into(),
+        binding_ref,
+        label,
+        sort: req.sort.unwrap_or(0),
+    })
+}
+
+/// `PATCH /api/admin/menus/{id}/nav-buttons/{button_id}`：改 label / 指向 / 排序。
+#[derive(Deserialize)]
+pub(super) struct NavButtonPatch {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub binding_kind: Option<String>,
+    #[serde(default)]
+    pub binding_ref: Option<String>,
+    #[serde(default)]
+    pub sort: Option<i32>,
+}
+
+pub(super) async fn admin_patch_nav_button(
+    State(st): State<AdminState>,
+    Path((id, button_id)): Path<(i64, i64)>,
+    Json(req): Json<NavButtonPatch>,
+) -> ApiResult {
+    let rows = st.engine.storage.list_nav_buttons(id).await?;
+    let mut row = rows
+        .into_iter()
+        .find(|b| b.id == button_id)
+        .ok_or_else(|| ApiError::not_found(format!("nav_button {button_id}")))?;
+    if let Some(label) = req.label {
+        let label = label.trim().to_string();
+        if label.is_empty() {
+            return Err(ApiError::bad_request("label 不能为空"));
+        }
+        row.label = label;
+    }
+    if let Some(kind) = req.binding_kind {
+        let kind = kind.trim();
+        if !matches!(kind, "command" | "url") {
+            return Err(ApiError::bad_request("binding_kind 只能是 command / url"));
+        }
+        row.binding_kind = kind.into();
+    }
+    if let Some(reference) = req.binding_ref {
+        let reference = reference.trim().to_string();
+        if reference.is_empty() {
+            return Err(ApiError::bad_request("binding_ref 不能为空"));
+        }
+        row.binding_ref = reference;
+    }
+    if let Some(sort) = req.sort {
+        row.sort = sort;
+    }
+    st.engine.storage.upsert_nav_button(&row).await?;
+    audit(
+        &st,
+        "menu.nav_button.patch",
+        &format!("menu:{id}"),
+        json!({ "id": button_id }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `DELETE /api/admin/menus/{id}/nav-buttons/{button_id}`。
+pub(super) async fn admin_delete_nav_button(
+    State(st): State<AdminState>,
+    Path((id, button_id)): Path<(i64, i64)>,
+) -> ApiResult {
+    st.engine.storage.delete_nav_button(id, button_id).await?;
+    audit(
+        &st,
+        "menu.nav_button.delete",
+        &format!("menu:{id}"),
+        json!({ "id": button_id }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `PUT /api/admin/menus/{id}/entries/{kind}`：授予一个入口。
+///
+/// `kind = start_flow` 时 `ref` 是 step 列表 JSON（`[{"kind":"welcome"}, ...]`）。
+#[derive(Deserialize)]
+pub(super) struct EntryReq {
+    #[serde(default)]
+    pub r#ref: String,
+    #[serde(default)]
+    pub published: Option<bool>,
+    #[serde(default)]
+    pub sort: Option<i32>,
+}
+
+pub(super) async fn admin_put_entry(
+    State(st): State<AdminState>,
+    Path((id, kind)): Path<(i64, String)>,
+    Json(req): Json<EntryReq>,
+) -> ApiResult {
+    ensure_menu_exists(&st, id).await?;
+    if sousou_core::flow::EntryKind::parse(kind.trim()).is_none() {
+        return Err(ApiError::bad_request(
+            "kind 只能是 command_menu / chat_menu_button / deep_link / start_flow",
+        ));
+    }
+    let kind = kind.trim().to_string();
+    let reference = req.r#ref.trim().to_string();
+    if kind == "start_flow" {
+        // §6 约束 11：welcome 最多一次且在最前；command 必须存在且 scope=bot、
+        // admin_only=false；home 最多一次。非法 → 拒绝（不是静默丢弃）。
+        let steps: Vec<sousou_core::flow::StartStep> = serde_json::from_str(&reference)
+            .map_err(|e| ApiError::bad_request(format!("start_flow 不是合法的 step 列表：{e}")))?;
+        if let Err(errors) = sousou_core::flow::validate_start_steps(&steps) {
+            return Err(ApiError::bad_request(errors.join("；")));
+        }
+        let catalog = sousou_bot::admin_api::command_catalog();
+        let commands: Vec<sousou_core::flow::CommandSpec> = catalog
+            .commands
+            .into_iter()
+            .map(|c| sousou_core::flow::CommandSpec {
+                name: c.name,
+                aliases: c.aliases,
+                scope: match c.scope {
+                    "group" => sousou_core::flow::EntryScope::Group,
+                    "channel" => sousou_core::flow::EntryScope::Channel,
+                    _ => sousou_core::flow::EntryScope::Bot,
+                },
+                admin_only: c.admin_only,
+                description: c.description,
+                flow: c.flow_id,
+            })
+            .collect();
+        if let Err(errors) = sousou_core::flow::validate_start_commands(&steps, &commands) {
+            return Err(ApiError::bad_request(errors.join("；")));
+        }
+        let normalized = serde_json::to_string(&steps)
+            .map_err(|e| ApiError::bad_request(format!("start_flow 序列化失败：{e}")))?;
+        let row = FlowEntry {
+            menu_id: id,
+            kind: kind.clone(),
+            ref_id: normalized,
+            published: req.published.unwrap_or(true),
+            sort: req.sort.unwrap_or(0),
+        };
+        st.engine.storage.upsert_entry(&row).await?;
+    } else {
+        if reference.is_empty() {
+            return Err(ApiError::bad_request("ref 不能为空"));
+        }
+        let row = FlowEntry {
+            menu_id: id,
+            kind: kind.clone(),
+            ref_id: reference,
+            published: req.published.unwrap_or(true),
+            sort: req.sort.unwrap_or(0),
+        };
+        st.engine.storage.upsert_entry(&row).await?;
+    }
+    audit(
+        &st,
+        "menu.entry.put",
+        &format!("menu:{id}"),
+        json!({ "kind": kind }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `DELETE /api/admin/menus/{id}/entries/{kind}`：删一个入口（连同它的 ref）。
+#[derive(Deserialize)]
+pub(super) struct EntryQuery {
+    #[serde(default)]
+    pub r#ref: Option<String>,
+}
+
+pub(super) async fn admin_delete_entry(
+    State(st): State<AdminState>,
+    Path((id, kind)): Path<(i64, String)>,
+    Query(q): Query<EntryQuery>,
+) -> ApiResult {
+    let store = st.engine.storage.as_ref();
+    let existing = store.list_entries(id).await.unwrap_or_default();
+    // 请求里给了 ref 就删那一行；没给 ref 就删该 kind 的全部（entries 是
+    // `(menu_id, kind, ref)` 主键，`start_flow` 只有一行）。
+    let targets: Vec<String> = existing
+        .iter()
+        .filter(|e| e.kind == kind)
+        .filter(|e| q.r#ref.as_deref().is_none_or(|r| r == e.ref_id))
+        .map(|e| e.ref_id.clone())
+        .collect();
+    for reference in &targets {
+        store.delete_entry(id, &kind, reference).await?;
+    }
+    audit(
+        &st,
+        "menu.entry.delete",
+        &format!("menu:{id}"),
+        json!({ "kind": kind, "deleted": targets.len() }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "deleted": targets.len() })))
+}
+
+// ---------------------------------------------------------------------------
+// 发布 / 回滚 / 预览
+// ---------------------------------------------------------------------------
+
+/// `POST /api/admin/menus/{id}/publish`：把三张编排表当前值拍成快照。
+#[derive(Deserialize)]
+pub(super) struct PublishReq {
+    #[serde(default)]
+    pub note: String,
 }
 
 pub(super) async fn admin_publish_menu(
     State(st): State<AdminState>,
     Path(id): Path<i64>,
-    Json(req): Json<BotMenuPublishReq>,
+    Json(req): Json<PublishReq>,
 ) -> ApiResult {
     let menu = st
         .engine
@@ -388,37 +692,75 @@ pub(super) async fn admin_publish_menu(
         .get_menu(id)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("menu {id}")))?;
-    let doc_value = match req.doc {
-        Some(v) => v,
-        None => {
-            if has_menu_doc(&menu.draft_doc) {
-                menu.draft_doc
-            } else {
-                return Err(ApiError::bad_request("还没有可发布的菜单草稿"));
+    let store = st.engine.storage.as_ref();
+    let overrides = store.list_copy_overrides(id).await.unwrap_or_default();
+    let nav_buttons = store.list_nav_buttons(id).await.unwrap_or_default();
+    let entries = store.list_entries(id).await.unwrap_or_default();
+    // §6 约束 15：发布前校验覆盖键命中代码里声明的 step / button。
+    let invalid: Vec<String> = overrides
+        .iter()
+        .filter_map(|o| {
+            let kind = OverrideTarget::parse(&o.target_kind)?;
+            let field = OverrideField::parse(&o.field)?;
+            validate_override_key(&st, kind, &o.target_id, field)
+        })
+        .collect();
+    if !invalid.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "有 {} 条覆盖对不上代码里的 step / button，暂时不能发布：{}",
+            invalid.len(),
+            invalid.join("；")
+        )));
+    }
+    // §5.1 规则 5：start_flow 的 command 必须存在且 scope=bot、admin_only=false。
+    for entry in &entries {
+        if entry.kind == "start_flow" {
+            let steps: Vec<sousou_core::flow::StartStep> =
+                serde_json::from_str(&entry.ref_id).map_err(|e| {
+                    ApiError::bad_request(format!("start_flow 不是合法的 step 列表：{e}"))
+                })?;
+            if let Err(errors) = sousou_core::flow::validate_start_steps(&steps) {
+                return Err(ApiError::bad_request(errors.join("；")));
             }
         }
-    };
-    let doc = parse_menu_doc(&doc_value)?;
-    validate_templates(&doc)?;
-    let report = lint_json(&doc);
-    let issues = doc.validate(&catalog());
-    if !issues.is_empty() {
-        let message = format!("还有 {} 个问题需要先修正，暂时不能发布", issues.len());
-        return Err(ApiError {
-            status: axum::http::StatusCode::BAD_REQUEST,
-            body: json!({ "error": message, "lint": report }),
-        });
     }
-    let normalized = serde_json::to_value(&doc)
-        .map_err(|e| ApiError::bad_request(format!("菜单序列化失败：{e}")))?;
-    let rev = st.engine.storage.publish_menu(id, &normalized, None, &req.note).await?;
-    audit(&st, "menu.publish", &format!("menu:{id}"), json!({ "version_no": rev.version_no, "note": rev.note })).await;
+    let payload = json!({
+        "copy_overrides": overrides,
+        "nav_buttons": nav_buttons,
+        "entries": entries,
+        "note": req.note,
+    });
+    let rev = store.insert_flow_revision(id, &payload, None).await?;
+    // `menus.published_revision_no` 仍记录快照号（品牌解析链用得到 `revision_id`）。
+    let version_no = store
+        .list_flow_revisions(id)
+        .await
+        .unwrap_or_default()
+        .len() as i32;
+    let _ = st
+        .engine
+        .storage
+        .update_menu_brand(
+            id,
+            &menu.brand_name,
+            &menu.official_channel,
+            &menu.menu_button,
+            None,
+        )
+        .await;
+    audit(
+        &st,
+        "menu.publish",
+        &format!("menu:{id}"),
+        json!({ "revision_id": rev.id, "version_no": version_no, "note": req.note }),
+    )
+    .await;
     let (bound_bots, affected_bots) = bound_and_affected_bots(&st, id).await;
     Ok(Json(json!({
         "ok": true,
         "menu_id": id,
         "revision": revision_json(&rev),
-        "lint": report,
+        "version_no": version_no,
         "bound_bots": bound_bots,
         "affected_bots": affected_bots,
     })))
@@ -426,40 +768,80 @@ pub(super) async fn admin_publish_menu(
 
 /// `POST /api/admin/menus/{id}/rollback` 参数。
 #[derive(Deserialize)]
-pub(super) struct BotMenuRollbackReq {
-    version_no: i32,
+pub(super) struct RollbackReq {
+    revision_id: i64,
     #[serde(default)]
-    note: String,
+    pub note: String,
 }
 
 pub(super) async fn admin_rollback_menu(
     State(st): State<AdminState>,
     Path(id): Path<i64>,
-    Json(req): Json<BotMenuRollbackReq>,
+    Json(req): Json<RollbackReq>,
 ) -> ApiResult {
-    let rev = st.engine.storage.rollback_menu(id, req.version_no, None, &req.note).await?;
-    audit(&st, "menu.rollback", &format!("menu:{id}"), json!({ "to_version": req.version_no, "new_version": rev.version_no })).await;
+    let store = st.engine.storage.as_ref();
+    let rev = store
+        .get_flow_revision(req.revision_id)
+        .await?
+        .filter(|r| r.menu_id == id)
+        .ok_or_else(|| ApiError::not_found(format!("revision {}", req.revision_id)))?;
+    // 回滚 = 把快照里的三张表写回当前值（追加一条新 revision，旧的不动）。
+    let payload = &rev.payload;
+    for o in payload.get("copy_overrides").and_then(Value::as_array).into_iter().flatten() {
+        if let Ok(row) = serde_json::from_value::<CopyOverride>(o.clone()) {
+            let mut row = row;
+            row.menu_id = id;
+            store.upsert_copy_override(&row).await?;
+        }
+    }
+    for b in payload.get("nav_buttons").and_then(Value::as_array).into_iter().flatten() {
+        if let Ok(row) = serde_json::from_value::<NavButton>(b.clone()) {
+            let mut row = row;
+            row.menu_id = id;
+            store.upsert_nav_button(&row).await?;
+        }
+    }
+    for e in payload.get("entries").and_then(Value::as_array).into_iter().flatten() {
+        if let Ok(row) = serde_json::from_value::<FlowEntry>(e.clone()) {
+            let mut row = row;
+            row.menu_id = id;
+            store.upsert_entry(&row).await?;
+        }
+    }
+    let mut new_payload = rev.payload.clone();
+    if !req.note.trim().is_empty()
+        && let Some(obj) = new_payload.as_object_mut()
+    {
+        obj.insert("note".into(), json!(req.note));
+    }
+    let new_rev = store
+        .insert_flow_revision(id, &new_payload, None)
+        .await?;
+    audit(
+        &st,
+        "menu.rollback",
+        &format!("menu:{id}"),
+        json!({ "to_revision": req.revision_id, "new_revision": new_rev.id }),
+    )
+    .await;
     Ok(Json(json!({
         "ok": true,
         "menu_id": id,
-        "revision": revision_json(&rev),
-        "draft_doc": rev.doc,
+        "revision": revision_json(&new_rev),
     })))
 }
 
-/// `GET /api/admin/menus/{id}/revisions`：历史版本（version_no DESC 由存储保证）。
-pub(super) async fn admin_list_menu_revisions(
-    State(st): State<AdminState>,
-    Path(id): Path<i64>,
-) -> ApiResult {
-    let revisions = st.engine.storage.list_menu_revisions(id).await?;
-    Ok(Json(json!({
-        "menu_id": id,
-        "revisions": revisions.iter().map(revision_json).collect::<Vec<_>>(),
-    })))
+async fn ensure_menu_exists(st: &AdminState, id: i64) -> Result<(), ApiError> {
+    if st.engine.storage.get_menu(id).await?.is_none() {
+        return Err(ApiError::not_found(format!("menu {id}")));
+    }
+    Ok(())
 }
 
-/// `GET /api/admin/menu-preview`：手机模拟器预览（pinned 到指定菜单）。
+/// `GET /api/admin/menu-preview`：手机模拟器预览（§13.3 新语义）。
+///
+/// `menu_id` + `command` + `step?` → 渲染该命令该步骤的屏幕；
+/// 不传 `command` 时渲染 `start_flow` 首步（`preview_bot_menu_root`）。
 pub(super) async fn admin_preview_bot_menu(
     State(st): State<AdminState>,
     Query(q): Query<HashMap<String, String>>,
@@ -479,22 +861,6 @@ pub(super) async fn admin_preview_bot_menu(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "超级管理员".into());
     let request = super::platform::preview_request(&st, selected, uid, name, mode, menu_id);
-    if let Some(action) = q.get("action").map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        let args = q.get("args").map(String::as_str).unwrap_or("");
-        let page_id = q.get("page_id").or_else(|| q.get("page_key")).map(String::as_str).filter(|s| !s.is_empty());
-        let region_key = q.get("region_key").map(String::as_str).filter(|s| !s.is_empty());
-        let extra_inputs: std::collections::BTreeMap<String, serde_json::Value> = match q.get("inputs") {
-            Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)
-                .map_err(|e| ApiError::bad_request(format!("inputs 参数无效：{e}")))?,
-            _ => std::collections::BTreeMap::new(),
-        };
-        let outcome = sousou_bot::admin_api::preview_action_outcome(
-            request, action, args, page_id, region_key, &extra_inputs,
-        ).await;
-        return Ok(Json(json!(outcome)));
-    }
-    // §13.3 新语义：`menu_id` + `command` + `step?` → 渲染该命令该步骤的屏幕
-    // （旧 `page_id` / `page_key` / `runtime_inputs` 参数随页面删掉）。
     let command = q.get("command").map(String::as_str).filter(|s| !s.is_empty());
     if let Some(command) = command {
         let step = q.get("step").map(String::as_str).filter(|s| !s.is_empty());

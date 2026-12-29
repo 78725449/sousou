@@ -4,8 +4,6 @@ use super::*;
 use serde_json::json;
 use crate::features::growth::{growth_flag, growth_state, set_growth_flag};
 use crate::result_views::ranking::{ordered_ranking_defs, rank_item_sub};
-use sousou_core::ids::{ButtonId, PageId};
-use sousou_core::menu::contract::{ButtonBinding, ButtonDoc, MenuDoc, PageDoc};
 
 async fn test_ctx() -> BotRuntimeContext {
     let storage = Arc::new(sousou_storage::MemoryStorage::new());
@@ -20,19 +18,6 @@ async fn test_ctx() -> BotRuntimeContext {
         brand: crate::brand::Brand::default(), owner_tg_uid: None,
         env_bot_usernames: Vec::new(), pinned_menu_id: None, preview: false,
     }
-}
-
-/// 菜单 = 品牌：menu doc 现在挂在 `menus` 行的 draft/published 上，BOT 通过
-/// `bot_menu_bindings` 绑定到菜单。测试夹具保证至少有一个菜单并把 test bot 绑上去。
-async fn publish_menu_doc(ctx: &BotRuntimeContext, doc: &MenuDoc) {
-    let v = serde_json::to_value(doc).unwrap();
-    let menu = match ctx.engine.storage.list_menus().await.unwrap().into_iter().next() {
-        Some(m) => m,
-        None => ctx.engine.storage.create_menu("搜搜", "", "", None).await.unwrap(),
-    };
-    ctx.engine.storage.set_bot_menu_binding(&ctx.endpoint.username, Some(menu.id)).await.unwrap();
-    ctx.engine.storage.save_menu_draft(menu.id, &v, None).await.unwrap();
-    ctx.engine.storage.publish_menu(menu.id, &v, None, "test").await.unwrap();
 }
 
 #[tokio::test]

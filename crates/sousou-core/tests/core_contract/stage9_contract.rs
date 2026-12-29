@@ -3,8 +3,7 @@ use sousou_core::action::{
     ActionOutputField, ActionOutputKind, CommandKind, EntryScope, EntryTarget, EntrypointSpec,
     OrchestrationCatalog, ValueKind, VariableDef,
 };
-use sousou_core::ids::{ActionId, ButtonId, PageId};
-use sousou_core::menu::contract::{ButtonBinding, ButtonDoc, MenuDoc, PageDoc};
+use sousou_core::ids::ActionId;
 
 fn data_action(id: &str, mode: ActionBindingMode) -> ActionDef {
     ActionDef {
@@ -45,29 +44,6 @@ fn producer_binding_requires_data_output() {
     def.output = ActionOutputContract::default();
     let codes: Vec<String> = def.validate().into_iter().map(|v| v.code).collect();
     assert!(codes.contains(&"producer_requires_data_output".to_string()), "{codes:?}");
-}
-
-#[test]
-fn menu_action_button_rejects_non_direct_binding() {
-    let mut doc = MenuDoc::default();
-    let page = PageId::new("cmd:bot:start");
-    doc.pages.insert(page.clone(), PageDoc::new("开始"));
-    doc.buttons.push(ButtonDoc::new(
-        ButtonId::new("btn:bad"),
-        page,
-        "错误绑定",
-        ButtonBinding::Action { action_id: ActionId::new("query.rows") },
-    ));
-    let catalog = OrchestrationCatalog {
-        actions: vec![
-            data_action("query.rows", ActionBindingMode::Template),
-            data_action("query.ok", ActionBindingMode::Direct),
-        ],
-        entrypoints: vec![],
-        variables: vec![],
-    };
-    let codes: Vec<String> = doc.validate(&catalog).into_iter().map(|v| v.code).collect();
-    assert!(codes.contains(&"button_action_not_direct".to_string()), "{codes:?}");
 }
 
 #[test]

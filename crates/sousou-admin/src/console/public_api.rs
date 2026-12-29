@@ -29,7 +29,11 @@ pub async fn webapp_tasks(headers: HeaderMap, State(st): State<AdminState>) -> A
     Ok(Json(json!({ "tasks": tasks })))
 }
 
-/// 公开菜单（主 BOT 的菜单）：主 BOT 绑定 → 该菜单的已发布文档；未绑定回退最早创建的菜单。
+/// 公开菜单（主 BOT 的菜单）：主 BOT 绑定 → 该菜单的品牌 + 主页按钮
+/// （`nav_button(owner_kind = home)`，§5）；未绑定回退最早创建的菜单（主菜单）。
+///
+/// 旧的 MenuDoc 页面树（`menu_doc`）已按 §11 步骤 6 删除：屏幕由命令 flow 现场生成，
+/// 这里只暴露「品牌话术」与「主页单层按钮表」两样。
 pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
     let defs = st.engine.storage.list_ranking_defs().await?;
     let bot_username = st
@@ -39,22 +43,46 @@ pub async fn public_menu(State(st): State<AdminState>) -> ApiResult {
         .find(|b| b.profile_mode == BotProfileMode::FullAccess)
         .or_else(|| st.config.bot_endpoints.first())
         .map(|b| b.username.clone());
-    let mut menu_doc = Value::Null;
-    if let Some(bot) = bot_username.as_deref()
-        && let Some(menu_id) = st.engine.storage.get_bot_menu_binding(bot).await?
-        && let Some(menu) = st.engine.storage.get_menu(menu_id).await?
-        && let Some(doc) = menu.published_doc
-    {
-        menu_doc = doc;
-    }
-    if menu_doc.is_null()
-        // 主 BOT 未绑定（或该菜单还没发布过）：回退到最早创建的菜单（主菜单）的已发布文档。
-        && let Some(menu) = st.engine.storage.list_menus().await?.into_iter().next()
-        && let Some(doc) = menu.published_doc
-    {
-        menu_doc = doc;
-    }
-    Ok(Json(json!({ "menu_doc": menu_doc, "ranking_defs": defs, "bot_username": bot_username })))
+    let menu = match bot_username.as_deref() {
+        Some(bot) => match st.engine.storage.get_bot_menu_binding(bot).await? {
+            Some(menu_id) => st.engine.storage.get_menu(menu_id).await?,
+            None => None,
+        },
+        None => None,
+    };
+    // 主 BOT 未绑定 → 回退到最早创建的菜单（主菜单）。
+    let menu = match menu {
+        Some(m) => Some(m),
+        None => st.engine.storage.list_menus().await?.into_iter().next(),
+    };
+    let (brand, home_buttons) = match &menu {
+        Some(m) => {
+            let rows = st
+                .engine
+                .storage
+                .list_nav_buttons(m.id)
+                .await
+                .unwrap_or_default();
+            let home: Vec<Value> = rows
+                .into_iter()
+                .filter(|b| b.owner_kind == "home")
+                .map(|b| {
+                    json!({
+                        "id": b.id, "label": b.label,
+                        "binding_kind": b.binding_kind, "binding_ref": b.binding_ref, "sort": b.sort,
+                    })
+                })
+                .collect();
+            (m.brand(), home)
+        }
+        None => (sousou_core::brand::Brand::default(), Vec::new()),
+    };
+    Ok(Json(json!({
+        "brand": brand,
+        "home_buttons": home_buttons,
+        "ranking_defs": defs,
+        "bot_username": bot_username,
+    })))
 }
 
 /// Public: latest ranking snapshots + content boards (内容总榜及五类内容子榜).

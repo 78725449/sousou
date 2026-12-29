@@ -77,6 +77,7 @@ impl Harness {
             "GET" => self.http.get(&url),
             "POST" => self.http.post(&url),
             "PUT" => self.http.put(&url),
+            "PATCH" => self.http.patch(&url),
             "DELETE" => self.http.delete(&url),
             _ => unreachable!(),
         };
@@ -838,7 +839,10 @@ async fn menu_rankings_and_agent_roundtrip() {
     // 2) 菜单 = 品牌（契约 §5）：menus CRUD + BOT 绑定 + draft/publish/rollback + lint gate。
     let (status, body) = h.call("GET", "/api/menu", None, None).await;
     assert_eq!(status, 200, "{body}");
-    assert!(body["menu_doc"].is_null(), "unconfigured public menu must be null, not a code default");
+    // §11 步骤 6：MenuDoc 页面树已删，`/api/menu` 只暴露品牌 + 主页单层按钮表。
+    assert!(body.get("menu_doc").is_none(), "MenuDoc 页面树已删（§11 步骤 6）");
+    assert!(body["brand"].is_object(), "{body}");
+    assert!(body["home_buttons"].as_array().unwrap().is_empty(), "{body}");
 
     let now = chrono::Utc::now();
     let system_bot = BotInstance {
@@ -887,88 +891,165 @@ async fn menu_rankings_and_agent_roundtrip() {
     assert_eq!(body["menu_id"], menu_id, "{body}");
     assert_eq!(body["username"], "menu_test_bot");
 
+    // 命令目录（§13.3 左列）：代码注册表的只读投影。28 条命令 + 每条有 flow+steps。
+    let (status, body) = h.admin("GET", "/api/admin/commands", None).await;
+    assert_eq!(status, 200, "{body}");
+    let cmds = body["commands"].as_array().expect("commands array");
+    assert_eq!(cmds.len(), 28, "{body}");
+    assert!(cmds.iter().any(|c| c["name"] == "help" && c["scope"] == "bot"), "{body}");
+    assert!(cmds.iter().all(|c| c["steps"].as_array().is_some_and(|s| !s.is_empty())), "{body}");
+
+    // 编排快照（§13.3）：三张表 + 快照 + 品牌都在。
     let (status, body) = h
         .admin("GET", &format!("/api/admin/menus/{menu_id}"), None)
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["has_menu"], false);
-    assert!(body["catalog"]["actions"].as_array().unwrap().len() >= 40);
-    // 旧「入口表」已删（§11 步骤 6）：`catalog.entrypoints` 为空数组，
-    // 命令表在 `commands::registry`（flow 注册表，28 条）。
-    assert_eq!(body["catalog"]["entrypoints"].as_array().unwrap().len(), 0);
+    assert!(body["overrides"].as_array().unwrap().is_empty(), "{body}");
+    assert!(body["nav_buttons"].as_array().unwrap().is_empty(), "{body}");
+    assert!(body["entries"].as_array().unwrap().is_empty(), "{body}");
+    assert!(body["start_flow"].as_array().unwrap().is_empty(), "{body}");
+    assert!(body["revisions"].as_array().unwrap().is_empty(), "{body}");
     assert!(body["bound_bots"]
         .as_array()
         .unwrap()
         .iter()
         .any(|b| b == "menu_test_bot"), "{body}");
     assert!(body.get("default_doc").is_none(), "menu API must not expose code-generated default docs");
-    let mut doc = json!({
-        "schema_version": 5,
-        "start_hint_text": "",
-        "pages": {
-            "cmd:bot:start": {
-                "title": "开始", "body_template": "欢迎使用", "inserted_variables": [], "enabled": true
-            }
-        },
-        "buttons": [{
-            "id": "btn:start-refresh", "page_id": "cmd:bot:start", "label": "刷新",
-            "icon": "", "slot": 0, "order": 0, "enabled": true, "style": {},
-            "binding": { "kind": "action", "action_id": "view.refresh" }
-        }]
-    });
+    assert!(body.get("draft_doc").is_none(), "旧 MenuDoc 草稿已在 §11 步骤 6/8 删除");
+
+    // 覆盖键校验（§6 约束 15）：对不上代码里的 step / button → 400 拒绝。
     let (status, body) = h
-        .admin("POST", &format!("/api/admin/menus/{menu_id}/draft"), Some(json!({ "doc": doc })))
+        .admin(
+            "PUT",
+            &format!("/api/admin/menus/{menu_id}/overrides"),
+            Some(json!({ "target_kind": "button", "target_id": "no-such-button", "field": "label", "value": "改" })),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+
+    // 合法覆盖：`command/help` 的 description（命令在注册表里）。
+    let (status, body) = h
+        .admin(
+            "PUT",
+            &format!("/api/admin/menus/{menu_id}/overrides"),
+            Some(json!({ "target_kind": "command", "target_id": "help", "field": "description", "value": "自定义帮助" })),
+        )
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["lint"]["errors"].as_array().unwrap().len(), 0, "{body}");
 
+    // 导航按钮（§13.3）：新增 home 按钮 → 列出 → PATCH → DELETE。
+    let (status, body) = h
+        .admin(
+            "POST",
+            &format!("/api/admin/menus/{menu_id}/nav-buttons"),
+            Some(json!({ "owner_kind": "home", "binding_kind": "command", "binding_ref": "help", "label": "帮助", "sort": 1 })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let nav_id = body["id"].as_i64().expect("nav id");
     let (_, body) = h
         .admin("GET", &format!("/api/admin/menus/{menu_id}"), None)
         .await;
-    assert_eq!(body["has_menu"], true);
-    assert_eq!(body["draft_doc"]["pages"]["cmd:bot:start"]["title"], "开始");
-
+    assert_eq!(body["nav_buttons"].as_array().unwrap().len(), 1, "{body}");
     let (status, body) = h
-        .admin("POST", &format!("/api/admin/menus/{menu_id}/publish"), Some(json!({ "doc": doc, "note": "首版" })))
+        .admin(
+            "PATCH",
+            &format!("/api/admin/menus/{menu_id}/nav-buttons/{nav_id}"),
+            Some(json!({ "label": "帮助中心" })),
+        )
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["revision"]["version_no"], 1);
-    assert_eq!(body["lint"]["errors"].as_array().unwrap().len(), 0);
+    let (_, body) = h
+        .admin("GET", &format!("/api/admin/menus/{menu_id}"), None)
+        .await;
+    assert_eq!(body["nav_buttons"][0]["label"], "帮助中心", "{body}");
 
-    let v1 = doc.clone();
-    doc["pages"]["cmd:bot:start"]["title"] = json!("第二版");
+    // 入口：start_flow 合法（[welcome, command(help)]）→ 200；非法（welcome 不在最前）→ 400。
     let (status, body) = h
-        .admin("POST", &format!("/api/admin/menus/{menu_id}/publish"), Some(json!({ "doc": doc, "note": "第二版" })))
+        .admin(
+            "PUT",
+            &format!("/api/admin/menus/{menu_id}/entries/start_flow"),
+            Some(json!({ "ref": serde_json::to_string(&vec![
+                json!({"kind": "welcome"}),
+                json!({"kind": "command", "command": "help"}),
+            ]).unwrap() })),
+        )
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["revision"]["version_no"], 2);
-
+    let (_, body) = h
+        .admin("GET", &format!("/api/admin/menus/{menu_id}"), None)
+        .await;
+    assert_eq!(body["start_flow"].as_array().unwrap().len(), 2, "{body}");
     let (status, body) = h
-        .admin("POST", &format!("/api/admin/menus/{menu_id}/rollback"), Some(json!({ "version_no": 1, "note": "回滚" })))
+        .admin(
+            "PUT",
+            &format!("/api/admin/menus/{menu_id}/entries/start_flow"),
+            Some(json!({ "ref": serde_json::to_string(&vec![
+                json!({"kind": "command", "command": "help"}),
+                json!({"kind": "welcome"}),
+            ]).unwrap() })),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+
+    // 发布：把三张表当前值拍成快照（§5）。发布前校验覆盖键（§6 约束 15）。
+    let (status, body) = h
+        .admin("POST", &format!("/api/admin/menus/{menu_id}/publish"), Some(json!({ "note": "首版" })))
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["revision"]["version_no"], 3);
-    assert_eq!(body["draft_doc"]["pages"]["cmd:bot:start"]["title"], "开始");
+    assert_eq!(body["version_no"], 1, "{body}");
+    let rev1 = body["revision"]["id"].as_i64().expect("revision id");
 
+    // 第二次发布（改一条覆盖后再拍快照）。
+    let (status, body) = h
+        .admin(
+            "PUT",
+            &format!("/api/admin/menus/{menu_id}/overrides"),
+            Some(json!({ "target_kind": "command", "target_id": "help", "field": "description", "value": "第二版" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = h
+        .admin("POST", &format!("/api/admin/menus/{menu_id}/publish"), Some(json!({ "note": "第二版" })))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["version_no"], 2, "{body}");
+
+    // 回滚到 v1 的快照：把快照里的三张表写回当前值 + 追加新快照。
+    let (status, body) = h
+        .admin(
+            "POST",
+            &format!("/api/admin/menus/{menu_id}/rollback"),
+            Some(json!({ "revision_id": rev1, "note": "回滚" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (_, body) = h
+        .admin("GET", &format!("/api/admin/menus/{menu_id}"), None)
+        .await;
+    let overrides = body["overrides"].as_array().unwrap();
+    assert_eq!(overrides.len(), 1, "{body}");
+    assert_eq!(overrides[0]["value"], "自定义帮助", "{body}");
+
+    // 历史版本 3 条（v1、v2、回滚追加的快照）。
     let (status, body) = h
         .admin("GET", &format!("/api/admin/menus/{menu_id}/revisions"), None)
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["revisions"].as_array().unwrap().len(), 3);
+    assert_eq!(body["revisions"].as_array().unwrap().len(), 3, "{body}");
 
-    // Invalid draft can be saved for WIP but cannot be published.
-    let mut bad = v1.clone();
-    bad["buttons"][0]["binding"] = json!({ "kind": "unbound" });
+    // 预览（§13.3 新语义）：`menu_id` + `command` + `step?` → 渲染该命令该步。
     let (status, body) = h
-        .admin("POST", &format!("/api/admin/menus/{menu_id}/draft"), Some(json!({ "doc": bad })))
+        .admin("GET", &format!("/api/admin/menu-preview?menu_id={menu_id}&command=help"), None)
         .await;
     assert_eq!(status, 200, "{body}");
-    assert!(body["lint"]["errors"].as_array().unwrap().iter().any(|e| e["code"] == "unbound_button"), "{body}");
+    assert!(body["page"].is_object(), "{body}");
+    // 不传 command → 渲染 start_flow 首步（root）。
     let (status, body) = h
-        .admin("POST", &format!("/api/admin/menus/{menu_id}/publish"), Some(json!({ "doc": bad })))
+        .admin("GET", &format!("/api/admin/menu-preview?menu_id={menu_id}"), None)
         .await;
-    assert_eq!(status, 400, "{body}");
-    assert!(body["lint"]["errors"].as_array().unwrap().len() >= 1);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["kind"], "root", "{body}");
 
     // 克隆 BOT 不能单独绑定菜单（跟随父 BOT）。
     let clone = BotInstance {

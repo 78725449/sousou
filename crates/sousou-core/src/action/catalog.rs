@@ -65,14 +65,13 @@ impl OrchestrationCatalog {
                     ));
                 }
             }
-            if let EntryTarget::Action { action_id } = &ep.target {
-                if !actions.contains_key(action_id.as_str()) {
-                    out.push(ContractViolation::new(
-                        "entrypoint_action_missing",
-                        format!("entrypoints[{idx}].target.action_id"),
-                        format!("entrypoint targets unknown action `{action_id}`"),
-                    ));
-                }
+            let EntryTarget::Action { action_id } = &ep.target;
+            if !actions.contains_key(action_id.as_str()) {
+                out.push(ContractViolation::new(
+                    "entrypoint_action_missing",
+                    format!("entrypoints[{idx}].target.action_id"),
+                    format!("entrypoint targets unknown action `{action_id}`"),
+                ));
             }
         }
 

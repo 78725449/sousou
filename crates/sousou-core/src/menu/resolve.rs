@@ -9,28 +9,16 @@
 //! 运行时（`sousou-bot`）、`brand::brand_for_bot`、后台 BOT 列表的「菜单（品牌）」列
 //! 全部走这里，**禁止各自再写一份解析链**。本模块也是 `menu/*` 唯一的 storage 读取点。
 //!
-//! 两条正交规则（别混）：
-//! - **品牌**只跟绑定链走（候选菜单的品牌），与文档是否已发布无关；
-//! - **文档（doc）** 按 `MenuMode` 解析候选菜单；解析不了才回退主菜单的 doc，再无则空 doc。
+//! 菜单行只保留品牌配置（`brand_name` / `official_channel` / `menu_button`）；
+//! 旧的 `MenuDoc` 页面树已按 §11 步骤 6 删除，屏幕由命令 flow 现场生成。
 
 use std::collections::{BTreeSet, HashMap};
 
-use serde_json::Value;
-
 use crate::brand::Brand;
-use crate::menu::contract::MenuDoc;
 use crate::menu::store::Menu;
 use crate::models::BotInstance;
 use crate::peer_identity::normalize_public_username;
 use crate::traits::StorageRepository;
-
-/// 菜单文档视图：`Published` 只认 `published_doc`（未发布 = 无 doc）；
-/// `Draft` 认 `draft_doc`，无效再回退 `published_doc`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuMode {
-    Draft,
-    Published,
-}
 
 /// 一个 BOT 的菜单归属解析结果。
 #[derive(Debug, Clone)]
@@ -42,14 +30,6 @@ pub struct BotMenuResolution {
     /// 非自有绑定时的继承来源：克隆 BOT = 归属的系统 BOT；未绑定的系统 BOT = 主 BOT（自己是主 BOT 则 `None`）。
     pub inherited_from: Option<String>,
     pub menu: Option<Menu>,
-}
-
-/// 运行时生效菜单：渲染用的 doc + 绑定链候选菜单的品牌。
-#[derive(Debug, Clone)]
-pub struct EffectiveMenu {
-    pub doc: MenuDoc,
-    /// 候选菜单的 `menu.brand()`：品牌名 / 官方频道 / 菜单按钮文案。
-    pub brand: Brand,
 }
 
 /// 纯规则：BOT 的菜单归属系统 BOT。
@@ -126,42 +106,7 @@ pub async fn resolve_bot_menu_by_storage(
     resolve_bot_menu(storage, &key, instance.as_ref(), env_bot_usernames).await
 }
 
-/// 运行时生效菜单（预览/模拟传 `pinned_menu_id` 固定菜单）。
-pub async fn resolve_effective_menu(
-    storage: &dyn StorageRepository,
-    bot_username: &str,
-    owner_tg_uid: Option<i64>,
-    env_bot_usernames: &[String],
-    pinned_menu_id: Option<i64>,
-    mode: MenuMode,
-) -> EffectiveMenu {
-    let candidate = if let Some(menu_id) = pinned_menu_id {
-        storage.get_menu(menu_id).await.ok().flatten()
-    } else {
-        // 只有克隆 BOT 才需要实例行（取父 BOT 用户名）；系统 BOT 不多查一次库。
-        let instance = if owner_tg_uid.is_some() {
-            storage
-                .get_bot_instance(&normalize_public_username(bot_username))
-                .await
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        resolve_bot_menu(storage, bot_username, instance.as_ref(), env_bot_usernames)
-            .await
-            .menu
-    };
-    // 候选 doc 已可解析时不需要主菜单（避免多余的 list_menus 查询）。
-    let first = match candidate.as_ref() {
-        Some(menu) if parse_menu_doc(menu, mode).is_some() => None,
-        _ => first_menu(storage).await,
-    };
-    effective_from(candidate.as_ref(), first.as_ref(), mode)
-}
-
-/// 本 BOT 当前生效品牌 = `resolve_effective_menu(.., Published).brand`
-/// （品牌只跟绑定链走的候选菜单，与 doc 是否已发布无关；零 doc 解析）。
+/// 本 BOT 当前生效品牌（只跟绑定链走的候选菜单，与发布状态无关）。
 pub async fn resolve_brand(
     storage: &dyn StorageRepository,
     bot_username: &str,
@@ -186,29 +131,6 @@ pub async fn resolve_brand(
             .menu
     };
     candidate.map(|m| m.brand()).unwrap_or_default()
-}
-
-/// 生效 doc + 品牌（纯规则）：
-/// 1. 候选菜单按 `mode` 解析成功 → 用候选 doc；
-/// 2. 否则若有主菜单（第一条）且不是候选本身，按 `mode` 解析 → 用主菜单 doc；
-/// 3. 都没有 → 空 `MenuDoc`。
-///
-/// **品牌始终来自候选菜单**（绑定链），与 doc 走没走回退无关：这样 `resolve_brand`
-/// 与 `resolve_effective_menu(..).brand` 是同一件事，后台 BOT 列表显示的品牌与运行期一致。
-fn effective_from(candidate: Option<&Menu>, first_menu: Option<&Menu>, mode: MenuMode) -> EffectiveMenu {
-    let brand = candidate.map(|m| m.brand()).unwrap_or_default();
-    if let Some(menu) = candidate
-        && let Some(doc) = parse_menu_doc(menu, mode)
-    {
-        return EffectiveMenu { doc, brand };
-    }
-    if let Some(first) = first_menu
-        && candidate.map(|m| m.id) != Some(first.id)
-        && let Some(doc) = parse_menu_doc(first, mode)
-    {
-        return EffectiveMenu { doc, brand };
-    }
-    EffectiveMenu { doc: MenuDoc::default(), brand }
 }
 
 /// 批量解析快照（后台 BOT 列表每行共用：一次加载，纯内存解析，避免逐行查库）。
@@ -348,26 +270,6 @@ async fn first_menu(storage: &dyn StorageRepository) -> Option<Menu> {
     storage.list_menus().await.ok().and_then(|menus| menus.into_iter().next())
 }
 
-fn parse_doc(value: Option<&Value>) -> Option<MenuDoc> {
-    let v = value?;
-    if !v.is_object() || v.as_object().is_some_and(|m| m.is_empty()) {
-        return None;
-    }
-    if v.get("schema_version").and_then(Value::as_u64) != Some(5) {
-        return None;
-    }
-    serde_json::from_value::<MenuDoc>(v.clone()).ok()
-}
-
-/// 按 mode 解析菜单行的 doc：`Published` 只认 `published_doc`；
-/// `Draft` 认 `draft_doc`，无效再回退 `published_doc`。
-fn parse_menu_doc(menu: &Menu, mode: MenuMode) -> Option<MenuDoc> {
-    match mode {
-        MenuMode::Published => parse_doc(menu.published_doc.as_ref()),
-        MenuMode::Draft => parse_doc(Some(&menu.draft_doc)).or_else(|| parse_doc(menu.published_doc.as_ref())),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,31 +300,17 @@ mod tests {
         assert_eq!(inherited_from("clone_bot", true, "sys_bot", true, "main_bot").as_deref(), Some("sys_bot"));
     }
 
-    #[test]
-    fn only_schema_5_docs_are_accepted() {
-        assert!(parse_doc(Some(&serde_json::json!({"schema_version": 4, "pages": {}, "nodes": []}))).is_none());
-        assert!(parse_doc(Some(&serde_json::json!({"schema_version": 5, "pages": {}, "buttons": []}))).is_some());
-    }
-
-    #[test]
-    fn empty_or_non_object_docs_are_rejected() {
-        assert!(parse_doc(None).is_none());
-        assert!(parse_doc(Some(&serde_json::json!({}))).is_none());
-        assert!(parse_doc(Some(&serde_json::json!("v5"))).is_none());
-    }
-
-    fn menu(id: i64, brand_name: &str, published: bool) -> Menu {
+    fn menu(id: i64, brand_name: &str) -> Menu {
         let now = chrono::Utc::now();
-        let doc = serde_json::json!({"schema_version": 5, "pages": {}, "buttons": []});
         Menu {
             id,
             brand_name: brand_name.into(),
             official_channel: format!("@{brand_name}"),
             menu_button: "{品牌}发现".into(),
-            draft_doc: doc.clone(),
-            published_revision_id: published.then_some(1),
-            published_revision_no: published.then_some(1),
-            published_doc: published.then_some(doc),
+            draft_doc: serde_json::Value::Null,
+            published_revision_id: None,
+            published_revision_no: None,
+            published_doc: None,
             created_at: now,
             updated_by: None,
             updated_at: now,
@@ -430,33 +318,8 @@ mod tests {
     }
 
     #[test]
-    fn published_mode_never_reads_draft_doc() {
-        let unpublished = menu(7, "星链", false);
-        // Draft 认 draft_doc；Published 只认 published_doc（未发布 → 无 doc）。
-        assert!(parse_menu_doc(&unpublished, MenuMode::Draft).is_some());
-        assert!(parse_menu_doc(&unpublished, MenuMode::Published).is_none());
-    }
-
-    #[test]
-    fn effective_menu_falls_back_to_first_menu_doc_and_keeps_candidate_brand() {
-        let bound = menu(2, "副牌", false);
-        let first = menu(1, "主牌", true);
-        // 候选（绑定菜单）未发布 → doc 回退主菜单，但品牌仍跟随候选（绑定链）。
-        let effective = effective_from(Some(&bound), Some(&first), MenuMode::Published);
-        assert_eq!(effective.brand.name, "副牌");
-        assert_eq!(effective.doc, parse_menu_doc(&first, MenuMode::Published).unwrap());
-        // 谁都没有可用 doc → 空 doc + 候选品牌。
-        let empty = effective_from(Some(&bound), Some(&bound), MenuMode::Published);
-        assert_eq!(empty.brand.name, "副牌");
-        assert!(empty.doc.pages.is_empty());
-        // 一条菜单都没有 → 默认品牌。
-        let none = effective_from(None, None, MenuMode::Published);
-        assert_eq!(none.brand, Brand::default());
-    }
-
-    #[test]
     fn directory_resolves_bound_clone_and_unbound_from_one_snapshot() {
-        let menus = vec![menu(1, "主牌", true), menu(2, "副牌", true)];
+        let menus = vec![menu(1, "主牌"), menu(2, "副牌")];
         let bindings = vec![("sys_bot".to_string(), 2)];
         let now = chrono::Utc::now();
         let clone = BotInstance {
