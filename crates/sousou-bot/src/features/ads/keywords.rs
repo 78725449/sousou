@@ -187,7 +187,7 @@ async fn keyword_rank_page_inputs(
 pub(super) fn keyword_view<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let Some(keyword) = keyword_from_input(env, &input).await else {
-            return ActionOutcome::Toast { text: "请提供关键词。".into() };
+            return ActionOutcome::Notice { text: "请提供关键词。".into() };
         };
         let (slot, board, tokens) = keyword_rank_page_inputs(env, &keyword).await;
         ActionOutcome::Page(crate::result_views::ads::keyword_rank_result_view(&keyword, slot.as_ref(), board, &tokens))
@@ -197,16 +197,16 @@ pub(super) fn keyword_view<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Ac
 pub(super) fn keyword_quote<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let Some(keyword) = keyword_from_input(env, &input).await else {
-            return ActionOutcome::Toast { text: "关键词不能为空。".into() };
+            return ActionOutcome::Notice { text: "关键词不能为空。".into() };
         };
         let Some(rank) = input.i64("rank").and_then(|v| i32::try_from(v).ok()) else {
-            return ActionOutcome::Toast { text: "名次参数无效。".into() };
+            return ActionOutcome::Notice { text: "名次参数无效。".into() };
         };
         if env.preview() {
-            return ActionOutcome::Toast { text: format!("预览：将查询「{keyword}」第 {rank} 名报价（未创建订单）") };
+            return ActionOutcome::Notice { text: format!("预览：将查询「{keyword}」第 {rank} 名报价（未创建订单）") };
         }
         let Some(slot) = primary_keyword_rank_slot(env.ctx.storage()).await.ok().flatten() else {
-            return ActionOutcome::Toast { text: "关键词排名广告暂未配置。".into() };
+            return ActionOutcome::Notice { text: "关键词排名广告暂未配置。".into() };
         };
         match quote_keyword_rank_order(env.ctx.storage(), &slot, env.uid, &keyword, rank, Utc::now()).await {
             Ok(order) => {
@@ -215,10 +215,10 @@ pub(super) fn keyword_quote<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> A
                     .filter(|o| o.owner_tg_uid == env.uid && o.kind == AD_KIND_KEYWORD_RANK);
                 match order {
                     Some(order) => ActionOutcome::Page(crate::result_views::ads::keyword_rank_quote_view(order)),
-                    None => ActionOutcome::Toast { text: "订单不存在或无权查看。".into() },
+                    None => ActionOutcome::Notice { text: "订单不存在或无权查看。".into() },
                 }
             }
-            Err(e) => ActionOutcome::Toast { text: format!("无法报价：{e}") },
+            Err(e) => ActionOutcome::Notice { text: format!("无法报价：{e}") },
         }
     })
 }
@@ -226,19 +226,19 @@ pub(super) fn keyword_quote<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> A
 pub(super) fn keyword_reminder_set<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let Some(keyword) = keyword_from_input(env, &input).await else {
-            return ActionOutcome::Toast { text: "关键词不能为空。".into() };
+            return ActionOutcome::Notice { text: "关键词不能为空。".into() };
         };
         let Some(rank) = input.i64("rank").and_then(|v| i32::try_from(v).ok()) else {
-            return ActionOutcome::Toast { text: "名次参数无效。".into() };
+            return ActionOutcome::Notice { text: "名次参数无效。".into() };
         };
         let Some(enabled) = input.bool("enabled") else {
-            return ActionOutcome::Toast { text: "提醒开关参数无效。".into() };
+            return ActionOutcome::Notice { text: "提醒开关参数无效。".into() };
         };
         if env.preview() {
-            return ActionOutcome::Toast { text: format!("预览：将{}「{keyword}」第 {rank} 名到期提醒（未保存）", if enabled { "订阅" } else { "取消" }) };
+            return ActionOutcome::Notice { text: format!("预览：将{}「{keyword}」第 {rank} 名到期提醒（未保存）", if enabled { "订阅" } else { "取消" }) };
         }
         if let Err(e) = set_keyword_rank_reminder(env.ctx.storage(), env.uid, &keyword, rank, enabled).await {
-            return ActionOutcome::Toast { text: format!("操作失败：{e}") };
+            return ActionOutcome::Notice { text: format!("操作失败：{e}") };
         }
         if enabled {
             let inventory_key = keyword_rank_inventory_key(&keyword, rank);
@@ -261,12 +261,12 @@ pub(super) fn keyword_reminder_set<'a>(env: &'a ActionEnv<'a>, input: ActionInpu
 
 pub(super) fn keyword_buy<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Toast { text: "订单参数无效。".into() }; };
+        let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Notice { text: "订单参数无效。".into() }; };
         let Some(order) = env.ctx.storage().get_ad_order(order_id).await.ok().flatten() else {
-            return ActionOutcome::Toast { text: "订单不存在或无权查看。".into() };
+            return ActionOutcome::Notice { text: "订单不存在或无权查看。".into() };
         };
         if order.owner_tg_uid != env.uid || order.kind != AD_KIND_KEYWORD_RANK {
-            return ActionOutcome::Toast { text: "关键词订单不存在或无权查看。".into() };
+            return ActionOutcome::Notice { text: "关键词订单不存在或无权查看。".into() };
         }
         pay_ad_order_outcome(env, order_id).await
     })

@@ -47,14 +47,14 @@ fn submit_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture
             .filter(|s| !s.is_empty())
             .or_else(|| input.str("command_args").map(str::trim).filter(|s| !s.is_empty()));
         if let Some(target) = target {
-            return ActionOutcome::Toast { text: submit_text(env, target).await };
+            return ActionOutcome::Notice { text: submit_text(env, target).await };
         }
         if !env.in_private_chat {
             if let Some(chat_id) = env.chat_id {
-                return ActionOutcome::Toast { text: submit_chat(env, chat_id).await };
+                return ActionOutcome::Notice { text: submit_chat(env, chat_id).await };
             }
         }
-        ActionOutcome::Toast {
+        ActionOutcome::Notice {
             text: "⚠️ 缺少收录目标：请在 /submit 后按提示发送。".into(),
         }
     })
@@ -211,13 +211,13 @@ mod tests {
         let environment = env(&ctx, &reward, &channels);
         let registry = crate::compose::registry();
         let out = registry.execute(SUBMIT_CREATE_ID, &environment, ActionInput::empty()).await;
-        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        let ActionOutcome::Notice { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("缺少收录目标"), "{text}");
 
         let out = registry
             .execute(SUBMIT_CREATE_ID, &environment, ActionInput::empty().with("target", "@testchan"))
             .await;
-        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        let ActionOutcome::Notice { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("已提交收录申请"), "{text}");
         let peer_id = sousou_core::peer_identity::peer_id_for_username("testchan");
         assert!(storage.get_admission_review_by_chat(peer_id).await.unwrap().is_some());
@@ -225,7 +225,7 @@ mod tests {
         let (preview_ctx, preview_storage) = test_ctx(true).await;
         let preview_env = env(&preview_ctx, &reward, &channels);
         let out = registry.execute(SUBMIT_CREATE_ID, &preview_env, ActionInput::empty().with("target", "@otherchan")).await;
-        let ActionOutcome::Toast { text } = out else { panic!("expected preview toast, got {out:?}"); };
+        let ActionOutcome::Notice { text } = out else { panic!("expected preview toast, got {out:?}"); };
         assert!(text.contains("预览"), "{text}");
         let other = sousou_core::peer_identity::peer_id_for_username("otherchan");
         assert!(preview_storage.get_admission_review_by_chat(other).await.unwrap().is_none());

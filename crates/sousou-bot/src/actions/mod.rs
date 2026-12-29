@@ -123,42 +123,49 @@ impl ActionEnv<'_> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RefreshScope {
-    /// Re-render all body result regions of the origin MenuDoc page; page-level buttons stay.
+    /// 刷新整屏正文（页面级按钮不动）。
     Body,
-    /// Re-render one variable result region. None means the invoking region.
+    /// 刷新某个结果区；`None` = 发起这次刷新的那个区。
     Region(Option<String>),
 }
 
+/// 动作的**中性结果**（docs/code-quality-standard.md §3.6、docs/command-subject-contract.md §6 约束 4）。
+///
+/// 只表达「做了什么 / 要展示什么」，**不表达 Telegram 怎么发**：
+/// 弹窗、编辑消息、私聊、键盘这些由 `handlers/action_delivery.rs` 适配。
+/// 能力层（`features/`）只许产出这里的变体，不得再新增 Telegram 形状。
 #[derive(Debug, Clone)]
 pub enum ActionOutcome {
-    /// Structured rows for a read/data action (dynamic-variable projection input).
+    /// 结构化行（读类动作 / 动态变量投影输入）。
     Data {
         rows: Vec<BTreeMap<String, Value>>,
-        /// Inputs for fetching the next page of this result region. Present only
-        /// when more rows exist; validated against the producer input schema.
+        /// 下一页要取的输入（还有更多行时才有）；按 producer 输入 schema 校验。
         next_inputs: Option<BTreeMap<String, Value>>,
     },
-    /// A URL result (payment checkout, external action result, etc.).
+    /// 外链结果（支付结算 / 外部动作）。
     Url {
         url: String,
         message: Option<String>,
     },
-    /// Plain text result (no navigation or side effect).
+    /// 纯文本结果（无导航、无副作用）。
     Text(String),
-    /// 动作自身的动态结果页/交互提示页；静态菜单页由 MenuDoc 渲染。
+    /// 一屏内容（中性视图：标题 / 正文 / 按钮行）。
     Page(PageView),
-    Toast { text: String },
-    ToastThenPage { text: String, page: PageView },
-    EditText(String),
-    EditPromptText { prompt_id: i32, text: String },
-    /// Send text to a private user; if Telegram refuses, send fallback to the current chat.
-    PrivateText { user_id: i64, text: String, fallback: String },
-    /// Refresh a result region or the body of the origin MenuDoc page.
+    /// 一次性提示（一句话）。怎么呈现由投递层决定。
+    Notice { text: String },
+    /// 提示 + 随后显示一屏。
+    NoticeThenPage { text: String, page: PageView },
+    /// 把当前屏幕的正文替换成这段文字。
+    ReplaceText(String),
+    /// 给某个用户发一条直达消息；送达失败时用 `fallback` 在当前会话里说一句。
+    DirectMessage { user_id: i64, text: String, fallback: String },
+    /// 刷新结果区。
     Refresh {
         scope: RefreshScope,
         inputs: BTreeMap<String, Value>,
         text: Option<String>,
     },
+    /// 无副作用确认（只应答，不展示任何内容）。
     Ack,
 }
 
@@ -224,7 +231,7 @@ impl ActionRegistry {
         input: ActionInput,
     ) -> ActionOutcome {
         let Some(entry) = self.entries.get(id) else {
-            return ActionOutcome::Toast {
+            return ActionOutcome::Notice {
                 text: format!("动作不可用：{id}"),
             };
         };

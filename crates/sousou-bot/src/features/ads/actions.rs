@@ -82,7 +82,7 @@ mod tests {
         let order = storage.create_ad_order(42, &draft).await.unwrap();
         let before = storage.get_ad_order(order.id).await.unwrap().unwrap();
         let out = crate::compose::registry().execute(ORDER_PAY_ID, &environment, ActionInput::empty().with("order_id", order.id)).await;
-        assert!(matches!(out, ActionOutcome::Toast { .. }));
+        assert!(matches!(out, ActionOutcome::Notice { .. }));
         let after = storage.get_ad_order(order.id).await.unwrap().unwrap();
         assert_eq!(before.status, after.status);
     }
@@ -93,10 +93,10 @@ mod tests {
         let reward = NoReward;
         let environment = env(&ctx, &reward);
         let out = crate::compose::registry().execute(KEYWORD_QUOTE_ID, &environment, ActionInput::empty().with("keyword", "测试").with("rank", 1_i64)).await;
-        assert!(matches!(out, ActionOutcome::Toast { .. }));
+        assert!(matches!(out, ActionOutcome::Notice { .. }));
         assert!(storage.list_ad_orders(None, Some(42), 10).await.unwrap().is_empty());
         let out = crate::compose::registry().execute(KEYWORD_REMINDER_SET_ID, &environment, ActionInput::empty().with("keyword", "测试").with("rank", 1_i64).with("enabled", true)).await;
-        assert!(matches!(out, ActionOutcome::Toast { .. }));
+        assert!(matches!(out, ActionOutcome::Notice { .. }));
     }
     async fn enabled_brand_slot(storage: &sousou_storage::MemoryStorage) -> AdSlot {
         let mut slot = storage
@@ -122,7 +122,7 @@ mod tests {
         let out = registry
             .execute(ORDER_CREATE_ID, &real_env, ActionInput::empty().with("slot_id", slot.id))
             .await;
-        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        let ActionOutcome::Notice { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("广告标题"), "{text}");
 
         // flow 的 7 步把值一次性送来 → 直接建单
@@ -147,7 +147,7 @@ mod tests {
         preview_ctx.preview = true;
         let preview_env = env(&preview_ctx, &reward);
         let out = registry.execute(ORDER_CREATE_ID, &preview_env, full).await;
-        assert!(matches!(out, ActionOutcome::Toast { .. }), "{out:?}");
+        assert!(matches!(out, ActionOutcome::Notice { .. }), "{out:?}");
         assert_eq!(storage.list_ad_orders(None, Some(42), 10).await.unwrap().len(), 1);
     }
 

@@ -64,16 +64,16 @@ fn toggle_def() -> ActionDef {
 
 fn settings_open<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let Some(chat_id) = env.chat_id else { return ActionOutcome::Toast { text: "当前不在群聊中。".into() }; };
+        let Some(chat_id) = env.chat_id else { return ActionOutcome::Notice { text: "当前不在群聊中。".into() }; };
         let allowed = match env.channel_ops {
             Some(port) => port.is_user_admin(chat_id, env.uid).await,
             None => false,
         };
         if !allowed {
-            return ActionOutcome::Toast { text: "只有群主或管理员可以查看群设置。".into() };
+            return ActionOutcome::Notice { text: "只有群主或管理员可以查看群设置。".into() };
         }
         let Ok(Some(gs)) = env.ctx.storage().get_group_settings(chat_id).await else {
-            return ActionOutcome::Toast { text: "本群尚未配置群管设置。".into() };
+            return ActionOutcome::Notice { text: "本群尚未配置群管设置。".into() };
         };
         ActionOutcome::Page(crate::result_views::group::render_group_config_page(&*env.ctx, &gs))
     })
@@ -82,26 +82,26 @@ fn settings_open<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFutur
 fn settings_toggle<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let Some(chat_id) = input.i64("chat_id").or(env.chat_id) else {
-            return ActionOutcome::Toast { text: "当前不在群聊中。".into() };
+            return ActionOutcome::Notice { text: "当前不在群聊中。".into() };
         };
         let Some(setting) = input.str("setting") else {
-            return ActionOutcome::Toast { text: "设置项无效。".into() };
+            return ActionOutcome::Notice { text: "设置项无效。".into() };
         };
         let allowed = match env.channel_ops {
             Some(port) => port.is_user_admin(chat_id, env.uid).await,
             None => false,
         };
         if !allowed {
-            return ActionOutcome::Toast { text: "只有群主或管理员可以修改设置。".into() };
+            return ActionOutcome::Notice { text: "只有群主或管理员可以修改设置。".into() };
         }
         let Ok(Some(mut gs)) = env.ctx.storage().get_group_settings(chat_id).await else {
-            return ActionOutcome::Toast { text: "本群尚未配置群管设置。".into() };
+            return ActionOutcome::Notice { text: "本群尚未配置群管设置。".into() };
         };
         let changed = apply_setting_action(&mut gs, setting);
-        if !changed { return ActionOutcome::Toast { text: "该设置项无需修改。".into() }; }
-        if env.preview() { return ActionOutcome::Toast { text: "预览：群设置已变更（未保存）。".into() }; }
+        if !changed { return ActionOutcome::Notice { text: "该设置项无需修改。".into() }; }
+        if env.preview() { return ActionOutcome::Notice { text: "预览：群设置已变更（未保存）。".into() }; }
         if let Err(e) = env.ctx.storage().upsert_group_settings(&gs).await {
-            return ActionOutcome::Toast { text: format!("保存群设置失败：{e}") };
+            return ActionOutcome::Notice { text: format!("保存群设置失败：{e}") };
         }
         ActionOutcome::Page(crate::result_views::group::render_group_config_page(&*env.ctx, &gs))
     })

@@ -105,36 +105,36 @@ pub(super) fn order_recharge_def() -> ActionDef {
 pub(super) fn order_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         if input.bool("cancel") == Some(true) {
-            return ActionOutcome::EditText("已取消广告下单。".into());
+            return ActionOutcome::ReplaceText("已取消广告下单。".into());
         }
         let Some(slot_id) = input.i64("slot_id") else {
-            return ActionOutcome::Toast { text: "广告位参数无效。".into() };
+            return ActionOutcome::Notice { text: "广告位参数无效。".into() };
         };
         let Some(slot) = env.ctx.storage().get_ad_slot(slot_id).await.ok().flatten() else {
-            return ActionOutcome::Toast { text: "广告位不存在或已下线。".into() };
+            return ActionOutcome::Notice { text: "广告位不存在或已下线。".into() };
         };
         if !slot.enabled {
-            return ActionOutcome::Toast { text: "该广告位暂未开放购买。".into() };
+            return ActionOutcome::Notice { text: "该广告位暂未开放购买。".into() };
         }
         let title = input.str("title").unwrap_or("").trim().to_string();
         if title.is_empty() || title.chars().count() > 80 {
-            return ActionOutcome::Toast { text: "广告标题需为 1–80 字。".into() };
+            return ActionOutcome::Notice { text: "广告标题需为 1–80 字。".into() };
         }
         let target_url = input.str("url").unwrap_or("").trim().to_string();
         if target_url.is_empty()
             || target_url.chars().count() > 500
             || !(target_url.starts_with("https://") || target_url.starts_with("http://"))
         {
-            return ActionOutcome::Toast {
+            return ActionOutcome::Notice {
                 text: "链接需以 http:// 或 https:// 开头，且不超过 500 字。".into(),
             };
         }
         let keyword = input.str("keyword").unwrap_or("").trim().to_string();
         if ad_kind_requires_keyword(&slot.kind) && keyword.is_empty() {
-            return ActionOutcome::Toast { text: "该广告位必须填写关键词/品牌词。".into() };
+            return ActionOutcome::Notice { text: "该广告位必须填写关键词/品牌词。".into() };
         }
         if keyword.chars().count() > 80 {
-            return ActionOutcome::Toast { text: "关键词不超过 80 字。".into() };
+            return ActionOutcome::Notice { text: "关键词不超过 80 字。".into() };
         }
         let match_mode = match input.str("match_mode").unwrap_or("broad").trim().to_ascii_lowercase().as_str() {
             "exact" | "e" | "2" | "精确" | "精确匹配" => "exact",
@@ -143,14 +143,14 @@ pub(super) fn order_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Ac
         .to_string();
         let target_chat = input.str("target_chat").unwrap_or("").trim().to_string();
         if ad_kind_is_external(&slot.kind) && !target_chat.is_empty() && !ad_target_chat_valid(&target_chat) {
-            return ActionOutcome::Toast { text: "目标须为数字群 ID 或 @频道/群组用户名。".into() };
+            return ActionOutcome::Notice { text: "目标须为数字群 ID 或 @频道/群组用户名。".into() };
         }
         let content = input.str("content").unwrap_or("").trim().to_string();
         if content.chars().count() > 1000 {
-            return ActionOutcome::Toast { text: "广告文案不超过 1000 字。".into() };
+            return ActionOutcome::Notice { text: "广告文案不超过 1000 字。".into() };
         }
         if env.preview() {
-            return ActionOutcome::Toast { text: "预览：将提交广告订单（未写入）。".into() };
+            return ActionOutcome::Notice { text: "预览：将提交广告订单（未写入）。".into() };
         }
         let draft = AdOrderDraft {
             slot_id: slot.id,
@@ -168,11 +168,11 @@ pub(super) fn order_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Ac
         match env.ctx.storage().create_ad_order(env.uid, &draft).await {
             Ok(order) => match render_ad_order_page(env, order.id).await {
                 Some(page) => ActionOutcome::Page(page),
-                None => ActionOutcome::Toast {
+                None => ActionOutcome::Notice {
                     text: "订单已创建，但订单页暂时无法显示，请返回广告中心查看。".into(),
                 },
             },
-            Err(e) => ActionOutcome::Toast { text: format!("下单失败：{e}") },
+            Err(e) => ActionOutcome::Notice { text: format!("下单失败：{e}") },
         }
     })
 }
@@ -181,10 +181,10 @@ pub(super) fn order_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Ac
 pub(super) fn order_edit<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         if input.bool("cancel") == Some(true) {
-            return ActionOutcome::EditText("已取消广告创意修改。".into());
+            return ActionOutcome::ReplaceText("已取消广告创意修改。".into());
         }
         let Some(order_id) = input.i64("order_id") else {
-            return ActionOutcome::Toast { text: "订单参数无效。".into() };
+            return ActionOutcome::Notice { text: "订单参数无效。".into() };
         };
         let Some(order) = env
             .ctx
@@ -195,21 +195,21 @@ pub(super) fn order_edit<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Acti
             .flatten()
             .filter(|o| o.owner_tg_uid == env.uid)
         else {
-            return ActionOutcome::Toast { text: "订单不存在或无权查看。".into() };
+            return ActionOutcome::Notice { text: "订单不存在或无权查看。".into() };
         };
         if !matches!(order.status.as_str(), AD_ORDER_PENDING_PAYMENT | AD_ORDER_PENDING_REVIEW) {
-            return ActionOutcome::Toast { text: "订单已进入投放或终结，不能修改创意。".into() };
+            return ActionOutcome::Notice { text: "订单已进入投放或终结，不能修改创意。".into() };
         }
         let title = input.str("title").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(order.title.as_str());
         if title.chars().count() > 80 {
-            return ActionOutcome::Toast { text: "广告标题需为 1–80 字。".into() };
+            return ActionOutcome::Notice { text: "广告标题需为 1–80 字。".into() };
         }
         let target_url = input.str("url").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(order.target_url.as_str());
         if !(target_url.starts_with("https://") || target_url.starts_with("http://")) || target_url.chars().count() > 500 {
-            return ActionOutcome::Toast { text: "链接需以 http:// 或 https:// 开头，且不超过 500 字。".into() };
+            return ActionOutcome::Notice { text: "链接需以 http:// 或 https:// 开头，且不超过 500 字。".into() };
         }
         if env.preview() {
-            return ActionOutcome::Toast { text: "预览：将保存广告创意修改（未写入）。".into() };
+            return ActionOutcome::Notice { text: "预览：将保存广告创意修改（未写入）。".into() };
         }
         match env
             .ctx
@@ -219,48 +219,48 @@ pub(super) fn order_edit<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Acti
         {
             Ok(Some(_)) => match render_ad_order_page(env, order_id).await {
                 Some(page) => ActionOutcome::Page(page),
-                None => ActionOutcome::Toast { text: "创意已保存，但订单页暂时无法显示。".into() },
+                None => ActionOutcome::Notice { text: "创意已保存，但订单页暂时无法显示。".into() },
             },
-            Ok(None) => ActionOutcome::Toast { text: "订单不存在或无权查看。".into() },
-            Err(e) => ActionOutcome::Toast { text: format!("保存失败：{e}") },
+            Ok(None) => ActionOutcome::Notice { text: "订单不存在或无权查看。".into() },
+            Err(e) => ActionOutcome::Notice { text: format!("保存失败：{e}") },
         }
     })
 }
 
 pub(super) fn order_view<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Toast { text: "订单参数无效。".into() }; };
+        let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Notice { text: "订单参数无效。".into() }; };
         match render_ad_order_page(env, order_id).await {
             Some(page) => ActionOutcome::Page(page),
-            None => ActionOutcome::Toast { text: "订单不存在或无权查看。".into() },
+            None => ActionOutcome::Notice { text: "订单不存在或无权查看。".into() },
         }
     })
 }
 
 pub(super) fn order_recharge<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Toast { text: "订单参数无效。".into() }; };
+        let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Notice { text: "订单参数无效。".into() }; };
         let owned = env.ctx.storage().get_ad_order(order_id).await.ok().flatten()
             .is_some_and(|order| order.owner_tg_uid == env.uid);
-        if !owned { return ActionOutcome::Toast { text: "订单不存在或无权查看。".into() }; }
+        if !owned { return ActionOutcome::Notice { text: "订单不存在或无权查看。".into() }; }
         ActionOutcome::Page(crate::result_views::ads::ad_order_recharge_view(order_id))
     })
 }
 
 pub(super) async fn pay_ad_order_outcome(env: &ActionEnv<'_>, order_id: i64) -> ActionOutcome {
     let Some(order) = env.ctx.storage().get_ad_order(order_id).await.ok().flatten() else {
-        return ActionOutcome::Toast { text: "订单不存在或无权查看。".into() };
+        return ActionOutcome::Notice { text: "订单不存在或无权查看。".into() };
     };
     if order.owner_tg_uid != env.uid {
-        return ActionOutcome::Toast { text: "订单不存在或无权查看。".into() };
+        return ActionOutcome::Notice { text: "订单不存在或无权查看。".into() };
     }
     if env.preview() {
-        return ActionOutcome::Toast { text: format!("预览：将支付广告订单 #{order_id}（未扣款）") };
+        return ActionOutcome::Notice { text: format!("预览：将支付广告订单 #{order_id}（未扣款）") };
     }
     match env.ctx.storage().pay_ad_order(order_id, env.uid).await {
         Ok(_) => match render_ad_order_page(env, order_id).await {
             Some(page) => ActionOutcome::Page(page),
-            None => ActionOutcome::Toast { text: "支付成功，但订单页暂时无法显示。".into() },
+            None => ActionOutcome::Notice { text: "支付成功，但订单页暂时无法显示。".into() },
         },
         Err(SousouError::InsufficientBalance { required, available }) => {
             let text = format!(
@@ -268,17 +268,17 @@ pub(super) async fn pay_ad_order_outcome(env: &ActionEnv<'_>, order_id: i64) -> 
                 crate::view_support::fmt_usdt2(required), crate::view_support::fmt_usdt2(available)
             );
             match render_ad_order_page(env, order_id).await {
-                Some(page) => ActionOutcome::ToastThenPage { text, page },
-                None => ActionOutcome::Toast { text },
+                Some(page) => ActionOutcome::NoticeThenPage { text, page },
+                None => ActionOutcome::Notice { text },
             }
         }
-        Err(e) => ActionOutcome::Toast { text: format!("支付失败：{e}") },
+        Err(e) => ActionOutcome::Notice { text: format!("支付失败：{e}") },
     }
 }
 
 pub(super) fn order_pay<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Toast { text: "订单参数无效。".into() }; };
+        let Some(order_id) = input.i64("order_id") else { return ActionOutcome::Notice { text: "订单参数无效。".into() }; };
         pay_ad_order_outcome(env, order_id).await
     })
 }

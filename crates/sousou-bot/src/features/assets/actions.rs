@@ -87,17 +87,17 @@ fn channel_list<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture
 fn asset_open<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let Some(chat_id) = input.i64("chat_id") else {
-            return ActionOutcome::Toast { text: "资产参数无效。".into() };
+            return ActionOutcome::Notice { text: "资产参数无效。".into() };
         };
         let Some(gs) = env.ctx.storage().get_group_settings(chat_id).await.ok().flatten() else {
-            return ActionOutcome::Toast { text: "群组/频道资产不存在或无权查看。".into() };
+            return ActionOutcome::Notice { text: "群组/频道资产不存在或无权查看。".into() };
         };
         let is_admin = match env.channel_ops {
             Some(port) => port.is_user_admin(chat_id, env.uid).await,
             None => false,
         };
         if gs.owner_tg_uid != env.uid && !is_admin {
-            return ActionOutcome::Toast { text: "群组/频道资产不存在或无权查看。".into() };
+            return ActionOutcome::Notice { text: "群组/频道资产不存在或无权查看。".into() };
         }
         ActionOutcome::Page(crate::result_views::group::render_group_config_page(&*env.ctx, &gs))
     })
@@ -136,6 +136,6 @@ mod tests {
         let registry = crate::compose::registry();
         assert!(matches!(registry.execute(GROUP_LIST_ID, &environment, ActionInput::empty()).await, ActionOutcome::Data { .. }));
         assert!(matches!(registry.execute(CHANNEL_LIST_ID, &environment, ActionInput::empty()).await, ActionOutcome::Data { .. }));
-        assert!(matches!(registry.execute(ASSET_OPEN_ID, &environment, ActionInput::empty().with("chat_id", 999_i64)).await, ActionOutcome::Toast { .. }));
+        assert!(matches!(registry.execute(ASSET_OPEN_ID, &environment, ActionInput::empty().with("chat_id", 999_i64)).await, ActionOutcome::Notice { .. }));
     }
 }

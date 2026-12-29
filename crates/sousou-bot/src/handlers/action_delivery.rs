@@ -5,7 +5,7 @@
 
 use teloxide::prelude::*;
 use teloxide::types::{
-    CallbackQuery, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode,
+    CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode,
 };
 use url::Url;
 
@@ -39,7 +39,6 @@ pub(crate) async fn deliver_callback(
     action_id: &str,
     outcome: ActionOutcome,
 ) -> Result<(), teloxide::RequestError> {
-    let chat_id = q.regular_message().map(|m| m.chat.id).unwrap_or(ChatId(q.from.id.0 as i64));
     match outcome {
         ActionOutcome::Data { rows, .. } => {
             let text = format!("查询完成：{} 条结果。", rows.len());
@@ -81,14 +80,14 @@ pub(crate) async fn deliver_callback(
             let _ = bot.answer_callback_query(q.id.clone()).await;
             show_callback_action_page(bot, q, ctx, page).await;
         }
-        ActionOutcome::Toast { text } => {
+        ActionOutcome::Notice { text } => {
             let _ = bot
                 .answer_callback_query(q.id.clone())
                 .text(text)
                 .show_alert(true)
                 .await;
         }
-        ActionOutcome::ToastThenPage { text, page } => {
+        ActionOutcome::NoticeThenPage { text, page } => {
             let _ = bot
                 .answer_callback_query(q.id.clone())
                 .text(text)
@@ -96,7 +95,7 @@ pub(crate) async fn deliver_callback(
                 .await;
             show_callback_action_page(bot, q, ctx, page).await;
         }
-        ActionOutcome::EditText(text) => {
+        ActionOutcome::ReplaceText(text) => {
             let _ = bot.answer_callback_query(q.id.clone()).await;
             if let Some(message) = q.regular_message() {
                 let _ = bot
@@ -105,14 +104,7 @@ pub(crate) async fn deliver_callback(
                     .await;
             }
         }
-        ActionOutcome::EditPromptText { prompt_id, text } => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            let _ = bot
-                .edit_message_text(chat_id, MessageId(prompt_id), text)
-                .parse_mode(ParseMode::Html)
-                .await;
-        }
-        ActionOutcome::PrivateText { text, .. } => {
+        ActionOutcome::DirectMessage { text, .. } => {
             let _ = bot.answer_callback_query(q.id.clone()).text(text).show_alert(true).await;
         }
         ActionOutcome::Refresh { text, .. } => {

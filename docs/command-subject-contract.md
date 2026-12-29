@@ -224,8 +224,10 @@ start_flow[menu_id] = [ Step, Step, ... ]
    （想碰 Telegram 就写不出来；需平台能力就开一个中性端口）。
 3. 动作必须声明 `ActionEffect`（Read/Write/Payment/External）；`preview` 模式下
    Payment/External **运行时拒绝**。
-4. `ActionOutcome` 是中性结果（`Show / Ask / Choose / Call / Done` + `Data / Refresh`），
-   **不能**返回「我要发什么消息」这种形状。
+4. `ActionOutcome` 是中性结果（`Data / Url / Text / Page / Notice / NoticeThenPage /
+   ReplaceText / DirectMessage / Refresh / Ack`），**不能**返回「我要发什么消息」这种形状；
+   能力层（`features/`）不得生产 Telegram 专属形状，也不得直接引 `teloxide` 类型
+   （守卫 `features_do_not_produce_telegram_shaped_outcomes`）。
 
 **守卫（`core_contract`）**
 5. 每条命令必须有一个 `flow`，不得悬空。

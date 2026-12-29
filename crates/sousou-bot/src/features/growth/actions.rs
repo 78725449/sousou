@@ -48,7 +48,7 @@ fn report_weekly_toggle<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> Acti
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
         if env.preview() {
-            return ActionOutcome::Toast {
+            return ActionOutcome::Notice {
                 text: format!("预览：群周报将{}（未保存）", if current { "关闭" } else { "开启" }),
             };
         }
@@ -77,12 +77,12 @@ fn auto_self_toggle<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFu
             }
         }
         let Some((chat_id, title)) = target else {
-            return ActionOutcome::Toast { text: "暂无可设置的群组或频道。".into() };
+            return ActionOutcome::Notice { text: "暂无可设置的群组或频道。".into() };
         };
         let current = super::growth_flag(&*env.ctx, chat_id, "self_recommend").await;
         let next = !current;
         if env.preview() {
-            return ActionOutcome::Toast {
+            return ActionOutcome::Notice {
                 text: format!("预览：将{}「{}」的自动自荐（未保存）", if next { "开启" } else { "关闭" }, title),
             };
         }
@@ -122,7 +122,7 @@ mod tests {
         let (preview_ctx, preview_storage) = test_ctx(true).await;
         let preview_env = env(&preview_ctx, &reward);
         let out = crate::compose::registry().execute(REPORT_WEEKLY_TOGGLE_ID, &preview_env, ActionInput::empty()).await;
-        assert!(matches!(out, ActionOutcome::Toast { .. }));
+        assert!(matches!(out, ActionOutcome::Notice { .. }));
         assert_eq!(preview_storage.get_setting("weekly_report:42").await.unwrap(), None);
     }
 
@@ -132,6 +132,6 @@ mod tests {
         let reward = NoReward;
         let real_env = env(&ctx, &reward);
         let out = crate::compose::registry().execute(AUTO_SELF_TOGGLE_ID, &real_env, ActionInput::empty()).await;
-        assert!(matches!(out, ActionOutcome::Toast { .. }));
+        assert!(matches!(out, ActionOutcome::Notice { .. }));
     }
 }

@@ -164,13 +164,13 @@ async fn create_recharge_outcome(
     method: Option<String>,
 ) -> ActionOutcome {
         let Some(payment) = env.ctx.payment() else {
-        return ActionOutcome::Toast {
+        return ActionOutcome::Notice {
             text: "⚠️ 当前实例未配置在线支付，请联系管理员手动充值。".into(),
         };
     };
     if let Some(method) = method.as_deref() {
         if method != "usdt" {
-            return ActionOutcome::Toast {
+            return ActionOutcome::Notice {
                 text: format!("⚠️ 当前实例暂不支持支付方式：{method}"),
             };
         }
@@ -179,7 +179,7 @@ async fn create_recharge_outcome(
     let min_usdt = settings.min_cents as f64 / 100.0;
     let max_usdt = settings.max_cents as f64 / 100.0;
     let Some(cents) = amount else {
-        return ActionOutcome::Toast {
+        return ActionOutcome::Notice {
             text: format!(
                 "⚠️ 缺少充值金额：请输入数字，例如 <code>12.5</code>（范围 ${:.2} – ${:.2}）。",
                 min_usdt, max_usdt
@@ -191,10 +191,10 @@ async fn create_recharge_outcome(
             "⚠️ 单笔充值金额需在 ${:.2} – ${:.2} 之间，请重新输入或发送 /cancel 取消。",
             min_usdt, max_usdt
         );
-        return ActionOutcome::Toast { text: message };
+        return ActionOutcome::Notice { text: message };
     }
     if env.preview() {
-        return ActionOutcome::Toast {
+        return ActionOutcome::Notice {
             text: format!("预览：将创建充值订单（${:.2}），未产生真实支付。", cents as f64 / 100.0),
         };
     }
@@ -202,7 +202,7 @@ async fn create_recharge_outcome(
         Ok(order) => {
             let url = order.payment_url.clone().unwrap_or_default();
             if url.is_empty() {
-                return ActionOutcome::Toast {
+                return ActionOutcome::Notice {
                     text: "⚠️ 支付渠道未返回收银台链接，请稍后重试。".into(),
                 };
             }
@@ -220,7 +220,7 @@ async fn create_recharge_outcome(
                 )),
             }
         }
-        Err(e) => ActionOutcome::Toast {
+        Err(e) => ActionOutcome::Notice {
             text: format!("⚠️ 创建支付订单失败：{e}"),
         },
     }
@@ -246,21 +246,21 @@ async fn withdraw_outcome(
         min_usdt
     );
     let (Some(amount_cents), Some(address)) = (amount, address) else {
-        return ActionOutcome::Toast { text: usage };
+        return ActionOutcome::Notice { text: usage };
     };
     if address.trim().is_empty() {
-        return ActionOutcome::Toast { text: usage };
+        return ActionOutcome::Notice { text: usage };
     }
     if amount_cents < env.ctx.withdraw_min_cents() {
         let message = format!("⚠️ 单笔最低提现 <code>${:.2}</code>。", min_usdt);
-        return ActionOutcome::Toast { text: message };
+        return ActionOutcome::Notice { text: message };
     }
     let Some(chain) = withdrawal_chain_for_address(&address) else {
         let message = "⚠️ 收款地址格式无法识别：请填写 USDT-TRC20（T 开头 34 位）或 TON 地址。".to_string();
-        return ActionOutcome::Toast { text: message };
+        return ActionOutcome::Notice { text: message };
     };
     if env.preview() {
-        return ActionOutcome::Toast {
+        return ActionOutcome::Notice {
             text: format!(
                 "预览：提现参数已校验（${:.2} → {}），未创建提现单。",
                 amount_cents as f64 / 100.0,
@@ -290,7 +290,7 @@ async fn withdraw_outcome(
             "⚠️ 提现申请提交失败，请稍后重试。".to_string()
         }
     };
-    ActionOutcome::Toast { text: reply }
+    ActionOutcome::Notice { text: reply }
 }
 
 #[cfg(test)]
@@ -426,7 +426,7 @@ mod tests {
 
         // 缺 amount → 报缺参（不再 Prompt 自收）
         let missing = registry.execute(RECHARGE_CREATE_ORDER_ID, &env, ActionInput::empty()).await;
-        let ActionOutcome::Toast { text } = missing else { panic!("expected toast, got {missing:?}"); };
+        let ActionOutcome::Notice { text } = missing else { panic!("expected toast, got {missing:?}"); };
         assert!(text.contains("缺少充值金额"), "{text}");
 
         // flow 的 Ask 步送来的 amount 直接下单
@@ -447,7 +447,7 @@ mod tests {
         let preview = registry
             .execute(RECHARGE_CREATE_ORDER_ID, &preview_env, ActionInput::empty().with("amount", 5000_i64))
             .await;
-        assert!(matches!(preview, ActionOutcome::Toast { .. }));
+        assert!(matches!(preview, ActionOutcome::Notice { .. }));
         assert!(preview_storage.list_payment_orders_for_user(42, 10).await.unwrap().is_empty());
     }
 
@@ -461,7 +461,7 @@ mod tests {
         let out = registry
             .execute(RECHARGE_CREATE_ORDER_ID, &env, ActionInput::empty().with("amount", 1_i64))
             .await;
-        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        let ActionOutcome::Notice { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("单笔充值金额需在"), "{text}");
 
         let (no_pay_ctx, _) = test_ctx(false, false).await;
@@ -469,7 +469,7 @@ mod tests {
         let out = registry
             .execute(RECHARGE_CREATE_ORDER_ID, &no_pay_env, ActionInput::empty().with("amount", 1250_i64))
             .await;
-        assert!(matches!(out, ActionOutcome::Toast { .. }));
+        assert!(matches!(out, ActionOutcome::Notice { .. }));
     }
 
     #[tokio::test]
@@ -483,18 +483,18 @@ mod tests {
         let env = test_env(&ctx, &reward);
         let registry = crate::compose::registry();
 
-        // 缺参 → Toast（旧模型是 Prompt 自收「金额 地址」）
+        // 缺参 → Notice（旧模型是 Prompt 自收「金额 地址」）
         let out = registry.execute(WITHDRAW_REQUEST_ID, &env, ActionInput::empty()).await;
-        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        let ActionOutcome::Notice { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("申请提现"), "{text}");
 
         let address = format!("T{}", "1".repeat(33));
 
-        // 地址格式不合法 → Toast
+        // 地址格式不合法 → Notice
         let bad = registry
             .execute(WITHDRAW_REQUEST_ID, &env, ActionInput::empty().with("amount", 2500_i64).with("address", "bad"))
             .await;
-        let ActionOutcome::Toast { text } = bad else { panic!("expected toast, got {bad:?}"); };
+        let ActionOutcome::Notice { text } = bad else { panic!("expected toast, got {bad:?}"); };
         assert!(text.contains("无法识别"), "{text}");
 
         // 预览不写库
@@ -507,7 +507,7 @@ mod tests {
                 ActionInput::empty().with("amount", 2500_i64).with("address", address.clone()),
             )
             .await;
-        assert!(matches!(preview, ActionOutcome::Toast { .. }));
+        assert!(matches!(preview, ActionOutcome::Notice { .. }));
 
         // 正常提交：余额冻结 2500
         let ok = registry
@@ -517,7 +517,7 @@ mod tests {
                 ActionInput::empty().with("amount", 2500_i64).with("address", address.clone()),
             )
             .await;
-        let ActionOutcome::Toast { text } = ok else { panic!("expected toast, got {ok:?}"); };
+        let ActionOutcome::Notice { text } = ok else { panic!("expected toast, got {ok:?}"); };
         assert!(text.contains("提现申请"), "{text}");
         let wallet = storage.get_wallet(42).await.unwrap();
         assert_eq!(wallet.earning_balance_cents, 7500);

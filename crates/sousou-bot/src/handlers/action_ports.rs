@@ -39,12 +39,10 @@ impl RegistryActionPort {
     }
 }
 
-/// `ActionOutcome` → 中性 `PortResult`。
+/// `ActionOutcome`（已是中性结果）→ `PortResult`（flow 端口的结果形状）。
 ///
-/// 旧模型的动作会返回 `Page` / `Toast` / `Prompt` 等「要发什么消息」形状；
-/// 新模型里屏幕由 `Show` 步渲染（`flows` 不认识这些）。这里只保留**数据**的一半，
-/// 其余落进 `data` 供 render/编排读取。**这是迁移期的适配**，等 S3 把
-/// 多步 Prompt 搬进 flow 后，动作自己会改成直接返回中性结果。
+/// 两层都是中性的：`ActionOutcome` 说「做了什么 / 要展示什么」，
+/// `PortResult` 只是把它拍平成 `data` 供 `flows` / render 读取。
 fn outcome_to_result(out: ActionOutcome) -> PortResult {
     let mut data: BTreeMap<String, Value> = BTreeMap::new();
     match out {
@@ -71,26 +69,21 @@ fn outcome_to_result(out: ActionOutcome) -> PortResult {
             data.insert("body".into(), Value::from(page.body));
             PortResult::ok(data)
         }
-        ActionOutcome::Toast { text } => {
-            data.insert("toast".into(), Value::from(text));
+        ActionOutcome::Notice { text } => {
+            data.insert("notice".into(), Value::from(text));
             PortResult::ok(data)
         }
-        ActionOutcome::ToastThenPage { text, page } => {
-            data.insert("toast".into(), Value::from(text));
+        ActionOutcome::NoticeThenPage { text, page } => {
+            data.insert("notice".into(), Value::from(text));
             data.insert("title".into(), Value::from(page.title));
             data.insert("body".into(), Value::from(page.body));
             PortResult::ok(data)
         }
-        ActionOutcome::EditText(t) => {
+        ActionOutcome::ReplaceText(t) => {
             data.insert("text".into(), Value::from(t));
             PortResult::ok(data)
         }
-        ActionOutcome::EditPromptText { prompt_id, text } => {
-            data.insert("prompt_id".into(), Value::from(prompt_id));
-            data.insert("text".into(), Value::from(text));
-            PortResult::ok(data)
-        }
-        ActionOutcome::PrivateText { user_id, text, fallback } => {
+        ActionOutcome::DirectMessage { user_id, text, fallback } => {
             data.insert("user_id".into(), Value::from(user_id));
             data.insert("text".into(), Value::from(text));
             data.insert("fallback".into(), Value::from(fallback));

@@ -36,7 +36,7 @@ fn def() -> ActionDef {
 
 pub(crate) async fn search_page_outcome(env: &ActionEnv<'_>, keyword: &str) -> ActionOutcome {
     let keyword = keyword.trim();
-    if keyword.is_empty() { return ActionOutcome::Toast { text: "请输入关键词。".into() }; }
+    if keyword.is_empty() { return ActionOutcome::Notice { text: "请输入关键词。".into() }; }
     let actor = ActorContext {
         tg_user_id: Some(env.uid),
         identity_source: if env.preview() { IdentitySource::SystemPreview } else { IdentitySource::BotApi },
@@ -60,10 +60,10 @@ pub(crate) async fn search_page_outcome(env: &ActionEnv<'_>, keyword: &str) -> A
     match crate::features::search::service::execute(&*env.ctx, &actor, keyword, opts).await {
         crate::features::search::service::SearchOutcome::Page { page, .. } => ActionOutcome::Page(page),
         crate::features::search::service::SearchOutcome::SafetyBlocked { .. } => {
-            ActionOutcome::Toast { text: "⛔ 查询包含平台违禁红线词汇，已拦截。".into() }
+            ActionOutcome::Notice { text: "⛔ 查询包含平台违禁红线词汇，已拦截。".into() }
         }
         crate::features::search::service::SearchOutcome::Error { message, .. } => {
-            ActionOutcome::Toast { text: format!("搜索失败：{message}") }
+            ActionOutcome::Notice { text: format!("搜索失败：{message}") }
         }
     }
 }
@@ -89,11 +89,11 @@ fn peer_def() -> ActionDef {
 
 fn peer_view<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let Some(peer_id) = input.i64("peer_id") else { return ActionOutcome::Toast { text: "主体参数无效。".into() }; };
+        let Some(peer_id) = input.i64("peer_id") else { return ActionOutcome::Notice { text: "主体参数无效。".into() }; };
         let qid = input.str("qid").unwrap_or("");
         // A-3：数据在 action 层取（经 CapabilityContext 窄端口），视图只做呈现。
         let Ok(card) = env.ctx.build_peer_preview_for(peer_id, env.ctx.profile_mode()).await else {
-            return ActionOutcome::Toast { text: "该主体详情暂不可用。".into() };
+            return ActionOutcome::Notice { text: "该主体详情暂不可用。".into() };
         };
         ActionOutcome::Page(crate::result_views::search::render_peer_view(&card, &qid))
     })
@@ -136,7 +136,7 @@ mod tests {
         let reward = NoReward;
         let environment = env(&ctx, &reward);
         let registry = crate::compose::registry();
-        assert!(matches!(registry.execute(SEARCH_QUERY_ID, &environment, ActionInput::empty()).await, ActionOutcome::Toast { .. }));
+        assert!(matches!(registry.execute(SEARCH_QUERY_ID, &environment, ActionInput::empty()).await, ActionOutcome::Notice { .. }));
         let out = registry.execute(SEARCH_QUERY_ID, &environment, ActionInput::empty().with("keyword", "测试")).await;
         assert!(matches!(out, ActionOutcome::Page(_)), "{out:?}");
     }

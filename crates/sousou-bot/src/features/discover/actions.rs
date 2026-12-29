@@ -117,7 +117,7 @@ fn parse_category_id(raw: Option<&str>) -> Option<Option<usize>> {
 fn category_keywords_open<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let Some(sel) = parse_category_id(input.str("category_id")) else {
-            return ActionOutcome::Toast { text: "分类参数无效。".into() };
+            return ActionOutcome::Notice { text: "分类参数无效。".into() };
         };
         let data = sousou_core::queries::discover_categories(env.ctx.storage(), HotWindow::ThreeDays, 40).await;
         let title = match sel.and_then(|i| data.categories.get(i)) {
@@ -127,7 +127,7 @@ fn category_keywords_open<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Act
         // A-3：复用已查好的 data（不再让 result_views 重复查询 engine）。
         let (text, words) = crate::result_views::discover::discover_keyword_text(&data, sel);
         if text.is_empty() {
-            return ActionOutcome::Toast { text: "分类不存在或已下线。".into() };
+            return ActionOutcome::Notice { text: "分类不存在或已下线。".into() };
         }
         let mut rows: Vec<Vec<ButtonSpec>> = Vec::new();
         let mut row: Vec<ButtonSpec> = Vec::new();

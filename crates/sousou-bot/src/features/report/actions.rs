@@ -45,10 +45,10 @@ fn report_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture
             .unwrap_or((command_args, ""));
         let target = input.str("target").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(cmd_target);
         if target.is_empty() {
-            return ActionOutcome::Toast { text: "⚠️ 缺少举报对象：请在 /report 后按提示发送。".into() };
+            return ActionOutcome::Notice { text: "⚠️ 缺少举报对象：请在 /report 后按提示发送。".into() };
         }
         let reason = input.str("reason").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(cmd_reason);
-        ActionOutcome::Toast { text: create_report(env, target, reason).await }
+        ActionOutcome::Notice { text: create_report(env, target, reason).await }
     })
 }
 
@@ -83,14 +83,14 @@ mod tests {
         let registry = crate::compose::registry();
         // 缺 target → 报缺参（不再返回 Prompt 让动作自收输入）
         let out = registry.execute(REPORT_CREATE_ID, &environment, ActionInput::empty()).await;
-        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        let ActionOutcome::Notice { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("缺少举报对象"), "{text}");
 
         // flow 的 Ask 步送来的 target/reason 直接可用
         let out = registry
             .execute(REPORT_CREATE_ID, &environment, ActionInput::empty().with("target", "@badchan").with("reason", "广告刷屏"))
             .await;
-        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        let ActionOutcome::Notice { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("感谢反馈"), "{text}");
         assert_eq!(storage.list_reports(None, 10).await.unwrap().len(), 1);
 
@@ -99,7 +99,7 @@ mod tests {
         let out = registry
             .execute(REPORT_CREATE_ID, &preview_env, ActionInput::empty().with("target", "@badchan").with("reason", "测试"))
             .await;
-        let ActionOutcome::Toast { text } = out else { panic!("expected preview toast, got {out:?}"); };
+        let ActionOutcome::Notice { text } = out else { panic!("expected preview toast, got {out:?}"); };
         assert!(text.contains("预览"), "{text}");
         assert!(preview_storage.list_reports(None, 10).await.unwrap().is_empty());
     }

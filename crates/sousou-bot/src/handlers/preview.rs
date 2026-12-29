@@ -272,10 +272,10 @@ fn preview_action_outcome_from(outcome: crate::actions::ActionOutcome) -> MenuPr
     use crate::actions::ActionOutcome as O;
     match outcome {
         O::Page(page) => MenuPreviewOutcome::Page { page: preview_page_view(&page), toast: None },
-        O::ToastThenPage { text, page } => MenuPreviewOutcome::Page { page: preview_page_view(&page), toast: Some(text) },
-        O::Toast { text } | O::Text(text) => MenuPreviewOutcome::Toast { text },
-        O::EditText(text) => MenuPreviewOutcome::Toast { text },
-        O::EditPromptText { text, .. } | O::PrivateText { text, .. } => MenuPreviewOutcome::Toast { text },
+        O::NoticeThenPage { text, page } => MenuPreviewOutcome::Page { page: preview_page_view(&page), toast: Some(text) },
+        O::Notice { text } | O::Text(text) => MenuPreviewOutcome::Toast { text },
+        O::ReplaceText(text) => MenuPreviewOutcome::Toast { text },
+        O::DirectMessage { text, .. } => MenuPreviewOutcome::Toast { text },
         O::Url { url, message } => MenuPreviewOutcome::Toast { text: message.unwrap_or_else(|| format!("预览：将打开 {url}")) },
         O::Data { rows, .. } => MenuPreviewOutcome::Toast { text: format!("查询完成：{} 条结果。", rows.len()) },
         O::Refresh { text, scope, inputs, .. } => {
@@ -462,7 +462,7 @@ mod preview_contract_tests {
 
     #[test]
     fn dry_run_outcomes_serialize_to_standard_tagged_kinds() {
-        let toast = preview_action_outcome_from(crate::actions::ActionOutcome::Toast { text: "ok".into() });
+        let toast = preview_action_outcome_from(crate::actions::ActionOutcome::Notice { text: "ok".into() });
         let v = serde_json::to_value(toast).unwrap();
         assert_eq!(v["kind"], "toast");
         let refresh = preview_action_outcome_from(crate::actions::ActionOutcome::Refresh { scope: crate::actions::RefreshScope::Body, inputs: Default::default(), text: None });

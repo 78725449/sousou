@@ -1251,3 +1251,75 @@ fn code_names_do_not_carry_version_suffix() {
         violations.join("\n")
     );
 }
+
+// ---------------------------------------------------------------------------
+// TD-021 ④（2026-12-30）：能力层只许产出中性结果
+//
+// docs/code-quality-standard.md §3.6：「结果返回**中性模型**（PageView / Data /
+// Text）→ 投递与排版在 handlers/；不要让能力层生产 Telegram 专属形状」。
+//
+// `ActionOutcome` 已重定形为中性变体（`Notice` / `NoticeThenPage` /
+// `ReplaceText` / `DirectMessage` / `Refresh` 等），投递层（`action_delivery.rs`）
+// 负责翻成 Telegram 的弹窗 / 编辑 / 私聊。
+//
+// 守卫：`features/` 只能产出中性变体；禁止再出现 Telegram 形状的变体名
+// （`Toast` / `ToastThenPage` / `EditText` / `EditPromptText` / `PrivateText`）
+// 或直接引 `teloxide` / `InlineKeyboard*` / `ParseMode` 这些 Telegram 类型。
+// ---------------------------------------------------------------------------
+
+#[test]
+fn features_do_not_produce_telegram_shaped_outcomes() {
+    let root = workspace_root();
+    let features = root.join("crates").join("sousou-bot").join("src").join("features");
+    let mut files = Vec::new();
+    collect_rs_files(&features, &mut files);
+
+    // 旧 Telegram 形状变体名：在 features/ 任何位置（代码或测试）都不许再出现。
+    const FORBIDDEN: [&str; 5] = [
+        "ActionOutcome::Toast",
+        "ActionOutcome::ToastThenPage",
+        "ActionOutcome::EditText",
+        "ActionOutcome::EditPromptText",
+        "ActionOutcome::PrivateText",
+    ];
+    // Telegram 类型：能力层不得直接引（投递在 handlers/）。
+    const FORBIDDEN_TYPES: [&str; 5] = [
+        "teloxide::",
+        "InlineKeyboardMarkup",
+        "InlineKeyboardButton",
+        "ParseMode",
+        "AnswerCallbackQuery",
+    ];
+    let mut violations = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace(char::from(92u8), "/");
+        for (n, line) in text.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for needle in FORBIDDEN {
+                if line.contains(needle) {
+                    violations.push(format!("{rel}:{}：Telegram 形状结果 `{needle}`", n + 1));
+                }
+            }
+            for needle in FORBIDDEN_TYPES {
+                if line.contains(needle) {
+                    violations.push(format!("{rel}:{}：能力层直接引 Telegram 类型 `{needle}`", n + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "能力层生产了 Telegram 专属形状（docs/code-quality-standard.md §3.6 / TD-021 ④）：\n{}\n\
+         修复：动作只返回中性 `ActionOutcome`（Text/Page/Data/Notice/…）；\
+         弹窗/编辑/私聊/keyboard 由 handlers/action_delivery.rs 适配。",
+        violations.join("\n")
+    );
+}

@@ -64,10 +64,10 @@ fn cancel_input<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture
             .cancel_active_flow_sessions(env.uid, chat_id)
             .await
         {
-            Ok(()) => ActionOutcome::Toast { text: "已取消当前输入。".into() },
+            Ok(()) => ActionOutcome::Notice { text: "已取消当前输入。".into() },
             Err(e) => {
                 tracing::warn!("cancel flow session failed: {e}");
-                ActionOutcome::Toast { text: "⚠️ 取消失败，请稍后重试。".into() }
+                ActionOutcome::Notice { text: "⚠️ 取消失败，请稍后重试。".into() }
             }
         }
     })

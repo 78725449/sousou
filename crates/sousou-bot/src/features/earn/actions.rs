@@ -121,15 +121,15 @@ fn official_channel_query<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> Ac
 }
 
 fn claim_badge<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
-    Box::pin(async move { ActionOutcome::Toast { text: claim_reward(env, "badge").await } })
+    Box::pin(async move { ActionOutcome::Notice { text: claim_reward(env, "badge").await } })
 }
 
 fn claim_bio<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
-    Box::pin(async move { ActionOutcome::Toast { text: claim_reward(env, "bio").await } })
+    Box::pin(async move { ActionOutcome::Notice { text: claim_reward(env, "bio").await } })
 }
 
 fn claim_follow<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
-    Box::pin(async move { ActionOutcome::Toast { text: claim_reward(env, "follow").await } })
+    Box::pin(async move { ActionOutcome::Notice { text: claim_reward(env, "follow").await } })
 }
 
 async fn claim_reward(env: &ActionEnv<'_>, kind: &str) -> String {
@@ -273,7 +273,7 @@ mod tests {
         preview_ctx.engine.storage.put_setting("earning_rules", &serde_json::to_value(&rules).unwrap()).await.unwrap();
         let preview_env = env(&preview_ctx, &reward);
         let out = crate::compose::registry().execute(BADGE_CLAIM_ID, &preview_env, ActionInput::empty()).await;
-        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        let ActionOutcome::Notice { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("预览"), "{text}");
         let totals = preview_ctx.engine.storage.list_wallet_transactions(Some(42), 10).await.unwrap();
         assert!(totals.is_empty());
@@ -282,7 +282,7 @@ mod tests {
         real_ctx.engine.storage.put_setting("earning_rules", &serde_json::to_value(&rules).unwrap()).await.unwrap();
         let real_env = env(&real_ctx, &reward);
         let out = crate::compose::registry().execute(BADGE_CLAIM_ID, &real_env, ActionInput::empty()).await;
-        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        let ActionOutcome::Notice { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("已领取") || text.contains("暂未"), "{text}");
     }
 }

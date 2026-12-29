@@ -48,7 +48,7 @@ fn mygroup<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> 
             gs.search_rate_per_user_min,
             gs.search_rate_per_chat_min,
         );
-        ActionOutcome::PrivateText {
+        ActionOutcome::DirectMessage {
             user_id: env.uid,
             text,
             fallback: format!("👥 {} 的群资料已私聊发送。", gs.chat_title),
