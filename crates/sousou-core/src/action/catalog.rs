@@ -335,13 +335,14 @@ mod tests {
                 command: "hotkeys".into(),
                 title: "热搜".into(),
                 scope: EntryScope::Bot,
-                kind: CommandKind::Menu,
+                // 页面目标已删（§11 步骤 6），菜单命令只能指向动作 → kind 用 Utility。
+                kind: CommandKind::Utility,
                 admin_only: false,
                 published: true,
                 order: 1,
                 aliases: Vec::new(),
-                target: EntryTarget::Page {
-                    page_id: crate::ids::PageId::new("cmd:bot:hotkeys"),
+                target: EntryTarget::Action {
+                    action_id: ActionId::new("hot.keywords.query"),
                 },
             }],
             variables: vec![VariableDef {

@@ -1,22 +1,4 @@
 use std::path::Path;
-use sousou_core::action::OrchestrationCatalog;
-use sousou_core::menu::contract::MenuDoc;
-
-#[test]
-fn migrated_manual_menu_snapshot_validates_against_frozen_catalog() {
-    let doc: MenuDoc = serde_json::from_str(include_str!("../fixtures/stage5/manual-menu-v5.json"))
-        .expect("stage5 menu snapshot must deserialize");
-    let catalog: OrchestrationCatalog =
-        serde_json::from_str(include_str!("../fixtures/stage0/orchestration-catalog.json"))
-            .expect("stage0 catalog fixture");
-    let issues = doc.validate(&catalog);
-    assert!(issues.is_empty(), "menu snapshot validation issues: {issues:?}");
-    assert_eq!(doc.pages.len(), 138);
-    assert_eq!(doc.buttons.len(), 387);
-    assert_eq!(catalog.actions.len(), 53);
-    assert_eq!(catalog.entrypoints.len(), 26);
-    assert_eq!(catalog.variables.len(), 19);
-}
 
 #[test]
 fn retired_menu_and_action_shell_symbols_are_absent() {

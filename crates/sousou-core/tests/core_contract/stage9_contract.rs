@@ -100,7 +100,7 @@ fn entrypoint_aliases_are_unique_routes_and_channel_action_is_rejected() {
         actions: vec![data_action("query.rows", ActionBindingMode::Internal)],
         entrypoints: vec![
             entry("search", EntryScope::Group, EntryTarget::Action { action_id: ActionId::new("query.rows") }),
-            entry("helper", EntryScope::Group, EntryTarget::Page { page_id: PageId::new("cmd:group:helper") }),
+            entry("helper", EntryScope::Group, EntryTarget::Action { action_id: ActionId::new("hot.keywords.query") }),
         ],
         variables: vec![],
     };

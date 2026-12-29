@@ -171,21 +171,29 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_frozen_catalog_action_definition_is_registered_without_drift() {
-        let catalog: OrchestrationCatalog = serde_json::from_str(include_str!(
+    /// 冻结 fixture 里的 `entrypoints` 是旧形状（`EntryTarget::Page` 已删，§11 步骤 6），
+    /// 所以只解析 `actions` 一段做 drift 校验。
+    fn frozen_fixture_section(section: &str) -> serde_json::Value {
+        let raw: serde_json::Value = serde_json::from_str(include_str!(
             "../../../sousou-core/tests/fixtures/stage0/orchestration-catalog.json"
         ))
         .expect("stage0 catalog fixture");
+        raw.get(section).cloned().unwrap_or(serde_json::Value::Null)
+    }
+
+    #[test]
+    fn every_frozen_catalog_action_definition_is_registered_without_drift() {
+        let catalog: Vec<sousou_core::action::ActionDef> =
+            serde_json::from_value(frozen_fixture_section("actions"))
+                .expect("stage0 catalog actions section");
         let registry = crate::compose::build_registry();
         let missing: Vec<_> = catalog
-            .actions
             .iter()
             .filter(|a| !registry.contains(a.id.as_str()))
             .map(|a| a.id.to_string())
             .collect();
         assert!(missing.is_empty(), "unregistered frozen actions: {missing:?}");
-        for def in &catalog.actions {
+        for def in &catalog {
             let actual = &registry.get(def.id.as_str()).unwrap().def;
             assert_eq!(actual, def, "action definition drift for {}", def.id);
         }
@@ -193,20 +201,18 @@ mod tests {
 
     #[test]
     fn every_frozen_catalog_variable_is_projected_without_drift() {
-        let fixture: OrchestrationCatalog = serde_json::from_str(include_str!(
-            "../../../sousou-core/tests/fixtures/stage0/orchestration-catalog.json"
-        ))
-        .expect("stage0 catalog fixture");
+        let fixture: Vec<sousou_core::action::VariableDef> =
+            serde_json::from_value(frozen_fixture_section("variables"))
+                .expect("stage0 catalog variables section");
         let registry = crate::compose::build_registry();
         let runtime = catalog(&registry);
         let missing: Vec<_> = fixture
-            .variables
             .iter()
             .filter(|v| !runtime.variables.iter().any(|x| x.key == v.key))
             .map(|v| v.key.clone())
             .collect();
         assert!(missing.is_empty(), "missing projected variables: {missing:?}");
-        for expected in &fixture.variables {
+        for expected in &fixture {
             let actual = runtime.variables.iter().find(|v| v.key == expected.key).unwrap();
             assert_eq!(actual, expected, "variable definition drift for {}", expected.key);
         }

@@ -22,12 +22,13 @@ pub enum CommandKind {
     Utility,
 }
 
-/// A command is only a route. Its target is either a page object or an action
-/// object; it never carries its own business implementation.
+/// A command is only a route. Its target is an action object; it never carries
+/// its own business implementation.
+///
+/// 旧变体 `Page { page_id }` 已删（§11 步骤 6：没有「页面」这个独立概念）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EntryTarget {
-    Page { page_id: PageId },
     Action { action_id: ActionId },
 }
 
@@ -107,22 +108,6 @@ impl EntrypointSpec {
             ));
         }
         match &self.target {
-            EntryTarget::Page { page_id } => {
-                if !is_valid_page_id(page_id.as_str()) {
-                    out.push(ContractViolation::new(
-                        "invalid_page_id",
-                        format!("{base}.target.page_id"),
-                        format!("invalid page id `{page_id}`"),
-                    ));
-                }
-                if self.kind != CommandKind::Menu && self.kind != CommandKind::Utility {
-                    out.push(ContractViolation::new(
-                        "flow_command_requires_action_target",
-                        format!("{base}.target"),
-                        "flow command must target an action",
-                    ));
-                }
-            }
             EntryTarget::Action { action_id } => {
                 if self.scope == EntryScope::Channel {
                     out.push(ContractViolation::new(
@@ -179,33 +164,18 @@ mod tests {
             published: true,
             order: 10,
             aliases: Vec::new(),
-            target: EntryTarget::Page {
-                page_id: PageId::new("cmd:bot:start"),
+            target: EntryTarget::Action {
+                action_id: ActionId::new("search.query"),
             },
         };
-        assert!(ep.validate().is_empty(), "{:?}", ep.validate());
+        let codes: Vec<_> = ep.validate().into_iter().map(|v| v.code).collect();
+        // 旧「页面目标」已删；menu 命令指向 action 不再是合法形状。
+        assert!(codes.contains(&"menu_command_requires_page_target".to_string()), "{codes:?}");
         let raw = serde_json::to_string(&ep).unwrap();
         assert_eq!(serde_json::from_str::<EntrypointSpec>(&raw).unwrap(), ep);
     }
 
-    #[test]
-    fn menu_command_cannot_target_action() {
-        let ep = EntrypointSpec {
-            command: "bad".into(),
-            title: "bad".into(),
-            scope: EntryScope::Bot,
-            kind: CommandKind::Menu,
-            admin_only: false,
-            published: true,
-            order: 0,
-            aliases: Vec::new(),
-            target: EntryTarget::Action {
-                action_id: ActionId::new("wallet.withdraw.request"),
-            },
-        };
-        let codes: Vec<_> = ep.validate().into_iter().map(|v| v.code).collect();
-        assert!(codes.contains(&"menu_command_requires_page_target".to_string()));
-    }
+
 
     #[test]
     fn flow_command_may_target_action() {
