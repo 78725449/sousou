@@ -2,7 +2,8 @@
 
 use regex::Regex;
 use sousou_core::{
-    parse_telegram_link_target, CrawlMeta, CrawlSource, CrawlTask, TelegramLinkTarget,
+    normalize_public_username, parse_telegram_link_target, CrawlMeta, CrawlSource, CrawlTask,
+    TelegramLinkTarget,
 };
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -35,7 +36,7 @@ pub fn extract_seed_usernames(text: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     let mut push = |name: &str| {
-        let n = name.to_ascii_lowercase();
+        let n = normalize_public_username(name);
         let valid = (5..=32).contains(&n.len()) && !NOT_CHATS.contains(&n.as_str()) && !n.ends_with('_');
         if valid && seen.insert(n.clone()) {
             out.push(n);

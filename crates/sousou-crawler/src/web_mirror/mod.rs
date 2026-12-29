@@ -145,7 +145,7 @@ impl WebMirrorScraper {
     /// The card and newest page only: enough to classify, gate and review a chat before
     /// spending a dozen page fetches on history that would be thrown away.
     pub async fn crawl_first_page(&self, username: &str) -> Result<WebMirrorCrawlOutput> {
-        let clean = username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let clean = normalize_public_username(username);
         let first = self.fetch_page(&clean, None).await?;
         let mut out = Self::parse_mirror_html(&clean, &first, self.max_messages)?;
         if out.kind == AccountKind::Channel && !out.documents.is_empty() {
@@ -157,7 +157,7 @@ impl WebMirrorScraper {
     /// Pages back from `out` (a first page) until `max_messages`, the start of the
     /// channel, or `stop_at_msg_id` (the newest message already indexed).
     pub async fn crawl_history(&self, username: &str, mut out: WebMirrorCrawlOutput, stop_at_msg_id: i64) -> WebMirrorCrawlOutput {
-        let clean = username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let clean = normalize_public_username(username);
         if out.kind != AccountKind::Channel {
             return out;
         }
@@ -219,7 +219,7 @@ impl WebMirrorScraper {
         stop_at_msg_id: i64,
         max_messages: usize,
     ) -> Result<WebMirrorCrawlOutput> {
-        let clean = username.trim().trim_start_matches('@').to_ascii_lowercase();
+        let clean = normalize_public_username(username);
         let mut out = seed.clone();
         out.documents.clear();
         out.forward_usernames.clear();

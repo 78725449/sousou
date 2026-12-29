@@ -492,7 +492,7 @@ impl MtprotoAccountPool {
         Some(meta)
     }
     pub async fn fetch_similar_channel_usernames(&self, username: &str) -> Vec<String> {
-        let key = username.to_ascii_lowercase();
+        let key = normalize_public_username(username);
         if self.similar_done.get(&key).is_some_and(|t| t.elapsed() < SIMILAR_REFRESH) {
             return Vec::new();
         }

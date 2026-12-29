@@ -113,7 +113,7 @@ fn delete_buffer_entries(
     channel_id: i64,
     message_ids: &[i32],
 ) -> Vec<(String, String, i64, String)> {
-    let subject_key = format!("@{}", username.to_ascii_lowercase());
+    let subject_key = format!("@{}", normalize_public_username(username));
     let peer_id = crate::web_mirror::deterministic_peer_id(username);
     message_ids
         .iter()

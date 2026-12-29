@@ -117,7 +117,7 @@ pub(super) fn extract_usernames_from_tl_chats(chats: &[tl::enums::Chat]) -> Vec<
         if let tl::enums::Chat::Channel(c) = chat
             && let Some(u) = &c.username
         {
-            out.push(u.to_ascii_lowercase());
+            out.push(normalize_public_username(u));
         }
     }
     out

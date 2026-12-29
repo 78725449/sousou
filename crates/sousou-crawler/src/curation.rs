@@ -9,6 +9,7 @@
 //! Stage 2 is an optional LLM review (`ai_review`) for whatever stage 1 lets through.
 
 use regex::Regex;
+use sousou_core::normalize_public_username;
 use sousou_core::safety::{
     current, find_term, fraud_hits, gambling_score, SafetySentinel,
     FRAUD_THRESHOLD, GAMBLING_THRESHOLD,
@@ -565,7 +566,7 @@ pub fn same_chat(a: &sousou_core::TgPeer, b: &sousou_core::TgPeer) -> bool {
 /// description names, then the one with fewer digits, then the shorter one. Secondary
 /// handles tend to be throwaway ones like `wsy9512`.
 pub fn username_rank(p: &sousou_core::TgPeer) -> (bool, usize, usize, String) {
-    let u = p.username.clone().unwrap_or_default().to_ascii_lowercase();
+    let u = normalize_public_username(p.username.as_deref().unwrap_or_default());
     let text = format!("{} {}", p.title, p.about).to_ascii_lowercase();
     let named = !u.is_empty() && text.contains(&format!("@{u}"));
     (!named, u.chars().filter(|c| c.is_ascii_digit()).count(), u.len(), u)

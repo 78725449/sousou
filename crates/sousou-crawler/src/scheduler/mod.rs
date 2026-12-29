@@ -29,7 +29,7 @@ const SIMILAR_MIN_MEMBERS: i32 = 300;
 const DISCOVERY_CYCLE_BUDGET_KEY: &str = "discovery:keyword_cycle";
 
 fn crawl_checkpoint_key(username: &str) -> String {
-    format!("@{}", username.trim().trim_start_matches('@').to_ascii_lowercase())
+    format!("@{}", normalize_public_username(username))
 }
 
 enum CrawlOutcome {

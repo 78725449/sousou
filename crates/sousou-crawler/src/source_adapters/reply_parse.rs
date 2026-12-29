@@ -10,7 +10,7 @@
 use grammers_client::message::Message as GrammersMessage;
 use grammers_tl_types as tl;
 use regex::Regex;
-use sousou_core::public_username_from_raw;
+use sousou_core::{normalize_public_username, public_username_from_raw};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -58,7 +58,7 @@ pub(super) fn parse_target_username(raw: &str) -> Option<String> {
     if let Some(username) = public_username_from_raw(trimmed) {
         return Some(username);
     }
-    let clean = trimmed.trim_start_matches('@').to_ascii_lowercase();
+    let clean = normalize_public_username(trimmed);
     if clean.len() >= 4
         && clean.len() <= 32
         && clean
@@ -140,7 +140,7 @@ pub(crate) fn parse_reply(view: &ReplyView, exclude_username: &str) -> ParsedRep
         }
     }
     for caps in MENTION_RE.captures_iter(&view.text) {
-        let Some(username) = caps.get(1).map(|m| m.as_str().to_ascii_lowercase()) else {
+        let Some(username) = caps.get(1).map(|m| normalize_public_username(m.as_str())) else {
             continue;
         };
         if username.eq_ignore_ascii_case(exclude_username) {

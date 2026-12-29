@@ -5,7 +5,9 @@
 //! 只产出候选，不直接入库、不建索引、不影响搜索展示。
 
 use crate::discovery::{extract_snowball_targets, SnowballTarget};
-use sousou_core::{CrawlSource, DiscoveryLink, DiscoveryRequest, Result, SourceAdapter};
+use sousou_core::{
+    normalize_public_username, CrawlSource, DiscoveryLink, DiscoveryRequest, Result, SourceAdapter,
+};
 use std::collections::HashSet;
 
 // ---------------------------------------------------------------------------
@@ -28,7 +30,7 @@ impl SnowballSource {
             let SnowballTarget::PublicUsername(username) = target else {
                 continue;
             };
-            let username = username.trim().trim_start_matches('@').to_ascii_lowercase();
+            let username = normalize_public_username(username);
             if username.is_empty() || !seen.insert(username.clone()) {
                 continue;
             }

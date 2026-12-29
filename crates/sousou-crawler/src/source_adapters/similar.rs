@@ -6,7 +6,9 @@
 //! 本文件只做用户名归一化 / 去重 / 转候选。
 
 use crate::mtproto_pool::MtprotoAccountPool;
-use sousou_core::{CrawlSource, DiscoveryLink, DiscoveryRequest, Result, SourceAdapter};
+use sousou_core::{
+    normalize_public_username, CrawlSource, DiscoveryLink, DiscoveryRequest, Result, SourceAdapter,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -33,7 +35,7 @@ impl SourceAdapter for SimilarChannelsSource {
         false
     }
     async fn discover(&self, request: &DiscoveryRequest) -> Result<Vec<DiscoveryLink>> {
-        let raw = request.query.trim().trim_start_matches('@');
+        let raw = normalize_public_username(&request.query);
         if raw.is_empty() {
             return Ok(Vec::new());
         }
@@ -42,11 +44,11 @@ impl SourceAdapter for SimilarChannelsSource {
             .clone()
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| format!("@{raw}"));
-        let names = self.pool.fetch_similar_channel_usernames(raw).await;
+        let names = self.pool.fetch_similar_channel_usernames(&raw).await;
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for name in names {
-            let username = name.trim().trim_start_matches('@').to_ascii_lowercase();
+            let username = normalize_public_username(&name);
             if username.is_empty() || !seen.insert(username.clone()) {
                 continue;
             }

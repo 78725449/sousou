@@ -92,7 +92,7 @@ pub(super) fn record_message_id(msg_el: ElementRef<'_>, acc: &mut MirrorAccumula
             .split('/')
             .next()
             .filter(|u| !u.is_empty())
-            .map(|u| u.to_ascii_lowercase());
+            .map(normalize_public_username);
     }
     Some(msg_id)
 }
