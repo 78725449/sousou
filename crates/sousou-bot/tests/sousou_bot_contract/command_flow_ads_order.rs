@@ -12,7 +12,7 @@ use sousou_bot::flows::runner::{
     advance_after_input, call_port, next_step_for_input, run_first, step_copy,
 };
 use sousou_bot::flows::FlowOutcome;
-use sousou_bot::ports::{FakePort, PortRegistry};
+use sousou_bot::ports::{FakePort, PortCtx, PortRegistry};
 use serde_json::Value;
 use sousou_core::flow::store::FlowSession;
 use sousou_core::flow::ActionEffect;
@@ -131,11 +131,12 @@ fn scenario_tail_asks_show_and_call() {
 #[tokio::test]
 async fn scenario_submit_calls_port_then_done() {
     let engine = registry::engine().unwrap();
+    let ctx = PortCtx::default();
     let mut reg = PortRegistry::new();
     reg.register(Arc::new(
         FakePort::new("ads.order.create", ActionEffect::Write).with_data("order_id", Value::from(9)),
     ));
-    let (run, result) = call_port(&engine, &reg, "adsorder", "submit", &BTreeMap::new())
+    let (run, result) = call_port(&engine, &reg, &ctx, "adsorder", "submit", &BTreeMap::new())
         .await
         .expect("端口已注册");
     assert!(!result.failed);
@@ -148,9 +149,10 @@ async fn scenario_submit_calls_port_then_done() {
 #[tokio::test]
 async fn failure_branch_port_failure_stops_at_submit() {
     let engine = registry::engine().unwrap();
+    let ctx = PortCtx::default();
     let mut reg = PortRegistry::new();
     reg.register(Arc::new(FakePort::new("ads.order.create", ActionEffect::Write).failing()));
-    let (run, result) = call_port(&engine, &reg, "adsorder", "submit", &BTreeMap::new())
+    let (run, result) = call_port(&engine, &reg, &ctx, "adsorder", "submit", &BTreeMap::new())
         .await
         .expect("端口已注册");
     assert!(result.failed);
@@ -162,8 +164,9 @@ async fn failure_branch_port_failure_stops_at_submit() {
 #[tokio::test]
 async fn failure_branch_missing_port_returns_none() {
     let engine = registry::engine().unwrap();
+    let ctx = PortCtx::default();
     let empty = PortRegistry::new();
-    let out = call_port(&engine, &empty, "adsorder", "submit", &BTreeMap::new()).await;
+    let out = call_port(&engine, &empty, &ctx, "adsorder", "submit", &BTreeMap::new()).await;
     assert!(out.is_none());
 }
 

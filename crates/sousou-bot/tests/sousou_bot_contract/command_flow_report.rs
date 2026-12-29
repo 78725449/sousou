@@ -12,7 +12,7 @@ use sousou_bot::flows::runner::{
     advance_after_input, call_inputs, call_port, run_first, step_copy,
 };
 use sousou_bot::flows::FlowOutcome;
-use sousou_bot::ports::{FakePort, PortRegistry};
+use sousou_bot::ports::{FakePort, PortCtx, PortRegistry};
 use sousou_core::flow::ActionEffect;
 use sousou_core::flow::FlowStep;
 use serde_json::Value;
@@ -107,7 +107,8 @@ async fn scenario_report_call_port_then_done() {
     let engine = registry::engine().unwrap();
     let ports = ports_with(FakePort::new("report.create", ActionEffect::Write).with_data("id", Value::from(7)));
     let inputs = BTreeMap::new();
-    let (run, result) = call_port(&engine, &ports, "report", "create", &inputs)
+    let ctx = PortCtx::default();
+    let (run, result) = call_port(&engine, &ports, &ctx, "report", "create", &inputs)
         .await
         .expect("端口已注册");
     assert!(!result.failed);
@@ -121,7 +122,8 @@ async fn scenario_report_call_port_then_done() {
 async fn failure_branch_port_failure_ends_at_the_call_step() {
     let engine = registry::engine().unwrap();
     let ports = ports_with(FakePort::new("report.create", ActionEffect::Write).failing());
-    let (run, result) = call_port(&engine, &ports, "report", "create", &BTreeMap::new())
+    let ctx = PortCtx::default();
+    let (run, result) = call_port(&engine, &ports, &ctx, "report", "create", &BTreeMap::new())
         .await
         .expect("端口已注册");
     assert!(result.failed);
@@ -134,10 +136,11 @@ async fn failure_branch_port_failure_ends_at_the_call_step() {
 async fn failure_branch_missing_port_returns_none() {
     let engine = registry::engine().unwrap();
     let empty = PortRegistry::new();
-    let out = call_port(&engine, &empty, "report", "create", &BTreeMap::new()).await;
+    let ctx = PortCtx::default();
+    let out = call_port(&engine, &empty, &ctx, "report", "create", &BTreeMap::new()).await;
     assert!(out.is_none());
     // 非 Call 步也不能当 call_port 用
-    assert!(call_port(&engine, &empty, "report", "ask_target", &BTreeMap::new()).await.is_none());
+    assert!(call_port(&engine, &empty, &ctx, "report", "ask_target", &BTreeMap::new()).await.is_none());
 }
 
 /// 默认文案齐全：每一步都有 title + prompt（不改任何编排就能跑）。

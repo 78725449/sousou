@@ -34,6 +34,32 @@ impl PortResult {
     }
 }
 
+/// 端口调用的中性上下文（§6 编译期约束 2、§13.2）。
+///
+/// **从 session 派生**（`user_id` / `chat_id` 是 session 的列，不是 Telegram 对象），
+/// 所以端口拿得到「谁在哪个会话里」却拿不到 `Message` / `CallbackQuery`。
+/// 每次 `Call` 时由运行时传入，端口自己不持有请求状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PortCtx {
+    /// 发起者 Telegram 用户 id（session.user_id）。
+    pub user_id: i64,
+    /// 会话所在 chat（session.chat_id）——群管类动作靠它定位群。
+    pub chat_id: i64,
+    /// 是否私聊（`chat_id > 0` 的 Telegram 约定）。
+    pub in_private_chat: bool,
+}
+
+impl PortCtx {
+    /// 从 session 行派生（唯一来源：session 的列）。
+    pub fn from_session(session: &sousou_core::flow::store::FlowSession) -> Self {
+        Self {
+            user_id: session.user_id,
+            chat_id: session.chat_id,
+            in_private_chat: session.chat_id > 0,
+        }
+    }
+}
+
 /// 一个可被流程 `Call` 调用的动作端口。
 #[async_trait]
 pub trait ActionPort: Send + Sync {
@@ -41,8 +67,8 @@ pub trait ActionPort: Send + Sync {
     fn action_id(&self) -> &str;
     /// 副作用等级（§6 编译期约束 3）。
     fn effect(&self) -> sousou_core::flow::ActionEffect;
-    /// 执行（中性入参 → 中性结果）。
-    async fn call(&self, inputs: &BTreeMap<String, Value>) -> PortResult;
+    /// 执行（中性上下文 + 中性入参 → 中性结果）。
+    async fn call(&self, ctx: &PortCtx, inputs: &BTreeMap<String, Value>) -> PortResult;
 }
 
 /// 端口注册表：按 `action_id` 找端口（流程 `Call` 步用）。
@@ -111,7 +137,7 @@ impl ActionPort for FakePort {
         self.effect
     }
 
-    async fn call(&self, _inputs: &BTreeMap<String, Value>) -> PortResult {
+    async fn call(&self, _ctx: &PortCtx, _inputs: &BTreeMap<String, Value>) -> PortResult {
         self.result.clone()
     }
 }
@@ -126,7 +152,7 @@ mod tests {
         let port = FakePort::new("search.query", ActionEffect::Read).with_data("hits", Value::from(3));
         assert_eq!(port.action_id(), "search.query");
         assert_eq!(port.effect(), ActionEffect::Read);
-        let out = port.call(&BTreeMap::new()).await;
+        let out = port.call(&PortCtx::default(), &BTreeMap::new()).await;
         assert_eq!(out.get("hits"), Some(&Value::from(3)));
         assert!(!out.failed);
     }

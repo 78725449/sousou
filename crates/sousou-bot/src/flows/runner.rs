@@ -119,6 +119,7 @@ pub fn store_step_input(session: &mut FlowSession, step_id: &str, input: Value) 
 pub async fn call_port(
     engine: &FlowEngine,
     ports: &PortRegistry,
+    ctx: &crate::ports::PortCtx,
     command: &str,
     step_id: &str,
     inputs: &BTreeMap<String, Value>,
@@ -128,7 +129,7 @@ pub async fn call_port(
         return None;
     };
     let port = ports.get(action)?;
-    let result = port.call(inputs).await;
+    let result = port.call(ctx, inputs).await;
     let next = engine.next_step_id(command, step_id);
     let (outcome, next_step, finished) = match next {
         Some(n) if !result.failed => {
