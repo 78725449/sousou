@@ -252,19 +252,19 @@ start_flow[menu_id] = [ Step, Step, ... ]
 
 | # | 约束 | 守卫函数名（拟） | 文件 | 何时加 |
 |---|---|---|---|---|
-| 5 | 每条命令有 flow、不悬空 | `every_command_has_a_flow` | `command_contract.rs`（新） | §11 步骤 1 |
-| 6 | 每条 flow 至少 1 条 scenario | `every_flow_has_a_scenario` | 同上 | 步骤 2 |
-| 7 | 覆盖键必须命中 step/button | `copy_override_keys_match_declared_steps` | 同上 | 步骤 4 |
-| 8 | `scope` / `admin_only` 只声明一处 | `command_scope_declared_once` | 同上 | 步骤 4 |
-| 9 | 同一 ActionId 不写两份实现 | `one_action_one_implementation` | 同上 | 步骤 4 |
-| 10 | 按钮 `Command(name)` 必须可查 | `button_command_refs_resolve` | 同上 | 步骤 4 |
-| 11 | `start_flow` 合法（welcome 最前 / command 存在且 scope=bot） | `start_flow_steps_are_valid` | 同上 | 步骤 4 |
-| 12 | 禁止回归（无 Page / 无内存会话 / 无「页面」类型） | `no_page_concept_regression` | 同上 | 步骤 7 |
-| 13 | 会话只走 Session（不许动作自存） | `action_env_has_no_session_state` | 同上 | 步骤 7 |
-| 14 | `callback_data` 只能由运行时令牌生成 | `callback_data_only_via_token` | 同上 | 步骤 7 |
-| 15 | 发布前校验覆盖键（拒绝发布） | 不是守卫：**运行时**，`publish` 接口里 | `console/menu.rs` | 步骤 5 |
-| 16 | 裸 `/start` 走 `start_flow`；payload 优先 | scenario 测试（不是静态守卫） | `tests/` | 步骤 2 |
-| 1–4 | 编译期四条（flow 注册 / 无 TG 类型 / effect 声明 / 中性结果） | 前两条 = **编译期**；后两条 = scenario + `ActionEffect` 枚举 | — | 步骤 1–2 |
+| 5 | 每条命令有 flow、不悬空 | `every_command_has_a_flow` | `command_contract.rs`（新） | §11 步骤 1（地基） |
+| 6 | 每条 flow 至少 1 条 scenario | `every_flow_has_a_scenario` | 同上 | 步骤 3（第一条命令）起 |
+| 7 | 覆盖键必须命中 step/button | `copy_override_keys_match_declared_steps` | 同上 | 步骤 7（命令全量迁完后） |
+| 8 | `scope` / `admin_only` 只声明一处 | `command_scope_declared_once` | 同上 | 步骤 7 |
+| 9 | 同一 ActionId 不写两份实现 | `one_action_one_implementation` | 同上 | 步骤 7 |
+| 10 | 按钮 `Command(name)` 必须可查 | `button_command_refs_resolve` | 同上 | 步骤 7 |
+| 11 | `start_flow` 合法（welcome 最前 / command 存在且 scope=bot） | `start_flow_steps_are_valid` | 同上 | 步骤 2（启动编排落地时） |
+| 12 | 禁止回归（无 Page / 无内存会话 / 无「页面」类型） | `no_page_concept_regression` | 同上 | 步骤 10 |
+| 13 | 会话只走 Session（不许动作自存） | `action_env_has_no_session_state` | 同上 | 步骤 10 |
+| 14 | `callback_data` 只能由运行时令牌生成 | `callback_data_only_via_token` | 同上 | 步骤 10 |
+| 15 | 发布前校验覆盖键（拒绝发布） | 不是守卫：**运行时**，`publish` 接口里 | `console/menu.rs` | 步骤 8（后台换编辑器） |
+| 16 | 裸 `/start` 走 `start_flow`；payload 优先 | scenario 测试（不是静态守卫） | `tests/` | 步骤 2（启动编排落地时） |
+| 1–4 | 编译期四条（flow 注册 / 无 TG 类型 / effect 声明 / 中性结果） | 前两条 = **编译期**；后两条 = scenario + `ActionEffect` 枚举 | — | 步骤 1–3 |
 
 **怎样算「真的落地」**（三条缺一不可）：
 1. 守卫函数**存在**且名字在 `core_contract` 输出里可见；
@@ -428,18 +428,34 @@ crates/sousou-bot/src/
 3. **渲染机制**：结果区局部刷新、`mi:` 令牌、`v5p:` 分页、body 模板——保留，但解除对 MenuDoc
    页面/按钮表的依赖，屏幕由 flow 的 Show 步骤现场生成。
 
-**切换顺序（每步有验收）**
+**切换顺序（地基优先 → 启动/主页 → 一条一条加命令 → 收尾）**
+
+> 原则：**先把地基建好，再一次只加一条命令**。每一步都能单独跑、单独验、单独回退；
+> 中途出问题能一眼定位到「是这一步的哪条命令」。这同时是「当新程序员」的演练：
+> 每加一条命令就是把 §7 的 7 步真走一遍。
 
 | # | 步骤 | 验收 |
 |---|---|---|
 | 0 | 冻结 + 打 tag `pre-command-subject` | 旧模型不再加功能 |
-| 1 | 新骨架：§8 的目录 + 新表 migration（0067） | 空库启动、不插任何编排行，25 条命令的斜杠流程用假端口跑通 |
-| 2 | 三条样板：`/report`、广告下单（7 步）、`/help` | scenario 测试（事件序列 → 效果序列）过 |
-| 3 | 切主入口：更新处理只走新引擎，**同一次提交**删旧页面运行时、`PendingActionSessions`、`EntryTarget::Page` | 旧代码从编译里消失，不是 feature flag |
-| 4 | 全量归位：25 条命令逐域迁；删旧 action 分发层只为旧模型服务的部分 | 25 条都走 flow |
-| 5 | 后台换编辑器（§10）：命令列表只读 + 覆盖 + 导航按钮 + 入口 + 启动编排 + 发布/回滚 + 预览；删旧 UI/API | 旧编排入口不可达 |
-| 6 | 数据切换（§5.2） | 新库启动即用 |
-| 7 | 清残留 + 加守卫（§6 的 5–12） | 禁 Page 概念回归、禁内存会话、每条命令有 flow、每条 flow 有 scenario、空库启动跑通全部命令 |
+| 1 | **地基**：§8 的五块骨架（`entry/ commands/ flows/ session/ render/ ports/`）+ 类型（`CommandSpec` / `FlowDef` / `FlowStep` / `ActionOutcome` / `ActionEffect` / `CommandCopy`）+ 五张表 migration（0067）+ 引擎（跑 flow、管 session）+ 假端口 + 空目录注册表 | **空库启动**；注册表为空也启动；`core_contract` 现 34 条全绿 |
+| 2 | **启动 + 主页**（先于任何命令）：`start_flow` 引擎 + `entry` 读写 + `nav_button(home)` 渲染 + 欢迎/主页单层按钮列表 | 一条 `start_flow=[welcome]` 能跑；`[welcome, command(x)]` 结构可跑（用一条占位命令）；§5.1 的 7 条规则有 scenario |
+| 3 | **加第一条命令**（挑最简单的，建议 `/help`：单步 `Show`）——走 §7 七步 | 该命令的 scenario（含失败分支）过；`core_contract` 不新增白名单；**不改任何编排时 `/help` 就能跑** |
+| 4 | **加第二条命令**（`/report`：多步 `Ask` + `Call`） | 同上；验证「会话在第几步/数据跨步」 |
+| 5 | **加第三条命令**（广告下单：7 步状态机，样板） | 同上；验证「多步 + 端口调用」 |
+| 6 | **切主入口**：更新处理只走新引擎；**同一次提交**删旧页面运行时、`PendingActionSessions`、`EntryTarget::Page` | 旧代码从编译里消失，不是 feature flag |
+| 7 | **把其余命令一条一条加完**（每加一条 = §7 七步；加一条验一条） | 25 条都走 flow；每条有 scenario |
+| 8 | 后台换编辑器（§10）：命令列表只读 + 覆盖 + 导航按钮 + 入口 + 启动编排 + 发布/回滚 + 预览；删旧 UI/API | 旧编排入口不可达 |
+| 9 | 数据切换（§5.2） | 新库启动即用 |
+| 10 | 清残留 + 加守卫（§6.1 的 8 条） | 禁 Page 概念回归、禁内存会话、每条命令有 flow、每条 flow 有 scenario、空库启动跑通全部命令 |
+
+**为什么不是「先全部迁完再验」**：一条一条加，每一步的 diff 小、能复现、能回退；
+真出问题能指到「就是第 N 条命令」而不是「整个迁移」。§6.1 的守卫也按上表时机逐条挂上
+（步骤 1 挂 5；步骤 2 挂 11、16；步骤 3 起挂 6；步骤 7 挂 7–10；步骤 10 挂 12–14；步骤 8 挂 15）。
+
+**新程序员验收（每条命令都做一遍，写在提交说明里）**：
+- 我走的是 §7 的七步吗？（声明 → 流程 → 端口 → scenario → 进系统 → 编排 → 发布）
+- 有没有绕路？（直接改 DB / 在 action 里摸 Telegram / 手工加页面）
+- 如果这是一次「新手上手」，我卡在哪一步？那一步的文档/类型/工具够不够？
 
 **回滚**：切换前做数据库备份 + 保留旧版本 tag；不对就部署旧版本 + 恢复备份
 （旧数据除新增表没动过）。一次性切换，不是长期并存。
