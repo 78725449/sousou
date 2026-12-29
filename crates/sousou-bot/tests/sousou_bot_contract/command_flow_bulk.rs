@@ -31,15 +31,15 @@ const FLOW_IDS: &[&str] = &[
     "bot.submit.create.flow",
     "bot.system.cancel_input.flow",
     "group.system.cancel_input.flow",
-    // 原页面型 8
-    "bot.hotkeys.show",
-    "bot.rank.show",
-    "bot.key.show",
-    "bot.invite.show",
-    "bot.recharge.show",
+    // 原页面型 8（§9：Show/Choose 流程 + 端口）
+    "bot.hotkeys.choose",
+    "bot.rank.choose",
+    "bot.key.choose",
+    "bot.invite.query",
+    "bot.recharge.choose",
     "bot.privacy.show",
-    "group.config.show",
-    "channel.config.show",
+    "group.config.open",
+    "channel.config.open",
 ];
 
 /// 每条 flow 都能在引擎里查到，且第一步产出一个非 Done 的 outcome。
@@ -117,9 +117,9 @@ fn same_name_different_scope_commands_both_exist() {
     );
 }
 
-/// 原页面型 8 条：全部是 Show（一屏静态内容）+ Done，且每步有默认文案。
+/// 原页面型 8 条：按 §9 迁移表定形（Choose/Show + 端口调用），且每步有默认文案。
 #[test]
-fn page_derived_commands_are_show_flows_with_copy() {
+fn page_derived_commands_are_flows_with_copy() {
     let e = engine();
     let cases: &[(EntryScope, &str)] = &[
         (EntryScope::Bot, "hotkeys"),
@@ -135,18 +135,24 @@ fn page_derived_commands_are_show_flows_with_copy() {
         let flow = e
             .flow_for_command_in_scope(*scope, name)
             .unwrap_or_else(|| panic!("{scope:?}/{name} 无 flow"));
+        // 首步是「等用户选」或「一屏展示」或「直接调端口」——三种都可。
+        let first = sousou_bot::flows::engine::step_outcome(&flow.steps[0]);
         assert!(
             matches!(
-                sousou_bot::flows::engine::step_outcome(&flow.steps[0]),
-                FlowOutcome::Show { .. }
+                first,
+                FlowOutcome::Show { .. } | FlowOutcome::Choose { .. } | FlowOutcome::Call { .. }
             ),
-            "{name} 第一步应为 Show"
+            "{name} 首步应为 Show/Choose/Call，实际 {first:?}"
         );
         let copy = e
             .copy_for_in_scope(*scope, name)
             .unwrap_or_else(|| panic!("{scope:?}/{name} 无默认文案"));
-        let step = copy.steps.get("show").expect("show 步有默认文案");
-        assert!(!step.prompt.trim().is_empty(), "{name}.show.prompt 非空");
+        let first_id = flow.steps[0].id();
+        let step = copy
+            .steps
+            .get(first_id)
+            .unwrap_or_else(|| panic!("{name}.{first_id} 无默认文案"));
+        assert!(!step.prompt.trim().is_empty(), "{name}.{first_id}.prompt 非空");
     }
 }
 

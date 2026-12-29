@@ -184,6 +184,25 @@ pub fn call_inputs(session: &FlowSession, step_id: &str) -> BTreeMap<String, Val
         .unwrap_or_default()
 }
 
+/// 整条会话里已收集的输入（`data` 的每一维按 step id 摊平）。
+///
+/// `Choose` 之后接 `Call` 时用：选项值在 `data["<choose_step>"]`，
+/// `Call` 的入参往往还要和前后步的值一起看。
+pub fn all_inputs(session: &FlowSession) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    if let Some(obj) = session.data.as_object() {
+        for (step, val) in obj {
+            out.insert(step.clone(), val.clone());
+            if let Some(inner) = val.as_object() {
+                for (k, v) in inner {
+                    out.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 上一步（`step_id` 之前那步）存的输入——`Call` 常要读它。
 pub fn previous_step_input(session: &FlowSession, step_id: &str) -> Option<Value> {
     session.data.get(step_id).cloned()
