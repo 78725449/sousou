@@ -3,7 +3,7 @@
 //!
 //! 2026-12-27 按概念拆分（docs/code-quality-standard.md §5.3 T1：一个文件里多个可独立命名的概念）：
 //! - `roles`：角色概念（`ROLE_*` / `AccountRole` / `normalize_account_roles` / `account_has_role`）；
-//! - `leases`：租约数据结构（`AccountLease` / `ActiveMtprotoSlot` / `ActiveLease`）；
+//! - `leases`：租约数据结构（`AccountLease` / `ActiveMtprotoSlot`）；
 //! - `update`：C-1 实时 update 消费链路（删除/编辑 → 增量同步缓冲）。
 //!
 //! 三个子模块的 `pub` 项都在下面 `pub use` 转出；crate 外只能从 crate 根取
@@ -199,7 +199,7 @@ impl MtprotoAccountPool {
                 counters_day: Utc::now().date_naive(),
                 similar_calls_today: 0,
                 last_similar_at: None,
-                active_lease: None,
+                leased: false,
             })));
         info!("Loaded MTProto crawler session '{}'", id);
         Ok(())
@@ -280,7 +280,7 @@ impl MtprotoAccountPool {
                 }
                 {
                     let mut slot = slot_arc.write();
-                    commit_lease(&mut slot, *role, interactive, &budget, now);
+                    commit_lease(&mut slot, *role, &budget, now);
                 }
                 return Some(AccountLease {
                     account_id,
@@ -391,7 +391,7 @@ impl MtprotoAccountPool {
         let now = Utc::now();
         let (meta, window_day, window_count, last_used_at) = {
             let mut slot = slot_arc.write();
-            slot.active_lease = None;
+            slot.leased = false;
             if success {
                 slot.meta.total_crawled += 1;
             }

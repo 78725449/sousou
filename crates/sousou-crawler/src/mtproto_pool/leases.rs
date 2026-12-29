@@ -1,4 +1,4 @@
-//! MTProto 账号池的**租约数据结构**：`ActiveLease` / `AccountLease` / `ActiveMtprotoSlot`。
+//! MTProto 账号池的**租约数据结构**：`AccountLease` / `ActiveMtprotoSlot`。
 //!
 //! 由 `mtproto_pool`（父模块）`mod leases;` 挂载并转出 `pub` 项；
 //! crate 外只能从 crate 根取（`sousou_crawler::{AccountLease, AccountRole, MtprotoAccountPool}`）。
@@ -10,14 +10,6 @@ use grammers_tl_types as tl;
 use sousou_core::*;
 
 use super::roles::{AccountRole, account_has_role};
-
-/// 槽位上的租约占用标记（谁持有、是否交互式）。
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
-pub(super) struct ActiveLease {
-    pub(super) role: AccountRole,
-    pub(super) interactive: bool,
-}
 
 /// 一次协议号租约：调用方持有时该账号不会再被分配给其他任务；调用结束必须 release_lease。
 pub struct AccountLease {
@@ -34,7 +26,8 @@ pub struct ActiveMtprotoSlot {
     pub(super) counters_day: chrono::NaiveDate,
     pub(super) similar_calls_today: u32,
     pub(super) last_similar_at: Option<DateTime<Utc>>,
-    pub(super) active_lease: Option<ActiveLease>,
+    /// 该槽位当前是否已被租出（只记占用，不记持有者；持有者信息在 `AccountLease`）。
+    pub(super) leased: bool,
 }
 
 impl ActiveMtprotoSlot {
@@ -68,7 +61,7 @@ pub(super) fn slot_is_leaseable(
     if only_account.is_some_and(|only| id != only) {
         return None;
     }
-    if slot.active_lease.is_some() {
+    if slot.leased {
         return None;
     }
     if slot.meta.status == "flood_wait" && slot.meta.flood_wait_until.is_none_or(|u| now >= u) {
@@ -103,7 +96,6 @@ pub(super) fn slot_is_leaseable(
 pub(super) fn commit_lease(
     slot: &mut ActiveMtprotoSlot,
     role: AccountRole,
-    interactive: bool,
     budget: &RateLimitBudget,
     now: DateTime<Utc>,
 ) {
@@ -115,7 +107,7 @@ pub(super) fn commit_lease(
         slot.meta.joined_groups_count += 1;
         slot.meta.daily_joins += 1;
     }
-    slot.active_lease = Some(ActiveLease { role, interactive });
+    slot.leased = true;
 }
 
 /// 从 TL chat 列表里提取带 username 的频道（小写化），供 similar 频道发现去重。

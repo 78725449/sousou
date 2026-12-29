@@ -258,12 +258,6 @@ pub fn combine(first: AiReview, second: Result<AiReview>) -> AiReview {
     }
 }
 
-/// [`parse_review`] without the adult label.
-#[allow(dead_code)] // 目前只有本文件的单测在用；不再是外部 API。
-pub(crate) fn parse_verdict(content: &str) -> Result<Verdict> {
-    parse_review(content).map(|r| r.verdict)
-}
-
 /// Parses the model's labels (tolerating code fences or prose around the JSON) and turns
 /// them into a verdict. The model only labels; policy lives here:
 /// anything it flags — minor risk, gambling, fraud / gray industry, other illegality — is
@@ -331,25 +325,29 @@ fn verdict_for(l: &AiLabels) -> Verdict {
 mod tests {
     use super::*;
 
+    fn verdict(json: &str) -> Result<Verdict> {
+        parse_review(json).map(|r| r.verdict)
+    }
+
     #[test]
     fn labels_map_to_verdicts() {
         let adult = r#"{"language":"zh","is_gambling":false,"is_fraud":false,"is_other_illegal":false,"adult_content":true,"minor_risk":"none","reason":"成人影视"}"#;
-        assert_eq!(parse_verdict(adult).unwrap(), Verdict::Accept, "adult content is only a label");
+        assert_eq!(verdict(adult).unwrap(), Verdict::Accept, "adult content is only a label");
         assert!(parse_review(adult).unwrap().adult, "...and that label is kept");
         assert!(!parse_review(r#"{"adult_content":false}"#).unwrap().adult);
         let casino = "```json\n{\"is_gambling\":true,\"minor_risk\":\"none\",\"reason\":\"网赌引流\"}\n```";
-        assert!(matches!(parse_verdict(casino).unwrap(), Verdict::Review(n) if n.contains("网赌")), "held, not blacklisted");
+        assert!(matches!(verdict(casino).unwrap(), Verdict::Review(n) if n.contains("网赌")), "held, not blacklisted");
         let fraud = r#"{"is_fraud":true,"reason":"跑分"}"#;
-        assert!(matches!(parse_verdict(fraud).unwrap(), Verdict::Review(n) if n.contains("灰产")));
+        assert!(matches!(verdict(fraud).unwrap(), Verdict::Review(n) if n.contains("灰产")));
         // A child-safety flag outranks the others so it lands in the priority queue.
         let both = r#"{"is_gambling":true,"minor_risk":"likely","reason":"x"}"#;
-        assert!(matches!(parse_verdict(both).unwrap(), Verdict::Review(n) if n.contains("涉未成年")));
+        assert!(matches!(verdict(both).unwrap(), Verdict::Review(n) if n.contains("涉未成年")));
         for risk in ["likely", "possible"] {
             let v = format!(r#"{{"adult_content":true,"minor_risk":"{risk}","reason":"x"}}"#);
-            assert!(matches!(parse_verdict(&v).unwrap(), Verdict::Review(_)), "{risk} is held, not auto-blacklisted");
+            assert!(matches!(verdict(&v).unwrap(), Verdict::Review(_)), "{risk} is held, not auto-blacklisted");
         }
-        assert!(matches!(parse_verdict(r#"{"is_other_illegal":true}"#).unwrap(), Verdict::Review(_)));
-        assert!(parse_verdict("sorry, I can't").is_err());
+        assert!(matches!(verdict(r#"{"is_other_illegal":true}"#).unwrap(), Verdict::Review(_)));
+        assert!(verdict("sorry, I can't").is_err());
     }
 
     fn review(json: &str) -> AiReview {
