@@ -129,6 +129,8 @@ pub struct CommandCopy {
 
 ## 5. 存储（白纸设计，五张表）
 
+> 枚举取值与 HTTP 接口见 §13；本节只定表形。
+
 先定什么**不进** DB：命令清单、流程骨架、默认文案、主页默认按钮 —— 一个字节都不进 DB
 （**代码是唯一真源**）。DB 只记四件事：哪句话被改了、谁加了什么按钮、给了哪些入口、谁走到哪一步。
 
@@ -372,6 +374,8 @@ crates/sousou-bot/src/
   选中按钮 → 改 label / 改指向（命令 / 外链）/ 排序。
 - **启动节点**：欢迎语文案覆盖 + 键盘按钮（`start_welcome`）+ 后续 step 列表。
 - **主页节点**：单层按钮列表（`home`），不能加子页。
+- **顶栏 = 菜单（品牌）选择器** `[品牌 ▾] [+] [已发布 vN ▾] [发布]`：品牌决定「哪套话术」；
+  三个对象选择器只在**同一品牌下**按 `scope` 过滤命令——两者正交（见 §13.4）。
 
 ## 11. 现状拆除与切换顺序
 
@@ -423,3 +427,87 @@ crates/sousou-bot/src/
 - 频道/群组不各自存覆盖（跟服务它们的 BOT 的菜单走）。
 - 不为「兼容旧编排数据」留第二套运行分支（一次性迁移）。
 - 不迁移 138 页页面树（只导出存档）。
+
+## 13. 接口与枚举（施工用，2026-12-29 补）
+
+> 本节补齐「设计契约 → 施工单」的缺口：**枚举定死、接口定形**。
+> 表名/列名见 §5；口径与 §1–§12 一致。实施时形状可微调，但**枚举值不许随手增**。
+
+### 13.1 枚举（定死）
+
+| 枚举 | 取值 | 用在哪 |
+|---|---|---|
+| `EntryScope` | `bot` / `channel` / `group` | `CommandSpec.scope`（沿用现有） |
+| `entry.kind` | `command_menu` / `chat_menu_button` / `deep_link` / `start_flow` | `entry` 表 |
+| `start_flow` step 种类 | `welcome` / `command` / `home` | `entry(kind=start_flow)` 的 payload |
+| `copy_override.target_kind` | `command` / `step` / `button` | `copy_override` 表 |
+| `copy_override.field` | `description` / `entry_hint` / `title` / `prompt` / `placeholder` / `hint` / `label` | `copy_override` 表 |
+| `nav_button.owner_kind` | `home` / `start_welcome` / `command_step` | `nav_button` 表 |
+| `nav_button.binding_kind` | `command` / `url` | `nav_button` 表 |
+| `session.status` | `active` / `done` / `cancelled` / `expired` | `session` 表 |
+
+**规则**：
+- 枚举集合**唯一来源**是 Rust 枚举（`#[serde(rename_all = "snake_case")]`）；DB 存 snake_case 字符串。
+- 新增取值 = 改代码 + 改本节表；**不接受**「先塞一个字符串进去试试」。
+
+### 13.2 `session` 的取值与语义
+
+| 字段 | 约定 |
+|---|---|
+| `id` | 会话 id（DB 生成）；**同一 `(user_id, chat_id)` 只保留一条 `active`**——开新流程 = 旧 `active` 置 `cancelled` |
+| `menu_id` / `revision_id` | 会话启动时的快照（§5），整条流程按它走完 |
+| `user_id` / `chat_id` | `chat_id` 决定在哪个会话里回复 |
+| `command` | 命令名（不含 `/`） |
+| `step_id` | 当前步骤（step 阻塞等待输入时有意义） |
+| `data` | JSON object：该流程已收集的参数（按 step 写入） |
+| `status` | `active` / `done` / `cancelled` / `expired` |
+| `expires_at` | TTL **沿用现有 `SESSION_TTL = 600s`**（`actions/mod.rs`），过期即按 `expired` 处理 |
+
+- **跨重启可续**：`session` 落 DB（不是 DashMap）；读侧每次按 `expires_at` 判定。
+- **取消**：`/cancel` 或新流程启动时置 `cancelled`。
+- **不与 `mi:` 令牌混用**：`mi:` 是按钮的短命载荷（24h），`session` 是流程状态；一个会话可被多个按钮指向。
+
+### 13.3 管理后台 HTTP 接口（替代现有 7 条 menu 接口）
+
+**读（编排页左列）**
+
+| 方法 | 路径 | 返回 |
+|---|---|---|
+| GET | `/api/admin/commands` | `{commands:[{name, aliases, scope, admin_only, description, flow_id, steps:[{id,title,prompt,placeholder,hint,buttons:[{id,label,binding_kind,binding_ref}]}]}]}`（**只读**，来自代码注册表） |
+| GET | `/api/admin/menus` | 保留：`{menus:[{id,brand_name,official_channel,menu_button,published_revision,updated_at}],brand}` |
+| GET | `/api/admin/menus/{id}` | `{menu, brand, overrides:[...], nav_buttons:[...], entries:[...], start_flow:[...], revisions:[...], published_revision, bound_bots, affected_bots}` |
+| GET | `/api/admin/menus/{id}/revisions` | `{menu_id, revisions}`（保留） |
+
+**写（覆盖 / 按钮 / 入口 / 启动编排）**
+
+| 方法 | 路径 | 请求 | 返回 |
+|---|---|---|---|
+| PUT | `/api/admin/menus/{id}/overrides` | `{target_kind, target_id, field, value}` | `{ok:true, override}`；**upsert**；`value` 为空 = 删这一行（撤销覆盖） |
+| POST | `/api/admin/menus/{id}/nav-buttons` | `{owner_kind, owner_id?, binding_kind, binding_ref, label, sort?}` | `{ok:true, id}` |
+| PATCH | `/api/admin/menus/{id}/nav-buttons/{button_id}` | `{label?, binding_kind?, binding_ref?, sort?}` | `{ok:true}` |
+| DELETE | `/api/admin/menus/{id}/nav-buttons/{button_id}` | — | `{ok:true}` |
+| PUT | `/api/admin/menus/{id}/entries/{kind}` | `{ref, published?, sort?}` | `{ok:true}`（`kind=start_flow` 时 `ref` 是 step 列表 JSON） |
+| DELETE | `/api/admin/menus/{id}/entries/{kind}` | — | `{ok:true}` |
+
+**发布 / 回滚 / 预览**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/admin/menus/{id}/publish` | `{note?}`；先按 §6 守卫 7/11/15 校验（覆盖键命中、`start_flow` 合法），不合法 → 400 + `{errors:[{code,message}]}`（**拒绝发布**） |
+| POST | `/api/admin/menus/{id}/rollback` | `{version_no, note?}`（保留） |
+| GET | `/api/admin/menu-preview` | 新语义：`menu_id` + `command` + `step?` → 渲染该命令该步骤的屏幕（不传 `command` 时渲染 `start_flow` 首步）。**`page_id` / `page_key` / `args` / `region_key` 参数删掉** |
+| POST | `/api/admin/bot-simulate` | 保留原样（模拟一条用户消息） |
+
+**删掉**：`POST /api/admin/menus/{id}/draft`（草稿即上面三张表的当前值，不再存整包 doc）、`/api/admin/menus/{id}/brand` 保留（品牌三字段是 `menus` 表的，不动）。
+
+### 13.4 编排页顶栏（§10 的空白补上）
+
+```
+[品牌(菜单) ▾] [+]   [已发布 vN ▾]   [发布]
+```
+
+- **顶栏 = 菜单（品牌）选择器**（`GET /api/admin/menus` 的 `menus[]`）；选中即当前 `menu_id`。
+- **左列三个对象选择器（BOT 私聊/频道/群组）= 按 `scope` 过滤命令**，与品牌选择器**正交**：
+  品牌决定「哪套话术」，scope 决定「看哪些命令」。
+- 「已发布 vN ▾」点开是历史浮层（回滚）；`未发布更改` 标记 = 当前三张表与 `revision.payload` 有差。
+- **自动保存**：覆盖/按钮/入口改动即时 PUT；「发布」只是拍快照（沿用 `menu-brand-contract` 的「无保存按钮」口径）。
