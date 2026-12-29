@@ -8,6 +8,7 @@
 | --- | --- |
 | 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-021、TD-022 |
 | 挂起 / 待外部条件 | TD-008、TD-009、TD-014、TD-015、TD-024 |
+| 偶发测试（见 §5.3） | TD-025 |
 | 已知边界（不修） | TD-011、TD-016 |
 | 已关闭归档 | TD-002、TD-003、TD-005、TD-007、TD-010、TD-013、TD-020、TD-023 |
 
@@ -190,7 +191,27 @@
 - **现状**：Telegram `initData` 由打开 MiniApp 的 Bot Token 签名。用户自建子 Bot 的 Token 由用户掌握，若用其验证平台 `/api/webapp/*`，绑定人可伪造任意用户身份访问钱包/订单；因此当前只信任平台自营 Bot Token，且子 Bot 不下发 MiniApp 菜单按钮，MiniApp「我的机器人」由主 Bot 提供。
 - **处理方向**：如未来需要子 Bot 内使用 MiniApp，必须增加独立于 Bot Token 的平台账号绑定/会话签发机制（例如主 Bot 登录确认后签发短期会话），绝不可直接加入子 Bot Token 验签集合。
 
-## 四、已关闭归档
+## 四、偶发测试（见 verification-norm §5.3）
+
+## TD-025 两条 CI 偶发测试（crawl_queue / pipeline_golden）
+
+- **状态**：偶发（2026-12-30 登记，按 `docs/verification-norm.md` §5.3「偶发测试发现即记一行」）
+- **位置**：
+  - `crates/sousou-storage/tests/storage_contract/crawl_queue.rs::crawled_channels_are_refreshed_but_dead_ends_are_not`（第 69 行 `requeue_stale_crawls(0, 10_000) >= 1`，postgres 后端）
+  - `crates/sousou-server/tests/server_contract/pipeline_golden.rs::golden_search_pipeline_safe_ios_and_next_page`（第 156 行浮点比较）
+- **证据（两次 CI 红）**：
+  - run `52634383950`（commit `34162f9`）：storage job 该 crawl_queue 用例 FAILED（`[postgres]`；59 passed / 1 failed）。
+  - run `52632723397`（commit `6215cc5`）：workspace job 该 pipeline_golden 用例 FAILED（66 passed / 1 failed）。
+  - 本地跑 memory 后端 crawl_queue 用例 3/3 通过；`34162f9` 未改 `sousou-storage/tests/`（`git show --name-only` 无 crawl 文件）→ 判为**旧有偶发**，不是该提交改坏。
+  - 前次记录（`docs/verification-norm.md` §5.2 例子）：`pipeline_golden` 浮点 `0.916509` vs `0.920115`；同文件 `../full_access_snapshot` 也在更早 CI 失败过。
+- **可能原因**：
+  - crawl_queue：`requeue_stale_crawls` 是**全局** `UPDATE crawl_submissions ... WHERE processed_at < NOW() - interval` 查询；storage_contract 的其它测试（`crawl_lease.rs`）也在同一 PG 库上并发跑 `requeue_stale_crawls(0, …)` → 抢先将测试刚 finish 的行 requeue 掉，令断言不满足。
+  - pipeline_golden：浮点就近比较（无容差）。
+- **处理方向**：crawl_queue 给该测试的 `raw_target` 加唯一前缀隔离查询（或 `requeue_stale_crawls` 增加 target 过滤参数）；pipeline_golden 用容差断言。**本轮未修。**
+
+
+
+## 五、已关闭归档
 
 ## TD-020 代码质量门禁在标准重写中失去落点（G-01..G-12 / 差距表）（已关闭：2026-12-28 全部有落点或判不做）
 
