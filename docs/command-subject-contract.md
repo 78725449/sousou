@@ -205,7 +205,7 @@ start_flow[menu_id] = [ Step, Step, ... ]
    不吃 `start_flow`；只有**裸 `/start`** 走 `start_flow`。
 5. 发布时校验：`command` step 必须存在、`scope = bot`、`admin_only = false`
    （`/start` 是私聊触发，选群命令会被拒）；不合法 → 拒绝发布，编排页标灰写原因。
-6. 启动序列里启动的命令，`session` 同样钉 `menu_id + revision_id`（§5）。
+6. 启动序列 = **一条 session**（同一条 run），整段钉同一个 `menu_id + revision_id`（§5、§13.2.1）。
 7. 输入框命令菜单（`setMyCommands`）是独立的另一个入口开关，**不混进 `start_flow`**——
    那是 TG 界面，不是消息。
 
@@ -244,6 +244,34 @@ start_flow[menu_id] = [ Step, Step, ... ]
 14. `callback_data` 只能由运行时令牌生成（64 字节上限由它保证）。
 15. 发布前用该 flow 的 `steps` 校验覆盖键；对不上就**拒绝发布**（不是静默丢弃）。
 16. 裸 `/start` 走 `start_flow`；带 payload 的 `/start` 优先进各自的深链处理。
+
+### 6.1 每条约束挂哪个守卫（不挂守卫 = 只是建议）
+
+> 铁律：**写进 §6 但没有守卫的条目，就是「口头约束」**——本轮已把它列成清单，一条一条补。
+> 守卫统一放 `crates/sousou-core/tests/core_contract/`，沿用现有「白名单只减不增 + stale 检查」写法。
+
+| # | 约束 | 守卫函数名（拟） | 文件 | 何时加 |
+|---|---|---|---|---|
+| 5 | 每条命令有 flow、不悬空 | `every_command_has_a_flow` | `command_contract.rs`（新） | §11 步骤 1 |
+| 6 | 每条 flow 至少 1 条 scenario | `every_flow_has_a_scenario` | 同上 | 步骤 2 |
+| 7 | 覆盖键必须命中 step/button | `copy_override_keys_match_declared_steps` | 同上 | 步骤 4 |
+| 8 | `scope` / `admin_only` 只声明一处 | `command_scope_declared_once` | 同上 | 步骤 4 |
+| 9 | 同一 ActionId 不写两份实现 | `one_action_one_implementation` | 同上 | 步骤 4 |
+| 10 | 按钮 `Command(name)` 必须可查 | `button_command_refs_resolve` | 同上 | 步骤 4 |
+| 11 | `start_flow` 合法（welcome 最前 / command 存在且 scope=bot） | `start_flow_steps_are_valid` | 同上 | 步骤 4 |
+| 12 | 禁止回归（无 Page / 无内存会话 / 无「页面」类型） | `no_page_concept_regression` | 同上 | 步骤 7 |
+| 13 | 会话只走 Session（不许动作自存） | `action_env_has_no_session_state` | 同上 | 步骤 7 |
+| 14 | `callback_data` 只能由运行时令牌生成 | `callback_data_only_via_token` | 同上 | 步骤 7 |
+| 15 | 发布前校验覆盖键（拒绝发布） | 不是守卫：**运行时**，`publish` 接口里 | `console/menu.rs` | 步骤 5 |
+| 16 | 裸 `/start` 走 `start_flow`；payload 优先 | scenario 测试（不是静态守卫） | `tests/` | 步骤 2 |
+| 1–4 | 编译期四条（flow 注册 / 无 TG 类型 / effect 声明 / 中性结果） | 前两条 = **编译期**；后两条 = scenario + `ActionEffect` 枚举 | — | 步骤 1–2 |
+
+**怎样算「真的落地」**（三条缺一不可）：
+1. 守卫函数**存在**且名字在 `core_contract` 输出里可见；
+2. **CI 会跑**：`workspace` job 的 `Architecture guard tests (core_contract)` 步骤已覆盖（无需新 job）；
+3. **违规会红**：有 `stale` 检查（白名单只减不增）——修好了忘删白名单也要红。
+
+**`core_contract` 当前 34 条**（2026-12-29 实测），新增这 8 条后 = 42 条；`core_contract` 文件数从 4 个变 5 个（加 `command_contract.rs`）。
 
 ## 7. 开发一条命令（7 步）
 
@@ -454,7 +482,7 @@ crates/sousou-bot/src/
 
 | 字段 | 约定 |
 |---|---|
-| `id` | 会话 id（DB 生成）；**同一 `(user_id, chat_id)` 只保留一条 `active`**——开新流程 = 旧 `active` 置 `cancelled` |
+| `id` | 会话 id（DB 生成）。**「一次交互」= 一条 session（run）**：同一 `(user_id, chat_id)` 只保留一条 `active`；**一次启动编排 `[welcome, command(rank), command(hot)]` 是同一条 run**，不是多条（见 §13.2.1） |
 | `menu_id` / `revision_id` | 会话启动时的快照（§5），整条流程按它走完 |
 | `user_id` / `chat_id` | `chat_id` 决定在哪个会话里回复 |
 | `command` | 命令名（不含 `/`） |
@@ -466,6 +494,22 @@ crates/sousou-bot/src/
 - **跨重启可续**：`session` 落 DB（不是 DashMap）；读侧每次按 `expires_at` 判定。
 - **取消**：`/cancel` 或新流程启动时置 `cancelled`。
 - **不与 `mi:` 令牌混用**：`mi:` 是按钮的短命载荷（24h），`session` 是流程状态；一个会话可被多个按钮指向。
+
+#### 13.2.1 启动序列（`start_flow`）的会话归属
+
+`[welcome, command(rank), command(hot)]` 是**一次触发**（一次 `/start`），**一条 session（run）串起多个 step**：
+
+| 情形 | 做法 |
+|---|---|
+| `welcome` | 不是命令、不产生 session；发完消息即完（欢迎语是 `entry(kind=start_flow)` 的文案，不是一条 flow） |
+| 一条 `start_flow` 里跑完 | **共用同一条 session**：`session.command` = 第一个命令（或 `start`），`data` 跨 step 累积；每条命令都从**同一个 `revision_id` 快照**读（保证整段启动看到的是同一版话术） |
+| 启动序列跑到一半就阻塞（某命令在 `Ask` 等输入） | 那条 session 停在该 step；用户回复即续跑；启动序列里**它之后**的 step 不会先跑（顺序语义） |
+| 启动序列里有多条命令都没阻塞 | 它们是**同一条 run 里的顺序 step**，不是两段独立会话；`session.step_id` 指向当前跑到的那步 |
+| 用户又发了一条 `/xxx` | 旧 `active` 置 `cancelled`，新开一条（与「同一 (user_id, chat_id) 只保留一条 active」一致） |
+
+- **不能**「每条 command 各自一条 session」——那样 `(user_id, chat_id)` 唯一性会打架，且启动序列的顺序语义与「前一步发完再跑下一步」对不上。
+- 读侧按 `session.data` 里的时点字段恢复；**`command` 字段只是记录「这条 run 从哪起」**，不影响每个 step 的流程骨架（骨架永远来自代码注册表）。
+
 
 ### 13.3 管理后台 HTTP 接口（替代现有 7 条 menu 接口）
 
