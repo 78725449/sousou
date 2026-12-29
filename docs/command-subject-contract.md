@@ -3,13 +3,14 @@
 > 状态：**契约（设计定稿，尚未实施）**。2026-12-29 与用户逐条确认的方向，替代
 > `docs/command-registry-contract.md` 的 §1–§2 里「命令指向页面 / 命令指向动作」那一段
 > （旧文在实施完成前仍描述现状；冲突以本文为准）。
-> 关联：`docs/code-quality-standard.md` §3.6（能力插件三契约）、`docs/bot-api-capability-gaps.md`
-> （Bot API 面与缺口）、`docs/menu-brand-contract.md`（菜单 = 品牌）。
+> 关联：`docs/menu-brand-contract.md`（菜单 = 品牌）、`docs/code-quality-standard.md` §3.6
+> （能力插件三契约）、`docs/bot-api-capability-gaps.md`（Bot API 面与缺口）。
 
 ## 0. 一句话
 
 **命令是主体。** 一条命令 = 一个功能 = 一条**交互流水线（flow）**。
-菜单编排只作用于**话术层**与**导航**（改说法、加导航按钮、编排主页），不定义流程。
+菜单编排只作用于**话术层**与**导航**（改说法、加导航按钮、编排主页/启动），不定义流程。
+命令**不声明入口**；入口由编排授予，斜杠是天然的底。
 
 ## 1. 五个概念（边界，定死）
 
@@ -19,97 +20,202 @@
      / 聊天窗口左下角菜单按钮（setChatMenuButton） / 深链 t.me/<bot>?start=<payload>
      面只回答「在哪出现、怎么被点到」。
 
-② 命令 Command    —— 一个功能一个：name / aliases / scope / admin_only /
-                     published / order / description / flow
+② 命令 Command    —— 一个功能一个：name / aliases / scope / admin_only / description / flow
      命令只声明「我是谁、谁能用、我的流程是哪条」。
+     ★ 不声明入口（published / order / 菜单按钮 / 深链 / 启动落点都归编排）。
 
 ③ 流程 Flow       —— 命令的 body。**代码声明**，步骤序列，不可被编排改骨架。
      只有 5 种步骤：Ask / Choose / Show / Call / Done。
 
-④ 话术 Copy       —— 默认文案由**代码**给（开发者写），**编排只写覆盖**（DB）。
+④ 话术 Copy       —— 默认文案由**代码**给（写流程那一步时顺带就写了），**编排只写覆盖**（DB）。
      字段 key 固定（见 §3），一个不多一个不少。
 
-⑤ 会话 Session    —— 流程运行态：第几步、已填什么、过期时间、归属谁。
+⑤ 会话 Session    —— 流程运行态：第几步、已填什么、过期时间、归属谁、**钉住启动时的菜单与发布版本**。
      可序列化、有 TTL、可取消；**必须走运行时**，不许动作自存。
 ```
 
-**`/start` 不是命令**：它是「面」的落点（`start_push` 的首条推送 = 主页）。
-主页是**唯一可自由编排的页面树**（因为它没有业务流程，只有内容）。
+**`/start` 不是命令**：它是「面」的触发点。它**没有 flow**，但它触发什么**是编排对象**
+（欢迎语 + 后续动作，见 §5.1）。Telegram 没有「默认欢迎消息」——欢迎内容是我们自己发的。
+
+**主页**：一个**单层按钮列表**（不是页面树、没有子页）。要分类/多屏，就做成一条命令。
+
+**命令不声明入口**：注册了命令，`/xxx` 就能跑（斜杠是天然的底，这是「命令不依赖编排能活」的保证）。
+编排只是在此基础上再给额外入口（命令菜单开关与排序、聊天窗口菜单按钮、导航按钮、深链、启动编排）。
 
 ## 2. 命令面与按钮（最实质的一条改动）
 
-- **按钮指向命令**，不指向页面：`ButtonBinding::Command { command }`。
-  点按钮 = 触发那条命令的流程，由**该命令自己**决定接下来干嘛。
-- 取消 `ButtonBinding::Page`（页面不是独立概念；页面只是「某条命令某一步的渲染」）。
-- 编排可以**新建导航按钮**（指向别的命令 / URL / 变量），但**不能**在某个命令的流程里塞步骤。
-- 主页（`MenuDoc`）是页面树，树上按钮可以绑 `Command` / `Url` / `Variable`。
+- **按钮只指向命令（或外链）**：
+  - `ButtonBinding::Command { command }` —— 点按钮 = 触发那条命令的流程，由**该命令自己**决定接下来干嘛。
+  - `ButtonBinding::Url { url }` —— 外链（如「关注官方频道」），不是页面，不破坏「命令是主体」。
+  - **取消 `ButtonBinding::Page`**（页面不是独立概念；屏幕 = 某条命令某一步的渲染）。
+  - 变量不是绑定类型：它是命令流程的参数（如 `/search <词>`）；旧模型里 `ButtonBinding::Variable` 不再保留。
+- 编排可以**新建导航按钮**（指向命令或外链），但**不能**在某个命令的流程里塞步骤。
+- **主页**（`nav_button` 的 `owner_kind = home`）是**单层按钮列表**，不能有子页。
+  多屏/分类 → 做成一条命令（`Show` 一步 + 几个按钮）。
+- 启动（`/start`）的编排见 §5.1：一个有序列表（欢迎 / 命令 / 主页），不是页面。
 
 ```
 编排者可做                    不可做
 ───────────────────────────   ───────────────────────────
 改命令/步骤的文案（覆盖）        改步骤数、步骤顺序
-加导航按钮（指向命令/URL）        改某步要什么参数、怎么校验
-编排主页那棵树                  改命令的 effect（读/写/支付/外部）
-调 published / order / 描述     改 scope / admin_only 的判定
+加导航按钮（指向命令/外链）       改某步要什么参数、怎么校验
+编排主页（单层按钮）           改命令的 effect（读/写/支付/外部）
+编排启动（欢迎 + 后续动作）     改 scope / admin_only 的判定
+调入口：命令菜单开关/排序、      在命令里声明入口
+  菜单按钮、深链、导航按钮       在主页下加子页
 ```
 
-## 3. 话术字段表（`CommandCopy`，编排器只认这些 key）
+## 3. 话术（默认在代码里，编排只写覆盖）
+
+**不是**「开发者专门去填一张字段表」。流程里每一步该说什么，写流程代码时本来就在那一步里写着；
+系统给这些默认值起固定 key，编排覆盖时按这个 key 指。字段的来源是流程，不是额外表格。
 
 | 字段 key | 默认由谁写 | 编排可改 | 用途 |
 |---|---|---|---|
-| `command.description` | 开发者 | ✅ | `setMyCommands` 的那一行描述 |
-| `command.entry_hint` | 开发者 | ✅ | 命令入口处 1–2 行提示 |
-| `step.<id>.title` | 开发者 | ✅ | 该步标题 |
-| `step.<id>.prompt` | 开发者 | ✅ | 该步正文 / 问题 |
-| `step.<id>.placeholder` | 开发者 | ✅ | 输入框占位（可选） |
-| `step.<id>.hint` | 开发者 | ✅ | 附加说明（可选） |
+| `command.description` | 开发者（命令声明） | ✅ | `setMyCommands` 的那一行描述 |
+| `command.entry_hint` | 开发者（流程入口） | ✅ | 命令入口处 1–2 行提示（属话术，不是入口声明） |
+| `step.<id>.title` | 开发者（流程该步） | ✅ | 该步标题 |
+| `step.<id>.prompt` | 开发者（流程该步） | ✅ | 该步正文 / 问题 |
+| `step.<id>.placeholder` | 开发者（流程该步） | ✅ | 输入框占位（可选） |
+| `step.<id>.hint` | 开发者（流程该步） | ✅ | 附加说明（可选） |
 | `button.<id>.label` | 开发者（默认） | ✅ | 按钮文字；**编排新建的导航按钮 label 归编排** |
 | （不可改）步骤清单 / 跳转 / 校验 / effect | 开发者 | ❌ | 流程骨架 |
 
-```rust
-/// 命令自带的话术默认值（开发者在命令声明里写）。
-/// 默认值永远在代码里；编排只存「与默认不同」的覆盖项。
-pub struct CommandCopy {
-    pub description: String,                   // command.description
-    pub entry_hint: String,                    // command.entry_hint
-    pub steps: BTreeMap<StepId, StepCopy>,     // step.<id>.*
-    pub buttons: BTreeMap<ButtonId, String>,   // button.<id>.label
-}
+默认值在代码里的形状（`CommandCopy`，由流程声明处给出）：
 
-pub struct StepCopy {
-    pub title: String,
-    pub prompt: String,
-    pub placeholder: String,
-    pub hint: String,
+```rust
+pub struct CommandCopy {
+    pub description: String,               // command.description
+    pub entry_hint: String,                // command.entry_hint
+    pub steps: BTreeMap<StepId, StepCopy>, // step.<id>.*
+    pub buttons: BTreeMap<ButtonId, String>, // button.<id>.label
 }
 ```
 
 **规则**：
+- 默认值永远在代码里；编排只存「与默认不同」的覆盖项。
 - 覆盖只存差异 → 「撤销覆盖」= 删除那一行，默认值自动生效（不需要备份默认）。
-- 覆盖键必须是 `(command, step id or button id)`，且 `step id` 必须属于该命令的
-  `FlowDef.steps`；不认的 key 拒绝存（守卫 3）。
+- 覆盖键必须是 `(command, step id or button id)`，且 `step id` 必须属于该命令的 `FlowDef.steps`；
+  不认的 key **拒绝发布**（不是静默丢弃），编排者能看见「这句覆盖已失效」（守卫 7、运行时 15）。
+- 占位符（`{品牌}` / `{英文}` / `{频道}`）在**渲染时**按会话所属菜单展开，存覆盖时**不展开**——
+  否则一个品牌写死「搜搜」，另一个品牌复制过去还是「搜搜」。
 - 命令进系统**不改任何编排**，`/xxx` 就能跑出正确结果（因为默认文案齐全）——这是验收判据之一。
 
-## 4. 存储分工（定死）
+## 4. 区分轴：菜单（= 品牌）
 
-| 东西 | 存哪 | 编排可改 | 说明 |
-|---|---|---|---|
-| 命令清单（名字/别名/scope/权限/描述/flow） | **代码**（命令注册表） | ❌（改代码） | 唯一来源；`published` 决定进不进 `setMyCommands` |
-| 流程步骤（step 清单/跳转/校验） | **代码**（`FlowDef`） | ❌ | 命令的 body |
-| 步骤默认文案 | **代码**（`CommandCopy`） | — | 兜底 |
-| 文案覆盖 | **DB**（`menu_revisions` 的覆盖段） | ✅ | key = `(command, step)` / `(command, button)` |
-| 按钮（含指向命令） | **DB**（编排） | ✅ 增删 | `binding: Command(name) / Url / Variable` |
-| 主页页面树 | **DB**（`MenuDoc`） | ✅ | 唯一可自由编排的页 |
-| 会话 | DB / KV（`PendingActionSession`） | — | 运行态 |
+同一套命令、同一条流程骨架，绑到不同菜单上的 BOT，看到的就是不同话术与外观。
 
-**编排页左树读代码注册表（命令清单），右面板写 DB 覆盖。**
-「主页显示的命令」「菜单编排页的命令」都必须是**注册到系统的命令**（可查、可校验）。
+| 东西 | 放哪 | 不同品牌会不会不同 |
+|---|---|---|
+| 品牌名（中/英） | `menus` 表 | 会。BOT 绑不同菜单即不同 |
+| 官方频道 | `menus` 表 | 会。earn 关注任务读「当前 BOT 的菜单」里的频道 |
+| 菜单按钮文案 | `menus` 表 | 会。`setChatMenuButton` 按 BOT 所属菜单下发 |
+| 命令/步骤/按钮文案 | 默认在代码，覆盖在 `copy_override(menu_id, ...)` | 会。同一条命令同一条流程，A 品牌写覆盖、B 品牌不写走默认 |
+| 启动编排（欢迎 + 后续） | `entry(kind = start_flow)`，挂 `menu_id` | 会。A 品牌只欢迎，B 品牌欢迎后直接跑 `/rank` |
 
-## 5. 三层约束力（对开发这条命令的约束）
+默认文案里的占位符（`{品牌}` / `{英文}` / `{频道}`）使「不同品牌不同样式」**不一定需要每个品牌写覆盖**；
+覆盖只用来改措辞，不用来改品牌名。
+
+```
+命令 = 同一个（注册表里一条）
+流程 = 同一条（代码里的步骤/跳转/校验/effect，编排动不了）
+样式 = 按菜单分化（品牌字段 + 话术覆盖 + 编排加的导航按钮 + 编排给的入口 + 启动编排）
+```
+
+- **只到品牌，不做入口变体**：同一品牌下，从主页按钮进来和手打 `/search` 进来，看到同一套话术。
+  需要「同命令不同入口不同说法」时，做成两个不同命令，不把覆盖 key 扩成四元组。
+- **频道 / 群组的话术跟服务它们的 BOT 的菜单走**：群组和频道不各自再存一套覆盖，
+  否则同一品牌在群里和私聊里会漂成两套话术。
+
+## 5. 存储（白纸设计，五张表）
+
+先定什么**不进** DB：命令清单、流程骨架、默认文案、主页默认按钮 —— 一个字节都不进 DB
+（**代码是唯一真源**）。DB 只记四件事：哪句话被改了、谁加了什么按钮、给了哪些入口、谁走到哪一步。
+
+```
+-- 1. 哪句话被改成了什么（只覆盖代码里定义的东西）
+copy_override(menu_id, target_kind, target_id, field, value)
+  -- target_kind: command | step | button
+  -- 撤销覆盖 = 删一行
+
+-- 2. 编排新建了哪些按钮（主页、启动欢迎、命令步骤共用）
+nav_button(id, menu_id, owner_kind, owner_id, binding_kind, binding_ref, label, sort)
+  -- owner_kind: home | start_welcome | command_step
+  -- binding_kind: command | url
+
+-- 3. 编排授予了哪些额外入口（斜杠不进表）
+entry(menu_id, kind, ref, published, sort)
+  -- kind: command_menu | chat_menu_button | deep_link | start_flow
+  -- kind=command_menu 时 ref = 命令名，一行 = 一条命令在命令菜单里的开关/排序（`published` 就指这个）
+
+-- 4. 发布快照
+revision(id, menu_id, payload, published_at, published_by)
+
+-- 5. 会话
+session(id, menu_id, revision_id, user_id, chat_id, command, step_id, data, status, expires_at)
+```
+
+- `menus` 缩成纯品牌表：`id / brand_name / brand_latin / official_channel / menu_button`；
+  `bot_menu_bindings` 保留（BOT → 绑定 → 菜单 → 品牌解析链不变）。
+- **默认主页写在代码里**（搜索 + 几条常用命令按钮）；数据库里一条 `nav_button(home)` 都没有时用它
+  → 空库启动也能用。
+- 会话钉住启动时的 `menu_id + revision_id`：用户走到第 3 步时编排者发布了新文案，不能半路换词，
+  整条流程按启动时的快照走完。
+- 草稿与发布分离：草稿可乱改；**发布 = 把前三张表当前值拍成快照**；回滚 = 指向旧 revision。
+
+| 决策 | 收益 |
+|---|---|
+| 代码是真源 | 删掉全部覆盖，系统照常跑 |
+| 覆盖只存差异 | 撤销覆盖=删一行，不需要「恢复默认」逻辑 |
+| 主页退化成单层按钮表 | 没有「页面」这个独立概念，流程不会藏在数据里 |
+| 草稿/发布分离 | 编排可以乱试，发布原子生效，回滚无痛 |
+| 覆盖带 `menu_id` | 一个菜单=一个品牌=一套话术，天然支持多品牌 |
+| 会话独立且钉版本 | TTL/取消/续跑不污染配置，也不半路换词 |
+
+### 5.1 启动编排（`start_flow`）
+
+`/start` 触发后按**有序列表**执行，列表挂在 `menu_id` 上（按品牌可不同）：
+
+```
+start_flow[menu_id] = [ Step, Step, ... ]
+每个 Step 三种：
+  welcome      —— 发一条欢迎消息（文案 + 键盘按钮）
+  command(N)   —— 跑某条命令的流程
+  home         —— 打开主页（`nav_button(owner_kind = home)` 的单层按钮列表）
+```
+
+| 想要的 | start_flow |
+|---|---|
+| 只触发欢迎 | `[welcome]` |
+| 欢迎 + 命令菜单（欢迎那条消息里带按钮，点按钮跑 `/rank`） | `[welcome(键盘按钮: /rank)]` |
+| 欢迎 + 直接把命令跑出来（不用点，跟手打 `/rank` 一样） | `[welcome, command(rank)]` |
+| 默认（旧「启动落点=主页」） | `[home]` |
+
+**规则**：
+1. `welcome` 最多一条且必须在最前；`command` / `home` 按列表顺序执行，前一步发完再跑下一步。
+2. 欢迎消息的键盘按钮 = `nav_button(owner_kind = start_welcome)`，绑定仍是 `Command` / `Url`，不新增类型。
+3. `command(N)` 跑的是 `/rank` 的**同一条 flow、同一套渲染**；命令不知道自己是启动带起来的，
+   守卫 9（同一 `ActionId` 不得两份实现）保证启动版和手打版不可能各写一套。
+4. **深链参数优先**：`t.me/bot?start=ref_123`（归因）等带 payload 的 `/start` 走各自逻辑，
+   不吃 `start_flow`；只有**裸 `/start`** 走 `start_flow`。
+5. 发布时校验：`command` step 必须存在、`scope = bot`、`admin_only = false`
+   （`/start` 是私聊触发，选群命令会被拒）；不合法 → 拒绝发布，编排页标灰写原因。
+6. 启动序列里启动的命令，`session` 同样钉 `menu_id + revision_id`（§5）。
+7. 输入框命令菜单（`setMyCommands`）是独立的另一个入口开关，**不混进 `start_flow`**——
+   那是 TG 界面，不是消息。
+
+### 5.2 数据迁移口径
+
+- 138 页 / 387 按钮**不迁**（导出一份只读 JSON 存档）；旧 `menu_revisions` 历史不迁。
+- 迁：品牌名、英文名、官方频道、菜单按钮、`bot_menu_bindings`（就几行）。
+- 待处理会话清空，用户重按一次。
+- 旧自定义文案：一次性脚本只认能对上「命令 + step」的，对不上就丢；新默认文案已覆盖大多数。
+
+## 6. 三层约束力
 
 **编译期**
 1. `CommandSpec.flow: FlowId` 必须在流程注册表里（写错 → 启动失败）。
-2. `ActionEnv` / `CapabilityContext` 里**没有** `Message` / `CallbackQuery` / `chat_id` / `message_id`
+2. `ActionEnv` / `CapabilityContext` 里没有 `Message` / `CallbackQuery` / `chat_id` / `message_id`
    （想碰 Telegram 就写不出来；需平台能力就开一个中性端口）。
 3. 动作必须声明 `ActionEffect`（Read/Write/Payment/External）；`preview` 模式下
    Payment/External **运行时拒绝**。
@@ -117,24 +223,28 @@ pub struct StepCopy {
    **不能**返回「我要发什么消息」这种形状。
 
 **守卫（`core_contract`）**
-5. 每条命令必须有一个 `flow`（或——仅主页——指向 `Menu`）；不得悬空。
+5. 每条命令必须有一个 `flow`，不得悬空。
 6. 每条 `flow` 至少 1 条 scenario 测试（事件序列 → 效果序列）。
 7. 覆盖键必须 = 该 flow 已声明的 step id / button id（多一个 key 即 fail）。
 8. `scope` / `admin_only` 只在一处声明（不得在别处再写一份）。
 9. 同一 `ActionId` 不得被两条命令各写一份实现（唯一实现）。
 10. 按钮的 `Command(name)` 必须能在注册表里查到（悬空 fail）。
+11. `start_flow` 校验：`welcome` 最多一次且在最前；`command(N)` 存在且 `scope=bot`、`admin_only=false`；
+    `home` 最多一次。
+12. 禁止回归：`ButtonBinding::Page` 不回来；不放内存会话（`PendingActionSessions` 不回来）；
+    不存在「页面」核心类型。
 
 **运行时**
-11. 会话只走 `Session`（TTL / 取消 / 跨重启可续）；不许动作自己存状态。
-12. `callback_data` 只能由运行时令牌生成（64 字节上限由它保证）。
-13. 发布前用该 flow 的 `steps` 校验覆盖键。
+13. 会话只走 `Session`（TTL / 取消 / 跨重启可续 / 钉 `menu_id + revision_id`）；不许动作自己存状态。
+14. `callback_data` 只能由运行时令牌生成（64 字节上限由它保证）。
+15. 发布前用该 flow 的 `steps` 校验覆盖键；对不上就**拒绝发布**（不是静默丢弃）。
+16. 裸 `/start` 走 `start_flow`；带 payload 的 `/start` 优先进各自的深链处理。
 
-## 6. 开发一条命令的流程（定成 7 步）
+## 7. 开发一条命令（7 步）
 
 ```
-1. 写命令声明 + 默认文案（对着 §3 的字段表写）
-   CommandSpec { command, aliases, scope, admin_only, published, order, flow }
-   CommandCopy { description, entry_hint, steps{...}, buttons{...} }
+1. 写命令声明 + 默认文案（写流程那一步时顺带写；key 见 §3 的字段表）
+   CommandSpec { command, aliases, scope, admin_only, description, flow }
    ★ 写完即「可被编排」——不用等编排者动手
 
 2. 写流程骨架 FlowDef
@@ -152,20 +262,68 @@ pub struct StepCopy {
    编排页立刻能看到这条命令（含默认文案）+ 它的步骤清单（只读）
 
 6. 编排（可选）
-   覆盖文案 / 加导航按钮 / 调 published & order
+   覆盖文案 / 加导航按钮 / 调入口（命令菜单开关与排序、菜单按钮、深链、启动编排）
 
 7. 发布（revision）
    发布前按 flow 的 steps 校验覆盖键
 ```
 
-**DoD（做完的判据）**：`cargo nextest --offline --workspace` 过；该 flow 至少 1 条 scenario
-（含一个失败分支）；`core_contract` 不新增白名单；**不改任何编排时 `/xxx` 就能跑对**。
+**DoD**：`cargo nextest --offline --workspace` 过；该 flow 至少 1 条 scenario（含一个失败分支）；
+`core_contract` 不新增白名单；**不改任何编排时 `/xxx` 就能跑对**。
 
-## 7. 现有 26 条命令怎么归位（迁移表，粗排）
+### 说人话版（开发者视角）
+
+- **第 0 步**：想清楚命令名、别名、谁能用、一句话描述。就这些，没有「入口」字段。
+- **第 1 步**：拿笔把用户按 `/xxx` 后的**每一屏**写下来（几屏、每屏问什么、每屏按钮去哪）——
+  这张纸就是流程，定下就别改形状。
+- **第 2 步**：写流程代码时，每一屏该说的话**顺带**写在那一步里；系统把它记成默认文案。
+- **第 3 步**：每屏要取的数据走端口（`storage` / `search` / `payment`），不碰 Telegram 对象。
+- **第 4 步**：写一串不用启动 bot、不用连 Telegram 的测试（事件 → 断言屏幕/效果）。
+- **第 5 步**：在命令表加一行，进系统。编排页立刻能看到这条命令（带默认文案、步骤只读）。
+- **第 6 步**：编排者可以改字、加导航按钮、给入口（命令菜单/菜单按钮/深链/启动编排），但动不了步骤。
+- **第 7 步**：发布前校验覆盖键是否命中步骤/按钮，对不上拒绝发布。
+
+铁律五条：先写流程再写文案 / 文案按 key 指（默认在流程代码里）/ 默认值必须能独立用 /
+只碰端口不碰 Telegram / 必须写不用 Telegram 的测试。
+
+## 8. 代码布局（垂直切 + 依赖分层）
+
+**依赖要分层**（单向、不许跳级）；**目录按域/命令垂直切**（feature-first）。
+
+```
+crates/sousou-bot/src/
+  entry/                 收 Telegram update → 解析成（命令 / 回调 / 输入）
+  commands/
+    mod.rs               唯一注册表：一张表列全 26 条（名字/别名/scope/flow）
+    privacy.rs           小命令：单文件（一条命令 = 一个概念）
+    ads/                 复杂命令：目录
+      mod.rs             CommandSpec + 默认文案
+      flow.rs            步骤骨架 + 每步纯函数
+      tests.rs           scenario 测试（事件序列 → 效果序列）
+  flows/                 通用引擎（不含任何具体命令）
+    engine.rs            跑 FlowDef、管 session、产 ActionOutcome
+    types.rs             FlowDef / FlowStep / ActionOutcome / ActionEffect
+  session/               会话存取（trait + 实现）
+  render/                唯一碰 Telegram 消息/键盘的地方
+  ports/                 窄端口 trait（storage / search / payment）
+```
+
+依赖方向：`entry → commands → flows → ports`；`render` 由 `entry` 调用来发消息；
+`flows` 不知道 `render` 存在；管理后台只读命令注册表，只写 DB 的覆盖/按钮/入口/发布。
+
+- 加一条命令 = 加一个目录 + 注册表加一行；删一条命令 = 删目录，编译器立刻告诉你哪还挂着。
+- 测试跟流程住一起；守卫好写（「一张表 + 一个目录」仓库里已有先例：
+  `CAPABILITIES` + `every_feature_module_is_registered_in_register_all`）。
+- 反例（按技术层水平切）：所有 flow 一个文件、所有 action 一个文件、所有文案再一个文件——
+  加一条命令改 4 个地方，删的时候漏一处就留孤儿（旧 `/key` 流程散在三处就是这毛病）。
+
+一句话：**目录按概念切，依赖按层管**——不矛盾。
+
+## 9. 现有 26 条命令怎么归位（迁移表，粗排）
 
 | 现在 | 现在 kind | 新模型 |
 |---|---|---|
-| `/start` | Menu → page | **面**（`start_push` 的落点 = 主页），**移出命令表** |
+| `/start` | Menu → page | **面**（触发 = 启动编排，见 §5.1），**移出命令表** |
 | `/help` `/privacy` | Menu → page | 命令 + 单步 `Show` 流程（静态内容） |
 | `/hotkeys` `/rank` `/invite` `/recharge` `/key` | Menu → page | 命令 + 流程（`Show` 一屏 + `Choose` 分支；`/key` 的「热门 / 7 天到期」= Choose） |
 | `/submit` `/report` `/cancel` | Flow/Utility → action | 命令 + 流程（已有多步逻辑，迁到 step 声明） |
@@ -178,22 +336,87 @@ pub struct StepCopy {
 `cmd:bot:start` 58；136 页连成一个连通分量（另两个各自孤立）；**58 页被 ≥2 条命令共用**；
 387 个按钮里 128 个（**33%**）是「返回/刷新」样板；31 页只有 0–1 个按钮；
 `/key` → `page:migrated:0106` → 变量模板这条链就是「流程藏在页面数据里」的实证。
-新模型下命令表 ≈ 25–30 条（每条都有 flow），主页是唯一可自由编排的页。
+新模型下命令表 ≈ 25–30 条（每条都有 flow），主页是唯一能自由加按钮的地方（单层列表）。
 
-## 8. 分期切片（不一次全推）
+## 10. 编排页左侧列改造
 
-| # | 切片 | 内容 | 验收 |
-|---|---|---|---|
-| 1 | 契约 | 本文档（设计定稿，不改代码） | 用户确认方向 |
-| 2 | 样板（流程文案可覆盖） | 选 **广告下单**（已有 7 步状态机；`ad_step_question` 是纯函数）→ 声明成 `Flow`；只加「每步文案可覆盖」 | 改文案前后流程行为完全一致 |
-| 3 | 挂到命令 | `commands.rs` 的 `EntryTarget` 加 `Flow`；挑 `/report`（最简单）迁过去 | 该命令走 flow，且编排页能看到默认文案 |
-| 4 | 约束 | 守卫（§5 的 5–10）+ `ButtonBinding::Command` + 覆盖键校验 | 守卫全过、无新增白名单 |
-| 5 | 按域铺开 | 逐域迁移；最后把 `/start` 移出命令表、`MenuDoc` 只剩主页 | 138 页收敛 |
+现在左列是「页面树」（旧模型把页面当一等公民）。新模型下没有页面，左列变成
+**对象选择器 → 命令列表 → 只读流程步骤树**，加两个固定节点（启动、主页）：
 
-## 9. 不做的事（边界）
+```
+[ BOT 私聊 ] [ 频道 ] [ 群组 ]        ← 三个选择器 = 对象类型，按 scope 过滤命令
+─────────────────────────────
+▸ 启动（/start）  落点：[欢迎, /rank]   ← 固定节点，编排启动序列
+▸ 主页           单层按钮列表         ← 固定节点，唯一能自由加按钮的地方
+▾ /search          群组 · 已发布
+    ▾ 步骤 1 选择范围        [文案可改]
+        ├ 按钮：搜全部      [label 可改]
+        └ 按钮：搜当前群    [label 可改]
+    ▾ 步骤 2 输入关键词      [文案可改]
+    ▾ 步骤 3 结果            [文案可改]
+        └ 按钮：换一批      [label 可改]
+▾ /report          私聊 · 未发布
+    ▾ 步骤 1 …
+```
+
+- **三个选择器 = 按 `scope` 过滤命令**：频道 → `scope=channel`；群组 → `scope=group`（含 `admin_only` 标记）；
+  BOT 私聊 → `scope=bot`。**不是**按品牌过滤——品牌由该 BOT/该群所服务的 BOT 绑定哪份菜单决定。
+- **命令行上的小标记**表示入口状态：斜杠（天然有，不可关）、命令菜单（编排开关）、菜单按钮（编排设）、
+  深链（编排建）。
+- **展开命令 = 只读流程树**：步骤、分支、子步骤是代码骨架，不能拖、不能增删；
+  树上只有两样能改：该步文案字段、该步按钮。
+- **右面板**：选中步骤 → 默认值（灰字）+ 覆盖输入框 + 「恢复默认」（= 删那一行）；
+  选中按钮 → 改 label / 改指向（命令 / 外链）/ 排序。
+- **启动节点**：欢迎语文案覆盖 + 键盘按钮（`start_welcome`）+ 后续 step 列表。
+- **主页节点**：单层按钮列表（`home`），不能加子页。
+
+## 11. 现状拆除与切换顺序
+
+**要删的**
+
+| 现在的东西 | 为什么不能留 | 怎么处理 |
+|---|---|---|
+| `MenuDoc` 页面树（138 页） | 页面就是流程数据；共用、样板、不可读 | 模型删掉；页面数据不迁；`manual-menu-v5.json` fixture 删掉 |
+| `EntryTarget::Page`、`ButtonBinding::Page`、页面注册表、`resolve_effective_menu`、`menu::catalog()`、`v5_runtime` 页面运行时 | 命令指向页面，流程藏在数据里 | 删掉，换 flow 引擎 |
+| `commands.rs` 的 `kind = menu/flow/utility`、指向 page/action | 旧模型分类 | 改 `CommandSpec { name, aliases, scope, admin_only, description, flow }`；`published`/`order` 移出命令，归编排 `entry` |
+| `PendingActionSessions`（DashMap 内存会话）、`ActionPrompt` 输入缓存 | 重启丢、多实例不一致、动作自存状态 | 删掉，换 `session` 表 + TTL |
+| `menu_revisions` 整包 MenuDoc 快照 | 快照的是页面树 | 删表重建，只快照「覆盖 / 导航按钮 / 入口（含 start_flow）」 |
+| 后台页面树编辑器（左树 138 页、右面板改页面） | 和旧模型绑死 | 删掉，换 §10 的编辑器 |
+| `bot_menus` 旧接口 | 已声明不保留 | 删掉 |
+| `/start` 在命令表里的那条 | 它是「面」不是命令 | 从注册表移出，触发走 §5.1 的启动编排 |
+
+**要留的（只留三类）**
+1. **品牌配置**：`menus` 缩成 `brand_name / brand_latin / official_channel / menu_button`；
+   `bot_menu_bindings` 原样保留；BOT → 绑定 → 菜单 → 品牌解析链不变。
+2. **业务逻辑**：提交、举报、群管、广告 7 步状态机、搜索、支付——代码保留，换入口
+   （从「action 返回 Page」变成「flow 某一步调端口」）。
+3. **渲染机制**：结果区局部刷新、`mi:` 令牌、`v5p:` 分页、body 模板——保留，但解除对 MenuDoc
+   页面/按钮表的依赖，屏幕由 flow 的 Show 步骤现场生成。
+
+**切换顺序（每步有验收）**
+
+| # | 步骤 | 验收 |
+|---|---|---|
+| 0 | 冻结 + 打 tag `pre-command-subject` | 旧模型不再加功能 |
+| 1 | 新骨架：§8 的目录 + 新表 migration（0067） | 空库启动、不插任何编排行，26 条命令的斜杠流程用假端口跑通 |
+| 2 | 三条样板：`/report`、广告下单（7 步）、`/help` | scenario 测试（事件序列 → 效果序列）过 |
+| 3 | 切主入口：更新处理只走新引擎，**同一次提交**删旧页面运行时、`PendingActionSessions`、`EntryTarget::Page` | 旧代码从编译里消失，不是 feature flag |
+| 4 | 全量归位：26 条命令逐域迁；删旧 action 分发层只为旧模型服务的部分 | 26 条都走 flow |
+| 5 | 后台换编辑器（§10）：命令列表只读 + 覆盖 + 导航按钮 + 入口 + 启动编排 + 发布/回滚 + 预览；删旧 UI/API | 旧编排入口不可达 |
+| 6 | 数据切换（§5.2） | 新库启动即用 |
+| 7 | 清残留 + 加守卫（§6 的 5–12） | 禁 Page 概念回归、禁内存会话、每条命令有 flow、每条 flow 有 scenario、空库启动跑通全部命令 |
+
+**回滚**：切换前做数据库备份 + 保留旧版本 tag；不对就部署旧版本 + 恢复备份
+（旧数据除新增表没动过）。一次性切换，不是长期并存。
+
+## 12. 不做的事（边界）
 
 - 不在编排页改流程骨架（步骤数/顺序/校验/effect）。
 - 不保留 `ButtonBinding::Page`（不恢复「命令指向页面」的旧模型）。
-- 不把 `/start` 当命令（它是面）。
-- 不新增「页面」这个独立概念（页面 = 命令某一步的渲染）。
+- 不在命令里声明入口（`published` / `order` / 菜单按钮 / 深链 / 启动落点都归编排）。
+- 不把 `/start` 当命令（它是面）；不把「输入框命令菜单」混进启动编排。
+- 不新增「页面」这个独立概念（屏幕 = 命令某一步的渲染）；主页不做子页。
+- 不做「入口变体」覆盖（区分轴只到菜单/品牌）。
+- 频道/群组不各自存覆盖（跟服务它们的 BOT 的菜单走）。
 - 不为「兼容旧编排数据」留第二套运行分支（一次性迁移）。
+- 不迁移 138 页页面树（只导出存档）。

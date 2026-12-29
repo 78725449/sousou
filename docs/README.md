@@ -15,7 +15,7 @@
 | [bot-menu-contract.md](bot-menu-contract.md) | 菜单三层边界；正文留 Stage 8 背景，冲突处让位结果区契约 | Stage 9 当前口径 |
 | [menu-brand-contract.md](menu-brand-contract.md) | 菜单 = 品牌：`menus`/`menu_revisions`/`bot_menu_bindings` 表、解析链、HTTP API、前端五屏状态机 | 契约冻结（2026-12-27） |
 | [command-registry-contract.md](command-registry-contract.md) | `commands.rs` 唯一命令声明与投影，旧能力清单命令已删 | 已实施 2026-12-27 |
-| [command-subject-contract.md](command-subject-contract.md) | **命令是主体**：面/命令/流程/话术/会话五概念、流程不可编排（只覆盖话术）、按钮指向命令、存储分工、三层约束力、开发流 7 步 | 2026-12-29 设计定稿（尚未实施） |
+| [command-subject-contract.md](command-subject-contract.md) | **命令是主体**：五概念、流程不可编排（只覆盖话术）、按钮只指命令/外链、白纸存储五张表、启动编排、区分轴=菜单、代码布局、拆除切换顺序 | 2026-12-29 设计定稿（尚未实施） |
 | [body-template-contract.md](body-template-contract.md) | 页面正文 token 与 `VariableDef.pagination`；来源为 `catalog.variables` | Stage 9 当前位置（2026-12-27） |
 | [architecture-target.md](architecture-target.md) | 长期架构与里程碑的唯一总纲，带 ✅/🟡/📋 实现状态图例 | 锁定 2026-12-21，后续增补 |
 | [backend-layering-contract.md](backend-layering-contract.md) | 分层职责（层名同 code-quality-standard 的四层；能力插件是 `features/` 切面）、依赖方向、能力声明与插件骨架、bot 模块级依赖图 | 设计冻结，一阶段迁移完成；层名 2026-12-27 对齐 |
