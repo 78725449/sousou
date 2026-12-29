@@ -20,6 +20,7 @@
 | [architecture-target.md](architecture-target.md) | 长期架构与里程碑的唯一总纲，带 ✅/🟡/📋 实现状态图例 | 锁定 2026-12-21，后续增补 |
 | [backend-layering-contract.md](backend-layering-contract.md) | 分层职责（层名同 code-quality-standard 的四层；能力插件是 `features/` 切面）、依赖方向、能力声明与插件骨架、bot 模块级依赖图 | 设计冻结，一阶段迁移完成；层名 2026-12-27 对齐 |
 | [code-quality-standard.md](code-quality-standard.md) | **后端架构框架（代码布局与设计规范）**：四层模型、默认目录布局、依赖与导入规则、文件内部顺序、按概念拆分（§5.3 拆分三问 + 触发条件，不按行数）、新代码落位决策、反模式 | 框架（默认做法，2026-12-28 转软；只有守卫/CI 卡住的是硬约束） |
+| [verification-norm.md](verification-norm.md) | **检查规范**：四个时机、五层检查、判据模板、文档三项检查（链接/交叉引用/冲突）、红灯归因、回报格式、审查姿势 | 现行（2026-12-29 建） |
 | [business-pipeline-coordination.md](business-pipeline-coordination.md) | 业务流水线统一骨架，新增/重构/验收的统一检查尺 | 2026-12-23 锁定（AGENTS §3.1） |
 | [annotation-contract.md](annotation-contract.md) | 通用标注层，`marks.rs` 只保留 Badge 投影 | 2026-12-22 落盘契约 |
 | [adapter-health.md](adapter-health.md) | 适配器健康与熔断，故障隔离单位是单个适配器 | 2026-12-23 已落地 |
