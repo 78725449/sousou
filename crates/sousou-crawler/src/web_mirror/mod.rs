@@ -134,14 +134,6 @@ impl WebMirrorScraper {
             .map_err(|e| SousouError::Crawler(format!("t.me/s/{username} body read failed: {e}")))
     }
 
-    /// Crawls a public handle. Channels are paged backwards through history (`?before=`)
-    /// until `max_messages`, the start of the channel, or `stop_at_msg_id` (the newest
-    /// message already indexed, so refresh crawls only fetch what is new).
-    pub async fn crawl_public_channel(&self, username: &str, stop_at_msg_id: i64) -> Result<WebMirrorCrawlOutput> {
-        let first = self.crawl_first_page(username).await?;
-        Ok(self.crawl_history(username, first, stop_at_msg_id).await)
-    }
-
     /// The card and newest page only: enough to classify, gate and review a chat before
     /// spending a dozen page fetches on history that would be thrown away.
     pub async fn crawl_first_page(&self, username: &str) -> Result<WebMirrorCrawlOutput> {

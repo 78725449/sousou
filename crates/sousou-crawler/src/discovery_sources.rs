@@ -25,7 +25,6 @@ const KEYWORD_STATE_MAX_ENTRIES: usize = 5000;
 // 配置模型拆到 `discovery_config.rs`；这里 re-export 保持既有公开路径不变。
 pub use crate::discovery_config::{
     load_config, save_config, validate_config, DiscoverySourceEntry, DiscoverySourcesConfig,
-    DISCOVERY_SOURCES_KEY,
 };
 
 
