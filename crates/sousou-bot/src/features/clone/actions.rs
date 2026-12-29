@@ -6,16 +6,14 @@ use sousou_core::action::{
 };
 use sousou_core::ids::ActionId;
 
-use std::collections::BTreeMap;
-
-use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome, ActionPrompt, ActionRegistry};
+use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome, ActionRegistry};
 
 pub const CLONE_HELP_ID: &str = "bot.clone.help";
 pub const CLONE_TOKEN_INPUT_ID: &str = "bot.clone.token_input";
 
 pub fn register(registry: &mut ActionRegistry) {
     registry.register(help_def(), help);
-    registry.register_with_input(token_input_def(), token_input, Some(token_input_prompt));
+    registry.register(token_input_def(), token_input);
 }
 
 fn help_def() -> ActionDef {
@@ -59,26 +57,10 @@ fn token_input_def() -> ActionDef {
     }
 }
 
+/// 克隆 token 入口：只回一句引导（Token 的收集在 flow 的 `Ask` 步，§13 会话只走 Session）。
 fn token_input<'a>(_env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         ActionOutcome::Text("请发送 @BotFather 给出的 Bot Token（或转发 BotFather 的整条消息）。".into())
-    })
-}
-
-fn token_input_prompt<'a>(
-    env: &'a ActionEnv<'a>,
-    _session: &'a mut sousou_core::action::PendingActionSession,
-    _text: &'a str,
-) -> ActionFuture<'a> {
-    Box::pin(async move {
-        let prompt =
-            crate::sub_bot::clone_prompt_text(env.ctx.brand(), env.ctx.bot_username());
-        ActionOutcome::Prompt(ActionPrompt::new(
-            prompt,
-            CLONE_TOKEN_INPUT_ID,
-            "token",
-            BTreeMap::new(),
-        ))
     })
 }
 
