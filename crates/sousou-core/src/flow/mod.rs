@@ -9,11 +9,13 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod start;
 pub mod store;
 
 pub use store::{
     CommandFlowStore, CopyOverride, FlowEntry, FlowRevision, FlowSession, NavButton,
 };
+pub use start::{bare_start_uses_start_flow, validate_start_commands, validate_start_steps};
 
 /// 命令作用域（与旧 `EntryScope` 同义；新契约只认这三个）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

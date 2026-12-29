@@ -6,6 +6,13 @@
 
 use sousou_core::flow::StartStep;
 
+pub mod start_flow;
+
+pub use start_flow::{
+    bare_start_uses_start_flow, expand as expand_start_flow, load_start_flow, plan_or_default,
+    save_start_flow, validate_start_flow, StartAction,
+};
+
 /// 启动编排的执行计划：一条 `start_flow` 展开成有序步骤。
 ///
 /// 规则（§5.1）：`welcome` 最多一条且必须在最前；`home` 最多一次。
@@ -18,32 +25,8 @@ pub struct StartPlan {
 impl StartPlan {
     /// 校验并展开。空列表 = 什么都不做（允许，等价「没有启动编排」）。
     pub fn from_steps(steps: Vec<StartStep>) -> Result<Self, String> {
-        let mut welcome_seen = false;
-        let mut home_seen = false;
-        for (i, step) in steps.iter().enumerate() {
-            match step {
-                StartStep::Welcome => {
-                    if welcome_seen {
-                        return Err("start_flow: welcome 只能有一条".into());
-                    }
-                    if i != 0 {
-                        return Err("start_flow: welcome 必须在最前".into());
-                    }
-                    welcome_seen = true;
-                }
-                StartStep::Home => {
-                    if home_seen {
-                        return Err("start_flow: home 最多一次".into());
-                    }
-                    home_seen = true;
-                }
-                StartStep::Command { command } => {
-                    if command.trim().is_empty() {
-                        return Err("start_flow: command 不能为空".into());
-                    }
-                }
-            }
-        }
+        // 唯一实现：结构规则在 `sousou_core::flow::start`（守卫 11 直接测它）。
+        sousou_core::flow::validate_start_steps(&steps).map_err(|e| e.join("；"))?;
         Ok(Self { steps })
     }
 

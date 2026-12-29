@@ -87,3 +87,101 @@ fn every_command_has_a_flow() {
         "commands() 里存在空 `name` 的命令"
     );
 }
+
+// ---------------------------------------------------------------------------
+// §6.1 步骤 2 挂守卫 11：`start_flow_steps_are_valid`
+// ---------------------------------------------------------------------------
+
+/// 从 `start_flow` 的 payload（`entry(kind = start_flow)` 的 ref，存的是 JSON 列表）
+/// 读出 `StartStep` 列表。这里只测**数据规则本体的唯一实现**
+/// （`sousou_core::flow::start`），不依赖 sousou-bot 的运行时。
+#[test]
+fn start_flow_steps_are_valid() {
+    use sousou_core::flow::start::{validate_start_commands, validate_start_steps};
+    use sousou_core::flow::{CommandSpec, FlowScope, StartStep};
+
+    // 结构规则：welcome 最前且唯一、home 最多一次、command 非空。
+    assert!(validate_start_steps(&[StartStep::Welcome, StartStep::Home]).is_ok());
+    assert!(validate_start_steps(&[StartStep::Home]).is_ok());
+    assert!(
+        validate_start_steps(&[StartStep::Home, StartStep::Welcome])
+            .unwrap_err()
+            .iter()
+            .any(|e| e.contains("最前"))
+    );
+    assert!(
+        validate_start_steps(&[StartStep::Welcome, StartStep::Welcome])
+            .unwrap_err()
+            .iter()
+            .any(|e| e.contains("只能有一条"))
+    );
+    assert!(
+        validate_start_steps(&[StartStep::Home, StartStep::Home])
+            .unwrap_err()
+            .iter()
+            .any(|e| e.contains("home"))
+    );
+    assert!(
+        validate_start_steps(&[StartStep::Command { command: "  ".into() }])
+            .unwrap_err()
+            .iter()
+            .any(|e| e.contains("不能为空"))
+    );
+
+    // 引用规则：命令必须存在、scope=bot、admin_only=false。
+    let bot = CommandSpec {
+        name: "rank".into(),
+        aliases: vec![],
+        scope: FlowScope::Bot,
+        admin_only: false,
+        description: "x".into(),
+        flow: "rank.flow".into(),
+    };
+    let steps = vec![StartStep::Command { command: "rank".into() }];
+    assert!(validate_start_commands(&steps, &[bot.clone()]).is_ok());
+
+    let mut group = bot.clone();
+    group.name = "warn".into();
+    group.scope = FlowScope::Group;
+    assert!(validate_start_commands(
+        &[StartStep::Command { command: "warn".into() }],
+        &[group]
+    )
+    .unwrap_err()
+    .iter()
+    .any(|e| e.contains("scope")));
+
+    let mut admin = bot.clone();
+    admin.name = "cfg".into();
+    admin.admin_only = true;
+    assert!(validate_start_commands(
+        &[StartStep::Command { command: "cfg".into() }],
+        &[admin]
+    )
+    .unwrap_err()
+    .iter()
+    .any(|e| e.contains("admin_only")));
+
+    assert!(validate_start_commands(
+        &[StartStep::Command { command: "missing".into() }],
+        &[bot]
+    )
+    .unwrap_err()
+    .iter()
+    .any(|e| e.contains("不存在")));
+}
+
+// ---------------------------------------------------------------------------
+// §6.1 步骤 2 挂守卫 16：裸 `/start` 走 `start_flow`；payload 优先
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bare_start_uses_start_flow_and_payload_beats_it() {
+    use sousou_core::flow::start::bare_start_uses_start_flow;
+
+    assert!(bare_start_uses_start_flow(None));
+    assert!(bare_start_uses_start_flow(Some("")));
+    assert!(bare_start_uses_start_flow(Some("   ")));
+    assert!(!bare_start_uses_start_flow(Some("ref_123")));
+    assert!(!bare_start_uses_start_flow(Some("hot")));
+}

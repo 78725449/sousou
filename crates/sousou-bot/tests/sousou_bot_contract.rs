@@ -4,3 +4,6 @@
 
 #[path = "sousou_bot_contract/command_flow_foundation.rs"]
 mod command_flow_foundation;
+
+#[path = "sousou_bot_contract/command_flow_start_flow.rs"]
+mod command_flow_start_flow;

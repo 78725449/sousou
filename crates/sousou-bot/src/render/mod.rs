@@ -30,6 +30,16 @@ pub fn screen_button_from_row(row: &NavButton) -> ScreenButton {
     ScreenButton { id: row.id.to_string(), label: row.label.clone(), binding }
 }
 
+/// 主页按钮：只取 `owner_kind = home` 的行（`command_step` 的按钮不属于主页）。
+pub fn home_buttons(rows: &[NavButton]) -> Vec<NavButton> {
+    rows.iter().filter(|b| b.owner_kind == "home").cloned().collect()
+}
+
+/// 欢迎按钮：只取 `owner_kind = start_welcome` 的行。
+pub fn welcome_buttons(rows: &[NavButton]) -> Vec<NavButton> {
+    rows.iter().filter(|b| b.owner_kind == "start_welcome").cloned().collect()
+}
+
 /// 主页屏幕：单层按钮列表（`owner_kind = home` 的 `nav_button` 行，已按 sort 排好）。
 pub fn home_screen(buttons: &[NavButton]) -> Screen {
     Screen {
@@ -44,6 +54,16 @@ pub fn welcome_screen(text: &str, buttons: &[NavButton]) -> Screen {
         text: text.to_string(),
         buttons: buttons.iter().map(screen_button_from_row).collect(),
     }
+}
+
+/// 主页：从全部 `nav_button` 行渲染（自动只取 `owner_kind = home`）。
+pub fn render_home(rows: &[NavButton]) -> Screen {
+    home_screen(&home_buttons(rows))
+}
+
+/// 欢迎：从全部 `nav_button` 行渲染（自动只取 `owner_kind = start_welcome`）。
+pub fn render_welcome(text: &str, rows: &[NavButton]) -> Screen {
+    welcome_screen(text, &welcome_buttons(rows))
 }
 
 #[cfg(test)]
