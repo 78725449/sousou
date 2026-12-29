@@ -106,11 +106,26 @@ pub struct FlowOption {
     pub next: Option<String>,
 }
 
+/// `Show` 步：一屏内容 + 可选按钮（§2：按钮只指向命令或外链，没有 Page）。
+///
+/// 按钮是**骨架的一部分**（`rank` 的 4 个榜必须来自代码）；
+/// 编排只能在 `nav_button(owner_kind = command_step)` 追加导航按钮，不能改这里的骨架。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShowStep {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// 该步的按钮（单层）；`label` 默认在这里，可被 `button.<id>.label` 覆盖。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<ShowButton>,
+}
+
+/// `Show` 步的按钮：id（`button.<id>.label` 的 key）+ 默认 label + 绑定（§2）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowButton {
+    pub id: String,
+    pub label: String,
+    pub binding: ButtonBinding,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

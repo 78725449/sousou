@@ -179,7 +179,7 @@ mod tests {
     fn help_flow() -> FlowDef {
         FlowDef {
             id: "help.show".into(),
-            steps: vec![FlowStep::Show(ShowStep { id: "help".into(), next: None })],
+            steps: vec![FlowStep::Show(ShowStep { id: "help".into(), next: None, buttons: vec![] })],
         }
     }
 
@@ -230,7 +230,7 @@ mod tests {
             id: "multi".into(),
             steps: vec![
                 FlowStep::Ask(sousou_core::flow::AskStep { id: "a".into(), next: None }),
-                FlowStep::Show(ShowStep { id: "b".into(), next: None }),
+                FlowStep::Show(ShowStep { id: "b".into(), next: None, buttons: vec![] }),
             ],
         };
         let cmd = CommandSpec {

@@ -25,7 +25,7 @@ pub fn command() -> CommandSpec {
 pub fn flow() -> FlowDef {
     FlowDef {
         id: "help.show".into(),
-        steps: vec![FlowStep::Show(ShowStep { id: "help".into(), next: None })],
+        steps: vec![FlowStep::Show(ShowStep { id: "help".into(), next: None, buttons: vec![] })],
     }
 }
 

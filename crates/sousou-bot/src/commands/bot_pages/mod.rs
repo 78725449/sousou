@@ -122,7 +122,7 @@ pub fn flow_of(m: &BotPage) -> FlowDef {
     FlowDef {
         id: m.flow.into(),
         steps: vec![
-            FlowStep::Show(ShowStep { id: "show".into(), next: Some("done".into()) }),
+            FlowStep::Show(ShowStep { id: "show".into(), next: Some("done".into()), buttons: vec![] }),
             FlowStep::Done(DoneStep { id: "done".into() }),
         ],
     }

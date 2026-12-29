@@ -80,7 +80,7 @@ pub fn flow() -> FlowDef {
             }),
             FlowStep::Ask(AskStep { id: "target_chat".into(), next: Some("content".into()) }),
             FlowStep::Ask(AskStep { id: "content".into(), next: Some("confirm".into()) }),
-            FlowStep::Show(ShowStep { id: "confirm".into(), next: Some("submit".into()) }),
+            FlowStep::Show(ShowStep { id: "confirm".into(), next: Some("submit".into()), buttons: vec![] }),
             FlowStep::Call(CallStep {
                 id: "submit".into(),
                 action: AD_ORDER_CREATE_ACTION.into(),

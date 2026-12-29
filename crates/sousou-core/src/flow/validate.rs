@@ -39,6 +39,35 @@ pub fn validate_flow(flow: &FlowDef) -> Result<(), Vec<String>> {
                 errors.push(format!("flow `{}` 的 `{id}` 是 Call 但没有 action", flow.id));
             }
         }
+        if let FlowStep::Show(s) = step {
+            let mut seen_btn: BTreeSet<&str> = BTreeSet::new();
+            for b in &s.buttons {
+                if b.id.trim().is_empty() {
+                    errors.push(format!("flow `{}` 的 `{id}` 有按钮缺 id", flow.id));
+                    continue;
+                }
+                if !seen_btn.insert(b.id.as_str()) {
+                    errors.push(format!("flow `{}` 的 `{id}` 按钮 id `{}` 重复", flow.id, b.id));
+                }
+                match &b.binding {
+                    super::ButtonBinding::Command { command } if command.trim().is_empty() => {
+                        errors.push(format!(
+                            "flow `{}` 的 `{id}` 按钮 `{}` 指向空命令",
+                            flow.id, b.id
+                        ));
+                    }
+                    super::ButtonBinding::Url { url }
+                        if !url.starts_with("http://") && !url.starts_with("https://") =>
+                    {
+                        errors.push(format!(
+                            "flow `{}` 的 `{id}` 按钮 `{}` 的 url 非 http(s)",
+                            flow.id, b.id
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
     let ids: BTreeSet<&str> = flow.steps.iter().map(|s| s.id()).collect();
     for step in &flow.steps {
@@ -85,7 +114,7 @@ mod tests {
     fn valid_flow_passes() {
         let f = flow(vec![
             FlowStep::Ask(AskStep { id: "a".into(), next: Some("b".into()) }),
-            FlowStep::Show(ShowStep { id: "b".into(), next: None }),
+            FlowStep::Show(ShowStep { id: "b".into(), next: None, buttons: vec![] }),
         ]);
         assert!(validate_flow(&f).is_ok());
     }
@@ -93,22 +122,22 @@ mod tests {
     #[test]
     fn duplicate_step_id_is_rejected() {
         let f = flow(vec![
-            FlowStep::Show(ShowStep { id: "a".into(), next: None }),
-            FlowStep::Show(ShowStep { id: "a".into(), next: None }),
+            FlowStep::Show(ShowStep { id: "a".into(), next: None, buttons: vec![] }),
+            FlowStep::Show(ShowStep { id: "a".into(), next: None, buttons: vec![] }),
         ]);
         assert!(validate_flow(&f).unwrap_err().iter().any(|e| e.contains("重复")));
     }
 
     #[test]
     fn next_to_unknown_step_is_rejected() {
-        let f = flow(vec![FlowStep::Show(ShowStep { id: "a".into(), next: Some("nope".into()) })]);
+        let f = flow(vec![FlowStep::Show(ShowStep { id: "a".into(), next: Some("nope".into()), buttons: vec![] })]);
         let err = validate_flow(&f).unwrap_err();
         assert!(err.iter().any(|e| e.contains("不存在")), "{err:?}");
     }
 
     #[test]
     fn next_to_self_is_rejected() {
-        let f = flow(vec![FlowStep::Show(ShowStep { id: "a".into(), next: Some("a".into()) })]);
+        let f = flow(vec![FlowStep::Show(ShowStep { id: "a".into(), next: Some("a".into()), buttons: vec![] })]);
         assert!(validate_flow(&f).unwrap_err().iter().any(|e| e.contains("自己")));
     }
 

@@ -56,6 +56,7 @@ fn start_flow_with_placeholder_command() {
         steps: vec![FlowStep::Show(sousou_core::flow::ShowStep {
             id: "s".into(),
             next: None,
+            buttons: vec![],
         })],
     };
     let engine = FlowEngine::new(vec![cmd], vec![flow], BTreeMap::new()).expect("合法注册");

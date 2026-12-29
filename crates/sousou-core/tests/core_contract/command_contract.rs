@@ -296,7 +296,7 @@ fn validate_flow_catches_broken_skeletons() {
         id: "ok.flow".into(),
         steps: vec![
             FlowStep::Ask(AskStep { id: "a".into(), next: Some("b".into()) }),
-            FlowStep::Show(ShowStep { id: "b".into(), next: None }),
+            FlowStep::Show(ShowStep { id: "b".into(), next: None, buttons: vec![] }),
         ],
     };
     assert!(validate_flow(&ok).is_ok());
@@ -304,15 +304,15 @@ fn validate_flow_catches_broken_skeletons() {
     let dup = FlowDef {
         id: "dup.flow".into(),
         steps: vec![
-            FlowStep::Show(ShowStep { id: "a".into(), next: None }),
-            FlowStep::Show(ShowStep { id: "a".into(), next: None }),
+            FlowStep::Show(ShowStep { id: "a".into(), next: None, buttons: vec![] }),
+            FlowStep::Show(ShowStep { id: "a".into(), next: None, buttons: vec![] }),
         ],
     };
     assert!(validate_flow(&dup).is_err(), "step id 重复必须被拒");
 
     let dangling = FlowDef {
         id: "dangling.flow".into(),
-        steps: vec![FlowStep::Show(ShowStep { id: "a".into(), next: Some("nope".into()) })],
+        steps: vec![FlowStep::Show(ShowStep { id: "a".into(), next: Some("nope".into()), buttons: vec![] })],
     };
     assert!(validate_flow(&dangling).is_err(), "next 指向不存在的 step 必须被拒");
 
