@@ -41,7 +41,7 @@ pub pending_gaps: Vec<CrawlGap>, // CrawlGap { low, high }，闭区间
 
 写入入口：
 - 通用存储端口：`StorageRepository::append_crawl_sync_change` / `list_pending_crawl_sync_changes` / `list_crawl_sync_deletions` / `mark_crawl_sync_changes_applied`。
-- 采集侧便捷函数：`sousou_crawler::incremental_sync::buffer_subject_delete(...)`（后续 MTProto update 适配器或测试调用）。
+- 采集侧便捷函数：`sousou_crawler::buffer_subject_delete(...)`（从 crate 根导出；后续 MTProto update 适配器或测试调用）。
 优先级与回放：
 1. **发布前覆盖**：回填批次入库前读取未应用变更 + 全部删除墓碑（`apply_pending_overlay`），把命中的文档改为 `status=hidden`、`gate_reason=source_deleted`，编辑则替换为 payload 文档；被删除的文档不会以可见状态写入索引。
 2. **发布后回放**：发布完成后 `replay_subject_changes` 按 `id` 升序读取未应用变更，经同一个 `SearchEngine::publish_documents_with_checkpoint(..., None, ...)` 发布口应用；已应用变更标记 `applied_at`，循环有限次以接住发布期间新到的变更。

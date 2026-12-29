@@ -10,7 +10,7 @@
 use async_trait::async_trait;
 use chrono::Utc;
 use sousou_core::*;
-use sousou_crawler::web_mirror::{AccountKind, WebMirrorCrawlOutput, deterministic_peer_id};
+use sousou_crawler::{deterministic_peer_id, AccountKind, WebMirrorCrawlOutput};
 use sousou_crawler::{
     FetchAdapter, FetchChannel, FetchInput, FetchOutput, FetchRegistry, SubjectFetchMode,
     ThreeChannelCrawler,

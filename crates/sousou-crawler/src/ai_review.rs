@@ -259,7 +259,8 @@ pub fn combine(first: AiReview, second: Result<AiReview>) -> AiReview {
 }
 
 /// [`parse_review`] without the adult label.
-pub fn parse_verdict(content: &str) -> Result<Verdict> {
+#[allow(dead_code)] // 目前只有本文件的单测在用；不再是外部 API。
+pub(crate) fn parse_verdict(content: &str) -> Result<Verdict> {
     parse_review(content).map(|r| r.verdict)
 }
 

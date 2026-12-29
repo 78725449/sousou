@@ -9,7 +9,7 @@ use sousou_crawler::{
 };
 use sousou_index::SearchEngine;
 use sousou_storage::MemoryStorage;
-use sousou_crawler::web_mirror::{AccountKind, WebMirrorCrawlOutput};
+use sousou_crawler::{AccountKind, WebMirrorCrawlOutput};
 use std::sync::{Arc, Mutex};
 
 fn doc(peer_id: i64, msg_id: i64, body: String) -> IndexedDocument {

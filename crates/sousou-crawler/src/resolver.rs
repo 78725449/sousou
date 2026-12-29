@@ -1,5 +1,10 @@
 //! Unified peer resolver (R-24): t.me card -> Bot API getChat -> (MTProto enrich in the pool).
 //!
+//! **现状（2026-12-29）**：本模块已从 crate 公开面移除（`mod resolver;` 私有），
+//! 且尚无生产调用者——目前只有本文件的单测在用。R-24 落的三层解析实现与测试
+//! 仍保留：后续定时刷新 / 后台「解析目标」要复用它时，直接从 crate 内引用即可，
+//! 若要再对外提供，把需要的符号加回 `lib.rs` 的 `pub use` 列表。
+//!
 //! Tier 1 (`parse_tme_card`) reuses the existing `WebMirrorScraper::parse_mirror_html`
 //! card parser (title, about, member count, kind) with zero account usage.
 //! Tier 2 (`bot_api_get_chat`) asks the Bot API for the canonical numeric `chat_id`
@@ -25,7 +30,8 @@ pub struct ResolvedPeer {
 }
 
 /// Tier 1: parse an already-fetched public `t.me/<username>` page (mirror or card).
-pub fn parse_tme_card(username: &str, html: &str) -> Option<ResolvedPeer> {
+#[allow(dead_code)] // 见文件头：R-24 实现，生产暂时无调用者，单测在用。
+pub(crate) fn parse_tme_card(username: &str, html: &str) -> Option<ResolvedPeer> {
     let out = WebMirrorScraper::parse_mirror_html(username, html, 0).ok()?;
     Some(ResolvedPeer {
         username: username.to_string(),
@@ -39,7 +45,8 @@ pub fn parse_tme_card(username: &str, html: &str) -> Option<ResolvedPeer> {
 }
 
 /// Tier 2: Bot API `getChat` (+ best-effort `getChatMemberCount`).
-async fn bot_api_get_chat(
+#[allow(dead_code)] // 见文件头。
+pub(crate) async fn bot_api_get_chat(
     http: &reqwest::Client,
     api_base: &str,
     token: &str,
@@ -99,7 +106,8 @@ async fn bot_api_get_chat(
 }
 
 /// Resolve a public @username through the chain: t.me card -> Bot API getChat.
-pub async fn resolve_peer(
+#[allow(dead_code)] // 见文件头。
+pub(crate) async fn resolve_peer(
     http: &reqwest::Client,
     username: &str,
     bot_token: Option<&str>,

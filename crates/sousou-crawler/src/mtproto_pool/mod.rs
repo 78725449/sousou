@@ -15,7 +15,7 @@ mod roles;
 mod update;
 
 pub use leases::{AccountLease, ActiveMtprotoSlot};
-pub use roles::{ROLE_EXECUTOR, ROLE_EXECUTOR_RESERVED, ROLE_RESIDENT, ROLE_SIMILAR, AccountRole, normalize_account_roles};
+pub use roles::{AccountRole, normalize_account_roles};
 
 use chrono::{Duration, Utc};
 use grammers_client::Client;
