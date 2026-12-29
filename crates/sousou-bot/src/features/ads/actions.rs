@@ -9,15 +9,15 @@ use super::keywords::{
     keyword_reminder_set, keyword_reminder_set_def, keyword_view, keyword_view_def,
 };
 use super::orders::{
-    order_create, order_create_def, order_create_input, order_edit, order_edit_def, order_edit_input,
-    order_pay, order_pay_def, order_recharge, order_recharge_def, order_view, order_view_def,
+    order_create, order_create_def, order_edit, order_edit_def, order_pay, order_pay_def,
+    order_recharge, order_recharge_def, order_view, order_view_def,
 };
 use super::slots::{slots_query, slots_query_def};
 
 pub fn register(registry: &mut ActionRegistry) {
     registry.register(slots_query_def(), slots_query);
-    registry.register_with_input(order_create_def(), order_create, Some(order_create_input));
-    registry.register_with_input(order_edit_def(), order_edit, Some(order_edit_input));
+    registry.register(order_create_def(), order_create);
+    registry.register(order_edit_def(), order_edit);
     registry.register(order_view_def(), order_view);
     registry.register(order_pay_def(), order_pay);
     registry.register(order_recharge_def(), order_recharge);
@@ -111,51 +111,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn order_create_collects_fields_and_preview_confirm_does_not_write() {
+    async fn order_create_takes_flow_inputs_and_preview_does_not_write() {
         let (ctx, storage) = test_ctx(false).await;
         let slot = enabled_brand_slot(&storage).await;
         let reward = NoReward;
         let real_env = env(&ctx, &reward);
         let registry = crate::compose::registry();
 
+        // 缺 title → 校验失败（不再 Prompt 一步步问）
         let out = registry
             .execute(ORDER_CREATE_ID, &real_env, ActionInput::empty().with("slot_id", slot.id))
             .await;
-        let ActionOutcome::Prompt(prompt) = out else { panic!("expected prompt, got {out:?}"); };
-        let mut session = prompt.session;
-        for (text, expect_page) in [("测试广告", false), ("https://example.com", false), ("测试", false), ("1", true)] {
-            let out = registry.handle_input(&real_env, &mut session, text).await;
-            if expect_page {
-                let ActionOutcome::Page(page) = out else { panic!("expected confirm page, got {out:?}"); };
-                assert!(page.text().contains("请确认广告订单"));
-            } else {
-                let ActionOutcome::Prompt(next) = out else { panic!("expected prompt for {text}, got {out:?}"); };
-                session = next.session;
-            }
-        }
-        assert!(storage.list_ad_orders(None, Some(42), 10).await.unwrap().is_empty());
+        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        assert!(text.contains("广告标题"), "{text}");
 
-        let mut preview_ctx = ctx.clone();
-        preview_ctx.preview = true;
-        let preview_env = env(&preview_ctx, &reward);
-        let out = registry
-            .execute(ORDER_CREATE_ID, &preview_env, ActionInput::empty().with("confirm", true))
-            .await;
-        assert!(matches!(out, ActionOutcome::Toast { .. }));
-        assert!(storage.list_ad_orders(None, Some(42), 10).await.unwrap().is_empty());
-
-        let out = registry
-            .execute(ORDER_CREATE_ID, &real_env, ActionInput::empty().with("confirm", true))
-            .await;
-        assert!(matches!(out, ActionOutcome::Page(_)), "{out:?}");
+        // flow 的 7 步把值一次性送来 → 直接建单
+        let full = ActionInput::empty()
+            .with("slot_id", slot.id)
+            .with("title", "测试广告")
+            .with("url", "https://example.com")
+            .with("keyword", "测试")
+            .with("match_mode", "broad")
+            .with("target_chat", "@chan")
+            .with("content", "文案");
+        let out = registry.execute(ORDER_CREATE_ID, &real_env, full.clone()).await;
+        let ActionOutcome::Page(page) = out else { panic!("expected order page, got {out:?}"); };
+        assert!(page.text().contains("测试广告") || page.text().contains("订单"), "{}", page.text());
         let orders = storage.list_ad_orders(None, Some(42), 10).await.unwrap();
         assert_eq!(orders.len(), 1);
         assert_eq!(orders[0].slot_id, slot.id);
         assert_eq!(orders[0].title, "测试广告");
+
+        // 预览不写库
+        let mut preview_ctx = ctx.clone();
+        preview_ctx.preview = true;
+        let preview_env = env(&preview_ctx, &reward);
+        let out = registry.execute(ORDER_CREATE_ID, &preview_env, full).await;
+        assert!(matches!(out, ActionOutcome::Toast { .. }), "{out:?}");
+        assert_eq!(storage.list_ad_orders(None, Some(42), 10).await.unwrap().len(), 1);
     }
 
     #[tokio::test]
-    async fn order_edit_collects_new_creative_and_saves_on_confirm() {
+    async fn order_edit_takes_flow_inputs_and_saves_creative() {
         let (ctx, storage) = test_ctx(false).await;
         let slot = enabled_brand_slot(&storage).await;
         let draft = AdOrderDraft {
@@ -172,21 +169,13 @@ mod tests {
         let registry = crate::compose::registry();
 
         let out = registry
-            .execute(ORDER_EDIT_ID, &environment, ActionInput::empty().with("order_id", order.id))
-            .await;
-        let ActionOutcome::Prompt(prompt) = out else { panic!("expected edit prompt, got {out:?}"); };
-        let mut session = prompt.session;
-        let out = registry.handle_input(&environment, &mut session, "新标题").await;
-        let ActionOutcome::Prompt(next) = out else { panic!("expected url prompt, got {out:?}"); };
-        session = next.session;
-        let out = registry.handle_input(&environment, &mut session, "https://new.example").await;
-        let ActionOutcome::Page(page) = out else { panic!("expected edit confirm page, got {out:?}"); };
-        assert!(page.text().contains("确认修改广告创意"));
-        let out = registry
             .execute(
                 ORDER_EDIT_ID,
                 &environment,
-                ActionInput::empty().with("order_id", order.id).with("confirm", true),
+                ActionInput::empty()
+                    .with("order_id", order.id)
+                    .with("title", "新标题")
+                    .with("url", "https://new.example"),
             )
             .await;
         assert!(matches!(out, ActionOutcome::Page(_)), "{out:?}");
@@ -194,5 +183,4 @@ mod tests {
         assert_eq!(updated.title, "新标题");
         assert_eq!(updated.target_url, "https://new.example");
     }
-
 }
