@@ -376,7 +376,7 @@ pub async fn run_start_flow(
             crate::entry::StartAction::Welcome => {
                 // 欢迎语：旧模型没有「默认欢迎文案」，`start_flow` 的 welcome 若没有
                 // 占位文案就退回 `/start` 的提示语（`start_hint_text`，属品牌话术）。
-                let text = crate::menu::start_hint_text(ctx).await;
+                let text = crate::brand_resolve::start_hint_text(ctx).await;
                 if text.trim().is_empty() {
                     continue;
                 }

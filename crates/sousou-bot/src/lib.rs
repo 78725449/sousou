@@ -7,6 +7,7 @@ pub mod features;
 pub mod ads_delivery;
 pub mod body_vars;
 pub mod brand;
+pub mod brand_resolve;
 pub mod callbacks;
 pub mod result_views;
 pub mod collector;
