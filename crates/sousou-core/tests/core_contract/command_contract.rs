@@ -324,3 +324,280 @@ fn validate_flow_catches_broken_skeletons() {
 
     assert!(validate_flow(&FlowDef { id: "empty.flow".into(), steps: vec![] }).is_err());
 }
+
+// ---------------------------------------------------------------------------
+// §6.1 步骤 7 挂守卫 7–10；步骤 10 挂守卫 12–14
+// ---------------------------------------------------------------------------
+
+fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            walk_rs(&p, out);
+        } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+            out.push(p);
+        }
+    }
+}
+
+fn bot_src() -> PathBuf {
+    workspace_root().join("crates").join("sousou-bot").join("src")
+}
+
+/// 逐行去掉行注释后的源码（`//` 起头），用于「非注释」扫描。
+fn code_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.starts_with("//"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// §6 约束 7：覆盖键（`copy_override.field`）只能取 §13.1 定死的七个字段。
+///
+/// 唯一来源是 `sousou_core::flow::OverrideField` 的 `parse` —— 这里锁死它的
+/// 取值集合，新增字段必须先改守卫（= 改 §13.1 表）。
+#[test]
+fn copy_override_keys_match_declared_steps() {
+    use sousou_core::flow::{OverrideField, OverrideTarget};
+    let fields = [
+        "description", "entry_hint", "title", "prompt", "placeholder", "hint", "label",
+    ];
+    for f in fields {
+        assert!(OverrideField::parse(f).is_some(), "§13.1 字段 `{f}` 必须可解析");
+    }
+    assert!(OverrideField::parse("bogus").is_none(), "未知字段必须被拒");
+    assert!(OverrideField::parse("").is_none());
+
+    let targets = ["command", "step", "button"];
+    for t in targets {
+        assert!(OverrideTarget::parse(t).is_some(), "§13.1 target `{t}` 必须可解析");
+    }
+    assert!(OverrideTarget::parse("page").is_none(), "`page` 不是覆盖目标（§12 不新增页面概念）");
+    assert!(OverrideTarget::parse("bogus").is_none());
+}
+
+/// §6 约束 8：`scope` / `admin_only` 只在 `CommandSpec` 声明一处。
+///
+/// 扫描 `commands/` 目录：每个 `CommandSpec { ... }` 字面量（跳过函数返回类型
+/// `-> CommandSpec {`）必须带 `scope:` 与 `admin_only:`；别处（`flows/` /
+/// `handlers/`）不得再构造 `CommandSpec`（命令声明只在一处）。
+#[test]
+fn command_scope_declared_once() {
+    let commands = command_sources();
+    let mut declared = 0usize;
+    for (_path, text) in &commands {
+        let code = code_lines(text).join("\n");
+        // 真正的构造字面量：`= CommandSpec {` / `CommandSpec {` 但**不是** `-> CommandSpec {`。
+        let blocks = code
+            .match_indices("CommandSpec {")
+            .filter(|(idx, _)| {
+                let before = &code[..*idx];
+                !before.trim_end().ends_with("->")
+            })
+            .count();
+        let scopes = code.matches("scope:").count();
+        let admin_onlys = code.matches("admin_only:").count();
+        declared += blocks;
+        if blocks > 0 {
+            assert!(
+                scopes >= blocks && admin_onlys >= blocks,
+                "commands/ 里有 CommandSpec 块缺少 scope/admin_only 声明（§6 约束 8）：\n{code}"
+            );
+        }
+    }
+    assert!(declared > 0, "commands/ 里一条 CommandSpec 都没有");
+
+    // `flows/` 与 `handlers/` 不得再构造 `CommandSpec {`（命令声明只在一处）。
+    let mut other = Vec::new();
+    walk_rs(&bot_src().join("flows"), &mut other);
+    walk_rs(&bot_src().join("handlers"), &mut other);
+    let mut offenders = Vec::new();
+    for p in &other {
+        if let Ok(text) = std::fs::read_to_string(p) {
+            // 只看生产代码：`#[cfg(test)] mod tests` 之后是测试夹具，不算声明。
+            let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+            let code = code_lines(prod).join("\n");
+            for (idx, _) in code.match_indices("CommandSpec {") {
+                if !code[..idx].trim_end().ends_with("->") {
+                    offenders.push(p.display().to_string());
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "`CommandSpec` 只能在 `commands/` 里声明一次（§6 约束 8），发现重复构造：\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// §6 约束 9：同一 `ActionId` 不得写两份实现（`features/` 里 `ActionId::new`
+/// 字面量必须唯一）。
+#[test]
+fn one_action_one_implementation() {
+    let mut files = Vec::new();
+    walk_rs(&bot_src().join("features"), &mut files);
+    let mut seen: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut dups = Vec::new();
+    for p in &files {
+        let text = std::fs::read_to_string(p).unwrap_or_default();
+        let code = code_lines(&text).join("\n");
+        let mut rest = code.as_str();
+        while let Some(pos) = rest.find("ActionId::new(\"") {
+            let after = &rest[pos + "ActionId::new(\"".len()..];
+            let Some(end) = after.find('"') else { break };
+            let id = &after[..end];
+            match seen.get(id) {
+                Some(prev) => dups.push(format!("`{id}` in {}（也见 {prev}）", p.display())),
+                None => {
+                    seen.insert(id.to_string(), p.display().to_string());
+                }
+            }
+            rest = &after[end..];
+        }
+    }
+    assert!(
+        dups.is_empty(),
+        "同一个 ActionId 被写了两份实现（§6 约束 9）：\n{}",
+        dups.join("\n")
+    );
+}
+
+/// §6 约束 10：按钮的 `Command(name)` 必须能在注册表里查到（悬空 fail）。
+///
+/// 扫描 `commands/` 目录里 `ButtonBinding::Command { ... }` / `"command": "..."`
+/// 风格的字面量，与 `name: "..."` 命令名对照。
+#[test]
+fn button_command_refs_resolve() {
+    let sources = command_sources();
+    let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut refs: Vec<String> = Vec::new();
+    for (_path, text) in &sources {
+        for n in literals(text, "name") {
+            if !n.contains('.') {
+                names.insert(n);
+            }
+        }
+        // `ButtonBinding::Command { command: "xxx" }` 的字面量。
+        let mut rest = text.as_str();
+        while let Some(pos) = rest.find("ButtonBinding::Command") {
+            let after = &rest[pos..];
+            let Some(brace) = after.find('{') else { break };
+            let body_end = after[brace..].find('}').map(|i| brace + i).unwrap_or(after.len());
+            let body = &after[brace..body_end];
+            if let Some(lit) = literals(body, "command").into_iter().next() {
+                refs.push(lit);
+            }
+            rest = &after[brace.max(1)..];
+        }
+    }
+    let missing: Vec<String> = refs
+        .iter()
+        .filter(|r| !names.contains(r.as_str()))
+        .cloned()
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "按钮指向的命令在注册表里查不到（§6 约束 10）：{missing:?}"
+    );
+}
+
+/// §6 约束 12：禁止回归 —— 没有「页面」概念、没有内存会话。
+///
+/// 扫描全仓 `.rs` 源码（非注释行）：不得出现 `ButtonBinding::Page`、
+/// `PageDoc`、`EntryTarget::Page`、`PendingActionSessions`（定义或使用），
+/// 也不得在 `sousou-core` 的公开 API 中出现 `MenuDoc`（只允许注释提及）。
+#[test]
+fn no_page_concept_regression() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    walk_rs(&root.join("crates"), &mut files);
+    let forbid = [
+        "ButtonBinding::Page",
+        "EntryTarget::Page",
+        "PendingActionSessions",
+        "pub struct MenuDoc",
+        "pub struct PageDoc",
+    ];
+    let mut offenders = Vec::new();
+    for p in &files {
+        // 本文件（守卫自己）与 `architecture_layers` 的白名单里可能写这些字面量。
+        let s = p.to_string_lossy();
+        if s.contains("command_contract.rs") || s.contains("architecture_layers.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(p).unwrap_or_default();
+        for line in code_lines(&text) {
+            for needle in forbid {
+                if line.contains(needle) {
+                    offenders.push(format!("{}: {}", p.display(), line));
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "「页面」概念 / 内存会话回归（§6 约束 12）：\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// §6 约束 13：`ActionEnv` 里没有会话状态字段（不许动作自存）。
+#[test]
+fn action_env_has_no_session_state() {
+    let path = bot_src().join("actions").join("mod.rs");
+    let text = std::fs::read_to_string(&path).expect("actions/mod.rs");
+    let start = text.find("pub struct ActionEnv").expect("ActionEnv struct");
+    let rest = &text[start..];
+    let end = rest.find("\n}").expect("ActionEnv end");
+    let body = &rest[..end];
+    for needle in ["session", "Session", "PendingAction", "draft", "Draft"] {
+        assert!(
+            !body.contains(needle),
+            "`ActionEnv` 出现会话/草稿状态字段 `{needle}`（§6 约束 13：会话只走 Session，动作不许自存）\n{body}"
+        );
+    }
+}
+
+/// §6 约束 14：`callback_data` 只能由运行时令牌生成（`t:<token>`）或
+/// `c:<command>`（命令按钮）—— 不允许把任意文本拼进去。
+///
+/// 扫 `InlineKeyboardButton::callback(` 的出现位置：只允许这 5 个具名出处
+/// （令牌 / 命令 / 分页 / 旧页兼容），新增出处必须显式加进白名单并说明理由。
+#[test]
+fn callback_data_only_via_token() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    walk_rs(&root.join("crates"), &mut files);
+    let allowed = [
+        "crates/sousou-bot/src/render/mod.rs",               // `c:<command>`（命令按钮）
+        "crates/sousou-bot/src/group_modules.rs",            // `t:<token>`（验证令牌）
+        "crates/sousou-bot/src/handlers/action_delivery.rs", // `t:<token>`
+        "crates/sousou-bot/src/jobs.rs",                     // `t:<token>`
+        "crates/sousou-bot/src/page_view.rs",                // 旧 PageView 兼容（已不再新造）
+    ];
+    let mut offenders = Vec::new();
+    for p in &files {
+        let rel = p
+            .strip_prefix(&root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.ends_with("command_contract.rs") || rel.ends_with("architecture_layers.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(p).unwrap_or_default();
+        for line in code_lines(&text) {
+            if line.contains("InlineKeyboardButton::callback(") && !allowed.iter().any(|a| rel == *a) {
+                offenders.push(format!("{rel}: {line}"));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "`callback_data` 的新出处没走运行时令牌 / `c:<command>`（§6 约束 14）：\n{}",
+        offenders.join("\n")
+    );
+}

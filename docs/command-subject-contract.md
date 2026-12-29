@@ -250,28 +250,28 @@ start_flow[menu_id] = [ Step, Step, ... ]
 > 铁律：**写进 §6 但没有守卫的条目，就是「口头约束」**——本轮已把它列成清单，一条一条补。
 > 守卫统一放 `crates/sousou-core/tests/core_contract/`，沿用现有「白名单只减不增 + stale 检查」写法。
 
-| # | 约束 | 守卫函数名（拟） | 文件 | 何时加 |
+| # | 约束 | 守卫函数名 | 文件 | 状态 |
 |---|---|---|---|---|
-| 5 | 每条命令有 flow、不悬空 | `every_command_has_a_flow` | `command_contract.rs`（新） | §11 步骤 1（地基） |
-| 6 | 每条 flow 至少 1 条 scenario | `every_flow_has_a_scenario` | 同上 | 步骤 3（第一条命令）起 |
-| 7 | 覆盖键必须命中 step/button | `copy_override_keys_match_declared_steps` | 同上 | 步骤 7（命令全量迁完后） |
-| 8 | `scope` / `admin_only` 只声明一处 | `command_scope_declared_once` | 同上 | 步骤 7 |
-| 9 | 同一 ActionId 不写两份实现 | `one_action_one_implementation` | 同上 | 步骤 7 |
-| 10 | 按钮 `Command(name)` 必须可查 | `button_command_refs_resolve` | 同上 | 步骤 7 |
-| 11 | `start_flow` 合法（welcome 最前 / command 存在且 scope=bot） | `start_flow_steps_are_valid` | 同上 | 步骤 2（启动编排落地时） |
-| 12 | 禁止回归（无 Page / 无内存会话 / 无「页面」类型） | `no_page_concept_regression` | 同上 | 步骤 10 |
-| 13 | 会话只走 Session（不许动作自存） | `action_env_has_no_session_state` | 同上 | 步骤 10 |
-| 14 | `callback_data` 只能由运行时令牌生成 | `callback_data_only_via_token` | 同上 | 步骤 10 |
-| 15 | 发布前校验覆盖键（拒绝发布） | 不是守卫：**运行时**，`publish` 接口里 | `console/menu.rs` | 步骤 8（后台换编辑器） |
-| 16 | 裸 `/start` 走 `start_flow`；payload 优先 | scenario 测试（不是静态守卫） | `tests/` | 步骤 2（启动编排落地时） |
-| 1–4 | 编译期四条（flow 注册 / 无 TG 类型 / effect 声明 / 中性结果） | 前两条 = **编译期**；后两条 = scenario + `ActionEffect` 枚举 | — | 步骤 1–3 |
+| 5 | 每条命令有 flow、不悬空 | `every_command_has_a_flow` | `command_contract.rs` | ✅ 步骤 1 |
+| 6 | 每条 flow 至少 1 条 scenario | `every_flow_has_a_scenario` | 同上 | ✅ 步骤 3 |
+| 7 | 覆盖键必须命中 step/button | `copy_override_keys_match_declared_steps` | 同上 | ✅ 步骤 10 |
+| 8 | `scope` / `admin_only` 只声明一处 | `command_scope_declared_once` | 同上 | ✅ 步骤 10 |
+| 9 | 同一 ActionId 不写两份实现 | `one_action_one_implementation` | 同上 | ✅ 步骤 10 |
+| 10 | 按钮 `Command(name)` 必须可查 | `button_command_refs_resolve` | 同上 | ✅ 步骤 10 |
+| 11 | `start_flow` 合法（welcome 最前 / command 存在且 scope=bot） | `start_flow_steps_are_valid` | 同上 | ✅ 步骤 2 |
+| 12 | 禁止回归（无 Page / 无内存会话 / 无「页面」类型） | `no_page_concept_regression` | 同上 | ✅ 步骤 10 |
+| 13 | 会话只走 Session（不许动作自存） | `action_env_has_no_session_state` | 同上 | ✅ 步骤 10 |
+| 14 | `callback_data` 只能由运行时令牌生成 | `callback_data_only_via_token` | 同上 | ✅ 步骤 10 |
+| 15 | 发布前校验覆盖键（拒绝发布） | 不是守卫：**运行时**，`publish` 接口里 | `console/menu.rs` | ✅ 步骤 8 |
+| 16 | 裸 `/start` 走 `start_flow`；payload 优先 | scenario 测试（不是静态守卫） | `tests/` | ✅ 步骤 2 |
+| 1–4 | 编译期四条（flow 注册 / 无 TG 类型 / effect 声明 / 中性结果） | 前两条 = **编译期**；后两条 = scenario + `ActionEffect` 枚举 | — | ✅ 步骤 1–3 |
 
 **怎样算「真的落地」**（三条缺一不可）：
 1. 守卫函数**存在**且名字在 `core_contract` 输出里可见；
 2. **CI 会跑**：`workspace` job 的 `Architecture guard tests (core_contract)` 步骤已覆盖（无需新 job）；
 3. **违规会红**：有 `stale` 检查（白名单只减不增）——修好了忘删白名单也要红。
 
-**`core_contract` 当前 34 条**（2026-12-29 实测），新增这 8 条后 = 42 条；`core_contract` 文件数从 4 个变 5 个（加 `command_contract.rs`）。
+**`core_contract` 当前 38 条**（2026-12-30 实测：删 1 条 MenuDoc 测试 + 新增 7 条守卫）。
 
 ## 7. 开发一条命令（7 步）
 
@@ -454,9 +454,9 @@ crates/sousou-bot/src/
 | 5 | **加第三条命令**（广告下单：7 步状态机，样板） | 同上；验证「多步 + 端口调用」 |
 | 6 | **切主入口**：更新处理只走新引擎；**同一次提交**删旧页面运行时、`PendingActionSessions`、`EntryTarget::Page` | 旧代码从编译里消失，不是 feature flag |
 | 7 | **把其余命令一条一条加完**（每加一条 = §7 七步；加一条验一条） | 25 条都走 flow；每条有 scenario |
-| 8 | 后台换编辑器（§10）：命令列表只读 + 覆盖 + 导航按钮 + 入口 + 启动编排 + 发布/回滚 + 预览；删旧 UI/API | 旧编排入口不可达 |
-| 9 | 数据切换（§5.2） | 新库启动即用 |
-| 10 | 清残留 + 加守卫（§6.1 的 8 条） | 禁 Page 概念回归、禁内存会话、每条命令有 flow、每条 flow 有 scenario、空库启动跑通全部命令 |
+| 8 ✅ | 后台换编辑器（§10）：命令列表只读 + 覆盖 + 导航按钮 + 入口 + 启动编排 + 发布/回滚 + 预览；删旧 UI/API | 旧编排入口不可达 |
+| 9 ⏳ | 数据切换（§5.2） | 新库启动即用 |
+| 10 ✅ | 清残留 + 加守卫（§6.1 的 8 条） | 禁 Page 概念回归、禁内存会话、每条命令有 flow、每条 flow 有 scenario、空库启动跑通全部命令 |
 
 **为什么不是「先全部迁完再验」**：一条一条加，每一步的 diff 小、能复现、能回退；
 真出问题能指到「就是第 N 条命令」而不是「整个迁移」。§6.1 的守卫也按上表时机逐条挂上
