@@ -11,19 +11,21 @@ use std::collections::BTreeMap;
 use crate::flows::engine::FlowEngine;
 use crate::flows::{CommandCopy, CommandSpec, FlowDef};
 
-/// 新模型的命令声明（§1 ②）。**空** = 地基阶段。
+/// 新模型的命令声明（§1 ②）。§11 步骤 3 起一条一条加。
 pub fn commands() -> Vec<CommandSpec> {
-    vec![]
+    vec![crate::commands::help::command()]
 }
 
-/// 新模型的流程骨架（§1 ③）。**空** = 地基阶段。
+/// 新模型的流程骨架（§1 ③）。
 pub fn flows() -> Vec<FlowDef> {
-    vec![]
+    vec![crate::commands::help::flow()]
 }
 
-/// 新模型的话术默认值（§3）。**空** = 地基阶段。
+/// 新模型的话术默认值（§3）。
 pub fn copies() -> BTreeMap<String, CommandCopy> {
-    BTreeMap::new()
+    let mut out = BTreeMap::new();
+    out.insert("help".to_string(), crate::commands::help::copy());
+    out
 }
 
 /// 从三张代码表构建引擎（命令 → 流程 → 话术）。
@@ -39,10 +41,10 @@ mod tests {
     use sousou_core::flow::StartStep;
 
     #[test]
-    fn empty_registry_builds_and_has_no_commands() {
-        let e = engine().expect("空注册表必须能构建（§11 步骤 1）");
-        assert_eq!(e.commands().count(), 0);
-        assert_eq!(e.first_outcome("help"), None);
+    fn registry_builds_with_the_first_command() {
+        let e = engine().expect("注册表必须能构建");
+        assert_eq!(e.commands().count(), 1);
+        assert!(e.first_outcome("help").is_some());
     }
 
     #[test]

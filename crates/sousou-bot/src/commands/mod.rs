@@ -3,8 +3,9 @@
 //! 编排器只读取 `kind = menu` 的命令进入左列；`flow` / `utility` 命令由运行时
 //! 直接路由到动作。所有命令来自本文件，不再从能力清单聚合。
 
-// 新模型（「命令是主体」）的命令注册表：地基阶段为空，按 §11 一条一条加。
+// 新模型（「命令是主体」）的命令注册表：一条一条加（§11 步骤 3 起）。
 pub mod registry;
+pub mod help;
 
 use std::sync::OnceLock;
 use sousou_core::action::{CommandKind, EntryScope, EntryTarget, EntrypointSpec};

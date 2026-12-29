@@ -16,28 +16,6 @@ fn workspace_root() -> PathBuf {
         .expect("workspace root")
 }
 
-/// 新模型的命令注册表（代码真源）。
-fn registry_path() -> PathBuf {
-    workspace_root()
-        .join("crates")
-        .join("sousou-bot")
-        .join("src")
-        .join("commands")
-        .join("registry.rs")
-}
-
-/// 抽出 `pub fn <name>()` 的函数体（从签名到下一个顶层 `pub fn` 或 EOF）。
-fn fn_body<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    let marker = format!("pub fn {name}(");
-    let start = text.find(&marker)?;
-    let rest = &text[start..];
-    let end = rest[1..]
-        .find("\npub fn ")
-        .map(|i| i + 1)
-        .unwrap_or(rest.len());
-    Some(&rest[..end])
-}
-
 /// 抽字符串字面量：`key: "..."` 里的 `...`。
 fn literals(body: &str, key: &str) -> Vec<String> {
     let needle = format!("{key}: \"");
@@ -52,22 +30,60 @@ fn literals(body: &str, key: &str) -> Vec<String> {
     out
 }
 
+/// 收集 `commands/` 目录下的所有 `.rs` 文本（registry + 每条命令的目录）。
+fn command_sources() -> Vec<(String, String)> {
+    fn walk(dir: &Path, out: &mut Vec<(String, String)>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                if let Ok(text) = std::fs::read_to_string(&p) {
+                    out.push((p.to_string_lossy().to_string(), text));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&commands_dir(), &mut out);
+    out
+}
+
+fn commands_dir() -> PathBuf {
+    workspace_root()
+        .join("crates")
+        .join("sousou-bot")
+        .join("src")
+        .join("commands")
+}
+
 /// §6 约束 5：每条命令必须有一个 `flow`，且该 flow 必须在流程注册表里（悬空即 fail）。
 ///
-/// 地基阶段注册表为空 → 空集通过；一旦加第一条命令，这条守卫立刻开始卡。
+/// 扫描 —— **整个 `commands/` 目录**（registry.rs 只有 `help::command()` 这类调用，
+/// 真正的 `flow:` / `id:` 字面量在每条命令自己的目录里）。
 #[test]
 fn every_command_has_a_flow() {
-    let path = registry_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        // 注册表文件还没建（地基之前）→ 不误报；建了之后就必须过。
-        return;
-    };
+    let sources = command_sources();
+    if sources.is_empty() {
+        return; // 地基之前不误报
+    }
 
-    let commands = fn_body(&text, "commands").expect("registry.rs 必须有 pub fn commands()");
-    let flows = fn_body(&text, "flows").expect("registry.rs 必须有 pub fn flows()");
-
-    let declared: std::collections::BTreeSet<String> = literals(flows, "id").into_iter().collect();
-    let referenced = literals(commands, "flow");
+    let mut declared: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut referenced: Vec<String> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for (_path, text) in &sources {
+        // 只把「flow 定义处」的 id 当声明：`FlowDef { id: "..." }` 与命令声明里的 `flow:`。
+        for id in literals(text, "id") {
+            declared.insert(id);
+        }
+        for flow in literals(text, "flow") {
+            referenced.push(flow);
+        }
+        for name in literals(text, "name") {
+            names.push(name);
+        }
+    }
 
     let mut violations = Vec::new();
     for flow in &referenced {
@@ -77,14 +93,13 @@ fn every_command_has_a_flow() {
     }
     assert!(
         violations.is_empty(),
-        "这些命令的 `flow` 在 flows() 里查不到（§6 约束 5：命令必须有一个 flow、不得悬空）：{violations:?}"
+        "这些命令的 `flow` 在 commands/ 里查不到（§6 约束 5：命令必须有一个 flow、不得悬空）：{violations:?}"
     );
 
     // 命令必须有 `name`（`CommandSpec.name` 是路由键，空 = 悬空命令）。
-    let names = literals(commands, "name");
     assert!(
         !names.iter().any(|n| n.trim().is_empty()),
-        "commands() 里存在空 `name` 的命令"
+        "commands/ 里存在空 `name` 的命令"
     );
 }
 
@@ -184,4 +199,80 @@ fn bare_start_uses_start_flow_and_payload_beats_it() {
     assert!(bare_start_uses_start_flow(Some("   ")));
     assert!(!bare_start_uses_start_flow(Some("ref_123")));
     assert!(!bare_start_uses_start_flow(Some("hot")));
+}
+
+
+// ---------------------------------------------------------------------------
+// §6.1 步骤 3 起挂守卫 6：`every_flow_has_a_scenario`
+// ---------------------------------------------------------------------------
+
+/// §6 约束 6：每条 flow 至少 1 条 scenario 测试。
+///
+/// 扫 `crates/sousou-bot/tests/sousou_bot_contract/` 的测试源码：每个 flow id
+/// 必须作为字符串出现在某个测试文件里（= 有 scenario 提到它）；同时命令注册表里
+/// 引用的每个 flow 都必须有对应的 scenario。
+#[test]
+fn every_flow_has_a_scenario() {
+    let root = workspace_root();
+    let commands_dir = root.join("crates").join("sousou-bot").join("src").join("commands");
+    let tests_dir = root
+        .join("crates")
+        .join("sousou-bot")
+        .join("tests")
+        .join("sousou_bot_contract");
+
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    // 收集所有 flow id（`FlowDef { id: "..." }` 的 id 字面量）与命令引用的 flow。
+    let mut sources = Vec::new();
+    walk(&commands_dir, &mut sources);
+    let mut all_text = String::new();
+    for p in &sources {
+        if let Ok(t) = std::fs::read_to_string(p) {
+            all_text.push_str(&t);
+            all_text.push('\n');
+        }
+    }
+    // flow id：出现在 `id: "xxx"` 的字面量（含 help.show 等）。
+    let mut flow_ids = std::collections::BTreeSet::new();
+    for id in literals(&all_text, "id") {
+        if id.contains('.') || id.contains('_') {
+            flow_ids.insert(id);
+        }
+    }
+    let referenced: std::collections::BTreeSet<String> =
+        literals(&all_text, "flow").into_iter().collect();
+    // 有场景的集合：扫 tests 下所有 rs 文本（断言 flow id 出现在测试里）。
+    let mut test_text = String::new();
+    let mut test_files = Vec::new();
+    walk(&tests_dir, &mut test_files);
+    for p in &test_files {
+        if let Ok(t) = std::fs::read_to_string(p) {
+            test_text.push_str(&t);
+            test_text.push('\n');
+        }
+    }
+
+    let mut missing: Vec<String> = Vec::new();
+    for flow in referenced.iter().chain(flow_ids.iter()) {
+        if !test_text.contains(flow) {
+            missing.push(flow.clone());
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    assert!(
+        missing.is_empty(),
+        "这些 flow 在 tests/sousou_bot_contract 里没有 scenario（§6 约束 6：每条 flow 至少 1 条 scenario）：{missing:?}"
+    );
 }
