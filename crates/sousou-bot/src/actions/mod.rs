@@ -11,7 +11,6 @@ use std::time::Duration;
 use serde_json::Value;
 use sousou_core::action::{ActionDef, ContractViolation};
 use sousou_core::view::PageView;
-use sousou_core::ActionId;
 
 pub mod interaction;
 
@@ -246,6 +245,7 @@ mod tests {
     use sousou_core::action::{
         ActionBindingMode, ActionEffect, ActionInputSchema, ActionOutputContract,
     };
+    use sousou_core::ActionId;
 
     fn noop<'a>(_env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFuture<'a> {
         Box::pin(async { ActionOutcome::Ack })

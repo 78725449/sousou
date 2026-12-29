@@ -6,23 +6,16 @@
 //! - `s:<qid>:...`：搜索会话分页
 //! - `t:<token>`：流量/入群验证令牌回调
 use crate::handlers::{BotRuntimeContext, TgBot};
-use crate::page_view::PageView;
-use crate::telegram_ui::{show_callback_page, tg_display_name};
+
+
 use crate::result_views::search::{build_search_tracked_links, render_search_page, PageContext};
-use crate::render_frame::{actor_from_callback, page_parts_tracked, trace_from_callback_data};
+use crate::render_frame::{actor_from_callback, page_parts_tracked};
 use chrono::Utc;
 use sousou_core::*;
 use teloxide::prelude::*;
 use teloxide::sugar::request::RequestLinkPreviewExt;
 use teloxide::types::{CallbackQuery, ParseMode};
 use tracing::warn;
-
-async fn show_page(bot: &TgBot, q: &CallbackQuery, ctx: &BotRuntimeContext, page: PageView) {
-    let actor = actor_from_callback(q, ctx);
-    let trace = trace_from_callback_data(q.data.as_deref());
-    let (text, kb) = page_parts_tracked(ctx, &actor, actor.entry_kind, &trace, page).await;
-    show_callback_page(bot, q, &text, kb).await;
-}
 
 async fn alert(bot: &TgBot, q: &CallbackQuery, text: impl Into<String>) {
     let _ = bot

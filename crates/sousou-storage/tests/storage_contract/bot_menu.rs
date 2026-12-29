@@ -9,7 +9,6 @@
 //! 只看本用例创建的 id / 用户名（不能断言全表长度）。
 
 use chrono::Utc;
-use serde_json::json;
 use sousou_core::*;
 use sousou_storage::MemoryStorage;
 

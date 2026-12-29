@@ -8,7 +8,7 @@
 use serde::Serialize;
 
 use crate::commands::registry;
-use crate::flows::engine::{explicit_next, FlowEngine};
+use crate::flows::engine::explicit_next;
 use sousou_core::flow::{
     ButtonBinding, CommandCopy, CommandSpec, EntryScope, FlowDef, FlowStep,
 };
@@ -92,7 +92,6 @@ fn step_kind(step: &FlowStep) -> &'static str {
 /// 文案优先级：`CommandCopy` 的默认值（代码真源）；`copy_override` 的叠加
 /// 由调用方按 `menu_id` 再做（这里不碰 DB）。
 fn command_row(
-    engine: &FlowEngine,
     spec: &CommandSpec,
     flow: &FlowDef,
     copy: Option<&CommandCopy>,
@@ -192,7 +191,7 @@ pub fn command_catalog() -> CommandCatalog {
         .filter_map(|spec| {
             let flow = engine.flow_for_command_in_scope(spec.scope, &spec.name)?;
             let copy = engine.copy_for_in_scope(spec.scope, &spec.name);
-            Some(command_row(&engine, spec, flow, copy))
+            Some(command_row(spec, flow, copy))
         })
         .collect();
     rows.sort_by(|a, b| (a.scope, &a.name).cmp(&(b.scope, &b.name)));

@@ -2,31 +2,16 @@
 //!
 //! 从 `handlers/action_runtime.rs` 按概念拆分（§5.3 T1）：这里只回答
 //! 「结果怎么送到 Telegram」，不构造 `ActionEnv`、不跑动作、不存会话。
-//! `deliver_callback` 与 `deliver_message` 共用 `cancel_markup`。
-
-use std::collections::BTreeMap;
 
 use teloxide::prelude::*;
 use teloxide::types::{
-    CallbackQuery, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageId,
-    ParseMode,
+    CallbackQuery, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode,
 };
 use url::Url;
 
-use crate::actions::{self, ActionOutcome, SESSION_TTL};
+use crate::actions::ActionOutcome;
 use crate::handlers::{BotRuntimeContext, TgBot};
-use crate::telegram_ui::{show_callback_page, tg_display_name};
-
-use super::action_env::{env, EnvArgs, TgChannelOps, TgModeration, TgRewardCheck};
-
-/// 「取消输入」按钮：通用 pending session 的退出入口。
-pub(crate) fn cancel_markup(label: Option<&str>) -> InlineKeyboardMarkup {
-    let label = label.unwrap_or("取消");
-    InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
-        label.to_string(),
-        "a:system.cancel_input",
-    )]])
-}
+use crate::telegram_ui::show_callback_page;
 
 pub(crate) async fn show_callback_action_page(
     bot: &TgBot,
@@ -55,7 +40,6 @@ pub(crate) async fn deliver_callback(
     outcome: ActionOutcome,
 ) -> Result<(), teloxide::RequestError> {
     let chat_id = q.regular_message().map(|m| m.chat.id).unwrap_or(ChatId(q.from.id.0 as i64));
-    let uid = q.from.id.0 as i64;
     match outcome {
         ActionOutcome::Data { rows, .. } => {
             let text = format!("查询完成：{} 条结果。", rows.len());
@@ -146,95 +130,4 @@ pub(crate) async fn deliver_callback(
     let _ = action_id;
     Ok(())
 }
-
-pub(crate) async fn deliver_message(
-    bot: &TgBot,
-    ctx: &BotRuntimeContext,
-    chat_id: ChatId,
-    uid: i64,
-    _action_id: &str,
-    outcome: ActionOutcome,
-    edit_prompt_id: Option<MessageId>,
-) -> Result<(), teloxide::RequestError> {
-    match outcome {
-        ActionOutcome::Data { rows, .. } => {
-            bot.send_message(chat_id, format!("查询完成：{} 条结果。", rows.len()))
-                .await?;
-        }
-        ActionOutcome::Url { url, message } => {
-            let text = message.unwrap_or_else(|| "请打开链接继续操作。".to_string());
-            let mut req = bot
-                .send_message(chat_id, text)
-                .parse_mode(ParseMode::Html);
-            if let Ok(parsed) = Url::parse(&url) {
-                req = req.reply_markup(InlineKeyboardMarkup::new(vec![vec![
-                    InlineKeyboardButton::url("🔗 打开链接", parsed),
-                ]]));
-            }
-            req.await?;
-        }
-        ActionOutcome::Text(text) => {
-            bot.send_message(chat_id, text)
-                .parse_mode(ParseMode::Html)
-                .await?;
-        }
-        ActionOutcome::Page(page) => {
-            let (text, kb) = crate::render_frame::page_parts_from_view(page);
-            bot.send_message(chat_id, text)
-                .parse_mode(ParseMode::Html)
-                .reply_markup(kb)
-                .await?;
-        }
-        ActionOutcome::Toast { text } => {
-            bot.send_message(chat_id, text).parse_mode(ParseMode::Html).await?;
-        }
-        ActionOutcome::ToastThenPage { text, page } => {
-            bot.send_message(chat_id, text).await?;
-            let (text, kb) = crate::render_frame::page_parts_from_view(page);
-            bot.send_message(chat_id, text)
-                .parse_mode(ParseMode::Html)
-                .reply_markup(kb)
-                .await?;
-        }
-        ActionOutcome::EditText(text) => {
-            if let Some(prompt_id) = edit_prompt_id {
-                if bot
-                    .edit_message_text(chat_id, prompt_id, text.clone())
-                    .parse_mode(ParseMode::Html)
-                    .await
-                    .is_ok()
-                {
-                    return Ok(());
-                }
-            }
-            bot.send_message(chat_id, text).await?;
-        }
-        ActionOutcome::EditPromptText { prompt_id, text } => {
-            if bot
-                .edit_message_text(chat_id, MessageId(prompt_id), text.clone())
-                .parse_mode(ParseMode::Html)
-                .await
-                .is_err()
-            {
-                bot.send_message(chat_id, text).await?;
-            }
-        }
-        ActionOutcome::PrivateText { user_id, text, fallback } => {
-            if bot.send_message(ChatId(user_id), text).parse_mode(ParseMode::Html).await.is_err() {
-                bot.send_message(chat_id, fallback).parse_mode(ParseMode::Html).await?;
-            }
-        }
-        ActionOutcome::Refresh { text, .. } => {
-            if let Some(text) = text {
-                bot.send_message(chat_id, text).await?;
-            }
-        }
-        ActionOutcome::Ack => {}
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// 提示会话（PendingActionSession）：存提示、发提示、消费用户下一条输入
-// ---------------------------------------------------------------------------
 

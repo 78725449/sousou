@@ -9,10 +9,8 @@
 //! 结果投递与提示会话在 `handlers/action_delivery.rs`；
 //! 两者在本文件 re-export，`handlers::action_runtime::XXX` 调用点不变。
 
-use std::collections::BTreeMap;
-
 use teloxide::prelude::*;
-use teloxide::types::{CallbackQuery, ChatId, Message, MessageId};
+use teloxide::types::{CallbackQuery, ChatId};
 
 use crate::actions::{self, ActionInput};
 use crate::handlers::{BotRuntimeContext, TgBot};
@@ -20,10 +18,8 @@ use crate::telegram_ui::tg_display_name;
 
 use super::action_env::{env, EnvArgs, TgChannelOps, TgModeration, TgRewardCheck};
 
-// 投递与提示会话的入口：原路径转出，`handlers::action_runtime::XXX` 保持不变。
-pub(crate) use super::action_delivery::{
-    deliver_callback, deliver_message, show_callback_action_page,
-};
+// 投递入口：原路径转出，`handlers::action_runtime::XXX` 保持不变。
+pub(crate) use super::action_delivery::deliver_callback;
 
 
 /// Parse a direct action callback (`a:<action_id>[:key=value...]`) against
@@ -145,48 +141,6 @@ pub(crate) async fn execute_interaction_callback(
             Ok(())
         }
     }
-}
-
-/// `execute_action_message` 的输入（§5.3 T4）。
-pub(crate) struct ActionMessageInvocation<'a> {
-    pub bot: &'a TgBot,
-    pub ctx: &'a BotRuntimeContext,
-    pub msg: &'a Message,
-    pub uid: i64,
-    pub display_name: &'a str,
-    pub action_id: &'a str,
-    pub input: ActionInput,
-    /// 若有待续提示卡片，执行完回流到该 prompt 消息上。
-    pub edit_prompt_id: Option<MessageId>,
-}
-
-pub(crate) async fn execute_action_message(
-    req: ActionMessageInvocation<'_>,
-) -> Result<(), teloxide::RequestError> {
-    let ActionMessageInvocation { bot, ctx, msg, uid, display_name, action_id, input, edit_prompt_id } = req;
-    let port = TgRewardCheck { bot };
-    let channel_ops = TgChannelOps { bot };
-    let moderation = TgModeration { bot };
-    let env = env(
-        ctx,
-        &port,
-        EnvArgs {
-            uid,
-            display_name,
-            chat_id: Some(msg.chat.id.0),
-            in_private_chat: msg.chat.is_private(),
-            channel_ops: Some(&channel_ops),
-            message_id: Some(msg.id.0),
-            reply_to_message_id: msg.reply_to_message().map(|m| m.id.0),
-            moderation: Some(&moderation),
-        },
-    );
-    let mut env = env;
-    env.reply_to_user_id = msg.reply_to_message()
-        .and_then(|m| m.from.as_ref())
-        .map(|u| u.id.0 as i64);
-    let outcome = crate::compose::registry().execute(action_id, &env, input).await;
-    deliver_message(bot, ctx, msg.chat.id, uid, action_id, outcome, edit_prompt_id).await
 }
 
 #[cfg(test)]

@@ -295,7 +295,7 @@ pub async fn preview_action_outcome(
     req: PreviewRequest,
     action_id: &str,
     args: &str,
-    page_id: Option<&str>,
+    _page_id: Option<&str>,
     region_key: Option<&str>,
     extra_inputs: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> MenuPreviewOutcome {
