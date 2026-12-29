@@ -6,7 +6,6 @@
 //! - `s:<qid>:...`：搜索会话分页
 //! - `t:<token>`：流量/入群验证令牌回调
 use crate::handlers::{BotRuntimeContext, TgBot};
-use crate::menu::resolver::MenuMode;
 use crate::page_view::PageView;
 use crate::telegram_ui::{show_callback_page, tg_display_name};
 use crate::result_views::search::{build_search_tracked_links, render_search_page, PageContext};
@@ -88,9 +87,6 @@ pub(crate) async fn handle_callback(
     let Some(data) = q.data.clone() else {
         return Ok(());
     };
-    if let Some(rest) = data.strip_prefix("v5p:") {
-        return handle_menu_page(bot, q, ctx, rest).await;
-    }
     if let Some(rest) = data.strip_prefix("c:") {
         // 新引擎按钮：点按钮 = 触发那条命令的流程（§2 ButtonBinding::Command）。
         let chat_id = q
@@ -163,38 +159,6 @@ async fn handle_traffic_token_callback(
         }
         None => {
             alert(&bot, &q, "未知令牌。").await;
-        }
-    }
-    Ok(())
-}
-
-async fn handle_menu_page(
-    bot: TgBot,
-    q: CallbackQuery,
-    ctx: BotRuntimeContext,
-    rest: &str,
-) -> std::result::Result<(), teloxide::RequestError> {
-    let uid = q.from.id.0 as i64;
-    let name = tg_display_name(&q.from);
-    let effective = crate::menu::resolve_effective_menu(&ctx, MenuMode::Published).await;
-    let data = format!("v5p:{rest}");
-    let Some(page_id) = crate::menu::runtime::resolve_page_callback(&effective.doc, &data) else {
-        alert(&bot, &q, "页面已更新，请返回 /start 重试。").await;
-        return Ok(());
-    };
-    let chat_id = q.regular_message().map(|m| m.chat.id.0).unwrap_or(uid);
-    match crate::menu::runtime::render_page_with_state(crate::menu::runtime::RenderPageRequest {
-        ctx: &ctx, doc: &effective.doc, catalog: crate::menu::catalog(), registry: crate::menu::action_registry(),
-        page_id: page_id.as_str(), uid, display_name: &name, chat_id: Some(chat_id),
-        runtime_inputs: &std::collections::BTreeMap::new(),
-    }).await {
-        Ok(page) => {
-            let _ = bot.answer_callback_query(q.id.clone()).await;
-            show_page(&bot, &q, &ctx, page).await;
-        }
-        Err(err) => {
-            warn!("menu page render failed: {err}");
-            alert(&bot, &q, "页面暂时无法显示，请返回 /start 重试。").await;
         }
     }
     Ok(())

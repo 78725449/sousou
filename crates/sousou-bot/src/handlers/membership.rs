@@ -8,7 +8,6 @@ pub(super) async fn handle_channel_post(
     msg: Message,
     ctx: BotRuntimeContext,
 ) -> std::result::Result<(), teloxide::RequestError> {
-    use crate::page_view::PageViewTelegramExt;
     let ctx = live_ctx(ctx).await;
     if !msg.chat.is_channel() {
         return Ok(());
@@ -23,24 +22,17 @@ pub(super) async fn handle_channel_post(
         return Ok(());
     }
     let name = command_head(trimmed).trim_start_matches('/').to_ascii_lowercase();
-    let Some(spec) = crate::commands::find_for_scope(&name, crate::commands::CommandScope::Channel) else {
-        return Ok(());
-    };
-    match spec.target() {
-        sousou_core::action::EntryTarget::Page { page_id } => {
-            let Some(page) = crate::menu::render_menu_page_in_chat(
-                &ctx, 0, "", page_id.as_str(), Some(msg.chat.id.0), &std::collections::BTreeMap::new(),
-            ).await else {
-                return Ok(());
-            };
-            let Ok((text, kb)) = page.into_telegram() else { return Ok(()); };
-            let _ = bot.send_message(msg.chat.id, text)
-                .parse_mode(ParseMode::Html)
-                .reply_markup(kb)
-                .await;
-        }
-        sousou_core::action::EntryTarget::Action { .. } => {}
-    }
+    // 频道命令（`/config` 等）走新引擎（§11 步骤 6：命令分发只此一条路）。
+    crate::handlers::flow_runtime::run_command(
+        &bot,
+        &ctx,
+        msg.chat.id,
+        sousou_core::flow::EntryScope::Channel,
+        false,
+        0,
+        &name,
+    )
+    .await?;
     Ok(())
 }
 

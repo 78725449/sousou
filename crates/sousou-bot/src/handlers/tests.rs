@@ -76,45 +76,8 @@ async fn simulator_search_callback_replays_state_from_s_callback() {
     assert!(controls.iter().any(|b| b.text.contains("综合")));
 }
 
-#[tokio::test]
-async fn start_hint_reads_menu_doc_and_ignores_legacy_setting() {
-    let ctx = test_ctx().await;
-    let mut doc = MenuDoc::default();
-    doc.start_hint_text = "请输入 {品牌} 关键词".into();
-    publish_menu_doc(&ctx, &doc).await;
-    ctx.engine.storage.put_setting("bot_menu_start_hint", &serde_json::json!("旧提示")).await.unwrap();
-    let hint = crate::menu::start_hint_text(&ctx).await;
-    assert_eq!(hint, format!("请输入 {} 关键词", ctx.brand.name));
-}
 
-#[tokio::test]
-async fn empty_storage_never_synthesizes_menu_pages() {
-    let ctx = test_ctx().await;
-    let effective = crate::menu::resolve_effective_menu(&ctx, crate::menu::MenuMode::Published).await;
-    assert!(effective.doc.pages.is_empty());
-    assert!(effective.doc.buttons.is_empty());
-    assert_eq!(crate::menu::start_page_for(&ctx, 0).await.text(), "菜单尚未配置。");
-}
 
-#[tokio::test]
-async fn manual_menu_page_renders_dynamic_variables_from_inserted_list() {
-    let ctx = test_ctx().await;
-    ctx.engine.storage.record_search_log(&SearchLogRecord { tg_user_id: None, source_group_id: None, bot_username: "test_bot", query: "星际穿越", category: "all", result_count: 1, latency_ms: 10, chat_type: "private" }).await.unwrap();
-    let mut doc = MenuDoc::default();
-    let page_id = PageId::new("cmd:bot:hotkeys");
-    doc.pages.insert(page_id.clone(), PageDoc {
-        title: "热搜".into(), body_template: "{热搜词列表}".into(),
-        inserted_variables: vec!["热搜词列表".into()], enabled: true,
-    });
-    doc.buttons.push(ButtonDoc::new(
-        ButtonId::new("btn:hot-words"), page_id.clone(), "关键词列表",
-        ButtonBinding::Variable { variable_key: "热搜词列表".into(), template_key: "keyword_list".into() },
-    ));
-    publish_menu_doc(&ctx, &doc).await;
-    let page = crate::menu::render_menu_page(&ctx, 0, "tester", page_id.as_str(), None).await.expect("menu page");
-    assert!(page.text().contains("星际穿越"), "{}", page.text());
-    assert!(!page.rows.is_empty());
-}
 
 #[test]
 fn rank_item_sub_formats_peer_and_video() {

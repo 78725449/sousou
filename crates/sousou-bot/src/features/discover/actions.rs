@@ -140,10 +140,6 @@ fn category_keywords_open<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> Act
             }
         }
         if !row.is_empty() { rows.push(row); }
-        if let Some(origin_page_id) = env.origin_page_id {
-            let back = crate::menu::runtime::page_callback(&PageId::new(origin_page_id));
-            rows.push(vec![ButtonSpec::callback("返回发现", back)]);
-        }
         ActionOutcome::Page(PageView::new(title, text).with_rows(rows))
     })
 }

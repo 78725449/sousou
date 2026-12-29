@@ -147,23 +147,13 @@ pub(crate) async fn execute_interaction_callback(
                 origin_page_id.as_deref(), origin_region_key.as_deref(),
             ).await
         }
-        actions::InteractionPayload::RegionContinuation { page_id, region_key, next_inputs, .. } => {
-            let mut runtime_inputs = BTreeMap::new();
-            runtime_inputs.insert(region_key, next_inputs);
-            match crate::menu::render_menu_page_result(
-                ctx, uid, &name, &page_id, Some(chat_id.0), &runtime_inputs,
-            ).await {
-                Ok(page) => {
-                    let _ = bot.answer_callback_query(q.id.clone()).await;
-                    show_callback_action_page(bot, q, ctx, page).await;
-                }
-                Err(err) => {
-                    let _ = bot.answer_callback_query(q.id.clone())
-                        .text(format!("页面刷新失败：{err}"))
-                        .show_alert(true)
-                        .await;
-                }
-            }
+        actions::InteractionPayload::RegionContinuation { .. } => {
+            // 旧模型：按 `page_id` 重渲分区（`menu::runtime`）；页面已删（§11 步骤 6）。
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text("该结果区已随旧菜单下线，请重新打开命令。")
+                .show_alert(true)
+                .await;
             Ok(())
         }
     }

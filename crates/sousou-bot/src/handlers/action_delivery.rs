@@ -133,57 +133,12 @@ pub(crate) async fn deliver_callback(
         ActionOutcome::PrivateText { text, .. } => {
             let _ = bot.answer_callback_query(q.id.clone()).text(text).show_alert(true).await;
         }
-        ActionOutcome::Refresh { scope, inputs, text } => {
-            let name = tg_display_name(&q.from);
-            let mut runtime_inputs = BTreeMap::new();
-            let target_page: Option<String> = match (scope, origin_page_id) {
-                (_, None) => None,
-                (actions::RefreshScope::Body, Some(page_id)) => {
-                    let body_inputs = crate::menu::runtime::body_refresh_inputs(
-                        ctx, &page_id, &inputs, crate::menu::MenuMode::Published,
-                    ).await;
-                    if inputs.is_empty() || !body_inputs.is_empty() {
-                        runtime_inputs = body_inputs;
-                        Some(page_id.to_string())
-                    } else {
-                        None
-                    }
-                }
-                (actions::RefreshScope::Region(Some(key)), Some(page_id)) => {
-                    runtime_inputs.insert(key, inputs);
-                    Some(page_id.to_string())
-                }
-                (actions::RefreshScope::Region(None), Some(page_id)) => {
-                    if let Some(key) = origin_region_key {
-                        runtime_inputs.insert(key.to_string(), inputs);
-                        Some(page_id.to_string())
-                    } else {
-                        None
-                    }
-                }
-            };
-            let rendered = match target_page {
-                Some(page_id) => crate::menu::render_menu_page_result(
-                    ctx, uid, &name, &page_id, Some(chat_id.0), &runtime_inputs,
-                ).await,
-                None => Err("当前结果区不存在，无法刷新。".to_string()),
-            };
-            match rendered {
-                Ok(page) => {
-                    if let Some(text) = text {
-                        let _ = bot.answer_callback_query(q.id.clone()).text(text).show_alert(true).await;
-                    } else {
-                        let _ = bot.answer_callback_query(q.id.clone()).await;
-                    }
-                    show_callback_action_page(bot, q, ctx, page).await;
-                }
-                Err(err) => {
-                    let msg = match text {
-                        Some(text) if err.contains("不存在") => text,
-                        _ => format!("页面刷新失败：{err}"),
-                    };
-                    let _ = bot.answer_callback_query(q.id.clone()).text(msg).show_alert(true).await;
-                }
+        ActionOutcome::Refresh { text, .. } => {
+            // 旧模型里 refresh 会重渲 `menu::runtime` 的页面；页面已删（§11 步骤 6），
+            // 只把文案回给用户。
+            let _ = bot.answer_callback_query(q.id.clone());
+            if let Some(text) = text {
+                bot.send_message(q.from.id, text).await.map(|_| ()).ok();
             }
         }
         ActionOutcome::Ack => {
