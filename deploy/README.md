@@ -11,7 +11,7 @@ This deployment is designed for the shared Caddy ingress on `10.0.0.194`.
 ```
 
 The app container listens on `127.0.0.1:18098`; the shared ingress maps
-`pjbl.ioi.net.cn` to it.
+`aio.ioi.net.cn` to it.
 
 ## Build the binary locally
 
@@ -51,7 +51,7 @@ The shared ingress lives in the jizhang repository at
 `/opt/aaa/deploy/Caddyfile.ingress`. The PJBL block is:
 
 ```caddyfile
-@pjbl host pjbl.ioi.net.cn
+@pjbl host aio.ioi.net.cn
 handle @pjbl {
     reverse_proxy 127.0.0.1:18098
 }
@@ -64,7 +64,7 @@ No-cache paths include `/api/payments/*` so EPUSDT callbacks are never cached.
 PJBL uses the self-hosted GMPay v2 endpoint. The callback URL is:
 
 ```text
-https://pjbl.ioi.net.cn/api/payments/epusdt/notify
+https://aio.ioi.net.cn/api/payments/epusdt/notify
 ```
 
 Keep the PID and secret key only in `/opt/pjbl/deploy/.env` (mode `600`).
