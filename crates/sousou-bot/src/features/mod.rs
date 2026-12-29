@@ -84,8 +84,12 @@ pub fn variables() -> Vec<VariableDef> {
     out
 }
 
+/// 旧「命令入口表」已删（§11 步骤 6：命令表在 `commands::registry`）。
+///
+/// `OrchestrationCatalog.entrypoints` 是旧菜单编辑器的形状（`EntryTarget::Page`）；
+/// 它随步骤 8「后台换编辑器」一起退役，这里先返回空表避免再造旧形状。
 pub fn entrypoints() -> Vec<EntrypointSpec> {
-    crate::commands::entrypoints()
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -208,30 +212,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_frozen_entrypoint_is_registered_without_drift() {
-        let fixture: OrchestrationCatalog = serde_json::from_str(include_str!(
-            "../../../sousou-core/tests/fixtures/stage0/orchestration-catalog.json"
-        ))
-        .expect("stage0 catalog fixture");
-        let actual = crate::commands::all();
-        for expected in &fixture.entrypoints {
-            let found = actual.iter().find(|c| {
-                c.spec.command == expected.command
-                    && format!("{:?}", c.spec.scope).to_lowercase() == format!("{:?}", expected.scope).to_lowercase()
-                    && c.spec.admin_only == expected.admin_only
-            });
-            let found = found.unwrap_or_else(|| panic!("missing entrypoint {:?}", expected));
-            assert_eq!(found.spec, *expected, "entrypoint drift for {}", expected.command);
-        }
-    }
+
 
     #[test]
     fn runtime_catalog_validates_against_registered_actions() {
         let registry = crate::compose::build_registry();
         let catalog = catalog(&registry);
         assert!(catalog.variables.iter().any(|v| v.key == "充值金额"));
-        assert!(catalog.entrypoints.iter().any(|e| e.command == "recharge"));
+        // 旧「入口表」已删（§11 步骤 6）：命令表在 `commands::registry`（flow 注册表）。
+        assert!(crate::commands::registry::engine().unwrap().command("recharge").is_some());
         let issues = catalog.validate();
         assert!(issues.is_empty(), "catalog issues: {issues:?}");
     }

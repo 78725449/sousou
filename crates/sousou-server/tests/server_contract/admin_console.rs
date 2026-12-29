@@ -893,7 +893,9 @@ async fn menu_rankings_and_agent_roundtrip() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["has_menu"], false);
     assert!(body["catalog"]["actions"].as_array().unwrap().len() >= 40);
-    assert_eq!(body["catalog"]["entrypoints"].as_array().unwrap().len(), 26);
+    // 旧「入口表」已删（§11 步骤 6）：`catalog.entrypoints` 为空数组，
+    // 命令表在 `commands::registry`（flow 注册表，28 条）。
+    assert_eq!(body["catalog"]["entrypoints"].as_array().unwrap().len(), 0);
     assert!(body["bound_bots"]
         .as_array()
         .unwrap()

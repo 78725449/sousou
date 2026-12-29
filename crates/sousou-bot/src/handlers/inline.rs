@@ -55,10 +55,24 @@ pub(super) async fn handle_chosen_inline_result(
 
 /// Sets per-scope command menus (shared by system bots and user-cloned bots).
 pub(super) async fn configure_bot_commands(bot: &TgBot, brand: &crate::brand::Brand) {
-    use crate::commands::{published_for, CommandScope};
-    let private = published_for(CommandScope::Private, &brand.name);
-    let group_members = published_for(CommandScope::GroupMember, &brand.name);
-    let group_admins = published_for(CommandScope::GroupAdmin, &brand.name);
+    // 新模型（§11 步骤 6）：命令菜单的投影来自 `commands::registry`（flow 注册表），
+    // 按 `scope` 分：私聊 → `Bot`；群（成员/管理员分开）；频道。
+    let Ok(engine) = crate::commands::registry::engine() else { return };
+    let project = |scope: sousou_core::flow::EntryScope, admin_only: bool| -> Vec<teloxide::types::BotCommand> {
+        let mut out: Vec<teloxide::types::BotCommand> = engine
+            .commands_in_scope(scope)
+            .filter(|c| c.admin_only == admin_only)
+            .map(|c| teloxide::types::BotCommand {
+                command: c.name.clone(),
+                description: c.description.replace("{brand}", &brand.name),
+            })
+            .collect();
+        out.sort_by(|a, b| a.command.cmp(&b.command));
+        out
+    };
+    let private = project(sousou_core::flow::EntryScope::Bot, false);
+    let group_members = project(sousou_core::flow::EntryScope::Group, false);
+    let group_admins = project(sousou_core::flow::EntryScope::Group, true);
     let _ = bot.set_my_commands(private).scope(BotCommandScope::AllPrivateChats).await;
     let _ = bot.set_my_commands(group_members).scope(BotCommandScope::AllGroupChats).await;
     let _ = bot.set_my_commands(group_admins).scope(BotCommandScope::AllChatAdministrators).await;
