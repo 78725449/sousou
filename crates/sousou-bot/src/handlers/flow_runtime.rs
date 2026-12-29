@@ -294,3 +294,92 @@ pub fn outcome_of(command: &str, step_id: &str) -> Option<FlowOutcome> {
     let step = flow.steps.iter().find(|s| s.id() == step_id)?;
     Some(step_outcome(step))
 }
+
+// ---------------------------------------------------------------------------
+// `/start` → start_flow（§5.1、§13.2.1）
+// ---------------------------------------------------------------------------
+
+/// 本 BOT 的菜单 id（复用唯一解析链：BOT → 绑定 → 菜单）。
+async fn menu_id_for(ctx: &Ctx) -> i64 {
+    if let Some(id) = ctx.pinned_menu_id {
+        return id;
+    }
+    let res = sousou_core::menu::resolve::resolve_bot_menu_by_storage(
+        ctx.engine.storage.as_ref(),
+        &ctx.endpoint.username,
+        &ctx.env_bot_usernames,
+    )
+    .await;
+    res.menu.map(|m| m.id).unwrap_or(0)
+}
+
+/// 裸 `/start` 走启动编排：`entry(kind=start_flow)` 的有序列表
+/// （`welcome` / `command(N)` / `home`）。没有编排 → 默认 `[home]`。
+///
+/// 带 payload 的深链（`?start=ref_123`）**不吃** start_flow（规则 4），
+/// 由调用方在进这里之前就分流走。
+pub async fn run_start_flow(
+    bot: &TgBot,
+    ctx: &Ctx,
+    msg: &Message,
+    uid: i64,
+) -> Result<bool, teloxide::RequestError> {
+    use crate::entry::{expand_start_flow, load_start_flow, plan_or_default};
+
+    // start_flow 挂在「本 BOT 的菜单」上（品牌 = 菜单）。
+    let menu_id = menu_id_for(ctx).await;
+    let stored = load_start_flow(ctx.engine.storage.as_ref(), menu_id).await.ok().flatten();
+    let plan = match plan_or_default(stored) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("start_flow 非法：{e}");
+            return Ok(false);
+        }
+    };
+
+    for action in expand_start_flow(&plan) {
+        match action {
+            crate::entry::StartAction::Welcome => {
+                // 欢迎语：旧模型没有「默认欢迎文案」，`start_flow` 的 welcome 若没有
+                // 占位文案就退回 `/start` 的提示语（`start_hint_text`，属品牌话术）。
+                let text = crate::menu::start_hint_text(ctx).await;
+                if text.trim().is_empty() {
+                    continue;
+                }
+                bot.send_message(msg.chat.id, text).parse_mode(ParseMode::Html).await?;
+            }
+            crate::entry::StartAction::Command(name) => {
+                // §5.1 规则 3：`command(N)` = 同一条 flow、同一套渲染。
+                if handles(EntryScope::Bot, &name) {
+                    try_handle_command(bot, ctx, msg, uid, &name).await?;
+                }
+            }
+            crate::entry::StartAction::Home => {
+                send_home(bot, ctx, msg.chat.id).await?;
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// 主页：`nav_button(owner_kind = home)` 的单层按钮列表（§5.1）。
+async fn send_home(
+    bot: &TgBot,
+    ctx: &Ctx,
+    chat_id: ChatId,
+) -> Result<(), teloxide::RequestError> {
+    let screen = home_screen_for(ctx).await;
+    send_screen(bot, chat_id, screen).await
+}
+
+/// 主页屏幕（`render::render_home` 的输入来自 `nav_button` 行）。
+async fn home_screen_for(ctx: &Ctx) -> Screen {
+    let menu_id = ctx.pinned_menu_id.unwrap_or(0);
+    let rows = ctx
+        .engine
+        .storage
+        .list_nav_buttons(menu_id)
+        .await
+        .unwrap_or_default();
+    crate::render::render_home(&rows)
+}

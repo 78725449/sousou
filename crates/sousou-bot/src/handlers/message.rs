@@ -419,6 +419,18 @@ pub(super) async fn handle_message(
 
     if trimmed.starts_with('/') {
         let name = command_head(trimmed).trim_start_matches('/').to_ascii_lowercase();
+        // 裸 `/start`：走启动编排（§5.1 / §6 约束 16）。带 payload 的深链在上面
+        // 已被各自的逻辑吃掉，能走到这里的就是裸 `/start`（或空 payload）。
+        if name == "start" && !is_group {
+            if let Some(user_id) = uid {
+                let payload = command_args(trimmed, "/start").unwrap_or("");
+                if crate::entry::bare_start_uses_start_flow(Some(payload)) {
+                    if crate::handlers::flow_runtime::run_start_flow(&bot, &ctx, &msg, user_id).await? {
+                        return Ok(());
+                    }
+                }
+            }
+        }
         // 新引擎（docs/command-subject-contract.md §11 步骤 6 前的地基）：
         // 注册表能查到的命令先交给 flow 引擎；查不到再回落到旧分发。
         if let Some(user_id) = uid {
