@@ -23,8 +23,9 @@
 > 逐条细节看 `git log`；本文件只保留「现在是什么状态」。
 
 - **2026-12-27** 菜单三线（命令 / 动作 / 菜单 v5）阶段 0–9 完成；Stage 9 结果区局部刷新、`mi:` 交互令牌、命令 26 条注册。
-- **2026-12-27** 菜单 = 品牌落定（`menus` / `menu_revisions` / `bot_menu_bindings`）；解析链唯一实现 `sousou_core::menu::resolve`。
+- **2026-12-27** 菜单 = 品牌落定（`menus` / `bot_menu_bindings`）；解析链唯一实现 `sousou_core::menu::resolve`。
 - **2026-12-28** 存储按域拆（`storage/{pg,memory}/*`，21 域）；bot 大文件 5 个按概念拆；admin console 4 个 / crawler 4 个拆；`code-quality-standard` 补「拆分前三问」+「文件名不复述父路径」（标识符前缀不作硬规则，2026-12-28）。
+- **2026-12-29/30** 「命令是主体」迁移全量完成（`command-subject-contract.md` §11 步骤 0–10）：`MenuDoc` 页面树 / `menu_revisions` / `PendingActionSessions` / `EntryTarget::Page` 已删；28 条命令走 flow（`commands/registry.rs`）；§13.3 后台接口 + §10 编排页；守卫 12 条 + 4 条新守卫；`ActionOutcome` 重定形中性变体（`Notice` / `NoticeThenPage` / `ReplaceText` / `DirectMessage`）。
 
 ## 下一步修复目标
 
@@ -40,9 +41,10 @@
 > 展开版已迁到 [`docs/archive/project-state-plans-2026-12-28.md`](docs/archive/project-state-plans-2026-12-28.md)。
 > 现行契约以 `docs/README.md` 的「现行契约」为准。
 
-- **菜单三层模型**：命令注册表（`commands.rs`，唯一入口、纯路由）+ 动作注册表（`ActionRegistry` +
-  `features/<domain>/` 原子动作）+ 菜单编排（`MenuDoc` 只装配渲染，不实现业务）。新功能只新增
-  `features/<domain>/` 的动作与变量声明，不改菜单编辑器核心。
+- **命令是主体**（2026-12-29/30，`command-subject-contract.md`）：命令注册表（`commands/registry.rs`，
+  28 条）+ 流程骨架（`flows/`，代码真源）+ 动作注册表（`ActionRegistry` + `features/<domain>/` 原子动作）+
+  编排三张表（`copy_override` / `nav_button` / `entry`，发布快照 `revision`）。
+  新功能 = 加一个命令目录 + 注册表加一行（§7 七步）；屏幕由 flow 现场生成，不再有「页面」。
 - **变量口径**：动态变量是动作输出的投影/模板，不是能力本身；生产者/消费者分开查。
 - **业务代码落位**：`crates/sousou-bot/src/features/<domain>/`（命令入口、原子动作、变量投影、自带输入处理器）；
   `actions/` 放通用注册表与待续输入会话。
@@ -68,7 +70,7 @@
 
 ## 下一步深研待核
 
-- **菜单编排（Stage 9 现状）**：新增业务功能只在 `features/<domain>/` 注册动作与变量声明（`ActionRegistry` + `VariableDef`）；`MenuDoc::validate(catalog)` 是唯一校验入口（publish 必须零违约）；`menu/runtime` 只消费 `MenuDoc + OrchestrationCatalog + ActionRegistry`。应用代码严禁引入默认页面或正文模板。
+- **命令是主体（2026-12-30 现状）**：新增业务功能 = 在 `features/<domain>/` 注册动作 + 加一个命令目录（`commands/<cmd>/`：`command()` + `flow()` + `copy()`）+ `commands/registry.rs` 加一行。编排只能改「覆盖文案 / 导航按钮 / 入口 / 启动编排」（`/api/admin/menus/{id}/...`，§13.3）；发布前按 flow 的 steps 校验覆盖键（§6 约束 15）。
 - **四榜两套消费口径核对**：后台四榜 = 频道群组 / 内容索引数据面直读（`peers/manage`、`collection-items`），Bot/MiniApp = `ranking_snapshots` 算法快照；深研榜单链路时核对状态过滤、只读列与排序定义不漂移，并补一致性验证。
 - **拆分**：按 `docs/code-quality-standard.md` §5.3 拆分三问判断（≥2 个可独立命名的概念才拆；**行数不是拆分依据**）。大文件候选见 `docs/tech-debt.md`。
 

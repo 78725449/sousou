@@ -215,10 +215,24 @@ sousou-bot/src/
     mod.rs
   actions/              # 动作调度（ActionRegistry）
     mod.rs
-  menu/                 # 菜单编排
+  commands/             # 命令注册表（唯一一张表：命令 → 流程 → 默认话术）
+    registry.rs         # commands() / flows() / copies() / engine()
+    <command>/          # 一条命令 = 一个目录（command() + flow() + copy()）
+  flows/                # 通用流程引擎（不含任何具体命令）
+    engine.rs           # FlowEngine：命令 → flow → outcome
+    runner.rs           # 多步推进（run_first / advance_after_input / call_port）
+  entry/                # 开始触发：start_flow 展开 / 读写
+    start_flow.rs
+  session/              # 会话存取（FlowSessionStore，TTL 600s）
     mod.rs
-    resolver.rs / runtime.rs
+  ports/                # 窄端口 trait（ActionPort / PortCtx / PortResult / PortRegistry）
+    mod.rs
+  render/               # 唯一碰 Telegram 消息/键盘的地方
+    mod.rs
 ```
+
+> **注**：旧的 `menu/`（MenuDoc 页面树 + 页面运行时）已按 `command-subject-contract.md` §11
+> 步骤 6–9 删除（2026-12-29/30）：屏幕由命令的 flow 现场生成，菜单行只留品牌三字段。
 
 约束（**能力插件的四条契约**）：
 - **① 声明**：一个能力 = `features/<域>/` 一个目录，实现同一个 `Capability` 形态
@@ -233,13 +247,13 @@ sousou-bot/src/
   （能力模块里不得再放 `entrypoints()`）。
 - **③ 单向装配**：装配在**组合根** `crate::compose`（`registry()` / `build_registry()`）一次做完；
   插件**不反调**注册表。`actions/` 不得引用 `crate::features::`（**守卫** `actions_never_reference_features`）。
-- 结果返回**中性模型**（`PageView` / `Data` / `Text`）→ 投递与排版在 `handlers/`；
-  不要让能力层生产 Telegram 专属形状。
+- 结果返回**中性模型**（`PageView` / `Data` / `Text` / `Notice` / …）→ 投递与排版在 `handlers/`；
+  不要让能力层生产 Telegram 专属形状（守卫 `features_do_not_produce_telegram_shaped_outcomes`）。
 - `register()` 只注册，不写业务；`features/mod.rs::register_all()` 集中注册一行一个。
 - `features/` 不得 `use crate::handlers::*`（用 `crate::context::CapabilityContext`）。
 - `result_views/` 不得依赖 `features` / `handlers` / `actions`，不得直接读 storage。
 - `handlers/` 不得绕过 `features/` 直接写库。
-- `handlers/` / `menu/` / `actions/` / `features/` / `result_views/` **都是 `mod.rs` 门面**。
+- `handlers/` / `commands/` / `flows/` / `actions/` / `features/` / `result_views/` **都是 `mod.rs` 门面**。
 
 ### 3.7 接入层：`sousou-admin`
 

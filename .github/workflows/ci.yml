@@ -97,7 +97,7 @@ jobs:
           node-version: '20'
       - name: Check every JavaScript file for syntax errors
         run: |
-          # 全量检查 crates 下所有 .js（现 21 个：admin.js / feed.js / admin/js/**）
+          # 全量检查 crates 下所有 .js（现 15 个：admin.js / feed.js / admin/js/**）
           # 此前只查 admin.js + feed.js 两个，19 个模块文件没人看。
           find crates -name '*.js' -print0 | xargs -0 -n1 node --check
           echo "checked $(find crates -name '*.js' | wc -l) js files"

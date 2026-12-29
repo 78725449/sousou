@@ -1,7 +1,7 @@
 # sousou 文档索引
 
 > 说明：本索引只解决「哪份文档还作数」。历史文档只追加不回写；新口径写新文档并在头部声明覆盖了谁。
-> 判定依据均为各文件头部 `> 状态：…` 声明；本索引不发明口径。整理时间：2026-12-29。
+> 判定依据均为各文件头部 `> 状态：…` 声明；本索引不发明口径。整理时间：2026-12-30。
 > 2026-12-28：阶段 / 迁移记录 16 份已由 `docs/` 根物理移入 `docs/archive/`（内容未改，只改位置）；`docs/` 根只剩现行契约 + 状态台账。
 > 2026-12-29：原「未分类 / 待确认」5 份定类 —— 3 份补状态行后并入现行契约（`ranking-algorithms-design` /
 > `hot-to-category` / `bot-update-queue-evaluation`），2 份移入 `docs/archive/`（`collaboration-protocol` /
@@ -11,7 +11,7 @@
 
 | 文档 | 一句话说明 | 状态 |
 |---|---|---|
-| [result-region-contract.md](result-region-contract.md) | 结果区局部刷新与菜单交互：`mi:` 令牌、动作绑定、变量分页 | Stage 9 现行（2026-12-27） |
+| [result-region-contract.md](result-region-contract.md) | 结果区局部刷新与菜单交互：`mi:` 令牌、动作绑定、变量分页 | ⛔ 已被 command-subject-contract 取代（2026-12-29） |
 | [bot-menu-contract.md](bot-menu-contract.md) | 菜单三层边界；正文留 Stage 8 背景，冲突处让位结果区契约 | ⛔ 已被 command-subject-contract 取代（2026-12-29） |
 | [menu-brand-contract.md](menu-brand-contract.md) | 菜单 = 品牌：`menus`/`menu_revisions`/`bot_menu_bindings` 表、解析链、HTTP API、前端五屏状态机 | 🟡 品牌三字段 + 绑定链仍生效（2026-12-27 冻结）；`menu_revisions` 快照已按 command-subject-contract §11 删（2026-12-30） |
 | [command-registry-contract.md](command-registry-contract.md) | `commands.rs` 唯一命令声明与投影，旧能力清单命令已删 | ⛔ 已被 command-subject-contract 取代（命令注册表迁到 commands/registry.rs） |
@@ -57,9 +57,10 @@
 | 文档 | 一句话说明 | 状态 |
 |---|---|---|
 | [ads-standard-refactor-plan.md](ads-standard-refactor-plan.md) | 广告标准层证据、明确偏离与待验证事项 | 2026-12-19 修订 |
-| [tech-debt.md](tech-debt.md) | 未关闭的技术债条目与已关闭归档 | 最后核对 2026-12-28 |
+| [tech-debt.md](tech-debt.md) | 未关闭的技术债条目与已关闭归档 | 最后核对 2026-12-30 |
 | [alignment-checklist.md](alignment-checklist.md) | 标准 ↔ 代码的对齐清单：A 表（守卫白名单缺口）、B 表（TD-020 收尾项）、业务 TD 索引与「标准改 vs 代码补」判据 | 2026-12-28 建（现行） |
 | [bot-api-capability-gaps.md](bot-api-capability-gaps.md) | Bot API 9.4–10.5 能力缺口台账：fork 待补（Rich / Ephemeral / Widget 等）+ 我方接入面（ButtonSpec 缺 style/emoji/disabled、投递出口分散等） | 2026-12-29 建（现行） |
+| [env-config-inventory.md](env-config-inventory.md) | 环境变量 / 配置清单统计（105 个 env，87 进 AppConfig、18 在 config.rs 之外） | 统计文档（2026-12-27 生成） |
 
 > 阶段 / 迁移记录（16 份）已于 2026-12-28 物理移入 `docs/archive/`，见下节「历史存档」。
 
@@ -96,6 +97,7 @@
 
 ## 覆盖关系速查（最新口径）
 
+- **`command-subject-contract.md`（2026-12-29/30 已实施，§11 步骤 0–10 全完成）覆盖以下全部**：`bot-menu-contract.md`（`ButtonBinding::Page` / `MenuDoc` 页面树）、`command-registry-contract.md`（命令表迁 `commands/registry.rs`）、`body-template-contract.md`（页面正文改 flow 步骤文案）、`result-region-contract.md`（结果区 / `mi:` 令牌保留但不再由 MenuDoc 驱动）；`menu-brand-contract.md` 只剩品牌三字段 + 绑定链有效（`menu_revisions` 已删）。
 - `result-region-contract.md`（Stage 9, 2026-12-27）覆盖 `bot-menu-contract.md` 旧口径：`r:` 刷新 / `a:` 直拼长载荷 / 41 动作 13 入口 / 旧导航语义。
 - `docs/archive/stage9-result-region-plan-2026-12-26.md` 是 Stage 9 实施与验收记录，不改变契约边界。
 - `command-registry-contract.md`、`body-template-contract.md` 已改标「Stage 9 当前口径」，与 `result-region-contract.md` 配套。
