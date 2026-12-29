@@ -1,6 +1,6 @@
 # 命令注册表契约（Stage 9 当前口径）
 
-> 状态：**已实施（2026-12-27）**。配套：`result-region-contract.md` §8、`docs/archive/stage9-result-region-plan-2026-12-26.md`。
+> 状态：**已实施（2026-12-27）**；**2026-12-29 起方向被 `command-subject-contract.md` 取代**（「命令指向 Page/Action」「kind = menu/flow/utility」「`/start` 是命令」三处要改）。实施完成前本文仍描述现状。配套：`result-region-contract.md` §8、`docs/archive/stage9-result-region-plan-2026-12-26.md`。
 
 > 实现：`sousou-bot/src/commands.rs`（唯一命令声明与投影）；旧 `CapabilityManifest` / `CapabilityModule` 命令声明已删除。
 
