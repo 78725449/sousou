@@ -171,3 +171,53 @@ fn every_bulk_flow_has_default_copy() {
         );
     }
 }
+
+/// S3：`/withdraw` 的 flow（`Ask(amount) → Ask(address) → Call → Done`）——
+/// 按 §9「提现 = 命令 + 流程（published: false，按钮触发）」，两个输入步在代码骨架里。
+#[tokio::test]
+async fn withdraw_flow_asks_two_inputs_then_calls_once() {
+    use sousou_bot::commands::withdraw;
+    use sousou_bot::flows::{advance_after_input, call_port, run_first};
+    use sousou_bot::ports::{FakePort, PortCtx, PortRegistry};
+
+    let e = engine();
+    assert_eq!(withdraw::command().name, "withdraw");
+    assert_eq!(e.flow("bot.withdraw.request").map(|f| f.steps.len()), Some(4));
+
+    // Ask(amount) → Ask(address)
+    let mut s = sousou_core::flow::store::FlowSession {
+        id: 1,
+        menu_id: 1,
+        revision_id: 1,
+        user_id: 42,
+        chat_id: 42,
+        command: "withdraw".into(),
+        step_id: String::new(),
+        data: serde_json::json!({}),
+        status: "active".into(),
+        expires_at: chrono::Utc::now(),
+    };
+    let run = run_first(&e, "withdraw").expect("withdraw 有 flow");
+    assert_eq!(run.outcome, FlowOutcome::Ask { step_id: "amount".into() }, "首步应问金额");
+    let run = advance_after_input(&e, &mut s, "amount", serde_json::json!(10)).unwrap();
+    assert_eq!(run.outcome, FlowOutcome::Ask { step_id: "address".into() });
+    let run = advance_after_input(&e, &mut s, "address", serde_json::json!("T123")).unwrap();
+    assert_eq!(
+        run.outcome,
+        FlowOutcome::Call { action: "wallet.withdraw.request".into() }
+    );
+    assert_eq!(s.data.get("amount"), Some(&serde_json::json!(10)));
+    assert_eq!(s.data.get("address"), Some(&serde_json::json!("T123")));
+
+    // Call → Done（端口注册后）
+    let mut reg = PortRegistry::new();
+    reg.register(std::sync::Arc::new(FakePort::new(
+        "wallet.withdraw.request",
+        sousou_core::flow::ActionEffect::Write,
+    )));
+    let (run, _) = call_port(&e, &reg, &PortCtx::default(), "withdraw", "request", &Default::default())
+        .await
+        .expect("端口已注册");
+    assert_eq!(run.outcome, FlowOutcome::Done);
+    assert!(run.finished);
+}

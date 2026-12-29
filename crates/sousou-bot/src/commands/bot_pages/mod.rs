@@ -24,8 +24,8 @@
 use std::collections::BTreeMap;
 
 use sousou_core::flow::{
-    CallStep, ChooseStep, CommandCopy, CommandSpec, DoneStep, EntryScope, FlowDef, FlowOption,
-    FlowStep, ShowStep, StepCopy,
+    AskStep, CallStep, ChooseStep, CommandCopy, CommandSpec, DoneStep, EntryScope, FlowDef,
+    FlowOption, FlowStep, ShowStep, StepCopy,
 };
 
 // ---------------------------------------------------------------------------
@@ -203,13 +203,18 @@ pub fn key_flow() -> FlowDef {
     }
 }
 
-/// `/recharge`：充值方式（USDT TRC20）→ 取充值选项。
+/// `/recharge`：充值方式 → 充值选项 → 输入金额 → 下单。
+///
+/// 输入步（`amount`）在 flow 里（§13：会话只走 Session，不许动作自存）：
+/// 旧模型里 `wallet.recharge.create_order` 用 `ActionPrompt` 自己收金额。
 pub fn recharge_flow() -> FlowDef {
     FlowDef {
         id: "bot.recharge.choose".into(),
         steps: vec![
-            choose("method", vec![option("usdt_trc20", "USDT (TRC20)", "query")], "query"),
-            call("query", "wallet.recharge.options", "done"),
+            choose("method", vec![option("usdt_trc20", "USDT (TRC20)", "options")], "options"),
+            call("options", "wallet.recharge.options", "amount"),
+            FlowStep::Ask(AskStep { id: "amount".into(), next: Some("create".into()) }),
+            call("create", "wallet.recharge.create_order", "done"),
             done(),
         ],
     }
@@ -331,7 +336,9 @@ pub fn key_copy() -> CommandCopy {
 pub fn recharge_copy() -> CommandCopy {
     copy_of("充值", "选择充值方式", &[
         ("method", "充值方式", "👇 请选择存款方式"),
-        ("query", "充值选项", "正在获取充值选项…"),
+        ("options", "充值选项", "正在获取充值选项…"),
+        ("amount", "充值金额", "💳 请输入充值金额（例如 <code>12.5</code>）；发送 /cancel 取消。"),
+        ("create", "创建充值订单", "正在创建充值订单…"),
         ("done", "完成", ""),
     ])
 }

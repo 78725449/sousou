@@ -12,6 +12,7 @@ pub mod group_moderation;
 pub mod group_member;
 pub mod bot_misc;
 pub mod bot_pages;
+pub mod withdraw;
 
 use std::sync::OnceLock;
 use sousou_core::action::{CommandKind, EntryScope, EntryTarget, EntrypointSpec};

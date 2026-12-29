@@ -22,6 +22,7 @@ pub fn commands() -> Vec<CommandSpec> {
     out.extend(crate::commands::group_member::commands());
     out.extend(crate::commands::bot_misc::commands());
     out.extend(crate::commands::bot_pages::commands());
+    out.push(crate::commands::withdraw::command());
     out
 }
 
@@ -36,6 +37,7 @@ pub fn flows() -> Vec<FlowDef> {
     out.extend(crate::commands::group_member::flows());
     out.extend(crate::commands::bot_misc::flows());
     out.extend(crate::commands::bot_pages::flows());
+    out.push(crate::commands::withdraw::flow());
     out
 }
 
@@ -50,6 +52,7 @@ pub fn copies() -> BTreeMap<String, CommandCopy> {
     out.extend(crate::commands::group_member::copies());
     out.extend(crate::commands::bot_misc::copies());
     out.extend(crate::commands::bot_pages::copies());
+    out.insert("bot:withdraw".to_string(), crate::commands::withdraw::copy());
     out
 }
 
@@ -68,9 +71,9 @@ mod tests {
     #[test]
     fn registry_builds_with_all_commands() {
         let e = engine().expect("注册表必须能构建");
-        // 26 条旧命令：3 条已迁（help/report/adsorder）+ 23 条步骤 7 迁入。
+        // 26 条旧命令 + S3 新增按钮命令 withdraw = 27。
         // 注意同名不同 scope 的：config（群+频道）、cancel（私聊+群）各算两条。
-        assert_eq!(e.commands().count(), 26);
+        assert_eq!(e.commands().count(), 27);
         assert!(e.first_outcome("help").is_some());
         assert!(e.first_outcome("report").is_some());
         assert!(e.first_outcome("adsorder").is_some());
