@@ -437,7 +437,7 @@ crates/sousou-bot/src/
 | # | 步骤 | 验收 |
 |---|---|---|
 | 0 | 冻结 + 打 tag `pre-command-subject` | 旧模型不再加功能 |
-| 1 | **地基**：§8 的五块骨架（`entry/ commands/ flows/ session/ render/ ports/`）+ 类型（`CommandSpec` / `FlowDef` / `FlowStep` / `ActionOutcome` / `ActionEffect` / `CommandCopy`）+ 五张表 migration（0067）+ 引擎（跑 flow、管 session）+ 假端口 + 空目录注册表 | **空库启动**；注册表为空也启动；`core_contract` 现 34 条全绿 |
+| 1 | **地基**：§8 的五块骨架（`entry/ commands/ flows/ session/ render/ ports/`）+ 类型（`CommandSpec` / `FlowDef` / `FlowStep` / `ActionOutcome` / `ActionEffect` / `CommandCopy`）+ 五张表 migration（**0069**：0067 已是 `group_event_daily_index`、0068 已是 `document_reactions`，号会继续涨，开工前先看 `migrations/` 最大值）+ 引擎（跑 flow、管 session）+ 假端口 + 空目录注册表 | **空库启动**；注册表为空也启动；`core_contract` 现 34 条全绿 |
 | 2 | **启动 + 主页**（先于任何命令）：`start_flow` 引擎 + `entry` 读写 + `nav_button(home)` 渲染 + 欢迎/主页单层按钮列表 | 一条 `start_flow=[welcome]` 能跑；`[welcome, command(x)]` 结构可跑（用一条占位命令）；§5.1 的 7 条规则有 scenario |
 | 3 | **加第一条命令**（挑最简单的，建议 `/help`：单步 `Show`）——走 §7 七步 | 该命令的 scenario（含失败分支）过；`core_contract` 不新增白名单；**不改任何编排时 `/help` 就能跑** |
 | 4 | **加第二条命令**（`/report`：多步 `Ask` + `Call`） | 同上；验证「会话在第几步/数据跨步」 |
