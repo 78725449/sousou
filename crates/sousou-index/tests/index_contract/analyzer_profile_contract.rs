@@ -13,29 +13,29 @@ fn query<'a>(report: &'a ProfileBenchReport, name: &str) -> &'a sousou_index::Qu
 
 #[tokio::test]
 async fn analyzer_profiles_are_versioned_and_compare_on_fixed_regression_set() {
-    let jieba = AnalyzerProfileSpec::jieba_v1();
-    let multi = AnalyzerProfileSpec::multilingual_v1();
+    let jieba = AnalyzerProfileSpec::jieba();
+    let multi = AnalyzerProfileSpec::multilingual();
     assert_eq!(jieba.mapping_version, LEXICAL_MAPPING_VERSION);
     assert!(multi.mapping_version > jieba.mapping_version);
 
     // 回退契约：未知 profile 必须显式回退默认，不启用实验行为。
     let (fallback, fell_back) = resolve_analyzer_profile(Some("unknown_profile"));
     assert!(fell_back);
-    assert_eq!(fallback, AnalyzerProfileSpec::jieba_v1());
+    assert_eq!(fallback, AnalyzerProfileSpec::jieba());
     assert_eq!(DocMapping::for_analyzer(&fallback).version, LEXICAL_MAPPING_VERSION);
     assert_eq!(
         DocMapping::for_analyzer(&fallback).analyzer_profile,
-        ANALYZER_PROFILE_JIEBA_V1
+        ANALYZER_PROFILE_JIEBA
     );
 
     let jieba_report = run_profile_benchmark(&jieba, None).await.unwrap();
     let multi_report = run_profile_benchmark(&multi, None).await.unwrap();
 
-    assert_eq!(jieba_report.profile_id, ANALYZER_PROFILE_JIEBA_V1);
+    assert_eq!(jieba_report.profile_id, ANALYZER_PROFILE_JIEBA);
     assert_eq!(jieba_report.mapping_version, LEXICAL_MAPPING_VERSION);
     assert_eq!(jieba_report.tokenizer, LEXICAL_TOKENIZER);
-    assert_eq!(multi_report.profile_id, ANALYZER_PROFILE_MULTILINGUAL_V1);
-    assert_eq!(multi_report.mapping_version, LEXICAL_MAPPING_VERSION_MULTILINGUAL_V1);
+    assert_eq!(multi_report.profile_id, ANALYZER_PROFILE_MULTILINGUAL);
+    assert_eq!(multi_report.mapping_version, LEXICAL_MAPPING_VERSION_MULTILINGUAL);
     assert_eq!(jieba_report.corpus_docs, multi_report.corpus_docs);
     assert_eq!(jieba_report.queries, multi_report.queries);
 

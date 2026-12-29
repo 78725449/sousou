@@ -30,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let base = parent.join(format!("run-{nanos}"));
     let base_str = base.to_string_lossy().to_string();
 
-    let profiles = [AnalyzerProfileSpec::jieba_v1(), AnalyzerProfileSpec::multilingual_v1()];
+    let profiles = [AnalyzerProfileSpec::jieba(), AnalyzerProfileSpec::multilingual()];
     let mut reports = Vec::new();
     for profile in &profiles {
         let report = run_profile_benchmark(profile, Some(&base)).await?;

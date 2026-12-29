@@ -108,7 +108,7 @@
 
 ## TD-022 代码名里的版本号（v5_runtime / lexical_v5 / MenuDocV5 …）
 
-- **状态**：已清（2026-12-28）；**守卫未加**
+- **状态**：✅ 已清 + 守卫已加（2026-12-30）
 - **依据**：`docs/code-quality-standard.md` §5.4「版本号不许进代码名」——版本只在数据里
   （`schema_version` / 回调前缀 `v5p:` / `LEXICAL_MAPPING_VERSION`），代码名描述「是什么」。
 - **已改**：`menu/v5_runtime.rs`→`menu/runtime.rs`、`menu/v5_vars.rs`→`menu/vars.rs`、
@@ -116,10 +116,16 @@
   `DocMapping::lexical_v5()`→`lexical()`、`taxonomy_v1()`→`taxonomy()`、
   `tokenize_jieba_v1`/`tokenize_multilingual_v1`→`tokenize_jieba`/`tokenize_multilingual`；
   相关测试名/注释/doc 引用同步。
+  2026-12-30 补清：`AnalyzerProfileSpec::jieba_v1()`/`multilingual_v1()`→`jieba()`/`multilingual()`、
+  `JiebaV1Analyzer`/`MultilingualV1Analyzer`→`JiebaAnalyzer`/`MultilingualAnalyzer`、
+  `ANALYZER_PROFILE_JIEBA_V1`/`ANALYZER_PROFILE_MULTILINGUAL_V1`→`ANALYZER_PROFILE_JIEBA`/`..._MULTILINGUAL`、
+  `LEXICAL_MAPPING_VERSION_MULTILINGUAL_V1`→`LEXICAL_MAPPING_VERSION_MULTILINGUAL`。
 - **保留（协议/数据字面量）**：`v5p:` 回调前缀、`Uuid::new_v5`、`schema_version: 5`、
   fixture `manual-menu-v5.json`、`LEXICAL_MAPPING_VERSION = 5`、analyzer profile 名（`jieba_v1` 等，数据值）。
-- **待办**：可以加一条守卫（扫 `crates/**/*.rs` 的文件名与标识符，`_v[0-9]+` 只允许白名单里的
-  数据常量/fixture）——本轮未加。
+- **守卫**：`code_names_do_not_carry_version_suffix`（`core_contract/architecture_layers.rs`）——
+  扫全仓 `.rs` 的文件名 + 声明名（`fn/struct/enum/trait/const/static/mod/type/macro_rules!`），
+  禁 `_v<digits>` / `_V<digits>` / `v<digits>_…` / PascalCase `V<digits>`；**只查声明名**，
+  字符串字面量（数据值）不受限。
 
 ## 二、挂起 / 待外部条件
 

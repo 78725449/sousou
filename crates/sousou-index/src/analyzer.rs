@@ -7,7 +7,7 @@
 
 use sousou_algo::{normalize_cjk, GLOBAL_JIEBA};
 use sousou_core::{
-    AnalyzerProfileSpec, ANALYZER_PROFILE_JIEBA_V1, ANALYZER_PROFILE_MULTILINGUAL_V1,
+    AnalyzerProfileSpec, ANALYZER_PROFILE_JIEBA, ANALYZER_PROFILE_MULTILINGUAL,
 };
 use std::sync::Arc;
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
@@ -29,25 +29,25 @@ pub trait AnalyzerAdapter: Send + Sync {
 }
 
 #[derive(Debug, Clone)]
-pub struct JiebaV1Analyzer {
+pub struct JiebaAnalyzer {
     spec: AnalyzerProfileSpec,
 }
 
-impl JiebaV1Analyzer {
+impl JiebaAnalyzer {
     pub fn new() -> Self {
         Self {
-            spec: AnalyzerProfileSpec::jieba_v1(),
+            spec: AnalyzerProfileSpec::jieba(),
         }
     }
 }
 
-impl Default for JiebaV1Analyzer {
+impl Default for JiebaAnalyzer {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl AnalyzerAdapter for JiebaV1Analyzer {
+impl AnalyzerAdapter for JiebaAnalyzer {
     fn spec(&self) -> &AnalyzerProfileSpec {
         &self.spec
     }
@@ -58,25 +58,25 @@ impl AnalyzerAdapter for JiebaV1Analyzer {
 }
 
 #[derive(Debug, Clone)]
-pub struct MultilingualV1Analyzer {
+pub struct MultilingualAnalyzer {
     spec: AnalyzerProfileSpec,
 }
 
-impl MultilingualV1Analyzer {
+impl MultilingualAnalyzer {
     pub fn new() -> Self {
         Self {
-            spec: AnalyzerProfileSpec::multilingual_v1(),
+            spec: AnalyzerProfileSpec::multilingual(),
         }
     }
 }
 
-impl Default for MultilingualV1Analyzer {
+impl Default for MultilingualAnalyzer {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl AnalyzerAdapter for MultilingualV1Analyzer {
+impl AnalyzerAdapter for MultilingualAnalyzer {
     fn spec(&self) -> &AnalyzerProfileSpec {
         &self.spec
     }
@@ -89,9 +89,9 @@ impl AnalyzerAdapter for MultilingualV1Analyzer {
 /// 编译期 profile 注册表入口：未知 id 回退默认 `jieba_v1`（不静默启用实验行为）。
 pub fn analyzer_for(spec: &AnalyzerProfileSpec) -> Arc<dyn AnalyzerAdapter> {
     match spec.id.as_str() {
-        ANALYZER_PROFILE_MULTILINGUAL_V1 => Arc::new(MultilingualV1Analyzer::new()),
-        ANALYZER_PROFILE_JIEBA_V1 => Arc::new(JiebaV1Analyzer::new()),
-        _ => Arc::new(JiebaV1Analyzer::new()),
+        ANALYZER_PROFILE_MULTILINGUAL => Arc::new(MultilingualAnalyzer::new()),
+        ANALYZER_PROFILE_JIEBA => Arc::new(JiebaAnalyzer::new()),
+        _ => Arc::new(JiebaAnalyzer::new()),
     }
 }
 
@@ -202,7 +202,7 @@ pub fn tokenize_multilingual(text: &str) -> Vec<AnalyzedToken> {
 
 pub fn tokenize_with_profile(profile: &AnalyzerProfileSpec, text: &str) -> Vec<AnalyzedToken> {
     match profile.id.as_str() {
-        ANALYZER_PROFILE_MULTILINGUAL_V1 => tokenize_multilingual(text),
+        ANALYZER_PROFILE_MULTILINGUAL => tokenize_multilingual(text),
         _ => tokenize_jieba(text),
     }
 }
@@ -297,9 +297,9 @@ mod tests {
     fn profile_fallback_is_explicit_and_default_is_unchanged() {
         let (spec, fell_back) = resolve_or_fallback("not_a_profile");
         assert!(fell_back);
-        assert_eq!(spec.id, ANALYZER_PROFILE_JIEBA_V1);
+        assert_eq!(spec.id, ANALYZER_PROFILE_JIEBA);
         assert_eq!(spec.mapping_version, 5);
-        let multi = AnalyzerProfileSpec::multilingual_v1();
+        let multi = AnalyzerProfileSpec::multilingual();
         assert_eq!(multi.mapping_version, 6);
         assert!(multi.effective_index_dir("/data/index").ends_with(".analyzer-multilingual_v1"));
     }

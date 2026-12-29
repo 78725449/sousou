@@ -12,11 +12,11 @@ pub const LEXICAL_MAPPING_VERSION: u32 = 5;
 pub const LEXICAL_TOKENIZER: &str = "sousou_jieba";
 
 /// 默认分析器 profile（保持既有中文 Jieba 行为与 mapping 版本不变）。
-pub const ANALYZER_PROFILE_JIEBA_V1: &str = "jieba_v1";
+pub const ANALYZER_PROFILE_JIEBA: &str = "jieba_v1";
 /// 可选实验 profile（纯 Rust NFKD/去变音符/Unicode 词切分 + CJK bigram/unigram）。
-pub const ANALYZER_PROFILE_MULTILINGUAL_V1: &str = "multilingual_v1";
+pub const ANALYZER_PROFILE_MULTILINGUAL: &str = "multilingual_v1";
 /// 实验 profile 的独立 DocMapping 版本；默认 profile 仍为 `LEXICAL_MAPPING_VERSION`。
-pub const LEXICAL_MAPPING_VERSION_MULTILINGUAL_V1: u32 = 6;
+pub const LEXICAL_MAPPING_VERSION_MULTILINGUAL: u32 = 6;
 
 /// 可版本化分析器 profile 描述符：与 DocMapping 版本/分词器名绑定。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,9 +29,9 @@ pub struct AnalyzerProfileSpec {
 }
 
 impl AnalyzerProfileSpec {
-    pub fn jieba_v1() -> Self {
+    pub fn jieba() -> Self {
         Self {
-            id: ANALYZER_PROFILE_JIEBA_V1.to_string(),
+            id: ANALYZER_PROFILE_JIEBA.to_string(),
             version: 1,
             mapping_version: LEXICAL_MAPPING_VERSION,
             tokenizer: LEXICAL_TOKENIZER.to_string(),
@@ -39,11 +39,11 @@ impl AnalyzerProfileSpec {
         }
     }
 
-    pub fn multilingual_v1() -> Self {
+    pub fn multilingual() -> Self {
         Self {
-            id: ANALYZER_PROFILE_MULTILINGUAL_V1.to_string(),
+            id: ANALYZER_PROFILE_MULTILINGUAL.to_string(),
             version: 1,
-            mapping_version: LEXICAL_MAPPING_VERSION_MULTILINGUAL_V1,
+            mapping_version: LEXICAL_MAPPING_VERSION_MULTILINGUAL,
             tokenizer: "sousou_multilingual_v1".to_string(),
             experimental: true,
         }
@@ -51,9 +51,9 @@ impl AnalyzerProfileSpec {
 
     pub fn from_id(id: &str) -> Option<Self> {
         match id.trim().to_ascii_lowercase().as_str() {
-            "" | ANALYZER_PROFILE_JIEBA_V1 | "sousou_jieba" => Some(Self::jieba_v1()),
-            ANALYZER_PROFILE_MULTILINGUAL_V1 | "sousou_multilingual_v1" => {
-                Some(Self::multilingual_v1())
+            "" | ANALYZER_PROFILE_JIEBA | "sousou_jieba" => Some(Self::jieba()),
+            ANALYZER_PROFILE_MULTILINGUAL | "sousou_multilingual_v1" => {
+                Some(Self::multilingual())
             }
             _ => None,
         }
@@ -75,9 +75,9 @@ pub fn resolve_analyzer_profile(raw: Option<&str>) -> (AnalyzerProfileSpec, bool
     match raw {
         Some(value) => match AnalyzerProfileSpec::from_id(value) {
             Some(spec) => (spec, false),
-            None => (AnalyzerProfileSpec::jieba_v1(), true),
+            None => (AnalyzerProfileSpec::jieba(), true),
         },
-        None => (AnalyzerProfileSpec::jieba_v1(), false),
+        None => (AnalyzerProfileSpec::jieba(), false),
     }
 }
 
@@ -165,7 +165,7 @@ impl DocMapping {
     /// `doc_kind` / `posted_at` / `category` / `tier` / `language` / `media_kind` /
     /// `has_media` / `risk_bits` / `risk_tags` / `source_peer_id`，供过滤、分面与剪枝。
     pub fn lexical() -> Self {
-        Self::for_analyzer(&AnalyzerProfileSpec::jieba_v1())
+        Self::for_analyzer(&AnalyzerProfileSpec::jieba())
     }
 
     /// 按 AnalyzerProfile 生成同一套字段能力，仅切换 mapping 版本 / tokenizer / profile 标识。
@@ -870,27 +870,27 @@ mod visibility_tests {
     fn analyzer_profiles_bind_mapping_version_and_fallback() {
         let (default, fallback) = resolve_analyzer_profile(None);
         assert!(!fallback);
-        assert_eq!(default.id, ANALYZER_PROFILE_JIEBA_V1);
+        assert_eq!(default.id, ANALYZER_PROFILE_JIEBA);
         assert_eq!(default.mapping_version, LEXICAL_MAPPING_VERSION);
         assert_eq!(default.tokenizer, LEXICAL_TOKENIZER);
         assert_eq!(default.effective_index_dir("/data/idx"), "/data/idx");
 
         let (multi, fallback) = resolve_analyzer_profile(Some("multilingual_v1"));
         assert!(!fallback);
-        assert_eq!(multi.id, ANALYZER_PROFILE_MULTILINGUAL_V1);
-        assert_eq!(multi.mapping_version, LEXICAL_MAPPING_VERSION_MULTILINGUAL_V1);
+        assert_eq!(multi.id, ANALYZER_PROFILE_MULTILINGUAL);
+        assert_eq!(multi.mapping_version, LEXICAL_MAPPING_VERSION_MULTILINGUAL);
         assert!(multi.experimental);
         assert_eq!(multi.effective_index_dir("/data/idx"), "/data/idx.analyzer-multilingual_v1");
         let mapping = DocMapping::for_analyzer(&multi);
-        assert_eq!(mapping.version, LEXICAL_MAPPING_VERSION_MULTILINGUAL_V1);
+        assert_eq!(mapping.version, LEXICAL_MAPPING_VERSION_MULTILINGUAL);
         assert_eq!(mapping.tokenizer, multi.tokenizer);
-        assert_eq!(mapping.analyzer_profile, ANALYZER_PROFILE_MULTILINGUAL_V1);
+        assert_eq!(mapping.analyzer_profile, ANALYZER_PROFILE_MULTILINGUAL);
 
         let (unknown, fallback) = resolve_analyzer_profile(Some("unknown_profile"));
         assert!(fallback, "unknown profile must fall back to default");
-        assert_eq!(unknown.id, ANALYZER_PROFILE_JIEBA_V1);
+        assert_eq!(unknown.id, ANALYZER_PROFILE_JIEBA);
         let legacy = DocMapping::lexical();
         assert_eq!(legacy.version, LEXICAL_MAPPING_VERSION);
-        assert_eq!(legacy.analyzer_profile, ANALYZER_PROFILE_JIEBA_V1);
+        assert_eq!(legacy.analyzer_profile, ANALYZER_PROFILE_JIEBA);
     }
 }

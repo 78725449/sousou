@@ -1135,3 +1135,119 @@ fn too_many_arguments_allows_do_not_grow() {
         "TOO_MANY_ARGS_ALLOW_WHITELIST 里这些文件的 allow 已减少，请同步下调或删掉白名单条目：{stale:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// TD-022（2026-12-30）：版本号不许进代码名（docs/code-quality-standard.md §5.4）
+//
+// 版本只在数据里：`schema_version` / `LEXICAL_MAPPING_VERSION` / analyzer profile
+// 的字符串 id / 回调前缀（已删）。**代码标识符**（函数 / 结构 / 常量 / 模块 / 文件名）
+// 不许带 `_v<数字>` 后缀 —— 名字描述「是什么」，不描述「第几版」。
+//
+// 数据字面量（字符串值，如 `"jieba_v1"` / `"trend_metric_v1"`）不算违例：
+// 守卫只看 `fn|struct|enum|trait|const|static|mod|type|macro_rules!` 的**声明名**
+// 与文件名。
+// ---------------------------------------------------------------------------
+
+#[test]
+fn code_names_do_not_carry_version_suffix() {
+    let root = workspace_root();
+    let crates_dir = root.join("crates");
+    let mut files = Vec::new();
+    collect_rs_files(&crates_dir, &mut files);
+
+    // 声明名不许多带 `_v<数字>`；先按「声明关键字 + 标识符」粗筛，再判 `_v\d+` 尾巴。
+    const KEYWORDS: [&str; 9] = [
+        "fn ", "struct ", "enum ", "trait ", "const ", "static ", "mod ", "type ",
+        "macro_rules! ",
+    ];
+    let is_versioned = |name: &str| -> bool {
+        // 取最后一个 `_v<digits>`：`jieba_v1` 是，`v5_runtime` 的前缀形式也算（§5.4 也禁）。
+        let bytes = name.as_bytes();
+        let mut i = 0;
+        let mut hit = false;
+        while i + 2 < bytes.len() {
+            if bytes[i] == b'_' && bytes[i + 1] == b'v' && bytes[i + 2].is_ascii_digit() {
+                // 尾巴必须是 `_v<digits>`（后面要么结束要么 `_` 或大写起新词）。
+                let mut j = i + 2;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let tail_ok = j == bytes.len() || bytes[j] == b'_' || bytes[j].is_ascii_uppercase();
+                if tail_ok {
+                    hit = true;
+                    break;
+                }
+            }
+            i += 1;
+        }
+        if hit {
+            return true;
+        }
+        // 前缀形式：`v<N>_...`（如 `v5_runtime`）。
+        if let Some(rest) = name.strip_prefix('v')
+            && rest.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        {
+            let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+            if rest.as_bytes().get(digits).copied() == Some(b'_') {
+                return true;
+            }
+        }
+        // PascalCase 形式：`JiebaV1Analyzer`（`V<digits>` 前面是小写字母 → 起新词）。
+        for (i, ch) in name.char_indices() {
+            if ch == 'V' && i > 0 {
+                let prev = name.as_bytes()[i - 1];
+                let next_is_digit =
+                    name.as_bytes().get(i + 1).is_some_and(u8::is_ascii_digit);
+                if prev.is_ascii_lowercase() && next_is_digit {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+
+    let mut violations: Vec<String> = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace(char::from(92u8), "/");
+        // 文件名（模块名）不得带版本号。
+        if let Some(stem) = f.file_stem().and_then(|s| s.to_str())
+            && is_versioned(stem)
+        {
+            violations.push(format!("{rel}：文件名 `{stem}`"));
+        }
+        // 声明名：逐行找 `<kw><ident>`。
+        for (n, line) in text.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for kw in KEYWORDS {
+                let Some(pos) = line.find(kw) else { continue };
+                // 关键字前必须是行首/空白（避免 `myfn ` 这种）。
+                let before = &line[..pos];
+                if !before.trim().is_empty() {
+                    continue;
+                }
+                let after = &line[pos + kw.len()..];
+                let name: String = after
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                if !name.is_empty() && is_versioned(&name) {
+                    violations.push(format!("{rel}:{}：`{name}`", n + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "代码标识符/文件名带版本号（docs/code-quality-standard.md §5.4 / TD-022）：\n{}\n\
+         修复：名字描述「是什么」；版本放进数据（schema_version / *_VERSION 常量 / profile 字符串 id）。",
+        violations.join("\n")
+    );
+}
