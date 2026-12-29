@@ -1,7 +1,7 @@
 //! MTProto 账号池的**租约数据结构**：`ActiveLease` / `AccountLease` / `ActiveMtprotoSlot`。
 //!
-//! 由 `mtproto_pool.rs`（父模块）`mod leases;` 挂载并转出 `pub` 项
-//! （对外路径仍是 `sousou_crawler::mtproto_pool::{AccountLease, ActiveMtprotoSlot}`）。
+//! 由 `mtproto_pool`（父模块）`mod leases;` 挂载并转出 `pub` 项；
+//! crate 外只能从 crate 根取（`sousou_crawler::{AccountLease, AccountRole, MtprotoAccountPool}`）。
 //! 池本体的编排逻辑（`acquire_lease_filtered` / `commit_lease` / `release_lease`）留在父文件。
 
 use chrono::{DateTime, Utc};

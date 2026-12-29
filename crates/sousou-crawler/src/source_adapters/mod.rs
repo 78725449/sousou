@@ -10,8 +10,9 @@
 //! - `reply_parse`：机器人回复的纯解析层（`ReplyView` / `parse_reply` 等）；
 //! - `mtproto`：MTProto 远程搜索执行链路（发关键词 / 轮询 / 翻页）。
 //!
-//! 四个适配器的 `pub` 项都在下面 `pub use` 转出，**对外路径保持不变**
-//! （`sousou_crawler::source_adapters::*` 不用改）。
+//! 三个子文件里的适配器（`KeywordSearchSource` / `SimilarChannelsSource` / `SnowballSource`）
+//! 在本模块 `pub use` 转出，`MtprotoKeywordSource` 定义在本文件；子模块私有，
+//! crate 外只能从 crate 根取（`sousou_crawler::{...}`）。
 // 注意：这里只写 `pub use`，不要再写同名私有 `use`（私有 use 会遮蔽 pub use → E0603）。
 
 mod keyword;

@@ -1,8 +1,8 @@
 //! 关键词搜索引擎适配器（HTTP）：配置一个 URL 模板（如 `https://searx.local/search?q={keyword}`），
 //! 抓 HTML / 纯文本响应并提取公开用户名 → 统一候选。
 //!
-//! 由 `source_adapters.rs`（父模块）`mod keyword;` 挂载并转出 `pub` 项
-//! （对外路径仍是 `sousou_crawler::source_adapters::KeywordSearchSource`）。
+//! 由 `source_adapters`（父模块）`mod keyword;` 挂载并转出 `pub` 项
+//! （crate 内经 `source_adapters::KeywordSearchSource` 引用，子模块私有）。
 
 use sousou_core::{
     public_username_from_raw, CrawlSource, DiscoveryLink, DiscoveryRequest, Result, SourceAdapter,

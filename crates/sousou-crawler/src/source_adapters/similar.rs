@@ -1,7 +1,7 @@
 //! 相似频道来源适配器：MTProto 官方推荐（similar channels）→ 统一候选。
 //!
-//! 由 `source_adapters.rs`（父模块）`mod similar;` 挂载并转出 `pub` 项
-//! （对外路径仍是 `sousou_crawler::source_adapters::SimilarChannelsSource`）。
+//! 由 `source_adapters`（父模块）`mod similar;` 挂载并转出 `pub` 项
+//! （crate 内经 `source_adapters::SimilarChannelsSource` 引用，子模块私有）。
 //! 推荐数据由 `MtprotoAccountPool::fetch_similar_channel_usernames` 提供，
 //! 本文件只做用户名归一化 / 去重 / 转候选。
 

@@ -1,6 +1,6 @@
 //! MTProto 关键词搜索的执行链路：解析目标 peer → 发关键词 → 等机器人回复 → 翻页收集。
 //!
-//! 由 `source_adapters.rs`（父模块）`mod mtproto;` 挂载；回复解析在
+//! 由 `source_adapters`（父模块）`mod mtproto;` 挂载；回复解析在
 //! `reply_parse.rs`（本文件只做 IO 与流程编排，解析规则不在这里）。
 //! 所有网络动作都在调用方已取得的 executor 租约内进行（租约在 `source_adapters` 的
 //! `MtprotoKeywordSource::execute_keyword_search` 里取与释放）。

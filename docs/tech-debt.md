@@ -158,13 +158,13 @@
 
 ## TD-024 teloxide 依赖自维护 fork（Rust-TGBot-API，Bot API 10.x managed_bot）
 
-- **状态**：挂起（等上游合并/发版；当前可编译、580 测试全过）
+- **状态**：挂起（等上游合并/发版；当前可编译、577 测试全过）
 - **发现时间**：2026-12-28
 - **位置**：`Cargo.toml` 的 `teloxide` 依赖、`Cargo.lock`
 - **现状**：crates.io 最新 teloxide 0.17 / teloxide-core 0.13（2025-07-11）只到 Bot API 9.x，不认识 `managed_bot` 更新类型（Bot API 10.5 新增）。上游 PR `teloxide/teloxide#1470`（`lapismyt/teloxide:bot-api-10-0`）已实现 `UpdateKind::ManagedBot(ManagedBotUpdated)`、`AllowedUpdate::ManagedBot`、`Update::filter_managed_bot()`、`get_managed_bot_token`，但尚未合并；维护者另有一条 `tba-10.0` 分支也未覆盖 `managed_bot`。PR 还缺 `setMySettings` 的 payload（`managed_bots.rs` 用 teloxide 公开的 `Payload` + `JsonRequest` 扩展点自定义）。
 - **2026-12-29 决定**：自建 fork 仓库 **`78725449/Rust-TGBot-API`**（public，MIT，保留原版权）= 上游 `master` + PR #1470 合并（冲突仅 CHANGELOG）；crate 名仍是 `teloxide` / `teloxide-core` / `teloxide-macros`，`Cargo.toml` 以 git rev 固定。同步上游方式：`git fetch upstream master && git merge upstream/master`。
 - **处理方向**：上游合并发版后把 `Cargo.toml` 的 git rev 改回 `teloxide = "0.1x"`（并删掉自定义 `SetMySettings`，若上游已提供），`Cargo.lock` 随之回归 crates.io；在那之前用自维护 fork。
-- **验证**：`cargo check/nextest/clippy` 全过（580 tests + 34 守卫 + clippy 0 错）。
+- **验证**：`cargo check/nextest/clippy` 全过（577 tests + 34 守卫 + clippy 0 错）。
 
 ## 三、已知边界（不修）
 

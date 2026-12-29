@@ -6,8 +6,9 @@
 //! - `leases`：租约数据结构（`AccountLease` / `ActiveMtprotoSlot` / `ActiveLease`）；
 //! - `update`：C-1 实时 update 消费链路（删除/编辑 → 增量同步缓冲）。
 //!
-//! 三个子模块的 `pub` 项都在下面 `pub use` 转出，**对外路径保持不变**
-//! （`sousou_crawler::mtproto_pool::*` 与 `sousou_crawler::*` 的 re-export 都不用改）。
+//! 三个子模块的 `pub` 项都在下面 `pub use` 转出；crate 外只能从 crate 根取
+//! （`sousou_crawler::{AccountLease, AccountRole, MtprotoAccountPool, ...}`），
+//! 子模块本身私有，不要再给 `sousou_crawler::mtproto_pool::*` 加回公开路径。
 // 注意：这里只写 `pub use`，不要再写同名私有 `use`（私有 use 会遮蔽 pub use → E0603）。
 
 mod leases;

@@ -4,8 +4,8 @@
 //! 2026-12-27 按概念拆分（docs/code-quality-standard.md §5.3 T1：HTML 解析是一个独立概念）：
 //! - `parse`：HTML 解析（频道卡片 / 单条消息 / 选择器 / 计数与容量换算）。
 //!
-//! 解析层的项在下面 `pub use` 转出，**对外路径保持不变**
-//! （`sousou_crawler::web_mirror::*` 与 `sousou_crawler::*` 的 re-export 都不用改）。
+//! 解析层的项在下面 `pub use`（经 `use parse::*;`）转出；子模块私有，
+//! crate 外只能从 crate 根取（`sousou_crawler::{WebMirrorScraper, ...}`）。
 // 注意：这里只写 `pub use`，不要再写同名私有 `use`（私有 use 会遮蔽 pub use → E0603）。
 
 mod parse;

@@ -68,7 +68,7 @@
 
 1. **fork 侧**：补完一个 payload 后 `cargo check -p sousou-bot` 能调到该类型；`cargo test -p sousou-bot` 全过；
    fork 自身 `cargo test -p teloxide-core` 过（它自带 schema 校验）。
-2. **我方侧**：`cargo nextest run --offline --workspace` → 580 passed（2026-12-29 实测）；
+2. **我方侧**：`cargo nextest run --offline --workspace` → 577 passed（2026-12-29 实测）；
    `core_contract` 34 条守卫；JS 语法门禁（CI `frontend` job 全量 `node --check`）。
 3. **行为侧**：`server_contract` / `admin_console` 的既有断言不能改（`callback_data` 值、命令表 26 条、菜单快照 138 页/387 按钮）。
 

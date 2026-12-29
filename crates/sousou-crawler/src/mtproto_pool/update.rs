@@ -1,6 +1,6 @@
 //! MTProto 实时 update 链路（C-1）：`sender_pool.updates` 流的消费与删除/编辑落库映射。
 //!
-//! 由 `mtproto_pool.rs`（父模块）`mod update;` 挂载；父文件只调用一次
+//! 由 `mtproto_pool`（父模块）`mod update;` 挂载；父文件只调用一次
 //! `spawn_update_listener`（在 `load_session` 里），其余都是本文件私有 helper。
 //!
 //! - `Update::MessageDeleted`（频道/群消息删除）→ 写 `crawl_sync_changes` 删除缓冲
