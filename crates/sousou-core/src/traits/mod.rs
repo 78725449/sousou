@@ -197,6 +197,7 @@ pub trait StorageRepository:
     + EarningStore
     + HotStore
     + MenuStore
+    + CommandFlowStore
     + ModerationStore
     + OpsStore
     + PaymentsStore
@@ -228,6 +229,7 @@ impl<T> StorageRepository for T where
         + EarningStore
         + HotStore
         + MenuStore
+        + CommandFlowStore
         + ModerationStore
         + OpsStore
         + PaymentsStore

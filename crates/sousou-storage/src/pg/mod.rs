@@ -548,6 +548,7 @@ mod crawl;
 mod earning;
 mod hot;
 mod menu;
+mod command_flow;
 mod moderation;
 mod ops;
 mod payments;

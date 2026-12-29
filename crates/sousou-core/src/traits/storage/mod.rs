@@ -31,6 +31,7 @@ pub use crawl::CrawlStore;
 pub use earning::EarningStore;
 pub use hot::HotStore;
 pub use menu::MenuStore;
+pub use crate::flow::store::CommandFlowStore;
 pub use moderation::ModerationStore;
 pub use ops::OpsStore;
 pub use payments::{PaymentOrderCreation, PaymentsStore};

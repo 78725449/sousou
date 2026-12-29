@@ -78,6 +78,8 @@ const GROUP_EVENT_DAILY_INDEX_SQL: &str =
 
 const DOCUMENT_REACTIONS_SQL: &str = include_str!("../../../../migrations/0068_document_reactions.sql");
 
+const COMMAND_FLOW_SQL: &str = include_str!("../../../../migrations/0069_command_flow.sql");
+
 impl PostgresRedisStorage {
     /// Applies each schema script once, in order, recorded in `schema_migrations`.
     ///
@@ -156,6 +158,7 @@ impl PostgresRedisStorage {
             ("0066_menu_brand", MENU_BRAND_SQL),
             ("0067_group_event_daily_index", GROUP_EVENT_DAILY_INDEX_SQL),
             ("0068_document_reactions", DOCUMENT_REACTIONS_SQL),
+            ("0069_command_flow", COMMAND_FLOW_SQL),
         ];
         let mig_err = |stage: &str, e: sqlx::Error| SousouError::Storage(format!("migration {stage} failed: {e}"));
 

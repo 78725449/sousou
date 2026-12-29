@@ -46,6 +46,7 @@ pub mod trend;
 pub mod annotation;
 pub mod user;
 pub mod view;
+pub mod flow;
 
 pub use collector::*;
 pub use peer_identity::*;

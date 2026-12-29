@@ -1,0 +1,89 @@
+//! 渲染层（docs/command-subject-contract.md §2、§8）：屏幕 = 命令某一步的渲染。
+//!
+//! **唯一碰 Telegram 消息/键盘的地方**（地基阶段只定义中性屏幕形状，真正发消息的
+//! teloxide 调用在后续步骤接入）。`flows` 不知道本模块存在。
+
+use sousou_core::flow::store::NavButton;
+use sousou_core::flow::ButtonBinding;
+
+/// 一屏：纯文本 + 一行按钮（单层，没有子页）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Screen {
+    pub text: String,
+    pub buttons: Vec<ScreenButton>,
+}
+
+/// 屏幕上的一个按钮。绑定只有 `Command` / `Url` 两种（§2：没有 Page）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenButton {
+    pub id: String,
+    pub label: String,
+    pub binding: ButtonBinding,
+}
+
+/// `nav_button` 行 → 屏幕按钮（`binding_kind` 是 `command` / `url`）。
+pub fn screen_button_from_row(row: &NavButton) -> ScreenButton {
+    let binding = match row.binding_kind.as_str() {
+        "url" => ButtonBinding::Url { url: row.binding_ref.clone() },
+        _ => ButtonBinding::Command { command: row.binding_ref.clone() },
+    };
+    ScreenButton { id: row.id.to_string(), label: row.label.clone(), binding }
+}
+
+/// 主页屏幕：单层按钮列表（`owner_kind = home` 的 `nav_button` 行，已按 sort 排好）。
+pub fn home_screen(buttons: &[NavButton]) -> Screen {
+    Screen {
+        text: String::new(),
+        buttons: buttons.iter().map(screen_button_from_row).collect(),
+    }
+}
+
+/// 欢迎屏幕：文案 + 键盘按钮（`owner_kind = start_welcome`）。
+pub fn welcome_screen(text: &str, buttons: &[NavButton]) -> Screen {
+    Screen {
+        text: text.to_string(),
+        buttons: buttons.iter().map(screen_button_from_row).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn button(kind: &str, binding_kind: &str, binding_ref: &str) -> NavButton {
+        NavButton {
+            id: 1,
+            menu_id: 1,
+            owner_kind: kind.into(),
+            owner_id: String::new(),
+            binding_kind: binding_kind.into(),
+            binding_ref: binding_ref.into(),
+            label: "按钮".into(),
+            sort: 0,
+        }
+    }
+
+    #[test]
+    fn home_is_a_single_layer_button_list() {
+        let screen = home_screen(&[
+            button("home", "command", "rank"),
+            button("home", "url", "https://t.me/x"),
+        ]);
+        assert_eq!(screen.buttons.len(), 2);
+        assert_eq!(
+            screen.buttons[0].binding,
+            ButtonBinding::Command { command: "rank".into() }
+        );
+        assert_eq!(
+            screen.buttons[1].binding,
+            ButtonBinding::Url { url: "https://t.me/x".into() }
+        );
+    }
+
+    #[test]
+    fn welcome_carries_text_and_buttons() {
+        let screen = welcome_screen("欢迎", &[button("start_welcome", "command", "help")]);
+        assert_eq!(screen.text, "欢迎");
+        assert_eq!(screen.buttons.len(), 1);
+    }
+}

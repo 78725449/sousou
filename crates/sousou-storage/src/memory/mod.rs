@@ -73,6 +73,12 @@ pub struct MemoryStorage {
     menu_revisions: RwLock<Vec<MenuRevision>>,
     /// `bot_menu_bindings` 行：归一化后的 bot_username -> menu_id。
     bot_menu_bindings: RwLock<HashMap<String, i64>>,
+    /// 「命令是主体」五张表（docs/command-subject-contract.md §5）。
+    copy_overrides: RwLock<Vec<sousou_core::flow::CopyOverride>>,
+    nav_buttons: RwLock<Vec<sousou_core::flow::NavButton>>,
+    flow_entries: RwLock<Vec<sousou_core::flow::FlowEntry>>,
+    flow_revisions: RwLock<Vec<sousou_core::flow::FlowRevision>>,
+    flow_sessions: RwLock<Vec<sousou_core::flow::FlowSession>>,
     ranking_defs: RwLock<Vec<RankingDef>>,
     ranking_snapshots: RwLock<HashMap<String, RankingSnapshot>>,
     ranking_entries: RwLock<Vec<RankingEntry>>,
@@ -201,6 +207,11 @@ impl MemoryStorage {
             menus: RwLock::new(Vec::new()),
             menu_revisions: RwLock::new(Vec::new()),
             bot_menu_bindings: RwLock::new(HashMap::new()),
+            copy_overrides: RwLock::new(Vec::new()),
+            nav_buttons: RwLock::new(Vec::new()),
+            flow_entries: RwLock::new(Vec::new()),
+            flow_revisions: RwLock::new(Vec::new()),
+            flow_sessions: RwLock::new(Vec::new()),
             ranking_defs: RwLock::new(ranking_defs),
             ranking_snapshots: RwLock::new(HashMap::new()),
             ranking_entries: RwLock::new(Vec::new()),
@@ -372,6 +383,7 @@ mod crawl;
 mod earning;
 mod hot;
 mod menu;
+mod command_flow;
 mod moderation;
 mod ops;
 mod payments;
