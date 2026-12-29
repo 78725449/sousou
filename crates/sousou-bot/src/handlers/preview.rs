@@ -53,9 +53,9 @@ pub enum MenuPreviewOutcome {
     Page {
         page: MenuPreviewPage,
         #[serde(skip_serializing_if = "Option::is_none")]
-        toast: Option<String>,
+        notice: Option<String>,
     },
-    Toast {
+    Notice {
         text: String,
     },
     Prompt {
@@ -265,19 +265,19 @@ pub async fn preview_bot_command_step(
         body_vars: Vec::new(),
     };
     let _ = ctx;
-    MenuPreviewOutcome::Page { page, toast: None }
+    MenuPreviewOutcome::Page { page, notice: None }
 }
 
 fn preview_action_outcome_from(outcome: crate::actions::ActionOutcome) -> MenuPreviewOutcome {
     use crate::actions::ActionOutcome as O;
     match outcome {
-        O::Page(page) => MenuPreviewOutcome::Page { page: preview_page_view(&page), toast: None },
-        O::NoticeThenPage { text, page } => MenuPreviewOutcome::Page { page: preview_page_view(&page), toast: Some(text) },
-        O::Notice { text } | O::Text(text) => MenuPreviewOutcome::Toast { text },
-        O::ReplaceText(text) => MenuPreviewOutcome::Toast { text },
-        O::DirectMessage { text, .. } => MenuPreviewOutcome::Toast { text },
-        O::Url { url, message } => MenuPreviewOutcome::Toast { text: message.unwrap_or_else(|| format!("预览：将打开 {url}")) },
-        O::Data { rows, .. } => MenuPreviewOutcome::Toast { text: format!("查询完成：{} 条结果。", rows.len()) },
+        O::Page(page) => MenuPreviewOutcome::Page { page: preview_page_view(&page), notice: None },
+        O::NoticeThenPage { text, page } => MenuPreviewOutcome::Page { page: preview_page_view(&page), notice: Some(text) },
+        O::Notice { text } | O::Text(text) => MenuPreviewOutcome::Notice { text },
+        O::ReplaceText(text) => MenuPreviewOutcome::Notice { text },
+        O::DirectMessage { text, .. } => MenuPreviewOutcome::Notice { text },
+        O::Url { url, message } => MenuPreviewOutcome::Notice { text: message.unwrap_or_else(|| format!("预览：将打开 {url}")) },
+        O::Data { rows, .. } => MenuPreviewOutcome::Notice { text: format!("查询完成：{} 条结果。", rows.len()) },
         O::Refresh { text, scope, inputs, .. } => {
             let (scope_name, region_key) = match scope {
                 crate::actions::RefreshScope::Body => ("body".to_string(), None),
@@ -462,9 +462,9 @@ mod preview_contract_tests {
 
     #[test]
     fn dry_run_outcomes_serialize_to_standard_tagged_kinds() {
-        let toast = preview_action_outcome_from(crate::actions::ActionOutcome::Notice { text: "ok".into() });
-        let v = serde_json::to_value(toast).unwrap();
-        assert_eq!(v["kind"], "toast");
+        let notice = preview_action_outcome_from(crate::actions::ActionOutcome::Notice { text: "ok".into() });
+        let v = serde_json::to_value(notice).unwrap();
+        assert_eq!(v["kind"], "notice");
         let refresh = preview_action_outcome_from(crate::actions::ActionOutcome::Refresh { scope: crate::actions::RefreshScope::Body, inputs: Default::default(), text: None });
         let refresh_json = serde_json::to_value(refresh).unwrap();
         assert_eq!(refresh_json["kind"], "refresh");
