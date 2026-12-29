@@ -24,7 +24,6 @@ pub(crate) mod links;
 pub mod page_view;
 pub mod profile;
 pub mod handlers;
-pub mod menu;
 pub mod queries;
 pub mod jobs;
 pub mod managed_bots;

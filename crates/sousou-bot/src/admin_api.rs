@@ -16,7 +16,7 @@
 pub use crate::compose::registry as action_registry;
 pub use crate::features::catalog as feature_catalog;
 pub use crate::handlers::preview_action_outcome;
-pub use crate::handlers::preview_bot_menu_page_outcome;
+pub use crate::handlers::preview_bot_command_step;
 pub use crate::handlers::preview_bot_menu_root;
 pub use crate::handlers::simulate_bot_message;
 pub use crate::handlers::simulate_bot_search_callback;

@@ -195,27 +195,22 @@ fn preview_context(req: &PreviewRequest) -> BotRuntimeContext {
     }
 }
 
-/// 解析一次生效菜单并同步品牌：预览/模拟整条链路只用这一份 `EffectiveMenu`，
-/// 不再为「取品牌」和「取 doc」各解析一次（也避免两者口径漂移）。
-async fn preview_ctx(req: &PreviewRequest, mode: MenuMode) -> (BotRuntimeContext, crate::menu::EffectiveMenu) {
+/// 预览上下文：解析本 BOT 的品牌（`brand_resolve`，不再依赖 `menu::` 页面树）。
+async fn preview_ctx(req: &PreviewRequest) -> BotRuntimeContext {
     let mut ctx = preview_context(req);
-    let effective = crate::menu::resolve_effective_menu(&ctx, mode).await;
-    ctx.brand = effective.brand.clone();
-    (ctx, effective)
+    ctx.brand = crate::brand_resolve::resolve_brand(&ctx).await;
+    ctx
 }
 
+/// 菜单根预览（§13.3 新语义：不传 `command` 时渲染 `start_flow` 首步）。
 pub async fn preview_bot_menu_root(req: PreviewRequest) -> MenuRootPreview {
-    let mode = req.menu_mode();
-    let (ctx, effective) = preview_ctx(&req, mode).await;
+    let ctx = preview_ctx(&req).await;
     let menu_button = Some(ctx.brand.menu_button_text());
-    let page = crate::menu::render_root_page(&ctx, &effective.doc, req.uid).await;
-    let hint_text = crate::body_vars::resolve_template_owned(
-        &effective.doc.start_hint_text, &ctx.brand, &std::collections::BTreeMap::new(),
-    );
+    let hint_text = crate::brand_resolve::start_hint_text(&ctx).await;
     MenuRootPreview {
-        text: page.body.clone(),
+        text: String::new(),
         fixed_rows: Vec::new(),
-        rows: preview_rows(page.rows),
+        rows: Vec::new(),
         menu_button,
         hint_text,
         body_template: None,
@@ -223,34 +218,60 @@ pub async fn preview_bot_menu_root(req: PreviewRequest) -> MenuRootPreview {
     }
 }
 
-/// Standard dry-run page preview outcome (always returns a tagged protocol value,
-/// never an HTTP 404 for an unfinished draft).
-pub async fn preview_bot_menu_page_outcome(
+/// 命令某步的预览（§13.3：`menu_id` + `command` + `step?` → 渲染该步的屏幕）。
+pub async fn preview_bot_command_step(
     req: PreviewRequest,
-    page_key: Option<&str>,
-    runtime_inputs: &std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
+    command: &str,
+    step_id: Option<&str>,
 ) -> MenuPreviewOutcome {
-    let mode = req.menu_mode();
-    let (ctx, effective) = preview_ctx(&req, mode).await;
-    let Some(page_id) = page_key.filter(|s| !s.is_empty()).map(str::to_string) else {
-        return MenuPreviewOutcome::None { reason: Some("page_not_selected".into()) };
+    let ctx = preview_ctx(&req).await;
+    let engine = crate::commands::registry::engine()
+        .expect("flow 注册表必须能构建（§6 约束 1）");
+    let Some(spec) = engine.resolve_in_scope(sousou_core::flow::EntryScope::Bot, command) else {
+        return MenuPreviewOutcome::None { reason: Some("command_not_found".into()) };
     };
-    if !effective.doc.pages.contains_key(&sousou_core::ids::PageId::new(page_id.as_str())) {
-        return MenuPreviewOutcome::None { reason: Some("page_not_found".into()) };
+    let Some(flow) = engine.flow_for_command(&spec.name) else {
+        return MenuPreviewOutcome::None { reason: Some("flow_not_found".into()) };
+    };
+    let step = match step_id.filter(|s| !s.trim().is_empty()) {
+        Some(id) => flow.steps.iter().find(|s| s.id() == id),
+        None => flow.steps.first(),
+    };
+    let Some(step) = step else {
+        return MenuPreviewOutcome::None { reason: Some("step_not_found".into()) };
+    };
+    let copy = engine.copy_for(&spec.name).and_then(|c| c.steps.get(step.id()));
+    let mut rows: Vec<Vec<MenuPreviewButton>> = Vec::new();
+    if let sousou_core::flow::FlowStep::Show(show) = step {
+        for b in &show.buttons {
+            rows.push(vec![MenuPreviewButton {
+                text: b.label.clone(),
+                kind: "callback".into(),
+                url: match &b.binding {
+                    sousou_core::flow::ButtonBinding::Url { url } => Some(url.clone()),
+                    _ => None,
+                },
+                callback: match &b.binding {
+                    sousou_core::flow::ButtonBinding::Command { command } => Some(format!("c:{command}")),
+                    _ => None,
+                },
+                node_id: None, node_key: None,
+                button_id: Some(b.id.clone()),
+                region_key: None, template_key: None, row_index: None,
+                preview_action: None, preview_inputs: None,
+            }]);
+        }
     }
-    let catalog = crate::menu::catalog();
-    let issues = effective.doc.validate(catalog);
-    if !issues.is_empty() {
-        return MenuPreviewOutcome::None { reason: Some("draft_invalid".into()) };
-    }
-    match crate::menu::runtime::render_page_with_state(crate::menu::runtime::RenderPageRequest {
-        ctx: &ctx, doc: &effective.doc, catalog, registry: crate::menu::action_registry(),
-        page_id: &page_id, uid: req.uid, display_name: &req.display_name,
-        chat_id: Some(req.uid), runtime_inputs,
-    }).await {
-        Ok(page) => MenuPreviewOutcome::Page { page: preview_page_view(&page), toast: None },
-        Err(_) => MenuPreviewOutcome::None { reason: Some("page_unavailable".into()) },
-    }
+    let page = MenuPreviewPage {
+        text: copy.map(|c| {
+            if c.prompt.trim().is_empty() { c.title.clone() } else { c.prompt.clone() }
+        }).unwrap_or_default(),
+        rows,
+        body_template: None,
+        body_vars: Vec::new(),
+    };
+    let _ = ctx;
+    MenuPreviewOutcome::Page { page, toast: None }
 }
 
 fn preview_action_outcome_from(outcome: crate::actions::ActionOutcome) -> MenuPreviewOutcome {
@@ -284,12 +305,11 @@ pub async fn preview_action_outcome(
     region_key: Option<&str>,
     extra_inputs: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> MenuPreviewOutcome {
-    let registry = crate::menu::action_registry();
+    let registry = crate::compose::registry();
     if !registry.contains(action_id) {
         return MenuPreviewOutcome::None { reason: Some("action_not_found".into()) };
     }
-    let mode = req.menu_mode();
-    let (ctx, effective) = preview_ctx(&req, mode).await;
+    let ctx = preview_ctx(&req).await;
     let mut input = crate::actions::ActionInput::empty();
     if !args.trim().is_empty() {
         for pair in args.split('&') {
@@ -316,37 +336,13 @@ pub async fn preview_action_outcome(
             crate::actions::RefreshScope::Body => ("body", None),
             crate::actions::RefreshScope::Region(key) => ("region", key.clone()),
         };
-        let target_key = explicit_key.or_else(|| region_key.map(str::to_string));
-        let mut runtime_inputs = std::collections::BTreeMap::new();
-        let mut allowed = false;
-        if scope_name == "region" {
-            if let Some(key) = target_key.clone() {
-                runtime_inputs.insert(key, inputs.clone());
-                allowed = true;
-            }
-        } else if let Some(pid) = page_id {
-            runtime_inputs = crate::menu::runtime::body_refresh_inputs_for_doc(
-                &effective.doc, pid, &inputs,
-            );
-            allowed = inputs.is_empty() || !runtime_inputs.is_empty();
-        }
-        let page = match page_id {
-            Some(pid) if allowed => {
-                let catalog = crate::menu::catalog();
-                crate::menu::runtime::render_page_with_state(crate::menu::runtime::RenderPageRequest {
-                    ctx: &ctx, doc: &effective.doc, catalog, registry, page_id: pid,
-                    uid: req.uid, display_name: &req.display_name, chat_id: Some(req.uid),
-                    runtime_inputs: &runtime_inputs,
-                }).await.ok().map(|p| preview_page_view(&p))
-            }
-            _ => None,
-        };
+        // 旧模型按 MenuDoc 页面重渲结果区；页面已删（§11 步骤 6），只回刷新参数。
         return MenuPreviewOutcome::Refresh {
             text,
             scope: scope_name.to_string(),
-            region_key: target_key,
+            region_key: explicit_key.or_else(|| region_key.map(str::to_string)),
             inputs,
-            page,
+            page: None,
         };
     }
     preview_action_outcome_from(outcome)
@@ -417,32 +413,29 @@ async fn render_preview_search(ctx: &BotRuntimeContext, req: &SearchRequest, qid
 pub async fn simulate_bot_message(req: PreviewRequest, text: &str) -> Option<MenuPreviewPage> {
     let input = text.trim();
     if input.is_empty() { return None; }
-    let (ctx, effective) = preview_ctx(&req, MenuMode::Published).await;
+    let ctx = preview_ctx(&req).await;
     if input.starts_with('/') {
         let name = command_head(input).trim_start_matches('/').to_ascii_lowercase();
-        let spec = crate::commands::find_for_scope(&name, crate::commands::CommandScope::Private);
-        let page = match spec.map(|s| s.target()) {
-            Some(sousou_core::action::EntryTarget::Page { page_id }) => {
-                crate::menu::render_doc_page(&ctx, &effective.doc, page_id.as_str(), req.uid, &req.display_name)
-                    .await
-                    .unwrap_or_else(|| PageView::new("", "该命令还没有配置页面。"))
-            }
-            Some(sousou_core::action::EntryTarget::Action { action_id }) => {
-                match crate::compose::registry().execute(
-                    action_id.as_str(),
-                    &crate::actions::ActionEnv {
-                        ctx: &ctx, uid: req.uid, display_name: &req.display_name, chat_id: Some(req.uid), in_private_chat: true,
-                        page_id: None, button_id: None, origin_page_id: None, origin_region_key: None, message_id: None, reply_to_message_id: None, reply_to_user_id: None, moderation: None, reward: &PreviewReward, channel_ops: None,
-                    },
-                    crate::actions::ActionInput::empty(),
-                ).await {
-                    crate::actions::ActionOutcome::Page(p) => p,
-                    _ => crate::menu::render_root_page(&ctx, &effective.doc, req.uid).await,
-                }
-            }
-            None => crate::menu::render_root_page(&ctx, &effective.doc, req.uid).await,
+        let engine = crate::commands::registry::engine()
+            .expect("flow 注册表必须能构建（§6 约束 1）");
+        let Some(spec) = engine.resolve_in_scope(sousou_core::flow::EntryScope::Bot, &name) else {
+            return Some(MenuPreviewPage { text: String::new(), rows: Vec::new(), body_template: None, body_vars: Vec::new() });
         };
-        return Some(preview_page_view(&page));
+        let copy = engine.copy_for(&spec.name).and_then(|c| {
+            engine
+                .flow_for_command(&spec.name)
+                .and_then(|f| f.steps.first())
+                .and_then(|s| c.steps.get(s.id()))
+        });
+        let page = MenuPreviewPage {
+            text: copy.map(|c| if c.prompt.trim().is_empty() { c.title.clone() } else { c.prompt.clone() })
+                .unwrap_or_default(),
+            rows: Vec::new(),
+            body_template: None,
+            body_vars: Vec::new(),
+        };
+        let _ = ctx;
+        return Some(page);
     }
     let search = preview_search_request(&ctx, PreviewSearchArgs {
         uid: req.uid, raw_query: input, cat: "all", vsub: "all", sort: "rel", cursor: None,
@@ -460,7 +453,7 @@ pub async fn simulate_bot_search_callback(
     let input = text.trim();
     if input.is_empty() { return None; }
     let parsed = crate::result_views::search::parse_search_callback(callback)?;
-    let (ctx, _effective) = preview_ctx(&req, MenuMode::Published).await;
+    let ctx = preview_ctx(&req).await;
     let search = preview_search_request(&ctx, PreviewSearchArgs {
         uid: req.uid, raw_query: input, cat: parsed.cat, vsub: parsed.vsub, sort: parsed.sort,
         cursor: parsed.cursor.map(str::to_string), kind: parsed.kind, minor: parsed.minor,

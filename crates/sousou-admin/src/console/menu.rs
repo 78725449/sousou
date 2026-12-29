@@ -493,19 +493,14 @@ pub(super) async fn admin_preview_bot_menu(
         ).await;
         return Ok(Json(json!(outcome)));
     }
-    let page_id = q.get("page_id").or_else(|| q.get("page_key")).map(String::as_str).filter(|s| !s.is_empty());
-    if let Some(page_id) = page_id {
-        let runtime_inputs: std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>> = match q.get("runtime_inputs") {
-            Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)
-                .map_err(|e| ApiError::bad_request(format!("runtime_inputs 参数无效：{e}")))?,
-            _ => std::collections::BTreeMap::new(),
-        };
-        let outcome = sousou_bot::admin_api::preview_bot_menu_page_outcome(
-            request, Some(page_id), &runtime_inputs,
-        ).await;
-        Ok(Json(json!(outcome)))
-    } else {
-        let root = sousou_bot::admin_api::preview_bot_menu_root(request).await;
-        Ok(Json(json!({ "kind": "root", "root": root })))
+    // §13.3 新语义：`menu_id` + `command` + `step?` → 渲染该命令该步骤的屏幕
+    // （旧 `page_id` / `page_key` / `runtime_inputs` 参数随页面删掉）。
+    let command = q.get("command").map(String::as_str).filter(|s| !s.is_empty());
+    if let Some(command) = command {
+        let step = q.get("step").map(String::as_str).filter(|s| !s.is_empty());
+        let outcome = sousou_bot::admin_api::preview_bot_command_step(request, command, step).await;
+        return Ok(Json(json!(outcome)));
     }
+    let root = sousou_bot::admin_api::preview_bot_menu_root(request).await;
+    Ok(Json(json!({ "kind": "root", "root": root })))
 }
