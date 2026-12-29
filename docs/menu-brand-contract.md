@@ -2,6 +2,8 @@
 
 > 状态：**契约冻结**。数据模型 / trait 签名 / 解析链 / HTTP API / 前端状态机一次定死，后续实现按此对齐。
 > 依据：`07-menu-brand-design.md`（定稿版）+ 2026-12-27 确认的交互（五屏、选择器「未选择」、自动保存、唯一实现）。
+> **2026-12-29 起方向被 `command-subject-contract.md` 取代**（「命令是主体」）：品牌字段 / `bot_menu_bindings` / 解析链 / 五屏交接保留；`menus.draft_doc` 与 `menu_revisions.doc` 的 MenuDoc 快照将被「白纸存储五张表」取代（`revision` 只快照覆盖/按钮/入口），页面概念整体删除。实施完成前本文仍描述现状。
+
 > 唯一实现：不保留旧 `bot_menus`（bot_username 键）接口、不保留 `brand::current()` 全局快照、不保留 `latin` / `backup_bot` 字段。
 
 ## 1. 语义（定死）

@@ -3,6 +3,8 @@
 > 状态：**已实施并通过验收（2026-12-27）**；当前运行基线为 Stage 9。
 > 与 Stage 8 文档冲突的条款以本文为准；实施记录见 `docs/archive/stage9-result-region-plan-2026-12-26.md`。
 >
+> **2026-12-29 起方向被 `command-subject-contract.md` 取代**（「命令是主体」）：本文里「静态菜单跳转仍使用 `ButtonBinding::Page`」「`Page` 只用于打开动态结果页」两条按新契约要改（按钮只指命令/外链，页面概念删除）；结果区刷新 / `mi:` 令牌 / `v5p:` 分页 / body 模板继续保留。实施完成前本文仍描述现状。
+>
 > 配套文档：`docs/archive/stage9-result-region-plan-2026-12-26.md`（实施清单与验收）、`bot-menu-contract.md`、`command-registry-contract.md`、`body-template-contract.md`。
 
 ## 0. 保留原则（不得改坏）

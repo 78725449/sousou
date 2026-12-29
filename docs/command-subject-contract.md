@@ -107,13 +107,13 @@ pub struct CommandCopy {
 
 | 东西 | 放哪 | 不同品牌会不会不同 |
 |---|---|---|
-| 品牌名（中/英） | `menus` 表 | 会。BOT 绑不同菜单即不同 |
+| 品牌名 | `menus.brand_name` | 会。BOT 绑不同菜单即不同（`{英文}` 也展开成它，见 `menu-brand-contract.md`） |
 | 官方频道 | `menus` 表 | 会。earn 关注任务读「当前 BOT 的菜单」里的频道 |
 | 菜单按钮文案 | `menus` 表 | 会。`setChatMenuButton` 按 BOT 所属菜单下发 |
 | 命令/步骤/按钮文案 | 默认在代码，覆盖在 `copy_override(menu_id, ...)` | 会。同一条命令同一条流程，A 品牌写覆盖、B 品牌不写走默认 |
 | 启动编排（欢迎 + 后续） | `entry(kind = start_flow)`，挂 `menu_id` | 会。A 品牌只欢迎，B 品牌欢迎后直接跑 `/rank` |
 
-默认文案里的占位符（`{品牌}` / `{英文}` / `{频道}`）使「不同品牌不同样式」**不一定需要每个品牌写覆盖**；
+默认文案里的占位符（`{品牌}` / `{英文}`（= brand_name）/ `{频道}`）使「不同品牌不同样式」**不一定需要每个品牌写覆盖**；
 覆盖只用来改措辞，不用来改品牌名。
 
 ```
@@ -155,8 +155,11 @@ revision(id, menu_id, payload, published_at, published_by)
 session(id, menu_id, revision_id, user_id, chat_id, command, step_id, data, status, expires_at)
 ```
 
-- `menus` 缩成纯品牌表：`id / brand_name / brand_latin / official_channel / menu_button`；
-  `bot_menu_bindings` 保留（BOT → 绑定 → 菜单 → 品牌解析链不变）。
+- `menus` 保留 `menu-brand-contract.md` 已冻结的品牌字段（`id / brand_name / official_channel / menu_button`；
+  **不设 `brand_latin`**：`latin` 已删，`{英文}` 展开为 `brand_name`）；`bot_menu_bindings` 保留
+  （BOT → 绑定 → 菜单 → 品牌解析链不变）。
+- **`menus.draft_doc` / `menu_revisions.doc` 的 MenuDoc 快照被本节五张表取代**：`revision.payload` 只快照
+  `copy_override` / `nav_button` / `entry` 三张表；MenuDoc 页面树整体删除（§11）。
 - **默认主页写在代码里**（搜索 + 几条常用命令按钮）；数据库里一条 `nav_button(home)` 都没有时用它
   → 空库启动也能用。
 - 会话钉住启动时的 `menu_id + revision_id`：用户走到第 3 步时编排者发布了新文案，不能半路换词，
@@ -207,7 +210,7 @@ start_flow[menu_id] = [ Step, Step, ... ]
 ### 5.2 数据迁移口径
 
 - 138 页 / 387 按钮**不迁**（导出一份只读 JSON 存档）；旧 `menu_revisions` 历史不迁。
-- 迁：品牌名、英文名、官方频道、菜单按钮、`bot_menu_bindings`（就几行）。
+- 迁：品牌名、官方频道、菜单按钮、`bot_menu_bindings`（就几行；`menus` 结构沿用 `menu-brand-contract.md` 冻结的迁移）。
 - 待处理会话清空，用户重按一次。
 - 旧自定义文案：一次性脚本只认能对上「命令 + step」的，对不上就丢；新默认文案已覆盖大多数。
 
@@ -244,7 +247,7 @@ start_flow[menu_id] = [ Step, Step, ... ]
 
 ```
 1. 写命令声明 + 默认文案（写流程那一步时顺带写；key 见 §3 的字段表）
-   CommandSpec { command, aliases, scope, admin_only, description, flow }
+   CommandSpec { name, aliases, scope, admin_only, description, flow }
    ★ 写完即「可被编排」——不用等编排者动手
 
 2. 写流程骨架 FlowDef
@@ -294,7 +297,7 @@ start_flow[menu_id] = [ Step, Step, ... ]
 crates/sousou-bot/src/
   entry/                 收 Telegram update → 解析成（命令 / 回调 / 输入）
   commands/
-    mod.rs               唯一注册表：一张表列全 26 条（名字/别名/scope/flow）
+    mod.rs               唯一注册表：一张表列全 25 条（名字/别名/scope/flow；`/start` 不在内）
     privacy.rs           小命令：单文件（一条命令 = 一个概念）
     ads/                 复杂命令：目录
       mod.rs             CommandSpec + 默认文案
@@ -386,8 +389,8 @@ crates/sousou-bot/src/
 | `/start` 在命令表里的那条 | 它是「面」不是命令 | 从注册表移出，触发走 §5.1 的启动编排 |
 
 **要留的（只留三类）**
-1. **品牌配置**：`menus` 缩成 `brand_name / brand_latin / official_channel / menu_button`；
-   `bot_menu_bindings` 原样保留；BOT → 绑定 → 菜单 → 品牌解析链不变。
+1. **品牌配置**：`menus`（`brand_name / official_channel / menu_button`）+ `bot_menu_bindings` 原样保留
+   （按 `menu-brand-contract.md` 已冻结的形状，不新增/不改字段）；BOT → 绑定 → 菜单 → 品牌解析链不变。
 2. **业务逻辑**：提交、举报、群管、广告 7 步状态机、搜索、支付——代码保留，换入口
    （从「action 返回 Page」变成「flow 某一步调端口」）。
 3. **渲染机制**：结果区局部刷新、`mi:` 令牌、`v5p:` 分页、body 模板——保留，但解除对 MenuDoc
@@ -398,10 +401,10 @@ crates/sousou-bot/src/
 | # | 步骤 | 验收 |
 |---|---|---|
 | 0 | 冻结 + 打 tag `pre-command-subject` | 旧模型不再加功能 |
-| 1 | 新骨架：§8 的目录 + 新表 migration（0067） | 空库启动、不插任何编排行，26 条命令的斜杠流程用假端口跑通 |
+| 1 | 新骨架：§8 的目录 + 新表 migration（0067） | 空库启动、不插任何编排行，25 条命令的斜杠流程用假端口跑通 |
 | 2 | 三条样板：`/report`、广告下单（7 步）、`/help` | scenario 测试（事件序列 → 效果序列）过 |
 | 3 | 切主入口：更新处理只走新引擎，**同一次提交**删旧页面运行时、`PendingActionSessions`、`EntryTarget::Page` | 旧代码从编译里消失，不是 feature flag |
-| 4 | 全量归位：26 条命令逐域迁；删旧 action 分发层只为旧模型服务的部分 | 26 条都走 flow |
+| 4 | 全量归位：25 条命令逐域迁；删旧 action 分发层只为旧模型服务的部分 | 25 条都走 flow |
 | 5 | 后台换编辑器（§10）：命令列表只读 + 覆盖 + 导航按钮 + 入口 + 启动编排 + 发布/回滚 + 预览；删旧 UI/API | 旧编排入口不可达 |
 | 6 | 数据切换（§5.2） | 新库启动即用 |
 | 7 | 清残留 + 加守卫（§6 的 5–12） | 禁 Page 概念回归、禁内存会话、每条命令有 flow、每条 flow 有 scenario、空库启动跑通全部命令 |

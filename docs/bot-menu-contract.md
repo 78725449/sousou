@@ -2,6 +2,8 @@
 
 > **Stage 9 已实施（2026-12-27）**：结果区局部刷新、`mi:` 交互令牌、动作绑定方式、变量分页、命令注册化、后台单一变量源与稳定预览映射以 `result-region-contract.md` 为准。本文正文保留 Stage 8 设计背景；凡与当前契约冲突的旧口径（`r:` 刷新、`a:` 直拼长载荷、41 动作 / 13 入口计数、旧导航语义）均以 `result-region-contract.md` 为准。
 
+> **2026-12-29 起方向被 `command-subject-contract.md` 取代**（「命令是主体」）：`ButtonBinding::Page` / `MenuDoc` 页面树 / `EntryTarget::Page` / `kind = menu` 三处按新契约要删；实施完成前本文仍描述现状。
+
 > **2026-12-27 起「菜单 = 品牌」**：菜单实体迁到 `menus` / `menu_revisions` / `bot_menu_bindings`（迁移 `0066_menu_brand.sql`），后台 API 改为 `/api/admin/menus[/{id}]` 系列；品牌字段（`brand_name` / `official_channel` / `menu_button`）属于菜单。详见 `menu-brand-contract.md`，与本文冲突处以后者为准。
 
 > 唯一事实源：`MenuDoc schema_version=5`（`menus.draft_doc` / `menu_revisions.doc`）+ `OrchestrationCatalog`（53 actions / 26 entrypoints / 19 variables）。
