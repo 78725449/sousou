@@ -243,8 +243,8 @@ sousou-bot/src/
   `CapabilityContext::engine()` 只留给编排/接入层；能力层**新增**对它的调用即 fail
   （守卫 `features_do_not_reach_through_engine`，白名单 `ENGINE_IN_FEATURES_WHITELIST` 只减不增）。
 - **②b 声明式入口**：变量的投影走 `CAPABILITIES` 表（`Capability { id, register, variables }`），
-  不再有第二张 `FEATURE_VARIABLE_PROJECTIONS` 表；`entrypoints()` 只从 `commands.rs` 来
-  （能力模块里不得再放 `entrypoints()`）。
+  不再有第二张 `FEATURE_VARIABLE_PROJECTIONS` 表；旧的 `entrypoints()` 表已删（§11 步骤 6，
+  `features::entrypoints()` 返回空表；命令表在 `commands/registry.rs`）。能力模块里不得再放 `entrypoints()`。
 - **③ 单向装配**：装配在**组合根** `crate::compose`（`registry()` / `build_registry()`）一次做完；
   插件**不反调**注册表。`actions/` 不得引用 `crate::features::`（**守卫** `actions_never_reference_features`）。
 - 结果返回**中性模型**（`PageView` / `Data` / `Text` / `Notice` / …）→ 投递与排版在 `handlers/`；
@@ -425,10 +425,10 @@ infra 实现（storage / index / algo / crawler / payments）
 | 文件 / 目录名 | **不复述父路径**——父目录已给的，名字里不再说 | `<域>/<角色>.rs`（不写 `<域>/<域>_<角色>.rs`） |
 | 测试 | `<行为>_<条件>` | `payment_orders_settle_idempotently_and_expire` |
 | 带版本的**数据**（schema/协议/索引映射） | 版本号只能在**数据值**里 | `schema_version: 5`、`v5p:` 回调前缀、`LEXICAL_MAPPING_VERSION = 5` |
-| 代码标识（文件 / 函数 / 类型 / 类型别名 / 测试名） | **不带版本号** | 写 `menu::runtime` 不写 `menu::v5_runtime`；写 `DocMapping::lexical()` 不写 `lexical_v5()` |
+| 代码标识（文件 / 函数 / 类型 / 类型别名 / 测试名） | **不带版本号** | 写 `AnalyzerProfileSpec::jieba()` 不写 `jieba_v1()`；写 `JiebaAnalyzer` 不写 `JiebaV1Analyzer` |
 
 **「版本号不许进代码名」**（2026-12-28 定）：`v3_runtime` / `lexical_v5` / `MenuDocV5` 这类名字是历史包袱——
-版本在数据里（`schema_version` / 回调协议前缀），代码名应描述「它是什么」（`menu::runtime` / `DocMapping::lexical()`）。
+版本在数据里（`schema_version` / 回调协议前缀 / profile 字符串 id），代码名应描述「它是什么」（`AnalyzerProfileSpec::jieba()`）。
 **例外**：与协议/数据字面量绑定的名字（回调前缀 `v5p:`、`Uuid::new_v5`、fixture 文件名）保持原样。
 新增代码不得再起带版本号的名字；既有的一律收敛改掉（改时同步 docs 引用）。
 
