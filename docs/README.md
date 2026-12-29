@@ -12,11 +12,11 @@
 | 文档 | 一句话说明 | 状态 |
 |---|---|---|
 | [result-region-contract.md](result-region-contract.md) | 结果区局部刷新与菜单交互：`mi:` 令牌、动作绑定、变量分页 | Stage 9 现行（2026-12-27） |
-| [bot-menu-contract.md](bot-menu-contract.md) | 菜单三层边界；正文留 Stage 8 背景，冲突处让位结果区契约 | Stage 9 当前口径 |
-| [menu-brand-contract.md](menu-brand-contract.md) | 菜单 = 品牌：`menus`/`menu_revisions`/`bot_menu_bindings` 表、解析链、HTTP API、前端五屏状态机 | 契约冻结（2026-12-27） |
-| [command-registry-contract.md](command-registry-contract.md) | `commands.rs` 唯一命令声明与投影，旧能力清单命令已删 | 已实施 2026-12-27 |
-| [command-subject-contract.md](command-subject-contract.md) | **命令是主体**：五概念、流程不可编排（只覆盖话术）、按钮只指命令/外链、白纸存储五张表、启动编排、区分轴=菜单、代码布局、拆除切换顺序 | 2026-12-29 设计定稿（尚未实施） |
-| [body-template-contract.md](body-template-contract.md) | 页面正文 token 与 `VariableDef.pagination`；来源为 `catalog.variables` | Stage 9 当前位置（2026-12-27） |
+| [bot-menu-contract.md](bot-menu-contract.md) | 菜单三层边界；正文留 Stage 8 背景，冲突处让位结果区契约 | ⛔ 已被 command-subject-contract 取代（2026-12-29） |
+| [menu-brand-contract.md](menu-brand-contract.md) | 菜单 = 品牌：`menus`/`menu_revisions`/`bot_menu_bindings` 表、解析链、HTTP API、前端五屏状态机 | 🟡 品牌三字段 + 绑定链仍生效（2026-12-27 冻结）；`menu_revisions` 快照已按 command-subject-contract §11 删（2026-12-30） |
+| [command-registry-contract.md](command-registry-contract.md) | `commands.rs` 唯一命令声明与投影，旧能力清单命令已删 | ⛔ 已被 command-subject-contract 取代（命令注册表迁到 commands/registry.rs） |
+| [command-subject-contract.md](command-subject-contract.md) | **命令是主体**：五概念、流程不可编排（只覆盖话术）、按钮只指命令/外链、白纸存储五张表、启动编排、区分轴=菜单、代码布局、拆除切换顺序 | ✅ 已实施（2026-12-30，§11 步骤 0–10） | 
+| [body-template-contract.md](body-template-contract.md) | 页面正文 token 与 `VariableDef.pagination`；来源为 `catalog.variables` | ⛔ 已被 command-subject-contract 取代（页面正文改由 flow 步骤文案） |
 | [architecture-target.md](architecture-target.md) | 长期架构与里程碑的唯一总纲，带 ✅/🟡/📋 实现状态图例 | 锁定 2026-12-21，后续增补 |
 | [backend-layering-contract.md](backend-layering-contract.md) | 分层职责（层名同 code-quality-standard 的四层；能力插件是 `features/` 切面）、依赖方向、能力声明与插件骨架、bot 模块级依赖图 | 设计冻结，一阶段迁移完成；层名 2026-12-27 对齐 |
 | [code-quality-standard.md](code-quality-standard.md) | **后端架构框架（代码布局与设计规范）**：四层模型、默认目录布局、依赖与导入规则、文件内部顺序、按概念拆分（§5.3 拆分三问 + 触发条件，不按行数）、新代码落位决策、反模式 | 框架（默认做法，2026-12-28 转软；只有守卫/CI 卡住的是硬约束） |
