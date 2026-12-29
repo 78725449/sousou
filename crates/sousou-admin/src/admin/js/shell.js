@@ -41,7 +41,7 @@ export const SECTIONS = [
   { id: 'task-queue', group: '任务管理', label: '任务队列', title: '任务队列', desc: '用户通过 Bot / MiniApp 发起的搜索任务、耗时、聚合状态与交互事件。', render: renderTaskQueue },
   { id: 'system-settings', group: '系统管理', label: '系统设置', title: '系统设置', desc: '服务状态、索引指标与后台任务心跳；敏感配置由环境变量管理。', render: renderSystemSettings },
   { id: 'permissions', group: '系统管理', label: '权限配置', title: '权限配置', desc: '后台运营、Miniapp 群主、Bot 群管理员与普通用户的权限边界。', render: renderPermissions },
-  { id: 'bots', group: 'BOT管理', label: '菜单编排', title: '菜单编排', desc: '仿手机预览的多级菜单树设计器：与线上 Bot 共用同一份 PageView 与实时预览。', render: renderBots },
+  { id: 'bots', group: 'BOT管理', label: '菜单编排', title: '菜单编排', desc: '命令列表（代码注册表只读）+ 覆盖文案 / 导航按钮 / 入口 / 启动编排，按品牌发布快照。', render: renderBots },
   { id: 'sub-bots', group: 'BOT管理', label: '系统BOT', title: '系统BOT', desc: '系统级多 BOT（env 主 BOT + 后台添加的系统 BOT）；按受益人管理，名称须包含品牌关键词。', render: renderSubBots },
   { id: 'cloned-bots', group: 'BOT管理', label: '克隆BOT', title: '克隆BOT', desc: '用户克隆 BOT：渠道（母系统 BOT）/ 受益人 / BOT / 类型 / 人数 / 功能状态 / 每日增长抽屉。', render: renderClonedBots },
   { id: 'keywords', group: '运维管理', hidden: true, label: '命中规则', title: '命中规则', desc: '搜索过滤、内容入库和频道审核共用的命中规则。修改后立即生效，所有改动记入操作日志。', render: renderHitRules },
@@ -151,7 +151,7 @@ export function pageHead(section, actions = []) {
 export const LIST_SECTIONS = new Set([
   'user-list', 'ad-slots', 'ads-list', 'reports', 'content', 'keywords',
   'withdrawals', 'payments', 'transactions', 'audit',
-  'task-queue', 'collection-items', 'bots', 'sub-bots',
+  'task-queue', 'collection-items', 'sub-bots',
   'hot-keywords', 'hot-categories',
   'ranking-newcomer', 'ranking-channel', 'ranking-group', 'ranking-video',
 ]);

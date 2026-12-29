@@ -1,622 +1,620 @@
-import { h, safeUrl, toast } from '../core.js';
-import {
-  editorState, loadBotMenu, loadMenus, selectMenu, clearMenuSelection, startCreatingMenu,
-  createMenu, saveMenuBrand, publishMenu, rollbackMenu, flushPendingSave, emptyDoc,
-  refreshPreview, markChanged, setChannel, navigateToPage, selectCommandPage, selectButton,
-  deriveView, commandsForChannel, commandPageId, pageById, buttonsOfPage, buttonById,
-  labelOfButton, bindingPrefix, branchIsOpen, setBranchPath, createReplyPageForCommand,
-  createButton, createVariableButton, duplicateButton, removeButton, toggleHidden, moveButton,
-  previewAction, previewContinuation, simulateSearch,
-} from './menu_editor/state.js';
-import { renderPhone } from './menu_editor/phone.js';
-import { showCommandMenu, showPageCreateMenu, showButtonMenu, closeContextMenu } from './menu_editor/context.js';
-import { renderInspector, renderButtonStrip, renderBrandSection } from './menu_editor/inspector.js';
-import { expandBrandText } from './menu_editor/token_editor.js';
-import { attachReorderGesture } from './menu_editor/drag.js';
+// 菜单编排（§10 左列 + §13.3 接口）：命令列表只读 + 覆盖 + 导航按钮 + 入口 + 启动编排。
+//
+// 左列 = 对象（私聊/频道/群组）→ 命令列表 → 只读流程步骤树；加两个固定节点（启动、主页）。
+// 右面板 = 选中步骤的文案覆盖 / 选中按钮的 label 覆盖 / 导航按钮 / 入口 / 启动编排。
+// 顶栏 = 品牌（菜单）选择器 + 已发布 vN + 发布。
+import { afterMutation, api, h, toast } from '../core.js';
 
-let closeHistoryPopover = null;
+// 与后端 `EntryScope` / `OverrideTarget` / `OverrideField` / `OwnerKind` 同值。
+const SCOPES = [
+  { id: 'bot', label: 'BOT 私聊' },
+  { id: 'channel', label: '频道' },
+  { id: 'group', label: '群组' },
+];
+const FIELDS = [
+  { id: 'title', label: '标题', kind: 'step' },
+  { id: 'prompt', label: '正文', kind: 'step' },
+  { id: 'placeholder', label: '输入框提示', kind: 'step' },
+  { id: 'hint', label: '提示', kind: 'step' },
+  { id: 'label', label: '按钮文字', kind: 'button' },
+];
+const OWNER_KINDS = [
+  { id: 'home', label: '主页' },
+  { id: 'start_welcome', label: '启动欢迎' },
+  { id: 'command_step', label: '命令步骤' },
+];
+const ENTRY_KINDS = [
+  { id: 'command_menu', label: '命令菜单' },
+  { id: 'chat_menu_button', label: '菜单按钮' },
+  { id: 'deep_link', label: '深链' },
+  { id: 'start_flow', label: '启动编排' },
+];
 
-function closeHistory() {
-  if (closeHistoryPopover) { const fn = closeHistoryPopover; closeHistoryPopover = null; fn(); }
+const state = {
+  menuId: null,
+  menus: [],
+  commands: [],
+  scope: 'bot',
+  menu: null,
+  overrides: [],
+  navButtons: [],
+  entries: [],
+  startFlow: [],
+  revisions: [],
+  boundBots: [],
+  affectedBots: [],
+  selectedStep: null, // { command, stepId }
+  selectedButton: null, // { id, label, kind, ref }
+};
+
+// ---------------------------------------------------------------------------
+// 小工具
+// ---------------------------------------------------------------------------
+
+const overrideKey = (kind, targetId, field) => `${kind}|${targetId}|${field}`;
+
+function overrideOf(kind, targetId, field) {
+  const hit = state.overrides.find(
+    (o) => o.target_kind === kind && o.target_id === targetId && o.field === field,
+  );
+  return hit ? hit.value : '';
 }
 
-/**
- * 历史浮层（挂在「已发布 vN」状态 chip 下方）：列出 revisions + 「回滚到这一版」。
- * 复用 menu-rev-list / menu-rev-item 样式，外层用 .menu-publish-menu 定位。
- */
-function openHistoryPopover(anchor, onDone) {
-  if (closeHistoryPopover) { closeHistory(); return; }
-  const pop = h('div', { class: 'menu-publish-menu', role: 'dialog', 'aria-label': '发布历史' });
-  const head = h('div', { class: 'menu-publish-menu-head' },
-    h('b', { text: '发布历史' }),
-    h('button', { type: 'button', class: 'btn btn-sm', text: '关闭', onclick: () => closeHistory() }));
-  const list = h('div', { class: 'menu-rev-list' });
-  if (!editorState.revisions.length) list.append(h('div', { class: 'menu-empty', text: '还没有发布过版本。' }));
-  for (const rev of editorState.revisions) {
-    const current = Number(rev.version_no) === Number(editorState.publishedRevision);
-    list.append(h('div', { class: 'menu-rev-item' },
-      h('div', {},
-        h('b', { text: `v${rev.version_no}${current ? '（当前线上）' : ''}` }),
-        h('span', { text: `${rev.note || '未填写说明'} · ${String(rev.published_at || rev.created_at || '').replace('T', ' ').slice(0, 16)}` })),
+async function putOverride(kind, targetId, field, value) {
+  await api(`/api/admin/menus/${state.menuId}/overrides`, {
+    method: 'PUT',
+    body: { target_kind: kind, target_id: targetId, field, value: value ?? '' },
+  });
+  toast(value ? '已保存覆盖' : '已恢复默认');
+  await reload();
+}
+
+/** 可编辑文案字段：默认值（灰字）+ 输入框 + 「恢复默认」。 */
+function copyField(kind, targetId, field, defValue, label) {
+  const cur = overrideOf(kind, targetId, field);
+  const input = h('input', {
+    type: 'text',
+    class: 'input',
+    placeholder: defValue || '（默认）',
+    value: cur,
+    onchange: async (e) => {
+      try {
+        await putOverride(kind, targetId, field, e.target.value.trim());
+      } catch (err) {
+        toast(`保存失败：${err?.message || err}`, 'error');
+      }
+    },
+  });
+  const reset = h('button', {
+    type: 'button',
+    class: 'btn btn-sm',
+    text: '恢复默认',
+    disabled: !cur,
+    onclick: async () => {
+      try {
+        await putOverride(kind, targetId, field, '');
+      } catch (err) {
+        toast(`恢复失败：${err?.message || err}`, 'error');
+      }
+    },
+  });
+  return h('div', { class: 'copy-field' },
+    h('label', { text: label }),
+    input,
+    reset,
+    h('div', { class: 'hint', text: `默认：${defValue || '（空）'}` }));
+}
+
+function stepKindLabel(kind) {
+  switch (kind) {
+    case 'ask': return '输入';
+    case 'choose': return '选择';
+    case 'show': return '展示';
+    case 'call': return '调用';
+    case 'done': return '结束';
+    default: return kind || '';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 数据加载
+// ---------------------------------------------------------------------------
+
+async function loadCommands() {
+  const res = await api('/api/admin/commands');
+  state.commands = Array.isArray(res?.commands) ? res.commands : [];
+}
+
+async function loadMenu(menuId) {
+  const res = await api(`/api/admin/menus/${encodeURIComponent(menuId)}`);
+  state.menuId = Number(menuId);
+  state.menu = res?.menu || null;
+  state.overrides = Array.isArray(res?.overrides) ? res.overrides : [];
+  state.navButtons = Array.isArray(res?.nav_buttons) ? res.nav_buttons : [];
+  state.entries = Array.isArray(res?.entries) ? res.entries : [];
+  state.startFlow = Array.isArray(res?.start_flow) ? res.start_flow : [];
+  state.revisions = Array.isArray(res?.revisions) ? res.revisions : [];
+  state.boundBots = Array.isArray(res?.bound_bots) ? res.bound_bots : [];
+  state.affectedBots = Array.isArray(res?.affected_bots) ? res.affected_bots : [];
+}
+
+async function reload() {
+  if (state.menuId != null) await loadMenu(state.menuId);
+}
+
+// ---------------------------------------------------------------------------
+// 渲染
+// ---------------------------------------------------------------------------
+
+function renderBrandBar(rerender) {
+  const select = h('select', {
+    class: 'select',
+    onchange: async (e) => {
+      const id = Number(e.target.value);
+      if (!id) return;
+      try {
+        await loadMenu(id);
+        state.selectedStep = null;
+        state.selectedButton = null;
+        rerender();
+      } catch (err) {
+        toast(`切换品牌失败：${err?.message || err}`, 'error');
+      }
+    },
+  });
+  select.append(h('option', { value: '', text: '选择品牌…' }));
+  for (const m of state.menus) {
+    select.append(h('option', {
+      value: String(m.id),
+      text: m.brand_name,
+      selected: Number(m.id) === Number(state.menuId),
+    }));
+  }
+  const publishedNo = state.menu?.published_revision;
+  const publishBtn = h('button', {
+    type: 'button',
+    class: 'btn btn-primary',
+    text: '发布',
+    disabled: state.menuId == null,
+    onclick: async () => {
+      try {
+        const res = await api(`/api/admin/menus/${state.menuId}/publish`, {
+          method: 'POST',
+          body: { note: '' },
+        });
+        toast(`已发布 v${res.version_no ?? ''}`);
+        await reload();
+        rerender();
+      } catch (err) {
+        toast(`发布失败：${err?.message || err}`, 'error');
+      }
+    },
+  });
+  return h('div', { class: 'menu-brand-bar' },
+    h('span', { class: 'label', text: '品牌（菜单）' }),
+    select,
+    h('span', { class: 'chip', text: publishedNo ? `已发布 v${publishedNo}` : '未发布' }),
+    h('span', { class: 'grow' }),
+    publishBtn);
+}
+
+function renderScopeTabs(rerender) {
+  const wrap = h('div', { class: 'tabs' });
+  for (const s of SCOPES) {
+    wrap.append(h('button', {
+      type: 'button',
+      class: `tab${state.scope === s.id ? ' active' : ''}`,
+      text: s.label,
+      onclick: () => {
+        state.scope = s.id;
+        state.selectedStep = null;
+        state.selectedButton = null;
+        rerender();
+      },
+    }));
+  }
+  return wrap;
+}
+
+/** 左列：命令列表（只读）→ 步骤树（只读，只有文案/按钮能改）。 */
+function renderCommandTree(rerender) {
+  const list = h('div', { class: 'menu-tree' });
+  const cmds = state.commands.filter((c) => c.scope === state.scope);
+  if (!cmds.length) {
+    list.append(h('div', { class: 'muted', text: '该对象下没有命令。' }));
+    return list;
+  }
+  for (const cmd of cmds) {
+    const open = state.selectedStep?.command === cmd.name;
+    const head = h('button', {
+      type: 'button',
+      class: `tree-command${open ? ' open' : ''}`,
+      text: `/${cmd.name}${cmd.admin_only ? ' · 管理员' : ''}`,
+      title: cmd.description || '',
+      onclick: () => {
+        state.selectedStep = open ? null : { command: cmd.name, stepId: null };
+        state.selectedButton = null;
+        rerender();
+      },
+    });
+    list.append(head);
+    if (!open) continue;
+    const steps = h('div', { class: 'tree-steps' });
+    for (const step of cmd.steps) {
+      const active = state.selectedStep?.stepId === step.id;
+      const row = h('button', {
+        type: 'button',
+        class: `tree-step${active ? ' active' : ''}`,
+        text: `步骤 ${step.id} · ${stepKindLabel(step.kind)}`,
+        onclick: () => {
+          state.selectedStep = { command: cmd.name, stepId: step.id };
+          state.selectedButton = null;
+          rerender();
+        },
+      });
+      steps.append(row);
+    }
+    list.append(steps);
+  }
+  return list;
+}
+
+/** 右面板：选中步骤的文案覆盖 + 按钮 label 覆盖。 */
+function renderStepPanel(rerender) {
+  const sel = state.selectedStep;
+  if (!sel?.stepId) {
+    return h('div', { class: 'muted', text: '从左侧选一条命令，展开它的步骤。' });
+  }
+  const cmd = state.commands.find((c) => c.name === sel.command && c.scope === state.scope);
+  const step = cmd?.steps.find((s) => s.id === sel.stepId);
+  if (!step) return h('div', { class: 'muted', text: '步骤不存在。' });
+  const panel = h('div', { class: 'panel' });
+  panel.append(h('div', { class: 'panel-head' },
+    h('b', { text: `/${cmd.name} · 步骤 ${step.id}（${stepKindLabel(step.kind)}，只读骨架）` })));
+
+  // 文案覆盖字段（只对这些 kind 有意义的字段展示）。
+  for (const f of FIELDS.filter((x) => x.kind === 'step')) {
+    if (f.id === 'placeholder' && step.kind !== 'ask') continue;
+    if (f.id === 'hint' && step.kind !== 'ask') continue;
+    if (f.id === 'prompt' && step.kind === 'call') continue;
+    panel.append(copyField('step', step.id, f.id, step[f.id] || '', f.label));
+  }
+
+  // 步骤上的按钮（Show 步）：改 label。
+  if (step.buttons?.length) {
+    const buttons = h('div', { class: 'step-buttons' });
+    for (const b of step.buttons) {
+      buttons.append(h('div', { class: 'step-button' },
+        h('span', { class: 'badge', text: b.binding_kind === 'url' ? '外链' : '命令' }),
+        h('span', { class: 'ref', text: b.binding_ref }),
+        copyField('button', b.id, 'label', b.label, `按钮 ${b.id} 文字`)));
+    }
+    panel.append(buttons);
+  }
+  // 选择步的选项：改 label。
+  if (step.options?.length) {
+    const options = h('div', { class: 'step-buttons' });
+    for (const o of step.options) {
+      options.append(h('div', { class: 'step-button' },
+        h('span', { class: 'badge', text: '选项' }),
+        h('span', { class: 'ref', text: o.id }),
+        copyField('button', o.id, 'label', o.label, `选项 ${o.id} 文字`)));
+    }
+    panel.append(options);
+  }
+  if (step.kind === 'call' && step.action) {
+    panel.append(h('div', { class: 'hint', text: `调用动作：${step.action}（只读）` }));
+  }
+  // 下一步（只读）。
+  if (step.next) {
+    panel.append(h('div', { class: 'hint', text: `下一步：${step.next}` }));
+  }
+  return panel;
+}
+
+/** 右面板：主页 / 启动欢迎 / 命令步骤的编排按钮（nav_button 表）。 */
+function renderNavButtons(rerender) {
+  const panel = h('div', { class: 'panel' });
+  panel.append(h('div', { class: 'panel-head' }, h('b', { text: '编排按钮（nav_button）' })));
+
+  const ownerFilter = (kind) => state.navButtons.filter((b) => b.owner_kind === kind);
+  for (const owner of OWNER_KINDS) {
+    const rows = ownerFilter(owner.id);
+    const block = h('div', { class: 'nav-owner' }, h('div', { class: 'sub', text: `${owner.label}（${rows.length}）` }));
+    for (const b of rows) {
+      block.append(h('div', { class: 'nav-row' },
+        h('span', { class: 'badge', text: b.binding_kind === 'url' ? '外链' : '命令' }),
+        h('span', { class: 'ref', text: b.binding_ref }),
+        h('input', {
+          type: 'text', class: 'input', value: b.label,
+          onchange: async (e) => {
+            try {
+              await api(`/api/admin/menus/${state.menuId}/nav-buttons/${b.id}`, {
+                method: 'PATCH', body: { label: e.target.value.trim() },
+              });
+              toast('已保存');
+              await reload();
+              rerender();
+            } catch (err) { toast(`保存失败：${err?.message || err}`, 'error'); }
+          },
+        }),
+        h('button', {
+          type: 'button', class: 'btn btn-sm', text: '删除',
+          onclick: async () => {
+            if (!confirm(`删除按钮「${b.label}」？`)) return;
+            try {
+              await api(`/api/admin/menus/${state.menuId}/nav-buttons/${b.id}`, { method: 'DELETE' });
+              toast('已删除');
+              await reload();
+              rerender();
+            } catch (err) { toast(`删除失败：${err?.message || err}`, 'error'); }
+          },
+        })));
+    }
+    // 新增按钮：owner_kind 已定，选绑定类型 + ref + label。
+    const kindSel = h('select', { class: 'select' },
+      h('option', { value: 'command', text: '指向命令' }),
+      h('option', { value: 'url', text: '外链' }));
+    const refInput = h('input', { type: 'text', class: 'input', placeholder: '命令名 或 https://…' });
+    const labelInput = h('input', { type: 'text', class: 'input', placeholder: '按钮文字' });
+    block.append(h('div', { class: 'nav-row' },
+      kindSel, refInput, labelInput,
       h('button', {
-        type: 'button', class: 'btn btn-sm', text: '回滚到这一版', disabled: current,
+        type: 'button', class: 'btn btn-sm btn-primary', text: '添加',
         onclick: async () => {
-          if (!confirm(`确认回滚到 v${rev.version_no}？当前线上菜单会被替换，历史记录会保留。`)) return;
           try {
-            await rollbackMenu(rev.version_no, `回滚到 v${rev.version_no}`);
-            closeHistory();
-            toast(`已回滚到 v${rev.version_no}`);
-            await onDone?.();
-          } catch (e) { toast(`回滚失败：${e?.message || e}`, 'error'); }
+            await api(`/api/admin/menus/${state.menuId}/nav-buttons`, {
+              method: 'POST',
+              body: {
+                owner_kind: owner.id,
+                binding_kind: kindSel.value,
+                binding_ref: refInput.value.trim(),
+                label: labelInput.value.trim(),
+                sort: rows.length + 1,
+              },
+            });
+            toast('已添加');
+            await reload();
+            rerender();
+          } catch (err) { toast(`添加失败：${err?.message || err}`, 'error'); }
+        },
+      })));
+    panel.append(block);
+  }
+  return panel;
+}
+
+/** 右面板：入口（entry 表）+ 启动编排。 */
+function renderEntries(rerender) {
+  const panel = h('div', { class: 'panel' });
+  panel.append(h('div', { class: 'panel-head' }, h('b', { text: '入口（entry）' })));
+
+  for (const kind of ENTRY_KINDS) {
+    const rows = state.entries.filter((e) => e.kind === kind.id);
+    const block = h('div', { class: 'entry-block' }, h('div', { class: 'sub', text: `${kind.label}（${rows.length}）` }));
+    for (const e of rows) {
+      block.append(h('div', { class: 'entry-row' },
+        h('span', { class: 'ref', text: kind.id === 'start_flow' ? '启动序列' : e.ref_id }),
+        h('button', {
+          type: 'button', class: 'btn btn-sm', text: '删除',
+          onclick: async () => {
+            try {
+              await api(
+                `/api/admin/menus/${state.menuId}/entries/${kind.id}?ref=${encodeURIComponent(e.ref_id)}`,
+                { method: 'DELETE' });
+              toast('已删除');
+              await reload();
+              rerender();
+            } catch (err) { toast(`删除失败：${err?.message || err}`, 'error'); }
+          },
+        })));
+    }
+    if (kind.id !== 'start_flow') {
+      const input = h('input', { type: 'text', class: 'input', placeholder: '命令名 / 深链 ref' });
+      block.append(h('div', { class: 'entry-row' }, input,
+        h('button', {
+          type: 'button', class: 'btn btn-sm btn-primary', text: '添加',
+          onclick: async () => {
+            try {
+              await api(`/api/admin/menus/${state.menuId}/entries/${kind.id}`, {
+                method: 'PUT', body: { ref: input.value.trim() },
+              });
+              toast('已添加');
+              await reload();
+              rerender();
+            } catch (err) { toast(`添加失败：${err?.message || err}`, 'error'); }
+          },
+        })));
+    } else {
+      // 启动编排：序列化当前 state.startFlow 到 JSON 提交。
+      block.append(renderStartFlowEditor(rerender));
+    }
+    panel.append(block);
+  }
+  return panel;
+}
+
+/** 启动编排编辑（welcome / command(N) / home，§5.1）。 */
+function renderStartFlowEditor(rerender) {
+  const wrap = h('div', { class: 'start-flow' });
+  const steps = [...state.startFlow];
+  const list = h('div', { class: 'start-flow-list' });
+  steps.forEach((s, i) => {
+    let text = s.kind;
+    if (s.kind === 'command') text = `command(${s.command})`;
+    list.append(h('div', { class: 'start-flow-row' },
+      h('span', { text: `${i + 1}. ${text}` }),
+      h('button', {
+        type: 'button', class: 'btn btn-sm', text: '删',
+        onclick: async () => {
+          const next = steps.filter((_, idx) => idx !== i);
+          await saveStartFlow(next, rerender);
+        },
+      })));
+  });
+  wrap.append(list);
+  // 添加一行：welcome / home / command(N)
+  const kindSel = h('select', { class: 'select' },
+    h('option', { value: 'welcome', text: 'welcome' }),
+    h('option', { value: 'home', text: 'home' }),
+    h('option', { value: 'command', text: 'command' }));
+  const cmdInput = h('input', { type: 'text', class: 'input', placeholder: '命令名（command 时）' });
+  wrap.append(h('div', { class: 'start-flow-row' }, kindSel, cmdInput,
+    h('button', {
+      type: 'button', class: 'btn btn-sm btn-primary', text: '添加步骤',
+      onclick: async () => {
+        const kind = kindSel.value;
+        const next = [...steps];
+        if (kind === 'command') {
+          const name = cmdInput.value.trim();
+          if (!name) { toast('请填命令名', 'error'); return; }
+          next.push({ kind: 'command', command: name });
+        } else {
+          next.push({ kind });
+        }
+        await saveStartFlow(next, rerender);
+      },
+    })));
+  return wrap;
+}
+
+async function saveStartFlow(steps, rerender) {
+  try {
+    await api(`/api/admin/menus/${state.menuId}/entries/start_flow`, {
+      method: 'PUT',
+      body: { ref: JSON.stringify(steps) },
+    });
+    toast('已保存启动编排');
+    await reload();
+    rerender();
+  } catch (err) {
+    toast(`保存失败：${err?.message || err}`, 'error');
+  }
+}
+
+/** 右面板：发布历史（可回滚）。 */
+function renderRevisions(rerender) {
+  const panel = h('div', { class: 'panel' });
+  panel.append(h('div', { class: 'panel-head' }, h('b', { text: '发布历史（revision）' })));
+  if (!state.revisions.length) {
+    panel.append(h('div', { class: 'muted', text: '还没有发布过版本。' }));
+    return panel;
+  }
+  for (const rev of state.revisions) {
+    panel.append(h('div', { class: 'rev-row' },
+      h('b', { text: `#${rev.id}` }),
+      h('span', { text: `${String(rev.published_at || '').replace('T', ' ').slice(0, 16)}` }),
+      h('button', {
+        type: 'button', class: 'btn btn-sm', text: '回滚到此版',
+        onclick: async () => {
+          if (!confirm(`回滚到 #${rev.id}？当前三张表会被替换，历史保留。`)) return;
+          try {
+            await api(`/api/admin/menus/${state.menuId}/rollback`, {
+              method: 'POST', body: { revision_id: rev.id, note: '' },
+            });
+            toast('已回滚');
+            await reload();
+            rerender();
+          } catch (err) { toast(`回滚失败：${err?.message || err}`, 'error'); }
         },
       })));
   }
-  pop.append(head, list);
-  // 定位到 chip 下方；chip 在 .menu-editor-top 里，所以挂 body 用 fixed 更稳
-  const rect = anchor?.getBoundingClientRect?.();
-  pop.style.position = 'fixed';
-  pop.style.top = `${Math.round((rect?.bottom ?? 64) + 6)}px`;
-  pop.style.left = `${Math.round(Math.max(8, Math.min(rect?.left ?? 12, window.innerWidth - 380)))}px`;
-  document.body.append(pop);
-  const onDocDown = (e) => { if (pop.contains(e.target) || e.target === anchor) return; closeHistory(); };
-  const onKey = (e) => { if (e.key === 'Escape') closeHistory(); };
-  const initTimer = setTimeout(() => {
-    document.addEventListener('mousedown', onDocDown, true);
-    document.addEventListener('keydown', onKey, true);
-  }, 0);
-  closeHistoryPopover = () => {
-    clearTimeout(initTimer);
-    pop.remove();
-    document.removeEventListener('mousedown', onDocDown, true);
-    document.removeEventListener('keydown', onKey, true);
-  };
+  return panel;
 }
 
-async function openPublishDialog(onDone) {
-  await flushPendingSave().catch(() => {});
-  const lint = editorState.lint || { errors: [] };
-  const affected = Array.isArray(editorState.affectedBots) ? editorState.affectedBots : [];
-  const modal = h('div', { class: 'menu-modal-backdrop' });
-  const box = h('div', { class: 'menu-modal' });
-  const close = () => modal.remove();
-  const note = h('input', { class: 'input', type: 'text', placeholder: '这次发布改了什么？（可选）' });
-  const errors = lint.errors || [];
-  const issues = errors.length ? h('div', { class: 'menu-issue-list' }) : null;
-  if (issues) for (const e of errors) issues.append(h('div', { class: 'menu-issue', text: `需要修正：${e.message}` }));
-  const publishBtn = h('button', {
-    type: 'button', class: 'btn btn-primary', text: '确认发布', disabled: errors.length > 0,
-    onclick: async () => {
-      try {
-        const res = await publishMenu(note.value.trim());
-        close();
-        toast(`已发布 v${res.revision?.version_no ?? res.revision ?? ''}`);
-        await onDone?.();
-      } catch (e) { toast(`发布失败：${e?.message || e}`, 'error'); }
-    },
-  });
-  const impact = affected.length
-    ? h('div', { class: 'menu-notice', text: `将影响 ${affected.length} 个 BOT：${affected.map((u) => `@${u}`).join(' ')}` })
-    : h('div', { class: 'menu-notice', text: '暂未绑定任何 BOT' });
-  box.append(
-    h('div', { class: 'menu-modal-head' }, h('b', { text: `发布「${editorState.menuName || '品牌'}」菜单` }),
-      h('button', { type: 'button', class: 'btn btn-sm', text: '取消', onclick: close })),
-    impact,
-    h('label', { class: 'menu-field' }, h('span', { class: 'menu-field-label', text: '发布说明' }), note),
-  );
-  if (issues) box.append(issues);
-  box.append(h('div', { class: 'menu-modal-actions' }, publishBtn));
-  modal.append(box);
-  modal.addEventListener('mousedown', (e) => { if (e.target === modal) close(); });
-  document.body.append(modal);
+function renderBoundBots(menu) {
+  const panel = h('div', { class: 'panel' });
+  panel.append(h('div', { class: 'panel-head' }, h('b', { text: '绑定 BOT' })));
+  if (!state.boundBots.length) {
+    panel.append(h('div', { class: 'muted', text: '暂无系统 BOT 绑定这个品牌。' }));
+  } else {
+    panel.append(h('div', { class: 'chip-row', text: state.boundBots.map((u) => `@${u}`).join(' · ') }));
+  }
+  if (state.affectedBots.length > state.boundBots.length) {
+    panel.append(h('div', { class: 'hint', text: `受影响（含克隆）：${state.affectedBots.map((u) => `@${u}`).join(' · ')}` }));
+  }
+  return panel;
 }
 
-function brandNameOf(menu) {
-  return String(menu?.brand_name || menu?.name || '未命名');
+function renderPhone(menu) {
+  // 顶栏 + 品牌三字段（品牌名 / 官方频道 / 菜单按钮文案）。
+  const panel = h('div', { class: 'panel' });
+  panel.append(h('div', { class: 'panel-head' }, h('b', { text: '品牌配置（menus 表）' })));
+  if (!menu) return panel;
+  const fields = [
+    ['brand_name', '品牌名'],
+    ['official_channel', '官方频道'],
+    ['menu_button', '菜单按钮文案'],
+  ];
+  let draft = { ...menu };
+  for (const [key, label] of fields) {
+    panel.append(h('div', { class: 'copy-field' },
+      h('label', { text: label }),
+      h('input', {
+        type: 'text', class: 'input', value: draft[key] || '',
+        onchange: (e) => { draft[key] = e.target.value.trim(); },
+      })));
+  }
+  panel.append(h('div', { class: 'toolbar' },
+    h('button', {
+      type: 'button', class: 'btn btn-primary', text: '保存品牌',
+      onclick: async () => {
+        try {
+          await api(`/api/admin/menus/${state.menuId}/brand`, {
+            method: 'POST',
+            body: { brand_name: draft.brand_name, official_channel: draft.official_channel, menu_button: draft.menu_button },
+          });
+          toast('已保存品牌');
+          await reload();
+        } catch (err) { toast(`保存失败：${err?.message || err}`, 'error'); }
+      },
+    })));
+  return panel;
 }
+
+// ---------------------------------------------------------------------------
+// 入口
+// ---------------------------------------------------------------------------
 
 export async function renderBots() {
-  const pageRoot = h('div', { class: 'menu-editor-page' });
-  try { await loadBotMenu(); }
-  catch (e) { pageRoot.append(h('div', { class: 'menu-empty', text: `加载菜单编排失败：${e?.message || e}` })); return { body: pageRoot, actions: [] }; }
-
-  const top = h('div', { class: 'menu-editor-top' });
-  const workspace = h('div', { class: 'menu-workspace' });
-  const outline = h('aside', { class: 'menu-outline' });
-  const phoneMount = h('div', { class: 'phone-mount' });
-  const phoneStage = h('div', { class: 'phone-stage' }, phoneMount);
-  const inspector = h('aside', { class: 'bot-inspector' });
-  const designer = h('div', { class: 'bot-designer' }, phoneStage, inspector);
-  workspace.append(outline, designer);
-  pageRoot.append(top, workspace);
-
-  // 是否处于「有东西可编辑」的状态：有选中菜单或正在新建
-  function hasSelection() {
-    return Boolean(editorState.menuId) || Boolean(editorState.creatingMenu);
+  const rerender = () => { afterMutation(); };
+  try {
+    const menusRes = await api('/api/admin/menus');
+    state.menus = Array.isArray(menusRes?.menus) ? menusRes.menus : [];
+    await loadCommands();
+  } catch (err) {
+    return {
+      body: h('div', { class: 'error-panel' },
+        h('p', { text: `加载失败：${err?.message || err}` })),
+    };
   }
 
-  function updateTopStatus() {
-    const save = editorState.saving ? '保存中…' : (editorState.hasMenu ? '已自动保存' : '尚未保存');
-    document.querySelectorAll('[data-save-status]').forEach((el) => { el.textContent = save; });
-    const pub = top.querySelector('[data-publish-btn]');
-    if (pub) pub.disabled = !hasSelection() || !editorState.hasMenu;
-  }
-
-  function renderTop() {
-    closeHistory();
-    top.replaceChildren();
-
-    // ---- 品牌名选择器（第一项「未选择」）
-    const menuSelect = h('select', {
-      class: 'input menu-top-select menu-brand-select', 'aria-label': '选择品牌（菜单）',
-      onchange: async (e) => {
-        const raw = e.target.value;
-        if (!raw) {
-          clearMenuSelection();
-          renderAll();
-          refreshPreview();
-          return;
-        }
-        try {
-          await flushPendingSave().catch(() => {});
-          await selectMenu(Number(raw));
-        } catch (err) {
-          toast(`切换品牌失败：${err?.message || err}`, 'error');
-        }
-        renderAll();
-        refreshPreview();
-      },
-    });
-    const noneOpt = h('option', { value: '', text: '未选择' });
-    if (!editorState.menuId) noneOpt.selected = true;
-    menuSelect.append(noneOpt);
-    for (const m of editorState.menus || []) {
-      const o = h('option', { value: String(m.id), text: brandNameOf(m) });
-      if (Number(m.id) === Number(editorState.menuId)) o.selected = true;
-      menuSelect.append(o);
+  // 首次进页：选第一个品牌。
+  if (state.menuId == null) {
+    const first = state.menus[0]?.id;
+    if (first != null) {
+      try { await loadMenu(first); } catch { /* 空菜单也能渲染 */ }
     }
-    if (editorState.menuId) menuSelect.value = String(editorState.menuId);
-
-    const newBtn = h('button', {
-      type: 'button', class: 'btn menu-brand-new', text: '＋', title: '新建品牌（菜单）',
-      'aria-label': '新建品牌',
-      onclick: () => {
-        closeHistory();
-        startCreatingMenu();
-        renderAll();
-      },
-    });
-
-    // ---- 发布状态 chip（点击开历史浮层）
-    const status = editorState.publishedRevision
-      ? h('button', {
-        type: 'button', class: 'menu-publish-state is-published is-clickable',
-        title: '查看发布历史 / 回滚',
-        text: `已发布 v${editorState.publishedRevision} ▾`,
-        onclick: (ev) => openHistoryPopover(ev.currentTarget, async () => {
-          if (!editorState.menuId) return renderAll();
-          await selectMenu(editorState.menuId);
-          renderAll();
-          refreshPreview();
-        }),
-      })
-      : h('span', { class: 'menu-publish-state', text: '尚未发布' });
-    const dirty = (editorState.lint?.ok !== false) && hasSelection()
-      ? h('span', { class: 'menu-dirty-chip', text: '未发布更改' })
-      : null;
-    const saveStatus = h('span', {
-      class: 'menu-autosave', 'data-save-status': '1',
-      text: editorState.saving ? '保存中…' : (editorState.hasMenu ? '已自动保存' : '尚未保存'),
-    });
-
-    const publishBtn = h('button', {
-      type: 'button', class: 'btn btn-primary', 'data-publish-btn': '1', text: '发布',
-      disabled: !hasSelection() || !editorState.hasMenu,
-      onclick: () => openPublishDialog(async () => {
-        if (!editorState.menuId) return;
-        await selectMenu(editorState.menuId);
-        renderAll();
-        refreshPreview();
-      }),
-    });
-
-    // ---- 「预览」组（与选择器分组，不混在一起）
-    const previewModeSel = h('select', {
-      class: 'input menu-top-select', title: '预览版本',
-      'aria-label': '预览版本',
-      onchange: (e) => { editorState.previewMode = e.target.value || 'draft'; refreshPreview(); renderPhonePane(); },
-    }, h('option', { value: 'draft', text: '草稿' }), h('option', { value: 'published', text: '已发布' }));
-    previewModeSel.value = editorState.previewMode || 'draft';
-    const identitySel = h('select', {
-      class: 'input menu-top-select', title: '预览身份',
-      'aria-label': '预览身份',
-      onchange: (e) => {
-        const [uid, name] = e.target.value.split('|');
-        editorState.previewUid = Number(uid) || 0; editorState.previewName = name || '普通用户';
-        refreshPreview(); renderPhonePane();
-      },
-    }, h('option', { value: '0|普通用户', text: '普通用户' }), h('option', { value: '1|测试用户', text: '测试用户' }));
-    identitySel.value = `${editorState.previewUid}|${editorState.previewName}`;
-
-    top.append(
-      h('div', { class: 'menu-top-group menu-top-brand' }, menuSelect, newBtn),
-      h('div', { class: 'menu-top-group' }, status, dirty, saveStatus),
-      h('div', { class: 'menu-top-group menu-top-preview' }, h('span', { class: 'menu-top-label', text: '预览' }), previewModeSel, identitySel),
-      h('div', { class: 'menu-top-group', style: { marginLeft: 'auto' } }, publishBtn),
-    );
-  }
-
-  function treeRow(opts) {
-    const caretBtn = h('button', {
-      type: 'button', class: 'menu-tree-caret', 'aria-label': opts.caret ? (opts.caret.title || '展开') : '无子级',
-      text: opts.caret ? opts.caret.text : '', disabled: !opts.caret, tabindex: '-1',
-      onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); opts.caret?.onClick?.(); },
-      oncontextmenu: (ev) => { ev.preventDefault(); ev.stopPropagation(); },
-    });
-    const row = h('div', {
-      class: `menu-tree-row${opts.active ? ' is-active' : ''}`, role: 'treeitem', tabindex: '0',
-      'aria-expanded': opts.caret ? String(Boolean(opts.expanded)) : null,
-      onclick: () => opts.onClick?.(),
-      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); opts.onClick?.(); } },
-      oncontextmenu: (ev) => { ev.preventDefault(); ev.stopPropagation(); opts.onContextMenu?.(ev); },
-    }, caretBtn, h('span', { class: 'menu-tree-label', text: opts.text }));
-    if (opts.desc) row.append(h('span', { class: 'menu-tree-desc', text: opts.desc }));
-    if (opts.tag) row.append(h('span', { class: 'menu-tree-tag', text: opts.tag }));
-    return row;
-  }
-
-  function renderPageContents(pageId, path, handlers, depth, commandKey, ancestorBranches) {
-    const page = pageById(pageId);
-    if (!page) return null;
-    const view = deriveView();
-    const branch = h('div', { class: 'menu-tree-branch', 'data-depth': depth });
-    branch.append(treeRow({
-      text: '📄正文',
-      active: view.currentPageId === pageId && !view.selectedButtonId,
-      onClick: () => handlers.onSelectPage(pageId),
-      onContextMenu: (ev) => handlers.onTreePageContext(ev, pageId),
-    }));
-    for (const b of buttonsOfPage(pageId)) {
-      const prefix = bindingPrefix(b.binding);
-      const title = `${prefix}${labelOfButton(b)}`;
-      const isPage = b.binding?.kind === 'page';
-      const targetId = isPage ? b.binding.page_id : null;
-      const targetExists = targetId && pageById(targetId);
-      const inPath = targetId && path.includes(targetId);
-      const branchKey = `btn:${b.id}@${path.join('/')}`;
-      const branchPath = [...ancestorBranches, branchKey];
-      const open = Boolean(targetExists) && !inPath && branchIsOpen(branchKey);
-      const row = treeRow({
-        text: title,
-        active: view.selectedButtonId === b.id,
-        tag: b.enabled === false ? '隐藏' : '',
-        caret: targetExists && !inPath ? {
-          text: open ? '▾' : '▸', title: open ? '收起' : '展开',
-          onClick: () => { setBranchPath(commandKey, branchPath, !open); renderAll(); },
-        } : null,
-        expanded: open,
-        onClick: () => handlers.onSelectTreeButton(b.id, { open: isPage }),
-        onContextMenu: (ev) => handlers.onTreeButtonContext(ev, b.id),
-      });
-      attachReorderGesture(row, { key: b.id, pageKey: b.page_id, orientation: 'vertical', ignoreSelector: '.menu-tree-caret', onDrop: (src, dst, placement) => handlers.onMoveButton?.(src, dst, placement) });
-      branch.append(row);
-      if (open) {
-        const child = renderPageContents(targetId, [...path, targetId], handlers, depth + 1, commandKey, branchPath);
-        if (child) {
-          const wrap = h('div', { class: 'menu-tree-children' }, child);
-          branch.append(wrap);
-        }
-      }
+  } else if (!state.menus.some((m) => Number(m.id) === Number(state.menuId))) {
+    state.menuId = state.menus[0]?.id ?? null;
+    state.menu = null;
+    if (state.menuId != null) {
+      try { await loadMenu(state.menuId); } catch { /* ignore */ }
     }
-    return branch;
   }
 
-  function renderOutline() {
-    closeContextMenu();
-    closeHistory();
-    outline.replaceChildren();
-    const tabs = h('div', { class: 'menu-channel-tabs', role: 'tablist' });
-    for (const [key, label] of [['bot', 'BOT'], ['channel', '频道'], ['group', '群组']]) {
-      tabs.append(h('button', {
-        type: 'button', class: `menu-channel-tab${editorState.channelTab === key ? ' is-active' : ''}`, role: 'tab',
-        'aria-selected': String(editorState.channelTab === key), text: label,
-        onclick: () => {
-          setChannel(key);
-          // 切渠道 tab → 同步切到 chat 屏（BOT 页 / 频道页 / 群组页）
-          editorState.phoneScreen = 'chat';
-          renderAll();
-          refreshPreview();
-        },
-      }));
-    }
-    outline.append(tabs);
-    if (!hasSelection()) {
-      outline.append(h('div', { class: 'menu-empty menu-outline-empty', text: '先在左上角选择或新建一个品牌' }));
-      return;
-    }
-    const list = h('div', { class: 'menu-tree', role: 'tree', 'aria-label': '命令与页面树' });
-    const view = deriveView();
-    const commands = commandsForChannel(editorState.channelTab);
-    if (!commands.length) list.append(h('div', { class: 'menu-empty', text: '当前渠道没有菜单命令。' }));
-    for (const cmd of commands) {
-      const pageId = cmd.target?.kind === 'page' ? cmd.target.page_id : null;
-      const page = pageId ? pageById(pageId) : null;
-      const branchKey = `cmd:${editorState.channelTab}:${cmd.command}`;
-      const open = Boolean(page) && branchIsOpen(branchKey);
-      const desc = expandBrandText(cmd.title || '').replace(/\s+/g, ' ').trim();
-      list.append(treeRow({
-        text: `/${cmd.command}`, desc,
-        active: editorState.command === cmd.command && !view.selectedButtonId && (view.currentPageId === pageId || !view.currentPageId),
-        caret: page ? { text: open ? '▾' : '▸', title: open ? '收起命令树' : '展开命令树', onClick: () => { setBranchPath(branchKey, [branchKey], !open); renderAll(); } } : null,
-        expanded: open,
-        onClick: () => handlers.onSelectCommand(cmd.command),
-      }));
-      if (open) {
-        const branch = renderPageContents(pageId, [pageId], handlers, 1, branchKey, [branchKey]);
-        if (branch) list.append(h('div', { class: 'menu-tree-children' }, branch));
-      }
-    }
-    outline.append(list);
-    requestAnimationFrame(() => {
-      const active = outline.querySelector('.menu-tree-row.is-active');
-      active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-    });
-  }
-
-  function renderPhonePane() {
-    const oldChat = phoneMount.querySelector('.phone-chat');
-    const scrollTop = oldChat ? oldChat.scrollTop : 0;
-    renderPhone(phoneMount, handlers);
-    const newChat = phoneMount.querySelector('.phone-chat');
-    if (newChat) newChat.scrollTop = scrollTop;
-    requestAnimationFrame(() => {
-      const selected = phoneMount.querySelector('.phone-kb-btn.is-selected');
-      selected?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-    });
-  }
-
-  function renderInspectorPane() {
-    inspector.replaceChildren();
-    // 未选择 / 新建中 → 空态
-    if (!hasSelection()) {
-      inspector.append(h('div', { class: 'bot-inspector-card empty-inspector' },
-        h('div', { class: 'empty-inspector-title', text: '未选择品牌' }),
-        h('div', { class: 'menu-field-help', text: '请在左上角选择或新建一个品牌；一个菜单就是一个品牌。' })));
-      return;
-    }
-    // 主页 / 头像屏 或 新建中 → 品牌与身份表单
-    if (editorState.phoneScreen === 'profile' || editorState.creatingMenu) {
-      renderBrandSection(inspector, handlers);
-      return;
-    }
-    if (!editorState.doc) {
-      inspector.append(h('div', { class: 'bot-inspector-card empty-inspector' },
-        h('div', { class: 'empty-inspector-title', text: '尚未创建菜单' }),
-        h('button', {
-          type: 'button', class: 'btn btn-primary', text: '新建空白画布',
-          onclick: () => {
-            editorState.doc = emptyDoc(); editorState.hasMenu = true;
-            editorState.currentPageId = null; editorState.selectedButtonId = null; editorState.expandedPaths = {};
-            markChanged(); renderAll();
-          },
-        })));
-      return;
-    }
-    renderInspector(inspector, handlers);
-  }
-
-  function renderAll() {
-    closeHistory();
-    renderTop();
-    renderOutline();
-    renderPhonePane();
-    renderInspectorPane();
-    editorState.onPreview = () => { renderPhonePane(); };
-    updateTopStatus();
-  }
-
-  async function refreshAndRender() {
-    renderAll();
-    await refreshPreview();
-  }
-
-  // Single render scheduler: event handlers submit the parts that changed and one
-  // microtask flushes them in a fixed order instead of hand-chaining rerenderXxx.
-  const pendingRender = new Set();
-  let renderScheduled = false;
-  function scheduleRender(parts = {}) {
-    for (const [key, value] of Object.entries(parts)) if (value) pendingRender.add(key);
-    if (renderScheduled) return;
-    renderScheduled = true;
-    queueMicrotask(() => {
-      renderScheduled = false;
-      const pending = new Set(pendingRender);
-      pendingRender.clear();
-      if (pending.has('top')) renderTop();
-      if (pending.has('outline')) renderOutline();
-      if (pending.has('phone')) renderPhonePane();
-      if (pending.has('inspector')) renderInspectorPane();
-      else if (pending.has('strip')) {
-        const strip = inspector.querySelector('.menu-button-strip-wrap');
-        if (strip) renderButtonStrip(strip, handlers);
-      }
-      updateTopStatus();
-    });
-  }
-
-  const handlers = {
-    rerenderAll: () => renderAll(),
-    rerender: (parts) => scheduleRender(parts),
-    // ---- 品牌 / 手机屏切换
-    onOpenProfile: () => { editorState.phoneScreen = 'profile'; renderAll(); },
-    onBackToChat: () => { editorState.phoneScreen = 'chat'; renderAll(); },
-    onCreateMenu: async () => {
-      const d = editorState.brandDraft || {};
-      try {
-        await createMenu({
-          brand_name: d.brand_name || '',
-          official_channel: d.official_channel || '',
-          menu_button: d.menu_button || '',
-        });
-        toast('品牌已创建');
-        renderAll();
-        await refreshPreview();
-      } catch (e) { toast(`创建失败：${e?.message || e}`, 'error'); }
-    },
-    onSaveBrand: async () => {
-      const d = editorState.brandDraft || {};
-      try {
-        await saveMenuBrand({
-          brand_name: d.brand_name || '',
-          official_channel: d.official_channel || '',
-          menu_button: d.menu_button || '',
-        });
-        toast('品牌已保存');
-        renderAll();
-        await refreshPreview();
-      } catch (e) { toast(`保存失败：${e?.message || e}`, 'error'); }
-    },
-    onRevealPage: async (pageId) => { navigateToPage(pageId); renderAll(); await refreshPreview(); },
-    onSelectCommand: async (command) => {
-      selectCommandPage(command, { channel: editorState.channelTab, expand: false });
-      editorState.phoneScreen = 'chat';
-      renderAll();
-      await refreshPreview();
-    },
-    onSelectPage: async (pageId) => {
-      navigateToPage(pageId);
-      editorState.phoneScreen = 'chat';
-      renderAll();
-      await refreshPreview();
-    },
-    onSelectTreeButton: async (buttonId, opts = {}) => {
-      const b = buttonById(buttonId);
-      if (opts.open && b?.binding?.kind === 'page' && pageById(b.binding.page_id)) {
-        navigateToPage(b.binding.page_id);
-      } else {
-        selectButton(buttonId);
-      }
-      editorState.phoneScreen = 'chat';
-      renderAll();
-      await refreshPreview();
-    },
-    onFocusButton: (buttonId) => {
-      selectButton(buttonId);
-      renderAll();
-    },
-    onSelectButton: async (buttonId) => {
-      selectButton(buttonId);
-      renderAll();
-      await refreshPreview();
-    },
-    onActivateButton: async (buttonId) => {
-      const b = buttonById(buttonId);
-      if (!b) return;
-      if (b.binding?.kind === 'page' && pageById(b.binding.page_id)) {
-        navigateToPage(b.binding.page_id);
-        renderAll();
-        await refreshPreview();
-        return;
-      }
-      selectButton(buttonId);
-      if (b.binding?.kind === 'action') {
-        const out = await previewAction(b.binding.action_id, { pageId: b.page_id });
-        if (out.kind === 'page') {
-          if (out.toast) toast(out.toast);
-        } else if (out.kind === 'toast') toast(out.text || '动作已完成预览。');
-        else if (out.kind === 'prompt') toast(`将提示用户：${out.text || ''}`);
-        else if (out.kind === 'refresh') toast(out.text || '将刷新当前页。');
-        else if (out.kind === 'none') toast(out.text || '该动作运行时将直接响应或提示用户输入。');
-        renderAll();
-        return;
-      }
-      if (b.binding?.kind === 'url') {
-        const u = safeUrl(b.binding.url);
-        if (u) window.open(u, '_blank', 'noopener,noreferrer'); else toast('链接无效');
-        renderAll();
-        return;
-      }
-      renderAll();
-    },
-    onPreviewAction: async (actionId, opts = {}) => {
-      const out = await previewAction(actionId, opts);
-      if (out.kind === 'toast') toast(out.text || '动作已完成预览。');
-      else if (out.kind === 'prompt') toast(`将提示用户：${out.text || ''}`);
-      else if (out.kind === 'refresh') toast(out.text || '已刷新当前页面预览。');
-      else if (out.kind === 'none') toast(out.text || '该动作在预览中不返回页面。');
-      else if (out.kind === 'page' && out.toast) toast(out.toast);
-      renderPhonePane();
-    },
-    onPreviewContinuation: async (pageId, regionKey, inputs) => {
-      const page = await previewContinuation(regionKey, inputs);
-      if (!page) toast('结果区刷新预览不可用。', 'error');
-      renderPhonePane();
-    },
-    onSimulateInput: async (raw) => {
-      if (raw.startsWith('/')) {
-        const name = raw.slice(1).trim().split(/\s+/)[0].toLowerCase();
-        for (const channel of ['bot', 'channel', 'group']) {
-          const cmd = commandsForChannel(channel).find((c) => c.command === name);
-          if (cmd) {
-            selectCommandPage(name, { channel, expand: true });
-            renderAll(); await refreshPreview(); return;
-          }
-        }
-        toast(`未识别的命令 /${name}`); return;
-      }
-      if (raw.startsWith('> ')) {
-        const out = await simulateSearch(raw.slice(2));
-        if (out.page) { renderPhonePane(); return; }
-        toast(out.error ? `搜索预览失败：${out.error}` : '没有可预览的搜索结果。', 'error');
-        return;
-      }
-      const out = await simulateSearch(raw);
-      if (out.page) { renderPhonePane(); return; }
-      toast(out.error ? `搜索预览失败：${out.error}` : '没有可预览的搜索结果。', 'error');
-    },
-    // chat 屏无「返回主屏」按钮；保留 handler 供引用回复等复用（不绑到 UI）
-    onOpenMenuButton: () => toast('Telegram 客户端左下角菜单按钮文案由品牌「菜单按钮文案」决定。'),
-    onCommandContextMenu: (ev, command) => showCommandMenu(ev, command, handlers),
-    onQuoteReply: async (command) => {
-      createReplyPageForCommand(command);
-      renderAll();
-      await refreshPreview();
-    },
-    onContextMenu: (ev, buttonId) => {
-      if (buttonId) return handlers.onPhoneButtonContext(ev, buttonId);
-      const pageId = editorState.currentPageId;
-      if (pageId && pageById(pageId)) showPageCreateMenu(ev, pageId, null, handlers);
-    },
-    onPhoneButtonContext: (ev, buttonId) => {
-      selectButton(buttonId);
-      renderAll();
-      showButtonMenu(ev, buttonId, handlers);
-    },
-    onTreeButtonContext: (ev, buttonId) => {
-      selectButton(buttonId);
-      renderAll();
-      showButtonMenu(ev, buttonId, handlers);
-    },
-    onTreePageContext: (ev, pageId) => {
-      navigateToPage(pageId); renderAll();
-      showPageCreateMenu(ev, pageId, null, handlers);
-    },
-    onCreateButton: async (pageId, anchorId) => {
-      const b = createButton(pageId, anchorId);
-      renderAll();
-      if (b) await refreshPreview();
-    },
-    onCreateVariableButton: async (pageId, key, templateKey, anchorId) => {
-      createVariableButton(pageId, key, templateKey, anchorId);
-      renderAll();
-      await refreshPreview();
-    },
-    onDuplicateButton: async (buttonId) => { duplicateButton(buttonId); renderAll(); await refreshPreview(); },
-    onDeleteButton: async (buttonId) => { removeButton(buttonId); renderAll(); await refreshPreview(); },
-    onToggleHidden: async (buttonId) => { toggleHidden(buttonId); renderAll(); await refreshPreview(); },
-    onMoveButton: async (src, dst, placement) => { moveButton(src, dst, placement); renderAll(); await refreshPreview(); },
-  };
-
-  renderAll();
-  refreshPreview();
-  return { body: pageRoot, actions: [] };
+  const body = h('div', { class: 'menu-orchestrator' });
+  body.append(renderBrandBar(rerender));
+  body.append(h('div', { class: 'menu-layout' },
+    h('div', { class: 'menu-left' },
+      renderScopeTabs(rerender),
+      renderCommandTree(rerender)),
+    h('div', { class: 'menu-right' },
+      renderStepPanel(rerender),
+      renderNavButtons(rerender),
+      renderEntries(rerender),
+      renderRevisions(rerender),
+      renderBoundBots(state.menu),
+      renderPhone(state.menu))));
+  return { body };
 }
