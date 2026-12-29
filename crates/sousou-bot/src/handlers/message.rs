@@ -319,45 +319,21 @@ pub(super) async fn handle_message(
                                         ctx.endpoint.username.trim().trim_start_matches('@'),
                                     );
                             if ctx.owner_tg_uid.is_none() && target_ok {
-                                let page = crate::menu::render_menu_page(
-                                    &ctx, uid.unwrap_or(0), &user_label(&msg), "clone.bot", None,
-                                ).await.unwrap_or_else(|| PageView::new("", "克隆机器人页面暂不可用"));
-                                let (text, kb) = crate::render_frame::page_parts_tracked(
-                                    &ctx,
-                                    &start_actor,
-                                    start_actor.entry_kind,
-                                    &trace,
-                                    page,
+                                // 深链落点走 `/clone` 那条 flow（§5.1 规则 4：payload 优先）。
+                                let uid_v = uid.unwrap_or(0);
+                                crate::handlers::flow_runtime::run_command(
+                                    &bot, &ctx, msg.chat.id, sousou_core::flow::EntryScope::Bot, false,
+                                    uid_v, "clone",
                                 )
-                                .await;
-                                bot.send_message(msg.chat.id, text)
-                                    .parse_mode(ParseMode::Html)
-                                    .disable_link_preview(true)
-                                    .reply_markup(kb)
-                                    .await?;
+                                .await?;
                                 return Ok(());
                             }
                         }
                         _ => {}
                     }
 
-                    let page = start_page_for(&ctx, uid.unwrap_or(0)).await;
-                    let (welcome, kb) = crate::render_frame::page_parts_tracked(
-                        &ctx,
-                        &start_actor,
-                        start_actor.entry_kind,
-                        &trace,
-                        page,
-                    )
-                    .await;
-                    bot.send_message(msg.chat.id, welcome)
-                        .parse_mode(ParseMode::Html)
-                        .reply_markup(kb)
-                        .await?;
-                    let hint = crate::menu::start_hint_text(&ctx).await;
-                    if !hint.trim().is_empty() {
-                        let _ = bot.send_message(msg.chat.id, hint).await;
-                    }
+                    // 深链落点 = 启动编排（§5.1）：同裸 `/start` 的那套。
+                    crate::handlers::flow_runtime::run_start_flow(&bot, &ctx, &msg, uid.unwrap_or(0)).await?;
                     return Ok(());
                 }
             }

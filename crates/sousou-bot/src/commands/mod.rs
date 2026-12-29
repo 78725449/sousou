@@ -13,6 +13,7 @@ pub mod group_member;
 pub mod bot_misc;
 pub mod bot_pages;
 pub mod withdraw;
+pub mod clone;
 
 use std::sync::OnceLock;
 use sousou_core::action::{CommandKind, EntryScope, EntryTarget, EntrypointSpec};

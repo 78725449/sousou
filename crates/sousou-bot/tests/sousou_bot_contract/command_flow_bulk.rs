@@ -291,3 +291,31 @@ fn flow_runtime_handles_only_registered_commands() {
     assert!(!handles(EntryScope::Bot, "warn"), "群命令不该在私聊接管");
     assert!(!handles(EntryScope::Bot, "nope"));
 }
+
+/// S6：`/clone` flow（`Call(bot.clone.help)` → `Done`）——深链落点从旧页面 `clone.bot`
+/// 改成一条命令 + flow（§5.1 规则 4：带 payload 的深链走各自逻辑）。
+#[tokio::test]
+async fn clone_flow_calls_help_action_then_done() {
+    use sousou_bot::commands::clone;
+    use sousou_bot::flows::{call_port, run_first};
+    use sousou_bot::ports::{FakePort, PortCtx, PortRegistry};
+
+    let e = engine();
+    assert_eq!(clone::command().name, "clone");
+    assert_eq!(clone::flow().id, "bot.clone.help");
+    let run = run_first(&e, "clone").expect("clone 有 flow");
+    assert_eq!(
+        run.outcome,
+        FlowOutcome::Call { action: "bot.clone.help".into() }
+    );
+    let mut reg = PortRegistry::new();
+    reg.register(std::sync::Arc::new(FakePort::new(
+        "bot.clone.help",
+        sousou_core::flow::ActionEffect::Read,
+    )));
+    let (run, _) = call_port(&e, &reg, &PortCtx::default(), "clone", "help", &Default::default())
+        .await
+        .expect("端口已注册");
+    assert_eq!(run.outcome, FlowOutcome::Done);
+    assert!(run.finished);
+}
