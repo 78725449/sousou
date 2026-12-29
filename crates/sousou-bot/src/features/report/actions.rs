@@ -1,7 +1,5 @@
 //! Atomic `report.create` action.
 
-use std::collections::BTreeMap;
-
 use sousou_core::action::{
     ActionBindingMode,
     ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
@@ -9,12 +7,12 @@ use sousou_core::action::{
 };
 use sousou_core::ids::ActionId;
 
-use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome, ActionPrompt, ActionRegistry};
+use crate::actions::{ActionEnv, ActionFuture, ActionInput, ActionOutcome, ActionRegistry};
 
 pub const REPORT_CREATE_ID: &str = "report.create";
 
 pub fn register(registry: &mut ActionRegistry) {
-    registry.register_with_input(def(), report_create, Some(report_create_input));
+    registry.register(def(), report_create);
 }
 
 fn def() -> ActionDef {
@@ -34,6 +32,10 @@ fn def() -> ActionDef {
     }
 }
 
+/// 执行 `report.create`：`target` / `reason` 由 flow 的 `Ask` 步送进来。
+///
+/// 旧模型里这里返回 `ActionPrompt` 让动作自己收输入（`PendingActionSession`）；
+/// 新模型输入归 flow（§13 会话只走 Session），缺 `target` 就如实报缺参。
 fn report_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let command_args = input.str("command_args").unwrap_or("").trim();
@@ -43,37 +45,9 @@ fn report_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture
             .unwrap_or((command_args, ""));
         let target = input.str("target").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(cmd_target);
         if target.is_empty() {
-            return ActionOutcome::Prompt(ActionPrompt::new(
-                "🚨 请直接发送举报内容：<code>@违规频道名 举报原因</code>；发送 /cancel 取消。",
-                REPORT_CREATE_ID,
-                "report_target",
-                BTreeMap::new(),
-            ));
+            return ActionOutcome::Toast { text: "⚠️ 缺少举报对象：请在 /report 后按提示发送。".into() };
         }
         let reason = input.str("reason").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(cmd_reason);
-        ActionOutcome::Toast { text: create_report(env, target, reason).await }
-    })
-}
-
-fn report_create_input<'a>(
-    env: &'a ActionEnv<'a>,
-    session: &'a mut sousou_core::action::PendingActionSession,
-    text: &'a str,
-) -> ActionFuture<'a> {
-    Box::pin(async move {
-        let trimmed = text.trim();
-        let (target, reason) = match trimmed.split_once(char::is_whitespace) {
-            Some((t, r)) => (t.trim(), r.trim()),
-            None => (trimmed, ""),
-        };
-        if target.is_empty() {
-            return ActionOutcome::Prompt(ActionPrompt::new(
-                "🚨 请直接发送举报内容：<code>@违规频道名 举报原因</code>；发送 /cancel 取消。",
-                REPORT_CREATE_ID,
-                session.step.clone(),
-                session.partial_inputs.clone(),
-            ));
-        }
         ActionOutcome::Toast { text: create_report(env, target, reason).await }
     })
 }
@@ -107,10 +81,15 @@ mod tests {
         let reward = NoReward;
         let environment = env(&ctx, &reward);
         let registry = crate::compose::registry();
+        // 缺 target → 报缺参（不再返回 Prompt 让动作自收输入）
         let out = registry.execute(REPORT_CREATE_ID, &environment, ActionInput::empty()).await;
-        let ActionOutcome::Prompt(prompt) = out else { panic!("expected prompt, got {out:?}"); };
-        let mut session = prompt.session;
-        let out = registry.handle_input(&environment, &mut session, "@badchan 广告刷屏").await;
+        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        assert!(text.contains("缺少举报对象"), "{text}");
+
+        // flow 的 Ask 步送来的 target/reason 直接可用
+        let out = registry
+            .execute(REPORT_CREATE_ID, &environment, ActionInput::empty().with("target", "@badchan").with("reason", "广告刷屏"))
+            .await;
         let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("感谢反馈"), "{text}");
         assert_eq!(storage.list_reports(None, 10).await.unwrap().len(), 1);

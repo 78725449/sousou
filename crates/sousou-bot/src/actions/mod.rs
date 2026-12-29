@@ -246,21 +246,9 @@ impl ActionRegistry {
         if !issues.is_empty() {
             panic!("invalid action definition {}: {:?}", def.id, issues);
         }
-        if def.binding_mode == ActionBindingMode::Direct
-            && def.input.fields.iter().any(|f| f.required)
-            && input.is_none()
-        {
-            let msg = format!(
-                "Direct action {} declares required inputs but has no input handler",
-                def.id
-            );
-            self.violations.push(ContractViolation::new(
-                "direct_action_requires_input_handler",
-                format!("actions[{}].binding_mode", def.id),
-                msg.clone(),
-            ));
-            panic!("{msg}");
-        }
+        // 旧模型：「Direct 动作有必填输入就必须有 input handler」（动作自收输入）。
+        // 新模型（docs/command-subject-contract.md §13）：输入由 flow 的 `Ask` 步收集、
+        // 经 session 送进 `execute`，动作不再自己 `Prompt` —— 这条约束没有意义了。
         if self.entries.contains_key(def.id.as_str()) {
             panic!("duplicate action id registered: {}", def.id);
         }

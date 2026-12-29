@@ -12,14 +12,14 @@ use sousou_core::safety::SafetySentinel;
 use sousou_crawler::SnowballTarget;
 
 use crate::actions::{
-    ActionEnv, ActionFuture, ActionInput, ActionOutcome, ActionPrompt, ActionRegistry, InspectedChat,
+    ActionEnv, ActionFuture, ActionInput, ActionOutcome, ActionRegistry, InspectedChat,
 };
 
 pub const SUBMIT_CREATE_ID: &str = "submit.create";
 const MAX_TARGETS: usize = 10;
 
 pub fn register(registry: &mut ActionRegistry) {
-    registry.register_with_input(def(), submit_create, Some(submit_create_input));
+    registry.register(def(), submit_create);
 }
 
 fn def() -> ActionDef {
@@ -54,19 +54,10 @@ fn submit_create<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture
                 return ActionOutcome::Toast { text: submit_chat(env, chat_id).await };
             }
         }
-        ActionOutcome::Prompt(ActionPrompt::new(
-            "📥 请发送要收录的群组/频道 <code>@username</code> 或 <code>https://t.me/...</code>；发送 /cancel 取消。",
-            SUBMIT_CREATE_ID, "submit_target", std::collections::BTreeMap::new(),
-        ))
+        ActionOutcome::Toast {
+            text: "⚠️ 缺少收录目标：请在 /submit 后按提示发送。".into(),
+        }
     })
-}
-
-fn submit_create_input<'a>(
-    env: &'a ActionEnv<'a>,
-    _session: &'a mut sousou_core::action::PendingActionSession,
-    text: &'a str,
-) -> ActionFuture<'a> {
-    Box::pin(async move { ActionOutcome::Toast { text: submit_text(env, text).await } })
 }
 
 fn parse_targets(text: &str) -> Vec<String> {
@@ -213,16 +204,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_prompts_then_writes_admission_review_only_outside_preview() {
+    async fn submit_writes_admission_review_only_outside_preview() {
         let (ctx, storage) = test_ctx(false).await;
         let reward = NoReward;
         let channels = FakeChannels { admin: true };
         let environment = env(&ctx, &reward, &channels);
         let registry = crate::compose::registry();
         let out = registry.execute(SUBMIT_CREATE_ID, &environment, ActionInput::empty()).await;
-        let ActionOutcome::Prompt(prompt) = out else { panic!("expected prompt, got {out:?}"); };
-        let mut session = prompt.session;
-        let out = registry.handle_input(&environment, &mut session, "@testchan").await;
+        let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
+        assert!(text.contains("缺少收录目标"), "{text}");
+
+        let out = registry
+            .execute(SUBMIT_CREATE_ID, &environment, ActionInput::empty().with("target", "@testchan"))
+            .await;
         let ActionOutcome::Toast { text } = out else { panic!("expected toast, got {out:?}"); };
         assert!(text.contains("已提交收录申请"), "{text}");
         let peer_id = sousou_core::peer_identity::peer_id_for_username("testchan");
