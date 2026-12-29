@@ -221,3 +221,36 @@ async fn withdraw_flow_asks_two_inputs_then_calls_once() {
     assert_eq!(run.outcome, FlowOutcome::Done);
     assert!(run.finished);
 }
+
+/// S3：`merged_inputs` —— 多步 flow 走到 `Call` 时，把 session 里攒的输入摊平成
+/// action 字段名（step id == 字段名），保证 7 步 adsorder 的 `Call` 能拿到所有值。
+#[test]
+fn merged_inputs_flattens_session_steps_for_call() {
+    use sousou_bot::flows::merged_inputs;
+    let s = sousou_core::flow::store::FlowSession {
+        id: 1,
+        menu_id: 1,
+        revision_id: 1,
+        user_id: 42,
+        chat_id: 42,
+        command: "adsorder".into(),
+        step_id: "submit".into(),
+        data: serde_json::json!({
+            "title": "广告标题",
+            "url": "https://example.com",
+            "keyword": "kw",
+            "match_mode": "broad",
+            "target_chat": "@chan",
+            "content": "文案",
+            "confirm": true,
+            "nested": {"amount": 100}
+        }),
+        status: "active".into(),
+        expires_at: chrono::Utc::now(),
+    };
+    let m = merged_inputs(&s);
+    assert_eq!(m.get("title"), Some(&serde_json::json!("广告标题")));
+    assert_eq!(m.get("match_mode"), Some(&serde_json::json!("broad")));
+    assert_eq!(m.get("amount"), Some(&serde_json::json!(100)), "对象值要展开到顶层");
+    assert_eq!(m.get("confirm"), Some(&serde_json::json!(true)));
+}

@@ -11,7 +11,7 @@ pub mod engine;
 pub mod runner;
 
 pub use engine::{explicit_next, step_outcome, FlowEngine};
-pub use runner::{advance_after_input, all_inputs, apply_run, call_inputs, call_port, is_waiting_step, next_step_for_input, run_first, run_from, step_copy, FlowRun};
+pub use runner::{advance_after_input, all_inputs, apply_run, call_inputs, call_port, is_waiting_step, merged_inputs, next_step_for_input, run_first, run_from, step_copy, FlowRun};
 pub use sousou_core::flow::{
     AskStep, ButtonBinding, CallStep, ChooseStep, CommandCopy, CommandSpec, DoneStep, EntryKind,
     FlowDef, ActionEffect, FlowOutcome, EntryScope, FlowStep, OverrideField, OverrideTarget, OwnerKind,

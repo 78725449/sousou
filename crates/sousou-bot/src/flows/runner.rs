@@ -116,6 +116,31 @@ pub fn store_step_input(session: &mut FlowSession, step_id: &str, input: Value) 
 ///
 /// 端口缺失 → `FlowRun { outcome: Done, finished: true }` 且 `step_id` 保留
 /// （调用方可据此报错）。失败（`failed`）同样返回 `Done`。
+/// 一次 `Call` 的入参：把整条 session 攒下的输入**摊平**成 action 的字段
+/// （`Ask` 存的是 `{ "<step>": <value> }`，但 action 的输入 schema 用字段名，
+/// 例如 `amount` / `address` / `title`——它们正好等于 step id）。
+///
+/// 规则：每个 step 的标量值直接作为同名字段；对象值展开到顶层；
+/// 后写的覆盖先写的（同名字段以较晚的步骤为准）。
+pub fn merged_inputs(session: &FlowSession) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    if let Some(obj) = session.data.as_object() {
+        for (step, val) in obj {
+            match val {
+                Value::Object(inner) => {
+                    for (k, v) in inner {
+                        out.insert(k.clone(), v.clone());
+                    }
+                }
+                other => {
+                    out.insert(step.clone(), other.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
 pub async fn call_port(
     engine: &FlowEngine,
     ports: &PortRegistry,
