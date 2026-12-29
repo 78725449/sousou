@@ -13,3 +13,6 @@ mod command_flow_help;
 
 #[path = "sousou_bot_contract/command_flow_report.rs"]
 mod command_flow_report;
+
+#[path = "sousou_bot_contract/command_flow_ads_order.rs"]
+mod command_flow_ads_order;

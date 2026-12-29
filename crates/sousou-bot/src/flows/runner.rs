@@ -51,6 +51,9 @@ pub fn run_first(engine: &FlowEngine, command: &str) -> Option<FlowRun> {
 ///
 /// `session.data` 形状：`{ "<step_id>": <输入> }`（多步各自一份，互不覆盖）。
 /// 返回「下一步的 outcome」；当前步没有下一步 → `None`。
+///
+/// 若当前步是 **`Choose`**：按选项 id / label 命中该选项的 `next` 走分支
+/// （没命中 → 走 `Choose.next` 或顺序下一步）。
 pub fn advance_after_input(
     engine: &FlowEngine,
     session: &mut FlowSession,
@@ -59,8 +62,42 @@ pub fn advance_after_input(
 ) -> Option<FlowRun> {
     store_step_input(session, step_id, input);
     let command = session.command.clone();
-    let next = engine.next_step_id(&command, step_id)?;
+    let next = next_step_for_input(engine, &command, step_id, session.data.get(step_id))?;
     run_from(engine, &command, &next)
+}
+
+/// 按当前步（尤其 `Choose`）与已存输入决定「下一步去哪」。
+///
+/// - `Choose`：输入 = 选项 id 或 label → 用该选项的 `next`；
+///   没命中 → 用 `Choose.next`（若有），否则顺序下一步。
+/// - 其它步：`next_step_id`（显式 next 或顺序下一步）。
+pub fn next_step_for_input(
+    engine: &FlowEngine,
+    command: &str,
+    step_id: &str,
+    input: Option<&Value>,
+) -> Option<String> {
+    let flow = engine.flow_for_command(command)?;
+    let step = flow.steps.iter().find(|s| s.id() == step_id)?;
+    if let sousou_core::flow::FlowStep::Choose(choose) = step {
+        let picked = input.and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+        if let Some(picked) = picked.as_deref() {
+            if let Some(opt) = choose
+                .options
+                .iter()
+                .find(|o| o.id == picked || o.label == picked)
+            {
+                if let Some(next) = &opt.next {
+                    return Some(next.clone());
+                }
+            }
+        }
+        return choose
+            .next
+            .clone()
+            .or_else(|| engine.next_step_id(command, step_id));
+    }
+    engine.next_step_id(command, step_id)
 }
 
 /// 把某一步的输入写进 `session.data`：`{ "<step_id>": <input> }`。

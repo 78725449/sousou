@@ -7,6 +7,7 @@
 pub mod registry;
 pub mod help;
 pub mod report;
+pub mod ads_order;
 
 use std::sync::OnceLock;
 use sousou_core::action::{CommandKind, EntryScope, EntryTarget, EntrypointSpec};

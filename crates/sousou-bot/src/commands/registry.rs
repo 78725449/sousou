@@ -16,6 +16,7 @@ pub fn commands() -> Vec<CommandSpec> {
     vec![
         crate::commands::help::command(),
         crate::commands::report::command(),
+        crate::commands::ads_order::command(),
     ]
 }
 
@@ -24,6 +25,7 @@ pub fn flows() -> Vec<FlowDef> {
     vec![
         crate::commands::help::flow(),
         crate::commands::report::flow(),
+        crate::commands::ads_order::flow(),
     ]
 }
 
@@ -32,6 +34,7 @@ pub fn copies() -> BTreeMap<String, CommandCopy> {
     let mut out = BTreeMap::new();
     out.insert("help".to_string(), crate::commands::help::copy());
     out.insert("report".to_string(), crate::commands::report::copy());
+    out.insert("adsorder".to_string(), crate::commands::ads_order::copy());
     out
 }
 
@@ -50,7 +53,7 @@ mod tests {
     #[test]
     fn registry_builds_with_the_first_command() {
         let e = engine().expect("注册表必须能构建");
-        assert_eq!(e.commands().count(), 2);
+        assert_eq!(e.commands().count(), 3);
         assert!(e.first_outcome("help").is_some());
         assert!(e.first_outcome("report").is_some());
     }
