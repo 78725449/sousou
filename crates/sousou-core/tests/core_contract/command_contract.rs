@@ -661,3 +661,48 @@ fn no_variable_template_regression() {
         offenders.join("\n")
     );
 }
+
+/// §6 约束 17（2026-12-31 补）：`copy_override` 必须真的被运行期消费。
+///
+/// 之前（S6 迁移后）编排页改覆盖只影响后台显示，真实 Bot 回复是代码默认 ——
+/// `list_copy_overrides` 在 `sousou-bot` 里 0 次调用。守卫锁死三个消费点都在：
+/// - `flow_runtime.rs`（命令屏幕的 step text / 按钮 label）
+/// - `preview.rs`（编排页手机预览）
+/// - `bot_launch.rs`（`/` 命令菜单的 description）
+#[test]
+fn copy_override_has_a_runtime_consumer() {
+    let bot_src = workspace_root().join("crates").join("sousou-bot").join("src");
+    let read = |rel: &str| {
+        std::fs::read_to_string(bot_src.join(rel))
+            .unwrap_or_else(|e| panic!("读不到 {rel}: {e}"))
+    };
+    let runtime = read("handlers/flow_runtime.rs");
+    let preview = read("handlers/preview.rs");
+    let launch = read("handlers/bot_launch.rs");
+
+    // 三个消费点都必须出现在代码里（不是注释）。
+    for (name, text) in [
+        ("flow_runtime", &runtime),
+        ("preview", &preview),
+        ("bot_launch", &launch),
+    ] {
+        let code = code_lines(text);
+        assert!(
+            code.iter().any(|l| l.contains("list_copy_overrides") || l.contains("flow_overrides::")),
+            "{name} 必须消费 copy_override（否则编排页的覆盖对真实 Bot 无效，§3）"
+        );
+    }
+    // 共用实现（纯函数）在 flow_overrides.rs：step_text / button_label / command_description。
+    let helpers = read("handlers/flow_overrides.rs");
+    for f in ["fn step_text", "fn button_label", "fn command_description"] {
+        assert!(helpers.contains(f), "flow_overrides.rs 缺 `{f}`");
+    }
+    assert!(
+        runtime.contains("flow_overrides::step_text"),
+        "屏幕正文必须走 flow_overrides::step_text（覆盖 + 代码默认）"
+    );
+    assert!(
+        runtime.contains("brand.expand"),
+        "渲染后的文案必须经 Brand::expand 展开 {{品牌}} 占位符"
+    );
+}

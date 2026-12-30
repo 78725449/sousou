@@ -282,7 +282,8 @@ start_flow[menu_id] = [ Step, Step, ... ]
 | 14 | `callback_data` 只能由运行时令牌生成 | `callback_data_only_via_token` | 同上 | ✅ 步骤 10 |
 | 15 | 发布前校验覆盖键（拒绝发布） | 不是守卫：**运行时**，`publish` 接口里 | `console/menu.rs` | ✅ 步骤 8 |
 | 16 | 裸 `/start` 走 `start_flow`；payload 优先 | scenario 测试（不是静态守卫） | `tests/` | ✅ 步骤 2 |
-| 17 | 变量模板链不回来（`VariableDef` / `ActionBindingMode` / `body_template` 等） | `no_variable_template_regression` | `command_contract.rs` | ✅ 2026-12-30 |
+| 17 | 变量模板链不回来（`VariableDef` / `ActionBindingMode` / `body_template` 等） | `no_variable_template_regression` | `command_contract.rs` |
+| 18 | `copy_override` 必须真被运行期消费（`flow_runtime` / `preview` / `bot_launch` 三处 + `flow_overrides.rs` 纯函数 + `Brand::expand`） | `copy_override_has_a_runtime_consumer` | `command_contract.rs`（2026-12-31） | ✅ 2026-12-30 |
 | 1–4 | 编译期四条（flow 注册 / 无 TG 类型 / effect 声明 / 中性结果） | 前两条 = **编译期**；后两条 = scenario + `ActionEffect` 枚举 | — | ✅ 步骤 1–3 |
 
 **怎样算「真的落地」**（三条缺一不可）：
@@ -290,7 +291,7 @@ start_flow[menu_id] = [ Step, Step, ... ]
 2. **CI 会跑**：`workspace` job 的 `Architecture guard tests (core_contract)` 步骤已覆盖（无需新 job）；
 3. **违规会红**：有 `stale` 检查（白名单只减不增）——修好了忘删白名单也要红。
 
-**`core_contract` 当前 38 条**（2026-12-30 实测：删 1 条 MenuDoc 测试 + 新增 7 条守卫 + 版本号守卫 + 中性结果守卫；同日退役变量模板链：删 1 条 `VariableDef` 测试、删 `producer_requires_data_output` 测试、新增 `no_variable_template_regression` 守卫；同日再退役「命令入口表」旧形状：删 `stage9_contract.rs` 的 1 条 entrypoint 测试，禁词并入 `no_page_concept_regression`）。
+**`core_contract` 当前 39 条**（2026-12-30 实测：删 1 条 MenuDoc 测试 + 新增 7 条守卫 + 版本号守卫 + 中性结果守卫；同日退役变量模板链：删 1 条 `VariableDef` 测试、删 `producer_requires_data_output` 测试、新增 `no_variable_template_regression` 守卫；同日再退役「命令入口表」旧形状：删 `stage9_contract.rs` 的 1 条 entrypoint 测试，禁词并入 `no_page_concept_regression`）。
 
 ## 7. 开发一条命令（7 步）
 
