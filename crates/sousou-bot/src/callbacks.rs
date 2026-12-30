@@ -91,6 +91,26 @@ pub(crate) async fn handle_callback(
         let _ = bot.answer_callback_query(q.id.clone()).await;
         return Ok(());
     }
+    if let Some(rest) = data.strip_prefix("o:") {
+        // `Choose` 步的选项按钮（`o:<option_id>`）：把选项 id 喂回当前 session 的这一步。
+        let chat_id = q
+            .regular_message()
+            .map(|m| m.chat.id)
+            .unwrap_or(ChatId(q.from.id.0 as i64));
+        let uid = q.from.id.0 as i64;
+        let handled =
+            crate::handlers::flow_runtime::handle_choice_callback(&bot, &ctx, chat_id, uid, rest).await?;
+        if handled {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+        } else {
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text("按钮已失效，请重新打开命令。")
+                .show_alert(true)
+                .await;
+        }
+        return Ok(());
+    }
     if let Some(rest) = data.strip_prefix("mi:") {
         return crate::handlers::action_runtime::execute_interaction_callback(&bot, &q, &ctx, rest).await;
     }

@@ -93,7 +93,7 @@
 
 ## TD-021 能力插件三契约的差距（①声明 / ②窄端口 / ③单向装配）
 
-- **状态**：进行中（2026-12-27）
+- **状态**：✅ 主体完成（2026-12-30：① ② ③ ④ ⑤ 全部落地）；剩 ③b（域子 trait 收窄）为 ⏳ 可选、未做
 - **位置**：`crates/sousou-bot/src/features/`、`crates/sousou-bot/src/context.rs`、`crates/sousou-bot/src/actions/`
 - **背景**：`docs/code-quality-standard.md` §3.6 新增「能力插件三契约」。目标形态：能力 = 声明 + 窄端口 + 中性结果。
 
@@ -104,7 +104,7 @@
 | ③ 窄端口 | `CapabilityContext::storage()` 新增为能力层唯一存储入口；features 里 `ctx.engine()` 从 64 → 2 处（只剩 `search()` / `build_peer_preview_for`）；守卫 `features_do_not_reach_through_engine`（白名单 2 文件，只减不增） | ✅ 2026-12-27 |
 | ③b 域子 trait | `StorageRepository` 已拆成 21 个域子 trait（另一窗口 `traits/storage/*`）；trait upcasting 实测可用（rustc 1.100），后续可让 `ctx.storage()` 返回具体域 trait | ⏳ 可选 |
 | ④ 中性结果 | `ActionOutcome` 重定形为中性变体（`Notice` / `NoticeThenPage` / `ReplaceText` / `DirectMessage`；删 `Toast` / `ToastThenPage` / `EditText` / `PrivateText` / `EditPromptText`）；投递在 `handlers/action_delivery.rs`；守卫 `features_do_not_produce_telegram_shaped_outcomes` | ✅ 2026-12-30 |
-| ⑤ 会话字段抽象 | 2026-12-30 已删旧页面字段（`page_id` / `button_id` / `origin_page_id` / `origin_region_key` + `InteractionPayload` 的 3 个 origin 字段，零读取）；剩 `chat_id` / `in_private_chat` / `message_id` / `reply_to_*` 仍暴露给 features | 🟡 部分（旧页面字段已清） |
+| ⑤ 会话字段抽象 | 2026-12-30 已删旧页面字段（`page_id` / `button_id` / `origin_page_id` / `origin_region_key` + `InteractionPayload` 的 3 个 origin 字段，零读取）。**同日修 flow 路径回归**：`PortCtx` 新增 `message_id` / `reply_to_message_id` / `reply_to_user_id` / `display_name` / `command_args`（纯值，非 TG 对象），`flow_runtime::MessageCtx` 从 `/xxx` 那条 `Message` 提取并逐次填进 `PortCtx` → `EnvArgs`；`command_args` 进 `ActionInput.values["command_args"]`（`/warn 123`、`/s 关键词` 恢复可用）；`/del` 等「回复某条消息」恢复可用。剩 `chat_id` / `in_private_chat` 仍是 session 列（群管定位群要用，保持现状） | ✅ 2026-12-30 |
 
 - **关联**：`docs/code-quality-standard.md` §3.6（能力插件三契约）、`docs/backend-layering-contract.md` §4.7。
 

@@ -65,9 +65,10 @@ fn outcome_to_result(out: ActionOutcome) -> PortResult {
             PortResult::ok(data)
         }
         ActionOutcome::Page(page) => {
-            data.insert("title".into(), Value::from(page.title));
-            data.insert("body".into(), Value::from(page.body));
-            PortResult::ok(data)
+            data.insert("title".into(), Value::from(page.title.clone()));
+            data.insert("body".into(), Value::from(page.body.clone()));
+            // 整屏（含按钮行）原样带走——`data` 只够拍平文本，`rows` 会丢。
+            PortResult::ok(data).with_screen(page)
         }
         ActionOutcome::Notice { text } => {
             data.insert("notice".into(), Value::from(text));
@@ -75,9 +76,9 @@ fn outcome_to_result(out: ActionOutcome) -> PortResult {
         }
         ActionOutcome::NoticeThenPage { text, page } => {
             data.insert("notice".into(), Value::from(text));
-            data.insert("title".into(), Value::from(page.title));
-            data.insert("body".into(), Value::from(page.body));
-            PortResult::ok(data)
+            data.insert("title".into(), Value::from(page.title.clone()));
+            data.insert("body".into(), Value::from(page.body.clone()));
+            PortResult::ok(data).with_screen(page)
         }
         ActionOutcome::ReplaceText(t) => {
             data.insert("text".into(), Value::from(t));
@@ -108,6 +109,26 @@ fn outcome_to_result(out: ActionOutcome) -> PortResult {
     }
 }
 
+/// 把 flow 的 `inputs` 变成动作的 `ActionInput`，并补上斜杠命令的参数原文。
+///
+/// 斜杠命令后的参数原文（`/warn 123` → `command_args = "123"`）：动作的
+/// `input.str("command_args")` 读它（`/s 关键词`、`/warn 123`、`/report x y`）。
+/// flow 的 Ask 步用 `inputs`（字段名 = step id），这里只补「命令参数」这一路；
+/// `inputs` 里已有 `command_args` 时不覆盖（Ask 的输入优先）。
+fn build_action_input(inputs: &BTreeMap<String, Value>, command_args: &str) -> ActionInput {
+    let mut input = ActionInput::empty();
+    for (k, v) in inputs {
+        input.values.insert(k.clone(), v.clone());
+    }
+    if !command_args.trim().is_empty() {
+        input
+            .values
+            .entry("command_args".to_string())
+            .or_insert_with(|| Value::from(command_args.to_string()));
+    }
+    input
+}
+
 #[async_trait]
 impl ActionPort for RegistryActionPort {
     fn action_id(&self) -> &str {
@@ -119,10 +140,7 @@ impl ActionPort for RegistryActionPort {
     }
 
     async fn call(&self, pctx: &PortCtx, inputs: &BTreeMap<String, Value>) -> PortResult {
-        let mut input = ActionInput::empty();
-        for (k, v) in inputs {
-            input.values.insert(k.clone(), v.clone());
-        }
+        let input = build_action_input(inputs, &pctx.command_args);
         let registry = crate::compose::registry();
         let Some(_) = registry.get(&self.action_id) else {
             return PortResult::failed();
@@ -136,12 +154,13 @@ impl ActionPort for RegistryActionPort {
         let moderation = TgModeration { bot };
         let args = EnvArgs {
             uid: pctx.user_id,
-            display_name: "",
+            display_name: &pctx.display_name,
             chat_id: Some(pctx.chat_id),
             in_private_chat: pctx.in_private_chat,
             channel_ops: Some(&channel_ops),
-            message_id: None,
-            reply_to_message_id: None,
+            message_id: pctx.message_id,
+            reply_to_message_id: pctx.reply_to_message_id,
+            reply_to_user_id: pctx.reply_to_user_id,
             moderation: Some(&moderation),
         };
         let aenv = env(&self.ctx_rt, &reward, args);
@@ -186,6 +205,20 @@ mod tests {
         let r = outcome_to_result(ActionOutcome::Page(PageView::new("标题", "正文")));
         assert_eq!(r.get("title"), Some(&Value::from("标题")));
         assert_eq!(r.get("body"), Some(&Value::from("正文")));
+        // 2026-12-30：整屏（含按钮行）原样带走，不再只留 title/body 拍平文本。
+        let screen = r.screen.as_ref().expect("Page 应带 screen");
+        assert_eq!(screen.text(), "正文");
+    }
+
+    /// 2026-12-30：`Page` 的按钮行不能丢——`PortResult.screen` 带完整 `PageView`。
+    #[test]
+    fn page_outcome_keeps_its_button_rows_in_screen() {
+        let page = PageView::new("标题", "正文")
+            .row(vec![crate::page_view::ButtonSpec::callback("点我", "c:help")]);
+        let r = outcome_to_result(ActionOutcome::Page(page));
+        let screen = r.screen.as_ref().expect("Page 应带 screen");
+        assert_eq!(screen.rows.len(), 1, "按钮行被拍平丢掉了");
+        assert_eq!(screen.rows[0][0].text, "点我");
     }
 
     #[test]
@@ -202,6 +235,22 @@ mod tests {
         });
         assert_eq!(r.get("refresh"), Some(&Value::from("body")));
         assert_eq!(r.get("text"), Some(&Value::from("刷新")));
+    }
+
+    /// 2026-12-30：斜杠命令的参数原文进 `ActionInput.command_args`
+    /// （`/warn 123` / `/s 关键词` / `/report x y` 靠它）；空参数不写。
+    #[test]
+    fn command_args_reach_the_action_input() {
+        let i = build_action_input(&BTreeMap::new(), "123");
+        assert_eq!(i.str("command_args"), Some("123"));
+        // 空白 → 不写（动作看到的是「没给参数」）。
+        let i = build_action_input(&BTreeMap::new(), "   ");
+        assert_eq!(i.str("command_args"), None);
+        // Ask 步已经给了同名字段 → 不覆盖。
+        let mut inputs = BTreeMap::new();
+        inputs.insert("command_args".to_string(), Value::from("from_ask"));
+        let i = build_action_input(&inputs, "from_slash");
+        assert_eq!(i.str("command_args"), Some("from_ask"));
     }
 
     #[test]

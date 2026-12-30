@@ -72,7 +72,20 @@ pub async fn try_handle_command(
     name: &str,
 ) -> Result<bool, teloxide::RequestError> {
     let scope = scope_for_chat(&msg.chat);
-    run_command(bot, ctx, msg.chat.id, scope, msg.chat.is_group(), uid, name).await
+    let mctx = MessageCtx::from_message(msg, Some(name));
+    run_command_with(
+        bot,
+        ctx,
+        CommandCall {
+            chat_id: msg.chat.id,
+            scope,
+            is_group: msg.chat.is_group(),
+            uid,
+            name,
+            mctx,
+        },
+    )
+    .await
 }
 
 /// 在指定 chat/scope 里跑一条命令（`c:` 回调与 `/xxx` 共用）。
@@ -85,6 +98,31 @@ pub async fn run_command(
     uid: i64,
     name: &str,
 ) -> Result<bool, teloxide::RequestError> {
+    run_command_with(
+        bot,
+        ctx,
+        CommandCall { chat_id, scope, is_group, uid, name, mctx: MessageCtx::default() },
+    )
+    .await
+}
+
+/// 一次命令调用的全部入参（§5.3 T4：8 个位置参数收 struct，不写 `#[allow]`）。
+struct CommandCall<'a> {
+    chat_id: ChatId,
+    scope: EntryScope,
+    is_group: bool,
+    uid: i64,
+    name: &'a str,
+    mctx: MessageCtx,
+}
+
+/// 同 [`run_command`]，额外带本次调用的消息上下文（`/xxx` 那条消息的 id/回复/参数）。
+async fn run_command_with(
+    bot: &TgBot,
+    ctx: &Ctx,
+    call: CommandCall<'_>,
+) -> Result<bool, teloxide::RequestError> {
+    let CommandCall { chat_id, scope, is_group, uid, name, mctx } = call;
     if !handles(scope, name) {
         return Ok(false);
     }
@@ -119,7 +157,7 @@ pub async fn run_command(
     };
     apply_run(&mut session, &run);
     let _ = store.update(&session).await;
-    drive(bot, ctx, chat_id, &store, &mut session, run).await?;
+    drive(bot, ctx, chat_id, &store, &mut session, run, &mctx).await?;
     Ok(true)
 }
 
@@ -144,6 +182,36 @@ pub async fn handle_command_callback(
     run_command(bot, ctx, chat_id, scope, is_group, uid, command).await
 }
 
+/// 按钮 `o:<option_id>` 回调：`Choose` 步的选项被点了 → 把它当作这一步的答案。
+///
+/// 只有当该用户在这个 chat 里有一条停在 `Choose` 的 active session 才吃；
+/// 否则返回 `Ok(false)`（调用方回「按钮已失效」）。
+pub async fn handle_choice_callback(
+    bot: &TgBot,
+    ctx: &Ctx,
+    chat_id: ChatId,
+    uid: i64,
+    option_id: &str,
+) -> Result<bool, teloxide::RequestError> {
+    let store = session_store(ctx);
+    let Some(mut session) = store.active(uid, chat_id.0).await.ok().flatten() else {
+        return Ok(false);
+    };
+    let Some(FlowOutcome::Choose { .. }) = outcome_of(&session.command, &session.step_id) else {
+        return Ok(false);
+    };
+    let step_id = session.step_id.clone();
+    let input = serde_json::Value::from(option_id.to_string());
+    let Some(run) = advance(&mut session, &step_id, input) else {
+        return Ok(false);
+    };
+    apply_run(&mut session, &run);
+    let _ = store.update(&session).await;
+    let mctx = MessageCtx::default();
+    drive(bot, ctx, chat_id, &store, &mut session, run, &mctx).await?;
+    Ok(true)
+}
+
 /// 从当前 outcome 继续推进：`Show` 发屏；`Call` 调端口再推进；
 /// 落在 `Ask` / `Choose` 就停下等输入；`Done` 收尾。
 async fn drive(
@@ -153,6 +221,7 @@ async fn drive(
     store: &FlowSessionStore,
     session: &mut sousou_core::flow::store::FlowSession,
     mut run: FlowRun,
+    mctx: &MessageCtx,
 ) -> Result<(), teloxide::RequestError> {
     let command = session.command.clone();
     // 端口注册表：每个请求构造一次（把 ctx 与 bot 绑进去）。
@@ -160,12 +229,16 @@ async fn drive(
         std::sync::Arc::new(ctx.clone()),
         bot.clone(),
     );
+    // 上一次 `Call` 已经把结果发出去 → 收尾的 `Done` 不再重复发「完成」文案。
+    let mut sent_by_call = false;
     loop {
         match &run.outcome {
             FlowOutcome::Done => {
-                let screen = screen_for_run(&command, &run);
-                if !screen.text.trim().is_empty() {
-                    send_screen(bot, chat_id, screen).await?;
+                if !sent_by_call {
+                    let screen = screen_for_run(&command, &run);
+                    if !screen.text.trim().is_empty() {
+                        send_screen(bot, chat_id, screen).await?;
+                    }
                 }
                 return Ok(());
             }
@@ -187,7 +260,7 @@ async fn drive(
             }
             FlowOutcome::Call { .. } => {
                 let inputs = call_inputs_of(session);
-                let pctx = port_ctx(session);
+                let pctx = port_ctx_with(session, mctx);
                 let Some((next_run, result)) =
                     crate::flows::call_port(engine(), &ports, &pctx, &command, &run.step_id, &inputs)
                         .await
@@ -198,6 +271,11 @@ async fn drive(
                 };
                 if result.failed {
                     bot.send_message(chat_id, "⚠️ 操作失败，请稍后重试。").await?;
+                } else {
+                    // `Call` 的结果要真的发出去（2026-12-30 修：此前 `result` 被丢弃，
+                    // 命令只显示「正在查询…」/「完成」）。优先整屏 `PageView`（含按钮行），
+                    // 否则退回 notice / text 这些拍平后的 data 字段。
+                    sent_by_call = send_port_result(bot, chat_id, &result).await?;
                 }
                 run = next_run;
                 apply_run(session, &run);
@@ -249,7 +327,8 @@ pub async fn try_advance_with_input(
     };
     apply_run(&mut session, &run);
     let _ = store.update(&session).await;
-    drive(bot, ctx, msg.chat.id, &store, &mut session, run).await?;
+    let mctx = MessageCtx::from_message(msg, None);
+    drive(bot, ctx, msg.chat.id, &store, &mut session, run, &mctx).await?;
     Ok(true)
 }
 
@@ -273,16 +352,31 @@ fn screen_for_run(command: &str, run: &FlowRun) -> Screen {
         })
         .unwrap_or_default();
     let mut buttons = Vec::new();
-    // 该步若是 Show 且带骨架按钮，转成屏幕按钮（§2：只指向命令/外链）。
     if let Some(flow) = engine().flow_for_command(command) {
-        if let Some(FlowStep::Show(show)) = flow.steps.iter().find(|s| s.id() == run.step_id) {
-            for b in &show.buttons {
-                buttons.push(crate::render::ScreenButton {
-                    id: b.id.clone(),
-                    label: b.label.clone(),
-                    binding: b.binding.clone(),
-                });
+        match flow.steps.iter().find(|s| s.id() == run.step_id) {
+            // Show：骨架按钮（§2：只指向命令/外链）。
+            Some(FlowStep::Show(show)) => {
+                for b in &show.buttons {
+                    buttons.push(crate::render::ScreenButton {
+                        id: b.id.clone(),
+                        label: b.label.clone(),
+                        binding: b.binding.clone(),
+                        choice: None,
+                    });
+                }
             }
+            // Choose：每个选项一个按钮（回调 `o:<option_id>`，点了就是这一步的答案）。
+            Some(FlowStep::Choose(choose)) => {
+                for o in &choose.options {
+                    buttons.push(crate::render::ScreenButton {
+                        id: o.id.clone(),
+                        label: o.label.clone(),
+                        binding: sousou_core::flow::ButtonBinding::Command { command: String::new() },
+                        choice: Some(o.id.clone()),
+                    });
+                }
+            }
+            _ => {}
         }
     }
     Screen { text, buttons }
@@ -303,6 +397,37 @@ async fn send_screen(
     Ok(())
 }
 
+/// 把 `Call` 的结果发出去（中性 → Telegram 的唯一出口在 `render`）。
+///
+/// 优先级：整屏 `PageView`（`ActionOutcome::Page` / `NoticeThenPage`）> `notice` > `text`。
+/// 都没有 → 什么也不发（`Ack` / 纯数据动作由下一步 `Done` 的文案收尾）。
+async fn send_port_result(
+    bot: &TgBot,
+    chat_id: ChatId,
+    result: &crate::ports::PortResult,
+) -> Result<bool, teloxide::RequestError> {
+    let mut sent = false;
+    if let Some(notice) = result.data.get("notice").and_then(|v| v.as_str()) {
+        bot.send_message(chat_id, notice).parse_mode(ParseMode::Html).await?;
+        sent = true;
+    }
+    if let Some(page) = result.screen.clone() {
+        let (text, kb) = crate::render_frame::page_parts_from_view(page);
+        bot.send_message(chat_id, text)
+            .parse_mode(ParseMode::Html)
+            .reply_markup(kb)
+            .await?;
+        return Ok(true);
+    }
+    if !sent {
+        if let Some(text) = result.data.get("text").and_then(|v| v.as_str()) {
+            bot.send_message(chat_id, text).parse_mode(ParseMode::Html).await?;
+            sent = true;
+        }
+    }
+    Ok(sent)
+}
+
 /// 一次 `Ask`/`Choose` 的输入 → 推进流程（供后续步骤接上「等下一条消息」）。
 pub fn advance(
     session: &mut sousou_core::flow::store::FlowSession,
@@ -317,7 +442,49 @@ pub fn call_inputs_of(session: &sousou_core::flow::store::FlowSession) -> BTreeM
     merged_inputs(session)
 }
 
-/// `PortCtx`（从 session 派生，§13.2）。
+/// 本次命令调用的**消息上下文**（从触发那条 Telegram `Message` 提的纯值）。
+///
+/// 它是 `PortCtx` 的一半（另一半是 session 的列）；由 `try_handle_command` /
+/// `try_advance_with_input` 提一次、传给 `drive`，每次 `Call` 填进 `PortCtx`。
+/// 只有数字/字符串，不含 Telegram 对象（§6 约束 2）。
+#[derive(Debug, Clone, Default)]
+pub struct MessageCtx {
+    pub message_id: Option<i32>,
+    pub reply_to_message_id: Option<i32>,
+    pub reply_to_user_id: Option<i64>,
+    pub display_name: String,
+    pub command_args: String,
+}
+
+impl MessageCtx {
+    /// 从一条 Telegram `Message` 提取（`name` = 斜杠命令名，用于切参数）。
+    fn from_message(msg: &Message, name: Option<&str>) -> Self {
+        let reply = msg.reply_to_message();
+        Self {
+            message_id: Some(msg.id.0),
+            reply_to_message_id: reply.map(|m| m.id.0),
+            reply_to_user_id: reply.and_then(|m| m.from.as_ref()).map(|u| u.id.0 as i64),
+            display_name: crate::handlers::user_label(msg),
+            command_args: name
+                .and_then(|n| crate::handlers::command_args(msg.text().unwrap_or(""), &format!("/{n}")))
+                .unwrap_or("")
+                .to_string(),
+        }
+    }
+}
+
+/// `PortCtx`（从 session 派生，§13.2）+ 本次调用的消息上下文。
+pub fn port_ctx_with(session: &sousou_core::flow::store::FlowSession, m: &MessageCtx) -> PortCtx {
+    let mut c = PortCtx::from_session(session);
+    c.message_id = m.message_id;
+    c.reply_to_message_id = m.reply_to_message_id;
+    c.reply_to_user_id = m.reply_to_user_id;
+    c.display_name = m.display_name.clone();
+    c.command_args = m.command_args.clone();
+    c
+}
+
+/// `PortCtx`（从 session 派生，§13.2；不含消息上下文——测试/无消息场景用）。
 pub fn port_ctx(session: &sousou_core::flow::store::FlowSession) -> PortCtx {
     PortCtx::from_session(session)
 }

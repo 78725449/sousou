@@ -160,6 +160,8 @@ pub(crate) struct EnvArgs<'a> {
     pub channel_ops: Option<&'a dyn actions::ChannelOpsPort>,
     pub message_id: Option<i32>,
     pub reply_to_message_id: Option<i32>,
+    /// 被回复消息的发送者 uid（群管「回复目标」路径）。`None` = 没有回复。
+    pub reply_to_user_id: Option<i64>,
     pub moderation: Option<&'a dyn actions::GroupModerationPort>,
 }
 
@@ -176,7 +178,7 @@ pub(crate) fn env<'a>(
         in_private_chat: args.in_private_chat,
         message_id: args.message_id,
         reply_to_message_id: args.reply_to_message_id,
-        reply_to_user_id: None,
+        reply_to_user_id: args.reply_to_user_id,
         reward,
         channel_ops: args.channel_ops,
         moderation: args.moderation,

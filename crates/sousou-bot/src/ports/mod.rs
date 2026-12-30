@@ -18,15 +18,24 @@ pub struct PortResult {
     pub data: BTreeMap<String, Value>,
     /// 是否失败（失败原因不入数据，只做流程分支用）。
     pub failed: bool,
+    /// 若该动作产出了一整屏（`ActionOutcome::Page` / `NoticeThenPage`），
+    /// 把**完整的 `PageView`**（含按钮行）原样带过来——`data` 是拍平的，
+    /// 会把 `rows` 丢掉（2026-12-30 修：此前 `Call` 的屏幕只显示「正在查询…」）。
+    pub screen: Option<sousou_core::view::PageView>,
 }
 
 impl PortResult {
     pub fn ok(data: BTreeMap<String, Value>) -> Self {
-        Self { data, failed: false }
+        Self { data, failed: false, screen: None }
+    }
+
+    pub fn with_screen(mut self, page: sousou_core::view::PageView) -> Self {
+        self.screen = Some(page);
+        self
     }
 
     pub fn failed() -> Self {
-        Self { data: BTreeMap::new(), failed: true }
+        Self { data: BTreeMap::new(), failed: true, screen: None }
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
@@ -39,7 +48,12 @@ impl PortResult {
 /// **从 session 派生**（`user_id` / `chat_id` 是 session 的列，不是 Telegram 对象），
 /// 所以端口拿得到「谁在哪个会话里」却拿不到 `Message` / `CallbackQuery`。
 /// 每次 `Call` 时由运行时传入，端口自己不持有请求状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+///
+/// 另带**这次命令调用所来自的那条消息的上下文**（2026-12-30 补，TD-021 ⑤）：
+/// 群管/搜索等动作要用 `message_id`（删自己那条命令）、`reply_to_*`（回复某条消息当目标）、
+/// `command_args`（`/warn 123`、`/s 关键词` 的参数）、`display_name`（结果卡上的昵称）。
+/// 这些是**纯值**（数字/字符串），不是 Telegram 对象——仍然满足 §6 约束 2。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PortCtx {
     /// 发起者 Telegram 用户 id（session.user_id）。
     pub user_id: i64,
@@ -47,6 +61,16 @@ pub struct PortCtx {
     pub chat_id: i64,
     /// 是否私聊（`chat_id > 0` 的 Telegram 约定）。
     pub in_private_chat: bool,
+    /// 触发这条命令的那条消息 id（`None` = 回调按钮触发，没有消息）。
+    pub message_id: Option<i32>,
+    /// 被回复消息的 id（`/del` 等「回复某条消息」的命令靠它定位目标）。
+    pub reply_to_message_id: Option<i32>,
+    /// 被回复消息的发送者 uid（群管动作的「目标用户」）。
+    pub reply_to_user_id: Option<i64>,
+    /// 发起者展示名（`@username` 或 full name）——结果卡上的 `user_name` / 群标题。
+    pub display_name: String,
+    /// 斜杠命令后的参数原文（`/warn 123` → `"123"`）；无参数为空串。
+    pub command_args: String,
 }
 
 impl PortCtx {
@@ -56,6 +80,7 @@ impl PortCtx {
             user_id: session.user_id,
             chat_id: session.chat_id,
             in_private_chat: session.chat_id > 0,
+            ..Default::default()
         }
     }
 }
@@ -155,6 +180,38 @@ mod tests {
         let out = port.call(&PortCtx::default(), &BTreeMap::new()).await;
         assert_eq!(out.get("hits"), Some(&Value::from(3)));
         assert!(!out.failed);
+    }
+
+    /// 2026-12-30（TD-021 ⑤）：`PortCtx` 带消息上下文（纯值，非 Telegram 对象），
+    /// `from_session` 只填 session 列、其余默认空。
+    #[test]
+    fn port_ctx_carries_message_context_values() {
+        let c = PortCtx {
+            user_id: 7,
+            chat_id: -100,
+            in_private_chat: false,
+            message_id: Some(11),
+            reply_to_message_id: Some(9),
+            reply_to_user_id: Some(77),
+            display_name: "@tester".into(),
+            command_args: "123".into(),
+        };
+        assert_eq!(c.message_id, Some(11));
+        assert_eq!(c.reply_to_user_id, Some(77));
+        assert_eq!(c.command_args, "123");
+        // 从 session 派生的默认：消息上下文为空。
+        let s = sousou_core::flow::store::FlowSession {
+            id: 1, menu_id: 1, revision_id: 1, user_id: 7, chat_id: -100,
+            command: "warn".into(), step_id: String::new(),
+            data: serde_json::json!({}), status: "active".into(),
+            expires_at: chrono::Utc::now(),
+        };
+        let d = PortCtx::from_session(&s);
+        assert_eq!(d.message_id, None);
+        assert_eq!(d.reply_to_message_id, None);
+        assert!(d.command_args.is_empty());
+        assert!(d.display_name.is_empty());
+        assert!(!d.in_private_chat);
     }
 
     #[tokio::test]

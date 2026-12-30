@@ -14,11 +14,16 @@ pub struct Screen {
 }
 
 /// 屏幕上的一个按钮。绑定只有 `Command` / `Url` 两种（§2：没有 Page）。
+///
+/// `choice`（2026-12-30 补）：`Choose` 步骤的选项按钮——它不是「命令」也不是「外链」，
+/// 而是「把 `option_id` 当作这一步的答案」。`Some(id)` 时回调数据是 `o:<id>`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenButton {
     pub id: String,
     pub label: String,
     pub binding: ButtonBinding,
+    /// `Choose` 步骤的选项 id；`None` = 普通命令/外链按钮。
+    pub choice: Option<String>,
 }
 
 /// `nav_button` 行 → 屏幕按钮（`binding_kind` 是 `command` / `url`）。
@@ -27,7 +32,7 @@ pub fn screen_button_from_row(row: &NavButton) -> ScreenButton {
         "url" => ButtonBinding::Url { url: row.binding_ref.clone() },
         _ => ButtonBinding::Command { command: row.binding_ref.clone() },
     };
-    ScreenButton { id: row.id.to_string(), label: row.label.clone(), binding }
+    ScreenButton { id: row.id.to_string(), label: row.label.clone(), binding, choice: None }
 }
 
 /// 主页按钮：只取 `owner_kind = home` 的行（`command_step` 的按钮不属于主页）。
@@ -83,6 +88,11 @@ pub fn screen_buttons(screen: &Screen) -> Option<teloxide::types::InlineKeyboard
     }
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
     for b in &screen.buttons {
+        // `Choose` 选项：回调数据 `o:<option_id>`（由 callbacks 层喂回当前 session 的这一步）。
+        if let Some(choice) = &b.choice {
+            row.push(InlineKeyboardButton::callback(b.label.clone(), format!("o:{choice}")));
+            continue;
+        }
         match &b.binding {
             ButtonBinding::Url { url } => {
                 if let Ok(parsed) = url.parse() {
@@ -132,6 +142,27 @@ mod tests {
             screen.buttons[1].binding,
             ButtonBinding::Url { url: "https://t.me/x".into() }
         );
+    }
+
+    /// 2026-12-30：`Choose` 步的选项按钮 → 回调 `o:<option_id>`（不是 `c:`）。
+    #[test]
+    fn choose_option_buttons_use_o_prefix() {
+        let screen = Screen {
+            text: "选一个".into(),
+            buttons: vec![ScreenButton {
+                id: "hot".into(),
+                label: "热门关键词".into(),
+                binding: ButtonBinding::Command { command: String::new() },
+                choice: Some("hot".into()),
+            }],
+        };
+        let kb = screen_buttons(&screen).expect("有按钮");
+        let btn = &kb.inline_keyboard[0][0];
+        assert_eq!(btn.text, "热门关键词");
+        match &btn.kind {
+            teloxide::types::InlineKeyboardButtonKind::CallbackData(d) => assert_eq!(d, "o:hot"),
+            other => panic!("expected callback data, got {other:?}"),
+        }
     }
 
     #[test]

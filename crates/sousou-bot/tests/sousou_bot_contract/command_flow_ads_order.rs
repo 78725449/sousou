@@ -100,6 +100,21 @@ fn scenario_choose_unknown_falls_back_to_next() {
     assert_eq!(next.as_deref(), Some("target_chat"));
 }
 
+/// 2026-12-30：`Choose` 步的选项能被「按 option id 作答」推进（`o:<id>` 回调走的就是这条路）。
+#[test]
+fn scenario_choose_option_id_answer_advances_the_flow() {
+    let engine = registry::engine().unwrap();
+    let mut s = session();
+    // 先走到 keyword（Choose）那一步。
+    let _ = advance_after_input(&engine, &mut s, "title", Value::from("广告标题")).unwrap();
+    let run = advance_after_input(&engine, &mut s, "url", Value::from("https://example.com")).unwrap();
+    assert_eq!(run.outcome, FlowOutcome::Choose { step_id: "keyword".into() });
+    // 点「全站投放」按钮 = 把 option id `sitewide` 当答案喂回来。
+    let run = advance_after_input(&engine, &mut s, "keyword", Value::from("sitewide")).unwrap();
+    assert_eq!(run.outcome, FlowOutcome::Ask { step_id: "target_chat".into() });
+    assert_eq!(s.data.get("keyword"), Some(&Value::from("sitewide")));
+}
+
 /// match_mode 是 Choose：模糊 / 精确都去 target_chat。
 #[test]
 fn scenario_match_mode_choose_both_go_to_target_chat() {

@@ -501,6 +501,7 @@ crates/sousou-bot/src/
 | `nav_button.owner_kind` | `home` / `start_welcome` / `command_step` | `nav_button` 表 |
 | `nav_button.binding_kind` | `command` / `url` | `nav_button` 表 |
 | `session.status` | `active` / `done` / `cancelled` / `expired` | `session` 表 |
+| `callback_data` 前缀 | `c:`（命令）/ `o:`（`Choose` 选项，`o:<option_id>`）/ `mi:`（结果区令牌）/ `a:`（动作）/ `s:`（搜索分页）/ `t:`（令牌） | 按钮 |
 
 **规则**：
 - 枚举集合**唯一来源**是 Rust 枚举（`#[serde(rename_all = "snake_case")]`）；DB 存 snake_case 字符串。

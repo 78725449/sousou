@@ -22,10 +22,12 @@ pub const SESSION_TTL: Duration = Duration::from_secs(600);
 
 /// Runtime value bag for an action invocation. Plain action buttons carry no
 /// editor-configured inputs; templates bind fields into this map.
+///
+/// 斜杠命令的参数原文也放在 `values["command_args"]`（`/warn 123` → `"123"`）；
+/// 不再有单独的 `command_args: Vec<String>` 字段（它从未被任何 handler 读过，2026-12-30 删）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ActionInput {
     pub values: BTreeMap<String, Value>,
-    pub command_args: Vec<String>,
 }
 
 impl ActionInput {

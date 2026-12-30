@@ -74,7 +74,13 @@ pub(crate) async fn execute_action_callback(
             in_private_chat,
             channel_ops: Some(&channel_ops),
             message_id: message.map(|m| m.id.0),
-            reply_to_message_id: None,
+            reply_to_message_id: message
+                .and_then(|m| m.reply_to_message())
+                .map(|r| r.id.0),
+            reply_to_user_id: message
+                .and_then(|m| m.reply_to_message())
+                .and_then(|r| r.from.as_ref())
+                .map(|u| u.id.0 as i64),
             moderation: Some(&moderation),
         },
     );
@@ -124,7 +130,13 @@ pub(crate) async fn execute_interaction_callback(
                     in_private_chat,
                     channel_ops: Some(&channel_ops),
                     message_id: message.map(|m| m.id.0),
-                    reply_to_message_id: None,
+                    reply_to_message_id: message
+                        .and_then(|m| m.reply_to_message())
+                        .map(|r| r.id.0),
+                    reply_to_user_id: message
+                        .and_then(|m| m.reply_to_message())
+                        .and_then(|r| r.from.as_ref())
+                        .map(|u| u.id.0 as i64),
                     moderation: Some(&moderation),
                 },
             );
