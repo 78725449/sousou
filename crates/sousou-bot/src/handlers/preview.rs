@@ -47,33 +47,12 @@ pub struct MenuPreviewPage {
     pub body_vars: Vec<MenuPreviewVar>,
 }
 
+/// `GET /api/admin/menu-preview` 的返回形状（§13.3）：`{kind: "page", page}` 或 `{kind: "none", reason?}`。
+/// 旧的 `Notice` / `Prompt` / `Refresh` 变体随 `preview_action_outcome` 一起删了（2026-12-30）。
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MenuPreviewOutcome {
-    Page {
-        page: MenuPreviewPage,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        notice: Option<String>,
-    },
-    Notice {
-        text: String,
-    },
-    Prompt {
-        text: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        cancel_label: Option<String>,
-    },
-    Refresh {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        text: Option<String>,
-        scope: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        region_key: Option<String>,
-        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-        inputs: std::collections::BTreeMap<String, serde_json::Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        page: Option<MenuPreviewPage>,
-    },
+    Page { page: MenuPreviewPage },
     None {
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
@@ -155,7 +134,7 @@ fn preview_var_list(values: &std::collections::BTreeMap<String, String>) -> Vec<
 /// 预览/模拟请求（§5.3 T4：位置参数过多用 `XxxRequest` struct，不用 `#[allow]`）。
 ///
 /// 同一份请求喂给 5 个入口：`preview_bot_menu_root` / `preview_bot_menu_page_outcome` /
-/// `preview_action_outcome` / `simulate_bot_message` / `simulate_bot_search_callback`。
+/// `simulate_bot_message` / `simulate_bot_search_callback`。
 #[derive(Clone)]
 pub struct PreviewRequest {
     pub engine: Arc<SearchEngine>,
@@ -265,88 +244,7 @@ pub async fn preview_bot_command_step(
         body_vars: Vec::new(),
     };
     let _ = ctx;
-    MenuPreviewOutcome::Page { page, notice: None }
-}
-
-fn preview_action_outcome_from(outcome: crate::actions::ActionOutcome) -> MenuPreviewOutcome {
-    use crate::actions::ActionOutcome as O;
-    match outcome {
-        O::Page(page) => MenuPreviewOutcome::Page { page: preview_page_view(&page), notice: None },
-        O::NoticeThenPage { text, page } => MenuPreviewOutcome::Page { page: preview_page_view(&page), notice: Some(text) },
-        O::Notice { text } | O::Text(text) => MenuPreviewOutcome::Notice { text },
-        O::ReplaceText(text) => MenuPreviewOutcome::Notice { text },
-        O::DirectMessage { text, .. } => MenuPreviewOutcome::Notice { text },
-        O::Url { url, message } => MenuPreviewOutcome::Notice { text: message.unwrap_or_else(|| format!("预览：将打开 {url}")) },
-        O::Data { rows, .. } => MenuPreviewOutcome::Notice { text: format!("查询完成：{} 条结果。", rows.len()) },
-        O::Refresh { text, scope, inputs, .. } => {
-            let (scope_name, region_key) = match scope {
-                crate::actions::RefreshScope::Body => ("body".to_string(), None),
-                crate::actions::RefreshScope::Region(key) => ("region".to_string(), key),
-            };
-            MenuPreviewOutcome::Refresh { text, scope: scope_name, region_key, inputs, page: None }
-        }
-        O::Ack => MenuPreviewOutcome::None { reason: Some("ack".into()) },
-    }
-}
-
-/// Unified dry-run action preview: executes the registered action with its own
-/// input defaults in preview mode and maps the neutral outcome to a page, if any.
-pub async fn preview_action_outcome(
-    req: PreviewRequest,
-    action_id: &str,
-    args: &str,
-    _page_id: Option<&str>,
-    region_key: Option<&str>,
-    extra_inputs: &std::collections::BTreeMap<String, serde_json::Value>,
-) -> MenuPreviewOutcome {
-    let registry = crate::compose::registry();
-    if !registry.contains(action_id) {
-        return MenuPreviewOutcome::None { reason: Some("action_not_found".into()) };
-    }
-    let ctx = preview_ctx(&req).await;
-    let mut input = crate::actions::ActionInput::empty();
-    if !args.trim().is_empty() {
-        for pair in args.split('&') {
-            if let Some((k, v)) = pair.split_once('=') {
-                if let Ok(n) = v.parse::<i64>() { input = input.with(k, n); }
-                else if let Ok(b) = v.parse::<bool>() { input = input.with(k, b); }
-                else { input = input.with(k, v.to_string()); }
-            }
-        }
-    }
-    for (k, v) in extra_inputs {
-        input = input.with(k.clone(), v.clone());
-    }
-    let reward = PreviewReward;
-    let env = crate::actions::ActionEnv {
-        ctx: &ctx, uid: req.uid, display_name: &req.display_name, chat_id: Some(req.uid), in_private_chat: true,
-        message_id: None, reply_to_message_id: None, reply_to_user_id: None,
-        moderation: None, reward: &reward, channel_ops: None,
-    };
-    let outcome = registry.execute(action_id, &env, input).await;
-    if let crate::actions::ActionOutcome::Refresh { scope, inputs, text } = outcome {
-        let (scope_name, explicit_key) = match &scope {
-            crate::actions::RefreshScope::Body => ("body", None),
-            crate::actions::RefreshScope::Region(key) => ("region", key.clone()),
-        };
-        // 旧模型按 MenuDoc 页面重渲结果区；页面已删（§11 步骤 6），只回刷新参数。
-        return MenuPreviewOutcome::Refresh {
-            text,
-            scope: scope_name.to_string(),
-            region_key: explicit_key.or_else(|| region_key.map(str::to_string)),
-            inputs,
-            page: None,
-        };
-    }
-    preview_action_outcome_from(outcome)
-}
-
-struct PreviewReward;
-#[async_trait::async_trait]
-impl crate::actions::RewardCheckPort for PreviewReward {
-    async fn user_display_name(&self, _uid: i64) -> Option<String> { None }
-    async fn user_bio(&self, _uid: i64) -> Option<String> { None }
-    async fn channel_member(&self, _channel: &str, _uid: i64) -> Option<bool> { None }
+    MenuPreviewOutcome::Page { page }
 }
 
 /// `preview_search_request` 的筛选入参（§5.3 T4：9 个位置参数收 struct）。
@@ -453,25 +351,4 @@ pub async fn simulate_bot_search_callback(
     });
     let page = render_preview_search(&ctx, &search, parsed.qid).await;
     Some(preview_page_view(&page))
-}
-
-
-#[cfg(test)]
-mod preview_contract_tests {
-    use super::*;
-
-    #[test]
-    fn dry_run_outcomes_serialize_to_standard_tagged_kinds() {
-        let notice = preview_action_outcome_from(crate::actions::ActionOutcome::Notice { text: "ok".into() });
-        let v = serde_json::to_value(notice).unwrap();
-        assert_eq!(v["kind"], "notice");
-        let refresh = preview_action_outcome_from(crate::actions::ActionOutcome::Refresh { scope: crate::actions::RefreshScope::Body, inputs: Default::default(), text: None });
-        let refresh_json = serde_json::to_value(refresh).unwrap();
-        assert_eq!(refresh_json["kind"], "refresh");
-        assert_eq!(refresh_json["scope"], "body");
-        let none = preview_action_outcome_from(crate::actions::ActionOutcome::Ack);
-        assert_eq!(serde_json::to_value(none).unwrap()["kind"], "none");
-        let page = preview_action_outcome_from(crate::actions::ActionOutcome::Page(PageView::new("", "x")));
-        assert_eq!(serde_json::to_value(page).unwrap()["kind"], "page");
-    }
 }

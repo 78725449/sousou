@@ -16,18 +16,12 @@
 pub use crate::handlers::flow_catalog::command_catalog;
 
 // --- 菜单编排 / 预览（bot 的编排器与预览模拟）---
-pub use crate::compose::registry as action_registry;
-pub use crate::features::catalog as feature_catalog;
-pub use crate::handlers::preview_action_outcome;
 pub use crate::handlers::preview_bot_command_step;
 pub use crate::handlers::preview_bot_menu_root;
 pub use crate::handlers::simulate_bot_message;
 pub use crate::handlers::simulate_bot_search_callback;
 pub use crate::handlers::PreviewRequest;
-pub use crate::handlers::INPUT_FIELD_PLACEHOLDER;
 
-// --- 模板校验（依赖 bot 的 features::variables）---
-pub use crate::body_vars::validate_page_template;
 
 // --- Bot 资料 / 子 Bot 绑定 / 管理模式 ---
 pub use crate::managed_bots::enable_management_mode;

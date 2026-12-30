@@ -5,9 +5,8 @@
 //! - 动态变量：由功能域变量声明提供，是否可用由页面 `inserted_variables` 决定。
 //! 本模块不保存任何页面默认文案或页面模板映射。
 //!
-//! 说明：动态变量目录（`editor_dynamic_vars`）与模板校验（`validate_page_template`）
-//! 依赖 bot 侧的功能域变量声明，因此留在 `sousou-bot`；本模块只提供变量类型、
-//! 配置变量目录、token 遍历与单遍模板解析。
+//! 说明：动态变量目录（`editor_dynamic_vars`）依赖 bot 侧的功能域变量声明，因此留在
+//! `sousou-bot`；本模块只提供变量类型、配置变量目录、token 遍历与单遍模板解析。
 
 use crate::brand::Brand;
 use serde::{Deserialize, Serialize};

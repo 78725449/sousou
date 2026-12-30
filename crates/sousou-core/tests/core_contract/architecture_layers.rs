@@ -516,16 +516,12 @@ fn admin_api_module_exists_and_exports_expected_symbols() {
     let api_path = root.join("crates").join("sousou-bot").join("src").join("admin_api.rs");
     let text = std::fs::read_to_string(&api_path).expect("admin_api.rs must exist (方案 B)");
     let expected = [
-        "action_registry",
-        "feature_catalog",
+        "command_catalog",
         "PreviewRequest",
-        "preview_action_outcome",
         "preview_bot_command_step",
         "preview_bot_menu_root",
         "simulate_bot_message",
         "simulate_bot_search_callback",
-        "INPUT_FIELD_PLACEHOLDER",
-        "validate_page_template",
         "enable_management_mode",
         "push_to_token",
         "bind_bot_instance",
