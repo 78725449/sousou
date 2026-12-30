@@ -63,7 +63,7 @@
 - `sousou-algo/src/video_vertical.rs::evaluate_video_quality`：
   - 直链 +0.20；时长 ≥40min +0.45 / ≥15min +0.35 / ≥5min +0.18；体积 ≥500MB +0.12 / ≥120MB +0.08；高清 +0.13；中字 +0.10；
   - 诱饵/短预告判定（<65s 且含 VIP 诱饵词）。
-- `sousou-algo/src/pipeline/`（2026-12-28 按 §3.5 拆分；原 `pipeline.rs`）：
+- `sousou-algo/src/pipeline/`（2026-12-28 按 `code-quality-standard.md` §3.5 拆分；原 `pipeline.rs`）：
   - 互动分量 `[ln(views+1)/12 + ln(forwards+1)/10 + ln(members+1)/14]/3`；
   - 新鲜度 `exp(-ln2/half_life * age_hours)`；
   - 贝叶斯 CTR `(clicks+20*0.04)/(impressions+20)`。

@@ -243,7 +243,7 @@ sousou-bot/src/
   `CapabilityContext::engine()` 只留给编排/接入层；能力层**新增**对它的调用即 fail
   （守卫 `features_do_not_reach_through_engine`，白名单 `ENGINE_IN_FEATURES_WHITELIST` 只减不增）。
 - **②b 声明式入口**：变量的投影走 `CAPABILITIES` 表（`Capability { id, register, variables }`），
-  不再有第二张 `FEATURE_VARIABLE_PROJECTIONS` 表；旧的 `entrypoints()` 表已删（§11 步骤 6，
+  不再有第二张 `FEATURE_VARIABLE_PROJECTIONS` 表；旧的 `entrypoints()` 表已删（`command-subject-contract.md` §11 步骤 6，
   `features::entrypoints()` 返回空表；命令表在 `commands/registry.rs`）。能力模块里不得再放 `entrypoints()`。
 - **③ 单向装配**：装配在**组合根** `crate::compose`（`registry()` / `build_registry()`）一次做完；
   插件**不反调**注册表。`actions/` 不得引用 `crate::features::`（**守卫** `actions_never_reference_features`）。
@@ -498,7 +498,7 @@ pub trait XxxRepository: Send + Sync {
 | 端口 trait 与实现混在一个文件 | 端口进 `ports.rs` / `traits/`，实现各自成文件 |
 | 编排里写算法或 SQL | 算法进阶段文件，SQL 进适配层 |
 | 视图层读 storage | 数据由 action 层查好传入 |
-| 视图层写 storage（写 helper 放错层） | 写方法收进 `features` 写入口（§4.7 A-4） |
+| 视图层写 storage（写 helper 放错层） | 写方法收进 `features` 写入口（`backend-layering-contract.md` §4.7 A-4） |
 | 同一安全规则两份声明（词表/`SafetySentinel`） | 唯一实现 `sousou_core::safety`，其它 crate 只 `use` |
 | `features/` 直接 `use crate::handlers::*` | 用 `crate::context::CapabilityContext` |
 | 用 `#[allow]` 掩盖结构问题 | 结构性问题用结构解法（request struct / 拆文件） |
