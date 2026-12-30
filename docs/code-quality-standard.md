@@ -206,7 +206,6 @@ sousou-bot/src/
     <domain>/
       mod.rs            # register(registry) 声明
       actions.rs        # 动作实现
-      variables.rs      # 变量声明（可选）
       input.rs          # 输入态（可选）
   handlers/             # 接入适配层：Telegram 收发、薄路由（mod.rs + 子模块）
     mod.rs
@@ -236,15 +235,14 @@ sousou-bot/src/
 
 约束（**能力插件的四条契约**）：
 - **① 声明**：一个能力 = `features/<域>/` 一个目录，实现同一个 `Capability` 形态
-  （`register(registry)` + 可选 `variable_defs()`）；变量/入口/动作都在这一处声明。
+  （`register(registry)`）；动作都在这一个目录声明。
   新增能力 = 建目录 + 在 `features::register_all` 加一行（**守卫** `every_feature_module_is_registered_in_register_all`）。
 - **② 窄端口**：能力只依赖自己需要的端口（`core` 里声明的 trait 或注入的端口参数），
   **不得**拿整个 `SearchEngine`。取数据走 `ctx.storage()`（= `&dyn StorageRepository` 端口）。
   `CapabilityContext::engine()` 只留给编排/接入层；能力层**新增**对它的调用即 fail
   （守卫 `features_do_not_reach_through_engine`，白名单 `ENGINE_IN_FEATURES_WHITELIST` 只减不增）。
-- **②b 声明式入口**：变量的投影走 `CAPABILITIES` 表（`Capability { id, register, variables }`），
-  不再有第二张 `FEATURE_VARIABLE_PROJECTIONS` 表；旧的 `entrypoints()` 表已删（`command-subject-contract.md` §11 步骤 6，
-  `features::entrypoints()` 返回空表；命令表在 `commands/registry.rs`）。能力模块里不得再放 `entrypoints()`。
+- **②b 声明式入口**：命令表在 `commands/registry.rs`（flow 注册表），`CAPABILITIES` 表只用 `Capability { id, register }`
+  ——变量投影 / `entrypoints()` 两段已退役（2026-12-30，`VariableDef` / `ActionBindingMode` 一并删）。
 - **③ 单向装配**：装配在**组合根** `crate::compose`（`registry()` / `build_registry()`）一次做完；
   插件**不反调**注册表。`actions/` 不得引用 `crate::features::`（**守卫** `actions_never_reference_features`）。
 - 结果返回**中性模型**（`PageView` / `Data` / `Text` / `Notice` / …）→ 投递与排版在 `handlers/`；
@@ -305,7 +303,8 @@ crates/<crate>/tests/
 |---|---|
 | `sousou-storage` 有 **2 个**测试目标 | `storage_contract`（双后端契约）+ `pg_contract_env`（PG-only 门禁）；两目标各有明确用途，属设计如此 |
 | `sousou-algo` 现行目标名是 `golden_video.rs` | 既有单文件目标；新增测试补进 `algo_contract/`（与 `golden_video.rs` 并存或在建目标时一并收编）|
-| `sousou-admin` / `sousou-bot` / `sousou-bootstrap` / `sousou-agent` 无 `tests/` | 测试内联在 `src/**` 的 `#[cfg(test)] mod tests`；跨模块/跨后端断言再加 `tests/<crate>_contract/` |
+| `sousou-admin` / `sousou-bootstrap` / `sousou-agent` 无 `tests/` | 测试内联在 `src/**` 的 `#[cfg(test)] mod tests`；跨模块/跨后端断言再加 `tests/<crate>_contract/` |
+| `sousou-bot` 已有 `tests/sousou_bot_contract.rs` + `sousou_bot_contract/` | 2026-12-30 起按标准形态建（命令 flow / 输入守卫 / 菜单编排契约）；单测仍内联在 `src/**` |
 
 ---
 
@@ -521,7 +520,7 @@ pub trait XxxRepository: Send + Sync {
 | 新增端口 | 改 trait → 改所有实现 → 补契约测试 → 改文档 |
 | 新增端口方法 | 同上（4 处：trait / 每个实现 / 契约测试 / 调用方） |
 | 新增适配器实现 | 新文件 + `lib.rs` 声明 + 在工厂/注册表登记 |
-| 新增能力 | `features/<domain>/` 建目录 → `CAPABILITIES` 加一行（`register` + 需要声明变量时 `variables: Some(<域>::variable_defs)`）|
+| 新增能力 | `features/<domain>/` 建目录 → `CAPABILITIES` 加一行（`register`）|
 | 新增流水线阶段 | `pipeline/` 加文件 → `mod.rs` 加一行顺序 |
 | 新增数据域 | `pg/` 与 `memory/` 各加同名文件 → 契约测试加同名文件 |
 | 调整布局 | **先改本文，再改代码** |
@@ -559,6 +558,9 @@ pub trait XxxRepository: Send + Sync {
 | `actions/` 不引用 `features/` | `actions_never_reference_features` |
 | 每个 feature 模块都在 `CAPABILITIES` 表里 | `every_feature_module_is_registered_in_register_all` |
 | 能力不穿过 `engine()` 拿实现细节 | `features_do_not_reach_through_engine`（§3.6） |
+| 能力层不生产 Telegram 专属形状（结果走中性模型） | `features_do_not_produce_telegram_shaped_outcomes`（§3.6） |
+| 变量模板链不回来（`VariableDef` / `ActionBindingMode` 等） | `no_variable_template_regression`（`command_contract.rs`，§6.1 第 17 条） |
+| 代码名不带版本号（`_v5` / `V1` / `v1_…`） | `code_names_do_not_carry_version_suffix`（§5.4） |
 | 文件名不复述父目录 | `module_file_names_do_not_repeat_the_directory`（§5.4） |
 | 每个源文件有 `//!` 文件头 | `every_source_file_starts_with_module_comment`（§5.1） |
 | `features/a` 不 import `features/b` 内部 | `features_do_not_import_sibling_features`（§4） |

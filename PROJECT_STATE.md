@@ -13,7 +13,7 @@
 - 后台四页（频道群组 / 内容索引 / 收录审核 / 处置风险）与四榜共用同一套状态、标记、单元格契约。
 - 全局可见性状态只有两态：`已索引 / 已隐藏`；但主体总开关与单条索引开关分离，主体开关不覆盖单条状态。
 - 管理后台是数据面：全量内容入库留痕；索引开关不锁死；四榜/质量评分本轮保持现状。
-- 菜单三线（命令/动作/菜单 v5）阶段 0–9 已全部执行完毕（2026-12-27）；新增功能只需在 `features/<domain>/` 注册原子动作与变量声明，编排器自动消费目录。
+- 菜单三线（命令/动作/菜单 v5）阶段 0–9 已全部执行完毕（2026-12-27）；2026-12-29/30 又被「命令是主体」取代（见下）。新增功能 = `features/<domain>/` 注册原子动作 + `commands/<cmd>/` 加命令（§7 七步）。
 - **Stage 9 结果区局部刷新、交互令牌与动作边界整改已完成（2026-12-27）**：结果区状态/局部刷新、`mi:` 交互令牌、动作 `binding_mode`、`Data.next_inputs` 分页、命令注册化与编辑器单一事实源已落地并通过 workspace 测试/门禁/Playwright 回归；详见 `docs/result-region-contract.md` 与 `docs/archive/stage9-result-region-plan-2026-12-26.md`。
 
 ## 已完成（最近）
@@ -45,9 +45,10 @@
   28 条）+ 流程骨架（`flows/`，代码真源）+ 动作注册表（`ActionRegistry` + `features/<domain>/` 原子动作）+
   编排三张表（`copy_override` / `nav_button` / `entry`，发布快照 `revision`）。
   新功能 = 加一个命令目录 + 注册表加一行（§7 七步）；屏幕由 flow 现场生成，不再有「页面」。
-- **变量口径**：动态变量是动作输出的投影/模板，不是能力本身；生产者/消费者分开查。
-- **业务代码落位**：`crates/sousou-bot/src/features/<domain>/`（命令入口、原子动作、变量投影、自带输入处理器）；
-  `actions/` 放通用注册表与待续输入会话。
+- **变量口径**：变量模板链（`VariableDef` / `VariableTemplate` / `ActionBindingMode`）已于 2026-12-30 退役（TD-026）；
+  流程是代码声明的，不需要「结果区变量模板」。只剩 `core::body_vars` 的文案模板解析（通知模板用）。
+- **业务代码落位**：`crates/sousou-bot/src/features/<domain>/`（原子动作 + 自带输入处理器）；
+  `actions/` 放通用注册表与待续输入会话；`commands/<cmd>/` 放命令 + flow + copy。
 - **存储**：`StorageRepository` 组合 21 个域子 trait（`traits/storage/*.rs`），`pg/` 与 `memory/` 按域同名镜像。
 
 ## 未决决策
@@ -88,4 +89,4 @@ cargo build -p sousou-server   # 前端 include_str! 嵌入，改 admin.js 必�
 
 ## 最后更新
 
-2026-12-28
+2026-12-30

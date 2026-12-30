@@ -11,7 +11,7 @@ pub mod keyword_rank;
 pub mod action;
 pub mod ids;
 
-pub use ids::{ActionId, ButtonId, PageId};
+pub use ids::ActionId;
 pub mod menu;
 pub mod collector;
 pub mod config;

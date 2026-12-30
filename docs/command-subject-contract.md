@@ -277,7 +277,7 @@ start_flow[menu_id] = [ Step, Step, ... ]
 2. **CI 会跑**：`workspace` job 的 `Architecture guard tests (core_contract)` 步骤已覆盖（无需新 job）；
 3. **违规会红**：有 `stale` 检查（白名单只减不增）——修好了忘删白名单也要红。
 
-**`core_contract` 当前 39 条**（2026-12-30 实测：删 1 条 MenuDoc 测试 + 新增 7 条守卫 + 版本号守卫 + 中性结果守卫；同日退役变量模板链：删 1 条 `VariableDef` 测试、删 `producer_requires_data_output` 测试、新增 `no_variable_template_regression` 守卫）。
+**`core_contract` 当前 38 条**（2026-12-30 实测：删 1 条 MenuDoc 测试 + 新增 7 条守卫 + 版本号守卫 + 中性结果守卫；同日退役变量模板链：删 1 条 `VariableDef` 测试、删 `producer_requires_data_output` 测试、新增 `no_variable_template_regression` 守卫；同日再退役「命令入口表」旧形状：删 `stage9_contract.rs` 的 1 条 entrypoint 测试，禁词并入 `no_page_concept_regression`）。
 
 ## 7. 开发一条命令（7 步）
 

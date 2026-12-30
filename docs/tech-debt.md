@@ -8,10 +8,10 @@
 
 | 分类 | 条目 |
 | --- | --- |
-| 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-021、TD-022 |
+| 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019 |
 | 挂起 / 待外部条件 | TD-008、TD-009、TD-014、TD-015、TD-024 |
 | 已知边界（不修） | TD-011、TD-016 |
-| 已关闭归档 | TD-002、TD-003、TD-005、TD-007、TD-010、TD-013、TD-020、TD-023、TD-025、TD-026 |
+| 已关闭归档 | TD-002、TD-003、TD-005、TD-007、TD-010、TD-013、TD-020、TD-021、TD-022、TD-023、TD-025、TD-026 |
 
 ## 一、待适配 / 待开发
 
@@ -90,44 +90,6 @@
   - 创意：已复用 `ad_orders.title/target_url/content` 落盘字段，并补上 `update_ad_order_creative` 与 Bot 订单页「编辑创意」入口；Bot 外链经 `/r/{token}` 只可按 `token_bound`（私聊）或 `unknown`（群聊/转发）记录，不能冒充真实点击者；MiniApp 经 `initData` 精确归因。
   - 其余 SOSO 指标（近7日定价有效量、预计月展现、需求保护价/低搜索量限价、分类潜力/购买热度）的公式待样本校准，未验证前不写死。
 - **处理方向**：继续以 `docs/soso-ad-standard.md` 实测样本为主证据，先补样本再在唯一 `quote_keyword_rank` 函数内接入模型；不新建平行流量表/定价表/投放路径。
-
-## TD-021 能力插件三契约的差距（①声明 / ②窄端口 / ③单向装配）
-
-- **状态**：✅ 主体完成（2026-12-30：① ② ③ ④ ⑤ 全部落地）；剩 ③b（域子 trait 收窄）为 ⏳ 可选、未做
-- **位置**：`crates/sousou-bot/src/features/`、`crates/sousou-bot/src/context.rs`、`crates/sousou-bot/src/actions/`
-- **背景**：`docs/code-quality-standard.md` §3.6 新增「能力插件三契约」。目标形态：能力 = 声明 + 窄端口 + 中性结果。
-
-| 步骤 | 内容 | 状态 |
-|---|---|---|
-| ① 组合根 + 登记守卫 | 新建 `crate::compose`（`registry()`/`build_registry()`），`actions/` 不再调 `features::register_all`；守卫 `actions_never_reference_features` + `every_feature_module_is_registered_in_register_all` | ✅ 2026-12-27 |
-| ② `Capability` 契约 | `CAPABILITIES: &[Capability { id, register, variables }]` 一张表驱动全部登记（`register_all` 与 `variables()` 都从它来）；删 3 个 dead `entrypoints()`；守卫 `every_feature_module_is_registered_in_register_all` 改为查表 | ✅ 2026-12-27 |
-| ③ 窄端口 | `CapabilityContext::storage()` 新增为能力层唯一存储入口；features 里 `ctx.engine()` 从 64 → 2 处（只剩 `search()` / `build_peer_preview_for`）；守卫 `features_do_not_reach_through_engine`（白名单 2 文件，只减不增） | ✅ 2026-12-27 |
-| ③b 域子 trait | `StorageRepository` 已拆成 21 个域子 trait（另一窗口 `traits/storage/*`）；trait upcasting 实测可用（rustc 1.100），后续可让 `ctx.storage()` 返回具体域 trait | ⏳ 可选 |
-| ④ 中性结果 | `ActionOutcome` 重定形为中性变体（`Notice` / `NoticeThenPage` / `ReplaceText` / `DirectMessage`；删 `Toast` / `ToastThenPage` / `EditText` / `PrivateText` / `EditPromptText`）；投递在 `handlers/action_delivery.rs`；守卫 `features_do_not_produce_telegram_shaped_outcomes` | ✅ 2026-12-30 |
-| ⑤ 会话字段抽象 | 2026-12-30 已删旧页面字段（`page_id` / `button_id` / `origin_page_id` / `origin_region_key` + `InteractionPayload` 的 3 个 origin 字段，零读取）。**同日修 flow 路径回归**：`PortCtx` 新增 `message_id` / `reply_to_message_id` / `reply_to_user_id` / `display_name` / `command_args`（纯值，非 TG 对象），`flow_runtime::MessageCtx` 从 `/xxx` 那条 `Message` 提取并逐次填进 `PortCtx` → `EnvArgs`；`command_args` 进 `ActionInput.values["command_args"]`（`/warn 123`、`/s 关键词` 恢复可用）；`/del` 等「回复某条消息」恢复可用。剩 `chat_id` / `in_private_chat` 仍是 session 列（群管定位群要用，保持现状） | ✅ 2026-12-30 |
-
-- **关联**：`docs/code-quality-standard.md` §3.6（能力插件三契约）、`docs/backend-layering-contract.md` §4.7。
-
-## TD-022 代码名里的版本号（v5_runtime / lexical_v5 / MenuDocV5 …）
-
-- **状态**：✅ 已清 + 守卫已加（2026-12-30）
-- **依据**：`docs/code-quality-standard.md` §5.4「版本号不许进代码名」——版本只在数据里
-  （`schema_version` / 回调前缀 `v5p:` / `LEXICAL_MAPPING_VERSION`），代码名描述「是什么」。
-- **已改**：`menu/v5_runtime.rs`→`menu/runtime.rs`、`menu/v5_vars.rs`→`menu/vars.rs`、
-  `handle_v5_page`→`handle_menu_page`、`MenuDocV5` 别名→`MenuDoc`、`publish_v5`→`publish_menu_doc`、
-  `DocMapping::lexical_v5()`→`lexical()`、`taxonomy_v1()`→`taxonomy()`、
-  `tokenize_jieba_v1`/`tokenize_multilingual_v1`→`tokenize_jieba`/`tokenize_multilingual`；
-  相关测试名/注释/doc 引用同步。
-  2026-12-30 补清：`AnalyzerProfileSpec::jieba_v1()`/`multilingual_v1()`→`jieba()`/`multilingual()`、
-  `JiebaV1Analyzer`/`MultilingualV1Analyzer`→`JiebaAnalyzer`/`MultilingualAnalyzer`、
-  `ANALYZER_PROFILE_JIEBA_V1`/`ANALYZER_PROFILE_MULTILINGUAL_V1`→`ANALYZER_PROFILE_JIEBA`/`..._MULTILINGUAL`、
-  `LEXICAL_MAPPING_VERSION_MULTILINGUAL_V1`→`LEXICAL_MAPPING_VERSION_MULTILINGUAL`。
-- **保留（协议/数据字面量）**：`v5p:` 回调前缀、`Uuid::new_v5`、`schema_version: 5`、
-  fixture `manual-menu-v5.json`、`LEXICAL_MAPPING_VERSION = 5`、analyzer profile 名（`jieba_v1` 等，数据值）。
-- **守卫**：`code_names_do_not_carry_version_suffix`（`core_contract/architecture_layers.rs`）——
-  扫全仓 `.rs` 的文件名 + 声明名（`fn/struct/enum/trait/const/static/mod/type/macro_rules!`），
-  禁 `_v<digits>` / `_V<digits>` / `v<digits>_…` / PascalCase `V<digits>`；**只查声明名**，
-  字符串字面量（数据值）不受限。
 
 ## 二、挂起 / 待外部条件
 
@@ -220,6 +182,44 @@
 
 ## 五、已关闭归档
 
+## TD-021 能力插件三契约的差距（①声明 / ②窄端口 / ③单向装配）
+
+- **状态**：✅ 主体完成（2026-12-30：① ② ③ ④ ⑤ 全部落地）；剩 ③b（域子 trait 收窄）为 ⏳ 可选、未做
+- **位置**：`crates/sousou-bot/src/features/`、`crates/sousou-bot/src/context.rs`、`crates/sousou-bot/src/actions/`
+- **背景**：`docs/code-quality-standard.md` §3.6 新增「能力插件三契约」。目标形态：能力 = 声明 + 窄端口 + 中性结果。
+
+| 步骤 | 内容 | 状态 |
+|---|---|---|
+| ① 组合根 + 登记守卫 | 新建 `crate::compose`（`registry()`/`build_registry()`），`actions/` 不再调 `features::register_all`；守卫 `actions_never_reference_features` + `every_feature_module_is_registered_in_register_all` | ✅ 2026-12-27 |
+| ② `Capability` 契约 | `CAPABILITIES: &[Capability { id, register, variables }]` 一张表驱动全部登记（`register_all` 与 `variables()` 都从它来）；删 3 个 dead `entrypoints()`；守卫 `every_feature_module_is_registered_in_register_all` 改为查表 | ✅ 2026-12-27 |
+| ③ 窄端口 | `CapabilityContext::storage()` 新增为能力层唯一存储入口；features 里 `ctx.engine()` 从 64 → 2 处（只剩 `search()` / `build_peer_preview_for`）；守卫 `features_do_not_reach_through_engine`（白名单 2 文件，只减不增） | ✅ 2026-12-27 |
+| ③b 域子 trait | `StorageRepository` 已拆成 21 个域子 trait（另一窗口 `traits/storage/*`）；trait upcasting 实测可用（rustc 1.100），后续可让 `ctx.storage()` 返回具体域 trait | ⏳ 可选 |
+| ④ 中性结果 | `ActionOutcome` 重定形为中性变体（`Notice` / `NoticeThenPage` / `ReplaceText` / `DirectMessage`；删 `Toast` / `ToastThenPage` / `EditText` / `PrivateText` / `EditPromptText`）；投递在 `handlers/action_delivery.rs`；守卫 `features_do_not_produce_telegram_shaped_outcomes` | ✅ 2026-12-30 |
+| ⑤ 会话字段抽象 | 2026-12-30 已删旧页面字段（`page_id` / `button_id` / `origin_page_id` / `origin_region_key` + `InteractionPayload` 的 3 个 origin 字段，零读取）。**同日修 flow 路径回归**：`PortCtx` 新增 `message_id` / `reply_to_message_id` / `reply_to_user_id` / `display_name` / `command_args`（纯值，非 TG 对象），`flow_runtime::MessageCtx` 从 `/xxx` 那条 `Message` 提取并逐次填进 `PortCtx` → `EnvArgs`；`command_args` 进 `ActionInput.values["command_args"]`（`/warn 123`、`/s 关键词` 恢复可用）；`/del` 等「回复某条消息」恢复可用。剩 `chat_id` / `in_private_chat` 仍是 session 列（群管定位群要用，保持现状） | ✅ 2026-12-30 |
+
+- **关联**：`docs/code-quality-standard.md` §3.6（能力插件三契约）、`docs/backend-layering-contract.md` §4.7。
+
+## TD-022 代码名里的版本号（v5_runtime / lexical_v5 / MenuDocV5 …）
+
+- **状态**：✅ 已清 + 守卫已加（2026-12-30）
+- **依据**：`docs/code-quality-standard.md` §5.4「版本号不许进代码名」——版本只在数据里
+  （`schema_version` / 回调前缀 `v5p:` / `LEXICAL_MAPPING_VERSION`），代码名描述「是什么」。
+- **已改**：`menu/v5_runtime.rs`→`menu/runtime.rs`、`menu/v5_vars.rs`→`menu/vars.rs`、
+  `handle_v5_page`→`handle_menu_page`、`MenuDocV5` 别名→`MenuDoc`、`publish_v5`→`publish_menu_doc`、
+  `DocMapping::lexical_v5()`→`lexical()`、`taxonomy_v1()`→`taxonomy()`、
+  `tokenize_jieba_v1`/`tokenize_multilingual_v1`→`tokenize_jieba`/`tokenize_multilingual`；
+  相关测试名/注释/doc 引用同步。
+  2026-12-30 补清：`AnalyzerProfileSpec::jieba_v1()`/`multilingual_v1()`→`jieba()`/`multilingual()`、
+  `JiebaV1Analyzer`/`MultilingualV1Analyzer`→`JiebaAnalyzer`/`MultilingualAnalyzer`、
+  `ANALYZER_PROFILE_JIEBA_V1`/`ANALYZER_PROFILE_MULTILINGUAL_V1`→`ANALYZER_PROFILE_JIEBA`/`..._MULTILINGUAL`、
+  `LEXICAL_MAPPING_VERSION_MULTILINGUAL_V1`→`LEXICAL_MAPPING_VERSION_MULTILINGUAL`。
+- **保留（协议/数据字面量）**：`v5p:` 回调前缀、`Uuid::new_v5`、`schema_version: 5`、
+  fixture `manual-menu-v5.json`、`LEXICAL_MAPPING_VERSION = 5`、analyzer profile 名（`jieba_v1` 等，数据值）。
+- **守卫**：`code_names_do_not_carry_version_suffix`（`core_contract/architecture_layers.rs`）——
+  扫全仓 `.rs` 的文件名 + 声明名（`fn/struct/enum/trait/const/static/mod/type/macro_rules!`），
+  禁 `_v<digits>` / `_V<digits>` / `v<digits>_…` / PascalCase `V<digits>`；**只查声明名**，
+  字符串字面量（数据值）不受限。
+
 ## TD-026 变量模板链（`VariableDef` / `ActionBindingMode` / `body_template`）退役（已关闭：2026-12-30）
 
 - **状态**：✅ 已清 + 守卫已加（2026-12-30）
@@ -246,6 +246,30 @@
   `core_contract` 40 → 39（删 2 条：`variable_pagination_defaults_to_false_and_roundtrips_true`、
   `producer_binding_requires_data_output`；加 1 条 `no_variable_template_regression`）。
 - **备注**：`/adsorder` 原本靠变量模板按钮带 `slot_id`（见 9173c13），已改为 flow 第一步 `Ask(slot_id)`。
+
+### TD-026 续（2026-12-30 同日）：旧形状清尾
+
+同一次检查把「命令是主体」迁移留下的旧形状化石一并清了（全部 0 生产消费者）：
+
+- **「命令入口表」旧形状**：`EntrypointSpec` / `EntryTarget` / `CommandKind` / `OrchestrationCatalog`
+  （`action/catalog.rs` 整文件）/ `OrchestrationCatalog.entrypoints` / `features::catalog()` /
+  `features::entrypoints()` / `core_contract/stage9_contract.rs`（唯一剩余的 entrypoint 测试）；
+  `EntryScope` 保留（`flow::CommandSpec.scope` 与 `start_flow` 校验要用）。
+- **`ButtonSpec` 的 page/button 时代字段**：`node_id` / `node_key` / `source_button_id` /
+  `source_region_key` / `source_template_key` / `source_row_index` / `preview_action` / `preview_inputs`
+  + `with_node_id` / `with_node_key` / `with_menu_source` / `with_preview_action` / `with_preview_inputs`
+  （0 调用者、字段恒 `None`；`MenuPreviewButton` 的对应 8 个字段一起删）。
+- **page/button 时代类型**：`PageId` / `ButtonId`（`ids.rs` 的 `string_id!` 两块）+ `is_valid_page_id` /
+  `is_valid_button_id` + `lib.rs` 的 re-export（0 生产调用者，只剩测试）。
+- **守卫**：以上全部并入 `no_page_concept_regression` 的禁词（`pub struct PageId` / `pub struct ButtonId` /
+  `pub fn is_valid_page_id` / `pub fn is_valid_button_id` / `pub fn with_menu_source` / `pub fn with_node_id` /
+  `pub fn with_node_key` / `pub struct EntrypointSpec` / `pub enum EntryTarget` / `pub enum CommandKind` /
+  `pub struct OrchestrationCatalog`）。
+- **测试数**：627 → 621（删 6 条：`stage9_contract` 的 entrypoint 测试 1 条、`runtime_catalog_validates_against_registered_actions` 1 条、
+  `catalog.rs` 的 2 条、`ids.rs` 的 page/button 断言、`preview` 的字段断言）；`core_contract` 39 → 38。
+- **文档**：`code-quality-standard.md` §3.6/§3.8/§10、`AGENTS.md` 迁移号（→0070/0071）、
+  `docs/tech-debt.md` 总览表（TD-021/022 移入已关闭）、`alignment-checklist.md` B-01、
+  `backend-layering-contract.md` 的 `menu-orchestration-v3.md` 裸路径、`PROJECT_STATE.md` 的变量口径 + 最后更新日期。
 
 ## TD-020 代码质量门禁在标准重写中失去落点（G-01..G-12 / 差距表）（已关闭：2026-12-28 全部有落点或判不做）
 

@@ -88,7 +88,7 @@
 
 ## 5. 数据与迁移
 
-- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0068_document_reactions.sql`，下一个从 `0069` 开始**。
+- 迁移文件 `migrations/NNNN_*.sql`，编号连续；**当前最新为 `0070_drop_menu_doc.sql`，下一个从 `0071` 开始**。
 - 只增不删；改类型先加新列 → 双写 → 回填 → 切换读取 → 再清理。
 - 时间字段用 `TIMESTAMPTZ`，不要新增 `varchar` 时间。
 - 新表带 `created_at` / `updated_at`；资金流水类表只追加。
@@ -157,7 +157,7 @@
 4. **`node --check` 路径**：在 SuperTG 根目录执行 `node --check sousou\crates\sousou-admin\src\admin\admin.js`；不要在 `sousou` 子目录里用相对路径。
 5. **旧文档会过期**：导航、迁移编号、权限说明变更时，同步更新 `docs/admin-navigation.md` 与 `PROJECT_STATE.md`（`docs/archive/release-notes.md` 为 2026-12-19 历史存档，不再追加）；不要只改代码。
 5b. **文档分类与覆盖规则**：`docs/README.md` 是文档索引（现行契约 / 阶段记录 / 历史存档 三栏）。**阶段/历史文档只追加，不回写旧数字**——它们记录的是「当时的事实」，改动它们等于伪造决策轨迹；新口径写新文档，并在头部声明「与 X 冲突的以本文为准」。活文档（无日期、头部声明为当前口径）才随代码同步更新。已归档目录是 `docs/archive/`。
-6. **迁移编号**：当前最新 `0068_document_reactions.sql`，下一个从 `0069` 开始；旧文档里的 0008/0030/0040 等编号已过期。
+6. **迁移编号**：当前最新 `0070_drop_menu_doc.sql`，下一个从 `0071` 开始；旧文档里的 0008/0030/0040 等编号已过期。
 7. **前端路由**：新增/改名页面必须同步 `SECTIONS`、`NAV_GROUPS`、`pageHead` 面包屑与旧 hash 回落，否则会出现“页面能开但导航不亮/面包屑错位”。
 
 ## 13. 协作与交付偏好

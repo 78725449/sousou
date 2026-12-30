@@ -8,11 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{ActionId, is_valid_action_id};
 
-pub mod catalog;
 pub mod entrypoint;
 
-pub use catalog::OrchestrationCatalog;
-pub use entrypoint::{CommandKind, EntryScope, EntryTarget, EntrypointSpec};
+pub use entrypoint::EntryScope;
 
 /// One structured validation failure. `code` is stable for tests and CI gates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

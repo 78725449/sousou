@@ -17,22 +17,6 @@ pub struct ButtonSpec {
     pub text: String,
     pub kind: ButtonKind,
     pub target: String,
-    /// 来源菜单节点 id（仅菜单树渲染时写入，供后台编排适配器精确映射）。
-    pub node_id: Option<i64>,
-    /// 稳定节点 key。
-    pub node_key: Option<String>,
-    /// MenuDoc source button id for stable editor mapping.
-    pub source_button_id: Option<String>,
-    /// Variable result-region source key for expanded buttons / region controls.
-    pub source_region_key: Option<String>,
-    /// Variable template key for expanded buttons / region controls.
-    pub source_template_key: Option<String>,
-    /// Zero-based row index inside an expanded variable template.
-    pub source_row_index: Option<u32>,
-    /// Dry-run metadata for admin previews: action invoked by this button, if any.
-    pub preview_action: Option<String>,
-    /// Dry-run metadata for admin previews: bound action inputs.
-    pub preview_inputs: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 }
 
 impl ButtonSpec {
@@ -54,64 +38,19 @@ impl ButtonSpec {
     }
 
     pub fn callback(text: impl Into<String>, data: impl Into<String>) -> Self {
-        Self { text: text.into(), kind: ButtonKind::Callback, target: data.into(), node_id: None, node_key: None, source_button_id: None, source_region_key: None, source_template_key: None, source_row_index: None, preview_action: None, preview_inputs: None }
+        Self { text: text.into(), kind: ButtonKind::Callback, target: data.into() }
     }
 
     pub fn url(text: impl Into<String>, url: impl Into<String>) -> Self {
-        Self { text: text.into(), kind: ButtonKind::Url, target: url.into(), node_id: None, node_key: None, source_button_id: None, source_region_key: None, source_template_key: None, source_row_index: None, preview_action: None, preview_inputs: None }
+        Self { text: text.into(), kind: ButtonKind::Url, target: url.into() }
     }
 
     pub fn webapp(text: impl Into<String>, url: impl Into<String>) -> Self {
-        Self { text: text.into(), kind: ButtonKind::WebApp, target: url.into(), node_id: None, node_key: None, source_button_id: None, source_region_key: None, source_template_key: None, source_row_index: None, preview_action: None, preview_inputs: None }
+        Self { text: text.into(), kind: ButtonKind::WebApp, target: url.into() }
     }
 
     pub fn switch_inline(text: impl Into<String>, query: impl Into<String>) -> Self {
-        Self { text: text.into(), kind: ButtonKind::SwitchInline, target: query.into(), node_id: None, node_key: None, source_button_id: None, source_region_key: None, source_template_key: None, source_row_index: None, preview_action: None, preview_inputs: None }
-    }
-
-    pub fn with_node_id(mut self, node_id: i64) -> Self {
-        self.node_id = Some(node_id);
-        self
-    }
-
-    /// Bind preview/editor source identity without changing runtime callback data.
-    pub fn with_menu_source(
-        mut self,
-        button_id: Option<&str>,
-        region_key: Option<&str>,
-        template_key: Option<&str>,
-        row_index: Option<u32>,
-    ) -> Self {
-        self.source_button_id = button_id.map(str::to_string);
-        self.source_region_key = region_key.map(str::to_string);
-        self.source_template_key = template_key.map(str::to_string);
-        self.source_row_index = row_index;
-        self
-    }
-
-    /// Attach dry-run invocation metadata for admin preview buttons.
-    pub fn with_preview_action(
-        mut self,
-        action_id: impl Into<String>,
-        inputs: std::collections::BTreeMap<String, serde_json::Value>,
-    ) -> Self {
-        self.preview_action = Some(action_id.into());
-        self.preview_inputs = (!inputs.is_empty()).then_some(inputs);
-        self
-    }
-
-    /// Attach dry-run result-region continuation inputs (no action).
-    pub fn with_preview_inputs(
-        mut self,
-        inputs: std::collections::BTreeMap<String, serde_json::Value>,
-    ) -> Self {
-        self.preview_inputs = Some(inputs);
-        self
-    }
-
-    pub fn with_node_key(mut self, node_key: impl Into<String>) -> Self {
-        self.node_key = Some(node_key.into());
-        self
+        Self { text: text.into(), kind: ButtonKind::SwitchInline, target: query.into() }
     }
 }
 

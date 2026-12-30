@@ -10,22 +10,6 @@ pub struct MenuPreviewButton {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_id: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_key: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub button_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub region_key: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub template_key: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub row_index: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preview_action: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preview_inputs: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -64,20 +48,7 @@ fn preview_button(b: &crate::page_view::ButtonSpec) -> MenuPreviewButton {
         K::Callback => ("callback".to_string(), None, Some(b.target.clone())),
         K::SwitchInline => ("inline".to_string(), None, None),
     };
-    MenuPreviewButton {
-        text: b.text.clone(),
-        kind,
-        url,
-        callback,
-        node_id: b.node_id,
-        node_key: b.node_key.clone(),
-        button_id: b.source_button_id.clone(),
-        region_key: b.source_region_key.clone(),
-        template_key: b.source_template_key.clone(),
-        row_index: b.source_row_index,
-        preview_action: b.preview_action.clone(),
-        preview_inputs: b.preview_inputs.clone(),
-    }
+    MenuPreviewButton { text: b.text.clone(), kind, url, callback }
 }
 
 fn preview_rows(rows: Vec<Vec<crate::page_view::ButtonSpec>>) -> Vec<Vec<MenuPreviewButton>> {
@@ -186,10 +157,7 @@ pub async fn preview_bot_command_step(
                     sousou_core::flow::ButtonBinding::Command { command } => Some(format!("c:{command}")),
                     _ => None,
                 },
-                node_id: None, node_key: None,
-                button_id: Some(b.id.clone()),
-                region_key: None, template_key: None, row_index: None,
-                preview_action: None, preview_inputs: None,
+
             }]);
         }
     }

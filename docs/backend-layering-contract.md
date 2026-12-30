@@ -2,7 +2,7 @@
 
 > 状态：**设计冻结，第一阶段迁移完成（2026-12-25，§11 验收基线逐条通过；后续优化见迁移清单 §7 末）**。
 > 范围：约束 `sousou` 后端的分层职责、依赖方向、能力声明、插件骨架、新功能接入方式和架构校验规则。
-> 关系：服从 `docs/architecture-target.md` 的长期总纲；菜单交互与按钮契约以 `docs/menu-orchestration-v3.md`、`docs/bot-menu-contract.md`、`docs/body-template-contract.md` 为准。本文只解决后端如何按能力分层、如何让新功能同级生长。
+> 关系：服从 `docs/architecture-target.md` 的长期总纲；命令/流程/话术契约以 `docs/command-subject-contract.md` 为准（`docs/bot-menu-contract.md`、`docs/body-template-contract.md` 已被它取代，`docs/archive/menu-orchestration-v3.md` 为设计存档）。本文只解决后端如何按能力分层、如何让新功能同级生长。
 > 说明：本文中的层名与角色名是架构描述，不作为最终代码标识或文档命名的依据；实现时优先复用项目已有术语。
 > **与 `docs/code-quality-standard.md` 的关系（2026-12-27 对齐）**：本文管 **层模型 + 能力插件**（含 `sousou-bot` 的模块级分层）；那份管 **crate 内部的布局与体量**。**层名以那份的「四层模型」为准**（接入 / 编排 / 领域与契约 / 基础设施）；本文的「能力插件层」是 `features/` 这一层的**业务能力切面**，归属「编排之下、领域之上」，不是第五个抽象层。两份文档冲突时：`code-quality-standard.md` > 本文。
 

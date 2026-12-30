@@ -22,7 +22,6 @@ pub mod wallet;
 pub(crate) mod test_support;
 
 use crate::actions::ActionRegistry;
-use sousou_core::action::OrchestrationCatalog;
 
 /// 能力插件表：**唯一**的登记表（声明 / 注册都从这里驱动）。
 ///
@@ -64,18 +63,8 @@ pub fn register_all(registry: &mut ActionRegistry) {
     }
 }
 
-/// Project the registered handlers into the frozen catalog consumed by the menu editor.
-///
-/// `entrypoints` / `variables` 两段已退役（2026-12-30）：命令表在 `commands::registry`（flow），
-/// 变量模板没有消费者了 → `catalog` 只投影 `actions`。
-pub fn catalog(registry: &ActionRegistry) -> OrchestrationCatalog {
-    OrchestrationCatalog { actions: registry.defs(), entrypoints: Vec::new() }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     /// 冻结 fixture 里的 `entrypoints` 是旧形状（`EntryTarget::Page` 已删，§11 步骤 6），
     /// 所以只解析 `actions` 一段做 drift 校验。
     fn frozen_fixture_section(section: &str) -> serde_json::Value {
@@ -104,13 +93,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn runtime_catalog_validates_against_registered_actions() {
-        let registry = crate::compose::build_registry();
-        let catalog = catalog(&registry);
-        // 旧「入口表」已删（§11 步骤 6）：命令表在 `commands::registry`（flow 注册表）。
-        assert!(crate::commands::registry::engine().unwrap().command("recharge").is_some());
-        let issues = catalog.validate();
-        assert!(issues.is_empty(), "catalog issues: {issues:?}");
-    }
 }

@@ -520,6 +520,19 @@ fn no_page_concept_regression() {
         "PendingActionSessions",
         "pub struct MenuDoc",
         "pub struct PageDoc",
+        // 2026-12-30 清掉的 page/button 时代类型（无生产消费者）
+        "pub struct PageId",
+        "pub struct ButtonId",
+        "pub fn is_valid_page_id",
+        "pub fn is_valid_button_id",
+        "pub fn with_menu_source",
+        "pub fn with_node_id",
+        "pub fn with_node_key",
+        // 2026-12-30 清掉的「命令入口表」旧形状（无生产消费者）
+        "pub struct EntrypointSpec",
+        "pub enum EntryTarget",
+        "pub enum CommandKind",
+        "pub struct OrchestrationCatalog",
     ];
     let mut offenders = Vec::new();
     for p in &files {
