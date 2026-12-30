@@ -71,9 +71,15 @@ mod trends;
 #[path = "storage_contract/user_profile.rs"]
 mod user_profile;
 
-/// 跨测试的 crawl 队列表锁（`crawl_queue` / `crawl_lease` 共用，TD-025）。
+/// 跨测试的 crawl 队列表锁（`crawl_queue` / `crawl_lease` / `incremental_sync` 共用，TD-025）。
 ///
 /// `requeue_stale_crawls` 是**全局**批处理（`UPDATE crawl_submissions ... WHERE processed_at <
 /// NOW() - interval`），会把其它测试刚 `finish` 的行也重新排队 —— 两个测试并发跑同一个 PG
 /// 库就会互抢。锁放在**根模块**（子模块用 `crate::CRAWL_QUEUE_LOCK`），全 crate 一份。
+///
+/// 2026-12-31 续：`purge_crawl_sync_changes(0)`（`incremental_sync` 的 TTL 清理用例）也
+/// 是全局批处理（`DELETE FROM crawl_sync_changes WHERE applied_at IS NOT NULL ...`），
+/// 会把同文件 `checkpoint_gaps_and_sync_change_buffer_roundtrip` 刚写入的 delete 墓碑
+/// （`applied_at` 已置）顺手删掉 → `left: 0, right: 1` 偶发红（CI run 52785584774）。
+/// 两个用例都改拿同一把锁串行。
 pub static CRAWL_QUEUE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

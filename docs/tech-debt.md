@@ -177,6 +177,13 @@
   - **2026-12-30 又红（第二次）**：run `52674058460`（commit `7080203`）的 `golden_search_pipeline_full_access_snapshot`：`0.896488` vs `0.900093`，**同一个差值 0.0036058**（一个 RRF 名次差）。
     → 上次只修了 vector 侧平局；这次平局在 **lexical** 侧：`msg:-3101:1` 与 `msg:-3104:1` 同文同分，Tantivy `TopDocs::order_by_score()` 对同分文档只按内部 doc 地址排（后台 merge 时机不同 → 名次漂）。
     → `sousou-index/src/lexical.rs::retrieve_split`（非 sharded）改为**取回后按 `(score desc, doc_id asc)` 重排**再赋 `lexical_rank`；sharded 路径（`sharded.rs:210`）本来就有 doc_id tie-break。
+  - **2026-12-31 又红（第三条）**：run `52785584774`（commit `7eb45b9`）的 storage job：
+    `incremental_sync::checkpoint_gaps_and_sync_change_buffer_roundtrip` 在 `[postgres]` 上
+    `delete tombstone retained after apply` `left: 0 / right: 1`（storage 59 passed / 1 failed）。
+    → 同文件 `purge_crawl_sync_changes_only_removes_expired_applied_rows` 调
+    `purge_crawl_sync_changes(0)`（**全局** DELETE：`applied_at IS NOT NULL AND created_at < now()`），
+    把 checkpoint 用例刚 `mark_applied` 的 delete 墓碑顺手删了。
+    → 两个用例都套 `crate::CRAWL_QUEUE_LOCK`（同一把 crawl 表串行锁，TD-025 第一次修 crawl_queue 时加的）。
 
 
 

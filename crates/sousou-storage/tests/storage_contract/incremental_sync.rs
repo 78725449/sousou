@@ -42,6 +42,9 @@ fn change(subject_key: &str, kind: CrawlSyncChangeKind, dedupe_key: &str) -> Cra
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checkpoint_gaps_and_sync_change_buffer_roundtrip() {
+    // `purge_crawl_sync_changes(0)`（同文件 TTL 用例）是全局批处理，会删掉刚 applied 的
+    // delete 墓碑 —— 与 TTL 用例串行（TD-025，CI run 52785584774 偶发红）。
+    let _cq = crate::CRAWL_QUEUE_LOCK.lock().await;
     for (name, store) in backends().await {
         let key = format!("@sync_{}", nonce());
         let gaps = vec![CrawlGap { low: 101, high: 120 }];
@@ -179,6 +182,8 @@ async fn stale_lease_cannot_advance_checkpoint_or_finalize_publish() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn purge_crawl_sync_changes_only_removes_expired_applied_rows() {
+    // 全局批处理：与同文件的 checkpoint 用例串行（TD-025）。
+    let _cq = crate::CRAWL_QUEUE_LOCK.lock().await;
     for (name, store) in backends().await {
         let key = format!("@purge_{}", nonce());
 
