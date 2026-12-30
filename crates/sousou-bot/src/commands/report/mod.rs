@@ -29,7 +29,7 @@ pub fn flow() -> FlowDef {
     FlowDef {
         id: "report.create".into(),
         steps: vec![
-            FlowStep::Ask(AskStep { id: "ask_target".into(), next: Some("create".into()) }),
+            FlowStep::Ask(AskStep { id: "target".into(), next: Some("create".into()) }),
             FlowStep::Call(CallStep {
                 id: "create".into(),
                 action: REPORT_CREATE_ACTION.into(),
@@ -44,7 +44,7 @@ pub fn flow() -> FlowDef {
 pub fn copy() -> CommandCopy {
     let mut steps = BTreeMap::new();
     steps.insert(
-        "ask_target".to_string(),
+        "target".to_string(),
         StepCopy {
             title: "举报".into(),
             prompt: "🚨 请直接发送举报内容：<code>@违规频道名 举报原因</code>；发送 /cancel 取消。".into(),

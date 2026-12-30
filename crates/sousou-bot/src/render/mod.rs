@@ -77,6 +77,45 @@ pub fn render_welcome(text: &str, rows: &[NavButton]) -> Screen {
     welcome_screen(text, &welcome_buttons(rows))
 }
 
+/// `ActionOutcome::Data { rows }` → 一段可读文本（`Call` 步的结果要发出去）。
+///
+/// rows 的键不统一（`keyword`/`rank`、`title`、`label`/`url`…），所以这里只做
+/// **通用**渲染：每行把字段按「有 label 用 label，否则用第一个字符串字段」拼一行；
+/// 空 rows → 空串（调用方不发消息）。
+pub fn data_rows_text(rows: &[std::collections::BTreeMap<String, serde_json::Value>]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut lines = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        let label = row
+            .get("title")
+            .or_else(|| row.get("label"))
+            .or_else(|| row.get("keyword"))
+            .or_else(|| row.get("text"))
+            .and_then(|v| v.as_str());
+        let line = match label {
+            Some(l) => {
+                // 有 rank 的榜单/关键词行带上名次。
+                match row.get("rank").and_then(|v| v.as_i64()) {
+                    Some(r) => format!("{}. {}", r, l),
+                    None => format!("{}. {}", i + 1, l),
+                }
+            }
+            None => row
+                .values()
+                .filter_map(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string())))
+                .collect::<Vec<_>>()
+                .join(" · "),
+        };
+        if !line.trim().is_empty() {
+            lines.push(line);
+        }
+    }
+    lines.join("
+")
+}
+
 /// `Screen` → Telegram 内联键盘（**唯一**把屏幕按钮变成 teloxide 对象的地方）。
 ///
 /// 绑定只有两种（§2）：`Command` 生成回调数据 `c:<command>`（由 entry 层解回命令名），

@@ -36,7 +36,7 @@ fn report_flow_is_ask_call_done() {
     assert!(matches!(flow.steps[0], FlowStep::Ask(_)));
     assert!(matches!(flow.steps[1], FlowStep::Call(_)));
     assert!(matches!(flow.steps[2], FlowStep::Done(_)));
-    assert_eq!(flow.steps[0].id(), "ask_target");
+    assert_eq!(flow.steps[0].id(), "target");
     assert_eq!(flow.steps[1].id(), "create");
 }
 
@@ -45,8 +45,8 @@ fn report_flow_is_ask_call_done() {
 fn scenario_report_asks_for_target() {
     let engine = registry::engine().unwrap();
     let run = run_first(&engine, "report").expect("有第一步");
-    assert_eq!(run.outcome, FlowOutcome::Ask { step_id: "ask_target".into() });
-    assert_eq!(run.step_id, "ask_target");
+    assert_eq!(run.outcome, FlowOutcome::Ask { step_id: "target".into() });
+    assert_eq!(run.step_id, "target");
     assert!(!run.finished);
 }
 
@@ -61,13 +61,13 @@ fn scenario_report_advances_to_call_after_input() {
         user_id: 42,
         chat_id: 42,
         command: "report".into(),
-        step_id: "ask_target".into(),
+        step_id: "target".into(),
         data: serde_json::json!({}),
         status: "active".into(),
         expires_at: chrono::Utc::now(),
     };
     let input = serde_json::json!({"target": "@badchan", "reason": "刷屏"});
-    let run = advance_after_input(&engine, &mut session, "ask_target", input.clone())
+    let run = advance_after_input(&engine, &mut session, "target", input.clone())
         .expect("有下一步");
     assert_eq!(
         run.outcome,
@@ -77,8 +77,8 @@ fn scenario_report_advances_to_call_after_input() {
     assert!(!run.finished);
 
     // ★ 输入跨步：用户输入真的进了 session.data（按 step_id 存）。
-    assert_eq!(session.data.get("ask_target"), Some(&input));
-    let inputs = call_inputs(&session, "ask_target");
+    assert_eq!(session.data.get("target"), Some(&input));
+    let inputs = call_inputs(&session, "target");
     assert_eq!(inputs.get("target"), Some(&serde_json::json!("@badchan")));
     assert_eq!(inputs.get("reason"), Some(&serde_json::json!("刷屏")));
 }
@@ -98,7 +98,7 @@ fn scenario_report_call_inputs_empty_without_input() {
         status: "active".into(),
         expires_at: chrono::Utc::now(),
     };
-    assert!(call_inputs(&session, "ask_target").is_empty());
+    assert!(call_inputs(&session, "target").is_empty());
 }
 
 /// scenario 第 3 步：调端口 → 推进到 `Done`；成功后流程结束。
@@ -140,14 +140,14 @@ async fn failure_branch_missing_port_returns_none() {
     let out = call_port(&engine, &empty, &ctx, "report", "create", &BTreeMap::new()).await;
     assert!(out.is_none());
     // 非 Call 步也不能当 call_port 用
-    assert!(call_port(&engine, &empty, &ctx, "report", "ask_target", &BTreeMap::new()).await.is_none());
+    assert!(call_port(&engine, &empty, &ctx, "report", "target", &BTreeMap::new()).await.is_none());
 }
 
 /// 默认文案齐全：每一步都有 title + prompt（不改任何编排就能跑）。
 #[test]
 fn scenario_report_copy_has_defaults_for_every_step() {
     let engine = registry::engine().unwrap();
-    for step in ["ask_target", "create", "done"] {
+    for step in ["target", "create", "done"] {
         let copy = step_copy(&engine, "report", step)
             .unwrap_or_else(|| panic!("step.{step} 有默认文案"));
         assert!(!copy.title.trim().is_empty(), "step.{step}.title 非空");

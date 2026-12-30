@@ -425,6 +425,20 @@ async fn send_port_result(
             sent = true;
         }
     }
+    // `Data { rows }`（`/rank` `/hotkeys` `/key` 的查询结果）：渲染成文本发出去。
+    if !sent {
+        if let Some(rows) = result.data.get("rows").and_then(|v| v.as_array()) {
+            let parsed: Vec<std::collections::BTreeMap<String, serde_json::Value>> = rows
+                .iter()
+                .filter_map(|r| r.as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()))
+                .collect();
+            let text = crate::render::data_rows_text(&parsed);
+            if !text.trim().is_empty() {
+                bot.send_message(chat_id, text).parse_mode(ParseMode::Html).await?;
+                sent = true;
+            }
+        }
+    }
     Ok(sent)
 }
 

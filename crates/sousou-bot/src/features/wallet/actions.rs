@@ -148,10 +148,22 @@ fn recharge_options<'a>(env: &'a ActionEnv<'a>, _input: ActionInput) -> ActionFu
     })
 }
 
+/// flow 的 `Ask` 步把用户原文当**字符串**存（`"12.5"`）；动作的 `amount` 单位是**分**。
+///
+/// - 字符串 → 用户输入的 USDT 金额，`parse_recharge_amount` 解析成分（`12.5` → 1250）；
+/// - 数字 → 已经是分（模板绑定 / 旧调用方传 `1250_i64`）。
+fn amount_cents(input: &ActionInput) -> Option<i64> {
+    match input.value("amount") {
+        Some(Value::String(s)) => super::input::parse_recharge_amount(s),
+        Some(v) => v.as_i64(),
+        None => None,
+    }
+}
+
 fn recharge_create_order<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
         let method = input.str("method").map(str::to_string);
-        let amount = input.i64("amount");
+        let amount = amount_cents(&input);
         create_recharge_outcome(env, amount, method).await
     })
 }
@@ -228,7 +240,7 @@ async fn create_recharge_outcome(
 
 fn withdraw_request<'a>(env: &'a ActionEnv<'a>, input: ActionInput) -> ActionFuture<'a> {
     Box::pin(async move {
-        let amount = input.i64("amount");
+        let amount = amount_cents(&input);
         let address = input.str("address").map(str::to_string);
         withdraw_outcome(env, amount, address).await
     })

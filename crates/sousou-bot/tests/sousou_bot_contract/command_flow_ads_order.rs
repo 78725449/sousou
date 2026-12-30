@@ -42,19 +42,19 @@ fn ads_order_flow_has_seven_input_steps_then_call_then_done() {
     assert_eq!(
         ids,
         vec![
-            "title", "url", "keyword", "match_mode", "target_chat", "content", "confirm", "submit",
-            "done"
+            "slot_id", "title", "url", "keyword", "match_mode", "target_chat", "content", "confirm",
+            "submit", "done"
         ]
     );
 }
 
-/// scenario：`/adsorder` 第一步是 Ask title。
+/// scenario：`/adsorder` 第一步是 Ask slot_id（广告位 id 是动作的必填输入）。
 #[test]
 fn scenario_first_step_asks_title() {
     let engine = registry::engine().unwrap();
     let run = run_first(&engine, "adsorder").expect("有第一步");
-    assert_eq!(run.outcome, FlowOutcome::Ask { step_id: "title".into() });
-    assert_eq!(run.step_id, "title");
+    assert_eq!(run.outcome, FlowOutcome::Ask { step_id: "slot_id".into() });
+    assert_eq!(run.step_id, "slot_id");
     assert!(!run.finished);
 }
 
@@ -190,8 +190,8 @@ async fn failure_branch_missing_port_returns_none() {
 fn scenario_ads_order_copy_has_defaults() {
     let engine = registry::engine().unwrap();
     for step in [
-        "title", "url", "keyword", "match_mode", "target_chat", "content", "confirm", "submit",
-        "done",
+        "slot_id", "title", "url", "keyword", "match_mode", "target_chat", "content", "confirm",
+        "submit", "done",
     ] {
         let copy = step_copy(&engine, "adsorder", step)
             .unwrap_or_else(|| panic!("step.{step} 有默认文案"));

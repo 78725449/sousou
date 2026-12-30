@@ -44,6 +44,9 @@ pub fn flow() -> FlowDef {
     FlowDef {
         id: "ads.order".into(),
         steps: vec![
+            // 广告位 id（`ads.order.create` 的必填输入）。旧模型由变量模板按钮带进来；
+            // 新模型没有变量模板了 → 放在流程第一步（§7 DoD：不改编排 /xxx 也能跑对）。
+            FlowStep::Ask(AskStep { id: "slot_id".into(), next: Some("title".into()) }),
             FlowStep::Ask(AskStep { id: "title".into(), next: Some("url".into()) }),
             FlowStep::Ask(AskStep { id: "url".into(), next: Some("keyword".into()) }),
             FlowStep::Choose(ChooseStep {
@@ -105,6 +108,9 @@ pub fn copy() -> CommandCopy {
             },
         );
     };
+    add("slot_id", "广告下单 · 广告位", "🆔 <b>广告下单 · 广告位</b>
+
+请输入广告位 ID（数字）：");
     add("title", "广告下单 · 标题", "📝 <b>广告下单 · 标题</b>\n\n请输入广告标题（1–80 字）：");
     add("url", "广告下单 · 链接", "🔗 <b>广告下单 · 链接</b>\n\n请输入跳转链接（以 http:// 或 https:// 开头，不超过 500 字）：");
     add("keyword", "广告下单 · 关键词", "🔑 <b>广告下单 · 关键词</b>\n\n请输入触发关键词/品牌词；选「全站投放」则不填：");

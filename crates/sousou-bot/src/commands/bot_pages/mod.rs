@@ -211,7 +211,7 @@ pub fn recharge_flow() -> FlowDef {
     FlowDef {
         id: "bot.recharge.choose".into(),
         steps: vec![
-            choose("method", vec![option("usdt_trc20", "USDT (TRC20)", "options")], "options"),
+            choose("method", vec![option("usdt", "USDT (TRC20)", "options")], "options"),
             call("options", "wallet.recharge.options", "amount"),
             FlowStep::Ask(AskStep { id: "amount".into(), next: Some("create".into()) }),
             call("create", "wallet.recharge.create_order", "done"),
