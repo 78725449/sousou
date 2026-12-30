@@ -147,13 +147,29 @@ pub async fn preview_bot_command_step(
         return MenuPreviewOutcome::None { reason: Some("step_not_found".into()) };
     };
     let copy = engine.copy_for_in_scope(scope, &spec.name).and_then(|c| c.steps.get(step.id()));
+    let base = copy
+        .map(|c| {
+            if c.prompt.trim().is_empty() { c.title.clone() } else { c.prompt.clone() }
+        })
+        .unwrap_or_default();
+    // 手机预览也要显示编排改过的覆盖（2026-12-31 补；之前只看代码默认）。
+    let overrides = match req.menu_id {
+        Some(id) if id > 0 => ctx
+            .engine
+            .storage
+            .list_copy_overrides(id)
+            .await
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let ov = overrides.as_slice();
     let mut rows: Vec<Vec<MenuPreviewButton>> = Vec::new();
     match step {
         // Show：骨架按钮（命令 / 外链）。
         sousou_core::flow::FlowStep::Show(show) => {
             for b in &show.buttons {
                 rows.push(vec![MenuPreviewButton {
-                    text: b.label.clone(),
+                    text: ctx.brand.expand(crate::handlers::flow_overrides::button_label(ov, &b.id, &b.label)),
                     kind: "callback".into(),
                     url: match &b.binding {
                         sousou_core::flow::ButtonBinding::Url { url } => Some(url.clone()),
@@ -170,7 +186,7 @@ pub async fn preview_bot_command_step(
         sousou_core::flow::FlowStep::Choose(choose) => {
             for o in &choose.options {
                 rows.push(vec![MenuPreviewButton {
-                    text: o.label.clone(),
+                    text: ctx.brand.expand(crate::handlers::flow_overrides::button_label(ov, &o.id, &o.label)),
                     kind: "callback".into(),
                     url: None,
                     callback: Some(format!("o:{}", o.id)),
@@ -179,13 +195,10 @@ pub async fn preview_bot_command_step(
         }
         _ => {}
     }
-    let page = MenuPreviewPage {
-        text: copy.map(|c| {
-            if c.prompt.trim().is_empty() { c.title.clone() } else { c.prompt.clone() }
-        }).unwrap_or_default(),
-        rows,
-    };
-    let _ = ctx;
+    let text = ctx
+        .brand
+        .expand(crate::handlers::flow_overrides::step_text(ov, step.id(), &base));
+    let page = MenuPreviewPage { text, rows };
     MenuPreviewOutcome::Page { page }
 }
 

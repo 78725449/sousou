@@ -94,15 +94,40 @@ pub(super) async fn launch_bot_runtime(spec: BotLaunchSpec) {
         pinned_menu_id: None,
     };
 
+    // 该 BOT 菜单的编排覆盖（`command.description` 覆盖 → `/` 命令菜单的说明）。
+    let menu_overrides = {
+        let menu_id = match &ctx.pinned_menu_id {
+            Some(id) => *id,
+            None => sousou_core::menu::resolve::resolve_bot_menu_by_storage(
+                ctx.engine.storage.as_ref(),
+                &ctx.endpoint.username,
+                &ctx.env_bot_usernames,
+            )
+            .await
+            .menu
+            .map(|m| m.id)
+            .unwrap_or(0),
+        };
+        if menu_id > 0 {
+            ctx.engine
+                .storage
+                .list_copy_overrides(menu_id)
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    };
+
     if owner_tg_uid.is_some() {
         // 用户克隆 BOT：资料归用户维护，平台只校验；违规立即停用并通知，不在启动时覆盖。
         if !crate::sub_bot::guard_user_bot_profile(&bot, &ctx, true).await {
             tracing::warn!("sub-bot @{uname} disabled by profile guard at startup");
             return;
         }
-        configure_bot_commands(&bot, &brand).await;
+        configure_bot_commands(&bot, &brand, &menu_overrides).await;
     } else {
-        configure_bot_profile(&bot, &brand, &bot_profile, &endpoint.token).await;
+        configure_bot_profile(&bot, &brand, &menu_overrides, &bot_profile, &endpoint.token).await;
     }
 
     if bind_webapp_menu {

@@ -14,6 +14,7 @@ pub(crate) mod action_env;
 pub(crate) mod action_ports;
 pub mod flow_runtime;
 pub mod flow_catalog;
+pub(crate) mod flow_overrides;
 mod preview;
 mod membership;
 mod reactions;

@@ -54,7 +54,14 @@ pub(super) async fn handle_chosen_inline_result(
 }
 
 /// Sets per-scope command menus (shared by system bots and user-cloned bots).
-pub(super) async fn configure_bot_commands(bot: &TgBot, brand: &crate::brand::Brand) {
+///
+/// `overrides` = 该 BOT 菜单的 `copy_override` 行：`command.description` 命中的
+/// 覆盖值优先于代码默认（§3 话术）。读不到就传 `&[]`（代码默认照常）。
+pub(super) async fn configure_bot_commands(
+    bot: &TgBot,
+    brand: &crate::brand::Brand,
+    overrides: &[sousou_core::flow::CopyOverride],
+) {
     // 新模型（§11 步骤 6）：命令菜单的投影来自 `commands::registry`（flow 注册表），
     // 按 `scope` 分：私聊 → `Bot`；群（成员/管理员分开）；频道。
     let Ok(engine) = crate::commands::registry::engine() else { return };
@@ -64,7 +71,9 @@ pub(super) async fn configure_bot_commands(bot: &TgBot, brand: &crate::brand::Br
             .filter(|c| c.admin_only == admin_only)
             .map(|c| teloxide::types::BotCommand {
                 command: c.name.clone(),
-                description: c.description.replace("{brand}", &brand.name),
+                description: brand.expand(crate::handlers::flow_overrides::command_description(
+                    overrides, &c.name, &c.description,
+                )),
             })
             .collect();
         out.sort_by(|a, b| a.command.cmp(&b.command));
@@ -82,10 +91,11 @@ pub(super) async fn configure_bot_commands(bot: &TgBot, brand: &crate::brand::Br
 pub(super) async fn configure_bot_profile(
     bot: &TgBot,
     brand: &crate::brand::Brand,
+    overrides: &[sousou_core::flow::CopyOverride],
     profile: &crate::profile::ResolvedBotProfile,
     token: &str,
 ) {
-    configure_bot_commands(bot, brand).await;
+    configure_bot_commands(bot, brand, overrides).await;
     if let Err(e) = crate::profile::push_to_token(token, profile).await {
         tracing::warn!(error = %e, "push bot profile failed");
     }

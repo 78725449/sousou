@@ -103,3 +103,56 @@ fn command_args_handles_bot_suffix_and_arguments() {
 #[test]
 fn parses_group_search_commands_and_ignores_other_slash_commands() {
 }
+
+/// 2026-12-31：`/api/admin/menu-preview`（`preview_bot_command_step`）要显示编排
+/// 改过的覆盖（`copy_override`）+ 展开 `{品牌}` —— 之前只看代码默认。
+#[tokio::test]
+async fn preview_command_step_applies_copy_override_and_brand_expand() {
+    use sousou_core::flow::CopyOverride;
+    let ctx = test_ctx().await;
+    let storage = ctx.engine.storage.clone();
+    storage
+        .upsert_copy_override(&CopyOverride {
+            menu_id: 7,
+            target_kind: "step".into(),
+            target_id: "help".into(),
+            field: "prompt".into(),
+            value: "【覆盖】{品牌} 帮助（编排改的）".into(),
+        })
+        .await
+        .unwrap();
+    storage
+        .upsert_copy_override(&CopyOverride {
+            menu_id: 7,
+            target_kind: "command".into(),
+            target_id: "help".into(),
+            field: "description".into(),
+            value: "覆盖描述".into(),
+        })
+        .await
+        .unwrap();
+
+    let mut req = preview_request(&ctx);
+    req.menu_id = Some(7);
+    let out = preview_bot_command_step(req, sousou_core::flow::EntryScope::Bot, "help", None).await;
+    let crate::handlers::preview::MenuPreviewOutcome::Page { page } = out else {
+        panic!("expected page outcome");
+    };
+    assert!(page.text.contains("【覆盖】"), "override applied: {}", page.text);
+    assert!(!page.text.contains("{品牌}"), "brand placeholder expanded: {}", page.text);
+    assert!(page.text.contains("搜搜"), "brand name expanded: {}", page.text);
+}
+
+/// 没有覆盖时：默认文案不变（但 `{品牌}` 已展开）。
+#[tokio::test]
+async fn preview_command_step_defaults_and_brand_expand() {
+    let ctx = test_ctx().await;
+    let mut req = preview_request(&ctx);
+    req.menu_id = Some(999);
+    let out = preview_bot_command_step(req, sousou_core::flow::EntryScope::Bot, "help", None).await;
+    let crate::handlers::preview::MenuPreviewOutcome::Page { page } = out else {
+        panic!("expected page outcome");
+    };
+    assert!(!page.text.is_empty());
+    assert!(!page.text.contains("{品牌}"));
+}

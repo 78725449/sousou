@@ -143,7 +143,10 @@ async fn run_command_with(
     }
 
     let store = session_store(ctx);
-    let menu_id = ctx.pinned_menu_id.unwrap_or(0);
+    // 菜单 id 走唯一解析链（`pinned_menu_id` 是预览/dev 的覆盖值；生产是 None）。
+    // 2026-12-31 修：之前写死 `pinned.unwrap_or(0)` → 生产 menu_id 恒 0 →
+    // `copy_override` / `nav_button` 全都查不到（覆盖不生效、主页没按钮）。
+    let menu_id = menu_id_for(ctx).await;
     let mut session = match store.start(menu_id, 0, uid, chat_id.0, &name).await {
         Ok(s) => s,
         Err(e) => {
@@ -224,6 +227,8 @@ async fn drive(
     mctx: &MessageCtx,
 ) -> Result<(), teloxide::RequestError> {
     let command = session.command.clone();
+    // 编排覆盖（`copy_override`）：每个请求按菜单读一次（§3 话术：默认在代码、编排只写覆盖）。
+    let overrides = copy_overrides_for(ctx, session.menu_id).await;
     // 端口注册表：每个请求构造一次（把 ctx 与 bot 绑进去）。
     let ports = crate::handlers::action_ports::registry_ports(
         std::sync::Arc::new(ctx.clone()),
@@ -235,7 +240,7 @@ async fn drive(
         match &run.outcome {
             FlowOutcome::Done => {
                 if !sent_by_call {
-                    let screen = screen_for_run(&command, &run);
+                    let screen = screen_for_run(ctx, &command, &run, &overrides);
                     if !screen.text.trim().is_empty() {
                         send_screen(bot, chat_id, screen).await?;
                     }
@@ -243,12 +248,12 @@ async fn drive(
                 return Ok(());
             }
             FlowOutcome::Ask { .. } | FlowOutcome::Choose { .. } => {
-                let screen = screen_for_run(&command, &run);
+                let screen = screen_for_run(ctx, &command, &run, &overrides);
                 send_screen(bot, chat_id, screen).await?;
                 return Ok(());
             }
             FlowOutcome::Show { .. } => {
-                let screen = screen_for_run(&command, &run);
+                let screen = screen_for_run(ctx, &command, &run, &overrides);
                 send_screen(bot, chat_id, screen).await?;
                 // Show 之后继续（下一步可能还是 Show / Call）。
                 let Some(next) = next_after_show(&command, &run.step_id) else {
@@ -338,11 +343,32 @@ fn session_store(ctx: &BotRuntimeContext) -> FlowSessionStore {
     FlowSessionStore::new(storage)
 }
 
+/// 本菜单的 `copy_override` 行（读失败 → 空 = 用代码默认；§3「删掉全部覆盖，系统照常跑」）。
+async fn copy_overrides_for(ctx: &Ctx, menu_id: i64) -> Vec<sousou_core::flow::CopyOverride> {
+    if menu_id <= 0 {
+        return Vec::new();
+    }
+    ctx.engine
+        .storage
+        .list_copy_overrides(menu_id)
+        .await
+        .unwrap_or_default()
+}
+
 /// 把一次 run 的 outcome 变成屏幕（文本 + 按钮）。
-fn screen_for_run(command: &str, run: &FlowRun) -> Screen {
+///
+/// 文案优先级（§3）：`copy_override` 的 `step.<id>.prompt|title`（按 menu_id）> 代码默认
+/// `CommandCopy`；两者都再经 `Brand::expand` 展开 `{品牌}` / `{频道}` 等占位符。
+/// 按钮 label：`copy_override` 的 `button.<id>.label` > 代码默认。
+fn screen_for_run(
+    ctx: &Ctx,
+    command: &str,
+    run: &FlowRun,
+    overrides: &[sousou_core::flow::CopyOverride],
+) -> Screen {
     let copy = engine().copy_for(command);
     let step_copy = copy.and_then(|c| c.steps.get(&run.step_id));
-    let text = step_copy
+    let base = step_copy
         .map(|s| {
             if s.prompt.trim().is_empty() {
                 s.title.clone()
@@ -351,6 +377,8 @@ fn screen_for_run(command: &str, run: &FlowRun) -> Screen {
             }
         })
         .unwrap_or_default();
+    let text = crate::handlers::flow_overrides::step_text(overrides, &run.step_id, &base);
+    let text = ctx.brand.expand(text);
     let mut buttons = Vec::new();
     if let Some(flow) = engine().flow_for_command(command) {
         match flow.steps.iter().find(|s| s.id() == run.step_id) {
@@ -359,7 +387,9 @@ fn screen_for_run(command: &str, run: &FlowRun) -> Screen {
                 for b in &show.buttons {
                     buttons.push(crate::render::ScreenButton {
                         id: b.id.clone(),
-                        label: b.label.clone(),
+                        label: ctx.brand.expand(crate::handlers::flow_overrides::button_label(
+                            overrides, &b.id, &b.label,
+                        )),
                         binding: b.binding.clone(),
                         choice: None,
                     });
@@ -370,7 +400,9 @@ fn screen_for_run(command: &str, run: &FlowRun) -> Screen {
                 for o in &choose.options {
                     buttons.push(crate::render::ScreenButton {
                         id: o.id.clone(),
-                        label: o.label.clone(),
+                        label: ctx.brand.expand(crate::handlers::flow_overrides::button_label(
+                            overrides, &o.id, &o.label,
+                        )),
                         binding: sousou_core::flow::ButtonBinding::Command { command: String::new() },
                         choice: Some(o.id.clone()),
                     });
@@ -589,7 +621,7 @@ async fn send_home(
 
 /// 主页屏幕（`render::render_home` 的输入来自 `nav_button` 行）。
 async fn home_screen_for(ctx: &Ctx) -> Screen {
-    let menu_id = ctx.pinned_menu_id.unwrap_or(0);
+    let menu_id = menu_id_for(ctx).await;
     let rows = ctx
         .engine
         .storage
@@ -597,4 +629,83 @@ async fn home_screen_for(ctx: &Ctx) -> Screen {
         .await
         .unwrap_or_default();
     crate::render::render_home(&rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::BotRuntimeContext as Ctx;
+    use sousou_core::{BotEndpointConfig, BotProfileMode};
+    use sousou_index::SearchEngine;
+
+    /// 构造测试用 `Ctx`（memory storage，brand 名可指定）。
+    async fn ctx_with_brand(name: &str) -> Ctx {
+        let storage = std::sync::Arc::new(sousou_storage::MemoryStorage::new());
+        let engine = SearchEngine::new_in_memory(storage.clone()).await.unwrap();
+        Ctx {
+            endpoint: BotEndpointConfig {
+                token: "t".into(),
+                username: "test_bot".into(),
+                profile_mode: BotProfileMode::FullAccess,
+                companion_bot_username: None,
+            },
+            engine,
+            group_prefixes: vec![],
+            public_base_url: None,
+            withdraw_min_cents: 0,
+            payment: None,
+            group_card_seen: std::sync::Arc::new(dashmap::DashMap::new()),
+            bot_id: 0,
+            brand: crate::brand::Brand { name: name.into(), ..Default::default() },
+            owner_tg_uid: None,
+            env_bot_usernames: Vec::new(),
+            pinned_menu_id: None,
+            preview: false,
+        }
+    }
+
+    /// `screen_for_run`：`copy_override` 改 step.prompt / button.label → 覆盖生效 + `{品牌}` 展开。
+    #[tokio::test]
+    async fn screen_for_run_applies_step_and_button_overrides() {
+        use sousou_core::flow::{CopyOverride, FlowOutcome};
+        let ctx = ctx_with_brand("搜搜").await;
+        let overrides = vec![
+            CopyOverride {
+                menu_id: 1,
+                target_kind: "step".into(),
+                target_id: "help".into(),
+                field: "prompt".into(),
+                value: "{品牌} 帮助（覆盖版）".into(),
+            },
+            CopyOverride {
+                menu_id: 1,
+                target_kind: "button".into(),
+                target_id: "btn1".into(),
+                field: "label".into(),
+                value: "按钮新名".into(),
+            },
+        ];
+        let run = FlowRun {
+            outcome: FlowOutcome::Show { step_id: "help".into() },
+            step_id: "help".into(),
+            finished: false,
+        };
+        let screen = screen_for_run(&ctx, "help", &run, &overrides);
+        assert_eq!(screen.text, "搜搜 帮助（覆盖版）");
+    }
+
+    /// `screen_for_run` 无覆盖时用代码默认并把 `{品牌}` 展开成真实品牌名。
+    #[tokio::test]
+    async fn screen_for_run_defaults_expand_brand() {
+        use sousou_core::flow::FlowOutcome;
+        let ctx = ctx_with_brand("搜搜").await;
+        let run = FlowRun {
+            outcome: FlowOutcome::Show { step_id: "help".into() },
+            step_id: "help".into(),
+            finished: false,
+        };
+        let screen = screen_for_run(&ctx, "help", &run, &[]);
+        assert!(screen.text.contains("搜搜"), "brand expanded: {}", screen.text);
+        assert!(!screen.text.contains("{品牌}"), "placeholder gone: {}", screen.text);
+    }
 }

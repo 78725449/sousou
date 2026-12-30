@@ -101,6 +101,19 @@ pub struct CommandCopy {
   否则一个品牌写死「搜搜」，另一个品牌复制过去还是「搜搜」。
 - 命令进系统**不改任何编排**，`/xxx` 就能跑出正确结果（因为默认文案齐全）——这是验收判据之一。
 
+**覆盖怎么被消费（2026-12-31 补齐）** —— 之前只有编排页显示覆盖，真实 Bot 回复是代码默认：
+
+| 消费点 | 取法 |
+|---|---|
+| 命令回复的屏幕（`flow_runtime::screen_for_run`） | `step.<id>.prompt`（空→`title`）> 代码默认；按钮 / 选项 label 走 `button.<id>.label`；结果经 `Brand::expand` |
+| `menu-preview`（编排页手机） | 同 `screen_for_run` 的规则（用户改完覆盖立刻在手机里看到）；`menu_id` 从 query |
+| `/` 命令菜单（`configure_bot_commands`） | `command.description` 覆盖 > 代码默认；`Brand::expand`。**只在 BOT 启动时推一次**（改完需重启 BOT） |
+| 未接上的字段 | `step.<id>.placeholder` / `step.<id>.hint` / `command.entry_hint` —— 编排可存，运行时暂无渲染位置（`Ask` 步的输入提示没画） |
+
+实现：`crates/sousou-bot/src/handlers/flow_overrides.rs`（纯函数：`step_text` / `button_label` /
+`command_description`）。菜单 id 走唯一解析链 `menu_id_for`（`BOT → 绑定 → 菜单`），
+**不再**用 `pinned_menu_id.unwrap_or(0)`（生产是 None — 旧代码 menu_id 恒 0，覆盖/主页按钮全查不到，同批修）。
+
 ## 4. 区分轴：菜单（= 品牌）
 
 同一套命令、同一条流程骨架，绑到不同菜单上的 BOT，看到的就是不同话术与外观。
