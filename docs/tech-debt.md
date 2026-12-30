@@ -212,6 +212,9 @@
   - crawl_queue：在 `storage_contract.rs` 根模块加进程级 `CRAWL_QUEUE_LOCK: tokio::sync::Mutex<()>`，`crawl_queue::crawled_channels_are_refreshed_but_dead_ends_are_not` 与 `crawl_lease::refresh_requeue_resets_indexed_to_shallow_but_retries_failed_full_as_full` 各自 `lock().await` 串行（两测试都跑全局 `requeue_stale_crawls`，同库并发互抢行）。
   - pipeline_golden：真根因是 `sousou-index/src/vector.rs` 的 fallback 余弦排序 `scored.sort_by(|a,b| b.0.total_cmp(&a.0))` 没有 tie-break——`fallback_mem` 是 `DashMap`（遍历顺序不定），**文本完全相同的转载文档** `msg:-3101:1` 与 `msg:-3104:1` 向量分数相等 → `vector_rank` 4/5 互换 → `rrf_base` 差 15×(1/64−1/65)=0.0036058，正好等于 CI 的 `0.920115−0.916509`。已加 `.then_with(|| a.1.doc_id.cmp(&b.1.doc_id))` 确定 tie-break。
   - 验证：本地 `cargo test`/`nextest` 多次（fresh 进程）通过；**修前本地 12 次未复现**，按差值精确匹配判根因。
+  - **2026-12-30 又红（第二次）**：run `52674058460`（commit `7080203`）的 `golden_search_pipeline_full_access_snapshot`：`0.896488` vs `0.900093`，**同一个差值 0.0036058**（一个 RRF 名次差）。
+    → 上次只修了 vector 侧平局；这次平局在 **lexical** 侧：`msg:-3101:1` 与 `msg:-3104:1` 同文同分，Tantivy `TopDocs::order_by_score()` 对同分文档只按内部 doc 地址排（后台 merge 时机不同 → 名次漂）。
+    → `sousou-index/src/lexical.rs::retrieve_split`（非 sharded）改为**取回后按 `(score desc, doc_id asc)` 重排**再赋 `lexical_rank`；sharded 路径（`sharded.rs:210`）本来就有 doc_id tie-break。
 
 
 

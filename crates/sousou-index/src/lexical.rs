@@ -944,8 +944,12 @@ fn retrieve_blocking(
         .search(&root_query, &TopDocs::with_limit(limit).order_by_score())
         .map_err(|e| SousouError::Index(format!("tantivy search failed: {e}")))?;
 
-    let mut out = Vec::with_capacity(top_docs.len());
-    for (rank_idx, (score, doc_addr)) in top_docs.into_iter().enumerate() {
+    // 同分时按 doc_id 升序（2026-12-30）：Tantivy `TopDocs::order_by_score()` 对
+    // BM25 同分的文档只按内部 doc 地址排，后台 merge 时机不同 → 名次会漂移。
+    // `msg:-3101:1` 与 `msg:-3104:1` 同文同分 → lexical_rank 4/5 互换 →
+    // rrf_base 差 15×(1/64−1/65)=0.0036058（pipeline_golden 0.896488 vs 0.900093）。
+    let mut ranked: Vec<(f32, String, IndexedDocument)> = Vec::with_capacity(top_docs.len());
+    for (score, doc_addr) in top_docs {
         if let Ok(retrieved) = searcher.doc::<TantivyDocument>(doc_addr) {
             if let Some(json_str) = retrieved
                 .get_first(fields.f_payload_json)
@@ -956,17 +960,23 @@ fn retrieve_blocking(
                     if !doc.is_indexed() {
                         continue;
                     }
-                    out.push(RecalledCandidate {
-                        document: doc,
-                        lexical_rank: Some(rank_idx + 1),
-                        lexical_score: score as f64,
-                        vector_rank: None,
-                        vector_score: 0.0,
-                    });
+                    ranked.push((score, doc.doc_id.clone(), doc));
                 }
             }
         }
     }
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let out = ranked
+        .into_iter()
+        .enumerate()
+        .map(|(rank_idx, (score, _id, doc))| RecalledCandidate {
+            document: doc,
+            lexical_rank: Some(rank_idx + 1),
+            lexical_score: score as f64,
+            vector_rank: None,
+            vector_score: 0.0,
+        })
+        .collect();
     Ok(out)
 }
 
