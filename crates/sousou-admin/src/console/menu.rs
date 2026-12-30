@@ -866,8 +866,15 @@ pub(super) async fn admin_preview_bot_menu(
     let request = super::platform::preview_request(&st, selected, uid, name, mode, menu_id);
     let command = q.get("command").map(String::as_str).filter(|s| !s.is_empty());
     if let Some(command) = command {
+        // `scope` = 对象选择器（`bot` 默认 / `group` / `channel`）：同一名字的
+        // 命令在群组 / 频道可以各有一条（如 `/config`），预览要按它查。
+        let scope = match q.get("scope").map(String::as_str).unwrap_or("bot") {
+            "group" => sousou_core::flow::EntryScope::Group,
+            "channel" => sousou_core::flow::EntryScope::Channel,
+            _ => sousou_core::flow::EntryScope::Bot,
+        };
         let step = q.get("step").map(String::as_str).filter(|s| !s.is_empty());
-        let outcome = sousou_bot::admin_api::preview_bot_command_step(request, command, step).await;
+        let outcome = sousou_bot::admin_api::preview_bot_command_step(request, scope, command, step).await;
         return Ok(Json(json!(outcome)));
     }
     let root = sousou_bot::admin_api::preview_bot_menu_root(request).await;

@@ -1044,6 +1044,28 @@ async fn menu_rankings_and_agent_roundtrip() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert!(body["page"].is_object(), "{body}");
+    // `scope` 按对象选择器查命令：群组命令（`/warn`）只有 group scope 查得到
+    // （2026-12-30 修：之前写死 Bot，群组/频道命令一律 command_not_found）。
+    let (status, body) = h
+        .admin(
+            "GET",
+            &format!("/api/admin/menu-preview?menu_id={menu_id}&scope=group&command=warn"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["page"].is_object(), "{body}");
+    // Choose 步的选项渲染成按钮（手机预览里能看到选项）。
+    let (status, body) = h
+        .admin(
+            "GET",
+            &format!("/api/admin/menu-preview?menu_id={menu_id}&command=key&step=tab"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let rows = body["page"]["rows"].as_array().expect("Choose 步应有选项按钮");
+    assert_eq!(rows.len(), 2, "{body}");
     // 不传 command → 渲染 start_flow 首步（root）。
     let (status, body) = h
         .admin("GET", &format!("/api/admin/menu-preview?menu_id={menu_id}"), None)

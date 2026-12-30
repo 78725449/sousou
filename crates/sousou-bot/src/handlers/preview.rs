@@ -121,18 +121,22 @@ pub async fn preview_bot_menu_root(req: PreviewRequest) -> MenuRootPreview {
 }
 
 /// 命令某步的预览（§13.3：`menu_id` + `command` + `step?` → 渲染该步的屏幕）。
+///
+/// `scope` 决定按哪个对象查命令（同一名字可以在群组 / 频道各有一条，如 `/config`）；
+/// 不传 = `bot`（BOT 私聊）。编排页的三个对象选择器就是靠它把手机预览对上号。
 pub async fn preview_bot_command_step(
     req: PreviewRequest,
+    scope: sousou_core::flow::EntryScope,
     command: &str,
     step_id: Option<&str>,
 ) -> MenuPreviewOutcome {
     let ctx = preview_ctx(&req).await;
     let engine = crate::commands::registry::engine()
         .expect("flow 注册表必须能构建（§6 约束 1）");
-    let Some(spec) = engine.resolve_in_scope(sousou_core::flow::EntryScope::Bot, command) else {
+    let Some(spec) = engine.resolve_in_scope(scope, command) else {
         return MenuPreviewOutcome::None { reason: Some("command_not_found".into()) };
     };
-    let Some(flow) = engine.flow_for_command(&spec.name) else {
+    let Some(flow) = engine.flow_for_command_in_scope(scope, &spec.name) else {
         return MenuPreviewOutcome::None { reason: Some("flow_not_found".into()) };
     };
     let step = match step_id.filter(|s| !s.trim().is_empty()) {
@@ -142,24 +146,38 @@ pub async fn preview_bot_command_step(
     let Some(step) = step else {
         return MenuPreviewOutcome::None { reason: Some("step_not_found".into()) };
     };
-    let copy = engine.copy_for(&spec.name).and_then(|c| c.steps.get(step.id()));
+    let copy = engine.copy_for_in_scope(scope, &spec.name).and_then(|c| c.steps.get(step.id()));
     let mut rows: Vec<Vec<MenuPreviewButton>> = Vec::new();
-    if let sousou_core::flow::FlowStep::Show(show) = step {
-        for b in &show.buttons {
-            rows.push(vec![MenuPreviewButton {
-                text: b.label.clone(),
-                kind: "callback".into(),
-                url: match &b.binding {
-                    sousou_core::flow::ButtonBinding::Url { url } => Some(url.clone()),
-                    _ => None,
-                },
-                callback: match &b.binding {
-                    sousou_core::flow::ButtonBinding::Command { command } => Some(format!("c:{command}")),
-                    _ => None,
-                },
-
-            }]);
+    match step {
+        // Show：骨架按钮（命令 / 外链）。
+        sousou_core::flow::FlowStep::Show(show) => {
+            for b in &show.buttons {
+                rows.push(vec![MenuPreviewButton {
+                    text: b.label.clone(),
+                    kind: "callback".into(),
+                    url: match &b.binding {
+                        sousou_core::flow::ButtonBinding::Url { url } => Some(url.clone()),
+                        _ => None,
+                    },
+                    callback: match &b.binding {
+                        sousou_core::flow::ButtonBinding::Command { command } => Some(format!("c:{command}")),
+                        _ => None,
+                    },
+                }]);
+            }
         }
+        // Choose：每个选项一个按钮（回调 `o:<option_id>`，运行时见 `handle_choice_callback`）。
+        sousou_core::flow::FlowStep::Choose(choose) => {
+            for o in &choose.options {
+                rows.push(vec![MenuPreviewButton {
+                    text: o.label.clone(),
+                    kind: "callback".into(),
+                    url: None,
+                    callback: Some(format!("o:{}", o.id)),
+                }]);
+            }
+        }
+        _ => {}
     }
     let page = MenuPreviewPage {
         text: copy.map(|c| {

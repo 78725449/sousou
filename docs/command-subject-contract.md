@@ -420,6 +420,10 @@ crates/sousou-bot/src/
 - **主页节点**：单层按钮列表（`home`），不能加子页。
 - **顶栏 = 菜单（品牌）选择器** `[品牌 ▾] [+] [已发布 vN ▾] [发布]`：品牌决定「哪套话术」；
   三个对象选择器只在**同一品牌下**按 `scope` 过滤命令——两者正交（见 §13.4）。
+- **中间 = 手机预览（三栏：左树 → 手机 → 右面板）**：选中命令的某一步时，手机显示
+  `GET /api/admin/menu-preview?menu_id&scope&command&step` 的屏幕（`{kind:"page", page:{text,
+  rows}}`：文案 + 按钮行；Choose 步的选项也渲染成按钮）。没选命令时是引导文案。
+  **2026-12-30 补回**：S6-9 重写把这栏漏了（旧编辑器有「手机 + 检查器」三栏），按本节补回。
 
 ## 11. 现状拆除与切换顺序
 
@@ -572,7 +576,7 @@ crates/sousou-bot/src/
 |---|---|---|
 | POST | `/api/admin/menus/{id}/publish` | `{note?}`；先按 §6 守卫 7/11/15 校验（覆盖键命中、`start_flow` 合法），不合法 → 400 + `{errors:[{code,message}]}`（**拒绝发布**） |
 | POST | `/api/admin/menus/{id}/rollback` | `{version_no, note?}`（保留） |
-| GET | `/api/admin/menu-preview` | 新语义：`menu_id` + `command` + `step?` → 渲染该命令该步骤的屏幕（不传 `command` 时渲染 `start_flow` 首步）。**`page_id` / `page_key` / `args` / `region_key` 参数删掉** |
+| GET | `/api/admin/menu-preview` | 新语义：`menu_id` + `command` + `step?` + `scope?`（`bot` 默认 / `group` / `channel`）→ 渲染该命令该步骤的屏幕（不传 `command` 时渲染 `start_flow` 首步）。`scope` 决定按哪个对象查命令（`/config` 群组/频道各一条）。**`page_id` / `page_key` / `args` / `region_key` 参数删掉** |
 | POST | `/api/admin/bot-simulate` | 保留原样（模拟一条用户消息） |
 
 **删掉**：`POST /api/admin/menus/{id}/draft`（草稿即上面三张表的当前值，不再存整包 doc）、`/api/admin/menus/{id}/brand` 保留（品牌三字段是 `menus` 表的，不动）。

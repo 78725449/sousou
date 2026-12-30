@@ -1319,7 +1319,13 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .menu-orchestrator { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .menu-brand-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .menu-brand-bar .label { font-size: 12px; color: var(--text-2); }
-.menu-layout { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 12px; align-items: start; }
+.menu-layout { display: grid; grid-template-columns: minmax(240px, 320px) auto minmax(0, 1fr); gap: 12px; align-items: start; }
+/* 中间手机（§10 三栏：左树 → 手机 → 右面板）。高度跟随视口，9:16 由 .phone-screen 自己撑。 */
+.menu-phone { display: flex; justify-content: center; min-width: 0; }
+.menu-phone .phone-mount { height: min(760px, calc(100vh - 170px)); min-height: 520px; display: flex; align-items: stretch; }
+.menu-phone .phone-shell { height: 100%; width: fit-content; max-width: 100%; }
+.menu-phone .phone-screen { height: 100%; width: auto; aspect-ratio: 9 / 16; }
+.menu-phone .phone-text { max-height: 300px; overflow-y: auto; }
 .menu-left { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .menu-right { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .menu-tree { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -1345,4 +1351,5 @@ tr:hover .row-actions, .row-actions:focus-within { opacity: 1; }
 .chip-row { font-size: 12px; color: var(--text); }
 @media (max-width: 1100px) {
   .menu-layout { grid-template-columns: minmax(0, 1fr); }
+  .menu-phone .phone-mount { height: min(640px, 80vh); }
 }

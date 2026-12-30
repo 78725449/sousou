@@ -45,6 +45,10 @@ const state = {
   affectedBots: [],
   selectedStep: null, // { command, stepId }
   selectedButton: null, // { id, label, kind, ref }
+  // 中间手机预览（§10：左树 → 手机 → 右面板三栏）。`preview` 是
+  // `/api/admin/menu-preview` 的返回：{kind:'page', page:{text, rows}} | {kind:'none', reason}。
+  preview: null,
+  previewKey: '', // 上次拉取用过的 key（menu|scope|command|step），变了才重新拉
 };
 
 // ---------------------------------------------------------------------------
@@ -140,6 +144,34 @@ async function loadMenu(menuId) {
 
 async function reload() {
   if (state.menuId != null) await loadMenu(state.menuId);
+}
+
+// ---------------------------------------------------------------------------
+// 中间手机预览（§10 三栏：左树 → 手机 → 右面板）
+// ---------------------------------------------------------------------------
+
+/** 当前该预览哪一屏：选中的 `(scope, command, stepId)`；没选命令 = 无。 */
+function previewTarget() {
+  const sel = state.selectedStep;
+  if (!sel?.command) return null;
+  const cmd = state.commands.find((c) => c.name === sel.command && c.scope === state.scope);
+  if (!cmd) return null;
+  return { scope: state.scope, command: cmd.name, step: sel.stepId || null };
+}
+
+/** 拉手机预览（`/api/admin/menu-preview`）；同一 key 不重复拉。 */
+async function loadPreview() {
+  const tgt = previewTarget();
+  const key = tgt ? `${state.menuId}|${tgt.scope}|${tgt.command}|${tgt.step || ''}` : '';
+  if (key === state.previewKey) return;
+  state.previewKey = key;
+  state.preview = null;
+  if (!tgt || state.menuId == null) return;
+  const q = new URLSearchParams({ menu_id: String(state.menuId), command: tgt.command, scope: tgt.scope });
+  if (tgt.step) q.set('step', tgt.step);
+  try {
+    state.preview = await api(`/api/admin/menu-preview?${q.toString()}`);
+  } catch { state.preview = null; }
 }
 
 // ---------------------------------------------------------------------------
@@ -536,8 +568,81 @@ function renderBoundBots(menu) {
   return panel;
 }
 
-function renderPhone(menu) {
-  // 顶栏 + 品牌三字段（品牌名 / 官方频道 / 菜单按钮文案）。
+/**
+ * 中间手机（§10 三栏）：选中步骤 → `/api/admin/menu-preview` 的屏幕（文案 + 按钮行）。
+ * 没选命令时显示引导；`preview.kind === 'none'` 时显示原因（`command_not_found` 等）。
+ * 只读预览——点按钮不触发动作（按钮文字/顺序是编排改的东西，点它只高亮）。
+ */
+function renderPhonePane() {
+  const stage = h('div', { class: 'menu-phone phone-stage' },
+    h('div', { class: 'phone-mount' }, h('div', { class: 'phone-shell' }, renderPhoneScreen())));
+  return stage;
+}
+
+function renderPhoneScreen() {
+  const screen = h('div', { class: 'phone-screen' });
+  const brandName = String(state.menu?.brand_name || '品牌');
+  const scopeLabel = (SCOPES.find((s) => s.id === state.scope) || {}).label || 'BOT 私聊';
+  const tgt = previewTarget();
+
+  // 头部：头像 + 品牌名 + 当前对象/命令（与旧手机一致，可看出「在哪个对象下」）。
+  screen.append(h('div', { class: 'phone-chat-head' },
+    h('span', { class: 'phone-avatar', text: brandName.trim().slice(0, 1) || 'B' }),
+    h('div', { class: 'phone-chat-title' },
+      h('b', { text: brandName }),
+      h('span', { text: tgt ? `${scopeLabel} · /${tgt.command}` : scopeLabel }))));
+
+  const chat = h('div', { class: 'phone-chat' });
+  if (!state.menu) {
+    chat.append(h('div', { class: 'phone-bot-card' },
+      h('div', { class: 'phone-text-area' },
+        h('div', { class: 'phone-text', text: '先在顶栏选一个品牌（菜单）。' }))));
+  } else if (!tgt) {
+    chat.append(h('div', { class: 'phone-bot-card' },
+      h('div', { class: 'phone-text-area' },
+        h('div', { class: 'phone-text', text: '从左列选一条命令、展开它的步骤，这里会显示这一步在 Telegram 里的样子。' }))));
+  } else {
+    // 用户发出的那条命令（右侧小气泡）+ Bot 回的卡片（文案 + 键盘）。
+    chat.append(h('div', { class: 'phone-out-row' },
+      h('div', { class: 'phone-out-bubble' }, h('span', { text: `/${tgt.command}` }), h('small', { text: '✓✓' }))));
+    const card = h('div', { class: 'phone-bot-card' });
+    const page = state.preview?.kind === 'page' ? state.preview.page : null;
+    const textEl = h('div', { class: 'phone-text' });
+    if (page && page.text) textEl.textContent = String(page.text);
+    else if (state.preview?.kind === 'none') {
+      textEl.textContent = `（这步没有可预览的文案 · ${state.preview.reason || 'none'}）`;
+    } else textEl.textContent = '（加载中…）';
+    card.append(h('div', { class: 'phone-text-area' }, textEl));
+    const rows = page?.rows || [];
+    if (rows.length) {
+      const kb = h('div', { class: 'phone-kb' });
+      for (const row of rows) {
+        const rowEl = h('div', { class: 'phone-kb-row' });
+        for (const b of row) {
+          rowEl.append(h('button', {
+            type: 'button', class: 'phone-kb-btn', text: b.text || '按钮',
+            title: b.kind === 'url' ? `外链：${b.url || ''}` : (b.callback || ''),
+          }));
+        }
+        kb.append(rowEl);
+      }
+      card.append(kb);
+    }
+    chat.append(card);
+  }
+  screen.append(chat);
+
+  // composer：菜单按钮文案（品牌字段）+ 输入框占位（只读，代表真实客户端）。
+  const menuChipText = String(state.menu?.menu_button || '{品牌}发现')
+    .replace(/\{品牌\}|\{brand\}/g, brandName);
+  screen.append(h('div', { class: 'phone-compose' },
+    h('span', { class: 'phone-bot-chip', text: menuChipText }),
+    h('input', { type: 'text', class: 'phone-input', placeholder: '在手机里输入消息…（预览）', disabled: true })));
+  return screen;
+}
+
+function renderBrandPanel(menu) {
+  // 品牌三字段（品牌名 / 官方频道 / 菜单按钮文案）—— 菜单行（menus 表）。
   const panel = h('div', { class: 'panel' });
   panel.append(h('div', { class: 'panel-head' }, h('b', { text: '品牌配置（menus 表）' })));
   if (!menu) return panel;
@@ -603,18 +708,20 @@ export async function renderBots() {
     }
   }
 
+  await loadPreview();
   const body = h('div', { class: 'menu-orchestrator' });
   body.append(renderBrandBar(rerender));
   body.append(h('div', { class: 'menu-layout' },
     h('div', { class: 'menu-left' },
       renderScopeTabs(rerender),
       renderCommandTree(rerender)),
+    renderPhonePane(),
     h('div', { class: 'menu-right' },
       renderStepPanel(rerender),
       renderNavButtons(rerender),
       renderEntries(rerender),
       renderRevisions(rerender),
       renderBoundBots(state.menu),
-      renderPhone(state.menu))));
+      renderBrandPanel(state.menu))));
   return { body };
 }
