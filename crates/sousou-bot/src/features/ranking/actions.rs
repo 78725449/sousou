@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use sousou_core::action::{
-    ActionBindingMode,
-    ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
+        ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
     ActionOutputField, ActionOutputKind, InputSource, SelectOption, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -55,7 +54,6 @@ fn entries_def() -> ActionDef {
             fields: vec![ActionOutputField { key: "title".into(), label: "榜单".into(), kind: ValueKind::Text }],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Producer,
     }
 }
 

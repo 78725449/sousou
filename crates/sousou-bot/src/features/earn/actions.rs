@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use serde_json::Value;
 use sousou_core::action::{
-    ActionBindingMode,
-    ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract, ActionOutputField,
+        ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract, ActionOutputField,
     ActionOutputKind, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -43,7 +42,6 @@ fn share_links_query_def() -> ActionDef {
             ],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Producer,
     }
 }
 
@@ -60,7 +58,6 @@ fn official_channel_query_def() -> ActionDef {
             ],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Producer,
     }
 }
 
@@ -72,7 +69,6 @@ fn claim_def(id: &str, title: &str) -> ActionDef {
         input: ActionInputSchema::default(),
         output: ActionOutputContract::default(),
         effect: ActionEffect::Write,
-        binding_mode: ActionBindingMode::Direct,
     }
 }
 

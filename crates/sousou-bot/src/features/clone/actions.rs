@@ -1,8 +1,7 @@
 //! Bot 克隆域动作：克隆帮助、Token 输入。
 
 use sousou_core::action::{
-    ActionBindingMode,
-    ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract, ActionOutputKind,
+        ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract, ActionOutputKind,
 };
 use sousou_core::ids::ActionId;
 
@@ -27,7 +26,6 @@ fn help_def() -> ActionDef {
             fields: vec![],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Direct,
     }
 }
 
@@ -53,7 +51,6 @@ fn token_input_def() -> ActionDef {
             fields: vec![],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 

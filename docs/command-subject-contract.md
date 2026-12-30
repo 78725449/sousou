@@ -246,6 +246,9 @@ start_flow[menu_id] = [ Step, Step, ... ]
 14. `callback_data` 只能由运行时令牌生成（64 字节上限由它保证）。
 15. 发布前用该 flow 的 `steps` 校验覆盖键；对不上就**拒绝发布**（不是静默丢弃）。
 16. 裸 `/start` 走 `start_flow`；带 payload 的 `/start` 优先进各自的深链处理。
+17. 变量模板链不回来：`VariableDef` / `VariableTemplate` / `ActionBindingMode` /
+    `OrchestrationCatalog.variables` / `features::variables()` / `PageView.body_template`
+    已全部退役（2026-12-30）——「流程藏在数据里」的旧形状不许回归。
 
 ### 6.1 每条约束挂哪个守卫（不挂守卫 = 只是建议）
 
@@ -266,6 +269,7 @@ start_flow[menu_id] = [ Step, Step, ... ]
 | 14 | `callback_data` 只能由运行时令牌生成 | `callback_data_only_via_token` | 同上 | ✅ 步骤 10 |
 | 15 | 发布前校验覆盖键（拒绝发布） | 不是守卫：**运行时**，`publish` 接口里 | `console/menu.rs` | ✅ 步骤 8 |
 | 16 | 裸 `/start` 走 `start_flow`；payload 优先 | scenario 测试（不是静态守卫） | `tests/` | ✅ 步骤 2 |
+| 17 | 变量模板链不回来（`VariableDef` / `ActionBindingMode` / `body_template` 等） | `no_variable_template_regression` | `command_contract.rs` | ✅ 2026-12-30 |
 | 1–4 | 编译期四条（flow 注册 / 无 TG 类型 / effect 声明 / 中性结果） | 前两条 = **编译期**；后两条 = scenario + `ActionEffect` 枚举 | — | ✅ 步骤 1–3 |
 
 **怎样算「真的落地」**（三条缺一不可）：
@@ -273,7 +277,7 @@ start_flow[menu_id] = [ Step, Step, ... ]
 2. **CI 会跑**：`workspace` job 的 `Architecture guard tests (core_contract)` 步骤已覆盖（无需新 job）；
 3. **违规会红**：有 `stale` 检查（白名单只减不增）——修好了忘删白名单也要红。
 
-**`core_contract` 当前 40 条**（2026-12-30 实测：删 1 条 MenuDoc 测试 + 新增 7 条守卫 + 版本号守卫 + 中性结果守卫）。
+**`core_contract` 当前 39 条**（2026-12-30 实测：删 1 条 MenuDoc 测试 + 新增 7 条守卫 + 版本号守卫 + 中性结果守卫；同日退役变量模板链：删 1 条 `VariableDef` 测试、删 `producer_requires_data_output` 测试、新增 `no_variable_template_regression` 守卫）。
 
 ## 7. 开发一条命令（7 步）
 

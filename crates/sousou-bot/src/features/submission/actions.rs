@@ -2,8 +2,7 @@
 //! `ChannelOpsPort` injected into `ActionEnv`.
 
 use sousou_core::action::{
-    ActionBindingMode,
-    ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
+        ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
     InputSource, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -35,7 +34,6 @@ fn def() -> ActionDef {
         },
         output: ActionOutputContract::default(),
         effect: ActionEffect::Write,
-        binding_mode: ActionBindingMode::Direct,
     }
 }
 

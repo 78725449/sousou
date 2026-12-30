@@ -1,59 +1,12 @@
-//! 页面正文变量注册与解析（模板解析部分）。
+//! 文案模板 token 解析（`{品牌}` / `{频道}` / 动态变量）。
 //!
-//! 正文 = 可编辑文案 + 变量 token：
-//! - 配置变量：来自 `brand.rs`（系统设置 → 品牌配置）；
-//! - 动态变量：由功能域变量声明提供，是否可用由页面 `inserted_variables` 决定。
-//! 本模块不保存任何页面默认文案或页面模板映射。
-//!
-//! 说明：动态变量目录（`editor_dynamic_vars`）依赖 bot 侧的功能域变量声明，因此留在
-//! `sousou-bot`；本模块只提供变量类型、配置变量目录、token 遍历与单遍模板解析。
+//! 「命令是主体」之后不再有「结果区变量模板」/ 变量投影：`BodyVarKind` /
+//! `BodyVarSpec` / `config_vars` / `editor_dynamic_vars` 已退役（2026-12-30）。
+//! 本模块只剩**模板解析**（通知模板在用）：`config_key` / `config_value` /
+//! `for_each_token` / `resolve_template` / `template_tokens`。
 
 use crate::brand::Brand;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BodyVarKind {
-    Config,
-    Dynamic,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct BodyVarSpec {
-    pub key: String,
-    pub label: String,
-    pub description: String,
-    pub kind: BodyVarKind,
-    /// Brand config field name for config vars (empty for dynamic vars).
-    #[serde(default)]
-    pub brand_field: String,
-    /// Presentation class for the token chip (empty for dynamic vars).
-    #[serde(default)]
-    pub css_class: String,
-}
-
-fn config_spec(key: &str, label: &str, description: &str, brand_field: &str, css_class: &str) -> BodyVarSpec {
-    BodyVarSpec {
-        key: key.into(),
-        label: label.into(),
-        description: description.into(),
-        kind: BodyVarKind::Config,
-        brand_field: brand_field.into(),
-        css_class: css_class.into(),
-    }
-}
-
-/// 配置变量（品牌 = 菜单；全局可用）。`{英文}` / `{备用}` 已随字段删除，仅保留解析兼容。
-pub fn config_vars() -> &'static [BodyVarSpec] {
-    static VARS: std::sync::OnceLock<Vec<BodyVarSpec>> = std::sync::OnceLock::new();
-    VARS.get_or_init(|| {
-        vec![
-            config_spec("品牌", "品牌名", "菜单编排 → 品牌：品牌名（= 菜单名）", "name", "var-brand"),
-            config_spec("频道", "官方频道", "菜单编排 → 品牌：官方频道", "official_channel", "var-channel"),
-        ]
-    })
-}
 
 /// 归一化配置变量 key（中文规范名或英文别名），未知 key 返回 `None`。
 /// 供 bot 侧模板校验复用。历史模板里的 `英文`/`latin` 映射到品牌名、`备用`/`backup` 映射到空串。

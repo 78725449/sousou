@@ -1,7 +1,7 @@
 //! Report toggle and auto-self-recommend toggle actions.
 
 use sousou_core::action::{
-    ActionBindingMode,ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract};
+    ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract};
 use sousou_core::ids::ActionId;
 use serde_json::json;
 
@@ -23,7 +23,6 @@ fn toggle_def(id: &str, title: &str) -> ActionDef {
         input: ActionInputSchema::default(),
         output: ActionOutputContract::default(),
         effect: ActionEffect::Write,
-        binding_mode: ActionBindingMode::Direct,
     }
 }
 

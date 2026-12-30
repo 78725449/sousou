@@ -2,7 +2,7 @@
 
 use chrono::Utc;
 use sousou_core::action::{
-    ActionBindingMode, ActionDef, ActionEffect, ActionInputField, ActionInputSchema,
+    ActionDef, ActionEffect, ActionInputField, ActionInputSchema,
     ActionOutputContract, ActionOutputKind, InputSource, SelectOption, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -44,7 +44,6 @@ pub(super) fn order_create_def() -> ActionDef {
         },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Write,
-        binding_mode: ActionBindingMode::Template,
     }
 }
 
@@ -64,7 +63,6 @@ pub(super) fn order_edit_def() -> ActionDef {
         },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Write,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 
@@ -74,7 +72,6 @@ pub(super) fn order_view_def() -> ActionDef {
         input: ActionInputSchema { fields: vec![number_input("order_id", "订单 ID", true, &[InputSource::CurrentItem, InputSource::Literal])] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 
@@ -84,7 +81,6 @@ pub(super) fn order_pay_def() -> ActionDef {
         input: ActionInputSchema { fields: vec![number_input("order_id", "订单 ID", true, &[InputSource::CurrentItem, InputSource::Literal])] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Payment,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 
@@ -94,7 +90,6 @@ pub(super) fn order_recharge_def() -> ActionDef {
         input: ActionInputSchema { fields: vec![number_input("order_id", "订单 ID", true, &[InputSource::CurrentItem, InputSource::Literal])] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 

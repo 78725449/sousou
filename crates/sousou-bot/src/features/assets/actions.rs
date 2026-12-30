@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use sousou_core::action::{
-    ActionBindingMode, ActionDef, ActionEffect, ActionInputField, ActionInputSchema,
+    ActionDef, ActionEffect, ActionInputField, ActionInputSchema,
     ActionOutputContract, ActionOutputField, ActionOutputKind, InputSource, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -36,7 +36,6 @@ fn list_def(id: &str, title: &str, id_label: &str) -> ActionDef {
             ],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Producer,
     }
 }
 
@@ -54,7 +53,6 @@ fn open_def() -> ActionDef {
         }] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Template,
     }
 }
 

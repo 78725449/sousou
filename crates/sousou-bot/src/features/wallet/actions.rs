@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use sousou_core::action::{
-    ActionBindingMode,
-    ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
+        ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
     ActionOutputField, ActionOutputKind, InputSource, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -48,7 +47,6 @@ fn recharge_options_def() -> ActionDef {
             ],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Producer,
     }
 }
 
@@ -95,7 +93,6 @@ fn recharge_create_order_def() -> ActionDef {
             fields: vec![],
         },
         effect: ActionEffect::Payment,
-        binding_mode: ActionBindingMode::Template,
     }
 }
 
@@ -124,7 +121,6 @@ fn withdraw_request_def() -> ActionDef {
         },
         output: ActionOutputContract::default(),
         effect: ActionEffect::Write,
-        binding_mode: ActionBindingMode::Direct,
     }
 }
 

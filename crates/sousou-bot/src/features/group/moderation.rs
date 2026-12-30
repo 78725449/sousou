@@ -1,7 +1,7 @@
 //! Atomic group moderation actions used by registered Utility commands.
 
 use sousou_core::action::{
-    ActionBindingMode, ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract,
+    ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract,
 };
 use sousou_core::ids::ActionId;
 
@@ -37,7 +37,6 @@ fn mod_def(id: &str, title: &str) -> ActionDef {
         input: ActionInputSchema::default(),
         output: ActionOutputContract::default(),
         effect: ActionEffect::Write,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 

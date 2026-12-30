@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use sousou_core::action::{
-    ActionBindingMode,
-    ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
+        ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
     ActionOutputField, ActionOutputKind, InputSource, SelectOption, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -50,7 +49,6 @@ fn keywords_query_def() -> ActionDef {
             ],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Producer,
     }
 }
 

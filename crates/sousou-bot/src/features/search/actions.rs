@@ -1,8 +1,7 @@
 //! 搜索域动作：搜索、主体查看、教程搜索影片（action ID 不变）。
 
 use sousou_core::action::{
-    ActionBindingMode,
-    ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
+        ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
     ActionOutputKind, InputSource, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -30,7 +29,6 @@ fn def() -> ActionDef {
         }] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Template,
     }
 }
 
@@ -83,7 +81,6 @@ fn peer_def() -> ActionDef {
         ] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 
@@ -115,7 +112,6 @@ fn tutorial_def() -> ActionDef {
         input: ActionInputSchema::default(),
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Direct,
     }
 }
 

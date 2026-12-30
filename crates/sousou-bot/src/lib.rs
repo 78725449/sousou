@@ -5,7 +5,6 @@ pub mod compose;
 pub mod admin_api;
 pub mod features;
 pub mod ads_delivery;
-pub mod body_vars;
 pub mod brand;
 pub mod brand_resolve;
 pub mod callbacks;

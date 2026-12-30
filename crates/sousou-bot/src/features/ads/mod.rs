@@ -6,7 +6,6 @@ pub mod keywords;
 pub mod orders;
 pub mod slots;
 pub mod draft;
-pub mod variables;
 
 use sousou_core::action::{ActionInputField, InputSource, ValueKind};
 
@@ -43,6 +42,3 @@ pub fn register(registry: &mut ActionRegistry) {
     actions::register(registry);
 }
 
-pub fn variable_defs() -> Vec<sousou_core::action::VariableDef> {
-    variables::definitions()
-}

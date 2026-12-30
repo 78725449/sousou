@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use sousou_core::action::{
-    ActionBindingMode, ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract,
+    ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract,
     ActionOutputField, ActionOutputKind, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -25,7 +25,6 @@ pub(super) fn slots_query_def() -> ActionDef {
             ],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Producer,
     }
 }
 

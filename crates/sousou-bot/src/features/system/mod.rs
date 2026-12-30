@@ -3,7 +3,7 @@
 //! 也收通用 runtime 状态的写入口（§4.7 A-4）：handlers 写库只经 features。
 
 use sousou_core::action::{
-    ActionBindingMode,ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract};
+    ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract};
 use sousou_core::ids::ActionId;
 use sousou_core::traits::StorageRepository;
 
@@ -42,7 +42,6 @@ fn cancel_input_def() -> ActionDef {
         input: ActionInputSchema::default(),
         output: ActionOutputContract::default(),
         effect: ActionEffect::Write,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 
@@ -79,7 +78,6 @@ fn view_refresh_def() -> ActionDef {
         input: ActionInputSchema::default(),
         output: ActionOutputContract::default(),
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Direct,
     }
 }
 

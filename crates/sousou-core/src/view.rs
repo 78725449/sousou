@@ -115,21 +115,12 @@ impl ButtonSpec {
     }
 }
 
-/// 页面正文的模板元数据：说明 `body` 由哪个默认模板与哪些动态变量实时渲染而来。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct BodyTemplateMeta {
-    pub key: String,
-    pub template: String,
-    pub vars: std::collections::BTreeMap<String, String>,
-}
-
 /// 适配器无关的一页内容。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageView {
     pub title: String,
     pub body: String,
     pub rows: Vec<Vec<ButtonSpec>>,
-    pub body_template: Option<BodyTemplateMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +154,7 @@ pub const MAX_CALLBACK_BYTES: usize = 64;
 
 impl PageView {
     pub fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
-        Self { title: title.into(), body: body.into(), rows: Vec::new(), body_template: None }
+        Self { title: title.into(), body: body.into(), rows: Vec::new() }
     }
 
     pub fn with_rows(mut self, rows: Vec<Vec<ButtonSpec>>) -> Self {

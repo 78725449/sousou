@@ -252,7 +252,7 @@ impl Default for ActionRegistry {
 mod tests {
     use super::*;
     use sousou_core::action::{
-        ActionBindingMode, ActionEffect, ActionInputSchema, ActionOutputContract,
+        ActionEffect, ActionInputSchema, ActionOutputContract,
     };
     use sousou_core::ActionId;
 
@@ -268,7 +268,6 @@ mod tests {
             input: ActionInputSchema::default(),
             output: ActionOutputContract::default(),
             effect: ActionEffect::Read,
-            binding_mode: ActionBindingMode::Direct,
         }
     }
 

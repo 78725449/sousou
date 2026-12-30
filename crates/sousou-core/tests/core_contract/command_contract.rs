@@ -601,3 +601,50 @@ fn callback_data_only_via_token() {
         offenders.join("\n")
     );
 }
+
+/// §6 约束 15（2026-12-30）：变量模板链不得回归。
+///
+/// 「命令是主体」之后没有「结果区变量模板」：`VariableDef` / `VariableTemplate` /
+/// `OrchestrationCatalog.variables` / `features::variables()` / `editor_dynamic_vars` /
+/// `MenuPreviewVar` / `PageView.body_template` 全部退役。
+/// 这些都是「流程藏在数据里」的旧形状，回来一个就等于把旧模型又请回来了。
+#[test]
+fn no_variable_template_regression() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    walk_rs(&root.join("crates"), &mut files);
+    let forbid = [
+        "pub struct VariableDef",
+        "pub struct VariableTemplate",
+        "pub enum VariableTemplateTarget",
+        "pub enum VariableInputBinding",
+        "pub enum ActionBindingMode",
+        "pub fn variables() -> Vec<VariableDef>",
+        "pub fn variable_defs()",
+        "pub fn editor_dynamic_vars",
+        "pub struct MenuPreviewVar",
+        "pub struct BodyTemplateMeta",
+        "body_template:",
+        "variables: Vec<VariableDef>",
+    ];
+    let mut offenders = Vec::new();
+    for p in &files {
+        let s = p.to_string_lossy();
+        if s.contains("command_contract.rs") || s.contains("architecture_layers.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(p).unwrap_or_default();
+        for line in code_lines(&text) {
+            for needle in forbid {
+                if line.contains(needle) {
+                    offenders.push(format!("{}: {}", p.display(), line));
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "变量模板链回归（2026-12-30 已退役，§6 约束 15）：\n{}",
+        offenders.join("\n")
+    );
+}

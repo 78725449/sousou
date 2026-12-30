@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use sousou_core::action::{
-    ActionBindingMode,
-    ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
+        ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
     ActionOutputField, ActionOutputKind, InputSource, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -42,7 +41,6 @@ fn categories_def() -> ActionDef {
             ],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Producer,
     }
 }
 
@@ -55,7 +53,6 @@ fn open_def() -> ActionDef {
         }] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Template,
     }
 }
 
@@ -68,7 +65,6 @@ fn recommendations_def() -> ActionDef {
             fields: vec![ActionOutputField { key: "title".into(), label: "标题".into(), kind: ValueKind::Text }],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Producer,
     }
 }
 
@@ -78,7 +74,6 @@ fn random_refresh_def() -> ActionDef {
         input: ActionInputSchema::default(),
         output: ActionOutputContract { kind: ActionOutputKind::None, fields: vec![] },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Template,
     }
 }
 

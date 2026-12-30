@@ -24,8 +24,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "payment",
-      "binding_mode": "internal"
+      "effect": "payment"
     },
     {
       "id": "ads.keyword.expiring.query",
@@ -53,8 +52,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "ads.keyword.hot.query",
@@ -75,8 +73,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "ads.keyword.quote",
@@ -127,8 +124,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "ads.keyword.reminder.set",
@@ -189,8 +185,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "ads.keyword.view",
@@ -227,8 +222,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "template"
+      "effect": "read"
     },
     {
       "id": "ads.order.create",
@@ -352,8 +346,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "template"
+      "effect": "write"
     },
     {
       "id": "ads.order.edit_creative",
@@ -423,8 +416,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "ads.order.pay",
@@ -450,8 +442,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "payment",
-      "binding_mode": "internal"
+      "effect": "payment"
     },
     {
       "id": "ads.order.recharge",
@@ -477,8 +468,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "internal"
+      "effect": "read"
     },
     {
       "id": "ads.order.view",
@@ -504,8 +494,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "internal"
+      "effect": "read"
     },
     {
       "id": "ads.slots.query",
@@ -533,8 +522,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "assets.asset.open",
@@ -560,8 +548,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "template"
+      "effect": "read"
     },
     {
       "id": "assets.channel.list",
@@ -596,8 +583,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "assets.group.list",
@@ -632,8 +618,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "bot.clone.help",
@@ -646,8 +631,7 @@
         "kind": "text",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "direct"
+      "effect": "read"
     },
     {
       "id": "bot.clone.token_input",
@@ -660,8 +644,7 @@
         "kind": "text",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "internal"
+      "effect": "read"
     },
     {
       "id": "discover.categories.query",
@@ -701,8 +684,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "discover.category_keywords.open",
@@ -728,8 +710,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "template"
+      "effect": "read"
     },
     {
       "id": "discover.random_refresh",
@@ -742,8 +723,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "template"
+      "effect": "read"
     },
     {
       "id": "discover.recommendations.query",
@@ -764,8 +744,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "earn.badge.claim",
@@ -778,8 +757,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "direct"
+      "effect": "write"
     },
     {
       "id": "earn.bio.claim",
@@ -792,8 +770,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "direct"
+      "effect": "write"
     },
     {
       "id": "earn.follow.claim",
@@ -806,8 +783,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "direct"
+      "effect": "write"
     },
     {
       "id": "earn.official_channel.query",
@@ -828,8 +804,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "earn.share_links.query",
@@ -857,8 +832,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "group.member.mygroup",
@@ -871,8 +845,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "internal"
+      "effect": "read"
     },
     {
       "id": "group.member.verify",
@@ -885,8 +858,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "internal"
+      "effect": "read"
     },
     {
       "id": "group.moderation.ban",
@@ -899,8 +871,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "group.moderation.delete",
@@ -913,8 +884,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "group.moderation.kick",
@@ -927,8 +897,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "group.moderation.mute",
@@ -941,8 +910,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "group.moderation.unban",
@@ -955,8 +923,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "group.moderation.unmute",
@@ -969,8 +936,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "group.moderation.unwarn",
@@ -983,8 +949,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "group.moderation.warn",
@@ -997,8 +962,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "group.moderation.warns",
@@ -1011,8 +975,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "group.settings.open",
@@ -1025,8 +988,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "direct"
+      "effect": "read"
     },
     {
       "id": "group.settings.toggle",
@@ -1088,8 +1050,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "growth.auto_self.toggle",
@@ -1102,8 +1063,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "direct"
+      "effect": "write"
     },
     {
       "id": "help.tutorial.search_movie",
@@ -1116,8 +1076,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "direct"
+      "effect": "read"
     },
     {
       "id": "hot.keywords.query",
@@ -1179,8 +1138,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "me.report.weekly.toggle",
@@ -1193,8 +1151,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "direct"
+      "effect": "write"
     },
     {
       "id": "ranking.entries.query",
@@ -1325,8 +1282,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "report.create",
@@ -1362,8 +1318,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "direct"
+      "effect": "write"
     },
     {
       "id": "search.peer.view",
@@ -1400,8 +1355,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "internal"
+      "effect": "read"
     },
     {
       "id": "search.query",
@@ -1427,8 +1381,7 @@
         "kind": "page",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "template"
+      "effect": "read"
     },
     {
       "id": "submit.create",
@@ -1453,8 +1406,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "direct"
+      "effect": "write"
     },
     {
       "id": "system.cancel_input",
@@ -1467,8 +1419,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "internal"
+      "effect": "write"
     },
     {
       "id": "view.refresh",
@@ -1481,8 +1432,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "read",
-      "binding_mode": "direct"
+      "effect": "read"
     },
     {
       "id": "wallet.recharge.create_order",
@@ -1530,8 +1480,7 @@
         "kind": "url",
         "fields": []
       },
-      "effect": "payment",
-      "binding_mode": "template"
+      "effect": "payment"
     },
     {
       "id": "wallet.recharge.options",
@@ -1559,8 +1508,7 @@
           }
         ]
       },
-      "effect": "read",
-      "binding_mode": "producer"
+      "effect": "read"
     },
     {
       "id": "wallet.withdraw.request",
@@ -1596,8 +1544,7 @@
         "kind": "none",
         "fields": []
       },
-      "effect": "write",
-      "binding_mode": "direct"
+      "effect": "write"
     }
   ],
   "entrypoints": [
@@ -1942,813 +1889,6 @@
         "kind": "page",
         "page_id": "cmd:channel:config"
       }
-    }
-  ],
-  "variables": [
-    {
-      "key": "充值金额",
-      "title": "充值金额",
-      "description": "",
-      "producer_action": "wallet.recharge.options",
-      "pagination": false,
-      "fields": [
-        {
-          "key": "amount_cents",
-          "title": "金额（分）",
-          "kind": {
-            "kind": "number"
-          }
-        },
-        {
-          "key": "label",
-          "title": "文案",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "recharge_amounts",
-          "title": "充值金额",
-          "layout": {
-            "columns": 1,
-            "max_items": 8,
-            "max_rows": 8
-          },
-          "label_field": "label",
-          "target": {
-            "kind": "action",
-            "action_id": "wallet.recharge.create_order",
-            "input_bindings": {
-              "amount": {
-                "source": "item_field",
-                "key": "amount_cents"
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "邀请链接",
-      "title": "邀请链接",
-      "description": "",
-      "producer_action": "earn.share_links.query",
-      "pagination": false,
-      "fields": [
-        {
-          "key": "label",
-          "title": "文案",
-          "kind": {
-            "kind": "text"
-          }
-        },
-        {
-          "key": "url",
-          "title": "链接",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "share_links",
-          "title": "分享链接",
-          "layout": {
-            "columns": 2,
-            "max_items": 2,
-            "max_rows": 1
-          },
-          "label_field": "label",
-          "target": {
-            "kind": "url",
-            "url": {
-              "source": "item_field",
-              "key": "url"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "官方频道链接",
-      "title": "官方频道链接",
-      "description": "",
-      "producer_action": "earn.official_channel.query",
-      "pagination": false,
-      "fields": [
-        {
-          "key": "url",
-          "title": "链接",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "official_channel_link",
-          "title": "官方频道",
-          "layout": {
-            "columns": 1,
-            "max_items": 1,
-            "max_rows": 1
-          },
-          "label_field": null,
-          "target": {
-            "kind": "url",
-            "url": {
-              "source": "item_field",
-              "key": "url"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "广告位",
-      "title": "广告位",
-      "description": "",
-      "producer_action": "ads.slots.query",
-      "pagination": false,
-      "fields": [
-        {
-          "key": "slot_id",
-          "title": "广告位 ID",
-          "kind": {
-            "kind": "number"
-          }
-        },
-        {
-          "key": "title",
-          "title": "广告位",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "ad_slot_list",
-          "title": "广告位列表",
-          "layout": {
-            "columns": 1,
-            "max_items": 20,
-            "max_rows": 20
-          },
-          "label_field": "title",
-          "target": {
-            "kind": "action",
-            "action_id": "ads.order.create",
-            "input_bindings": {
-              "slot_id": {
-                "source": "item_field",
-                "key": "slot_id"
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "广告关键词",
-      "title": "广告关键词",
-      "description": "",
-      "producer_action": "ads.keyword.hot.query",
-      "pagination": false,
-      "fields": [
-        {
-          "key": "keyword",
-          "title": "关键词",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "ad_keyword_list",
-          "title": "热门关键词",
-          "layout": {
-            "columns": 2,
-            "max_items": 10,
-            "max_rows": 5
-          },
-          "label_field": "keyword",
-          "target": {
-            "kind": "action",
-            "action_id": "ads.keyword.view",
-            "input_bindings": {
-              "keyword": {
-                "source": "item_field",
-                "key": "keyword"
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "到期关键词",
-      "title": "到期关键词",
-      "description": "",
-      "producer_action": "ads.keyword.expiring.query",
-      "pagination": false,
-      "fields": [
-        {
-          "key": "keyword",
-          "title": "关键词",
-          "kind": {
-            "kind": "text"
-          }
-        },
-        {
-          "key": "rank",
-          "title": "名次",
-          "kind": {
-            "kind": "number"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "ad_expiring_list",
-          "title": "到期关键词",
-          "layout": {
-            "columns": 2,
-            "max_items": 6,
-            "max_rows": 3
-          },
-          "label_field": "keyword",
-          "target": {
-            "kind": "action",
-            "action_id": "ads.keyword.view",
-            "input_bindings": {
-              "keyword": {
-                "source": "item_field",
-                "key": "keyword"
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "热搜词列表",
-      "title": "今日热搜词",
-      "description": "",
-      "producer_action": "hot.keywords.query",
-      "producer_inputs": {
-        "window": "today"
-      },
-      "pagination": false,
-      "fields": [
-        {
-          "key": "keyword",
-          "title": "关键词",
-          "kind": {
-            "kind": "text"
-          }
-        },
-        {
-          "key": "rank",
-          "title": "名次",
-          "kind": {
-            "kind": "number"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "keyword_list",
-          "title": "关键词列表",
-          "layout": {
-            "columns": 4,
-            "max_items": 40,
-            "max_rows": 10
-          },
-          "label_field": "keyword",
-          "target": {
-            "kind": "action",
-            "action_id": "search.query",
-            "input_bindings": {
-              "keyword": {
-                "source": "item_field",
-                "key": "keyword"
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "热搜词列表·近三天",
-      "title": "近三天热搜词",
-      "description": "",
-      "producer_action": "hot.keywords.query",
-      "producer_inputs": {
-        "window": "3d"
-      },
-      "pagination": false,
-      "fields": [
-        {
-          "key": "keyword",
-          "title": "关键词",
-          "kind": {
-            "kind": "text"
-          }
-        },
-        {
-          "key": "rank",
-          "title": "名次",
-          "kind": {
-            "kind": "number"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "keyword_list",
-          "title": "关键词列表",
-          "layout": {
-            "columns": 4,
-            "max_items": 40,
-            "max_rows": 10
-          },
-          "label_field": "keyword",
-          "target": {
-            "kind": "action",
-            "action_id": "search.query",
-            "input_bindings": {
-              "keyword": {
-                "source": "item_field",
-                "key": "keyword"
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "热搜词列表·近七天",
-      "title": "近七天热搜词",
-      "description": "",
-      "producer_action": "hot.keywords.query",
-      "producer_inputs": {
-        "window": "7d"
-      },
-      "pagination": false,
-      "fields": [
-        {
-          "key": "keyword",
-          "title": "关键词",
-          "kind": {
-            "kind": "text"
-          }
-        },
-        {
-          "key": "rank",
-          "title": "名次",
-          "kind": {
-            "kind": "number"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "keyword_list",
-          "title": "关键词列表",
-          "layout": {
-            "columns": 4,
-            "max_items": 40,
-            "max_rows": 10
-          },
-          "label_field": "keyword",
-          "target": {
-            "kind": "action",
-            "action_id": "search.query",
-            "input_bindings": {
-              "keyword": {
-                "source": "item_field",
-                "key": "keyword"
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "热搜词列表·近一月",
-      "title": "近一月热搜词",
-      "description": "",
-      "producer_action": "hot.keywords.query",
-      "producer_inputs": {
-        "window": "30d"
-      },
-      "pagination": false,
-      "fields": [
-        {
-          "key": "keyword",
-          "title": "关键词",
-          "kind": {
-            "kind": "text"
-          }
-        },
-        {
-          "key": "rank",
-          "title": "名次",
-          "kind": {
-            "kind": "number"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "keyword_list",
-          "title": "关键词列表",
-          "layout": {
-            "columns": 4,
-            "max_items": 40,
-            "max_rows": 10
-          },
-          "label_field": "keyword",
-          "target": {
-            "kind": "action",
-            "action_id": "search.query",
-            "input_bindings": {
-              "keyword": {
-                "source": "item_field",
-                "key": "keyword"
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "热搜词列表·近三月",
-      "title": "近三月热搜词",
-      "description": "",
-      "producer_action": "hot.keywords.query",
-      "producer_inputs": {
-        "window": "90d"
-      },
-      "pagination": false,
-      "fields": [
-        {
-          "key": "keyword",
-          "title": "关键词",
-          "kind": {
-            "kind": "text"
-          }
-        },
-        {
-          "key": "rank",
-          "title": "名次",
-          "kind": {
-            "kind": "number"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "keyword_list",
-          "title": "关键词列表",
-          "layout": {
-            "columns": 4,
-            "max_items": 40,
-            "max_rows": 10
-          },
-          "label_field": "keyword",
-          "target": {
-            "kind": "action",
-            "action_id": "search.query",
-            "input_bindings": {
-              "keyword": {
-                "source": "item_field",
-                "key": "keyword"
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "分类",
-      "title": "分类列表",
-      "description": "",
-      "producer_action": "discover.categories.query",
-      "producer_inputs": {
-        "page": 0
-      },
-      "pagination": true,
-      "fields": [
-        {
-          "key": "category_id",
-          "title": "分类 ID",
-          "kind": {
-            "kind": "text"
-          }
-        },
-        {
-          "key": "title",
-          "title": "分类名",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "category_list",
-          "title": "分类列表",
-          "layout": {
-            "columns": 3,
-            "max_items": 27,
-            "max_rows": 9
-          },
-          "label_field": "title",
-          "target": {
-            "kind": "action",
-            "action_id": "discover.category_keywords.open",
-            "input_bindings": {
-              "category_id": {
-                "source": "item_field",
-                "key": "category_id"
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "推荐位",
-      "title": "推荐位",
-      "description": "",
-      "producer_action": "discover.recommendations.query",
-      "pagination": false,
-      "fields": [
-        {
-          "key": "title",
-          "title": "标题",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "random_button",
-          "title": "随机按钮",
-          "layout": {
-            "columns": 1,
-            "max_items": 1,
-            "max_rows": 1
-          },
-          "label_field": null,
-          "target": {
-            "kind": "action",
-            "action_id": "discover.random_refresh",
-            "input_bindings": {}
-          }
-        }
-      ]
-    },
-    {
-      "key": "群组资产列表",
-      "title": "群组资产列表",
-      "description": "",
-      "producer_action": "assets.group.list",
-      "pagination": false,
-      "fields": [
-        {
-          "key": "chat_id",
-          "title": "群 ID",
-          "kind": {
-            "kind": "number"
-          }
-        },
-        {
-          "key": "title",
-          "title": "名称",
-          "kind": {
-            "kind": "text"
-          }
-        },
-        {
-          "key": "url",
-          "title": "链接",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "asset_list",
-          "title": "群组资产",
-          "layout": {
-            "columns": 1,
-            "max_items": 10,
-            "max_rows": 10
-          },
-          "label_field": "title",
-          "target": {
-            "kind": "action",
-            "action_id": "assets.asset.open",
-            "input_bindings": {
-              "chat_id": {
-                "source": "item_field",
-                "key": "chat_id"
-              }
-            }
-          }
-        },
-        {
-          "key": "asset_add_link",
-          "title": "添加新群组",
-          "layout": {
-            "columns": 1,
-            "max_items": 1,
-            "max_rows": 1
-          },
-          "label_field": null,
-          "target": {
-            "kind": "url",
-            "url": {
-              "source": "item_field",
-              "key": "url"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "频道资产列表",
-      "title": "频道资产列表",
-      "description": "",
-      "producer_action": "assets.channel.list",
-      "pagination": false,
-      "fields": [
-        {
-          "key": "chat_id",
-          "title": "频道 ID",
-          "kind": {
-            "kind": "number"
-          }
-        },
-        {
-          "key": "title",
-          "title": "名称",
-          "kind": {
-            "kind": "text"
-          }
-        },
-        {
-          "key": "url",
-          "title": "链接",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": [
-        {
-          "key": "asset_list",
-          "title": "频道资产",
-          "layout": {
-            "columns": 1,
-            "max_items": 10,
-            "max_rows": 10
-          },
-          "label_field": "title",
-          "target": {
-            "kind": "action",
-            "action_id": "assets.asset.open",
-            "input_bindings": {
-              "chat_id": {
-                "source": "item_field",
-                "key": "chat_id"
-              }
-            }
-          }
-        },
-        {
-          "key": "asset_add_link",
-          "title": "添加新频道",
-          "layout": {
-            "columns": 1,
-            "max_items": 1,
-            "max_rows": 1
-          },
-          "label_field": null,
-          "target": {
-            "kind": "url",
-            "url": {
-              "source": "item_field",
-              "key": "url"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "key": "榜单条目",
-      "title": "新秀榜条目",
-      "description": "",
-      "producer_action": "ranking.entries.query",
-      "producer_inputs": {
-        "board": "newcomer",
-        "minor": false,
-        "page": 1,
-        "sort": "rel",
-        "sub": "all"
-      },
-      "pagination": true,
-      "fields": [
-        {
-          "key": "title",
-          "title": "榜单",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": []
-    },
-    {
-      "key": "频道榜条目",
-      "title": "频道榜条目",
-      "description": "",
-      "producer_action": "ranking.entries.query",
-      "producer_inputs": {
-        "board": "channel",
-        "minor": false,
-        "page": 1,
-        "sort": "rel",
-        "sub": "all"
-      },
-      "pagination": true,
-      "fields": [
-        {
-          "key": "title",
-          "title": "榜单",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": []
-    },
-    {
-      "key": "群组榜条目",
-      "title": "群组榜条目",
-      "description": "",
-      "producer_action": "ranking.entries.query",
-      "producer_inputs": {
-        "board": "group",
-        "minor": false,
-        "page": 1,
-        "sort": "rel",
-        "sub": "all"
-      },
-      "pagination": true,
-      "fields": [
-        {
-          "key": "title",
-          "title": "榜单",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": []
-    },
-    {
-      "key": "内容榜条目",
-      "title": "内容榜条目",
-      "description": "",
-      "producer_action": "ranking.entries.query",
-      "producer_inputs": {
-        "board": "video",
-        "minor": false,
-        "page": 1,
-        "sort": "rel",
-        "sub": "all"
-      },
-      "pagination": true,
-      "fields": [
-        {
-          "key": "title",
-          "title": "榜单",
-          "kind": {
-            "kind": "text"
-          }
-        }
-      ],
-      "templates": []
     }
   ]
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use serde_json::Value;
 use sousou_core::action::{
-    ActionBindingMode, ActionDef, ActionEffect, ActionInputField, ActionInputSchema,
+    ActionDef, ActionEffect, ActionInputField, ActionInputSchema,
     ActionOutputContract, ActionOutputField, ActionOutputKind, InputSource, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -28,7 +28,6 @@ pub(super) fn keyword_hot_query_def() -> ActionDef {
             fields: vec![ActionOutputField { key: "keyword".into(), label: "关键词".into(), kind: ValueKind::Text }],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Producer,
     }
 }
 
@@ -44,7 +43,6 @@ pub(super) fn keyword_expiring_query_def() -> ActionDef {
             ],
         },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Producer,
     }
 }
 
@@ -57,7 +55,6 @@ pub(super) fn keyword_view_def() -> ActionDef {
         ] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Template,
     }
 }
 
@@ -71,7 +68,6 @@ pub(super) fn keyword_quote_def() -> ActionDef {
         ] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Write,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 
@@ -81,7 +77,6 @@ pub(super) fn keyword_buy_def() -> ActionDef {
         input: ActionInputSchema { fields: vec![number_input("order_id", "订单 ID", true, &[InputSource::CurrentItem, InputSource::Literal])] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Payment,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 
@@ -96,7 +91,6 @@ pub(super) fn keyword_reminder_set_def() -> ActionDef {
         ] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Write,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 

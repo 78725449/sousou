@@ -47,7 +47,7 @@ use reactions::{handle_reaction, handle_reaction_count};
 pub use preview::{
     preview_bot_command_step, preview_bot_menu_root,
     simulate_bot_message, simulate_bot_search_callback, PreviewRequest,
-    MenuPreviewButton, MenuPreviewPage, MenuPreviewVar, MenuPreviewOutcome, MenuRootPreview,
+    MenuPreviewButton, MenuPreviewPage, MenuPreviewOutcome, MenuRootPreview,
 };
 
 use teloxide::{

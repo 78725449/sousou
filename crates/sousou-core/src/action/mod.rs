@@ -10,14 +10,9 @@ use crate::ids::{ActionId, is_valid_action_id};
 
 pub mod catalog;
 pub mod entrypoint;
-pub mod variable;
 
 pub use catalog::OrchestrationCatalog;
 pub use entrypoint::{CommandKind, EntryScope, EntryTarget, EntrypointSpec};
-pub use variable::{
-    VariableDef, VariableField, VariableInputBinding, VariableTemplate, VariableTemplateLayout,
-    VariableTemplateTarget,
-};
 
 /// One structured validation failure. `code` is stable for tests and CI gates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,20 +157,6 @@ pub struct ActionOutputContract {
 /// How an action may be used by MenuDoc authoring. This is separate from
 /// runtime permission: dynamic result pages and commands may still invoke
 /// `Internal` actions directly through the registry.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActionBindingMode {
-    /// Can be selected directly as a MenuDoc action button.
-    Direct,
-    /// Can only be bound by a dynamic-variable template.
-    Template,
-    /// Can only be used as a variable producer.
-    Producer,
-    /// Only commands, action result pages, or runtime controls may invoke it.
-    #[default]
-    Internal,
-}
-
 /// Frozen action object definition. The executable handler is attached by the
 /// action registry at runtime; this pure-data contract is serializable for the
 /// admin schema and tests.
@@ -190,8 +171,6 @@ pub struct ActionDef {
     #[serde(default)]
     pub output: ActionOutputContract,
     pub effect: ActionEffect,
-    #[serde(default)]
-    pub binding_mode: ActionBindingMode,
 }
 
 impl ActionDef {
@@ -289,15 +268,6 @@ impl ActionDef {
                 "a Data output must declare its fields",
             ));
         }
-        if self.binding_mode == ActionBindingMode::Producer
-            && self.output.kind != ActionOutputKind::Data
-        {
-            out.push(ContractViolation::new(
-                "producer_requires_data_output",
-                format!("{base}.binding_mode"),
-                "a Producer action must declare a Data output",
-            ));
-        }
         out
     }
 }
@@ -339,7 +309,6 @@ mod tests {
             },
             output: ActionOutputContract::default(),
             effect: ActionEffect::Write,
-            binding_mode: ActionBindingMode::Direct,
         }
     }
 

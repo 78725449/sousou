@@ -1,7 +1,7 @@
 //! Group member utility actions (/verify, /mygroup).
 
 use sousou_core::action::{
-    ActionBindingMode, ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract,
+    ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract,
 };
 use sousou_core::ids::ActionId;
 
@@ -23,7 +23,6 @@ fn def(id: &str, title: &str) -> ActionDef {
         input: ActionInputSchema::default(),
         output: ActionOutputContract::default(),
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 

@@ -4,8 +4,7 @@ pub mod member;
 pub mod moderation;
 
 use sousou_core::action::{
-    ActionBindingMode,
-    ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
+        ActionDef, ActionEffect, ActionInputField, ActionInputSchema, ActionOutputContract,
     ActionOutputKind, InputSource, SelectOption, ValueKind,
 };
 use sousou_core::ids::ActionId;
@@ -31,7 +30,6 @@ fn open_def() -> ActionDef {
         input: ActionInputSchema::default(),
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Read,
-        binding_mode: ActionBindingMode::Direct,
     }
 }
 
@@ -58,7 +56,6 @@ fn toggle_def() -> ActionDef {
         ] },
         output: ActionOutputContract { kind: ActionOutputKind::Page, fields: vec![] },
         effect: ActionEffect::Write,
-        binding_mode: ActionBindingMode::Internal,
     }
 }
 

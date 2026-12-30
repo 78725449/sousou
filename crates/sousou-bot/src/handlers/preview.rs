@@ -29,22 +29,9 @@ pub struct MenuPreviewButton {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct MenuPreviewVar {
-    pub key: String,
-    pub label: String,
-    pub description: String,
-    pub kind: &'static str,
-    pub value: String,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
 pub struct MenuPreviewPage {
     pub text: String,
     pub rows: Vec<Vec<MenuPreviewButton>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub body_template: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub body_vars: Vec<MenuPreviewVar>,
 }
 
 /// `GET /api/admin/menu-preview` 的返回形状（§13.3）：`{kind: "page", page}` 或 `{kind: "none", reason?}`。
@@ -67,10 +54,6 @@ pub struct MenuRootPreview {
     pub rows: Vec<Vec<MenuPreviewButton>>,
     pub menu_button: Option<String>,
     pub hint_text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub body_template: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub body_vars: Vec<MenuPreviewVar>,
 }
 
 fn preview_button(b: &crate::page_view::ButtonSpec) -> MenuPreviewButton {
@@ -102,33 +85,10 @@ fn preview_rows(rows: Vec<Vec<crate::page_view::ButtonSpec>>) -> Vec<Vec<MenuPre
 }
 
 fn preview_page_view(page: &PageView) -> MenuPreviewPage {
-    let mut body_vars = Vec::new();
-    if let Some(meta) = &page.body_template {
-        body_vars = preview_var_list(&meta.vars);
-    }
     MenuPreviewPage {
         text: page.text().to_string(),
         rows: preview_rows(page.rows.clone()),
-        body_template: page.body_template.as_ref().map(|m| m.template.clone()),
-        body_vars,
     }
-}
-
-fn preview_var_list(values: &std::collections::BTreeMap<String, String>) -> Vec<MenuPreviewVar> {
-    let mut out = Vec::new();
-    for spec in crate::body_vars::config_vars() {
-        out.push(MenuPreviewVar {
-            key: spec.key.clone(), label: spec.label.clone(), description: spec.description.clone(),
-            kind: "config", value: String::new(),
-        });
-    }
-    for spec in crate::body_vars::editor_dynamic_vars() {
-        out.push(MenuPreviewVar {
-            key: spec.key.clone(), label: spec.label.clone(), description: spec.description.clone(),
-            kind: "dynamic", value: values.get(spec.key.as_str()).cloned().unwrap_or_default(),
-        });
-    }
-    out
 }
 
 /// 预览/模拟请求（§5.3 T4：位置参数过多用 `XxxRequest` struct，不用 `#[allow]`）。
@@ -186,8 +146,6 @@ pub async fn preview_bot_menu_root(req: PreviewRequest) -> MenuRootPreview {
         rows: Vec::new(),
         menu_button,
         hint_text,
-        body_template: None,
-        body_vars: Vec::new(),
     }
 }
 
@@ -240,8 +198,6 @@ pub async fn preview_bot_command_step(
             if c.prompt.trim().is_empty() { c.title.clone() } else { c.prompt.clone() }
         }).unwrap_or_default(),
         rows,
-        body_template: None,
-        body_vars: Vec::new(),
     };
     let _ = ctx;
     MenuPreviewOutcome::Page { page }
@@ -310,7 +266,7 @@ pub async fn simulate_bot_message(req: PreviewRequest, text: &str) -> Option<Men
         let engine = crate::commands::registry::engine()
             .expect("flow 注册表必须能构建（§6 约束 1）");
         let Some(spec) = engine.resolve_in_scope(sousou_core::flow::EntryScope::Bot, &name) else {
-            return Some(MenuPreviewPage { text: String::new(), rows: Vec::new(), body_template: None, body_vars: Vec::new() });
+            return Some(MenuPreviewPage { text: String::new(), rows: Vec::new() });
         };
         let copy = engine.copy_for(&spec.name).and_then(|c| {
             engine
@@ -322,8 +278,6 @@ pub async fn simulate_bot_message(req: PreviewRequest, text: &str) -> Option<Men
             text: copy.map(|c| if c.prompt.trim().is_empty() { c.title.clone() } else { c.prompt.clone() })
                 .unwrap_or_default(),
             rows: Vec::new(),
-            body_template: None,
-            body_vars: Vec::new(),
         };
         let _ = ctx;
         return Some(page);

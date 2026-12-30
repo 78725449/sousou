@@ -11,7 +11,7 @@
 | 待适配 / 待开发 | TD-001、TD-004、TD-006、TD-012、TD-017、TD-018、TD-019、TD-021、TD-022 |
 | 挂起 / 待外部条件 | TD-008、TD-009、TD-014、TD-015、TD-024 |
 | 已知边界（不修） | TD-011、TD-016 |
-| 已关闭归档 | TD-002、TD-003、TD-005、TD-007、TD-010、TD-013、TD-020、TD-023、TD-025 |
+| 已关闭归档 | TD-002、TD-003、TD-005、TD-007、TD-010、TD-013、TD-020、TD-023、TD-025、TD-026 |
 
 ## 一、待适配 / 待开发
 
@@ -219,6 +219,33 @@
 
 
 ## 五、已关闭归档
+
+## TD-026 变量模板链（`VariableDef` / `ActionBindingMode` / `body_template`）退役（已关闭：2026-12-30）
+
+- **状态**：✅ 已清 + 守卫已加（2026-12-30）
+- **背景**：「命令是主体」之后没有「结果区变量模板」——流程是代码声明的（`FlowDef`），
+  页面/变量/模板这套「流程藏在数据里」的形状在 §11 步骤 6–10 已被 flow 引擎取代；
+  但 `VariableDef` / `VariableTemplate` / `ActionBindingMode` / `OrchestrationCatalog.variables` /
+  `features::variables()` / `editor_dynamic_vars` / `PageView.body_template` 还留着，
+  无消费者（0 生产者）——是旧模型的化石。
+- **已删**：
+  - `sousou-core/src/action/variable.rs` 整个文件（`VariableDef` / `VariableField` /
+    `VariableTemplate` / `VariableTemplateLayout` / `VariableTemplateTarget` / `VariableInputBinding`）；
+  - `OrchestrationCatalog.variables` 字段 + `variable()` + 变量校验块（`variable_producer_*` 等 8 类）；
+  - `ActionBindingMode` 枚举 + `ActionDef.binding_mode` 字段（4 变体全指向旧模型：MenuDoc 按钮 /
+    变量模板 / 变量生产者）+ `producer_requires_data_output` 校验；53 个动作声明里的字段一并删；
+  - `features/mod.rs` 的 `Capability.variables` / `variables()` / `entrypoints()`；
+    7 个 feature 的 `variable_defs()` / `variables()`；`ads/variables.rs`、`earn/variables.rs`；
+  - `sousou-bot/src/body_vars.rs`（bot 侧门面）；core `body_vars.rs` 的 `BodyVarKind` / `BodyVarSpec` /
+    `config_vars` / `config_spec`（只留 `resolve_template` / `template_tokens` 给通知模板）；
+  - `PageView.body_template` + `BodyTemplateMeta`；`MenuPreviewVar` + preview 的 `body_template` /
+    `body_vars` 字段（admin JS 从未消费）。
+- **守卫**：`core_contract::command_contract::no_variable_template_regression`（§6.1 第 17 条）。
+- **测试数**：638 → 626（删 12 条变量相关测试：`VariableDef` 往返 / 变量投影 drift / 变量聚合 /
+  变量声明登记 / hot+ranking 变量 pin / `producer_requires_data_output` / `editor_dynamic_vars` 等）；
+  `core_contract` 40 → 39（删 2 条：`variable_pagination_defaults_to_false_and_roundtrips_true`、
+  `producer_binding_requires_data_output`；加 1 条 `no_variable_template_regression`）。
+- **备注**：`/adsorder` 原本靠变量模板按钮带 `slot_id`（见 9173c13），已改为 flow 第一步 `Ask(slot_id)`。
 
 ## TD-020 代码质量门禁在标准重写中失去落点（G-01..G-12 / 差距表）（已关闭：2026-12-28 全部有落点或判不做）
 

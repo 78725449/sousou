@@ -1,11 +1,11 @@
 use sousou_core::action::{
-    ActionBindingMode, ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract,
-    ActionOutputField, ActionOutputKind, CommandKind, EntryScope, EntryTarget, EntrypointSpec,
-    OrchestrationCatalog, ValueKind, VariableDef,
+    ActionDef, ActionEffect, ActionInputSchema, ActionOutputContract, ActionOutputField,
+    ActionOutputKind, CommandKind, EntryScope, EntryTarget, EntrypointSpec, OrchestrationCatalog,
+    ValueKind,
 };
 use sousou_core::ids::ActionId;
 
-fn data_action(id: &str, mode: ActionBindingMode) -> ActionDef {
+fn data_action(id: &str) -> ActionDef {
     ActionDef {
         id: ActionId::new(id),
         title: "数据查询".into(),
@@ -20,7 +20,6 @@ fn data_action(id: &str, mode: ActionBindingMode) -> ActionDef {
             }],
         },
         effect: ActionEffect::Read,
-        binding_mode: mode,
     }
 }
 
@@ -39,46 +38,13 @@ fn entry(command: &str, scope: EntryScope, target: EntryTarget) -> EntrypointSpe
 }
 
 #[test]
-fn producer_binding_requires_data_output() {
-    let mut def = data_action("query.rows", ActionBindingMode::Producer);
-    def.output = ActionOutputContract::default();
-    let codes: Vec<String> = def.validate().into_iter().map(|v| v.code).collect();
-    assert!(codes.contains(&"producer_requires_data_output".to_string()), "{codes:?}");
-}
-
-#[test]
-fn variable_pagination_defaults_to_false_and_roundtrips_true() {
-    let without = serde_json::json!({
-        "key": "榜单",
-        "title": "榜单",
-        "producer_action": "query.rows"
-    });
-    let var: VariableDef = serde_json::from_value(without).unwrap();
-    assert!(!var.pagination);
-
-    let with = serde_json::json!({
-        "key": "榜单",
-        "title": "榜单",
-        "producer_action": "query.rows",
-        "pagination": true,
-        "producer_inputs": { "page": 1 }
-    });
-    let var: VariableDef = serde_json::from_value(with).unwrap();
-    assert!(var.pagination);
-    assert_eq!(var.producer_inputs.get("page").and_then(|v| v.as_i64()), Some(1));
-    let round: VariableDef = serde_json::from_str(&serde_json::to_string(&var).unwrap()).unwrap();
-    assert_eq!(round, var);
-}
-
-#[test]
 fn entrypoint_aliases_are_unique_routes_and_channel_action_is_rejected() {
     let mut catalog = OrchestrationCatalog {
-        actions: vec![data_action("query.rows", ActionBindingMode::Internal)],
+        actions: vec![data_action("query.rows")],
         entrypoints: vec![
             entry("search", EntryScope::Group, EntryTarget::Action { action_id: ActionId::new("query.rows") }),
             entry("helper", EntryScope::Group, EntryTarget::Action { action_id: ActionId::new("hot.keywords.query") }),
         ],
-        variables: vec![],
     };
     catalog.entrypoints[0].aliases = vec!["so".into()];
     catalog.entrypoints[1].aliases = vec!["so".into()];
@@ -86,13 +52,12 @@ fn entrypoint_aliases_are_unique_routes_and_channel_action_is_rejected() {
     assert!(codes.contains(&"duplicate_entrypoint_route".to_string()), "{codes:?}");
 
     let channel = OrchestrationCatalog {
-        actions: vec![data_action("query.rows", ActionBindingMode::Internal)],
+        actions: vec![data_action("query.rows")],
         entrypoints: vec![entry(
             "action_cmd",
             EntryScope::Channel,
             EntryTarget::Action { action_id: ActionId::new("query.rows") },
         )],
-        variables: vec![],
     };
     let codes: Vec<String> = channel.validate().into_iter().map(|v| v.code).collect();
     assert!(codes.contains(&"channel_action_unsupported".to_string()), "{codes:?}");
